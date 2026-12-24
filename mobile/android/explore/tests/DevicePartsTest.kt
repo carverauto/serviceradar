@@ -1,15 +1,11 @@
 package com.serviceradar.mobile.explore
 
 import com.serviceradar.mobile.core.ApiException
-import com.serviceradar.mobile.dashboards.SrqlRow
 import com.serviceradar.mobile.dashboards.TimeRange
 import com.serviceradar.mobile.explore.device.DevicePage
-import com.serviceradar.mobile.explore.device.DevicePorts
 import com.serviceradar.mobile.explore.device.DeviceSection
 import com.serviceradar.mobile.explore.device.DeviceState
 import com.serviceradar.mobile.explore.device.MeasureLine
-import com.serviceradar.mobile.explore.device.PortRates
-import com.serviceradar.mobile.explore.device.PortsSegment
 import com.serviceradar.mobile.explore.device.Rows
 import com.serviceradar.mobile.explore.device.Uptime
 import com.serviceradar.mobile.ui.drawing.Sample
@@ -41,39 +37,6 @@ class DevicePartsTest {
             listOf(DeviceState.UNKNOWN, DeviceState.OFFLINE, DeviceState.ONLINE),
             uptime.parts.map { it.state },
         )
-    }
-
-    private fun port(index: Int, status: Int = 1, more: String = "") =
-        row("""{"if_index":$index,"if_name":"p$index","if_admin_status":1,"if_oper_status":$status$more}""")
-
-    private fun ports(vararg ports: SrqlRow, hasMore: Boolean = false) =
-        DevicePorts.of(ports.toList(), PortRates.NONE.copy(faulty = setOf("2")), false, hasMore)
-
-    @Test
-    fun theTitleOfThePortsNamesASingleOne() {
-        val down = port(1, 2, ""","if_alias":"Uplink"""")
-        assertEquals("p1 is down", ports(down, port(3)).title)
-        assertEquals("p1 is down, p2 has errors", ports(down, port(2), port(3)).title)
-        assertEquals("p3 is up", ports(port(3)).title)
-    }
-
-    @Test
-    fun withMorePortsThanTheAnswerTheListSaysNothingAboutTheOthers() {
-        val some = ports(port(1), port(2), port(3, 2), hasMore = true)
-        assertEquals("p2 has errors", some.title)
-        assertEquals(listOf<String?>(null), some.groups.map { it.title })
-    }
-
-    @Test
-    fun aSegmentHasOnlyItsPorts() {
-        val some = ports(port(1), port(2), port(3, 2), port(4, 2, ""","if_alias":"Uplink""""))
-        assertEquals(mapOf(PortsSegment.FAULTS to 2, PortsSegment.IN_USE to 2, PortsSegment.ALL to 4), some.segments)
-        val names = { segment: PortsSegment -> some.groups(segment).flatMap { it.ports }.map { it.name } }
-        assertEquals(listOf("p4", "p2"), names(PortsSegment.FAULTS))
-        assertEquals(listOf("p2", "p1"), names(PortsSegment.IN_USE))
-        // One that would show all of them again is no choice, and nobody knows the numbers of a list that goes on.
-        assertEquals(emptyMap<PortsSegment, Int>(), ports(port(3, 2)).segments)
-        assertEquals(emptyMap<PortsSegment, Int>(), ports(port(1), port(2), hasMore = true).segments)
     }
 
     @Test

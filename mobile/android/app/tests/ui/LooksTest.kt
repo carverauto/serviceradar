@@ -125,7 +125,7 @@ class LooksTest {
         phone.goBack()
         phone.scrollAndTap("host01.example.com")
         phone.scrollAndTap("All 12 ports")
-        phone.see("Up")
+        phone.see("Up 10")
         phone.screenshot("device-ports")
         phone.scrollAndTap("eth01")
         phone.scrollTo("In, ")

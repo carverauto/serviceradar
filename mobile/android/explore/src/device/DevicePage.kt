@@ -27,7 +27,6 @@ enum class DeviceSection(val title: String, val isAsked: Boolean = true) {
     ALERTS("Alerts"),
     PORTS("Ports"),
     MEASURES("Measures"),
-    BUSIEST_PORTS("Busiest ports", isAsked = false),
     CAMERAS("Cameras"),
     RELATED("Related", isAsked = false),
     FACTS("Facts", isAsked = false),
@@ -38,7 +37,7 @@ enum class DeviceSection(val title: String, val isAsked: Boolean = true) {
         internal fun inOrder(isOffline: Boolean): List<DeviceSection> = if (isOffline) {
             listOf(LAST_REPLY, AVAILABILITY, LOGS, ALERTS, MEASURES, PORTS, CAMERAS, RELATED, FACTS)
         } else {
-            listOf(ALERTS, AVAILABILITY, PORTS, MEASURES, BUSIEST_PORTS, CAMERAS, RELATED, FACTS)
+            listOf(ALERTS, AVAILABILITY, PORTS, MEASURES, CAMERAS, RELATED, FACTS)
         }
     }
 }
@@ -98,7 +97,6 @@ data class DevicePage(
             DeviceSection.ALERTS -> place(openAlerts().isNotEmpty(), alerts)
             DeviceSection.PORTS -> place(ports() != null, interfaces)
             DeviceSection.MEASURES -> place(measures().isNotEmpty(), *lastDay.values.toTypedArray())
-            DeviceSection.BUSIEST_PORTS -> place(ports()?.busiest?.isNotEmpty() == true)
             DeviceSection.CAMERAS -> place(cameras().isNotEmpty(), cameras)
             DeviceSection.RELATED, DeviceSection.FACTS -> false
         }?.let { section to it }
@@ -120,7 +118,7 @@ data class DevicePage(
         DeviceSection.PORTS -> listOf(interfaces)
         DeviceSection.MEASURES -> lastDay.values.toList()
         DeviceSection.CAMERAS -> listOf(cameras)
-        DeviceSection.BUSIEST_PORTS, DeviceSection.RELATED, DeviceSection.FACTS -> emptyList()
+        DeviceSection.RELATED, DeviceSection.FACTS -> emptyList()
     }.firstNotNullOfOrNull { state -> (state as? PartState.Failed)?.error?.takeIf { it.isWorthATry() } }
 
     /**

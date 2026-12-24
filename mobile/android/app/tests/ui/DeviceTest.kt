@@ -2,6 +2,7 @@ package com.serviceradar.mobile.uitests
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DeviceTest {
@@ -106,25 +107,40 @@ class DeviceTest {
     }
 
     @Test
-    fun goesFromTheFaultsOfADeviceToItsPorts() {
+    fun goesFromADeviceToTheChartOfAPort() {
         val phone = signedInDuringAnOutage()
         phone.tap("Porto")
         phone.tap("All 31")
         phone.scrollAndTap("core-sw-02")
+        phone.scrollTo("34 of 48 ports are up")
+        // The ports that work stand before the line about the faults.
         phone.scrollTo("2 ports are down, 2 have errors")
-        phone.scrollAndTap("ge-0/0/7")
-        phone.see("Down")
+        val faults = phone.see("2 ports are down, 2 have errors")
+        val busiest = phone.see("ge-0/0/1")
+        assertTrue("the faults stand before the ports that work", busiest.bounds.bottom <= faults.bounds.top)
+        phone.tap("ge-0/0/1")
+        // All of its chart, without scrolling.
+        val chart = phone.seePart("In, ")
+        val pixels = UiTests.running.targetContext.resources.displayMetrics.density
+        assertTrue("only a part of the chart is on the screen", chart.bounds.height() >= CHART_HEIGHT * pixels)
         phone.choose("24 hours", "1 hour", first = "7 days")
         phone.see("1 hour")
         phone.goBack()
 
+        phone.scrollAndTap("2 ports are down, 2 have errors")
+        phone.see("Link to wan-1")
+        phone.goBack()
         phone.scrollAndTap("All 50 ports")
-        phone.see("Errors in the last hour")
-        phone.see("Link to wan-1")
-        phone.tap("In use 36")
-        phone.seeNoLonger("Link to wan-1")
-        phone.tap("Faults 4")
-        phone.see("Link to wan-1")
+        phone.see("ge-0/0/2")
+        assertNull(phone.find("ge-0/0/7"))
+        phone.tap("Down 14")
+        phone.tap("ge-0/0/7")
+        phone.seeNoLonger("Down 14")
+        phone.goBack()
+        // The choice stays.
+        phone.see("ge-0/0/12")
+        phone.tap("All 50")
+        phone.see("Down, Link to wan-1")
         phone.goBack()
         phone.see("All 50 ports")
     }
@@ -161,5 +177,10 @@ class DeviceTest {
         phone.openTab("Devices")
         phone.see("12 of 31 offline")
         return phone
+    }
+
+    private companion object {
+        /** Of the drawing, without the times below it. */
+        const val CHART_HEIGHT = 150
     }
 }

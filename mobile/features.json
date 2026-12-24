@@ -392,6 +392,7 @@
         "device_sentence.json",
         "device_without_data.json",
         "device_ports_titles.json",
+        "device_ports_many.json",
         "device_ports_errors_fail.json",
         "device_port.json",
         "device_last_reply.json",

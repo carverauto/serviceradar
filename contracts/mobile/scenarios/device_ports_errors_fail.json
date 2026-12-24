@@ -59,7 +59,7 @@
     },
     {"do": "open_link", "type": "device", "id": "sr:00000000-0000-4000-8000-000000000321", "title": "host321"},
     {
-      "expect": {"ports": {"title": "4 of 4 ports are up", "drawn": 4, "state": null}, "faults": [], "ports_note": "The errors of the ports could not be loaded.", "sections": {"Availability": "shown", "Ports": "shown"}}
+      "expect": {"ports": {"title": "4 of 4 ports are up", "drawn": 4, "state": null}, "faults": null, "ports_note": "The errors of the ports could not be loaded.", "sections": {"Availability": "shown", "Ports": "shown"}}
     },
     {
       "answers": {
@@ -74,7 +74,9 @@
     },
     {"do": "wait", "seconds": 61},
     {
-      "expect": {"ports": {"title": "eth3 has errors", "drawn": 4, "state": null}, "faults": ["eth3"], "ports_note": null}
-    }
+      "expect": {"ports": {"title": "4 of 4 ports are up", "drawn": 4, "state": null}, "faults": "eth3 has errors", "ports_note": null}
+    },
+    {"do": "open_faults"},
+    {"expect": {"state": "eth3 has errors", "segments": ["Up 4", "Down 0", "All 4"], "segment": "Up 4"}}
   ]
 }

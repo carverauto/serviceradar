@@ -41,14 +41,13 @@ public enum DevicePart: String, Sendable {
     case alerts = "Alerts"
     case ports = "Ports"
     case measures = "Measures"
-    case busiest = "Busiest ports"
     case cameras = "Cameras"
     /// The links to the lists.
     case related = "Related"
     case facts = "Facts"
 
     fileprivate static let online: [Self] = [
-        .alerts, .availability, .ports, .measures, .busiest, .cameras, .related, .facts,
+        .alerts, .availability, .ports, .measures, .cameras, .related, .facts,
     ]
     fileprivate static let offline: [Self] = [
         .lastReply, .availability, .logs, .alerts, .measures, .ports, .cameras, .related, .facts,
@@ -57,8 +56,6 @@ public enum DevicePart: String, Sendable {
 
 /// What the page of a device says.
 public struct DevicePage: Sendable {
-    /// So few ports need no drawing.
-    public static let fewPorts = 3
     static let nothingMeasured = "No measurements in the last 24 hours."
 
     public let device: DeviceView
@@ -74,8 +71,6 @@ public struct DevicePage: Sendable {
     public let answered: Alert?
     public let uptime: DeviceSection<DeviceUptime>
     public let ports: DeviceSection<DevicePorts>
-    /// "The errors of the ports could not be loaded."
-    public let portsNote: String?
     /// The names of what can be drawn.
     public let measures: DeviceSection<[DeviceMeasure]>
     public let cameras: DeviceSection<[ExploreRow]>
@@ -115,8 +110,7 @@ extension DeviceScreen {
             },
             alerts: alerts, answered: answeredAlert,
             uptime: DeviceSection(changes) { DeviceUptime(row, changes: $0, now: context.now) },
-            ports: ports(context), portsNote: portsNote,
-            measures: measureNames,
+            ports: ports(context), measures: measureNames,
             cameras: DeviceSection(cameras) { rows in
                 rows.isEmpty ? nil : RowPages.cameras.rows(rows, context)
             }, links: links)
@@ -132,7 +126,8 @@ extension DeviceScreen {
             }
     }
 
-    private var portsNote: String? {
+    /// "The errors of the ports could not be loaded." The user can ask again.
+    public var portsNote: String? {
         guard ports.value != nil, case .failed? = load?.errors.state else { return nil }
         return "The errors of the ports could not be loaded."
     }
@@ -195,15 +190,12 @@ extension DevicePage {
     public var parts: [DevicePart] {
         (device.standing == .offline ? DevicePart.offline : DevicePart.online).filter { part in
             switch part {
-            case .busiest: ports.value.map { $0.ports.count > Self.fewPorts && !busiest($0).isEmpty } == true
             case .related: !links.isEmpty
             case .facts: !device.fields.isEmpty
             default: word(of: part) != nil
             }
         }
     }
-
-    public func busiest(_ ports: DevicePorts) -> [DevicePort] { ports.busiest(3) }
 
     /// Nil for a part that cannot fail, or that has no place.
     private func word(of part: DevicePart) -> String? {
@@ -215,14 +207,14 @@ extension DevicePage {
         case .ports: ports.word
         case .measures: measures.word
         case .cameras: cameras.word
-        case .busiest, .related, .facts: nil
+        case .related, .facts: nil
         }
     }
 
     fileprivate func with(_ note: String) -> Self {
         DevicePage(
             device: device, note: note, site: site, lastReplies: lastReplies, logs: logs, alerts: alerts,
-            answered: answered, uptime: uptime, ports: ports, portsNote: portsNote, measures: measures,
+            answered: answered, uptime: uptime, ports: ports, measures: measures,
             cameras: cameras, links: links)
     }
 }

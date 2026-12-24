@@ -160,6 +160,7 @@
       }
     },
     {"do": "go_back"},
+    {"do": "open_segment", "segment": "All"},
     {"do": "open_port", "port": "eth2"},
     {
       "expect": {

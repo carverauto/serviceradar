@@ -329,7 +329,8 @@
         "ports": {"title": "39 of 48 ports were up", "drawn": 48, "state": "As of 11:42"},
         "sections": {"Last reply": "shown", "Availability": "shown", "Logs": "shown", "Alerts": "shown", "Ports": "shown", "Measures": "shown"},
         "parts": ["Last reply", "Availability", "Logs", "Alerts", "Measures", "Ports", "Related", "Facts"],
-        "faults": [],
+        "port_rows": [],
+        "faults": null,
         "sent": [
           {"request": "POST /api/query", "text": "in:devices uid:\"sr:00000000-0000-4000-8000-900000000002\" include_deleted:true include_inactive:true include_retired:true"},
           {"request": "POST /api/query", "text": "in:device_availability_history device_uid:\"sr:00000000-0000-4000-8000-900000000002\" time:last_7d sort:changed_at:desc limit:100"},
@@ -352,6 +353,15 @@
         "sent": [
           {"request": "POST /api/mobile/v1/alerts/00000000-0000-4000-8000-800000000002/acknowledge", "json": {}}
         ]
+      }
+    },
+    {"do": "open_ports"},
+    {
+      "expect": {
+        "title": "Ports of core-sw-01",
+        "state": "As of 11:42",
+        "segments": ["Up 41", "Down 9", "All 50"],
+        "segment": "Up 41"
       }
     }
   ]

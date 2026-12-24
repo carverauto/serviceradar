@@ -54,9 +54,10 @@ extension Screens {
         push(.trace(TraceScreen(id, summary: summary, source: source)), tab)
     }
 
-    public func openPorts(of device: DeviceScreen, in tab: AppTab) {
+    /// All ports of the device. The page opens on the choice.
+    public func openPorts(of device: DeviceScreen, on choice: PortChoice, in tab: AppTab) {
         if case .ports? = paths[tab]?.last { return }
-        push(.ports(PortsScreen(device)), tab)
+        push(.ports(PortsScreen(device, choice)), tab)
     }
 
     /// A port, as its row in the list of the device says.

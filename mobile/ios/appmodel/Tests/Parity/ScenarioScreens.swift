@@ -191,6 +191,8 @@ import ServiceRadarExplore
             screen.part != .recordings
                 || screen.recordings?.isLoading != true
                     && screen.recordings?.timeline.state != .loading
+        case .ports(let screen):
+            !screen.device.isLoading && !screen.isWaitingForRest && screen.rest.results.phase.isAtRest
         default: true
         }
     }
@@ -226,7 +228,10 @@ import ServiceRadarExplore
         }
     }
 
-    func loadMore() async throws { await (try list()).rows.results.loadMore() }
+    func loadMore() async throws {
+        if case .ports(let screen)? = shown { return await screen.rest.results.loadMore() }
+        await (try list()).rows.results.loadMore()
+    }
 
     private func describe(_ item: ObserveItem) -> String {
         guard case .list(let list) = item, case .unavailable(let reason) = screens.access.access(to: list) else {

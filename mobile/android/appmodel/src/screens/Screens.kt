@@ -15,6 +15,7 @@ import com.serviceradar.mobile.explore.ExploreList
 import com.serviceradar.mobile.explore.ExploreQuery
 import com.serviceradar.mobile.explore.ExploreRow
 import com.serviceradar.mobile.explore.SrqlText
+import com.serviceradar.mobile.explore.device.PortChoice
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -94,9 +95,9 @@ class Screens internal constructor(
         push(tab, DeviceScreen(uid, title, devices, services, scope.child()))
     }
 
-    /** The list of the ports of the [device] that is open. */
-    fun openPorts(tab: Tab, device: DeviceScreen) {
-        if (path(tab).last() == device) push(tab, PortsScreen(device, services, scope.child()))
+    /** The list of the ports of the [device] that is open. It opens on the [choice]. */
+    fun openPorts(tab: Tab, device: DeviceScreen, choice: PortChoice) {
+        if (path(tab).last() == device) push(tab, PortsScreen(device, choice, services, scope.child()))
     }
 
     /** A port of the [device], as its [row] in the list says. */

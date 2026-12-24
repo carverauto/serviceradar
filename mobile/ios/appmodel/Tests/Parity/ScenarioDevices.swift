@@ -10,7 +10,7 @@ extension ScenarioScreens {
     func performOnDevices(_ action: String, _ parameters: [String: JSONValue]) throws -> Bool {
         switch action {
         case "open_segment":
-            guard case .devices(let screen)? = shown else { return false }
+            guard case .devices(let screen)? = shown else { return try performOnPorts(action, parameters) }
             let word = try text(parameters["segment"])
             screen.open(try found(DeviceSegment(rawValue: word), word))
         case "choose_site":
@@ -105,8 +105,9 @@ extension ScenarioScreens {
                     "state": word(ports.age),
                 ])
             } ?? .null
-        case "faults": return texts((page.ports.value?.faults ?? []).map(\.name))
-        case "ports_note": return word(page.portsNote)
+        case "faults": return word(page.ports.value?.faults)
+        case "port_rows": return texts((page.ports.value?.onPage ?? []).map(\.name))
+        case "ports_note": return word(screen.portsNote)
         case "parts": return texts(page.parts.map(\.rawValue))
         case "measures": return texts((page.measures.value ?? []).map(\.title))
         case "measure":

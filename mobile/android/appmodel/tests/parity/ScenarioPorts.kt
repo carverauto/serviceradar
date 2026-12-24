@@ -11,6 +11,8 @@ import com.serviceradar.mobile.appmodel.screens.Screen
 import com.serviceradar.mobile.dashboards.TimeRange
 import com.serviceradar.mobile.dashboards.view.Formats
 import com.serviceradar.mobile.explore.InterfaceView
+import com.serviceradar.mobile.explore.device.Port
+import com.serviceradar.mobile.explore.device.PortChoice
 import com.serviceradar.mobile.explore.device.Traffic
 import com.serviceradar.mobile.explore.device.title
 import com.serviceradar.mobile.explore.text
@@ -32,12 +34,33 @@ class ScenarioPorts(private val formats: Formats, private val clock: Clock, priv
         val screens = ready().screens
         when (screen) {
             is DeviceScreen -> when (action) {
-                "open_ports" -> screens.openPorts(tab, screen)
-                "open_port" -> open(tab, screen, parameters)
+                "open_ports" -> screens.openPorts(tab, screen, ports(screen).firstChoice)
+
+                "open_faults" -> {
+                    checkNotNull(ports(screen).faults) { "no port has a fault" }
+                    screens.openPorts(tab, screen, ports(screen).choiceOfFaults)
+                }
+
+                "open_port" -> open(tab, screen, ports(screen).onPage, parameters)
+
                 else -> return false
             }
 
-            is PortsScreen -> if (action == "open_port") open(tab, screen.device, parameters) else return false
+            is PortsScreen -> when (action) {
+                "open_segment" ->
+                    screen.choose(PortChoice.entries.single { it.title == parameters.getValue("segment").text })
+
+                "open_port" -> {
+                    val groups = checkNotNull(ports(screen)).groups(screen.choice.value)
+                    open(tab, screen.device, groups.flatMap { it.ports }, parameters)
+                }
+
+                "load_more" -> screen.rows.loadMore()
+
+                "retry" -> screen.retry()
+
+                else -> return false
+            }
 
             is InterfaceScreen -> return performOnPort(screen, action, parameters)
 
@@ -46,9 +69,14 @@ class ScenarioPorts(private val formats: Formats, private val clock: Clock, priv
         return true
     }
 
-    private fun open(tab: Tab, device: DeviceScreen, parameters: JsonObject) {
+    private fun ports(screen: DeviceScreen) = checkNotNull(screen.page.value.ports()) { "the ports are not here" }
+
+    private fun ports(screen: PortsScreen) = screen.ports(screen.device.page.value, screen.rows.state.value.pages)
+
+    /** One of the [rows] that the user sees. */
+    private fun open(tab: Tab, device: DeviceScreen, rows: List<Port>, parameters: JsonObject) {
         val name = parameters.getValue("port").text
-        val port = checkNotNull(device.page.value.ports()).ports.single { it.name == name }
+        val port = rows.single { it.name == name }
         ready().screens.openInterface(tab, device, port.row)
     }
 
@@ -73,20 +101,34 @@ class ScenarioPorts(private val formats: Formats, private val clock: Clock, priv
 
     private fun valueOfAll(screen: PortsScreen, key: String): JsonElement? {
         val page = screen.device.page.value
-        val state = screen.rows.state.value
+        val ports = checkNotNull(ports(screen)) { "the ports are not here" }
+        val (choice, rows) = screen.choice.value to screen.rows.state.value
         return when (key) {
             "title" -> JsonPrimitive(screen.title(page))
 
-            "state" -> JsonPrimitive(page.portsState(formats, now))
+            "state" -> JsonPrimitive(PortsScreen.caption(page, formats, now))
+
+            "segments" -> JsonArray(PortChoice.entries.map { JsonPrimitive(ports.title(it)) })
+
+            "segment" -> JsonPrimitive(ports.title(choice))
 
             "groups" -> JsonArray(
-                screen.ports(page, state.pages)?.groups.orEmpty().map { group ->
-                    val rows = group.ports.map { row(it.name, it.detail, it.value, it.below) }
-                    JsonObject(mapOf("title" to JsonPrimitive(group.title), "rows" to JsonArray(rows)))
+                ports.groups(choice).map { group ->
+                    val lines = group.ports.map {
+                        row(it.name, it.detail(ports.namesState(choice)), it.value, it.below)
+                    }
+                    JsonObject(mapOf("title" to JsonPrimitive(group.title), "rows" to JsonArray(lines)))
                 },
             )
 
-            "more" -> JsonPrimitive(state.hasMore)
+            "note" -> JsonPrimitive(ports.note(choice))
+
+            "message" -> JsonPrimitive(
+                rows.failure?.message(ready().installation.displayName)
+                    ?: PortsScreen.emptyText(ports, choice, rows),
+            )
+
+            "more" -> JsonPrimitive(rows.hasMore)
 
             else -> null
         }

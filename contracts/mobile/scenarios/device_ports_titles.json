@@ -1,5 +1,5 @@
 {
-  "about": "The title of the ports has the faults first, counts also the ports that are not drawn, and names those whose state is unknown. Errors of the whole hour count. The ports of a device that is offline have past words.",
+  "about": "The title of the ports says how many are up. It counts also the ports that are not drawn, and those whose state is unknown. The faults are a line of their own, and errors of the whole hour count. The title does not say what that line says. A few ports are rows, first those that are up. The page of all ports opens on Down when none is up. The ports of a device that is offline have past words.",
   "after": "observe_menu.json",
   "steps": [
     {
@@ -337,6 +337,54 @@
             "pagination": {"next_cursor": null}
           }
         },
+        "POST /api/query in:devices uid:\"sr:00000000-0000-4000-8000-000000000312\" include_deleted:true include_inactive:true include_retired:true": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-000000000312", "name": "host312", "hostname": "host312.example.com", "ip": "192.0.2.62", "device_type": "Switch", "availability_state": "available", "availability_changed_at": "2026-04-29T12:00:00Z", "is_active": true, "tags": {"site": "SITE01"}}
+            ],
+            "schema": {
+              "columns": [
+                "uid",
+                "name",
+                "hostname",
+                "ip",
+                "device_type",
+                "availability_state",
+                "availability_changed_at",
+                "is_active",
+                "tags"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:interfaces device_id:\"sr:00000000-0000-4000-8000-000000000312\" latest:true sort:if_index:asc limit:200": {
+          "json": {
+            "results": [
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000312", "interface_uid": "ifindex:1", "if_index": 1, "if_name": "eth1", "if_alias": "ap-03", "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 2, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000312", "interface_uid": "ifindex:2", "if_index": 2, "if_name": "vlan2", "if_alias": null, "interface_kind": "virtual", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000312", "interface_uid": "ifindex:3", "if_index": 3, "if_name": "vlan3", "if_alias": null, "interface_kind": "virtual", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000312", "interface_uid": "ifindex:4", "if_index": 4, "if_name": "vlan4", "if_alias": null, "interface_kind": "virtual", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000312", "interface_uid": "ifindex:5", "if_index": 5, "if_name": "vlan5", "if_alias": null, "interface_kind": "virtual", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false}
+            ],
+            "schema": {
+              "columns": [
+                "timestamp",
+                "device_id",
+                "interface_uid",
+                "if_index",
+                "if_name",
+                "if_alias",
+                "interface_kind",
+                "speed_bps",
+                "if_admin_status",
+                "if_oper_status",
+                "favorited"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
         "POST /api/query in:devices uid:\"sr:00000000-0000-4000-8000-000000000307\" include_deleted:true include_inactive:true include_retired:true": {
           "json": {
             "results": [
@@ -573,39 +621,61 @@
     {"do": "open_link", "type": "device", "id": "sr:00000000-0000-4000-8000-000000000301", "title": "host301"},
     {
       "expect": {
-        "ports": {"title": "eth51 is down, eth2 has errors", "drawn": 48, "state": null},
-        "faults": ["eth51", "eth2"]
+        "ports": {"title": "50 of 52 ports are up", "drawn": 48, "state": null},
+        "port_rows": [], "faults": "eth51 is down, eth2 has errors"
       }
     },
     {"do": "open_link", "type": "device", "id": "sr:00000000-0000-4000-8000-000000000302", "title": "host302"},
-    {"expect": {"ports": {"title": "eth0 is up", "drawn": 1, "state": null}, "faults": []}},
+    {"expect": {"ports": {"title": "eth0 is up", "drawn": 1, "state": null}, "port_rows": ["eth0"], "faults": null}},
     {"do": "open_link", "type": "device", "id": "sr:00000000-0000-4000-8000-000000000303", "title": "host303"},
-    {"expect": {"ports": {"title": "eth0 has no link", "drawn": 1, "state": null}, "faults": []}},
+    {"expect": {"ports": {"title": "eth0 has no link", "drawn": 1, "state": null}, "port_rows": ["eth0"], "faults": null}},
     {"do": "open_link", "type": "device", "id": "sr:00000000-0000-4000-8000-000000000304", "title": "host304"},
-    {"expect": {"ports": {"title": "eth0 is switched off", "drawn": 1, "state": null}, "faults": []}},
+    {"expect": {"ports": {"title": "eth0 is switched off", "drawn": 1, "state": null}, "port_rows": ["eth0"], "faults": null}},
     {"do": "open_link", "type": "device", "id": "sr:00000000-0000-4000-8000-000000000305", "title": "host305"},
-    {"expect": {"ports": {"title": "The state of eth0 is unknown", "drawn": 1, "state": null}, "faults": []}},
+    {"expect": {"ports": {"title": "The state of eth0 is unknown", "drawn": 1, "state": null}, "port_rows": ["eth0"], "faults": null}},
     {"do": "open_link", "type": "device", "id": "sr:00000000-0000-4000-8000-000000000306", "title": "host306"},
     {
       "expect": {
         "ports": {"title": "4 of 6 ports are up, 1 unknown", "drawn": 6, "state": null},
-        "faults": []
+        "port_rows": [], "faults": null
       }
     },
     {"do": "open_link", "type": "device", "id": "sr:00000000-0000-4000-8000-000000000307", "title": "host307"},
     {
       "expect": {
         "ports": {"title": "The state of 4 ports is unknown", "drawn": 4, "state": null},
-        "faults": []
+        "port_rows": [], "faults": null
       }
     },
+    {"do": "open_ports"},
+    {
+      "expect": {
+        "segments": ["Up 0", "Down 4", "All 4"],
+        "segment": "Down 4",
+        "groups": [
+          {
+            "title": "Unknown",
+            "rows": [
+              {"name": "eth1", "detail": null, "value": null, "below": null},
+              {"name": "eth2", "detail": null, "value": null, "below": null},
+              {"name": "eth3", "detail": null, "value": null, "below": null},
+              {"name": "eth4", "detail": null, "value": null, "below": null}
+            ]
+          }
+        ]
+      }
+    },
+    {"do": "open_segment", "segment": "Up"},
+    {"expect": {"segment": "Up 0", "groups": [], "message": "No port is up."}},
     {"do": "open_link", "type": "device", "id": "sr:00000000-0000-4000-8000-000000000308", "title": "host308"},
-    {"expect": {"ports": {"title": "4 of 5 ports are up", "drawn": 0, "state": null}, "faults": []}},
+    {"expect": {"ports": {"title": "4 of 5 ports are up", "drawn": 0, "state": null}, "port_rows": [], "faults": null}},
     {"do": "open_link", "type": "device", "id": "sr:00000000-0000-4000-8000-000000000309", "title": "host309"},
-    {"expect": {"ports": {"title": "eth1 was down", "drawn": 3, "state": "As of 11:42"}, "faults": ["eth1"]}},
+    {"expect": {"ports": {"title": "2 of 3 ports were up", "drawn": 3, "state": "As of 11:42"}, "port_rows": ["eth2", "eth3", "eth1"], "faults": null}},
     {"do": "open_link", "type": "device", "id": "sr:00000000-0000-4000-8000-000000000310", "title": "host310"},
-    {"expect": {"ports": {"title": "2 of 3 ports were up", "drawn": 3, "state": "As of 11:42"}, "faults": []}},
+    {"expect": {"ports": {"title": "2 of 3 ports were up", "drawn": 3, "state": "As of 11:42"}, "port_rows": ["eth1", "eth3", "eth2"], "faults": null}},
     {"do": "open_link", "type": "device", "id": "sr:00000000-0000-4000-8000-000000000311", "title": "host311"},
-    {"expect": {"ports": {"title": "eth0 was up", "drawn": 1, "state": "As of 11:42"}, "faults": []}}
+    {"expect": {"ports": {"title": "eth0 was up", "drawn": 1, "state": "As of 11:42"}, "port_rows": ["eth0"], "faults": null}},
+    {"do": "open_link", "type": "device", "id": "sr:00000000-0000-4000-8000-000000000312", "title": "host312"},
+    {"expect": {"ports": {"title": "4 of 5 ports are up", "drawn": 1, "state": null}, "port_rows": [], "faults": "eth1 is down"}}
   ]
 }

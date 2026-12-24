@@ -43,7 +43,8 @@ private func checkDevices(_ rows: [SRQLRow]) {
         for (before, after) in zip(uptime.spans, uptime.spans.dropFirst()) { precondition(before.to == after.from) }
     }
     if let ports = DevicePorts(rows, received: rows, sent: rows, errors: rows, isOffline: false, context) {
-        _ = ports.title
+        _ = (ports.title, ports.faults, ports.onPage)
+        precondition(ports.groups(.all).flatMap(\.ports).count == ports.ports.count)
         for load in ports.ports.compactMap(\.load) { precondition((0...1).contains(load)) }
     }
     for measure in DeviceMeasure.all {

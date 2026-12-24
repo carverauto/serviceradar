@@ -1,5 +1,5 @@
 {
-  "about": "A switch with 48 ports. Its page says what is wrong with them, and the list has the faults first and then the load. A port that nobody named is not called down.",
+  "about": "A switch with 48 ports. Its page has the ones that carry most before what is wrong, which is one line. The page of all ports opens on those that are up, in the order of their numbers. A port that nobody named is not called down.",
   "after": "observe_menu.json",
   "steps": [
     {
@@ -446,11 +446,12 @@
       "expect": {
         "title": "core-sw-02.example.com",
         "sentence": "Online for 44 days",
-        "ports": {"title": "2 ports are down, 2 have errors", "drawn": 48, "state": null},
+        "ports": {"title": "34 of 48 ports are up", "drawn": 48, "state": null},
         "sections": {"Availability": "shown", "Ports": "shown", "Measures": "shown"},
-        "faults": ["ge-0/0/7", "ge-0/0/12", "ge-0/0/3", "ge-0/0/18"],
+        "port_rows": ["ge-0/0/1", "ae0", "ge-0/0/2"],
+        "faults": "2 ports are down, 2 have errors",
         "ports_note": null,
-        "parts": ["Availability", "Ports", "Measures", "Busiest ports", "Related", "Facts"],
+        "parts": ["Availability", "Ports", "Measures", "Related", "Facts"],
         "sent": [
           {"request": "POST /api/query", "text": "in:devices uid:\"sr:00000000-0000-4000-8000-900000000003\" include_deleted:true include_inactive:true include_retired:true"},
           {"request": "POST /api/query", "text": "in:device_availability_history device_uid:\"sr:00000000-0000-4000-8000-900000000003\" time:last_7d sort:changed_at:desc limit:100"},
@@ -469,59 +470,68 @@
     {
       "expect": {
         "title": "Ports of core-sw-02",
-        "state": "Load now",
+        "state": "2 ports are down, 2 have errors. Load now",
+        "segments": ["Up 36", "Down 14", "All 50"],
+        "segment": "Up 36",
+        "groups": [
+          {
+            "title": null,
+            "rows": [
+              {"name": "ge-0/0/1", "detail": "Uplink", "value": "60%", "below": "603.3 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/2", "detail": "To dist-sw-02", "value": "27%", "below": "273.7 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/3", "detail": null, "value": "11%", "below": "108 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/4", "detail": null, "value": "under 1%", "below": "4 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/6", "detail": null, "value": "under 1%", "below": "6.7 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/8", "detail": null, "value": "under 1%", "below": "3.6 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/9", "detail": null, "value": "under 1%", "below": "1.8 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/11", "detail": null, "value": "under 1%", "below": "4.4 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/13", "detail": null, "value": "under 1%", "below": "6.3 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/14", "detail": null, "value": "under 1%", "below": "3.7 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/16", "detail": null, "value": "under 1%", "below": "1.9 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/17", "detail": null, "value": "under 1%", "below": "4.2 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/18", "detail": null, "value": "under 1%", "below": "4.5 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/19", "detail": null, "value": "under 1%", "below": "5.4 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/21", "detail": null, "value": "0%", "below": "0 bit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/22", "detail": null, "value": "under 1%", "below": "1.8 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/23", "detail": null, "value": "under 1%", "below": "4.1 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/24", "detail": null, "value": "under 1%", "below": "3.4 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/26", "detail": null, "value": "under 1%", "below": "4.9 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/27", "detail": null, "value": "under 1%", "below": "5.3 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/28", "detail": null, "value": "under 1%", "below": "1.8 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/29", "detail": null, "value": "under 1%", "below": "4 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/31", "detail": null, "value": "under 1%", "below": "3.3 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/32", "detail": null, "value": "under 1%", "below": "4.1 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/33", "detail": null, "value": "under 1%", "below": "4.6 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/34", "detail": null, "value": "under 1%", "below": "5.3 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/36", "detail": null, "value": "under 1%", "below": "1.1 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/37", "detail": null, "value": "under 1%", "below": "2.2 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/38", "detail": null, "value": "under 1%", "below": "4.2 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/39", "detail": null, "value": "under 1%", "below": "3.8 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/41", "detail": null, "value": "under 1%", "below": "5.6 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/42", "detail": null, "value": "0%", "below": "0 bit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/43", "detail": null, "value": "under 1%", "below": "2.2 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/44", "detail": null, "value": "under 1%", "below": "4.3 Mbit/s of 1 Gbit/s"},
+              {"name": "ae0", "detail": null, "value": "44%", "below": "888.8 Mbit/s of 2 Gbit/s"},
+              {"name": "vlan10", "detail": null, "value": "0 bit/s", "below": null}
+            ]
+          }
+        ],
+        "note": null,
+        "message": null,
+        "more": false,
+        "sent": []
+      }
+    },
+    {"do": "open_segment", "segment": "Down"},
+    {
+      "expect": {
+        "segment": "Down 14",
         "groups": [
           {
             "title": "Down",
             "rows": [
               {"name": "ge-0/0/7", "detail": "Link to wan-1", "value": null, "below": null},
               {"name": "ge-0/0/12", "detail": "ap-03", "value": null, "below": null}
-            ]
-          },
-          {
-            "title": "Errors in the last hour",
-            "rows": [
-              {"name": "ge-0/0/3", "detail": null, "value": "11%", "below": "108 Mbit/s of 1 Gbit/s"},
-              {"name": "ge-0/0/18", "detail": null, "value": "under 1%", "below": "4.5 Mbit/s of 1 Gbit/s"}
-            ]
-          },
-          {
-            "title": "Up",
-            "rows": [
-              {"name": "ge-0/0/1", "detail": "Uplink", "value": "60%", "below": "603.3 Mbit/s of 1 Gbit/s"},
-              {"name": "ae0", "detail": null, "value": "44%", "below": "888.8 Mbit/s of 2 Gbit/s"},
-              {"name": "ge-0/0/2", "detail": "To dist-sw-02", "value": "27%", "below": "273.7 Mbit/s of 1 Gbit/s"},
-              {"name": "ge-0/0/6", "detail": null, "value": "under 1%", "below": "6.7 Mbit/s of 1 Gbit/s"},
-              {"name": "ge-0/0/13", "detail": null, "value": "under 1%", "below": "6.3 Mbit/s of 1 Gbit/s"},
-              {"name": "ge-0/0/41", "detail": null, "value": "under 1%", "below": "5.6 Mbit/s of 1 Gbit/s"},
-              {"name": "ge-0/0/19", "detail": null, "value": "under 1%", "below": "5.4 Mbit/s of 1 Gbit/s"},
-              {"name": "ge-0/0/27", "detail": null, "value": "under 1%", "below": "5.3 Mbit/s of 1 Gbit/s"},
-              {"name": "ge-0/0/34", "detail": null, "value": "under 1%", "below": "5.3 Mbit/s of 1 Gbit/s"},
-              {"name": "ge-0/0/26", "detail": null, "value": "under 1%", "below": "4.9 Mbit/s of 1 Gbit/s"},
-              {"name": "ge-0/0/33", "detail": null, "value": "under 1%", "below": "4.6 Mbit/s of 1 Gbit/s"},
-              {"name": "ge-0/0/11", "detail": null, "value": "under 1%", "below": "4.4 Mbit/s of 1 Gbit/s"},
-              {"name": "ge-0/0/44", "detail": null, "value": "under 1%", "below": "4.3 Mbit/s of 1 Gbit/s"},
-              {"name": "ge-0/0/17", "detail": null, "value": "under 1%", "below": "4.2 Mbit/s of 1 Gbit/s"},
-              {"name": "ge-0/0/38", "detail": null, "value": "under 1%", "below": "4.2 Mbit/s of 1 Gbit/s"},
-              {"name": "ge-0/0/23", "detail": null, "value": "under 1%", "below": "4.1 Mbit/s of 1 Gbit/s"},
-              {"name": "ge-0/0/32", "detail": null, "value": "under 1%", "below": "4.1 Mbit/s of 1 Gbit/s"},
-              {"name": "ge-0/0/4", "detail": null, "value": "under 1%", "below": "4 Mbit/s of 1 Gbit/s"},
-              {"name": "ge-0/0/29", "detail": null, "value": "under 1%", "below": "4 Mbit/s of 1 Gbit/s"},
-              {"name": "ge-0/0/39", "detail": null, "value": "under 1%", "below": "3.8 Mbit/s of 1 Gbit/s"},
-              {"name": "ge-0/0/14", "detail": null, "value": "under 1%", "below": "3.7 Mbit/s of 1 Gbit/s"},
-              {"name": "ge-0/0/8", "detail": null, "value": "under 1%", "below": "3.6 Mbit/s of 1 Gbit/s"},
-              {"name": "ge-0/0/24", "detail": null, "value": "under 1%", "below": "3.4 Mbit/s of 1 Gbit/s"},
-              {"name": "ge-0/0/31", "detail": null, "value": "under 1%", "below": "3.3 Mbit/s of 1 Gbit/s"},
-              {"name": "ge-0/0/37", "detail": null, "value": "under 1%", "below": "2.2 Mbit/s of 1 Gbit/s"},
-              {"name": "ge-0/0/43", "detail": null, "value": "under 1%", "below": "2.2 Mbit/s of 1 Gbit/s"},
-              {"name": "ge-0/0/16", "detail": null, "value": "under 1%", "below": "1.9 Mbit/s of 1 Gbit/s"},
-              {"name": "ge-0/0/22", "detail": null, "value": "under 1%", "below": "1.8 Mbit/s of 1 Gbit/s"},
-              {"name": "ge-0/0/28", "detail": null, "value": "under 1%", "below": "1.8 Mbit/s of 1 Gbit/s"},
-              {"name": "ge-0/0/9", "detail": null, "value": "under 1%", "below": "1.8 Mbit/s of 1 Gbit/s"},
-              {"name": "ge-0/0/36", "detail": null, "value": "under 1%", "below": "1.1 Mbit/s of 1 Gbit/s"},
-              {"name": "ge-0/0/21", "detail": null, "value": "0%", "below": "0 bit/s of 1 Gbit/s"},
-              {"name": "ge-0/0/42", "detail": null, "value": "0%", "below": "0 bit/s of 1 Gbit/s"},
-              {"name": "vlan10", "detail": null, "value": "0 bit/s", "below": null}
             ]
           },
           {
@@ -546,9 +556,94 @@
               {"name": "ge-0/0/48", "detail": null, "value": null, "below": null}
             ]
           }
+        ]
+      }
+    },
+    {"do": "open_segment", "segment": "All"},
+    {
+      "expect": {
+        "segment": "All 50",
+        "groups": [
+          {
+            "title": null,
+            "rows": [
+              {"name": "ge-0/0/1", "detail": "Up, Uplink", "value": "60%", "below": "603.3 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/2", "detail": "Up, To dist-sw-02", "value": "27%", "below": "273.7 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/3", "detail": "Up, errors in the last hour", "value": "11%", "below": "108 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/4", "detail": "Up", "value": "under 1%", "below": "4 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/5", "detail": "No link", "value": null, "below": null},
+              {"name": "ge-0/0/6", "detail": "Up", "value": "under 1%", "below": "6.7 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/7", "detail": "Down, Link to wan-1", "value": null, "below": null},
+              {"name": "ge-0/0/8", "detail": "Up", "value": "under 1%", "below": "3.6 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/9", "detail": "Up", "value": "under 1%", "below": "1.8 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/10", "detail": "No link", "value": null, "below": null},
+              {"name": "ge-0/0/11", "detail": "Up", "value": "under 1%", "below": "4.4 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/12", "detail": "Down, ap-03", "value": null, "below": null},
+              {"name": "ge-0/0/13", "detail": "Up", "value": "under 1%", "below": "6.3 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/14", "detail": "Up", "value": "under 1%", "below": "3.7 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/15", "detail": "No link", "value": null, "below": null},
+              {"name": "ge-0/0/16", "detail": "Up", "value": "under 1%", "below": "1.9 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/17", "detail": "Up", "value": "under 1%", "below": "4.2 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/18", "detail": "Up, errors in the last hour", "value": "under 1%", "below": "4.5 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/19", "detail": "Up", "value": "under 1%", "below": "5.4 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/20", "detail": "No link", "value": null, "below": null},
+              {"name": "ge-0/0/21", "detail": "Up", "value": "0%", "below": "0 bit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/22", "detail": "Up", "value": "under 1%", "below": "1.8 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/23", "detail": "Up", "value": "under 1%", "below": "4.1 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/24", "detail": "Up", "value": "under 1%", "below": "3.4 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/25", "detail": "No link", "value": null, "below": null},
+              {"name": "ge-0/0/26", "detail": "Up", "value": "under 1%", "below": "4.9 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/27", "detail": "Up", "value": "under 1%", "below": "5.3 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/28", "detail": "Up", "value": "under 1%", "below": "1.8 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/29", "detail": "Up", "value": "under 1%", "below": "4 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/30", "detail": "No link", "value": null, "below": null},
+              {"name": "ge-0/0/31", "detail": "Up", "value": "under 1%", "below": "3.3 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/32", "detail": "Up", "value": "under 1%", "below": "4.1 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/33", "detail": "Up", "value": "under 1%", "below": "4.6 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/34", "detail": "Up", "value": "under 1%", "below": "5.3 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/35", "detail": "No link", "value": null, "below": null},
+              {"name": "ge-0/0/36", "detail": "Up", "value": "under 1%", "below": "1.1 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/37", "detail": "Up", "value": "under 1%", "below": "2.2 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/38", "detail": "Up", "value": "under 1%", "below": "4.2 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/39", "detail": "Up", "value": "under 1%", "below": "3.8 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/40", "detail": "No link", "value": null, "below": null},
+              {"name": "ge-0/0/41", "detail": "Up", "value": "under 1%", "below": "5.6 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/42", "detail": "Up", "value": "0%", "below": "0 bit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/43", "detail": "Up", "value": "under 1%", "below": "2.2 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/44", "detail": "Up", "value": "under 1%", "below": "4.3 Mbit/s of 1 Gbit/s"},
+              {"name": "ge-0/0/45", "detail": "Switched off", "value": null, "below": null},
+              {"name": "ge-0/0/46", "detail": "Switched off", "value": null, "below": null},
+              {"name": "ge-0/0/47", "detail": "Switched off", "value": null, "below": null},
+              {"name": "ge-0/0/48", "detail": "Switched off", "value": null, "below": null},
+              {"name": "ae0", "detail": "Up", "value": "44%", "below": "888.8 Mbit/s of 2 Gbit/s"},
+              {"name": "vlan10", "detail": "Up", "value": "0 bit/s", "below": null}
+            ]
+          }
         ],
-        "more": false,
         "sent": []
+      }
+    },
+    {"do": "go_back"},
+    {"do": "open_faults"},
+    {"expect": {"title": "Ports of core-sw-02", "segment": "Down 14"}},
+    {"do": "go_back"},
+    {
+      "answers": {
+        "POST /api/query in:timeseries_metrics device_id:\"sr:00000000-0000-4000-8000-900000000003\" if_index:1 metric_name:(\"ifHCInOctets\",\"ifHCOutOctets\",\"ifInOctets\",\"ifOutOctets\",\"network.bytes_recv\",\"network.bytes_sent\") time:last_24h bucket:15m agg:rate series:metric_name sort:timestamp:desc": {
+          "json": {
+            "results": [{"timestamp": "2026-06-12T12:00:00Z", "series": "ifHCInOctets", "value": 75000000}],
+            "schema": {"columns": ["timestamp", "series", "value"]},
+            "pagination": {"next_cursor": null}
+          }
+        }
+      }
+    },
+    {"do": "open_port", "port": "ge-0/0/1"},
+    {
+      "expect": {
+        "title": "ge-0/0/1",
+        "alias": "Uplink",
+        "traffic": {"direction": "In", "range": "24 hours", "value": "600 Mbit/s", "moment": "12:00", "message": null, "failure": null}
       }
     }
   ]
