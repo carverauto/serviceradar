@@ -737,11 +737,16 @@ together:
   queries, or alert rules.
 - **Resolution-aware timeline clustering:** On both the vertical timeline rail
   and the horizontal playback scrubber, dense adjacent markers merge into
-  deterministic clusters showing a count badge and highest-severity color
-  instead of silently dropping markers. Clicking a single marker opens the clip
-  modal (with a direct **Inspect event** link to `/events/:event_id` and
-  optional bounding-box overlay when `event_id`/`bbox` is present); clicking a
-  clustered rail badge zooms the timeline into that cluster's time span.
+  deterministic clusters showing a count badge (capped at `99+` on the vertical
+  rail, with exact counts in tooltips) and highest-severity color instead of
+  silently dropping markers. On playback windows longer than `2` minutes, the
+  horizontal scrubber bounds non-motion cluster widths so dense events never
+  chain into a solid bar and buckets dense timed-label metadata markers into
+  compact ticks carrying occurrence counts in tooltips. Clicking a single marker
+  opens the clip modal (with a direct **Inspect event** link to
+  `/events/:event_id` and optional bounding-box overlay when `event_id`/`bbox`
+  is present); clicking a clustered rail badge zooms the timeline into that
+  cluster's time span.
 - **Server-side mode/category filters & pagination:** The **Detections & Clips**
   strip provides a `Smart` / `Basic` / `All` mode toggle and category filter
   chips (`All`, `Person`, `Vehicle`, `Animal`, `Package`, `Custom SDK`,

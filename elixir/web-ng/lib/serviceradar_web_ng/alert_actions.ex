@@ -21,8 +21,11 @@ defmodule ServiceRadarWebNG.AlertActions do
   the LiveView calls it again per event.
 
   `observability.alerts.manage` is catalogued as "Acknowledge and resolve
-  alerts" and is the sole gate. Notifications do not mint a second key for the
-  same authority.
+  alerts" and is the only key that grants these actions. Notifications do not
+  mint a second key for the same authority. Each action first loads the alert
+  through the caller's own read policy, so the caller also needs
+  `observability.alerts.view`; without it the action returns
+  `{:error, :not_found}`.
 
   ## Snooze is not a state
 
@@ -76,7 +79,7 @@ defmodule ServiceRadarWebNG.AlertActions do
 
   @actionable_statuses [:pending, :escalated]
 
-  @doc "The single RBAC key gating every control in this module."
+  @doc "RBAC key that grants every mutating action in this module."
   def permission, do: @permission
 
   @doc "RBAC key required to read the delivery history of an alert."
