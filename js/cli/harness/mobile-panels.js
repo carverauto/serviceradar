@@ -1,7 +1,7 @@
 // Simple renderers for the panels of a mobile view that are not maps. They show
 // the author which rows and fields a panel uses; the phone draws them better.
 
-import {readableName, readableValue, toNumber} from "./mobile-data.js"
+import {fieldValue, readableName, readableValue, toNumber} from "./mobile-data.js"
 
 export const MAX_ROWS = 50
 const STATUS_FIELDS = ["status", "state", "health", "result", "severity", "severity_label"]
@@ -27,14 +27,14 @@ export function panelContent(panel, rows) {
       return {
         kind: "bars",
         items: rows.slice(0, MAX_ROWS).map((row) => ({
-          label: readableValue(row[labelField]),
-          value: toNumber(row[valueField]) ?? 0,
-          text: withUnit(row[valueField]),
+          label: readableValue(fieldValue(row, labelField)),
+          value: toNumber(fieldValue(row, valueField)) ?? 0,
+          text: withUnit(fieldValue(row, valueField)),
         })),
       }
     case "line":
     case "area": {
-      const points = rows.map((row) => toNumber(row[valueField])).filter((value) => value !== null)
+      const points = rows.map((row) => toNumber(fieldValue(row, valueField))).filter((value) => value !== null)
       return points.length > 0 ? {kind: "line", unit, points} : {kind: "empty"}
     }
     case "status_list": {
@@ -42,7 +42,7 @@ export function panelContent(panel, rows) {
       const label = binding.label_field || names.find((name) => name !== status)
       return {
         kind: "list",
-        items: rows.slice(0, MAX_ROWS).map((row) => ({label: readableValue(row[label]), text: readableValue(row[status])})),
+        items: rows.slice(0, MAX_ROWS).map((row) => ({label: readableValue(fieldValue(row, label)), text: readableValue(fieldValue(row, status))})),
       }
     }
     default: {
@@ -51,7 +51,7 @@ export function panelContent(panel, rows) {
       return {
         kind: "table",
         columns: columns.map((column) => column.label || readableName(column.field)),
-        rows: rows.slice(0, MAX_ROWS).map((row) => columns.map((column) => readableValue(row[column.field]))),
+        rows: rows.slice(0, MAX_ROWS).map((row) => columns.map((column) => readableValue(fieldValue(row, column.field)))),
       }
     }
   }
@@ -60,7 +60,7 @@ export function panelContent(panel, rows) {
 function aggregate(panel, rows, field) {
   const how = panel.data_binding?.aggregate || (panel.visual_type === "count" ? "count" : "sum")
   if (how === "count") return rows.length
-  const values = rows.map((row) => toNumber(row[field])).filter((value) => value !== null)
+  const values = rows.map((row) => toNumber(fieldValue(row, field))).filter((value) => value !== null)
   if (values.length === 0) return null
   const sum = values.reduce((total, value) => total + value, 0)
   switch (how) {

@@ -173,3 +173,29 @@ test("an empty cell matches no filter value, and a sample row that is not an obj
   assert.deepEqual(filtered({uid: "null"}), [])
   assert.deepEqual(filtered({region: "west"}).map((row) => row.name), ["SITE03", "SITE04"])
 })
+
+test("dotted fields reach into nested rows, and a literal key with a dot wins", () => {
+  const nested = [
+    {name: "SITE11", metadata: {site: "north", longitude: 20, latitude: 45, status: "up", aps: 4}},
+    {name: "SITE12", metadata: {site: "south", longitude: 21, latitude: 46, status: "down", aps: 9}},
+    {name: "SITE13", metadata: {site: "north"}},
+    {name: "SITE14", "metadata.site": "north", metadata: {site: "south", longitude: 22, latitude: 47}},
+  ]
+  const layer = {
+    ...POINTS,
+    position: ["metadata.longitude", "metadata.latitude"],
+    fill_color_field: "metadata.status",
+    radius_field: "metadata.aps",
+    radius_sqrt: false,
+    sheet: {title_field: "name", fields: ["metadata.site"]},
+  }
+  const prepared = prepareMap({layers: [{...layer, where: {"metadata.site": "north"}}]}, context({frames: [{id: "sites", results: nested}]}))
+  assert.deepEqual(names(prepared), ["SITE11", "SITE14"])
+  assert.doesNotMatch(prepared[0].notes.join(), /no "metadata.site"/)
+  assert.match(prepared[0].notes.join(), /1 rows are left out/)
+  assert.deepEqual(prepared[0].items[0].position, [20, 45])
+  assert.deepEqual(colourOf(layer, "fill_color", "light")(nested[0]), [0x0a, 0x70, 0x43])
+  assert.equal(pointRadius(layer, nested[1]), 9)
+  assert.deepEqual(sheetFor(layer, prepared[0].items[1]).fields, [{label: "Metadata site", text: "north"}])
+  assert.equal(panelContent({visual_type: "stat", data_binding: {value_field: "metadata.aps"}}, nested).text, "13")
+})

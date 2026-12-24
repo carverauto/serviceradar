@@ -9,6 +9,29 @@ export function toNumber(value) {
   return Number.isFinite(number) ? number : null
 }
 
+const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value)
+
+/** The value of `field` in a row: its own key first, else the dotted path through nested objects. */
+export function fieldValue(row, field) {
+  return lookup(row, field).value
+}
+
+/** Whether a row has `field`, as its own key or as a dotted path through nested objects. */
+export function hasField(row, field) {
+  return lookup(row, field).found
+}
+
+function lookup(row, field) {
+  if (!isObject(row)) return {found: false, value: undefined}
+  if (Object.hasOwn(row, field)) return {found: true, value: row[field]}
+  let value = row
+  for (const key of String(field).split(".")) {
+    if (!isObject(value) || !Object.hasOwn(value, key)) return {found: false, value: undefined}
+    value = value[key]
+  }
+  return {found: true, value}
+}
+
 /** "ap_count" -> "Ap count" */
 export function readableName(field) {
   const words = String(field ?? "").replace(/[_.]+/g, " ").trim()
@@ -52,11 +75,14 @@ export function sampleRows(source, {frames, variables, manifest}) {
     const wanted = isVariable ? variables[value.slice(1)] ?? "" : value
     if (isVariable && wanted === "") continue
     // A query can filter by a field it does not return.
-    if (rows.length > 0 && !rows.some((row) => field in row)) {
+    if (rows.length > 0 && !rows.some((row) => hasField(row, field))) {
       notes.push(`The sample rows have no "${field}", so they are not filtered by it.`)
       continue
     }
-    rows = rows.filter((row) => row[field] !== null && row[field] !== undefined && String(row[field]) === String(wanted))
+    rows = rows.filter((row) => {
+      const found = fieldValue(row, field)
+      return found !== null && found !== undefined && String(found) === String(wanted)
+    })
   }
 
   const limit = manifest?.data_frames?.find((frame) => frame.id === source.frame)?.limit

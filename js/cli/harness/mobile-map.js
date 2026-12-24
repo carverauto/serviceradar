@@ -2,7 +2,7 @@
 // rules the phone apps follow. No deck.gl import here: the page creates the
 // layers, so this module can be tested without a browser.
 
-import {readableName, readableValue, sampleRows, toNumber} from "./mobile-data.js"
+import {fieldValue, readableName, readableValue, sampleRows, toNumber} from "./mobile-data.js"
 
 // The named colours and surfaces of the phone apps.
 export const PALETTE = {
@@ -45,7 +45,7 @@ function placeRow(layer, row) {
 }
 
 function readPosition(fields, row) {
-  const [longitude, latitude] = fields.map((field) => toNumber(row[field]))
+  const [longitude, latitude] = fields.map((field) => toNumber(fieldValue(row, field)))
   if (longitude === null || latitude === null) return null
   return Math.abs(longitude) <= 180 && Math.abs(latitude) <= 90 ? [longitude, latitude] : null
 }
@@ -115,7 +115,7 @@ function textLayer({layer, items}, theme) {
       data: items,
       pickable: true,
       getPosition: (item) => item.position,
-      getText: (item) => String(item.row[layer.text_field] ?? ""),
+      getText: (item) => String(fieldValue(item.row, layer.text_field) ?? ""),
       getSize: layer.size ?? 12,
       getColor: (item) => fill(item.row),
       characterSet: "auto",
@@ -153,7 +153,7 @@ function lineLayer({layer, items}, theme) {
 
 export function pointRadius(layer, row) {
   if (!layer.radius_field) return layer.radius ?? 5
-  const value = Math.max(toNumber(row[layer.radius_field]) ?? 0, 0)
+  const value = Math.max(toNumber(fieldValue(row, layer.radius_field)) ?? 0, 0)
   const size = (layer.radius_sqrt === false ? value : Math.sqrt(value)) * (layer.radius_scale ?? 1)
   return Math.min(Math.max(size, layer.radius_min ?? 5), layer.radius_max ?? 24)
 }
@@ -176,7 +176,7 @@ export function colourOf(layer, key, theme, fallback = "brand") {
   const byValue = layer[`${key}_map`]
   const unmapped = layer[`default_${key}`] ?? "unknown"
   return (row) => {
-    const value = String(row[field])
+    const value = String(fieldValue(row, field))
     return colour(Object.hasOwn(byValue, value) ? byValue[value] : unmapped, theme)
   }
 }
@@ -207,7 +207,7 @@ function joinPoints(items, level, {radius_pixels: cell = 50, aggregate_fields: f
   return [...groups.values()].map((members) => {
     if (members.length === 1) return members[0]
     const mean = (axis) => members.reduce((sum, item) => sum + item.position[axis], 0) / members.length
-    const sum = (field) => members.reduce((total, item) => total + (toNumber(item.row[field]) ?? 0), 0)
+    const sum = (field) => members.reduce((total, item) => total + (toNumber(fieldValue(item.row, field)) ?? 0), 0)
     return {
       count: members.length,
       position: [mean(0), mean(1)],
@@ -252,15 +252,15 @@ function fromWorld([x, y]) {
 
 /** What a tap on `item` shows, or null when the layer has nothing to show. */
 export function sheetFor(layer, item) {
-  const fields = (row, names) => names.map((name) => ({label: readableName(name), text: readableValue(row[name])}))
+  const fields = (row, names) => names.map((name) => ({label: readableName(name), text: readableValue(fieldValue(row, name))}))
   if (item.count) {
     return {title: `${item.count} points`, fields: fields(item.sums, Object.keys(item.sums)), link: null}
   }
   if (!layer.sheet) return null
   const {title_field: title, fields: names = [], link} = layer.sheet
-  const target = link && item.row[link.field]
+  const target = link && fieldValue(item.row, link.field)
   return {
-    title: readableValue(item.row[title]),
+    title: readableValue(fieldValue(item.row, title)),
     fields: fields(item.row, names),
     link: target ? {type: link.type, target: String(target)} : null,
   }
