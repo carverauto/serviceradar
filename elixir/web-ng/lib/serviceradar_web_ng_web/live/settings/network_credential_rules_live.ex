@@ -142,6 +142,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
     end
   end
 
+  def handle_event("close_rule_form", _params, socket), do: {:noreply, push_navigate(socket, to: @current_path)}
+
   def handle_event("change_rule", %{"credential_rule" => params} = event, socket) do
     normalized = normalize_rule_form_params(params, socket.assigns.integration_profiles)
 
@@ -841,6 +843,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
       id="network-credential-secret-form-modal"
       class="sr-ui-modal sr-ui-modal-open"
       phx-hook="DialogTopLayer"
+      data-cancel="close_secret_form"
+      data-static-backdrop="true"
     >
       <div class="sr-ui-modal-box sr-ui-modal-box-lg rounded-lg">
         <div class="mb-4 flex items-center justify-between">
@@ -986,6 +990,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
       id="network-credential-rule-preview-modal"
       class="sr-ui-modal sr-ui-modal-open"
       phx-hook="DialogTopLayer"
+      data-cancel="close_preview"
     >
       <div class="sr-ui-modal-box sr-ui-modal-box-xl rounded-lg">
         <div class="mb-4 flex items-center justify-between">
@@ -1221,6 +1226,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
       id="network-credential-rule-form-modal"
       class="sr-ui-modal sr-ui-modal-open"
       phx-hook="DialogTopLayer"
+      data-cancel="close_rule_form"
+      data-static-backdrop="true"
     >
       <div class="sr-ui-modal-box sr-ui-modal-box-xl rounded-lg">
         <div class="mb-4 flex items-center justify-between">
