@@ -7,13 +7,15 @@ RELEASE_COOKIE_FILE="${ADMIN_DIR}/release-cookie"
 SECRET_KEY_BASE_FILE="${ADMIN_DIR}/secret-key-base"
 PLUGIN_STORAGE_SIGNING_SECRET_FILE="${ADMIN_DIR}/plugin-storage-signing-secret"
 WEB_NG_METRICS_TOKEN_FILE="${ADMIN_DIR}/web-ng-metrics-token"
+# A volume of its own: the TURN relay faces the internet and must not see ADMIN_DIR.
+WEBRTC_TURN_DIR="/etc/serviceradar/webrtc-turn"
 ADMIN_EMAIL="${SERVICERADAR_ADMIN_EMAIL:-root@localhost}"
 APP_UID="${SERVICERADAR_UID:-10001}"
 APP_GID="${SERVICERADAR_GID:-10001}"
 
-mkdir -p "${ADMIN_DIR}"
-chown "${APP_UID}:${APP_GID}" "${ADMIN_DIR}"
-chmod 0750 "${ADMIN_DIR}"
+mkdir -p "${ADMIN_DIR}" "${WEBRTC_TURN_DIR}"
+chown "${APP_UID}:${APP_GID}" "${ADMIN_DIR}" "${WEBRTC_TURN_DIR}"
+chmod 0750 "${ADMIN_DIR}" "${WEBRTC_TURN_DIR}"
 
 ensure_secret_file() {
   path="$1"
@@ -51,6 +53,10 @@ ensure_secret_file "${PLUGIN_STORAGE_SIGNING_SECRET_FILE}" \
 ensure_secret_file "${WEB_NG_METRICS_TOKEN_FILE}" \
   "head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'" \
   "web-ng metrics bearer token"
+
+ensure_secret_file "${WEBRTC_TURN_DIR}/shared-secret" \
+  "head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'" \
+  "WebRTC TURN shared secret"
 
 ADMIN_PASSWORD="$(cat "${ADMIN_PASSWORD_FILE}")"
 

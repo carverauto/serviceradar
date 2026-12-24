@@ -301,6 +301,7 @@ services:
       - SERVICERADAR_ADMIN_EMAIL=${SERVICERADAR_ADMIN_EMAIL:-root@localhost}
     volumes:
       - admin-creds:/etc/serviceradar/admin
+      - webrtc-turn-secret:/etc/serviceradar/webrtc-turn
       - ./docker/compose/bootstrap-admin.sh:/bootstrap-admin.sh:ro
     command: sh /bootstrap-admin.sh
     restart: "no"
@@ -552,6 +553,13 @@ services:
       - SERVICERADAR_STARROCKS_CATALOG_ENABLED=${STARROCKS_CATALOG_ENABLED:-false}
       # Frontend root password (the same value the starrocks service sets).
       - SERVICERADAR_STARROCKS_PASSWORD=${STARROCKS_ROOT_PASSWORD:-}
+      # WebRTC through the optional turn-relay service. core-elx sends to the
+      # browser's relay address from these ports, which the relay admits. It needs
+      # no TURN credential. Unset, viewers bind ephemeral ports.
+      - SERVICERADAR_WEBRTC_MEDIA_PORT_RANGE=${TURN_EXTERNAL_HOSTNAME:+20000-20499}
+      - SERVICERADAR_WEBRTC_SINGLE_HOP_TURN_HOST=${TURN_EXTERNAL_HOSTNAME:-}
+      # Relay figures and alerts. Unset, core collects nothing.
+      - SERVICERADAR_WEBRTC_RELAY_STATUS_ADDRESS=${TURN_EXTERNAL_HOSTNAME:+turn-relay:9478}
       # OpenTelemetry
       - OTEL_EXPORTER_OTLP_ENDPOINT=https://log-collector:4317
       - OTEL_EXPORTER_OTLP_TIMEOUT_MS=${OTEL_EXPORTER_OTLP_TIMEOUT_MS:-30000}
@@ -599,6 +607,7 @@ services:
     stop_grace_period: 90s
     networks:
       - serviceradar-net
+      - webrtc-media
     restart: unless-stopped
 
   # Bootstrap NATS operator/account credentials (idempotent).
@@ -986,6 +995,64 @@ services:
   # it waits for a live backend, sizes replication to this single-BE image, and
   # retargets the DDL to STARROCKS_DATABASE.
 
+  # Optional TURN relay, so browsers outside the Docker host can play cameras over
+  # WebRTC. Set TURN_EXTERNAL_HOSTNAME and pass `--profile turn`; see
+  # docs/docs/webrtc-turn-relay.md, Docker Compose.
+  #
+  # Only the client ports are published. The relay shares a network with core-elx
+  # and with nothing else, and relays only to core-elx, on its media ports. It is
+  # reachable from the internet, so it gets no other volume and no credential
+  # besides the TURN secret.
+  #
+  # Linux caps the socket buffers at the host's net.core.rmem_max and
+  # net.core.wmem_max. Raise both to 8388608; Compose cannot set them.
+  turn-relay:
+    image: ghcr.io/carverauto/serviceradar-turn-relay:${APP_TAG:-latest}
+    container_name: serviceradar-turn-relay
+    # Names the relay in its metrics and alerts.
+    hostname: turn-relay
+    profiles:
+      - turn
+    ports:
+      - "3478:3478/udp"
+      - "3478:3478/tcp"
+      - "5349:5349/tcp"
+    environment:
+      - TURN_RELAY_REALM=${TURN_EXTERNAL_HOSTNAME:-}
+      - TURN_RELAY_SHARED_SECRET_FILE=/etc/serviceradar/webrtc-turn/shared-secret
+      - TURN_RELAY_MEDIA_HOST=core-elx
+      - TURN_RELAY_MEDIA_PORT_MIN=20000
+      - TURN_RELAY_MEDIA_PORT_MAX=20499
+      - TURN_RELAY_PORT_MIN=49160
+      - TURN_RELAY_PORT_MAX=50159
+      - TURN_RELAY_RECEIVE_BUFFER_BYTES=${TURN_RECEIVE_BUFFER_BYTES:-8388608}
+      - TURN_RELAY_SEND_BUFFER_BYTES=${TURN_SEND_BUFFER_BYTES:-8388608}
+      # Set both for TURNS on 5349, as paths inside TURN_TLS_DIR's mount below.
+      - TURN_RELAY_TLS_CERT_FILE=${TURN_TLS_CERT_FILE:-}
+      - TURN_RELAY_TLS_KEY_FILE=${TURN_TLS_KEY_FILE:-}
+      - LOG_LEVEL=${TURN_LOG_LEVEL:-info}
+      # Half of mem_limit; the kernel charges socket buffers to the container.
+      - GOMEMLIMIT=512MiB
+    mem_limit: 1g
+    cpus: 2
+    user: "10001:10001"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - webrtc-turn-secret:/etc/serviceradar/webrtc-turn:ro
+      - ${TURN_TLS_DIR:-webrtc-turn-tls}:/etc/serviceradar/webrtc-turn-tls:ro
+    depends_on:
+      config-updater:
+        condition: service_completed_successfully
+      core-elx:
+        condition: service_started
+    networks:
+      - webrtc-media
+    restart: unless-stopped
+
   # Optional network-ingest collectors are disabled in the default compose stack.
   # Enable all with `docker compose --profile network-ingest up -d`, or enable
   # individual collectors with `--profile snmp-traps`, `--profile flows`, or
@@ -1214,6 +1281,13 @@ services:
       - DATASVC_CERT_DIR=/etc/serviceradar/certs
       - DATASVC_CERT_NAME=web
       - DATASVC_SERVER_NAME=datasvc.serviceradar
+      # WebRTC camera viewing through the optional turn-relay service. Setting
+      # TURN_EXTERNAL_HOSTNAME turns it on; web-ng then mints the browser's TURN
+      # credentials from the generated secret.
+      - SERVICERADAR_CAMERA_RELAY_WEBRTC_ENABLED=${TURN_EXTERNAL_HOSTNAME:+true}
+      - SERVICERADAR_WEBRTC_ICE_BACKEND=${TURN_EXTERNAL_HOSTNAME:+static_secret}
+      - SERVICERADAR_WEBRTC_TURN_SHARED_SECRET_FILE=/etc/serviceradar/webrtc-turn/shared-secret
+      - SERVICERADAR_WEBRTC_TURN_URLS_JSON=${TURN_EXTERNAL_HOSTNAME:+["turn:${TURN_EXTERNAL_HOSTNAME}:3478?transport=udp","turn:${TURN_EXTERNAL_HOSTNAME}:3478?transport=tcp"${TURN_TLS_CERT_FILE:+,"turns:${TURN_EXTERNAL_HOSTNAME}:5349?transport=tcp"}]}
       # OpenTelemetry
       - OTEL_EXPORTER_OTLP_ENDPOINT=https://log-collector:4317
       - OTEL_EXPORTER_OTLP_TIMEOUT_MS=${OTEL_EXPORTER_OTLP_TIMEOUT_MS:-30000}
@@ -1225,6 +1299,7 @@ services:
     volumes:
       - cert-data:/etc/serviceradar/certs:ro
       - admin-creds:/etc/serviceradar/admin:ro
+      - webrtc-turn-secret:/etc/serviceradar/webrtc-turn:ro
       - ./docker/compose/ssl_dist.web.conf:/etc/serviceradar/ssl_dist.conf:ro
       - cloak-key:/etc/serviceradar/cloak:ro
       - cnpg-credentials:/etc/serviceradar/cnpg:ro
@@ -1310,6 +1385,9 @@ volumes:
     name: "${SERVICERADAR_VOLUME_PREFIX:-serviceradar}_cloak-key"
   admin-creds:
     name: "${SERVICERADAR_VOLUME_PREFIX:-serviceradar}_admin-creds"
+  webrtc-turn-secret:
+    name: "${SERVICERADAR_VOLUME_PREFIX:-serviceradar}_webrtc-turn-secret"
+  webrtc-turn-tls:
   migrations-data:
     name: "${SERVICERADAR_VOLUME_PREFIX:-serviceradar}_migrations-data"
   plugin-packages:
@@ -1324,4 +1402,7 @@ volumes:
 
 networks:
   serviceradar-net:
+    driver: bridge
+  # core-elx and the turn-relay service, and nothing else.
+  webrtc-media:
     driver: bridge

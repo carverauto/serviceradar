@@ -37,8 +37,8 @@ defmodule ServiceRadar.WebRTC.IceCredentials do
 
   `ServiceRadar.WebRTC.IceCredentials.StaticSecret` implements the TURN
   REST scheme (`username = "<unix_expiry>:<subject>"`,
-  `credential = base64(HMAC-SHA1(secret, username))`) that both coturn
-  `use-auth-secret` and eturnal `secret` verify.
+  `credential = base64(HMAC-SHA1(secret, username))`) that our TURN
+  relay and coturn `use-auth-secret` verify.
   """
 
   @behaviour __MODULE__

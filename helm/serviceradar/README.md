@@ -188,15 +188,16 @@ all pods.
 | `webrtc.networkPolicy.allowedTCPPorts` | Explicit ICE TCP destination ports in `1..65535` | `[]` |
 | `webrtc.iceCredentials.backend` | WebRTC ICE credential backend: `none` (STUN only) or `static_secret` (per-viewer TURN REST credentials). See [WebRTC TURN Relay](../../docs/docs/webrtc-turn-relay.md) | `none` |
 | `webrtc.iceCredentials.ttlSeconds` | Minted TURN credential lifetime, `60..3600` | `600` |
-| `webrtc.iceCredentials.staticSecret.existingSecretName` / `.secretKey` | Operator-created Secret (and key) holding the TURN REST shared secret, mounted into web-ng, core-elx and the TURN server | `""` / `shared-secret` |
+| `webrtc.iceCredentials.staticSecret.existingSecretName` / `.secretKey` | Operator-created Secret (and key) holding the TURN REST shared secret, mounted into web-ng and the TURN relay, and into core-elx when `peerTurnUrls` is set | `""` / `shared-secret` |
 | `webrtc.iceCredentials.turnUrls` / `.peerTurnUrls` | Extra TURN URLs for browsers / for core-elx (servers outside this chart). URLs only. Peer URLs must be `turn:` with transport omitted or `transport=udp` | `[]` |
-| `webrtc.turnServer.enabled` | Deploy the chart-managed TURN relay (eturnal); requires `backend: static_secret` and `externalHostname` | `false` |
-| `webrtc.turnServer.singleHop` | core-elx sends straight to the browser's relay address instead of through its own allocation; needs `mediaPeerCIDRs` and a network plugin that enforces NetworkPolicy. See [WebRTC TURN Relay](../../docs/docs/webrtc-turn-relay.md#single-hop) | `false` |
-| `webrtc.turnServer.mediaPeerCIDRs` | Pod networks core-elx runs in, the only peers a single-hop TURN server relays to | `[]` |
-| `webrtc.media.portRange.min` / `.max` | UDP ports core-elx binds for camera viewers and remote desktop sessions with `singleHop` | `20000` / `20499` |
+| `webrtc.turnServer.enabled` | Deploy the chart-managed TURN relay (image `serviceradar-turn-relay`); requires `backend: static_secret` and `externalHostname` | `false` |
+| `webrtc.media.portRange.min` / `.max` | UDP ports core-elx binds for camera viewers and remote desktop sessions with `turnServer.enabled` | `20000` / `20499` |
 | `webrtc.turnServer.exposure` | `gateway` (routes on `externalPorts`) or `service` (LoadBalancer only; other service types fail rendering). See [WebRTC TURN Relay](../../docs/docs/webrtc-turn-relay.md) | `gateway` |
 | `webrtc.turnServer.tls.enabled` | Serve TURNS on 5349 with a certificate for `externalHostname` | `false` |
-| `webrtc.turnServer.relayPortRange.min` / `.max` | In-cluster relay ports (never published), at most 1000 | `49160` / `50159` |
+| `webrtc.turnServer.relayPortRange.min` / `.max` | In-cluster relay ports (never published), at least three per concurrent viewer, at most 1000 | `49160` / `50159` |
+| `webrtc.turnServer.socketBuffers.receiveBytes` / `.sendBytes` | UDP socket buffers the relay asks for; the node caps them at `net.core.rmem_max` / `net.core.wmem_max`, which the chart does not change | `8388608` |
+| `webrtc.turnServer.dnsCIDRs` | DNS servers outside `kube-system` the relay may query, such as a node-local cache | `[]` |
+| `webrtc.turnServer.affinity` | Kubernetes affinity for the relay pod | `{}` |
 | `cnpg.localDevAccess.enabled` | Render a CNPG primary ingress NetworkPolicy for local developer workstation access | `false` |
 | `cnpg.localDevAccess.policyName` | Name for the local developer CNPG ingress NetworkPolicy | `cnpg-allow-local-dev-postgres` |
 | `cnpg.localDevAccess.allowedCIDRs` | CIDRs allowed to connect directly to the CNPG primary on TCP/5432 | `[]` |
@@ -421,8 +422,7 @@ Explicit overrides, including `image.tags.nats`, still apply. See
 Quote version tags in values files, for example `tag: "3.20"`. YAML parses an
 unquoted `3.20` as `3.2`, which the chart rejects.
 
-Dgraph, GoBGP, and the TURN relay use `dgraph.image`, `gobgp.image`, and
-`webrtc.turnServer.image` respectively. Set the separate image overrides for
+Dgraph and GoBGP use `dgraph.image` and `gobgp.image` respectively. Set the separate image overrides for
 any of these optional workloads you enable:
 
 - Dgraph backup CronJobs use `dgraph.backups.image`.

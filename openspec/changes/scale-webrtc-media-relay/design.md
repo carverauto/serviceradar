@@ -110,6 +110,22 @@ Slice 2, with our server: the relay also checks every destination itself, addres
 port, against the media pods it resolves from a headless Service. The NetworkPolicy
 stays as the second layer. The stock servers check addresses only, not ports.
 
+The policy admits DNS in `kube-system`. Where the cluster resolves names elsewhere, such
+as through a node-local cache, `webrtc.turnServer.dnsCIDRs` names those servers, because a
+relay without DNS never becomes ready. A relay on the host network would share its address
+with media pods there, which it refuses, so rendering `hostNetwork` for the relay or for
+core fails.
+
+**Upgrade.** `singleHop`, `mediaPeerCIDRs`, `deniedPeerCIDRs`, `maxPermissions` and the
+relay's own `image` value are gone. While the relay is enabled, rendering fails if one is
+still set and names it: ignoring `singleHop: false` would hide that the double hop is gone,
+and ignoring `image` would silently leave a private mirror. Installs without the
+chart-managed relay render as before.
+
+The relay already rolls with `maxUnavailable: 0` and `maxSurge: 1` in slice 2, with one
+replica. The new pod is ready only when it finds a media pod, so the old one serves until
+core of the same release runs.
+
 | Threat | Today | After |
 | --- | --- | --- |
 | Viewer credential used to reach a database or the Kubernetes API | server deny list | exact allow list, plus NetworkPolicy |

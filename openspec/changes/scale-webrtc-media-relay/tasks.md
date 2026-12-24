@@ -42,7 +42,7 @@ can still cross the relay twice; slice 2 removes that mode, so slice 3 follows i
       service images; fuzz the parser entry points in CI
 - [ ] 2.7 Move the benchmark into the repository with synthetic load only; run it
       for this image and publish the table in the docs
-- [ ] 2.8 Chart and Compose switch to the image, which refuses its own address as a
+- [x] 2.8 Chart and Compose switch to the image, which refuses its own address as a
       relay destination; remove the old image and its init-time configuration, the
       double hop, the `singleHop` value and peer credentials for the chart-managed server
 - [ ] 2.9 Browser matrix: UDP, TCP and TLS relay in the supported browsers

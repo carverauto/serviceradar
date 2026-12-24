@@ -1,0 +1,196 @@
+suite: TURN relay network policies
+templates:
+  - templates/webrtc-turn-network-policies.yaml
+release:
+  namespace: serviceradar-test
+set:
+  webrtc.iceCredentials.backend: static_secret
+  webrtc.iceCredentials.staticSecret.existingSecretName: turn-shared-secret
+  webrtc.turnServer.enabled: true
+  webrtc.turnServer.externalHostname: turn.example.com
+  webrtc.turnServer.exposure: service
+# That no other policy of the release gives the relay pods egress is checked over
+# the whole chart in webrtc_turn_policies_test.py.
+tests:
+  - it: limits relay egress to the media ports and DNS even without the chart-wide policy
+    set:
+      networkPolicy.enabled: false
+      webrtc.turnServer.dnsCIDRs: ["192.0.2.53/32"]
+    asserts:
+      # A lone ingress policy on core-elx would close its other ports.
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: spec
+          value:
+            podSelector:
+              matchLabels:
+                app: serviceradar-turn
+            policyTypes: [Egress]
+            egress:
+              - to:
+                  - podSelector:
+                      matchLabels:
+                        serviceradar.io/webrtc-media: "true"
+                ports:
+                  - {protocol: UDP, port: 20000, endPort: 20499}
+              - to:
+                  - namespaceSelector:
+                      matchLabels:
+                        kubernetes.io/metadata.name: kube-system
+                  - ipBlock:
+                      cidr: 192.0.2.53/32
+                ports:
+                  - {protocol: UDP, port: 53}
+                  - {protocol: TCP, port: 53}
+
+  - it: denies the rest in the Calico variant too
+    set:
+      networkPolicy.enabled: true
+      networkPolicy.calicoLogDenied.enabled: true
+      networkPolicy.calicoLogDenied.order: 1000
+      webrtc.turnServer.dnsCIDRs: ["192.0.2.53/32"]
+    documentSelector:
+      path: metadata.name
+      value: serviceradar-turn-media-egress-calico
+    asserts:
+      - equal:
+          path: spec
+          value:
+            order: 999
+            selector: "app == 'serviceradar-turn'"
+            types: [Egress]
+            egress:
+              - action: Allow
+                protocol: UDP
+                destination:
+                  selector: "serviceradar.io/webrtc-media == 'true'"
+                  ports: ["20000:20499"]
+              - action: Allow
+                protocol: UDP
+                destination: &clusterDNS
+                  namespaceSelector: "kubernetes.io/metadata.name == 'kube-system'"
+                  ports: [53]
+              - action: Allow
+                protocol: UDP
+                destination: &extraDNS
+                  nets: ["192.0.2.53/32"]
+                  ports: [53]
+              - action: Allow
+                protocol: TCP
+                destination: *clusterDNS
+              - action: Allow
+                protocol: TCP
+                destination: *extraDNS
+              - action: Log
+              - action: Deny
+
+  - it: admits clients to the client ports, and core-elx alone to the relay and status ports
+    set:
+      networkPolicy.enabled: true
+      webrtc.turnServer.tls.enabled: true
+      webrtc.turnServer.service.allowedCIDRs: ["203.0.113.0/24"]
+      webrtc.turnServer.relayPortRange.min: 50000
+      webrtc.turnServer.relayPortRange.max: 50099
+    documentSelector:
+      path: metadata.name
+      value: serviceradar-turn-ingress
+    asserts:
+      - equal:
+          path: spec.ingress
+          value:
+            - from:
+                - ipBlock:
+                    cidr: 203.0.113.0/24
+              ports:
+                - {protocol: UDP, port: 3478}
+                - {protocol: TCP, port: 3478}
+                - {protocol: TCP, port: 5349}
+            - from:
+                - podSelector:
+                    matchLabels:
+                      serviceradar.io/webrtc-media: "true"
+              ports:
+                - {protocol: UDP, port: 50000, endPort: 50099}
+                - {protocol: TCP, port: 9478}
+
+  - it: admits the gateway's namespace when the relay is behind a gateway
+    set:
+      networkPolicy.enabled: true
+      webrtc.turnServer.exposure: gateway
+      webrtc.turnServer.gateway.envoyGatewayNamespace: edge-gateway
+    documentSelector:
+      path: metadata.name
+      value: serviceradar-turn-ingress
+    asserts:
+      - equal:
+          path: spec.ingress[0].from
+          value:
+            - namespaceSelector:
+                matchLabels:
+                  kubernetes.io/metadata.name: edge-gateway
+
+  - it: opens the media and status paths between the relay and core-elx under the chart-wide policy
+    set:
+      networkPolicy.enabled: true
+      networkPolicy.calicoLogDenied.enabled: true
+      networkPolicy.calicoLogDenied.order: 1000
+    asserts:
+      - equal:
+          path: spec
+          value:
+            podSelector: &mediaPods
+              matchLabels:
+                serviceradar.io/webrtc-media: "true"
+            policyTypes: [Ingress]
+            ingress:
+              - from:
+                  - podSelector: &relayPods
+                      matchLabels:
+                        app: serviceradar-turn
+                ports:
+                  - {protocol: UDP, port: 20000, endPort: 20499}
+        documentSelector:
+          path: metadata.name
+          value: serviceradar-turn-media-ingress
+      - equal:
+          path: spec
+          value:
+            podSelector: *mediaPods
+            policyTypes: [Egress]
+            egress:
+              - to:
+                  - podSelector: *relayPods
+                ports:
+                  - {protocol: UDP, port: 49160, endPort: 50159}
+                  - {protocol: TCP, port: 9478}
+        documentSelector:
+          path: metadata.name
+          value: serviceradar-turn-core-egress
+      - equal:
+          path: spec
+          value:
+            order: 999
+            selector: "serviceradar.io/webrtc-media == 'true'"
+            types: [Egress]
+            egress:
+              - action: Allow
+                protocol: UDP
+                destination:
+                  selector: "app == 'serviceradar-turn'"
+                  ports: ["49160:50159"]
+              - action: Allow
+                protocol: TCP
+                destination:
+                  selector: "app == 'serviceradar-turn'"
+                  ports: [9478]
+        documentSelector:
+          path: metadata.name
+          value: serviceradar-turn-core-egress-calico
+
+  - it: fails rendering a catch-all DNS network
+    set:
+      webrtc.turnServer.dnsCIDRs: ["0.0.0.0/0"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "webrtc.turnServer.dnsCIDRs entries must be CIDRs and not a catch-all"

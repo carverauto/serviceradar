@@ -63,11 +63,10 @@ py_test(
     deps = ["@pyyaml//:yaml"],
 )
 
-# Selects the TURN pods out of every policy the release renders, and runs the
-# rendered start-up egress check of the single-hop TURN server.
+# Finds every policy of the release that selects the TURN relay pods.
 py_test(
-    name = "webrtc_turn_single_hop_test",
-    srcs = ["webrtc_turn_single_hop_test.py"],
+    name = "webrtc_turn_policies_test",
+    srcs = ["webrtc_turn_policies_test.py"],
     data = [
         ":chart_files",
         ":helm_unittest_binary",

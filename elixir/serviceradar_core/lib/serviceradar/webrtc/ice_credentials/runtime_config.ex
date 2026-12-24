@@ -16,7 +16,7 @@ defmodule ServiceRadar.WebRTC.IceCredentials.RuntimeConfig do
       mint, so a rotated Secret takes effect without a restart.
     * `:turn_urls_json` — `SERVICERADAR_WEBRTC_TURN_URLS_JSON`, a JSON list
       of `turn:`/`turns:` URLs. web-ng gets the browser-facing URLs, core-elx
-      the in-cluster TURN Service URL. Required by `static_secret`.
+      those of external TURN servers. Required by `static_secret`.
 
   The URLs are public endpoint metadata: userinfo, credentials and any query
   other than `transport=udp|tcp` are rejected.

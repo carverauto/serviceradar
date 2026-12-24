@@ -387,7 +387,7 @@ networkPolicy:
 
 Camera live view over WebRTC needs a TURN relay when browsers cannot reach
 the peer inside the cluster. The chart can mint per-viewer TURN credentials
-(`webrtc.iceCredentials`) and deploy an optional eturnal TURN server
+(`webrtc.iceCredentials`) and deploy an optional TURN relay
 (`webrtc.turnServer`) behind the Gateway API gateway or a LoadBalancer:
 
 ```yaml
