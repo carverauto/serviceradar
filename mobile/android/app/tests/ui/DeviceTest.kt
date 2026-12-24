@@ -102,7 +102,8 @@ class DeviceTest {
         phone.goBack()
         phone.scrollAndTap("Open in browser")
         phone.see("/devices/sr:00000000-0000-4000-8000-000000000101")
-        phone.returnToApp()
+        // Only that closes the browser, which lies over the page. Another start of the app leaves it there.
+        phone.goBack()
         phone.scrollTo("00:00:5E:00:53:01")
     }
 

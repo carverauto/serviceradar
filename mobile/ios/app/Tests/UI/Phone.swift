@@ -296,6 +296,13 @@ import XCTest
         }
     }
 
+    /// The page of a device that is online, with all of its parts. What arrives later moves the page, and can put a
+    /// button of an alert below the finger.
+    func seeWholeDevice() {
+        see(labelled("Online for "))
+        seeNoLonger(element("Loading"))
+    }
+
     func seeNoLonger(_ element: XCUIElement) { waitUntil("\(element) is gone") { !element.exists } }
 
     /// Waits until the stub server has got such a request. The first `count` ones do not matter.

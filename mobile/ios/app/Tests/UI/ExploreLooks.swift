@@ -63,7 +63,7 @@ extension LooksTests {
         phone.see(text: "host02.example.com")
         phone.screenshot("devices-all")
         phone.scroll(to: phone.element("host01.example.com"), inList: true).tap()
-        phone.see(phone.labelled("Online for "))
+        phone.seeWholeDevice()
         phone.screenshot("device")
         let ports = phone.scroll(to: phone.app.buttons["All 12 ports"])
         phone.screenshot("device-charts")
@@ -77,7 +77,9 @@ extension LooksTests {
 
     @MainActor func cameras(_ phone: Phone) {
         phone.openTab("Cameras")
-        let entrance = phone.element("SITE01 entrance")
+        // Beside the list of a tablet, the page of the open camera has the same name.
+        let entrance = phone.app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "SITE01 entrance, "))
+            .firstMatch
         let hasPicture = { entrance.exists && entrance.label.contains("Picture ") }
         // The largest text leaves room only for the first camera.
         let first = phone.scroll(to: phone.element("SITE01 gate 02"), inList: true)
@@ -88,7 +90,8 @@ extension LooksTests {
         phone.scroll(to: entrance, inList: true)
         phone.waitUntil("the still of the entrance", hasPicture)
         entrance.tap()
-        phone.see(text: "Connecting")
+        // "Reconnecting" on a tablet, where it can be open for a while already.
+        phone.see(phone.saying("onnecting"))
         phone.screenshot("camera")
         phone.scroll(to: phone.app.buttons["Previous day"]).tap()
         phone.see(text: "Timeline")
@@ -101,6 +104,7 @@ extension LooksTests {
             let frame = phone.element(name).frame
             XCTAssertTrue(frame.minX >= 0 && frame.maxX <= width, "\(name) leaves the screen: \(frame)")
         }
+        phone.backToList()
     }
 
     /// Last, so that all other pictures are there when the lock does not open.
