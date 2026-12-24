@@ -13,7 +13,7 @@ When recording capture is enabled, Core SHALL capture a `block.cataloged` event 
 
 #### Scenario: Archive verified
 - **WHEN** a catalog entry's `archive_state` becomes `verified`
-- **THEN** a `block.archive_verified` message carries the entry ID and the digest of the matching receipt, if present
+- **THEN** a `block.archive_verified` message carries the entry ID, the block's seal time as `sealed_at`, and the digest of the matching receipt, if present
 
 ### Requirement: Core-owned recording events stream
 Core SHALL create and reconcile `CAMERA_RECORDING_EVENTS` (subjects `camera.recording.>`, file storage, configurable `max_age` as specified by `add-recording-event-replay`, finite `max_bytes` from chart values, metadata `serviceradar.owner` `core-elx`) when recording events are enabled, independently of EventWriter. The render-time JetStream budget MUST count the stream until it is explicitly decommissioned.
