@@ -266,7 +266,7 @@ func TestRTSPCameraRelayManagerUploadsMultipleLossGaps(t *testing.T) {
 	const keyframe, small, large = byte(0x65), byte(0x41), byte(0x61)
 	sps, pps := []byte{0x67, 0x42, 0xc0, 0x1e, 0xda, 0x02}, []byte{0x68, 0xce, 0x3c, 0x80}
 
-	server, handler, url := startSyntheticCameraRTSP(t, false)
+	server, handler, url := startSyntheticCameraRTSP(t)
 	media := &description.Media{
 		Type:    description.MediaTypeVideo,
 		Formats: []format.Format{&format.H264{PayloadTyp: 96, PacketizationMode: 1, SPS: sps, PPS: pps}},
@@ -285,7 +285,6 @@ func TestRTSPCameraRelayManagerUploadsMultipleLossGaps(t *testing.T) {
 		uploaded:               make(chan *proto.MediaChunk, 16),
 	}
 	manager := newCameraRelayManager(gw, createTestLogger())
-	manager.uploadBatchSize = 1
 
 	spec := cameraRelaySessionSpec{
 		RelaySessionID:  "relay-multi-loss-1",
