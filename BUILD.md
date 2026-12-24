@@ -3,7 +3,7 @@
 * Currently, only linux on x86_64 is supported.
 * The recommended linux distro is Ubuntu 24_04.
 * The build process uses Bazel via Bazelisk.
-* The repository currently pins Bazel via `.bazelversion` to `9.0.0`.
+* The pinned Bazel version is defined in `.bazelversion` (and `mobile/.bazelversion` for the mobile module).
 
 When configuring a VM, have at least 12 GB of RAM and 8 CPU cores available.
 

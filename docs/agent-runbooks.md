@@ -924,7 +924,7 @@ only one of them is size-bounded:
 | Tree | Path | Bound |
 | --- | --- | --- |
 | Disk cache | `~/.cache/serviceradar-bazel/disk` | 50G (`--experimental_disk_cache_gc_max_size`) |
-| Repo contents cache | `~/.cache/serviceradar-bazel/repo-contents` | Age GC only: `--repo_contents_cache_gc_max_age=7d`. Bazel 9.2 has no size cap for this cache or for the repository cache (`repo/`). |
+| Repo contents cache | `~/.cache/serviceradar-bazel/repo-contents` | Age GC only: `--repo_contents_cache_gc_max_age=7d`. Bazel has no size cap for this cache or for the repository cache (`repo/`). |
 | Output bases | Output user root (`$XDG_CACHE_HOME/bazel/_bazel_$USER` when `XDG_CACHE_HOME` is set, `~/Library/Caches/bazel/_bazel_$USER` on macOS, `~/.cache/bazel/_bazel_$USER` on Linux, or a custom `--output_user_root`) | None. One base per workspace path; `git worktree remove` leaves the matching base behind. |
 
 After `git worktree remove`, the worktree's output base (multi-gigabyte) is
