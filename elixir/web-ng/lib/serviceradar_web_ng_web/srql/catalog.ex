@@ -2048,6 +2048,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
         "assigned_agent_id",
         "assigned_gateway_id",
         "vendor_camera_id",
+        "sensor_kind",
         "last_event_type",
         "viewable",
         "lifecycle_state",
@@ -2063,6 +2064,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
       known_values: %{
         "viewable" => ["true", "false"],
         "include_retired" => ["true", "false"],
+        "sensor_kind" => ["camera", "radar"],
         "lifecycle_state" => ["active", "missing", "retired"],
         "retired_reason" => ["device_deleted", "vendor_removed", "operator_removed"]
       },

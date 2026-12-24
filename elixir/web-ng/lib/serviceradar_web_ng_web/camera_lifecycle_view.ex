@@ -56,6 +56,7 @@ defmodule ServiceRadarWebNGWeb.CameraLifecycleView do
   def retired_tile(source) do
     %{
       camera_source_id: source.id,
+      sensor_kind: Map.get(source, :sensor_kind),
       label: source.display_name || source.vendor_camera_id || "Camera",
       detail: "Removed camera",
       session: nil,
@@ -72,6 +73,7 @@ defmodule ServiceRadarWebNGWeb.CameraLifecycleView do
   def missing_tile(source) do
     %{
       camera_source_id: source.id,
+      sensor_kind: Map.get(source, :sensor_kind),
       label: source.display_name || source.vendor_camera_id || "Camera",
       detail: "Missing camera",
       source_status: "missing",

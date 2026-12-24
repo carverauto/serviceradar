@@ -78,6 +78,31 @@ defmodule ServiceRadarWebNGWeb.CameraLifecycleLiveTest do
     refute_received {:open_session, _source_id, _profile_id, _opts}
   end
 
+  test "a radar is labelled Radar on its live page and in its workspace, a camera is not", %{
+    conn: conn,
+    system: system
+  } do
+    for {kind, labelled?} <- [radar: true, camera: false] do
+      source =
+        Source.upsert_source!(
+          %{
+            device_uid: "sr:camera-kind-#{Ecto.UUID.generate()}",
+            vendor: "synthetic-nvr",
+            vendor_camera_id: Ecto.UUID.generate(),
+            display_name: "Yard sensor",
+            sensor_kind: kind
+          },
+          actor: system
+        )
+
+      for path <- [~p"/cameras/#{source.id}", ~p"/cameras/#{source.id}/recordings"] do
+        {:ok, view, _html} = live(conn, path)
+        render_async(view)
+        assert has_element?(view, "[data-role='camera-radar-badge']") == labelled?, "#{kind} at #{path}"
+      end
+    end
+  end
+
   test "a removed camera's recordings stay reachable and are labelled Removed", %{conn: conn, system: system} do
     source = create_source!(system)
     {:ok, _} = Lifecycle.remove(source.id, actor: system)

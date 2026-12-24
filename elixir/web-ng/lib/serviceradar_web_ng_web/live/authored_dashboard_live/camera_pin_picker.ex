@@ -11,6 +11,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.CameraPinPicker do
 
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.CameraGridParams
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.DashboardVariables
+  alias ServiceRadarWebNGWeb.CameraSensorComponents
 
   @result_limit 10
 
@@ -21,7 +22,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.CameraPinPicker do
 
     if opened? do
       ids = CameraGridParams.pins(assigns.value)
-      {:ok, assign(socket, ids: ids, names: names(assigns.scope, ids), results: [], error: nil)}
+      {:ok, assign(socket, ids: ids, cameras: pinned(assigns.scope, ids), results: [], error: nil)}
     else
       {:ok, socket}
     end
@@ -36,10 +37,10 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.CameraPinPicker do
   end
 
   def handle_event("pin", %{"id" => id}, socket) do
-    %{ids: ids, names: names, results: results} = socket.assigns
+    %{ids: ids, cameras: cameras, results: results} = socket.assigns
 
-    case List.keyfind(results, id, 0) do
-      {^id, name} -> {:noreply, assign(socket, ids: Enum.uniq(ids ++ [id]), names: Map.put(names, id, name))}
+    case Enum.find(results, &(&1.id == id)) do
+      %{} = camera -> {:noreply, assign(socket, ids: Enum.uniq(ids ++ [id]), cameras: Map.put(cameras, id, camera))}
       nil -> {:noreply, socket}
     end
   end
@@ -66,7 +67,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.CameraPinPicker do
           id={"#{@id}-pin-#{id}"}
           class="flex items-center justify-between gap-2"
         >
-          <span class="min-w-0 truncate">{index + 1}. {Map.get(@names, id, id)}</span>
+          <.camera_name camera={Map.get(@cameras, id, %{id: id, name: id})} position={index + 1} />
           <span class="flex shrink-0 gap-1">
             <.ui_button
               type="button"
@@ -107,18 +108,18 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.CameraPinPicker do
       <p :if={@error} class="text-sm text-error">{@error}</p>
       <ul :if={@results != []} class="grid gap-1 text-sm">
         <li
-          :for={{id, name} <- @results}
-          :if={id not in @ids}
+          :for={camera <- @results}
+          :if={camera.id not in @ids}
           class="flex items-center justify-between gap-2"
         >
-          <span class="min-w-0 truncate">{name}</span>
+          <.camera_name camera={camera} />
           <.ui_button
-            id={"#{@id}-add-#{id}"}
+            id={"#{@id}-add-#{camera.id}"}
             type="button"
             size="xs"
             variant="ghost"
             phx-click="pin"
-            phx-value-id={id}
+            phx-value-id={camera.id}
             phx-target={@myself}
           >
             Pin
@@ -129,11 +130,23 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.CameraPinPicker do
     """
   end
 
-  defp names(_scope, []), do: %{}
+  attr :camera, :map, required: true
+  attr :position, :integer, default: nil
 
-  defp names(scope, ids) do
+  defp camera_name(assigns) do
+    ~H"""
+    <span class="flex min-w-0 items-center gap-2">
+      <span class="truncate">{@position && "#{@position}. "}{@camera.name}</span>
+      <CameraSensorComponents.radar_badge source={@camera} />
+    </span>
+    """
+  end
+
+  defp pinned(_scope, []), do: %{}
+
+  defp pinned(scope, ids) do
     case cameras(scope, "in:cameras id:(#{Enum.join(ids, ",")})", length(ids)) do
-      {:ok, cameras} -> Map.new(cameras)
+      {:ok, cameras} -> Map.new(cameras, &{&1.id, &1})
       {:error, _reason} -> %{}
     end
   end
@@ -149,9 +162,13 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.CameraPinPicker do
     srql = Application.get_env(:serviceradar_web_ng, :srql_module, ServiceRadarWebNG.SRQL)
 
     case srql.query(query, %{scope: scope, limit: limit}) do
-      {:ok, %{"results" => rows}} -> {:ok, for(%{"id" => id} = row <- rows, do: {id, row["display_name"] || id})}
+      {:ok, %{"results" => rows}} -> {:ok, for(%{"id" => _id} = row <- rows, do: camera(row))}
       {:ok, _response} -> {:error, :unexpected_response}
       {:error, reason} -> {:error, reason}
     end
+  end
+
+  defp camera(%{"id" => id} = row) do
+    %{id: id, name: row["display_name"] || id, sensor_kind: if(row["sensor_kind"] == "radar", do: :radar)}
   end
 end

@@ -89,6 +89,10 @@
         "type": "text"
       },
       {
+        "name": "sensor_kind",
+        "type": "text"
+      },
+      {
         "name": "availability_status",
         "semantic": "label",
         "type": "text"

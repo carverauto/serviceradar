@@ -981,6 +981,7 @@ default exclusion. Missing cameras stay listed with `availability_status`
 | `vendor` | | Camera vendor, e.g. `ubiquiti`, `axis` |
 | `vendor_camera_id` | `camera_id` | Vendor-side camera identifier |
 | `device_uid` | `device_id`, `uid` | Owning device |
+| `sensor_kind` | | `camera` or `radar`. A source whose plugin reports no kind is a `camera` |
 | `availability_status` | `availability`, `status` | e.g. `available`, `unavailable` |
 | `assigned_agent_id` | `agent_id` | Agent that pulls the stream |
 | `assigned_gateway_id` | `gateway_id` | Last known gateway on the relay path; a hint, since opening a relay resolves the agent's live gateway |
@@ -1016,6 +1017,7 @@ in:cameras device_uid:(dev-a,dev-b)
 in:cameras lifecycle_state:missing sort:missing_since:asc
 in:cameras include_retired:true retired_reason:operator_removed
 in:cameras group:"Gate B12" tags.zone:entrance
+in:cameras sensor_kind:radar
 in:cameras region:west stats:"count() as total by availability_status"
 ```
 

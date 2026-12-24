@@ -472,6 +472,7 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
           device_uid: Map.get(source, :device_uid),
           vendor: Map.get(source, :vendor),
           event_ingestion: event_ingestion_summary(source),
+          sensor_kind: Map.get(source, :sensor_kind),
           label: camera_label(source),
           detail: profile_label(profile),
           source_status: Map.get(source, :availability_status),
@@ -582,6 +583,7 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
     put_event_metadata(
       %{
         camera_source_id: source.id,
+        sensor_kind: Map.get(source, :sensor_kind),
         label: camera_label(source),
         detail: "Primary stream",
         session: nil,

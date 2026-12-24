@@ -35,6 +35,14 @@ defmodule ServiceRadarWebNGWeb.CameraGrid.TilesTest do
     assert Tiles.camera_ids(needed) == ~w(ended failed new)
   end
 
+  test "a live tile takes the name and the kind of its camera from the page read again" do
+    {_needed, tiles, batch} = open([tile("a")])
+    live = Tiles.opened(tiles, batch, answer("a"))
+
+    assert [%{label: "Yard", sensor_kind: :radar, session: %{id: "session-a"}}] =
+             Tiles.show(live, [Map.merge(tile("a"), %{label: "Yard", sensor_kind: :radar})])
+  end
+
   test "reading the same page again does not ask a camera that refused its credentials again" do
     {_needed, tiles, batch} = open([tile("refused")])
 

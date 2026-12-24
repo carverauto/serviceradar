@@ -82,4 +82,32 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.CameraGridFieldsTest do
              "show_offline" => true
            }
   end
+
+  test "a radar is labelled in the search results and as a pin, a camera in neither" do
+    [radar, camera] = cameras(2)
+    install([Map.put(radar, "sensor_kind", "radar"), Map.put(camera, "sensor_kind", "camera")])
+    params = Map.put(PanelParams.default(), "visual_type", "camera_grid")
+
+    {:ok, view, _html} = live_isolated(build_conn(), Editor, session: %{"params" => params, "test" => self()})
+    view |> element("input[type=search]") |> render_change(%{"camera_pin_search" => "Camera"})
+    assert radar_labels(view, "li") == 1
+
+    for id <- [camera["id"], radar["id"]], do: view |> element("#camera-pins-wall-add-#{id}") |> render_click()
+    assert radar_labels(view, "#camera-pins-wall-pin-#{radar["id"]}") == 1
+    assert radar_labels(view, "li") == 1
+
+    # Reopened, the editor reads its saved pins again.
+    saved = Map.merge(params, CameraGridParams.from_config(%{"pinned_camera_ids" => [camera["id"], radar["id"]]}))
+    {:ok, view, _html} = live_isolated(build_conn(), Editor, session: %{"params" => saved, "test" => self()})
+    assert radar_labels(view, "#camera-pins-wall-pin-#{radar["id"]}") == 1
+    assert radar_labels(view, "li") == 1
+  end
+
+  defp radar_labels(view, within) do
+    view
+    |> render()
+    |> LazyHTML.from_fragment()
+    |> LazyHTML.query("#{within} [data-role='camera-radar-badge']")
+    |> Enum.count()
+  end
 end

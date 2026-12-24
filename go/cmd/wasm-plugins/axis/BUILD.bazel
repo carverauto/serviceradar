@@ -61,7 +61,7 @@ go_test(
         ["*.go"],
         exclude = ["*_tinygo.go"],
     ),
-    args = ["-test.run=^Test(AxisPTZ|AxisStreamSize|AxisDefaultStreams|AxisInventoryReportsUnusableDeviceInfo|AxisReadableCameraReportsCompleteInventory|AxisMultiCameraInventoryPollsAllTargetsInOneAssignment|AxisMultiCameraPartialFailureStillPublishesHealthyCameras|AxisFleet|AxisSourceResolutionFindsCameraAcrossTargetPages|AxisEventMode|AxisMQTTPush|AxisCameraSourceResolution|AxisMultiCameraSourceResolution|AxisSnapshot|AxisTargetLookup)"],
+    args = ["-test.run=^Test(AxisPTZ|AxisSensorKind|AxisStreamSize|AxisDefaultStreams|AxisInventoryReportsUnusableDeviceInfo|AxisReadableCameraReportsCompleteInventory|AxisMultiCameraInventoryPollsAllTargetsInOneAssignment|AxisMultiCameraPartialFailureStillPublishesHealthyCameras|AxisFleet|AxisSourceResolutionFindsCameraAcrossTargetPages|AxisEventMode|AxisMQTTPush|AxisCameraSourceResolution|AxisMultiCameraSourceResolution|AxisSnapshot|AxisTargetLookup)"],
     importpath = "github.com/carverauto/serviceradar/contrib/plugins/go/axis",
     deps = [
         ":inventory_axisref",

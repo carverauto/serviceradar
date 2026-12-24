@@ -1,6 +1,6 @@
 id: axis-camera
 name: AXIS Camera
-version: 0.5.0
+version: 0.6.0
 description: Collects AXIS VAPIX camera health, inventory, stream metadata, and dual-mode events at fleet scale
 entrypoint: run_check
 runtime: wasi-preview1

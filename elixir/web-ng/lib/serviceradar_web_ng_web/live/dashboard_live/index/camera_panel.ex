@@ -5,6 +5,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.CameraPanel do
   import ServiceRadarWebNGWeb.DashboardLive.Index.Common
 
   alias ServiceRadarWebNGWeb.CameraRelayComponents
+  alias ServiceRadarWebNGWeb.CameraSensorComponents
   alias ServiceRadarWebNGWeb.DashboardLive.Index.Common
 
   @inventory_available_statuses ["available", "online", "active", "healthy"]
@@ -94,6 +95,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.CameraPanel do
             <div class="sr-ops-camera-tile-caption">
               <span>
                 <i class={camera_preview_dot_class(tile)}></i>{tile.label}
+                <CameraSensorComponents.radar_badge source={tile} />
               </span>
               <%!-- An open stream needs no second line; only a problem is worth one. --%>
               <small
@@ -116,7 +118,10 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.CameraPanel do
               <.icon name="hero-video-camera" class="size-7" />
             </div>
             <div class="sr-ops-camera-tile-caption">
-              <span><i class={camera_status_dot_class(tile.status)}></i>{tile.label}</span>
+              <span>
+                <i class={camera_status_dot_class(tile.status)}></i>{tile.label}
+                <CameraSensorComponents.radar_badge source={tile} />
+              </span>
               <small title={camera_inventory_title(tile.status)} data-testid="camera-tile-state">
                 {camera_status_label(tile.status)}
               </small>
