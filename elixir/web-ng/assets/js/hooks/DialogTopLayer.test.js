@@ -101,4 +101,20 @@ describe("DialogTopLayer hook", () => {
     expect(fixture.hook.pushEvent).toHaveBeenNthCalledWith(1, "agent_picker_cancel", {})
     expect(fixture.hook.pushEvent).toHaveBeenNthCalledWith(2, "agent_picker_cancel", {})
   })
+
+  it("stays open and on top when no cancel event is set", () => {
+    const fixture = makeDialogHook()
+    fixture.hook.mounted()
+
+    const escapeKey = {key: "Escape", preventDefault: vi.fn()}
+    const cancel = {preventDefault: vi.fn()}
+    fixture.listeners.get("keydown")(escapeKey)
+    fixture.listeners.get("cancel")(cancel)
+    fixture.listeners.get("click")({target: fixture.el})
+
+    expect(escapeKey.preventDefault).toHaveBeenCalledOnce()
+    expect(cancel.preventDefault).toHaveBeenCalledOnce()
+    expect(fixture.el.open).toBe(true)
+    expect(fixture.hook.pushEvent).not.toHaveBeenCalled()
+  })
 })

@@ -66,8 +66,18 @@ RestartSec=5
 # owning package (add-srql-exposure-intelligence, design Decision 18). Netprobe never
 # attaches to or traces another process. It is in the bounding set only, deliberately not
 # in AmbientCapabilities.
+#
+# CAP_SYS_ADMIN is in the bounding set for the root startup phase only. Debian-derived
+# kernels (Debian, Ubuntu, Proxmox) add perf_event_paranoid levels above 2 and default
+# to one. Measured on a Proxmox 6.8 kernel at level 4: perf_event_open() is refused
+# without CAP_SYS_ADMIN, and CAP_PERFMON is not accepted in its place. Attaching the
+# attribution kprobes calls perf_event_open(), so without it netprobe exits at startup
+# on such a host with "Permission denied". Root
+# holds it from the bounding set while it attaches the probes. The privilege drop then
+# reduces permitted and effective to CAP_SYS_PTRACE, so the serving process does not
+# hold it. Like CAP_SYS_PTRACE, it is deliberately not in AmbientCapabilities.
 AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN CAP_BPF CAP_PERFMON
-CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN CAP_BPF CAP_PERFMON CAP_SETUID CAP_SETGID CAP_SYS_PTRACE
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN CAP_BPF CAP_PERFMON CAP_SETUID CAP_SETGID CAP_SYS_PTRACE CAP_SYS_ADMIN
 # File capabilities on the staged binary are only honored on exec when no_new_privs is
 # off; leaving it off also lets the updater's setcap grant take effect.
 NoNewPrivileges=false
