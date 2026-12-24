@@ -172,9 +172,12 @@ defmodule ServiceRadar.Notifications.NotificationEscalationStep do
 
       description """
       Offset from the ALERT FIRE TIME at which this step fires, never an offset \
-      from the previous step's dispatch. The one exception, applied by the \
-      dispatch scheduler rather than by this resource, is that after a snooze \
-      expires the remaining delays are measured from the snooze expiry instant.\
+      from the previous step's dispatch. Two exceptions are applied by the \
+      escalation planner rather than by this resource: after a snooze expires \
+      the remaining delays are measured from the snooze expiry instant, and \
+      when a missed first notification is picked up late by the scheduled scan \
+      the policy starts at that moment so only the first step fires then and \
+      later steps and repeats keep their distance from it.\
       """
     end
 
