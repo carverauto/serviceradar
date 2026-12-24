@@ -171,6 +171,7 @@ defmodule ServiceRadarWebNGWeb.CameraTimelineLiveDBTest do
     assert has_element?(view, "#camera-timeline-reanchor-badge")
     html = view |> element("#camera-timeline-manage-drawer-toggle") |> render_click()
     assert has_element?(view, "#camera-timeline-reanchors")
+    refute view |> element("#camera-timeline-blocks") |> render() =~ "provisional"
     assert has_element?(view, "#camera-timeline-local-only-after-archive-note")
     assert html =~ "never counted as unarchived"
 
@@ -683,7 +684,7 @@ defmodule ServiceRadarWebNGWeb.CameraTimelineLiveDBTest do
       StreamProfile.create_profile(
         %{
           camera_source_id: source.id,
-          profile_name: "sub-provisional",
+          profile_name: "sub-unregistered",
           codec_hint: "h264",
           relay_eligible: true
         },
