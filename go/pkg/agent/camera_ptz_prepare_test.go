@@ -289,3 +289,52 @@ func TestCameraPTZPreparesABoundedNumberOfCameras(t *testing.T) {
 		require.Len(t, rig.manager.prepared, maxCameraPTZPrepared)
 	})
 }
+
+func TestCameraPTZNeverUsesPreparedStateAfterFifteenMinutes(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		rig := newPTZRig(dir)
+		rig.prepare("page-1", ptzCam)
+		for range 4 {
+			rig.sleep(2 * time.Minute)
+			rig.prepare("page-1", ptzCam)
+		}
+		// Hold every read slot past 15 minutes so the 10-minute background
+		// refresh cannot run before the kept state ages out.
+		rig.answerWith(func(request cameraPTZRequest) string {
+			if request.VendorCameraID != ptzCam {
+				time.Sleep(8 * time.Minute)
+			}
+			return ""
+		})
+		for i := range maxCameraPTZReads {
+			rig.prepare("other-page", fmt.Sprintf("slow-cam-%d", i))
+		}
+		for range 3 {
+			rig.sleep(2 * time.Minute)
+			rig.prepare("page-1", ptzCam)
+		}
+		// At 14 minutes the kept state was still returned.
+		_, _ = rig.took()
+
+		// At 15 minutes open must ask the camera rather than use the stale state.
+		rig.sleep(time.Minute)
+		rig.open("s1", ptzCam)
+		requirePTZ(t, rig, []string{"900000 open"}, []string{"s1 opened"})
+
+		// And prepare waits for a fresh read instead of answering with stale state.
+		rig.prepare("page-2", ptzCam)
+		requirePTZ(t, rig, nil, nil)
+		rig.sleep(time.Minute)
+		requests, events := rig.took()
+		require.Equal(t, []string{"960000 open"}, requests)
+		require.ElementsMatch(t, []string{
+			"other-page prepared",
+			"other-page prepared",
+			"other-page prepared",
+			"other-page prepared",
+			"page-2 prepared",
+		}, events)
+	})
+}

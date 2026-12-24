@@ -73,6 +73,7 @@ go_test(
     gotags = ["axis_fleet_scale"],
     deps = [
         "//go/pkg/logger",
+        "//proto",
         "@com_github_stretchr_testify//assert",
         "@com_github_stretchr_testify//require",
         "@io_bazel_rules_go//go/runfiles",
