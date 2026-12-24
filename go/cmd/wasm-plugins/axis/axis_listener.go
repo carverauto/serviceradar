@@ -240,7 +240,11 @@ func connectAxisListener(ctx context.Context, raw []byte, input cameraEventsDevi
 	// another camera at this address.
 	if !state.Identified || state.Realm != realm {
 		ctx = axisDeadlineContext{Context: ctx, deadline: time.Now().Add(axisListenerConnectBudget)}
-		deviceInfo, endpoints := collectBasicDeviceInfo(ctx, client)
+		lookup, err := newAxisHTTPClient(cfg, 10*time.Second)
+		if err != nil {
+			return failed
+		}
+		deviceInfo, endpoints := collectBasicDeviceInfo(ctx, lookup)
 		if len(deviceInfo) == 0 && refusedAxisLogin(endpoints) {
 			return cameraEventsDeviceAnswer{FailureClass: cameraEventsFailureAuthentication}
 		}
@@ -322,9 +326,13 @@ func (s *axisListenerState) encode() string {
 func (s *axisListenerState) identify(deviceInfo map[string]string, host string, target axisTarget, realm string) {
 	previous := s.CameraID
 	s.Host, s.Realm = host, realm
-	s.Identified = len(deviceInfo) > 0
+	s.Identified = firstNonEmpty(deviceInfo, "S.Nbr", "SerialNumber", "Serial") != ""
 	s.ProductType = firstNonEmpty(deviceInfo, "ProdType")
-	s.CameraID = axisCameraID(deviceInfo, firstNonBlank(target.Serial, normalizeHexIdentifier(target.MAC), host))
+	hint := host
+	if len(deviceInfo) == 0 {
+		hint = firstNonBlank(target.Serial, normalizeHexIdentifier(target.MAC), host)
+	}
+	s.CameraID = axisCameraID(deviceInfo, hint)
 	if previous != s.CameraID {
 		s.Seen = map[string]string{}
 	}

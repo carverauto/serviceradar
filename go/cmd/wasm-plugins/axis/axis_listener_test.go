@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -274,9 +275,20 @@ func TestAxisListenerSubscribesARadarToRadarEvents(t *testing.T) {
 	answer := connectListener(t, config, map[string]any{
 		"id": "192.0.2.21", "locator": planListener(t, config)[0].Locator, "challenge": listenerChallenge,
 	}, camera.handle)
-	want := string(axisConfigureRequest(axisRadarEventTopicFilters))
-	if !slices.Equal(answer.Messages, []string{want}) {
-		t.Fatalf("messages = %v, want %s", answer.Messages, want)
+	want := map[string]any{
+		"apiVersion": "1.0",
+		"method":     "events:configure",
+		"params": map[string]any{"eventFilterList": []any{
+			map[string]any{"topicFilter": "tnsaxis:RadarSource//."},
+			map[string]any{"topicFilter": "tns1:Device/tnsaxis:HardwareFailure/RadarFailure"},
+		}},
+	}
+	if len(answer.Messages) != 1 {
+		t.Fatalf("messages = %v", answer.Messages)
+	}
+	var got map[string]any
+	if err := json.Unmarshal([]byte(answer.Messages[0]), &got); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("message = %s, want %v", answer.Messages[0], want)
 	}
 }
 
