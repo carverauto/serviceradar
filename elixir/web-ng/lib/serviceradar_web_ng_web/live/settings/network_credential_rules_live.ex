@@ -86,6 +86,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
       socket
       |> assign(:current_path, @current_path)
       |> assign(:form_mode, socket.assigns.live_action)
+      |> assign(:agent_query, nil)
 
     if connected?(socket) do
       Phoenix.PubSub.subscribe(ServiceRadar.PubSub, "producer_schedule:updated")

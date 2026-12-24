@@ -826,6 +826,12 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLiveTest do
 
     refute has_element?(lv, "#credential-rule-agent-trigger")
     assert html =~ ~s(value="credential-gw")
+
+    lv |> form("#credential-rule-form", credential_rule: %{"scope_type" => "agent"}) |> render_change()
+    lv |> element("#credential-rule-agent-trigger") |> render_click()
+    assert has_element?(lv, "#agent-picker-modal")
+    render_patch(lv, ~p"/settings/networks/credentials")
+    refute has_element?(lv, "#agent-picker-modal")
   end
 
   @tag :web_ng_shared_fixture_db
