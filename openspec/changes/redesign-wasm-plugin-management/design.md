@@ -232,24 +232,26 @@ collaborators, so the generalization is an engine/adapter split (a
   `CRITICAL` mean the plugin ran (a critical target is not a failed plugin);
   `UNKNOWN` and failed downstream ingest are problems, and another module's
   hash is a failure.
+  Results are classified per observation: a downstream-ingest row carries its
+  observation's timestamp and payload digest, and the latest one decides that
+  observation regardless of row order (a failure fails it, a later recovery
+  restores it). Freshness and order use the reported row's server receipt time.
 - A problem fails the candidate only when the previous package did not have it.
   Originally every problem did, so a plugin nobody configured, which reports
   `UNKNOWN` on every version, could never update: each new version was rolled
   back and stayed blocked. The previous package's problems are those of its
-  newest settled result received in the day before the override, stamped with its
-  id and hash. They are read only for a target whose results show a problem, in
-  the same evidence read, so a failed read makes the evidence unavailable. The
-  target passes the soak as `unhealthy_before_update`, never as verified.
-  Problems are compared by kind, not by message.
+  newest result received in the day before the override, stamped with its id
+  and hash; while that newest result is not settled yet, a candidate problem
+  waits for it to settle instead of failing. They are read only for a target
+  whose results show a problem, in the same evidence read, so a failed read
+  makes the evidence unavailable. The target passes the soak as
+  `unhealthy_before_update`, never as verified. Problems are compared by kind,
+  not by message.
 - Rollouts record the comparison in their policy snapshot (`health_baseline`).
   A `candidate_reported_unhealthy` rollback without it no longer blocks its
   candidate, so the owner gets exactly one more rollout, which records it. This
   needs no migration, and nodes of both releases can run side by side. It also
   retries versions that were blamed rightly, once.
-  Results are classified per observation: a downstream-ingest row carries its
-  observation's timestamp and payload digest, and the latest one decides that
-  observation regardless of row order (a failure fails it, a later recovery
-  restores it). Freshness and order use the reported row's server receipt time.
 - The ingestor writes a downstream-ingest row only on failure or recovery; an
   ordinary success writes none. It runs the handlers synchronously right after
   the reported row commits, so a failure row lands within seconds. An

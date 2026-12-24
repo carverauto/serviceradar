@@ -1,6 +1,7 @@
 defmodule ServiceRadar.Plugins.PluginUpdatePolicyDbTest do
   use ServiceRadar.DataCase, async: false
 
+  alias Ash.Error.Invalid
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Plugins.Plugin
   alias ServiceRadar.Plugins.PluginAssignment
@@ -192,7 +193,7 @@ defmodule ServiceRadar.Plugins.PluginUpdatePolicyDbTest do
         source_key: "set-policy-owned-#{ctx.unique}"
       )
 
-    assert {:error, %Ash.Error.Invalid{}} =
+    assert {:error, %Invalid{}} =
              assignment
              |> Ash.Changeset.for_update(
                :set_update_policy,
@@ -218,7 +219,7 @@ defmodule ServiceRadar.Plugins.PluginUpdatePolicyDbTest do
     require_param!(stale_params, "endpoint")
 
     for assignment <- [on_revoked, on_stale_params] do
-      assert {:error, %Ash.Error.Invalid{}} =
+      assert {:error, %Invalid{}} =
                assignment
                |> Ash.Changeset.for_update(:update, %{update_policy: :pinned}, actor: admin())
                |> Ash.update()
@@ -255,7 +256,7 @@ defmodule ServiceRadar.Plugins.PluginUpdatePolicyDbTest do
           enabled: false,
           agent_uid: "#{ctx.agent_uid}-elsewhere"
         ] do
-      assert {:error, %Ash.Error.Invalid{}} =
+      assert {:error, %Invalid{}} =
                assignment
                |> Ash.Changeset.for_update(
                  :set_update_policy,
