@@ -724,6 +724,7 @@ NETWORKS_LIVE_DB_SHARD_SRCS = [
         "test/app_domain/plugins/assignments_test.exs",
         "test/app_domain/srql_alert_order_db_test.exs",
         "test/app_domain/srql_interface_count_db_test.exs",
+        "test/app_domain/srql_package_rollup_db_test.exs",
         "test/app_domain/srql_param_types_test.exs",
         "test/app_domain/tenant_usage_test.exs",
         "test/phoenix/auth/error_handler_test.exs",

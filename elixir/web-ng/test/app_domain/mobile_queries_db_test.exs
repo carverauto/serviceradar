@@ -6,13 +6,12 @@ defmodule ServiceRadarWebNG.MobileQueriesDbTest do
   is covered without a change here. `//rust/srql:srql_lib_test` proves only that a text
   compiles; whether Postgres accepts the statement shows up here.
 
-  This database has no warehouse. An entity that only the warehouse serves is therefore
-  not executed: the test checks that SRQL says so. The other telemetry entities run in
-  their Postgres form, which says nothing about their StarRocks form.
+  This database has no warehouse. SRQL must refuse the entities that only the warehouse
+  serves, and only those. The other telemetry entities run in their Postgres form, which
+  says nothing about their StarRocks form.
   """
   use ServiceRadarWebNG.DataCase, async: false
 
-  alias ServiceRadar.Analytics.StarRocks.Readers
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.AshTestHelpers
   alias ServiceRadarWebNG.SRQL
@@ -21,29 +20,38 @@ defmodule ServiceRadarWebNG.MobileQueriesDbTest do
 
   @files Path.expand("../../../../contracts/mobile/*queries.json", __DIR__)
 
+  # Written by hand: taken from the router, a dataset that loses its Postgres form by
+  # mistake would pass.
+  @warehouse_entities ~w(flows)
+
   test "the database accepts every query of the mobile apps" do
     scope = Scope.for_user(AshTestHelpers.admin_user_fixture())
-    {warehouse, database} = Enum.split_with(queries(), fn {_name, text} -> warehouse_only?(text) end)
 
-    refused = for {name, text} <- database, {:error, reason} <- [run(text, scope)], do: {name, text, reason}
+    unexpected =
+      for {name, text} <- queries(), answer = run(text, scope), not expected?(text, answer) do
+        "#{name}: #{describe(answer)}\n  #{text}"
+      end
 
-    assert refused == [], Enum.map_join(refused, "\n\n", &describe/1)
-
-    for {name, text} <- warehouse do
-      assert run(text, scope) == {:error, :starrocks_required}, name
-    end
+    assert unexpected == [], Enum.join(unexpected, "\n\n")
   end
 
   defp queries do
     assert [_ | _] = files = Path.wildcard(@files)
-
-    for file <- files, %{"id" => id, "text" => text} <- file |> File.read!() |> Jason.decode!() do
-      {"#{Path.basename(file)} #{id}", text}
-    end
+    Enum.flat_map(files, &queries/1)
   end
 
-  defp warehouse_only?(text) do
-    text |> Readers.entity_for_query() |> Readers.mode_for() == {:error, :starrocks_required}
+  # An entry of another shape raises instead of being left out.
+  defp queries(file) do
+    assert [_ | _] = entries = file |> File.read!() |> Jason.decode!()
+    Enum.map(entries, fn %{"id" => id, "text" => text} -> {"#{Path.basename(file)} #{id}", text} end)
+  end
+
+  defp expected?(text, answer) do
+    [_, entity] = Regex.run(~r/^in:(\w+)/, text)
+
+    if entity in @warehouse_entities,
+      do: answer == {:error, :starrocks_required},
+      else: match?({:ok, _}, answer)
   end
 
   # Postgrex raises for a parameter that does not fit its column.
@@ -53,8 +61,7 @@ defmodule ServiceRadarWebNG.MobileQueriesDbTest do
     error -> {:error, error}
   end
 
-  defp describe({name, text, reason}) do
-    message = if is_exception(reason), do: Exception.message(reason), else: inspect(reason)
-    "#{name}: #{message}\n  #{text}"
-  end
+  defp describe({:error, error}) when is_exception(error), do: Exception.message(error)
+  defp describe({:error, reason}), do: inspect(reason)
+  defp describe({:ok, _}), do: "answered without the warehouse"
 end
