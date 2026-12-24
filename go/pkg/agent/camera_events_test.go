@@ -20,6 +20,8 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -204,6 +206,73 @@ func TestCameraEventsMessageThatBreaksThePluginIsDroppedAlone(t *testing.T) {
 			eventsCamA + ` alarm-on after ""`,
 			eventsCamA + ` alarm-off after "alarm-on"`,
 		}, rig.tookEvents())
+	}, eventsCamA)
+}
+
+func TestCameraEventsIsolatedPluginFailuresDropNothingWhileTheyCannotBeStored(t *testing.T) {
+	t.Parallel()
+	inEventsRig(t, func(rig *eventsRig) {
+		t := rig.t // of the bubble
+		rig.assign("revision-1")
+		runs := 0
+		rig.edit(func() {
+			rig.fail = func(cameraEventsRequest) (string, error) {
+				runs++
+				switch {
+				case runs > 5:
+					return "", nil
+				case runs%2 == 1:
+					return "", errEventsRigPlugin
+				default:
+					return cameraEventsFailureEmit, nil
+				}
+			}
+		})
+		rig.say("alarm-on")
+		rig.sleep(10 * time.Minute)
+		require.Equal(t, []string{eventsCamA + ` alarm-on after ""`}, rig.tookEvents())
+	}, eventsCamA)
+}
+
+func TestCameraEventsBatchCountsTheStatesSentWithIt(t *testing.T) {
+	t.Parallel()
+	inEventsRig(t, func(rig *eventsRig) {
+		t := rig.t // of the bubble
+		rig.assign("revision-1")
+		message := func(i int) string { return strconv.Itoa(i) + strings.Repeat("x", 60*1024) }
+		rig.say(message(0), message(1))
+
+		// Bytes of each run with several messages, without its last message.
+		var before []int
+		rig.edit(func() {
+			rig.fail = func(request cameraEventsRequest) (string, error) {
+				size, count := 0, 0
+				for _, device := range request.Devices {
+					size += len(device.State)
+					for _, m := range device.Messages {
+						size += len(m)
+						count++
+					}
+				}
+				if count > 1 {
+					last := request.Devices[len(request.Devices)-1].Messages
+					before = append(before, size-len(last[len(last)-1]))
+				}
+				return "", nil
+			}
+		})
+		burst := make([]string, 8)
+		for i := range burst {
+			burst[i] = message(i + 2)
+		}
+		rig.say(burst...)
+		require.Len(t, rig.tookEvents(), 10)
+		var sizes []int
+		rig.edit(func() { sizes = slices.Clone(before) })
+		require.NotEmpty(t, sizes)
+		for _, size := range sizes {
+			require.Less(t, size, maxCameraEventsBatchBytes)
+		}
 	}, eventsCamA)
 }
 

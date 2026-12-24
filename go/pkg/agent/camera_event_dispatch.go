@@ -55,9 +55,11 @@ func (l *cameraEventListener) dispatch(ctx context.Context) {
 	}
 }
 
-// gather collects what arrives shortly after first.
+// gather collects what arrives shortly after first. The states sent along with
+// the batch count towards its size.
 func (l *cameraEventListener) gather(first cameraEventItem) (batch []cameraEventItem, marks []chan struct{}) {
 	size := 0
+	devices := map[*cameraEventDevice]bool{}
 	add := func(item cameraEventItem) (full bool) {
 		if item.flushed != nil {
 			marks = append(marks, item.flushed)
@@ -65,6 +67,10 @@ func (l *cameraEventListener) gather(first cameraEventItem) (batch []cameraEvent
 		}
 		batch = append(batch, item)
 		size += len(item.message)
+		if !devices[item.device] {
+			devices[item.device] = true
+			size += len(item.device.state)
+		}
 		return len(batch) >= maxCameraEventsBatchMessages || size >= maxCameraEventsBatchBytes
 	}
 	if add(first) {
@@ -94,7 +100,9 @@ func (l *cameraEventListener) handle(ctx context.Context, batch []cameraEventIte
 		if ctx.Err() != nil {
 			return
 		}
-		if err != nil && !errors.As(err, new(*pluginModuleLoadError)) {
+		if err == nil {
+			attempts = 0
+		} else if !errors.As(err, new(*pluginModuleLoadError)) {
 			attempts++
 			if attempts == cameraEventsBatchAttempts {
 				l.manager.logger.Warn().Err(err).
