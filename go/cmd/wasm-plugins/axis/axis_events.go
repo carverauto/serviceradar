@@ -37,7 +37,7 @@ func axisConfigureRequest(topicFilters string) []byte {
 // its severity (ServiceRadar.EventWriter.AxisEventRule); both sides are tested
 // against testdata/axis_event_states.json.
 var axisActiveKeys = []string{
-	"active", "tampering", "state", "logical_state", "triggered", "alarm", "detected", "disruption",
+	"active", "tampering", "state", "logical_state", "triggered", "alarm", "detected", "disruption", "is_moving",
 }
 
 // axisEventState reads whether an event says that something is active. known is

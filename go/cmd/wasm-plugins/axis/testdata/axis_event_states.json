@@ -9,6 +9,8 @@
     {"data": {"active": 0}, "state": "cleared"},
     {"data": {"disruption": "1", "reason": "Interference"}, "state": "active"},
     {"data": {"disruption": "false", "reason": "Interference"}, "state": "cleared"},
+    {"data": {"is_moving": "1"}, "state": "active"},
+    {"data": {"is_moving": "0"}, "state": "cleared"},
     {"data": {"tampering": "False"}, "state": "cleared"},
     {"data": {"alarm": "FALSE"}, "state": "cleared"},
     {"data": {"state": "inactive"}, "state": "cleared"},

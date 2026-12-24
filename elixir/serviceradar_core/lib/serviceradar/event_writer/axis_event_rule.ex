@@ -24,7 +24,8 @@ defmodule ServiceRadar.EventWriter.AxisEventRule do
     "triggered",
     "alarm",
     "detected",
-    "disruption"
+    "disruption",
+    "is_moving"
   ]
   @cleared_values [false, 0, "0", "false", "False", "FALSE", "inactive", "clear"]
 
