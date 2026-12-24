@@ -5,9 +5,10 @@ defmodule ServiceRadarWebNGWeb.CameraMediaTicket do
   A player cannot send the app's access token with every request it makes, so the app
   gets a ticket for one camera and window and the URLs carry it. The ticket is a
   Guardian token of its own type, which every other route refuses. It names the
-  sign-in (`McpOAuthGrant`) it was issued under: verification is Guardian's, so a
-  revoked sign-in, a user who is no longer active and a user whose tokens were
-  revoked are refused as they are for the access token. A sign-in made with a password
+  user and the sign-in (`McpOAuthGrant`) it was issued under: a revoked sign-in, a
+  user who is no longer active and a user whose tokens were revoked are refused as
+  they are for the access token, and an account or sign-in that cannot be read is
+  unavailable rather than refused. A sign-in made with a password
   must also still be permitted, because the app's token may run out before the ticket.
 
   It proves who is asking and for which window. Whether that user may see the
@@ -53,10 +54,10 @@ defmodule ServiceRadarWebNGWeb.CameraMediaTicket do
   """
   @spec verify(term(), String.t()) :: {:ok, User.t(), window()} | {:error, :refused | :unavailable}
   def verify(ticket, camera_source_id) when is_binary(ticket) do
-    with {:ok, claims} <-
+    with {:ok, %{"sub" => "user:" <> user_id, "grant_id" => grant_id} = claims} when is_binary(grant_id) <-
            Guardian.decode_and_verify(ticket, %{"camera" => camera_source_id}, token_type: @token_type),
-         {:ok, user} <- Guardian.resource_from_claims(claims),
-         :ok <- check_sign_in(claims["grant_id"], user) do
+         {:ok, user} <- active_user(user_id),
+         :ok <- check_sign_in(grant_id, user) do
       {:ok, user,
        %{
          camera_source_id: claims["camera"],
@@ -66,15 +67,24 @@ defmodule ServiceRadarWebNGWeb.CameraMediaTicket do
        }}
     else
       # Guardian returns an exception raised by the lookup as the reason.
-      {:error, reason} when reason in [:grant_unavailable, :revocation_unavailable] or is_exception(reason) ->
+      {:error, reason}
+      when reason in [:grant_unavailable, :revocation_unavailable, :user_unavailable] or is_exception(reason) ->
         {:error, :unavailable}
 
-      {:error, _reason} ->
+      _refused ->
         {:error, :refused}
     end
   end
 
   def verify(_missing, _camera_source_id), do: {:error, :refused}
+
+  defp active_user(user_id) do
+    case User.get_by_id(user_id, actor: @actor, not_found_error?: false) do
+      {:ok, %User{status: :active} = user} -> {:ok, user}
+      {:ok, _inactive_or_missing} -> {:error, :user_inactive}
+      {:error, _reason} -> {:error, :user_unavailable}
+    end
+  end
 
   # Settings that cannot be read end nothing.
   defp check_sign_in(grant_id, user) do

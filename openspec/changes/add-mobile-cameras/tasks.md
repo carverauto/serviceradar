@@ -2,7 +2,7 @@
 - [ ] 1.1 Choose and pin WebRTC libraries; play an H.264 relay on a physical device on each platform; record H.265 behaviour.
 
 ## 2. Server
-- [x] 2.1 Playback tickets for recordings and timeline; log redaction; `CameraArchiveAccess` checked on every ticket request (playlist, init, segment, thumbnail); tests for expiry, wrong camera, wrong range, revoked grant, and a permission or device-group grant removed while the ticket is still valid.
+- [x] 2.1 Playback tickets for recordings and timeline; log redaction; `CameraArchiveAccess` checked on every ticket request (playlist, init, segment) and on every bearer-token timeline thumbnail request; tests for expiry, wrong camera, wrong range, revoked grant, and a permission or device-group grant removed while the ticket is still valid.
 - [x] 2.2 Camera routes in the `mobile` allowlist; contract fixtures for cameras, posters and signalling.
 
 ## 3. Apps (both platforms)

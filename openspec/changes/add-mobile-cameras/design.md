@@ -40,9 +40,12 @@ so does the local-login rule when it refuses the password sign-in behind one: th
 app's own token may run out before the ticket does.
 
 A ticket does not replace the permission check. Every request made with a
-ticket (playlist, init segment, media segment, thumbnail) also checks the
-user's current camera and recording permission through `CameraArchiveAccess`,
-as the bearer routes do today. Taking away a permission or a device-group grant
+ticket (playlist, init segment, media segment) also checks the user's current
+camera and recording permission through `CameraArchiveAccess`, as the bearer
+routes do today. Timeline thumbnails are not read with a ticket: the app reads
+them with its bearer token through
+`GET /api/cameras/:camera_source_id/timeline/thumbnails/block/:id`, which checks
+the same current permission on every request. Taking away a permission or a device-group grant
 stops playback at the next request; it does not wait for the ticket to expire.
 Attaching headers through undocumented AVFoundation options was rejected.
 

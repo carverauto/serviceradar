@@ -7,7 +7,6 @@ defmodule ServiceRadarWebNGWeb.Plugs.RequireCameraMediaTicketTest do
   alias Guardian.Token.Jwt
   alias ServiceRadar.Identity.User
   alias ServiceRadar.Logging.SecretRedaction
-  alias ServiceRadar.Security.RateLimiter
   alias ServiceRadarWebNG.Auth.Guardian
   alias ServiceRadarWebNGWeb.CameraMediaTicket
   alias ServiceRadarWebNGWeb.Router
@@ -22,7 +21,6 @@ defmodule ServiceRadarWebNGWeb.Plugs.RequireCameraMediaTicketTest do
   @paths ["playlist.m3u8", "blocks/#{@entry_id}/init", "blocks/#{@entry_id}/fragments/0"]
 
   setup_all do
-    start_supervised!(RateLimiter)
     user = %User{id: "00000000-0000-4000-8000-000000000001", role: :viewer}
     window = %{camera_source_id: @camera_id, stream_profile_id: nil, from_us: 1_000_000, to_us: 2_000_000}
 
@@ -54,6 +52,8 @@ defmodule ServiceRadarWebNGWeb.Plugs.RequireCameraMediaTicketTest do
       # Guardian is configured to allow a minute of clock drift.
       {"expired", sign(%{claims | "exp" => System.system_time(:second) - 120})},
       {"of another camera", sign(%{claims | "camera" => @other_camera_id})},
+      {"without a sign-in", sign(Map.delete(claims, "grant_id"))},
+      {"of no user", sign(claims |> Map.delete("grant_id") |> Map.put("sub", "oauth_client:" <> @grant_id))},
       {"the app's own token", app_token}
     ]
 

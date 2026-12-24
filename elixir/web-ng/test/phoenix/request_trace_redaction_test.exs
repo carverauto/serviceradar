@@ -4,7 +4,6 @@ defmodule ServiceRadarWebNGWeb.RequestTraceRedactionTest do
 
   import Phoenix.ConnTest, only: [build_conn: 3]
 
-  alias ServiceRadar.Security.RateLimiter
   alias ServiceRadar.Telemetry.OtelSetup
   alias ServiceRadar.TestSupport.OtelSpanCapture
   alias ServiceRadarWebNGWeb.Router
@@ -13,7 +12,6 @@ defmodule ServiceRadarWebNGWeb.RequestTraceRedactionTest do
   @moduletag :capture_log
 
   setup do
-    start_supervised!(RateLimiter)
     handlers = handler_ids()
     on_exit(fn -> Enum.each(handler_ids() -- handlers, &:telemetry.detach/1) end)
     OtelSpanCapture.start!()
