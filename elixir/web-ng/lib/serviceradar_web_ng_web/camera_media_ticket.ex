@@ -37,10 +37,16 @@ defmodule ServiceRadarWebNGWeb.CameraMediaTicket do
     claims = %{
       "grant_id" => grant_id,
       "camera" => window.camera_source_id,
-      "profile" => window.stream_profile_id,
       "from_us" => window.from_us,
       "to_us" => window.to_us
     }
+
+    # Omit a nil profile: JOSE decodes JSON null as :null, not nil.
+    claims =
+      case window.stream_profile_id do
+        nil -> claims
+        profile -> Map.put(claims, "profile", profile)
+      end
 
     with {:ok, ticket, %{"exp" => expires_at}} <-
            Guardian.encode_and_sign(user, claims, token_type: @token_type, ttl: @ttl) do
