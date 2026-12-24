@@ -125,8 +125,19 @@ defmodule ServiceRadarWebNGWeb.Auth.NarrowScopes do
       {"POST", ~r{^/api/mobile/v1/dashboards/package/[^/]+/panels/[^/]+/data$}},
       {"POST", ~r{^/api/mobile/v1/dashboards/package/[^/]+/panels/[^/]+/layers/[^/]+/data$}},
       {"POST", ~r{^/api/mobile/v1/alerts/[^/]+/(acknowledge|snooze|unsnooze|resolve)$}},
+      {"POST", ~r{^/api/mobile/v1/cameras/[^/]+/playback$}},
       {"POST", ~r{^/api/query$}},
-      {"GET", ~r{^/api/srql/catalog$}}
+      {"GET", ~r{^/api/srql/catalog$}},
+      {"GET", ~r{^/api/cameras/[^/]+/snapshot$}},
+      {"GET", ~r{^/api/cameras/[^/]+/timeline$}},
+      {"GET", ~r{^/api/cameras/[^/]+/timeline/thumbnails/block/[^/]+$}},
+      {"POST", ~r{^/api/camera-relay-sessions$}},
+      {"GET", ~r{^/api/camera-relay-sessions/[^/]+$}},
+      {"POST", ~r{^/api/camera-relay-sessions/[^/]+/close$}},
+      {"POST", ~r{^/api/camera-relay-sessions/[^/]+/webrtc/session$}},
+      {"GET", ~r{^/api/camera-relay-sessions/[^/]+/webrtc/session/[^/]+$}},
+      {"DELETE", ~r{^/api/camera-relay-sessions/[^/]+/webrtc/session/[^/]+$}},
+      {"POST", ~r{^/api/camera-relay-sessions/[^/]+/webrtc/session/[^/]+/(answer|candidates)$}}
     ],
     # Short-lived bearer tokens minted over the private control-plane runtime
     # listener for declarative Terraform settings restore after cluster rebuild.

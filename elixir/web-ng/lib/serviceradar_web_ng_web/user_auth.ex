@@ -561,6 +561,7 @@ defmodule ServiceRadarWebNGWeb.UserAuth do
         if claims["typ"] == "api" do
           conn
           |> assign(:oauth_token_scope, ApiAuth.oauth_scope_string(claims))
+          |> assign(:oauth_grant_id, claims["grant_id"])
           |> RequireConfigurationScope.call(
             path_prefixes: @api_path_prefixes,
             read_only_post_paths: @read_only_api_post_paths

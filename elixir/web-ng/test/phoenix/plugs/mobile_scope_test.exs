@@ -21,8 +21,21 @@ defmodule ServiceRadarWebNGWeb.Plugs.MobileScopeTest do
     {"POST", "/api/mobile/v1/alerts/00000000-0000-4000-8000-0000000000e1/snooze"},
     {"POST", "/api/mobile/v1/alerts/00000000-0000-4000-8000-0000000000e1/unsnooze"},
     {"POST", "/api/mobile/v1/alerts/00000000-0000-4000-8000-0000000000e1/resolve"},
+    {"POST", "/api/mobile/v1/cameras/00000000-0000-4000-8000-0000000000c1/playback"},
     {"POST", "/api/query"},
-    {"GET", "/api/srql/catalog"}
+    {"GET", "/api/srql/catalog"},
+    {"GET", "/api/cameras/00000000-0000-4000-8000-0000000000c1/snapshot"},
+    {"GET", "/api/cameras/00000000-0000-4000-8000-0000000000c1/timeline"},
+    {"GET",
+     "/api/cameras/00000000-0000-4000-8000-0000000000c1/timeline/thumbnails/block/00000000-0000-4000-8000-000000000101"},
+    {"POST", "/api/camera-relay-sessions"},
+    {"GET", "/api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1"},
+    {"POST", "/api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/close"},
+    {"POST", "/api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/webrtc/session"},
+    {"GET", "/api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/webrtc/session/viewer-1"},
+    {"DELETE", "/api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/webrtc/session/viewer-1"},
+    {"POST", "/api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/webrtc/session/viewer-1/answer"},
+    {"POST", "/api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/webrtc/session/viewer-1/candidates"}
   ]
 
   test "every allowlisted route is requested here and exists in the router" do
@@ -67,6 +80,17 @@ defmodule ServiceRadarWebNGWeb.Plugs.MobileScopeTest do
           {"PATCH", "/api/v2/alerts/site01/acknowledge"},
           {"POST", "/api/srql/catalog"},
           {"GET", "/api/srql/catalog/devices"},
+          # Recorded media is fetched with a ticket, never with the app's token.
+          {"GET", "/api/mobile/v1/media/cameras/site01/playlist.m3u8"},
+          {"GET", "/api/cameras/site01/timeline/playlist.m3u8"},
+          {"GET", "/api/cameras/site01/timeline/blocks/1/init"},
+          {"GET", "/api/cameras/site01/timeline/blocks/1/fragments/0"},
+          {"GET", "/api/cameras/site01/recordings"},
+          {"GET", "/api/cameras/search"},
+          {"GET", "/v1/camera-relay-sessions/site01/stream"},
+          {"GET", "/api/camera-relay-sessions"},
+          {"POST", "/api/camera-relay-sessions/site01/reconcile-close"},
+          {"GET", "/api/camera-relay-sessions/site01/open-observations/1"},
           {"POST", "/api/v1/dashboard-packages"},
           {"POST", "/api/v2/rules"}
         ] do

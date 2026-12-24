@@ -177,7 +177,8 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelayWebRTCController do
 
   defp render_signal_error(_conn, {:error, other}), do: {:error, other}
 
-  defp create_session_json(relay_session_id, signal_session) do
+  @doc "A new viewer session as clients get it."
+  def create_session_json(relay_session_id, signal_session) do
     signal_session
     |> stringify_keys()
     |> Map.merge(%{

@@ -1,7 +1,6 @@
 alias ServiceRadar.Analytics.StarRocks
 alias ServiceRadarWebNGWeb.Endpoint
 alias ServiceRadarWebNGWeb.MobileContract
-alias ServiceRadarWebNGWeb.MobilePackageContract
 
 # Verified routes read Endpoint configuration; no HTTP server or ServiceRadar app is started.
 Application.put_env(:serviceradar_web_ng, Endpoint,
@@ -12,6 +11,10 @@ Application.put_env(:serviceradar_web_ng, Endpoint,
 
 # An installation without the warehouse, so the example has a feature that is missing here.
 Application.put_env(:serviceradar_core, StarRocks, enabled: false)
+
+# An installation with live view on.
+Application.put_env(:serviceradar_web_ng, :camera_relay_webrtc_enabled, true)
+Application.put_env(:serviceradar_web_ng, :camera_relay_webrtc_ice_servers, [%{urls: ["stun:stun.example.com:3478"]}])
 
 {:ok, _} = Application.ensure_all_started(:phoenix)
 {:ok, endpoint} = Endpoint.start_link()
@@ -27,9 +30,9 @@ defmodule SortedJSON do
   def sort(value), do: value
 end
 
-{files, documents} = Enum.split_with(System.argv(), &(Path.extname(&1) == ".arrow"))
+{documents, files} = Enum.split_with(System.argv(), &(Path.extname(&1) == ".json"))
 
-for path <- files, do: File.write!(path, path |> Path.basename() |> MobilePackageContract.file())
+for path <- files, do: File.write!(path, path |> Path.basename() |> MobileContract.file())
 
 for path <- documents do
   document = path |> Path.basename() |> MobileContract.document() |> Jason.encode!() |> Jason.decode!()
