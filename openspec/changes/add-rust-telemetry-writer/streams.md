@@ -17,7 +17,7 @@ alert candidates of `scale-alert-evaluation-pipeline`.
 
 | Stream or subject | Today's processor | Writer | Core owner |
 |---|---|---|---|
-| `logs.>` | `Logs` | decode (OTLP, normalized OTLP batches, JSON through Zen), stable ids, attribution, rows to `logs`; promotion match, promoted rows to `events`; candidates | service catalog; `Alert` for promotions through the candidate path |
+| `logs.>` | `Logs` | decode (OTLP, normalized OTLP batches, JSON through Zen), stable ids, attribution, rows to `logs`; promotion match, promoted rows to `events`; candidates | service catalog; promotion `Alert` from the promotion-alert state input, idempotent by fire key (design D6) |
 | `metrics.>` | `Metrics` | decode `MetricBatch`, series keys, rows to `timeseries_metrics`; candidates | `device_snmp_facts`, `Interface` host observations |
 | `otel.metrics.>` | `OtelMetrics` | decode, attribute hash v2, rows to `otel_metric_points` and `otel_metrics` (both or neither) | service catalog |
 | `otel.traces.>` | `OtelTraces` | decode, rows to `otel_traces`, honours the trace write gate | service catalog; trace summary refresh request |
@@ -55,7 +55,7 @@ Each row depends on the named change being approved; none exists on
 
 | Stream | Defined by | Subjects | Payload | Stream limits | Writer | Core owner |
 |---|---|---|---|---|---|---|
-| `SNMP_TRAPS` | `add-snmp-trap-engine-and-mib-library` | `traps.snmp.v1.<partition>.b<block>`; the partition is taken from the subject, which NATS permissions enforce, never from a header or the record | zstd-compressed OTLP log batches with the `otlp-normalized-v1` schema header, already translated by trapd: no Zen, no JSON | refuses new messages when full; no age limit; no delivery limit | consumed as an ordered stream by block lease (design D4), keeping order per source address; rows to `logs`; `attributes.device_uid` resolved from source address and partition through the device attribution snapshot (design D8). Peak to design for: 5,000,000 traps per minute | none |
+| `SNMP_TRAPS` | `add-snmp-trap-engine-and-mib-library` | `traps.snmp.v1.<partition>.b<block>`; the partition is taken from the subject, which NATS permissions enforce, never from a header or the record | zstd-compressed OTLP log batches with the `otlp-normalized-v1` schema header, already translated by trapd: no Zen, no JSON | refuses new messages when full; no age limit; no delivery limit | consumed as an ordered stream by block lease (design D4), keeping order per source address; rows to `logs`; `attributes.device_uid` resolved from source address and partition through the device attribution snapshot (design D8). Row ids derived from the message's `Nats-Msg-Id` header and the record's position in the batch, never from arrival, so the writer reads `Nats-Msg-Id` and a late or repeated batch is stored once. Peak to design for: 5,000,000 traps per minute | none |
 
 That change drops its own Elixir trap batcher, so bulk loading is built once,
 in the writer. "Partition" here is the network partition for overlapping

@@ -210,6 +210,13 @@ The writer SHALL NOT write a table that an Ash resource owns, and SHALL NOT writ
 - **WHEN** core receives the same state input a second time
 - **THEN** the state SHALL be unchanged by the second delivery
 
+#### Scenario: A promotion alert without a stateful rule
+- **GIVEN** a promotion rule whose alert setting is on and no stateful rule that matches the promoted event
+- **WHEN** a log of High severity matches the promotion rule
+- **THEN** the writer SHALL store the promoted `events` row and publish a promotion-alert state input
+- **AND** core SHALL create exactly one `Alert` for it
+- **AND** a redelivery of the same log SHALL NOT create a second `Alert`
+
 #### Scenario: Core's owners are stopped
 - **GIVEN** the state input stream is full because no owner is consuming
 - **WHEN** state-bearing records keep arriving

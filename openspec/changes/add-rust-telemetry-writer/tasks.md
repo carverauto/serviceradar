@@ -17,7 +17,7 @@ These are correctness fixes or deletions. No other Broadway rework is done.
 
 ## 2. Oracle and gates first
 - [ ] 2.1 Write invented fixtures for every stream in `streams.md`, covering every branch of its processor: reserved documentation addresses and names only, nothing exported from a deployment.
-- [ ] 2.2 Commit the oracle: for each fixture, the rows per table, candidates, state inputs and publishes it must produce, with the list of deliberate differences and their reasons. Add the Elixir test that holds today's processors to it.
+- [ ] 2.2 Commit the oracle: for each fixture, the rows per table, candidates, state inputs and publishes it must produce, with the list of deliberate differences and their reasons. A high-severity promotion with no matching stateful rule still produces exactly one promotion `Alert`; that case is held by the oracle and is not a deliberate difference. Add the Elixir test that holds today's processors to it.
 - [ ] 2.3 Measure today's EventWriter on the same fixtures (records per core-second per dataset) and record it as the baseline the writer is compared with.
 - [ ] 2.4 Add W1 (transform floor, Criterion) and W2 (parity) as Bazel tests on RBE; give each an explicit failure branch.
 - [ ] 2.5 Add W3 (faults) with a real `nats-server`, a fake Stream Load endpoint that can refuse, overload, drop a response and reject rows, and the fixture CNPG: every case in design.md D13 and every gate case in `carried-fixes.md`.
@@ -49,7 +49,7 @@ Source and test files stay near 500 lines each, with tests in their own files.
 
 ## 5. Transforms, one family at a time
 Each family merges only when it passes W1 and W2.
-- [ ] 5.1 Logs: OTLP, normalized OTLP batches, JSON through Zen, stable ids, attribution, promotion; and `SNMP_TRAPS` (`streams.md`, streams defined by pending changes) once `add-snmp-trap-engine-and-mib-library` is approved.
+- [ ] 5.1 Logs: OTLP, normalized OTLP batches, JSON through Zen, stable ids, attribution, promotion, and the promotion-alert state input for a promotion rule whose alert setting is on (design D6); and `SNMP_TRAPS` (`streams.md`, streams defined by pending changes) once `add-snmp-trap-engine-and-mib-library` is approved.
 - [ ] 5.2 Metrics: `MetricBatch`, series keys.
 - [ ] 5.3 OpenTelemetry metrics (attribute hash v2, both tables) and traces (trace write gate, refresh request).
 - [ ] 5.4 Flows, flow attribution observations and versioned attribution updates.
@@ -63,7 +63,7 @@ Each family merges only when it passes W1 and W2.
 ## 6. Core
 - [ ] 6.1 Publish the snapshots of design.md D8 through the transactional outbox on change, each with a manifest and digest.
 - [ ] 6.2 Add `STATE_V1` and its durables to the consumer reconciler, with a CNPG size setting and a code default from the active JetStream profile.
-- [ ] 6.3 Build the state owners, one per family in `streams.md`, each idempotent by key and held to the oracle; leased block ownership for the families that need one writer.
+- [ ] 6.3 Build the state owners, one per family in `streams.md`, each idempotent by key and held to the oracle, including the promotion-alert owner that creates the `Alert` through `AlertGenerator` by fire key (`scale-alert-evaluation-pipeline` task 4.8); leased block ownership for the families that need one writer.
 - [ ] 6.4 Batch the edge owner's slot and ledger commits.
 - [ ] 6.5 Relay flush notifications to the existing PubSub topics.
 - [ ] 6.6 Consume trace-summary refresh requests into the existing job, keeping its SQL and its one-hour catch-up bound.

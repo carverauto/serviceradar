@@ -330,8 +330,17 @@ writer.
   requires. It is the one read the writer makes against CNPG on a record
   path, and it happens only for records that already matched an anomaly-open
   rule.
-- A promotion is stored by the writer as an `events` row and routed like any
-  other event. No `Alert` is created inline.
+- A promotion is stored by the writer as an `events` row and routed through
+  the rule index like any other event. When the promotion rule's alert
+  setting is on (true, a map, or omitted with `severity_id` at High or above,
+  the condition `LogPromotion` applies today), the writer also publishes a
+  state input of the promotion-alert family to `STATE_V1`, carrying the
+  promotion rule id, the event id, the alert configuration and the event
+  fields the alert needs. Core's owner for that family creates the `Alert`
+  through `AlertGenerator`, idempotent by the fire key UUIDv5(promotion rule
+  id, event id) with insert-if-absent (`scale-alert-evaluation-pipeline` task
+  4.8). The source log is acknowledged only after that state input has a
+  PubAck (D2). A promotion alert is not a candidate.
 
 Because the writer emits candidates and nothing else consumes them, this
 change and `scale-alert-evaluation-pipeline` sections 1 to 5 switch in the
@@ -547,8 +556,8 @@ files. Two tests read them:
 - a Rust test runs them through the writer's transforms and fails when its
   output differs, field for field, ids included.
 
-A deliberate difference (no redaction, no republish hop, alerts through
-candidates) is listed in the oracle with its reason. Because both sides are
+A deliberate difference (no redaction, no republish hop, stateful alerts
+through candidates) is listed in the oracle with its reason. Because both sides are
 held to the same files, a change to an Elixir processor before the switch
 must update the files, and the Rust side then fails until it follows. A fix
 to transform behavior cannot be left behind.
