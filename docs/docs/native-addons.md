@@ -634,6 +634,21 @@ Mirror the Wasm plugin author flow:
    validated `params`; the control plane compiles it into the agent config push and
    the agent supervises it.
 
+### Stopping an add-on
+
+The agent stops an `agent-sidecar` add-on when the agent itself stops and when the
+add-on is removed, upgraded, or restarted. It asks first: it sends go-plugin's
+Shutdown call, which the Go SDK serves, and SIGTERM otherwise, on which the Rust SDK
+stops. It then waits for the process to end and kills it 8 seconds after the
+request. A replacement starts only after the old process has ended, because both
+use the same state directory.
+
+In the Rust SDK, SIGTERM calls `Addon::shutdown()`; after it returns, closing the
+gRPC server may take up to 2 more seconds. Save there what the add-on still holds,
+within about 5 seconds, and close or abort long-lived stream tasks so that
+in-flight RPCs do not hold the server open. Windows has no SIGTERM: an add-on that
+does not take the Shutdown call is killed there at once.
+
 ## Lifecycle
 
 1. The release workflow builds a signed, per-architecture bundle and discovery
