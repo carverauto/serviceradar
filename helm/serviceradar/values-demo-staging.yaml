@@ -58,7 +58,7 @@ gatewayApi:
     requestBufferLimit: 100Mi
 
 webNg:
-  devRoutes: "true"
+  devRoutes: "false"
   localMailer: "true"
   # Staging is gateway-fronted, so trust envoy's x-forwarded-for for audit
   # logging.
