@@ -626,9 +626,8 @@ void main() {
     testWidgets('one failing map layer request keeps the other layers', (
       tester,
     ) async {
-      final arrowBytes = File(
-        '${contractsDir.path}/layer_sites.arrow',
-      ).readAsBytesSync();
+      final arrowBytes = File('${contractsDir.path}/layer_sites.arrow')
+          .readAsBytesSync();
       final fake = _FakeHttpClient((req) async {
         final path = req.uri.path;
         if (path == '/api/mobile/v1/dashboards/authored/d-map') {
@@ -1053,9 +1052,7 @@ void main() {
 
       final plan = MapLayerPlan.build(
         data: panel,
-        payloads: {
-          'sites': RawMapLayerPayload(layerId: 'sites', bytes: bytes),
-        },
+        payloads: {'sites': RawMapLayerPayload(layerId: 'sites', bytes: bytes)},
         brightness: Brightness.light,
       );
 

@@ -744,10 +744,7 @@ void main() {
 
         final sheet = find.byType(QuestionBuilderSheet);
         expect(
-          find.descendant(
-            of: sheet,
-            matching: find.byIcon(Icons.star_rounded),
-          ),
+          find.descendant(of: sheet, matching: find.byIcon(Icons.star_rounded)),
           findsOneWidget,
         );
 
@@ -770,10 +767,7 @@ void main() {
         await tester.pump();
         expect(saved.items.length, 2);
         expect(
-          find.descendant(
-            of: sheet,
-            matching: find.byIcon(Icons.star_rounded),
-          ),
+          find.descendant(of: sheet, matching: find.byIcon(Icons.star_rounded)),
           findsOneWidget,
         );
       },

@@ -138,8 +138,7 @@ Future<_PanelLoadState> _fetchPanelState({
     return _PanelLoadState(
       envelope: envelope,
       mapPayloads: <String, RawMapLayerPayload>{
-        for (final payload in payloads)
-          if (payload != null) payload.layerId: payload,
+        for (final payload in payloads.nonNulls) payload.layerId: payload,
       },
     );
   } on MobileHttpException catch (error) {

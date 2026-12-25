@@ -87,8 +87,7 @@ class _ScriptedDevicesSource implements DevicesDataSource {
   final Future<DeviceDetailData> Function(String uid, PortTimeRange range)?
   detail;
   final Future<List<DeviceMeasure>> Function(PortTimeRange range)? measures;
-  final Future<List<PortSeriesPoint>> Function(PortTimeRange range)?
-  portSeries;
+  final Future<List<PortSeriesPoint>> Function(PortTimeRange range)? portSeries;
   final List<PortTimeRange> measureRanges = <PortTimeRange>[];
 
   @override
@@ -1599,285 +1598,306 @@ void main() {
       ifOperStatus: 2,
     );
 
-    test('loadPortSeries returns no samples on HTTP 400 and rethrows other errors', () async {
-      var status = 400;
-      final client = _FakeHttpClient(
-        (_, _) => _httpError(status, 'unsupported series'),
-      );
-      final source = SrqlDevicesDataSource(
-        api: ServiceRadarApi(httpClient: client),
-        baseUri: _baseUri,
-        auth: const StaticApiAuth('synthetic-token'),
-      );
+    test(
+      'loadPortSeries returns no samples on HTTP 400 and rethrows other errors',
+      () async {
+        var status = 400;
+        final client = _FakeHttpClient(
+          (_, _) => _httpError(status, 'unsupported series'),
+        );
+        final source = SrqlDevicesDataSource(
+          api: ServiceRadarApi(httpClient: client),
+          baseUri: _baseUri,
+          auth: const StaticApiAuth('synthetic-token'),
+        );
 
-      final points = await source.loadPortSeries(
-        uid,
-        port,
-        range: PortTimeRange.last1h,
-      );
-      expect(points, isEmpty);
-      expect(client.seenQueries, hasLength(1));
+        final points = await source.loadPortSeries(
+          uid,
+          port,
+          range: PortTimeRange.last1h,
+        );
+        expect(points, isEmpty);
+        expect(client.seenQueries, hasLength(1));
 
-      status = 503;
-      await expectLater(
-        source.loadPortSeries(uid, port, range: PortTimeRange.last1h),
-        throwsA(isA<MobileHttpException>()),
-      );
-    });
+        status = 503;
+        await expectLater(
+          source.loadPortSeries(uid, port, range: PortTimeRange.last1h),
+          throwsA(isA<MobileHttpException>()),
+        );
+      },
+    );
 
-    testWidgets('PortDetailScreen shows why the series failed above the retry', (tester) async {
-      _usePhoneViewport(tester);
-      var attempts = 0;
-      final source = _ScriptedDevicesSource(
-        portSeries: (_) async {
-          attempts++;
-          throw StateError('traffic series unavailable');
-        },
-      );
+    testWidgets(
+      'PortDetailScreen shows why the series failed above the retry',
+      (tester) async {
+        _usePhoneViewport(tester);
+        var attempts = 0;
+        final source = _ScriptedDevicesSource(
+          portSeries: (_) async {
+            attempts++;
+            throw StateError('traffic series unavailable');
+          },
+        );
 
-      await tester.pumpWidget(
-        _wrap(
-          PortDetailScreen(
-            deviceUid: uid,
-            deviceName: 'host01.example.com',
-            classifiedPort: const ClassifiedPort(port: port),
-            dataSource: source,
-            now: _fixedNow,
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      final error = find.byKey(const ValueKey<String>('port_series_error'));
-      expect(error, findsOneWidget);
-      expect(
-        tester.widget<Text>(error).data,
-        contains('traffic series unavailable'),
-      );
-      await tester.tap(find.text('Try again'));
-      await tester.pumpAndSettle();
-      expect(attempts, 2);
-    });
-
-    testWidgets('DeviceDetailScreen opens on System when only CPU and memory load', (tester) async {
-      _usePhoneViewport(tester);
-      await tester.pumpWidget(
-        _wrap(
-          DeviceDetailScreen(
-            device: const DeviceRecord(uid: uid),
-            initialDetail: const DeviceDetailData(
-              device: DeviceRecord(uid: uid, hostname: 'host01.example.com'),
-              measures: <DeviceMeasure>[
-                DeviceMeasure(
-                  label: 'CPU',
-                  value: '37',
-                  unit: '%',
-                  samples: <double>[20, 37],
-                ),
-              ],
+        await tester.pumpWidget(
+          _wrap(
+            PortDetailScreen(
+              deviceUid: uid,
+              deviceName: 'host01.example.com',
+              classifiedPort: const ClassifiedPort(port: port),
+              dataSource: source,
+              now: _fixedNow,
             ),
-            now: _fixedNow,
           ),
-        ),
-      );
-      await tester.pumpAndSettle();
+        );
+        await tester.pumpAndSettle();
 
-      expect(find.text('CPU'), findsOneWidget);
-      expect(find.textContaining('No traffic samples'), findsNothing);
-    });
+        final error = find.byKey(const ValueKey<String>('port_series_error'));
+        expect(error, findsOneWidget);
+        expect(
+          tester.widget<Text>(error).data,
+          contains('traffic series unavailable'),
+        );
+        await tester.tap(find.text('Try again'));
+        await tester.pumpAndSettle();
+        expect(attempts, 2);
+      },
+    );
 
-    testWidgets('DeviceDetailScreen keeps shown metrics and reports a failed range change', (tester) async {
-      _usePhoneViewport(tester);
-      var fail = true;
-      final source = _ScriptedDevicesSource(
-        measures: (range) async {
-          if (fail) throw StateError('metrics backend busy');
-          return const <DeviceMeasure>[
-            DeviceMeasure(
-              label: 'CPU',
-              value: '64',
-              unit: '%',
-              samples: <double>[50, 64],
+    testWidgets(
+      'DeviceDetailScreen opens on System when only CPU and memory load',
+      (tester) async {
+        _usePhoneViewport(tester);
+        await tester.pumpWidget(
+          _wrap(
+            DeviceDetailScreen(
+              device: const DeviceRecord(uid: uid),
+              initialDetail: const DeviceDetailData(
+                device: DeviceRecord(uid: uid, hostname: 'host01.example.com'),
+                measures: <DeviceMeasure>[
+                  DeviceMeasure(
+                    label: 'CPU',
+                    value: '37',
+                    unit: '%',
+                    samples: <double>[20, 37],
+                  ),
+                ],
+              ),
+              now: _fixedNow,
             ),
-          ];
-        },
-      );
-
-      await tester.pumpWidget(
-        _wrap(
-          DeviceDetailScreen(
-            device: const DeviceRecord(uid: uid),
-            initialDetail: const DeviceDetailData(
-              device: DeviceRecord(uid: uid, hostname: 'host01.example.com'),
-              measures: <DeviceMeasure>[
-                DeviceMeasure(
-                  label: 'CPU',
-                  value: '37',
-                  unit: '%',
-                  samples: <double>[20, 37],
-                ),
-              ],
-            ),
-            dataSource: source,
-            now: _fixedNow,
           ),
-        ),
-      );
-      await tester.pumpAndSettle();
+        );
+        await tester.pumpAndSettle();
 
-      await tester.tap(find.text('24 hours'));
-      await tester.pumpAndSettle();
+        expect(find.text('CPU'), findsOneWidget);
+        expect(find.textContaining('No traffic samples'), findsNothing);
+      },
+    );
 
-      final banner = find.byKey(
-        const ValueKey<String>('device_metrics_error_banner'),
-      );
-      expect(banner, findsOneWidget);
-      expect(find.text('37'), findsOneWidget);
-      expect(find.text('24 hours'), findsOneWidget);
+    testWidgets(
+      'DeviceDetailScreen keeps shown metrics and reports a failed range change',
+      (tester) async {
+        _usePhoneViewport(tester);
+        var fail = true;
+        final source = _ScriptedDevicesSource(
+          measures: (range) async {
+            if (fail) throw StateError('metrics backend busy');
+            return const <DeviceMeasure>[
+              DeviceMeasure(
+                label: 'CPU',
+                value: '64',
+                unit: '%',
+                samples: <double>[50, 64],
+              ),
+            ];
+          },
+        );
 
-      fail = false;
-      await tester.tap(
-        find.descendant(of: banner, matching: find.text('Try again')),
-      );
-      await tester.pumpAndSettle();
-
-      expect(source.measureRanges, <PortTimeRange>[
-        PortTimeRange.last7d,
-        PortTimeRange.last7d,
-      ]);
-      expect(banner, findsNothing);
-      expect(find.text('64'), findsOneWidget);
-      expect(find.text('7 days'), findsOneWidget);
-    });
-
-    testWidgets('DeviceDetailScreen falls back to the loaded range when a quick second range change fails', (tester) async {
-      _usePhoneViewport(tester);
-      final pending = <PortTimeRange, Completer<List<DeviceMeasure>>>{};
-      final source = _ScriptedDevicesSource(
-        measures: (range) {
-          final completer = Completer<List<DeviceMeasure>>();
-          pending[range] = completer;
-          return completer.future;
-        },
-      );
-
-      await tester.pumpWidget(
-        _wrap(
-          DeviceDetailScreen(
-            device: const DeviceRecord(uid: uid),
-            initialDetail: const DeviceDetailData(
-              device: DeviceRecord(uid: uid, hostname: 'host01.example.com'),
-              measures: <DeviceMeasure>[
-                DeviceMeasure(
-                  label: 'CPU',
-                  value: '37',
-                  unit: '%',
-                  samples: <double>[20, 37],
-                ),
-              ],
+        await tester.pumpWidget(
+          _wrap(
+            DeviceDetailScreen(
+              device: const DeviceRecord(uid: uid),
+              initialDetail: const DeviceDetailData(
+                device: DeviceRecord(uid: uid, hostname: 'host01.example.com'),
+                measures: <DeviceMeasure>[
+                  DeviceMeasure(
+                    label: 'CPU',
+                    value: '37',
+                    unit: '%',
+                    samples: <double>[20, 37],
+                  ),
+                ],
+              ),
+              dataSource: source,
+              now: _fixedNow,
             ),
-            dataSource: source,
-            now: _fixedNow,
           ),
-        ),
-      );
-      await tester.pumpAndSettle();
+        );
+        await tester.pumpAndSettle();
 
-      await tester.tap(find.text('24 hours'));
-      await tester.pump();
-      await tester.tap(find.text('7 days'));
-      await tester.pump();
-      expect(source.measureRanges, <PortTimeRange>[
-        PortTimeRange.last7d,
-        PortTimeRange.last1h,
-      ]);
+        await tester.tap(find.text('24 hours'));
+        await tester.pumpAndSettle();
 
-      pending[PortTimeRange.last1h]!.completeError(
-        StateError('metrics backend busy'),
-      );
-      await tester.pumpAndSettle();
+        final banner = find.byKey(
+          const ValueKey<String>('device_metrics_error_banner'),
+        );
+        expect(banner, findsOneWidget);
+        expect(find.text('37'), findsOneWidget);
+        expect(find.text('24 hours'), findsOneWidget);
 
-      expect(
-        find.byKey(const ValueKey<String>('device_metrics_error_banner')),
-        findsOneWidget,
-      );
-      expect(find.text('37'), findsOneWidget);
-      expect(find.text('24 hours'), findsOneWidget);
-      expect(find.text('7 days'), findsNothing);
-    });
+        fail = false;
+        await tester.tap(
+          find.descendant(of: banner, matching: find.text('Try again')),
+        );
+        await tester.pumpAndSettle();
 
-    test('loadFleet removes >30-day stale devices from each breakdown group', () async {
-      final client = _FakeHttpClient((query, _) {
-        if (query.contains('stats:"count() as devices by availability"')) {
-          return _srqlJson(<Map<String, Object?>>[
-            <String, Object?>{'availability': 'available', 'devices': 500},
-            <String, Object?>{'availability': 'unavailable', 'devices': 300},
-          ]);
-        }
-        if (query.contains('stats:"count() as devices by type,availability"')) {
-          return _srqlJson(<Map<String, Object?>>[
-            <String, Object?>{
-              'type': 'switch',
-              'availability': 'available',
-              'devices': 200,
-            },
-            <String, Object?>{
-              'type': 'switch',
-              'availability': 'unavailable',
-              'devices': 250,
-            },
-            <String, Object?>{
-              'type': 'printer',
-              'availability': 'available',
-              'devices': 300,
-            },
-            <String, Object?>{
-              'type': 'printer',
-              'availability': 'unavailable',
-              'devices': 50,
-            },
-          ]);
-        }
-        if (query ==
-            'in:devices availability:unavailable '
-                'availability_changed_at:<2026-07-13T14:30:00Z '
-                'stats:"count() as devices" limit:1') {
-          return _srqlScalarJson('devices', 120);
-        }
-        if (query ==
-            'in:devices availability:unavailable '
-                'availability_changed_at:<2026-07-13T14:30:00Z '
-                'stats:"count() as devices by type" limit:500') {
-          return _srqlJson(<Map<String, Object?>>[
-            <String, Object?>{'type': 'switch', 'devices': 100},
-            <String, Object?>{'type': 'printer', 'devices': 20},
-          ]);
-        }
-        return _srqlJson(const <Map<String, Object?>>[]);
-      });
-      final source = SrqlDevicesDataSource(
-        api: ServiceRadarApi(httpClient: client),
-        baseUri: _baseUri,
-        auth: const StaticApiAuth('synthetic-token'),
-      );
+        expect(source.measureRanges, <PortTimeRange>[
+          PortTimeRange.last7d,
+          PortTimeRange.last7d,
+        ]);
+        expect(banner, findsNothing);
+        expect(find.text('64'), findsOneWidget);
+        expect(find.text('7 days'), findsOneWidget);
+      },
+    );
 
-      final snapshot = await source.loadFleet(now: _fixedNow);
+    testWidgets(
+      'DeviceDetailScreen falls back to the loaded range when a quick second range change fails',
+      (tester) async {
+        _usePhoneViewport(tester);
+        final pending = <PortTimeRange, Completer<List<DeviceMeasure>>>{};
+        final source = _ScriptedDevicesSource(
+          measures: (range) {
+            final completer = Completer<List<DeviceMeasure>>();
+            pending[range] = completer;
+            return completer.future;
+          },
+        );
 
-      expect(snapshot.totalCount, 680);
-      expect(snapshot.offlineCount, 180);
-      final groups = {
-        for (final g in snapshot.serverGroups[DeviceGroupBy.type]!) g.label: g,
-      };
-      expect(groups['Switches']!.offlineCount, 150);
-      expect(groups['Switches']!.totalCount, 350);
-      expect(groups['Switches']!.notSeen30dCount, 100);
-      expect(groups['Printers']!.offlineCount, 30);
-      expect(groups['Printers']!.totalCount, 330);
-      expect(
-        groups.values.fold<int>(0, (sum, g) => sum + g.totalCount),
-        snapshot.totalCount,
-      );
-    });
+        await tester.pumpWidget(
+          _wrap(
+            DeviceDetailScreen(
+              device: const DeviceRecord(uid: uid),
+              initialDetail: const DeviceDetailData(
+                device: DeviceRecord(uid: uid, hostname: 'host01.example.com'),
+                measures: <DeviceMeasure>[
+                  DeviceMeasure(
+                    label: 'CPU',
+                    value: '37',
+                    unit: '%',
+                    samples: <double>[20, 37],
+                  ),
+                ],
+              ),
+              dataSource: source,
+              now: _fixedNow,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('24 hours'));
+        await tester.pump();
+        await tester.tap(find.text('7 days'));
+        await tester.pump();
+        expect(source.measureRanges, <PortTimeRange>[
+          PortTimeRange.last7d,
+          PortTimeRange.last1h,
+        ]);
+
+        pending[PortTimeRange.last1h]!.completeError(
+          StateError('metrics backend busy'),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey<String>('device_metrics_error_banner')),
+          findsOneWidget,
+        );
+        expect(find.text('37'), findsOneWidget);
+        expect(find.text('24 hours'), findsOneWidget);
+        expect(find.text('7 days'), findsNothing);
+      },
+    );
+
+    test(
+      'loadFleet removes >30-day stale devices from each breakdown group',
+      () async {
+        final client = _FakeHttpClient((query, _) {
+          if (query.contains('stats:"count() as devices by availability"')) {
+            return _srqlJson(<Map<String, Object?>>[
+              <String, Object?>{'availability': 'available', 'devices': 500},
+              <String, Object?>{'availability': 'unavailable', 'devices': 300},
+            ]);
+          }
+          if (query.contains(
+            'stats:"count() as devices by type,availability"',
+          )) {
+            return _srqlJson(<Map<String, Object?>>[
+              <String, Object?>{
+                'type': 'switch',
+                'availability': 'available',
+                'devices': 200,
+              },
+              <String, Object?>{
+                'type': 'switch',
+                'availability': 'unavailable',
+                'devices': 250,
+              },
+              <String, Object?>{
+                'type': 'printer',
+                'availability': 'available',
+                'devices': 300,
+              },
+              <String, Object?>{
+                'type': 'printer',
+                'availability': 'unavailable',
+                'devices': 50,
+              },
+            ]);
+          }
+          if (query ==
+              'in:devices availability:unavailable '
+                  'availability_changed_at:<2026-07-13T14:30:00Z '
+                  'stats:"count() as devices" limit:1') {
+            return _srqlScalarJson('devices', 120);
+          }
+          if (query ==
+              'in:devices availability:unavailable '
+                  'availability_changed_at:<2026-07-13T14:30:00Z '
+                  'stats:"count() as devices by type" limit:500') {
+            return _srqlJson(<Map<String, Object?>>[
+              <String, Object?>{'type': 'switch', 'devices': 100},
+              <String, Object?>{'type': 'printer', 'devices': 20},
+            ]);
+          }
+          return _srqlJson(const <Map<String, Object?>>[]);
+        });
+        final source = SrqlDevicesDataSource(
+          api: ServiceRadarApi(httpClient: client),
+          baseUri: _baseUri,
+          auth: const StaticApiAuth('synthetic-token'),
+        );
+
+        final snapshot = await source.loadFleet(now: _fixedNow);
+
+        expect(snapshot.totalCount, 680);
+        expect(snapshot.offlineCount, 180);
+        final groups = {
+          for (final g in snapshot.serverGroups[DeviceGroupBy.type]!)
+            g.label: g,
+        };
+        expect(groups['Switches']!.offlineCount, 150);
+        expect(groups['Switches']!.totalCount, 350);
+        expect(groups['Switches']!.notSeen30dCount, 100);
+        expect(groups['Printers']!.offlineCount, 30);
+        expect(groups['Printers']!.totalCount, 330);
+        expect(
+          groups.values.fold<int>(0, (sum, g) => sum + g.totalCount),
+          snapshot.totalCount,
+        );
+      },
+    );
 
     test('loadGroupDevices offline drops the 30-day cutoff only when the server rejects it', () async {
       final client = _FakeHttpClient((query, _) {
@@ -2040,157 +2060,168 @@ void main() {
       expect(client.seenQueries, hasLength(2));
     });
 
-    testWidgets('DeviceDetailScreen shows an error with retry when the first load fails', (tester) async {
-      _usePhoneViewport(tester);
-      var attempts = 0;
-      final source = _ScriptedDevicesSource(
-        detail: (id, _) async {
-          attempts++;
-          if (attempts == 1) throw StateError('detail unavailable');
-          return DeviceDetailData(
-            device: DeviceRecord(uid: id, hostname: 'host01.example.com'),
-          );
-        },
-      );
+    testWidgets(
+      'DeviceDetailScreen shows an error with retry when the first load fails',
+      (tester) async {
+        _usePhoneViewport(tester);
+        var attempts = 0;
+        final source = _ScriptedDevicesSource(
+          detail: (id, _) async {
+            attempts++;
+            if (attempts == 1) throw StateError('detail unavailable');
+            return DeviceDetailData(
+              device: DeviceRecord(uid: id, hostname: 'host01.example.com'),
+            );
+          },
+        );
 
-      await tester.pumpWidget(
-        _wrap(
-          DeviceDetailScreen(
-            device: const DeviceRecord(uid: uid),
-            dataSource: source,
-            now: _fixedNow,
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      expect(find.byType(ShiftErrorView), findsOneWidget);
-      expect(
-        find.byKey(const ValueKey<String>('device_detail_list')),
-        findsNothing,
-      );
-
-      await tester.tap(find.text('Try again'));
-      await tester.pumpAndSettle();
-
-      expect(attempts, 2);
-      expect(find.byType(ShiftErrorView), findsNothing);
-      expect(
-        find.byKey(const ValueKey<String>('device_detail_error_banner')),
-        findsNothing,
-      );
-      expect(
-        find.byKey(const ValueKey<String>('device_detail_list')),
-        findsOneWidget,
-      );
-    });
-
-    testWidgets('DeviceDetailScreen keeps shown detail and adds a retry banner when a refresh fails', (tester) async {
-      _usePhoneViewport(tester);
-      var attempts = 0;
-      final source = _ScriptedDevicesSource(
-        detail: (id, _) async {
-          attempts++;
-          throw StateError('refresh unavailable');
-        },
-      );
-
-      await tester.pumpWidget(
-        _wrap(
-          DeviceDetailScreen(
-            device: const DeviceRecord(uid: uid),
-            initialDetail: const DeviceDetailData(
-              device: DeviceRecord(uid: uid, hostname: 'host01.example.com'),
+        await tester.pumpWidget(
+          _wrap(
+            DeviceDetailScreen(
+              device: const DeviceRecord(uid: uid),
+              dataSource: source,
+              now: _fixedNow,
             ),
-            dataSource: source,
-            now: _fixedNow,
           ),
-        ),
-      );
-      expect(attempts, 0);
+        );
+        await tester.pumpAndSettle();
 
-      await tester.tap(find.byTooltip('More options'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Refresh'));
-      await tester.pumpAndSettle();
+        expect(find.byType(ShiftErrorView), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('device_detail_list')),
+          findsNothing,
+        );
 
-      expect(attempts, 1);
-      final banner = find.byKey(
-        const ValueKey<String>('device_detail_error_banner'),
-      );
-      expect(banner, findsOneWidget);
-      expect(
-        find.byKey(const ValueKey<String>('device_detail_hostname')),
-        findsOneWidget,
-      );
+        await tester.tap(find.text('Try again'));
+        await tester.pumpAndSettle();
 
-      await tester.tap(
-        find.descendant(of: banner, matching: find.text('Try again')),
-      );
-      await tester.pumpAndSettle();
-      expect(attempts, 2);
-    });
+        expect(attempts, 2);
+        expect(find.byType(ShiftErrorView), findsNothing);
+        expect(
+          find.byKey(const ValueKey<String>('device_detail_error_banner')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('device_detail_list')),
+          findsOneWidget,
+        );
+      },
+    );
 
-    testWidgets('DeviceDetailScreen ignores a slower response for an earlier range', (tester) async {
-      _usePhoneViewport(tester);
-      final pending = <PortTimeRange, Completer<List<DeviceMeasure>>>{};
-      final source = _ScriptedDevicesSource(
-        measures: (range) {
-          final completer = Completer<List<DeviceMeasure>>();
-          pending[range] = completer;
-          return completer.future;
-        },
-      );
+    testWidgets(
+      'DeviceDetailScreen keeps shown detail and adds a retry banner when a refresh fails',
+      (tester) async {
+        _usePhoneViewport(tester);
+        var attempts = 0;
+        final source = _ScriptedDevicesSource(
+          detail: (id, _) async {
+            attempts++;
+            throw StateError('refresh unavailable');
+          },
+        );
 
-      await tester.pumpWidget(
-        _wrap(
-          DeviceDetailScreen(
-            device: const DeviceRecord(uid: uid),
-            initialDetail: const DeviceDetailData(
-              device: DeviceRecord(uid: uid, hostname: 'host01.example.com'),
+        await tester.pumpWidget(
+          _wrap(
+            DeviceDetailScreen(
+              device: const DeviceRecord(uid: uid),
+              initialDetail: const DeviceDetailData(
+                device: DeviceRecord(uid: uid, hostname: 'host01.example.com'),
+              ),
+              dataSource: source,
+              now: _fixedNow,
             ),
-            dataSource: source,
-            now: _fixedNow,
           ),
-        ),
-      );
-      await tester.tap(find.text('System'));
-      await tester.pumpAndSettle();
+        );
+        expect(attempts, 0);
 
-      await tester.tap(find.text('24 hours'));
-      await tester.pump();
-      await tester.tap(find.text('7 days'));
-      await tester.pump();
-      expect(source.measureRanges, <PortTimeRange>[
-        PortTimeRange.last7d,
-        PortTimeRange.last1h,
-      ]);
+        await tester.tap(find.byTooltip('More options'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Refresh'));
+        await tester.pumpAndSettle();
 
-      pending[PortTimeRange.last1h]!.complete(const <DeviceMeasure>[
-        DeviceMeasure(
-          label: 'CPU',
-          value: '37',
-          unit: '%',
-          samples: <double>[30, 37],
-        ),
-      ]);
-      await tester.pumpAndSettle();
-      pending[PortTimeRange.last7d]!.complete(const <DeviceMeasure>[
-        DeviceMeasure(
-          label: 'CPU',
-          value: '83',
-          unit: '%',
-          samples: <double>[80, 83],
-        ),
-      ]);
-      await tester.pumpAndSettle();
+        expect(attempts, 1);
+        final banner = find.byKey(
+          const ValueKey<String>('device_detail_error_banner'),
+        );
+        expect(banner, findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('device_detail_hostname')),
+          findsOneWidget,
+        );
 
-      expect(find.text('1 hour'), findsOneWidget);
-      expect(find.text('37'), findsOneWidget);
-      expect(find.text('83'), findsNothing);
-    });
+        await tester.tap(
+          find.descendant(of: banner, matching: find.text('Try again')),
+        );
+        await tester.pumpAndSettle();
+        expect(attempts, 2);
+      },
+    );
 
-    testWidgets('DeviceDetailScreen restores and persists the device star', (tester) async {
+    testWidgets(
+      'DeviceDetailScreen ignores a slower response for an earlier range',
+      (tester) async {
+        _usePhoneViewport(tester);
+        final pending = <PortTimeRange, Completer<List<DeviceMeasure>>>{};
+        final source = _ScriptedDevicesSource(
+          measures: (range) {
+            final completer = Completer<List<DeviceMeasure>>();
+            pending[range] = completer;
+            return completer.future;
+          },
+        );
+
+        await tester.pumpWidget(
+          _wrap(
+            DeviceDetailScreen(
+              device: const DeviceRecord(uid: uid),
+              initialDetail: const DeviceDetailData(
+                device: DeviceRecord(uid: uid, hostname: 'host01.example.com'),
+              ),
+              dataSource: source,
+              now: _fixedNow,
+            ),
+          ),
+        );
+        await tester.tap(find.text('System'));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('24 hours'));
+        await tester.pump();
+        await tester.tap(find.text('7 days'));
+        await tester.pump();
+        expect(source.measureRanges, <PortTimeRange>[
+          PortTimeRange.last7d,
+          PortTimeRange.last1h,
+        ]);
+
+        pending[PortTimeRange.last1h]!.complete(const <DeviceMeasure>[
+          DeviceMeasure(
+            label: 'CPU',
+            value: '37',
+            unit: '%',
+            samples: <double>[30, 37],
+          ),
+        ]);
+        await tester.pumpAndSettle();
+        pending[PortTimeRange.last7d]!.complete(const <DeviceMeasure>[
+          DeviceMeasure(
+            label: 'CPU',
+            value: '83',
+            unit: '%',
+            samples: <double>[80, 83],
+          ),
+        ]);
+        await tester.pumpAndSettle();
+
+        expect(find.text('1 hour'), findsOneWidget);
+        expect(find.text('37'), findsOneWidget);
+        expect(find.text('83'), findsNothing);
+      },
+    );
+
+    testWidgets('DeviceDetailScreen restores and persists the device star', (
+      tester,
+    ) async {
       _usePhoneViewport(tester);
       final persisted = <bool>[];
 
@@ -2237,71 +2268,77 @@ void main() {
       expect(await store.loadStarredDeviceUids('inst-b'), <String>{'sr:dev-3'});
     });
 
-    testWidgets('DeviceGroupScreen does not refetch a preloaded segment that came back empty', (tester) async {
-      _usePhoneViewport(tester);
-      var calls = 0;
+    testWidgets(
+      'DeviceGroupScreen does not refetch a preloaded segment that came back empty',
+      (tester) async {
+        _usePhoneViewport(tester);
+        var calls = 0;
 
-      await tester.pumpWidget(
-        _wrap(
-          DeviceGroupScreen(
-            title: 'Switches',
-            devices: const <DeviceRecord>[],
-            now: _fixedNow,
-            totalCount: 5,
-            offlineCount: 0,
-            onlineCount: 5,
-            groupBy: DeviceGroupBy.type,
-            preloadedSegmentOnline: true,
-            onLoadSegment: (online) async {
-              calls++;
-              return const <DeviceRecord>[];
-            },
+        await tester.pumpWidget(
+          _wrap(
+            DeviceGroupScreen(
+              title: 'Switches',
+              devices: const <DeviceRecord>[],
+              now: _fixedNow,
+              totalCount: 5,
+              offlineCount: 0,
+              onlineCount: 5,
+              groupBy: DeviceGroupBy.type,
+              preloadedSegmentOnline: true,
+              onLoadSegment: (online) async {
+                calls++;
+                return const <DeviceRecord>[];
+              },
+            ),
           ),
-        ),
-      );
-      await tester.pumpAndSettle();
+        );
+        await tester.pumpAndSettle();
 
-      expect(calls, 0);
-    });
+        expect(calls, 0);
+      },
+    );
 
-    testWidgets('DeviceGroupScreen reports the server total when the loaded segment is a subset', (tester) async {
-      _usePhoneViewport(tester);
-      final online = <DeviceRecord>[
-        for (var i = 1; i <= 3; i++)
-          DeviceRecord(
-            uid: 'sr:sw-$i',
-            hostname: 'host0$i.example.com',
-            ip: '192.0.2.${i + 30}',
-            deviceType: 'switch',
-            availabilityState: 'available',
+    testWidgets(
+      'DeviceGroupScreen reports the server total when the loaded segment is a subset',
+      (tester) async {
+        _usePhoneViewport(tester);
+        final online = <DeviceRecord>[
+          for (var i = 1; i <= 3; i++)
+            DeviceRecord(
+              uid: 'sr:sw-$i',
+              hostname: 'host0$i.example.com',
+              ip: '192.0.2.${i + 30}',
+              deviceType: 'switch',
+              availabilityState: 'available',
+            ),
+        ];
+
+        await tester.pumpWidget(
+          _wrap(
+            DeviceGroupScreen(
+              title: 'Switches',
+              devices: online,
+              now: _fixedNow,
+              totalCount: 1200,
+              offlineCount: 200,
+              onlineCount: 1000,
+              groupBy: DeviceGroupBy.type,
+              preloadedSegmentOnline: true,
+              onLoadSegment: (_) async => online,
+            ),
           ),
-      ];
+        );
+        await tester.pumpAndSettle();
 
-      await tester.pumpWidget(
-        _wrap(
-          DeviceGroupScreen(
-            title: 'Switches',
-            devices: online,
-            now: _fixedNow,
-            totalCount: 1200,
-            offlineCount: 200,
-            onlineCount: 1000,
-            groupBy: DeviceGroupBy.type,
-            preloadedSegmentOnline: true,
-            onLoadSegment: (_) async => online,
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      expect(
-        find.byKey(const ValueKey<String>('group_cap_notice')),
-        findsOneWidget,
-      );
-      expect(
-        find.text('Showing first 3 of 1,000. Search to narrow down.'),
-        findsOneWidget,
-      );
-    });
+        expect(
+          find.byKey(const ValueKey<String>('group_cap_notice')),
+          findsOneWidget,
+        );
+        expect(
+          find.text('Showing first 3 of 1,000. Search to narrow down.'),
+          findsOneWidget,
+        );
+      },
+    );
   });
 }

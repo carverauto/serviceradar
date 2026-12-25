@@ -51,8 +51,7 @@ class _FakeHttpClient implements MobileHttpClient {
 
 class _AsyncHttpClient implements MobileHttpClient {
   _AsyncHttpClient(this._handler);
-  final Future<MobileHttpResponse> Function(MobileHttpRequest request)
-  _handler;
+  final Future<MobileHttpResponse> Function(MobileHttpRequest request) _handler;
   final List<MobileHttpRequest> requests = [];
 
   @override
@@ -91,7 +90,10 @@ class _SeededAlertsController extends AlertsController {
   _SeededAlertsController(this._initial);
   final AlertsState _initial;
   @override
-  AlertsState build() => _initial;
+  AlertsState build() {
+    ref.onDispose(cancelBatchAckTimer);
+    return _initial;
+  }
 }
 
 class _SeededHomeDataController extends HomeDataController {

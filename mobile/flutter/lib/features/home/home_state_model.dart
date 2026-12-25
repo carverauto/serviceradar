@@ -336,9 +336,7 @@ HomeVerdict computeHomeState({
         : openCount == 1
         ? '1 open alert, none urgent.'
         : '$openCount open alerts, none urgent.',
-    meta: lastUpdatedAt != null
-        ? 'Updated ${formatShortTime(lastUpdatedAt)}'
-        : null,
+    meta: 'Updated ${formatShortTime(lastUpdatedAt)}',
     primaryActionLabel: canViewAlerts ? 'Alerts' : 'Devices',
     secondaryActionLabel: 'Explore',
   );

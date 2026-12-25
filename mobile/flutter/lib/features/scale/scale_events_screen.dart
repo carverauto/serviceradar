@@ -456,10 +456,7 @@ class _ScaleEventsScreenState extends State<ScaleEventsScreen> {
     return ExpandableScaleGroup<ScaleEventRecord>(
       title: key,
       subtitle: items
-          .firstWhere(
-            (e) => e.severityId == worstId,
-            orElse: () => items.first,
-          )
+          .firstWhere((e) => e.severityId == worstId, orElse: () => items.first)
           .severityLabel,
       totalCount: total,
       countOf: (e) => e.count,

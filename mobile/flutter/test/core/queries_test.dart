@@ -391,9 +391,8 @@ void main() {
         'Alerts not resolved',
       );
       expect(
-        SentenceQuestion.parse(
-          'in:devices !availability:unavailable',
-        )!.describe(),
+        SentenceQuestion.parse('in:devices !availability:unavailable')!
+            .describe(),
         'Devices not offline',
       );
       expect(

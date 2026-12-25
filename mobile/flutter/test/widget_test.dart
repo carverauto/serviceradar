@@ -47,10 +47,7 @@ class _FakeHttpClient implements MobileHttpClient {
       });
     }
     if (request.uri.path == '/api/query') {
-      return _json({
-        'results': <Object?>[],
-        'pagination': <String, Object?>{},
-      });
+      return _json({'results': <Object?>[], 'pagination': <String, Object?>{}});
     }
     return MobileHttpResponse(
       statusCode: 404,
@@ -328,9 +325,7 @@ void main() {
     );
   });
 
-  testWidgets('returning after the lock timeout locks the app', (
-    tester,
-  ) async {
+  testWidgets('returning after the lock timeout locks the app', (tester) async {
     final clock = FakeClock(DateTime.utc(2026, 6, 12, 12));
     final container = signedInContainer(
       await _seededStore(),

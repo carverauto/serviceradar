@@ -727,10 +727,7 @@ class SrqlDevicesDataSource implements DevicesDataSource {
     final loaded = await Future.wait<DeviceMeasure?>(<Future<DeviceMeasure?>>[
       for (final spec in _sysmonMeasures) load(spec),
     ]);
-    return <DeviceMeasure>[
-      for (final measure in loaded)
-        if (measure != null) measure,
-    ];
+    return <DeviceMeasure>[for (final measure in loaded) ?measure];
   }
 }
 
@@ -932,7 +929,7 @@ _parseServerGroupRows(
       (rawKeys[label] ??= <String>{}).add(trimmed);
     }
 
-  final prev = accum[label] ?? (off: 0, on: 0, unk: 0);
+    final prev = accum[label] ?? (off: 0, on: 0, unk: 0);
     final bucket = _availabilityBucket(row);
     accum[label] = switch (bucket) {
       'offline' => (off: prev.off + count, on: prev.on, unk: prev.unk),

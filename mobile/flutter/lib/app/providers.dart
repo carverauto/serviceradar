@@ -535,6 +535,7 @@ class InstallationsNotifier extends AsyncNotifier<InstallationsState> {
     final store = ref.read(installationStoreProvider);
     final list = await store.loadInstallations();
     final activeId = await store.loadActiveInstallationId();
+    if (!ref.mounted) return;
     state = AsyncData(
       InstallationsState(installations: list, activeId: activeId),
     );
@@ -962,6 +963,11 @@ class AlertsController extends Notifier<AlertsState> {
 
   void setFilter(AlertFilter filter) {
     state = state.copyWith(filter: filter);
+  }
+
+  void cancelBatchAckTimer() {
+    _batchAckTimer?.cancel();
+    _batchAckTimer = null;
   }
 
   void dismissNotice() {
@@ -2078,8 +2084,7 @@ class HomeDataController extends Notifier<HomeDataState> {
     }
     if (eventsCountRes.ok) {
       final row = eventsCountRes.result!.results.firstOrNull;
-      eventsCount =
-          asInt(row?['total']) ?? asInt(row?['count']) ?? eventsCount;
+      eventsCount = asInt(row?['total']) ?? asInt(row?['count']) ?? eventsCount;
     } else if (events12hRes.ok) {
       eventsCount = recentEvents.length;
     }

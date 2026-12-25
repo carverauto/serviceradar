@@ -383,9 +383,9 @@ final appRouterProvider = Provider<GoRouter>((ref) {
                     r.watch(devicesDataSourceProvider) ?? s.devicesSource(api),
                 onOpenAlert: (a) =>
                     ctx.push('/alerts/${Uri.encodeComponent(a.id)}', extra: a),
-                loadStarred: () async => (await store.loadStarredDeviceUids(
-                  installationId,
-                )).contains(device.uid),
+                loadStarred: () async =>
+                    (await store.loadStarredDeviceUids(installationId))
+                        .contains(device.uid),
                 onStarredChanged: (starred) => store.setDeviceStarred(
                   installationId,
                   device.uid,

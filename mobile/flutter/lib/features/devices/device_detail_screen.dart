@@ -429,8 +429,7 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
                             onRetry: _retryMeasures,
                           ),
                         _MetricsSection(
-                          tab:
-                              _metricTab ?? _defaultMetricTab(detail.measures),
+                          tab: _metricTab ?? _defaultMetricTab(detail.measures),
                           onTabChanged: (t) => setState(() => _metricTab = t),
                           rangeLabel: _rangeLabel(_timeRange),
                           onCycleRange: _cycleRange,
