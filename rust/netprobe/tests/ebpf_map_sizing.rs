@@ -566,85 +566,100 @@ mod linux_tests {
     #[test]
     #[ignore = "needs the built netprobe binary; run //rust/netprobe:ebpf_map_sizing_test"]
     fn shipped_binary_accepts_pid_map_cli_flags_and_env_vars() {
-        let bin = resolve_bazel_path("NETPROBE_BINARY");
-
         const FLOW_CLAMP: &str =
             "configured flow_to_pid max_entries=2097152 exceeds object ceiling 1048576; clamping to 1048576";
         const SOCKET_CLAMP: &str =
             "configured socket_to_pid max_entries=2097152 exceeds object ceiling 1048576; clamping to 1048576";
 
-        let cases: &[(&str, &[&str], &[(&str, &str)], &[&str], &[&str])] = &[
-            (
-                "in-range cli flags",
-                &[
+        struct CliEnvCase {
+            label: &'static str,
+            args: &'static [&'static str],
+            envs: &'static [(&'static str, &'static str)],
+            expected: &'static [&'static str],
+            forbidden: &'static [&'static str],
+        }
+
+        let bin = resolve_bazel_path("NETPROBE_BINARY");
+
+        let cases = [
+            CliEnvCase {
+                label: "in-range cli flags",
+                args: &[
                     "--flow-to-pid-max-entries",
                     "32768",
                     "--socket-to-pid-max-entries",
                     "16384",
                 ],
-                &[],
-                &[],
-                &["exceeds object ceiling"],
-            ),
-            (
-                "cli zero overrides",
-                &[
+                envs: &[],
+                expected: &[],
+                forbidden: &["exceeds object ceiling"],
+            },
+            CliEnvCase {
+                label: "cli zero overrides",
+                args: &[
                     "--flow-to-pid-max-entries",
                     "0",
                     "--socket-to-pid-max-entries",
                     "0",
                 ],
-                &[],
-                &[],
-                &["exceeds object ceiling"],
-            ),
-            (
-                "over-ceiling flow_to_pid cli flag",
-                &["--flow-to-pid-max-entries", "2097152"],
-                &[],
-                &[FLOW_CLAMP],
-                &[SOCKET_CLAMP],
-            ),
-            (
-                "over-ceiling socket_to_pid cli flag",
-                &["--socket-to-pid-max-entries", "2097152"],
-                &[],
-                &[SOCKET_CLAMP],
-                &[FLOW_CLAMP],
-            ),
-            (
-                "over-ceiling flow_to_pid env var",
-                &[],
-                &[(FLOW_TO_PID_ENV, "2097152")],
-                &[FLOW_CLAMP],
-                &[SOCKET_CLAMP],
-            ),
-            (
-                "over-ceiling socket_to_pid env var",
-                &[],
-                &[(SOCKET_TO_PID_ENV, "2097152")],
-                &[SOCKET_CLAMP],
-                &[FLOW_CLAMP],
-            ),
-            (
-                "cli flag takes precedence over env var",
-                &["--flow-to-pid-max-entries", "32768"],
-                &[(FLOW_TO_PID_ENV, "2097152")],
-                &[],
-                &[FLOW_CLAMP],
-            ),
+                envs: &[],
+                expected: &[],
+                forbidden: &["exceeds object ceiling"],
+            },
+            CliEnvCase {
+                label: "over-ceiling flow_to_pid cli flag",
+                args: &["--flow-to-pid-max-entries", "2097152"],
+                envs: &[],
+                expected: &[FLOW_CLAMP],
+                forbidden: &[SOCKET_CLAMP],
+            },
+            CliEnvCase {
+                label: "over-ceiling socket_to_pid cli flag",
+                args: &["--socket-to-pid-max-entries", "2097152"],
+                envs: &[],
+                expected: &[SOCKET_CLAMP],
+                forbidden: &[FLOW_CLAMP],
+            },
+            CliEnvCase {
+                label: "over-ceiling flow_to_pid env var",
+                args: &[],
+                envs: &[(FLOW_TO_PID_ENV, "2097152")],
+                expected: &[FLOW_CLAMP],
+                forbidden: &[SOCKET_CLAMP],
+            },
+            CliEnvCase {
+                label: "over-ceiling socket_to_pid env var",
+                args: &[],
+                envs: &[(SOCKET_TO_PID_ENV, "2097152")],
+                expected: &[SOCKET_CLAMP],
+                forbidden: &[FLOW_CLAMP],
+            },
+            CliEnvCase {
+                label: "cli flag takes precedence over env var",
+                args: &["--flow-to-pid-max-entries", "32768"],
+                envs: &[(FLOW_TO_PID_ENV, "2097152")],
+                expected: &[],
+                forbidden: &[FLOW_CLAMP],
+            },
         ];
 
-        for (label, args, envs, expected, forbidden) in cases {
+        for CliEnvCase {
+            label,
+            args,
+            envs,
+            expected,
+            forbidden,
+        } in cases
+        {
             let logs = run_netprobe_until_ipc_ready(&bin, args, envs);
-            for needle in *expected {
+            for needle in expected {
                 assert_eq!(
                     logs.matches(needle).count(),
                     1,
                     "{label}: expected warning {needle:?} exactly once in logs:\n{logs}"
                 );
             }
-            for needle in *forbidden {
+            for needle in forbidden {
                 assert!(
                     !logs.contains(needle),
                     "{label}: unexpected {needle:?} in logs:\n{logs}"
