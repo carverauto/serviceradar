@@ -877,6 +877,39 @@ defmodule ServiceRadar.NetworkDiscovery.MapperDeviceCreationTest do
     refute device_row?(Ids.reseeded_device_id(successor))
   end
 
+  test "an address-only poll adds no record where an operator deleted another source's device", %{
+    actor: actor
+  } do
+    for {reason, live_count} <- [{"ui_delete", 0}, {"stale_ephemeral", 1}] do
+      uniq = System.unique_integer([:positive, :monotonic])
+      ip = unique_test_ip(198, 51, 58, uniq)
+
+      # A uid of its own: the address seed does not name this device.
+      device =
+        Device
+        |> Ash.Changeset.for_create(:create, %{
+          uid: "sr:" <> Ecto.UUID.generate(),
+          ip: ip,
+          partition: "default",
+          hostname: "poll-#{uniq}.example.com",
+          discovery_sources: ["netbox"]
+        })
+        |> Ash.create!(actor: actor)
+
+      assert {:ok, _} = Device.soft_delete(device, reason, "poll-test", actor: actor)
+
+      assert :ok = MapperResultsIngestor.ingest_interfaces(address_payload(ip), %{})
+
+      assert %{rows: [[^live_count]]} =
+               ServiceRadar.Repo.query!(
+                 "SELECT count(*) FROM platform.ocsf_devices WHERE ip = $1 AND deleted_at IS NULL",
+                 [ip]
+               )
+
+      assert {:ok, %{deleted_reason: ^reason}} = Device.get_by_uid(device.uid, true, actor: actor)
+    end
+  end
+
   test "address-only rediscovery leaves a purged retained tombstone deleted", %{actor: actor} do
     for reason <- ["merged" | Device.retained_reasons()] do
       uniq = System.unique_integer([:positive, :monotonic])

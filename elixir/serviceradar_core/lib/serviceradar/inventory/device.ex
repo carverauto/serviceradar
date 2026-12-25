@@ -637,7 +637,10 @@ defmodule ServiceRadar.Inventory.Device do
         query =
           __MODULE__
           |> Ash.Query.for_read(:read, %{include_deleted: true})
-          |> Ash.Query.filter(uid in ^device_uids)
+          # A merged-away record keeps its reason, which redirects to the survivor.
+          |> Ash.Query.filter(
+            uid in ^device_uids and (is_nil(deleted_at) or deleted_reason != "merged")
+          )
 
         result =
           Ash.bulk_update(

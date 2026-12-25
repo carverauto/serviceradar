@@ -719,18 +719,17 @@ already explores both arrival orders under `EvidenceConverges`.
   `OperatorDeletionKeepsAddressUnseeded` promises nothing about it. In the code a record with
   identifiers of its own takes the address, as a new device leased it would. A sync update that
   reports only the address resolves to the tombstone and is withheld (`Sync.Lookups`). A mapper
-  poll or candidate address without a MAC looks up live holders only (`Resolver.lookup_by_ip/3`),
-  so it seeds a new record there unless the deleted device is the address's own seed or still
-  holds a confirmed alias of it.
+  poll or candidate address without a MAC adds no record there either
+  (`MapperResultsIngestor.operator_deleted_address_holder/1`).
 - The agent id repair. `Registrar.repair_agent_identifier/3` moves an agent id to the device a
   check-in resolved to, from any holder that is not a live device bound to that agent, an
   operator's deletion included. No lifecycle action models it, so
-  `OperatorDeletionKeepsIdentifiers` does not cover an agent id it moves. A check-in reaches it
-  only when nothing else it reports resolves to the tombstone, since resolution does not trust a
-  tombstone's agent id (`Resolver.trusted_identifier_match?/4`).
+  `OperatorDeletionKeepsIdentifiers` does not cover an agent id it moves. A check-in moves one
+  off an operator's deletion only when something else it reports resolves to a live device;
+  otherwise it resolves to the tombstone (`Resolver.operator_deleted_agent_holder/2`).
 - An operator's deletion of a record that is already deleted. `Device :bulk_soft_delete` reads
-  deleted records too, so it rewrites the reason of a tombstone, a merged-away one included. The
-  model's `SoftDelete` takes a live record only.
+  deleted records too, so it makes any tombstone an operator's deletion, except a merged-away
+  one, whose reason it leaves alone. The model's `SoftDelete` takes a live record only.
 - A sweep's seed chain past its root. `SweepCreate` never uses an operator's deletion or a
   `source_retired` record as the root; that the walk also stops at one further down the chain is
   left to the tests.
