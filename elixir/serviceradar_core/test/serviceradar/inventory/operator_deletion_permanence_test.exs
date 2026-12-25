@@ -6,10 +6,10 @@ defmodule ServiceRadar.Inventory.OperatorDeletionPermanenceTest do
   """
   use ServiceRadar.DataCase, async: true
 
-  alias ServiceRadar.Actors.SystemActor
+  import ServiceRadar.TestSupport.OperatorDeletionFixtures
+
   alias ServiceRadar.Edge.AgentGatewaySync
   alias ServiceRadar.Inventory.Device
-  alias ServiceRadar.Inventory.DeviceCleanupWorker
   alias ServiceRadar.Inventory.DeviceIdentifier
   alias ServiceRadar.Inventory.IdentityReconciler
   alias ServiceRadar.Inventory.SyncIngestor
@@ -29,15 +29,7 @@ defmodule ServiceRadar.Inventory.OperatorDeletionPermanenceTest do
   end
 
   setup do
-    n = System.unique_integer([:positive, :monotonic])
-
-    {:ok,
-     actor: SystemActor.system(:operator_deletion_permanence_test),
-     ip: TestSupport.unique_device_ip(),
-     hostname: "deleted-#{n}.example.com",
-     netbox_id: "operator-deletion-#{n}",
-     mac: mac(n),
-     live_mac: mac(System.unique_integer([:positive, :monotonic]))}
+    {:ok, operator_deletion_context(:operator_deletion_permanence_test)}
   end
 
   for reason <- ["ui_delete", "bulk_delete"], state <- [:deleted, :purged] do
@@ -208,20 +200,6 @@ defmodule ServiceRadar.Inventory.OperatorDeletionPermanenceTest do
     assert row(deleted.uid) == before
   end
 
-  test "an address-only poll after an operator deletion and a later expiry brings the expired device back",
-       ctx do
-    deleted = address_seed!(ctx)
-    delete!(ctx, deleted, "ui_delete", :deleted)
-    expired = sync_device!(ctx)
-    expire!(ctx, expired)
-    before = row(deleted.uid)
-
-    assert :ok = MapperResultsIngestor.ingest_interfaces(address_payload(ctx.ip), %{})
-
-    assert live_uids(ctx) == [expired.uid]
-    assert row(deleted.uid) == before
-  end
-
   test "a live device sharing a purged operator deletion's address keeps its address-only syncs",
        ctx do
     deleted = sync_device!(ctx)
@@ -341,13 +319,6 @@ defmodule ServiceRadar.Inventory.OperatorDeletionPermanenceTest do
   defp new_ip, do: TestSupport.unique_device_ip()
   defp new_mac, do: mac(System.unique_integer([:positive, :monotonic]))
 
-  defp sync_device!(ctx) do
-    assert :ok = SyncIngestor.ingest_updates([netbox_update(ctx)], actor: ctx.actor)
-    assert [uid] = live_uids(ctx)
-    {:ok, device} = Device.get_by_uid(uid, false, actor: ctx.actor)
-    device
-  end
-
   defp register!(ctx, uid, type, value) do
     DeviceIdentifier
     |> Ash.Changeset.for_create(:upsert, %{
@@ -359,74 +330,6 @@ defmodule ServiceRadar.Inventory.OperatorDeletionPermanenceTest do
       source: "operator_deletion_permanence_test"
     })
     |> Ash.create!(actor: ctx.actor)
-  end
-
-  defp netbox_update(ctx) do
-    %{
-      "ip" => ctx.ip,
-      "mac" => ctx.mac,
-      "hostname" => ctx.hostname,
-      "source" => "netbox",
-      "metadata" => %{"netbox_device_id" => ctx.netbox_id}
-    }
-  end
-
-  # A device named by its address alone, as a sweep seeds it.
-  defp address_seed!(ctx) do
-    uid =
-      IdentityReconciler.generate_deterministic_device_id(%{
-        agent_id: nil,
-        armis_id: nil,
-        integration_id: nil,
-        netbox_id: nil,
-        mac: nil,
-        ip: ctx.ip,
-        partition: "default"
-      })
-
-    Device
-    |> Ash.Changeset.for_create(:create, %{
-      uid: uid,
-      ip: ctx.ip,
-      partition: "default",
-      discovery_sources: ["sweep"]
-    })
-    |> Ash.create!(actor: ctx.actor)
-  end
-
-  defp expire!(ctx, device) do
-    assert {:ok, _} =
-             Device.soft_delete(device, "stale_ephemeral", "system:ephemeral_device_expiry",
-               actor: ctx.actor
-             )
-  end
-
-  defp address_update(ctx) do
-    %{"ip" => ctx.ip, "hostname" => ctx.hostname, "source" => "netbox"}
-  end
-
-  defp address_payload(ip) do
-    Jason.encode!([
-      %{
-        "device_id" => "default:#{ip}",
-        "partition" => "default",
-        "device_ip" => ip,
-        "if_index" => 1,
-        "if_name" => "eth0",
-        "timestamp" => DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()
-      }
-    ])
-  end
-
-  defp delete!(ctx, device, reason, state) do
-    assert {:ok, _} = Device.soft_delete(device, reason, "operator-1", actor: ctx.actor)
-
-    if state == :purged do
-      assert {%{errors: 0}, 1} =
-               DeviceCleanupWorker.hard_delete_records(%{deleted: 0, errors: 0}, [
-                 %{uid: device.uid}
-               ])
-    end
   end
 
   defp sweep(ctx) do
@@ -456,35 +359,5 @@ defmodule ServiceRadar.Inventory.OperatorDeletionPermanenceTest do
       authenticated_partition_id: "default",
       config_version: "operator-deletion"
     )
-  end
-
-  # The device a source would bring back, by the address or the name it reports.
-  defp live_uids(ctx) do
-    %{rows: rows} =
-      Repo.query!(
-        "SELECT uid FROM platform.ocsf_devices WHERE deleted_at IS NULL AND (ip = $1 OR hostname = $2) ORDER BY uid",
-        [ctx.ip, ctx.hostname]
-      )
-
-    List.flatten(rows)
-  end
-
-  defp row(uid) do
-    %{rows: [row]} =
-      Repo.query!(
-        "SELECT deleted_at, deleted_by, deleted_reason, identity_revision, last_seen_time FROM platform.ocsf_devices WHERE uid = $1",
-        [uid]
-      )
-
-    row
-  end
-
-  # A globally unique address: a locally administered one does not identify a device.
-  defp mac(n) do
-    <<a, b, c>> = <<rem(n, 16_777_216)::24>>
-
-    Enum.map_join([0x00, 0x00, 0x5E, a, b, c], ":", fn octet ->
-      octet |> Integer.to_string(16) |> String.pad_leading(2, "0")
-    end)
   end
 end

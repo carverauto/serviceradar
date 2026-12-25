@@ -1855,8 +1855,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   # rows are rehydrated or succeeded through the guarded identity work, and protected
   # tombstones stay deleted. Only an unknown uid reaches the caller's own create.
   # Address-only evidence for a record that is not live is decided by the address's latest
-  # holder: an operator's deletion there blocks it, and a later holder decides in place of an
-  # older operator deletion the resolver fell back to.
+  # holder: a live holder takes it, an operator's deletion there blocks it, and a later holder
+  # decides in place of an older operator deletion the resolver fell back to.
   defp retained_mapper_uid(entry, parent_ips, context, actor) do
     device = Map.get(devices_by_uid([entry.uid], actor), entry.uid)
     holder = latest_address_holder(entry, device)
@@ -1866,7 +1866,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
         leave_deleted(holder)
         {:error, :retained_tombstone}
 
-      holder && Device.operator_deleted?(device) ->
+      holder && (is_nil(holder.deleted_at) or Device.operator_deleted?(device)) ->
         retained_mapper_state(holder, %{entry | uid: holder.uid}, parent_ips, context, actor)
 
       true ->
@@ -1907,22 +1907,41 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   end
 
   # A sighting of an address alone cannot tell a device an operator deleted from another one,
-  # so it adds no record there while that deletion is the address's latest holder.
+  # so it adds no record there while that deletion is the address's latest holder. Holders are
+  # the primary holders and the confirmed IP alias holders in the entry's partition.
   defp latest_address_holder(_entry, %Device{deleted_at: nil}), do: nil
 
   defp latest_address_holder(%{macs: [], device_ip: ip, partition: partition}, _device) do
     partition = normalize_partition(partition)
 
-    Repo.one(
-      from(d in Device,
-        where: d.ip == ^ip and d.partition == ^partition,
-        order_by: ^Device.address_holder_order(),
-        limit: 1
-      )
+    primary =
+      Repo.all(from(d in Device, where: d.ip == ^ip and d.partition == ^partition))
+
+    Enum.min_by(
+      primary ++ alias_address_holders(ip, partition),
+      &Device.address_holder_key/1,
+      fn -> nil end
     )
   end
 
   defp latest_address_holder(_entry, _device), do: nil
+
+  defp alias_address_holders(ip, partition) do
+    if AliasPolicy.valid_alias_ip?(ip) do
+      Repo.all(
+        from(a in DeviceAliasState,
+          join: d in Device,
+          on: d.uid == a.device_id,
+          where:
+            a.alias_type == :ip and a.alias_value == ^ip and
+              a.state in [:confirmed, :updated] and d.partition == ^partition,
+          select: d
+        )
+      )
+    else
+      []
+    end
+  end
 
   defp commit_retained_identity(items, parent_ips, context, actor) do
     case commit_identity_work(items, parent_ips, context, DateTime.utc_now(), actor) do

@@ -724,8 +724,9 @@ already explores both arrival orders under `EvidenceConverges`.
   `OperatorDeletionKeepsAddressUnseeded` promises nothing about it. In the code a record with
   identifiers of its own takes the address, as a new device leased it would. A sync update that
   reports only the address resolves to the tombstone and is withheld (`Sync.Lookups`). A mapper
-  poll or candidate address without a MAC adds no record there either
-  (`MapperResultsIngestor.operator_deleted_address_holder/2`).
+  poll or candidate address without a MAC adds no record there either while that deletion is
+  the latest holder of the address, by primary address or confirmed alias
+  (`MapperResultsIngestor.latest_address_holder/2`).
 - The agent id repair. `Registrar.repair_agent_identifier/3` moves an agent id to the device a
   check-in resolved to, from any holder that is not a live device bound to that agent, an
   operator's deletion included. No lifecycle action models it, so
