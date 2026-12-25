@@ -300,6 +300,14 @@ the MACs identify.
   does not restore the device. The purge keeps that agent and its checks. A
   source that reports a different id behind the same MAC gets a record of its
   own.
+- Evidence that is only an address goes to a live device holding it, whatever
+  tombstones share it. With no live holder, the most recently deleted record at
+  that address decides: when an operator deleted it, nothing is created or
+  restored there; when it was a later automatic deletion, such as an expiry, the
+  usual rules apply, so an older operator deletion does not keep a device that
+  used the address afterwards from coming back. A check-in that matches both a
+  live device and one an operator deleted reaches the live device, unless the
+  update's own source id names the deleted one.
 - A poll never revives a device an operator deleted, one a merge
   tombstoned, or one a DIRE remediation removed (`deleted_reason` starting
   with `dire_remediation`). A device another automatic process deleted (a

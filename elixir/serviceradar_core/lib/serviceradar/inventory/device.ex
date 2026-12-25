@@ -639,7 +639,8 @@ defmodule ServiceRadar.Inventory.Device do
           |> Ash.Query.for_read(:read, %{include_deleted: true})
           # A merged-away record keeps its reason, which redirects to the survivor.
           |> Ash.Query.filter(
-            uid in ^device_uids and (is_nil(deleted_at) or deleted_reason != "merged")
+            uid in ^device_uids and
+              (is_nil(deleted_at) or is_nil(deleted_reason) or deleted_reason != "merged")
           )
 
         result =
@@ -1326,6 +1327,23 @@ defmodule ServiceRadar.Inventory.Device do
     do: reason in @operator_delete_reasons
 
   def operator_deleted?(_device), do: false
+
+  @doc """
+  The order in which the holders of one address decide address-only evidence: live rows
+  first, then the most recently deleted, then uid. As an Ecto `order_by` on `ocsf_devices`.
+  """
+  @spec address_holder_order() :: keyword(atom())
+  def address_holder_order, do: [desc_nulls_first: :deleted_at, asc: :uid]
+
+  @doc "A sort key for loaded holders in `address_holder_order/0`'s order; lower comes first."
+  @spec address_holder_key(map()) :: {0 | 1, integer(), term()}
+  def address_holder_key(%{deleted_at: nil, uid: uid}), do: {0, 0, uid}
+
+  def address_holder_key(%{deleted_at: %DateTime{} = deleted_at, uid: uid}),
+    do: {1, -DateTime.to_unix(deleted_at, :microsecond), uid}
+
+  def address_holder_key(%{deleted_at: %NaiveDateTime{} = deleted_at} = holder),
+    do: address_holder_key(%{holder | deleted_at: DateTime.from_naive!(deleted_at, "Etc/UTC")})
 
   defp actor_identifier(nil), do: nil
 

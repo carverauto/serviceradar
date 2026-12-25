@@ -1857,14 +1857,18 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   defp retained_mapper_uid(entry, parent_ips, context, actor) do
     device = Map.get(devices_by_uid([entry.uid], actor), entry.uid)
 
+    if deleted_holder = operator_deleted_address_holder(entry, device) do
+      leave_deleted(deleted_holder)
+      {:error, :retained_tombstone}
+    else
+      retained_mapper_state(device, entry, parent_ips, context, actor)
+    end
+  end
+
+  defp retained_mapper_state(device, entry, parent_ips, context, actor) do
     case polled_device_state(device, actor) do
       :new ->
-        if deleted_holder = operator_deleted_address_holder(entry) do
-          leave_deleted(deleted_holder)
-          {:error, :retained_tombstone}
-        else
-          :new
-        end
+        :new
 
       {:existing, device} ->
         {:ok, device.uid}
@@ -1894,20 +1898,25 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   end
 
   # A sighting of an address alone cannot tell a device an operator deleted from another one,
-  # so it adds no record there. DIRE resolves to a live holder first, so none is asked for here.
-  defp operator_deleted_address_holder(%{macs: [], device_ip: ip, partition: partition}) do
-    Repo.one(
-      from(d in Device,
-        where:
-          d.ip == ^ip and d.partition == ^partition and not is_nil(d.deleted_at) and
-            d.deleted_reason in ^Device.operator_delete_reasons(),
-        order_by: [desc: d.deleted_at, asc: d.uid],
-        limit: 1
+  # so it adds no record there while that deletion is the address's latest holder.
+  defp operator_deleted_address_holder(_entry, %Device{deleted_at: nil}), do: nil
+
+  defp operator_deleted_address_holder(%{macs: [], device_ip: ip, partition: partition}, _device) do
+    partition = normalize_partition(partition)
+
+    holder =
+      Repo.one(
+        from(d in Device,
+          where: d.ip == ^ip and d.partition == ^partition,
+          order_by: ^Device.address_holder_order(),
+          limit: 1
+        )
       )
-    )
+
+    if Device.operator_deleted?(holder), do: holder
   end
 
-  defp operator_deleted_address_holder(_entry), do: nil
+  defp operator_deleted_address_holder(_entry, _device), do: nil
 
   defp commit_retained_identity(items, parent_ips, context, actor) do
     case commit_identity_work(items, parent_ips, context, DateTime.utc_now(), actor) do

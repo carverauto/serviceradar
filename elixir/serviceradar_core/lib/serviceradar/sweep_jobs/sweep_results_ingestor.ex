@@ -1083,10 +1083,12 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
 
   # The address of a record its source retired, or that an operator deleted, gets no new seed,
   # before or after the record is purged.
-  defp unseedable?(%{deleted_at: deleted, deleted_reason: "source_retired"}),
-    do: not is_nil(deleted)
+  defp unseedable?(%{deleted_at: deleted, deleted_reason: reason}),
+    do: not is_nil(deleted) and reason in unseedable_reasons()
 
-  defp unseedable?(row), do: Device.operator_deleted?(row)
+  defp unseedable?(_row), do: false
+
+  defp unseedable_reasons, do: ["source_retired" | Device.operator_delete_reasons()]
 
   defp purged_seed?(%{identity_purged_at: purged, deleted_at: deleted} = row),
     do: not is_nil(purged) and not is_nil(deleted) and not unseedable?(row)
@@ -1211,9 +1213,9 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
            WHERE uid = $1 AND identity_revision = $3
              AND metadata->>'_seed_successor' IS NOT DISTINCT FROM $4::text
              AND deleted_at IS NOT NULL
-             AND deleted_reason IS DISTINCT FROM 'source_retired'
+             AND (deleted_reason IS NULL OR NOT (deleted_reason = ANY($5::text[])))
            """,
-           [root.uid, next, root.identity_revision, head]
+           [root.uid, next, root.identity_revision, head, unseedable_reasons()]
          ) do
       {:ok, %{num_rows: 1}} -> :ok
       {:ok, %{num_rows: 0}} -> {:error, :identity_fence_stale}

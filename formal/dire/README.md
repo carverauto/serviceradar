@@ -137,7 +137,8 @@ Run them all with `bazel test --config=remote //formal/dire/...`; `make test` ru
     identifiers the record held stay with it. `OperatorDeletionKeepsAddressUnseeded`: while it
     stands, no sweep seeds a record at its address, nor past it as the address root. The last is
     about sweeps only; see "What the models do not express".
-  - `Sweep` matches the live holder of the address, or else a tombstone. It restores an expired
+  - `Sweep` matches the live holder of the address, or else a tombstone (the code takes the most
+    recently deleted, `Device.address_holder_order/0`; the model any one). It restores an expired
     tombstone whatever its sources, never a merged-away or retained one (an operator's deletion
     is found by its address after its purge too), and any other by
     `restore_eligible?/1`'s rule (`SweepRestore`). Otherwise it writes the sighting to a live
@@ -616,6 +617,10 @@ already explores both arrival orders under `EvidenceConverges`.
   address's holders and confirms it when that device wins and the address answered
   (`DeviceLookup.batch_resolve_by_ip/2`, `confirm_from_sweep`); the model's sweep seeds a
   record where no record or confirmed alias holds the address instead.
+- Which tombstone holds an address no live record holds. The code takes the most recently
+  deleted, and the same order decides a sweep, an address-only poll and an address-only sync
+  (`Device.address_holder_order/0`): an operator's deletion withholds them only while it is the
+  latest. The model's `Sweep` matches any tombstone at the address, which only adds behaviors.
 - The sweep reaching a tombstone through an alias. The sweep resolves an address with deleted
   records included, so a confirmed alias of a deleted record can resolve it there; the
   resolution model's sweep reads live records only, and the lifecycle model's matches a

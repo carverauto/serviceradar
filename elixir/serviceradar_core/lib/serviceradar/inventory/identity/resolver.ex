@@ -172,9 +172,11 @@ defmodule ServiceRadar.Inventory.Identity.Resolver do
       |> Enum.reduce_while({:ok, nil}, fn agent_id, acc ->
         case lookup_device_identifier(:agent_id, agent_id, partition, actor) do
           {:ok, device_id} when is_binary(device_id) ->
-            if operator_deleted_id?(device_id, actor),
-              do: {:halt, {:ok, device_id}},
-              else: {:cont, acc}
+            case operator_deleted_id?(device_id, actor) do
+              {:ok, true} -> {:halt, {:ok, device_id}}
+              {:ok, false} -> {:cont, acc}
+              {:error, _reason} = error -> {:halt, error}
+            end
 
           {:ok, nil} ->
             {:cont, acc}
@@ -188,8 +190,9 @@ defmodule ServiceRadar.Inventory.Identity.Resolver do
 
   defp operator_deleted_id?(device_id, actor) do
     case Device.get_by_uid(device_id, true, actor: actor) do
-      {:ok, %Device{} = device} -> Device.operator_deleted?(device)
-      _ -> false
+      {:ok, %Device{} = device} -> {:ok, Device.operator_deleted?(device)}
+      {:ok, nil} -> {:ok, false}
+      {:error, error} -> if not_found?(error), do: {:ok, false}, else: {:error, error}
     end
   end
 
@@ -815,19 +818,79 @@ defmodule ServiceRadar.Inventory.Identity.Resolver do
 
   @doc """
   The survivor among the devices `matches` name: the preferred device when it is one of them,
-  else the owner of the highest-priority identifier, else the most recently seen. `matches` is
-  a map or a list of `{identifier_type, %{value: _, device_id: _}}` pairs.
+  else the owner of the highest-priority identifier, else the most recently seen. A live match
+  wins over a device an operator deleted, unless a source-authoritative identifier names that
+  device. `matches` is a map or a list of `{identifier_type, %{value: _, device_id: _}}` pairs.
   """
   def select_canonical_device_id(preferred_device_id, matches, actor) do
     device_ids = match_device_ids(matches)
 
-    if Ids.serviceradar_uuid?(preferred_device_id) and preferred_device_id in device_ids do
-      preferred_device_id
-    else
-      case highest_priority_match(matches) do
-        nil -> most_recent_device_id(device_ids, actor)
-        device_id -> device_id
+    candidate =
+      if Ids.serviceradar_uuid?(preferred_device_id) and preferred_device_id in device_ids do
+        preferred_device_id
+      else
+        case highest_priority_match(matches) do
+          nil -> most_recent_device_id(device_ids, actor)
+          device_id -> device_id
+        end
       end
+
+    prefer_live_over_operator_deleted(candidate, matches, device_ids, actor)
+  end
+
+  defp prefer_live_over_operator_deleted(nil, _matches, _device_ids, _actor), do: nil
+
+  defp prefer_live_over_operator_deleted(candidate, matches, device_ids, actor) do
+    with {:ok, states} <- matched_device_states(device_ids, actor),
+         :operator_deleted <- Map.get(states, candidate),
+         false <- source_id_names?(matches, candidate) do
+      live_matches =
+        Enum.filter(matches, fn {_id_type, %{device_id: device_id}} ->
+          Map.get(states, device_id) == :live
+        end)
+
+      live_ids = match_device_ids(live_matches)
+
+      highest_priority_match(live_matches) || most_recent_device_id(live_ids, actor) ||
+        candidate
+    else
+      _ -> candidate
+    end
+  end
+
+  defp source_id_names?(matches, device_id) do
+    source_types = SourceAuthorityGuard.source_identifier_types()
+
+    Enum.any?(matches, fn {id_type, match} ->
+      id_type in source_types and match.device_id == device_id
+    end)
+  end
+
+  defp matched_device_states(device_ids, actor) do
+    query_opts = if actor, do: [actor: actor], else: []
+
+    Device
+    |> Ash.Query.for_read(:read, %{include_deleted: true})
+    |> Ash.Query.filter(uid in ^device_ids)
+    |> Ash.Query.select([:uid, :deleted_at, :deleted_reason])
+    |> Ash.read(query_opts)
+    |> Page.unwrap()
+    |> case do
+      {:ok, devices} ->
+        {:ok,
+         Map.new(devices, fn device ->
+           state =
+             cond do
+               is_nil(device.deleted_at) -> :live
+               Device.operator_deleted?(device) -> :operator_deleted
+               true -> :deleted
+             end
+
+           {device.uid, state}
+         end)}
+
+      {:error, _reason} = error ->
+        error
     end
   end
 

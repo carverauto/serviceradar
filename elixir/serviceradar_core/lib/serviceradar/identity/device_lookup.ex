@@ -223,8 +223,9 @@ defmodule ServiceRadar.Identity.DeviceLookup do
   Alias holders of one kind are taken in `DeviceAliasState.holder_sort/0` order, most
   recently seen first. A stale alias is still used when no fresher live holder exists:
   the address is never dropped for age. A soft-deleted holder is used only when no
-  live device holds the address at all (and only with `include_deleted: true`), in the
-  order confirmed alias, primary IP, detected alias. That keeps a sweep able to
+  live device holds the address at all (and only with `include_deleted: true`): the most
+  recently deleted holder (`Device.address_holder_order/0`), and between one device's
+  holdings the order confirmed alias, primary IP, detected alias. That keeps a sweep able to
   restore a soft-deleted device and stops it seeding a new device for an address only
   a tombstone holds. A merged-away holder is not redirected to its survivor.
 
@@ -491,13 +492,19 @@ defmodule ServiceRadar.Identity.DeviceLookup do
 
   # The holder an address is attributed to; see batch_resolve_by_ip/2.
   defp select_holder([]), do: nil
-  defp select_holder(candidates), do: Enum.min_by(candidates, &candidate_rank/1)
+  defp select_holder(candidates), do: Enum.min_by(candidates, &candidate_key/1)
+
+  defp candidate_key(%{live?: true} = candidate), do: {0, candidate_rank(candidate)}
+
+  defp candidate_key(candidate),
+    do: {1, {Device.address_holder_key(candidate), candidate_rank(candidate)}}
 
   defp confirmable_alias(%{live?: true, detected_alias: detected_alias}), do: detected_alias
   defp confirmable_alias(_winner), do: nil
 
   # Lower ranks win; Enum.min_by/2 keeps the first of equal ranks, so holders of one
-  # kind keep their holder_sort order. See batch_resolve_by_ip/2.
+  # kind keep their holder_sort order. Among soft-deleted holders the rank only breaks
+  # ties of `Device.address_holder_key/1`. See batch_resolve_by_ip/2.
   defp candidate_rank(%{live?: true, source: :confirmed, recent?: true}), do: 0
   defp candidate_rank(%{live?: true, source: :primary}), do: 1
   defp candidate_rank(%{live?: true, source: :detected, recent?: true}), do: 2
@@ -516,6 +523,8 @@ defmodule ServiceRadar.Identity.DeviceLookup do
   defp device_candidate(device, source, alias_state \\ nil) do
     %{
       record: build_record_from_device(device),
+      uid: device.uid,
+      deleted_at: device.deleted_at,
       live?: live_canonical_candidate?(device),
       source: source,
       recent?: alias_recent?(alias_state),
@@ -840,6 +849,7 @@ defmodule ServiceRadar.Identity.DeviceLookup do
     ORDER BY
       ip ASC,
       CASE WHEN deleted_at IS NULL THEN 0 ELSE 1 END ASC,
+      deleted_at DESC NULLS FIRST,
       CASE WHEN COALESCE(metadata, '{}'::jsonb) ? '_merged_into' THEN 1 ELSE 0 END ASC,
       CASE WHEN lower(COALESCE(metadata->>'_deleted', '')) = 'true' THEN 1 ELSE 0 END ASC,
       is_active DESC,
@@ -885,6 +895,8 @@ defmodule ServiceRadar.Identity.DeviceLookup do
   defp row_candidate(row) do
     %{
       record: build_record_from_row(row),
+      uid: row["uid"],
+      deleted_at: row["deleted_at"],
       live?: live_row?(row),
       source: :primary,
       recent?: true,
@@ -1019,7 +1031,7 @@ defmodule ServiceRadar.Identity.DeviceLookup do
     # The trailing fallback preserves the previous contract: a non-empty list
     # always resolves to some device, so a caller that has only a tombstone to go
     # on still gets it and can follow the merge redirect itself.
-    List.first(live) || List.first(devices)
+    List.first(live) || Enum.min_by(devices, &Device.address_holder_key/1)
   end
 
   defp live_canonical_candidate?(device) do

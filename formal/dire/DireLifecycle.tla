@@ -384,8 +384,9 @@ Expire(u) ==
     /\ UNCHANGED <<owner, ipOf, audit, marked, arch, sweepOnly>>
 
 \* SweepResultsIngestor.ingest_results/3 for an address p that answered. DeviceLookup
-\* (include_deleted: true) prefers the live holder of p and otherwise falls back to a tombstone;
-\* which tombstone wins is left nondeterministic. A purged record holds an address only when an
+\* (include_deleted: true) prefers the live holder of p and otherwise falls back to a tombstone.
+\* The code takes the most recently deleted one (Device.address_holder_order/0); the model leaves
+\* the choice nondeterministic, which only adds behaviors. A purged record holds an address only when an
 \* operator deleted it, and the lookup finds it by that. restore_deleted_devices/3 then restores
 \* the match through :restore (which bumps) when the code allows it:
 \*  - a merged-away tombstone never: eligible_restore_uids/2 skips it and records the skip;
