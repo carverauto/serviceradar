@@ -691,8 +691,12 @@ fn build_stats_order_clause(order: &[OrderClause], stats: &TraceStatsQuery) -> R
                     )));
                 }
             }
-        } else if stats.group_fields.contains(&field) {
-            field.to_string()
+        } else if let Some(group) = stats
+            .group_fields
+            .iter()
+            .find(|group| group.eq_ignore_ascii_case(field))
+        {
+            (*group).to_string()
         } else {
             return Err(ServiceError::InvalidRequest(format!(
                 "unsupported sort field for grouped otel_trace_summaries stats: '{field}'"

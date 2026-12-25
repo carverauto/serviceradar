@@ -6,6 +6,7 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:serviceradar_mobile/app/providers.dart';
 import 'package:serviceradar_mobile/core/core.dart';
+import 'package:serviceradar_mobile/features/alerts/alert_feedback.dart';
 import 'package:serviceradar_mobile/theme/shift_theme.dart';
 import 'package:serviceradar_mobile/widgets/shift_chrome.dart';
 import 'package:serviceradar_mobile/widgets/shift_rows.dart';
@@ -526,6 +527,20 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         0,
                       ),
                       child: ShiftAlert404Banner(name: alertsState.serverName),
+                    ),
+                  if (alertsState.notice != null)
+                    const Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        ShiftSpacing.side,
+                        ShiftSpacing.small,
+                        ShiftSpacing.side,
+                        0,
+                      ),
+                      child: AlertNoticeBanner(
+                        bannerKey: ValueKey<String>(
+                          'home_alerts_notice_banner',
+                        ),
+                      ),
                     ),
                   _OverviewSwitcher(
                     dashboardTitle: dashboardTitle,

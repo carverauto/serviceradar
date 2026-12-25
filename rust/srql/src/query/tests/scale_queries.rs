@@ -141,7 +141,7 @@ fn anomaly_episodes_support_count_and_distinct_device_stats() {
     );
     assert!(
         res.sql
-            .contains("COUNT(DISTINCT device_uid)::bigint AS devices"),
+            .contains("COUNT(DISTINCT device_uid)::bigint AS \"devices\""),
         "{}",
         res.sql
     );
@@ -169,6 +169,36 @@ fn anomaly_episodes_support_count_and_distinct_device_stats() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn trace_summaries_grouped_sort_matches_group_field_case_insensitively() {
+    let query = r#"in:otel_trace_summaries time:last_1h stats:"count() as total by root_service_name" sort:ROOT_SERVICE_NAME:asc limit:10"#;
+    let pg = translate_pg(query);
+    assert!(pg.sql.contains("ORDER BY root_service_name ASC"), "{}", pg.sql);
+    let sr = translate_sr(query);
+    assert!(sr.sql.contains("ORDER BY `root_service_name` ASC"), "{}", sr.sql);
+}
+
+#[test]
+fn anomaly_episodes_quote_reserved_word_stats_alias() {
+    let res = translate_pg(r#"in:anomaly_episodes stats:"count() as order by status""#);
+    assert!(res.sql.contains("::bigint AS \"order\""), "{}", res.sql);
+    assert!(!res.sql.contains("::bigint AS order"), "{}", res.sql);
+}
+
+#[test]
+fn devices_grouped_stats_sort_nullable_group_column_nulls_last() {
+    let res = translate_pg(
+        r#"in:devices stats:"count() as n by availability_changed_at" sort:availability_changed_at:desc"#,
+    );
+    assert!(res.sql.contains("DESC NULLS LAST"), "{}", res.sql);
+
+    let by_count = translate_pg(
+        r#"in:devices stats:"count() as n by availability_changed_at" sort:n:desc"#,
+    );
+    assert!(by_count.sql.contains("COUNT(*) DESC"), "{}", by_count.sql);
+    assert!(!by_count.sql.contains("COUNT(*) DESC NULLS LAST"), "{}", by_count.sql);
 }
 
 #[test]
@@ -203,6 +233,27 @@ fn events_support_grouped_count_by_severity_log_name_and_device() {
     assert!(res.sql.contains("service_radar,device_uid"), "{}", res.sql);
     assert!(res.sql.contains("LIMIT 15 OFFSET 0"), "{}", res.sql);
     assert_eq!(max_dollar_placeholder(&res.sql), res.params.len());
+}
+
+#[test]
+fn events_grouped_count_by_device_compiles_on_starrocks() {
+    for group in ["device", "device_uid"] {
+        let res = translate_sr(&format!(
+            r#"in:events time:last_24h stats:"count() as events by severity_id,log_name,{group}" limit:500"#
+        ));
+        assert!(
+            res.sql.contains(r#"get_json_string(device, '$."uid"')"#),
+            "{}",
+            res.sql
+        );
+        assert!(
+            res.sql
+                .contains(r#"get_json_string(metadata, '$."service_radar"."device_uid"')"#),
+            "{}",
+            res.sql
+        );
+        assert!(res.sql.contains("AS device"), "{}", res.sql);
+    }
 }
 
 #[test]
@@ -321,6 +372,10 @@ fn stats_parsers_reject_non_ascii_case_folding_input_without_panicking() {
     for query in [
         "in:interfaces stats:\"\u{130}\u{130}\u{130} count() as n\"",
         "in:otel_trace_summaries time:last_1h stats:\"\u{130}\u{130}\u{130} count() as n\"",
+        "in:interfaces stats:\"\u{130}\u{130}\u{130}\u{130}\u{130} count() as n by device_id\"",
+        "in:events time:last_1h stats:\"\u{130}\u{130}\u{130}\u{130}\u{130} count() as n by severity_id\"",
+        "in:anomaly_episodes stats:\"\u{130}\u{130}\u{130}\u{130}\u{130} count() as n by status\"",
+        "in:otel_trace_summaries time:last_1h stats:\"\u{130}\u{130}\u{130}\u{130}\u{130} count() as n by service_name\"",
     ] {
         let result = translate_request(&test_config(), request_for(query));
         assert!(

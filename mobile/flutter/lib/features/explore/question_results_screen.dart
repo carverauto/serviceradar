@@ -82,6 +82,11 @@ class _QuestionResultsScreenState extends State<QuestionResultsScreen> {
       initialQuestion: _question,
       resultCount: _results?.totalCount,
       now: _now,
+      isStarred:
+          widget.savedQuestions?.containsSrql(_question.toSrql()) ?? false,
+      onToggleStar: widget.savedQuestions == null
+          ? null
+          : (q) => widget.savedQuestions!.toggle(q, now: _now),
     );
     if (!mounted || updated == null) return;
     setState(() => _question = updated);

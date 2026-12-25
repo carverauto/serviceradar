@@ -6,7 +6,7 @@ defmodule ServiceRadarWebNGWeb.Api.QueryController do
   require Logger
 
   @unreachable [:connect_failed, :starrocks_mysql_not_started, :provider_unavailable]
-  @internal_error_pattern ~r/(?:\b(?:postgrex|dbconnection|postgres|pq:|sql\s+error|database\s+error|nif\b|panic|econnrefused|connection\s+refused|pool\s+timeout)\b|\bERROR\s+[0-9A-Z]{5}\b|relation\s+"[^"]+"\s+does\s+not\s+exist|column\s+"[^"]+"\s+does\s+not\s+exist|function\s+[^\s]+\s+does\s+not\s+exist|syntax\s+error\s+at\s+or\s+near|\bplatform\.[a-z_]+|\bSELECT\b.+\bFROM\b)/is
+  @internal_error_pattern ~r/(?:\b(?:postgrex|dbconnection|postgres|pq:|sql\s+error|database\s+error|nif\b|panic|econnrefused|connection\s+refused|pool\s+timeout)\b|\bERROR\s+[0-9A-Z]{5}\b|relation\s+"[^"]+"\s+does\s+not\s+exist|column\s+"[^"]+"\s+does\s+not\s+exist|function\s+[^\s]+\s+does\s+not\s+exist|syntax\s+error\s+at\s+or\s+near|\bplatform\.[a-z_]+|\bSELECT\b.+\bFROM\b|\binternal\s+error\b|\bconfiguration\s+error:|failed\s+to\s+encode\s+SRQL\s+translation|permission\s+denied\s+for\b|operator\s+does\s+not\s+exist|type\s+"[^"]+"\s+does\s+not\s+exist|deadlock\s+detected|too\s+many\s+clients|\bFATAL:|unknown\s+column\b|table\s+'[^']+'\s+doesn't\s+exist)/is
 
   def execute(conn, params) do
     case ServiceRadarWebNG.Api.Access.execute_query(conn.assigns[:current_scope], params) do

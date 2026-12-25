@@ -97,10 +97,12 @@ Future<_PanelLoadState> _fetchPanelState({
       ),
     );
 
-    final mapPayloads = <String, RawMapLayerPayload>{};
     final data = envelope.data;
-    if (data is MapPanelData && envelope.error == null) {
-      for (final layer in data.displayedLayers) {
+    if (data is! MapPanelData || envelope.error != null) {
+      return _PanelLoadState(envelope: envelope);
+    }
+    Future<RawMapLayerPayload?> fetchLayer(String layerId) async {
+      try {
         final layerRes = await auth.run(
           (token) => api.getLayerData(
             baseUri: baseUri,
@@ -108,21 +110,33 @@ Future<_PanelLoadState> _fetchPanelState({
             type: type,
             dashboardId: detail.id,
             panelId: panel.id,
-            layerId: layer.id,
+            layerId: layerId,
             folder: folder,
             variables: variables,
             time: timeRange.wireValue,
           ),
         );
-        mapPayloads[layer.id] = RawMapLayerPayload(
-          layerId: layer.id,
+        return RawMapLayerPayload(
+          layerId: layerId,
           bytes: layerRes.bytes,
           truncated: layerRes.truncated,
           unplacedHeader: layerRes.unplaced,
         );
+      } catch (_) {
+        return null;
       }
     }
-    return _PanelLoadState(envelope: envelope, mapPayloads: mapPayloads);
+
+    final payloads = await Future.wait(<Future<RawMapLayerPayload?>>[
+      for (final layer in data.displayedLayers) fetchLayer(layer.id),
+    ]);
+    return _PanelLoadState(
+      envelope: envelope,
+      mapPayloads: <String, RawMapLayerPayload>{
+        for (final payload in payloads)
+          if (payload != null) payload.layerId: payload,
+      },
+    );
   } on MobileHttpException catch (error) {
     return _PanelLoadState(
       errorMessage: error.statusCode == 403
@@ -135,13 +149,6 @@ Future<_PanelLoadState> _fetchPanelState({
     );
   }
 }
-
-Map<String, String> _defaultVariables(DashboardDetail detail) => {
-  for (final v in _DashboardDetailScreenState.deduplicateVariables(
-    detail.variables,
-  ))
-    v.name: v.defaultValue,
-};
 
 /// Detail screen for a single authored or SDK package dashboard.
 ///
@@ -192,6 +199,7 @@ class _DashboardDetailScreenState extends State<DashboardDetailScreen> {
   late bool _isPinnedHome;
   late bool _isFavorite;
   bool _togglingFavorite = false;
+  int _panelGeneration = 0;
 
   @override
   void initState() {
@@ -201,15 +209,12 @@ class _DashboardDetailScreenState extends State<DashboardDetailScreen> {
     unawaited(_loadDetail());
   }
 
-  /// Deduplicates variables by name, keeping the first occurrence.
-  static List<DashboardVariable> deduplicateVariables(
-    List<DashboardVariable> raw,
-  ) {
-    final seen = <String>{};
-    return <DashboardVariable>[
-      for (final variable in raw)
-        if (variable.name.isNotEmpty && seen.add(variable.name)) variable,
-    ];
+  @override
+  void didUpdateWidget(covariant DashboardDetailScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.isPinnedHome != widget.isPinnedHome) {
+      _isPinnedHome = widget.isPinnedHome;
+    }
   }
 
   Future<void> _loadDetail() async {
@@ -230,7 +235,7 @@ class _DashboardDetailScreenState extends State<DashboardDetailScreen> {
       setState(() {
         _detail = detail;
         _isFavorite = detail.favorite;
-        _variables = _defaultVariables(detail);
+        _variables = detail.defaultVariableValues();
         _loadingDetail = false;
       });
       await _loadAllPanels(detail);
@@ -244,16 +249,20 @@ class _DashboardDetailScreenState extends State<DashboardDetailScreen> {
   }
 
   Future<void> _loadAllPanels(DashboardDetail detail) async {
+    final generation = ++_panelGeneration;
     await Future.wait(<Future<void>>[
-      for (final panel in detail.panels) _loadSinglePanel(detail, panel),
+      for (final panel in detail.panels)
+        _loadSinglePanel(detail, panel, generation: generation),
     ]);
   }
 
   Future<void> _loadSinglePanel(
     DashboardDetail detail,
-    DashboardPanelDef panel,
-  ) async {
+    DashboardPanelDef panel, {
+    int? generation,
+  }) async {
     if (!mounted) return;
+    final requestGeneration = generation ?? _panelGeneration;
     setState(() {
       _panelStates[panel.id] = const _PanelLoadState(loading: true);
     });
@@ -268,7 +277,7 @@ class _DashboardDetailScreenState extends State<DashboardDetailScreen> {
       timeRange: _timeRange,
       folder: widget.folder,
     );
-    if (!mounted) return;
+    if (!mounted || requestGeneration != _panelGeneration) return;
     setState(() => _panelStates[panel.id] = next);
   }
 
@@ -325,48 +334,34 @@ class _DashboardDetailScreenState extends State<DashboardDetailScreen> {
   }
 
   Future<void> _promptVariableEditor(DashboardVariable variable) async {
-    final controller = TextEditingController(
-      text: _variables[variable.name] ?? variable.defaultValue,
-    );
+    final current = _variables[variable.name] ?? variable.defaultValue;
     final updated = await showDialog<String>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(variable.label),
-        content: variable.options.isNotEmpty
-            ? Wrap(
+      builder: (dialogContext) => variable.options.isNotEmpty
+          ? AlertDialog(
+              title: Text(variable.label),
+              content: Wrap(
                 spacing: ShiftSpacing.small,
                 runSpacing: ShiftSpacing.small,
                 children: <Widget>[
                   for (final option in variable.options)
                     ChoiceChip(
                       label: Text(option),
-                      selected: _variables[variable.name] == option,
+                      selected: current == option,
                       onSelected: (_) =>
                           Navigator.of(dialogContext).pop(option),
                     ),
                 ],
-              )
-            : TextField(
-                controller: controller,
-                autofocus: true,
-                decoration: InputDecoration(labelText: variable.label),
-                onSubmitted: (value) => Navigator.of(dialogContext).pop(value),
               ),
-        actions: <Widget>[
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('Cancel'),
-          ),
-          if (variable.options.isEmpty)
-            FilledButton(
-              onPressed: () =>
-                  Navigator.of(dialogContext).pop(controller.text.trim()),
-              child: const Text('Apply'),
-            ),
-        ],
-      ),
+              actions: <Widget>[
+                TextButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(),
+                  child: const Text('Cancel'),
+                ),
+              ],
+            )
+          : _VariableTextDialog(label: variable.label, initialValue: current),
     );
-    controller.dispose();
     if (updated != null && mounted) {
       _selectVariable(variable.name, updated);
     }
@@ -488,7 +483,7 @@ class _DashboardDetailScreenState extends State<DashboardDetailScreen> {
       return const ShiftEmptyView(title: 'Dashboard not found');
     }
 
-    final uniqueVars = deduplicateVariables(detail.variables);
+    final uniqueVars = detail.variables;
 
     return RefreshIndicator(
       onRefresh: _refresh,
@@ -765,6 +760,51 @@ class _DashboardPanelSection extends StatelessWidget {
   }
 }
 
+class _VariableTextDialog extends StatefulWidget {
+  const _VariableTextDialog({required this.label, required this.initialValue});
+
+  final String label;
+  final String initialValue;
+
+  @override
+  State<_VariableTextDialog> createState() => _VariableTextDialogState();
+}
+
+class _VariableTextDialogState extends State<_VariableTextDialog> {
+  late final TextEditingController _controller = TextEditingController(
+    text: widget.initialValue,
+  );
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(widget.label),
+      content: TextField(
+        controller: _controller,
+        autofocus: true,
+        decoration: InputDecoration(labelText: widget.label),
+        onSubmitted: (value) => Navigator.of(context).pop(value),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(_controller.text.trim()),
+          child: const Text('Apply'),
+        ),
+      ],
+    );
+  }
+}
+
 /// Panels of one dashboard laid out inline (no scaffold or scroll view), used
 /// when the dashboard is pinned as Home. Uses default variables and 24h range.
 class DashboardPanelsInline extends StatefulWidget {
@@ -795,6 +835,7 @@ class _DashboardPanelsInlineState extends State<DashboardPanelsInline> {
   DashboardDetail? _detail;
   String? _error;
   final Map<String, _PanelLoadState> _panelStates = {};
+  int _generation = 0;
 
   @override
   void initState() {
@@ -802,7 +843,20 @@ class _DashboardPanelsInlineState extends State<DashboardPanelsInline> {
     unawaited(_load());
   }
 
+  @override
+  void didUpdateWidget(covariant DashboardPanelsInline oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.dashboardId != widget.dashboardId ||
+        oldWidget.dashboardType != widget.dashboardType ||
+        oldWidget.baseUri != widget.baseUri) {
+      _detail = null;
+      _panelStates.clear();
+      unawaited(_load());
+    }
+  }
+
   Future<void> _load() async {
+    final generation = ++_generation;
     setState(() => _error = null);
     try {
       final detail = await _fetchDashboardDetail(
@@ -812,13 +866,13 @@ class _DashboardPanelsInlineState extends State<DashboardPanelsInline> {
         type: widget.dashboardType,
         id: widget.dashboardId,
       );
-      if (!mounted) return;
+      if (!mounted || generation != _generation) return;
       setState(() => _detail = detail);
       await Future.wait(<Future<void>>[
         for (final panel in detail.panels) _loadPanel(detail, panel),
       ]);
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || generation != _generation) return;
       setState(() => _error = _detailErrorMessage(error));
     }
   }
@@ -827,6 +881,8 @@ class _DashboardPanelsInlineState extends State<DashboardPanelsInline> {
     DashboardDetail detail,
     DashboardPanelDef panel,
   ) async {
+    if (!mounted) return;
+    final generation = _generation;
     setState(() {
       _panelStates[panel.id] = const _PanelLoadState(loading: true);
     });
@@ -837,10 +893,10 @@ class _DashboardPanelsInlineState extends State<DashboardPanelsInline> {
       type: widget.dashboardType,
       detail: detail,
       panel: panel,
-      variables: _defaultVariables(detail),
+      variables: detail.defaultVariableValues(),
       timeRange: DashboardTimeRange.last24h,
     );
-    if (!mounted) return;
+    if (!mounted || generation != _generation) return;
     setState(() => _panelStates[panel.id] = next);
   }
 

@@ -80,5 +80,16 @@ final class FieldSurveyPluginTests: XCTestCase {
             XCTAssertEqual(response?["ok"] as? Bool, false)
             XCTAssertEqual(response?["message"] as? String, "FieldSurvey requires an iPhone or iPad with LiDAR")
         }
+    #else
+        func testStartSurveyOnLidarDeviceAnswersNotImplementedWithoutAwaitingPermission() {
+            let capability = invoke("checkCapability") as? [String: Any]
+            guard (capability?["supported"] as? Bool) == true else { return }
+            let error =
+                invoke(
+                    "startSurvey",
+                    ["serverUrl": "https://host01.example.com", "bearerToken": "synthetic-token"]
+                ) as? FlutterError
+            XCTAssertEqual(error?.code, "not_implemented")
+        }
     #endif
 }

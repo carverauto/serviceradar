@@ -58,16 +58,6 @@ class ExtendedTrafficBreakdown extends TrafficBreakdown {
   final TrafficBreakdownDimension? dimension;
   final List<TrafficTimePoint> series;
   final int? exporterCount;
-
-  double get averageBitsPerSecond {
-    final seconds = windowEnd.difference(windowStart).inSeconds;
-    return seconds <= 0 ? 0 : (totalBytes.toDouble() * 8.0) / seconds;
-  }
-
-  double get topItemShare {
-    if (items.isEmpty || totalBytes <= BigInt.zero) return 0;
-    return (items.first.bytes.toDouble() / totalBytes.toDouble()).clamp(0, 1);
-  }
 }
 
 /// Safe user-facing exception for non-timeout, non-StarRocks traffic errors.

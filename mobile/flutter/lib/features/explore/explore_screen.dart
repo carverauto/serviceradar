@@ -213,20 +213,15 @@ class _ExploreScreenState extends State<ExploreScreen> {
       kind: QuestionKind.logs,
       time: 'time:last_1h',
     );
-    if (widget.onOpenQuestion != null) {
-      final built = await QuestionBuilderSheet.show(
-        context,
-        initialQuestion: initial,
-        now: widget.now,
-      );
-      if (!mounted || built == null) return;
-      widget.onOpenQuestion!(built);
-      return;
-    }
+    final store = widget.savedQuestions;
     final built = await QuestionBuilderSheet.show(
       context,
       initialQuestion: initial,
       now: widget.now,
+      isStarred: store?.containsSrql(initial.toSrql()) ?? false,
+      onToggleStar: store == null
+          ? null
+          : (q) => store.toggle(q, now: widget.now),
     );
     if (!mounted || built == null) return;
     _openQuestion(built);

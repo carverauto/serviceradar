@@ -34,6 +34,7 @@ class DeviceGroupScreen extends StatefulWidget {
     this.initialShowOnline = true,
     this.allowOfflineClustering = true,
     this.onLoadSegment,
+    this.preloadedSegmentOnline,
   });
 
   final String title;
@@ -59,6 +60,11 @@ class DeviceGroupScreen extends StatefulWidget {
   /// Optional segment loader invoked when toggling between Online and Offline
   /// so large groups fetch up to 100 devices for each segment independently.
   final Future<List<DeviceRecord>> Function(bool online)? onLoadSegment;
+
+  /// When non-null, [devices] is the server's answer for the Online (`true`)
+  /// or Offline (`false`) segment, so that segment is not fetched again even
+  /// when it came back empty.
+  final bool? preloadedSegmentOnline;
 
   @override
   State<DeviceGroupScreen> createState() => _DeviceGroupScreenState();
@@ -91,11 +97,23 @@ class _DeviceGroupScreenState extends State<DeviceGroupScreen> {
         ? _GroupStatusSegment.online
         : _GroupStatusSegment.offline;
     if (widget.onLoadSegment != null && !widget.isQuiet30d) {
-      final matching = _filterDevicesForSegment(widget.devices, _segment);
-      if (matching.isNotEmpty) {
-        _segmentCache[_segment] = matching;
-      } else {
-        _fetchSegment(_segment);
+      final preloaded = widget.preloadedSegmentOnline;
+      if (preloaded != null) {
+        final segment = preloaded
+            ? _GroupStatusSegment.online
+            : _GroupStatusSegment.offline;
+        _segmentCache[segment] = _filterDevicesForSegment(
+          widget.devices,
+          segment,
+        );
+      }
+      if (!_segmentCache.containsKey(_segment)) {
+        final matching = _filterDevicesForSegment(widget.devices, _segment);
+        if (matching.isNotEmpty) {
+          _segmentCache[_segment] = matching;
+        } else {
+          _fetchSegment(_segment);
+        }
       }
     }
   }
@@ -390,7 +408,29 @@ class _DeviceGroupScreenState extends State<DeviceGroupScreen> {
             (!filtersActive || _segment != _GroupStatusSegment.online))
         ? (widget.onlineCount ?? localCounts.online)
         : onlineItems.length;
-    final wasCapped = active.length > maxVisibleDeviceRows;
+    final onlineSegment = _segment == _GroupStatusSegment.online;
+    final segmentRowCount = onlineSegment
+        ? onlineItems.length
+        : offlineItems.length;
+    final segmentServerTotal = onlineSegment
+        ? displayOnlineCount
+        : displayOfflineCount;
+    final serverCapTotal =
+        widget.onLoadSegment != null &&
+            !widget.isQuiet30d &&
+            hasServerCounts &&
+            !filtersActive &&
+            segmentServerTotal > segmentRowCount
+        ? segmentServerTotal
+        : null;
+    final wasCapped =
+        serverCapTotal != null || active.length > maxVisibleDeviceRows;
+    final capShown = serverCapTotal == null
+        ? maxVisibleDeviceRows
+        : (segmentRowCount < maxVisibleDeviceRows
+              ? segmentRowCount
+              : maxVisibleDeviceRows);
+    final capTotal = serverCapTotal ?? active.length;
 
     final headerText = (!widget.isQuiet30d && headerTotal > 0)
         ? '${formatDeviceCount(headerTotal)} ${widget.title.toLowerCase()}'
@@ -564,7 +604,7 @@ class _DeviceGroupScreenState extends State<DeviceGroupScreen> {
                   ShiftSpacing.small,
                 ),
                 child: Text(
-                  'Showing first $maxVisibleDeviceRows of ${active.length}. Search to narrow down.',
+                  'Showing first $capShown of ${formatDeviceCount(capTotal)}. Search to narrow down.',
                   key: const ValueKey<String>('group_cap_notice'),
                   style: ShiftTypography.caption.toTextStyle(
                     color: palette.colors.muted,

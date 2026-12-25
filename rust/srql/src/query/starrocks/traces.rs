@@ -827,8 +827,12 @@ fn summary_stats_sql(
                         )));
                     }
                 }
-            } else if stats.group_fields.contains(&field) {
-                quoted(field)
+            } else if let Some(group) = stats
+                .group_fields
+                .iter()
+                .find(|group| group.eq_ignore_ascii_case(field))
+            {
+                quoted(group)
             } else {
                 return Err(ServiceError::InvalidRequest(format!(
                     "unsupported sort field for grouped otel_trace_summaries stats: '{field}'"

@@ -291,11 +291,11 @@ class _ScaleRequestsScreenState extends State<ScaleRequestsScreen> {
           ..sort((a, b) => b.valueFor(_metric).compareTo(a.valueFor(_metric)));
     final excludedCount = matchedServices.length - eligible.length;
 
-    final totalRequests = widget.services.fold<int>(
+    final totalRequests = matchedServices.fold<int>(
       0,
       (sum, s) => sum + s.requestCount,
     );
-    final totalErrors = widget.services.fold<int>(
+    final totalErrors = matchedServices.fold<int>(
       0,
       (sum, s) => sum + s.errorCount,
     );
@@ -344,6 +344,8 @@ class _ScaleRequestsScreenState extends State<ScaleRequestsScreen> {
                     message:
                         'Trace summaries appear here once services emit spans.',
                   )
+                : matchedServices.isEmpty
+                ? ScaleNoMatchesView(query: _query)
                 : ListView(
                     padding: const EdgeInsets.only(bottom: ShiftSpacing.large),
                     children: <Widget>[

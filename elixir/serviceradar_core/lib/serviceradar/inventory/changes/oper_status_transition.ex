@@ -13,6 +13,10 @@ defmodule ServiceRadar.Inventory.Changes.OperStatusTransition do
       existing `prev_if_oper_status` and `oper_status_changed_at`.
     * A `NULL` incoming `if_oper_status` never overwrites the stored value, so a
       poll that omits the status cannot fabricate a transition on the next poll.
+    * An observation older than the stored `timestamp` leaves the status and
+      transition fields untouched, and `last_up_at` never moves backwards.
+    * `timestamp` is `timestamptz` while the transition columns are naive UTC
+      `timestamp`, so the observation time is converted `AT TIME ZONE 'UTC'`.
   """
 
   use Ash.Resource.Change
@@ -41,10 +45,11 @@ defmodule ServiceRadar.Inventory.Changes.OperStatusTransition do
 
   defp if_oper_status_expr do
     expr(
-      if is_nil(upsert_conflict(:if_oper_status)) do
-        if_oper_status
-      else
+      if not is_nil(upsert_conflict(:if_oper_status)) and
+           (is_nil(timestamp) or upsert_conflict(:timestamp) >= timestamp) do
         upsert_conflict(:if_oper_status)
+      else
+        if_oper_status
       end
     )
   end
@@ -52,6 +57,7 @@ defmodule ServiceRadar.Inventory.Changes.OperStatusTransition do
   defp prev_if_oper_status_expr do
     expr(
       if not is_nil(upsert_conflict(:if_oper_status)) and
+           (is_nil(timestamp) or upsert_conflict(:timestamp) >= timestamp) and
            fragment(
              "? IS DISTINCT FROM ?",
              if_oper_status,
@@ -67,12 +73,13 @@ defmodule ServiceRadar.Inventory.Changes.OperStatusTransition do
   defp oper_status_changed_at_expr do
     expr(
       if not is_nil(upsert_conflict(:if_oper_status)) and
+           (is_nil(timestamp) or upsert_conflict(:timestamp) >= timestamp) and
            fragment(
              "? IS DISTINCT FROM ?",
              if_oper_status,
              upsert_conflict(:if_oper_status)
            ) do
-        upsert_conflict(:timestamp)
+        fragment("(? AT TIME ZONE 'UTC')", upsert_conflict(:timestamp))
       else
         oper_status_changed_at
       end
@@ -81,8 +88,10 @@ defmodule ServiceRadar.Inventory.Changes.OperStatusTransition do
 
   defp last_up_at_expr do
     expr(
-      if upsert_conflict(:if_oper_status) == 1 do
-        upsert_conflict(:timestamp)
+      if upsert_conflict(:if_oper_status) == 1 and
+           (is_nil(last_up_at) or
+              fragment("(? AT TIME ZONE 'UTC')", upsert_conflict(:timestamp)) > last_up_at) do
+        fragment("(? AT TIME ZONE 'UTC')", upsert_conflict(:timestamp))
       else
         last_up_at
       end

@@ -334,13 +334,9 @@ class _ScaleAlertsScreenState extends State<ScaleAlertsScreen> {
         if (countCmp != 0) return countCmp;
         return a.compareTo(b);
       });
-    final maxGroupCount = sortedKeys.isEmpty
-        ? 1
-        : grouped[sortedKeys.first]!.length;
+    final maxGroupCount = scaleMaxGroupCount(grouped.values);
 
-    final urgentAlerts =
-        allOpenUnfiltered.where((a) => a.severity.isHighPriority).toList()
-          ..sort(_compareAlerts);
+    final urgentAlerts = open.where((a) => a.severity.isHighPriority).toList();
 
     final unknowns = <String>[
       if (unknownSiteCount > 0)

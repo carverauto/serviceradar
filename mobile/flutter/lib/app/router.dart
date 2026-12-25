@@ -47,6 +47,7 @@ class ActiveApiSession {
 /// Resolves the active server URI and its per-request token boundary (`null`
 /// when locked/signed out).
 final activeApiSessionProvider = FutureProvider<ActiveApiSession?>((ref) async {
+  ref.watch(signOutGenerationProvider);
   if (ref.watch(appLockStateProvider).isLocked) return null;
   final installation = ref.watch(activeInstallationProvider);
   if (installation == null) return null;
@@ -102,6 +103,7 @@ final savedQuestionsControllerProvider = Provider<SavedQuestionsController>((
   ref,
 ) {
   ref.watch(activeInstallationProvider.select((rec) => rec?.id));
+  ref.watch(signOutGenerationProvider);
   final controller = SavedQuestionsController();
   ref.onDispose(controller.dispose);
   return controller;
@@ -261,8 +263,16 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       final sessionAsync = ref.read(activeApiSessionProvider);
       if (sessionAsync.isLoading) return null;
       final hasSession = sessionAsync.value != null;
-      if (!hasSession && !isPublic) return AppRoutes.connect;
-      if (hasSession && loc == AppRoutes.connect) return AppRoutes.app;
+      if (!hasSession && !isPublic) {
+        return ref.read(sessionEndedNoticeProvider).take()
+            ? '${AppRoutes.connect}?notice=session_ended'
+            : AppRoutes.connect;
+      }
+      if (hasSession &&
+          loc == AppRoutes.connect &&
+          state.uri.queryParameters['add'] != '1') {
+        return AppRoutes.app;
+      }
       return null;
     },
     routes: <RouteBase>[
@@ -280,7 +290,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: AppRoutes.installations,
         builder: (context, state) => InstallationsScreen(
-          onAddServer: () => context.go(AppRoutes.connect),
+          onAddServer: () => context.go('${AppRoutes.connect}?add=1'),
           onSelected: (_) {
             ref.invalidate(activeApiSessionProvider);
             context.go(AppRoutes.app);
@@ -332,14 +342,26 @@ final appRouterProvider = Provider<GoRouter>((ref) {
               ? state.extra! as DeviceRecord
               : DeviceRecord(uid: uid);
           return _SessionGate(
-            builder: (ctx, r, s, api) => DeviceDetailScreen(
-              device: device,
-              now: r.watch(clockProvider).now(),
-              dataSource:
-                  r.watch(devicesDataSourceProvider) ?? s.devicesSource(api),
-              onOpenAlert: (a) =>
-                  ctx.push('/alerts/${Uri.encodeComponent(a.id)}', extra: a),
-            ),
+            builder: (ctx, r, s, api) {
+              final store = r.read(installationStoreProvider);
+              final installationId = s.installation.id;
+              return DeviceDetailScreen(
+                device: device,
+                now: r.watch(clockProvider).now(),
+                dataSource:
+                    r.watch(devicesDataSourceProvider) ?? s.devicesSource(api),
+                onOpenAlert: (a) =>
+                    ctx.push('/alerts/${Uri.encodeComponent(a.id)}', extra: a),
+                loadStarred: () async => (await store.loadStarredDeviceUids(
+                  installationId,
+                )).contains(device.uid),
+                onStarredChanged: (starred) => store.setDeviceStarred(
+                  installationId,
+                  device.uid,
+                  starred: starred,
+                ),
+              );
+            },
           );
         },
       ),
@@ -396,15 +418,11 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         path: AppRoutes.dashboards,
         builder: (context, state) => _SessionGate(
           builder: (ctx, r, s, api) {
-            final pinned = r.watch(homeDashboardChoiceProvider);
             return DashboardsScreen(
               api: api,
               baseUri: s.baseUri,
               auth: s.auth,
               initialFolder: state.uri.queryParameters['folder'],
-              pinnedHomeDashboardId: pinned?.id,
-              onPinHome: (detail) => _pinDashboard(r, detail, 'authored'),
-              onUnpinHome: () => _unpinDashboard(r),
               onOpenDashboard: (summary) {
                 final q = Uri(
                   queryParameters: {
@@ -636,8 +654,9 @@ class _SessionGate extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final locked = ref.watch(appLockStateProvider).isLocked;
     final session = ref.watch(activeApiSessionProvider).value;
-    if (session == null) {
+    if (locked || session == null) {
       return Scaffold(
         backgroundColor: ShiftPalette.of(context).colors.canvas,
         body: const Center(child: CircularProgressIndicator()),
@@ -740,6 +759,9 @@ class _AppShellRouteState extends ConsumerState<_AppShellRoute> {
             onOpenEventDevice: (uid) =>
                 context.push('/devices/${Uri.encodeComponent(uid)}'),
             pinnedDashboardBuilder: (choice) => DashboardPanelsInline(
+              key: ValueKey<String>(
+                '${session.installation.id}/${choice.type}/${choice.id}',
+              ),
               api: api,
               baseUri: session.baseUri,
               auth: session.auth,

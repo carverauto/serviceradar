@@ -156,7 +156,14 @@ abstract interface class DevicesDataSource {
     String query, {
     int limit = maxVisibleDeviceRows,
   });
-  Future<DeviceDetailData> loadDeviceDetail(String deviceUid);
+  Future<DeviceDetailData> loadDeviceDetail(
+    String deviceUid, {
+    PortTimeRange range = PortTimeRange.last24h,
+  });
+  Future<List<DeviceMeasure>> loadDeviceMeasures(
+    String deviceUid, {
+    required PortTimeRange range,
+  });
   Future<List<PortSeriesPoint>> loadPortSeries(
     String deviceUid,
     InterfaceRecord port, {
@@ -222,6 +229,20 @@ class SrqlDevicesDataSource implements DevicesDataSource {
     }
   }
 
+  Future<SrqlResult> _loadOnlineSegment() async {
+    try {
+      return await _srql(
+        SrqlQueryBuilder.devicesOnlineScale(limit: maxVisibleDeviceRows),
+      );
+    } catch (err) {
+      if (!_isHttp400(err)) rethrow;
+      return _srql(
+        'in:devices availability:available sort:hostname:asc '
+        'limit:$maxVisibleDeviceRows',
+      );
+    }
+  }
+
   /// Loads up to 100 fleet-wide devices for one availability segment so the
   /// headline Online/Offline drill-ins can switch tabs without starving.
   Future<List<DeviceRecord>> loadSegmentDevices({
@@ -229,9 +250,7 @@ class SrqlDevicesDataSource implements DevicesDataSource {
     required DateTime now,
   }) async {
     final result = online
-        ? await _srql(
-            SrqlQueryBuilder.devicesOnlineScale(limit: maxVisibleDeviceRows),
-          )
+        ? await _loadOnlineSegment()
         : await _loadOfflineSegment(now.toUtc());
     return result.results
         .map(DeviceRecord.fromJson)
@@ -539,9 +558,17 @@ class SrqlDevicesDataSource implements DevicesDataSource {
   }
 
   @override
-  Future<DeviceDetailData> loadDeviceDetail(String deviceUid) async {
+  Future<DeviceDetailData> loadDeviceDetail(
+    String deviceUid, {
+    PortTimeRange range = PortTimeRange.last24h,
+  }) async {
     Object? firstError;
     void recordError(Object error) => firstError ??= error;
+
+    final measuresFuture = loadDeviceMeasures(
+      deviceUid,
+      range: range,
+    ).catchError((Object _) => const <DeviceMeasure>[]);
 
     final results = await Future.wait<SrqlResult?>(<Future<SrqlResult?>>[
       _trySrql(SrqlQueryBuilder.deviceDetail(deviceUid), onError: recordError),
@@ -562,6 +589,8 @@ class SrqlDevicesDataSource implements DevicesDataSource {
         onError: recordError,
       ),
     ]);
+
+    final measures = await measuresFuture;
 
     final fatalError = firstError;
     if (!results.any((r) => r != null) && fatalError != null) {
@@ -604,6 +633,7 @@ class SrqlDevicesDataSource implements DevicesDataSource {
                 .map(AlertRecord.fromJson)
                 .toList(growable: false),
       availabilityHistory: history,
+      measures: measures,
       ports: portsResult == null
           ? const <InterfaceRecord>[]
           : portsResult.results
@@ -620,21 +650,94 @@ class SrqlDevicesDataSource implements DevicesDataSource {
   }) async {
     final ifIndex = port.ifIndex;
     if (ifIndex == null) return const <PortSeriesPoint>[];
-    final timeToken = switch (range) {
-      PortTimeRange.last1h => 'last_1h',
-      PortTimeRange.last6h => 'last_6h',
-      PortTimeRange.last24h => 'last_24h',
-      PortTimeRange.last7d => 'last_7d',
-    };
     final result = await _srql(
       SrqlQueryBuilder.interfaceTrafficSeries(
         deviceUid,
         ifIndex: ifIndex,
-        time: timeToken,
+        time: _timeToken(range),
       ),
     );
     return parseInterfaceTrafficSeries(result.results);
   }
+
+  @override
+  Future<List<DeviceMeasure>> loadDeviceMeasures(
+    String deviceUid, {
+    required PortTimeRange range,
+  }) async {
+    final time = _timeToken(range);
+    Future<DeviceMeasure?> load(_SysmonMeasure spec) async {
+      final SrqlResult result;
+      try {
+        result = await _srql(
+          SrqlQueryBuilder.deviceSysmonSeries(
+            deviceUid,
+            metricType: spec.metricType,
+            metricName: spec.metricName,
+            time: time,
+          ),
+        );
+      } catch (err) {
+        if (_isHttp400(err)) return null;
+        rethrow;
+      }
+      return parseSysmonMeasure(spec.label, result.results);
+    }
+
+    final loaded = await Future.wait<DeviceMeasure?>(<Future<DeviceMeasure?>>[
+      for (final spec in _sysmonMeasures) load(spec),
+    ]);
+    return <DeviceMeasure>[
+      for (final measure in loaded)
+        if (measure != null) measure,
+    ];
+  }
+}
+
+String _timeToken(PortTimeRange range) => switch (range) {
+  PortTimeRange.last1h => 'last_1h',
+  PortTimeRange.last6h => 'last_6h',
+  PortTimeRange.last24h => 'last_24h',
+  PortTimeRange.last7d => 'last_7d',
+};
+
+class _SysmonMeasure {
+  const _SysmonMeasure(this.label, this.metricType, this.metricName);
+
+  final String label;
+  final String metricType;
+  final String metricName;
+}
+
+const List<_SysmonMeasure> _sysmonMeasures = <_SysmonMeasure>[
+  _SysmonMeasure('CPU', 'sysmon.cpu', 'cpu.usage_percent'),
+  _SysmonMeasure('Memory', 'sysmon.memory', 'memory.used_percent'),
+];
+
+/// Converts bucketed `{timestamp, value}` percent rows into a measure whose
+/// samples run oldest to newest and whose value is the newest bucket. Returns
+/// null when no bucket carries a finite value.
+DeviceMeasure? parseSysmonMeasure(
+  String label,
+  List<Map<String, Object?>> rows,
+) {
+  final byTs = <DateTime, double>{};
+  for (final row in rows) {
+    final ts = asDateTime(row['timestamp'])?.toUtc();
+    final value = (row['value'] as num?)?.toDouble();
+    if (ts == null || value == null || !value.isFinite) continue;
+    byTs[ts] = value;
+  }
+  if (byTs.isEmpty) return null;
+  final timestamps = byTs.keys.toList()..sort();
+  final samples = <double>[for (final ts in timestamps) byTs[ts]!];
+  final latest = samples.last;
+  return DeviceMeasure(
+    label: label,
+    value: latest.toStringAsFixed(latest.abs() >= 10 ? 0 : 1),
+    unit: '%',
+    samples: samples,
+  );
 }
 
 const Set<String> _inboundOctetSeries = <String>{

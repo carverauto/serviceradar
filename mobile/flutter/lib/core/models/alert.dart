@@ -224,11 +224,5 @@ AlertNotFoundKind classifyAlert404({
       return AlertNotFoundKind.alertDeleted;
     }
   }
-  final lower = body.toLowerCase();
-  if (lower.contains('no route found') ||
-      lower.contains('<!doctype') ||
-      lower.contains('<html')) {
-    return AlertNotFoundKind.routeMissing;
-  }
   return AlertNotFoundKind.routeMissing;
 }

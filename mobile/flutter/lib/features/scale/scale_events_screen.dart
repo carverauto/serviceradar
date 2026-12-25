@@ -320,10 +320,12 @@ class _ScaleEventsScreenState extends State<ScaleEventsScreen> {
           ),
           Expanded(
             child: records.isEmpty
-                ? ShiftEmptyView(
-                    title: 'No events in last ${_range.label}',
-                    message: 'Try a wider time range.',
-                  )
+                ? (_query.trim().isNotEmpty
+                      ? ScaleNoMatchesView(query: _query)
+                      : ShiftEmptyView(
+                          title: 'No events in last ${_range.label}',
+                          message: 'Try a wider time range.',
+                        ))
                 : ListView(
                     padding: const EdgeInsets.only(bottom: ShiftSpacing.large),
                     children: <Widget>[

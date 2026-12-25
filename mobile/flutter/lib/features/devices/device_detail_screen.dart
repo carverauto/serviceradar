@@ -15,7 +15,8 @@ import 'device_ports_screen.dart';
 enum _DetailMetricTab {
   traffic('Traffic'),
   replyTime('Reply time'),
-  errors('Errors');
+  errors('Errors'),
+  system('System');
 
   const _DetailMetricTab(this.label);
   final String label;
@@ -30,6 +31,8 @@ class DeviceDetailScreen extends StatefulWidget {
     this.initialDetail,
     this.now,
     this.onOpenAlert,
+    this.loadStarred,
+    this.onStarredChanged,
   });
 
   final DeviceRecord device;
@@ -37,6 +40,12 @@ class DeviceDetailScreen extends StatefulWidget {
   final DeviceDetailData? initialDetail;
   final DateTime? now;
   final ValueChanged<AlertRecord>? onOpenAlert;
+
+  /// Reads whether this device is starred for the active installation.
+  final Future<bool> Function()? loadStarred;
+
+  /// Persists a star toggle for the active installation.
+  final Future<void> Function(bool starred)? onStarredChanged;
 
   @override
   State<DeviceDetailScreen> createState() => _DeviceDetailScreenState();
@@ -49,39 +58,98 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
   String? _error;
   _DetailMetricTab _metricTab = _DetailMetricTab.traffic;
   PortTimeRange _timeRange = PortTimeRange.last24h;
+  int _detailGeneration = 0;
+  int _measuresGeneration = 0;
 
   DateTime get _now => widget.now ?? DateTime.now();
 
   @override
   void initState() {
     super.initState();
-    _detail = widget.initialDetail ?? DeviceDetailData(device: widget.device);
+    _detail = widget.initialDetail;
     if (widget.initialDetail == null && widget.dataSource != null) {
       _loadDetail();
+    }
+    _loadStarred();
+  }
+
+  Future<void> _loadStarred() async {
+    final load = widget.loadStarred;
+    if (load == null) return;
+    try {
+      final starred = await load();
+      if (!mounted) return;
+      setState(() => _starred = starred);
+    } catch (_) {
+      return;
+    }
+  }
+
+  Future<void> _toggleStarred() async {
+    final next = !_starred;
+    setState(() => _starred = next);
+    final persist = widget.onStarredChanged;
+    if (persist == null) return;
+    try {
+      await persist(next);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _starred = !next);
     }
   }
 
   Future<void> _loadDetail() async {
     final source = widget.dataSource;
     if (source == null) return;
+    final generation = ++_detailGeneration;
+    final measuresGeneration = ++_measuresGeneration;
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
-      final loaded = await source.loadDeviceDetail(widget.device.uid);
-      if (!mounted) return;
+      final loaded = await source.loadDeviceDetail(
+        widget.device.uid,
+        range: _timeRange,
+      );
+      if (!mounted || generation != _detailGeneration) return;
+      final current = _detail;
       setState(() {
-        _detail = loaded;
+        _detail = measuresGeneration == _measuresGeneration || current == null
+            ? loaded
+            : _withMeasures(loaded, current.measures);
         _loading = false;
       });
     } catch (err) {
-      if (!mounted) return;
+      if (!mounted || generation != _detailGeneration) return;
       setState(() {
         _loading = false;
         _error = sanitizeShiftErrorMessage(err.toString());
       });
     }
+  }
+
+  Future<void> _loadMeasures() async {
+    final source = widget.dataSource;
+    if (source == null) return;
+    final generation = ++_measuresGeneration;
+    final range = _timeRange;
+    List<DeviceMeasure> measures;
+    try {
+      measures = await source.loadDeviceMeasures(
+        widget.device.uid,
+        range: range,
+      );
+    } catch (_) {
+      measures = const <DeviceMeasure>[];
+    }
+    if (!mounted || generation != _measuresGeneration) return;
+    setState(() {
+      _detail = _withMeasures(
+        _detail ?? DeviceDetailData(device: widget.device),
+        measures,
+      );
+    });
   }
 
   void _openPorts(DeviceDetailData detail) {
@@ -106,6 +174,7 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
     const ranges = PortTimeRange.values;
     final nextIdx = (ranges.indexOf(_timeRange) + 1) % ranges.length;
     setState(() => _timeRange = ranges[nextIdx]);
+    _loadMeasures();
   }
 
   String _rangeLabel(PortTimeRange range) => switch (range) {
@@ -189,7 +258,7 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
                   IconButton(
                     key: const ValueKey<String>('device_detail_star_button'),
                     tooltip: _starred ? 'Unstar device' : 'Star device',
-                    onPressed: () => setState(() => _starred = !_starred),
+                    onPressed: _toggleStarred,
                     icon: Icon(
                       _starred
                           ? Icons.star_rounded
@@ -231,6 +300,11 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
                       key: const ValueKey<String>('device_detail_list'),
                       padding: const EdgeInsets.only(bottom: 96),
                       children: <Widget>[
+                        if (_error != null)
+                          _DetailErrorBanner(
+                            message: _error!,
+                            onRetry: _loadDetail,
+                          ),
                         Padding(
                           padding: const EdgeInsets.fromLTRB(
                             ShiftSpacing.side,
@@ -1145,7 +1219,7 @@ List<Widget> _buildSeriesFigures({
   required double totalErrors,
   required bool hasPorts,
 }) {
-  if (tab == _DetailMetricTab.traffic) {
+  if (tab == _DetailMetricTab.traffic || tab == _DetailMetricTab.system) {
     return <Widget>[
       if (primarySeries.isNotEmpty &&
           _hasMetricValue(primarySeries.first.value))
@@ -1339,14 +1413,71 @@ List<DeviceMeasure> _selectPrimaryMeasures(
         lower.contains('err') ||
             lower.contains('drop') ||
             lower.contains('loss'),
+      _DetailMetricTab.system => lower == 'cpu' || lower == 'memory',
     };
   }
 
   final matched = measures.where(matches).toList(growable: false);
   if (matched.isNotEmpty) return matched;
-  return tab == _DetailMetricTab.replyTime
-      ? measures.take(1).toList(growable: false)
-      : const <DeviceMeasure>[];
+  return const <DeviceMeasure>[];
+}
+
+DeviceDetailData _withMeasures(
+  DeviceDetailData detail,
+  List<DeviceMeasure> measures,
+) => DeviceDetailData(
+  device: detail.device,
+  openAlerts: detail.openAlerts,
+  availabilityHistory: detail.availabilityHistory,
+  measures: measures,
+  ports: detail.ports,
+  neighborUids: detail.neighborUids,
+  starredPortUids: detail.starredPortUids,
+  portClasses: detail.portClasses,
+  portNeighbors: detail.portNeighbors,
+);
+
+class _DetailErrorBanner extends StatelessWidget {
+  const _DetailErrorBanner({required this.message, required this.onRetry});
+
+  final String message;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = ShiftPalette.of(context);
+    return Padding(
+      key: const ValueKey<String>('device_detail_error_banner'),
+      padding: const EdgeInsets.fromLTRB(
+        ShiftSpacing.side,
+        4,
+        ShiftSpacing.xsmall,
+        4,
+      ),
+      child: Row(
+        children: <Widget>[
+          Icon(
+            Icons.error_outline_rounded,
+            size: 18,
+            color: palette.status.critical.fill,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              message,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: ShiftTypography.label.toTextStyle(
+                color: palette.colors.ink,
+                platform: palette.platform,
+              ),
+            ),
+          ),
+          TextButton(onPressed: onRetry, child: const Text('Try again')),
+        ],
+      ),
+    );
+  }
 }
 
 int _portErrorCount(InterfaceRecord port) =>

@@ -318,6 +318,58 @@ void main() {
       expect(options[1].question.time, 'time:last_6h');
     });
 
+    test('a partial open-status list keeps its literal statuses', () {
+      final pending = SentenceQuestion.parse('in:alerts status:pending')!;
+      expect(pending.conditions['state']!.values, ['pending']);
+      expect(pending.toSrql(), startsWith('in:alerts status:pending '));
+
+      final twoOfThree = SentenceQuestion.parse(
+        'in:alerts status:(pending,escalated)',
+      )!;
+      expect(twoOfThree.conditions['state']!.values, ['pending', 'escalated']);
+      expect(twoOfThree.toSrql(), isNot(contains('acknowledged')));
+
+      final allOpen = SentenceQuestion.parse(
+        'in:alerts status:(pending,acknowledged,escalated)',
+      )!;
+      expect(allOpen.conditions['state']!.values, ['open']);
+    });
+
+    test('a negated device address survives a round trip', () {
+      final q = SentenceQuestion(
+        kind: QuestionKind.devices,
+        conditions: const {
+          'text': QuestionCondition(values: ['192.0.2.7'], negated: true),
+        },
+      );
+      final srql = q.toSrql();
+      expect(srql, startsWith('in:devices !ip:'));
+
+      final reparsed = SentenceQuestion.parse(srql)!;
+      expect(reparsed.conditions['text']!.negated, isTrue);
+      expect(reparsed.conditions['text']!.values, ['192.0.2.7']);
+      expect(reparsed.toSrql(), srql);
+    });
+
+    test('negated clauses without a sentence form stay verbatim', () {
+      const cases = <String, String>{
+        'in:events !severity:(High,Critical,Fatal) sort:time:desc':
+            '!severity:(High,Critical,Fatal)',
+        'in:agents !status:(connecting,disconnected,unavailable) sort:last_seen:desc':
+            '!status:(connecting,disconnected,unavailable)',
+        'in:devices !first_seen:last_7d sort:is_available:asc,availability:asc,hostname:asc':
+            '!first_seen:last_7d',
+        'in:interfaces latest:true !if_oper_status:1 sort:if_name:asc':
+            '!if_oper_status:1',
+      };
+      for (final entry in cases.entries) {
+        final parsed = SentenceQuestion.parse(entry.key);
+        expect(parsed, isNotNull, reason: entry.key);
+        expect(parsed!.extra, contains(entry.value), reason: entry.key);
+        expect(parsed.toSrql(), contains(entry.value), reason: entry.key);
+      }
+    });
+
     test('rejects unsupported queries', () {
       expect(SentenceQuestion.parse('in:gateways'), isNull);
       expect(SentenceQuestion.parse('in:logs in:events'), isNull);

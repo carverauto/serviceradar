@@ -263,6 +263,21 @@ final class SrqlQueryBuilder {
         'sort:timestamp:desc';
   }
 
+  /// Bucketed sysmon series for one device, matching the `device_cpu_*`,
+  /// `device_memory_last_24h` and `device_disk_last_24h` query contracts.
+  static String deviceSysmonSeries(
+    String uid, {
+    required String metricType,
+    required String metricName,
+    required String time,
+  }) {
+    final bucket = _bucketForTime(time);
+    return 'in:timeseries_metrics device_id:${srqlQuote(uid)} '
+        'metric_type:${srqlQuote(metricType)} '
+        'metric_name:${srqlQuote(metricName)} '
+        'time:$time bucket:$bucket agg:avg sort:timestamp:desc';
+  }
+
   static String deviceInterfaces(String uid, {int limit = 200}) =>
       'in:interfaces device_id:${srqlQuote(uid)} latest:true '
       'sort:if_index:asc limit:$limit';

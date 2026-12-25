@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:serviceradar_mobile/app/providers.dart';
@@ -6,6 +8,8 @@ import 'package:serviceradar_mobile/theme/shift_theme.dart';
 import 'package:serviceradar_mobile/widgets/shift_chrome.dart';
 import 'package:serviceradar_mobile/widgets/shift_rows.dart';
 import 'package:serviceradar_mobile/widgets/shift_states.dart';
+
+String _dashboardKey(String type, String id) => '$type:$id';
 
 /// Opens the Shift Dashboards bottom sheet to search dashboards, star
 /// favorites (synced with web), and pin which dashboard opens with Home.
@@ -50,8 +54,10 @@ class _HomeDashboardSwitcherSheetState
   bool _loading = true;
   String? _error;
   List<DashboardSummary> _dashboards = const [];
-  final Set<String> _favoriteIds = <String>{};
+  final Set<String> _favoriteKeys = <String>{};
   HomeDashboardChoice? _pinned;
+  Timer? _searchDebounce;
+  int _loadGeneration = 0;
 
   @override
   void initState() {
@@ -62,11 +68,22 @@ class _HomeDashboardSwitcherSheetState
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
     _searchController.dispose();
     super.dispose();
   }
 
+  void _onSearchChanged(String query) {
+    _searchDebounce?.cancel();
+    _searchDebounce = Timer(const Duration(milliseconds: 250), () {
+      if (mounted) unawaited(_load(query));
+    });
+  }
+
   Future<void> _load([String? query]) async {
+    _searchDebounce?.cancel();
+    final generation = ++_loadGeneration;
+    bool isCurrent() => mounted && generation == _loadGeneration;
     setState(() {
       _loading = true;
       _error = null;
@@ -76,7 +93,7 @@ class _HomeDashboardSwitcherSheetState
     if (installation == null && ref.read(installationsProvider).isLoading) {
       try {
         final resolved = await ref.read(installationsProvider.future);
-        if (!mounted) return;
+        if (!isCurrent()) return;
         installation = resolved.active;
       } on Object {
         installation = null;
@@ -85,7 +102,7 @@ class _HomeDashboardSwitcherSheetState
     final api = ref.read(serviceRadarApiProvider);
 
     if (installation == null) {
-      if (!mounted) return;
+      if (!isCurrent()) return;
       setState(() {
         _loading = false;
         _dashboards = const [];
@@ -98,7 +115,7 @@ class _HomeDashboardSwitcherSheetState
         installation.serverAddress,
       );
       if (baseUri == null) {
-        if (!mounted) return;
+        if (!isCurrent()) return;
         setState(() {
           _loading = false;
           _dashboards = const [];
@@ -118,25 +135,29 @@ class _HomeDashboardSwitcherSheetState
       );
 
       final combined = <String, DashboardSummary>{
-        for (final item in page.favorites) item.id: item,
-        for (final item in page.dashboards) item.id: item,
+        for (final item in page.favorites)
+          _dashboardKey(item.type, item.id): item,
+        for (final item in page.dashboards)
+          _dashboardKey(item.type, item.id): item,
       };
-      if (!mounted) return;
+      if (!isCurrent()) return;
       setState(() {
         _loading = false;
         _dashboards = combined.values.toList(growable: false);
-        _favoriteIds
+        _favoriteKeys
           ..clear()
-          ..addAll(combined.values.where((d) => d.favorite).map((d) => d.id));
+          ..addAll(
+            combined.entries.where((e) => e.value.favorite).map((e) => e.key),
+          );
       });
     } on MobileHttpException catch (err) {
-      if (!mounted) return;
+      if (!isCurrent()) return;
       setState(() {
         _loading = false;
         _error = err.userMessage;
       });
     } on Object {
-      if (!mounted) return;
+      if (!isCurrent()) return;
       setState(() {
         _loading = false;
         _error = 'Could not load dashboards right now.';
@@ -145,25 +166,25 @@ class _HomeDashboardSwitcherSheetState
   }
 
   Future<void> _toggleFavorite(DashboardSummary summary) async {
-    final wasFavorite = _favoriteIds.contains(summary.id);
+    final installation = ref.read(activeInstallationProvider);
+    if (installation == null) return;
+    final baseUri = ServiceRadarApi.normalizeServerAddress(
+      installation.serverAddress,
+    );
+    if (baseUri == null) return;
+    final api = ref.read(serviceRadarApiProvider);
+    final key = _dashboardKey(summary.type, summary.id);
+    final wasFavorite = _favoriteKeys.contains(key);
     final nextFavorite = !wasFavorite;
     setState(() {
       if (nextFavorite) {
-        _favoriteIds.add(summary.id);
+        _favoriteKeys.add(key);
       } else {
-        _favoriteIds.remove(summary.id);
+        _favoriteKeys.remove(key);
       }
     });
 
-    final installation = ref.read(activeInstallationProvider);
-    final api = ref.read(serviceRadarApiProvider);
-    if (installation == null) return;
-
     try {
-      final baseUri = ServiceRadarApi.normalizeServerAddress(
-        installation.serverAddress,
-      );
-      if (baseUri == null) return;
       await _auth(installation, baseUri).run(
         (token) => api.setDashboardFavorite(
           baseUri: baseUri,
@@ -177,9 +198,9 @@ class _HomeDashboardSwitcherSheetState
       if (!mounted) return;
       setState(() {
         if (wasFavorite) {
-          _favoriteIds.add(summary.id);
+          _favoriteKeys.add(key);
         } else {
-          _favoriteIds.remove(summary.id);
+          _favoriteKeys.remove(key);
         }
       });
     }
@@ -229,9 +250,11 @@ class _HomeDashboardSwitcherSheetState
         'overview'.contains(query) ||
         'built in'.contains(query);
 
+    bool isFavorite(DashboardSummary d) =>
+        _favoriteKeys.contains(_dashboardKey(d.type, d.id));
     final orderedDashboards = <DashboardSummary>[
-      ..._dashboards.where((d) => _favoriteIds.contains(d.id)),
-      ..._dashboards.where((d) => !_favoriteIds.contains(d.id)),
+      ..._dashboards.where(isFavorite),
+      ..._dashboards.where((d) => !isFavorite(d)),
     ];
     final activeHomeTitle = _pinned?.title.isNotEmpty == true
         ? _pinned!.title
@@ -288,8 +311,7 @@ class _HomeDashboardSwitcherSheetState
             child: ShiftPillSearchField(
               controller: _searchController,
               hintText: 'Find a dashboard',
-              onChanged: _load,
-              onClear: () => _load(''),
+              onChanged: _onSearchChanged,
             ),
           ),
           const SizedBox(height: ShiftSpacing.small),
@@ -339,15 +361,19 @@ class _HomeDashboardSwitcherSheetState
                         ),
                       for (final item in orderedDashboards)
                         _DashboardSwitcherRow(
-                          key: ValueKey<String>('dashboard_row_${item.id}'),
+                          key: ValueKey<String>(
+                            'dashboard_row_${item.type}_${item.id}',
+                          ),
                           pinButtonKey: ValueKey<String>(
-                            'dashboard_pin_home_${item.id}',
+                            'dashboard_pin_home_${item.type}_${item.id}',
                           ),
                           title: item.title,
                           subtitle: _subtitleFor(item),
-                          isActiveHome: _pinned?.id == item.id,
+                          isActiveHome:
+                              _pinned?.id == item.id &&
+                              _pinned?.type == item.type,
                           showFavoriteToggle: true,
-                          isFavorite: _favoriteIds.contains(item.id),
+                          isFavorite: isFavorite(item),
                           onToggleFavorite: () => _toggleFavorite(item),
                           onPinTap: () => _pin(item),
                           onTap: () => _pin(item),
@@ -358,13 +384,15 @@ class _HomeDashboardSwitcherSheetState
                             'dashboard_all_count_row',
                           ),
                           title: 'All $totalCount dashboards',
-                          trailing: ShiftTrailing.chevron,
-                          onTap: () {
-                            if (_searchController.text.isNotEmpty) {
-                              _searchController.clear();
-                              _load('');
-                            }
-                          },
+                          trailing: query.isEmpty
+                              ? ShiftTrailing.none
+                              : ShiftTrailing.chevron,
+                          onTap: query.isEmpty
+                              ? null
+                              : () {
+                                  _searchController.clear();
+                                  unawaited(_load(''));
+                                },
                         ),
                         const ShiftHairlineDivider(indent: ShiftSpacing.side),
                       ],

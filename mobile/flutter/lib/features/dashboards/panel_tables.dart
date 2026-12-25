@@ -18,8 +18,11 @@ String? cleanDisplayCell(String? raw) {
 String formatPanelNumber(num value) {
   if (value is int) return '$value';
   if (!value.isFinite) return '';
-  if (value == value.roundToDouble()) return '${value.toInt()}';
+  if (value.abs() < 1e15 && value == value.roundToDouble()) {
+    return '${value.toInt()}';
+  }
   final fixed = value.toStringAsFixed(2);
+  if (fixed.contains('e')) return value.toString();
   return fixed.replaceFirst(RegExp(r'\.?0+$'), '');
 }
 

@@ -3,7 +3,6 @@ import 'dart:math' as math;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:serviceradar_mobile/app/providers.dart';
-import 'package:serviceradar_mobile/app/router.dart';
 import 'package:serviceradar_mobile/core/core.dart';
 import 'package:serviceradar_mobile/theme/shift_theme.dart';
 import 'package:serviceradar_mobile/widgets/shift_chrome.dart';
@@ -157,12 +156,6 @@ class SettingsScreen extends ConsumerWidget {
       await ref.read(authTokenResolverProvider).signOut(active);
     }
     if (!context.mounted) return;
-    ref
-      ..invalidate(bootstrapProvider)
-      ..invalidate(alertsControllerProvider)
-      ..invalidate(homeDataControllerProvider)
-      ..invalidate(savedQuestionsControllerProvider)
-      ..invalidate(activeApiSessionProvider);
     onSignedOut?.call();
   }
 

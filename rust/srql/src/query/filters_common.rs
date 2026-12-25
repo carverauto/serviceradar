@@ -313,6 +313,11 @@ pub(crate) fn parse_timestamp_bound(
     raw: &str,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<chrono::DateTime<chrono::Utc>> {
+    if raw.trim().starts_with('[') {
+        return Err(ServiceError::InvalidRequest(format!(
+            "comparison operators require a single timestamp, not a range: '{raw}'"
+        )));
+    }
     if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(raw.trim()) {
         return Ok(dt.with_timezone(&chrono::Utc));
     }
@@ -353,5 +358,43 @@ mod jsonb_key_tests {
     fn rejects_overlong_keys() {
         assert!(is_valid_jsonb_key(&"a".repeat(64)));
         assert!(!is_valid_jsonb_key(&"a".repeat(65)));
+    }
+}
+
+#[cfg(test)]
+mod timestamp_bound_tests {
+    use super::parse_timestamp_bound;
+    use crate::error::ServiceError;
+    use chrono::{TimeZone, Utc};
+
+    #[test]
+    fn rejects_bracketed_ranges() {
+        let now = Utc.with_ymd_and_hms(2026, 1, 2, 0, 0, 0).unwrap();
+        for raw in [
+            "[2026-01-01T00:00:00Z,2026-01-02T00:00:00Z]",
+            "[2026-01-01T00:00:00Z,]",
+            " [,2026-01-02T00:00:00Z]",
+        ] {
+            assert!(
+                matches!(
+                    parse_timestamp_bound(raw, now),
+                    Err(ServiceError::InvalidRequest(_))
+                ),
+                "{raw} should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn accepts_instant_and_relative_bounds() {
+        let now = Utc.with_ymd_and_hms(2026, 1, 2, 0, 0, 0).unwrap();
+        assert_eq!(
+            parse_timestamp_bound("2026-01-01T12:00:00Z", now).unwrap(),
+            Utc.with_ymd_and_hms(2026, 1, 1, 12, 0, 0).unwrap()
+        );
+        assert_eq!(
+            parse_timestamp_bound("last_24h", now).unwrap(),
+            Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap()
+        );
     }
 }

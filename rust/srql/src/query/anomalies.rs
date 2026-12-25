@@ -133,7 +133,7 @@ pub(super) fn to_sql_and_params(plan: &QueryPlan) -> Result<(String, Vec<BindPar
             select_parts.push(format!("{expr} AS {key}"));
         }
         for agg in &spec.aggs {
-            select_parts.push(format!("{}::bigint AS {}", agg.sql_expr, agg.alias));
+            select_parts.push(format!("{}::bigint AS \"{}\"", agg.sql_expr, agg.alias));
         }
         if spec.groups.is_empty() {
             let sql = format!(

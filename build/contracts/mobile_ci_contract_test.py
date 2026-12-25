@@ -103,6 +103,14 @@ class MobileCiContractTest(unittest.TestCase):
                 with self.subTest(workflow=name, tree=tree):
                     self.assertTrue(github_filter_matches(paths, f"{tree}changed.json"))
 
+    def test_the_flutter_workflow_runs_for_its_sources_and_the_shared_fixtures(self):
+        workflow = yaml.safe_load((ROOT / ".github/workflows/mobile-flutter.yml").read_text(encoding="utf-8"))
+        paths = workflow[True]["pull_request"]["paths"]
+        for changed in ("mobile/flutter/lib/main.dart", "contracts/mobile/query_interfaces.json"):
+            with self.subTest(changed=changed):
+                self.assertTrue(github_filter_matches(paths, changed))
+        self.assertFalse(github_filter_matches(paths, "elixir/web-ng/mix.exs"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -256,6 +256,12 @@ final class ArrowDecoder {
     for (var i = 0; i < schema.length; i++) {
       final colType = columnTypes[i];
       final rawValues = batch.columns[i].toDartList();
+      if (rawValues.length != batch.numRows) {
+        throw ArrowDecodeException(
+          'Arrow column "${schema.fields[i].name}" has ${rawValues.length} '
+          'values, expected ${batch.numRows}',
+        );
+      }
       columns.add(
         ArrowColumn(
           name: schema.fields[i].name,

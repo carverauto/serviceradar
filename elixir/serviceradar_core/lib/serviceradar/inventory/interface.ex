@@ -557,7 +557,7 @@ defmodule ServiceRadar.Inventory.Interface do
           last_up_at: DateTime.t() | nil
         }
   def initial_oper_status_timestamps(status, %DateTime{} = observed_at) when is_integer(status) do
-    ts = DateTime.truncate(observed_at, :microsecond)
+    ts = observed_at |> DateTime.truncate(:second) |> Map.put(:microsecond, {0, 6})
 
     %{
       oper_status_changed_at: ts,

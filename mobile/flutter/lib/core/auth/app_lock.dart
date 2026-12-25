@@ -107,7 +107,7 @@ class AppLockController {
 
   /// Called when the app moves into the background.
   void onBackground([DateTime? at]) {
-    _backgroundedAt = (at ?? _clock.now()).toUtc();
+    _backgroundedAt ??= (at ?? _clock.now()).toUtc();
   }
 
   /// Evaluates background duration on foregrounding and returns whether the app

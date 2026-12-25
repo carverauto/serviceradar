@@ -7,9 +7,9 @@
 //! answers the queries the CNPG builder (`query/bmp_events.rs`) answers, with
 //! the same rows:
 //!
-//! * A BMP query is always a row listing; `stats:` is refused on both backends
-//!   (`reject_stats`). `rollup_stats:` and `other:true` are refused by the
-//!   warehouse dialect but answered as a plain row listing by CNPG, and
+//! * A BMP query is a row listing or a `count()` stats query on both backends.
+//!   `rollup_stats:` is refused on both backends. `other:true` is refused by
+//!   the warehouse dialect but answered as a plain row listing by CNPG, and
 //!   `bucket:` is refused by the warehouse dialect and by CNPG's downsample
 //!   builder.
 //! * Time bounds are the closed `[start, end]` CNPG binds, at microsecond
@@ -517,13 +517,16 @@ mod tests {
     }
 
     #[test]
-    fn rollup_stats_is_a_warehouse_only_refusal() {
+    fn rollup_stats_is_refused_on_both_backends() {
         let query = "in:bmp_events rollup_stats:severity";
         assert!(
             matches!(refused(query), ServiceError::InvalidRequest(_)),
             "{query} must be refused by the warehouse dialect"
         );
-        cnpg(query).unwrap_or_else(|err| panic!("{query} must list rows on CNPG: {err}"));
+        assert!(
+            matches!(cnpg(query), Err(ServiceError::InvalidRequest(_))),
+            "{query} must be refused by CNPG"
+        );
     }
 
     #[test]
@@ -553,9 +556,7 @@ mod tests {
         );
     }
 
-    /// Both backends accept and refuse the same BMP queries, except that
-    /// `rollup_stats:` is a warehouse-only refusal: CNPG answers it as a plain
-    /// row listing.
+    /// Both backends accept and refuse the same BMP queries.
     #[test]
     fn both_backends_accept_the_same_queries() {
         let mut corpus: Vec<String> = PRODUCT_QUERIES.iter().map(|q| q.to_string()).collect();
@@ -591,20 +592,10 @@ mod tests {
             .map(String::from),
         );
 
-        let warehouse_only_refusals = ["in:bmp_events rollup_stats:severity"];
-
         let mut mismatches = Vec::new();
         for query in &corpus {
             let warehouse = super::super::translate(&plan(query), DB, None);
             let relational = cnpg(query);
-            if warehouse_only_refusals.contains(&query.as_str()) {
-                assert!(
-                    matches!(&warehouse, Err(ServiceError::InvalidRequest(_))),
-                    "{query} must be refused by the warehouse dialect"
-                );
-                assert!(relational.is_ok(), "{query} must list rows on CNPG");
-                continue;
-            }
             if warehouse.is_ok() != relational.is_ok() {
                 mismatches.push(format!(
                     "{query}\n  starrocks: {:?}\n  cnpg: {:?}",

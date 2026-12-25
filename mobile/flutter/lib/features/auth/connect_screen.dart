@@ -53,7 +53,7 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen> {
     _addressController = TextEditingController(
       text: widget.initialAddress ?? '',
     );
-    _notice = widget.initialNotice;
+    _notice = widget.initialNotice == 'session_ended' ? 'session_ended' : null;
   }
 
   @override

@@ -522,6 +522,26 @@ void main() {
         findsOneWidget,
       );
     });
+
+    testWidgets('Traffic keeps the time range picker on an empty window', (
+      tester,
+    ) async {
+      final breakdown = TrafficBreakdown(
+        split: TrafficSplit.talkers,
+        windowStart: _fixedNow.subtract(const Duration(hours: 1)),
+        windowEnd: _fixedNow,
+        totalBytes: BigInt.zero,
+        items: const <TrafficBarItem>[],
+      );
+
+      await tester.pumpWidget(
+        _wrap(TrafficScreen(initialBreakdown: breakdown, now: _fixedNow)),
+      );
+
+      expect(find.text('No flow data for this window'), findsOneWidget);
+      expect(find.byType(PopupMenuButton<TrafficTimeRange>), findsOneWidget);
+      expect(find.text('1 hour'), findsOneWidget);
+    });
   });
 
   group('Sentence questions', () {
@@ -608,6 +628,62 @@ void main() {
           find.byKey(const ValueKey<String>('srql_escape_field')),
         );
         expect(srqlField.controller?.text, contains('custom_field:alpha'));
+      },
+    );
+
+    testWidgets(
+      'builder drops a stale result count and stars the edited question',
+      (tester) async {
+        final initial = SentenceQuestion(
+          kind: QuestionKind.logs,
+          conditions: const <String, QuestionCondition>{
+            'text': QuestionCondition(values: <String>['timeout']),
+          },
+          time: 'time:last_1h',
+          extra: const <String>['custom_field:alpha'],
+        );
+        final saved = SavedQuestionsController();
+
+        await tester.pumpWidget(
+          _wrap(
+            QuestionResultsScreen(
+              initialQuestion: initial,
+              initialResults: const QuestionResultsData(totalCount: 7),
+              savedQuestions: saved,
+              now: _fixedNow,
+            ),
+          ),
+        );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('question_change_button')),
+        );
+        await tester.pumpAndSettle();
+
+        final showButton = find.byKey(
+          const ValueKey<String>('builder_show_button'),
+        );
+        expect(
+          find.descendant(of: showButton, matching: find.textContaining('7')),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.text('1 extra filter'));
+        await tester.pump();
+        expect(
+          find.descendant(of: showButton, matching: find.textContaining('7')),
+          findsNothing,
+        );
+
+        await tester.tap(
+          find.descendant(
+            of: find.byType(QuestionBuilderSheet),
+            matching: find.byIcon(Icons.star_outline_rounded),
+          ),
+        );
+        await tester.pump();
+        final edited = initial.copyWith(extra: const <String>[]);
+        expect(saved.items.length, 1);
+        expect(saved.containsSrql(edited.toSrql()), isTrue);
       },
     );
 

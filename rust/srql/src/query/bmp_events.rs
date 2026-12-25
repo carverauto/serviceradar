@@ -102,7 +102,7 @@ pub(super) fn to_sql_and_params(plan: &QueryPlan) -> Result<(String, Vec<BindPar
 
 fn ensure_entity(plan: &QueryPlan) -> Result<()> {
     match plan.entity {
-        Entity::BmpEvents => Ok(()),
+        Entity::BmpEvents => refuse_rollup_stats(plan),
         _ => Err(ServiceError::InvalidRequest(
             "entity not supported by bmp_events query".into(),
         )),
@@ -163,10 +163,7 @@ fn stats_binds(plan: &QueryPlan) -> Result<Vec<BindParam>> {
     Ok(params)
 }
 
-/// Plan clauses the StarRocks BMP dialect has no translation for. Both CNPG
-/// and StarRocks support `count()` / grouped `count()` stats; `rollup_stats:`,
-/// `bucket:`, and `other:true` are refused by name on StarRocks.
-pub(super) fn refuse_unsupported_clauses(plan: &QueryPlan) -> Result<()> {
+fn refuse_rollup_stats(plan: &QueryPlan) -> Result<()> {
     if let Some(kind) = plan
         .rollup_stats
         .as_deref()
@@ -177,6 +174,14 @@ pub(super) fn refuse_unsupported_clauses(plan: &QueryPlan) -> Result<()> {
             "rollup_stats:{kind} is not supported for bmp_events"
         )));
     }
+    Ok(())
+}
+
+/// Plan clauses the StarRocks BMP dialect has no translation for. Both CNPG
+/// and StarRocks support `count()` / grouped `count()` stats and refuse
+/// `rollup_stats:`; `bucket:` and `other:true` are refused by name on StarRocks.
+pub(super) fn refuse_unsupported_clauses(plan: &QueryPlan) -> Result<()> {
+    refuse_rollup_stats(plan)?;
 
     if plan.downsample.is_some() {
         return Err(ServiceError::InvalidRequest(

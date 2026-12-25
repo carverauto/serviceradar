@@ -133,6 +133,13 @@ class FieldSurveyChannel {
     }
   }
 
+  static const insecureServerMessage =
+      'Field surveys require an HTTPS server connection.';
+
+  /// Whether [serverUrl] may receive a bearer token from native capture code.
+  static bool isSecureServerUrl(Uri serverUrl) =>
+      serverUrl.isScheme('https') && serverUrl.host.isNotEmpty;
+
   /// Launches a native capture session using the active [serverUrl] and
   /// [bearerToken].
   Future<FieldSurveyActionResult> startSurvey({
@@ -149,6 +156,12 @@ class FieldSurveyChannel {
       return const FieldSurveyActionResult(
         ok: false,
         message: 'Sign in first to start a field survey.',
+      );
+    }
+    if (!isSecureServerUrl(serverUrl)) {
+      return const FieldSurveyActionResult(
+        ok: false,
+        message: insecureServerMessage,
       );
     }
     try {
@@ -213,6 +226,12 @@ class FieldSurveyChannel {
       return const FieldSurveyActionResult(
         ok: false,
         message: 'Sign in first to upload a field survey.',
+      );
+    }
+    if (!isSecureServerUrl(serverUrl)) {
+      return const FieldSurveyActionResult(
+        ok: false,
+        message: insecureServerMessage,
       );
     }
     try {

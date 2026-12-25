@@ -175,8 +175,6 @@ class DeviceGroupSummary {
   final double fraction;
   final List<DeviceRecord> devices;
   final List<String> rawKeys;
-
-  bool get hasActiveOffline => offlineCount > 0;
 }
 
 /// Formats an integer count with thousands separators (e.g. `1,000`, `50,000`).
@@ -243,22 +241,6 @@ class DeviceFleetSnapshot {
     }
     return 'No devices yet';
   }
-
-  String get headlineSentence {
-    if (offlineCount == 0 && onlineCount > 0) {
-      return '$onlineCount online';
-    }
-    if (offlineCount == 0 && totalCount == 0) {
-      return 'No devices yet';
-    }
-    final parts = <String>[
-      if (offlineCount > 0) '$offlineCount offline',
-      if (onlineCount > 0) '$onlineCount online',
-    ];
-    return parts.isEmpty ? '$totalCount devices' : parts.join(', ');
-  }
-
-  String? get unknownNote => unknownCount > 0 ? '$unknownCount unknown' : null;
 }
 
 /// Full detail bundle for `DeviceDetailScreen`.

@@ -238,6 +238,8 @@ class InstallationStore {
       'sr.tokens.$installationId';
   static String _queriesKey(String installationId, String userId) =>
       'sr.saved_queries.$installationId.$userId';
+  static String _starredDevicesKey(String installationId) =>
+      'sr.starred_devices.$installationId';
 
   Future<List<InstallationRecord>> loadInstallations() async {
     final raw = await _store.read(_installationsKey);
@@ -339,10 +341,11 @@ class InstallationStore {
   Future<void> clearTokensOnly(String installationId) =>
       _store.delete(_tokensKey(installationId));
 
-  /// Always wipes tokens and saved queries for [installationId], even if
-  /// stored values are unreadable/corrupted.
+  /// Always wipes tokens, starred devices and saved queries for
+  /// [installationId], even if stored values are unreadable/corrupted.
   Future<void> wipeForSignOut(String installationId) async {
     await _store.delete(_tokensKey(installationId));
+    await _store.delete(_starredDevicesKey(installationId));
     final Iterable<String> keys;
     try {
       keys = (await _store.readAll()).keys;
@@ -439,6 +442,41 @@ class InstallationStore {
           ? match.copyWith(clearHomeDashboard: true)
           : match.copyWith(homeDashboard: choice),
     );
+  }
+
+  Future<Set<String>> loadStarredDeviceUids(String installationId) async {
+    final raw = await _store.read(_starredDevicesKey(installationId));
+    if (raw == null || raw.isEmpty) return const <String>{};
+    try {
+      return Set<String>.unmodifiable(<String>{
+        for (final entry in asJsonList(jsonDecode(raw)))
+          if (entry is String && entry.isNotEmpty) entry,
+      });
+    } on FormatException {
+      return const <String>{};
+    }
+  }
+
+  Future<Set<String>> setDeviceStarred(
+    String installationId,
+    String deviceUid, {
+    required bool starred,
+  }) async {
+    final next = <String>{...await loadStarredDeviceUids(installationId)};
+    if (starred) {
+      next.add(deviceUid);
+    } else {
+      next.remove(deviceUid);
+    }
+    if (next.isEmpty) {
+      await _store.delete(_starredDevicesKey(installationId));
+    } else {
+      await _store.write(
+        _starredDevicesKey(installationId),
+        jsonEncode(next.toList()..sort()),
+      );
+    }
+    return Set<String>.unmodifiable(next);
   }
 
   Future<int?> loadLockTimeoutSeconds() async {

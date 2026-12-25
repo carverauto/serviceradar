@@ -112,7 +112,7 @@ List<String> _renderCondition(
     case (QuestionKind.devices, 'added'):
       return const ['first_seen:last_7d'];
     case (QuestionKind.devices, 'text'):
-      return ['ip:${srqlQuote(cond.values.first)}'];
+      return ['${bang}ip:${srqlQuote(cond.values.first)}'];
     case (QuestionKind.events, 'severity'):
       return const ['severity:(High,Critical,Fatal)'];
     case (QuestionKind.agents, 'state'):
@@ -137,6 +137,7 @@ bool _consumeClause(
 
   switch ((kind, key)) {
     case (QuestionKind.logs, 'severity'):
+      if (negated) return false;
       if (values.contains('error') || values.contains('fatal')) {
         out['level'] = const QuestionCondition(values: ['error']);
         return true;
@@ -175,7 +176,7 @@ bool _consumeClause(
       out['severity'] = QuestionCondition(values: normalized, negated: negated);
       return true;
     case (QuestionKind.alerts, 'status'):
-      final isOpen = values.contains('pending') || values.contains('escalated');
+      final isOpen = _openAlertStatusValues.every(values.contains);
       final normalized = <String>[];
       for (final v in values) {
         final mapped = isOpen && _openAlertStatusValues.contains(v)
@@ -193,9 +194,11 @@ bool _consumeClause(
       out['site'] = QuestionCondition(values: values, negated: negated);
       return true;
     case (QuestionKind.ports, 'if_admin_status'):
+      if (negated) return false;
       out['_if_admin'] = QuestionCondition(values: values, negated: negated);
       return true;
     case (QuestionKind.ports, 'if_oper_status'):
+      if (negated) return false;
       out['_if_oper'] = QuestionCondition(values: values, negated: negated);
       return true;
     case (QuestionKind.devices, 'availability'):
@@ -203,7 +206,7 @@ bool _consumeClause(
       out['state'] = QuestionCondition(values: [mapped], negated: negated);
       return true;
     case (QuestionKind.devices, 'first_seen'):
-      if (valueRaw == 'last_7d') {
+      if (!negated && valueRaw == 'last_7d') {
         out['added'] = const QuestionCondition(values: ['week']);
         return true;
       }
@@ -212,12 +215,14 @@ bool _consumeClause(
       out['text'] = QuestionCondition(values: values, negated: negated);
       return true;
     case (QuestionKind.events, 'severity'):
+      if (negated) return false;
       if (values.contains('High') || values.contains('Critical')) {
         out['severity'] = const QuestionCondition(values: ['high']);
         return true;
       }
       return false;
     case (QuestionKind.agents, 'status'):
+      if (negated) return false;
       if (values.contains('disconnected') || values.contains('unavailable')) {
         out['state'] = const QuestionCondition(values: ['offline']);
         return true;

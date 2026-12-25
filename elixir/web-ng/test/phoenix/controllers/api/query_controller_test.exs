@@ -30,7 +30,11 @@ defmodule ServiceRadarWebNGWeb.Api.QueryControllerTest do
   end
 
   test "what is wrong with the query is said as the server put it" do
-    for reason <- ["unsupported filter field 'colour'", :starrocks_required] do
+    for reason <- [
+          "unsupported filter field 'colour'",
+          "invalid request: failed to encode cursor",
+          :starrocks_required
+        ] do
       assert reason |> answer() |> json_response(400) == %{"error" => to_string(reason)}
     end
   end
@@ -60,6 +64,17 @@ defmodule ServiceRadarWebNGWeb.Api.QueryControllerTest do
           "syntax error at or near \"SELECT\"",
           "SELECT uid FROM platform.host01 LIMIT 1",
           "NIF panic while compiling host01",
+          "internal error",
+          "configuration error: host01 is not configured",
+          "failed to encode SRQL translation: host01",
+          "permission denied for table host01",
+          "operator does not exist: host01 = integer",
+          "type \"host01\" does not exist",
+          "deadlock detected on host01",
+          "sorry, too many clients already for host01",
+          "FATAL: host01 is shutting down",
+          "Unknown column 'host01' in 'field list'",
+          "Table 'host01.events' doesn't exist",
           %{detail: "host01 internal map"},
           :connect_failed,
           :provider_unavailable

@@ -49,6 +49,7 @@ class _MapPanelWidgetState extends State<MapPanelWidget> {
   bool _forceOfflineFallback = false;
   MapController? _controller;
   StyleController? _styleController;
+  Brightness? _styledBrightness;
 
   @override
   void initState() {
@@ -62,6 +63,15 @@ class _MapPanelWidgetState extends State<MapPanelWidget> {
     if (oldWidget.payloads != widget.payloads ||
         oldWidget.data != widget.data) {
       unawaited(_syncStyleLayers());
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final brightness = ShiftPalette.of(context).brightness;
+    if (_styledBrightness != null && _styledBrightness != brightness) {
+      _reloadStyle();
     }
   }
 
@@ -89,23 +99,28 @@ class _MapPanelWidgetState extends State<MapPanelWidget> {
         event.kind != MapErrorKind.styleParse) {
       return;
     }
+    if (_forceOfflineFallback || !mounted) return;
+    final brightness = ShiftPalette.of(context).brightness;
+    if (_buildPlan(brightness).basemap is OfflineMapBasemap) return;
     if (_retryTimer?.isActive ?? false) return;
     final delay = _retryPolicy.nextRetryDelay();
     if (delay == null) {
-      if (!_forceOfflineFallback && mounted) {
-        setState(() {
-          _forceOfflineFallback = true;
-          _styleReloadGeneration++;
-        });
-      }
+      setState(() {
+        _forceOfflineFallback = true;
+        _reloadStyle();
+      });
       return;
     }
     _retryTimer = Timer(delay, () {
       if (!mounted) return;
-      setState(() {
-        _styleReloadGeneration++;
-      });
+      setState(_reloadStyle);
     });
+  }
+
+  void _reloadStyle() {
+    _styleController = null;
+    _styledBrightness = null;
+    _styleReloadGeneration++;
   }
 
   Future<void> _onStyleLoaded(StyleController style) async {
@@ -118,8 +133,10 @@ class _MapPanelWidgetState extends State<MapPanelWidget> {
     if (style == null || !mounted) return;
     final palette = ShiftPalette.of(context);
     final plan = _buildPlan(palette.brightness);
+    _styledBrightness = palette.brightness;
 
     for (final planned in plan.layers) {
+      if (!identical(_styleController, style)) return;
       final spec = planned.spec;
       final sourceId = 'sr-src-${spec.id}';
       final geoJsonData = GeoJsonData.text(planned.toFeatureCollectionJson());
@@ -294,21 +311,11 @@ class _MapPanelWidgetState extends State<MapPanelWidget> {
       <Object?>['get', field],
       for (final entry in spec.fillColorMap.entries) ...<Object?>[
         entry.key,
-        _cssHex(resolveMapColorToken(entry.value, palette)),
+        mapCssHex(resolveMapColorToken(entry.value, palette)),
       ],
-      _cssHex(fallback),
+      mapCssHex(fallback),
     ];
     return Expression.raw(expr);
-  }
-
-  static String _cssHex(Color color) {
-    final r = (color.r * 255).round().clamp(0, 255);
-    final g = (color.g * 255).round().clamp(0, 255);
-    final b = (color.b * 255).round().clamp(0, 255);
-    return '#'
-        '${r.toRadixString(16).padLeft(2, '0')}'
-        '${g.toRadixString(16).padLeft(2, '0')}'
-        '${b.toRadixString(16).padLeft(2, '0')}';
   }
 
   void _openFeatureSheet(MapLayerSpec spec, Map<String, Object?> properties) {
@@ -351,18 +358,29 @@ class _MapPanelWidgetState extends State<MapPanelWidget> {
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: <Widget>[
-                            Text(
-                              field.replaceAll('_', ' '),
-                              style: ShiftTypography.detail.toTextStyle(
-                                color: palette.colors.muted,
-                                platform: palette.platform,
+                            Flexible(
+                              child: Text(
+                                field.replaceAll('_', ' '),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: ShiftTypography.detail.toTextStyle(
+                                  color: palette.colors.muted,
+                                  platform: palette.platform,
+                                ),
                               ),
                             ),
-                            Text(
-                              value,
-                              style: ShiftTypography.label.toTextStyle(
-                                color: palette.colors.ink,
-                                platform: palette.platform,
+                            const SizedBox(width: ShiftSpacing.small),
+                            Flexible(
+                              flex: 2,
+                              child: Text(
+                                value,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                textAlign: TextAlign.end,
+                                style: ShiftTypography.label.toTextStyle(
+                                  color: palette.colors.ink,
+                                  platform: palette.platform,
+                                ),
                               ),
                             ),
                           ],

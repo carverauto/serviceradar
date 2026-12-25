@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show TargetPlatform;
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -14,6 +16,7 @@ import 'package:serviceradar_mobile/core/network/http_transport.dart';
 import 'package:serviceradar_mobile/core/network/serviceradar_api.dart';
 import 'package:serviceradar_mobile/core/scenario/scenario_runner.dart';
 import 'package:serviceradar_mobile/core/storage/installation_store.dart';
+import 'package:serviceradar_mobile/features/fieldsurvey/fieldsurvey.dart';
 import 'package:serviceradar_mobile/features/home/home_state_model.dart';
 
 class _TestHttpClient implements MobileHttpClient {
@@ -61,6 +64,20 @@ const _endpoints = OAuthEndpoints(
   redirectUri: 'com.serviceradar.mobile:/oauth/callback',
   scope: 'mobile',
 );
+
+const Map<String, Object?> _discoveryPayload = {
+  'product': 'serviceradar',
+  'api_level': 1,
+  'oauth': {
+    'authorization_path': '/oauth/authorize',
+    'token_path': '/oauth/token',
+    'revocation_path': '/oauth/revoke',
+    'client_id': 'serviceradar-mobile',
+    'redirect_uri': 'com.serviceradar.mobile:/oauth/callback',
+    'scope': 'mobile',
+  },
+  'sign_in': {'available': true},
+};
 
 void main() {
   final baseUri = Uri.parse('https://host01.example.com');
@@ -993,5 +1010,290 @@ void main() {
         expect(state.error, isNotNull);
       },
     );
+  });
+
+  group('App lock, sign-out, and callback hardening', () {
+    ProviderContainer lockContainer({
+      required FakeClock clock,
+      required InstallationStore store,
+      required MobileHttpClient client,
+      DeviceAuthProvider? deviceAuth,
+    }) {
+      final container = ProviderContainer(
+        overrides: [
+          clockProvider.overrideWithValue(clock),
+          installationStoreProvider.overrideWithValue(store),
+          mobileHttpClientProvider.overrideWithValue(client),
+          deviceAuthProvider.overrideWithValue(deviceAuth ?? _ToggleAuth()),
+        ],
+      );
+      addTearDown(container.dispose);
+      return container;
+    }
+
+    _TestHttpClient discoveryClient(
+      Future<MobileHttpResponse> Function(MobileHttpRequest) handler,
+    ) => _TestHttpClient((req) async {
+      if (req.uri.path == '/.well-known/serviceradar/mobile') {
+        return _jsonResponse(200, _discoveryPayload);
+      }
+      return handler(req);
+    });
+
+    test('resume after the timeout locks when hidden follows paused', () async {
+      final clock = FakeClock(DateTime.utc(2026, 6, 12, 12));
+      final container = lockContainer(
+        clock: clock,
+        store: InstallationStore(InMemoryKeyValueStore()),
+        client: _TestHttpClient((_) async => _jsonResponse(200, {})),
+      );
+      final notifier = container.read(appLockStateProvider.notifier);
+      await notifier.setTimeoutSeconds(60);
+      expect(container.read(appLockStateProvider).timeoutSeconds, 60);
+
+      notifier.onBackground();
+      clock.advance(const Duration(minutes: 5));
+      notifier.onBackground();
+      expect(notifier.onForeground(), isTrue);
+
+      final snapshot = container.read(appLockStateProvider);
+      expect(snapshot.isLocked, isTrue);
+      expect(snapshot.timeoutSeconds, 60);
+      expect(snapshot.isHydrating, isFalse);
+    });
+
+    test('a short background then hidden stays unlocked', () async {
+      final clock = FakeClock(DateTime.utc(2026, 6, 12, 12));
+      final container = lockContainer(
+        clock: clock,
+        store: InstallationStore(InMemoryKeyValueStore()),
+        client: _TestHttpClient((_) async => _jsonResponse(200, {})),
+      );
+      final notifier = container.read(appLockStateProvider.notifier);
+      await notifier.setTimeoutSeconds(60);
+
+      notifier.onBackground();
+      clock.advance(const Duration(seconds: 10));
+      notifier.onBackground();
+      expect(notifier.onForeground(), isFalse);
+      expect(container.read(appLockStateProvider).isLocked, isFalse);
+    });
+
+    test('InstallationApiAuth hands out no token while locked', () async {
+      final clock = FakeClock(DateTime.utc(2026, 6, 12, 12));
+      final store = InstallationStore(InMemoryKeyValueStore());
+      final inst = await store.upsertInstallation(
+        serverAddress: 'host01.example.com',
+      );
+      await store.saveTokens(
+        inst.id,
+        const StoredTokens(accessToken: 'tok', refreshToken: 'r1'),
+      );
+      final deviceAuth = _ToggleAuth();
+      final container = lockContainer(
+        clock: clock,
+        store: store,
+        client: _TestHttpClient((_) async => _jsonResponse(200, {})),
+        deviceAuth: deviceAuth,
+      );
+      await container.read(installationsProvider.future);
+      final notifier = container.read(appLockStateProvider.notifier)..lock();
+
+      final auth = InstallationApiAuth(
+        container.read(authTokenResolverProvider),
+        installation: inst,
+        baseUri: baseUri,
+      );
+      final seen = <String>[];
+      final pending = auth.run((token) async {
+        seen.add(token);
+        return token;
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(seen, isEmpty);
+
+      deviceAuth.allow = true;
+      expect(await notifier.unlock(), isTrue);
+      expect(await pending, 'tok');
+      expect(seen, ['tok']);
+    });
+
+    test('sign-out drops the cached bootstrap without a widget', () async {
+      final clock = FakeClock(DateTime.utc(2026, 6, 12, 12));
+      final store = InstallationStore(InMemoryKeyValueStore());
+      final inst = await store.upsertInstallation(
+        serverAddress: 'host01.example.com',
+      );
+      await store.setActiveInstallationId(inst.id);
+      await store.saveTokens(
+        inst.id,
+        const StoredTokens(accessToken: 'tok', refreshToken: 'r1'),
+      );
+      var bootstrapCalls = 0;
+      var revokeCalls = 0;
+      final client = discoveryClient((req) async {
+        if (req.uri.path == '/oauth/revoke') {
+          revokeCalls++;
+          return _jsonResponse(200, <String, Object?>{});
+        }
+        if (req.uri.path == '/api/mobile/v1/bootstrap') {
+          bootstrapCalls++;
+          return _jsonResponse(200, {
+            'api_level': 1,
+            'user': {
+              'id': 'user-synthetic-001',
+              'display_name': 'Example Operator',
+              'email': 'operator@example.com',
+              'role': 'viewer',
+            },
+            'permissions': <String>[],
+            'features': <Object?>[],
+          });
+        }
+        return _jsonResponse(404, {'error': 'not_found'});
+      });
+      final container = lockContainer(
+        clock: clock,
+        store: store,
+        client: client,
+      );
+      await container.read(installationsProvider.future);
+      final before = await container.read(bootstrapProvider.future);
+      expect(before?.user.displayName, 'Example Operator');
+
+      await container.read(authTokenResolverProvider).signOut(inst);
+
+      expect(revokeCalls, 1);
+      expect(await store.loadTokens(inst.id), isNull);
+      expect(await container.read(bootstrapProvider.future), isNull);
+      expect(bootstrapCalls, 1);
+    });
+
+    test('a refused refresh raises the session-ended notice once', () async {
+      final clock = FakeClock(DateTime.utc(2026, 6, 12, 12));
+      final store = InstallationStore(InMemoryKeyValueStore());
+      final inst = await store.upsertInstallation(
+        serverAddress: 'host01.example.com',
+      );
+      await store.saveTokens(
+        inst.id,
+        StoredTokens(
+          accessToken: 'expired',
+          refreshToken: 'r1',
+          expiresAt: clock.now().subtract(const Duration(minutes: 1)),
+        ),
+      );
+      final client = discoveryClient((req) async {
+        if (req.uri.path == '/oauth/token') {
+          return _jsonResponse(401, {'error': 'invalid_grant'});
+        }
+        return _jsonResponse(404, {'error': 'not_found'});
+      });
+      final container = lockContainer(
+        clock: clock,
+        store: store,
+        client: client,
+      );
+      await container.read(installationsProvider.future);
+      final notice = container.read(sessionEndedNoticeProvider);
+      expect(notice.take(), isFalse);
+
+      final token = await container
+          .read(authTokenResolverProvider)
+          .resolve(installation: inst, baseUri: baseUri);
+
+      expect(token, isNull);
+      expect(notice.take(), isTrue);
+      expect(notice.take(), isFalse);
+    });
+
+    test('accepts only the registered OAuth callback URI', () {
+      expect(
+        isMobileOAuthCallback(
+          Uri.parse('com.serviceradar.mobile:/oauth/callback?code=c&state=s'),
+        ),
+        isTrue,
+      );
+      for (final rejected in const [
+        'com.serviceradar.mobile://evil.example.com/oauth/callback?code=c',
+        'com.serviceradar.mobile:/oauth/other?code=c&state=s',
+        'com.serviceradar.mobile:/oauth/callback/extra?code=c&state=s',
+        'com.example.other:/oauth/callback?code=c&state=s',
+        'https://host01.example.com/oauth/callback?code=c&state=s',
+        'com.serviceradar.mobile:/oauth/callback?code=c&state=s#frag',
+      ]) {
+        expect(isMobileOAuthCallback(Uri.parse(rejected)), isFalse);
+      }
+    });
+
+    test('FieldSurvey refuses to hand a token to a non-https server', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      const channel = MethodChannel(FieldSurveyChannel.channelName);
+      final calls = <MethodCall>[];
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        return {'ok': true};
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final fieldSurvey = FieldSurveyChannel(
+        channel: channel,
+        platformOverride: TargetPlatform.iOS,
+      );
+
+      final insecure = Uri.parse('http://host01.example.com');
+      final start = await fieldSurvey.startSurvey(
+        serverUrl: insecure,
+        bearerToken: 'tok',
+      );
+      final upload = await fieldSurvey.uploadSurvey(
+        surveyId: 'survey-001',
+        serverUrl: insecure,
+        bearerToken: 'tok',
+      );
+
+      expect(start.ok, isFalse);
+      expect(start.message, FieldSurveyChannel.insecureServerMessage);
+      expect(upload.ok, isFalse);
+      expect(upload.message, FieldSurveyChannel.insecureServerMessage);
+      expect(calls, isEmpty);
+
+      final secure = await fieldSurvey.startSurvey(
+        serverUrl: baseUri,
+        bearerToken: 'tok',
+      );
+      expect(secure.ok, isTrue);
+      expect(calls.single.method, 'startSurvey');
+    });
+
+    test('FieldSurvey shows session-ended only for auth failures', () {
+      final expired = fieldSurveyErrorResult(
+        const MobileHttpException(
+          kind: MobileHttpErrorKind.httpStatus,
+          statusCode: 401,
+        ),
+      );
+      expect(expired.ok, isFalse);
+      expect(expired.message, 'Your session has ended. Sign in again.');
+
+      final offline = fieldSurveyErrorResult(
+        const MobileHttpException(kind: MobileHttpErrorKind.offline),
+      );
+      expect(offline.ok, isFalse);
+      expect(offline.message, 'Unable to reach the server.');
+
+      final forbidden = fieldSurveyErrorResult(
+        const MobileHttpException(
+          kind: MobileHttpErrorKind.httpStatus,
+          statusCode: 403,
+        ),
+      );
+      expect(forbidden.message, 'You do not have permission for this action.');
+
+      final unexpected = fieldSurveyErrorResult(StateError('boom'));
+      expect(unexpected.ok, isFalse);
+      expect(unexpected.message, isNot(contains('session')));
+    });
   });
 }

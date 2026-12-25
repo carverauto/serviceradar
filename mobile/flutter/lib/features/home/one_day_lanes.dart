@@ -543,10 +543,11 @@ class _LaneHistogramPainter extends CustomPainter {
 
     if (segments.isEmpty || !size.width.isFinite || size.width < 1) return;
 
-    const gap = 2.5;
     final count = segments.length;
     final usable = math.max(1.0, size.width - OneDayLanes.nowRightInset);
-    final segW = math.max(2.0, (usable - gap * (count - 1)) / count);
+    final step = usable / count;
+    final gap = math.min(2.5, step / 4);
+    final segW = step - gap;
     final isNeutral = isOutage || isError;
 
     for (var i = 0; i < count; i++) {
@@ -556,7 +557,7 @@ class _LaneHistogramPainter extends CustomPainter {
         continue;
       }
 
-      final left = i * (segW + gap);
+      final left = i * step;
       final paint = Paint()
         ..color = isNeutral
             ? neutralBlockColor

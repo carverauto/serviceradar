@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:serviceradar_mobile/core/core.dart';
+import 'package:serviceradar_mobile/features/alerts/alert_feedback.dart';
 import 'package:serviceradar_mobile/theme/shift_theme.dart';
 import 'package:serviceradar_mobile/widgets/shift_chrome.dart';
 import 'package:serviceradar_mobile/widgets/shift_states.dart';
@@ -250,6 +251,9 @@ class _AppShellState extends ConsumerState<AppShell> {
           )
         : const SizedBox.shrink();
 
+    final showActionFeedback =
+        activeTab != ShellTab.alerts && activeTab != ShellTab.home;
+
     final isWide = MediaQuery.sizeOf(context).width >= wideShellBreakpoint;
     final body = _buildTabBody(context, activeTab);
 
@@ -310,6 +314,7 @@ class _AppShellState extends ConsumerState<AppShell> {
                               ],
                             ),
                     ),
+                    if (showActionFeedback) const AlertActionFeedback(),
                     unackBar,
                   ],
                 ),
@@ -345,6 +350,7 @@ class _AppShellState extends ConsumerState<AppShell> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
+                if (showActionFeedback) const AlertActionFeedback(),
                 if (showUnackBar)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 4),

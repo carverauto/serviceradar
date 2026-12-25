@@ -1927,9 +1927,9 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
           "timestamp" => DateTime.to_iso8601(observed_at)
         })
 
-      assert up.oper_status_changed_at == observed_at
+      assert up.oper_status_changed_at == ~U[2026-12-24 09:00:00.000000Z]
       assert up.prev_if_oper_status == nil
-      assert up.last_up_at == observed_at
+      assert up.last_up_at == ~U[2026-12-24 09:00:00.000000Z]
 
       down =
         MapperResultsIngestor.normalize_interface(%{
@@ -1941,7 +1941,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
           "timestamp" => DateTime.to_iso8601(observed_at)
         })
 
-      assert down.oper_status_changed_at == observed_at
+      assert down.oper_status_changed_at == ~U[2026-12-24 09:00:00.000000Z]
       assert down.prev_if_oper_status == nil
       assert down.last_up_at == nil
 

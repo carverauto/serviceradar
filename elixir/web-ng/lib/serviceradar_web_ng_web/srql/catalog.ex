@@ -2628,6 +2628,9 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
         "ip_addresses",
         "admin_status",
         "oper_status",
+        "oper_status_changed_at",
+        "prev_if_oper_status",
+        "last_up_at",
         "favorited",
         "metrics_enabled",
         "latest"

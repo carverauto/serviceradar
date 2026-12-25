@@ -213,7 +213,8 @@ The Flutter client uses the standard Flutter/Dart toolchain (`pubspec.yaml`,
 `dart format`, `flutter analyze`, `flutter test`, `flutter build apk`) rather
 than the nested Bazel module in `mobile/`. It is verified in its own GitHub
 Actions workflow (`.github/workflows/mobile-flutter.yml`) scoped strictly to
-`mobile/flutter/**` and `.github/workflows/mobile-flutter.yml` with the shared
+`mobile/flutter/**`, the shared fixtures under `contracts/mobile/**` that its
+tests read, and `.github/workflows/mobile-flutter.yml` with the shared
 docs-only negation tail from `build/ci/detect_docs_only.py`. Server pull
 requests and BazelCI Mobile remain unaffected.
 

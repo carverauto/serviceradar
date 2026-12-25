@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:serviceradar_mobile/app/providers.dart';
 import 'package:serviceradar_mobile/core/core.dart';
+import 'package:serviceradar_mobile/features/alerts/alert_feedback.dart';
 import 'package:serviceradar_mobile/features/home/home_state_model.dart';
 import 'package:serviceradar_mobile/theme/shift_theme.dart';
 import 'package:serviceradar_mobile/widgets/shift_chrome.dart';
@@ -538,44 +539,14 @@ class _AlertsScreenState extends ConsumerState<AlertsScreen> {
                 child: ShiftAlert404Banner(name: state.serverName),
               ),
             if (state.notice != null)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(
+              const Padding(
+                padding: EdgeInsets.fromLTRB(
                   ShiftSpacing.side,
                   ShiftSpacing.xsmall,
                   ShiftSpacing.side,
                   0,
                 ),
-                child: Container(
-                  key: const ValueKey<String>('alerts_notice_banner'),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: ShiftSpacing.medium,
-                    vertical: ShiftSpacing.small,
-                  ),
-                  decoration: BoxDecoration(
-                    color: palette.colors.subtle,
-                    borderRadius: BorderRadius.circular(ShiftRadii.control),
-                  ),
-                  child: Row(
-                    children: <Widget>[
-                      Expanded(
-                        child: Text(
-                          state.notice!,
-                          style: ShiftTypography.detail.toTextStyle(
-                            color: palette.colors.ink,
-                            platform: palette.platform,
-                          ),
-                        ),
-                      ),
-                      IconButton(
-                        tooltip: 'Dismiss notice',
-                        icon: const Icon(Icons.close_rounded, size: 18),
-                        onPressed: () => ref
-                            .read(alertsControllerProvider.notifier)
-                            .dismissNotice(),
-                      ),
-                    ],
-                  ),
-                ),
+                child: AlertNoticeBanner(),
               ),
             Padding(
               padding: const EdgeInsets.fromLTRB(

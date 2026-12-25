@@ -128,6 +128,8 @@ defmodule ServiceRadarCoreElx.CameraRelay.ViewerRegistryFirstViewerTest do
     test_pid = self()
 
     :sys.replace_state(ViewerRegistry, fn state ->
+      reset_viewers_table(%{})
+
       Map.merge(state, %{
         viewers: %{},
         close_timers: %{},
@@ -170,8 +172,14 @@ defmodule ServiceRadarCoreElx.CameraRelay.ViewerRegistryFirstViewerTest do
 
     :sys.replace_state(ViewerRegistry, fn state ->
       _ = cancel_close_timers(state)
+      reset_viewers_table(previous.viewers)
       previous
     end)
+  end
+
+  defp reset_viewers_table(viewers) do
+    true = :ets.delete_all_objects(:camera_relay_viewers)
+    true = :ets.insert(:camera_relay_viewers, Enum.to_list(viewers))
   end
 
   defp await_closing_tasks(deadline \\ System.monotonic_time(:millisecond) + 1_000) do

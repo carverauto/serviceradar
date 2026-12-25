@@ -219,8 +219,8 @@ class QuietNotSeenRow extends StatelessWidget {
 }
 
 /// Calm summary row linking to online devices (capped at <=100 on drill-in),
-/// matching the Shift mockup checkmark row (`280 online` /
-/// `50,700 online, 48 unknown`).
+/// matching the Shift mockup checkmark row (`300 online` /
+/// `50,000 online, 50 unknown`).
 class OnlineSummaryRow extends StatelessWidget {
   const OnlineSummaryRow({
     super.key,
@@ -364,7 +364,7 @@ class DeviceGroupBySwitcher extends StatelessWidget {
 }
 
 /// Hairline-separated device group breakdown row matching the Shift Devices
-/// mockup (`Access points / 324 offline, 96 online / [====-] / 420 >`).
+/// mockup (`Access points / 300 offline, 100 online / [====-] / 400 >`).
 class DeviceGroupBreakdownRow extends StatelessWidget {
   const DeviceGroupBreakdownRow({
     super.key,

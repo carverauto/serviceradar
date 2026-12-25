@@ -429,18 +429,21 @@ class _ScaleWeaknessesScreenState extends State<ScaleWeaknessesScreen> {
                         labelOf: (g) => g.label,
                         onSelected: (g) => setState(() => _groupBy = g),
                       ),
-                      ScaleSectionSurface(
-                        children: <Widget>[
-                          for (var i = 0; i < groups.length; i++) ...<Widget>[
-                            if (i > 0) const ShiftHairlineDivider(),
-                            _buildWeaknessGroup(
-                              palette,
-                              groups[i],
-                              maxAffected,
-                            ),
+                      if (groups.isEmpty && q.isNotEmpty)
+                        ScaleNoMatchesView(query: _query)
+                      else
+                        ScaleSectionSurface(
+                          children: <Widget>[
+                            for (var i = 0; i < groups.length; i++) ...<Widget>[
+                              if (i > 0) const ShiftHairlineDivider(),
+                              _buildWeaknessGroup(
+                                palette,
+                                groups[i],
+                                maxAffected,
+                              ),
+                            ],
                           ],
-                        ],
-                      ),
+                        ),
                     ],
                   ),
           ),

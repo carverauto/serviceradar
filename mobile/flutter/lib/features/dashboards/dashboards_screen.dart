@@ -48,6 +48,7 @@ class DashboardsScreen extends StatefulWidget {
 class _DashboardsScreenState extends State<DashboardsScreen> {
   final TextEditingController _searchController = TextEditingController();
   Timer? _searchDebounce;
+  int _fetchGeneration = 0;
 
   String? _currentFolder;
   String _query = '';
@@ -78,9 +79,12 @@ class _DashboardsScreenState extends State<DashboardsScreen> {
   }
 
   Future<void> _fetchPage({required int page, required bool replace}) async {
+    final generation = replace ? ++_fetchGeneration : _fetchGeneration;
+    bool isCurrent() => mounted && generation == _fetchGeneration;
     setState(() {
       if (replace) {
         _loading = true;
+        _loadingMore = false;
         _error = null;
       } else {
         _loadingMore = true;
@@ -106,7 +110,7 @@ class _DashboardsScreenState extends State<DashboardsScreen> {
               ),
             );
 
-      if (!mounted) return;
+      if (!isCurrent()) return;
       setState(() {
         if (replace) {
           _breadcrumbs = result.breadcrumbs;
@@ -129,7 +133,7 @@ class _DashboardsScreenState extends State<DashboardsScreen> {
         _loadingMore = false;
       });
     } catch (_) {
-      if (!mounted) return;
+      if (!isCurrent()) return;
       setState(() {
         _loading = false;
         _loadingMore = false;

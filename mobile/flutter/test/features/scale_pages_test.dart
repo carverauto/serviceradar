@@ -16,6 +16,29 @@ Widget _wrap(Widget child) {
 
 final DateTime _syntheticNow = DateTime.utc(2026, 12, 24, 10, 0);
 
+Future<void> _useTallSurface(WidgetTester tester) async {
+  await tester.binding.setSurfaceSize(const Size(800, 3200));
+  addTearDown(() => tester.binding.setSurfaceSize(null));
+}
+
+Future<void> _searchScalePage(WidgetTester tester, String text) async {
+  await tester.enterText(
+    find.descendant(
+      of: find.byType(ScaleTopBar),
+      matching: find.byType(TextField),
+    ),
+    text,
+  );
+  await tester.pump();
+}
+
+Map<int, double?> _groupFractionsByCount<T>(WidgetTester tester) {
+  final groups = tester.widgetList<ExpandableScaleGroup<T>>(
+    find.byWidgetPredicate((w) => w is ExpandableScaleGroup<T>),
+  );
+  return <int, double?>{for (final g in groups) g.totalCount: g.fraction};
+}
+
 void main() {
   group('Shared scale conventions', () {
     testWidgets('<= 20 group shows caret and unfolds inline', (tester) async {
@@ -1178,6 +1201,269 @@ void main() {
         summary.byPackageFix.map((g) => g.title),
         containsAll(<String>['openssl · Fix: 3.2.1', 'curl · No fix listed']),
       );
+    });
+  });
+
+  group('Scale search and proportional bars', () {
+    testWidgets('alerts bars scale to the largest group, not the first', (
+      tester,
+    ) async {
+      await _useTallSurface(tester);
+      final alerts = <AlertRecord>[
+        AlertRecord(
+          id: 'a-emg',
+          title: 'Primary power failed',
+          severity: AlertSeverity.emergency,
+          status: AlertStatus.pending,
+          deviceUid: 'dev-2',
+          metricName: 'power',
+          triggeredAt: _syntheticNow.subtract(const Duration(minutes: 20)),
+        ),
+        for (var i = 0; i < 3; i++)
+          AlertRecord(
+            id: 'a-disk-$i',
+            title: 'Disk space high $i',
+            severity: AlertSeverity.warning,
+            status: AlertStatus.pending,
+            deviceUid: 'dev-disk-$i',
+            metricName: 'disk',
+            triggeredAt: _syntheticNow.subtract(Duration(minutes: 30 + i)),
+          ),
+      ];
+
+      await tester.pumpWidget(
+        _wrap(ScaleAlertsScreen(alerts: alerts, now: _syntheticNow)),
+      );
+
+      final fractions = _groupFractionsByCount<AlertRecord>(tester);
+      expect(fractions[3], closeTo(1.0, 1e-9));
+      expect(fractions[1], closeTo(1 / 3, 1e-9));
+    });
+
+    testWidgets('emergency & critical section honors the search query', (
+      tester,
+    ) async {
+      await _useTallSurface(tester);
+      final alerts = <AlertRecord>[
+        AlertRecord(
+          id: 'a-emg',
+          title: 'Primary power failed',
+          severity: AlertSeverity.emergency,
+          status: AlertStatus.pending,
+          deviceUid: 'dev-2',
+          metricName: 'power',
+          triggeredAt: _syntheticNow.subtract(const Duration(minutes: 20)),
+        ),
+        AlertRecord(
+          id: 'a-crit',
+          title: 'Core uplink degraded',
+          severity: AlertSeverity.critical,
+          status: AlertStatus.pending,
+          deviceUid: 'dev-1',
+          metricName: 'loss',
+          triggeredAt: _syntheticNow.subtract(const Duration(minutes: 5)),
+        ),
+      ];
+
+      await tester.pumpWidget(
+        _wrap(ScaleAlertsScreen(alerts: alerts, now: _syntheticNow)),
+      );
+      expect(
+        find.byKey(const ValueKey<String>('scale_alert_row_a-emg')),
+        findsWidgets,
+      );
+
+      await _searchScalePage(tester, 'uplink');
+
+      expect(
+        find.byKey(const ValueKey<String>('scale_alert_row_a-emg')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('scale_alert_row_a-crit')),
+        findsWidgets,
+      );
+    });
+
+    testWidgets('anomalies keep ended count and bars independent of search', (
+      tester,
+    ) async {
+      await _useTallSurface(tester);
+      ScaleAnomalyItem item(
+        String uid,
+        String status,
+        String device,
+        int severityId,
+      ) => ScaleAnomalyItem(
+        episode: AnomalyEpisode(
+          episodeUid: uid,
+          status: status,
+          deviceUid: 'uid-$device',
+          metricName: 'metric_$uid',
+          severityId: severityId,
+          lastSeenAt: _syntheticNow,
+        ),
+        deviceName: device,
+      );
+      final items = <ScaleAnomalyItem>[
+        item('ep-1', 'open', 'host-b', 5),
+        item('ep-2', 'open', 'host-a', 2),
+        item('ep-3', 'open', 'host-a', 2),
+        item('ep-4', 'closed', 'host-c', 2),
+      ];
+
+      await tester.pumpWidget(
+        _wrap(ScaleAnomaliesScreen(anomalies: items, now: _syntheticNow)),
+      );
+
+      final fractions = _groupFractionsByCount<ScaleAnomalyItem>(tester);
+      expect(fractions[2], closeTo(1.0, 1e-9));
+      expect(fractions[1], closeTo(0.5, 1e-9));
+
+      String? endedValue() => tester
+          .widget<ScaleSummaryRow>(
+            find.byWidgetPredicate(
+              (w) => w is ScaleSummaryRow && w.title == 'Ended anomalies',
+            ),
+          )
+          .value;
+      expect(endedValue(), '1');
+
+      await _searchScalePage(tester, 'host-b');
+      expect(endedValue(), '1');
+
+      await _searchScalePage(tester, 'no-such-device');
+      expect(find.text('No matches'), findsOneWidget);
+      expect(find.text('No open anomalies'), findsNothing);
+    });
+
+    testWidgets('bgp bars use the largest group and search shows no matches', (
+      tester,
+    ) async {
+      await _useTallSurface(tester);
+      ScaleBgpPeer peer(int octet, String state) => ScaleBgpPeer(
+        session: BgpPeerSession(
+          peerIp: '192.0.2.$octet',
+          routerIp: '198.51.100.$octet',
+          peerAsn: 64500 + octet,
+          confidence: 'high',
+          state: state,
+        ),
+        routerName: 'rtr-$octet',
+      );
+
+      await tester.pumpWidget(
+        _wrap(
+          ScaleBgpScreen(
+            now: _syntheticNow,
+            peers: <ScaleBgpPeer>[
+              peer(1, 'down'),
+              peer(2, 'established'),
+              peer(3, 'established'),
+              peer(4, 'established'),
+            ],
+          ),
+        ),
+      );
+
+      final fractions = _groupFractionsByCount<ScaleBgpPeer>(tester);
+      expect(fractions[3], closeTo(1.0, 1e-9));
+      expect(fractions[1], closeTo(1 / 3, 1e-9));
+
+      await _searchScalePage(tester, 'no-such-peer');
+      expect(find.text('No matches'), findsOneWidget);
+      expect(find.text('No BGP sessions reported'), findsNothing);
+    });
+
+    testWidgets('events search with no hits says so instead of empty range', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        _wrap(
+          ScaleEventsScreen(
+            now: _syntheticNow,
+            events: <ScaleEventRecord>[
+              ScaleEventRecord(
+                event: NetworkEvent(
+                  id: 'e-1',
+                  logName: 'link_fault',
+                  message: 'Core link dropped',
+                  deviceHostname: 'rtr-01',
+                  time: _syntheticNow.subtract(const Duration(minutes: 5)),
+                ),
+                severityId: 5,
+                count: 1,
+              ),
+            ],
+          ),
+        ),
+      );
+
+      await _searchScalePage(tester, 'no-such-event');
+      expect(find.text('No matches'), findsOneWidget);
+      expect(find.textContaining('No events in last'), findsNothing);
+    });
+
+    testWidgets('weaknesses search with no hits shows no matches', (
+      tester,
+    ) async {
+      const records = <ScaleWeaknessRecord>[
+        ScaleWeaknessRecord(
+          assessment: VulnerabilityAssessment(
+            cveId: 'CVE-2026-0101',
+            status: 'active',
+            kev: false,
+            deviceUid: 'dev-1',
+            severity: 'high',
+          ),
+          packageName: 'examplelib',
+          fixedVersion: '1.2.3',
+        ),
+      ];
+
+      await tester.pumpWidget(
+        _wrap(
+          ScaleWeaknessesScreen(
+            summary: ScaleWeaknessSummary.fromRecords(records),
+            starRocksAvailable: false,
+          ),
+        ),
+      );
+      expect(find.text('CVE-2026-0101'), findsOneWidget);
+
+      await _searchScalePage(tester, 'no-such-cve');
+      expect(find.text('No matches'), findsOneWidget);
+      expect(find.text('CVE-2026-0101'), findsNothing);
+    });
+
+    testWidgets('request totals follow the search filter', (tester) async {
+      const services = <ScaleServiceStat>[
+        ScaleServiceStat(
+          serviceName: 'alpha-api',
+          requestCount: 2000,
+          errorCount: 0,
+          p95Ms: 100,
+          p99Ms: 200,
+        ),
+        ScaleServiceStat(
+          serviceName: 'beta-api',
+          requestCount: 3000,
+          errorCount: 60,
+          p95Ms: 100,
+          p99Ms: 200,
+        ),
+      ];
+
+      await tester.pumpWidget(
+        _wrap(const ScaleRequestsScreen(services: services, minSamples: 1000)),
+      );
+      expect(find.text('1 service is failing above 1%'), findsOneWidget);
+
+      await _searchScalePage(tester, 'alpha');
+      expect(find.text('2,000 requests · 0.0% failed'), findsOneWidget);
+
+      await _searchScalePage(tester, 'no-such-service');
+      expect(find.text('No matches'), findsOneWidget);
     });
   });
 }

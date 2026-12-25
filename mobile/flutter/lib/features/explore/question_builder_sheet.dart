@@ -254,8 +254,11 @@ class _QuestionBuilderSheetState extends State<QuestionBuilderSheet> {
   Widget build(BuildContext context) {
     final palette = ShiftPalette.of(context);
     final noun = nounForQuestionKind(_draft.kind);
-    final ctaLabel = widget.resultCount != null
-        ? 'Show ${widget.resultCount} $noun'
+    final resultCount = _draft.toSrql() == widget.initialQuestion.toSrql()
+        ? widget.resultCount
+        : null;
+    final ctaLabel = resultCount != null
+        ? 'Show $resultCount $noun'
         : 'Show $noun';
     final media = MediaQuery.of(context);
     final maxHeight = media.size.height * 0.78;

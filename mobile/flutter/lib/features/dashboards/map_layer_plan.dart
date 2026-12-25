@@ -58,7 +58,7 @@ Color? _parseHexColor(String raw) {
   return null;
 }
 
-String _hexRgb(Color color) {
+String mapCssHex(Color color) {
   final r = (color.r * 255).round().clamp(0, 255);
   final g = (color.g * 255).round().clamp(0, 255);
   final b = (color.b * 255).round().clamp(0, 255);
@@ -264,9 +264,7 @@ class MapLayerPlan {
           !url.toLowerCase().contains('cartocdn.com') &&
           !url.toLowerCase().contains('basemaps.carto')) {
         final uri = Uri.tryParse(url);
-        if (uri != null &&
-            (uri.scheme == 'https' || uri.scheme == 'http') &&
-            uri.host.isNotEmpty) {
+        if (uri != null && uri.scheme == 'https' && uri.host.isNotEmpty) {
           return RemoteMapBasemap(url);
         }
       }
@@ -291,15 +289,15 @@ class MapLayerPlan {
         <String, Object?>{
           'id': 'background',
           'type': 'background',
-          'paint': <String, Object?>{'background-color': _hexRgb(colors.sea)},
+          'paint': <String, Object?>{'background-color': mapCssHex(colors.sea)},
         },
         <String, Object?>{
           'id': 'land-fill',
           'type': 'fill',
           'source': 'offline-land',
           'paint': <String, Object?>{
-            'fill-color': _hexRgb(colors.land),
-            'fill-outline-color': _hexRgb(colors.border),
+            'fill-color': mapCssHex(colors.land),
+            'fill-outline-color': mapCssHex(colors.border),
           },
         },
       ],

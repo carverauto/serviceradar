@@ -284,7 +284,9 @@ HomeVerdict computeHomeState({
         ? (counts.servicesDown == 1
               ? '1 service down'
               : '${counts.servicesDown} services down')
-        : '${counts.camerasOffline} camera offline';
+        : counts.camerasOffline == 1
+        ? '1 camera offline'
+        : '${counts.camerasOffline} cameras offline';
 
     final subtitle = hasOlderCritical
         ? 'Older critical alert remains open from more than 24 hours ago.'

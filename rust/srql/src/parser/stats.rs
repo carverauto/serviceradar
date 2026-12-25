@@ -17,7 +17,7 @@ pub(crate) fn strip_matching_quotes(raw: &str) -> &str {
 
 pub(crate) fn split_stats_group_by(expr: &str) -> (String, Option<String>) {
     let trimmed = expr.trim();
-    let lower = trimmed.to_lowercase();
+    let lower = trimmed.to_ascii_lowercase();
 
     if let Some(idx) = lower.find(" by ") {
         let aggs = trimmed[..idx].trim().to_string();

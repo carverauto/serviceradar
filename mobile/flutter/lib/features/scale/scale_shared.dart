@@ -3,24 +3,32 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../theme/shift_theme.dart';
 import '../../widgets/shift_rows.dart';
+import '../../widgets/shift_states.dart';
 
 export 'scale_expandable_group.dart';
 export 'scale_shift_chrome.dart';
 
-/// The seven owner-approved large-installation pages.
-enum ScalePageKind {
-  alerts('Alerts', 'Open alerts grouped worst-first'),
-  anomalies('Anomalies', 'Open episodes with centered evidence'),
-  bgp('BGP peers', 'Session state with confidence checked first'),
-  events('Events', 'Grouped by severity, kind, and device'),
-  ports('Ports that matter', 'Important lost links, errors, and load'),
-  requests('Requests', 'Error rate and latency above sample floor'),
-  weaknesses('Weaknesses', 'Distinct CVEs and fixes across devices');
+/// Largest group size across [groups], at least 1, for proportional bars.
+int scaleMaxGroupCount<T>(Iterable<List<T>> groups) {
+  var max = 1;
+  for (final group in groups) {
+    if (group.length > max) max = group.length;
+  }
+  return max;
+}
 
-  const ScalePageKind(this.title, this.subtitle);
+/// Empty state shown when a search query filters every row out.
+class ScaleNoMatchesView extends StatelessWidget {
+  const ScaleNoMatchesView({super.key, required this.query});
 
-  final String title;
-  final String subtitle;
+  final String query;
+
+  @override
+  Widget build(BuildContext context) => ShiftEmptyView(
+    title: 'No matches',
+    message: 'Nothing here matches "${query.trim()}".',
+    icon: Icons.search_off_rounded,
+  );
 }
 
 final NumberFormat _decimalFormat = NumberFormat.decimalPattern('en_US');

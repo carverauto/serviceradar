@@ -312,7 +312,7 @@ class _ScaleBgpScreenState extends State<ScaleBgpScreen> {
         if (worstCmp != 0) return worstCmp;
         return grouped[b]!.length.compareTo(grouped[a]!.length);
       });
-    final maxCount = sortedKeys.isEmpty ? 1 : grouped[sortedKeys.first]!.length;
+    final maxCount = scaleMaxGroupCount(grouped.values);
 
     final unknowns = <String>[
       if (unknownPeers.isNotEmpty)
@@ -339,10 +339,13 @@ class _ScaleBgpScreenState extends State<ScaleBgpScreen> {
             ShiftStaleBanner(since: widget.staleSince, offline: widget.offline),
           Expanded(
             child: peers.isEmpty
-                ? const ShiftEmptyView(
-                    title: 'No BGP sessions reported',
-                    message: 'Sessions appear once routers send BMP updates.',
-                  )
+                ? (_query.trim().isNotEmpty
+                      ? ScaleNoMatchesView(query: _query)
+                      : const ShiftEmptyView(
+                          title: 'No BGP sessions reported',
+                          message:
+                              'Sessions appear once routers send BMP updates.',
+                        ))
                 : ListView(
                     padding: const EdgeInsets.only(bottom: ShiftSpacing.large),
                     children: <Widget>[

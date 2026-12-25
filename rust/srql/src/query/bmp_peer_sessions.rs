@@ -254,8 +254,6 @@ fn row_order_sql(order: &[OrderClause]) -> Result<String> {
         };
         parts.push(format!("{col} {dir} NULLS LAST"));
     }
-    if !order.iter().any(|c| c.field == "id") {
-        parts.push("id ASC".to_string());
-    }
+    parts.push("id ASC".to_string());
     Ok(format!(" ORDER BY {}", parts.join(", ")))
 }

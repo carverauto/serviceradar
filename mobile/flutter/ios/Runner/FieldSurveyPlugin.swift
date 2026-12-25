@@ -1,17 +1,9 @@
-import AVFoundation
 @preconcurrency import Flutter
 import UIKit
 
 #if canImport(RoomPlan)
     import RoomPlan
 #endif
-
-private final class SendableFlutterResult: @unchecked Sendable {
-    let invoke: FlutterResult
-    init(_ invoke: @escaping FlutterResult) {
-        self.invoke = invoke
-    }
-}
 
 /// Swift 6 Flutter plugin bridging `com.serviceradar.mobile/fieldsurvey` to the
 /// native iOS LiDAR capability check and FieldSurvey capture module.
@@ -62,17 +54,7 @@ public final class FieldSurveyPlugin: NSObject, FlutterPlugin, @unchecked Sendab
                 ])
                 return
             }
-            let sendableResult = SendableFlutterResult(result)
-            requestCameraPermissionLazily { granted in
-                guard granted else {
-                    sendableResult.invoke([
-                        "ok": false,
-                        "message": "Camera permission is required to start a LiDAR survey.",
-                    ])
-                    return
-                }
-                sendableResult.invoke(Self.notImplementedError())
-            }
+            result(Self.notImplementedError())
 
         case "uploadSurvey":
             guard
@@ -136,31 +118,5 @@ public final class FieldSurveyPlugin: NSObject, FlutterPlugin, @unchecked Sendab
                 "reason": lidarRequiredMessage,
             ]
         #endif
-    }
-
-    /// Requests camera permission only when the user explicitly starts a survey.
-    private nonisolated func requestCameraPermissionLazily(
-        completion: @escaping @Sendable (Bool) -> Void
-    ) {
-        switch AVCaptureDevice.authorizationStatus(for: .video) {
-        case .authorized:
-            Task { @MainActor in
-                completion(true)
-            }
-        case .notDetermined:
-            AVCaptureDevice.requestAccess(for: .video) { granted in
-                Task { @MainActor in
-                    completion(granted)
-                }
-            }
-        case .denied, .restricted:
-            Task { @MainActor in
-                completion(false)
-            }
-        @unknown default:
-            Task { @MainActor in
-                completion(false)
-            }
-        }
     }
 }

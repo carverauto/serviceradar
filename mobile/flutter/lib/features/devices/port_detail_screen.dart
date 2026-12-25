@@ -42,6 +42,7 @@ class _PortDetailScreenState extends State<PortDetailScreen> {
   List<PortSeriesPoint> _series = const <PortSeriesPoint>[];
   bool _loading = false;
   String? _error;
+  int _seriesGeneration = 0;
 
   DateTime get _now => widget.now ?? DateTime.now();
 
@@ -58,6 +59,7 @@ class _PortDetailScreenState extends State<PortDetailScreen> {
   Future<void> _loadSeries() async {
     final source = widget.dataSource;
     if (source == null) return;
+    final generation = ++_seriesGeneration;
     setState(() {
       _loading = true;
       _error = null;
@@ -68,13 +70,13 @@ class _PortDetailScreenState extends State<PortDetailScreen> {
         widget.classifiedPort.port,
         range: _range,
       );
-      if (!mounted) return;
+      if (!mounted || generation != _seriesGeneration) return;
       setState(() {
         _series = data;
         _loading = false;
       });
     } catch (err) {
-      if (!mounted) return;
+      if (!mounted || generation != _seriesGeneration) return;
       setState(() {
         _loading = false;
         _error = sanitizeShiftErrorMessage(err.toString());

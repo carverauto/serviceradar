@@ -204,6 +204,43 @@ void main() {
       expect(() => jsonEncode(table.toRows()), returnsNormally);
     });
 
+    test('never returns columns whose length disagrees with numRows', () {
+      final batch = arrow.RecordBatch.fromArrays(
+        [
+          arrow.array([5, 9], type: arrow.int64()),
+          arrow.array([7, 11], type: arrow.int64()),
+        ],
+        names: ['a', 'b'],
+      );
+      final writer = ipc.newFile(batch.schema)..writeBatch(batch);
+      final valid = writer.close();
+      final rowCount = Uint8List(8)
+        ..buffer.asByteData().setInt64(0, 2, Endian.little);
+      var patched = 0;
+      for (var offset = 0; offset <= valid.length - 8; offset++) {
+        var matches = true;
+        for (var i = 0; i < 8; i++) {
+          if (valid[offset + i] != rowCount[i]) {
+            matches = false;
+            break;
+          }
+        }
+        if (!matches) continue;
+        patched++;
+        final corrupted = Uint8List.fromList(valid);
+        corrupted.buffer.asByteData().setInt64(offset, 1, Endian.little);
+        try {
+          final table = ArrowDecoder.decode(corrupted);
+          for (final column in table.columns) {
+            expect(column.values.length, table.numRows);
+          }
+        } on ArrowDecodeException {
+          // Rejected through the contract exception, as required.
+        }
+      }
+      expect(patched, greaterThan(0));
+    });
+
     test('rejects batches with more than 20,000 rows', () {
       final batch = arrow.RecordBatch.fromArrays(
         [arrow.array(List<int>.filled(20001, 1), type: arrow.int64())],

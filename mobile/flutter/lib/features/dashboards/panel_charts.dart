@@ -7,6 +7,16 @@ import '../../core/models/panel_data.dart';
 import '../../theme/shift_theme.dart';
 import 'panel_tables.dart';
 
+/// Returns a finite y-axis range around [minY]..[maxY] with 10% headroom.
+({double minY, double maxY}) paddedChartRange(double minY, double maxY) {
+  const limit = double.maxFinite / 4;
+  final lo = minY.clamp(-limit, limit);
+  final hi = maxY.clamp(-limit, limit);
+  final span = hi - lo;
+  final pad = span == 0 ? math.max(1.0, lo.abs() * 0.1) : span * 0.1;
+  return (minY: lo - pad, maxY: hi + pad);
+}
+
 /// Renders a `value` panel with tabular headline figure and optional sparkline.
 class ValuePanelChart extends StatelessWidget {
   const ValuePanelChart({super.key, required this.data});
@@ -152,6 +162,8 @@ class GaugePanelChart extends StatelessWidget {
                       if (figure.isNotEmpty)
                         Text(
                           unit != null ? '$figure$unit' : figure,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: ShiftTypography.narrow.figure.toTextStyle(
                             color: palette.colors.ink,
                             platform: palette.platform,
@@ -254,20 +266,28 @@ class AvailabilityPanelChart extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.baseline,
               textBaseline: TextBaseline.alphabetic,
               children: <Widget>[
-                Text(
-                  text,
-                  style: ShiftTypography.narrow.panelFigure.toTextStyle(
-                    color: palette.colors.ink,
-                    platform: palette.platform,
+                Flexible(
+                  child: Text(
+                    text,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: ShiftTypography.narrow.panelFigure.toTextStyle(
+                      color: palette.colors.ink,
+                      platform: palette.platform,
+                    ),
                   ),
                 ),
                 const SizedBox(width: ShiftSpacing.small),
-                Text(
-                  '${data.available} of ${data.total}',
-                  style: ShiftTypography.detail.toTextStyle(
-                    color: palette.colors.muted,
-                    platform: palette.platform,
-                    tabularFigures: true,
+                Flexible(
+                  child: Text(
+                    '${data.available} of ${data.total}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: ShiftTypography.detail.toTextStyle(
+                      color: palette.colors.muted,
+                      platform: palette.platform,
+                      tabularFigures: true,
+                    ),
                   ),
                 ),
               ],
@@ -364,9 +384,7 @@ class SeriesPanelChart extends StatelessWidget {
       );
     }
 
-    final span = maxY - minY;
-    final chartMinY = span == 0 ? minY - 1 : minY - span * 0.1;
-    final chartMaxY = span == 0 ? maxY + 1 : maxY + span * 0.1;
+    final range = paddedChartRange(minY, maxY);
     final unit = cleanDisplayCell(data.unit);
     final summary =
         '${isArea ? "Area" : "Line"} chart with ${data.series.length} '
@@ -387,8 +405,8 @@ class SeriesPanelChart extends StatelessWidget {
                 LineChartData(
                   minX: 0,
                   maxX: math.max(1, maxLen - 1).toDouble(),
-                  minY: chartMinY,
-                  maxY: chartMaxY,
+                  minY: range.minY,
+                  maxY: range.maxY,
                   lineBarsData: bars,
                   lineTouchData: const LineTouchData(enabled: false),
                   gridData: FlGridData(
@@ -646,13 +664,13 @@ class _SparklineChart extends StatelessWidget {
       maxY = maxY == null ? v : math.max(maxY, v);
     }
     if (minY == null || maxY == null) return const SizedBox.shrink();
-    final span = maxY - minY;
+    final range = paddedChartRange(minY, maxY);
     return LineChart(
       LineChartData(
         minX: 0,
         maxX: math.max(1, points.length - 1).toDouble(),
-        minY: span == 0 ? minY - 1 : minY - span * 0.1,
-        maxY: span == 0 ? maxY + 1 : maxY + span * 0.1,
+        minY: range.minY,
+        maxY: range.maxY,
         gridData: const FlGridData(show: false),
         borderData: FlBorderData(show: false),
         titlesData: const FlTitlesData(show: false),

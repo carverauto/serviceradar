@@ -9,6 +9,7 @@ on:
     branches: [staging]
     paths:
       - 'mobile/flutter/**'
+      - 'contracts/mobile/**'
       - '.github/workflows/mobile-flutter.yml'
       # Docs-only changes skip this workflow: Markdown is docs unless a build reads it.
       # Derived from build/ci/detect_docs_only.py (--print-github-paths <these paths>) and
@@ -39,20 +40,20 @@ jobs:
           persist-credentials: false
 
       - name: Set up Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # actions/setup-java@v4.9.1
         with:
           distribution: temurin
           java-version: '17'
 
       - name: Set up Flutter
-        uses: subosito/flutter-action@v2
+        uses: subosito/flutter-action@1508160852fb97248640997f7cfb38da241df0ba # subosito/flutter-action@v2.9.1
         with:
           channel: stable
           flutter-version: 3.50.1
           cache: true
 
       - name: Install dependencies
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
 
       - name: Check generated design tokens
         run: |

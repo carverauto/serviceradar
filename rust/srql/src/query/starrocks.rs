@@ -1607,8 +1607,13 @@ fn stats_select(
                 continue;
             }
             let col = log_stats_column(plan, col);
-            let expr = field_sql(plan, col)?;
-            select.push(format!("{expr} AS {alias}", alias = group_alias(col)));
+            let (expr, alias) =
+                if dataset.raw_table == "events" && matches!(col, "device" | "device_uid") {
+                    (EVENTS_DEVICE_GROUP_SQL.to_string(), "device".to_string())
+                } else {
+                    (field_sql(plan, col)?, group_alias(col))
+                };
+            select.push(format!("{expr} AS {alias}"));
             rewritten.push(expr);
         }
         Ok((
@@ -1619,6 +1624,8 @@ fn stats_select(
         Ok((select.join(", "), String::new()))
     }
 }
+
+const EVENTS_DEVICE_GROUP_SQL: &str = "COALESCE(NULLIF(get_json_string(device, '$.\"uid\"'), ''), NULLIF(get_json_string(metadata, '$.\"service_radar\".\"device_uid\"'), ''), 'Unknown')";
 
 /// The duration of a `time:<duration>` stats group column, or `None` for a column group.
 fn time_group_duration(col: &str) -> Option<&str> {

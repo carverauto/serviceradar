@@ -369,6 +369,7 @@ class TrafficScreen extends StatefulWidget {
 class _TrafficScreenState extends State<TrafficScreen> {
   TrafficBreakdownDimension _dimension = TrafficBreakdownDimension.receiver;
   TrafficTimeRange _range = TrafficTimeRange.last1h;
+  int _loadGeneration = 0;
   TrafficBreakdown? _breakdown;
   bool _loading = false;
   bool _timedOut = false;
@@ -397,6 +398,7 @@ class _TrafficScreenState extends State<TrafficScreen> {
   Future<void> _loadBreakdown() async {
     final source = widget.dataSource;
     if (source == null || _starRocksMissing) return;
+    final generation = ++_loadGeneration;
     setState(() {
       _loading = true;
       _timedOut = false;
@@ -417,25 +419,25 @@ class _TrafficScreenState extends State<TrafficScreen> {
           now: _now,
         );
       }
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
         _breakdown = result;
         _loading = false;
       });
     } on TrafficStarRocksRequiredException {
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
         _loading = false;
         _starRocksMissing = true;
       });
     } on TrafficTimeoutException {
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
         _loading = false;
         _timedOut = true;
       });
     } catch (err) {
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
         _loading = false;
         _error = sanitizeShiftErrorMessage(err.toString());
@@ -584,6 +586,46 @@ class _TrafficScreenState extends State<TrafficScreen> {
     );
   }
 
+  Widget _buildRangePicker(ShiftPalette palette) {
+    return PopupMenuButton<TrafficTimeRange>(
+      initialValue: _range,
+      onSelected: (next) {
+        setState(() => _range = next);
+        _loadBreakdown();
+      },
+      itemBuilder: (_) => <PopupMenuEntry<TrafficTimeRange>>[
+        for (final r in TrafficTimeRange.values)
+          PopupMenuItem<TrafficTimeRange>(
+            key: ValueKey<String>('traffic_range_${r.label}'),
+            value: r,
+            child: Text(_longRangeLabel(r)),
+          ),
+      ],
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Text(
+              _longRangeLabel(_range),
+              style: ShiftTypography.label
+                  .toTextStyle(
+                    color: palette.colors.brand,
+                    platform: palette.platform,
+                  )
+                  .copyWith(fontWeight: FontWeight.w600),
+            ),
+            Icon(
+              Icons.keyboard_arrow_down_rounded,
+              size: 18,
+              color: palette.colors.brand,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildBody(ShiftPalette palette) {
     if (_loading) {
       return ListView.separated(
@@ -665,6 +707,15 @@ class _TrafficScreenState extends State<TrafficScreen> {
               _loadBreakdown();
             },
           ),
+          Align(
+            alignment: Alignment.centerRight,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: ShiftSpacing.side,
+              ),
+              child: _buildRangePicker(palette),
+            ),
+          ),
           const Expanded(
             child: ShiftEmptyView(
               icon: Icons.swap_horiz_rounded,
@@ -717,7 +768,20 @@ class _TrafficScreenState extends State<TrafficScreen> {
         ? '${ext.exporterCount} router${ext.exporterCount == 1 ? '' : 's'} report. What two see counts twice.'
         : 'What two routers see counts twice.';
 
+    final mutedBarColor = Color.alphaBlend(
+      palette.colors.outline.withValues(alpha: 0.55),
+      palette.colors.canvas,
+    );
+    final barColors = <Color>[];
     var openableColoredCount = 0;
+    for (final item in bars) {
+      if (item.openable && !item.isAllOthers && openableColoredCount < 3) {
+        barColors.add(palette.chart[openableColoredCount]);
+        openableColoredCount++;
+      } else {
+        barColors.add(mutedBarColor);
+      }
+    }
 
     return RefreshIndicator(
       onRefresh: _loadBreakdown,
@@ -849,46 +913,7 @@ class _TrafficScreenState extends State<TrafficScreen> {
                         .copyWith(fontWeight: FontWeight.w600),
                   ),
                 ),
-                PopupMenuButton<TrafficTimeRange>(
-                  initialValue: _range,
-                  onSelected: (next) {
-                    setState(() => _range = next);
-                    _loadBreakdown();
-                  },
-                  itemBuilder: (_) => <PopupMenuEntry<TrafficTimeRange>>[
-                    for (final r in TrafficTimeRange.values)
-                      PopupMenuItem<TrafficTimeRange>(
-                        key: ValueKey<String>('traffic_range_${r.label}'),
-                        value: r,
-                        child: Text(_longRangeLabel(r)),
-                      ),
-                  ],
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 8,
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        Text(
-                          _longRangeLabel(_range),
-                          style: ShiftTypography.label
-                              .toTextStyle(
-                                color: palette.colors.brand,
-                                platform: palette.platform,
-                              )
-                              .copyWith(fontWeight: FontWeight.w600),
-                        ),
-                        Icon(
-                          Icons.keyboard_arrow_down_rounded,
-                          size: 18,
-                          color: palette.colors.brand,
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
+                _buildRangePicker(palette),
               ],
             ),
           ),
@@ -954,18 +979,7 @@ class _TrafficScreenState extends State<TrafficScreen> {
             Builder(
               builder: (context) {
                 final item = bars[i];
-                Color barColor;
-                if (item.openable &&
-                    !item.isAllOthers &&
-                    openableColoredCount < 3) {
-                  barColor = palette.chart[openableColoredCount];
-                  openableColoredCount++;
-                } else {
-                  barColor = Color.alphaBlend(
-                    palette.colors.outline.withValues(alpha: 0.55),
-                    palette.colors.canvas,
-                  );
-                }
+                final barColor = barColors[i];
                 final fraction = (item.bytes.toDouble() / maxBytes.toDouble())
                     .clamp(0.0, 1.0);
                 final itemBps = (item.bytes.toDouble() * 8.0) / windowSeconds;

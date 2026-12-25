@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -48,6 +50,7 @@ class _AlertDetailScreenState extends ConsumerState<AlertDetailScreen> {
   bool _actionInFlight = false;
   AlertRecord? _latest;
   bool _deleted = false;
+  String? _presenceRequestedFor;
 
   Future<void> _perform({
     required String alertId,
@@ -389,6 +392,22 @@ class _AlertDetailScreenState extends ConsumerState<AlertDetailScreen> {
     final devicePresence =
         widget.devicePresenceOverride ??
         state.devicePresenceFor(alert.deviceUid);
+    final presenceUid = alert.deviceUid;
+    if (widget.devicePresenceOverride == null &&
+        devicePresence == DevicePresence.unknown &&
+        presenceUid != null &&
+        presenceUid.isNotEmpty &&
+        _presenceRequestedFor != presenceUid) {
+      _presenceRequestedFor = presenceUid;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        unawaited(
+          ref
+              .read(alertsControllerProvider.notifier)
+              .resolveDevicePresence(presenceUid),
+        );
+      });
+    }
     final isSolidCrimson =
         alert.status.isUnacknowledgedOpen && alert.severity.isHighPriority;
     final overlayStyle = isSolidCrimson || palette.brightness == Brightness.dark

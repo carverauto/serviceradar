@@ -4,6 +4,8 @@ import 'dart:math' as math;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_web_auth_2/flutter_web_auth_2.dart';
 import 'package:serviceradar_mobile/core/core.dart';
+import 'package:serviceradar_mobile/features/devices/device_models.dart'
+    show effectiveDevicePresence;
 import 'package:serviceradar_mobile/features/home/home_state_model.dart';
 
 /// Production browser OAuth launcher backed by `flutter_web_auth_2`.
@@ -22,7 +24,9 @@ class FlutterWebAuth2BrowserLauncher implements OAuthBrowserLauncher {
         callbackUrlScheme: callbackUrlScheme,
       );
       final parsed = Uri.tryParse(resultUrl);
-      if (parsed == null) return const BrowserAuthRefused();
+      if (parsed == null || !isMobileOAuthCallback(parsed)) {
+        return const BrowserAuthRefused();
+      }
       final error = parsed.queryParameters['error'];
       if (error != null && error.isNotEmpty) {
         return const BrowserAuthRefused();
@@ -37,6 +41,17 @@ class FlutterWebAuth2BrowserLauncher implements OAuthBrowserLauncher {
       return const BrowserAuthClosed();
     }
   }
+}
+
+/// Whether [uri] is the registered mobile OAuth redirect target.
+bool isMobileOAuthCallback(Uri uri) {
+  final expected = Uri.parse(mobileOAuthRedirectUri);
+  return uri.scheme == expected.scheme &&
+      uri.host.isEmpty &&
+      uri.userInfo.isEmpty &&
+      !uri.hasPort &&
+      uri.path == expected.path &&
+      !uri.hasFragment;
 }
 
 // ---- Core infrastructure providers ----
@@ -195,6 +210,7 @@ class AuthTokenResolver {
         return (await store.loadTokens(installation.id))?.accessToken;
       case RefreshStatus.sessionEnded:
         if (_ref.mounted) {
+          _ref.read(sessionEndedNoticeProvider).mark();
           unawaited(_ref.read(installationsProvider.notifier).reload());
         }
         return null;
@@ -249,8 +265,45 @@ class AuthTokenResolver {
           baseUri: baseUri,
           endpoints: endpoints,
         );
+    if (!_ref.mounted) return;
+    _ref.read(sessionEndedNoticeProvider).take();
+    _ref.read(signOutGenerationProvider.notifier).bump();
+    _ref
+      ..invalidate(bootstrapProvider)
+      ..invalidate(alertsControllerProvider)
+      ..invalidate(homeDataControllerProvider);
   }
 }
+
+/// Bumped after every sign-out so session-scoped providers rebuild empty.
+class SignOutGeneration extends Notifier<int> {
+  @override
+  int build() => 0;
+
+  void bump() => state++;
+}
+
+final signOutGenerationProvider = NotifierProvider<SignOutGeneration, int>(
+  SignOutGeneration.new,
+);
+
+/// One-shot flag set when the server ends a session, so the next redirect to
+/// sign-in can explain why.
+class SessionEndedNotice {
+  bool _pending = false;
+
+  void mark() => _pending = true;
+
+  bool take() {
+    final pending = _pending;
+    _pending = false;
+    return pending;
+  }
+}
+
+final sessionEndedNoticeProvider = Provider<SessionEndedNotice>(
+  (ref) => SessionEndedNotice(),
+);
 
 final authTokenResolverProvider = Provider<AuthTokenResolver>(
   AuthTokenResolver.new,
@@ -302,7 +355,14 @@ class InstallationApiAuth implements ApiAuth {
   final Uri baseUri;
 
   @override
-  Future<T> run<T>(Future<T> Function(String accessToken) action) async {
+  Future<T> run<T>(Future<T> Function(String accessToken) action) => _resolver
+      ._ref
+      .read(appLockControllerProvider)
+      .runWhenUnlocked(() => _runUnlocked(action));
+
+  Future<T> _runUnlocked<T>(
+    Future<T> Function(String accessToken) action,
+  ) async {
     final token = await _resolver.resolve(
       installation: installation,
       baseUri: baseUri,
@@ -334,19 +394,14 @@ class _SafeSrqlResult {
 
 Future<_SafeSrqlResult> _runSafeSrql(
   Ref ref, {
-  required InstallationRecord installation,
+  required ApiAuth auth,
   required Uri baseUri,
-  required String accessToken,
   required String query,
 }) async {
   final api = ref.read(serviceRadarApiProvider);
   try {
-    final result = await _runWithAuthRetry(
-      ref,
-      installation: installation,
-      baseUri: baseUri,
-      initialToken: accessToken,
-      action: (token) =>
+    final result = await auth.run(
+      (token) =>
           api.runSrqlQuery(baseUri: baseUri, accessToken: token, query: query),
     );
     return _SafeSrqlResult(result: result);
@@ -406,19 +461,14 @@ class AppLockStateNotifier extends Notifier<AppLockSnapshot> {
     final store = ref.read(installationStoreProvider);
     controller.setLockAfterSeconds(seconds);
     await store.saveLockTimeoutSeconds(seconds);
-    state = AppLockSnapshot(
-      isLocked: controller.isLocked,
-      timeoutSeconds: controller.lockAfterSeconds,
-    );
+    if (!ref.mounted) return;
+    state = AppLockSnapshot.of(controller);
   }
 
   void lock() {
     final controller = ref.read(appLockControllerProvider);
     controller.lock();
-    state = AppLockSnapshot(
-      isLocked: controller.isLocked,
-      timeoutSeconds: controller.lockAfterSeconds,
-    );
+    state = AppLockSnapshot.of(controller);
   }
 
   void onBackground([DateTime? at]) {
@@ -428,29 +478,21 @@ class AppLockStateNotifier extends Notifier<AppLockSnapshot> {
   bool onForeground([DateTime? at, Duration? explicitElapsed]) {
     final controller = ref.read(appLockControllerProvider);
     final locked = controller.onForeground(at, explicitElapsed);
-    state = AppLockSnapshot(
-      isLocked: locked,
-      timeoutSeconds: controller.lockAfterSeconds,
-    );
+    state = AppLockSnapshot.of(controller);
     return locked;
   }
 
   void onRestart() {
     final controller = ref.read(appLockControllerProvider);
     controller.onRestart();
-    state = AppLockSnapshot(
-      isLocked: controller.isLocked,
-      timeoutSeconds: controller.lockAfterSeconds,
-    );
+    state = AppLockSnapshot.of(controller);
   }
 
   Future<bool> unlock({String reason = 'Unlock ServiceRadar'}) async {
     final controller = ref.read(appLockControllerProvider);
     final ok = await controller.unlock(reason: reason);
-    state = AppLockSnapshot(
-      isLocked: controller.isLocked,
-      timeoutSeconds: controller.lockAfterSeconds,
-    );
+    if (!ref.mounted) return ok;
+    state = AppLockSnapshot.of(controller);
     return ok;
   }
 }
@@ -870,8 +912,7 @@ class AlertsController extends Notifier<AlertsState> {
     );
     ref.listen(appLockStateProvider.select((s) => s.isLocked), (prev, next) {
       if (prev == true && next == false) {
-        if (state.pendingBatchAck != null) unawaited(commitBatchAck());
-        unawaited(refresh());
+        unawaited(_commitThenRefresh());
       }
     });
     if (installationId == null) {
@@ -884,6 +925,39 @@ class AlertsController extends Notifier<AlertsState> {
     return const AlertsState();
   }
 
+  Future<void> _commitThenRefresh() async {
+    if (state.pendingBatchAck != null) await commitBatchAck();
+    if (ref.mounted) await refresh();
+  }
+
+  Future<({InstallationRecord installation, Uri baseUri, ApiAuth auth})?>
+  _activeAuth() async {
+    if (ref.read(appLockStateProvider).isLocked) return null;
+    var installation = ref.read(activeInstallationProvider);
+    if (installation == null) {
+      try {
+        installation = (await ref.read(installationsProvider.future)).active;
+      } on Object {
+        return null;
+      }
+      if (!ref.mounted) return null;
+    }
+    if (installation == null) return null;
+    final baseUri = ServiceRadarApi.normalizeServerAddress(
+      installation.serverAddress,
+    );
+    if (baseUri == null) return null;
+    return (
+      installation: installation,
+      baseUri: baseUri,
+      auth: InstallationApiAuth(
+        ref.read(authTokenResolverProvider),
+        installation: installation,
+        baseUri: baseUri,
+      ),
+    );
+  }
+
   void setFilter(AlertFilter filter) {
     state = state.copyWith(filter: filter);
   }
@@ -894,6 +968,49 @@ class AlertsController extends Notifier<AlertsState> {
 
   void dismissRouteMissingBanner() {
     state = state.copyWith(routeMissingBannerVisible: false);
+  }
+
+  final Set<String> _presenceLookups = {};
+
+  Future<void> resolveDevicePresence(String deviceUid) async {
+    if (deviceUid.isEmpty ||
+        state.devicePresenceFor(deviceUid) != DevicePresence.unknown ||
+        !_presenceLookups.add(deviceUid)) {
+      return;
+    }
+    try {
+      final session = await _activeAuth();
+      if (session == null || !ref.mounted) return;
+      final (:installation, :baseUri, :auth) = session;
+      final api = ref.read(serviceRadarApiProvider);
+      final result = await auth.run(
+        (token) => api.runSrqlQuery(
+          baseUri: baseUri,
+          accessToken: token,
+          query: SrqlQueryBuilder.deviceDetail(deviceUid),
+        ),
+      );
+      if (!ref.mounted ||
+          ref.read(activeInstallationProvider)?.id != installation.id ||
+          result.results.isEmpty) {
+        return;
+      }
+      final presence = effectiveDevicePresence(
+        DeviceRecord.fromJson(result.results.first),
+        ref.read(clockProvider).now(),
+      );
+      if (presence == DevicePresence.unknown) return;
+      state = state.copyWith(
+        devicePresenceByUid: {
+          ...state.devicePresenceByUid,
+          deviceUid: presence,
+        },
+      );
+    } on Object {
+      return;
+    } finally {
+      _presenceLookups.remove(deviceUid);
+    }
   }
 
   Future<void> refresh() {
@@ -951,15 +1068,16 @@ class AlertsController extends Notifier<AlertsState> {
       serverName: installation.displayName,
     );
 
+    final auth = InstallationApiAuth(
+      ref.read(authTokenResolverProvider),
+      installation: installation,
+      baseUri: baseUri,
+    );
     try {
       SrqlResult result;
       try {
-        result = await _runWithAuthRetry(
-          ref,
-          installation: installation,
-          baseUri: baseUri,
-          initialToken: accessToken,
-          action: (token) => api.runSrqlQuery(
+        result = await auth.run(
+          (token) => api.runSrqlQuery(
             baseUri: baseUri,
             accessToken: token,
             query: SrqlQueryBuilder.openAlerts(limit: 100),
@@ -967,19 +1085,9 @@ class AlertsController extends Notifier<AlertsState> {
         );
       } on MobileHttpException catch (err) {
         if (err.statusCode != 400) rethrow;
-        final fallbackToken =
-            await resolveValidAccessToken(
-              ref,
-              installation: installation,
-              baseUri: baseUri,
-            ) ??
-            accessToken;
-        result = await _runWithAuthRetry(
-          ref,
-          installation: installation,
-          baseUri: baseUri,
-          initialToken: fallbackToken,
-          action: (token) => api.runSrqlQuery(
+        if (!ref.mounted) return;
+        result = await auth.run(
+          (token) => api.runSrqlQuery(
             baseUri: baseUri,
             accessToken: token,
             query:
@@ -992,8 +1100,12 @@ class AlertsController extends Notifier<AlertsState> {
         return;
       }
 
+      final pendingIds =
+          state.pendingBatchAck?.alertIds.toSet() ?? const <String>{};
+      final ackedAt = clock.now();
       final parsed = [
-        for (final row in result.results) AlertRecord.fromJson(row),
+        for (final row in result.results)
+          _withPendingAck(AlertRecord.fromJson(row), pendingIds, ackedAt),
       ]..sort(_compareAlerts);
 
       state = state.copyWith(
@@ -1062,7 +1174,6 @@ class AlertsController extends Notifier<AlertsState> {
       unawaited(commitBatchAck());
     });
     _batchAckTimer = timer;
-    ref.onDispose(timer.cancel);
   }
 
   /// Reverts the staged batch acknowledge before it is sent to the server.
@@ -1074,6 +1185,21 @@ class AlertsController extends Notifier<AlertsState> {
     state = state.copyWith(
       alerts: _revert(state.alerts, pending.previousAlerts, pending.alertIds),
       clearPendingBatchAck: true,
+    );
+  }
+
+  static AlertRecord _withPendingAck(
+    AlertRecord alert,
+    Set<String> pendingIds,
+    DateTime ackedAt,
+  ) {
+    if (!pendingIds.contains(alert.id) || !alert.status.isUnacknowledgedOpen) {
+      return alert;
+    }
+    return _withStatus(
+      alert,
+      status: AlertStatus.acknowledged,
+      acknowledgedAt: ackedAt,
     );
   }
 
@@ -1185,28 +1311,10 @@ class AlertsController extends Notifier<AlertsState> {
     required AlertActionType action,
     Duration? snoozeDuration,
   }) async {
-    if (ref.read(appLockStateProvider).isLocked) return null;
-    final installation =
-        ref.read(activeInstallationProvider) ??
-        (await ref.read(installationsProvider.future)).active;
-    if (!ref.mounted) return null;
+    final session = await _activeAuth();
+    if (session == null || !ref.mounted) return null;
+    final (:installation, :baseUri, :auth) = session;
     final api = ref.read(serviceRadarApiProvider);
-    final baseUri = installation == null
-        ? null
-        : ServiceRadarApi.normalizeServerAddress(installation.serverAddress);
-    final accessToken = installation == null || baseUri == null
-        ? null
-        : await resolveValidAccessToken(
-            ref,
-            installation: installation,
-            baseUri: baseUri,
-          );
-    if (!ref.mounted ||
-        installation == null ||
-        baseUri == null ||
-        accessToken == null) {
-      return null;
-    }
 
     var routeMissing = false;
     final applied = <String, AlertRecord>{};
@@ -1219,12 +1327,8 @@ class AlertsController extends Notifier<AlertsState> {
         continue;
       }
       try {
-        final result = await _runWithAuthRetry(
-          ref,
-          installation: installation,
-          baseUri: baseUri,
-          initialToken: accessToken,
-          action: (token) => api.alertAction(
+        final result = await auth.run(
+          (token) => api.alertAction(
             baseUri: baseUri,
             accessToken: token,
             alertId: id,
@@ -1232,6 +1336,7 @@ class AlertsController extends Notifier<AlertsState> {
             snoozeDuration: snoozeDuration,
           ),
         );
+        if (!ref.mounted) return null;
         switch (result) {
           case AlertActionApplied(:final alert):
             applied[alert.id] = alert;
@@ -1242,6 +1347,7 @@ class AlertsController extends Notifier<AlertsState> {
             removed.add(id);
         }
       } on MobileHttpException {
+        if (!ref.mounted) return null;
         notApplied.add(id);
       }
     }
@@ -1263,33 +1369,14 @@ class AlertsController extends Notifier<AlertsState> {
     Duration? snoozeDuration,
     String? note,
   }) async {
-    if (ref.read(appLockStateProvider).isLocked) return null;
-    final installation =
-        ref.read(activeInstallationProvider) ??
-        (await ref.read(installationsProvider.future)).active;
-    if (!ref.mounted) return null;
+    final session = await _activeAuth();
+    if (session == null || !ref.mounted) return null;
+    final (:installation, :baseUri, :auth) = session;
     final api = ref.read(serviceRadarApiProvider);
-    final baseUri = installation == null
-        ? null
-        : ServiceRadarApi.normalizeServerAddress(installation.serverAddress);
-    final accessToken = installation == null || baseUri == null
-        ? null
-        : await resolveValidAccessToken(
-            ref,
-            installation: installation,
-            baseUri: baseUri,
-          );
-    if (installation == null || baseUri == null || accessToken == null) {
-      return null;
-    }
 
     try {
-      final result = await _runWithAuthRetry(
-        ref,
-        installation: installation,
-        baseUri: baseUri,
-        initialToken: accessToken,
-        action: (token) => api.alertAction(
+      final result = await auth.run(
+        (token) => api.alertAction(
           baseUri: baseUri,
           accessToken: token,
           alertId: alertId,
@@ -1298,6 +1385,7 @@ class AlertsController extends Notifier<AlertsState> {
           note: note,
         ),
       );
+      if (!ref.mounted) return null;
       switch (result) {
         case AlertActionApplied(:final alert):
           final updated = [
@@ -1322,6 +1410,7 @@ class AlertsController extends Notifier<AlertsState> {
       }
       return result;
     } on MobileHttpException catch (err) {
+      if (!ref.mounted) return null;
       state = state.copyWith(notice: err.userMessage);
       return null;
     }
@@ -1752,13 +1841,13 @@ class HomeDataController extends Notifier<HomeDataState> {
     final hourStart = nowUtc.subtract(const Duration(hours: 1));
     final skipFlows = _isStarRocksRequired(ref.read(bootstrapProvider).value);
 
-    Future<_SafeSrqlResult> safe(String query) => _runSafeSrql(
-      ref,
+    final auth = InstallationApiAuth(
+      ref.read(authTokenResolverProvider),
       installation: installation,
       baseUri: baseUri,
-      accessToken: accessToken,
-      query: query,
     );
+    Future<_SafeSrqlResult> safe(String query) =>
+        _runSafeSrql(ref, auth: auth, baseUri: baseUri, query: query);
 
     Future<_SafeSrqlResult> safeOptional(String query) async {
       try {

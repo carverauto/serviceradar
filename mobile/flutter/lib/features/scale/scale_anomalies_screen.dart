@@ -150,7 +150,7 @@ class _ScaleAnomaliesScreenState extends State<ScaleAnomaliesScreen> {
               b.episode.lastSeenAt ?? DateTime.fromMillisecondsSinceEpoch(0);
           return timeB.compareTo(timeA);
         });
-    final endedCount = widget.anomalies.length - open.length;
+    final endedCount = widget.anomalies.where((a) => !a.episode.isOpen).length;
     final distinctDevices = _distinctDeviceCount(open);
     final missingBaselineCount = open
         .where((a) => a.usualValue == null || a.currentValue == null)
@@ -174,7 +174,7 @@ class _ScaleAnomaliesScreenState extends State<ScaleAnomaliesScreen> {
         if (rankCmp != 0) return rankCmp;
         return grouped[b]!.length.compareTo(grouped[a]!.length);
       });
-    final maxCount = sortedKeys.isEmpty ? 1 : grouped[sortedKeys.first]!.length;
+    final maxCount = scaleMaxGroupCount(grouped.values);
 
     final unknowns = <String>[
       if (missingDeviceCount > 0)
@@ -200,10 +200,12 @@ class _ScaleAnomaliesScreenState extends State<ScaleAnomaliesScreen> {
             ShiftStaleBanner(since: widget.staleSince, offline: widget.offline),
           Expanded(
             child: open.isEmpty
-                ? const ShiftEmptyView(
-                    title: 'No open anomalies',
-                    message: 'Open anomaly episodes appear grouped here.',
-                  )
+                ? (q.isNotEmpty
+                      ? ScaleNoMatchesView(query: _query)
+                      : const ShiftEmptyView(
+                          title: 'No open anomalies',
+                          message: 'Open anomaly episodes appear grouped here.',
+                        ))
                 : ListView(
                     padding: const EdgeInsets.only(bottom: ShiftSpacing.large),
                     children: <Widget>[

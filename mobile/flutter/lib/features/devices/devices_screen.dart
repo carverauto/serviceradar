@@ -786,6 +786,7 @@ class _RemoteGroupLoaderScreen extends StatefulWidget {
 class _RemoteGroupLoaderScreenState extends State<_RemoteGroupLoaderScreen> {
   List<DeviceRecord>? _devices;
   String? _error;
+  bool _serverAnswered = false;
 
   @override
   void initState() {
@@ -807,6 +808,7 @@ class _RemoteGroupLoaderScreenState extends State<_RemoteGroupLoaderScreen> {
     setState(() {
       _devices = null;
       _error = null;
+      _serverAnswered = false;
     });
     try {
       final rows = await widget.source.loadGroupDevices(
@@ -820,6 +822,7 @@ class _RemoteGroupLoaderScreenState extends State<_RemoteGroupLoaderScreen> {
       final fallback = _matchingFallback();
       setState(() {
         _devices = rows.isNotEmpty ? rows : fallback;
+        _serverAnswered = true;
       });
     } catch (err) {
       if (!mounted) return;
@@ -848,6 +851,9 @@ class _RemoteGroupLoaderScreenState extends State<_RemoteGroupLoaderScreen> {
         onlineCount: widget.onlineCount,
         groupBy: widget.groupBy,
         initialShowOnline: widget.initialShowOnline,
+        preloadedSegmentOnline: _serverAnswered
+            ? widget.initialShowOnline
+            : null,
         onLoadSegment: (online) => widget.source.loadGroupDevices(
           groupBy: widget.groupBy,
           groupKey: widget.groupKey,

@@ -19,6 +19,7 @@ import 'package:serviceradar_mobile/features/home/home_state_model.dart';
 import 'package:serviceradar_mobile/features/home/one_day_lanes.dart';
 import 'package:serviceradar_mobile/theme/shift_theme.dart';
 import 'package:serviceradar_mobile/widgets/shift_state_field.dart';
+import 'package:serviceradar_mobile/widgets/shift_states.dart';
 
 class _FixedClock implements Clock {
   _FixedClock(this.value);
@@ -40,6 +41,22 @@ class _FakeHttpClient implements MobileHttpClient {
 
   @override
   Future<MobileHttpResponse> send(MobileHttpRequest request) async {
+    requests.add(request);
+    return _handler(request);
+  }
+
+  @override
+  void close() {}
+}
+
+class _AsyncHttpClient implements MobileHttpClient {
+  _AsyncHttpClient(this._handler);
+  final Future<MobileHttpResponse> Function(MobileHttpRequest request)
+  _handler;
+  final List<MobileHttpRequest> requests = [];
+
+  @override
+  Future<MobileHttpResponse> send(MobileHttpRequest request) {
     requests.add(request);
     return _handler(request);
   }
@@ -260,6 +277,23 @@ void main() {
       expect(verdict.fieldState, ShiftFieldState.warning);
     });
 
+    test('offline camera headline agrees in number with the count', () {
+      String headlineFor(int camerasOnline) => computeHomeState(
+        alerts: const [],
+        counts: HomeCounts(
+          devicesTotal: 12,
+          devicesOnline: 12,
+          camerasTotal: 3,
+          camerasOnline: camerasOnline,
+        ),
+        now: baseNow,
+        lastUpdatedAt: baseNow.subtract(const Duration(minutes: 1)),
+      ).headline;
+
+      expect(headlineFor(2), '1 camera offline');
+      expect(headlineFor(0), '3 cameras offline');
+    });
+
     test('all healthy fresh state produces calm green field', () {
       final verdict = computeHomeState(
         alerts: const [],
@@ -345,6 +379,34 @@ void main() {
   });
 
   group('HomeScreen widget', () {
+    testWidgets('shows and dismisses the alert action notice', (tester) async {
+      const notice = '1 of 2 acknowledged. 1 could not be updated.';
+      await tester.pumpWidget(
+        _wrapApp(
+          const HomeScreen(),
+          overrides: [
+            clockProvider.overrideWithValue(_FixedClock(baseNow)),
+            alertsControllerProvider.overrideWith(
+              () => _SeededAlertsController(const AlertsState(notice: notice)),
+            ),
+            homeDataControllerProvider.overrideWith(
+              () => _SeededHomeDataController(const HomeDataState()),
+            ),
+          ],
+        ),
+      );
+
+      expect(
+        find.byKey(const ValueKey<String>('home_alerts_notice_banner')),
+        findsOneWidget,
+      );
+      expect(find.text(notice), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Dismiss notice'));
+      await tester.pump();
+      expect(find.text(notice), findsNothing);
+    });
+
     testWidgets(
       'compact critical header omits failure chart, keeps neutral ack button',
       (tester) async {
@@ -1033,7 +1095,9 @@ void main() {
       expect(find.byIcon(Icons.check_rounded), findsOneWidget);
       expect(find.byIcon(Icons.star_rounded), findsOneWidget);
       final alphaPin = tester.widget<IconButton>(
-        find.byKey(const ValueKey<String>('dashboard_pin_home_dash-alpha')),
+        find.byKey(
+          const ValueKey<String>('dashboard_pin_home_authored_dash-alpha'),
+        ),
       );
       expect((alphaPin.icon as Icon).icon, Icons.home_rounded);
 
@@ -1047,6 +1111,93 @@ void main() {
         findsOneWidget,
       );
       expect(find.textContaining('Alpha board'), findsAtLeastNWidgets(2));
+    });
+  });
+
+  group('HomeDashboardSwitcher identity', () {
+    testWidgets('keeps dashboards that share an id but differ in type', (
+      tester,
+    ) async {
+      final store = await _seedStore(testInstallation);
+      final client = _FakeHttpClient((request) {
+        return _jsonResponse(200, {
+          'breadcrumbs': [],
+          'folders': [],
+          'favorites': [],
+          'templates': [],
+          'dashboards': [
+            {
+              'id': 'shared-1',
+              'type': 'authored',
+              'title': 'Authored board',
+              'favorite': false,
+              'template': false,
+              'native': false,
+              'path': [],
+            },
+            {
+              'id': 'shared-1',
+              'type': 'package',
+              'title': 'Package board',
+              'favorite': false,
+              'template': false,
+              'native': false,
+              'path': [],
+            },
+          ],
+        });
+      });
+
+      await tester.pumpWidget(
+        _wrapApp(
+          Builder(
+            builder: (context) => Scaffold(
+              body: Center(
+                child: ElevatedButton(
+                  onPressed: () => showHomeDashboardSwitcher(
+                    context,
+                    currentPinned: const HomeDashboardChoice(
+                      id: 'shared-1',
+                      type: 'package',
+                      title: 'Package board',
+                    ),
+                  ),
+                  child: const Text('Open switcher'),
+                ),
+              ),
+            ),
+          ),
+          overrides: [
+            installationStoreProvider.overrideWithValue(store),
+            mobileHttpClientProvider.overrideWithValue(client),
+            installationsProvider.overrideWith(
+              () => _SeededInstallations(
+                const InstallationsState(
+                  installations: [testInstallation],
+                  activeId: 'inst-synthetic-1',
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+
+      await tester.tap(find.text('Open switcher'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Authored board'), findsOneWidget);
+      expect(find.text('Package board'), findsAtLeastNWidgets(1));
+      Icon pinIcon(String key) =>
+          tester.widget<IconButton>(find.byKey(ValueKey<String>(key))).icon
+              as Icon;
+      expect(
+        pinIcon('dashboard_pin_home_package_shared-1').icon,
+        Icons.home_rounded,
+      );
+      expect(
+        pinIcon('dashboard_pin_home_authored_shared-1').icon,
+        Icons.home_outlined,
+      );
     });
   });
 
@@ -1256,6 +1407,106 @@ void main() {
         expect(find.byType(UnackAlertBar), findsNothing);
       },
     );
+
+    testWidgets('Devices tab offers Undo after acknowledging from the bar', (
+      tester,
+    ) async {
+      final critical = _syntheticAlert(
+        id: 'crit-undo-1',
+        deviceUid: 'dev-undo-1',
+        triggeredAt: baseNow.subtract(const Duration(minutes: 5)),
+      );
+
+      await tester.pumpWidget(
+        _wrapApp(
+          AppShell(
+            initialTab: ShellTab.devices,
+            homeBuilder: (_) => const Text('Home Body'),
+            alertsBuilder: (_) => const Text('Alerts Body'),
+            devicesBuilder: (_) => const Text('Devices Body'),
+            exploreBuilder: (_) => const Text('Explore Body'),
+          ),
+          overrides: [
+            clockProvider.overrideWithValue(_FixedClock(baseNow)),
+            alertsControllerProvider.overrideWith(
+              () => _SeededAlertsController(AlertsState(alerts: [critical])),
+            ),
+          ],
+        ),
+      );
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(AppShell)),
+      );
+
+      await tester.tap(
+        find.descendant(
+          of: find.byType(UnackAlertBar),
+          matching: find.text('Acknowledge'),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('Alert acknowledged'), findsOneWidget);
+      final staged = container.read(alertsControllerProvider);
+      expect(staged.findById('crit-undo-1')?.status, AlertStatus.acknowledged);
+
+      await tester.tap(find.text('Undo'));
+      await tester.pump();
+      final after = container.read(alertsControllerProvider);
+      expect(after.pendingBatchAck, isNull);
+      expect(after.findById('crit-undo-1')?.status, AlertStatus.pending);
+      expect(find.text('Alert acknowledged'), findsNothing);
+    });
+
+    testWidgets('Devices tab shows the missing-route banner and notices', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        _wrapApp(
+          AppShell(
+            initialTab: ShellTab.devices,
+            homeBuilder: (_) => const Text('Home Body'),
+            alertsBuilder: (_) => const Text('Alerts Body'),
+            devicesBuilder: (_) => const Text('Devices Body'),
+            exploreBuilder: (_) => const Text('Explore Body'),
+          ),
+          overrides: [
+            clockProvider.overrideWithValue(_FixedClock(baseNow)),
+            alertsControllerProvider.overrideWith(
+              () => _SeededAlertsController(
+                const AlertsState(
+                  serverName: 'Lab Server',
+                  routeMissingBannerVisible: true,
+                  notice: '1 of 2 acknowledged. 1 could not be updated.',
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+
+      expect(
+        find.text(ShiftAlert404Banner.messageFor('Lab Server')),
+        findsOneWidget,
+      );
+      expect(
+        find.text('1 of 2 acknowledged. 1 could not be updated.'),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byTooltip('Dismiss notice'));
+      await tester.pump();
+      expect(
+        find.text('1 of 2 acknowledged. 1 could not be updated.'),
+        findsNothing,
+      );
+
+      await tester.tap(find.text('Alerts'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text(ShiftAlert404Banner.messageFor('Lab Server')),
+        findsNothing,
+      );
+    });
   });
 
   group('AlertsScreen & AlertsController', () {
@@ -1628,6 +1879,108 @@ void main() {
       expect(after.findById('a-1')?.status, AlertStatus.acknowledged);
       expect(after.findById('a-2')?.status, AlertStatus.pending);
     });
+
+    testWidgets('a refresh during the undo window keeps staged acks', (
+      tester,
+    ) async {
+      final client = _FakeHttpClient((request) {
+        return _jsonResponse(200, {
+          'results': [
+            for (final id in ['a-1', 'a-2'])
+              {
+                'id': id,
+                'title': 'Link down on core-sw-1',
+                'severity': 'critical',
+                'status': 'pending',
+                'triggered_at': baseNow.toIso8601String(),
+              },
+          ],
+          'pagination': {},
+        });
+      });
+      final container = await ackContainer(client);
+      addTearDown(container.dispose);
+      final notifier = container.read(alertsControllerProvider.notifier);
+
+      notifier.stageBatchAck(['a-1']);
+      await notifier.refresh();
+
+      final during = container.read(alertsControllerProvider);
+      expect(client.requests, isNotEmpty);
+      expect(during.pendingBatchAck?.alertIds, <String>['a-1']);
+      expect(during.findById('a-1')?.status, AlertStatus.acknowledged);
+      expect(during.findById('a-2')?.status, AlertStatus.pending);
+
+      notifier.undoBatchAck();
+      expect(
+        container.read(alertsControllerProvider).findById('a-1')?.status,
+        AlertStatus.pending,
+      );
+    });
+
+    test('each batch request reads the current access token', () async {
+      final store = await _seedStore(testInstallation);
+      final client = _AsyncHttpClient((request) async {
+        final segments = request.uri.pathSegments;
+        final id = segments[segments.length - 2];
+        if (id == 'a-1') {
+          await store.saveTokens(
+            testInstallation.id,
+            const StoredTokens(accessToken: 'tok-rotated'),
+          );
+        }
+        return _jsonResponse(200, {
+          'applied': true,
+          'alert': {
+            'id': id,
+            'title': 'Link down on core-sw-1',
+            'severity': 'critical',
+            'status': 'acknowledged',
+            'triggered_at': baseNow.toIso8601String(),
+          },
+        });
+      });
+      final container = ProviderContainer(
+        overrides: [
+          clockProvider.overrideWithValue(_FixedClock(baseNow)),
+          installationStoreProvider.overrideWithValue(store),
+          mobileHttpClientProvider.overrideWithValue(client),
+          installationsProvider.overrideWith(
+            () => _SeededInstallations(
+              const InstallationsState(
+                installations: [testInstallation],
+                activeId: 'inst-synthetic-1',
+              ),
+            ),
+          ),
+          alertsControllerProvider.overrideWith(
+            () => _SeededAlertsController(
+              AlertsState(
+                alerts: [
+                  _syntheticAlert(id: 'a-1', triggeredAt: baseNow),
+                  _syntheticAlert(id: 'a-2', triggeredAt: baseNow),
+                ],
+              ),
+            ),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      await container.read(installationsProvider.future);
+
+      final outcome = await container
+          .read(alertsControllerProvider.notifier)
+          .performBatchAction(
+            alertIds: const ['a-1', 'a-2'],
+            action: AlertActionType.acknowledge,
+          );
+
+      expect(outcome?.applied.keys, unorderedEquals(<String>['a-1', 'a-2']));
+      expect(
+        [for (final r in client.requests) r.headers['authorization']],
+        <String>['Bearer tok-synthetic', 'Bearer tok-rotated'],
+      );
+    });
   });
 
   group('AlertDetailScreen', () {
@@ -1691,17 +2044,142 @@ void main() {
       expect(find.text('Acknowledge'), findsNothing);
     });
 
-    testWidgets('a double tap on Acknowledge sends one request', (
+    testWidgets('a second tap while acknowledging sends no second request', (
       tester,
     ) async {
-      final client = await pumpDetailAgainst(tester, deletedHandler);
-      await tester.tap(find.text('Acknowledge'));
-      await tester.tap(find.text('Acknowledge'), warnIfMissed: false);
+      final store = await _seedStore(testInstallation);
+      final gate = Completer<MobileHttpResponse>();
+      final client = _AsyncHttpClient((request) {
+        if (request.uri.path.endsWith('/acknowledge')) return gate.future;
+        return Future.value(deletedHandler(request));
+      });
+      await tester.pumpWidget(
+        _wrapApp(
+          AlertDetailScreen(
+            alertId: 'd-tap-1',
+            initialAlert: _syntheticAlert(id: 'd-tap-1', triggeredAt: baseNow),
+            devicePresenceOverride: DevicePresence.online,
+          ),
+          overrides: [
+            clockProvider.overrideWithValue(_FixedClock(baseNow)),
+            installationStoreProvider.overrideWithValue(store),
+            mobileHttpClientProvider.overrideWithValue(client),
+            installationsProvider.overrideWith(
+              () => _SeededInstallations(
+                const InstallationsState(
+                  installations: [testInstallation],
+                  activeId: 'inst-synthetic-1',
+                ),
+              ),
+            ),
+            alertsControllerProvider.overrideWith(
+              () => _SeededAlertsController(const AlertsState()),
+            ),
+          ],
+        ),
+      );
       await tester.pumpAndSettle();
 
+      int ackRequests() => client.requests
+          .where((r) => r.uri.path.endsWith('/acknowledge'))
+          .length;
+
+      await tester.tap(find.text('Acknowledge'));
+      for (var i = 0; i < 10 && ackRequests() == 0; i++) {
+        await tester.pump();
+      }
+      expect(ackRequests(), 1);
+      expect(gate.isCompleted, isFalse);
+
+      await tester.tap(find.text('Acknowledge'), warnIfMissed: false);
+      await tester.pump();
+      expect(ackRequests(), 1);
+
+      gate.complete(
+        _jsonResponse(404, {
+          'error': 'alert_not_found',
+          'message': 'Alert not found',
+        }),
+      );
+      await tester.pumpAndSettle();
+      expect(ackRequests(), 1);
+    });
+
+    testWidgets('loads device presence when none was passed in', (
+      tester,
+    ) async {
+      final store = await _seedStore(testInstallation);
+      final client = _FakeHttpClient((request) {
+        if (request.uri.path.contains('/api/query') &&
+            _requestSrqlQuery(request).contains('dev-lazy-1')) {
+          return _jsonResponse(200, {
+            'results': [
+              {
+                'uid': 'dev-lazy-1',
+                'hostname': 'host01.example.com',
+                'ip': '192.0.2.10',
+                'availability_state': 'unavailable',
+                'availability_changed_at': baseNow
+                    .subtract(const Duration(hours: 2))
+                    .toIso8601String(),
+              },
+            ],
+            'pagination': {},
+          });
+        }
+        return _jsonResponse(200, {'results': [], 'pagination': {}});
+      });
+      await tester.pumpWidget(
+        _wrapApp(
+          AlertDetailScreen(
+            alertId: 'd-lazy-1',
+            initialAlert: _syntheticAlert(
+              id: 'd-lazy-1',
+              deviceUid: 'dev-lazy-1',
+              triggeredAt: baseNow.subtract(const Duration(minutes: 10)),
+            ),
+          ),
+          overrides: [
+            clockProvider.overrideWithValue(_FixedClock(baseNow)),
+            installationStoreProvider.overrideWithValue(store),
+            mobileHttpClientProvider.overrideWithValue(client),
+            installationsProvider.overrideWith(
+              () => _SeededInstallations(
+                const InstallationsState(
+                  installations: [testInstallation],
+                  activeId: 'inst-synthetic-1',
+                ),
+              ),
+            ),
+            alertsControllerProvider.overrideWith(
+              () => _SeededAlertsController(const AlertsState()),
+            ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(AlertDetailScreen)),
+      );
       expect(
-        client.requests.where((r) => r.uri.path.endsWith('/acknowledge')),
-        hasLength(1),
+        container
+            .read(alertsControllerProvider)
+            .devicePresenceFor('dev-lazy-1'),
+        DevicePresence.offline,
+      );
+
+      await tester.tap(
+        find.byKey(const ValueKey<String>('alert_detail_more_button')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey<String>('alert_detail_resolve_button')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey<String>('resolve_offline_device_dialog')),
+        findsOneWidget,
       );
     });
 

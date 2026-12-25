@@ -3,11 +3,30 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/network/api_auth.dart';
+import '../../core/network/http_transport.dart';
 import '../../theme/shift_theme.dart';
 import '../../widgets/shift_chrome.dart';
 import '../../widgets/shift_rows.dart';
 import '../../widgets/shift_states.dart';
 import 'fieldsurvey_channel.dart';
+
+/// Maps a failure while resolving or using the bearer token to a result.
+FieldSurveyActionResult fieldSurveyErrorResult(Object error) {
+  if (error is MobileHttpException &&
+      error.kind == MobileHttpErrorKind.httpStatus &&
+      error.statusCode == 401) {
+    return const FieldSurveyActionResult(
+      ok: false,
+      message: 'Your session has ended. Sign in again.',
+    );
+  }
+  return FieldSurveyActionResult(
+    ok: false,
+    message: error is MobileHttpException
+        ? error.userMessage
+        : 'Something went wrong. Try again.',
+  );
+}
 
 /// Shift UI screen for FieldSurvey LiDAR readiness, local surveys, capture
 /// launcher, and upload status. Resolves the active app bearer token per action
@@ -61,11 +80,8 @@ class _FieldSurveyScreenState extends State<FieldSurveyScreen> {
   ) async {
     try {
       return await widget.auth.run(action);
-    } catch (_) {
-      return const FieldSurveyActionResult(
-        ok: false,
-        message: 'Your session has ended. Sign in again.',
-      );
+    } on Object catch (error) {
+      return fieldSurveyErrorResult(error);
     }
   }
 

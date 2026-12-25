@@ -623,6 +623,171 @@ void main() {
       expect(panelBody['time'], 'last_24h');
     });
 
+    testWidgets('one failing map layer request keeps the other layers', (
+      tester,
+    ) async {
+      final arrowBytes = File(
+        '${contractsDir.path}/layer_sites.arrow',
+      ).readAsBytesSync();
+      final fake = _FakeHttpClient((req) async {
+        final path = req.uri.path;
+        if (path == '/api/mobile/v1/dashboards/authored/d-map') {
+          return _jsonResponse({
+            'id': 'd-map',
+            'title': 'Site map',
+            'favorite': false,
+            'template': false,
+            'variables': [],
+            'panels': [
+              {
+                'id': 'p-map',
+                'title': 'Sites',
+                'type': 'map',
+                'layout': {'x': 0, 'y': 0, 'w': 12, 'h': 6},
+                'refresh_seconds': 0,
+              },
+            ],
+          });
+        }
+        if (path.endsWith('/panels/p-map/data')) {
+          return _jsonResponse({
+            'panel_id': 'p-map',
+            'type': 'map',
+            'data': {
+              'kind': 'map',
+              'layers': [
+                {
+                  'id': 'sites',
+                  'type': 'scatterplot',
+                  'position': ['longitude', 'latitude'],
+                },
+                {
+                  'id': 'links',
+                  'type': 'scatterplot',
+                  'position': ['longitude', 'latitude'],
+                },
+              ],
+            },
+            'error': null,
+          });
+        }
+        if (path.endsWith('/layers/sites/data')) {
+          return MobileHttpResponse(
+            statusCode: 200,
+            headers: const {
+              'content-type': 'application/vnd.apache.arrow.file',
+            },
+            bodyBytes: arrowBytes,
+          );
+        }
+        return _jsonResponse({}, statusCode: 500);
+      });
+
+      await tester.pumpWidget(
+        _wrap(
+          Scaffold(
+            body: ListView(
+              children: <Widget>[
+                DashboardPanelsInline(
+                  api: ServiceRadarApi(httpClient: fake),
+                  baseUri: testBaseUri,
+                  auth: const StaticApiAuth(testToken),
+                  dashboardId: 'd-map',
+                  dashboardType: 'authored',
+                  headlessMap: true,
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        fake.requests.any((r) => r.uri.path.endsWith('/layers/links/data')),
+        isTrue,
+      );
+      expect(find.text('Could not load this panel right now.'), findsNothing);
+      expect(
+        find.textContaining(RegExp(r'layers · [1-9]\d* features$')),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('pinned dashboard panels reload when the dashboard changes', (
+      tester,
+    ) async {
+      final fake = _FakeHttpClient((req) async {
+        final match = RegExp(
+          r'^/api/mobile/v1/dashboards/authored/(d-first|d-second)$',
+        ).firstMatch(req.uri.path);
+        if (match != null) {
+          return _jsonResponse({
+            'id': match.group(1),
+            'title': 'Board ${match.group(1)}',
+            'favorite': false,
+            'template': false,
+            'variables': [],
+            'panels': [
+              {
+                'id': 'p-${match.group(1)}',
+                'title': 'Count',
+                'type': 'stat',
+                'layout': {'x': 0, 'y': 0, 'w': 6, 'h': 4},
+                'refresh_seconds': 0,
+              },
+            ],
+          });
+        }
+        final text = req.uri.path.endsWith('/panels/p-d-first/data')
+            ? '11'
+            : req.uri.path.endsWith('/panels/p-d-second/data')
+            ? '22'
+            : null;
+        if (text == null) return _jsonResponse({}, statusCode: 404);
+        return _jsonResponse({
+          'panel_id': 'p',
+          'type': 'stat',
+          'data': {'kind': 'value', 'text': text, 'label': 'Count'},
+          'error': null,
+        });
+      });
+      final api = ServiceRadarApi(httpClient: fake);
+      var dashboardId = 'd-first';
+
+      await tester.pumpWidget(
+        _wrap(
+          StatefulBuilder(
+            builder: (context, setState) => Scaffold(
+              body: ListView(
+                children: <Widget>[
+                  TextButton(
+                    onPressed: () => setState(() => dashboardId = 'd-second'),
+                    child: const Text('Switch'),
+                  ),
+                  DashboardPanelsInline(
+                    api: api,
+                    baseUri: testBaseUri,
+                    auth: const StaticApiAuth(testToken),
+                    dashboardId: dashboardId,
+                    dashboardType: 'authored',
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('11'), findsOneWidget);
+
+      await tester.tap(find.text('Switch'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('22'), findsOneWidget);
+      expect(find.text('11'), findsNothing);
+    });
+
     testWidgets('pinned dashboard shows a retryable error when it fails', (
       tester,
     ) async {
@@ -830,6 +995,40 @@ void main() {
         (acceptedCustom as RemoteMapBasemap).url,
         'https://tiles.example.com/shift-light.json',
       );
+    });
+
+    test('plain http basemap URLs fall back to the offline style', () {
+      final selection = MapLayerPlan.resolveBasemap(
+        adminBasemap: const {
+          'light_url': 'http://tiles.example.com/shift-light.json',
+        },
+        brightness: Brightness.light,
+      );
+      expect(selection, isA<OfflineMapBasemap>());
+    });
+
+    test('panel numbers beyond the int range are not clamped', () {
+      expect(formatPanelNumber(42.0), '42');
+      expect(formatPanelNumber(3.14159), '3.14');
+      expect(formatPanelNumber(1e18), '1000000000000000000');
+      expect(formatPanelNumber(1e25), '1e+25');
+      expect(formatPanelNumber(-1e25), '-1e+25');
+    });
+
+    test('chart range stays finite when values span the double range', () {
+      final range = paddedChartRange(-1.5e308, 1.5e308);
+      expect(range.minY.isFinite, isTrue);
+      expect(range.maxY.isFinite, isTrue);
+      expect((range.maxY - range.minY).isFinite, isTrue);
+      expect(range.minY, lessThan(range.maxY));
+
+      final flat = paddedChartRange(5, 5);
+      expect(flat.minY, lessThan(5));
+      expect(flat.maxY, greaterThan(5));
+
+      final normal = paddedChartRange(0, 100);
+      expect(normal.minY, -10);
+      expect(normal.maxY, 110);
     });
 
     test(
