@@ -437,12 +437,11 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
   end
 
   # An address-fallback name (AttributeStrength tier 1: the write had no
-  # hostname) or an unrecorded blank/IP-literal name follows the kept row state
-  # after the upsert's address guard runs, skipping tombstoned rows and
-  # pre-provenance real names: a non-IP `hostname` is promoted into `name` at
-  # strength 2; otherwise a kept primary of at least ULA rank (30) names the
-  # device, and a link-local or absent primary clears `name` and its provenance
-  # so a link-local never names a device.
+  # hostname) or an unrecorded blank/IP-literal name follows the kept primary
+  # address after the upsert's address guard runs, skipping tombstoned rows and
+  # pre-provenance real names: a kept primary of at least ULA rank (30) names
+  # the device, and a link-local or absent primary clears `name` and its
+  # provenance so a link-local never names a device.
   defp follow_kept_address_names([]), do: :ok
 
   defp follow_kept_address_names(records) do
@@ -453,35 +452,14 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
       WITH candidates AS (
         SELECT d.uid,
                CASE
-                 WHEN NULLIF(btrim(d.hostname), '') IS NOT NULL
-                      AND NOT pg_input_is_valid(
-                        split_part(split_part(btrim(d.hostname), '%', 1), '/', 1),
-                        'inet'
-                      )
-                   THEN btrim(d.hostname)
                  WHEN COALESCE(platform.sr_address_rank(d.ip), 0) >= 30
                    THEN d.ip
                  ELSE NULL
                END AS target_name,
                CASE
-                 WHEN NULLIF(btrim(d.hostname), '') IS NOT NULL
-                      AND NOT pg_input_is_valid(
-                        split_part(split_part(btrim(d.hostname), '%', 1), '/', 1),
-                        'inet'
-                      )
-                   THEN jsonb_set(
-                          COALESCE(d.attribute_provenance, '{}'::jsonb),
-                          '{name}',
-                          jsonb_build_object(
-                            'source',
-                            COALESCE(NULLIF(d.attribute_provenance -> 'name' ->> 'source', ''), 'observed'),
-                            'strength',
-                            2
-                          )
-                        )
                  WHEN COALESCE(platform.sr_address_rank(d.ip), 0) < 30
                    THEN COALESCE(d.attribute_provenance, '{}'::jsonb) - 'name'
-                 ELSE COALESCE(d.attribute_provenance, '{}'::jsonb)
+                 ELSE d.attribute_provenance
                END AS target_provenance
         FROM platform.ocsf_devices AS d
         WHERE d.uid = ANY($1::text[])

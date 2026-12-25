@@ -101,8 +101,8 @@ defmodule ServiceRadar.Inventory.DeviceHostnameRdnsEligibleUidsDbTest do
         spec.ip,
         spec.hostname,
         spec.name,
-        Jason.encode!(spec.attribute_provenance),
-        Jason.encode!(spec.metadata),
+        spec.attribute_provenance,
+        spec.metadata,
         partition,
         ~N[2026-08-13 12:00:00]
       ]

@@ -224,6 +224,14 @@ defmodule ServiceRadar.NetworkDiscovery.MapperJobRunNowTest do
       t0 = DateTime.shift(t1, second: -10)
       t3 = DateTime.shift(t2, second: 10)
 
+      Agent
+      |> Ash.Changeset.for_create(
+        :register,
+        %{uid: "agent-a-#{unique}", metadata: %{"partition_id" => "site-a-#{unique}"}},
+        actor: actor
+      )
+      |> Ash.create!()
+
       job =
         MapperJob
         |> Ash.create!(

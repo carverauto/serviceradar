@@ -2000,8 +2000,14 @@ defmodule ServiceRadar.Inventory.SyncIngestorVendorTypeTest do
       assert rdns_looked_up_at_meta(observed_device) == DateTime.to_iso8601(now)
     end
 
-    test "follow_kept_address_names repairs split/untagged IP names and leaves tombstones and real names",
+    test "follow_kept_address_names tracks kept IP without promoting hostname and leaves tombstones and real names",
          %{actor: actor} do
+      uniq = System.unique_integer([:positive, :monotonic])
+      old_v6_tagged = "2001:db8:2::#{Integer.to_string(rem(uniq, 60_000) + 1, 16)}"
+      old_v6_untagged = "2001:db8:2::#{Integer.to_string(rem(uniq + 1, 60_000) + 1, 16)}"
+      new_v4_tagged = unique_ip()
+      new_v4_untagged = unique_ip()
+
       split_tagged = new_device!(actor)
       split_untagged = new_device!(actor)
       deleted_split = new_device!(actor)
@@ -2010,20 +2016,21 @@ defmodule ServiceRadar.Inventory.SyncIngestorVendorTypeTest do
       Repo.query!(
         """
         UPDATE platform.ocsf_devices
-        SET name = ip, hostname = 'split-tagged.example.com',
+        SET ip = $2, name = $2, hostname = 'split-tagged.example.com',
             attribute_provenance = '{"name":{"source":"sweep","strength":1}}'::jsonb
         WHERE uid = $1
         """,
-        [split_tagged.uid]
+        [split_tagged.uid, old_v6_tagged]
       )
 
       Repo.query!(
         """
         UPDATE platform.ocsf_devices
-        SET name = ip, hostname = 'split-untagged.example.com', attribute_provenance = '{}'::jsonb
+        SET ip = $2, name = $2, hostname = 'split-untagged.example.com',
+            attribute_provenance = '{}'::jsonb
         WHERE uid = $1
         """,
-        [split_untagged.uid]
+        [split_untagged.uid, old_v6_untagged]
       )
 
       deleted_ip = deleted_split.ip
@@ -2031,7 +2038,7 @@ defmodule ServiceRadar.Inventory.SyncIngestorVendorTypeTest do
       Repo.query!(
         """
         UPDATE platform.ocsf_devices
-        SET name = ip, hostname = 'deleted-split.example.com',
+        SET name = '192.0.2.99', hostname = 'deleted-split.example.com',
             attribute_provenance = '{}'::jsonb,
             deleted_at = now(), deleted_reason = 'merged', deleted_by = 'test'
         WHERE uid = $1
@@ -2049,8 +2056,8 @@ defmodule ServiceRadar.Inventory.SyncIngestorVendorTypeTest do
       )
 
       ingest!(actor, [
-        census_update(split_tagged),
-        census_update(split_untagged),
+        census_update(%{split_tagged | ip: new_v4_tagged}),
+        census_update(%{split_untagged | ip: new_v4_untagged}),
         census_update(pre_provenance_named)
       ])
 
@@ -2070,19 +2077,19 @@ defmodule ServiceRadar.Inventory.SyncIngestorVendorTypeTest do
 
       assert {:ok, _} = DeviceWrites.bulk_upsert_devices(deleted_records)
 
-      assert %{name: "split-tagged.example.com", hostname: "split-tagged.example.com"} =
+      assert %{ip: ^new_v4_tagged, name: ^new_v4_tagged, hostname: "split-tagged.example.com"} =
                stored(split_tagged)
 
-      assert name_provenance(split_tagged) == %{"source" => "sweep", "strength" => 2}
+      assert name_provenance(split_tagged) == %{"source" => "sweep", "strength" => 1}
 
-      ingest!(actor, [source_update(split_tagged, "sweep")])
-      assert %{name: "split-tagged.example.com"} = stored(split_tagged)
+      assert %{
+               ip: ^new_v4_untagged,
+               name: ^new_v4_untagged,
+               hostname: "split-untagged.example.com"
+             } = stored(split_untagged)
 
-      assert %{name: "split-untagged.example.com", hostname: "split-untagged.example.com"} =
-               stored(split_untagged)
-
-      assert name_provenance(split_untagged) == %{"source" => "observed", "strength" => 2}
-      assert %{name: ^deleted_ip, hostname: "deleted-split.example.com"} = stored(deleted_split)
+      assert name_provenance(split_untagged) == nil
+      assert %{name: "192.0.2.99", hostname: "deleted-split.example.com"} = stored(deleted_split)
       assert %{name: "Custom Core", hostname: nil} = stored(pre_provenance_named)
     end
 
@@ -2108,7 +2115,8 @@ defmodule ServiceRadar.Inventory.SyncIngestorVendorTypeTest do
       Repo.query!(
         """
         UPDATE platform.ocsf_devices
-        SET ip = $2, name = '192.0.2.91', hostname = NULL, attribute_provenance = '{}'::jsonb
+        SET ip = $2, name = '192.0.2.91', hostname = NULL,
+            attribute_provenance = '{"name":{"source":"sweep","strength":1}}'::jsonb
         WHERE uid = $1
         """,
         [link_local_device.uid, link_local]
@@ -2167,8 +2175,7 @@ defmodule ServiceRadar.Inventory.SyncIngestorVendorTypeTest do
       Repo.query!(
         """
         UPDATE platform.ocsf_devices
-        SET name = '2001:db8::99/64', hostname = 'cidr-edge.example.com',
-            attribute_provenance = '{}'::jsonb
+        SET name = '2001:db8::99/64', hostname = NULL, attribute_provenance = '{}'::jsonb
         WHERE uid = $1
         """,
         [cidr_name_device.uid]
@@ -2190,11 +2197,8 @@ defmodule ServiceRadar.Inventory.SyncIngestorVendorTypeTest do
       ])
 
       assert %{ip: ^zone_name_v4, name: ^zone_name_v4} = stored(zone_name_device)
-
-      assert %{name: "cidr-edge.example.com", hostname: "cidr-edge.example.com"} =
-               stored(cidr_name_device)
-
-      assert name_provenance(cidr_name_device) == %{"source" => "observed", "strength" => 2}
+      assert %{ip: ^cidr_name_v4, name: ^cidr_name_v4, hostname: nil} = stored(cidr_name_device)
+      assert name_provenance(cidr_name_device) == nil
       assert %{ip: ^zone_ip, name: nil} = stored(zone_ip_device)
       assert name_provenance(zone_ip_device) == nil
     end

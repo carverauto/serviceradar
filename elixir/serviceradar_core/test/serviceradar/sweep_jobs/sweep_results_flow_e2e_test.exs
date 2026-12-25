@@ -3049,6 +3049,15 @@ defmodule ServiceRadar.SweepJobs.SweepResultsFlowE2ETest do
     device_one = create_device.(ip_one, "one")
     device_two = create_device.(ip_two, "two")
 
+    # Register the remote site agent so MapperJob :create's agent assignment validation passes.
+    Agent
+    |> Ash.Changeset.for_create(
+      :register,
+      %{uid: remote_agent, metadata: %{"partition_id" => partition}},
+      actor: actor
+    )
+    |> Ash.create!()
+
     # A job pinned to a remote site agent must never be selected for sweep_agent.
     {:ok, _remote_job} =
       MapperJob
