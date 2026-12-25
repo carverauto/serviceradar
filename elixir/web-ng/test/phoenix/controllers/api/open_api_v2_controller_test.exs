@@ -1,11 +1,13 @@
 defmodule ServiceRadarWebNGWeb.Api.OpenApiV2ControllerTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   import Plug.Test
 
   alias Mix.Tasks.Serviceradar.Openapi.Dump
+  alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNGWeb.Api.OpenApiV2Controller
   alias ServiceRadarWebNGWeb.AshJsonApiRouter
+  alias ServiceRadarWebNGWeb.Auth.ConfigCache
 
   @moduletag :db_free
 
@@ -181,6 +183,127 @@ defmodule ServiceRadarWebNGWeb.Api.OpenApiV2ControllerTest do
           "CatalogGitOpsPullRequest"
         ] do
       assert is_map(schemas[schema_name]), "expected schema #{schema_name} in components.schemas"
+    end
+  end
+
+  describe "interactive docs UIs served through the router" do
+    setup do
+      {:ok, _apps} = Application.ensure_all_started(:phoenix_pubsub)
+      previous_loader = Application.get_env(:serviceradar_web_ng, :auth_settings_loader)
+
+      Application.put_env(:serviceradar_web_ng, :auth_settings_loader, fn ->
+        {:error, :not_configured}
+      end)
+
+      on_exit(fn ->
+        if previous_loader do
+          Application.put_env(:serviceradar_web_ng, :auth_settings_loader, previous_loader)
+        else
+          Application.delete_env(:serviceradar_web_ng, :auth_settings_loader)
+        end
+      end)
+
+      case Process.whereis(ServiceRadar.PubSub) do
+        nil -> start_supervised!({Phoenix.PubSub, name: ServiceRadar.PubSub})
+        _pid -> :ok
+      end
+
+      case Process.whereis(ConfigCache) do
+        nil -> start_supervised!(ConfigCache)
+        _pid -> :ok
+      end
+
+      :ok
+    end
+
+    test "SwaggerUI inline scripts carry the per-request nonce from the emitted CSP and nonces rotate" do
+      first = get_docs_ui("/api/v2/swaggerui")
+      second = get_docs_ui("/api/v2/swaggerui")
+
+      assert first.status == 200
+      assert second.status == 200
+
+      script_src = script_src_sources(first)
+      refute "'unsafe-inline'" in script_src
+
+      nonce = header_nonce!(script_src)
+      assert nonce != header_nonce!(script_src_sources(second))
+
+      inline = inline_script_attrs(first.resp_body)
+      assert inline != []
+
+      for attrs <- inline do
+        assert attrs =~ ~s(nonce="#{nonce}"), "inline <script#{attrs}> lacks the CSP nonce"
+      end
+
+      assert_external_scripts_allowed(first.resp_body, script_src)
+    end
+
+    test "ReDoc renders no inline scripts and loads only script hosts the emitted CSP allows" do
+      conn = get_docs_ui("/api/v2/redoc")
+
+      assert conn.status == 200
+      assert inline_script_attrs(conn.resp_body) == []
+      assert_external_scripts_allowed(conn.resp_body, script_src_sources(conn))
+    end
+  end
+
+  defp get_docs_ui(path) do
+    scope =
+      Scope.for_user(
+        %{
+          id: "00000000-0000-4000-8000-000000000001",
+          email: "viewer@example.com",
+          role: :viewer,
+          role_profile_id: nil
+        },
+        permissions: MapSet.new()
+      )
+
+    Phoenix.ConnTest.build_conn()
+    |> Plug.Conn.assign(:current_scope, scope)
+    |> Plug.Conn.put_req_header("accept", "text/html")
+    |> Phoenix.ConnTest.dispatch(ServiceRadarWebNGWeb.Endpoint, :get, path)
+  end
+
+  defp script_src_sources(conn) do
+    [csp] =
+      Plug.Conn.get_resp_header(conn, "content-security-policy") ++
+        Plug.Conn.get_resp_header(conn, "content-security-policy-report-only")
+
+    ["script-src" | sources] =
+      csp
+      |> String.split(";")
+      |> Enum.map(&String.split(String.trim(&1)))
+      |> Enum.find(&match?(["script-src" | _], &1))
+
+    sources
+  end
+
+  defp header_nonce!(sources) do
+    assert [nonce] =
+             for(source <- sources, [_, n] <- [Regex.run(~r/^'nonce-(.+)'$/, source)], do: n)
+
+    nonce
+  end
+
+  defp inline_script_attrs(html) do
+    ~r/<script\b([^>]*)>/i
+    |> Regex.scan(html, capture: :all_but_first)
+    |> Enum.map(&hd/1)
+    |> Enum.reject(&Regex.match?(~r/\bsrc=/i, &1))
+  end
+
+  defp assert_external_scripts_allowed(html, sources) do
+    for [src] <- Regex.scan(~r/<script\b[^>]*\bsrc="([^"]+)"/i, html, capture: :all_but_first) do
+      uri = URI.parse(src)
+
+      allowed? =
+        if uri.host,
+          do: "#{uri.scheme}://#{uri.host}" in sources or "#{uri.scheme}:" in sources,
+          else: "'self'" in sources
+
+      assert allowed?, "script src #{src} is not permitted by script-src #{Enum.join(sources, " ")}"
     end
   end
 end

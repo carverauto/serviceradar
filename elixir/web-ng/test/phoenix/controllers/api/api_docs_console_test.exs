@@ -60,10 +60,13 @@ defmodule ServiceRadarWebNGWeb.Api.ApiDocsConsoleTest do
   end
 
   describe "SwaggerUI console authenticates via the user's session" do
-    test "the rendered console sends same-origin credentials and the CSRF token", %{conn: conn} do
+    test "the rendered console sends same-origin credentials, CSRF token, and a matching CSP script nonce",
+         %{conn: conn} do
+      user = AshTestHelpers.viewer_user_fixture()
+
       conn =
         conn
-        |> log_in_user(AshTestHelpers.viewer_user_fixture())
+        |> log_in_user(user)
         |> get(~p"/api/v2/swaggerui")
 
       body = html_response(conn, 200)
@@ -74,7 +77,52 @@ defmodule ServiceRadarWebNGWeb.Api.ApiDocsConsoleTest do
       assert body =~ "x-csrf-token"
       # Console targets the gated spec.
       assert body =~ "/api/v2/open_api"
+
+      nonce = extract_script_csp_nonce!(conn)
+      assert script_src_directive(conn) =~ "'nonce-#{nonce}'"
+      refute script_src_directive(conn) =~ "'unsafe-inline'"
+
+      # Every inline <script> tag must carry the exact per-request nonce so
+      # browsers execute SwaggerUI initialization under CSP.
+      inline_scripts =
+        ~r/<script\b([^>]*)>/i
+        |> Regex.scan(body, capture: :all_but_first)
+        |> Enum.map(&hd/1)
+        |> Enum.reject(&Regex.match?(~r/\bsrc=/i, &1))
+
+      assert inline_scripts != []
+
+      for attrs <- inline_scripts do
+        assert attrs =~ ~s(nonce="#{nonce}"), "inline <script #{attrs}> missing matching CSP nonce"
+      end
+
+      # Nonces must rotate per request.
+      second_conn =
+        Phoenix.ConnTest.build_conn()
+        |> log_in_user(user)
+        |> get(~p"/api/v2/swaggerui")
+
+      assert html_response(second_conn, 200)
+      assert extract_script_csp_nonce!(second_conn) != nonce
     end
+  end
+
+  defp script_src_directive(conn) do
+    [csp] =
+      get_resp_header(conn, "content-security-policy") ++
+        get_resp_header(conn, "content-security-policy-report-only")
+
+    csp
+    |> String.split(";")
+    |> Enum.map(&String.trim/1)
+    |> Enum.find(&String.starts_with?(&1, "script-src "))
+  end
+
+  defp extract_script_csp_nonce!(conn) do
+    script_src = script_src_directive(conn)
+    assert is_binary(script_src)
+    assert [_, nonce] = Regex.run(~r/'nonce-([^']+)'/, script_src)
+    nonce
   end
 
   describe "RBAC is enforced for console (session-authenticated) calls" do
