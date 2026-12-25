@@ -285,6 +285,13 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorker do
   # Process the watermark backlog in bounded windows so each query stays
   # well within the statement timeout even after worker downtime.
   @ingest_chunk_seconds 300
+  # Minimum sub-window when bisecting a StarRocks chunk after a resource-group
+  # memory-limit error (e.g. error 5609 / big_query_mem_limit).
+  @min_warehouse_chunk_seconds 15
+  # Cap each warehouse catch-up run to one hour of backlog so the watermark
+  # advances steadily instead of holding the advisory lock across multi-hour
+  # replays that risk timing out before committing.
+  @max_warehouse_run_span_seconds 3600
   # Re-scan a small overlap before the watermark to absorb writer commit
   # skew (rows whose created_at predates their commit visibility).
   @watermark_overlap_seconds 120
@@ -542,10 +549,21 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorker do
   # bounds the run read, the run fails its coverage check and the watermark
   # holds. The margin allows for a batch flush and a typical load. The
   # coverage check and replay overlap still handle slower commits.
-  defp window_end(watermark, now, :partitioned),
-    do: Enum.max([watermark, DateTime.shift(now, second: -@settle_seconds)], DateTime)
+  defp window_end(watermark, now, :partitioned) do
+    settled = Enum.max([watermark, DateTime.shift(now, second: -@settle_seconds)], DateTime)
+    clamp_warehouse_run_end(watermark, settled)
+  end
 
-  defp window_end(_watermark, now, _layout), do: now
+  defp window_end(watermark, now, _layout) do
+    if warehouse?(), do: clamp_warehouse_run_end(watermark, now), else: now
+  end
+
+  @doc false
+  @spec clamp_warehouse_run_end(DateTime.t(), DateTime.t()) :: DateTime.t()
+  def clamp_warehouse_run_end(watermark, target_end) do
+    max_end = DateTime.shift(watermark, second: @max_warehouse_run_span_seconds)
+    if DateTime.after?(target_end, max_end), do: max_end, else: target_end
+  end
 
   defp warehouse_layout do
     if warehouse?(), do: TraceLayout.current(), else: {:ok, nil}
@@ -649,25 +667,74 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorker do
   # Spans live in the warehouse only when StarRocks is enabled, so their
   # summaries are derived there; see ServiceRadar.Analytics.StarRocks.TraceSummaries.
   defp run_warehouse_upsert(window_start, window_end, layout) do
-    with {:ok, true} <-
-           WarehouseSummaries.any_ingested?(window_start, window_end,
+    upsert_warehouse_window(window_start, window_end, fn chunk_start, chunk_end ->
+      case WarehouseSummaries.any_ingested?(chunk_start, chunk_end,
              timeout: probe_timeout_ms(),
              layout: layout
-           ),
-         {:ok, written} <-
-           WarehouseSummaries.upsert(window_start, window_end, warehouse_retention_days(),
-             timeout: upsert_timeout_ms(),
-             layout: layout
            ) do
-      {:ok, written}
-    else
-      {:ok, false} ->
-        {:ok, 0}
+        {:ok, true} ->
+          WarehouseSummaries.upsert(chunk_start, chunk_end, warehouse_retention_days(),
+            timeout: upsert_timeout_ms(),
+            layout: layout
+          )
+
+        {:ok, false} ->
+          {:ok, 0}
+
+        error ->
+          error
+      end
+    end)
+  end
+
+  @doc false
+  @spec upsert_warehouse_window(
+          DateTime.t(),
+          DateTime.t(),
+          (DateTime.t(), DateTime.t() -> {:ok, non_neg_integer()} | {:error, term()})
+        ) :: {:ok, non_neg_integer()} | {:error, term()}
+  def upsert_warehouse_window(window_start, window_end, upsert_fn)
+      when is_function(upsert_fn, 2) do
+    case upsert_fn.(window_start, window_end) do
+      {:ok, written} ->
+        {:ok, written}
 
       {:error, reason} = error ->
-        Logger.error("Failed to upsert warehouse otel_trace_summaries: #{inspect(reason)}")
-        error
+        span_seconds = DateTime.diff(window_end, window_start, :second)
+
+        if warehouse_memory_limit_error?(reason) and span_seconds > @min_warehouse_chunk_seconds do
+          mid = midpoint(window_start, window_end)
+
+          Logger.warning(
+            "Bisecting warehouse otel_trace_summaries chunk (#{span_seconds}s) after memory limit error: " <>
+              "#{DateTime.to_iso8601(window_start)}..#{DateTime.to_iso8601(window_end)}"
+          )
+
+          with {:ok, left} <- upsert_warehouse_window(window_start, mid, upsert_fn),
+               {:ok, right} <- upsert_warehouse_window(mid, window_end, upsert_fn) do
+            {:ok, left + right}
+          end
+        else
+          Logger.error("Failed to upsert warehouse otel_trace_summaries: #{inspect(reason)}")
+          error
+        end
     end
+  end
+
+  @doc false
+  @spec warehouse_memory_limit_error?(term()) :: boolean()
+  def warehouse_memory_limit_error?({:starrocks_mysql, message}) when is_binary(message) do
+    String.contains?(message, "(5609)") or
+      String.contains?(message, "big_query_mem_limit") or
+      String.contains?(message, "Memory of Group=") or
+      String.contains?(message, "Memory limit exceeded")
+  end
+
+  def warehouse_memory_limit_error?(_reason), do: false
+
+  defp midpoint(window_start, window_end) do
+    half_us = div(DateTime.diff(window_end, window_start, :microsecond), 2)
+    DateTime.add(window_start, half_us, :microsecond)
   end
 
   defp run_cnpg_upsert(window_start, window_end) do
