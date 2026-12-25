@@ -20,7 +20,6 @@ defmodule ServiceRadarWebNGWeb.UserLive.ApiCredentialsTest do
   alias ServiceRadar.Identity.RBAC
   alias ServiceRadar.Identity.RoleProfile
   alias ServiceRadar.Identity.User
-  alias ServiceRadarWebNGWeb.BrowserClick
 
   @moduletag :web_ng_shared_fixture_db
 
@@ -227,22 +226,8 @@ defmodule ServiceRadarWebNGWeb.UserLive.ApiCredentialsTest do
       %{conn: conn, user: user}
     end
 
-    test "copy_client_id pushes the clipboard event the client listens for",
+    test "newly created client modal wires generated client id and secret to synchronous clipboard dispatch",
          %{conn: conn, user: user} do
-      client = create_client!(user, "Copyable Client")
-
-      {:ok, lv, _html} = live(conn, ~p"/settings/api-credentials")
-
-      render_click(lv, "copy_client_id", %{"id" => to_string(client.id)})
-
-      # The client-side hook listens on "phx:clipboard" (see
-      # assets/js/utils/window_events.js); pushing any other event name
-      # silently does nothing, which was the reported bug.
-      assert_push_event(lv, "clipboard", %{text: text})
-      assert text == to_string(client.id)
-    end
-
-    test "the Copy button on a newly created client copies its client id", %{conn: conn, user: user} do
       {:ok, lv, _html} = live(conn, ~p"/settings/api-credentials")
 
       render_click(lv, "open_create_modal")
@@ -253,12 +238,31 @@ defmodule ServiceRadarWebNGWeb.UserLive.ApiCredentialsTest do
 
       {:ok, clients} = OAuthClient.list_by_user(user.id, actor: user)
       client = Enum.find(clients, &(&1.name == "Copy Button Client"))
+      client_id = to_string(client.id)
 
-      lv |> element(~s(#api-client-secret-modal button[phx-click="copy_value"])) |> BrowserClick.click()
+      [rendered_secret] =
+        lv
+        |> element("#api-client-secret-modal input[readonly]:not([value='#{client_id}'])")
+        |> render()
+        |> LazyHTML.from_fragment()
+        |> LazyHTML.attribute("value")
 
-      assert_push_event(lv, "clipboard", %{text: text})
-      assert text == to_string(client.id)
+      assert rendered_secret != ""
+      assert_clipboard_dispatch(lv, "#copy-api-client-id-button", client_id)
+      assert_clipboard_dispatch(lv, "#copy-api-client-secret-button", rendered_secret)
     end
+  end
+
+  defp assert_clipboard_dispatch(lv, selector, expected_text) do
+    [raw_click] =
+      lv
+      |> element(selector)
+      |> render()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.attribute("phx-click")
+
+    assert [["dispatch", %{"event" => "phx:clipboard", "detail" => %{"text" => ^expected_text}}]] =
+             Jason.decode!(raw_click)
   end
 
   defp restrict_user(user, permissions) do

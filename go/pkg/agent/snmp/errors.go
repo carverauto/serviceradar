@@ -71,6 +71,7 @@ var (
 	ErrIncompleteSNMPv3Auth     = errors.New("incomplete SNMPv3 authentication configuration")
 	ErrSNMPConnect              = errors.New("SNMP connect failed")
 	ErrSNMPGet                  = errors.New("SNMP get failed")
+	ErrSNMPClientClosed         = errors.New("SNMP client closed")
 	ErrSNMPWalk                 = errors.New("SNMP walk failed")
 	ErrSNMPWalkRowLimit         = errors.New("SNMP walk stopped at row limit")
 	ErrSNMPWalkTimeout          = errors.New("SNMP walk stopped at timeout")

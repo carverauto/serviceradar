@@ -7,9 +7,9 @@
 //! answers the queries the CNPG builder (`query/bmp_events.rs`) answers, with
 //! the same rows:
 //!
-//! * A BMP query is always a row listing; `stats:` is refused on both backends
-//!   (`reject_stats`). `rollup_stats:` and `other:true` are refused by the
-//!   warehouse dialect but answered as a plain row listing by CNPG, and
+//! * A BMP query is a row listing or a `count()` stats query on both backends.
+//!   `rollup_stats:` is refused on both backends. `other:true` is refused by
+//!   the warehouse dialect but answered as a plain row listing by CNPG, and
 //!   `bucket:` is refused by the warehouse dialect and by CNPG's downsample
 //!   builder.
 //! * Time bounds are the closed `[start, end]` CNPG binds, at microsecond
@@ -23,7 +23,7 @@
 //!   skipped, exactly as the CNPG builder skips them, and with no sort the
 //!   newest rows come first (`time` DESC).
 
-use super::super::bmp_events::refuse_unsupported_clauses;
+use super::super::bmp_events::{parse_stats_spec, refuse_unsupported_clauses};
 use super::super::{PaginationMeta, QueryPlan, TranslateResponse, types::BindParam};
 use super::{pg_order_sql, sql_literal, text_filter_sql};
 use crate::{
@@ -83,7 +83,10 @@ pub(super) fn translate(plan: &QueryPlan, database: &str) -> Result<TranslateRes
         format!(" WHERE {}", predicates.join(" AND "))
     };
 
-    let sql = rows_sql(plan, &from, &where_sql);
+    let sql = match parse_stats_spec(plan)? {
+        Some(spec) => stats_sql(plan, &spec, &from, &where_sql),
+        None => rows_sql(plan, &from, &where_sql),
+    };
 
     Ok(TranslateResponse {
         read_model: None,
@@ -200,6 +203,72 @@ fn parse_uuid(raw: &str) -> Result<uuid::Uuid> {
 /// `bmp_events::apply_ordering`: the recognized terms in the order given, with
 /// no sort defaulting to newest first (`time` DESC). Unknown fields are
 /// skipped, exactly as the CNPG builder skips them.
+fn stats_sql(
+    plan: &QueryPlan,
+    spec: &super::super::stats_common::GroupedCountSpec,
+    from: &str,
+    where_sql: &str,
+) -> String {
+    let mut select_parts = Vec::with_capacity(spec.groups.len() + spec.aggs.len());
+    let mut group_cols = Vec::with_capacity(spec.groups.len());
+    for (key, _) in &spec.groups {
+        let col = quoted(key);
+        select_parts.push(col.clone());
+        group_cols.push(col);
+    }
+    for agg in &spec.aggs {
+        select_parts.push(format!("{} AS {}", agg.sql_expr, quoted(&agg.alias)));
+    }
+    if group_cols.is_empty() {
+        return format!("SELECT {} FROM {from}{where_sql}", select_parts.join(", "));
+    }
+    let mut order_parts = Vec::new();
+    let mut ordered_groups = Vec::new();
+    for clause in &plan.order {
+        let col = if let Some(agg) = spec
+            .aggs
+            .iter()
+            .find(|agg| agg.alias.eq_ignore_ascii_case(&clause.field))
+        {
+            format!("{} {}", quoted(&agg.alias), pg_order_sql(clause.direction))
+        } else if let Some((key, _)) = spec
+            .groups
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(&clause.field))
+        {
+            ordered_groups.push(*key);
+            let dir = match clause.direction {
+                OrderDirection::Asc => "ASC",
+                OrderDirection::Desc => "DESC",
+            };
+            format!("{} {dir} NULLS LAST", quoted(key))
+        } else {
+            continue;
+        };
+        order_parts.push(col);
+    }
+    if order_parts.is_empty() {
+        order_parts.push(format!(
+            "{} {}",
+            quoted(&spec.aggs[0].alias),
+            pg_order_sql(OrderDirection::Desc)
+        ));
+    }
+    for (key, _) in &spec.groups {
+        if !ordered_groups.contains(key) {
+            order_parts.push(format!("{} {}", quoted(key), pg_order_sql(OrderDirection::Asc)));
+        }
+    }
+    format!(
+        "SELECT {} FROM {from}{where_sql} GROUP BY {} ORDER BY {} LIMIT {} OFFSET {}",
+        select_parts.join(", "),
+        group_cols.join(", "),
+        order_parts.join(", "),
+        plan.limit.max(1),
+        plan.offset.max(0)
+    )
+}
+
 fn rows_sql(plan: &QueryPlan, from: &str, where_sql: &str) -> String {
     let mut terms = Vec::new();
     for clause in &plan.order {
@@ -407,27 +476,61 @@ mod tests {
     }
 
     #[test]
-    fn stats_and_bucket_are_refused_on_both_backends() {
+    fn bucket_is_refused_and_stats_compile_on_both_backends() {
+        assert!(matches!(
+            refused("in:bmp_events bucket:5m"),
+            ServiceError::InvalidRequest(_)
+        ));
+        assert!(cnpg("in:bmp_events bucket:5m").is_err());
+
         for query in [
             "in:bmp_events stats:count() as n",
-            "in:bmp_events bucket:5m",
+            "in:bmp_events router_ip:192.0.2.10 stats:\"count() as flaps by router_ip,peer_ip\" time:last_1h",
         ] {
-            assert!(
-                matches!(refused(query), ServiceError::InvalidRequest(_)),
-                "{query}"
-            );
-            assert!(cnpg(query).is_err(), "{query} must be refused by CNPG too");
+            let sr = compile(query);
+            let pg =
+                cnpg(query).unwrap_or_else(|err| panic!("{query} must compile for CNPG: {err}"));
+            assert!(sr.contains("COUNT(*) AS `"), "{query}: {sr}");
+            assert!(pg.contains("COUNT(*)::bigint"), "{query}: {pg}");
+            if query.contains(" by ") {
+                assert!(sr.contains("GROUP BY `router_ip`, `peer_ip`"), "{sr}");
+                assert!(pg.contains("GROUP BY src.router_ip, src.peer_ip"), "{pg}");
+            }
         }
     }
 
     #[test]
-    fn rollup_stats_is_a_warehouse_only_refusal() {
+    fn grouped_stats_honor_sort_on_both_backends() {
+        let query =
+            "in:bmp_events stats:\"count() as flaps by router_ip,peer_ip\" sort:peer_ip:desc";
+        let sr = compile(query);
+        let pg =
+            cnpg(query).unwrap_or_else(|err| panic!("{query} must compile for CNPG: {err}"));
+        assert!(
+            sr.contains("ORDER BY `peer_ip` DESC NULLS LAST, `router_ip` ASC NULLS LAST"),
+            "{sr}"
+        );
+        assert!(
+            pg.contains("ORDER BY src.peer_ip DESC NULLS LAST, src.router_ip ASC NULLS LAST"),
+            "{pg}"
+        );
+        assert!(matches!(
+            refused("in:bmp_events stats:\"count() as peer_ip by peer_ip\""),
+            ServiceError::InvalidRequest(_)
+        ));
+    }
+
+    #[test]
+    fn rollup_stats_is_refused_on_both_backends() {
         let query = "in:bmp_events rollup_stats:severity";
         assert!(
             matches!(refused(query), ServiceError::InvalidRequest(_)),
             "{query} must be refused by the warehouse dialect"
         );
-        cnpg(query).unwrap_or_else(|err| panic!("{query} must list rows on CNPG: {err}"));
+        assert!(
+            matches!(cnpg(query), Err(ServiceError::InvalidRequest(_))),
+            "{query} must be refused by CNPG"
+        );
     }
 
     #[test]
@@ -457,9 +560,7 @@ mod tests {
         );
     }
 
-    /// Both backends accept and refuse the same BMP queries, except that
-    /// `rollup_stats:` is a warehouse-only refusal: CNPG answers it as a plain
-    /// row listing.
+    /// Both backends accept and refuse the same BMP queries.
     #[test]
     fn both_backends_accept_the_same_queries() {
         let mut corpus: Vec<String> = PRODUCT_QUERIES.iter().map(|q| q.to_string()).collect();
@@ -484,6 +585,8 @@ mod tests {
                 "in:bmp_events id:not-a-uuid limit:5",
                 "in:bmp_events unknown_field:x limit:5",
                 "in:bmp_events stats:count() as n",
+                "in:bmp_events stats:\"count() as flaps by router_ip,peer_ip\"",
+                "in:bmp_events stats:\"count() as flaps by peer_addr\"",
                 "in:bmp_events rollup_stats:severity",
                 "in:bmp_events bucket:5m",
                 "in:bmp_events event_type:(route_update,peer_down) limit:5",
@@ -493,20 +596,10 @@ mod tests {
             .map(String::from),
         );
 
-        let warehouse_only_refusals = ["in:bmp_events rollup_stats:severity"];
-
         let mut mismatches = Vec::new();
         for query in &corpus {
             let warehouse = super::super::translate(&plan(query), DB, None);
             let relational = cnpg(query);
-            if warehouse_only_refusals.contains(&query.as_str()) {
-                assert!(
-                    matches!(&warehouse, Err(ServiceError::InvalidRequest(_))),
-                    "{query} must be refused by the warehouse dialect"
-                );
-                assert!(relational.is_ok(), "{query} must list rows on CNPG");
-                continue;
-            }
             if warehouse.is_ok() != relational.is_ok() {
                 mismatches.push(format!(
                     "{query}\n  starrocks: {:?}\n  cnpg: {:?}",

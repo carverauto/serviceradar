@@ -291,6 +291,48 @@ pub(crate) fn is_valid_jsonb_key(key: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
+/// Parses a scalar timestamp filter into either a range (relative keywords like
+/// `last_7d` or bracketed `[start,end]`) or an RFC3339 instant.
+pub(crate) fn parse_timestamp_or_range(
+    raw: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<crate::time::TimeRange> {
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(raw.trim()) {
+        let utc = dt.with_timezone(&chrono::Utc);
+        return Ok(crate::time::TimeRange {
+            start: utc,
+            end: utc,
+        });
+    }
+    crate::time::parse_time_value(raw)?.resolve(now)
+}
+
+/// Parses a scalar comparison bound (`>`, `>=`, `<`, `<=`) as either an RFC3339
+/// instant or the start of a relative SRQL time spec (e.g. `last_24h`).
+pub(crate) fn parse_timestamp_bound(
+    raw: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<chrono::DateTime<chrono::Utc>> {
+    use crate::time::TimeFilterSpec;
+
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(raw.trim()) {
+        return Ok(dt.with_timezone(&chrono::Utc));
+    }
+    let spec = crate::time::parse_time_value(raw)?;
+    match spec {
+        TimeFilterSpec::RelativeMinutes(_)
+        | TimeFilterSpec::RelativeHours(_)
+        | TimeFilterSpec::RelativeDays(_)
+        | TimeFilterSpec::Today => Ok(spec.resolve(now)?.start),
+        TimeFilterSpec::Yesterday
+        | TimeFilterSpec::Absolute { .. }
+        | TimeFilterSpec::AbsoluteOpenEnd { .. }
+        | TimeFilterSpec::AbsoluteOpenStart { .. } => Err(ServiceError::InvalidRequest(format!(
+            "comparison operators require a single timestamp, not a range: '{raw}'"
+        ))),
+    }
+}
+
 #[cfg(test)]
 mod jsonb_key_tests {
     use super::is_valid_jsonb_key;
@@ -325,5 +367,45 @@ mod jsonb_key_tests {
     fn rejects_overlong_keys() {
         assert!(is_valid_jsonb_key(&"a".repeat(64)));
         assert!(!is_valid_jsonb_key(&"a".repeat(65)));
+    }
+}
+
+#[cfg(test)]
+mod timestamp_bound_tests {
+    use super::parse_timestamp_bound;
+    use crate::error::ServiceError;
+    use chrono::{TimeZone, Utc};
+
+    #[test]
+    fn rejects_range_specs() {
+        let now = Utc.with_ymd_and_hms(2026, 1, 2, 0, 0, 0).unwrap();
+        for raw in [
+            "[2026-01-01T00:00:00Z,2026-01-02T00:00:00Z]",
+            "[2026-01-01T00:00:00Z,]",
+            " [,2026-01-02T00:00:00Z]",
+            "\"[2026-01-01T00:00:00Z,2026-01-02T00:00:00Z]\"",
+            "yesterday",
+        ] {
+            assert!(
+                matches!(
+                    parse_timestamp_bound(raw, now),
+                    Err(ServiceError::InvalidRequest(_))
+                ),
+                "{raw} should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn accepts_instant_and_relative_bounds() {
+        let now = Utc.with_ymd_and_hms(2026, 1, 2, 0, 0, 0).unwrap();
+        assert_eq!(
+            parse_timestamp_bound("2026-01-01T12:00:00Z", now).unwrap(),
+            Utc.with_ymd_and_hms(2026, 1, 1, 12, 0, 0).unwrap()
+        );
+        assert_eq!(
+            parse_timestamp_bound("last_24h", now).unwrap(),
+            Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap()
+        );
     }
 }

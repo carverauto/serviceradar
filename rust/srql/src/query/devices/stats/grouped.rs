@@ -104,13 +104,14 @@ fn build_grouped_stats_order_clause(
 
     let mut parts = Vec::new();
     for clause in &plan.order {
-        let expr = if clause.field.eq_ignore_ascii_case(alias) || clause.field == "count" {
-            "COUNT(*)".to_string()
+        let (expr, nulls) = if clause.field.eq_ignore_ascii_case(alias) || clause.field == "count"
+        {
+            ("COUNT(*)".to_string(), "")
         } else if let Some(group_field) = group_fields
             .iter()
             .find(|field| field.matches_order_field(&clause.field))
         {
-            group_field.column()
+            (group_field.column(), " NULLS LAST")
         } else {
             continue;
         };
@@ -119,7 +120,7 @@ fn build_grouped_stats_order_clause(
             crate::parser::OrderDirection::Asc => "ASC",
             crate::parser::OrderDirection::Desc => "DESC",
         };
-        parts.push(format!("{expr} {dir}"));
+        parts.push(format!("{expr} {dir}{nulls}"));
     }
 
     if parts.is_empty() {

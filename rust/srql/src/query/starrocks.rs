@@ -6,6 +6,7 @@ use crate::{
     parser::{Entity, Filter, OrderDirection},
 };
 use chrono::{SecondsFormat, Timelike, Utc};
+use std::borrow::Cow;
 use flow_spread::FlowSpread;
 
 mod bmp_events;
@@ -555,13 +556,7 @@ fn other_rollup_sql(plan: &QueryPlan, grouped: &str, order: &str) -> Result<Stri
         }
         aggregates.push(agg.alias);
     }
-    let groups = stats_group_by(Some(stats))
-        .unwrap_or_default()
-        .split(',')
-        .map(str::trim)
-        .filter(|col| !col.is_empty())
-        .map(group_alias)
-        .collect::<Vec<_>>();
+    let groups = stats_group_aliases(plan);
     let mut rank = order
         .strip_prefix(" ORDER BY ")
         .map(|terms| vec![terms.to_string()])
@@ -569,7 +564,11 @@ fn other_rollup_sql(plan: &QueryPlan, grouped: &str, order: &str) -> Result<Stri
             ServiceError::InvalidRequest("other:true requires an explicit sort".into())
         })?;
     for group in &groups {
-        if !plan.order.iter().any(|order| order.field == *group) {
+        if !plan
+            .order
+            .iter()
+            .any(|order| stats_group_column(plan, &order.field) == *group)
+        {
             rank.push(format!("{group} ASC"));
         }
     }
@@ -1624,6 +1623,7 @@ fn stats_select(
     }
     if let Some(group_cols) = stats_group_by(Some(stats)) {
         let mut rewritten = Vec::new();
+        let mut aliases = Vec::new();
         for col in group_cols.split(',') {
             let col = col.trim();
             if col.is_empty() {
@@ -1639,9 +1639,19 @@ fn stats_select(
                 rewritten.push(expr);
                 continue;
             }
-            let col = log_stats_column(plan, col);
-            let expr = field_sql(plan, col)?;
-            select.push(format!("{expr} AS {alias}", alias = group_alias(col)));
+            let col = stats_group_column(plan, col);
+            let col: &str = &col;
+            let alias = group_alias(col);
+            if aliases.contains(&alias) {
+                continue;
+            }
+            let expr = if matches!(plan.entity, Entity::Events) && col == "device" {
+                EVENTS_DEVICE_GROUP_SQL.to_string()
+            } else {
+                field_sql(plan, col)?
+            };
+            select.push(format!("{expr} AS {alias}"));
+            aliases.push(alias);
             rewritten.push(expr);
         }
         Ok((
@@ -1652,6 +1662,8 @@ fn stats_select(
         Ok((select.join(", "), String::new()))
     }
 }
+
+const EVENTS_DEVICE_GROUP_SQL: &str = "COALESCE(NULLIF(get_json_string(device, '$.\"uid\"'), ''), NULLIF(get_json_string(metadata, '$.\"service_radar\".\"device_uid\"'), ''), 'Unknown')";
 
 /// The duration of a `time:<duration>` stats group column, or `None` for a column group.
 fn time_group_duration(col: &str) -> Option<&str> {
@@ -1723,15 +1735,41 @@ fn flow_spread(
     )))
 }
 
-/// The column a log stats group or sort names. CNPG accepts `service`,
+/// The column a stats group or sort names. For logs CNPG accepts `service`,
 /// `severity`, `level` and the like, and answers under the column's own name.
-/// Any other field, and every other entity, is returned as it was written.
-fn log_stats_column<'a>(plan: &QueryPlan, field: &'a str) -> &'a str {
-    if matches!(plan.entity, Entity::Logs) {
-        super::logs::resolve_group_field(field).unwrap_or(field)
-    } else {
-        field
+/// For events CNPG reads a group field unquoted and case-insensitively, and
+/// answers `device` and `device_uid` as the one `device` key. Any other
+/// entity's field is returned as it was written.
+fn stats_group_column<'a>(plan: &QueryPlan, field: &'a str) -> Cow<'a, str> {
+    match plan.entity {
+        Entity::Logs => Cow::Borrowed(super::logs::resolve_group_field(field).unwrap_or(field)),
+        Entity::Events => {
+            let bare = field.trim().trim_matches('"').trim_matches('\'');
+            if bare.eq_ignore_ascii_case("device") || bare.eq_ignore_ascii_case("device_uid") {
+                Cow::Borrowed("device")
+            } else {
+                Cow::Owned(bare.to_ascii_lowercase())
+            }
+        }
+        _ => Cow::Borrowed(field),
     }
+}
+
+/// The distinct result columns of a stats query's group fields, in order.
+fn stats_group_aliases(plan: &QueryPlan) -> Vec<String> {
+    let mut aliases: Vec<String> = Vec::new();
+    for col in stats_group_by(plan.stats.as_ref())
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|col| !col.is_empty())
+    {
+        let alias = group_alias(&stats_group_column(plan, col));
+        if !aliases.contains(&alias) {
+            aliases.push(alias);
+        }
+    }
+    aliases
 }
 
 fn group_alias(col: &str) -> String {
@@ -3402,26 +3440,29 @@ fn device_scope_sql(plan: &QueryPlan, filter: &Filter) -> Result<String> {
 }
 
 fn order_sql(plan: &QueryPlan, time_column: &str) -> Result<String> {
-    let groups = stats_group_by(plan.stats.as_ref()).unwrap_or_default();
     let logs = matches!(plan.entity, Entity::Logs);
-    // CNPG ranks grouped log stats by the group keys when the query's own sort
-    // leaves a tie or there is none (query/logs/stats.rs), so a limited page
-    // holds the same groups on both stores.
-    let log_groups = groups
-        .split(',')
-        .map(str::trim)
-        .filter(|col| logs && !col.is_empty())
-        .map(|col| {
-            format!(
-                "{} {}",
-                group_alias(log_stats_column(plan, col)),
-                pg_order_sql(OrderDirection::Asc)
-            )
-        })
-        .collect::<Vec<_>>();
+    let events = matches!(plan.entity, Entity::Events);
+    let groups = stats_group_aliases(plan);
+    // CNPG ranks grouped log and event stats by the group keys when the
+    // query's own sort leaves a tie or there is none (query/logs/stats.rs,
+    // query/stats_common.rs), so a limited page holds the same groups on both
+    // stores.
+    let tie_groups = |ordered: &[String]| {
+        groups
+            .iter()
+            .filter(|group| logs || (events && !ordered.contains(*group)))
+            .map(|group| format!("{group} {}", pg_order_sql(OrderDirection::Asc)))
+            .collect::<Vec<_>>()
+    };
     if plan.order.is_empty() {
-        if !log_groups.is_empty() {
-            return Ok(format!(" ORDER BY {}", log_groups.join(", ")));
+        let ties = tie_groups(&[]);
+        if let Some(stats) = plan.stats.as_ref().filter(|_| events && !ties.is_empty())
+            && let Some(primary) = parse_aggregations(stats)?.first().map(|agg| agg.alias)
+        {
+            return Ok(format!(" ORDER BY {primary} DESC, {}", ties.join(", ")));
+        }
+        if !ties.is_empty() {
+            return Ok(format!(" ORDER BY {}", ties.join(", ")));
         }
         return Ok(if plan.stats.is_none() {
             if matches!(plan.entity, Entity::Flows | Entity::AttributedFlows) {
@@ -3442,27 +3483,30 @@ fn order_sql(plan: &QueryPlan, time_column: &str) -> Result<String> {
         });
     }
     let mut terms = Vec::new();
+    let mut ordered_groups = Vec::new();
     for order in &plan.order {
+        let mut group_sort = false;
         let field = if let Some(stats) = &plan.stats {
             let aggregate = parse_aggregations(stats)?
-                .iter()
-                .any(|agg| agg.alias == order.field);
-            let name = if aggregate {
-                order.field.as_str()
-            } else {
-                log_stats_column(plan, &order.field)
+                .into_iter()
+                .find(|agg| agg.alias.eq_ignore_ascii_case(&order.field))
+                .map(|agg| agg.alias);
+            let name = match &aggregate {
+                Some(alias) => alias.to_string(),
+                None => stats_group_column(plan, &order.field).to_string(),
             };
-            if !aggregate
-                && !groups
-                    .split(',')
-                    .any(|col| group_alias(log_stats_column(plan, col.trim())) == name)
-            {
-                return Err(ServiceError::InvalidRequest(
-                    "stats ordering requires a selected field".into(),
-                ));
+            let aggregate = aggregate.is_some();
+            if !aggregate {
+                if !groups.contains(&name) {
+                    return Err(ServiceError::InvalidRequest(
+                        "stats ordering requires a selected field".into(),
+                    ));
+                }
+                group_sort = true;
+                ordered_groups.push(name.clone());
             }
-            validate_identifier(name)?;
-            name.to_string()
+            validate_identifier(&name)?;
+            name
         } else {
             field_sql(plan, &order.field)?
         };
@@ -3470,12 +3514,14 @@ fn order_sql(plan: &QueryPlan, time_column: &str) -> Result<String> {
         // a row where CNPG does.
         let direction = match order.direction {
             direction if logs && field != time_column => pg_order_sql(direction),
+            OrderDirection::Asc if events && group_sort => "ASC NULLS LAST",
+            OrderDirection::Desc if events && group_sort => "DESC NULLS LAST",
             OrderDirection::Asc => "ASC",
             OrderDirection::Desc => "DESC",
         };
         terms.push(format!("{field} {direction}"));
     }
-    terms.extend(log_groups);
+    terms.extend(tie_groups(&ordered_groups));
     if plan.stats.is_none()
         && matches!(plan.entity, Entity::Flows | Entity::AttributedFlows)
         && !plan.order.iter().any(|order| order.field == "id")

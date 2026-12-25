@@ -4311,7 +4311,7 @@ defmodule ServiceRadar.Inventory.ExposureAssessmentTransitionsDbTest do
 
       parent = self()
 
-      assert {:error, :exposure_lifecycle_pending} =
+      assert {:incomplete, 1, [{^first, :exposure_lifecycle_pending}]} =
                ExposureDelivery.run([first, second], fn [message], _ ->
                  if message.data == first.data do
                    {:retry, :exposure_lifecycle_pending}

@@ -104,8 +104,8 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Data.StatesCards do
             icon: "hero-heart",
             tone: network_health_tone(services),
             sparkline: Map.get(sparklines, :network_health, []),
-            href: "/services",
-            aria_label: "Open service health"
+            href: "/observability/netflows",
+            aria_label: "Open NetFlow analytics"
           },
           %{
             title: "Camera Fleet",
@@ -141,7 +141,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Data.StatesCards do
         ]
       end
 
-      defp active_alert_count(alerts), do: to_int(alerts.pending) + to_int(alerts.escalated)
+      defp active_alert_count(alerts), do: ServiceRadarWebNGWeb.Stats.open_alert_count(alerts)
 
       defp priority_event_count(events) do
         to_int(events.fatal) + to_int(events.critical) + to_int(events.high)

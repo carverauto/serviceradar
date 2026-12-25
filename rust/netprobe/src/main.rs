@@ -195,7 +195,7 @@ async fn main() -> Result<()> {
     // Broadcast, not mpsc: the AddonService subscribes once per StreamTelemetry
     // RPC, and a single mpsc receiver could be handed out once only -- an agent
     // pump reconnect would then never see another fingerprint until netprobe
-    // restarted. Same shape as census, mDNS and the process snapshots.
+    // restarted. Same shape as census and mDNS.
     let (fingerprint_event_tx, _) = broadcast::channel(4096);
     let (dpi_event_tx, _) = broadcast::channel(4096);
     // Flow attribution events can arrive in short bursts on busy worker nodes.
@@ -203,7 +203,7 @@ async fn main() -> Result<()> {
     // client can absorb bursty ring-buffer drains before its upstream push loop
     // batches them to the gateway.
     let (flow_attribution_event_tx, flow_attribution_event_rx) = event_queue::bounded(65_536);
-    let (process_snapshot_tx, _) = broadcast::channel(128);
+    let (process_snapshot_tx, _) = tokio::sync::watch::channel(None);
     // Census snapshots are whole-segment refreshes published every couple of
     // minutes, so a small buffer is plenty -- and a lagging receiver SHOULD drop
     // the older ones rather than replay them: each snapshot supersedes the last

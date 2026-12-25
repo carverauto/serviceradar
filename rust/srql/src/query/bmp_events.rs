@@ -1,6 +1,13 @@
-use super::{BindParam, QueryPlan};
+use super::{
+    BindParam, QueryPlan, bind_sql_param,
+    stats_common::{
+        GroupedCountSpec, group_by_clause, grouped_order_clause, jsonb_payload_expr,
+        parse_grouped_count_spec,
+    },
+};
 use crate::{
     error::{Result, ServiceError},
+    jsonb::DbJson,
     models::BmpRoutingEventRow,
     parser::{Entity, Filter, FilterOp, OrderClause, OrderDirection},
     schema::bmp_routing_events::dsl::{
@@ -13,9 +20,11 @@ use crate::{
     time::TimeRange,
 };
 use diesel::PgTextExpressionMethods;
+use diesel::deserialize::QueryableByName;
 use diesel::pg::Pg;
 use diesel::prelude::*;
 use diesel::query_builder::{AsQuery, BoxedSelectStatement, FromClause};
+use diesel::sql_types::{Jsonb, Nullable};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 
 type BmpEventsTable = crate::schema::bmp_routing_events::table;
@@ -23,12 +32,33 @@ type BmpEventsFromClause = FromClause<BmpEventsTable>;
 type BmpEventsQuery<'a> =
     BoxedSelectStatement<'a, <BmpEventsTable as AsQuery>::SqlType, BmpEventsFromClause, Pg>;
 
+#[derive(Debug, QueryableByName)]
+#[diesel(check_for_backend(diesel::pg::Pg))]
+struct BmpStatsPayload {
+    #[diesel(sql_type = Nullable<Jsonb>)]
+    payload: Option<DbJson>,
+}
+
 pub(super) async fn execute(
     conn: &mut AsyncPgConnection,
     plan: &QueryPlan,
 ) -> Result<Vec<serde_json::Value>> {
     ensure_entity(plan)?;
-    super::reject_stats(plan, "bmp_events")?;
+    if let Some(spec) = parse_stats_spec(plan)? {
+        let sql = build_stats_sql(plan, &spec)?;
+        let mut query = diesel::sql_query(sql).into_boxed::<Pg>();
+        for bind in stats_binds(plan)? {
+            query = bind_sql_param(query, bind)?;
+        }
+        let rows: Vec<BmpStatsPayload> = query
+            .load::<BmpStatsPayload>(conn)
+            .await
+            .map_err(|err| ServiceError::Internal(err.into()))?;
+        return Ok(rows
+            .into_iter()
+            .filter_map(|row| row.payload.map(serde_json::Value::from))
+            .collect());
+    }
     let query = build_query(plan)?;
     let rows: Vec<BmpRoutingEventRow> = query
         .select(BmpRoutingEventRow::as_select())
@@ -46,19 +76,13 @@ pub(super) async fn execute(
 
 pub(super) fn to_sql_and_params(plan: &QueryPlan) -> Result<(String, Vec<BindParam>)> {
     ensure_entity(plan)?;
-    super::reject_stats(plan, "bmp_events")?;
+    if let Some(spec) = parse_stats_spec(plan)? {
+        return Ok((build_stats_sql(plan, &spec)?, stats_binds(plan)?));
+    }
     let query = build_query(plan)?.limit(plan.limit).offset(plan.offset);
     let sql = super::diesel_sql(&query)?;
 
-    let mut params = Vec::new();
-    if let Some(TimeRange { start, end }) = &plan.time_range {
-        params.push(BindParam::timestamptz(*start));
-        params.push(BindParam::timestamptz(*end));
-    }
-
-    for filter in &plan.filters {
-        collect_filter_params(&mut params, filter)?;
-    }
+    let mut params = stats_binds(plan)?;
 
     super::reconcile_limit_offset_binds(&sql, &mut params, plan.limit, plan.offset)?;
 
@@ -78,21 +102,68 @@ pub(super) fn to_sql_and_params(plan: &QueryPlan) -> Result<(String, Vec<BindPar
 
 fn ensure_entity(plan: &QueryPlan) -> Result<()> {
     match plan.entity {
-        Entity::BmpEvents => Ok(()),
+        Entity::BmpEvents => refuse_rollup_stats(plan),
         _ => Err(ServiceError::InvalidRequest(
             "entity not supported by bmp_events query".into(),
         )),
     }
 }
 
-/// Plan clauses the StarRocks BMP dialect has no translation for. The CNPG
-/// builder refuses only `stats:` (`reject_stats`) and answers `rollup_stats:`
-/// as a plain row listing; `bucket:` is refused by CNPG's downsample builder,
-/// which production routes it to. The warehouse dialect refuses `stats:`,
-/// `rollup_stats:`, `bucket:` and `other:true` by name.
-pub(super) fn refuse_unsupported_clauses(plan: &QueryPlan) -> Result<()> {
-    super::reject_stats(plan, "bmp_events")?;
+/// Shared `stats:` parser for both CNPG and StarRocks `bmp_events` builders.
+pub(super) fn parse_stats_spec(plan: &QueryPlan) -> Result<Option<GroupedCountSpec>> {
+    let Some(raw) = plan
+        .stats
+        .as_ref()
+        .map(|s| s.as_raw().trim())
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(None);
+    };
+    parse_grouped_count_spec(raw, "bmp_events", false, |_| None, resolve_group).map(Some)
+}
 
+fn resolve_group(field: &str) -> Option<(&'static str, &'static str)> {
+    match field {
+        "router_ip" => Some(("router_ip", "src.router_ip")),
+        "peer_ip" => Some(("peer_ip", "src.peer_ip")),
+        "peer_asn" => Some(("peer_asn", "src.peer_asn")),
+        "local_asn" => Some(("local_asn", "src.local_asn")),
+        "router_id" => Some(("router_id", "src.router_id")),
+        "event_type" => Some(("event_type", "src.event_type")),
+        "severity_id" => Some(("severity_id", "src.severity_id")),
+        "prefix" => Some(("prefix", "src.prefix")),
+        _ => None,
+    }
+}
+
+fn build_stats_sql(plan: &QueryPlan, spec: &GroupedCountSpec) -> Result<String> {
+    let inner = super::diesel_sql(&build_filtered_query(plan)?)?;
+    let payload = jsonb_payload_expr(spec);
+    if spec.groups.is_empty() {
+        return Ok(format!("SELECT {payload} FROM ({inner}) src"));
+    }
+    let group_sql = group_by_clause(&spec.groups);
+    let order_sql = grouped_order_clause(&plan.order, spec);
+    let limit = plan.limit.max(1);
+    let offset = plan.offset.max(0);
+    Ok(format!(
+        "SELECT {payload} FROM ({inner}) src{group_sql}{order_sql} LIMIT {limit} OFFSET {offset}"
+    ))
+}
+
+fn stats_binds(plan: &QueryPlan) -> Result<Vec<BindParam>> {
+    let mut params = Vec::new();
+    if let Some(TimeRange { start, end }) = &plan.time_range {
+        params.push(BindParam::timestamptz(*start));
+        params.push(BindParam::timestamptz(*end));
+    }
+    for filter in &plan.filters {
+        collect_filter_params(&mut params, filter)?;
+    }
+    Ok(params)
+}
+
+fn refuse_rollup_stats(plan: &QueryPlan) -> Result<()> {
     if let Some(kind) = plan
         .rollup_stats
         .as_deref()
@@ -103,6 +174,14 @@ pub(super) fn refuse_unsupported_clauses(plan: &QueryPlan) -> Result<()> {
             "rollup_stats:{kind} is not supported for bmp_events"
         )));
     }
+    Ok(())
+}
+
+/// Plan clauses the StarRocks BMP dialect has no translation for. Both CNPG
+/// and StarRocks support `count()` / grouped `count()` stats and refuse
+/// `rollup_stats:`; `bucket:` and `other:true` are refused by name on StarRocks.
+pub(super) fn refuse_unsupported_clauses(plan: &QueryPlan) -> Result<()> {
+    refuse_rollup_stats(plan)?;
 
     if plan.downsample.is_some() {
         return Err(ServiceError::InvalidRequest(
@@ -119,7 +198,7 @@ pub(super) fn refuse_unsupported_clauses(plan: &QueryPlan) -> Result<()> {
     Ok(())
 }
 
-fn build_query(plan: &QueryPlan) -> Result<BmpEventsQuery<'static>> {
+fn build_filtered_query(plan: &QueryPlan) -> Result<BmpEventsQuery<'static>> {
     let mut query = bmp_routing_events.into_boxed::<Pg>();
 
     if let Some(TimeRange { start, end }) = &plan.time_range {
@@ -130,8 +209,11 @@ fn build_query(plan: &QueryPlan) -> Result<BmpEventsQuery<'static>> {
         query = apply_filter(query, filter)?;
     }
 
-    query = apply_ordering(query, &plan.order);
     Ok(query)
+}
+
+fn build_query(plan: &QueryPlan) -> Result<BmpEventsQuery<'static>> {
+    Ok(apply_ordering(build_filtered_query(plan)?, &plan.order))
 }
 
 fn apply_filter<'a>(mut query: BmpEventsQuery<'a>, filter: &Filter) -> Result<BmpEventsQuery<'a>> {

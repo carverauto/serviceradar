@@ -20,8 +20,26 @@ fn interface_select_columns(alias: &str) -> String {
         {alias}.if_descr, {alias}.if_alias, {alias}.if_type, {alias}.if_type_name, \
         {alias}.interface_kind, {alias}.if_speed, {alias}.speed_bps, {alias}.mtu, \
         {alias}.duplex, {alias}.if_phys_address, {alias}.ip_addresses, \
-        {alias}.if_admin_status, {alias}.if_oper_status, {alias}.metadata, \
+        {alias}.if_admin_status, {alias}.if_oper_status, {alias}.oper_status_changed_at, \
+        {alias}.prev_if_oper_status, {alias}.last_up_at, {alias}.metadata, \
         {alias}.available_metrics, {alias}.created_at"
+    )
+}
+
+/// Outer projection converts naive UTC `:utc_datetime_usec` transition columns to
+/// `timestamptz` so `InterfaceRow` deserializes them as UTC `DateTime<Utc>`.
+fn interface_outer_select_columns(alias: &str) -> String {
+    format!(
+        "{alias}.timestamp, {alias}.agent_id, {alias}.gateway_id, {alias}.device_ip, \
+        {alias}.device_id, {alias}.interface_uid, {alias}.if_index, {alias}.if_name, \
+        {alias}.if_descr, {alias}.if_alias, {alias}.if_type, {alias}.if_type_name, \
+        {alias}.interface_kind, {alias}.if_speed, {alias}.speed_bps, {alias}.mtu, \
+        {alias}.duplex, {alias}.if_phys_address, {alias}.ip_addresses, \
+        {alias}.if_admin_status, {alias}.if_oper_status, \
+        {alias}.oper_status_changed_at AT TIME ZONE 'UTC' AS oper_status_changed_at, \
+        {alias}.prev_if_oper_status, \
+        {alias}.last_up_at AT TIME ZONE 'UTC' AS last_up_at, \
+        {alias}.metadata, {alias}.available_metrics, {alias}.created_at"
     )
 }
 
@@ -115,7 +133,7 @@ pub(super) fn build_query_sql(plan: &QueryPlan) -> Result<SqlBuildResult> {
         page.push_str(&format!(" LIMIT ${} OFFSET ${}", bind_idx, bind_idx + 1));
 
         let mut outer = String::from("SELECT ");
-        outer.push_str(&interface_select_columns("paged"));
+        outer.push_str(&interface_outer_select_columns("paged"));
         outer.push_str(", tm_in.value AS in_errors, tm_out.value AS out_errors, ");
         outer.push_str(&interface_settings_columns("paged"));
         outer.push_str(" FROM (");
@@ -145,7 +163,7 @@ pub(super) fn build_query_sql(plan: &QueryPlan) -> Result<SqlBuildResult> {
         page.push_str(&format!(" LIMIT ${} OFFSET ${}", bind_idx, bind_idx + 1));
 
         let mut outer = String::from("SELECT ");
-        outer.push_str(&interface_select_columns("paged"));
+        outer.push_str(&interface_outer_select_columns("paged"));
         outer.push_str(", tm_in.value AS in_errors, tm_out.value AS out_errors, ");
         outer.push_str(&interface_settings_columns("paged"));
         outer.push_str(" FROM (");

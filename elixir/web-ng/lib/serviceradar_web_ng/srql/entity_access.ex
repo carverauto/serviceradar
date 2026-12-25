@@ -119,6 +119,7 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccess do
       scan_activity scan_activities security_scans scanner_activity
       dns_activity dns_activities dns_security_activity powerdns pdns
       bmp_events bmp_event bmp_routing_events
+      bmp_peer_sessions bmp_peer_session bgp_peer_sessions bgp_peer_session bgp_peers bmp_peers
       horizon_outages
       horizon_bgp
       horizon_zombies

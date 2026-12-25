@@ -3,6 +3,9 @@ defmodule ServiceRadarWebNGWeb.Plugs.SecurityHeadersTest do
 
   import Plug.Conn
 
+  alias ServiceRadar.Integrations.MapboxSettings
+  alias ServiceRadarWebNG.Accounts.Scope
+  alias ServiceRadarWebNG.Dashboards.MapTileOriginCache
   alias ServiceRadarWebNGWeb.Plugs.SecurityHeaders
 
   @moduletag :db_free
@@ -121,6 +124,64 @@ defmodule ServiceRadarWebNGWeb.Plugs.SecurityHeadersTest do
       assert [report_only] = get_resp_header(conn, "content-security-policy-report-only")
       assert report_only =~ "report-uri /runtime-uri"
       refute report_only =~ "/plug-opt-uri"
+    end
+
+    test "appends configured map tile origins only to img-src and deduplicates" do
+      csp = "default-src 'self'; img-src 'self' data: https://api.mapbox.com; script-src 'self'"
+
+      updated =
+        SecurityHeaders.append_img_src_origins(csp, [
+          "https://api.mapbox.com",
+          "https://tiles.example.com"
+        ])
+
+      assert updated ==
+               "default-src 'self'; img-src 'self' data: https://api.mapbox.com https://tiles.example.com; script-src 'self'"
+
+      assert SecurityHeaders.append_img_src_origins(csp, []) == csp
+    end
+
+    test "map_tile_origins option is a no-op when the cache table is not started" do
+      if :ets.whereis(MapTileOriginCache) == :undefined do
+        csp = "default-src 'self'; img-src 'self' data:"
+
+        conn =
+          http_conn()
+          |> assign(:current_scope, %Scope{user: %{id: "user-1"}})
+          |> put_resp_header("content-security-policy", csp)
+          |> run_plug(map_tile_origins: true)
+          |> send_resp(200, "ok")
+
+        assert get_resp_header(conn, "content-security-policy") == [csp]
+      end
+    end
+
+    test "map_tile_origins are added only for signed-in users" do
+      if is_nil(Process.whereis(MapTileOriginCache)), do: start_supervised!(MapTileOriginCache)
+
+      on_exit(fn ->
+        if :ets.whereis(MapTileOriginCache) != :undefined, do: :ets.delete(MapTileOriginCache, :origins)
+      end)
+
+      MapTileOriginCache.put(%MapboxSettings{tile_url_light: "https://tiles.example.com/{z}/{x}/{y}.png"})
+
+      csp = "default-src 'self'; img-src 'self' data:"
+
+      send_with_scope = fn scope ->
+        http_conn()
+        |> assign(:current_scope, scope)
+        |> put_resp_header("content-security-policy", csp)
+        |> run_plug(map_tile_origins: true)
+        |> send_resp(200, "ok")
+        |> get_resp_header("content-security-policy")
+      end
+
+      assert send_with_scope.(nil) == [csp]
+      assert send_with_scope.(%Scope{user: nil}) == [csp]
+
+      assert send_with_scope.(%Scope{user: %{id: "user-1"}}) == [
+               "default-src 'self'; img-src 'self' data: https://tiles.example.com"
+             ]
     end
   end
 

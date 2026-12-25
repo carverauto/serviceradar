@@ -730,4 +730,39 @@ defmodule ServiceRadarWebNGWeb.SRQL.BuilderTest do
       assert Builder.build(parsed) =~ "in:netperf_metrics"
     end
   end
+
+  test "switching a device filter to a boolean field normalizes op and defaults value to true" do
+    initial = Builder.default_state("devices", 100)
+
+    for field <- ~w(is_managed is_compliant is_trusted) do
+      empty_switch =
+        Builder.update(initial, %{
+          "filters" => %{"0" => %{"field" => field, "op" => "contains", "value" => ""}}
+        })
+
+      assert [%{"field" => ^field, "op" => "equals", "value" => "true"}] = empty_switch["filters"]
+      assert Builder.build(empty_switch) =~ "#{field}:true"
+
+      with_text = Map.put(initial, "filters", [%{"field" => "hostname", "op" => "contains", "value" => "edge-01"}])
+
+      text_switch =
+        Builder.update(with_text, %{
+          "filters" => %{"0" => %{"field" => field, "op" => "not_contains", "value" => "edge-01"}}
+        })
+
+      assert [%{"field" => ^field, "op" => "not_equals", "value" => "true"}] = text_switch["filters"]
+      assert Builder.build(text_switch) =~ "!#{field}:true"
+
+      toggled =
+        Builder.update(empty_switch, %{
+          "filters" => %{"0" => %{"field" => field, "op" => "equals", "value" => "false"}}
+        })
+
+      assert [%{"field" => ^field, "op" => "equals", "value" => "false"}] = toggled["filters"]
+      assert Builder.build(toggled) =~ "#{field}:false"
+    end
+
+    assert {:ok, parsed} = Builder.parse("in:devices is_managed:1 limit:20")
+    assert [%{"field" => "is_managed", "op" => "equals", "value" => "1"}] = parsed["filters"]
+  end
 end

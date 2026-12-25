@@ -165,24 +165,6 @@ defmodule ServiceRadar.Inventory.Identity.DuplicateSweepTest do
     end
   end
 
-  describe "hardware_mac_sibling_groups_from_rows/2" do
-    test "keys a pair by its universal member, whichever row the scan returns first" do
-      # The scan has no order. A key that followed it would change the component's evidence,
-      # and so its block fingerprint, between two runs over the same rows.
-      rows = [
-        {"02005E005301", "sr:local-side", "default"},
-        {"00005E005301", "sr:universal-side", "default"}
-      ]
-
-      for ordered <- [rows, Enum.reverse(rows)] do
-        assert [{{"default", :mac_sibling, "00005E005301"}, members}] =
-                 DuplicateSweep.hardware_mac_sibling_groups_from_rows("default", ordered)
-
-        assert MapSet.equal?(members, MapSet.new(["sr:local-side", "sr:universal-side"]))
-      end
-    end
-  end
-
   describe "classify_duplicate_components/1" do
     test "keeps isolated pairs and blocks transitive components" do
       entries = [
@@ -437,5 +419,126 @@ defmodule ServiceRadar.Inventory.Identity.DuplicateSweepTest do
     assert :armis_device_id in types
     assert :integration_id in types
     assert :mac in types
+  end
+
+  describe "classify_error/1 and format_error_summary/1" do
+    test "distinguishes Postgres statement_timeout from client user_request for SQLSTATE 57014" do
+      server_timeout = %Postgrex.Error{
+        postgres: %{
+          code: :query_canceled,
+          pg_code: "57014",
+          message: "canceling statement due to statement timeout"
+        }
+      }
+
+      client_cancel = %Postgrex.Error{
+        postgres: %{
+          code: :query_canceled,
+          pg_code: "57014",
+          message: "canceling statement due to user request"
+        }
+      }
+
+      other_cancel = %Postgrex.Error{
+        postgres: %{
+          code: :query_canceled,
+          pg_code: "57014",
+          message: "canceling statement due to conflict with recovery"
+        }
+      }
+
+      assert %{sqlstate: "57014", error_class: :statement_timeout} =
+               DuplicateSweep.classify_error(server_timeout)
+
+      assert %{sqlstate: "57014", error_class: :user_request} =
+               DuplicateSweep.classify_error(client_cancel)
+
+      assert %{sqlstate: "57014", error_class: :query_canceled} =
+               DuplicateSweep.classify_error(other_cancel)
+    end
+
+    test "classifies lock timeouts, other Postgres errors, queue timeouts, and wrapped errors" do
+      lock_err = %Postgrex.Error{
+        postgres: %{
+          code: :lock_not_available,
+          pg_code: "55P03",
+          message: "canceling statement due to lock timeout"
+        }
+      }
+
+      table_err = %Postgrex.Error{
+        postgres: %{
+          code: :undefined_table,
+          pg_code: "42P01",
+          message: "relation does not exist"
+        }
+      }
+
+      wrapped_ash = %Ash.Error.Unknown{
+        errors: [
+          %Ash.Error.Unknown.UnknownError{
+            error: %Postgrex.Error{
+              postgres: %{
+                code: :query_canceled,
+                pg_code: "57014",
+                message: "canceling statement due to statement timeout"
+              }
+            }
+          }
+        ]
+      }
+
+      queue_err = %DBConnection.ConnectionError{
+        message: "connection not available and request was dropped from queue",
+        reason: :queue_timeout
+      }
+
+      assert %{sqlstate: "55P03", error_class: :lock_not_available} =
+               DuplicateSweep.classify_error(lock_err)
+
+      assert %{sqlstate: "42P01", error_class: :postgres_error} =
+               DuplicateSweep.classify_error(table_err)
+
+      assert %{sqlstate: "57014", error_class: :statement_timeout} =
+               DuplicateSweep.classify_error(wrapped_ash)
+
+      assert %{sqlstate: nil, error_class: :queue_timeout} =
+               DuplicateSweep.classify_error(queue_err)
+
+      assert DuplicateSweep.classify_error(nil) == nil
+      assert DuplicateSweep.format_error_summary(nil) == nil
+    end
+
+    test "formats stage, scan, sqlstate, error class, and duration into error summary" do
+      stage_error = %{
+        stage: :collect_duplicate_candidates,
+        scan: :interface_mac_chassis_groups,
+        sqlstate: "57014",
+        error_class: :statement_timeout,
+        duration_ms: 30_012,
+        message: "ERROR 57014 (query_canceled) canceling statement due to statement timeout",
+        error: :timeout
+      }
+
+      summary = DuplicateSweep.format_error_summary(stage_error)
+
+      assert summary =~
+               "[stage=collect_duplicate_candidates.interface_mac_chassis_groups " <>
+                 "sqlstate=57014 class=statement_timeout duration_ms=30012]"
+
+      assert summary =~ "canceling statement due to statement timeout"
+
+      plain = DuplicateSweep.format_error_summary(%RuntimeError{message: "boom"})
+      assert plain == "boom"
+    end
+  end
+
+  describe "normalize_query_timeout_ms/1" do
+    test "accepts positive integers and rejects invalid values" do
+      assert DuplicateSweep.normalize_query_timeout_ms(15_000) == 15_000
+      assert DuplicateSweep.normalize_query_timeout_ms(0) == nil
+      assert DuplicateSweep.normalize_query_timeout_ms(-5) == nil
+      assert DuplicateSweep.normalize_query_timeout_ms("15000") == nil
+    end
   end
 end

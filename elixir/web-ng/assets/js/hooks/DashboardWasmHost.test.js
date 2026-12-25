@@ -1822,3 +1822,430 @@ describe("DashboardWasmHost async boot/updated/destroyed race hardening", () => 
     }
   }, 30_000)
 })
+
+describe("DashboardWasmHost standalone Deck.gl fallback and SVG outlines", () => {
+  const SAMPLE_MAPBOX_TOKEN = "pk.test_payload.test_sig"
+  const SAMPLE_LIGHT_TILES = "https://tiles.example.com/light/{z}/{x}/{y}.png"
+  const SAMPLE_DARK_TILES = "https://tiles.example.com/dark/{z}/{x}/{y}.png"
+
+  function fakeLayerClass(layerType) {
+    return class FakeLayer {
+      constructor(...propObjects) {
+        this.layerType = layerType
+        this.props = Object.assign({}, ...propObjects)
+        this.id = this.props.id
+      }
+    }
+  }
+
+  function createFakeDeckEnv() {
+    const deckInstances = []
+    const mapboxInstances = []
+
+    class FakeDeck {
+      constructor(props) {
+        this.props = {...props}
+        this.propHistory = [{...props}]
+        this.finalized = false
+        this.canvas = props.parent?.ownerDocument?.createElement?.("canvas") || {addEventListener: vi.fn()}
+        if (this.canvas && props.id) this.canvas.id = props.id
+        props.parent?.appendChild?.(this.canvas)
+        deckInstances.push(this)
+      }
+      setProps(nextProps) {
+        this.props = {...this.props, ...nextProps}
+        this.propHistory.push({...nextProps})
+      }
+      getCanvas() {
+        return this.canvas
+      }
+      finalize() {
+        this.finalized = true
+      }
+    }
+
+    class FakeMapView {
+      constructor(opts) {
+        this.opts = opts
+      }
+    }
+
+    class FakeWebMercatorViewport {
+      constructor({width, height}) {
+        this.width = width
+        this.height = height
+      }
+      fitBounds([[minLng, minLat], [maxLng, maxLat]]) {
+        return {
+          longitude: (minLng + maxLng) / 2,
+          latitude: (minLat + maxLat) / 2,
+          zoom: 3.5,
+        }
+      }
+    }
+
+    class FakeMapboxMap {
+      constructor(opts) {
+        this.opts = opts
+        mapboxInstances.push(this)
+      }
+    }
+
+    return {
+      deckInstances,
+      mapboxInstances,
+      libraries: {
+        mapboxgl: {Map: FakeMapboxMap},
+        Deck: FakeDeck,
+        MapView: FakeMapView,
+        WebMercatorViewport: FakeWebMercatorViewport,
+        ArcLayer: fakeLayerClass("ArcLayer"),
+        BitmapLayer: fakeLayerClass("BitmapLayer"),
+        GeoJsonLayer: fakeLayerClass("GeoJsonLayer"),
+        LineLayer: fakeLayerClass("LineLayer"),
+        ScatterplotLayer: fakeLayerClass("ScatterplotLayer"),
+        TextLayer: fakeLayerClass("TextLayer"),
+        TileLayer: fakeLayerClass("TileLayer"),
+      },
+    }
+  }
+
+  function mapHookContext(mapbox = {}, {dark = false, el = null, libraries = null} = {}) {
+    const libs = libraries || createFakeDeckEnv().libraries
+    return hookContext({
+      ...(el ? {el} : {}),
+      _mapboxgl: libs.mapboxgl,
+      _Deck: libs.Deck,
+      _MapView: libs.MapView,
+      _WebMercatorViewport: libs.WebMercatorViewport,
+      _ArcLayer: libs.ArcLayer,
+      _BitmapLayer: libs.BitmapLayer,
+      _GeoJsonLayer: libs.GeoJsonLayer,
+      _LineLayer: libs.LineLayer,
+      _ScatterplotLayer: libs.ScatterplotLayer,
+      _TextLayer: libs.TextLayer,
+      _TileLayer: libs.TileLayer,
+      _host: {
+        mapbox,
+        package: {
+          frames: [
+            {
+              id: "sites",
+              results: [
+                {site_code: "ZZC", longitude: -122.4, latitude: 37.8},
+                {site_code: "ZZA", longitude: -73.9, latitude: 40.7},
+              ],
+            },
+          ],
+        },
+      },
+      _renderModel: {
+        kind: "deck_map",
+        layers: [
+          {
+            id: "sites",
+            type: "scatterplot",
+            data_frame: "sites",
+            position: ["longitude", "latitude"],
+          },
+        ],
+      },
+      isDarkMode: vi.fn(() => dark),
+    })
+  }
+
+  test("renders standalone Deck.gl country outlines with MapPalette colors and zero Mapbox GL or CARTO usage when no token or tiles are set", () => {
+    const win = new Window({url: "https://dashboard.serviceradar.test/"})
+    const prevWindow = globalThis.window
+    const prevDocument = globalThis.document
+    globalThis.window = win
+    globalThis.document = win.document
+
+    try {
+      const env = createFakeDeckEnv()
+      let dark = false
+      const hostEl = win.document.createElement("div")
+      win.document.body.appendChild(hostEl)
+
+      const hook = mapHookContext({}, {el: hostEl, libraries: env.libraries})
+      hook.isDarkMode = vi.fn(() => dark)
+      hook.ensureMapContainers()
+      hook.createFallbackDeckMap(hook.initialViewState())
+
+      expect(env.mapboxInstances).toHaveLength(0)
+      expect(env.deckInstances).toHaveLength(1)
+      const deck = env.deckInstances[0]
+      expect(deck.props.id).toBe("deckgl-overlay")
+      expect(deck.props.views.opts).toEqual({id: "main", repeat: true})
+      expect(deck.props.controller).toBe(true)
+      expect(hook._mapContainer.style.backgroundColor).toBe("#eff4f1")
+      expect(hook._mapContainer.querySelector(".sr-dashboard-map-attribution")).toBeNull()
+
+      const lightLayers = deck.props.layers
+      expect(lightLayers.map((layer) => layer.id)).toEqual(["sr-fallback-countries", "sites"])
+      expect(lightLayers[0].layerType).toBe("GeoJsonLayer")
+      expect(lightLayers[0].props.data.features.length).toBeGreaterThan(100)
+      expect(lightLayers[0].props.getFillColor).toEqual([252, 253, 253, 255])
+      expect(lightLayers[0].props.getLineColor).toEqual([116, 135, 126, 255])
+      expect(JSON.stringify(lightLayers[0].props.getFillColor)).not.toContain("cartocdn.com")
+
+      // Fitted view state frames the two sites without touching mapboxgl.
+      expect(deck.props.viewState.longitude).toBeCloseTo((-122.4 - 73.9) / 2, 4)
+      expect(deck.props.viewState.latitude).toBeCloseTo((37.8 + 40.7) / 2, 4)
+      expect(deck.props.viewState.zoom).toBe(3.5)
+
+      // Switching to dark mode updates sea color and GeoJsonLayer palette in place.
+      dark = true
+      hook.applyThemeStyle()
+      expect(hook._mapContainer.style.backgroundColor).toBe("#17252a")
+      const darkLayers = deck.props.layers
+      expect(darkLayers.map((layer) => layer.id)).toEqual(["sr-fallback-countries", "sites"])
+      expect(darkLayers[0].props.getFillColor).toEqual([16, 25, 29, 255])
+      expect(darkLayers[0].props.getLineColor).toEqual([109, 128, 119, 255])
+
+      hook.teardownMap()
+      expect(deck.finalized).toBe(true)
+
+      // SVG fallback also renders bundled outlines with zero CARTO URLs.
+      const svgHook = mapHookContext({}, {dark: false})
+      svgHook.el.querySelectorAll = vi.fn(() => [])
+      expect(svgHook.renderSvgFallback()).toBe(true)
+      expect(svgHook.el.innerHTML).toContain('class="sr-dashboard-svg-outlines"')
+      expect(svgHook.el.innerHTML).toContain("<path d=")
+      expect(svgHook.el.innerHTML).not.toContain("<image ")
+      expect(svgHook.el.innerHTML).not.toContain("cartocdn.com")
+      expect(svgHook.el.innerHTML).toContain("Country outlines")
+    } finally {
+      globalThis.window = prevWindow
+      globalThis.document = prevDocument
+      win.close()
+    }
+  })
+
+  test("layers configured HTTPS TileLayer/BitmapLayer and attribution above country outlines and below data layers", () => {
+    const win = new Window({url: "https://dashboard.serviceradar.test/"})
+    const prevWindow = globalThis.window
+    const prevDocument = globalThis.document
+    globalThis.window = win
+    globalThis.document = win.document
+
+    try {
+      const mapbox = {
+        tile_url_light: SAMPLE_LIGHT_TILES,
+        tile_url_dark: SAMPLE_DARK_TILES,
+        tile_attribution: "Example Maps",
+      }
+      const env = createFakeDeckEnv()
+      let dark = false
+      const hostEl = win.document.createElement("div")
+      win.document.body.appendChild(hostEl)
+
+      const hook = mapHookContext(mapbox, {el: hostEl, libraries: env.libraries})
+      hook.isDarkMode = vi.fn(() => dark)
+      hook.ensureMapContainers()
+      hook.createFallbackDeckMap(hook.initialViewState())
+
+      const deck = env.deckInstances[0]
+      expect(deck.props.layers.map((layer) => layer.id)).toEqual([
+        "sr-fallback-countries",
+        `sr-fallback-tiles-${SAMPLE_LIGHT_TILES}`,
+        "sites",
+      ])
+      const tileLayer = deck.props.layers[1]
+      expect(tileLayer.layerType).toBe("TileLayer")
+      expect(tileLayer.props.data).toBe(SAMPLE_LIGHT_TILES)
+      expect(tileLayer.props.tileSize).toBe(256)
+
+      const fakeImage = {width: 256, height: 256}
+      const subLayer = tileLayer.props.renderSubLayers({
+        id: "sr-fallback-tiles-0-0-0",
+        data: fakeImage,
+        tile: {bbox: {west: -180, south: -85, east: 0, north: 0}},
+      })
+      expect(subLayer.layerType).toBe("BitmapLayer")
+      expect(subLayer.props.data).toBeUndefined()
+      expect(subLayer.props.image).toBe(fakeImage)
+      expect(subLayer.props.bounds).toEqual([-180, -85, 0, 0])
+
+      const attributionNode = hook._mapContainer.querySelector(".sr-dashboard-map-attribution")
+      expect(attributionNode).not.toBeNull()
+      expect(attributionNode.textContent).toBe("Example Maps")
+
+      // Switching to dark mode switches TileLayer to tile_url_dark.
+      dark = true
+      hook.applyThemeStyle()
+      expect(deck.props.layers.map((layer) => layer.id)).toEqual([
+        "sr-fallback-countries",
+        `sr-fallback-tiles-${SAMPLE_DARK_TILES}`,
+        "sites",
+      ])
+      expect(deck.props.layers[1].props.data).toBe(SAMPLE_DARK_TILES)
+
+      // Light-only config falls back to tile_url_light in dark mode.
+      const lightOnlyDarkHook = mapHookContext(
+        {tile_url_light: SAMPLE_LIGHT_TILES, tile_url_dark: "", tile_attribution: "Example Maps"},
+        {dark: true},
+      )
+      expect(lightOnlyDarkHook.fallbackTileSource(true)).toEqual({
+        url: SAMPLE_LIGHT_TILES,
+        attribution: "Example Maps",
+      })
+
+      // Underscore internal hosts are accepted consistently with server-side validation.
+      const underscoreHostTiles = "https://map_tiles.example.com/{z}/{x}/{y}.png"
+      const underscoreHostHook = mapHookContext({tile_url_light: underscoreHostTiles}, {dark: false})
+      expect(underscoreHostHook.fallbackTileSource(false)).toEqual({
+        url: underscoreHostTiles,
+        attribution: "",
+      })
+
+      // Host/port placeholders, subdomain placeholders, userinfo, and insecure http:// URLs are rejected.
+      for (const url of [
+        "https://{z}.tiles.example.com/{x}/{y}.png",
+        "https://tiles.example.com:844{z}/{x}/{y}.png",
+        "https://{s}.tiles.example.com/{z}/{x}/{y}.png",
+        "https://user:pass@tiles.example.com/{z}/{x}/{y}.png",
+        "http://tiles.example.com/{z}/{x}/{y}.png",
+      ]) {
+        const invalidHook = mapHookContext({tile_url_light: url, tile_url_dark: SAMPLE_DARK_TILES}, {dark: true})
+        expect(invalidHook.fallbackTileSource(false)).toBeNull()
+        expect(invalidHook.fallbackTileSource(true)).toBeNull()
+        expect(invalidHook.fallbackBasemapLayers().map((layer) => layer.id)).toEqual(["sr-fallback-countries"])
+      }
+
+      // SVG fallback layers configured tiles and attribution over the country outlines.
+      const darkSvgHook = mapHookContext(mapbox, {dark: true})
+      darkSvgHook.el.querySelectorAll = vi.fn(() => [])
+      expect(darkSvgHook.renderSvgFallback()).toBe(true)
+      expect(darkSvgHook.el.innerHTML).toContain("<path d=")
+      expect(darkSvgHook.el.innerHTML).toContain('<image href="https://tiles.example.com/dark/')
+      expect(darkSvgHook.el.innerHTML).toContain("Example Maps")
+      expect(darkSvgHook.el.innerHTML).not.toContain("cartocdn.com")
+
+      // Changing the configured tile URL changes the style id used by applyThemeStyle().
+      const lightHook = mapHookContext(mapbox, {dark: false})
+      const changedHook = mapHookContext(
+        {tile_url_light: "https://other.example.com/{z}/{x}/{y}.png", tile_attribution: "Other"},
+        {dark: false},
+      )
+      expect(changedHook.currentStyleId()).not.toBe(lightHook.currentStyleId())
+
+      hook.teardownMap()
+    } finally {
+      globalThis.window = prevWindow
+      globalThis.document = prevDocument
+      win.close()
+    }
+  })
+
+  test("standalone Deck.gl fallback handles cluster zoom, marker popups, and WebGL error fallback to SVG", () => {
+    const win = new Window({url: "https://dashboard.serviceradar.test/"})
+    const prevWindow = globalThis.window
+    const prevDocument = globalThis.document
+    globalThis.window = win
+    globalThis.document = win.document
+
+    try {
+      const env = createFakeDeckEnv()
+      const hostEl = win.document.createElement("div")
+      win.document.body.appendChild(hostEl)
+
+      const hook = mapHookContext({}, {el: hostEl, libraries: env.libraries})
+      hook.ensureMapContainers()
+      hook.createFallbackDeckMap(hook.initialViewState())
+
+      const deck = env.deckInstances[0]
+      // Cluster click zooms in via setViewState instead of mapboxgl.easeTo.
+      hook.handleLayerClick({
+        layer: {id: "sites"},
+        coordinate: [-100, 40],
+        object: {__cluster: true, __cluster_count: 5, longitude: -100, latitude: 40},
+      })
+      expect(hook._viewState.longitude).toBe(-100)
+      expect(hook._viewState.latitude).toBe(40)
+      expect(hook._viewState.zoom).toBeGreaterThanOrEqual(7)
+
+      // Marker click renders a Deck fallback popup without mapboxgl.Popup.
+      hook.handleLayerClick({
+        layer: {id: "sites"},
+        coordinate: [-122.4, 37.8],
+        x: 200,
+        y: 180,
+        object: {site_code: "ZZC", name: "West Site", longitude: -122.4, latitude: 37.8},
+      })
+      expect(hostEl.querySelector(".sr-dashboard-deck-popup")?.textContent).toContain("West Site")
+
+      // Tile layer errors do not tear down WebGL, while WebGL device errors fall back to SVG.
+      deck.props.onError(new Error("tile 404"), {id: "sr-fallback-tiles-https://tiles.example.com/{z}/{x}/{y}.png"})
+      expect(hook._webglUnavailable).toBeFalsy()
+      expect(deck.finalized).toBe(false)
+
+      deck.props.onError(new Error("WebGL2 unavailable"), null)
+      expect(hook._webglUnavailable).toBe(true)
+      expect(deck.finalized).toBe(true)
+      expect(hostEl.innerHTML).toContain('class="sr-dashboard-svg-outlines"')
+    } finally {
+      globalThis.window = prevWindow
+      globalThis.document = prevDocument
+      win.close()
+    }
+  })
+
+  test("continues to use Mapbox styles when a valid Mapbox public token is configured", () => {
+    const mapbox = {
+      access_token: SAMPLE_MAPBOX_TOKEN,
+      style_light: "mapbox://styles/mapbox/light-v11",
+      style_dark: "mapbox://styles/mapbox/dark-v11",
+      tile_url_light: SAMPLE_LIGHT_TILES,
+      tile_attribution: "Example Maps",
+    }
+
+    const lightHook = mapHookContext(mapbox, {dark: false})
+    const darkHook = mapHookContext(mapbox, {dark: true})
+
+    expect(lightHook.currentStyle()).toBe("mapbox://styles/mapbox/light-v11")
+    expect(darkHook.currentStyle()).toBe("mapbox://styles/mapbox/dark-v11")
+  })
+
+  test("keeps map container absolutely positioned when unlayered mapbox-gl.css overrides Tailwind utilities", () => {
+    const win = new Window({url: "https://dashboard.serviceradar.test/"})
+    const prevWindow = globalThis.window
+    const prevDocument = globalThis.document
+
+    globalThis.window = win
+    globalThis.document = win.document
+
+    try {
+      const style = win.document.createElement("style")
+      style.textContent = `
+        @layer utilities {
+          .absolute { position: absolute; }
+          .inset-0 { inset: 0px; }
+        }
+        .mapboxgl-map { position: relative; overflow: hidden; }
+      `
+      win.document.head.appendChild(style)
+
+      const hostEl = win.document.createElement("div")
+      hostEl.style.position = "relative"
+      hostEl.style.minHeight = "600px"
+      win.document.body.appendChild(hostEl)
+
+      const hook = hookContext({el: hostEl})
+      hook.ensureMapContainers()
+      // Mapbox GL adds `.mapboxgl-map` to the container element on initialization.
+      hook._mapContainer.classList.add("mapboxgl-map")
+
+      const computed = win.getComputedStyle(hook._mapContainer)
+      expect(computed.position).toBe("absolute")
+      expect(computed.top).toBe("0px")
+      expect(computed.right).toBe("0px")
+      expect(computed.bottom).toBe("0px")
+      expect(computed.left).toBe("0px")
+    } finally {
+      globalThis.window = prevWindow
+      globalThis.document = prevDocument
+      win.close()
+    }
+  })
+})

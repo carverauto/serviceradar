@@ -585,9 +585,10 @@ The system SHALL support restoring soft-deleted devices, and every restore, what
 A device soft-deleted with `deleted_reason` `source_retired` SHALL be restored only by the
 corroborated return of its retired source identifier or by an operator, and a device
 soft-deleted with `deleted_reason` `seed_released` only by an operator; no sweep, address-only
-or MAC-only sighting SHALL restore either. A sweep SHALL restore a `stale_ephemeral` tombstone
-that it matches, whatever the device's discovery sources, and SHALL restore a tombstone with
-any other permitted reason only when the device has a discovery source other than the sweep.
+or MAC-only sighting SHALL restore either. A sweep SHALL restore a tombstone only
+when the address it matched answered. It SHALL then restore a `stale_ephemeral` tombstone
+whatever the device's discovery sources, and a tombstone with any other permitted reason only
+when the device has a discovery source other than the sweep.
 No sweep write SHALL change the availability or last-seen time of a tombstone that the sweep
 does not restore.
 
@@ -601,7 +602,7 @@ does not restore.
 
 #### Scenario: Discovery restores a deleted device
 - **GIVEN** a device with `deleted_at` set, a `deleted_reason` other than `merged`, `source_retired` or `seed_released`, and a discovery source other than the sweep
-- **WHEN** a sweep, integration sync, or agent check-in matches the device identity
+- **WHEN** an integration sync or agent check-in matches the device identity, or a sweep that matches it finds its address answering
 - **THEN** the device SHALL be restored automatically
 - **AND** `identity_revision` SHALL be incremented
 - **AND** availability/last_seen metadata SHALL be updated from the discovery result
@@ -624,6 +625,13 @@ does not restore.
 - **GIVEN** a device discovered only by sweeps was soft-deleted by an operator while holding address `192.0.2.21`
 - **AND** no live device holds `192.0.2.21`
 - **WHEN** a sweep finds `192.0.2.21` answering
+- **THEN** the device SHALL remain deleted
+- **AND** its availability and last-seen time SHALL NOT change
+
+#### Scenario: A sweep that finds the address down does not restore a deleted device
+- **GIVEN** a device with a discovery source other than the sweep was soft-deleted by an operator while holding address `192.0.2.22`
+- **AND** no live device holds `192.0.2.22`
+- **WHEN** a sweep finds `192.0.2.22` not answering
 - **THEN** the device SHALL remain deleted
 - **AND** its availability and last-seen time SHALL NOT change
 

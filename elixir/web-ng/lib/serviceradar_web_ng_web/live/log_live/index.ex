@@ -1606,7 +1606,16 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
           </.ui_button>
           <.ui_button
             patch={
-              ~p"/observability/alerts?#{%{q: "in:alerts status:pending time:last_7d sort:timestamp:desc"}}"
+              ~p"/observability/alerts?#{%{q: "in:alerts status:(pending,acknowledged,escalated) time:last_7d sort:triggered_at:desc,id:desc"}}"
+            }
+            size="xs"
+            variant="outline"
+          >
+            Open
+          </.ui_button>
+          <.ui_button
+            patch={
+              ~p"/observability/alerts?#{%{q: "in:alerts status:pending time:last_7d sort:triggered_at:desc,id:desc"}}"
             }
             size="xs"
             variant="warning"
@@ -4962,7 +4971,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   def empty_event_summary, do: EventSummary.empty()
 
   def empty_alert_summary do
-    %{total: 0, pending: 0, acknowledged: 0, resolved: 0, escalated: 0, suppressed: 0}
+    %{total: 0, open: 0, pending: 0, acknowledged: 0, resolved: 0, escalated: 0, suppressed: 0}
   end
 
   def empty_netflow_summary do

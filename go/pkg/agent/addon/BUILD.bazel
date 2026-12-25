@@ -3,6 +3,7 @@ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 go_library(
     name = "addon",
     srcs = [
+        "addon_process.go",
         "artifacts.go",
         "credentials.go",
         "manager.go",
@@ -30,6 +31,9 @@ go_library(
         "@com_github_hashicorp_go_hclog//:go-hclog",
         "@com_github_hashicorp_go_plugin//:go-plugin",
         "@com_github_rs_zerolog//:zerolog",
+        "@org_golang_google_grpc//codes",
+        "@org_golang_google_grpc//status",
+        "@org_golang_google_protobuf//types/known/emptypb",
     ],
 )
 
@@ -38,6 +42,7 @@ go_test(
     srcs = [
         "artifacts_test.go",
         "credentials_test.go",
+        "graceful_stop_test.go",
         "manager_rust_addon_test.go",
         "manager_test.go",
         "record_return_test.go",

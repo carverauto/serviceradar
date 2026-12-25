@@ -29,6 +29,9 @@ defmodule ServiceRadarWebNGWeb.Plugs.SecurityHeaders do
       on the response is rewritten as `content-security-policy-report-only`.
     * `:csp_report_uri` — when set, appended to the CSP body as
       `; report-uri=<uri>`. Default `nil`.
+    * `:map_tile_origins` — when `true`, appends cached validated map tile
+      origins from `ServiceRadarWebNG.Dashboards.MapTileOriginCache` to the
+      CSP `img-src` directive for signed-in users. Default `false`.
 
   Runtime configuration overrides every option:
 
@@ -46,6 +49,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.SecurityHeaders do
   import Plug.Conn
 
   alias Palisade.Plug.SecurityHeaders, as: PalisadeHeaders
+  alias ServiceRadarWebNG.Dashboards.MapTileOriginCache
 
   @default_permissions_policy "camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), fullscreen=(self), display-capture=()"
   @default_hsts_max_age 63_072_000
@@ -80,10 +84,11 @@ defmodule ServiceRadarWebNGWeb.Plugs.SecurityHeaders do
   end
 
   # HSTS and Permissions-Policy come from palisade. CSP stays here: the router
-  # already set a product policy (map tiles, and so on) and this plug only
-  # appends `report-uri` or moves that policy to report-only. Palisade's own
-  # referrer, content-type and frame headers are left off so Phoenix's
-  # `put_secure_browser_headers/2` remains the source for those.
+  # already set a product policy (map tiles, and so on) and this plug appends
+  # configured map tile origins (when `:map_tile_origins` is enabled for
+  # signed-in users), appends `report-uri`, or moves that policy to report-only.
+  # Palisade's own referrer, content-type and frame headers are left off so
+  # Phoenix's `put_secure_browser_headers/2` remains the source for those.
   defp palisade_headers(opts) do
     PalisadeHeaders.init(
       content_security_policy: false,
@@ -102,9 +107,17 @@ defmodule ServiceRadarWebNGWeb.Plugs.SecurityHeaders do
     mode = Keyword.get(opts, :csp_mode, :enforce)
     report_uri = Keyword.get(opts, :csp_report_uri)
 
+    map_tile_origins =
+      if Keyword.get(opts, :map_tile_origins, false) and match?(%{user: %{}}, conn.assigns[:current_scope]),
+        do: MapTileOriginCache.origins(),
+        else: []
+
     case get_resp_header(conn, "content-security-policy") do
       [csp | _] ->
-        csp = append_report_uri(csp, report_uri)
+        csp =
+          csp
+          |> append_img_src_origins(map_tile_origins)
+          |> append_report_uri(report_uri)
 
         case mode do
           :enforce ->
@@ -118,6 +131,38 @@ defmodule ServiceRadarWebNGWeb.Plugs.SecurityHeaders do
 
       [] ->
         conn
+    end
+  end
+
+  @doc false
+  @spec append_img_src_origins(String.t(), [String.t()]) :: String.t()
+  def append_img_src_origins(csp, []), do: csp
+
+  def append_img_src_origins(csp, origins) when is_binary(csp) and is_list(origins) do
+    origins = Enum.reject(origins, &(&1 == ""))
+
+    if origins == [] do
+      csp
+    else
+      csp
+      |> String.split(";")
+      |> Enum.map_join(";", &append_origins_to_img_src(&1, origins))
+    end
+  end
+
+  defp append_origins_to_img_src(directive, origins) do
+    case String.trim(directive) do
+      "img-src " <> rest ->
+        existing = MapSet.new(String.split(rest))
+        additions = Enum.reject(origins, &MapSet.member?(existing, &1))
+
+        case additions do
+          [] -> directive
+          list -> String.trim_trailing(directive) <> " " <> Enum.join(list, " ")
+        end
+
+      _other ->
+        directive
     end
   end
 

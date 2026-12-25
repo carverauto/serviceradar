@@ -1,6 +1,12 @@
 //! Query execution for OCSF agents entity.
 
-use super::{BindParam, QueryPlan};
+use super::{
+    BindParam, QueryPlan, bind_sql_param,
+    stats_common::{
+        GroupedCountSpec, group_by_clause, grouped_order_clause, jsonb_payload_expr,
+        parse_grouped_count_spec,
+    },
+};
 use crate::pagination::KeysetDirection;
 use crate::{
     error::{Result, ServiceError},
@@ -37,6 +43,24 @@ type AgentsQuery<'a> =
 
 pub(super) async fn execute(conn: &mut AsyncPgConnection, plan: &QueryPlan) -> Result<Vec<Value>> {
     ensure_entity(plan)?;
+    if let Some(spec) = parse_stats_spec(plan)? {
+        let now = Utc::now();
+        let sql = build_stats_sql(plan, &spec, now)?;
+        let mut params = Vec::new();
+        push_filter_params_at(&mut params, plan, now)?;
+        let mut query = diesel::sql_query(sql).into_boxed::<Pg>();
+        for param in params {
+            query = bind_sql_param(query, param)?;
+        }
+        let rows: Vec<AgentStatsPayload> = query
+            .load::<AgentStatsPayload>(conn)
+            .await
+            .map_err(|err| ServiceError::Internal(err.into()))?;
+        return Ok(rows
+            .into_iter()
+            .filter_map(|row| row.payload.map(Value::from))
+            .collect());
+    }
     let query = page_window(build_query(plan)?, plan);
     let rows: Vec<AgentRow> = query
         .select(AgentRow::as_select())
@@ -50,19 +74,17 @@ pub(super) async fn execute(conn: &mut AsyncPgConnection, plan: &QueryPlan) -> R
 pub(super) fn to_sql_and_params(plan: &QueryPlan) -> Result<(String, Vec<BindParam>)> {
     ensure_entity(plan)?;
     let now = Utc::now();
+    if let Some(spec) = parse_stats_spec(plan)? {
+        let sql = build_stats_sql(plan, &spec, now)?;
+        let mut params = Vec::new();
+        push_filter_params_at(&mut params, plan, now)?;
+        return Ok((sql, params));
+    }
     let query = page_window(build_query_at(plan, now)?, plan);
     let sql = super::diesel_sql(&query)?;
 
     let mut params = Vec::new();
-
-    if let Some(TimeRange { start, end }) = &plan.time_range {
-        params.push(BindParam::timestamptz(*start));
-        params.push(BindParam::timestamptz(*end));
-    }
-
-    for filter in &plan.filters {
-        collect_filter_params_at(&mut params, filter, now)?;
-    }
+    push_filter_params_at(&mut params, plan, now)?;
 
     if let Some(key) = plan
         .keyset
@@ -112,7 +134,67 @@ fn build_query(plan: &QueryPlan) -> Result<AgentsQuery<'static>> {
     build_query_at(plan, Utc::now())
 }
 
-fn build_query_at(plan: &QueryPlan, now: DateTime<Utc>) -> Result<AgentsQuery<'static>> {
+#[derive(Debug, diesel::QueryableByName)]
+#[diesel(check_for_backend(diesel::pg::Pg))]
+struct AgentStatsPayload {
+    #[diesel(sql_type = diesel::sql_types::Nullable<diesel::sql_types::Jsonb>)]
+    payload: Option<crate::jsonb::DbJson>,
+}
+
+fn push_filter_params_at(
+    params: &mut Vec<BindParam>,
+    plan: &QueryPlan,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    if let Some(TimeRange { start, end }) = &plan.time_range {
+        params.push(BindParam::timestamptz(*start));
+        params.push(BindParam::timestamptz(*end));
+    }
+    for filter in &plan.filters {
+        collect_filter_params_at(params, filter, now)?;
+    }
+    Ok(())
+}
+
+fn parse_stats_spec(plan: &QueryPlan) -> Result<Option<GroupedCountSpec>> {
+    let Some(raw) = plan
+        .stats
+        .as_ref()
+        .map(|s| s.as_raw().trim())
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(None);
+    };
+    parse_grouped_count_spec(raw, "agents", false, |_| None, resolve_agent_group).map(Some)
+}
+
+fn resolve_agent_group(field: &str) -> Option<(&'static str, &'static str)> {
+    match field {
+        "status" => Some(("status", "src.status")),
+        _ => None,
+    }
+}
+
+fn build_stats_sql(
+    plan: &QueryPlan,
+    spec: &GroupedCountSpec,
+    now: DateTime<Utc>,
+) -> Result<String> {
+    let inner = super::diesel_sql(&build_filtered_query_at(plan, now)?)?;
+    let payload = jsonb_payload_expr(spec);
+    if spec.groups.is_empty() {
+        return Ok(format!("SELECT {payload} FROM ({inner}) src"));
+    }
+    let group_sql = group_by_clause(&spec.groups);
+    let order_sql = grouped_order_clause(&plan.order, spec);
+    let limit = plan.limit.max(1);
+    let offset = plan.offset.max(0);
+    Ok(format!(
+        "SELECT {payload} FROM ({inner}) src{group_sql}{order_sql} LIMIT {limit} OFFSET {offset}"
+    ))
+}
+
+fn build_filtered_query_at(plan: &QueryPlan, now: DateTime<Utc>) -> Result<AgentsQuery<'static>> {
     let mut query = ocsf_agents.into_boxed::<Pg>();
 
     if let Some(TimeRange { start, end }) = &plan.time_range {
@@ -133,6 +215,12 @@ fn build_query_at(plan: &QueryPlan, now: DateTime<Utc>) -> Result<AgentsQuery<'s
     if !includes_superseded(plan) {
         query = query.filter(col_superseded_at.is_null());
     }
+
+    Ok(query)
+}
+
+fn build_query_at(plan: &QueryPlan, now: DateTime<Utc>) -> Result<AgentsQuery<'static>> {
+    let mut query = build_filtered_query_at(plan, now)?;
 
     // Keyset position: strictly after the previous page's last uid, with no
     // OFFSET.

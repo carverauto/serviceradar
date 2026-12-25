@@ -33,6 +33,7 @@ go_test(
         "aggregator_internal_test.go",
         "aggregator_test.go",
         "client_conversion_test.go",
+        "client_get_fallback_test.go",
         "collector_test.go",
         "config_validate_for_agent_test.go",
         "service_deadlock_test.go",

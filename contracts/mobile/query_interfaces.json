@@ -37,10 +37,13 @@
         "192.0.2.10",
         "2001:db8::10"
       ],
+      "last_up_at": null,
       "metadata": {},
       "metrics_enabled": true,
       "mtu": 1500,
+      "oper_status_changed_at": null,
       "out_errors": 12.0,
+      "prev_if_oper_status": null,
       "speed_bps": 10000000000,
       "timestamp": "2026-06-12T11:55:00Z",
       "uid": "sr:00000000-0000-4000-8000-0000000000d1"
@@ -68,10 +71,13 @@
       "interface_kind": null,
       "interface_uid": "ifindex:4",
       "ip_addresses": null,
+      "last_up_at": null,
       "metadata": null,
       "metrics_enabled": false,
       "mtu": null,
+      "oper_status_changed_at": null,
       "out_errors": null,
+      "prev_if_oper_status": null,
       "speed_bps": null,
       "timestamp": "2026-06-12T11:55:00Z",
       "uid": "sr:00000000-0000-4000-8000-0000000000d1"
@@ -100,6 +106,9 @@
       "ip_addresses",
       "if_admin_status",
       "if_oper_status",
+      "oper_status_changed_at",
+      "prev_if_oper_status",
+      "last_up_at",
       "metadata",
       "available_metrics",
       "created_at",
@@ -190,6 +199,20 @@
       {
         "name": "if_oper_status",
         "type": "int"
+      },
+      {
+        "name": "oper_status_changed_at",
+        "semantic": "time",
+        "type": "timestamptz"
+      },
+      {
+        "name": "prev_if_oper_status",
+        "type": "int"
+      },
+      {
+        "name": "last_up_at",
+        "semantic": "time",
+        "type": "timestamptz"
       },
       {
         "name": "agent_id",

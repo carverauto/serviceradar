@@ -307,7 +307,8 @@ normal interval.
   whose primary IP it is, then a device holding it as a detected alias seen within
   the window, then an older alias (confirmed ahead of detected). A deleted device
   is used only when no live device holds the address, so the sweep can restore it
-  and does not add a new device for the address. Only an answered probe confirms
+  if the address answers and does not add a new device for the address. A sweep
+  that finds the address down leaves a deleted device deleted. Only an answered probe confirms
   a detected alias, and only one held by a live device. ICMP and SNMP metrics
   attributed by target address follow the same order, so a device's sweep result
   and its ICMP readings land on the same device. Event device correlation, which

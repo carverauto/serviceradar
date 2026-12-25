@@ -697,6 +697,7 @@ go_test(
         "@com_github_bluenviron_mediacommon_v2//pkg/codecs/h264",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
+        "@com_github_gosnmp_gosnmp//:gosnmp",
         "@com_github_pion_rtcp//:rtcp",
         "@com_github_rs_zerolog//:zerolog",
         "@com_github_stretchr_testify//assert",

@@ -72,13 +72,15 @@ defmodule ServiceRadar.Logging.ConsoleFormatter do
     credential_secret_id cutoff cve_id database_bytes dataset deleted delivery_count delivery_id
     demoted_manifest_rows desktop_session_id dest device_count device_id device_ids device_uid
     diagnostics dir discarded_count discovered_stream dispatched dlq_sequence drop_point
-    dropped_chunks dropped_total durable endpoint_key endpoint_role ensure_reason episode_uid error
-    error_count errors event_id event_kind event_type exception execution_id expected_agent_id
+    dropped_chunks dropped_total durable duration_ms endpoint_key endpoint_role ensure_reason
+    episode_uid error error_class error_count errors event_id event_kind event_type exception
+    execution_id expected_agent_id
     expected_command_type expected_gateway_node expired_inflight expired_sequences failed
     failed_cameras failed_occurrences failed_since failure_arity failure_code failure_kind failure_module
     failures filter_subject frame_type gateway_id grant_id handler handler_id hazards health_condition
     healthy held host id identity_component_id identity_component_type identity_partition_id
-    if_index integration_source_id interface_uid interval invocation_id ip job_id jti key kind
+    if_index integration_source_id interface_uid interval invocation_id ip job_id job_key
+    job_schedule_id jti key kind
     known known_sources label lane lifecycle_reason limit_bytes mapper_evidence_edges
     matched_assignment_ids max_age_ms max_attempts max_buffered max_deliver media_ingest_id
     media_session_id message_count message_size message_type metadata method metric
@@ -93,10 +95,10 @@ defmodule ServiceRadar.Logging.ConsoleFormatter do
     repo_url reported_command_type repository_id request_id requested_stream rescued_count
     resource resource_key response result results retention_days retried retry_in_ms
     retrying rollout_id root_span_ratio root_spans route_id route_ids row_count rows rule_id
-    rule_name run_id running sample sampler_address scan_id schedule_id schema scoped_series
+    rule_name run_id running sample sampler_address scan scan_id schedule_id schema scoped_series
     section section_count series_key service_name services session_agent_id session_id
     session_partition_id session_started_at severity shard signal signing_key_id silence_id
-    since snapshot_id source source_id sqlstate stale stale_conflict_cutoff_seconds
+    since snapshot_id source source_id sqlstate stage stale stale_conflict_cutoff_seconds
     stale_executing_minutes stale_job_count stale_oban_job_id stale_run_cutoff_seconds
     starvation_threshold_minutes state stats status step step_number
     storage_id stream subject subject_partition success sweep_group_execution_id sweep_group_id

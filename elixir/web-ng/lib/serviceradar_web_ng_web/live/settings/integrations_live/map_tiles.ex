@@ -1,7 +1,7 @@
 defmodule ServiceRadarWebNGWeb.Settings.IntegrationsLive.MapTiles do
   @moduledoc """
-  The raster tile source of maps in the mobile apps, on the Mapbox tab of
-  `Settings -> Integrations`.
+  The raster tile source for mobile maps and web dashboard fallback maps, on the
+  Mapbox tab of `Settings -> Integrations`.
 
   It has its own form because it does not depend on the Mapbox fields, although
   `MapboxSettings` stores both.
@@ -11,6 +11,7 @@ defmodule ServiceRadarWebNGWeb.Settings.IntegrationsLive.MapTiles do
 
   alias AshPhoenix.Form
   alias ServiceRadar.Integrations.MapboxSettings
+  alias ServiceRadarWebNG.Dashboards.MapTileOriginCache
   alias ServiceRadarWebNG.RBAC
 
   @fields ~w(tile_url_light tile_url_dark tile_attribution)
@@ -37,6 +38,7 @@ defmodule ServiceRadarWebNGWeb.Settings.IntegrationsLive.MapTiles do
   defp save_current(socket, params, user) do
     with {:ok, %MapboxSettings{} = settings} <- MapboxSettings.get_settings(actor: user),
          {:ok, saved} <- save(settings, params, user) do
+      MapTileOriginCache.put(saved)
       socket |> assign(:form, form(saved, user)) |> flash(:info, "Map tiles saved")
     else
       {:error, %Phoenix.HTML.Form{errors: [_ | _]} = form} -> assign(socket, :form, form)

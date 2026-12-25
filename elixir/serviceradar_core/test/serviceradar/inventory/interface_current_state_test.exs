@@ -133,6 +133,88 @@ defmodule ServiceRadar.Inventory.InterfaceCurrentStateTest do
     assert target_count == 1
   end
 
+  test "mapper observations record oper status transitions in UTC and ignore older observations",
+       %{actor: actor} do
+    {:ok, device} = create_device(actor)
+    uid = "name:eth0"
+    t1 = ~U[2026-12-24 09:00:00Z]
+    t2 = ~U[2026-12-24 09:05:00Z]
+    stale = ~U[2026-12-24 09:02:00Z]
+    later_stale = ~U[2026-12-24 09:03:00Z]
+    t3 = ~U[2026-12-24 09:10:00Z]
+
+    Repo.query!("SET LOCAL TIME ZONE 'Pacific/Auckland'")
+
+    assert :ok = observe_mapper(device.uid, uid, t1, 1, actor)
+    assert_transition(device.uid, actor, status: 1, prev: nil, changed_at: t1, last_up_at: t1)
+
+    assert :ok = observe_mapper(device.uid, uid, t2, 2, actor)
+    assert_transition(device.uid, actor, status: 2, prev: 1, changed_at: t2, last_up_at: t1)
+
+    assert :ok = observe_mapper(device.uid, uid, stale, 1, actor)
+
+    assert_transition(device.uid, actor,
+      status: 2,
+      prev: 1,
+      changed_at: t2,
+      last_up_at: t1,
+      timestamp: t2
+    )
+
+    assert :ok = observe_mapper(device.uid, uid, later_stale, 3, actor)
+
+    assert_transition(device.uid, actor,
+      status: 2,
+      prev: 1,
+      changed_at: t2,
+      last_up_at: t1,
+      timestamp: t2
+    )
+
+    assert :ok = observe_mapper(device.uid, uid, t3, nil, actor)
+    assert_transition(device.uid, actor, status: 2, prev: 1, changed_at: t2, last_up_at: t1)
+
+    assert :ok = observe_mapper(device.uid, uid, t3, 1, actor)
+    assert_transition(device.uid, actor, status: 1, prev: 2, changed_at: t3, last_up_at: t3)
+  end
+
+  defp observe_mapper(device_id, interface_uid, timestamp, status, actor) do
+    record =
+      Map.merge(
+        %{
+          timestamp: timestamp,
+          device_id: device_id,
+          interface_uid: interface_uid,
+          device_ip: "192.0.2.10",
+          if_name: interface_uid,
+          if_oper_status: status,
+          created_at: timestamp
+        },
+        Interface.initial_oper_status_timestamps(status, timestamp)
+      )
+
+    case Ash.bulk_create([record], Interface, :observe_mapper,
+           actor: actor,
+           return_errors?: true
+         ) do
+      %Ash.BulkResult{status: :success} -> :ok
+      other -> {:error, other}
+    end
+  end
+
+  defp assert_transition(device_id, actor, expected) do
+    [row] = interfaces_for(device_id, actor)
+
+    assert row.if_oper_status == expected[:status]
+    assert row.prev_if_oper_status == expected[:prev]
+    assert DateTime.compare(row.oper_status_changed_at, expected[:changed_at]) == :eq
+    assert DateTime.compare(row.last_up_at, expected[:last_up_at]) == :eq
+
+    if expected[:timestamp] do
+      assert DateTime.compare(row.timestamp, expected[:timestamp]) == :eq
+    end
+  end
+
   defp create_device(actor) do
     Device
     |> Ash.Changeset.for_create(:create, %{

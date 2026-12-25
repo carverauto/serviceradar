@@ -1035,7 +1035,7 @@ fn devices_stats_group_by_vendor_and_type_for_pivot_tables() {
     );
     assert!(
         lower.contains("group by")
-            && lower.contains("coalesce(vendor_name, 'unknown')")
+            && lower.contains("coalesce(nullif(trim(vendor_name), ''), 'unknown')")
             && lower.contains("coalesce(nullif(trim(type), ''), 'unknown')"),
         "expected GROUP BY for both pivot dimensions, got: {sql}"
     );
@@ -1788,4 +1788,171 @@ fn devices_sort_hostname_desc_orders_by_hostname_desc_then_uid() {
         lower.contains("\"ocsf_devices\".\"uid\" asc"),
         "expected uid ASC tie-breaker after hostname desc sort, got: {sql}"
     );
+}
+
+#[test]
+fn devices_boolean_attribute_filters_support_equality_negation_and_stats() {
+    for field in ["is_managed", "is_compliant", "is_trusted"] {
+        for (query, expected_bool) in [
+            (format!("in:devices {field}:true limit:20"), true),
+            (format!("in:devices {field}:false limit:20"), false),
+        ] {
+            let plan = plan_for(&query);
+            let (sql, params) =
+                devices::to_sql_and_params(&plan).unwrap_or_else(|err| panic!("{query}: {err}"));
+            let lower = sql.to_lowercase();
+            assert!(
+                lower.contains(&format!("\"ocsf_devices\".\"{field}\" = $1")),
+                "expected {field} equality predicate for '{query}', got: {sql}"
+            );
+            assert!(
+                matches!(params.first(), Some(crate::query::BindParam::Bool(v)) if *v == expected_bool),
+                "expected Bool({expected_bool}) bind param for '{query}', got: {params:?}"
+            );
+        }
+
+        let negated_query = format!("in:devices !{field}:true limit:20");
+        let negated_plan = plan_for(&negated_query);
+        let (negated_sql, negated_params) = devices::to_sql_and_params(&negated_plan)
+            .unwrap_or_else(|err| panic!("{negated_query}: {err}"));
+        let negated_lower = negated_sql.to_lowercase();
+        assert!(
+            negated_lower.contains(&format!(
+                "(\"ocsf_devices\".\"{field}\" is null) or (\"ocsf_devices\".\"{field}\" != $1)"
+            )),
+            "expected NULL-safe negated predicate for '{negated_query}', got: {negated_sql}"
+        );
+        assert!(
+            matches!(
+                negated_params.first(),
+                Some(crate::query::BindParam::Bool(true))
+            ),
+            "expected Bool(true) bind param for '{negated_query}', got: {negated_params:?}"
+        );
+
+        let count_query = format!(r#"in:devices {field}:true stats:"count() as total" limit:1"#);
+        let count_plan = plan_for(&count_query);
+        let (count_sql, count_params) = devices::to_sql_and_params(&count_plan)
+            .unwrap_or_else(|err| panic!("{count_query}: {err}"));
+        assert!(
+            count_sql
+                .to_lowercase()
+                .contains(&format!("\"ocsf_devices\".\"{field}\" = $1")),
+            "expected {field} predicate in ungrouped stats SQL, got: {count_sql}"
+        );
+        assert!(
+            matches!(
+                count_params.first(),
+                Some(crate::query::BindParam::Bool(true))
+            ),
+            "expected Bool(true) bind param for '{count_query}', got: {count_params:?}"
+        );
+
+        let grouped_query = format!(r#"in:devices !{field}:true stats:"count() as count by type""#);
+        let grouped_plan = plan_for(&grouped_query);
+        let (grouped_sql, grouped_params) = devices::to_sql_and_params(&grouped_plan)
+            .unwrap_or_else(|err| panic!("{grouped_query}: {err}"));
+        assert!(
+            grouped_sql
+                .to_lowercase()
+                .contains(&format!("({field} is null or {field} <> $1)")),
+            "expected NULL-safe negated predicate in grouped stats SQL, got: {grouped_sql}"
+        );
+        assert_eq!(
+            grouped_params.len(),
+            1,
+            "expected one bind param for '{grouped_query}', got: {grouped_params:?}"
+        );
+        assert!(
+            matches!(
+                grouped_params.first(),
+                Some(crate::query::BindParam::Bool(true))
+            ),
+            "expected Bool(true) bind param for '{grouped_query}', got: {grouped_params:?}"
+        );
+    }
+}
+
+#[test]
+fn devices_boolean_attribute_filters_combine_with_other_filters_and_negation() {
+    let query = "in:devices is_managed:true !is_compliant:true is_trusted:false limit:20";
+    let plan = plan_for(query);
+    let (sql, params) =
+        devices::to_sql_and_params(&plan).unwrap_or_else(|err| panic!("{query}: {err}"));
+    let lower = sql.to_lowercase();
+
+    assert!(
+        lower.contains("\"ocsf_devices\".\"is_managed\" = $1"),
+        "expected is_managed = $1, got: {sql}"
+    );
+    assert!(
+        lower.contains(
+            "(\"ocsf_devices\".\"is_compliant\" is null) or (\"ocsf_devices\".\"is_compliant\" != $2)"
+        ),
+        "expected NULL-safe negated is_compliant != $2, got: {sql}"
+    );
+    assert!(
+        lower.contains("\"ocsf_devices\".\"is_trusted\" = $3"),
+        "expected is_trusted = $3, got: {sql}"
+    );
+    assert!(
+        matches!(
+            params.as_slice(),
+            [
+                crate::query::BindParam::Bool(true),
+                crate::query::BindParam::Bool(true),
+                crate::query::BindParam::Bool(false),
+                ..
+            ]
+        ),
+        "expected [Bool(true), Bool(true), Bool(false), ...], got: {params:?}"
+    );
+
+    let grouped =
+        r#"in:devices hostname:%edge% !is_managed:true is_trusted:false stats:"count() as count by type""#;
+    let grouped_plan = plan_for(grouped);
+    let (grouped_sql, grouped_params) =
+        devices::to_sql_and_params(&grouped_plan).unwrap_or_else(|err| panic!("{grouped}: {err}"));
+    let grouped_lower = grouped_sql.to_lowercase();
+    assert!(
+        grouped_lower.contains("(is_managed is null or is_managed <> $2)"),
+        "expected placeholder $2 for negated is_managed in grouped stats, got: {grouped_sql}"
+    );
+    assert!(
+        grouped_lower.contains("is_trusted = $3"),
+        "expected placeholder $3 for is_trusted in grouped stats, got: {grouped_sql}"
+    );
+    assert!(
+        matches!(
+            grouped_params.as_slice(),
+            [
+                crate::query::BindParam::Text(host),
+                crate::query::BindParam::Bool(true),
+                crate::query::BindParam::Bool(false),
+            ] if host == "%edge%"
+        ),
+        "expected [Text(%edge%), Bool(true), Bool(false)], got: {grouped_params:?}"
+    );
+}
+
+#[test]
+fn devices_boolean_attribute_filters_reject_invalid_ops_and_values() {
+    for field in ["is_managed", "is_compliant", "is_trusted"] {
+        for query in [
+            format!("in:devices {field}:(true,false)"),
+            format!("in:devices {field}:>true"),
+            format!("in:devices {field}:%true%"),
+            format!("in:devices !{field}:%true%"),
+            format!("in:devices {field}:maybe"),
+            format!(r#"in:devices {field}:>true stats:"count() as count by type""#),
+            format!(r#"in:devices {field}:%true% stats:"count() as count by type""#),
+            format!(r#"in:devices {field}:maybe stats:"count() as count by type""#),
+        ] {
+            let plan = plan_for(&query);
+            assert!(
+                devices::to_sql_and_params(&plan).is_err(),
+                "expected invalid filter error for '{query}'"
+            );
+        }
+    }
 }

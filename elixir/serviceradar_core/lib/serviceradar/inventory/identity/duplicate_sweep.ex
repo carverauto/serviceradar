@@ -17,7 +17,8 @@ defmodule ServiceRadar.Inventory.Identity.DuplicateSweep do
   unchanged: it is counted as blocked and unchanged, and neither attempted nor recorded again.
 
   Each run's counts are emitted as `[:serviceradar, :identity_reconciler, :run]`, followed by
-  the inventory gauges of `PopulationGauges`.
+  the inventory gauges of `PopulationGauges`. Each stage and candidate scan also emits
+  `[:serviceradar, :identity_reconciler, :stage]` with duration and error classification.
   """
 
   alias ServiceRadar.Actors.SystemActor
@@ -84,6 +85,7 @@ defmodule ServiceRadar.Inventory.Identity.DuplicateSweep do
       max_merges: max_merges,
       # nil reads `max_successions_per_run` from the device cleanup settings.
       max_successions: Keyword.get(opts, :max_successions),
+      query_timeout_ms: normalize_query_timeout_ms(Keyword.get(opts, :query_timeout_ms)),
       trigger: normalize_trigger(Keyword.get(opts, :trigger)),
       job_schedule_id: Keyword.get(opts, :job_schedule_id),
       # A test stands for a release that changes the rules with `:rule_version`.
@@ -105,7 +107,18 @@ defmodule ServiceRadar.Inventory.Identity.DuplicateSweep do
 
       {:error, acc, error} ->
         stats = build_run_stats(acc, context)
-        Logger.warning("Device identity reconciliation failed: #{inspect(error)}")
+        details = classify_error(error)
+        summary = format_error_summary(error)
+
+        Logger.warning(
+          "Device identity reconciliation failed: #{summary}",
+          stage: details.stage,
+          scan: details.scan,
+          sqlstate: details.sqlstate,
+          error_class: details.error_class,
+          duration_ms: details.duration_ms
+        )
+
         record_run(context, :failed, stats, acc, error)
         report_run(context, :failed, stats)
         {:error, error}
@@ -118,18 +131,80 @@ defmodule ServiceRadar.Inventory.Identity.DuplicateSweep do
   # see the ones bound in the head, which is why the accumulator is a parameter.
   defp run_stages(context, actor) do
     {:ok, initial_accumulator()}
-    |> run_stage(&collect_duplicate_candidates/1)
-    |> run_stage(&classify_and_report(&1, context))
-    |> run_stage(&merge_stage(&1, actor, context))
-    |> run_stage(&succession_stage(&1, actor, context.max_successions))
+    |> run_stage(
+      :collect_duplicate_candidates,
+      context,
+      &collect_duplicate_candidates(&1, context)
+    )
+    |> run_stage(:classify_and_report, context, &classify_and_report(&1, context))
+    |> run_stage(:merge_components, context, &merge_stage(&1, actor, context))
+    |> run_stage(
+      :source_succession,
+      context,
+      &succession_stage(&1, actor, context.max_successions)
+    )
   end
 
-  defp run_stage({:error, _acc, _error} = failure, _fun), do: failure
+  defp run_stage({:error, _acc, _error} = failure, _stage, _context, _fun), do: failure
 
-  defp run_stage({:ok, acc}, fun) do
-    {:ok, fun.(acc)}
-  rescue
-    error -> {:error, acc, error}
+  defp run_stage({:ok, acc}, stage, context, fun) do
+    started = System.monotonic_time(:millisecond)
+
+    try do
+      case fun.(acc) do
+        {:ok, next_acc} ->
+          emit_stage_telemetry(
+            stage,
+            nil,
+            :ok,
+            System.monotonic_time(:millisecond) - started,
+            context.trigger,
+            nil
+          )
+
+          {:ok, next_acc}
+
+        {:error, stage_error} ->
+          details = classify_error(stage_error)
+
+          emit_stage_telemetry(
+            stage,
+            nil,
+            :error,
+            System.monotonic_time(:millisecond) - started,
+            context.trigger,
+            details
+          )
+
+          {:error, acc, stage_error}
+
+        next_acc ->
+          emit_stage_telemetry(
+            stage,
+            nil,
+            :ok,
+            System.monotonic_time(:millisecond) - started,
+            context.trigger,
+            nil
+          )
+
+          {:ok, next_acc}
+      end
+    rescue
+      error ->
+        duration_ms = System.monotonic_time(:millisecond) - started
+        wrapped = build_stage_error(stage, nil, duration_ms, error)
+        details = classify_error(wrapped)
+        emit_stage_telemetry(stage, nil, :error, duration_ms, context.trigger, details)
+        {:error, acc, wrapped}
+    catch
+      kind, reason ->
+        duration_ms = System.monotonic_time(:millisecond) - started
+        wrapped = build_stage_error(stage, nil, duration_ms, {kind, reason})
+        details = classify_error(wrapped)
+        emit_stage_telemetry(stage, nil, :error, duration_ms, context.trigger, details)
+        {:error, acc, wrapped}
+    end
   end
 
   @doc false
@@ -156,7 +231,7 @@ defmodule ServiceRadar.Inventory.Identity.DuplicateSweep do
     }
   end
 
-  defp collect_duplicate_candidates(acc) do
+  defp collect_duplicate_candidates(acc, context) do
     # Bounded: the database aggregates duplicate identifier groups (values
     # mapped to more than one device); the full identifier table is never
     # loaded into memory. Bare-IP overlap is NOT merge evidence (policy:
@@ -165,18 +240,90 @@ defmodule ServiceRadar.Inventory.Identity.DuplicateSweep do
     # useful during source-aware ingestion, where conflicting universal MACs
     # can veto convergence, but ambiguous legacy serial rows must not drive an
     # unattended scheduled merge.
-    identifier_duplicates =
-      duplicate_identifier_groups() ++
-        hardware_mac_sibling_groups() ++
-        agent_anchor_sibling_groups() ++
-        column_mac_groups() ++
-        interface_mac_chassis_groups()
+    scans = [
+      {:duplicate_identifier_groups, fn -> duplicate_identifier_groups(context) end},
+      {:hardware_mac_sibling_groups, fn -> hardware_mac_sibling_groups(context) end},
+      {:agent_anchor_sibling_groups, fn -> agent_anchor_sibling_groups(context) end},
+      {:column_mac_groups, fn -> column_mac_groups(context) end},
+      {:interface_mac_chassis_groups, fn -> interface_mac_chassis_groups(context) end}
+    ]
 
-    %{
-      acc
-      | identifier_duplicates: identifier_duplicates,
-        duplicate_identifier_count: length(identifier_duplicates)
-    }
+    result =
+      Enum.reduce_while(scans, {:ok, []}, fn {scan, fun}, {:ok, collected} ->
+        case run_candidate_scan(scan, context, fun) do
+          {:ok, groups} -> {:cont, {:ok, collected ++ groups}}
+          {:error, error} -> {:halt, {:error, error}}
+        end
+      end)
+
+    case result do
+      {:ok, identifier_duplicates} ->
+        {:ok,
+         %{
+           acc
+           | identifier_duplicates: identifier_duplicates,
+             duplicate_identifier_count: length(identifier_duplicates)
+         }}
+
+      {:error, _error} = failure ->
+        failure
+    end
+  end
+
+  defp run_candidate_scan(scan, context, fun) do
+    started = System.monotonic_time(:millisecond)
+
+    try do
+      groups = fun.()
+      duration_ms = System.monotonic_time(:millisecond) - started
+
+      emit_stage_telemetry(
+        :collect_duplicate_candidates,
+        scan,
+        :ok,
+        duration_ms,
+        context.trigger,
+        nil,
+        %{count: length(groups)}
+      )
+
+      {:ok, groups}
+    rescue
+      error ->
+        duration_ms = System.monotonic_time(:millisecond) - started
+        wrapped = build_stage_error(:collect_duplicate_candidates, scan, duration_ms, error)
+        details = classify_error(wrapped)
+
+        emit_stage_telemetry(
+          :collect_duplicate_candidates,
+          scan,
+          :error,
+          duration_ms,
+          context.trigger,
+          details
+        )
+
+        {:error, wrapped}
+    catch
+      kind, reason ->
+        duration_ms = System.monotonic_time(:millisecond) - started
+
+        wrapped =
+          build_stage_error(:collect_duplicate_candidates, scan, duration_ms, {kind, reason})
+
+        details = classify_error(wrapped)
+
+        emit_stage_telemetry(
+          :collect_duplicate_candidates,
+          scan,
+          :error,
+          duration_ms,
+          context.trigger,
+          details
+        )
+
+        {:error, wrapped}
+    end
   end
 
   defp classify_and_report(acc, context) do
@@ -319,13 +466,175 @@ defmodule ServiceRadar.Inventory.Identity.DuplicateSweep do
     :ok
   end
 
-  defp error_summary(nil), do: nil
+  defp error_summary(error), do: format_error_summary(error)
 
-  defp error_summary(error) when is_exception(error) do
-    error |> Exception.message() |> truncate_summary()
+  @doc """
+  Extracts structured stage, SQLSTATE, error class, and duration metadata from a
+  reconciliation error.
+
+  Distinguishes Postgres server `statement_timeout` cancellations from
+  DBConnection client cancellations (`canceling statement due to user request`)
+  when SQLSTATE is `57014`.
+  """
+  @spec classify_error(term(), keyword()) :: map() | nil
+  def classify_error(error, opts \\ [])
+  def classify_error(nil, _opts), do: nil
+
+  def classify_error(%{stage: stage, error_class: error_class} = error, _opts)
+      when is_atom(error_class) do
+    %{
+      stage: stage,
+      scan: Map.get(error, :scan),
+      sqlstate: Map.get(error, :sqlstate),
+      error_class: error_class,
+      duration_ms: Map.get(error, :duration_ms),
+      message: Map.get(error, :message) || raw_error_message(Map.get(error, :error, error))
+    }
   end
 
-  defp error_summary(error), do: error |> inspect() |> truncate_summary()
+  def classify_error(error, opts) do
+    inner = unwrap_error(error)
+    {sqlstate, error_class, message} = classify_inner_error(inner)
+
+    %{
+      stage: Keyword.get(opts, :stage),
+      scan: Keyword.get(opts, :scan),
+      sqlstate: sqlstate,
+      error_class: error_class,
+      duration_ms: Keyword.get(opts, :duration_ms),
+      message: message
+    }
+  end
+
+  @doc """
+  Formats a reconciliation error into a bounded single-line summary suitable for
+  `ReconciliationRun.error_summary` and structured failure logs.
+  """
+  @spec format_error_summary(term()) :: String.t() | nil
+  def format_error_summary(nil), do: nil
+
+  def format_error_summary(error) do
+    details = classify_error(error)
+
+    stage_label =
+      case {details.stage, details.scan} do
+        {nil, nil} -> nil
+        {stage, nil} -> to_string(stage)
+        {nil, scan} -> to_string(scan)
+        {stage, scan} -> "#{stage}.#{scan}"
+      end
+
+    tags =
+      Enum.filter(
+        [
+          stage_label && "stage=#{stage_label}",
+          details.sqlstate && "sqlstate=#{details.sqlstate}",
+          details.error_class not in [nil, :exception, :unknown] && "class=#{details.error_class}",
+          is_integer(details.duration_ms) && "duration_ms=#{details.duration_ms}"
+        ],
+        &is_binary/1
+      )
+
+    text =
+      case tags do
+        [] -> details.message
+        _ -> "[#{Enum.join(tags, " ")}] #{details.message}"
+      end
+
+    truncate_summary(text)
+  end
+
+  defp build_stage_error(stage, scan, duration_ms, error) do
+    details = classify_error(error, stage: stage, scan: scan, duration_ms: duration_ms)
+
+    %{
+      stage: stage,
+      scan: scan,
+      sqlstate: details.sqlstate,
+      error_class: details.error_class,
+      duration_ms: duration_ms,
+      message: details.message,
+      error: error
+    }
+  end
+
+  defp unwrap_error(%{errors: [first | _]}), do: unwrap_error(first)
+  defp unwrap_error(%{error: inner}) when not is_nil(inner), do: unwrap_error(inner)
+  defp unwrap_error({:error, inner}), do: unwrap_error(inner)
+  defp unwrap_error(error), do: error
+
+  defp classify_inner_error(%Postgrex.Error{postgres: postgres} = error) do
+    pg_code = postgres_field(postgres, :pg_code)
+    sqlstate = if is_binary(pg_code), do: pg_code
+    message = Exception.message(error)
+    downcased = String.downcase(message)
+
+    error_class =
+      cond do
+        sqlstate == "57014" and String.contains?(downcased, "statement timeout") ->
+          :statement_timeout
+
+        sqlstate == "57014" and String.contains?(downcased, "user request") ->
+          :user_request
+
+        sqlstate == "57014" ->
+          :query_canceled
+
+        sqlstate == "55P03" ->
+          :lock_not_available
+
+        true ->
+          :postgres_error
+      end
+
+    {sqlstate, error_class, message}
+  end
+
+  defp classify_inner_error(%DBConnection.ConnectionError{reason: :queue_timeout} = error) do
+    {nil, :queue_timeout, Exception.message(error)}
+  end
+
+  defp classify_inner_error(%DBConnection.ConnectionError{} = error) do
+    {nil, :connection_error, Exception.message(error)}
+  end
+
+  defp classify_inner_error(error) when is_exception(error) do
+    {nil, :exception, Exception.message(error)}
+  end
+
+  defp classify_inner_error(error) do
+    {nil, :unknown, inspect(error)}
+  end
+
+  defp postgres_field(postgres, key) when is_map(postgres), do: Map.get(postgres, key)
+  defp postgres_field(postgres, key) when is_list(postgres), do: Keyword.get(postgres, key)
+  defp postgres_field(_postgres, _key), do: nil
+
+  defp raw_error_message(error) when is_exception(error), do: Exception.message(error)
+  defp raw_error_message(error), do: inspect(error)
+
+  defp emit_stage_telemetry(
+         stage,
+         scan,
+         status,
+         duration_ms,
+         trigger,
+         details,
+         extra_measurements \\ %{}
+       ) do
+    measurements = Map.put(extra_measurements, :duration_ms, duration_ms)
+
+    metadata =
+      %{stage: stage, status: status, trigger: trigger}
+      |> maybe_put(:scan, scan)
+      |> maybe_put(:error_class, details && details.error_class)
+      |> maybe_put(:sqlstate, details && details.sqlstate)
+
+    :telemetry.execute([:serviceradar, :identity_reconciler, :stage], measurements, metadata)
+  end
+
+  defp maybe_put(map, _key, nil), do: map
+  defp maybe_put(map, key, value), do: Map.put(map, key, value)
 
   defp truncate_summary(text) when byte_size(text) <= 2_000, do: text
   defp truncate_summary(text), do: binary_part(text, 0, 2_000) <> "..."
@@ -370,6 +679,31 @@ defmodule ServiceRadar.Inventory.Identity.DuplicateSweep do
     |> Keyword.get(:blocked_recheck_seconds, 86_400)
   end
 
+  defp default_query_timeout_ms do
+    :serviceradar
+    |> Application.get_env(__MODULE__, [])
+    |> Keyword.get(:query_timeout_ms)
+  end
+
+  @doc false
+  def normalize_query_timeout_ms(n) when is_integer(n) and n > 0, do: n
+
+  def normalize_query_timeout_ms(nil) do
+    case default_query_timeout_ms() do
+      n when is_integer(n) and n > 0 -> n
+      _ -> nil
+    end
+  end
+
+  def normalize_query_timeout_ms(_), do: nil
+
+  defp repo_all(query, %{query_timeout_ms: timeout_ms})
+       when is_integer(timeout_ms) and timeout_ms > 0 do
+    ServiceRadar.Repo.all(query, timeout: timeout_ms)
+  end
+
+  defp repo_all(query, _context), do: ServiceRadar.Repo.all(query)
+
   @doc false
   def normalize_max_merges(n) when is_integer(n) and n > 0, do: n
   def normalize_max_merges(_), do: default_max_merges()
@@ -386,7 +720,7 @@ defmodule ServiceRadar.Inventory.Identity.DuplicateSweep do
   # (type, value, partition) mapped to more than one device. Excludes
   # service-component devices, malformed MAC values, and locally-administered
   # MACs (medium confidence must never merge devices on its own).
-  defp duplicate_identifier_groups do
+  defp duplicate_identifier_groups(context) do
     import Ecto.Query
 
     # identifier_type is an Ash.Type.Atom enum column, so the query must use
@@ -408,7 +742,7 @@ defmodule ServiceRadar.Inventory.Identity.DuplicateSweep do
       )
 
     query
-    |> ServiceRadar.Repo.all()
+    |> repo_all(context)
     |> Enum.reject(fn {type, value, _partition, _ids} ->
       to_string(type) == "mac" and Mac.locally_administered_mac?(value)
     end)
@@ -431,7 +765,14 @@ defmodule ServiceRadar.Inventory.Identity.DuplicateSweep do
   # matching identifier, minted a NEW device, and anchored that one -- leaving two live
   # devices for one machine, permanently, because they shared no identifier value for
   # the sweep to group on.
-  defp agent_anchor_sibling_groups do
+  defp agent_anchor_sibling_groups(context) do
+    agent_anchor_sibling_groups_query()
+    |> repo_all(context)
+    |> Enum.map(fn {agent_id, uids} -> {{:agent_id, agent_id}, MapSet.new(uids)} end)
+  end
+
+  @doc false
+  def agent_anchor_sibling_groups_query do
     import Ecto.Query
 
     from(d in Device,
@@ -440,88 +781,72 @@ defmodule ServiceRadar.Inventory.Identity.DuplicateSweep do
       # A tombstoned device is not an anchor.
       where: is_nil(d.deleted_at),
       where: not like(d.uid, "serviceradar:%"),
-      select: {d.agent_id, d.uid}
+      group_by: d.agent_id,
+      having: count(fragment("DISTINCT ?", d.uid)) > 1,
+      select: {d.agent_id, fragment("array_agg(DISTINCT ?)", d.uid)}
     )
-    |> ServiceRadar.Repo.all()
-    |> Enum.group_by(fn {agent_id, _uid} -> agent_id end, fn {_agent_id, uid} -> uid end)
-    |> Enum.filter(fn {_agent_id, uids} -> uids |> Enum.uniq() |> length() > 1 end)
-    |> Enum.map(fn {agent_id, uids} -> {{:agent_id, agent_id}, MapSet.new(uids)} end)
   end
 
   # Same 48-bit station, opposite IEEE local bit (UniFi WAN F4 + SNMP LAN F6).
   # These never share an identifier value, so the exact-value grouping above
   # cannot see them. Pairing is the identity rule, not a one-off merge.
-  defp hardware_mac_sibling_groups do
-    import Ecto.Query
-
-    rows =
-      ServiceRadar.Repo.all(
-        from(di in DeviceIdentifier,
-          where: di.identifier_type == :mac,
-          # Exclude service-component IDs (`serviceradar:core`, …). Inventory
-          # devices use `sr:<uuid>` and must remain in this scan.
-          where: not like(di.device_id, "serviceradar:%"),
-          where: fragment("? ~ '^[0-9A-F]{12}$'", di.identifier_value),
-          select: {di.identifier_value, di.device_id, di.partition}
-        )
-      )
-
-    rows
-    |> Enum.group_by(fn {_mac, _device_id, partition} -> partition end)
-    |> Enum.flat_map(fn {partition, partition_rows} ->
-      hardware_mac_sibling_groups_from_rows(partition, partition_rows)
+  defp hardware_mac_sibling_groups(context) do
+    hardware_mac_sibling_groups_query()
+    |> repo_all(context)
+    |> Enum.map(fn {partition, mac, device_id, other_id} ->
+      {{partition, :mac_sibling, mac}, MapSet.new([device_id, other_id])}
     end)
   end
 
   @doc false
-  # Pure half of hardware_mac_sibling_groups/0, so the pairing is testable without a
-  # database. A pair is keyed by its universally administered member, the lower of the two
-  # values, not by whichever row the unordered scan returned first: the key is the
-  # component's evidence, which `BlockFingerprint` covers, and a key that followed row order
-  # would make a blocked pair look changed between runs.
-  @spec hardware_mac_sibling_groups_from_rows(String.t() | nil, [
-          {String.t(), String.t(), String.t() | nil}
-        ]) :: [{{String.t() | nil, :mac_sibling, String.t()}, MapSet.t()}]
-  def hardware_mac_sibling_groups_from_rows(partition, rows) when is_list(rows) do
-    by_mac = Map.new(rows, fn {mac, device_id, _partition} -> {mac, device_id} end)
+  def hardware_mac_sibling_groups_query do
+    import Ecto.Query
 
-    rows
-    |> Enum.reduce({[], MapSet.new()}, fn {mac, device_id, _partition}, {groups, seen} ->
-      sibling = Mac.hardware_mac_sibling(mac)
-
-      cond do
-        sibling == nil ->
-          {groups, seen}
-
-        MapSet.member?(seen, {mac, sibling}) or MapSet.member?(seen, {sibling, mac}) ->
-          {groups, seen}
-
-        true ->
-          case Map.get(by_mac, sibling) do
-            other_id when is_binary(other_id) and other_id != device_id ->
-              group =
-                {{partition, :mac_sibling, Enum.min([mac, sibling])},
-                 MapSet.new([device_id, other_id])}
-
-              {[group | groups], MapSet.put(seen, {mac, sibling})}
-
-            _ ->
-              {groups, seen}
-          end
-      end
-    end)
-    |> elem(0)
+    from(di in DeviceIdentifier,
+      join: sib in DeviceIdentifier,
+      on:
+        sib.identifier_type == :mac and
+          sib.identifier_value ==
+            fragment(
+              "substring(?, 1, 1) || translate(substring(?, 2, 1), '0123456789ABCDEF', '23016745AB89EFCD') || substring(?, 3, 10)",
+              di.identifier_value,
+              di.identifier_value,
+              di.identifier_value
+            ),
+      where: di.identifier_type == :mac,
+      # Exclude service-component IDs (`serviceradar:core`, …). Inventory
+      # devices use `sr:<uuid>` and must remain in this scan.
+      where: not like(di.device_id, "serviceradar:%"),
+      where: not like(sib.device_id, "serviceradar:%"),
+      where: di.device_id != sib.device_id,
+      where: fragment("? ~ '^[0-9A-F]{12}$'", di.identifier_value),
+      where: di.identifier_value not in ["000000000000", "FFFFFFFFFFFF"],
+      where: sib.identifier_value not in ["000000000000", "FFFFFFFFFFFF"],
+      # Only probe from the universally administered member: flipping bit 0x02
+      # maps every universal hex digit to a strictly higher ASCII char
+      # (0->2, 1->3, 4->6, 5->7, 8->A, 9->B, C->E, D->F), deduplicating pairs
+      # and keying each pair by its universal member.
+      where:
+        fragment(
+          "substring(?, 2, 1) IN ('0', '1', '4', '5', '8', '9', 'C', 'D')",
+          di.identifier_value
+        ),
+      where:
+        di.partition == sib.partition or
+          (is_nil(di.partition) and is_nil(sib.partition)),
+      select: {di.partition, di.identifier_value, di.device_id, sib.device_id}
+    )
   end
 
   # A MAC that lives on `ocsf_devices.mac` but is registered to a DIFFERENT
   # device whose CURRENT MAC column still carries the same value. None of the
   # groupings above can see this pair:
   #
-  #   * `duplicate_identifier_groups/0` looks for one identifier value owned by
+  #   * `duplicate_identifier_groups/1` looks for one identifier value owned by
   #     more than one device, which `device_identifiers_unique_identifier_index`
   #     (UNIQUE on identifier_type, identifier_value, partition) makes
   #     impossible -- a second device can never register the same MAC.
-  #   * `hardware_mac_sibling_groups/0` pairs two *registered* MACs differing in
+  #   * `hardware_mac_sibling_groups/1` pairs two *registered* MACs differing in
   #     the IEEE local bit; here only one side is registered at all.
   #
   # So a device carrying a MAC it never registered stays split from the device
@@ -533,44 +858,56 @@ defmodule ServiceRadar.Inventory.Identity.DuplicateSweep do
   # Same evidence bar as the rest of this module: globally-unique MACs only. A
   # multi-MAC column fails the 12-hex regex and is skipped rather than guessed
   # at, and the merge still goes through MergeEngine's global guards.
-  defp column_mac_groups do
-    import Ecto.Query
-
-    rows =
-      ServiceRadar.Repo.all(
-        from(d in Device,
-          join: di in DeviceIdentifier,
-          on:
-            di.identifier_type == :mac and
-              fragment("? = upper(translate(?, ':-.', ''))", di.identifier_value, d.mac),
-          where: is_nil(d.deleted_at),
-          where: not is_nil(d.mac) and d.mac != "",
-          where: not like(d.uid, "serviceradar:%"),
-          where: not like(di.device_id, "serviceradar:%"),
-          join: identifier_owner in Device,
-          on: identifier_owner.uid == di.device_id,
-          where: is_nil(identifier_owner.deleted_at),
-          where: di.device_id != d.uid,
-          where: d.partition == identifier_owner.partition,
-          where: d.partition == di.partition,
-          where:
-            fragment(
-              "upper(translate(?, ':-.', '')) = upper(translate(?, ':-.', ''))",
-              identifier_owner.mac,
-              d.mac
-            ),
-          where: fragment("upper(translate(?, ':-.', '')) ~ '^[0-9A-F]{12}$'", d.mac),
-          select:
-            {fragment("upper(translate(?, ':-.', ''))", d.mac), d.uid, di.device_id, d.partition,
-             identifier_owner.partition, di.partition, identifier_owner.mac}
-        )
-      )
-
-    column_mac_groups_from_rows(rows)
+  defp column_mac_groups(context) do
+    column_mac_groups_query()
+    |> repo_all(context)
+    |> column_mac_groups_from_rows()
   end
 
   @doc false
-  # Pure half of column_mac_groups/0, split out so the evidence bar is testable
+  def column_mac_groups_query do
+    import Ecto.Query
+
+    from(d in Device,
+      join: di in DeviceIdentifier,
+      on:
+        di.identifier_type == :mac and
+          fragment("? = upper(translate(?, ':-.', ''))", di.identifier_value, d.mac),
+      where: is_nil(d.deleted_at),
+      where: not is_nil(d.mac) and d.mac != "",
+      where: not like(d.uid, "serviceradar:%"),
+      where: not like(di.device_id, "serviceradar:%"),
+      join: identifier_owner in Device,
+      on: identifier_owner.uid == di.device_id,
+      where: is_nil(identifier_owner.deleted_at),
+      where: di.device_id != d.uid,
+      where: d.partition == identifier_owner.partition,
+      where: d.partition == di.partition,
+      where:
+        fragment(
+          "upper(translate(?, ':-.', '')) = upper(translate(?, ':-.', ''))",
+          identifier_owner.mac,
+          d.mac
+        ),
+      where: fragment("upper(translate(?, ':-.', '')) ~ '^[0-9A-F]{12}$'", d.mac),
+      where:
+        fragment(
+          "upper(translate(?, ':-.', '')) NOT IN ('000000000000', 'FFFFFFFFFFFF')",
+          d.mac
+        ),
+      where:
+        fragment(
+          "substring(upper(translate(?, ':-.', '')), 2, 1) NOT IN ('2', '3', '6', '7', 'A', 'B', 'E', 'F')",
+          d.mac
+        ),
+      select:
+        {fragment("upper(translate(?, ':-.', ''))", d.mac), d.uid, di.device_id, d.partition,
+         identifier_owner.partition, di.partition, identifier_owner.mac}
+    )
+  end
+
+  @doc false
+  # Pure half of column_mac_groups/1, split out so the evidence bar is testable
   # without a database. Locally-administered MACs are rejected here as well as
   # being unreachable through the join today -- a randomized phone MAC must
   # never merge two devices, and that guarantee should not depend on which rows
@@ -635,32 +972,88 @@ defmodule ServiceRadar.Inventory.Identity.DuplicateSweep do
   # This source remains narrower than calling AliasGuard from BatchResolver:
   # link-local aliases and rows with missing hardware evidence cannot create a
   # merge candidate.
-  defp interface_mac_chassis_groups do
-    import Ecto.Query
-
-    rows =
-      ServiceRadar.Repo.all(
-        from(im in DeviceInterfaceMac,
-          join: di in DeviceIdentifier,
-          on: di.identifier_type == :mac and di.identifier_value == im.mac,
-          join: owner in Device,
-          on: owner.uid == im.device_id and is_nil(owner.deleted_at),
-          join: other in Device,
-          on: other.uid == di.device_id and is_nil(other.deleted_at),
-          where: di.device_id != im.device_id,
-          where: not like(im.device_id, "serviceradar:%"),
-          where: not like(di.device_id, "serviceradar:%"),
-          select:
-            {im.mac, im.device_id, di.device_id, im.partition, di.partition, owner.partition,
-             other.partition}
-        )
-      )
-
-    interface_mac_chassis_groups_from_rows(rows)
+  defp interface_mac_chassis_groups(context) do
+    interface_mac_chassis_groups_query()
+    |> repo_all(context)
+    |> interface_mac_chassis_groups_from_rows()
   end
 
   @doc false
-  # Pure half of interface_mac_chassis_groups/0, so the evidence bar is testable
+  def interface_mac_chassis_groups_query do
+    import Ecto.Query
+
+    reciprocal =
+      from(rev_im in DeviceInterfaceMac,
+        join: rev_di in DeviceIdentifier,
+        on: rev_di.identifier_type == :mac and rev_di.identifier_value == rev_im.mac,
+        where: rev_im.device_id == parent_as(:di).device_id,
+        where: rev_di.device_id == parent_as(:im).device_id,
+        where:
+          fragment(
+            "coalesce(nullif(?, ''), 'default') = coalesce(nullif(?, ''), 'default')",
+            rev_im.partition,
+            parent_as(:im).partition
+          ),
+        where:
+          fragment(
+            "coalesce(nullif(?, ''), 'default') = coalesce(nullif(?, ''), 'default')",
+            rev_di.partition,
+            parent_as(:di).partition
+          ),
+        where:
+          fragment(
+            "(? !~ '^[0-9A-F]{12}$' OR substring(?, 2, 1) NOT IN ('2', '3', '6', '7', 'A', 'B', 'E', 'F'))",
+            rev_im.mac,
+            rev_im.mac
+          ),
+        select: 1
+      )
+
+    from(im in DeviceInterfaceMac,
+      as: :im,
+      join: di in DeviceIdentifier,
+      as: :di,
+      on: di.identifier_type == :mac and di.identifier_value == im.mac,
+      join: owner in Device,
+      on: owner.uid == im.device_id and is_nil(owner.deleted_at),
+      join: other in Device,
+      on: other.uid == di.device_id and is_nil(other.deleted_at),
+      where: di.device_id != im.device_id,
+      where: not like(im.device_id, "serviceradar:%"),
+      where: not like(di.device_id, "serviceradar:%"),
+      where:
+        fragment(
+          "(? !~ '^[0-9A-F]{12}$' OR substring(?, 2, 1) NOT IN ('2', '3', '6', '7', 'A', 'B', 'E', 'F'))",
+          im.mac,
+          im.mac
+        ),
+      where:
+        fragment(
+          "coalesce(nullif(?, ''), 'default') = coalesce(nullif(?, ''), 'default')",
+          im.partition,
+          di.partition
+        ),
+      where:
+        fragment(
+          "coalesce(nullif(?, ''), 'default') = coalesce(nullif(?, ''), 'default')",
+          im.partition,
+          owner.partition
+        ),
+      where:
+        fragment(
+          "coalesce(nullif(?, ''), 'default') = coalesce(nullif(?, ''), 'default')",
+          im.partition,
+          other.partition
+        ),
+      where: exists(reciprocal),
+      select:
+        {im.mac, im.device_id, di.device_id, im.partition, di.partition, owner.partition,
+         other.partition}
+    )
+  end
+
+  @doc false
+  # Pure half of interface_mac_chassis_groups/1, so the evidence bar is testable
   # without a database. Locally-administered MACs are rejected here as well as by
   # the writer: tap/veth/dummy addresses are synthesised, not hardware, and that
   # guarantee must not depend on which rows the query happens to return.

@@ -308,15 +308,75 @@ impl AttributedFlow {
     }
 }
 
+#[cfg(all(test, target_os = "linux"))]
+mod listener_lifetime_tests;
+/// Publishes the current listener snapshot. A watch channel, not a broadcast: each
+/// snapshot replaces the one before it, and a subscriber that attaches after the
+/// last change must still receive it. The inventory only publishes when it changes,
+/// so on a quiet host a snapshot missed at subscribe time would never be sent again.
+pub type ProcessSnapshotSender = tokio::sync::watch::Sender<Option<ProcessSnapshot>>;
+
+#[cfg(target_os = "linux")]
+mod listener_liveness;
+
+#[cfg(target_os = "linux")]
+use listener_liveness::ProcessLiveness;
+
 #[cfg(target_os = "linux")]
 #[derive(Default)]
 struct SocketInventory {
     entries: FastHashMap<SocketInventoryKey, CachedProcessSocket>,
     dirty: bool,
+    liveness: ProcessLiveness,
 }
 
 #[cfg(target_os = "linux")]
 impl SocketInventory {
+    /// An inventory that keeps a listener for as long as the process that opened it
+    /// is running, read from `proc_root`.
+    fn with_proc_root(proc_root: impl Into<PathBuf>) -> Self {
+        Self {
+            liveness: ProcessLiveness::with_proc_root(proc_root),
+            ..Self::default()
+        }
+    }
+
+    /// Adds the listeners that were already open when netprobe started. No kernel
+    /// event will ever announce them, so without this they are missing until the
+    /// service that owns them restarts. A listener an event has already reported is
+    /// left alone: the event carries the better owner identity.
+    fn seed_at(&mut self, listeners: Vec<ProcessSnapshotEntry>, now: Instant) {
+        for mut entry in listeners {
+            entry.redacted_cmdline = cap_redacted_cmdline(entry.redacted_cmdline);
+            let Some(key) = SocketInventoryKey::from_entry(&entry) else {
+                continue;
+            };
+            if self.entries.contains_key(&key) {
+                continue;
+            }
+            // Generation 0: procfs does not expose the kernel's generation marker,
+            // and any later event for this process carries a higher one and
+            // replaces this owner.
+            let owner = ProcessDetailsCacheKey {
+                tgid: entry.tgid,
+                uid: entry.uid,
+                gid: entry.gid,
+                process_generation_ns: 0,
+            };
+            let mut cached = CachedProcessSocket {
+                entry: entry.clone(),
+                published_key: owner,
+                candidates: Vec::new(),
+                last_seen: now,
+            };
+            cached.observe(owner, entry, now, &self.liveness);
+            self.entries.insert(key, cached);
+        }
+        // Dirty even when nothing was found: the first snapshot states what is
+        // listening now, and "nothing" replaces whatever was reported before.
+        self.dirty = true;
+    }
+
     fn update(&mut self, flow: &AttributedFlow) {
         self.update_at(flow, Instant::now());
     }
@@ -372,7 +432,7 @@ impl SocketInventory {
         match self.entries.get_mut(&key) {
             Some(cached) => {
                 cached.last_seen = now;
-                if cached.observe(owner, entry, now) {
+                if cached.observe(owner, entry, now, &self.liveness) {
                     self.dirty = true;
                 }
             }
@@ -383,7 +443,7 @@ impl SocketInventory {
                     candidates: Vec::new(),
                     last_seen: now,
                 };
-                cached.observe(owner, entry, now);
+                cached.observe(owner, entry, now, &self.liveness);
                 self.entries.insert(key, cached);
                 self.dirty = true;
             }
@@ -403,7 +463,7 @@ impl SocketInventory {
         now: Instant,
     ) {
         for cached in self.entries.values_mut() {
-            if cached.refresh_candidate(owner, details, now) {
+            if cached.refresh_candidate(owner, details, now, &self.liveness) {
                 self.dirty = true;
             }
         }
@@ -434,7 +494,7 @@ impl SocketInventory {
 
         let now = Instant::now();
         cached.last_seen = now;
-        if cached.note_owner_seen(ProcessDetailsCacheKey::from(record), now) {
+        if cached.note_owner_seen(ProcessDetailsCacheKey::from(record), now, &self.liveness) {
             self.dirty = true;
         }
         true
@@ -494,11 +554,15 @@ impl SocketInventory {
     fn prune(&mut self, now: Instant) {
         let len_before = self.entries.len();
         let mut ownership_changed = false;
+        let liveness = &self.liveness;
         self.entries.retain(|_, entry| {
-            if entry.expire_candidates(now) {
+            if entry.expire_candidates(now, liveness) {
                 ownership_changed = true;
             }
-            now.duration_since(entry.last_seen) < FLOW_ATTRIBUTION_CACHE_TTL
+            // A listener with an owner that is still running stays, however long
+            // ago it was observed: only its close or its owner's exit ends it.
+            !entry.candidates.is_empty()
+                || now.duration_since(entry.last_seen) < FLOW_ATTRIBUTION_CACHE_TTL
         });
         if self.entries.len() != len_before || ownership_changed {
             self.dirty = true;
@@ -529,6 +593,32 @@ impl SocketInventoryKey {
             transport_protocol: flow.transport_protocol,
             local_addr: local_addr.unwrap_or(flow.endpoint_a_addr),
             local_port: flow.endpoint_a_port,
+        })
+    }
+
+    /// The key an event for the same TCP listener produces, built from a snapshot
+    /// entry read at startup.
+    fn from_entry(entry: &ProcessSnapshotEntry) -> Option<Self> {
+        if entry.transport_protocol != "tcp" {
+            return None;
+        }
+        let mut local_addr = [0u8; 16];
+        let address_family = match entry.local_ip.parse::<IpAddr>().ok()? {
+            IpAddr::V4(ip) => {
+                local_addr[..4].copy_from_slice(&ip.octets());
+                AF_INET
+            }
+            IpAddr::V6(ip) => {
+                local_addr = ip.octets();
+                AF_INET6
+            }
+        };
+
+        Some(Self {
+            address_family,
+            transport_protocol: IPPROTO_TCP,
+            local_addr,
+            local_port: u16::try_from(entry.local_port).ok()?,
         })
     }
 }
@@ -565,9 +655,12 @@ fn winning_candidate(
 struct ListenerCandidate {
     key: ProcessDetailsCacheKey,
     entry: ProcessSnapshotEntry,
-    /// Last observation or detail refresh. Independent of the socket row, which
-    /// other workers keep alive.
+    /// Last observation, detail refresh, or confirmation that the process is still
+    /// running. Independent of the socket row, which other workers keep alive.
     last_seen: Instant,
+    /// The process's start time when it was first observed, used to confirm later
+    /// that the pid still names the same process. `None` when it could not be read.
+    started: Option<u64>,
 }
 
 #[cfg(target_os = "linux")]
@@ -585,8 +678,9 @@ impl CachedProcessSocket {
         owner: ProcessDetailsCacheKey,
         entry: ProcessSnapshotEntry,
         now: Instant,
+        liveness: &ProcessLiveness,
     ) -> bool {
-        let changed = self.expire_candidates(now);
+        let changed = self.expire_candidates(now, liveness);
         if self.candidates.iter().any(|candidate| {
             candidate.key.tgid == owner.tgid
                 && candidate.key.process_generation_ns > owner.process_generation_ns
@@ -614,6 +708,7 @@ impl CachedProcessSocket {
                 key: owner,
                 entry: entry.clone(),
                 last_seen: now,
+                started: liveness.started(owner.tgid),
             });
         }
 
@@ -630,7 +725,12 @@ impl CachedProcessSocket {
 
     /// Repeat listen events arrive as inventory touches. Count that process as
     /// seen, then retire every other candidate outside the inventory lifetime.
-    fn note_owner_seen(&mut self, owner: ProcessDetailsCacheKey, now: Instant) -> bool {
+    fn note_owner_seen(
+        &mut self,
+        owner: ProcessDetailsCacheKey,
+        now: Instant,
+        liveness: &ProcessLiveness,
+    ) -> bool {
         if let Some(candidate) = self
             .candidates
             .iter_mut()
@@ -638,17 +738,27 @@ impl CachedProcessSocket {
         {
             candidate.last_seen = now;
         }
-        self.expire_candidates(now)
+        self.expire_candidates(now, liveness)
     }
 
     /// The socket lifetime is not a candidate lifetime. A shared listener stays
     /// in the inventory while successive workers are observed; each worker is
-    /// kept only for `FLOW_ATTRIBUTION_CACHE_TTL` after its own observation or
-    /// detail refresh. The published row follows the candidates that remain.
-    fn expire_candidates(&mut self, now: Instant) -> bool {
+    /// kept for `FLOW_ATTRIBUTION_CACHE_TTL` after its own observation or detail
+    /// refresh, and past that only while it is confirmed to be the same running
+    /// process. A listening socket emits nothing between `listen()` and `close()`,
+    /// so without that confirmation every long-lived listener would lose its owner.
+    /// The published row follows the candidates that remain.
+    fn expire_candidates(&mut self, now: Instant, liveness: &ProcessLiveness) -> bool {
         let before = self.candidates.len();
-        self.candidates.retain(|candidate| {
-            now.duration_since(candidate.last_seen) < FLOW_ATTRIBUTION_CACHE_TTL
+        self.candidates.retain_mut(|candidate| {
+            if now.duration_since(candidate.last_seen) < FLOW_ATTRIBUTION_CACHE_TTL {
+                return true;
+            }
+            if !liveness.same_process(candidate.key.tgid, candidate.started) {
+                return false;
+            }
+            candidate.last_seen = now;
+            true
         });
         if self.candidates.len() == before {
             return false;
@@ -714,10 +824,11 @@ impl CachedProcessSocket {
         owner: &ProcessDetailsCacheKey,
         details: &ProcessDetails,
         now: Instant,
+        liveness: &ProcessLiveness,
     ) -> bool {
         // Expire before accepting this refresh. A detail read that arrives after
         // the candidate's inventory lifetime must not put that worker back.
-        let changed = self.expire_candidates(now);
+        let changed = self.expire_candidates(now, liveness);
         let Some(index) = self
             .candidates
             .iter()
@@ -1118,7 +1229,7 @@ impl ProcfsEnricher {
         process_info: &HashMap<u32, ProcessInfoRecord>,
         observed_at_unix_nano: i64,
     ) -> ProcessSnapshot {
-        let sockets = listening_sockets(&self.root);
+        let sockets = listening_tcp_sockets(&self.root);
         let wanted_inodes = sockets.iter().map(|socket| socket.inode).collect();
         let owners = socket_owners(&self.root, wanted_inodes);
         let mut entries = Vec::new();
@@ -1141,7 +1252,7 @@ impl ProcfsEnricher {
             entries.push(ProcessSnapshotEntry {
                 local_ip: socket.local_ip.to_string(),
                 local_port: u32::from(socket.local_port),
-                transport_protocol: socket.transport_protocol.clone(),
+                transport_protocol: "tcp".to_string(),
                 pid: process.pid,
                 tgid: process.tgid,
                 uid: process.uid,
@@ -1407,9 +1518,21 @@ impl AyaAttributionReader {
         Ok(Self {
             backend: EbpfAttributionBackend::from_ebpf(ebpf)?,
             metadata: MetadataEnricher::host(),
-            socket_inventory: SocketInventory::default(),
+            socket_inventory: SocketInventory::with_proc_root("/proc"),
             udp_roles: UdpRoleInventory::default(),
         })
+    }
+
+    /// Startup reconciliation: reads the listeners that are already open, once.
+    /// Everything after this comes from kernel events.
+    fn seed_existing_listeners(&mut self) -> usize {
+        let snapshot = self
+            .metadata
+            .procfs
+            .process_snapshot(&HashMap::new(), now_unix_nano());
+        self.socket_inventory
+            .seed_at(snapshot.entries, Instant::now());
+        self.socket_inventory.entries.len()
     }
 
     fn drain_records(&mut self, records: &mut Vec<FlowAttributionRecord>) {
@@ -1558,6 +1681,10 @@ impl AyaAttributionReader {
         self.socket_inventory.is_dirty()
     }
 
+    fn prune_inventory(&mut self, now: Instant) {
+        self.socket_inventory.prune(now);
+    }
+
     fn process_pending_metadata(&mut self) -> Vec<(ProcessDetailsCacheKey, ProcessDetails)> {
         let updated = self.metadata.process_pending();
         for (owner, details) in &updated {
@@ -1667,11 +1794,16 @@ impl FlowAttributionRuntime {
     pub fn start(
         mut reader: AyaAttributionReader,
         tx: Option<EventSender<Arc<FlowAttributionEvent>>>,
-        process_snapshot_tx: tokio::sync::broadcast::Sender<ProcessSnapshot>,
+        process_snapshot_tx: ProcessSnapshotSender,
         external_flow_matcher: SharedExternalFlowMatcher,
         metrics: Metrics,
         runtime_config: FlowAttributionRuntimeConfig,
     ) -> std::io::Result<Self> {
+        // The probes are already attached, so a listener opened from here on
+        // arrives as an event; this covers the ones opened before.
+        let seeded = reader.seed_existing_listeners();
+        log::info!("listener inventory seeded with {seeded} existing listener(s)");
+        metrics.set_attribution_cache_entries("socket_inventory", seeded);
         let stop = Arc::new(AtomicBool::new(false));
         let stop_worker = Arc::clone(&stop);
         let thread = thread::Builder::new()
@@ -1753,6 +1885,11 @@ impl FlowAttributionRuntime {
                             Instant::now(),
                         );
                         metrics.set_attribution_cache_entries("flow_attribution", cache.len());
+                        reader.prune_inventory(Instant::now());
+                        metrics.set_attribution_cache_entries(
+                            "socket_inventory",
+                            reader.inventory_len(),
+                        );
                         last_cache_prune = Instant::now();
                     }
                     if let Some(interval) = runtime_config.process_snapshot_interval {
@@ -2692,7 +2829,7 @@ fn join_key_from_record(
 #[cfg(target_os = "linux")]
 fn emit_process_snapshot(
     reader: &mut AyaAttributionReader,
-    tx: &tokio::sync::broadcast::Sender<ProcessSnapshot>,
+    tx: &ProcessSnapshotSender,
     metrics: &Metrics,
 ) {
     let snapshot = reader.process_snapshot_if_dirty();
@@ -2702,9 +2839,7 @@ fn emit_process_snapshot(
     };
 
     metrics.inc_process_snapshot_events();
-    if tx.send(snapshot).is_err() {
-        metrics.inc_process_snapshot_events_dropped("no_receiver", 1);
-    }
+    tx.send_replace(Some(snapshot));
 }
 
 #[cfg(target_os = "linux")]
@@ -3007,23 +3142,20 @@ struct ListeningSocket {
     inode: u64,
     local_ip: IpAddr,
     local_port: u16,
-    transport_protocol: String,
 }
 
-fn listening_sockets(proc_root: &Path) -> Vec<ListeningSocket> {
-    let mut sockets = Vec::new();
-    sockets.extend(read_proc_net_sockets(proc_root, "tcp", false, "tcp"));
-    sockets.extend(read_proc_net_sockets(proc_root, "tcp6", true, "tcp"));
-    sockets.extend(read_proc_net_sockets(proc_root, "udp", false, "udp"));
-    sockets.extend(read_proc_net_sockets(proc_root, "udp6", true, "udp"));
+/// TCP sockets in `LISTEN`. UDP has no listen or close event to keep an inventory
+/// row current after startup, so it is not read.
+fn listening_tcp_sockets(proc_root: &Path) -> Vec<ListeningSocket> {
+    let mut sockets = read_proc_net_tcp_listeners(proc_root, "tcp", false);
+    sockets.extend(read_proc_net_tcp_listeners(proc_root, "tcp6", true));
     sockets
 }
 
-fn read_proc_net_sockets(
+fn read_proc_net_tcp_listeners(
     proc_root: &Path,
     file_name: &str,
     ipv6: bool,
-    protocol: &str,
 ) -> Vec<ListeningSocket> {
     let Ok(contents) = fs::read_to_string(proc_root.join("net").join(file_name)) else {
         return Vec::new();
@@ -3032,29 +3164,25 @@ fn read_proc_net_sockets(
     contents
         .lines()
         .skip(1)
-        .filter_map(|line| parse_proc_net_socket(line, ipv6, protocol))
+        .filter_map(|line| parse_proc_net_tcp_listener(line, ipv6))
         .collect()
 }
 
-fn parse_proc_net_socket(line: &str, ipv6: bool, protocol: &str) -> Option<ListeningSocket> {
+fn parse_proc_net_tcp_listener(line: &str, ipv6: bool) -> Option<ListeningSocket> {
     let fields = line.split_whitespace().collect::<Vec<_>>();
     let local_address = *fields.get(1)?;
     let state = *fields.get(3)?;
-    if protocol == "tcp" && state != "0A" {
+    if state != "0A" {
         return None;
     }
 
     let inode = fields.get(9)?.parse().ok()?;
     let (local_ip, local_port) = parse_proc_net_endpoint(local_address, ipv6)?;
-    if protocol == "udp" && local_port == 0 {
-        return None;
-    }
 
     Some(ListeningSocket {
         inode,
         local_ip,
         local_port,
-        transport_protocol: protocol.to_string(),
     })
 }
 
@@ -4475,10 +4603,9 @@ mod tests {
 
     #[test]
     fn parses_proc_net_tcp_listener() {
-        let socket = super::parse_proc_net_socket(
+        let socket = super::parse_proc_net_tcp_listener(
             "0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000 0 0 4242 1 0000000000000000 100 0 0 10 0",
             false,
-            "tcp",
         )
         .unwrap();
 

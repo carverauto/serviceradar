@@ -30,6 +30,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessDesktopTargetsLive do
   @target_kinds %{"inventory_device" => :inventory_device}
   @clipboard_modes ~w(disabled local_to_remote remote_to_local bidirectional)
   @recording_modes ~w(metadata_only screen_content)
+  @screen_policy_form_keys ~w(max_width max_height frame_rate bitrate_kbps)
   @target_tls_modes ~w(verify_ca skip_verify)
 
   @impl true
@@ -213,6 +214,9 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessDesktopTargetsLive do
                     </td>
                     <td>
                       <div class="flex flex-wrap gap-1">
+                        <.ui_badge :if={target.approval_required} size="sm" variant="warning">
+                          Approval required
+                        </.ui_badge>
                         <.ui_badge size="sm" variant="outline">
                           TLS {policy_value(target.target_tls, "mode", "verify_ca")}
                         </.ui_badge>
@@ -431,6 +435,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessDesktopTargetsLive do
                   placeholder="Paste the issuing CA PEM when Target TLS is Verify CA"
                 />
                 <.input field={@form[:nla_required]} type="checkbox" label="Require NLA" />
+                <.input field={@form[:approval_required]} type="checkbox" label="Require Approval" />
                 <.input
                   field={@form[:recording_mode]}
                   type="select"
@@ -726,7 +731,10 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessDesktopTargetsLive do
   end
 
   defp save_target(%{assigns: %{form_mode: :edit, editing_target: %RemoteAccessDesktopTarget{} = target}} = socket, attrs) do
-    attrs = merge_existing_target_metadata(attrs, target)
+    attrs =
+      attrs
+      |> merge_existing_target_metadata(target)
+      |> merge_existing_target_policies(target)
 
     case RemoteAccessDesktopTargets.update_managed(socket.assigns.current_scope, target, attrs) do
       {:ok, _target} ->
@@ -796,7 +804,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessDesktopTargetsLive do
          gateway_id: blank_to_nil(params["gateway_id"]),
          credential_custody_mode: credential_mode,
          credential_rule_id: credential_rule_id,
-         approval_required: false,
+         approval_required: truthy?(params["approval_required"]),
          allowed_principals: split_principals(params["allowed_principals"]),
          target_tls: target_tls,
          nla: %{"required" => truthy?(params["nla_required"])},
@@ -823,6 +831,35 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessDesktopTargetsLive do
   end
 
   defp merge_existing_target_metadata(attrs, _target), do: attrs
+
+  defp merge_existing_target_policies(attrs, %RemoteAccessDesktopTarget{} = target) do
+    attrs
+    |> merge_existing_policy_map(:nla, target.nla, [])
+    |> merge_existing_policy_map(:redirection_policy, target.redirection_policy, [])
+    |> merge_existing_policy_map(:recording_policy, target.recording_policy, ["screen_enabled"])
+    |> merge_existing_policy_map(:screen_policy, target.screen_policy, @screen_policy_form_keys)
+  end
+
+  defp merge_existing_policy_map(attrs, key, existing_value, form_owned_keys) do
+    case Map.fetch(attrs, key) do
+      {:ok, submitted} when is_map(submitted) ->
+        existing =
+          existing_value
+          |> normalize_string_key_map()
+          |> Map.drop(form_owned_keys)
+
+        Map.put(attrs, key, Map.merge(existing, submitted))
+
+      _ ->
+        attrs
+    end
+  end
+
+  defp normalize_string_key_map(map) when is_map(map) do
+    Map.new(map, fn {key, value} -> {to_string(key), value} end)
+  end
+
+  defp normalize_string_key_map(_value), do: %{}
 
   defp required_string(params, key) do
     case blank_to_nil(params[key]) do
@@ -996,6 +1033,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessDesktopTargetsLive do
         "target_tls_ca_bundle_id" => "",
         "target_tls_ca_bundle_pem" => "",
         "nla_required" => "true",
+        "approval_required" => "false",
         "recording_mode" => "metadata_only",
         "kdc_proxy_url" => "",
         "kerberos_hostname" => "",
@@ -1043,7 +1081,8 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessDesktopTargetsLive do
       "target_tls_ca_bundle_id" => policy_value(target.target_tls, "ca_bundle_id", ""),
       "target_tls_ca_bundle_pem" => policy_value(target.target_tls, "ca_bundle_pem", ""),
       "nla_required" => if(policy_value(target.nla, "required", true), do: "true", else: "false"),
-      "recording_mode" => policy_value(target.recording_policy, "mode", "metadata_only"),
+      "approval_required" => if(target.approval_required, do: "true", else: "false"),
+      "recording_mode" => target_recording_mode(target.recording_policy),
       "kdc_proxy_url" => policy_value(target.metadata, "rdp.kdc_proxy_url", ""),
       "kerberos_hostname" => policy_value(target.metadata, "rdp.kerberos_hostname", ""),
       "max_width" => policy_number(target.screen_policy, "max_width"),
@@ -1053,6 +1092,15 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessDesktopTargetsLive do
       "clipboard" => policy_value(target.redirection_policy, "clipboard", "disabled"),
       "allowed_principals" => Enum.join(target.allowed_principals || [], "\n")
     })
+  end
+
+  defp target_recording_mode(policy) do
+    if policy_value(policy, "mode", "metadata_only") == "screen_content" or
+         truthy?(policy_value(policy, "screen_enabled", false)) do
+      "screen_content"
+    else
+      "metadata_only"
+    end
   end
 
   defp normalize_form_params(params), do: Map.merge(default_target_params(), Map.new(params))

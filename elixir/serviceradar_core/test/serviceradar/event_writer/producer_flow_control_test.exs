@@ -844,5 +844,59 @@ defmodule ServiceRadar.EventWriter.ProducerFlowControlTest do
       assert state.pull_inflight_by_subject == %{}
       assert state.pull_inflight_started_at == %{}
     end
+
+    test "partial no_wait pull settles quietly without logging a stale-pull warning" do
+      attach_telemetry([[:serviceradar, :event_writer, :producer, :stale_pull]])
+
+      config = build_config(max_ack_pending: 8, pull_expires_ns: 0)
+      now = 50_000
+
+      state =
+        config
+        |> init_state()
+        |> Map.merge(%{
+          demand: 0,
+          pull_inflight: 3,
+          pull_inflight_by_subject: %{@stale_netflow => 3},
+          pull_inflight_started_at: %{@stale_netflow => now - 250},
+          pull_inflight_last_msg_at: %{@stale_netflow => now - 200},
+          pull_subjects: MapSet.new([@stale_netflow])
+        })
+
+      log =
+        ExUnit.CaptureLog.capture_log([level: :warning], fn ->
+          assert {:noreply, [], next_state} = Producer.handle_info({:fetch, now}, state)
+          assert next_state.pull_inflight == 0
+          assert next_state.pull_inflight_by_subject == %{}
+          assert next_state.pull_inflight_started_at == %{}
+          assert next_state.pull_inflight_last_msg_at == %{}
+        end)
+
+      refute log =~ "EventWriter dropping stale JetStream pull inflight"
+      refute_received {:telemetry, [:serviceradar, :event_writer, :producer, :stale_pull], _, _}
+    end
+
+    test "no_wait pull with zero delivered messages still warns after the stale timeout" do
+      config = build_config(max_ack_pending: 8, pull_expires_ns: 0)
+      now = 50_000
+
+      state =
+        config
+        |> init_state()
+        |> Map.merge(%{
+          demand: 0,
+          pull_inflight: 8,
+          pull_inflight_by_subject: %{@stale_netflow => 8},
+          pull_inflight_started_at: %{@stale_netflow => now - 5_001},
+          pull_subjects: MapSet.new([@stale_netflow])
+        })
+
+      log =
+        ExUnit.CaptureLog.capture_log([level: :warning], fn ->
+          assert {:noreply, [], %{pull_inflight: 0}} = Producer.handle_info({:fetch, now}, state)
+        end)
+
+      assert log =~ "EventWriter dropping stale JetStream pull inflight; re-arming 1 consumer(s)"
+    end
   end
 end

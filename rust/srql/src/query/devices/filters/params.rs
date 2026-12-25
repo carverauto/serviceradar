@@ -20,14 +20,21 @@ pub(in crate::query::devices) fn collect_filter_params(
 ) -> Result<()> {
     match filter.field.as_str() {
         "uid" => collect_text_params(params, filter, true),
-        "hostname" => collect_text_params(params, filter, false),
+        "hostname" | "name" => collect_text_params(params, filter, false),
         "vlan_uid" => collect_text_params(params, filter, true),
         "partition" => collect_text_params(params, filter, true),
         // Resolved by apply_text_filter! in the row builder, so the operator
         // set here must match it: Eq/NotEq/Like/NotLike bind one Text, In/NotIn
         // bind one TextArray for the `= ANY($n)` form. `vendor` is the alias the
-        // stats path also accepts.
-        "vendor_name" | "vendor" | "model" => collect_text_params(params, filter, true),
+        // stats path also accepts. An empty scalar matches missing vendor with 0 binds.
+        "vendor_name" | "vendor" => {
+            if super::missing_vendor_predicate(filter).is_some() {
+                Ok(())
+            } else {
+                collect_text_params(params, filter, true)
+            }
+        }
+        "model" => collect_text_params(params, filter, true),
         "mac" => collect_mac_params(params, filter),
         "ip" => collect_ip_params(params, filter),
         "gateway_id"
@@ -65,6 +72,12 @@ pub(in crate::query::devices) fn collect_filter_params(
             params.push(BindParam::timestamptz(range.end));
             Ok(())
         }
+        "last_seen" | "last_seen_time" => {
+            super::seen::collect_timestamp_filter_params(params, filter, "last_seen")
+        }
+        "availability_changed_at" => {
+            super::seen::collect_timestamp_filter_params(params, filter, "availability_changed_at")
+        }
         "tags" => match filter.op {
             FilterOp::Eq | FilterOp::NotEq => {
                 params.push(BindParam::Text(filter.value.as_scalar()?.to_string()));
@@ -101,7 +114,7 @@ pub(in crate::query::devices) fn collect_filter_params(
             let _ = merged_availability::summary_predicate(filter)?;
             Ok(())
         }
-        "is_available" => {
+        "is_available" | "is_managed" | "is_compliant" | "is_trusted" => {
             params.push(BindParam::Bool(parse_bool(filter.value.as_scalar()?)?));
             Ok(())
         }

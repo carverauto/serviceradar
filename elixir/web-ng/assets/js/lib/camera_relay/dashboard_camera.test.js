@@ -181,6 +181,35 @@ describe("dashboard camera API", () => {
     expect(other.relaySessionId).toBe("relay-1")
   })
 
+  test("an unavailable camera fails immediately without retrying and leaves sibling tiles playing", async () => {
+    const timers = []
+    const fetchImpl = vi
+      .fn(async () => jsonResponse(201, {data: relaySession()}))
+      .mockImplementationOnce(async () =>
+        jsonResponse(409, {error: "camera_unavailable", message: "This camera is offline, so it has no live view."})
+      )
+    const {api} = build({
+      fetchImpl,
+      setTimer: (callback, delayMs) => timers.push({callback, delayMs}),
+    })
+    const events = []
+
+    const failed = api.open({camera_source_id: SOURCE, stream_profile_id: PROFILE})
+    failed.onState((event) => events.push(event))
+    failed.attach(fakeContainer())
+    const other = api.open({camera_source_id: SOURCE, stream_profile_id: PROFILE}).attach(fakeContainer())
+    await flush()
+
+    expect(failed.state).toBe(CAMERA_HANDLE_STATES.FAILED)
+    expect(events.at(-1)).toEqual({
+      state: "failed",
+      reason: "camera_unavailable",
+      message: "This camera is offline, so it has no live view.",
+    })
+    expect(timers).toHaveLength(0)
+    expect(other.relaySessionId).toBe("relay-1")
+  })
+
   test("opens no relay session until the tile is in view, then requests the named profile", async () => {
     const observers = []
     class IntersectionObserverImpl {

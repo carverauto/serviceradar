@@ -5,8 +5,10 @@ use super::{
 use crate::{
     parser::{OrderClause, OrderDirection},
     schema::ocsf_devices::dsl::{
+        availability_changed_at as col_availability_changed_at,
         first_seen_time as col_first_seen_time, hostname as col_hostname,
-        last_seen_time as col_last_seen_time, type_id as col_type_id, uid as col_uid,
+        last_seen_time as col_last_seen_time, name as col_name, type_id as col_type_id,
+        uid as col_uid,
     },
 };
 use diesel::dsl::sql;
@@ -131,6 +133,20 @@ fn apply_primary_order<'a>(
             },
             true,
         ),
+        "name" => (
+            match clause.direction {
+                Asc => query.order(col_name.asc()),
+                Desc => query.order(col_name.desc()),
+            },
+            true,
+        ),
+        "availability_changed_at" => (
+            match clause.direction {
+                Asc => query.order(col_availability_changed_at.asc().nulls_last()),
+                Desc => query.order(col_availability_changed_at.desc().nulls_last()),
+            },
+            true,
+        ),
         _ => (query, false),
     }
 }
@@ -202,6 +218,20 @@ fn apply_secondary_order<'a>(
             match clause.direction {
                 Asc => query.then_order_by(col_hostname.asc()),
                 Desc => query.then_order_by(col_hostname.desc()),
+            },
+            true,
+        ),
+        "name" => (
+            match clause.direction {
+                Asc => query.then_order_by(col_name.asc()),
+                Desc => query.then_order_by(col_name.desc()),
+            },
+            true,
+        ),
+        "availability_changed_at" => (
+            match clause.direction {
+                Asc => query.then_order_by(col_availability_changed_at.asc().nulls_last()),
+                Desc => query.then_order_by(col_availability_changed_at.desc().nulls_last()),
             },
             true,
         ),

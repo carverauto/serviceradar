@@ -233,6 +233,7 @@ ex_unit_tests(
         exclude = ["test/**/*_test.exs"],
     ) + [
         "//elixir/serviceradar_core:config/config.exs",
+        "//elixir/serviceradar_core:config/dev.exs",
         "//elixir/serviceradar_core:config/prod.exs",
         "//elixir/serviceradar_core:config/runtime.exs",
     ],

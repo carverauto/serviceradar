@@ -753,12 +753,7 @@ defmodule ServiceRadarWebNGWeb.DashboardPackageLive.Show do
           ),
         "refresh_interval_ms" => @default_frame_refresh_interval_ms
       },
-      "mapbox" => %{
-        "enabled" => mapbox_enabled?(mapbox),
-        "access_token" => mapbox_access_token(mapbox),
-        "style_light" => mapbox_style_light(mapbox),
-        "style_dark" => mapbox_style_dark(mapbox)
-      },
+      "mapbox" => mapbox_payload(mapbox),
       "instance" => %{
         "id" => instance.id,
         "name" => instance.name,
@@ -881,6 +876,22 @@ defmodule ServiceRadarWebNGWeb.DashboardPackageLive.Show do
     _ -> nil
   end
 
+  @doc false
+  @spec mapbox_payload(MapboxSettings.t() | nil) :: map()
+  def mapbox_payload(mapbox) do
+    tile_url_light = mapbox_tile_url_light(mapbox)
+
+    %{
+      "enabled" => mapbox_enabled?(mapbox),
+      "access_token" => mapbox_access_token(mapbox),
+      "style_light" => mapbox_style_light(mapbox),
+      "style_dark" => mapbox_style_dark(mapbox),
+      "tile_url_light" => tile_url_light,
+      "tile_url_dark" => mapbox_tile_url_dark(mapbox, tile_url_light),
+      "tile_attribution" => mapbox_tile_attribution(mapbox, tile_url_light)
+    }
+  end
+
   defp mapbox_enabled?(%MapboxSettings{} = settings) do
     settings.enabled || mapbox_public_token?(settings.access_token)
   end
@@ -907,6 +918,34 @@ defmodule ServiceRadarWebNGWeb.DashboardPackageLive.Show do
   end
 
   defp mapbox_style_dark(_), do: "mapbox://styles/mapbox/dark-v11"
+
+  defp mapbox_tile_url_light(%MapboxSettings{tile_url_light: light}), do: blank_to_nil(light)
+  defp mapbox_tile_url_light(_), do: nil
+
+  defp mapbox_tile_url_dark(_settings, nil), do: nil
+
+  defp mapbox_tile_url_dark(%MapboxSettings{tile_url_dark: dark}, light) do
+    blank_to_nil(dark) || light
+  end
+
+  defp mapbox_tile_url_dark(_, light), do: light
+
+  defp mapbox_tile_attribution(_settings, nil), do: nil
+
+  defp mapbox_tile_attribution(%MapboxSettings{tile_attribution: attribution}, _light) do
+    blank_to_nil(attribution)
+  end
+
+  defp mapbox_tile_attribution(_, _), do: nil
+
+  defp blank_to_nil(value) when is_binary(value) do
+    case String.trim(value) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp blank_to_nil(_), do: nil
 
   defp assign_sharing(socket, %DashboardInstance{} = instance) do
     scope = socket.assigns.current_scope

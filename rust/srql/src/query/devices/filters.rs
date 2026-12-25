@@ -16,14 +16,14 @@ pub(super) use self::{
         parse_include_retired, retired_filter_matches_marked, should_apply_default_active_filter,
         should_apply_default_retired_filter,
     },
-    ip::safe_device_ip_inet_sql,
+    ip::{parse_cidr, parse_ip_range, safe_device_ip_inet_sql},
     jsonb::{is_valid_jsonb_key, parse_bool},
     merged_availability::{
         AVAILABILITY_RANK_SQL, bound_filter as merged_availability_bound_filter,
         summary_predicate as merged_availability_summary_predicate,
     },
     params::collect_filter_params,
-    seen::first_seen_range,
+    seen::{build_grouped_timestamp_clause, first_seen_range},
 };
 
 use self::{
@@ -34,7 +34,7 @@ use self::{
     identity::{apply_device_type_filter, apply_mac_filter},
     ip::apply_ip_filter,
     jsonb::{apply_jsonb_text_filter, apply_tags_filter},
-    seen::apply_first_seen_filter,
+    seen::{apply_availability_changed_at_filter, apply_first_seen_filter, apply_last_seen_filter},
 };
 use super::DeviceQuery;
 use crate::{
@@ -44,11 +44,25 @@ use crate::{
     schema::ocsf_devices::dsl::{
         agent_id as col_agent_id, availability_source_agent_id as col_availability_source_agent_id,
         deleted_at as col_deleted_at, gateway_id as col_gateway_id, hostname as col_hostname,
-        is_available as col_is_available, model as col_model, partition as col_partition,
-        risk_level as col_risk_level, type_id as col_type_id, uid as col_uid,
-        vendor_name as col_vendor_name, vlan_uid as col_vlan_uid,
+        is_available as col_is_available, is_compliant as col_is_compliant,
+        is_managed as col_is_managed, is_trusted as col_is_trusted, model as col_model,
+        name as col_name,
+        partition as col_partition, risk_level as col_risk_level, type_id as col_type_id,
+        uid as col_uid, vendor_name as col_vendor_name, vlan_uid as col_vlan_uid,
     },
 };
+
+pub(super) fn missing_vendor_predicate(filter: &Filter) -> Option<&'static str> {
+    match (&filter.op, &filter.value) {
+        (FilterOp::Eq, FilterValue::Scalar(value)) if value.is_empty() => {
+            Some("(vendor_name IS NULL OR trim(vendor_name) = '')")
+        }
+        (FilterOp::NotEq, FilterValue::Scalar(value)) if value.is_empty() => {
+            Some("(vendor_name IS NOT NULL AND trim(vendor_name) <> '')")
+        }
+        _ => None,
+    }
+}
 use diesel::dsl::{not, sql};
 use diesel::prelude::*;
 use diesel::sql_types::{Array, Bool, Text};
@@ -67,6 +81,20 @@ pub(in crate::query::devices) const AWX_MANAGED_PREDICATE: &str = "(metadata -> 
      OR metadata -> 'awx' ->> 'controller_id' IS NOT NULL \
      OR COALESCE(discovery_sources, ARRAY[]::text[]) && ARRAY['awx', 'ansible']::text[])";
 
+macro_rules! apply_nullable_bool_filter {
+    ($query:expr, $filter:expr, $column:expr, $error:expr) => {{
+        let __value = parse_bool($filter.value.as_scalar()?)?;
+        let __next = match $filter.op {
+            FilterOp::Eq => $query.filter($column.eq(__value)),
+            FilterOp::NotEq => $query.filter($column.is_null().or($column.ne(__value))),
+            _ => {
+                return Err(ServiceError::InvalidRequest($error.into()));
+            }
+        };
+        Ok::<_, ServiceError>(__next)
+    }};
+}
+
 pub(super) fn apply_filter<'a>(
     mut query: DeviceQuery<'a>,
     filter: &Filter,
@@ -81,6 +109,14 @@ pub(super) fn apply_filter<'a>(
                 filter,
                 col_hostname,
                 "hostname filter does not support lists"
+            )?;
+        }
+        "name" => {
+            query = apply_text_filter_no_lists!(
+                query,
+                filter,
+                col_name,
+                "name filter does not support lists"
             )?;
         }
         "partition" => {
@@ -162,10 +198,40 @@ pub(super) fn apply_filter<'a>(
                 "is_available only supports equality"
             )?;
         }
+        "is_managed" => {
+            query = apply_nullable_bool_filter!(
+                query,
+                filter,
+                col_is_managed,
+                "is_managed only supports equality"
+            )?;
+        }
+        "is_compliant" => {
+            query = apply_nullable_bool_filter!(
+                query,
+                filter,
+                col_is_compliant,
+                "is_compliant only supports equality"
+            )?;
+        }
+        "is_trusted" => {
+            query = apply_nullable_bool_filter!(
+                query,
+                filter,
+                col_is_trusted,
+                "is_trusted only supports equality"
+            )?;
+        }
         // Added-at window. `time:` still filters last_seen_time; this is the
         // first-seen equivalent (`first_seen:last_7d`).
         "first_seen" | "first_seen_time" => {
             query = apply_first_seen_filter(query, filter)?;
+        }
+        "last_seen" | "last_seen_time" => {
+            query = apply_last_seen_filter(query, filter)?;
+        }
+        "availability_changed_at" => {
+            query = apply_availability_changed_at_filter(query, filter)?;
         }
         "is_active" => {
             query = apply_active_filter(query, filter)?;
@@ -205,7 +271,11 @@ pub(super) fn apply_filter<'a>(
         // equality-only: `vendor_name:%aruba%` is an implicit-LIKE pattern (see
         // `supports_implicit_like`), and equality-only matched the literal.
         "vendor_name" | "vendor" => {
-            query = apply_text_filter!(query, filter, col_vendor_name)?;
+            if let Some(predicate) = missing_vendor_predicate(filter) {
+                query = query.filter(sql::<Bool>(predicate));
+            } else {
+                query = apply_text_filter!(query, filter, col_vendor_name)?;
+            }
         }
         "vlan_uid" => {
             query = apply_text_filter!(query, filter, col_vlan_uid)?;

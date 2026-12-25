@@ -422,7 +422,10 @@ grouped result names the column with its full path (`tags.gate`), which is also
 what `sort:` expects: `sort:tags.gate:asc`.
 
 Groupable device fields: `type`, `vendor_name`, `risk_level`, `availability`,
-`is_available`, `is_active`, `gateway_id`, `tags.<key>`, `metadata.<key>`.
+`is_available`, `is_active`, `gateway_id`, `network` (IPv4 `/24` or IPv6 `/64`
+prefix derived from the device's IP, or `Unknown`), `availability_changed_at`
+(5-minute UTC bucket; alias `availability_changed_at_5m`), `tags.<key>`,
+`metadata.<key>`.
 
 Grouped queries return at most **100** rows and default to **20**, so set
 `limit:` explicitly when a dimension has more distinct values than that —
@@ -548,6 +551,7 @@ fields; using a field that the entity does not support returns an
 | `plugin_fleet` | `plugin_fleets` | WASM plugin assignments and current runtime evidence, one row per owner of a plugin on a partition and agent. Requires `plugins.view`. |
 | `interfaces` | `interface`, `discovered_interfaces` | Discovered network interfaces (time-series) |
 | `bmp_events` | `bmp_event`, `bmp_routing_events` | BGP Monitoring Protocol (BMP) routing events |
+| `bmp_peer_sessions` | `bmp_peer_session`, `bgp_peer_sessions`, `bgp_peer_session`, `bgp_peers`, `bmp_peers` | Current BGP peer session state projected from BMP (`platform.bmp_peer_sessions`). Requires `observability.events.view`. |
 | `horizon_outages` | | Horizon internet outages (`serviceradar.horizon_outages`). StarRocks-only (`:starrocks_required` when StarRocks is disabled). Row listing only. Requires `observability.events.view`. |
 | `horizon_bgp` | | Horizon BGP anomalies and watchlist events (`serviceradar.horizon_bgp_events`). StarRocks-only (`:starrocks_required` when StarRocks is disabled). Row listing only. Requires `observability.events.view`. |
 | `horizon_zombies` | | Horizon BGP zombie route episodes (`serviceradar.horizon_bgp_zombies`). StarRocks-only (`:starrocks_required` when StarRocks is disabled). Row listing only. Requires `observability.events.view`. |
@@ -639,19 +643,22 @@ certificate timestamps do not match these comparisons. Superseded identities
 remain excluded by default. See [certificate operations](./edge-agent-onboarding.md#certificate-lifetime-and-expiry-alerts)
 for issuance policy and alert handling.
 
+`in:agents` also supports `stats:"count() as <alias> [by status]"`.
+
 ### devices
 
 | Field | Aliases | Description |
 |-------|---------|-------------|
 | `device_id` | `uid` | Unique device identifier |
 | `hostname` | | Device hostname (supports wildcards) |
-| `ip` | | IP address — supports wildcards, CIDR (`10.0.0.0/8`), and ranges (`10.0.0.10-10.0.0.50`) |
+| `name` | | Device display name (supports wildcards; does not support lists) |
+| `ip` | | IP address — supports wildcards, CIDR (`10.0.0.0/8`), and ranges (`10.0.0.10-10.0.0.50`), including in grouped `stats:` queries |
 | `mac` | | MAC address (normalized; supports wildcards) |
 | `gateway_id` | `gateway` | Associated gateway ID |
 | `agent_id` | | Associated agent ID |
 | `type` | `device_type` | Device type |
 | `type_id` | | Numeric device type ID |
-| `vendor_name` | `vendor` | Device vendor |
+| `vendor_name` | `vendor` | Device vendor. Use `vendor_name:""` (or `vendor:""`) to match devices with a missing or blank vendor, and `!vendor_name:""` to match devices with a non-blank vendor, in both row and grouped `stats:` queries |
 | `model` | | Device model |
 | `risk_level` | `risk` | Risk classification |
 | `is_available` | `available` | Last decided availability (`true`/`false`). Never null: a device whose state is `unknown` keeps its last decided value. |
@@ -662,16 +669,22 @@ for issuance policy and alert handling.
 | `availability_policy` | | Negative-control agents: `violation` (an agent expected to be blocked reaches the device), `verified` (a block is verified), `inconclusive` (an expected block has no fresh result) |
 | `available_from_agent` / `unavailable_from_agent` | | The named agent's latest per-agent result is reachable / unreachable |
 | `is_active` | `active` | Lifecycle state (`true`/`false`) |
+| `is_managed` | | Managed-estate status (`true`/`false`). Equality only (`is_managed:true` / `!is_managed:true`); negation also matches `NULL`. |
+| `is_compliant` | | Compliance status (`true`/`false`). Equality only (`is_compliant:true` / `!is_compliant:true`); negation also matches `NULL`. |
+| `is_trusted` | | Network trust status (`true`/`false`). Equality only (`is_trusted:true` / `!is_trusted:true`); negation also matches `NULL`. |
 | `discovery_sources` | | Sources that discovered the device (array; list form) |
 | `first_seen` | `first_seen_time` | When the device was first added. Accepts the same window tokens as `time:` (`last_7d`, `last_30d`, `today`, `[start,end]`). This does **not** change `time:`, which still filters `last_seen_time`. |
+| `last_seen` | `last_seen_time` | When the device was last seen. Accepts RFC 3339 timestamps, `time:` window tokens, and comparison operators (`>`, `>=`, `<`, `<=`) in row and grouped `stats:` queries |
+| `availability_changed_at` | | When canonical availability last changed (naive UTC). Accepts RFC 3339 timestamps, `time:` window tokens, and comparison operators (`>`, `>=`, `<`, `<=`) in row and grouped `stats:` queries |
 | `tags` | | Device tags (JSONB map). Bare `tags:<key>` tests whether the key exists; list form `tags:(a,b)` matches any of them. Sub-key form: `tags.<key>:<value>` |
 | `metadata.<key>` | | Match an arbitrary metadata key, e.g. `metadata.integration_type:armis` |
 | `cve` | `cve_id` | Device has an active, confirmed, affected assessment for this CVE (EXISTS). Case-insensitive. |
 | `kev` | | Device has an active, confirmed, affected KEV assessment (`true`/`false`) |
 | `source_retired` | | Record is marked `source_retired` (`true`/`false`); see the control tokens below. Replaces the default that hides marked records. |
 
-Sortable fields include `availability`, `hostname`, `ip`, `first_seen` /
-`first_seen_time`, `last_seen` / `last_seen_time`, and `type_id`. Without a
+Sortable fields include `availability`, `hostname`, `name`, `ip`, `first_seen` /
+`first_seen_time`, `last_seen` / `last_seen_time`, `availability_changed_at`
+(nulls last), and `type_id`. Without a
 `sort:` clause devices are ordered by availability (`available`, then
 `unavailable`, then `unknown`), then by IP, then by uid. Rows also return
 `availability_decided_by`, `availability_changed_at`, `availability_conflict`,
@@ -719,6 +732,10 @@ is deleted after a grace period, unless the query asks for it with
 
 Sortable fields: `time` (aliases `event_timestamp`, `timestamp`).
 
+Grouped counts (`stats:"count() as <alias> by <field>, ..."`) work on both CNPG
+and StarRocks, grouping by `severity_id`, `log_name`, or `device` (alias
+`device_uid`).
+
 Time window behavior: `in:events` defaults to `time:last_1h` when no `time:`
 clause is specified (maximum span `90d`). On `/observability/events`, the
 severity summary cards default to `last_7d` when a query omits `time:`, so add
@@ -747,7 +764,10 @@ Use the returned `episode_uid` to follow the history of one detector. Both
 entities accept `device_uid`, `episode_uid`, `detector`, `metric_name` and
 numeric `if_index`. Episodes also accept `finding_uid`, `metric_class`,
 `status`, `severity_id` and `peak_severity_id`. Transitions accept
-`transition`. Both are row queries and support pagination.
+`transition`. `anomaly_transitions` is a row-only query; `anomaly_episodes`
+supports both paginated row queries and `stats:` with `count()` and
+`count(distinct device_uid)` (alias `device_id`), optionally grouped by
+`device_uid`, `severity_id`, `peak_severity_id`, `metric_class` or `status`.
 
 Time filters apply to `last_seen_at` for episodes and `observed_at` for
 transitions. The default is the last seven days unless an exact episode UID
@@ -1074,14 +1094,27 @@ the most recent record per interface.
 | `if_phys_address` | `mac` | Physical (MAC) address |
 | `if_admin_status` | `admin_status` | Administrative status |
 | `if_oper_status` | `oper_status`, `status` | Operational status |
+| `prev_if_oper_status` | | Operational status recorded prior to the last transition |
+| `oper_status_changed_at` | | When `if_oper_status` last changed (naive UTC; accepts RFC 3339 timestamps, `time:` windows, and comparison operators) |
+| `last_up_at` | | When `if_oper_status` was last observed up (`1`) (naive UTC; accepts RFC 3339 timestamps, `time:` windows, and comparison operators) |
 | `if_speed` | `speed`, `speed_bps` | Interface speed |
 | `mtu` | | Interface MTU |
 | `duplex` | | Interface duplex |
 | `ip_addresses` | `ip_address` | IP addresses assigned to the interface (list form) |
+| `classifications` | `classification` | Interface classification tags (array overlap) |
+| `has_neighbor` | | Whether a discovered topology neighbor link exists (`true`/`false`) |
+
+Rows also include `oper_status_changed_at`, `prev_if_oper_status`, and
+`last_up_at`.
 
 Sortable fields: `timestamp`, `device_ip`, `device_id`, `interface_uid`, `if_name`,
 `if_descr`, `if_index`, `if_type`, `if_type_name`, `interface_kind`, `speed_bps`,
-`mtu`.
+`mtu`, `oper_status_changed_at`, `prev_if_oper_status`, `last_up_at` (the three
+transition fields sort nulls last).
+
+`stats:"count() as <alias> [by <field>, ...]"` counts interfaces (with or
+without `latest:true`) and supports grouping by `device_id`, `if_oper_status`
+(`oper_status`, `status`), `if_admin_status` (`admin_status`), and `tags.site`.
 
 ### bmp_events
 
@@ -1104,6 +1137,50 @@ advertisements collected via the BGP Monitoring Protocol (BMP).
 
 Sortable fields: `time` (aliases `event_timestamp`, `timestamp`), `created_at`,
 `severity_id`.
+
+`stats:"count() as <alias> [by <field>, ...]"` is supported on both CNPG and
+StarRocks, grouping by `router_ip`, `peer_ip`, `peer_asn`, `local_asn`,
+`router_id`, `event_type`, `severity_id`, or `prefix`. `bucket:` and
+`rollup_stats:` are rejected.
+
+### bmp_peer_sessions
+
+Current BGP peer session state projected from BMP into CNPG
+(`platform.bmp_peer_sessions`). Requires `observability.events.view`. `time:`
+filters `last_transition_at`. `bucket:` and `rollup_stats:` are rejected.
+
+| Field | Description |
+|-------|-------------|
+| `id` | Session UUID |
+| `router_ip` | Reporting router IP |
+| `peer_type` | BMP peer type (numeric) |
+| `peer_distinguisher` | VRF / route distinguisher |
+| `peer_ip` | BGP peer IP |
+| `peer_asn` | BGP peer ASN (numeric) |
+| `peer_bgp_id` | Peer BGP router ID |
+| `local_asn` | Local ASN (numeric) |
+| `state` | Last reported session state (`up`, `down`) |
+| `confidence` | Collector connection confidence (`live`, `unknown`) |
+| `last_transition_at` | Last state transition time (naive UTC; default `time:` field) |
+| `last_reason_code` | Last Peer Down reason code (numeric) |
+| `last_reason` | Last Peer Down reason text |
+| `connection_id` | Collector BMP connection identifier |
+| `last_stream_seq` | Last applied JetStream sequence number (numeric) |
+| `unknown_or_down_since` | Start of current `unknown` or `down` period (naive UTC) |
+| `device_uid` | Joined inventory device UID |
+| `interface_uid` | Joined inventory interface UID |
+| `interface_join_status` | Join status (`matched`, `ambiguous`, `router_ambiguous`, `unmatched`) |
+| `inserted_at` / `updated_at` | Record timestamps (naive UTC) |
+
+Sortable fields: `last_transition_at` (alias `time`; default descending),
+`unknown_or_down_since`, `router_ip`, `peer_ip`, `peer_asn`, `local_asn`,
+`state`, `confidence`, `device_uid`, `updated_at`, `inserted_at` (all nulls
+last, with `id ASC` tie-breaker).
+
+`stats:` supports `count()` and `count(distinct <field>)` over `device_uid`
+(`device_id`), `router_ip`, or `peer_ip`, optionally grouped by `confidence`,
+`state`, `router_ip`, `peer_ip`, `peer_asn`, `local_asn`, `device_uid`, or
+`interface_join_status`.
 
 ### horizon_outages
 
@@ -1302,6 +1379,10 @@ combinations ignore `id`:
 - `sort:timestamp:desc,id:desc`
 - `sort:resolved_at:desc,triggered_at:desc,id:desc`
 
+`stats:` supports `count()` and `count(distinct device_uid)`, either ungrouped
+or grouped by `severity`, `status`, `source_type`, `device_uid`, `agent_uid`,
+`metric_name`, `escalation_level`, or `tags.site` (joined from inventory).
+
 ### cpu_metrics
 
 | Field | Description |
@@ -1483,6 +1564,12 @@ service, not only the root span. Use an exact name (`service_name:checkout`) or 
 service set. `%` wildcards are rejected on this field; use `root_service_name` for pattern
 matches.
 
+On both CNPG and StarRocks, `stats:` supports `count()`, `p95(duration_ms)`,
+`p99(duration_ms)`, and conditional `sum(if(...))` aggregates, optionally
+grouped by `root_service_name` and/or `root_span_name`. Use `min_count:<n>` (or
+`min_count:>=<n>`) with grouped `stats:` to filter out low-volume groups
+(`HAVING COUNT(*) >= n`).
+
 ### otel_services
 
 `in:otel_services` reads the service catalog that EventWriter maintains from persisted
@@ -1612,7 +1699,12 @@ active assessment still reports the check that last confirmed it. An active
 assessment the latest run did not produce again but could not resolve (for
 example, it is waiting for a complete inventory scan) keeps its own time.
 Default sort puts actionable rows first, then KEV, exploit, CVSS, and last
-seen.
+seen. `stats:` supports `count()`, `count(distinct cve_id)` (`cve`), and
+`count(distinct device_uid)` (`device_id`), optionally grouped by `severity`,
+`kev`, `exploit_available`, `provider`, `feed_key`, `cve_id` (`cve`),
+`device_uid` (`device_id`), `status`, `assessment`, `disposition`, `freshness`,
+`authority`, `source_scope`, `package_release` (`release`, `distro`),
+`package_name` (`name`), or `fixed_version`.
 
 ## Error handling
 

@@ -18,6 +18,9 @@ pub(super) fn build_order_clause(order: &[OrderClause], alias: Option<&str>) -> 
             "interface_kind" => ("interface_kind", "interface_kind"),
             "speed_bps" | "if_speed" | "speed" => ("speed_bps", "speed_bps"),
             "mtu" => ("mtu", "mtu"),
+            "oper_status_changed_at" => ("oper_status_changed_at", "oper_status_changed_at"),
+            "prev_if_oper_status" => ("prev_if_oper_status", "prev_if_oper_status"),
+            "last_up_at" => ("last_up_at", "last_up_at"),
             _ => continue,
         };
 
@@ -26,7 +29,15 @@ pub(super) fn build_order_clause(order: &[OrderClause], alias: Option<&str>) -> 
             OrderDirection::Desc => "DESC",
         };
 
-        clauses.push(format!("{} {direction}", column_ref(alias, column)));
+        let nulls = if matches!(
+            field,
+            "oper_status_changed_at" | "prev_if_oper_status" | "last_up_at"
+        ) {
+            " NULLS LAST"
+        } else {
+            ""
+        };
+        clauses.push(format!("{} {direction}{nulls}", column_ref(alias, column)));
         ordered_fields.push(field);
     }
 

@@ -12,6 +12,7 @@ mod keyset;
 mod metric_caggs;
 mod mobile_contract;
 mod placeholders;
+mod scale_queries;
 mod telemetry_ids;
 mod translation;
 
@@ -40,11 +41,7 @@ fn entities_without_aggregation_refuse_a_stats_clause() {
     // caller that counts the result counts a page, not the fleet. None of these
     // modules implements aggregation, so each must refuse rather than ignore.
     type Translate = fn(&QueryPlan) -> crate::error::Result<(String, Vec<BindParam>)>;
-    let cases: [(&str, Translate); 6] = [
-        (
-            "in:bmp_events stats:count() as n by peer_addr",
-            bmp_events::to_sql_and_params,
-        ),
+    let cases: [(&str, Translate); 5] = [
         (
             "in:capacity_forecasts stats:count() as n by device_id",
             capacity_forecasts::to_sql_and_params,

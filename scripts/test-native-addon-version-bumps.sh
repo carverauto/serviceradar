@@ -37,6 +37,7 @@ mkdir -p \
   "${fixture}/rust/rdp-connector-probe" \
   "${fixture}/rust/otel-addon" \
   "${fixture}/rust/otel/src" \
+  "${fixture}/rust/addon-sdk/src/bin" \
   "${fixture}/scripts" \
   "${fixture}/third_party/crate_mirror"
 cp "${guard_source}" "${fixture}/scripts/check-native-addon-version-bumps.sh"
@@ -63,6 +64,8 @@ mkdir -p rust/otel/src
 printf 'pub fn collector() {}\n' >rust/otel/src/lib.rs
 printf 'name: bumblebee-scan\nversion: 0.1.0\n' >addons/bumblebee-scan/addon.yaml
 printf 'package bumblebee\n' >go/pkg/bumblebee/runner.go
+printf 'pub trait Addon {}\n' >rust/addon-sdk/src/lib.rs
+printf 'fn main() {}\n' >rust/addon-sdk/src/bin/rust_sample_addon.rs
 git add .
 git commit -qm "base"
 base_commit="$(git rev-parse HEAD)"
@@ -130,6 +133,26 @@ expect_failure \
 git rm -q rust/anomaly-addon/src/runtime_change.rs
 git commit -qm "restore anomaly runtime"
 scripts/check-native-addon-version-bumps.sh "${base_commit}" HEAD >/dev/null
+
+# The SDK's sample programs under rust/addon-sdk/src/bin are excluded from the
+# library the production add-ons link, so changing one alone needs no bump.
+sdk_base="$(git rev-parse HEAD)"
+printf 'fn main() { /* changed sample */ }\n' >rust/addon-sdk/src/bin/rust_sample_addon.rs
+git add rust/addon-sdk/src/bin/rust_sample_addon.rs
+git commit -qm "change the SDK sample program"
+scripts/check-native-addon-version-bumps.sh "${sdk_base}" HEAD >/dev/null
+
+# The SDK library itself is compiled into those add-ons and stays payload.
+printf 'pub trait Addon { fn changed(&self) {} }\n' >rust/addon-sdk/src/lib.rs
+git add rust/addon-sdk/src/lib.rs
+git commit -qm "change the SDK library"
+expect_failure \
+  "anomaly native add-on payload changed" \
+  scripts/check-native-addon-version-bumps.sh "${sdk_base}" HEAD
+printf 'pub trait Addon {}\n' >rust/addon-sdk/src/lib.rs
+git add rust/addon-sdk/src/lib.rs
+git commit -qm "restore the SDK library"
+scripts/check-native-addon-version-bumps.sh "${sdk_base}" HEAD >/dev/null
 
 # The OTEL add-on binary includes the local collector crate. A change there
 # changes the signed payload just as surely as a change under rust/otel-addon,

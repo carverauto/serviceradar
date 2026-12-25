@@ -343,9 +343,9 @@ Expire(u) ==
 
 \* SweepResultsIngestor.ingest_results/3 for an address p that answered. DeviceLookup
 \* (include_deleted: true) prefers the live holder of p and otherwise falls back to a tombstone;
-\* which tombstone wins is left nondeterministic. restore_deleted_devices/3 then restores the
+\* which tombstone wins is left nondeterministic. restore_deleted_devices/2 then restores the
 \* match through :restore (which bumps) when the code allows it:
-\*  - a merged-away tombstone never: eligible_restore_uids/2 skips it and records the skip;
+\*  - a merged-away tombstone never: eligible_restore_uids/1 skips it and records the skip;
 \*  - a source_retired or seed_released tombstone never (D5);
 \*  - an expired tombstone always, whatever its sources (D12);
 \*  - any other tombstone only when restore_eligible?/1 finds a discovery source other than
@@ -354,9 +354,9 @@ Expire(u) ==
 \* (deleted_at IS NULL): a live match takes it (SweepRefresh), and an unrestored tombstone is left
 \* exactly as it was (SweepSkip). Availability and last_seen_time are not state here, so neither
 \* step changes a modeled variable, and the appended "sweep" discovery source changes no record's
-\* sweep-only flag. A sweep that finds the address down is not modeled: it restores only a
-\* tombstone an answering sweep restores too, never an expired one, and its hysteresis write
-\* lands on a live record only, so it reaches no state an answering sweep does not.
+\* sweep-only flag. A sweep that finds the address down is not modeled: it never restores a
+\* tombstone, and its hysteresis write lands on a live record only, so it changes no modeled
+\* variable.
 \* (The former event_writer/processors/sweep.ex carried a copy of this path but was
 \* unregistered and has been removed, so it never ran; the live sweep path is
 \* sweep_jobs/sweep_results_ingestor.ex.)
