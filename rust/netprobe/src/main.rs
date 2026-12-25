@@ -74,7 +74,7 @@ use tokio::sync::{broadcast, watch};
 
 use crate::{
     capture::service::{AfPacketActivator, CaptureService},
-    config::{Config, MAX_FLOW_TO_PID_MAX_ENTRIES, MAX_SOCKET_TO_PID_MAX_ENTRIES},
+    config::Config,
     external_flow::SharedExternalFlowMatcher,
     lifecycle::SystemStartupOps,
     metrics::{Metrics, serve_metrics},
@@ -184,7 +184,7 @@ async fn main() -> Result<()> {
 
     let mut config = load_config(args.config.as_ref())?;
     apply_args_overrides(&mut config, &args);
-    warn_if_pid_map_sizes_clamped(&config);
+    config.clamp_pid_map_max_entries();
     if !config.enabled {
         log::info!("netprobe config is disabled; lifecycle IPC remains available");
     }
@@ -441,25 +441,6 @@ fn apply_args_overrides(config: &mut Config, args: &Args) {
     }
     if let Some(max_entries) = args.socket_to_pid_max_entries {
         config.socket_to_pid_max_entries = max_entries;
-    }
-}
-
-fn warn_if_pid_map_sizes_clamped(config: &Config) {
-    if config.flow_to_pid_max_entries > MAX_FLOW_TO_PID_MAX_ENTRIES {
-        log::warn!(
-            "configured flow_to_pid max_entries={} exceeds object ceiling {}; clamping to {}",
-            config.flow_to_pid_max_entries,
-            MAX_FLOW_TO_PID_MAX_ENTRIES,
-            MAX_FLOW_TO_PID_MAX_ENTRIES,
-        );
-    }
-    if config.socket_to_pid_max_entries > MAX_SOCKET_TO_PID_MAX_ENTRIES {
-        log::warn!(
-            "configured socket_to_pid max_entries={} exceeds object ceiling {}; clamping to {}",
-            config.socket_to_pid_max_entries,
-            MAX_SOCKET_TO_PID_MAX_ENTRIES,
-            MAX_SOCKET_TO_PID_MAX_ENTRIES,
-        );
     }
 }
 

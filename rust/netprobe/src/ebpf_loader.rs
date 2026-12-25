@@ -3,10 +3,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use aya::{Ebpf, EbpfLoader};
 
-use crate::{
-    config::{Config, MAX_FLOW_TO_PID_MAX_ENTRIES, MAX_SOCKET_TO_PID_MAX_ENTRIES},
-    lifecycle::DEFAULT_BPF_PIN_DIR,
-};
+use crate::{config::Config, lifecycle::DEFAULT_BPF_PIN_DIR};
 
 pub const FLOW_TABLE_MAP: &str = "flow_table";
 pub const FLOW_TO_PID_MAP: &str = "flow_to_pid";
@@ -38,22 +35,7 @@ impl NetprobeMapMaxEntries {
 }
 
 pub fn load_netprobe_ebpf(object_path: &Path, config: &Config) -> Result<Ebpf> {
-    if config.flow_to_pid_max_entries > MAX_FLOW_TO_PID_MAX_ENTRIES {
-        log::warn!(
-            "configured {FLOW_TO_PID_MAP} max_entries={} exceeds object ceiling {}; clamping to {}",
-            config.flow_to_pid_max_entries,
-            MAX_FLOW_TO_PID_MAX_ENTRIES,
-            MAX_FLOW_TO_PID_MAX_ENTRIES,
-        );
-    }
-    if config.socket_to_pid_max_entries > MAX_SOCKET_TO_PID_MAX_ENTRIES {
-        log::warn!(
-            "configured {SOCKET_TO_PID_MAP} max_entries={} exceeds object ceiling {}; clamping to {}",
-            config.socket_to_pid_max_entries,
-            MAX_SOCKET_TO_PID_MAX_ENTRIES,
-            MAX_SOCKET_TO_PID_MAX_ENTRIES,
-        );
-    }
+    config.warn_if_pid_map_sizes_clamped();
 
     let map_sizes = NetprobeMapMaxEntries::from_config(config);
     let ebpf = EbpfLoader::new()

@@ -189,6 +189,8 @@ mod linux_tests {
 
     const SHT_SYMTAB: u32 = 2;
     const SHT_STRTAB: u32 = 3;
+    const FLOW_TO_PID_ENV: &str = "SERVICERADAR_NETPROBE_FLOW_TO_PID_MAX_ENTRIES";
+    const SOCKET_TO_PID_ENV: &str = "SERVICERADAR_NETPROBE_SOCKET_TO_PID_MAX_ENTRIES";
 
     #[test]
     fn ebpf_loader_map_pairs_match_contract() {
@@ -450,6 +452,8 @@ mod linux_tests {
             .stdout(Stdio::from(stdout_file))
             .stderr(Stdio::from(stderr_file));
 
+        cmd.env_remove(FLOW_TO_PID_ENV)
+            .env_remove(SOCKET_TO_PID_ENV);
         for (key, value) in extra_envs {
             cmd.env(key, value);
         }
@@ -515,9 +519,14 @@ mod linux_tests {
     fn shipped_binary_accepts_pid_map_cli_flags_and_env_vars() {
         let bin = resolve_bazel_path("NETPROBE_BINARY");
 
-        let cases: &[(&str, &[&str], &[(&str, &str)], Option<&str>)] = &[
+        const FLOW_CLAMP: &str =
+            "configured flow_to_pid max_entries=2097152 exceeds object ceiling 1048576; clamping to 1048576";
+        const SOCKET_CLAMP: &str =
+            "configured socket_to_pid max_entries=2097152 exceeds object ceiling 1048576; clamping to 1048576";
+
+        let cases: &[(&str, &[&str], &[(&str, &str)], &[&str], &[&str])] = &[
             (
-                "cli flags",
+                "in-range cli flags",
                 &[
                     "--flow-to-pid-max-entries",
                     "32768",
@@ -525,7 +534,8 @@ mod linux_tests {
                     "16384",
                 ],
                 &[],
-                None,
+                &[],
+                &["exceeds object ceiling"],
             ),
             (
                 "cli zero overrides",
@@ -536,48 +546,96 @@ mod linux_tests {
                     "0",
                 ],
                 &[],
-                None,
-            ),
-            (
-                "env vars",
                 &[],
-                &[
-                    ("SERVICERADAR_NETPROBE_FLOW_TO_PID_MAX_ENTRIES", "131072"),
-                    ("SERVICERADAR_NETPROBE_SOCKET_TO_PID_MAX_ENTRIES", "65536"),
-                ],
-                None,
+                &["exceeds object ceiling"],
             ),
             (
-                "over-ceiling cli and env clamp with warning",
+                "over-ceiling flow_to_pid cli flag",
                 &["--flow-to-pid-max-entries", "2097152"],
-                &[("SERVICERADAR_NETPROBE_SOCKET_TO_PID_MAX_ENTRIES", "2097152")],
-                Some("exceeds object ceiling 1048576; clamping to 1048576"),
+                &[],
+                &[FLOW_CLAMP],
+                &[SOCKET_CLAMP],
+            ),
+            (
+                "over-ceiling socket_to_pid cli flag",
+                &["--socket-to-pid-max-entries", "2097152"],
+                &[],
+                &[SOCKET_CLAMP],
+                &[FLOW_CLAMP],
+            ),
+            (
+                "over-ceiling flow_to_pid env var",
+                &[],
+                &[(FLOW_TO_PID_ENV, "2097152")],
+                &[FLOW_CLAMP],
+                &[SOCKET_CLAMP],
+            ),
+            (
+                "over-ceiling socket_to_pid env var",
+                &[],
+                &[(SOCKET_TO_PID_ENV, "2097152")],
+                &[SOCKET_CLAMP],
+                &[FLOW_CLAMP],
+            ),
+            (
+                "cli flag takes precedence over env var",
+                &["--flow-to-pid-max-entries", "32768"],
+                &[(FLOW_TO_PID_ENV, "2097152")],
+                &[],
+                &[FLOW_CLAMP],
             ),
         ];
 
-        for (label, args, envs, expected_log) in cases {
+        for (label, args, envs, expected, forbidden) in cases {
             let logs = run_netprobe_until_ipc_ready(&bin, args, envs);
-            if let Some(needle) = expected_log {
+            for needle in *expected {
+                assert_eq!(
+                    logs.matches(needle).count(),
+                    1,
+                    "{label}: expected warning {needle:?} exactly once in logs:\n{logs}"
+                );
+            }
+            for needle in *forbidden {
                 assert!(
-                    logs.contains(needle),
-                    "{label}: expected warning {needle:?} in logs:\n{logs}"
+                    !logs.contains(needle),
+                    "{label}: unexpected {needle:?} in logs:\n{logs}"
                 );
             }
         }
 
-        // Negative control: non-numeric flag value must fail CLI parsing.
-        let invalid = Command::new(&bin)
+        let invalid_flag = Command::new(&bin)
             .args([
                 "--socket",
                 "/tmp/np-invalid.sock",
                 "--flow-to-pid-max-entries",
                 "not-a-number",
             ])
+            .env_remove(FLOW_TO_PID_ENV)
+            .env_remove(SOCKET_TO_PID_ENV)
             .output()
             .expect("run netprobe with invalid flag");
         assert!(
-            !invalid.status.success(),
+            !invalid_flag.status.success(),
             "non-numeric --flow-to-pid-max-entries must be rejected"
         );
+
+        for env_name in [FLOW_TO_PID_ENV, SOCKET_TO_PID_ENV] {
+            let invalid_env = Command::new(&bin)
+                .args(["--socket", "/tmp/np-invalid.sock"])
+                .env_remove(FLOW_TO_PID_ENV)
+                .env_remove(SOCKET_TO_PID_ENV)
+                .env(env_name, "not-a-number")
+                .output()
+                .expect("run netprobe with invalid env var");
+            let stderr = String::from_utf8_lossy(&invalid_env.stderr);
+            assert!(
+                !invalid_env.status.success(),
+                "non-numeric {env_name} must be rejected"
+            );
+            assert!(
+                stderr.contains("not-a-number"),
+                "{env_name} rejection must cite the invalid value:\n{stderr}"
+            );
+        }
     }
 }

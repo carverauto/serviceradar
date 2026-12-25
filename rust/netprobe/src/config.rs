@@ -106,6 +106,37 @@ impl Config {
     pub fn effective_socket_to_pid_max_entries(&self) -> u32 {
         effective_socket_to_pid_max_entries(self.socket_to_pid_max_entries)
     }
+
+    pub fn warn_if_pid_map_sizes_clamped(&self) {
+        for (map_name, configured, ceiling) in [
+            (
+                "flow_to_pid",
+                self.flow_to_pid_max_entries,
+                MAX_FLOW_TO_PID_MAX_ENTRIES,
+            ),
+            (
+                "socket_to_pid",
+                self.socket_to_pid_max_entries,
+                MAX_SOCKET_TO_PID_MAX_ENTRIES,
+            ),
+        ] {
+            if configured > ceiling {
+                log::warn!(
+                    "configured {map_name} max_entries={configured} exceeds object ceiling {ceiling}; clamping to {ceiling}"
+                );
+            }
+        }
+    }
+
+    pub fn clamp_pid_map_max_entries(&mut self) {
+        self.warn_if_pid_map_sizes_clamped();
+        self.flow_to_pid_max_entries = self
+            .flow_to_pid_max_entries
+            .min(MAX_FLOW_TO_PID_MAX_ENTRIES);
+        self.socket_to_pid_max_entries = self
+            .socket_to_pid_max_entries
+            .min(MAX_SOCKET_TO_PID_MAX_ENTRIES);
+    }
 }
 
 pub fn effective_flow_table_max_entries(configured: u32, interface_count: usize) -> u32 {
@@ -425,5 +456,26 @@ mod tests {
             effective_socket_to_pid_max_entries(u32::MAX),
             MAX_SOCKET_TO_PID_MAX_ENTRIES
         );
+    }
+
+    #[test]
+    fn clamp_pid_map_max_entries_caps_only_over_ceiling_values() {
+        let mut config = Config {
+            flow_to_pid_max_entries: 2_097_152,
+            socket_to_pid_max_entries: 32_768,
+            ..Config::default()
+        };
+        config.clamp_pid_map_max_entries();
+        assert_eq!(config.flow_to_pid_max_entries, 1_048_576);
+        assert_eq!(config.socket_to_pid_max_entries, 32_768);
+
+        let mut config = Config {
+            flow_to_pid_max_entries: 0,
+            socket_to_pid_max_entries: u32::MAX,
+            ..Config::default()
+        };
+        config.clamp_pid_map_max_entries();
+        assert_eq!(config.flow_to_pid_max_entries, 0);
+        assert_eq!(config.socket_to_pid_max_entries, 1_048_576);
     }
 }
