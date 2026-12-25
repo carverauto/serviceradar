@@ -168,11 +168,12 @@ defmodule ServiceRadar.Plugins.PluginAssignment do
       validate NoDuplicateEnabledAssignment
     end
 
-    # Disables an assignment because its owner no longer covers it, and records
-    # why and on whose action. It deliberately skips the package and parameter
-    # validations of `:update`: a retraction must succeed even when the package
-    # has since been revoked or the stored params no longer validate. See
-    # ServiceRadar.Plugins.OwnedAssignmentRetraction.
+    # Disables an assignment because its owner no longer covers it or its package
+    # was revoked, and records why and on whose action. It deliberately skips the
+    # package and parameter validations of `:update`: a retraction must succeed
+    # even when the package has since been revoked or the stored params no longer
+    # validate. See ServiceRadar.Plugins.OwnedAssignmentRetraction and
+    # ServiceRadar.Plugins.PackageAssignmentLifecycle.
     update :retract do
       # ReleaseRolloutOverride reads the stored override and rollout holds.
       require_atomic? false
@@ -185,7 +186,8 @@ defmodule ServiceRadar.Plugins.PluginAssignment do
                       :owner_disabled,
                       :owner_deleted,
                       :owner_scope_narrowed,
-                      :orphaned_owner_cleanup
+                      :orphaned_owner_cleanup,
+                      :package_revoked
                     ]
       end
 
@@ -345,7 +347,8 @@ defmodule ServiceRadar.Plugins.PluginAssignment do
                     :owner_disabled,
                     :owner_deleted,
                     :owner_scope_narrowed,
-                    :orphaned_owner_cleanup
+                    :orphaned_owner_cleanup,
+                    :package_revoked
                   ]
 
       description "Why the assignment was retracted; cleared when it is enabled again."

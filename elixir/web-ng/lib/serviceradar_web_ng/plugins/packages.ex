@@ -153,14 +153,11 @@ defmodule ServiceRadarWebNG.Plugins.Packages do
 
     with {:ok, package} <- get(id, scope: scope) do
       package
-      |> Ash.Changeset.for_update(:revoke, attrs)
-      |> update_resource_with_opts(ash_opts)
+      |> PackageAssignmentLifecycle.revoke(attrs, ash_opts)
       |> case do
         {:ok, updated} ->
-          with :ok <- disable_assignments_for_package(updated, ash_opts) do
-            ServiceStateRegistry.deactivate_for_package(updated)
-            sync_northbound_actions({:ok, updated}, :disabled)
-          end
+          ServiceStateRegistry.deactivate_for_package(updated)
+          sync_northbound_actions({:ok, updated}, :disabled)
 
         other ->
           other
@@ -1023,10 +1020,6 @@ defmodule ServiceRadarWebNG.Plugins.Packages do
   end
 
   defp sync_snmp_requirements(other, _mode), do: other
-
-  defp disable_assignments_for_package(%PluginPackage{} = package, ash_opts) do
-    PackageAssignmentLifecycle.disable_for_package(package, actor_opts(ash_opts))
-  end
 
   defp actor_opts(ash_opts) when is_list(ash_opts), do: Keyword.take(ash_opts, [:actor])
 

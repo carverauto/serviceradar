@@ -1016,6 +1016,11 @@ attention** panel on the Plugins index, with the owner and its state, and can
 `orphaned_owner_cleanup`; a row whose owner covers it again by then is left
 unchanged.
 
+Revoking a plugin package disables all of its assignments in the same save, the
+ones a credential rule or target policy owns included, with the reason
+`package_revoked`. If one of them cannot be disabled, the package stays
+approved.
+
 ### First-party plugin import
 
 ServiceRadar ships first-party Wasm plugins as signed artifacts published by release automation. The Plugins UI can sync a first-party plugin index, verify the referenced signed bundle, mirror the Wasm payload into ServiceRadar-managed plugin storage, and stage the package for normal capability review. Imported first-party packages are not assignable until they are approved.
