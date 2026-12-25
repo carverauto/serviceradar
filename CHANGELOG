@@ -1,3 +1,105 @@
+# ServiceRadar v1.14.0
+
+This release adds interactive PTZ camera control, live AXIS camera and
+radar events, a multi-core Go WebRTC TURN relay, mobile app APIs and
+dashboards, faster Security Findings queries, and stronger cluster and
+telemetry pipeline stability.
+
+## Highlights since v1.13.0
+
+- **Camera PTZ control:** Pan, tilt, and zoom cameras directly from the
+  workspace using an on-screen touchstick, WASD keys, gamepad input, or
+  fullscreen controls. PTZ sessions prepare on page load for instant
+  response and show connection status (#7677, #7686, #7702, #7733, #7755,
+  #7762).
+- **Live camera streaming and overlays:** Render real-time stream metadata
+  overlays on live camera views, click live streams to pause, place camera
+  grid panels on dashboards, and inspect unified camera timeline events
+  with visibility filtering and dense-marker bucketing (#7658, #7683,
+  #7703, #7709, #7720).
+- **Camera and radar events:** Stream live AXIS events over a persistent
+  WebSocket listener, add AXIS radar sensor support with radar labels,
+  alarm, and fault events, toggle event collection from credential rules,
+  and filter events across all camera brands with the generic
+  `event_type:ip_camera` category (#7730, #7754, #7760, #7761, #7768,
+  #7788).
+- **ServiceRadar TURN media relay:** Replace the third-party TURN server
+  in Helm and Docker Compose with ServiceRadar's Go TURN relay
+  (`serviceradar-turn-relay`), adding single-hop routing, dedicated remote
+  desktop relay ports, pod affinity, status metrics, and seeded alert
+  rules (#7679, #7687, #7715, #7727, #7737, #7747).
+- **Observability and dashboards:** Auto-reload authored dashboard panels
+  on their configured refresh interval, open a visual SRQL Query Builder
+  modal directly from alert, log, and event detail streams, distinguish
+  process-attributed flows on `/dashboard` and `/netflow-map`, add an
+  event type picker with Vantage point-of-sale OCSF events, and order
+  alerts by severity rank and resolution time while retaining them from
+  resolution (#7671, #7689, #7695, #7751, #7752, #7766).
+- **Security Findings dashboard:** Bound dashboard time windows, speed up
+  StarRocks `source:` filters by ~59x using flat columns, restore device
+  correlation and `class_uid` labels, and reload Trivy sidecar TLS
+  certificates dynamically (#7746).
+- **Mobile app support:** Add mobile server APIs, native dashboards and
+  map panels for iOS and Android, alert action routes, and mobile camera
+  playback tickets (#7681, #7682, #7704, #7705, #7769).
+
+## Fixes
+
+- **Cluster and telemetry pipeline:** Prevent BEAM cluster mesh flaps
+  during rolling deploys with `publishNotReadyAddresses`, DNS disconnect
+  debouncing, and non-destructive disconnect handling; separate transient
+  EventWriter batch errors from permanent failures; cap plugin telemetry
+  summary size; and deliver live plugin events immediately without waiting
+  for poll or bulk flush (#7742, #7792).
+- **Camera relay reliability:** Keep long-lived agent relay streams open
+  with automatic recovery, upload camera frames as they arrive, optimize
+  Annex B NALU splitting, skip chunk numbers cleanly on RTP packet loss,
+  extend RTP resend history, bound AXIS batch request timeouts below
+  plugin deadlines, and prevent duplicate ONVIF cameras (#7676, #7678,
+  #7685, #7708, #7721, #7725, #7731, #7734, #7744).
+- **UI polish and overlays:** Promote catalog dialogs, drawers, credential
+  pickers, and the fullscreen declarative check builder to the browser top
+  layer, support light theme across Atlas maps, cameras, and dashboards,
+  require Cmd/Ctrl for wheel zoom on maps, center focused timeseries
+  charts on marked timestamps, and fix event filter modal and button
+  clicks (#7684, #7718, #7719, #7722, #7736, #7740, #7750, #7753).
+- **Authentication, permissions, and plugins:** Enforce local login policy
+  across password sign-ins and sessions, scope sign-in rate limits by
+  account and known browser, enforce permission policies for alert reads
+  and map settings, unblock automatic plugin updates with policy controls,
+  revoke plugin packages and retract assignments atomically, stage plugin
+  manifests as written, and fix NATS MQTT CNPG credential loading (#7690,
+  #7697, #7698, #7711, #7724, #7743, #7793).
+- **Alerting, SRQL, and add-ons:** Fix scheduled alert escalation and
+  notification scans, generate valid Postgres SQL for interface counts and
+  package rollups, add `sealed_at` to `block.archive_verified` events,
+  move storage qualification notices to recorder settings, and add
+  `CAP_SYS_ADMIN` to the `netprobe` systemd unit bounding set for
+  `perf_event_open` on strict kernels (#7714, #7723, #7741, #7748, #7789).
+- **Dependencies and build:** Upgrade Elixir Hex dependencies (clearing
+  Plug, Postgrex, Oban Web, and Ash Phoenix advisories and enforcing
+  multipart `file_length` caps), bump `etherparse` to 0.20.5 for RustSec
+  advisories, update Go and Bazel dependencies, and upgrade Bazel to 9.4.0
+  (#7728, #7732, #7763, #7787).
+
+## Upgrade notes
+
+- **TURN relay image:** Environments with `webrtc.turnServer.enabled: true`
+  now deploy `serviceradar-turn-relay` instead of `eturnal`, using
+  single-hop media routing and a dedicated `20000-20499` UDP port range on
+  `core-elx` (#7715, #7747).
+- **Alert severity ordering:** `sort:severity` on `in:alerts` now orders
+  by severity rank (`emergency`, `critical`, `warning`, `info`) rather
+  than alphabetically, with `desc` placing the most severe alerts first
+  (#7695).
+- **Local login policy:** Password sign-ins (web forms and OAuth password
+  grants) and existing password-authenticated sessions now enforce the
+  configured server-side local login policy (#7743).
+- **Netprobe systemd unit:** The `netprobe` native add-on unit now
+  includes `CAP_SYS_ADMIN` in its capability bounding set so
+  `perf_event_open` succeeds on kernels with
+  `kernel.perf_event_paranoid > 2` (#7748).
+
 # ServiceRadar v1.13.0
 
 This release makes camera pages faster and easier to run at scale, lets
