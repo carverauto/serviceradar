@@ -7,13 +7,13 @@ An operator's deletion is a decision, and evidence must not undo it. The evidenc
 
 ## What Changes
 - **Operator deletions are permanent.** A device deleted by a person, singly or in bulk, joins the tombstones that no evidence restores (`Device.retained_reasons/0`). Only an operator restore brings it back. **BREAKING** for anyone relying on a deleted device returning by itself.
-- **They survive retention.** The purge still removes the device's data, but the deletion keeps applying: a sweep does not add a new device for the address while the deletion stands.
+- **They survive retention.** The purge still removes the device's data, but keeps its name, hostname, address and identifiers, and its sightings. The deletion keeps applying: no source adds a new device for it while the deletion stands.
 - **Sightings are recorded.** When a sweep, discovery poll, integration sync, camera inventory or agent check-in reaches an operator-deleted device, the system records who saw it, when, at which address and how often.
-- **Operators can see and act on them.** The Devices page gets a "Deleted, still seen" view with a count. Each row offers Restore, Add as new device and Keep deleted. A sweep job shows how many of the hosts it found are deleted devices and links to the same view.
+- **Operators can see and act on them.** The Devices page gets a "Deleted, still seen" view with a count. Each row offers Restore, Add as new device and Keep deleted. A deleted device's own page shows its sightings, acknowledged ones included. A sweep job shows how many of the hosts it found are deleted devices and links to the same view.
 - **SRQL.** `in:deleted_device_sightings` returns the same rows, so they can feed a dashboard or a scheduled report.
 - Automatic deletions (expired, merged, source-retired, released seeds) keep their current rules.
 
 ## Impact
 - Affected specs: device-inventory, sweep-jobs, srql
-- Affected code: `Device.retained_reasons/0` and its callers (sweep, mapper, sync, gateway check-in), device cleanup worker, one new table and Ash resource, SRQL entity, web-ng Devices page and sweep job page
+- Affected code: `Device.retained_reasons/0` and its callers (sweep, mapper, sync, gateway check-in), `Resolver`, `BatchResolver`, `SourceReactivation`, `MapperResultsIngestor`, device cleanup worker, device identifier cleanup worker, one new table and Ash resource, SRQL entity, web-ng Devices page and sweep job page
 - Overlaps: `add-device-delete-guardrails` and `stop-name-as-identity-evidence` carry copies of "Restore Soft-Deleted Devices". Whichever is archived later must carry this wording.
