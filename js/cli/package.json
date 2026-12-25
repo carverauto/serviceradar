@@ -1,12 +1,12 @@
 {
   "name": "@carverauto/serviceradar-cli",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "ServiceRadar developer and operator CLI: dashboard authoring loop, auth, edge onboarding, and tooling. Companion to @carverauto/serviceradar-dashboard-sdk.",
   "type": "module",
   "license": "UNLICENSED",
   "repository": {
     "type": "git",
-    "url": "git+ssh://git@github.com/carverauto/serviceradar.git",
+    "url": "git+https://github.com/carverauto/serviceradar.git",
     "directory": "js/cli"
   },
   "publishConfig": {

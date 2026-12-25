@@ -1,6 +1,6 @@
 # `@carverauto/serviceradar-cli` Changelog
 
-## Unreleased
+## 0.4.0
 
 - Preview camera sets, walls, playback and snapshots offline
   in `dashboard dev`. See the [camera mock guide](README.md#harness-camera-mock).
@@ -13,6 +13,12 @@
   sample frames, and redraws it when its file changes.
 - The `react-map` template has a mobile view, and lists its frame's `fields` as names,
   the only form servers accept.
+- `devices template` and `devices import` create or update devices and cameras in
+  bulk from a `.json` or `.csv` file. `--dry-run` checks the rows without writing.
+  See [Import devices and cameras](README.md#import-devices-and-cameras).
+- Every dashboard template installs `@carverauto/serviceradar-dashboard-sdk@^0.5.0`,
+  the first SDK that brings in this CLI. The older SDKs install a CLI that refuses
+  the `mobile` setting of the `react-map` template.
 
 ## 0.3.0
 
