@@ -82,7 +82,10 @@ defmodule ServiceRadar.EventWriter.PipelineFailureTest do
       {:error, rendered_in_ash(postgres_error("40001"))},
       {:error, [Ash.Error.to_error_class(%DBConnection.ConnectionError{message: "closed"})]},
       {:error, [Ash.Error.to_error_class(rendered_in_ash(postgres_error("08006")))]},
-      {:error, {:direct_session_unavailable, :connect_timeout}}
+      {:error, {:direct_session_unavailable, :connect_timeout}},
+      {:error, :alert_evaluation_capability_unavailable},
+      {:error, :alert_evaluation_draining},
+      {:error, :legacy_alert_evaluator_present}
     ]
 
     for {outage, index} <- Enum.with_index(outages) do

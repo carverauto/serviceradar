@@ -8,6 +8,7 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsProcessBatchDBTest
   alias ServiceRadar.EventWriter.Pipeline
   alias ServiceRadar.EventWriter.Processors.AnalyticsSignals
   alias ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistry
+  alias ServiceRadar.EventWriter.TransientMessageError
   alias ServiceRadar.Observability.AlertEvaluationWork
   alias ServiceRadar.Observability.AnomalyEpisodeStaleCloseWorker
   alias ServiceRadar.Observability.StatefulAlertEngine
@@ -1690,7 +1691,7 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsProcessBatchDBTest
              |> Ash.read!(actor: actor)
   end
 
-  test "non-readiness errors in analytics predictions still log error and use immediate nack (#6062)" do
+  test "draining and unavailable capability retry with backoff while unrecognised errors log error (#6062)" do
     peer_ready = Application.get_env(:serviceradar_core, :analytics_signals_peer_ready)
 
     Application.put_env(
@@ -1732,18 +1733,18 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsProcessBatchDBTest
          }}
     }
 
-    for reason <- [
-          :alert_evaluation_draining,
-          :alert_evaluation_capability_unavailable,
-          :db_unavailable
-        ],
-        delivery_count <- 1..5 do
+    for reason <- [:alert_evaluation_draining, :alert_evaluation_capability_unavailable],
+        delivery_count <- [1, 5, 10] do
       Application.put_env(:serviceradar_core, :analytics_signals_peer_ready, {:error, reason})
       message = put_in(broadway_message.metadata.jetstream_ack.delivery_count, delivery_count)
 
       log =
         ExUnit.CaptureLog.capture_log([level: :info], fn ->
-          assert [%Message{status: {:failed, ^reason}} = failed_msg] =
+          assert [
+                   %Message{
+                     status: {:failed, %TransientMessageError{reason: ^reason}}
+                   } = failed_msg
+                 ] =
                    Pipeline.handle_batch(
                      :analytics_predictions,
                      [message],
@@ -1755,11 +1756,41 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsProcessBatchDBTest
           assert :ok = Pipeline.ack(:ack_ref, [], [failed_msg])
         end)
 
-      action = if delivery_count == 5, do: :term, else: :nack
-      assert_receive {:jetstream_ack, ^action}
-      assert log =~ "[error]"
-      assert log =~ "Batch processing failed"
+      assert_received {:jetstream_ack, action}
+      assert {:nack, delay} = action
+      assert is_integer(delay) and delay >= 10_000
+      refute_received {:jetstream_ack, _}
+      refute log =~ "[error]"
     end
+
+    Application.put_env(
+      :serviceradar_core,
+      :analytics_signals_peer_ready,
+      {:error, :db_unavailable}
+    )
+
+    message = put_in(broadway_message.metadata.jetstream_ack.delivery_count, 1)
+
+    log =
+      ExUnit.CaptureLog.capture_log([level: :info], fn ->
+        assert [%Message{status: {:failed, :db_unavailable}} = failed_msg] =
+                 Pipeline.handle_batch(
+                   :analytics_predictions,
+                   [message],
+                   %{batch_key: :default},
+                   %{}
+                 )
+
+        Pipeline.handle_failed([failed_msg], %{})
+        assert :ok = Pipeline.ack(:ack_ref, [], [failed_msg])
+      end)
+
+    assert_received {:jetstream_ack, action}
+    assert {:nack, delay} = action
+    assert is_integer(delay) and delay >= 10_000
+    refute_received {:jetstream_ack, _}
+    assert log =~ "[error]"
+    assert log =~ "Batch processing failed"
   end
 
   # Prepared mode admits nothing, by design. The transition still commits, so

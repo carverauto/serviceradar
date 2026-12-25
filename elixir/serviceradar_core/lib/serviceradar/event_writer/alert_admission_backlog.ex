@@ -62,7 +62,9 @@ defmodule ServiceRadar.EventWriter.AlertAdmissionBacklog do
 
   @doc """
   Whether a refusal is transient backpressure that the backlog absorbs. Every
-  other refusal is a genuine failure of the batch.
+  other refusal fails the batch for `ServiceRadar.EventWriter.Pipeline` to
+  handle (with backoff for deployment and store refusals classified by
+  `ServiceRadar.EventWriter.TransientFailure`).
   """
   @spec retryable?(term()) :: boolean()
   def retryable?(:alert_evaluation_peer_not_ready), do: true

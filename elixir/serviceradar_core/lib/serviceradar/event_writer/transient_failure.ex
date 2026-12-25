@@ -22,10 +22,15 @@ defmodule ServiceRadar.EventWriter.TransientFailure do
   @transient_sqlstates ["55P03", "25006"]
 
   # `:trace_migration_paused` is the trace write gate pausing loads for an online cutover.
+  # The alert-evaluation reasons are the refusals of `Rollout.admission_ready/0` that the
+  # alert admission backlog does not defer.
   @transient_reasons [
     :trace_migration_paused,
     :exposure_delivery_busy,
-    :exposure_delivery_ownership_lost
+    :exposure_delivery_ownership_lost,
+    :alert_evaluation_capability_unavailable,
+    :alert_evaluation_draining,
+    :legacy_alert_evaluator_present
   ]
 
   @doc "Wraps a transient `reason` in `TransientMessageError`; returns any other unchanged."

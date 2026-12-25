@@ -82,12 +82,14 @@ pending row has waited 10 minutes or the backlog reaches 100,000 rows. Its
 transition is recorded on the health timeline and published as a
 `health.state_change` log that an alert rule can match.
 
-Only genuine failures still fail a batch: draining, unavailable capability,
-database errors, and a failed deferral write. Transient store failures
-(database connection errors, failover, resource exhaustion, and deadlocks,
-classified by `ServiceRadar.EventWriter.TransientFailure`) log a rate-limited
-warning and NAK with backoff until stored or expired by the stream; they never
-count toward the retry limit or take a terminal acknowledgement. Other
+Only failures that the alert admission backlog does not defer still fail a
+batch: draining, unavailable capability, legacy evaluator presence, database
+errors, and a failed deferral write. Transient store and rollout-state failures
+(database connection errors, failover, resource exhaustion, deadlocks,
+draining, unavailable capability, and legacy evaluator presence, classified by
+`ServiceRadar.EventWriter.TransientFailure`) log a rate-limited warning and
+NAK with backoff until they succeed or the stream drops the message; they
+never count toward the retry limit or take a terminal acknowledgement. Other
 failures log at error and NAK with backoff until EventWriter's per-node
 `max_deliver` limit, splitting the batch on the last attempt so only failing
 messages are lost, then take a terminal acknowledgement and an error log. The
