@@ -1822,3 +1822,152 @@ describe("DashboardWasmHost async boot/updated/destroyed race hardening", () => 
     }
   }, 30_000)
 })
+
+describe("DashboardWasmHost map fallback style and SVG outlines", () => {
+  const SAMPLE_MAPBOX_TOKEN = "pk.test_payload.test_sig"
+  const SAMPLE_LIGHT_TILES = "https://tiles.example.com/light/{z}/{x}/{y}.png"
+  const SAMPLE_DARK_TILES = "https://tiles.example.com/dark/{z}/{x}/{y}.png"
+  const SAMPLE_SUBDOMAIN_TILES = "https://{s}.tiles.example.com/{z}/{x}/{y}.png"
+
+  function mapHookContext(mapbox = {}, {dark = false} = {}) {
+    return hookContext({
+      _host: {
+        mapbox,
+        package: {
+          frames: [
+            {
+              id: "sites",
+              results: [
+                {site_code: "ZZC", longitude: -122.4, latitude: 37.8},
+                {site_code: "ZZA", longitude: -73.9, latitude: 40.7},
+              ],
+            },
+          ],
+        },
+      },
+      _renderModel: {
+        kind: "deck_map",
+        layers: [
+          {
+            id: "sites",
+            type: "scatterplot",
+            data_frame: "sites",
+            position: ["longitude", "latitude"],
+          },
+        ],
+      },
+      isDarkMode: vi.fn(() => dark),
+    })
+  }
+
+  test("uses bundled country outlines with no cartocdn URLs when neither Mapbox token nor custom tiles are set", () => {
+    const lightHook = mapHookContext({}, {dark: false})
+    const darkHook = mapHookContext({}, {dark: true})
+
+    const lightStyle = lightHook.currentStyle()
+    const darkStyle = darkHook.currentStyle()
+
+    expect(lightStyle.sources.countries.type).toBe("geojson")
+    expect(lightStyle.sources.countries.data.features.length).toBeGreaterThan(100)
+    expect(lightStyle.sources.customTiles).toBeUndefined()
+    expect(lightStyle.layers.map((layer) => layer.id)).toEqual([
+      "sr-fallback-sea",
+      "sr-fallback-land",
+      "sr-fallback-borders",
+    ])
+    expect(lightStyle.layers[0].paint["background-color"]).not.toEqual(darkStyle.layers[0].paint["background-color"])
+    expect(JSON.stringify(lightStyle)).not.toContain("cartocdn.com")
+    expect(JSON.stringify(darkStyle)).not.toContain("cartocdn.com")
+
+    lightHook.el.querySelectorAll = vi.fn(() => [])
+    expect(lightHook.renderSvgFallback()).toBe(true)
+    expect(lightHook.el.innerHTML).toContain('class="sr-dashboard-svg-outlines"')
+    expect(lightHook.el.innerHTML).toContain("<path d=")
+    expect(lightHook.el.innerHTML).not.toContain("<image ")
+    expect(lightHook.el.innerHTML).not.toContain("cartocdn.com")
+    expect(lightHook.el.innerHTML).toContain("Country outlines")
+  })
+
+  test("layers configured raster tiles and attribution over bundled outlines and honors dark fallback", () => {
+    const mapbox = {
+      tile_url_light: SAMPLE_LIGHT_TILES,
+      tile_url_dark: SAMPLE_DARK_TILES,
+      tile_attribution: "Example Maps",
+    }
+
+    const lightHook = mapHookContext(mapbox, {dark: false})
+    const lightStyle = lightHook.currentStyle()
+    expect(lightStyle.sources.countries.type).toBe("geojson")
+    expect(lightStyle.sources.customTiles).toEqual({
+      type: "raster",
+      tiles: [SAMPLE_LIGHT_TILES],
+      tileSize: 256,
+      attribution: "Example Maps",
+    })
+    expect(lightStyle.layers.map((layer) => layer.id)).toEqual([
+      "sr-fallback-sea",
+      "sr-fallback-land",
+      "sr-fallback-borders",
+      "sr-fallback-tiles",
+    ])
+    expect(JSON.stringify(lightStyle)).not.toContain("cartocdn.com")
+
+    const darkHook = mapHookContext(mapbox, {dark: true})
+    expect(darkHook.currentStyle().sources.customTiles.tiles).toEqual([SAMPLE_DARK_TILES])
+    expect(darkHook.currentStyleId()).not.toBe(lightHook.currentStyleId())
+
+    const lightOnlyDarkHook = mapHookContext(
+      {tile_url_light: SAMPLE_LIGHT_TILES, tile_url_dark: "", tile_attribution: "Example Maps"},
+      {dark: true},
+    )
+    expect(lightOnlyDarkHook.currentStyle().sources.customTiles.tiles).toEqual([SAMPLE_LIGHT_TILES])
+
+    const subdomainHook = mapHookContext(
+      {tile_url_light: SAMPLE_SUBDOMAIN_TILES, tile_attribution: "Example Subdomains"},
+      {dark: false},
+    )
+    expect(subdomainHook.currentStyle().sources.customTiles.tiles).toEqual([
+      "https://a.tiles.example.com/{z}/{x}/{y}.png",
+      "https://b.tiles.example.com/{z}/{x}/{y}.png",
+      "https://c.tiles.example.com/{z}/{x}/{y}.png",
+    ])
+
+    // Insecure http:// tile URLs are ignored in favor of bundled country outlines.
+    const insecureHook = mapHookContext(
+      {tile_url_light: "http://tiles.example.com/{z}/{x}/{y}.png", tile_attribution: "Insecure"},
+      {dark: false},
+    )
+    expect(insecureHook.currentStyle().sources.customTiles).toBeUndefined()
+
+    // SVG fallback layers configured tiles and attribution over the country outlines.
+    darkHook.el.querySelectorAll = vi.fn(() => [])
+    expect(darkHook.renderSvgFallback()).toBe(true)
+    expect(darkHook.el.innerHTML).toContain("<path d=")
+    expect(darkHook.el.innerHTML).toContain('<image href="https://tiles.example.com/dark/')
+    expect(darkHook.el.innerHTML).toContain("Example Maps")
+    expect(darkHook.el.innerHTML).not.toContain("cartocdn.com")
+
+    // Changing the configured tile URL changes the style id used by applyThemeStyle().
+    const changedHook = mapHookContext(
+      {tile_url_light: "https://other.example.com/{z}/{x}/{y}.png", tile_attribution: "Other"},
+      {dark: false},
+    )
+    expect(changedHook.currentStyleId()).not.toBe(lightHook.currentStyleId())
+  })
+
+  test("continues to use Mapbox styles when a valid Mapbox public token is configured", () => {
+    const mapbox = {
+      access_token: SAMPLE_MAPBOX_TOKEN,
+      style_light: "mapbox://styles/mapbox/light-v11",
+      style_dark: "mapbox://styles/mapbox/dark-v11",
+      tile_url_light: SAMPLE_LIGHT_TILES,
+      tile_attribution: "Example Maps",
+    }
+
+    const lightHook = mapHookContext(mapbox, {dark: false})
+    const darkHook = mapHookContext(mapbox, {dark: true})
+
+    expect(lightHook.currentStyle()).toBe("mapbox://styles/mapbox/light-v11")
+    expect(darkHook.currentStyle()).toBe("mapbox://styles/mapbox/dark-v11")
+  })
+})

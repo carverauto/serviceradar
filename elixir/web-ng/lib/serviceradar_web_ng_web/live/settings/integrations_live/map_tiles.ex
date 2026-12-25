@@ -11,6 +11,7 @@ defmodule ServiceRadarWebNGWeb.Settings.IntegrationsLive.MapTiles do
 
   alias AshPhoenix.Form
   alias ServiceRadar.Integrations.MapboxSettings
+  alias ServiceRadarWebNG.Dashboards.MapTileOriginCache
   alias ServiceRadarWebNG.RBAC
 
   @fields ~w(tile_url_light tile_url_dark tile_attribution)
@@ -37,6 +38,7 @@ defmodule ServiceRadarWebNGWeb.Settings.IntegrationsLive.MapTiles do
   defp save_current(socket, params, user) do
     with {:ok, %MapboxSettings{} = settings} <- MapboxSettings.get_settings(actor: user),
          {:ok, saved} <- save(settings, params, user) do
+      MapTileOriginCache.put(saved)
       socket |> assign(:form, form(saved, user)) |> flash(:info, "Map tiles saved")
     else
       {:error, %Phoenix.HTML.Form{errors: [_ | _]} = form} -> assign(socket, :form, form)

@@ -122,6 +122,33 @@ defmodule ServiceRadarWebNGWeb.Plugs.SecurityHeadersTest do
       assert report_only =~ "report-uri /runtime-uri"
       refute report_only =~ "/plug-opt-uri"
     end
+
+    test "appends configured map tile origins only to img-src and deduplicates" do
+      csp = "default-src 'self'; img-src 'self' data: https://api.mapbox.com; script-src 'self'"
+
+      updated =
+        SecurityHeaders.append_img_src_origins(csp, [
+          "https://api.mapbox.com",
+          "https://tiles.example.com"
+        ])
+
+      assert updated ==
+               "default-src 'self'; img-src 'self' data: https://api.mapbox.com https://tiles.example.com; script-src 'self'"
+
+      assert SecurityHeaders.append_img_src_origins(csp, []) == csp
+    end
+
+    test "map_tile_origins option is a no-op when the cache table is not started" do
+      csp = "default-src 'self'; img-src 'self' data:"
+
+      conn =
+        http_conn()
+        |> put_resp_header("content-security-policy", csp)
+        |> run_plug(map_tile_origins: true)
+        |> send_resp(200, "ok")
+
+      assert get_resp_header(conn, "content-security-policy") == [csp]
+    end
   end
 
   describe "websocket upgrades" do

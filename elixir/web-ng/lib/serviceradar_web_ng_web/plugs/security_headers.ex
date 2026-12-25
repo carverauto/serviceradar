@@ -46,6 +46,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.SecurityHeaders do
   import Plug.Conn
 
   alias Palisade.Plug.SecurityHeaders, as: PalisadeHeaders
+  alias ServiceRadarWebNG.Dashboards.MapTileOriginCache
 
   @default_permissions_policy "camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), fullscreen=(self), display-capture=()"
   @default_hsts_max_age 63_072_000
@@ -102,9 +103,15 @@ defmodule ServiceRadarWebNGWeb.Plugs.SecurityHeaders do
     mode = Keyword.get(opts, :csp_mode, :enforce)
     report_uri = Keyword.get(opts, :csp_report_uri)
 
+    map_tile_origins =
+      if Keyword.get(opts, :map_tile_origins, false), do: MapTileOriginCache.origins(), else: []
+
     case get_resp_header(conn, "content-security-policy") do
       [csp | _] ->
-        csp = append_report_uri(csp, report_uri)
+        csp =
+          csp
+          |> append_img_src_origins(map_tile_origins)
+          |> append_report_uri(report_uri)
 
         case mode do
           :enforce ->
@@ -118,6 +125,38 @@ defmodule ServiceRadarWebNGWeb.Plugs.SecurityHeaders do
 
       [] ->
         conn
+    end
+  end
+
+  @doc false
+  @spec append_img_src_origins(String.t(), [String.t()]) :: String.t()
+  def append_img_src_origins(csp, []), do: csp
+
+  def append_img_src_origins(csp, origins) when is_binary(csp) and is_list(origins) do
+    origins = Enum.reject(origins, &(&1 == ""))
+
+    if origins == [] do
+      csp
+    else
+      csp
+      |> String.split(";")
+      |> Enum.map_join(";", &append_origins_to_img_src(&1, origins))
+    end
+  end
+
+  defp append_origins_to_img_src(directive, origins) do
+    case String.trim(directive) do
+      "img-src " <> rest ->
+        existing = MapSet.new(String.split(rest))
+        additions = Enum.reject(origins, &MapSet.member?(existing, &1))
+
+        case additions do
+          [] -> directive
+          list -> String.trim_trailing(directive) <> " " <> Enum.join(list, " ")
+        end
+
+      _other ->
+        directive
     end
   end
 

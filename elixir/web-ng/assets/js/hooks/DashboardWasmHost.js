@@ -1,4 +1,6 @@
 import {Socket} from "phoenix"
+import countries110m from "world-atlas/countries-110m.json"
+import {feature} from "topojson-client"
 import {builtInDashboardRenderers} from "../dashboards"
 import {createDashboardCameraApi} from "../lib/camera_relay/dashboard_camera"
 import {
@@ -10,7 +12,14 @@ import {MAPBOX_WHEEL_SURFACE, installWheelZoomGate} from "../utils/wheel_zoom_ga
 
 const DEFAULT_LIGHT_STYLE = "mapbox://styles/mapbox/light-v11"
 const DEFAULT_DARK_STYLE = "mapbox://styles/mapbox/dark-v11"
-const OSM_STYLE_ID = "serviceradar-dashboard-osm-raster"
+const FALLBACK_STYLE_ID = "serviceradar-dashboard-fallback"
+const FALLBACK_TILE_SUBDOMAINS = ["a", "b", "c"]
+const WORLD_COUNTRIES = feature(countries110m, countries110m.objects.countries)
+// Matches MapPalette in mobile/android/core/src/map/MapPalette.kt.
+const FALLBACK_MAP_PALETTE = {
+  light: {sea: "#eff4f1", land: "#fcfdfd", border: "#74877e"},
+  dark: {sea: "#17252a", land: "#10191d", border: "#6d8077"},
+}
 // Dashboard packages build maps with the host's Mapbox GL and plan views with the
 // host's Deck, which gives the canvas it creates this id.
 const WHEEL_SURFACES = `${MAPBOX_WHEEL_SURFACE}, #deckgl-overlay`
@@ -52,43 +61,125 @@ async function loadMapDependencies() {
   return mapDependenciesPromise
 }
 
-function rasterStyle(dark) {
+function isValidHttpsTileUrl(url) {
+  if (typeof url !== "string" || !url.startsWith("https://")) return false
+  try {
+    const parsed = new URL(url.replace(/\{[zxys]\}/g, "0"))
+    return parsed.protocol === "https:" && !parsed.username && !parsed.password
+  } catch (_error) {
+    return false
+  }
+}
+
+function resolveFallbackTileSource(mapbox, dark) {
+  const lightUrl = String(mapbox?.tile_url_light || "").trim()
+  if (!isValidHttpsTileUrl(lightUrl)) return null
+
+  const darkUrl = String(mapbox?.tile_url_dark || "").trim()
+  const url = dark && isValidHttpsTileUrl(darkUrl) ? darkUrl : lightUrl
+  const tiles = url.includes("{s}")
+    ? FALLBACK_TILE_SUBDOMAINS.map((subdomain) => url.replaceAll("{s}", subdomain))
+    : [url]
+  const attribution = String(mapbox?.tile_attribution || "").trim()
+
+  return {url, tiles, attribution}
+}
+
+function fallbackStyleId(dark, mapbox) {
   const mode = dark ? "dark" : "light"
-  const base = dark ? "dark_nolabels" : "light_nolabels"
-  const labels = dark ? "dark_only_labels" : "light_only_labels"
+  const tileSource = resolveFallbackTileSource(mapbox, dark)
+  return tileSource ? `${FALLBACK_STYLE_ID}-${mode}-${tileSource.url}` : `${FALLBACK_STYLE_ID}-${mode}-outline`
+}
+
+function fallbackStyle(dark, mapbox) {
+  const palette = dark ? FALLBACK_MAP_PALETTE.dark : FALLBACK_MAP_PALETTE.light
+  const tileSource = resolveFallbackTileSource(mapbox, dark)
+  const sources = {
+    countries: {
+      type: "geojson",
+      data: WORLD_COUNTRIES,
+    },
+  }
+  const layers = [
+    {id: "sr-fallback-sea", type: "background", paint: {"background-color": palette.sea}},
+    {id: "sr-fallback-land", type: "fill", source: "countries", paint: {"fill-color": palette.land}},
+    {
+      id: "sr-fallback-borders",
+      type: "line",
+      source: "countries",
+      paint: {"line-color": palette.border, "line-width": 0.5},
+    },
+  ]
+
+  if (tileSource) {
+    sources.customTiles = {
+      type: "raster",
+      tiles: tileSource.tiles,
+      tileSize: 256,
+      attribution: tileSource.attribution,
+    }
+    layers.push({id: "sr-fallback-tiles", type: "raster", source: "customTiles"})
+  }
 
   return {
     version: 8,
-    metadata: {sr_style_url: `${OSM_STYLE_ID}-${mode}`},
-    sources: {
-      carto: {
-        type: "raster",
-        tiles: [
-          `https://a.basemaps.cartocdn.com/${base}/{z}/{x}/{y}.png`,
-          `https://b.basemaps.cartocdn.com/${base}/{z}/{x}/{y}.png`,
-          `https://c.basemaps.cartocdn.com/${base}/{z}/{x}/{y}.png`,
-          `https://d.basemaps.cartocdn.com/${base}/{z}/{x}/{y}.png`,
-        ],
-        tileSize: 256,
-        attribution: "© OpenStreetMap contributors © CARTO",
-      },
-      cartoLabels: {
-        type: "raster",
-        tiles: [
-          `https://a.basemaps.cartocdn.com/${labels}/{z}/{x}/{y}.png`,
-          `https://b.basemaps.cartocdn.com/${labels}/{z}/{x}/{y}.png`,
-          `https://c.basemaps.cartocdn.com/${labels}/{z}/{x}/{y}.png`,
-          `https://d.basemaps.cartocdn.com/${labels}/{z}/{x}/{y}.png`,
-        ],
-        tileSize: 256,
-        attribution: "© OpenStreetMap contributors © CARTO",
-      },
-    },
-    layers: [
-      {id: "carto", type: "raster", source: "carto"},
-      {id: "carto-labels", type: "raster", source: "cartoLabels"},
-    ],
+    metadata: {sr_style_url: fallbackStyleId(dark, mapbox)},
+    sources,
+    layers,
   }
+}
+
+function worldCountryRingPath(ring, project, lngOffset) {
+  if (!Array.isArray(ring) || ring.length < 2) return ""
+  let d = ""
+  let prevLng = null
+  let split = false
+
+  for (let i = 0; i < ring.length; i += 1) {
+    const [rawLng, lat] = ring[i]
+    if (!Number.isFinite(rawLng) || !Number.isFinite(lat)) continue
+    const [x, y] = project(rawLng + lngOffset, lat)
+    const jump = prevLng !== null && Math.abs(rawLng - prevLng) > 180
+    if (jump) split = true
+    const command = i === 0 || jump ? "M" : "L"
+    d += `${command}${x.toFixed(1)},${y.toFixed(1)}`
+    prevLng = rawLng
+  }
+
+  return d && !split ? `${d}Z` : d
+}
+
+function worldCountriesSvgPaths(project, topLeft, width, zoom) {
+  const worldWidth = 256 * 2 ** zoom
+  const minCopy = Math.floor(topLeft.x / worldWidth)
+  const maxCopy = Math.floor((topLeft.x + width) / worldWidth)
+  const paths = []
+
+  for (let copy = minCopy; copy <= maxCopy; copy += 1) {
+    const lngOffset = copy * 360
+
+    for (const country of WORLD_COUNTRIES.features || []) {
+      const geometry = country?.geometry
+      if (!geometry) continue
+      const polygons = geometry.type === "Polygon"
+        ? [geometry.coordinates]
+        : geometry.type === "MultiPolygon"
+          ? geometry.coordinates
+          : []
+      const parts = []
+
+      for (const polygon of polygons) {
+        for (const ring of polygon || []) {
+          const segment = worldCountryRingPath(ring, project, lngOffset)
+          if (segment) parts.push(segment)
+        }
+      }
+
+      if (parts.length > 0) paths.push(parts.join(" "))
+    }
+  }
+
+  return paths
 }
 
 function looksLikeMapboxPublicToken(token) {
@@ -1684,6 +1775,10 @@ const DashboardWasmHost = {
     }
 
     this._map.addControl(new this._mapboxgl.NavigationControl({showCompass: true}), "top-right")
+    const fallbackTileSource = !useMapbox ? resolveFallbackTileSource(mapbox, this.isDarkMode()) : null
+    if (fallbackTileSource?.attribution && typeof this._mapboxgl.AttributionControl === "function") {
+      this._map.addControl(new this._mapboxgl.AttributionControl({compact: true}), "bottom-right")
+    }
     this._map.once("webglcontextlost", () => this.handleRenderingUnavailable())
     this._map.getCanvas?.()?.addEventListener?.("webglcontextlost", () => this.handleRenderingUnavailable(), {once: true})
 
@@ -2105,14 +2200,14 @@ const DashboardWasmHost = {
   currentStyle(useMapbox = null) {
     const mapbox = this._host?.mapbox || {}
     const enabled = useMapbox === null ? shouldUseMapbox(mapbox) : useMapbox
-    if (!enabled) return rasterStyle(this.isDarkMode())
+    if (!enabled) return fallbackStyle(this.isDarkMode(), mapbox)
     return this.isDarkMode() ? mapbox.style_dark || DEFAULT_DARK_STYLE : mapbox.style_light || DEFAULT_LIGHT_STYLE
   },
 
   currentStyleId(useMapbox = null) {
     const mapbox = this._host?.mapbox || {}
     const enabled = useMapbox === null ? shouldUseMapbox(mapbox) : useMapbox
-    if (!enabled) return `${OSM_STYLE_ID}-${this.isDarkMode() ? "dark" : "light"}`
+    if (!enabled) return fallbackStyleId(this.isDarkMode(), mapbox)
     return this.isDarkMode() ? mapbox.style_dark || DEFAULT_DARK_STYLE : mapbox.style_light || DEFAULT_LIGHT_STYLE
   },
 
@@ -2291,7 +2386,17 @@ const DashboardWasmHost = {
 
       return String(getField(row, "site_code") || getField(row, "label") || "")
     }
+    const dark = this.isDarkMode()
+    const palette = dark ? FALLBACK_MAP_PALETTE.dark : FALLBACK_MAP_PALETTE.light
+    const tileSource = resolveFallbackTileSource(this._host?.mapbox, dark)
+    const outlines = worldCountriesSvgPaths(project, topLeft, width, zoom)
+      .map(
+        (d) =>
+          `<path d="${d}" fill="${palette.land}" stroke="${palette.border}" stroke-width="0.75" stroke-linejoin="round" />`,
+      )
+      .join("")
     const tiles = this.svgTileImages(topLeft, width, height, zoom)
+    const badgeText = tileSource ? tileSource.attribution || "Custom tiles" : "Country outlines"
     const rows = points
       .map((point, index) => {
         const [x, y] = project(point.longitude, point.latitude)
@@ -2316,12 +2421,22 @@ const DashboardWasmHost = {
     this.el.innerHTML = `
       <div class="relative h-full min-h-[calc(100vh-10rem)] overflow-hidden bg-base-200">
         <svg class="absolute inset-0 h-full w-full" viewBox="0 0 ${width} ${height}" role="img" aria-label="Network asset map">
-          <rect width="${width}" height="${height}" class="fill-base-200" />
-          ${tiles}
+          <defs>
+            <clipPath id="sr-dashboard-svg-clip">
+              <rect width="${width}" height="${height}" />
+            </clipPath>
+          </defs>
+          <rect width="${width}" height="${height}" fill="${palette.sea}" />
+          <g class="sr-dashboard-svg-outlines" clip-path="url(#sr-dashboard-svg-clip)">
+            ${outlines}
+          </g>
+          <g class="sr-dashboard-svg-tiles" clip-path="url(#sr-dashboard-svg-clip)">
+            ${tiles}
+          </g>
           ${rows}
         </svg>
         <div class="absolute right-4 bottom-4 rounded-box border border-base-300 bg-base-100/90 px-3 py-2 text-[0.65rem] text-base-content/70 shadow">
-          Raster fallback
+          ${escapeHtml(badgeText)}
         </div>
       </div>
     `
@@ -2339,37 +2454,33 @@ const DashboardWasmHost = {
   },
 
   svgTileImages(topLeft, width, height, zoom) {
-    const dark = this.isDarkMode()
-    const base = dark ? "dark_nolabels" : "light_nolabels"
-    const labels = dark ? "dark_only_labels" : "light_only_labels"
+    const tileSource = resolveFallbackTileSource(this._host?.mapbox, this.isDarkMode())
+    if (!tileSource) return ""
+
     const z = Math.round(zoom)
     const tileCount = 2 ** z
     const minTileX = Math.floor(topLeft.x / 256)
     const maxTileX = Math.floor((topLeft.x + width) / 256)
     const minTileY = clamp(Math.floor(topLeft.y / 256), 0, tileCount - 1)
     const maxTileY = clamp(Math.floor((topLeft.y + height) / 256), 0, tileCount - 1)
-    const subdomains = ["a", "b", "c", "d"]
-    const tileUrl = (kind, x, y) => {
+    const tileUrl = (x, y) => {
       const wrappedX = ((x % tileCount) + tileCount) % tileCount
-      const subdomain = subdomains[Math.abs(x + y) % subdomains.length]
-      return `https://${subdomain}.basemaps.cartocdn.com/${kind}/${z}/${wrappedX}/${y}.png`
-    }
-    const imageFor = (kind, x, y) => {
-      const imageX = x * 256 - topLeft.x
-      const imageY = y * 256 - topLeft.y
-      return `<image href="${tileUrl(kind, x, y)}" x="${imageX.toFixed(1)}" y="${imageY.toFixed(1)}" width="256" height="256" preserveAspectRatio="none" />`
+      const subdomain = FALLBACK_TILE_SUBDOMAINS[Math.abs(x + y) % FALLBACK_TILE_SUBDOMAINS.length]
+      return tileSource.url
+        .replaceAll("{s}", subdomain)
+        .replaceAll("{z}", String(z))
+        .replaceAll("{x}", String(wrappedX))
+        .replaceAll("{y}", String(y))
     }
     const images = []
 
     for (let y = minTileY; y <= maxTileY; y += 1) {
       for (let x = minTileX; x <= maxTileX; x += 1) {
-        images.push(imageFor(base, x, y))
-      }
-    }
-
-    for (let y = minTileY; y <= maxTileY; y += 1) {
-      for (let x = minTileX; x <= maxTileX; x += 1) {
-        images.push(imageFor(labels, x, y))
+        const imageX = x * 256 - topLeft.x
+        const imageY = y * 256 - topLeft.y
+        images.push(
+          `<image href="${escapeHtml(tileUrl(x, y))}" x="${imageX.toFixed(1)}" y="${imageY.toFixed(1)}" width="256" height="256" preserveAspectRatio="none" />`,
+        )
       }
     }
 

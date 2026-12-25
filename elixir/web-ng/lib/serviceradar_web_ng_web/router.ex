@@ -37,7 +37,7 @@ defmodule ServiceRadarWebNGWeb.Router do
   @csp "default-src 'self'; " <>
          "script-src 'self' blob: 'wasm-unsafe-eval'; " <>
          "style-src 'self' 'unsafe-inline'; " <>
-         "img-src 'self' data: https://api.mapbox.com https://*.tiles.mapbox.com https://*.tile.openstreetmap.org https://*.basemaps.cartocdn.com; " <>
+         "img-src 'self' data: https://api.mapbox.com https://*.tiles.mapbox.com https://*.tile.openstreetmap.org; " <>
          "font-src 'self' data:; " <>
          "media-src blob: mediastream:; " <>
          "connect-src 'self' https: wss:; " <>
@@ -73,7 +73,7 @@ defmodule ServiceRadarWebNGWeb.Router do
     plug(:put_root_layout, html: {ServiceRadarWebNGWeb.Layouts, :root})
     plug(:protect_from_forgery)
     plug(:put_secure_browser_headers, %{"content-security-policy" => @csp})
-    plug(SecurityHeaders)
+    plug(SecurityHeaders, map_tile_origins: true)
     # Passive proxy mode: allow an upstream gateway to authenticate users by
     # injecting a JWT on each request. This plug is a no-op unless
     # auth_settings.mode == passive_proxy.

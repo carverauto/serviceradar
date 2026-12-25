@@ -87,6 +87,7 @@ defmodule ServiceRadarWebNG.Application do
              ]
            }},
           ServiceRadarWebNG.Dashboards.FrameCache,
+          ServiceRadarWebNG.Dashboards.MapTileOriginCache,
           ServiceRadarWebNG.CameraTimelineAdmission,
           ServiceRadarWebNG.FieldSurveyStreamLimiter,
           {Task.Supervisor, name: ServiceRadarWebNG.TaskSupervisor},
