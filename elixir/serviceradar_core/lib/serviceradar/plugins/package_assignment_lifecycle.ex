@@ -14,10 +14,11 @@ defmodule ServiceRadar.Plugins.PackageAssignmentLifecycle do
   Revokes `package` and disables every enabled assignment of it, or does
   neither.
 
-  The revocation is authorized with `opts`, the caller's own Ash options. The
+  The revocation is authorized with `opts`, the caller's own Ash options, which
+  must include `:actor`; that actor is recorded as `disabled_by`. The
   assignments, policy-owned ones included, are then disabled as the system,
   because only the system may change a policy-owned assignment. Each records the
-  reason `package_revoked` and the caller. They go through `:retract`, so stored
+  reason `package_revoked`. They go through `:retract`, so stored
   params that no longer validate cannot block a revocation.
   """
   @spec revoke(PluginPackage.t(), map(), keyword()) ::
@@ -26,7 +27,7 @@ defmodule ServiceRadar.Plugins.PackageAssignmentLifecycle do
     NotificationQueue.transact([PluginPackage, PluginAssignment], fn ->
       with {:ok, revoked} <-
              package |> Ash.Changeset.for_update(:revoke, attrs) |> Ash.update(opts),
-           :ok <- disable_assignments(revoked, actor_id(opts[:actor])) do
+           :ok <- disable_assignments(revoked, actor_id(Keyword.fetch!(opts, :actor))) do
         revoked
       end
     end)
