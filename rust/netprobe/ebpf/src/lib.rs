@@ -2,12 +2,12 @@
 #![no_main]
 
 use aya_ebpf::{
-    bindings::{xdp_action, BPF_ANY, TC_ACT_OK},
+    EbpfContext,
+    bindings::{BPF_ANY, TC_ACT_OK, xdp_action},
     helpers::{bpf_ktime_get_ns, bpf_probe_read_kernel, bpf_probe_read_kernel_buf},
     macros::{classifier, kprobe, kretprobe, map, tracepoint, xdp},
     maps::{HashMap as BpfHashMap, LruHashMap, PerCpuArray, ProgramArray, RingBuf, XskMap},
     programs::{ProbeContext, RetProbeContext, TcContext, TracePointContext, XdpContext},
-    EbpfContext,
 };
 use core::{
     ffi::c_void,
@@ -329,15 +329,15 @@ pub struct TcpSynSignatureRecord {
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct L2ObservationRecord {
-    pub version: u16,           // @0
-    pub observation_kind: u16,  // @2  L2_KIND_*
-    pub ip_version: u16,        // @4  4, 6, or 0 when unknown
-    pub flags: u16,             // @6  L2_FLAG_*
-    pub interface_index: u32,   // @8
-    pub observed_ns: u64,       // @16
-    pub mac: [u8; 6],           // @24
-    pub reserved0: [u8; 2],     // @30
-    pub ip: [u8; 16],           // @32..48
+    pub version: u16,          // @0
+    pub observation_kind: u16, // @2  L2_KIND_*
+    pub ip_version: u16,       // @4  4, 6, or 0 when unknown
+    pub flags: u16,            // @6  L2_FLAG_*
+    pub interface_index: u32,  // @8
+    pub observed_ns: u64,      // @16
+    pub mac: [u8; 6],          // @24
+    pub reserved0: [u8; 2],    // @30
+    pub ip: [u8; 16],          // @32..48
 }
 
 pub const L2_OBSERVATION_VERSION: u16 = 1;
@@ -585,6 +585,24 @@ pub fn tcp_connect(ctx: ProbeContext) -> u32 {
     };
 
     remember_current_socket_owner(&ctx, EVENT_TCP_CONNECT, sock, 0, 0);
+
+    0
+}
+
+// A listening socket never passes tcp_connect or inet_csk_accept, so neither of
+// those hooks records who owns it, and the inet_sock_set_state tracepoint only
+// trusts an owner that is already cached. Without this hook every transition into
+// TCP_LISTEN left the kernel with no owner, userspace discarded it as an owner
+// miss, and the listener inventory stayed empty. inet_csk_listen_start runs in
+// the listen() caller's context, before it stores TCP_LISTEN and fires that
+// tracepoint, so the current task here is the process that opened the listener.
+#[kprobe(function = "inet_csk_listen_start")]
+pub fn inet_csk_listen_start(ctx: ProbeContext) -> u32 {
+    let Some(sock) = ctx.arg::<*const c_void>(0) else {
+        return 0;
+    };
+
+    remember_current_socket_owner(&ctx, EVENT_INET_SOCK_SET_STATE, sock, 0, TCP_LISTEN_STATE);
 
     0
 }
@@ -2692,7 +2710,13 @@ fn observe_mdns(ctx: &TcContext) {
     }
     record.payload_len = copied as u16;
 
-    if !mdns_should_emit(record.interface_index, source_mac, &record.payload, copied, observed_ns) {
+    if !mdns_should_emit(
+        record.interface_index,
+        source_mac,
+        &record.payload,
+        copied,
+        observed_ns,
+    ) {
         entry.discard(0);
         return;
     }
@@ -2751,7 +2775,10 @@ fn mdns_should_emit(
         return true;
     }
 
-    if MDNS_SEEN.insert(&key, &observed_ns, BPF_ANY as u64).is_err() {
+    if MDNS_SEEN
+        .insert(&key, &observed_ns, BPF_ANY as u64)
+        .is_err()
+    {
         if let Some(failures) = L2_RING_DROPS.get_ptr_mut(MDNS_STAT_SUPPRESS_INSERT_FAILED) {
             // SAFETY: per-CPU slot 3 exists (capacity 4) and is CPU-local.
             unsafe { *failures = (*failures).saturating_add(1) };

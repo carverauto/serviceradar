@@ -776,6 +776,9 @@ fn attach_attribution_probes(ebpf: &mut Ebpf) -> Result<InetSockSetStateLayout> 
     for name in [
         "tcp_connect",
         "inet_csk_accept",
+        // Mandatory: it is the only source of a listening socket's owner, and
+        // the listener inventory is empty without it.
+        "inet_csk_listen_start",
         "tcp_close",
         "udp_sendmsg",
         "udp_recvmsg",
@@ -889,7 +892,7 @@ mod loaded_tcp_tests {
         event_queue,
         external_flow::SharedExternalFlowMatcher,
         metrics::Metrics,
-        proto::netprobe::FlowAttributionEvent,
+        proto::netprobe::{FlowAttributionEvent, ProcessSnapshot},
     };
 
     const CAP_NET_ADMIN: u32 = 12;
@@ -897,6 +900,7 @@ mod loaded_tcp_tests {
     const CAP_BPF: u32 = 39;
     const TCP_ACCEPT_EVENT: u32 = 2;
     const EVENT_WAIT: Duration = Duration::from_secs(10);
+    const SNAPSHOT_WAIT: Duration = Duration::from_secs(30);
     const SERVICE_TEST_PORT_START: u16 = 20_000;
     const SERVICE_TEST_PORT_END: u16 = 20_100;
     const TEST_PORT_START: u16 = 40_000;
@@ -980,7 +984,7 @@ mod loaded_tcp_tests {
         let reader = AyaAttributionReader::from_ebpf(&mut ebpf)
             .context("drain_ring readiness: open production flow_events ring")?;
         let (event_tx, mut event_rx) = event_queue::bounded(1024);
-        let (process_snapshot_tx, _) = broadcast::channel(4);
+        let (process_snapshot_tx, mut process_snapshot_rx) = broadcast::channel(4);
         let metrics = Metrics::new().context("userspace readiness: create metrics registry")?;
         let runtime = FlowAttributionRuntime::start(
             reader,
@@ -999,6 +1003,10 @@ mod loaded_tcp_tests {
         // readiness interval before generating the controlled stimulus.
         thread::sleep(Duration::from_millis(100));
 
+        // The startup snapshot is read from procfs. Take it before binding, so the
+        // test listener can reach a later snapshot only through the listen event.
+        wait_for_snapshot(&mut process_snapshot_rx, "startup", |_| true)?;
+
         let listener = bind_test_listener()?;
         let listener_addr = listener
             .local_addr()
@@ -1008,8 +1016,10 @@ mod loaded_tcp_tests {
             let accept_tid = linux_tid()?;
             let accept_comm = task_comm(accept_tid)?;
             let (stream, _) = listener.accept().context("stimulus: accept loopback TCP")?;
+            // The listener goes back to the test: it has to stay open until the
+            // inventory has reported it.
             accepted_tx
-                .send((stream, accept_tid, accept_comm))
+                .send((stream, accept_tid, accept_comm, listener))
                 .map_err(|_| anyhow::anyhow!("stimulus: accepted-stream receiver dropped"))?;
             Ok(())
         });
@@ -1027,7 +1037,7 @@ mod loaded_tcp_tests {
                 client_addr.port()
             );
         }
-        let (accepted, accept_tid, accept_comm) = accepted_rx
+        let (accepted, accept_tid, accept_comm, listener) = accepted_rx
             .recv_timeout(EVENT_WAIT)
             .context("stimulus: wait for accepted loopback socket")?;
         server
@@ -1141,6 +1151,27 @@ mod loaded_tcp_tests {
 
         prove_service_gate_eviction_and_reuse(&flow_to_pid, expected_tgid, &mut event_rx)?;
 
+        // Listener inventory. Nothing but the listen-time owner hook can name the
+        // process behind a socket that never connected or accepted, so an
+        // owner-resolved row here proves that hook, the state tracepoint and the
+        // inventory together; its removal proves the close path.
+        let listener_port = u32::from(listener_addr.port());
+        let owned_listener = |snapshot: &ProcessSnapshot| {
+            snapshot.entries.iter().any(|entry| {
+                entry.local_port == listener_port
+                    && entry.transport_protocol == "tcp"
+                    && entry.tgid == expected_tgid
+            })
+        };
+        wait_for_snapshot(&mut process_snapshot_rx, "open listener", owned_listener)?;
+        drop(listener);
+        wait_for_snapshot(&mut process_snapshot_rx, "closed listener", |snapshot| {
+            snapshot
+                .entries
+                .iter()
+                .all(|entry| entry.local_port != listener_port)
+        })?;
+
         drop(runtime);
         drop(flow_to_pid);
         drop(socket_to_pid);
@@ -1154,6 +1185,45 @@ mod loaded_tcp_tests {
         eprintln!("loaded-object TCP attribution used {layout:?}");
 
         Ok(())
+    }
+
+    /// Waits for a process snapshot that satisfies `accept`. Snapshots after the
+    /// first are spaced by the inventory's coalescing interval, hence the longer wait.
+    fn wait_for_snapshot(
+        snapshots: &mut broadcast::Receiver<ProcessSnapshot>,
+        what: &str,
+        accept: impl Fn(&ProcessSnapshot) -> bool,
+    ) -> Result<()> {
+        let deadline = Instant::now() + SNAPSHOT_WAIT;
+        let mut last = None;
+        while Instant::now() < deadline {
+            match snapshots.try_recv() {
+                Ok(snapshot) if accept(&snapshot) => return Ok(()),
+                Ok(snapshot) => last = Some(snapshot),
+                Err(broadcast::error::TryRecvError::Empty) => {
+                    thread::sleep(Duration::from_millis(50));
+                }
+                Err(broadcast::error::TryRecvError::Lagged(_)) => {}
+                Err(broadcast::error::TryRecvError::Closed) => {
+                    bail!("listener inventory: process snapshot channel closed")
+                }
+            }
+        }
+        let seen = last.map(|snapshot| {
+            snapshot
+                .entries
+                .iter()
+                .map(|entry| {
+                    format!(
+                        "{}:{} tgid={}",
+                        entry.local_ip, entry.local_port, entry.tgid
+                    )
+                })
+                .collect::<Vec<_>>()
+        });
+        bail!(
+            "listener inventory: no {what} snapshot within {SNAPSHOT_WAIT:?}; last snapshot: {seen:?}"
+        )
     }
 
     fn owner_resolved(
