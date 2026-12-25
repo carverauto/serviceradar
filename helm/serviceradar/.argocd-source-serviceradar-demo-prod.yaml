@@ -27,3 +27,6 @@ helm:
   - name: image.digests.turnRelay
     value: sha256:4f0df96d23454eaeff5caaf4c2c10b3abb396cfbb2c93d3862f5937f3a2498f9
     forcestring: true
+  - name: image.digests.tools
+    value: sha256:06f57f8c8db21a0b681f9c72e38b9b0ff3f2527822d73941e787533bcdb7e288
+    forcestring: true
