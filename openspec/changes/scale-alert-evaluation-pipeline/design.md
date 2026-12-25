@@ -634,11 +634,13 @@ Findings and changes, keyed to `capacity.md` S1-S5 and S13:
   transient ones NAK with backoff (store) or retry in place (route), and only
   permanent ones (decode or schema errors) are copied to `TELEMETRY_DLQ_V1`
   with PubAck before `+TERM`.
-- **Collectors (S1).** flowgger and trapd NATS outputs pack up to N records
-  or T ms per message and keep K PubAcks in flight. They pack only once the
+- **Collectors (S1).** The trap service packs its own stream, which no old
+  stream binds (`add-snmp-trap-engine-and-mib-library`). The flowgger NATS
+  output packs up to N records
+  or T ms per message and keeps K PubAcks in flight. It packs only once the
   migration has unbound the old streams, so a multi-record message lands
   only in a replacement stream that release-N replicas consume; while an
-  old stream still binds their subjects they publish one record per
+  old stream still binds its subjects it publishes one record per
   message, which a pre-cutover replica can decode. A batched message holds
   only records of one block subject, in source order, so each source's
   records stay on its own block. When the stream refuses a

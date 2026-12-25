@@ -28,7 +28,7 @@ The log collector, the SNMP trap daemon and the BMP collector SHALL publish reco
 #### Scenario: SNMP traps
 - **WHEN** the trap daemon receives a trap
 - **THEN** it emits the stored field values itself, without the rules crate or any rule engine
-- **AND** it publishes them as binary batches through the publish crate, as a collector without a ruleset does under `collector-rule-distribution`
+- **AND** it publishes them as binary batches through the publish crate, on the trap subject that `snmp-trap-ingestion` defines
 - **AND** the stored record does not contain the SNMP community string
 
 #### Scenario: BGP monitoring updates

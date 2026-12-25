@@ -64,16 +64,9 @@ in #6863. Three things stop it from being the shape of every collector:
 - **Collectors move onto those crates one at a time**, in this order: syslog
   (already most of the way), OTLP logs, the SNMP trap daemon, the BMP
   collector, then the flow collector's receive path.
-- **The trap daemon emits final fields itself and runs no rules.** Its seeded
-  rule is fixed field mapping, not rule logic, so it does not use the rules
-  crate, and the trap passthrough seed is removed in the release after the new
-  trap daemon ships. It adopts the
-  receive crate (io_uring and AF_XDP available) and publishes binary batches
-  through the publish crate. The daemon emits today's stored row: severity,
-  derived `source_ip`, `source` and `service_name` set to `snmp`, the rule's
-  `body` text, and `attributes.snmp` source, version, varbinds, trap OID and
-  detail. The one difference is that it stops storing the SNMP community
-  string (`attributes.snmp.community`).
+- **The trap daemon emits final fields itself and runs no rules.** It uses the
+  receive and publish crates. Its record, subject, stream and tasks are defined by
+  `add-snmp-trap-engine-and-mib-library`.
 
 This change builds on `accelerate-log-ingestion` (rules at the collector,
 binary batches) and `add-zero-copy-log-receivers` (receive backends) and
