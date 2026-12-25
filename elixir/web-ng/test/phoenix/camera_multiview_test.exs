@@ -269,6 +269,53 @@ defmodule ServiceRadarWebNGWeb.CameraMultiviewTest do
              ] = CameraMultiview.open_preview_tiles(nil, 1)
     end
 
+    test "surfaces unavailable camera refusals without retrying and replaces them when a spare exists" do
+      put_candidates(["offline-camera", "disabled-camera"])
+
+      Application.put_env(
+        :serviceradar_web_ng,
+        :camera_relay_session_manager_open_result,
+        fn
+          "offline-camera", _stream_profile_id, _opts -> {:error, {:camera_unavailable, "offline"}}
+          "disabled-camera", _stream_profile_id, _opts -> {:error, {:camera_unavailable, "disabled"}}
+        end
+      )
+
+      assert [
+               %{
+                 camera_source_id: "offline-camera",
+                 session: nil,
+                 relay_retry: nil,
+                 error: "This camera is offline, so it has no live view."
+               },
+               %{
+                 camera_source_id: "disabled-camera",
+                 session: nil,
+                 relay_retry: nil,
+                 error: "This camera is disabled, so it has no live view."
+               }
+             ] = CameraMultiview.open_preview_tiles(nil, 2)
+
+      put_candidates(["offline-camera", "spare-camera"])
+
+      Application.put_env(
+        :serviceradar_web_ng,
+        :camera_relay_session_manager_open_result,
+        fn
+          "offline-camera", _stream_profile_id, _opts -> {:error, {:camera_unavailable, "offline"}}
+          "spare-camera", _stream_profile_id, _opts -> {:ok, %{id: "session-spare-camera", status: :active}}
+        end
+      )
+
+      assert [
+               %{
+                 camera_source_id: "spare-camera",
+                 session: %{id: "session-spare-camera"},
+                 error: nil
+               }
+             ] = CameraMultiview.open_preview_tiles(nil, 1)
+    end
+
     test "passes selected quality and layout_count to arity-3 candidate loaders" do
       parent = self()
 
