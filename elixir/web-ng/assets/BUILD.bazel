@@ -512,6 +512,21 @@ vitest_bin.vitest_test(
 )
 
 vitest_bin.vitest_test(
+    name = "window_events_test",
+    args = [
+        "run",
+        "js/utils/window_events.test.js",
+    ],
+    chdir = package_name(),
+    data = [
+        "js/utils/window_events.js",
+        "js/utils/window_events.test.js",
+        ":node_modules",
+    ],
+    tags = ["unit_test"],
+)
+
+vitest_bin.vitest_test(
     name = "wheel_zoom_test",
     args = [
         "run",
