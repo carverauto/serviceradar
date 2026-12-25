@@ -40,6 +40,8 @@ import (
 	"github.com/carverauto/serviceradar/go/pkg/logger"
 )
 
+const uniFiSitesPath = "/sites"
+
 func TestCreateUniFiClient(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -138,7 +140,7 @@ func TestFetchUniFiSites(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				// Check request method and path
 				assert.Equal(t, http.MethodGet, r.Method)
-				assert.Equal(t, "/sites", r.URL.Path)
+				assert.Equal(t, uniFiSitesPath, r.URL.Path)
 
 				// Check headers
 				assert.Equal(t, "test-api-key", r.Header.Get("X-API-Key"))
@@ -2111,7 +2113,7 @@ func TestUniFiDiscoveryJobPublishesInventoryEvidence(t *testing.T) {
 	var inventories, detailFailures atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/sites":
+		case uniFiSitesPath:
 			if _, err := fmt.Fprint(w, `{"data":[{"id":"branch"}]}`); err != nil {
 				t.Errorf("write UniFi fixture response: %v", err)
 			}
@@ -2514,7 +2516,7 @@ func TestUniFiControllerFailureTrackingAndNoNeighborsExclusion(t *testing.T) {
 	t.Run("incomplete and failing controllers are tracked even when another succeeds", func(t *testing.T) {
 		okServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
-			case "/sites":
+			case uniFiSitesPath:
 				_, _ = fmt.Fprint(w, `{"data":[{"id":"s1","name":"default"}]}`)
 			case "/sites/s1/devices":
 				_, _ = fmt.Fprint(w, `{"data":[{"id":"d1","name":"gw","ipAddress":"192.0.2.10","macAddress":"02:00:00:00:00:10"}]}`)
@@ -2580,7 +2582,7 @@ func TestUniFiControllerFailureTrackingAndNoNeighborsExclusion(t *testing.T) {
 	t.Run("ErrNoUniFiNeighborsFound does not count as controller failure", func(t *testing.T) {
 		okServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
-			case "/sites":
+			case uniFiSitesPath:
 				_, _ = fmt.Fprint(w, `{"data":[{"id":"s1","name":"default"}]}`)
 			case "/sites/s1/devices":
 				_, _ = fmt.Fprint(w, `{"data":[{"id":"d1","name":"gw","ipAddress":"192.0.2.10","macAddress":"02:00:00:00:00:10"}]}`)
