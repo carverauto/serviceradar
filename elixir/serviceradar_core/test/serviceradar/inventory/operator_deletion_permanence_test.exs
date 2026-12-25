@@ -247,7 +247,7 @@ defmodule ServiceRadar.Inventory.OperatorDeletionPermanenceTest do
                agent_attrs(ctx, [ctx.mac, ctx.live_mac, new_mac])
              )
 
-    assert {"mac", new_mac} in identifiers(live_uid)
+    assert {"mac", stored_mac(new_mac)} in identifiers(live_uid)
     # The agent id repair moves the agent id to the live device; nothing else leaves.
     assert {row(deleted.uid), identifiers(deleted.uid) -- [{"agent_id", agent_id}]} == before
   end
@@ -272,7 +272,7 @@ defmodule ServiceRadar.Inventory.OperatorDeletionPermanenceTest do
 
     assert {:ok, ^live_uid} = AgentGatewaySync.ensure_device_for_agent(agent_id, attrs)
 
-    assert {"mac", new_mac} in identifiers(live_uid)
+    assert {"mac", stored_mac(new_mac)} in identifiers(live_uid)
     assert held(deleted, other, agent_id) == before
   end
 
@@ -320,6 +320,9 @@ defmodule ServiceRadar.Inventory.OperatorDeletionPermanenceTest do
 
     Enum.map(rows, &List.to_tuple/1)
   end
+
+  # A MAC identifier is stored as its 12 hex digits, without separators.
+  defp stored_mac(mac), do: String.replace(mac, ":", "")
 
   defp new_ip, do: TestSupport.unique_device_ip()
   defp new_mac, do: mac(System.unique_integer([:positive, :monotonic]))
