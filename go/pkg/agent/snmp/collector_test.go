@@ -373,6 +373,7 @@ func TestCollector_MaxCounterRatePerSecond_SpeedPrecedenceAndUnits(t *testing.T)
 			client.EXPECT().Close().Return(nil)
 
 			collector := newTestCollector(client, tt.oids)
+			collector.lastSpeedProbeAt = time.Now()
 			require.NoError(t, collector.pollTarget(context.Background()))
 
 			got := make(map[string]float64)
@@ -544,7 +545,6 @@ func TestCollector_BestEffortSpeedProbe_WalkAndTTLAndV1(t *testing.T) {
 		)
 
 		collector := newTestCollector(client, oids)
-		collector.probeInterfaceSpeed = true
 
 		require.NoError(t, collector.pollTarget(context.Background()))
 		_ = drainDataPoints(collector)
@@ -580,7 +580,6 @@ func TestCollector_BestEffortSpeedProbe_WalkAndTTLAndV1(t *testing.T) {
 		client.EXPECT().Close().Return(nil)
 
 		collector := newTestCollector(client, oids)
-		collector.probeInterfaceSpeed = true
 
 		err := collector.pollTarget(context.Background())
 		require.Error(t, err)
@@ -610,7 +609,6 @@ func TestCollector_BestEffortSpeedProbe_WalkAndTTLAndV1(t *testing.T) {
 		)
 
 		collector := newTestCollector(client, oids)
-		collector.probeInterfaceSpeed = true
 		require.NoError(t, collector.pollTarget(context.Background()))
 
 		var avail DataPoint
@@ -669,7 +667,6 @@ func TestCollector_BestEffortSpeedProbe_WalkAndTTLAndV1(t *testing.T) {
 		client.EXPECT().Close().Return(nil)
 
 		collector := newTestCollector(client, oids)
-		collector.probeInterfaceSpeed = true
 
 		require.NoError(t, collector.pollTarget(context.Background()))
 	})
@@ -698,7 +695,6 @@ func TestCollector_BestEffortSpeedProbe_WalkAndTTLAndV1(t *testing.T) {
 		)
 
 		collector := newTestCollector(client, oids)
-		collector.probeInterfaceSpeed = true
 		require.NoError(t, collector.pollTarget(context.Background()))
 		_ = drainDataPoints(collector)
 
@@ -746,7 +742,7 @@ func TestCollector_BestEffortSpeedProbe_WalkAndTTLAndV1(t *testing.T) {
 	})
 }
 
-func TestCollectorPollGetOIDs_PartialResultsAndFallback(t *testing.T) {
+func TestCollectorPollGetOIDs_PartialResults(t *testing.T) {
 	t.Run("mock client returning partial results and error still emits surviving points", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		defer ctrl.Finish()
@@ -765,6 +761,7 @@ func TestCollectorPollGetOIDs_PartialResultsAndFallback(t *testing.T) {
 		client.EXPECT().Close().Return(nil)
 
 		collector := newTestCollector(client, oids)
+		collector.lastSpeedProbeAt = time.Now()
 		err := collector.pollTarget(context.Background())
 		require.ErrorIs(t, err, ErrSNMPGet)
 
@@ -778,78 +775,7 @@ func TestCollectorPollGetOIDs_PartialResultsAndFallback(t *testing.T) {
 		require.InDelta(t, 0.0, byName[TargetAvailableMetric].Value, 0)
 	})
 
-	t.Run("non-SNMPClientImpl binary splits when batch Get returns nil and error", func(t *testing.T) {
-		ctrl := gomock.NewController(t)
-		defer ctrl.Finish()
-
-		client := NewMockSNMPClient(ctrl)
-		oids := []OIDConfig{
-			{OID: ".1.3.6.1.2.1.31.1.1.1.6.1", Name: "ifHCInOctets::ifindex:1", DataType: TypeCounter, Scale: 1},
-			{OID: ".1.3.6.1.2.1.31.1.1.1.6.2", Name: "ifHCInOctets::ifindex:2", DataType: TypeCounter, Scale: 1},
-		}
-
-		gomock.InOrder(
-			client.EXPECT().
-				Get([]string{".1.3.6.1.2.1.31.1.1.1.6.1", ".1.3.6.1.2.1.31.1.1.1.6.2"}).
-				Return(nil, errors.New("batch timeout")),
-			client.EXPECT().
-				Get([]string{".1.3.6.1.2.1.31.1.1.1.6.1"}).
-				Return(map[string]interface{}{".1.3.6.1.2.1.31.1.1.1.6.1": CounterValue{Value: 777, Width: 64}}, nil),
-			client.EXPECT().
-				Get([]string{".1.3.6.1.2.1.31.1.1.1.6.2"}).
-				Return(nil, errors.New("oid 2 timeout")),
-			client.EXPECT().Close().Return(nil),
-		)
-
-		collector := newTestCollector(client, oids)
-		err := collector.pollTarget(context.Background())
-		require.ErrorIs(t, err, ErrSNMPGet)
-
-		points := drainDataPoints(collector)
-		byName := make(map[string]DataPoint, len(points))
-		for _, pt := range points {
-			byName[pt.OIDName] = pt
-		}
-		require.Contains(t, byName, "ifHCInOctets::ifindex:1")
-		require.Equal(t, uint64(777), byName["ifHCInOctets::ifindex:1"].Value)
-		require.InDelta(t, 0.0, byName[TargetAvailableMetric].Value, 0)
-	})
-
-	t.Run("non-SNMPClientImpl aborts split after 2 consecutive leaf failures with zero results", func(t *testing.T) {
-		ctrl := gomock.NewController(t)
-		defer ctrl.Finish()
-
-		client := NewMockSNMPClient(ctrl)
-		oids := []OIDConfig{
-			{OID: ".1.3.6.1.2.1.31.1.1.1.6.1", Name: "c1", DataType: TypeCounter, Scale: 1},
-			{OID: ".1.3.6.1.2.1.31.1.1.1.6.2", Name: "c2", DataType: TypeCounter, Scale: 1},
-			{OID: ".1.3.6.1.2.1.31.1.1.1.6.3", Name: "c3", DataType: TypeCounter, Scale: 1},
-			{OID: ".1.3.6.1.2.1.31.1.1.1.6.4", Name: "c4", DataType: TypeCounter, Scale: 1},
-		}
-
-		// Right half [c3, c4] must NOT be probed once [c1] and [c2] fail with 0 results.
-		gomock.InOrder(
-			client.EXPECT().
-				Get([]string{oids[0].OID, oids[1].OID, oids[2].OID, oids[3].OID}).
-				Return(nil, errors.New("dead host")),
-			client.EXPECT().
-				Get([]string{oids[0].OID, oids[1].OID}).
-				Return(nil, errors.New("dead host")),
-			client.EXPECT().
-				Get([]string{oids[0].OID}).
-				Return(nil, errors.New("dead host")),
-			client.EXPECT().
-				Get([]string{oids[1].OID}).
-				Return(nil, errors.New("dead host")),
-			client.EXPECT().Close().Return(nil),
-		)
-
-		collector := newTestCollector(client, oids)
-		err := collector.pollTarget(context.Background())
-		require.ErrorIs(t, err, ErrSNMPGet)
-	})
-
-	t.Run("SNMPClientImpl is not double-split by pollGetOIDs", func(t *testing.T) {
+	t.Run("dead SNMPClientImpl target is split once per leaf", func(t *testing.T) {
 		responder := startFakeUDPResponder(t, func(pkt *gosnmp.SnmpPacket) (*gosnmp.SnmpPacket, bool) {
 			return nil, true // dead host
 		})
@@ -876,35 +802,8 @@ func TestCollectorPollGetOIDs_PartialResultsAndFallback(t *testing.T) {
 		require.ErrorIs(t, err, ErrSNMPGet)
 
 		// SNMPClientImpl.Get sends: [c1, c2] twice (Retries=1), then [c1] once and [c2] once
-		// (fallback Retries=0) = 4 UDP packets total. Double-splitting in pollGetOIDs would send more.
+		// (fallback Retries=0) = 4 UDP packets total.
 		require.Len(t, responder.getRequests(), 4)
 	})
 
-	t.Run("non-SNMPClientImpl respects ctx cancellation during split fallback", func(t *testing.T) {
-		ctrl := gomock.NewController(t)
-		defer ctrl.Finish()
-
-		client := NewMockSNMPClient(ctrl)
-		oids := []OIDConfig{
-			{OID: ".1.3.6.1.2.1.31.1.1.1.6.1", Name: "c1", DataType: TypeCounter, Scale: 1},
-			{OID: ".1.3.6.1.2.1.31.1.1.1.6.2", Name: "c2", DataType: TypeCounter, Scale: 1},
-		}
-
-		ctx, cancel := context.WithCancel(context.Background())
-
-		gomock.InOrder(
-			client.EXPECT().
-				Get([]string{oids[0].OID, oids[1].OID}).
-				DoAndReturn(func(_ []string) (map[string]interface{}, error) {
-					cancel()
-					return nil, errors.New("batch failed")
-				}),
-			client.EXPECT().Close().Return(nil),
-		)
-
-		collector := newTestCollector(client, oids)
-		err := collector.pollTarget(ctx)
-		require.ErrorIs(t, err, ErrSNMPGet)
-		require.ErrorIs(t, err, context.Canceled)
-	})
 }

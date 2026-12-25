@@ -41,19 +41,18 @@ const (
 // SNMPCollector implements the Collector interface.
 // SNMPCollector implements the Collector interface for SNMP data collection.
 type SNMPCollector struct {
-	target              *Target
-	client              SNMPClient
-	sessions            sessionSlots
-	dataChan            chan DataPoint
-	done                chan struct{}
-	closeOnce           sync.Once
-	mu                  sync.RWMutex
-	status              TargetStatus
-	interfaceSpeeds     map[int]interfaceSpeedEntry
-	probeInterfaceSpeed bool
-	lastSpeedProbeAt    time.Time
-	bufferPool          *sync.Pool
-	logger              logger.Logger
+	target           *Target
+	client           SNMPClient
+	sessions         sessionSlots
+	dataChan         chan DataPoint
+	done             chan struct{}
+	closeOnce        sync.Once
+	mu               sync.RWMutex
+	status           TargetStatus
+	interfaceSpeeds  map[int]interfaceSpeedEntry
+	lastSpeedProbeAt time.Time
+	bufferPool       *sync.Pool
+	logger           logger.Logger
 }
 
 type interfaceSpeedEntry struct {

@@ -57,15 +57,14 @@ const (
 	// port range (32768-60999); polls past it wait for a free session.
 	maxOpenSessions = 8192
 
-	oidColIfSpeed                     = "1.3.6.1.2.1.2.2.1.5"
-	oidColIfHighSpeed                 = "1.3.6.1.2.1.31.1.1.1.15"
-	ifSpeed32Sentinel                 = uint64(0xFFFFFFFF)
-	speedProbeTTL                     = 15 * time.Minute
-	rateHeadroomMultiplier            = 1.25
-	bitsPerByte                       = 8.0
-	minPacketBits                     = 512.0
-	mbpsToBps                         = uint64(1_000_000)
-	maxConsecutivePollGetLeafFailures = 2
+	oidColIfSpeed          = "1.3.6.1.2.1.2.2.1.5"
+	oidColIfHighSpeed      = "1.3.6.1.2.1.31.1.1.1.15"
+	ifSpeed32Sentinel      = uint64(0xFFFFFFFF)
+	speedProbeTTL          = 15 * time.Minute
+	rateHeadroomMultiplier = 1.25
+	bitsPerByte            = 8.0
+	minPacketBits          = 512.0
+	mbpsToBps              = uint64(1_000_000)
 )
 
 type speedKind uint8
@@ -164,8 +163,7 @@ func newCollector(target *Target, log logger.Logger, sessions sessionSlots) (Col
 		status: TargetStatus{
 			OIDStatus: make(map[string]OIDStatus),
 		},
-		interfaceSpeeds:     make(map[int]interfaceSpeedEntry),
-		probeInterfaceSpeed: true,
+		interfaceSpeeds: make(map[int]interfaceSpeedEntry),
 		bufferPool: &sync.Pool{
 			New: func() interface{} {
 				return make([]byte, 0, defaultByteBuffer)
@@ -377,11 +375,6 @@ func (c *SNMPCollector) pollGetOIDsWithTracker(
 
 	// Get SNMP data
 	results, err := c.client.Get(oids)
-	if err != nil && len(results) == 0 && len(oids) > 1 {
-		if _, isImpl := c.client.(*SNMPClientImpl); !isImpl {
-			results, err = c.pollGetSplitFallback(ctx, oids, err)
-		}
-	}
 
 	if len(results) > 0 {
 		c.logger.Debug().
@@ -404,95 +397,6 @@ func (c *SNMPCollector) pollGetOIDsWithTracker(
 	}
 
 	return nil
-}
-
-func (c *SNMPCollector) pollGetSplitFallback(
-	ctx context.Context,
-	oids []string,
-	initialErr error,
-) (map[string]interface{}, error) {
-	allResults := make(map[string]interface{})
-	var errs []error
-	consecutiveLeafFailures := 0
-	aborted := false
-
-	var splitAndFetch func(subOIDs []string)
-	var fetchHalf func(subOIDs []string)
-
-	fetchHalf = func(subOIDs []string) {
-		if len(subOIDs) == 0 || aborted {
-			return
-		}
-
-		select {
-		case <-ctx.Done():
-			errs = append(errs, ctx.Err())
-			aborted = true
-			return
-		case <-c.done:
-			errs = append(errs, ErrCollectorStopped)
-			aborted = true
-			return
-		default:
-		}
-
-		res, subErr := c.client.Get(subOIDs)
-		if len(res) > 0 {
-			for oid, val := range res {
-				allResults[oid] = val
-			}
-			consecutiveLeafFailures = 0
-		}
-
-		if subErr == nil {
-			if len(res) == 0 {
-				consecutiveLeafFailures = 0
-			}
-			return
-		}
-
-		if len(res) > 0 {
-			errs = append(errs, subErr)
-			return
-		}
-
-		if len(subOIDs) == 1 {
-			errs = append(errs, subErr)
-			if len(allResults) == 0 {
-				consecutiveLeafFailures++
-				if consecutiveLeafFailures >= maxConsecutivePollGetLeafFailures {
-					aborted = true
-				}
-			}
-			return
-		}
-
-		splitAndFetch(subOIDs)
-	}
-
-	splitAndFetch = func(subOIDs []string) {
-		mid := len(subOIDs) / 2
-		fetchHalf(subOIDs[:mid])
-		if !aborted {
-			fetchHalf(subOIDs[mid:])
-		}
-	}
-
-	splitAndFetch(oids)
-
-	if len(errs) > 0 {
-		joined := errors.Join(errs...)
-		if len(allResults) == 0 {
-			return nil, joined
-		}
-		return allResults, joined
-	}
-
-	if len(allResults) == 0 {
-		return nil, initialErr
-	}
-
-	return allResults, nil
 }
 
 func (c *SNMPCollector) orderGetResultOIDs(results map[string]interface{}) []string {
@@ -1092,22 +996,7 @@ func classifySpeedOID(oidConfig *OIDConfig) speedKind {
 		return speedKindLow
 	}
 
-	if class, _ := classifyInterfaceCounter(oidConfig, ""); class != interfaceCounterNone {
-		return speedKindNone
-	}
-
-	baseName := oidConfig.Name
-	if idx := strings.Index(baseName, "::"); idx >= 0 {
-		baseName = baseName[:idx]
-	}
-	switch baseName {
-	case "ifHighSpeed":
-		return speedKindHigh
-	case "ifSpeed":
-		return speedKindLow
-	default:
-		return speedKindNone
-	}
+	return speedKindNone
 }
 
 func classifySpeedReading(oidConfig *OIDConfig, index string) (speedKind, int) {
@@ -1120,22 +1009,11 @@ func classifySpeedReading(oidConfig *OIDConfig, index string) (speedKind, int) {
 		return kind, parsePositiveIntToken(index)
 	}
 
-	switch kind {
-	case speedKindHigh:
-		if oidMatchesColumn(oidConfig.OID, oidColIfHighSpeed) {
-			return kind, parseOIDColumnIndex(oidConfig.OID, oidColIfHighSpeed)
-		}
-	case speedKindLow:
-		if oidMatchesColumn(oidConfig.OID, oidColIfSpeed) {
-			return kind, parseOIDColumnIndex(oidConfig.OID, oidColIfSpeed)
-		}
+	if kind == speedKindHigh {
+		return kind, parseOIDColumnIndex(oidConfig.OID, oidColIfHighSpeed)
 	}
 
-	if ifIdx := parseIfIndexFromName(oidConfig.Name); ifIdx > 0 {
-		return kind, ifIdx
-	}
-
-	return kind, parseLastArcPositiveInt(oidConfig.OID)
+	return kind, parseOIDColumnIndex(oidConfig.OID, oidColIfSpeed)
 }
 
 func classifyInterfaceCounter(oidConfig *OIDConfig, index string) (interfaceCounterClass, int) {
@@ -1254,7 +1132,7 @@ func (c *SNMPCollector) hasPositiveHighSpeed(ifIndex int) bool {
 }
 
 func (c *SNMPCollector) maybeProbeInterfaceSpeed(ctx context.Context, tracker *pollCounterTracker) {
-	if !c.probeInterfaceSpeed || tracker == nil || len(tracker.byIndex) == 0 {
+	if tracker == nil || len(tracker.byIndex) == 0 {
 		return
 	}
 
@@ -1432,30 +1310,4 @@ func parseOIDColumnIndex(oid, column string) int {
 	}
 	suffix := strings.TrimPrefix(normOID, normCol+".")
 	return parsePositiveIntToken(suffix)
-}
-
-func parseIfIndexFromName(name string) int {
-	idx := strings.Index(name, "::")
-	if idx < 0 {
-		return 0
-	}
-	suffix := name[idx+2:]
-	for _, prefix := range []string{"ifindex:", "index:"} {
-		if rest, ok := strings.CutPrefix(suffix, prefix); ok {
-			return parsePositiveIntToken(rest)
-		}
-	}
-	return 0
-}
-
-func parseLastArcPositiveInt(oid string) int {
-	norm := normalizeOID(oid)
-	if norm == "" {
-		return 0
-	}
-	lastDot := strings.LastIndexByte(norm, '.')
-	if lastDot < 0 {
-		return parsePositiveIntToken(norm)
-	}
-	return parsePositiveIntToken(norm[lastDot+1:])
 }
