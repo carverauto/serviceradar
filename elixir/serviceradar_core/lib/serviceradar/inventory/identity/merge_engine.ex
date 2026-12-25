@@ -969,18 +969,18 @@ defmodule ServiceRadar.Inventory.Identity.MergeEngine do
                         'inet'
                       )
                    THEN btrim(source.name)
-                 WHEN NULLIF(btrim(source.hostname), '') IS NOT NULL
-                      AND NOT pg_input_is_valid(
-                        split_part(split_part(btrim(source.hostname), '%', 1), '/', 1),
-                        'inet'
-                      )
-                   THEN btrim(source.hostname)
                  WHEN NULLIF(btrim(survivor.hostname), '') IS NOT NULL
                       AND NOT pg_input_is_valid(
                         split_part(split_part(btrim(survivor.hostname), '%', 1), '/', 1),
                         'inet'
                       )
                    THEN btrim(survivor.hostname)
+                 WHEN NULLIF(btrim(source.hostname), '') IS NOT NULL
+                      AND NOT pg_input_is_valid(
+                        split_part(split_part(btrim(source.hostname), '%', 1), '/', 1),
+                        'inet'
+                      )
+                   THEN btrim(source.hostname)
                  ELSE COALESCE(NULLIF(btrim(survivor.name), ''), NULLIF(btrim(source.name), ''))
                END,
                attribute_provenance = CASE
@@ -998,10 +998,18 @@ defmodule ServiceRadar.Inventory.Identity.MergeEngine do
                    COALESCE(survivor.attribute_provenance, '{}'::jsonb),
                    '{name}',
                    CASE
-                     WHEN COALESCE((source.attribute_provenance -> 'name' ->> 'strength')::int, 0) > 1
-                          AND COALESCE((source.attribute_provenance -> 'name' ->> 'strength')::int, 0) >=
-                              COALESCE((survivor.attribute_provenance -> 'name' ->> 'strength')::int, 0)
-                       THEN source.attribute_provenance -> 'name'
+                     WHEN (
+                       (NULLIF(btrim(source.name), '') IS NOT NULL
+                        AND NOT pg_input_is_valid(split_part(split_part(btrim(source.name), '%', 1), '/', 1), 'inet'))
+                       OR (
+                         NOT (NULLIF(btrim(survivor.hostname), '') IS NOT NULL
+                          AND NOT pg_input_is_valid(split_part(split_part(btrim(survivor.hostname), '%', 1), '/', 1), 'inet'))
+                       )
+                     ) THEN CASE
+                       WHEN COALESCE((source.attribute_provenance -> 'name' ->> 'strength')::int, 0) > 1
+                         THEN source.attribute_provenance -> 'name'
+                       ELSE '{"source": "observed", "strength": 2}'::jsonb
+                     END
                      WHEN COALESCE((survivor.attribute_provenance -> 'name' ->> 'strength')::int, 0) > 1
                        THEN survivor.attribute_provenance -> 'name'
                      ELSE '{"source": "observed", "strength": 2}'::jsonb

@@ -2096,7 +2096,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
         %{
           "metadata" => %{
             "mapper_job_id" => job_mixed,
-            "trigger_source" => "schedule"
+            "trigger_source" => "schedule",
+            "mapper_run_interface_count" => "50"
           }
         }
       ]
@@ -2114,8 +2115,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
       assert summaries[job_mixed] == %{
                count: 2,
                sweep_only?: false,
-               run_error: "1/2 seeds failed",
-               run_interface_count: 17,
+               run_error: nil,
+               run_interface_count: 50,
                update_ts: ~U[2026-12-25 17:02:00Z]
              }
     end

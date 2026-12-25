@@ -6395,11 +6395,14 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
             |> get_string(["trigger_source", :trigger_source])
             |> normalize_trigger_source()
 
-          run_error = get_string(meta, ["mapper_run_error", :mapper_run_error])
+          sweep? = trigger_source == "sweep"
+
+          run_error =
+            if sweep?, do: nil, else: get_string(meta, ["mapper_run_error", :mapper_run_error])
 
           run_interface_count =
             case get_integer(meta, ["mapper_run_interface_count", :mapper_run_interface_count]) do
-              count when is_integer(count) and count >= 0 -> count
+              count when not sweep? and is_integer(count) and count >= 0 -> count
               _ -> nil
             end
 
@@ -6410,7 +6413,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
             job_id,
             %{
               count: 1,
-              sweep_only?: trigger_source == "sweep",
+              sweep_only?: sweep?,
               run_error: run_error,
               run_interface_count: run_interface_count,
               update_ts: update_ts
@@ -6418,7 +6421,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
             fn existing ->
               %{
                 count: existing.count + 1,
-                sweep_only?: existing.sweep_only? and trigger_source == "sweep",
+                sweep_only?: existing.sweep_only? and sweep?,
                 run_error: existing.run_error || run_error,
                 run_interface_count: existing.run_interface_count || run_interface_count,
                 update_ts: newest_optional_timestamp(existing.update_ts, update_ts)
@@ -6700,6 +6703,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       trimmed
     end
   end
+
+  defp normalize_optional_string(_), do: nil
 
   defp get_integer(update, keys) do
     case get_value(update, keys) do

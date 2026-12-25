@@ -837,6 +837,47 @@ defmodule ServiceRadar.Inventory.SyncIngestorAliasMergeTest do
       assert {:ok, %Device{name: "core-gw.example.test"}} =
                Device.get_by_uid(survivor.uid, false, actor: actor)
     end
+
+    test "prefers survivor hostname over source hostname and keeps survivor provenance for name",
+         %{actor: actor} do
+      survivor_ip = unique_test_ip(94)
+      source_ip = unique_test_ip(95)
+
+      {:ok, survivor} = create_device_at(actor, "router-a.example.test", survivor_ip)
+      {:ok, source} = create_device_at(actor, "router-b.example.test", source_ip)
+
+      Repo.query!(
+        """
+        UPDATE platform.ocsf_devices
+        SET name = $2, hostname = 'router-a.example.test',
+            attribute_provenance = '{"name":{"source":"netprobe-census","strength":1}}'::jsonb
+        WHERE uid = $1
+        """,
+        [survivor.uid, survivor_ip]
+      )
+
+      Repo.query!(
+        """
+        UPDATE platform.ocsf_devices
+        SET name = $2, hostname = 'router-b.example.test',
+            attribute_provenance = '{"name":{"source":"mapper","strength":4}}'::jsonb
+        WHERE uid = $1
+        """,
+        [source.uid, source_ip]
+      )
+
+      assert :ok =
+               MergeEngine.merge_devices(source.uid, survivor.uid,
+                 actor: actor,
+                 reason: "manual_merge"
+               )
+
+      assert {:ok,
+              %Device{name: "router-a.example.test", hostname: "router-a.example.test"} = merged} =
+               Device.get_by_uid(survivor.uid, false, actor: actor)
+
+      assert merged.attribute_provenance["name"] == %{"source" => "observed", "strength" => 2}
+    end
   end
 
   defp create_device(actor, hostname) do

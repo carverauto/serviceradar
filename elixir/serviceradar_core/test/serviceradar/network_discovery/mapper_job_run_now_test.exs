@@ -320,6 +320,49 @@ defmodule ServiceRadar.NetworkDiscovery.MapperJobRunNowTest do
              } = Ash.get!(MapperJob, job.id, actor: actor)
     end
 
+    test "StatusIngestor records run status for a partition-wide job without an agent_id" do
+      actor = SystemActor.system(:mapper_job_run_now_test)
+      unique = System.unique_integer([:positive])
+      completed_at = DateTime.truncate(DateTime.utc_now(), :second)
+
+      job =
+        Ash.create!(
+          MapperJob,
+          %{
+            name: "Partition-wide run status job #{unique}",
+            partition: "site-c-#{unique}",
+            discovery_mode: :snmp,
+            discovery_type: :full
+          },
+          action: :create,
+          actor: actor
+        )
+
+      assert is_nil(job.agent_id)
+
+      :ok =
+        StatusIngestor.ingest(%{
+          service_type: "mapper_run_status",
+          agent_id: "agent-c-#{unique}",
+          partition: "site-c-#{unique}",
+          message:
+            Jason.encode!(%{
+              "mapper_job_id" => job.id,
+              "status" => "error",
+              "error" => "1/1 seeds failed (192.0.2.20: timeout)",
+              "interface_count" => 0,
+              "completed_at" => DateTime.to_iso8601(completed_at)
+            })
+        })
+
+      assert %{
+               last_run_status: :error,
+               last_run_interface_count: 0,
+               last_run_error: "1/1 seeds failed (192.0.2.20: timeout)",
+               last_run_at: ^completed_at
+             } = Ash.get!(MapperJob, job.id, actor: actor)
+    end
+
     test "ingest_interfaces honors sweep trigger, partial errors, empty resolved records, and stale timestamps" do
       actor = SystemActor.system(:mapper_job_run_now_test)
       unique = System.unique_integer([:positive])
