@@ -655,8 +655,8 @@ already explores both arrival orders under `EvidenceConverges`.
   checks every path they allow.
 - Availability and `last_seen_time`. A sweep's write to a record changes no modeled variable;
   only the step's name (`SweepRefresh` or `SweepSkip`) tells a write from none. A sweep that
-  finds an address down is not modeled: it restores only a tombstone an answering sweep restores
-  too, never an expired one, and writes only to a live record. How one agent's results for a
+  finds an address down is not modeled: it never restores a tombstone, and writes only to a live
+  record. How one agent's results for a
   device swept at several addresses combine into its per-agent availability row (up when any
   address answered, `SweepResultsIngestor.dedupe_availability_records/1` and the ledger
   upsert) is availability, not identity, and is left to the tests.
