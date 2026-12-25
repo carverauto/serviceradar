@@ -1057,10 +1057,12 @@ class AlertsController extends Notifier<AlertsState> {
       routeMissingBannerVisible: false,
     );
     _batchAckTimer?.cancel();
-    _batchAckTimer = Timer(batchAckUndoWindow, () {
+    final timer = Timer(batchAckUndoWindow, () {
       _batchAckTimer = null;
       unawaited(commitBatchAck());
     });
+    _batchAckTimer = timer;
+    ref.onDispose(timer.cancel);
   }
 
   /// Reverts the staged batch acknowledge before it is sent to the server.
@@ -1184,7 +1186,10 @@ class AlertsController extends Notifier<AlertsState> {
     Duration? snoozeDuration,
   }) async {
     if (ref.read(appLockStateProvider).isLocked) return null;
-    final installation = ref.read(activeInstallationProvider);
+    final installation =
+        ref.read(activeInstallationProvider) ??
+        (await ref.read(installationsProvider.future)).active;
+    if (!ref.mounted) return null;
     final api = ref.read(serviceRadarApiProvider);
     final baseUri = installation == null
         ? null
@@ -1259,7 +1264,10 @@ class AlertsController extends Notifier<AlertsState> {
     String? note,
   }) async {
     if (ref.read(appLockStateProvider).isLocked) return null;
-    final installation = ref.read(activeInstallationProvider);
+    final installation =
+        ref.read(activeInstallationProvider) ??
+        (await ref.read(installationsProvider.future)).active;
+    if (!ref.mounted) return null;
     final api = ref.read(serviceRadarApiProvider);
     final baseUri = installation == null
         ? null

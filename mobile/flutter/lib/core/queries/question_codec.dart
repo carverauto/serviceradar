@@ -175,8 +175,7 @@ bool _consumeClause(
       out['severity'] = QuestionCondition(values: normalized, negated: negated);
       return true;
     case (QuestionKind.alerts, 'status'):
-      final isOpen =
-          values.contains('pending') || values.contains('escalated');
+      final isOpen = values.contains('pending') || values.contains('escalated');
       final normalized = <String>[];
       for (final v in values) {
         final mapped = isOpen && _openAlertStatusValues.contains(v)
@@ -232,9 +231,7 @@ bool _consumeClause(
 QuestionView? _parseStatsView(QuestionKind kind, String token) {
   final raw = token.substring('stats:'.length);
   final unquoted = _unquote(raw);
-  final byField = RegExp(
-    r'^count\(\) as \w+ by (\w+)$',
-  ).firstMatch(unquoted);
+  final byField = RegExp(r'^count\(\) as \w+ by (\w+)$').firstMatch(unquoted);
   if (byField == null) return null;
   return QuestionView.group(_groupFromStatsField(kind, byField.group(1)!));
 }

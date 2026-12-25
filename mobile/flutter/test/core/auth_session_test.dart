@@ -268,41 +268,38 @@ void main() {
       },
     );
 
-    test(
-      'sign-out revokes the refresh token and finishes when the keystore index is unreadable',
-      () async {
-        final kv = _UnreadableIndexStore();
-        final store = InstallationStore(kv);
-        final inst = await store.upsertInstallation(
-          serverAddress: 'host01.example.com',
-        );
-        await store.saveTokens(
-          inst.id,
-          const StoredTokens(accessToken: 'a1', refreshToken: 'r1'),
-        );
-        final requests = <MobileHttpRequest>[];
-        final session = OAuthSessionManager(
-          api: ServiceRadarApi(
-            httpClient: _TestHttpClient((req) async {
-              requests.add(req);
-              return _jsonResponse(200, {});
-            }),
-          ),
-          store: store,
-        );
+    test('sign-out revokes the refresh token and finishes when the keystore index is unreadable', () async {
+      final kv = _UnreadableIndexStore();
+      final store = InstallationStore(kv);
+      final inst = await store.upsertInstallation(
+        serverAddress: 'host01.example.com',
+      );
+      await store.saveTokens(
+        inst.id,
+        const StoredTokens(accessToken: 'a1', refreshToken: 'r1'),
+      );
+      final requests = <MobileHttpRequest>[];
+      final session = OAuthSessionManager(
+        api: ServiceRadarApi(
+          httpClient: _TestHttpClient((req) async {
+            requests.add(req);
+            return _jsonResponse(200, {});
+          }),
+        ),
+        store: store,
+      );
 
-        await session.signOut(
-          installation: inst,
-          baseUri: baseUri,
-          endpoints: _endpoints,
-        );
+      await session.signOut(
+        installation: inst,
+        baseUri: baseUri,
+        endpoints: _endpoints,
+      );
 
-        expect(requests, hasLength(1));
-        expect(requests.single.uri.path, '/oauth/revoke');
-        expect(utf8.decode(requests.single.body!), contains('token=r1'));
-        expect(await kv.read('sr.tokens.${inst.id}'), isNull);
-      },
-    );
+      expect(requests, hasLength(1));
+      expect(requests.single.uri.path, '/oauth/revoke');
+      expect(utf8.decode(requests.single.body!), contains('token=r1'));
+      expect(await kv.read('sr.tokens.${inst.id}'), isNull);
+    });
 
     test(
       'session expiry keeps saved queries and caps at 100 per user',

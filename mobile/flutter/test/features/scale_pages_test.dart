@@ -962,24 +962,25 @@ void main() {
     });
 
     test('withTransitions builds evidence from anomaly_transitions rows', () {
-      final item = ScaleAnomalyItem(
-        episode: const AnomalyEpisode(episodeUid: 'ep-9', status: 'open'),
-      ).withTransitions(<AnomalyTransition>[
-        AnomalyTransition.fromJson(const <String, Object?>{
-          'episode_uid': 'ep-9',
-          'transition': 'update',
-          'sample_value': 40.0,
-          'drift_target': 10.0,
-          'observed_at': '2026-12-24T09:40:00Z',
-        }),
-        AnomalyTransition.fromJson(const <String, Object?>{
-          'episode_uid': 'ep-9',
-          'transition': 'open',
-          'sample_value': 30.0,
-          'drift_target': 9.0,
-          'observed_at': '2026-12-24T09:30:00Z',
-        }),
-      ]);
+      final item =
+          ScaleAnomalyItem(
+            episode: const AnomalyEpisode(episodeUid: 'ep-9', status: 'open'),
+          ).withTransitions(<AnomalyTransition>[
+            AnomalyTransition.fromJson(const <String, Object?>{
+              'episode_uid': 'ep-9',
+              'transition': 'update',
+              'sample_value': 40.0,
+              'drift_target': 10.0,
+              'observed_at': '2026-12-24T09:40:00Z',
+            }),
+            AnomalyTransition.fromJson(const <String, Object?>{
+              'episode_uid': 'ep-9',
+              'transition': 'open',
+              'sample_value': 30.0,
+              'drift_target': 9.0,
+              'observed_at': '2026-12-24T09:30:00Z',
+            }),
+          ]);
       expect(item.series.map((p) => p.value), <double>[30.0, 40.0]);
       expect(item.currentValue, 40.0);
       expect(item.usualValue, 10.0);

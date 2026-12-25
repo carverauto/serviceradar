@@ -199,25 +199,28 @@ void main() {
       }
     });
 
-    test('open alerts include acknowledged, matching the web open-alert contract', () {
-      final q = SentenceQuestion(
-        kind: QuestionKind.alerts,
-        conditions: const {
-          'state': QuestionCondition(values: ['open']),
-        },
-      );
-      expect(
-        q.toSrql(),
-        'in:alerts status:(pending,acknowledged,escalated) '
-        'sort:severity:desc,triggered_at:desc,id:desc',
-      );
-      expect(q.toSrql(), contains(openAlertStatuses));
+    test(
+      'open alerts include acknowledged, matching the web open-alert contract',
+      () {
+        final q = SentenceQuestion(
+          kind: QuestionKind.alerts,
+          conditions: const {
+            'state': QuestionCondition(values: ['open']),
+          },
+        );
+        expect(
+          q.toSrql(),
+          'in:alerts status:(pending,acknowledged,escalated) '
+          'sort:severity:desc,triggered_at:desc,id:desc',
+        );
+        expect(q.toSrql(), contains(openAlertStatuses));
 
-      final acknowledgedOnly = SentenceQuestion.parse(
-        'in:alerts status:acknowledged',
-      )!;
-      expect(acknowledgedOnly.conditions['state']!.values, ['acknowledged']);
-    });
+        final acknowledgedOnly = SentenceQuestion.parse(
+          'in:alerts status:acknowledged',
+        )!;
+        expect(acknowledgedOnly.conditions['state']!.values, ['acknowledged']);
+      },
+    );
 
     test('quotes non-identifier severity and status values', () {
       final q = SentenceQuestion(

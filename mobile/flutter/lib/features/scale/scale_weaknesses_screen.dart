@@ -241,7 +241,9 @@ class ScaleWeaknessSummary {
           .length,
       missingDeviceRows: active.where((r) => deviceOf(r).isEmpty).length,
       missingFixRows: active
-          .where((r) => r.fixedVersion == null || r.fixedVersion!.trim().isEmpty)
+          .where(
+            (r) => r.fixedVersion == null || r.fixedVersion!.trim().isEmpty,
+          )
           .length,
       byCve: groupBy(cveOf),
       byPackageFix: groupBy((r) => r.packageFixKey),

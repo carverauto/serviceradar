@@ -888,9 +888,7 @@ class _DashboardPanelsInlineState extends State<DashboardPanelsInline> {
           if (i > 0) const ShiftHairlineDivider(indent: 0),
           _DashboardPanelSection(
             panel: detail.panels[i],
-            state:
-                _panelStates[detail.panels[i].id] ??
-                const _PanelLoadState(),
+            state: _panelStates[detail.panels[i].id] ?? const _PanelLoadState(),
             adminBasemap: detail.basemap,
             headlessMap: widget.headlessMap,
             onFeatureLink: widget.onFeatureLink,

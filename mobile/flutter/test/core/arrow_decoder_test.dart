@@ -189,10 +189,12 @@ void main() {
     test('non-finite float64 values decode to null and stay JSON-safe', () {
       final batch = arrow.RecordBatch.fromArrays(
         [
-          arrow.array(
-            [1.5, double.nan, double.infinity, double.negativeInfinity],
-            type: arrow.float64(),
-          ),
+          arrow.array([
+            1.5,
+            double.nan,
+            double.infinity,
+            double.negativeInfinity,
+          ], type: arrow.float64()),
         ],
         names: ['v'],
       );

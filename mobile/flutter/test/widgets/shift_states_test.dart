@@ -49,10 +49,7 @@ void main() {
 
     await tester.pumpWidget(
       _wrap(
-        ShiftUndoBar(
-          message: 'Acknowledged 3 alerts',
-          onUndo: () => undone++,
-        ),
+        ShiftUndoBar(message: 'Acknowledged 3 alerts', onUndo: () => undone++),
       ),
     );
 

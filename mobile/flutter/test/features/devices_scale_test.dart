@@ -72,27 +72,24 @@ Widget _wrap(Widget child, {Brightness brightness = Brightness.light}) {
 }
 
 void main() {
-  test(
-    'InterfaceRecord prefers the recorded oper-status transition time for noticed-at',
-    () {
-      final port = InterfaceRecord.fromJson(const {
-        'device_id': 'sr:sw-02',
-        'interface_uid': 'ifindex:3',
-        'if_index': 3,
-        'if_admin_status': 1,
-        'if_oper_status': 2,
-        'interface_kind': 'uplink',
-        'timestamp': '2026-12-24T10:00:00Z',
-        'oper_status_changed_at': '2026-12-22T08:30:00Z',
-      });
-      final summary = classifyPorts(<InterfaceRecord>[port]);
-      expect(summary.importantDownPorts, hasLength(1));
-      expect(
-        summary.importantDownPorts.single.effectiveNoticedAt,
-        DateTime.utc(2026, 12, 22, 8, 30),
-      );
-    },
-  );
+  test('InterfaceRecord prefers the recorded oper-status transition time for noticed-at', () {
+    final port = InterfaceRecord.fromJson(const {
+      'device_id': 'sr:sw-02',
+      'interface_uid': 'ifindex:3',
+      'if_index': 3,
+      'if_admin_status': 1,
+      'if_oper_status': 2,
+      'interface_kind': 'uplink',
+      'timestamp': '2026-12-24T10:00:00Z',
+      'oper_status_changed_at': '2026-12-22T08:30:00Z',
+    });
+    final summary = classifyPorts(<InterfaceRecord>[port]);
+    expect(summary.importantDownPorts, hasLength(1));
+    expect(
+      summary.importantDownPorts.single.effectiveNoticedAt,
+      DateTime.utc(2026, 12, 22, 8, 30),
+    );
+  });
 
   group('SrqlDevicesDataSource live-server resilience & scale', () {
     test('falls back from availability_changed_at HTTP 400 to last_seen and keeps server totals/groups', () async {
@@ -366,71 +363,30 @@ void main() {
       expect(historyQuery, isNot(contains('time:last_7d')));
     });
 
-    test(
-      'loadPortSeries sends the interface traffic contract query and converts octet rates to bits',
-      () async {
-        final client = _FakeHttpClient(
-          (_, _) => _srqlJson(<Map<String, Object?>>[
-            <String, Object?>{
-              'timestamp': '2026-08-12T14:00:00Z',
-              'series': 'ifHCInOctets',
-              'value': 125.0,
-            },
-            <String, Object?>{
-              'timestamp': '2026-08-12T14:00:00Z',
-              'series': 'ifInOctets',
-              'value': 100.0,
-            },
-            <String, Object?>{
-              'timestamp': '2026-08-12T14:00:00Z',
-              'series': 'ifHCOutOctets',
-              'value': 250.0,
-            },
-            <String, Object?>{
-              'timestamp': '2026-08-12T13:45:00Z',
-              'series': 'network.bytes_recv',
-              'value': 10.0,
-            },
-          ]),
-        );
-        final source = SrqlDevicesDataSource(
-          api: ServiceRadarApi(httpClient: client),
-          baseUri: _baseUri,
-          auth: const StaticApiAuth('synthetic-token'),
-        );
-
-        final points = await source.loadPortSeries(
-          'sr:00000000-0000-4000-8000-0000000000d1',
-          const InterfaceRecord(
-            deviceId: 'sr:00000000-0000-4000-8000-0000000000d1',
-            interfaceUid: 'if-3',
-            ifIndex: 3,
-          ),
-          range: PortTimeRange.last24h,
-        );
-
-        // Matches `interface_traffic_last_24h` in contracts/mobile.
-        expect(
-          client.seenQueries.single,
-          'in:timeseries_metrics '
-          'device_id:"sr:00000000-0000-4000-8000-0000000000d1" if_index:3 '
-          'metric_name:("ifHCInOctets","ifHCOutOctets","ifInOctets",'
-          '"ifOutOctets","network.bytes_recv","network.bytes_sent") '
-          'time:last_24h bucket:15m agg:rate series:metric_name '
-          'sort:timestamp:desc',
-        );
-        expect(points.length, 2);
-        expect(points.first.timestamp, DateTime.utc(2026, 8, 12, 13, 45));
-        expect(points.first.inBps, 80);
-        expect(points.first.outBps, 0);
-        expect(points.last.inBps, 1000);
-        expect(points.last.outBps, 2000);
-      },
-    );
-
-    test('loadPortSeries skips the query when the port has no ifIndex', () async {
+    test('loadPortSeries sends the interface traffic contract query and converts octet rates to bits', () async {
       final client = _FakeHttpClient(
-        (_, _) => _srqlJson(const <Map<String, Object?>>[]),
+        (_, _) => _srqlJson(<Map<String, Object?>>[
+          <String, Object?>{
+            'timestamp': '2026-08-12T14:00:00Z',
+            'series': 'ifHCInOctets',
+            'value': 125.0,
+          },
+          <String, Object?>{
+            'timestamp': '2026-08-12T14:00:00Z',
+            'series': 'ifInOctets',
+            'value': 100.0,
+          },
+          <String, Object?>{
+            'timestamp': '2026-08-12T14:00:00Z',
+            'series': 'ifHCOutOctets',
+            'value': 250.0,
+          },
+          <String, Object?>{
+            'timestamp': '2026-08-12T13:45:00Z',
+            'series': 'network.bytes_recv',
+            'value': 10.0,
+          },
+        ]),
       );
       final source = SrqlDevicesDataSource(
         api: ServiceRadarApi(httpClient: client),
@@ -439,181 +395,211 @@ void main() {
       );
 
       final points = await source.loadPortSeries(
-        'dev-42',
-        const InterfaceRecord(deviceId: 'dev-42', interfaceUid: 'if-x'),
-        range: PortTimeRange.last1h,
+        'sr:00000000-0000-4000-8000-0000000000d1',
+        const InterfaceRecord(
+          deviceId: 'sr:00000000-0000-4000-8000-0000000000d1',
+          interfaceUid: 'if-3',
+          ifIndex: 3,
+        ),
+        range: PortTimeRange.last24h,
       );
 
-      expect(points, isEmpty);
-      expect(client.seenQueries, isEmpty);
+      // Matches `interface_traffic_last_24h` in contracts/mobile.
+      expect(
+        client.seenQueries.single,
+        'in:timeseries_metrics '
+        'device_id:"sr:00000000-0000-4000-8000-0000000000d1" if_index:3 '
+        'metric_name:("ifHCInOctets","ifHCOutOctets","ifInOctets",'
+        '"ifOutOctets","network.bytes_recv","network.bytes_sent") '
+        'time:last_24h bucket:15m agg:rate series:metric_name '
+        'sort:timestamp:desc',
+      );
+      expect(points.length, 2);
+      expect(points.first.timestamp, DateTime.utc(2026, 8, 12, 13, 45));
+      expect(points.first.inBps, 80);
+      expect(points.first.outBps, 0);
+      expect(points.last.inBps, 1000);
+      expect(points.last.outBps, 2000);
     });
 
     test(
-      'loadGroupDevices drills into the server Unknown bucket with missing-value filters',
+      'loadPortSeries skips the query when the port has no ifIndex',
       () async {
-        final client = _FakeHttpClient((query, _) {
-          if (query.contains(
-            'stats:"count() as devices by type,availability"',
-          )) {
-            return _srqlJson(<Map<String, Object?>>[
-              <String, Object?>{
-                'type': 'Unknown',
-                'availability': 'unavailable',
-                'devices': 10,
-              },
-            ]);
-          }
-          if (query.contains(
-            'stats:"count() as devices by vendor_name,availability"',
-          )) {
-            return _srqlJson(<Map<String, Object?>>[
-              <String, Object?>{
-                'vendor_name': 'Unknown',
-                'availability': 'unavailable',
-                'devices': 20,
-              },
-            ]);
-          }
-          if (query.contains(
-            'stats:"count() as devices by tags.site,availability"',
-          )) {
-            return _srqlJson(<Map<String, Object?>>[
-              <String, Object?>{
-                'tags.site': 'Unknown',
-                'availability': 'available',
-                'devices': 30,
-              },
-              <String, Object?>{
-                'tags.site': 'SITE01',
-                'availability': 'available',
-                'devices': 40,
-              },
-            ]);
-          }
-          if (query.contains('stats:"count() as devices by network')) {
-            return _srqlJson(<Map<String, Object?>>[
-              <String, Object?>{
-                'network': 'Unknown',
-                'availability': 'available',
-                'devices': 50,
-              },
-            ]);
-          }
-          if (query.contains('stats:')) {
-            return _srqlJson(const <Map<String, Object?>>[]);
-          }
-          return _srqlJson(<Map<String, Object?>>[
-            <String, Object?>{'uid': 'dev-1', 'availability': 'available'},
-          ]);
-        });
+        final client = _FakeHttpClient(
+          (_, _) => _srqlJson(const <Map<String, Object?>>[]),
+        );
         final source = SrqlDevicesDataSource(
           api: ServiceRadarApi(httpClient: client),
           baseUri: _baseUri,
           auth: const StaticApiAuth('synthetic-token'),
         );
 
-        final snapshot = await source.loadFleet(now: _fixedNow);
-        final labels = <DeviceGroupBy, List<String>>{
-          for (final entry in snapshot.serverGroups.entries)
-            entry.key: entry.value.map((g) => g.label).toList(),
-        };
-        expect(labels[DeviceGroupBy.type], <String>['Other devices']);
-        expect(labels[DeviceGroupBy.vendor], <String>['Unknown vendor']);
-        expect(labels[DeviceGroupBy.site], contains('Untagged'));
-        expect(labels[DeviceGroupBy.network], <String>['No address']);
+        final points = await source.loadPortSeries(
+          'dev-42',
+          const InterfaceRecord(deviceId: 'dev-42', interfaceUid: 'if-x'),
+          range: PortTimeRange.last1h,
+        );
 
-        Future<String> drill(DeviceGroupBy by, String key) async {
-          await source.loadGroupDevices(
-            groupBy: by,
-            groupKey: key,
-            now: _fixedNow,
-            availability: 'available',
-          );
-          return client.seenQueries.last;
-        }
-
-        expect(
-          await drill(DeviceGroupBy.type, 'Other devices'),
-          startsWith('in:devices type:"Unknown" availability:available'),
-        );
-        expect(
-          await drill(DeviceGroupBy.vendor, 'Unknown vendor'),
-          startsWith('in:devices vendor_name:"" availability:available'),
-        );
-        expect(
-          await drill(DeviceGroupBy.site, 'Untagged'),
-          startsWith('in:devices !tags:site availability:available'),
-        );
-        final networkQuery = await drill(DeviceGroupBy.network, 'No address');
-        expect(networkQuery, contains('!ip:"%.%" !ip:"%:%"'));
-        expect(networkQuery, isNot(contains('ip:"No address"')));
-        expect(networkQuery, isNot(contains('ip:"Unknown"')));
+        expect(points, isEmpty);
+        expect(client.seenQueries, isEmpty);
       },
     );
 
-    test(
-      'loadGroupDevices retries without sort after HTTP 400 on the online segment',
-      () async {
-        final client = _FakeHttpClient((query, _) {
-          if (query.contains('sort:')) {
-            return _httpError(400, 'unsupported filter');
-          }
+    test('loadGroupDevices drills into the server Unknown bucket with missing-value filters', () async {
+      final client = _FakeHttpClient((query, _) {
+        if (query.contains('stats:"count() as devices by type,availability"')) {
           return _srqlJson(<Map<String, Object?>>[
-            <String, Object?>{'uid': 'dev-1', 'availability': 'available'},
+            <String, Object?>{
+              'type': 'Unknown',
+              'availability': 'unavailable',
+              'devices': 10,
+            },
           ]);
-        });
-        final source = SrqlDevicesDataSource(
-          api: ServiceRadarApi(httpClient: client),
-          baseUri: _baseUri,
-          auth: const StaticApiAuth('synthetic-token'),
-        );
+        }
+        if (query.contains(
+          'stats:"count() as devices by vendor_name,availability"',
+        )) {
+          return _srqlJson(<Map<String, Object?>>[
+            <String, Object?>{
+              'vendor_name': 'Unknown',
+              'availability': 'unavailable',
+              'devices': 20,
+            },
+          ]);
+        }
+        if (query.contains(
+          'stats:"count() as devices by tags.site,availability"',
+        )) {
+          return _srqlJson(<Map<String, Object?>>[
+            <String, Object?>{
+              'tags.site': 'Unknown',
+              'availability': 'available',
+              'devices': 30,
+            },
+            <String, Object?>{
+              'tags.site': 'SITE01',
+              'availability': 'available',
+              'devices': 40,
+            },
+          ]);
+        }
+        if (query.contains('stats:"count() as devices by network')) {
+          return _srqlJson(<Map<String, Object?>>[
+            <String, Object?>{
+              'network': 'Unknown',
+              'availability': 'available',
+              'devices': 50,
+            },
+          ]);
+        }
+        if (query.contains('stats:')) {
+          return _srqlJson(const <Map<String, Object?>>[]);
+        }
+        return _srqlJson(<Map<String, Object?>>[
+          <String, Object?>{'uid': 'dev-1', 'availability': 'available'},
+        ]);
+      });
+      final source = SrqlDevicesDataSource(
+        api: ServiceRadarApi(httpClient: client),
+        baseUri: _baseUri,
+        auth: const StaticApiAuth('synthetic-token'),
+      );
 
-        final rows = await source.loadGroupDevices(
-          groupBy: DeviceGroupBy.vendor,
-          groupKey: 'AcmeNet',
+      final snapshot = await source.loadFleet(now: _fixedNow);
+      final labels = <DeviceGroupBy, List<String>>{
+        for (final entry in snapshot.serverGroups.entries)
+          entry.key: entry.value.map((g) => g.label).toList(),
+      };
+      expect(labels[DeviceGroupBy.type], <String>['Other devices']);
+      expect(labels[DeviceGroupBy.vendor], <String>['Unknown vendor']);
+      expect(labels[DeviceGroupBy.site], contains('Untagged'));
+      expect(labels[DeviceGroupBy.network], <String>['No address']);
+
+      Future<String> drill(DeviceGroupBy by, String key) async {
+        await source.loadGroupDevices(
+          groupBy: by,
+          groupKey: key,
           now: _fixedNow,
           availability: 'available',
         );
+        return client.seenQueries.last;
+      }
 
-        expect(rows.single.uid, 'dev-1');
-        expect(
-          client.seenQueries.last,
-          'in:devices vendor_name:"AcmeNet" availability:available limit:100',
-        );
-      },
-    );
+      expect(
+        await drill(DeviceGroupBy.type, 'Other devices'),
+        startsWith('in:devices type:"Unknown" availability:available'),
+      );
+      expect(
+        await drill(DeviceGroupBy.vendor, 'Unknown vendor'),
+        startsWith('in:devices vendor_name:"" availability:available'),
+      );
+      expect(
+        await drill(DeviceGroupBy.site, 'Untagged'),
+        startsWith('in:devices !tags:site availability:available'),
+      );
+      final networkQuery = await drill(DeviceGroupBy.network, 'No address');
+      expect(networkQuery, contains('!ip:"%.%" !ip:"%:%"'));
+      expect(networkQuery, isNot(contains('ip:"No address"')));
+      expect(networkQuery, isNot(contains('ip:"Unknown"')));
+    });
 
-    test(
-      'loadFleet excludes server-counted >30-day stale devices from headline totals',
-      () async {
-        final client = _FakeHttpClient((query, _) {
-          if (query.contains('stats:"count() as devices"')) {
-            return _srqlJson(<Map<String, Object?>>[
-              <String, Object?>{'devices': 400},
-            ]);
-          }
-          if (query.contains('stats:"count() as devices by availability"')) {
-            return _srqlJson(<Map<String, Object?>>[
-              <String, Object?>{'availability': 'available', 'devices': 5000},
-              <String, Object?>{'availability': 'unavailable', 'devices': 1000},
-            ]);
-          }
-          return _srqlJson(const <Map<String, Object?>>[]);
-        });
-        final source = SrqlDevicesDataSource(
-          api: ServiceRadarApi(httpClient: client),
-          baseUri: _baseUri,
-          auth: const StaticApiAuth('synthetic-token'),
-        );
+    test('loadGroupDevices retries without sort after HTTP 400 on the online segment', () async {
+      final client = _FakeHttpClient((query, _) {
+        if (query.contains('sort:')) {
+          return _httpError(400, 'unsupported filter');
+        }
+        return _srqlJson(<Map<String, Object?>>[
+          <String, Object?>{'uid': 'dev-1', 'availability': 'available'},
+        ]);
+      });
+      final source = SrqlDevicesDataSource(
+        api: ServiceRadarApi(httpClient: client),
+        baseUri: _baseUri,
+        auth: const StaticApiAuth('synthetic-token'),
+      );
 
-        final snapshot = await source.loadFleet(now: _fixedNow);
+      final rows = await source.loadGroupDevices(
+        groupBy: DeviceGroupBy.vendor,
+        groupKey: 'AcmeNet',
+        now: _fixedNow,
+        availability: 'available',
+      );
 
-        expect(snapshot.notSeen30dCount, 400);
-        expect(snapshot.offlineCount, 600);
-        expect(snapshot.onlineCount, 5000);
-        expect(snapshot.totalCount, 5600);
-      },
-    );
+      expect(rows.single.uid, 'dev-1');
+      expect(
+        client.seenQueries.last,
+        'in:devices vendor_name:"AcmeNet" availability:available limit:100',
+      );
+    });
+
+    test('loadFleet excludes server-counted >30-day stale devices from headline totals', () async {
+      final client = _FakeHttpClient((query, _) {
+        if (query.contains('stats:"count() as devices"')) {
+          return _srqlJson(<Map<String, Object?>>[
+            <String, Object?>{'devices': 400},
+          ]);
+        }
+        if (query.contains('stats:"count() as devices by availability"')) {
+          return _srqlJson(<Map<String, Object?>>[
+            <String, Object?>{'availability': 'available', 'devices': 5000},
+            <String, Object?>{'availability': 'unavailable', 'devices': 1000},
+          ]);
+        }
+        return _srqlJson(const <Map<String, Object?>>[]);
+      });
+      final source = SrqlDevicesDataSource(
+        api: ServiceRadarApi(httpClient: client),
+        baseUri: _baseUri,
+        auth: const StaticApiAuth('synthetic-token'),
+      );
+
+      final snapshot = await source.loadFleet(now: _fixedNow);
+
+      expect(snapshot.notSeen30dCount, 400);
+      expect(snapshot.offlineCount, 600);
+      expect(snapshot.onlineCount, 5000);
+      expect(snapshot.totalCount, 5600);
+    });
   });
 
   group('Shift Devices visual fidelity', () {
@@ -1451,9 +1437,7 @@ void main() {
           ip: '198.51.100.98',
           deviceType: 'switch',
           availabilityState: 'unavailable',
-          availabilityChangedAt: _fixedNow.subtract(
-            const Duration(minutes: 5),
-          ),
+          availabilityChangedAt: _fixedNow.subtract(const Duration(minutes: 5)),
         );
 
         await tester.pumpWidget(

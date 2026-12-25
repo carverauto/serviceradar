@@ -734,58 +734,55 @@ void main() {
       expect(container.read(homeDataControllerProvider).traffic, isNull);
     });
 
-    test(
-      'HomeDataController excludes devices not seen for over 30 days from offline and total',
-      () async {
-        final store = await _seedStore(testInstallation);
-        final client = _FakeHttpClient((request) {
-          final query = _requestSrqlQuery(request);
-          if (query.startsWith('in:devices availability:unavailable') &&
-              query.contains('availability_changed_at:<')) {
-            return _jsonResponse(200, {
-              'results': [
-                {'devices': 40},
-              ],
-            });
-          }
-          if (query.startsWith('in:devices') &&
-              query.contains('by availability')) {
-            return _jsonResponse(200, {
-              'results': [
-                {'availability': 'available', 'devices': 50},
-                {'availability': 'unavailable', 'devices': 40},
-              ],
-            });
-          }
-          return _jsonResponse(200, {'results': []});
-        });
+    test('HomeDataController excludes devices not seen for over 30 days from offline and total', () async {
+      final store = await _seedStore(testInstallation);
+      final client = _FakeHttpClient((request) {
+        final query = _requestSrqlQuery(request);
+        if (query.startsWith('in:devices availability:unavailable') &&
+            query.contains('availability_changed_at:<')) {
+          return _jsonResponse(200, {
+            'results': [
+              {'devices': 40},
+            ],
+          });
+        }
+        if (query.startsWith('in:devices') &&
+            query.contains('by availability')) {
+          return _jsonResponse(200, {
+            'results': [
+              {'availability': 'available', 'devices': 50},
+              {'availability': 'unavailable', 'devices': 40},
+            ],
+          });
+        }
+        return _jsonResponse(200, {'results': []});
+      });
 
-        final container = ProviderContainer(
-          overrides: [
-            clockProvider.overrideWithValue(_FixedClock(baseNow)),
-            installationStoreProvider.overrideWithValue(store),
-            mobileHttpClientProvider.overrideWithValue(client),
-            installationsProvider.overrideWith(
-              () => _SeededInstallations(
-                const InstallationsState(
-                  installations: [testInstallation],
-                  activeId: 'inst-synthetic-1',
-                ),
+      final container = ProviderContainer(
+        overrides: [
+          clockProvider.overrideWithValue(_FixedClock(baseNow)),
+          installationStoreProvider.overrideWithValue(store),
+          mobileHttpClientProvider.overrideWithValue(client),
+          installationsProvider.overrideWith(
+            () => _SeededInstallations(
+              const InstallationsState(
+                installations: [testInstallation],
+                activeId: 'inst-synthetic-1',
               ),
             ),
-            bootstrapProvider.overrideWith(() => _SeededBootstrap(null)),
-          ],
-        );
-        addTearDown(container.dispose);
-        await container.read(installationsProvider.future);
-        await container.read(homeDataControllerProvider.notifier).refresh();
+          ),
+          bootstrapProvider.overrideWith(() => _SeededBootstrap(null)),
+        ],
+      );
+      addTearDown(container.dispose);
+      await container.read(installationsProvider.future);
+      await container.read(homeDataControllerProvider.notifier).refresh();
 
-        final counts = container.read(homeDataControllerProvider).counts;
-        expect(counts.devicesOnline, 50);
-        expect(counts.devicesOffline, 0);
-        expect(counts.devicesTotal, 50);
-      },
-    );
+      final counts = container.read(homeDataControllerProvider).counts;
+      expect(counts.devicesOnline, 50);
+      expect(counts.devicesOffline, 0);
+      expect(counts.devicesTotal, 50);
+    });
 
     testWidgets(
       'Guard view shown when user lacks devices & alerts permission',

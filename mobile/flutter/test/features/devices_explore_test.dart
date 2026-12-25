@@ -216,34 +216,31 @@ void main() {
       },
     );
 
-    test(
-      'classifyPorts only promotes contiguous unexpectedly-down runs to a block',
-      () {
-        final ports = <InterfaceRecord>[
-          for (var idx = 1; idx <= 24; idx += 2)
-            InterfaceRecord(
-              deviceId: 'sw-2',
-              interfaceUid: 'gap-$idx',
-              ifIndex: idx,
-              ifAdminStatus: 1,
-              ifOperStatus: 2,
-            ),
-          for (var idx = 100; idx < 112; idx++)
-            InterfaceRecord(
-              deviceId: 'sw-2',
-              interfaceUid: 'admin-$idx',
-              ifIndex: idx,
-              ifAdminStatus: 2,
-              ifOperStatus: 2,
-            ),
-        ];
+    test('classifyPorts only promotes contiguous unexpectedly-down runs to a block', () {
+      final ports = <InterfaceRecord>[
+        for (var idx = 1; idx <= 24; idx += 2)
+          InterfaceRecord(
+            deviceId: 'sw-2',
+            interfaceUid: 'gap-$idx',
+            ifIndex: idx,
+            ifAdminStatus: 1,
+            ifOperStatus: 2,
+          ),
+        for (var idx = 100; idx < 112; idx++)
+          InterfaceRecord(
+            deviceId: 'sw-2',
+            interfaceUid: 'admin-$idx',
+            ifIndex: idx,
+            ifAdminStatus: 2,
+            ifOperStatus: 2,
+          ),
+      ];
 
-        final classified = classifyPorts(ports);
+      final classified = classifyPorts(ports);
 
-        expect(classified.importantDownPorts, isEmpty);
-        expect(classified.quietDownPorts.length, 24);
-      },
-    );
+      expect(classified.importantDownPorts, isEmpty);
+      expect(classified.quietDownPorts.length, 24);
+    });
 
     test('classifyPorts lets a local unstar override a server favorite', () {
       const port = InterfaceRecord(
@@ -804,70 +801,29 @@ void main() {
       },
     );
 
-    test(
-      'SrqlTrafficDataSource keeps both endpoints and protocol on drill-in filters',
-      () async {
-        final api = ServiceRadarApi(
-          httpClient: _StubHttpClient((query) async {
-            if (query.contains('dst_endpoint_port')) {
-              return _jsonResponse(200, {
-                'results': [
-                  {
-                    'protocol_name': 'udp',
-                    'dst_endpoint_port': 53,
-                    'total_bytes': 1000,
-                  },
-                ],
-              });
-            }
+    test('SrqlTrafficDataSource keeps both endpoints and protocol on drill-in filters', () async {
+      final api = ServiceRadarApi(
+        httpClient: _StubHttpClient((query) async {
+          if (query.contains('dst_endpoint_port')) {
             return _jsonResponse(200, {
               'results': [
                 {
-                  'src_endpoint_ip': '192.0.2.1',
-                  'dst_endpoint_ip': '198.51.100.2',
+                  'protocol_name': 'udp',
+                  'dst_endpoint_port': 53,
                   'total_bytes': 1000,
                 },
               ],
             });
-          }),
-        );
-        final source = SrqlTrafficDataSource(
-          api: api,
-          baseUri: Uri.parse('https://demo.example.invalid'),
-          auth: const StaticApiAuth('tok'),
-        );
-
-        final conversation = await source.loadDimensionBreakdown(
-          dimension: TrafficBreakdownDimension.conversation,
-          range: TrafficTimeRange.last1h,
-          now: _fixedNow,
-        );
-        expect(
-          conversation.items.first.filterClause,
-          'src_endpoint_ip:"192.0.2.1" dst_endpoint_ip:"198.51.100.2"',
-        );
-
-        final port = await source.loadDimensionBreakdown(
-          dimension: TrafficBreakdownDimension.port,
-          range: TrafficTimeRange.last1h,
-          now: _fixedNow,
-        );
-        expect(
-          port.items.first.filterClause,
-          'protocol_name:"udp" dst_endpoint_port:53',
-        );
-      },
-    );
-
-    test('SrqlTrafficDataSource flow list retries without sort after HTTP 400', () async {
-      final seen = <String>[];
-      final api = ServiceRadarApi(
-        httpClient: _StubHttpClient((query) async {
-          seen.add(query);
-          if (query.contains('sort:time:desc')) {
-            return _jsonResponse(400, {'error': 'unsupported sort field'});
           }
-          return _jsonResponse(200, {'results': <Object?>[]});
+          return _jsonResponse(200, {
+            'results': [
+              {
+                'src_endpoint_ip': '192.0.2.1',
+                'dst_endpoint_ip': '198.51.100.2',
+                'total_bytes': 1000,
+              },
+            ],
+          });
         }),
       );
       final source = SrqlTrafficDataSource(
@@ -876,18 +832,59 @@ void main() {
         auth: const StaticApiAuth('tok'),
       );
 
-      final flows = await source.loadDetailedFlows(
-        start: _fixedNow.subtract(const Duration(hours: 1)),
-        end: _fixedNow,
-        filterClause: 'dst_endpoint_port:53',
+      final conversation = await source.loadDimensionBreakdown(
+        dimension: TrafficBreakdownDimension.conversation,
+        range: TrafficTimeRange.last1h,
+        now: _fixedNow,
+      );
+      expect(
+        conversation.items.first.filterClause,
+        'src_endpoint_ip:"192.0.2.1" dst_endpoint_ip:"198.51.100.2"',
       );
 
-      expect(flows, isEmpty);
-      expect(seen.length, 2);
-      expect(seen.last, contains('dst_endpoint_port:53'));
-      expect(seen.last, isNot(contains('sort:')));
-      expect(seen.last, endsWith('limit:100'));
+      final port = await source.loadDimensionBreakdown(
+        dimension: TrafficBreakdownDimension.port,
+        range: TrafficTimeRange.last1h,
+        now: _fixedNow,
+      );
+      expect(
+        port.items.first.filterClause,
+        'protocol_name:"udp" dst_endpoint_port:53',
+      );
     });
+
+    test(
+      'SrqlTrafficDataSource flow list retries without sort after HTTP 400',
+      () async {
+        final seen = <String>[];
+        final api = ServiceRadarApi(
+          httpClient: _StubHttpClient((query) async {
+            seen.add(query);
+            if (query.contains('sort:time:desc')) {
+              return _jsonResponse(400, {'error': 'unsupported sort field'});
+            }
+            return _jsonResponse(200, {'results': <Object?>[]});
+          }),
+        );
+        final source = SrqlTrafficDataSource(
+          api: api,
+          baseUri: Uri.parse('https://demo.example.invalid'),
+          auth: const StaticApiAuth('tok'),
+        );
+
+        final flows = await source.loadDetailedFlows(
+          start: _fixedNow.subtract(const Duration(hours: 1)),
+          end: _fixedNow,
+          filterClause: 'dst_endpoint_port:53',
+        );
+
+        expect(flows, isEmpty);
+        expect(seen.length, 2);
+        expect(seen.last, contains('dst_endpoint_port:53'));
+        expect(seen.last, isNot(contains('sort:')));
+        expect(seen.last, endsWith('limit:100'));
+      },
+    );
 
     test('SrqlTrafficDataSource falls back on HTTP 400 for receiver, site, and trafficTotal', () async {
       final seenQueries = <String>[];

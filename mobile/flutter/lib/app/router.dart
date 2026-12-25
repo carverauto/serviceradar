@@ -870,9 +870,7 @@ Future<List<ScaleServiceStat>> _loadRequestStats(_ScaleSrqlRunner run) async {
   );
 }
 
-Future<ScaleWeaknessSummary> _loadWeaknessSummary(
-  _ScaleSrqlRunner run,
-) async {
+Future<ScaleWeaknessSummary> _loadWeaknessSummary(_ScaleSrqlRunner run) async {
   try {
     final results = await Future.wait(<Future<List<Map<String, Object?>>>>[
       run(SrqlQueryBuilder.largeInstallWeaknessTotals()),
@@ -881,9 +879,7 @@ Future<ScaleWeaknessSummary> _loadWeaknessSummary(
       run(SrqlQueryBuilder.largeInstallWeaknessesByPackageFix()),
     ]);
     return ScaleWeaknessSummary.fromStats(
-      totals: results[0].isEmpty
-          ? const <String, Object?>{}
-          : results[0].first,
+      totals: results[0].isEmpty ? const <String, Object?>{} : results[0].first,
       kevTotals: results[1].isEmpty ? null : results[1].first,
       cveRows: results[2],
       packageRows: results[3],
@@ -940,11 +936,10 @@ class _ScaleEventsRouteState extends State<_ScaleEventsRoute> {
   }
 }
 
-typedef _ScaleSrqlRunner =
-    Future<List<Map<String, Object?>>> Function(
-      String query, {
-      String? fallback,
-    });
+typedef _ScaleSrqlRunner = Future<List<Map<String, Object?>>> Function(
+  String query, {
+  String? fallback,
+});
 
 Future<List<Map<String, Object?>>> _runScaleSrql(
   WidgetRef ref,

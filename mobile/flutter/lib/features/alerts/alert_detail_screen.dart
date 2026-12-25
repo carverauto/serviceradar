@@ -54,7 +54,7 @@ class _AlertDetailScreenState extends ConsumerState<AlertDetailScreen> {
     required AlertActionType action,
     Duration? snoozeDuration,
   }) async {
-    if (_actionInFlight || !mounted) return;
+    if (_actionInFlight || _deleted || !mounted) return;
     setState(() => _actionInFlight = true);
     try {
       final result = await ref
@@ -130,10 +130,10 @@ class _AlertDetailScreenState extends ConsumerState<AlertDetailScreen> {
     );
     if (selected != null) {
       await _perform(
-            alertId: alert.id,
-            action: AlertActionType.snooze,
-            snoozeDuration: selected,
-          );
+        alertId: alert.id,
+        action: AlertActionType.snooze,
+        snoozeDuration: selected,
+      );
     }
   }
 
@@ -562,16 +562,16 @@ class _AlertDetailScreenState extends ConsumerState<AlertDetailScreen> {
                   alert: alert,
                   isSnoozed: isSnoozed,
                   onAcknowledge: () => _perform(
-                        alertId: alert.id,
-                        action: AlertActionType.acknowledge,
-                      ),
+                    alertId: alert.id,
+                    action: AlertActionType.acknowledge,
+                  ),
                   onResolve: () =>
                       _handleResolve(context, ref, alert, devicePresence),
                   onSnoozeOrUnsnooze: isSnoozed
                       ? () => _perform(
-                              alertId: alert.id,
-                              action: AlertActionType.unsnooze,
-                            )
+                          alertId: alert.id,
+                          action: AlertActionType.unsnooze,
+                        )
                       : () => _showSnoozePicker(context, ref, alert),
                   onMore: () => _showMoreSheet(
                     context,

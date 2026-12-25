@@ -494,9 +494,7 @@ class SrqlDevicesDataSource implements DevicesDataSource {
     } catch (err) {
       if (!_isHttp400(err)) rethrow;
       final fallbackSort = isAvailable ? '' : ' sort:hostname:asc';
-      result = await _srql(
-        '${clauses.join(' ')}$fallbackSort limit:$clamped',
-      );
+      result = await _srql('${clauses.join(' ')}$fallbackSort limit:$clamped');
     }
 
     // If an exact type filter returned 0 rows, try a LIKE fallback using the
