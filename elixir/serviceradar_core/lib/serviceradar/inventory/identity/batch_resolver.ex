@@ -218,6 +218,9 @@ defmodule ServiceRadar.Inventory.Identity.BatchResolver do
       device_id = reissued_uid(ids, preloads.reissued) ->
         device_id
 
+      device_id = operator_deleted_agent_match(ids, preloads) ->
+        device_id
+
       Ids.serviceradar_uuid?(update.device_id) ->
         update.device_id
 
@@ -825,10 +828,15 @@ defmodule ServiceRadar.Inventory.Identity.BatchResolver do
       Device
       |> Ash.Query.for_read(:read, %{include_deleted: true})
       |> Ash.Query.filter(uid in ^candidate_ids)
-      |> Ash.Query.select([:uid, :agent_id, :deleted_at])
+      |> Ash.Query.select([:uid, :agent_id, :deleted_at, :deleted_reason])
       |> Page.stream!(query_opts)
       |> Map.new(fn d ->
-        {d.uid, %{agent_id: d.agent_id, deleted?: !is_nil(d.deleted_at)}}
+        {d.uid,
+         %{
+           agent_id: d.agent_id,
+           deleted?: !is_nil(d.deleted_at),
+           operator_deleted?: Device.operator_deleted?(d)
+         }}
       end)
     end
   rescue
@@ -973,6 +981,16 @@ defmodule ServiceRadar.Inventory.Identity.BatchResolver do
     e ->
       Logger.warning("BatchResolver: retained tombstone preload failed: #{inspect(e)}")
       reraise e, __STACKTRACE__
+  end
+
+  # `Resolver.operator_deleted_agent_holder/2` for a batch.
+  defp operator_deleted_agent_match(ids, %{identifiers: identifiers, trusted: trusted}) do
+    if not SourceAuthorityGuard.carries_source_id?(ids) do
+      :agent_id
+      |> Ids.get_identifier_values(ids)
+      |> Enum.map(&Map.get(identifiers, {:agent_id, &1, ids.partition}))
+      |> Enum.find(&match?(%{operator_deleted?: true}, Map.get(trusted, &1)))
+    end
   end
 
   defp trusted_agent_match?(trusted, agent_id, device_id) do

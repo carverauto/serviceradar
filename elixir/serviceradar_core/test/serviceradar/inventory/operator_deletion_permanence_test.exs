@@ -10,6 +10,8 @@ defmodule ServiceRadar.Inventory.OperatorDeletionPermanenceTest do
   alias ServiceRadar.Edge.AgentGatewaySync
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceCleanupWorker
+  alias ServiceRadar.Inventory.DeviceIdentifier
+  alias ServiceRadar.Inventory.IdentityReconciler
   alias ServiceRadar.Inventory.SyncIngestor
   alias ServiceRadar.Repo
   alias ServiceRadar.SweepJobs.SweepGroup
@@ -87,6 +89,61 @@ defmodule ServiceRadar.Inventory.OperatorDeletionPermanenceTest do
     end
   end
 
+  for state <- [:deleted, :purged] do
+    test "an agent on a #{state} device an integration created brings nothing back", ctx do
+      device = sync_device!(ctx)
+      agent_id = "agent-#{ctx.netbox_id}"
+      register_agent!(ctx, device.uid, agent_id)
+      delete!(ctx, device, "ui_delete", unquote(state))
+      before = row(device.uid)
+      uid = device.uid
+
+      # Only the agent id ties the check-in to the device.
+      ip = TestSupport.unique_device_ip()
+      hostname = "agent-" <> ctx.hostname
+
+      assert {:error, {:retained_tombstone, ^uid}} =
+               AgentGatewaySync.ensure_device_for_agent(agent_id, %{
+                 hostname: hostname,
+                 partition: "default",
+                 source_ip: ip,
+                 capabilities: []
+               })
+
+      assert row(uid) == before
+      assert live_uids(%{ip: ip, hostname: hostname}) == []
+    end
+  end
+
+  test "an agent whose MAC a live device holds reaches that device", ctx do
+    deleted = sync_device!(ctx)
+    agent_id = "agent-#{ctx.netbox_id}"
+    register_agent!(ctx, deleted.uid, agent_id)
+    delete!(ctx, deleted, "ui_delete", :deleted)
+
+    live = %{
+      ctx
+      | netbox_id: ctx.netbox_id <> "-live",
+        ip: TestSupport.unique_device_ip(),
+        hostname: "live-" <> ctx.hostname,
+        mac: mac(System.unique_integer([:positive, :monotonic]))
+    }
+
+    live_uid = sync_device!(live).uid
+
+    assert {:ok, ^live_uid} =
+             IdentityReconciler.resolve_device_id(
+               %{
+                 device_id: nil,
+                 ip: live.ip,
+                 mac: live.mac,
+                 partition: "default",
+                 metadata: %{"agent_id" => agent_id}
+               },
+               actor: ctx.actor
+             )
+  end
+
   test "a purge keeps what recognizes the device, and an operator can still restore it", ctx do
     device = sync_device!(ctx)
     delete!(ctx, device, "ui_delete", :purged)
@@ -124,6 +181,19 @@ defmodule ServiceRadar.Inventory.OperatorDeletionPermanenceTest do
     assert [uid] = live_uids(ctx)
     {:ok, device} = Device.get_by_uid(uid, false, actor: ctx.actor)
     device
+  end
+
+  defp register_agent!(ctx, uid, agent_id) do
+    DeviceIdentifier
+    |> Ash.Changeset.for_create(:upsert, %{
+      device_id: uid,
+      identifier_type: :agent_id,
+      identifier_value: agent_id,
+      partition: "default",
+      confidence: :strong,
+      source: "operator_deletion_permanence_test"
+    })
+    |> Ash.create!(actor: ctx.actor)
   end
 
   defp netbox_update(ctx) do

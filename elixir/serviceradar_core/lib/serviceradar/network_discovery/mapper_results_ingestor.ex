@@ -2692,11 +2692,9 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
              AND metadata->>'_seed_successor' = $4
              AND deleted_at IS NOT NULL
              AND identity_purged_at IS NOT NULL
-             AND deleted_reason IS DISTINCT FROM 'merged'
-             AND deleted_reason IS DISTINCT FROM 'source_retired'
-             AND deleted_reason IS DISTINCT FROM 'seed_released'
+             AND COALESCE(deleted_reason, '') <> ALL($5::text[])
            """,
-           [root.uid, adopted, root.identity_revision + 1, next]
+           [root.uid, adopted, root.identity_revision + 1, next, unsucceeded_reasons()]
          ) do
       {:ok, %{num_rows: 1}} -> :ok
       {:ok, %{num_rows: 0}} -> {:error, :successor_not_published}
@@ -2727,17 +2725,18 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
              AND metadata->>'_seed_successor' IS NOT DISTINCT FROM $4::text
              AND deleted_at IS NOT NULL
              AND identity_purged_at IS NOT NULL
-             AND deleted_reason IS DISTINCT FROM 'merged'
-             AND deleted_reason IS DISTINCT FROM 'source_retired'
-             AND deleted_reason IS DISTINCT FROM 'seed_released'
+             AND COALESCE(deleted_reason, '') <> ALL($5::text[])
            """,
-           [root.uid, next, root.identity_revision, head]
+           [root.uid, next, root.identity_revision, head, unsucceeded_reasons()]
          ) do
       {:ok, %{num_rows: 1}} -> :ok
       {:ok, %{num_rows: 0}} -> {:error, :identity_fence_stale}
       {:error, reason} -> {:error, reason}
     end
   end
+
+  # Deletions after which a polled address gets no successor record.
+  defp unsucceeded_reasons, do: ["merged" | Device.retained_reasons()]
 
   defp successor_tombstone_intact?(uid) do
     Repo.exists?(

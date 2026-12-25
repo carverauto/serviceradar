@@ -295,7 +295,8 @@ the MACs identify.
   operator restores it. No poll, sweep, integration sync or agent check-in
   revives it, and its source ids, MACs and address get no other record while no
   live device holds them. The deletion outlives the retention purge, which
-  removes the device's data but keeps its name, address and identifiers. A
+  removes the device's data but keeps its name, address and identifiers. An
+  agent whose id only the deleted device holds is refused at check-in. A
   source that reports a different id behind the same MAC gets a record of its
   own.
 - A poll never revives a device an operator deleted, one a merge

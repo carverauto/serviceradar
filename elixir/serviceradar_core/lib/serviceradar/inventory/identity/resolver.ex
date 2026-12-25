@@ -151,6 +151,49 @@ defmodule ServiceRadar.Inventory.Identity.Resolver do
   end
 
   defp resolve_fallback_device_id(update, ids, actor) do
+    case operator_deleted_agent_holder(ids, actor) do
+      {:ok, nil} -> resolve_unmatched_device_id(update, ids, actor)
+      {:ok, device_id} -> {:ok, device_id}
+      {:error, reason} -> {:error, {:identifier_lookup_failed, reason}}
+    end
+  end
+
+  # The operator-deleted device that holds the update's agent id. `trusted_match/4` trusts an
+  # agent id only on a live device, so this is asked once nothing live matched: the check-in
+  # then reaches the deleted device and is refused, instead of creating another record for it.
+  defp operator_deleted_agent_holder(ids, actor) do
+    if SourceAuthorityGuard.carries_source_id?(ids) do
+      {:ok, nil}
+    else
+      partition = Ids.ids_get_partition(ids)
+
+      :agent_id
+      |> Ids.get_identifier_values(ids)
+      |> Enum.reduce_while({:ok, nil}, fn agent_id, acc ->
+        case lookup_device_identifier(:agent_id, agent_id, partition, actor) do
+          {:ok, device_id} when is_binary(device_id) ->
+            if operator_deleted_id?(device_id, actor),
+              do: {:halt, {:ok, device_id}},
+              else: {:cont, acc}
+
+          {:ok, nil} ->
+            {:cont, acc}
+
+          {:error, _reason} = error ->
+            {:halt, error}
+        end
+      end)
+    end
+  end
+
+  defp operator_deleted_id?(device_id, actor) do
+    case Device.get_by_uid(device_id, true, actor: actor) do
+      {:ok, %Device{} = device} -> Device.operator_deleted?(device)
+      _ -> false
+    end
+  end
+
+  defp resolve_unmatched_device_id(update, ids, actor) do
     cond do
       Ids.serviceradar_uuid?(update.device_id) ->
         {:ok, follow_canonical_device_id(update.device_id, actor)}
