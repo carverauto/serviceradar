@@ -823,9 +823,10 @@ and `//rust/dgraph-topology:schema_lifecycle_test` in one concurrent invocation;
 target owns a different clone. Each database action first runs
 `build/ci/select_integration_actions.py`, which skips its work when no changed file affects it
 (a docs-, Go-, Rust- or Helm-only change usually skips both database actions). No CI check
-builds or tests the nested `mobile/` module. Any change to `MODULE.bazel`, `buildbuddy.yaml`,
-`build/`, a `BUILD`/`.bzl` file, a dependency lockfile, migrations or `rust/integration-db/`,
-a deleted file, or a failed query runs both database actions.
+builds or tests the native apps in the nested Bazel module `mobile/`. Any change to
+`MODULE.bazel`, `buildbuddy.yaml`, `build/`, a `BUILD`/`.bzl` file, a dependency lockfile,
+migrations or `rust/integration-db/`, a deleted file, or a failed query runs both database
+actions.
 The million-device `//rust/dgraph-topology:world_worker_test` runs in `WorldWorkerScale`:
 nightly on staging at 07:30 UTC, and on demand with `ExecuteWorkflow` and
 `action_names: ["WorldWorkerScale"]`. `LargeIngestionGate` runs on every staging push and

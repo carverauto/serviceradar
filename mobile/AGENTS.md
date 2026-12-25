@@ -21,7 +21,7 @@ controls follow each platform.
   or `android-only`. Give the real reason, such as a crash in one platform's API. A merge commit needs
   the line only when somebody resolved a conflict in that code or changed it while merging.
 
-No CI check builds or tests this folder. Run the checks in `parity/` by hand when you change it:
+No CI check builds or tests these two apps. Run the checks in `parity/` by hand when you change one:
 
 - `bazel test --config=remote //parity/... //ios/appmodel/... //android/appmodel/...` compares the
   list with both apps and plays the scenarios.
