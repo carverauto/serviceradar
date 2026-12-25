@@ -50,6 +50,7 @@ type RecordSpool struct {
 	active                 bool
 	lanes                  *spool.LaneSet
 	taxonomy               *fairsched.LaneTaxonomy
+	delivery               deliveryRequests
 	allocator              *spool.Allocator
 	legacyBytes            atomic.Uint64
 	late                   *lateStore
@@ -106,7 +107,7 @@ func OpenRecordSpool(root string, allocator *spool.Allocator, options ...spool.O
 		return nil, err
 	}
 	allocator.ChargeMeasured(rejectedDir, rejectedBytes)
-	store := &RecordSpool{root: root, lanes: lanes, taxonomy: taxonomy, allocator: allocator, legacyRetired: retired, legacyRetireErr: retireErr, recoveryInventoryBytes: recoveryBytes,
+	store := &RecordSpool{root: root, lanes: lanes, taxonomy: taxonomy, delivery: newDeliveryRequests(taxonomy.Lanes()), allocator: allocator, legacyRetired: retired, legacyRetireErr: retireErr, recoveryInventoryBytes: recoveryBytes,
 		late: late, rejections: &rejectionEvidence{dir: rejectedDir, allocator: allocator}}
 	store.legacyBytes.Store(retained)
 	store.recoveryReady.Store(recoveryBytes == 0 && !lanes.HasRecoveryDestinations())

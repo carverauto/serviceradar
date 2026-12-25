@@ -71,9 +71,11 @@ func (p *PushLoop) SetEdgeTelemetrySpool(sp *RecordSpool) {
 	}
 	if sp == nil {
 		p.edgeTelemetrySpool = nil
+		p.requestEdgeDelivery = nil
 		return
 	}
 	p.edgeTelemetrySpool = sp
+	p.requestEdgeDelivery = sp.RequestDelivery
 }
 
 // edgeTelemetryCapability is the current standing grant for the telemetry

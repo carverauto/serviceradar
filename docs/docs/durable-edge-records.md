@@ -152,6 +152,9 @@ time; a stalled data session cannot prevent recovery delivery. Sessions ask
 for 8 MiB of byte credits and 256 frame credits and send unresolved records in
 sequence order within their immutable generation.
 
+A worker looks for records every 30 seconds. An event from a plugin, such as a
+camera alarm, starts a session at once, and at most one a second.
+
 Signature and contract validation runs locally at the gateway. It checks the
 exact record digest, the record's structure, the signed
 production grant (and any source authorization or delivery grant), that the

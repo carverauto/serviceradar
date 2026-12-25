@@ -18,8 +18,12 @@ package agent
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/carverauto/serviceradar/go/pkg/edge/spool"
+	addonpb "github.com/carverauto/serviceradar/proto/agent/addon/v1"
 )
 
 var errPluginTelemetryUnavailable = errors.New("plugin telemetry spool or grant unavailable")
@@ -39,7 +43,27 @@ func (p *PushLoop) admitPluginTelemetry(signal PluginSignalTelemetry) error {
 	if filtered != 0 {
 		return errPluginTelemetryInvalidPayload
 	}
-	return p.appendTelemetryBuilt(built)
+	if err := p.appendTelemetryBuilt(built); err != nil {
+		return err
+	}
+	p.deliverPluginEvents(built)
+	return nil
+}
+
+// deliverPluginEvents requests delivery of the lanes that now hold events. A
+// plugin event reports something happening now, such as a camera alarm, so it
+// does not wait for the sender's next poll. Logs and metrics do.
+func (p *PushLoop) deliverPluginEvents(built *telemetryBuiltItem) {
+	if p.requestEdgeDelivery == nil || !slices.ContainsFunc(built.item.batch.GetRecords(), isOCSFEvent) {
+		return
+	}
+	for _, record := range built.records {
+		p.requestEdgeDelivery(spool.LaneKey{RouteProfile: record.GetRouteProfile(), TrafficClass: record.GetTrafficClass()})
+	}
+}
+
+func isOCSFEvent(record *addonpb.TelemetryRecord) bool {
+	return record.GetPayloadKind() == addonpb.TelemetryPayloadKind_TELEMETRY_PAYLOAD_KIND_OCSF_EVENT
 }
 
 // pluginTelemetryProducerID is the host-stamped telemetry producer id of a

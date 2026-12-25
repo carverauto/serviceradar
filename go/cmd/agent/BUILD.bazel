@@ -4,6 +4,7 @@ load("@serviceradar_version//:defs.bzl", "FULL_VERSION")
 go_library(
     name = "agent_lib",
     srcs = [
+        "edge_record_poll.go",
         "edge_record_sender.go",
         "edge_recovery.go",
         "healthcheck.go",
@@ -54,6 +55,7 @@ go_test(
         "edge_delivery_grant_live_test.go",
         "edge_legacy_flat_live_test.go",
         "edge_producer_grant_live_test.go",
+        "edge_record_poll_test.go",
         "edge_record_sender_test.go",
         "edge_spool_default_on_live_test.go",
         "edge_spool_metrics_live_test.go",

@@ -34,6 +34,7 @@ import (
 	"github.com/carverauto/serviceradar/go/pkg/agent/remoteaccess"
 	agentgateway "github.com/carverauto/serviceradar/go/pkg/agentgateway"
 	"github.com/carverauto/serviceradar/go/pkg/edge/edgerecord"
+	"github.com/carverauto/serviceradar/go/pkg/edge/spool"
 	"github.com/carverauto/serviceradar/go/pkg/endpointinventory"
 	srgrpc "github.com/carverauto/serviceradar/go/pkg/grpc"
 	"github.com/carverauto/serviceradar/go/pkg/logger"
@@ -158,6 +159,9 @@ type PushLoop struct {
 	// edgeTelemetrySpool is the same bounded lane owner, connected for plugin and
 	// add-on telemetry; nil when the spool did not open.
 	edgeTelemetrySpool edgeMetricsAppender
+	// requestEdgeDelivery asks the shared spool to deliver a lane before its next
+	// poll; nil when the spool did not open.
+	requestEdgeDelivery func(spool.LaneKey)
 	// Each telemetry producer's bounded retry queue, oldest first.
 	addonTelemetryEdge telemetryEdgeQueue
 	// edgePluginResultSpool is the same bounded lane owner, connected for Wasm
