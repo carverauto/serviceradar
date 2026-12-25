@@ -21,6 +21,17 @@ defmodule ServiceRadar.Inventory.DiscoveryIngestor do
   guardrail. `addon.proto` already states that `TelemetrySource.metadata` is
   untrusted; this is the same rule applied to the payload.
 
+  ## Whose device it is
+
+  Most schemas describe a host the collector saw, and the payload's address or
+  MAC names it. A schema registered with `subject: :agent_host` describes the
+  machine the reporting agent runs on, so the attested `agent_id` names it. The
+  address in such a payload is only where the agent collected from: on a
+  multi-homed host it can be an address the device record does not hold, or one
+  another device holds. It is removed here, so it can neither pick the device nor
+  become an alias of it. Without an attested `agent_id` such a payload has no
+  subject, and is dropped with the `:unattested_agent_subject` outcome.
+
   ## An unregistered schema is a loud drop
 
   Not `:ok`. A schema with no registry entry has no identity policy attached, so
@@ -33,6 +44,7 @@ defmodule ServiceRadar.Inventory.DiscoveryIngestor do
   alias Serviceradar.Agent.Discovery.V1.DiscoveryEnvelope
   alias ServiceRadar.Inventory.Discovery.Buffer
   alias ServiceRadar.Inventory.DiscoverySchemaRegistry
+  alias ServiceRadar.Inventory.Sync.Normalize
   alias ServiceRadar.Inventory.SyncIngestorQueue
 
   require Logger
@@ -56,7 +68,8 @@ defmodule ServiceRadar.Inventory.DiscoveryIngestor do
   @spec ingest(binary(), attested()) :: :ok
   def ingest(payload, attested) when is_binary(payload) do
     with {:ok, envelope} <- decode_envelope(payload),
-         {:ok, entry} <- lookup_schema(envelope, attested) do
+         {:ok, entry} <- lookup_schema(envelope, attested),
+         :ok <- require_subject(entry, envelope, attested) do
       route(envelope, entry, attested)
     else
       {:error, reason} ->
@@ -95,6 +108,23 @@ defmodule ServiceRadar.Inventory.DiscoveryIngestor do
         {:error, :unregistered_schema}
     end
   end
+
+  defp require_subject(%{subject: :agent_host}, envelope, attested) do
+    if String.trim(attested[:agent_id] || "") == "" do
+      Logger.warning(
+        "DiscoveryIngestor: dropped a payload about the agent's own host with no attested agent",
+        schema: envelope.schema,
+        producer_id: attested[:producer_id],
+        partition_id: attested[:partition_id]
+      )
+
+      {:error, :unattested_agent_subject}
+    else
+      :ok
+    end
+  end
+
+  defp require_subject(_entry, _envelope, _attested), do: :ok
 
   defp route(envelope, entry, attested) do
     case Buffer.offer(envelope, producer_scope(attested)) do
@@ -206,8 +236,10 @@ defmodule ServiceRadar.Inventory.DiscoveryIngestor do
     end
   end
 
-  # THE identity boundary. Nothing here reads the payload.
+  # THE identity boundary. Nothing here takes identity from the payload.
   defp stamp(observation, entry, attested) do
+    observation = scope_to_subject(observation, entry)
+
     metadata =
       observation
       |> Map.get("metadata", %{})
@@ -225,6 +257,11 @@ defmodule ServiceRadar.Inventory.DiscoveryIngestor do
     |> maybe_put("gateway_id", attested[:gateway_id])
     |> Map.put("timestamp", DateTime.to_iso8601(DateTime.utc_now()))
   end
+
+  defp scope_to_subject(observation, %{subject: :agent_host}),
+    do: Normalize.drop_address_claims(observation)
+
+  defp scope_to_subject(observation, _entry), do: observation
 
   defp maybe_put(map, _key, nil), do: map
   defp maybe_put(map, _key, ""), do: map

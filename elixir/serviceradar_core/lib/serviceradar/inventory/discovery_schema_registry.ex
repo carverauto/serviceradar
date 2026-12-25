@@ -22,6 +22,15 @@ defmodule ServiceRadar.Inventory.DiscoverySchemaRegistry do
   `discovery_schema_registry_test.exs` is what makes it visible at BUILD time,
   and it is the reason this module lands before any producer exists.
 
+  ## Who the payload is about
+
+  `subject` says which device an observation describes. `:observed_host` is a
+  host the collector saw, named by the address or MAC in the payload.
+  `:agent_host` is the machine the reporting agent runs on, named by the agent's
+  attested id; `DiscoveryIngestor` removes the payload's address from it. It must
+  agree with `SourcePolicy.agent_host_statement?/1`, which is what admits the
+  agent's id as an identifier, and the consistency test holds the two together.
+
   ## Both recognition channels
 
   `SourcePolicy` recognises a source through `source` **or**
@@ -36,10 +45,13 @@ defmodule ServiceRadar.Inventory.DiscoverySchemaRegistry do
 
   @type policy_class :: :passive_census | :enrichment_only | :standard
 
+  @type subject :: :observed_host | :agent_host
+
   @type entry :: %{
           source: String.t(),
           identity_source: String.t() | nil,
           policy_class: policy_class(),
+          subject: subject(),
           decoder: module()
         }
 
@@ -54,8 +66,9 @@ defmodule ServiceRadar.Inventory.DiscoverySchemaRegistry do
   # `identity_source` is what distinguishes the three.
   #
   # All three are `:enrichment_only`. Fingerprint and DPI describe whatever is at
-  # an address and never establish that anything is there; the process listing
-  # describes the agent host, which always already has a device. See
+  # an address and never establish that anything is there. The process listing
+  # describes the agent's own host, and only adds to the device that agent is
+  # already linked to; with no such device it is dropped. See
   # `SourcePolicy.enrichment_only_source?/1` for the over-merge that
   # classification fixed.
   @schemas %{
@@ -63,30 +76,35 @@ defmodule ServiceRadar.Inventory.DiscoverySchemaRegistry do
       source: "netprobe-census",
       identity_source: "netprobe_census",
       policy_class: :passive_census,
+      subject: :observed_host,
       decoder: Decoders.Census
     },
     "serviceradar.netprobe.mdns.v1" => %{
       source: "netprobe-mdns",
       identity_source: "netprobe_mdns",
       policy_class: :enrichment_only,
+      subject: :observed_host,
       decoder: Decoders.Mdns
     },
     "serviceradar.netprobe.fingerprint.v1" => %{
       source: "passive-netprobe",
       identity_source: "netprobe_fingerprint",
       policy_class: :enrichment_only,
+      subject: :observed_host,
       decoder: Decoders.Fingerprint
     },
     "serviceradar.netprobe.dpi.v1" => %{
       source: "passive-netprobe",
       identity_source: "netprobe_dpi",
       policy_class: :enrichment_only,
+      subject: :observed_host,
       decoder: Decoders.Dpi
     },
     "serviceradar.netprobe.process.v1" => %{
       source: "passive-netprobe",
       identity_source: "netprobe_process",
       policy_class: :enrichment_only,
+      subject: :agent_host,
       decoder: Decoders.Process
     }
   }

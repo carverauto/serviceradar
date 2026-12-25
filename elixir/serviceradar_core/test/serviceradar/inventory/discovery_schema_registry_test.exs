@@ -67,16 +67,37 @@ defmodule ServiceRadar.Inventory.DiscoverySchemaRegistryTest do
       end
     end
 
-    test "the collector's agent_id can never become a device identifier" do
-      # Every discovery source is an OBSERVER: it reports on other hosts it
-      # overheard, never on itself. If its agent_id registered as an identifier,
-      # every device it described would carry the same one and collapse onto a
-      # single device.
+    test "the collector's agent_id can never become a device identifier through the source alone" do
+      # No netprobe source string says the payload is about the agent's own host.
+      # If the collector's agent_id registered as an identifier of a host it
+      # overheard, every device it described would carry the same one and collapse
+      # onto a single device.
       for {schema, entry} <- Registry.all() do
         assert SourcePolicy.observer_agent_source?(update_via_source(entry.source)),
                "#{schema}: source #{inspect(entry.source)} is not treated as an observer, " <>
                  "so its agent_id would identify the devices it reports"
       end
+    end
+
+    test "the agent's id identifies the subject of exactly the :agent_host schemas" do
+      # The two halves live apart: `subject` makes DiscoveryIngestor remove the
+      # address, SourcePolicy admits the agent_id. An :agent_host entry SourcePolicy
+      # does not know has nothing left to name its device and drops every payload;
+      # the reverse collapses observed hosts onto the collector.
+      for {schema, entry} <- Registry.all() do
+        stamped = %{
+          source: entry.source,
+          metadata: %{"identity_source" => entry.identity_source}
+        }
+
+        assert entry.subject in [:observed_host, :agent_host], "#{schema}: unknown subject"
+
+        assert SourcePolicy.include_agent_identifier?(stamped, %{agent_id: "agent-synthetic"}) ==
+                 (entry.subject == :agent_host),
+               "#{schema}: subject #{inspect(entry.subject)} disagrees with SourcePolicy"
+      end
+
+      assert {:ok, %{subject: :agent_host}} = Registry.fetch("serviceradar.netprobe.process.v1")
     end
   end
 

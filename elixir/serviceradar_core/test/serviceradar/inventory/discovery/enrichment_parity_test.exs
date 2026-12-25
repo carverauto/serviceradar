@@ -378,18 +378,22 @@ defmodule ServiceRadar.Inventory.Discovery.EnrichmentParityTest do
       assert_parity("process_snapshot", observation)
     end
 
-    test "no subject address is a drop, not a guess" do
-      # The subject travels IN the payload. It used to be a second argument, which
-      # DiscoveryIngestor never passes -- so every snapshot was skipped. This
-      # asserts the drop happens only when the payload genuinely carries no
-      # subject, not because of how the decoder is called.
+    test "a snapshot with no address is decoded without one" do
+      # The attested agent names the host, so a missing collector address loses
+      # nothing. It must not leave blank address claims behind either.
       payload =
         ProcessSnapshotBatch.encode(%ProcessSnapshotBatch{
           snapshot: %ProcessSnapshot{fingerprint: "f", observed_at_unix_nano: @observed_at}
         })
 
-      assert {:ok, [], stats} = Decoders.Process.decode(payload)
-      assert stats.skipped_no_subject == 1
+      assert {:ok, [observation], %{observations: 1}} = Decoders.Process.decode(payload)
+      assert observation["metadata"]["local_processes.fingerprint"] == "f"
+      assert Map.keys(observation) == ["metadata"]
+
+      assert Enum.all?(
+               Map.keys(observation["metadata"]),
+               &String.starts_with?(&1, "local_processes.")
+             )
     end
 
     test "the decoder the ingestor actually calls is decode/1" do

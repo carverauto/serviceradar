@@ -8,35 +8,23 @@ defmodule ServiceRadar.Inventory.Discovery.Decoders.Process do
 
   This payload is different in kind from the fingerprint and DPI ones beside it.
   Those describe some OTHER host the collector observed; this describes the
-  collector's own listening sockets. The subject is the agent host itself, which
-  is why the Go translator keyed it on `TranslationOptions.CollectorIP` rather
-  than on anything in the snapshot.
-
-  It is still registered `:enrichment_only`, and refusing closes the door on a
-  process snapshot arriving with an unexpected address and creating a device from
-  it.
-
-  The original justification here claimed the agent host "always already has a
-  device -- sysmon and the agent's own self-report create it". The second half was
-  not true when written: there is no agent self-report source, and measured on the
-  demo cluster only 15 devices out of 50,212 carry an `agent_id` identifier at all.
-  A device for the agent host is minted by OBSERVER sources (mapper, sweep,
-  census), which is a weaker guarantee than the comment implied. See
-  `openspec/changes/add-agent-self-report-device-identity`; when that ships the
-  original claim becomes true and this note can go.
+  listening sockets of the agent's own host.
 
   Emits OBSERVATIONS ONLY; identity is stamped by `DiscoveryIngestor`.
 
-  ## The address
+  ## The address does not name the device
 
-  `ProcessSnapshotBatch.subject_ip` carries it, IN the payload. It has to travel
-  there rather than out of band, because `DiscoveryIngestor.decode_and_enqueue/4`
-  hands a decoder payload bytes and nothing else -- an earlier version of this
-  module took the subject as a second argument and was therefore never called
-  with one, so it skipped every snapshot it was given.
+  `ProcessSnapshotBatch.subject_ip` is the address the agent collected from. The
+  observation carries it, as the Go translator's did, but the schema is registered
+  with `subject: :agent_host`: `DiscoveryIngestor` removes the address and the
+  attested `agent_id` picks the device. A host with several addresses can report
+  one that its device record does not hold, so a listing matched by address was
+  dropped there, or would have been written to whichever device did hold it.
 
-  Empty is a drop rather than a guess: attaching a host's process listing to the
-  wrong device is worse than not attaching it.
+  A snapshot with no address is therefore still decoded.
+
+  The schema is also `:enrichment_only`: a listing never creates a device, so an
+  agent that is linked to none has its listing dropped.
   """
 
   alias Serviceradar.Agent.Netprobe.V1.ProcessSnapshot
@@ -70,26 +58,35 @@ defmodule ServiceRadar.Inventory.Discovery.Decoders.Process do
     error -> {:error, {:decode_failed, Exception.message(error)}}
   end
 
-  defp translate(_snapshot, ""),
-    do: {:ok, [], %{snapshots: 1, observations: 0, skipped_no_subject: 1}}
-
   defp translate(%ProcessSnapshot{} = snapshot, ip) do
-    {:ok, [%{"ip" => ip, "metadata" => metadata(snapshot, ip)}], %{snapshots: 1, observations: 1}}
+    observation = put_address(%{"metadata" => metadata(snapshot)}, ip, observed_text(snapshot))
+    {:ok, [observation], %{snapshots: 1, observations: 1}}
   end
 
-  defp metadata(%ProcessSnapshot{} = snapshot, ip) do
-    observed_at = snapshot.observed_at_unix_nano || 0
-    observed_text = Timestamps.rfc3339_nano(observed_at)
+  defp put_address(observation, "", _observed_text), do: observation
 
-    %{
-      "#{@base}.schema" => "summary_v1",
-      "#{@base}.fingerprint" => trim(snapshot.fingerprint),
-      "#{@base}.observed_at" => observed_text,
-      "#{@base}.observed_at_unix_nano" => Integer.to_string(observed_at),
-      "_alias_last_seen_ip" => ip
-    }
-    |> Map.merge(summary(snapshot.entries || []))
-    |> put_observed_at(ip, observed_text)
+  defp put_address(observation, ip, observed_text) do
+    observation
+    |> Map.put("ip", ip)
+    |> Map.update!("metadata", fn metadata ->
+      metadata
+      |> Map.put("_alias_last_seen_ip", ip)
+      |> put_observed_at(ip, observed_text)
+    end)
+  end
+
+  defp observed_text(snapshot), do: Timestamps.rfc3339_nano(snapshot.observed_at_unix_nano || 0)
+
+  defp metadata(%ProcessSnapshot{} = snapshot) do
+    Map.merge(
+      %{
+        "#{@base}.schema" => "summary_v1",
+        "#{@base}.fingerprint" => trim(snapshot.fingerprint),
+        "#{@base}.observed_at" => observed_text(snapshot),
+        "#{@base}.observed_at_unix_nano" => Integer.to_string(snapshot.observed_at_unix_nano || 0)
+      },
+      summary(snapshot.entries || [])
+    )
   end
 
   defp put_observed_at(metadata, ip, ""), do: Map.put(metadata, "ip_alias:" <> ip, "")

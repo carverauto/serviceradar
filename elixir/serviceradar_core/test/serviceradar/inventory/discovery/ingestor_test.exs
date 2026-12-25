@@ -13,6 +13,8 @@ defmodule ServiceRadar.Inventory.DiscoveryIngestorTest do
   alias Serviceradar.Agent.Discovery.V1.DiscoveryEnvelope
   alias Serviceradar.Agent.Netprobe.V1.DeviceCensusObservation
   alias Serviceradar.Agent.Netprobe.V1.DeviceCensusSnapshot
+  alias Serviceradar.Agent.Netprobe.V1.ProcessSnapshot
+  alias Serviceradar.Agent.Netprobe.V1.ProcessSnapshotBatch
   alias ServiceRadar.Ingestion.WorkerBudget
   alias ServiceRadar.Inventory.Discovery.Buffer
   alias ServiceRadar.Inventory.DiscoveryIngestor
@@ -188,6 +190,49 @@ defmodule ServiceRadar.Inventory.DiscoveryIngestorTest do
       assert [update] = enqueued!()
       assert update["agent_id"] == "attested-agent"
       assert update["metadata"]["agent_id"] == "attested-agent"
+    end
+  end
+
+  describe "a payload about the agent's own host" do
+    test "is dropped with its own outcome when no agent is attested" do
+      # The agent is the only thing that names the subject. The address in the
+      # payload must not stand in for it.
+      test_pid = self()
+      handler_id = {__MODULE__, make_ref()}
+
+      :telemetry.attach(
+        handler_id,
+        [:serviceradar, :inventory, :discovery, :ingest],
+        fn _event, _measurements, metadata, _config ->
+          send(test_pid, {:outcome, metadata.outcome})
+        end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(handler_id) end)
+
+      listing =
+        envelope(
+          schema: "serviceradar.netprobe.process.v1",
+          payload:
+            ProcessSnapshotBatch.encode(%ProcessSnapshotBatch{
+              subject_ip: "192.0.2.10",
+              snapshot: %ProcessSnapshot{fingerprint: "synthetic"}
+            })
+        )
+
+      for agent_id <- [nil, "", " "] do
+        log =
+          capture_log(fn ->
+            assert :ok = DiscoveryIngestor.ingest(listing, %{attested() | agent_id: agent_id})
+          end)
+
+        assert log =~ "no attested agent"
+        # Emitted in this process, by the rejection itself: an accepted payload
+        # reports :enqueued here instead.
+        assert_received {:outcome, :unattested_agent_subject}
+        refute_received {:outcome, _}
+      end
     end
   end
 

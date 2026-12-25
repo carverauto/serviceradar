@@ -790,6 +790,33 @@ defmodule ServiceRadar.Inventory.Identity.BatchResolver do
     end
   end
 
+  @doc """
+  `identifiers` without the `agent_id` entries `resolve_batch/3` refuses to follow
+  for these updates: the device is deleted, or bound to a different agent.
+
+  For a caller that must know whether an update names a device BEFORE it is
+  resolved. `resolve_batch/3` answers a refused match by minting a uid, so an
+  identifier row alone does not mean the update will land on its device.
+  """
+  @spec trusted_identifiers([{map(), Ids.strong_identifiers()}], identifiers, term()) ::
+          identifiers
+        when identifiers: %{lookup_key() => String.t()}
+  def trusted_identifiers(updates_with_ids, identifiers, actor) do
+    trusted = preload_agent_trust(updates_with_ids, %{identifiers: identifiers}, actor)
+
+    if trusted == %{} do
+      identifiers
+    else
+      Map.filter(identifiers, fn
+        {{:agent_id, agent_id, _partition}, device_id} ->
+          trusted_agent_match?(trusted, agent_id, device_id)
+
+        _other ->
+          true
+      end)
+    end
+  end
+
   # Bulk-load device rows referenced by agent_id identifier matches so the
   # trusted-match check (device must be live and not bound to a different
   # agent) does not issue one query per update.
