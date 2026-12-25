@@ -54,7 +54,7 @@ defmodule ServiceRadar.EventWriter.PipelineAckTest do
                send(parent, :acked)
                :ok
 
-             {:nack, _delay_ms} ->
+             :nack ->
                send(parent, :nacked)
                :ok
            end
@@ -1024,7 +1024,7 @@ defmodule ServiceRadar.EventWriter.PipelineAckTest do
         do: %{"Status" => "Fail", "Message" => "too many filtered rows"},
         else: %{
           "Status" => "Success",
-          "NumberLoadedRows" => length(String.split(rows, "span_id")) - 1,
+          "NumberLoadedRows" => length(String.split(rows, ~s("span_id"))) - 1,
           "NumberFilteredRows" => 0
         }
     end

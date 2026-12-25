@@ -9,6 +9,11 @@ defmodule ServiceRadar.EventWriter.RetryLimit do
 
   alias ServiceRadar.EventWriter.FailureLog
 
+  @doc "Whether the message's stream has a limit."
+  @spec limited?(map()) :: boolean()
+  def limited?(%{metadata: %{max_deliver: limit}}) when is_integer(limit) and limit > 0, do: true
+  def limited?(_message), do: false
+
   @doc "Whether one more failure of `message` reaches its limit."
   @spec last_attempt?(map()) :: boolean()
   def last_attempt?(message) do
@@ -34,10 +39,8 @@ defmodule ServiceRadar.EventWriter.RetryLimit do
     :ok
   end
 
-  defp reached?(%{metadata: %{max_deliver: limit}}, failures)
-       when is_integer(limit) and limit > 0, do: failures >= limit
-
-  defp reached?(_message, _failures), do: false
+  defp reached?(message, failures),
+    do: limited?(message) and failures >= message.metadata.max_deliver
 
   defp key(%{metadata: %{jetstream_ack: %{stream: stream, stream_sequence: sequence}}}),
     do: {:ok, {stream, sequence}}

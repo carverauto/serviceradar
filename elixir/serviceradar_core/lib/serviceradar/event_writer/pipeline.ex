@@ -201,7 +201,8 @@ defmodule ServiceRadar.EventWriter.Pipeline do
     # message is decided here. A transient failure (TransientMessageError) is retried
     # with backoff for as long as the stream holds the message. Any other failure is
     # retried with backoff until the message has failed `max_deliver` times, then
-    # terminated with a dead-letter signal. A message its processor marked terminal
+    # terminated with a dead-letter signal (RetryLimit); a stream without that limit
+    # is retried at once. A message its processor marked terminal
     # (TerminalMessageError) is terminated on the delivery that failed. An edge record
     # is instead copied to its dead-letter stream at its threshold, and acknowledged
     # only once the copy is stored (EdgeRecordDeadLetter).
@@ -573,6 +574,11 @@ defmodule ServiceRadar.EventWriter.Pipeline do
 
       edge_record_message?(message) or transient_failure?(message) ->
         ack_message(message, {:nack, backoff_ms(message)})
+
+      # Exposure delivery: a message can fail only because one before it is not finished yet,
+      # so it is retried at once and for as long as it takes.
+      not RetryLimit.limited?(message) ->
+        ack_message(message, :nack)
 
       RetryLimit.reached_by_failure?(message) ->
         give_up(message)
