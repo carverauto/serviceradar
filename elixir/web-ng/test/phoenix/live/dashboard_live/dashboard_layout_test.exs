@@ -3,10 +3,15 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.DashboardLayoutTest do
 
   import Phoenix.LiveViewTest
 
+  alias Phoenix.LiveView.Lifecycle
+  alias Phoenix.LiveView.Socket
   alias ServiceRadarWebNGWeb.DashboardLive.Data
+  alias ServiceRadarWebNGWeb.DashboardLive.Index.Common
   alias ServiceRadarWebNGWeb.DashboardLive.Index.MapPanel
   alias ServiceRadarWebNGWeb.DashboardLive.Index.ObservabilityPanel
   alias ServiceRadarWebNGWeb.DashboardLive.Index.VirtualizationPanel
+  alias ServiceRadarWebNGWeb.LogLive.Index, as: LogLiveIndex
+  alias ServiceRadarWebNGWeb.Router
 
   @moduletag :db_free
 
@@ -90,6 +95,76 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.DashboardLayoutTest do
     assert ready.value == "42"
     assert derived.module_states.inventory == :active
     assert derived.module_states.netflow == :loading
+  end
+
+  test "Network Health KPI card links to /observability/netflows while Service Health links to /services" do
+    sources =
+      Map.merge(Data.empty(), %{
+        device_summary: %{total: 42, available: 40, unavailable: 2, unknown: 0},
+        services_summary: %{
+          total: 12,
+          available: 12,
+          unavailable: 0,
+          availability_pct: 100.0,
+          last_updated: nil,
+          check_count: 12
+        },
+        flow_summary: %{bytes_total: 1_048_576, packets_total: 4_096, flow_count: 128, bps: 125_000.0, pps: 64.0},
+        kpi_loading: %{assets: false, threat: false, network_health: false, alerts: false, events: false},
+        loaded: %{inventory: true, health: true, netflow: true, security_events: true, siem: true}
+      })
+
+    dashboard = Map.merge(sources, Data.derive(sources))
+    visible_cards = Common.visible_kpi_cards(dashboard.kpi_cards, dashboard.camera_summary, dashboard.survey_summary)
+
+    kpi_html =
+      Enum.map_join(visible_cards, "\n", fn card ->
+        render_component(&Common.kpi_card/1, card: card)
+      end)
+
+    kpi_doc = LazyHTML.from_fragment(kpi_html)
+
+    network_health_links =
+      LazyHTML.query(
+        kpi_doc,
+        "a.sr-ops-kpi-card[href='/observability/netflows'][aria-label='Open NetFlow analytics']"
+      )
+
+    assert length(Enum.to_list(network_health_links)) == 1
+    assert LazyHTML.text(network_health_links) =~ "Network Health"
+    assert Enum.empty?(LazyHTML.query(kpi_doc, "a.sr-ops-kpi-card[href='/services']"))
+    assert Enum.empty?(LazyHTML.query(kpi_doc, "a.sr-ops-kpi-card[aria-label='Open service health']"))
+
+    obs_html = render_component(&ObservabilityPanel.render/1, dashboard: dashboard)
+    obs_doc = LazyHTML.from_fragment(obs_html)
+
+    service_health_links =
+      LazyHTML.query(
+        obs_doc,
+        "a.sr-ops-metric-card[href='/services'][aria-label='Open service health metrics']"
+      )
+
+    assert length(Enum.to_list(service_health_links)) == 1
+    assert LazyHTML.text(service_health_links) =~ "Service Health"
+
+    # Independent route & handler verification: the destination href resolves to LogLive.Index :netflows.
+    route_info = Phoenix.Router.route_info(Router, "GET", "/observability/netflows", "localhost")
+    assert %{phoenix_live_view: {LogLiveIndex, :netflows, _, _}} = route_info
+
+    socket = %Socket{
+      endpoint: ServiceRadarWebNGWeb.Endpoint,
+      router: Router,
+      view: LogLiveIndex,
+      assigns: %{__changed__: %{}, flash: %{}, live_action: :netflows, current_scope: nil},
+      private: %{lifecycle: %Lifecycle{}, live_temp: %{}}
+    }
+
+    {:ok, mounted} = LogLiveIndex.mount(%{}, %{}, socket)
+    {:noreply, resolved} = LogLiveIndex.handle_params(%{}, "http://localhost/observability/netflows", mounted)
+
+    assert resolved.assigns.active_tab == "netflows"
+    assert resolved.assigns.srql.entity == "flows"
+    assert resolved.assigns.srql.page_path == "/observability/netflows"
   end
 
   test "keeps virtualization on the three-card row when inventory is empty" do

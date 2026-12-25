@@ -50,7 +50,13 @@ defmodule ServiceRadarWebNGWeb.DashboardLiveTest do
 
     assert has_element?(view, "a.sr-ops-kpi-card[href='/devices']", "Total Assets")
     assert has_element?(view, "a.sr-ops-kpi-card[href='/observability/events']", "Threat Level")
-    assert has_element?(view, "a.sr-ops-kpi-card[href='/observability/netflows']", "Network Health")
+
+    assert has_element?(
+             view,
+             "a.sr-ops-kpi-card[href='/observability/netflows'][aria-label='Open NetFlow analytics']",
+             "Network Health"
+           )
+
     assert has_element?(view, "a.sr-ops-kpi-card[href='/observability/alerts']", "Active Alerts")
     assert has_element?(view, "a.sr-ops-small-stat[href^='/observability/netflows?']", "Window")
     assert has_element?(view, "a.sr-ops-small-stat[href^='/observability/netflows?']", "Conversations")
