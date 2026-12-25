@@ -184,7 +184,10 @@ mod linux_tests {
             FLOW_TABLE_ENTRIES_PER_INTERFACE, MAX_FLOW_TO_PID_MAX_ENTRIES,
             MAX_SOCKET_TO_PID_MAX_ENTRIES,
         },
-        ebpf_loader::{FLOW_TABLE_MAP, FLOW_TO_PID_MAP, NetprobeMapMaxEntries, SOCKET_TO_PID_MAP},
+        ebpf_loader::{
+            FLOW_TABLE_MAP, FLOW_TO_PID_MAP, NetprobeMapMaxEntries, SOCKET_TO_PID_MAP,
+            load_netprobe_ebpf,
+        },
     };
 
     const SHT_SYMTAB: u32 = 2;
@@ -415,8 +418,9 @@ mod linux_tests {
         );
     }
 
-    fn run_netprobe_until_ipc_ready(
+    fn run_netprobe_with_config_until_ipc_ready(
         bin: &Path,
+        config_json: &str,
         extra_args: &[&str],
         extra_envs: &[(&str, &str)],
     ) -> String {
@@ -432,11 +436,7 @@ mod linux_tests {
         );
 
         let config_path = dir.path().join("config.json");
-        fs::write(
-            &config_path,
-            r#"{"enabled":false,"capture_interfaces":[],"flow_to_pid_max_entries":90000,"socket_to_pid_max_entries":90000}"#,
-        )
-        .expect("write netprobe test config");
+        fs::write(&config_path, config_json).expect("write netprobe test config");
 
         let log_path = dir.path().join("netprobe.log");
         let stdout_file = File::create(&log_path).expect("create netprobe log");
@@ -512,6 +512,55 @@ mod linux_tests {
             "netprobe failed on SIGTERM shutdown with {status} (args={extra_args:?}, envs={extra_envs:?}):\n{logs}"
         );
         logs
+    }
+
+    fn run_netprobe_until_ipc_ready(
+        bin: &Path,
+        extra_args: &[&str],
+        extra_envs: &[(&str, &str)],
+    ) -> String {
+        run_netprobe_with_config_until_ipc_ready(
+            bin,
+            r#"{"enabled":false,"capture_interfaces":[],"flow_to_pid_max_entries":90000,"socket_to_pid_max_entries":90000}"#,
+            extra_args,
+            extra_envs,
+        )
+    }
+
+    /// Builds a minimal valid little-endian ELF64 BPF relocatable object with zero maps.
+    fn minimal_empty_bpf_elf() -> Vec<u8> {
+        let shstrtab = b"\0.shstrtab\0";
+        let shstrtab_offset: u64 = 64;
+        let shoff: u64 = 80; // 8-byte aligned after 64-byte header + 11-byte .shstrtab
+        let mut elf = vec![0u8; (shoff as usize) + 2 * 64];
+
+        // ELF64 header
+        elf[0..4].copy_from_slice(b"\x7fELF");
+        elf[4] = 2; // ELFCLASS64
+        elf[5] = 1; // ELFDATA2LSB
+        elf[6] = 1; // EV_CURRENT
+        elf[0x10..0x12].copy_from_slice(&1u16.to_le_bytes()); // ET_REL
+        elf[0x12..0x14].copy_from_slice(&247u16.to_le_bytes()); // EM_BPF
+        elf[0x14..0x18].copy_from_slice(&1u32.to_le_bytes()); // EV_CURRENT
+        elf[0x28..0x30].copy_from_slice(&shoff.to_le_bytes()); // e_shoff
+        elf[0x34..0x36].copy_from_slice(&64u16.to_le_bytes()); // e_ehsize
+        elf[0x3a..0x3c].copy_from_slice(&64u16.to_le_bytes()); // e_shentsize
+        elf[0x3c..0x3e].copy_from_slice(&2u16.to_le_bytes()); // e_shnum
+        elf[0x3e..0x40].copy_from_slice(&1u16.to_le_bytes()); // e_shstrndx
+
+        // .shstrtab section contents
+        elf[shstrtab_offset as usize..shstrtab_offset as usize + shstrtab.len()]
+            .copy_from_slice(shstrtab);
+
+        // Section header 1 (.shstrtab); section header 0 remains all zeros (SHT_NULL)
+        let sh1 = (shoff as usize) + 64;
+        elf[sh1..sh1 + 4].copy_from_slice(&1u32.to_le_bytes()); // sh_name
+        elf[sh1 + 4..sh1 + 8].copy_from_slice(&SHT_STRTAB.to_le_bytes()); // sh_type
+        elf[sh1 + 24..sh1 + 32].copy_from_slice(&shstrtab_offset.to_le_bytes()); // sh_offset
+        elf[sh1 + 32..sh1 + 40].copy_from_slice(&(shstrtab.len() as u64).to_le_bytes()); // sh_size
+        elf[sh1 + 48..sh1 + 56].copy_from_slice(&1u64.to_le_bytes()); // sh_addralign
+
+        elf
     }
 
     #[test]
@@ -637,5 +686,167 @@ mod linux_tests {
                 "{env_name} rejection must cite the invalid value:\n{stderr}"
             );
         }
+    }
+
+    #[test]
+    #[ignore = "needs the built netprobe binary; run //rust/netprobe:ebpf_map_sizing_test"]
+    fn shipped_binary_honors_json_config_version_and_help_contract() {
+        let bin = resolve_bazel_path("NETPROBE_BINARY");
+
+        let version_out = Command::new(&bin)
+            .arg("--version")
+            .output()
+            .expect("run netprobe --version");
+        assert!(
+            version_out.status.success(),
+            "netprobe --version failed: {}",
+            String::from_utf8_lossy(&version_out.stderr)
+        );
+        let version_stdout = String::from_utf8_lossy(&version_out.stdout);
+        assert!(
+            version_stdout.contains("0.2.83"),
+            "expected netprobe --version to report 0.2.83, got: {version_stdout:?}"
+        );
+
+        let help_out = Command::new(&bin)
+            .arg("--help")
+            .output()
+            .expect("run netprobe --help");
+        assert!(
+            help_out.status.success(),
+            "netprobe --help failed: {}",
+            String::from_utf8_lossy(&help_out.stderr)
+        );
+        let help_stdout = String::from_utf8_lossy(&help_out.stdout);
+        for expected in [
+            "--flow-to-pid-max-entries",
+            FLOW_TO_PID_ENV,
+            "--socket-to-pid-max-entries",
+            SOCKET_TO_PID_ENV,
+        ] {
+            assert!(
+                help_stdout.contains(expected),
+                "expected netprobe --help to document {expected}, got:\n{help_stdout}"
+            );
+        }
+
+        let legacy_logs = run_netprobe_with_config_until_ipc_ready(
+            &bin,
+            r#"{"enabled":false,"capture_interfaces":[]}"#,
+            &[],
+            &[],
+        );
+        assert!(
+            !legacy_logs.contains("exceeds object ceiling"),
+            "legacy JSON without pid map fields must not warn:\n{legacy_logs}"
+        );
+
+        let over_ceiling_json = r#"{"enabled":false,"capture_interfaces":[],"flow_to_pid_max_entries":2097152,"socket_to_pid_max_entries":3000000}"#;
+        let flow_warn = "configured flow_to_pid max_entries=2097152 exceeds object ceiling 1048576; clamping to 1048576";
+        let socket_warn = "configured socket_to_pid max_entries=3000000 exceeds object ceiling 1048576; clamping to 1048576";
+
+        let json_clamp_logs =
+            run_netprobe_with_config_until_ipc_ready(&bin, over_ceiling_json, &[], &[]);
+        assert_eq!(
+            json_clamp_logs.matches(flow_warn).count(),
+            1,
+            "over-ceiling JSON flow_to_pid must warn once:\n{json_clamp_logs}"
+        );
+        assert_eq!(
+            json_clamp_logs.matches(socket_warn).count(),
+            1,
+            "over-ceiling JSON socket_to_pid must warn once:\n{json_clamp_logs}"
+        );
+
+        let override_logs = run_netprobe_with_config_until_ipc_ready(
+            &bin,
+            over_ceiling_json,
+            &["--flow-to-pid-max-entries", "32768"],
+            &[],
+        );
+        assert!(
+            !override_logs.contains(flow_warn),
+            "CLI flag must override over-ceiling JSON flow_to_pid:\n{override_logs}"
+        );
+        assert_eq!(
+            override_logs.matches(socket_warn).count(),
+            1,
+            "unoverridden over-ceiling JSON socket_to_pid must still warn once:\n{override_logs}"
+        );
+    }
+
+    #[test]
+    #[ignore = "needs the built netprobe binary; run //rust/netprobe:ebpf_map_sizing_test"]
+    fn missing_map_ebpf_object_fails_closed_and_enabled_startup_warns_once() {
+        let dir = tempfile::Builder::new()
+            .prefix("np")
+            .tempdir_in("/tmp")
+            .expect("create short /tmp dir");
+        let empty_elf_path = dir.path().join("empty_bpf.o");
+        fs::write(&empty_elf_path, minimal_empty_bpf_elf()).expect("write minimal BPF ELF");
+
+        let direct_err = load_netprobe_ebpf(&empty_elf_path, &Config::default())
+            .expect_err("eBPF object without expected maps must fail closed");
+        let direct_msg = format!("{direct_err:#}");
+        assert!(
+            direct_msg.contains("is missing expected map flow_table (configured max_entries=65536)"),
+            "expected missing-map fail-closed error from load_netprobe_ebpf, got: {direct_msg}"
+        );
+
+        let bin = resolve_bazel_path("NETPROBE_BINARY");
+        let socket_path = dir.path().join("i.sock");
+        let config_path = dir.path().join("enabled.json");
+        fs::write(&config_path, r#"{"enabled":true,"capture_interfaces":[]}"#)
+            .expect("write enabled netprobe config");
+
+        let output = Command::new(&bin)
+            .arg("--socket")
+            .arg(&socket_path)
+            .arg("--config")
+            .arg(&config_path)
+            .arg("--ebpf-object")
+            .arg(&empty_elf_path)
+            .args([
+                "--health-port",
+                "0",
+                "--skip-cap-check",
+                "--allow-root",
+                "--flow-to-pid-max-entries",
+                "2097152",
+                "--socket-to-pid-max-entries",
+                "2097152",
+            ])
+            .env_remove(FLOW_TO_PID_ENV)
+            .env_remove(SOCKET_TO_PID_ENV)
+            .output()
+            .expect("run enabled netprobe with mapless eBPF object");
+
+        let combined = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            !output.status.success(),
+            "enabled netprobe with missing maps must fail closed:\n{combined}"
+        );
+        assert!(
+            combined.contains("is missing expected map flow_table (configured max_entries=65536)"),
+            "enabled netprobe must report missing expected map:\n{combined}"
+        );
+        assert_eq!(
+            combined
+                .matches("configured flow_to_pid max_entries=2097152 exceeds object ceiling 1048576; clamping to 1048576")
+                .count(),
+            1,
+            "enabled=true startup must emit flow_to_pid clamp warning exactly once:\n{combined}"
+        );
+        assert_eq!(
+            combined
+                .matches("configured socket_to_pid max_entries=2097152 exceeds object ceiling 1048576; clamping to 1048576")
+                .count(),
+            1,
+            "enabled=true startup must emit socket_to_pid clamp warning exactly once:\n{combined}"
+        );
     }
 }
