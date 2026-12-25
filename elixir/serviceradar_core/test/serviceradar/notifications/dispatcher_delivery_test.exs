@@ -822,7 +822,10 @@ defmodule ServiceRadar.Notifications.DispatcherDeliveryTest do
     Device
     |> Ash.Changeset.for_create(
       :create,
-      Map.merge(%{uid: "sr:test-device-#{unique}"}, Map.new(attrs)),
+      Map.merge(
+        %{uid: "sr:test-device-#{unique}", partition: "test-partition-#{unique}"},
+        Map.new(attrs)
+      ),
       actor: actor
     )
     |> Ash.create!(actor: actor)
