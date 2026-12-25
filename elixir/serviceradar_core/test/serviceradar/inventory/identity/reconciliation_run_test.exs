@@ -22,6 +22,7 @@ defmodule ServiceRadar.Inventory.Identity.ReconciliationRunTest do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Inventory.Identity.DuplicateSweep
   alias ServiceRadar.Inventory.Identity.ReconciliationRun
+  alias ServiceRadar.Jobs.JobSchedule
   alias ServiceRadar.Repo
 
   require Ash.Query
@@ -110,12 +111,41 @@ defmodule ServiceRadar.Inventory.Identity.ReconciliationRunTest do
   describe "a run that raises" do
     test "is recorded as failed with an error summary, not silently absent" do
       before = length(runs())
+      handler_id = "reconciliation-stage-error-#{System.unique_integer([:positive])}"
+      parent = self()
+
+      :telemetry.attach(
+        handler_id,
+        [:serviceradar, :identity_reconciler, :stage],
+        fn event, measurements, metadata, _config ->
+          send(parent, {:stage_event, event, measurements, metadata})
+        end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(handler_id) end)
 
       # Force the collection stage to raise the way a database error would.
-      assert {:error, _reason} =
+      assert {:error, reason} =
                with_failing_collection(fn ->
                  DuplicateSweep.reconcile_duplicates(actor: actor())
                end)
+
+      assert reason.stage == :collect_duplicate_candidates
+      assert reason.scan == :duplicate_identifier_groups
+      assert reason.sqlstate == "42P01"
+      assert is_integer(reason.duration_ms)
+
+      assert_receive {:stage_event, [:serviceradar, :identity_reconciler, :stage],
+                      %{duration_ms: scan_ms},
+                      %{
+                        stage: :collect_duplicate_candidates,
+                        scan: :duplicate_identifier_groups,
+                        status: :error,
+                        sqlstate: "42P01"
+                      }}
+
+      assert is_integer(scan_ms)
 
       recorded = runs()
       assert length(recorded) == before + 1
@@ -123,7 +153,50 @@ defmodule ServiceRadar.Inventory.Identity.ReconciliationRunTest do
       [run | _] = recorded
       assert run.status == :failed
       assert is_binary(run.error_summary)
-      assert run.error_summary != ""
+      assert run.error_summary =~ "stage=collect_duplicate_candidates.duplicate_identifier_groups"
+      assert run.error_summary =~ "sqlstate=42P01"
+      assert run.error_summary =~ "duration_ms="
+    end
+
+    test "JobSchedule returns an error and does not advance last_enqueued_at on failure" do
+      previous_ts = DateTime.utc_now() |> DateTime.shift(hour: -1) |> DateTime.truncate(:second)
+      job_key = "device_identity_reconciliation"
+
+      case_result =
+        case JobSchedule.get_by_job_key(job_key, actor: actor()) do
+          {:ok, %JobSchedule{} = existing} ->
+            existing
+
+          _ ->
+            JobSchedule
+            |> Ash.Changeset.for_create(:create, %{
+              job_key: job_key,
+              cron: "*/5 * * * *",
+              enabled: true
+            })
+            |> Ash.create!(actor: actor())
+        end
+
+      schedule =
+        case_result
+        |> Ash.Changeset.for_update(:update_last_enqueued, %{last_enqueued_at: previous_ts})
+        |> Ash.update!(actor: actor())
+
+      before = length(runs())
+
+      assert {:error, _error} =
+               with_failing_collection(fn ->
+                 schedule
+                 |> Ash.Changeset.for_update(:run_identity_reconciliation, %{})
+                 |> Ash.update(actor: actor())
+               end)
+
+      assert {:ok, reloaded} = JobSchedule.get_by_job_key(job_key, actor: actor())
+      assert DateTime.compare(reloaded.last_enqueued_at, previous_ts) == :eq
+
+      recorded = runs()
+      assert length(recorded) == before + 1
+      assert hd(recorded).status == :failed
     end
   end
 

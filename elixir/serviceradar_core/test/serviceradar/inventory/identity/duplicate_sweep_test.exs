@@ -1,6 +1,9 @@
 defmodule ServiceRadar.Inventory.Identity.DuplicateSweepTest do
   use ExUnit.Case, async: true
 
+  alias Ecto.Adapters.Postgres
+  alias Ecto.Adapters.Postgres.Connection
+  alias Ecto.Query.Planner
   alias ServiceRadar.Inventory.Identity.DuplicateSweep
 
   describe "interface_mac_chassis_groups_from_rows/1" do
@@ -437,5 +440,173 @@ defmodule ServiceRadar.Inventory.Identity.DuplicateSweepTest do
     assert :armis_device_id in types
     assert :integration_id in types
     assert :mac in types
+  end
+
+  describe "classify_error/1 and format_error_summary/1" do
+    test "distinguishes Postgres statement_timeout from client user_request for SQLSTATE 57014" do
+      server_timeout = %Postgrex.Error{
+        postgres: %{
+          code: :query_canceled,
+          pg_code: "57014",
+          message: "canceling statement due to statement timeout"
+        }
+      }
+
+      client_cancel = %Postgrex.Error{
+        postgres: %{
+          code: :query_canceled,
+          pg_code: "57014",
+          message: "canceling statement due to user request"
+        }
+      }
+
+      other_cancel = %Postgrex.Error{
+        postgres: %{
+          code: :query_canceled,
+          pg_code: "57014",
+          message: "canceling statement due to conflict with recovery"
+        }
+      }
+
+      assert %{sqlstate: "57014", error_class: :statement_timeout} =
+               DuplicateSweep.classify_error(server_timeout)
+
+      assert %{sqlstate: "57014", error_class: :user_request} =
+               DuplicateSweep.classify_error(client_cancel)
+
+      assert %{sqlstate: "57014", error_class: :query_canceled} =
+               DuplicateSweep.classify_error(other_cancel)
+    end
+
+    test "classifies lock timeouts, other Postgres errors, queue timeouts, and wrapped errors" do
+      lock_err = %Postgrex.Error{
+        postgres: %{
+          code: :lock_not_available,
+          pg_code: "55P03",
+          message: "canceling statement due to lock timeout"
+        }
+      }
+
+      table_err = %Postgrex.Error{
+        postgres: %{
+          code: :undefined_table,
+          pg_code: "42P01",
+          message: "relation does not exist"
+        }
+      }
+
+      wrapped_ash = %Ash.Error.Unknown{
+        errors: [
+          %Ash.Error.Unknown.UnknownError{
+            error: %Postgrex.Error{
+              postgres: %{
+                code: :query_canceled,
+                pg_code: "57014",
+                message: "canceling statement due to statement timeout"
+              }
+            }
+          }
+        ]
+      }
+
+      queue_err = %DBConnection.ConnectionError{
+        message: "connection not available and request was dropped from queue",
+        reason: :queue_timeout
+      }
+
+      assert %{sqlstate: "55P03", error_class: :lock_not_available} =
+               DuplicateSweep.classify_error(lock_err)
+
+      assert %{sqlstate: "42P01", error_class: :postgres_error} =
+               DuplicateSweep.classify_error(table_err)
+
+      assert %{sqlstate: "57014", error_class: :statement_timeout} =
+               DuplicateSweep.classify_error(wrapped_ash)
+
+      assert %{sqlstate: nil, error_class: :queue_timeout} =
+               DuplicateSweep.classify_error(queue_err)
+
+      assert DuplicateSweep.classify_error(nil) == nil
+      assert DuplicateSweep.format_error_summary(nil) == nil
+    end
+
+    test "formats stage, scan, sqlstate, error class, and duration into error summary" do
+      stage_error = %{
+        stage: :collect_duplicate_candidates,
+        scan: :interface_mac_chassis_groups,
+        sqlstate: "57014",
+        error_class: :statement_timeout,
+        duration_ms: 30_012,
+        message: "ERROR 57014 (query_canceled) canceling statement due to statement timeout",
+        error: :timeout
+      }
+
+      summary = DuplicateSweep.format_error_summary(stage_error)
+
+      assert summary =~
+               "[stage=collect_duplicate_candidates.interface_mac_chassis_groups " <>
+                 "sqlstate=57014 class=statement_timeout duration_ms=30012]"
+
+      assert summary =~ "canceling statement due to statement timeout"
+
+      plain = DuplicateSweep.format_error_summary(%RuntimeError{message: "boom"})
+      assert plain == "boom"
+    end
+  end
+
+  describe "normalize_query_timeout_ms/1" do
+    test "accepts positive integers and rejects invalid values" do
+      assert DuplicateSweep.normalize_query_timeout_ms(15_000) == 15_000
+      assert DuplicateSweep.normalize_query_timeout_ms(0) == nil
+      assert DuplicateSweep.normalize_query_timeout_ms(-5) == nil
+      assert DuplicateSweep.normalize_query_timeout_ms("15000") == nil
+    end
+  end
+
+  describe "candidate query pushdowns" do
+    test "agent_anchor_sibling_groups_query/0 aggregates duplicates in SQL" do
+      sql = query_to_sql(DuplicateSweep.agent_anchor_sibling_groups_query())
+
+      assert sql =~ "GROUP BY"
+      assert sql =~ "HAVING (count(DISTINCT"
+      assert sql =~ "array_agg(DISTINCT"
+    end
+
+    test "interface_mac_chassis_groups_query/0 enforces reciprocal claims in SQL" do
+      sql = query_to_sql(DuplicateSweep.interface_mac_chassis_groups_query())
+
+      assert sql =~ "exists((SELECT 1"
+      assert sql =~ "coalesce(nullif("
+      assert sql =~ "NOT IN ('2', '3', '6', '7', 'A', 'B', 'E', 'F')"
+    end
+
+    test "hardware_mac_sibling_groups_query/0 self-joins on the IEEE local-bit sibling in SQL" do
+      sql = query_to_sql(DuplicateSweep.hardware_mac_sibling_groups_query())
+
+      assert sql =~ "JOIN"
+      assert sql =~ "translate(substring("
+      assert sql =~ "0123456789ABCDEF"
+      assert sql =~ "23016745AB89EFCD"
+      assert sql =~ "IN ('0', '1', '4', '5', '8', '9', 'C', 'D')"
+      assert sql =~ "000000000000"
+      assert sql =~ "FFFFFFFFFFFF"
+    end
+
+    test "column_mac_groups_query/0 excludes reserved and locally-administered MACs in SQL" do
+      sql = query_to_sql(DuplicateSweep.column_mac_groups_query())
+
+      assert sql =~ "000000000000"
+      assert sql =~ "FFFFFFFFFFFF"
+      assert sql =~ "NOT IN ('2', '3', '6', '7', 'A', 'B', 'E', 'F')"
+    end
+  end
+
+  defp query_to_sql(query) do
+    {planned, _params, _key} = Planner.plan(query, :all, Postgres)
+    {normalized, _select} = Planner.normalize(planned, :all, Postgres, 0)
+
+    normalized
+    |> Connection.all()
+    |> IO.iodata_to_binary()
   end
 end
