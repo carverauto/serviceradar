@@ -368,6 +368,7 @@ agent:
   remoteAccessKnownHostsFile: "/var/lib/serviceradar/checkers/remote-access-known_hosts"
   resources:
     limits:
+      cpu: "4"
       memory: 4Gi
   checkersStorage:
     enabled: true
@@ -1345,6 +1346,20 @@ nats:
   leafnodes:
     enabled: true
     requireHybridKex: false
+  # Native NATS MQTT 3.1.1 listener over TLS for AXIS OS and demo camera events
+  # (authenticated via NATS auth callout against CNPG nats-mqtt credentials).
+  mqtt:
+    enabled: true
+    port: 8883
+    tls:
+      enabled: true
+      verify: false
+    stream:
+      maxBytes: 256Mi
+      replicas: 1
+    networkPolicy:
+      allowedNamespaces:
+        - demo
   certificateAuthorization:
     enabled: true
     addonCertificates:
