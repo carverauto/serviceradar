@@ -640,7 +640,7 @@ webNg:
     requests:
       cpu: "500m"
       memory: 2Gi
-  devRoutes: "true"
+  devRoutes: "false"
   localMailer: "false"
   # Demo opts into the rotation policy documented in
   # docs/docs/auth-configuration.md, Bootstrap Admin Access.
