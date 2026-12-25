@@ -12,6 +12,10 @@ This folder is a Bazel module of its own. Run Bazel from here.
   cases both cores must pass.
 - `ios/mapproof` and `android/mapproof`: apps that only try out the map. They are not shipped.
 - `stubserver`: a small server with invented data that behaves like an installation, for tests.
+- `flutter`: the cross-platform Flutter client (`com.serviceradar.mobile`). It uses Flutter's CLI
+  toolchain outside this Bazel module and is gated by `.github/workflows/mobile-flutter.yml`; see
+  [flutter/README.md](./flutter/README.md). `ios/` and `android/` remain untouched while the
+  Flutter client is verified.
 
 ## UI tests and screenshots
 

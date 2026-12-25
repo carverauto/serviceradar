@@ -687,12 +687,16 @@ fn summary_partition_bounds(plan: &QueryPlan, horizon: Duration) -> Vec<String> 
     ]
 }
 
-fn summary_predicates(plan: &QueryPlan, partitioning: Option<Duration>) -> Result<Vec<String>> {
+fn summary_predicates(
+    filters: &[Filter],
+    plan: &QueryPlan,
+    partitioning: Option<Duration>,
+) -> Result<Vec<String>> {
     let mut predicates = closed_time_bounds(plan);
     if let Some(horizon) = partitioning {
         predicates.extend(summary_partition_bounds(plan, horizon));
     }
-    for filter in &plan.filters {
+    for filter in filters {
         predicates.extend(summary_filter(filter)?);
     }
     Ok(predicates)
@@ -708,7 +712,13 @@ fn summary_rows_sql(
     database: &str,
     partitioning: Option<Duration>,
 ) -> Result<String> {
-    let predicates = summary_predicates(plan, partitioning)?;
+    let (min_count, filters) = trace_summaries::extract_min_count(&plan.filters)?;
+    if min_count.is_some() {
+        return Err(ServiceError::InvalidRequest(
+            "min_count requires a stats query".into(),
+        ));
+    }
+    let predicates = summary_predicates(&filters, plan, partitioning)?;
     let mut terms = Vec::with_capacity(plan.order.len() + 1);
     for clause in &plan.order {
         let column = trace_summaries::row_sort_column(clause.field.as_str())?;
@@ -747,18 +757,26 @@ fn summary_rows_sql(
     ))
 }
 
-/// `trace_summaries::build_stats_select`: one row of the aliased values.
+/// `trace_summaries::build_stats_select`: one row for ungrouped stats, or
+/// paged grouped rows when `by root_service_name, root_span_name` is given.
 fn summary_stats_sql(
     plan: &QueryPlan,
     database: &str,
     raw: &str,
     partitioning: Option<Duration>,
 ) -> Result<String> {
-    let exprs = trace_summaries::parse_stats(raw)?;
-    let mut columns = Vec::with_capacity(exprs.len());
-    for expr in &exprs {
+    let (min_count, filters) = trace_summaries::extract_min_count(&plan.filters)?;
+    let stats = trace_summaries::parse_stats_query(raw, min_count)?;
+    let mut columns = Vec::with_capacity(stats.group_fields.len() + stats.exprs.len());
+    for field in &stats.group_fields {
+        columns.push(quoted(field));
+    }
+    for expr in &stats.exprs {
         let sql = match &expr.kind {
             StatsExprKind::Count => "COUNT(*)".to_string(),
+            StatsExprKind::Percentile { percentile } => {
+                format!("COALESCE(percentile_cont(`duration_ms`, {percentile}), 0)")
+            }
             StatsExprKind::StatusCompare { comparator, value } => format!(
                 "COALESCE(SUM(CASE WHEN COALESCE(`status_code`, 0) {} {value} THEN 1 ELSE 0 END), 0)",
                 comparator.sql()
@@ -773,10 +791,82 @@ fn summary_stats_sql(
         };
         columns.push(format!("{sql} AS {}", quoted(&expr.alias)));
     }
+    let where_clause = where_sql(&summary_predicates(&filters, plan, partitioning)?);
+    let grouped = !stats.group_fields.is_empty();
+    let group_clause = if grouped {
+        format!(
+            " GROUP BY {}",
+            stats
+                .group_fields
+                .iter()
+                .map(|field| quoted(field))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    } else {
+        String::new()
+    };
+    let having_clause = stats
+        .min_count
+        .map(|n| format!(" HAVING COUNT(*) >= {n}"))
+        .unwrap_or_default();
+    let tail = if grouped {
+        let mut order_parts = Vec::new();
+        for clause in &plan.order {
+            let field = clause.field.as_str();
+            let expr = if let Some(agg) = stats
+                .exprs
+                .iter()
+                .find(|agg| agg.alias.eq_ignore_ascii_case(field))
+            {
+                match &agg.kind {
+                    StatsExprKind::Count | StatsExprKind::Percentile { .. } => {
+                        format!("{} {}", quoted(&agg.alias), pg_order_sql(clause.direction))
+                    }
+                    _ => {
+                        return Err(ServiceError::InvalidRequest(format!(
+                            "cannot sort grouped otel_trace_summaries stats by '{field}'"
+                        )));
+                    }
+                }
+            } else if let Some(group) = stats
+                .group_fields
+                .iter()
+                .find(|group| group.eq_ignore_ascii_case(field))
+            {
+                let dir = match clause.direction {
+                    OrderDirection::Asc => "ASC",
+                    OrderDirection::Desc => "DESC",
+                };
+                format!("{} {dir} NULLS LAST", quoted(group))
+            } else {
+                return Err(ServiceError::InvalidRequest(format!(
+                    "unsupported sort field for grouped otel_trace_summaries stats: '{field}'"
+                )));
+            };
+            order_parts.push(expr);
+        }
+        if order_parts.is_empty() {
+            order_parts.push(format!("COUNT(*) {}", pg_order_sql(OrderDirection::Desc)));
+        }
+        for group in &stats.group_fields {
+            let q = quoted(group);
+            if !order_parts.iter().any(|part| part.starts_with(&q)) {
+                order_parts.push(format!("{q} {}", pg_order_sql(OrderDirection::Asc)));
+            }
+        }
+        format!(
+            " ORDER BY {} LIMIT {} OFFSET {}",
+            order_parts.join(", "),
+            plan.limit.max(1),
+            plan.offset.max(0)
+        )
+    } else {
+        String::new()
+    };
     Ok(format!(
-        "SELECT {} FROM {database}.otel_trace_summaries{}",
-        columns.join(", "),
-        where_sql(&summary_predicates(plan, partitioning)?)
+        "SELECT {} FROM {database}.otel_trace_summaries{where_clause}{group_clause}{having_clause}{tail}",
+        columns.join(", ")
     ))
 }
 

@@ -146,6 +146,7 @@ pub fn meta_for_plan(plan: &QueryPlan) -> Option<VizMeta> {
         Entity::ScanActivity => events::scan_activity(),
         Entity::DnsActivity => events::dns_activity(),
         Entity::BmpEvents => network::bmp_events(),
+        Entity::BmpPeerSessions => network::bmp_peer_sessions(),
         Entity::HorizonOutages => horizon::outages(),
         Entity::HorizonBgp => horizon::bgp_events(),
         Entity::HorizonZombies => horizon::bgp_zombies(),

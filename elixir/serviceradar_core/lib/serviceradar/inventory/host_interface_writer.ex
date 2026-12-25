@@ -74,21 +74,24 @@ defmodule ServiceRadar.Inventory.HostInterfaceWriter do
          {:ok, mac} <- address(kind, name, metadata) do
       seen = DateTime.truncate(time, :second)
 
-      %{
-        device_id: uid,
-        agent_id: agent,
-        gateway_id: row.gateway_id,
-        partition: row.partition || "default",
-        timestamp: seen,
-        created_at: seen,
-        interface_uid: "ifindex:#{index}",
-        if_index: index,
-        if_name: name,
-        if_oper_status: status,
-        interface_kind: kind,
-        if_phys_address: mac,
-        metadata: %{"source" => "sysmon"}
-      }
+      Map.merge(
+        %{
+          device_id: uid,
+          agent_id: agent,
+          gateway_id: row.gateway_id,
+          partition: row.partition || "default",
+          timestamp: seen,
+          created_at: seen,
+          interface_uid: "ifindex:#{index}",
+          if_index: index,
+          if_name: name,
+          if_oper_status: status,
+          interface_kind: kind,
+          if_phys_address: mac,
+          metadata: %{"source" => "sysmon"}
+        },
+        Interface.initial_oper_status_timestamps(status, seen)
+      )
     else
       _ -> nil
     end

@@ -12,8 +12,9 @@ pub(super) fn build_grouped_stats_filter_clause(
     let clause = match filter.field.as_str() {
         "uid" => clauses::build_grouped_text_clause("uid", filter, &mut binds)?,
         "hostname" => clauses::build_grouped_text_clause("hostname", filter, &mut binds)?,
+        "name" => clauses::build_grouped_text_clause("name", filter, &mut binds)?,
         "partition" => clauses::build_grouped_text_clause("partition", filter, &mut binds)?,
-        "ip" => clauses::build_grouped_text_clause("ip", filter, &mut binds)?,
+        "ip" => build_grouped_ip_clause(filter, &mut binds)?,
         "mac" => clauses::build_grouped_mac_clause(filter, &mut binds)?,
         "gateway_id" => clauses::build_grouped_text_clause("gateway_id", filter, &mut binds)?,
         "agent_id" => clauses::build_grouped_text_clause("agent_id", filter, &mut binds)?,
@@ -37,7 +38,13 @@ pub(super) fn build_grouped_stats_filter_clause(
         }
         "type" | "device_type" => clauses::build_grouped_device_type_clause(filter, &mut binds)?,
         "type_id" => build_type_id_clause(filter, &mut binds)?,
-        "vendor_name" => clauses::build_grouped_text_clause("vendor_name", filter, &mut binds)?,
+        "vendor_name" | "vendor" => {
+            if let Some(predicate) = super::super::filters::missing_vendor_predicate(filter) {
+                predicate.to_string()
+            } else {
+                clauses::build_grouped_text_clause("vendor_name", filter, &mut binds)?
+            }
+        }
         "model" => clauses::build_grouped_text_clause("model", filter, &mut binds)?,
         "risk_level" => clauses::build_grouped_text_clause("risk_level", filter, &mut binds)?,
         "cve" | "cve_id" => build_match_cve_clause(filter, &mut binds)?,
@@ -63,6 +70,18 @@ pub(super) fn build_grouped_stats_filter_clause(
         "is_compliant" => build_bool_clause("is_compliant", filter, &mut binds)?,
         "is_trusted" => build_bool_clause("is_trusted", filter, &mut binds)?,
         "first_seen" | "first_seen_time" => build_first_seen_clause(filter, &mut binds)?,
+        "last_seen" | "last_seen_time" => super::super::filters::build_grouped_timestamp_clause(
+            "last_seen_time",
+            filter,
+            false,
+            &mut binds,
+        )?,
+        "availability_changed_at" => super::super::filters::build_grouped_timestamp_clause(
+            "availability_changed_at",
+            filter,
+            true,
+            &mut binds,
+        )?,
         "is_active" => build_active_clause(filter, &mut binds)?,
         "include_inactive" => {
             let _ = super::super::filters::parse_bool(filter.value.as_scalar()?)?;
@@ -148,6 +167,41 @@ pub(super) fn build_grouped_stats_filter_clause(
     };
 
     Ok(Some((clause, binds)))
+}
+
+fn build_grouped_ip_clause(filter: &Filter, binds: &mut Vec<DeviceSqlBindValue>) -> Result<String> {
+    if matches!(filter.op, FilterOp::Eq | FilterOp::NotEq) {
+        let value = filter.value.as_scalar()?;
+        if let Some(cidr) = super::super::filters::parse_cidr(value)? {
+            let ip_expr = super::super::filters::safe_device_ip_inet_sql();
+            binds.push(DeviceSqlBindValue::Text(cidr));
+            return Ok(if matches!(filter.op, FilterOp::NotEq) {
+                format!("({ip_expr} IS NOT NULL AND NOT ({ip_expr} <<= ?::text::cidr))")
+            } else {
+                format!("({ip_expr} IS NOT NULL AND {ip_expr} <<= ?::text::cidr)")
+            });
+        }
+        if let Some((start, end)) = super::super::filters::parse_ip_range(value)? {
+            let ip_expr = super::super::filters::safe_device_ip_inet_sql();
+            binds.push(DeviceSqlBindValue::Text(start));
+            binds.push(DeviceSqlBindValue::Text(end));
+            return Ok(if matches!(filter.op, FilterOp::NotEq) {
+                format!(
+                    "({ip_expr} IS NOT NULL AND NOT ({ip_expr} >= ?::text::inet AND {ip_expr} <= ?::text::inet))"
+                )
+            } else {
+                format!(
+                    "({ip_expr} IS NOT NULL AND {ip_expr} >= ?::text::inet AND {ip_expr} <= ?::text::inet)"
+                )
+            });
+        }
+    }
+    if matches!(filter.op, FilterOp::In | FilterOp::NotIn) {
+        return Err(ServiceError::InvalidRequest(
+            "ip filter does not support lists".into(),
+        ));
+    }
+    clauses::build_grouped_text_clause("ip", filter, binds)
 }
 
 fn build_match_cve_clause(filter: &Filter, binds: &mut Vec<DeviceSqlBindValue>) -> Result<String> {

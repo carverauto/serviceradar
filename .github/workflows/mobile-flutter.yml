@@ -1,0 +1,74 @@
+name: Mobile Flutter
+
+# Flutter mobile client lives outside the nested Bazel module under mobile/flutter/.
+# GitHub Actions runs formatting, token drift, analysis, unit/widget tests, and a debug
+# APK build so server PRs do not pay for the Flutter or Android SDK toolchains.
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [staging]
+    paths:
+      - 'mobile/flutter/**'
+      - 'contracts/mobile/**'
+      - '.github/workflows/mobile-flutter.yml'
+      # Docs-only changes skip this workflow: Markdown is docs unless a build reads it.
+      # Derived from build/ci/detect_docs_only.py (--print-github-paths <these paths>) and
+      # checked by //build/contracts:docs_only_ci_contract_test.
+      - '!**/*.md'
+      - '**/vendor/**/*.md'
+      - '**/priv/**/*.md'
+      - '**/testdata/**/*.md'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-flutter-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: mobile/flutter
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Java
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # actions/setup-java@v4.9.1
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@1508160852fb97248640997f7cfb38da241df0ba # subosito/flutter-action@v2.9.1
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Check generated design tokens
+        run: |
+          set -euo pipefail
+          dart run tool/generate_tokens.dart
+          git diff --exit-code lib/theme/tokens.g.dart
+
+      - name: Check Dart formatting
+        run: dart format --output=none --set-exit-if-changed lib test tool
+
+      - name: Analyze Flutter code
+        run: flutter analyze
+
+      - name: Run Flutter tests
+        run: flutter test
+
+      - name: Build debug Android APK
+        run: flutter build apk --debug

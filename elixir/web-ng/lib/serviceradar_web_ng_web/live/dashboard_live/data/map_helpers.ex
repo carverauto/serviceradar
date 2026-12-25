@@ -146,16 +146,20 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Data.MapHelpers do
 
       defp geo_mapped_netflow_link?(_), do: false
 
-      defp threat_level(%{pending: pending, escalated: escalated}, %{critical: critical, fatal: fatal, high: high}) do
+      defp threat_level(%{escalated: escalated} = alerts, %{critical: critical, fatal: fatal, high: high}) do
         cond do
           escalated > 0 or fatal > 0 or critical > 0 -> "High"
-          pending > 0 or high > 0 -> "Elevated"
+          ServiceRadarWebNGWeb.Stats.open_alert_count(alerts) > 0 or high > 0 -> "Elevated"
           true -> "Normal"
         end
       end
 
-      defp threat_detail(%{pending: pending, escalated: escalated}, %{critical: critical, fatal: fatal, high: high}) do
-        active_alerts = pending + escalated
+      defp threat_detail(%{pending: pending, escalated: escalated} = alerts, %{
+             critical: critical,
+             fatal: fatal,
+             high: high
+           }) do
+        active_alerts = ServiceRadarWebNGWeb.Stats.open_alert_count(alerts)
         severe_events = fatal + critical
 
         cond do

@@ -1665,6 +1665,15 @@
           },
           "timestamp": {
             "$ref": "#/components/schemas/interface-filter-timestamp"
+          },
+          "last_up_at": {
+            "$ref": "#/components/schemas/interface-filter-last_up_at"
+          },
+          "oper_status_changed_at": {
+            "$ref": "#/components/schemas/interface-filter-oper_status_changed_at"
+          },
+          "prev_if_oper_status": {
+            "$ref": "#/components/schemas/interface-filter-prev_if_oper_status"
           }
         },
         "type": "deepObject"
@@ -22961,6 +22970,36 @@
                 "description": "When interface was last observed. Field included by default.",
                 "format": "date-time",
                 "type": "string"
+              },
+              "oper_status_changed_at": {
+                "anyOf": [
+                  {},
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When if_oper_status last changed. Field included by default."
+              },
+              "prev_if_oper_status": {
+                "anyOf": [
+                  {
+                    "nullable": true,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Previous operational status before the last transition. Field included by default."
+              },
+              "last_up_at": {
+                "anyOf": [
+                  {},
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the interface was last observed operationally up (if_oper_status == 1). Field included by default."
               }
             },
             "required": [
@@ -36849,6 +36888,90 @@
           }
         },
         "type": "object"
+      },
+      "interface-filter-oper_status_changed_at": {
+        "additionalProperties": false,
+        "description": "When if_oper_status last changed",
+        "properties": {
+          "eq": {},
+          "greater_than": {},
+          "greater_than_or_equal": {},
+          "in": {
+            "items": {},
+            "type": "array"
+          },
+          "is_distinct_from": {},
+          "is_nil": {
+            "type": "boolean"
+          },
+          "is_not_distinct_from": {},
+          "less_than": {},
+          "less_than_or_equal": {},
+          "not_eq": {}
+        },
+        "type": "object"
+      },
+      "interface-filter-prev_if_oper_status": {
+        "additionalProperties": false,
+        "description": "Previous operational status before the last transition",
+        "properties": {
+          "eq": {
+            "type": "integer"
+          },
+          "greater_than": {
+            "type": "integer"
+          },
+          "greater_than_or_equal": {
+            "type": "integer"
+          },
+          "in": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "is_distinct_from": {
+            "type": "integer"
+          },
+          "is_nil": {
+            "type": "boolean"
+          },
+          "is_not_distinct_from": {
+            "type": "integer"
+          },
+          "less_than": {
+            "type": "integer"
+          },
+          "less_than_or_equal": {
+            "type": "integer"
+          },
+          "not_eq": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "interface-filter-last_up_at": {
+        "additionalProperties": false,
+        "description": "When the interface was last observed operationally up (if_oper_status == 1)",
+        "properties": {
+          "eq": {},
+          "greater_than": {},
+          "greater_than_or_equal": {},
+          "in": {
+            "items": {},
+            "type": "array"
+          },
+          "is_distinct_from": {},
+          "is_nil": {
+            "type": "boolean"
+          },
+          "is_not_distinct_from": {},
+          "less_than": {},
+          "less_than_or_equal": {},
+          "not_eq": {}
+        },
+        "type": "object"
       }
     },
     "securitySchemes": {
@@ -45596,7 +45719,7 @@
             "name": "sort",
             "required": false,
             "schema": {
-              "pattern": "^(timestamp|-timestamp|\\+\\+timestamp|--timestamp|device_id|-device_id|\\+\\+device_id|--device_id|interface_uid|-interface_uid|\\+\\+interface_uid|--interface_uid|if_index|-if_index|\\+\\+if_index|--if_index|agent_id|-agent_id|\\+\\+agent_id|--agent_id|gateway_id|-gateway_id|\\+\\+gateway_id|--gateway_id|partition|-partition|\\+\\+partition|--partition|device_ip|-device_ip|\\+\\+device_ip|--device_ip|if_name|-if_name|\\+\\+if_name|--if_name|if_descr|-if_descr|\\+\\+if_descr|--if_descr|if_alias|-if_alias|\\+\\+if_alias|--if_alias|if_speed|-if_speed|\\+\\+if_speed|--if_speed|speed_bps|-speed_bps|\\+\\+speed_bps|--speed_bps|if_phys_address|-if_phys_address|\\+\\+if_phys_address|--if_phys_address|if_admin_status|-if_admin_status|\\+\\+if_admin_status|--if_admin_status|if_oper_status|-if_oper_status|\\+\\+if_oper_status|--if_oper_status|if_type|-if_type|\\+\\+if_type|--if_type|if_type_name|-if_type_name|\\+\\+if_type_name|--if_type_name|interface_kind|-interface_kind|\\+\\+interface_kind|--interface_kind|classification_meta|-classification_meta|\\+\\+classification_meta|--classification_meta|classification_source|-classification_source|\\+\\+classification_source|--classification_source|mtu|-mtu|\\+\\+mtu|--mtu|duplex|-duplex|\\+\\+duplex|--duplex|metadata|-metadata|\\+\\+metadata|--metadata|created_at|-created_at|\\+\\+created_at|--created_at)(,(timestamp|-timestamp|\\+\\+timestamp|--timestamp|device_id|-device_id|\\+\\+device_id|--device_id|interface_uid|-interface_uid|\\+\\+interface_uid|--interface_uid|if_index|-if_index|\\+\\+if_index|--if_index|agent_id|-agent_id|\\+\\+agent_id|--agent_id|gateway_id|-gateway_id|\\+\\+gateway_id|--gateway_id|partition|-partition|\\+\\+partition|--partition|device_ip|-device_ip|\\+\\+device_ip|--device_ip|if_name|-if_name|\\+\\+if_name|--if_name|if_descr|-if_descr|\\+\\+if_descr|--if_descr|if_alias|-if_alias|\\+\\+if_alias|--if_alias|if_speed|-if_speed|\\+\\+if_speed|--if_speed|speed_bps|-speed_bps|\\+\\+speed_bps|--speed_bps|if_phys_address|-if_phys_address|\\+\\+if_phys_address|--if_phys_address|if_admin_status|-if_admin_status|\\+\\+if_admin_status|--if_admin_status|if_oper_status|-if_oper_status|\\+\\+if_oper_status|--if_oper_status|if_type|-if_type|\\+\\+if_type|--if_type|if_type_name|-if_type_name|\\+\\+if_type_name|--if_type_name|interface_kind|-interface_kind|\\+\\+interface_kind|--interface_kind|classification_meta|-classification_meta|\\+\\+classification_meta|--classification_meta|classification_source|-classification_source|\\+\\+classification_source|--classification_source|mtu|-mtu|\\+\\+mtu|--mtu|duplex|-duplex|\\+\\+duplex|--duplex|metadata|-metadata|\\+\\+metadata|--metadata|created_at|-created_at|\\+\\+created_at|--created_at))*$",
+              "pattern": "^(timestamp|-timestamp|\\+\\+timestamp|--timestamp|device_id|-device_id|\\+\\+device_id|--device_id|interface_uid|-interface_uid|\\+\\+interface_uid|--interface_uid|if_index|-if_index|\\+\\+if_index|--if_index|agent_id|-agent_id|\\+\\+agent_id|--agent_id|gateway_id|-gateway_id|\\+\\+gateway_id|--gateway_id|partition|-partition|\\+\\+partition|--partition|device_ip|-device_ip|\\+\\+device_ip|--device_ip|if_name|-if_name|\\+\\+if_name|--if_name|if_descr|-if_descr|\\+\\+if_descr|--if_descr|if_alias|-if_alias|\\+\\+if_alias|--if_alias|if_speed|-if_speed|\\+\\+if_speed|--if_speed|speed_bps|-speed_bps|\\+\\+speed_bps|--speed_bps|if_phys_address|-if_phys_address|\\+\\+if_phys_address|--if_phys_address|if_admin_status|-if_admin_status|\\+\\+if_admin_status|--if_admin_status|if_oper_status|-if_oper_status|\\+\\+if_oper_status|--if_oper_status|oper_status_changed_at|-oper_status_changed_at|\\+\\+oper_status_changed_at|--oper_status_changed_at|prev_if_oper_status|-prev_if_oper_status|\\+\\+prev_if_oper_status|--prev_if_oper_status|last_up_at|-last_up_at|\\+\\+last_up_at|--last_up_at|if_type|-if_type|\\+\\+if_type|--if_type|if_type_name|-if_type_name|\\+\\+if_type_name|--if_type_name|interface_kind|-interface_kind|\\+\\+interface_kind|--interface_kind|classification_meta|-classification_meta|\\+\\+classification_meta|--classification_meta|classification_source|-classification_source|\\+\\+classification_source|--classification_source|mtu|-mtu|\\+\\+mtu|--mtu|duplex|-duplex|\\+\\+duplex|--duplex|metadata|-metadata|\\+\\+metadata|--metadata|created_at|-created_at|\\+\\+created_at|--created_at)(,(timestamp|-timestamp|\\+\\+timestamp|--timestamp|device_id|-device_id|\\+\\+device_id|--device_id|interface_uid|-interface_uid|\\+\\+interface_uid|--interface_uid|if_index|-if_index|\\+\\+if_index|--if_index|agent_id|-agent_id|\\+\\+agent_id|--agent_id|gateway_id|-gateway_id|\\+\\+gateway_id|--gateway_id|partition|-partition|\\+\\+partition|--partition|device_ip|-device_ip|\\+\\+device_ip|--device_ip|if_name|-if_name|\\+\\+if_name|--if_name|if_descr|-if_descr|\\+\\+if_descr|--if_descr|if_alias|-if_alias|\\+\\+if_alias|--if_alias|if_speed|-if_speed|\\+\\+if_speed|--if_speed|speed_bps|-speed_bps|\\+\\+speed_bps|--speed_bps|if_phys_address|-if_phys_address|\\+\\+if_phys_address|--if_phys_address|if_admin_status|-if_admin_status|\\+\\+if_admin_status|--if_admin_status|if_oper_status|-if_oper_status|\\+\\+if_oper_status|--if_oper_status|oper_status_changed_at|-oper_status_changed_at|\\+\\+oper_status_changed_at|--oper_status_changed_at|prev_if_oper_status|-prev_if_oper_status|\\+\\+prev_if_oper_status|--prev_if_oper_status|last_up_at|-last_up_at|\\+\\+last_up_at|--last_up_at|if_type|-if_type|\\+\\+if_type|--if_type|if_type_name|-if_type_name|\\+\\+if_type_name|--if_type_name|interface_kind|-interface_kind|\\+\\+interface_kind|--interface_kind|classification_meta|-classification_meta|\\+\\+classification_meta|--classification_meta|classification_source|-classification_source|\\+\\+classification_source|--classification_source|mtu|-mtu|\\+\\+mtu|--mtu|duplex|-duplex|\\+\\+duplex|--duplex|metadata|-metadata|\\+\\+metadata|--metadata|created_at|-created_at|\\+\\+created_at|--created_at))*$",
               "type": "string"
             },
             "style": "form"
@@ -45654,12 +45777,12 @@
             "schema": {
               "additionalProperties": true,
               "example": {
-                "interface": "timestamp,device_id,interface_uid,if_index,agent_id,gateway_id,partition,device_ip,if_name,if_descr,if_alias,if_speed,speed_bps,if_phys_address,ip_addresses,if_admin_status,if_oper_status,if_type,if_type_name,interface_kind,classifications,classification_meta,classification_source,mtu,duplex,metadata,available_metrics,created_at"
+                "interface": "timestamp,device_id,interface_uid,if_index,agent_id,gateway_id,partition,device_ip,if_name,if_descr,if_alias,if_speed,speed_bps,if_phys_address,ip_addresses,if_admin_status,if_oper_status,oper_status_changed_at,prev_if_oper_status,last_up_at,if_type,if_type_name,interface_kind,classifications,classification_meta,classification_source,mtu,duplex,metadata,available_metrics,created_at"
               },
               "properties": {
                 "interface": {
                   "description": "Comma separated field names for interface",
-                  "example": "timestamp,device_id,interface_uid,if_index,agent_id,gateway_id,partition,device_ip,if_name,if_descr,if_alias,if_speed,speed_bps,if_phys_address,ip_addresses,if_admin_status,if_oper_status,if_type,if_type_name,interface_kind,classifications,classification_meta,classification_source,mtu,duplex,metadata,available_metrics,created_at",
+                  "example": "timestamp,device_id,interface_uid,if_index,agent_id,gateway_id,partition,device_ip,if_name,if_descr,if_alias,if_speed,speed_bps,if_phys_address,ip_addresses,if_admin_status,if_oper_status,oper_status_changed_at,prev_if_oper_status,last_up_at,if_type,if_type_name,interface_kind,classifications,classification_meta,classification_source,mtu,duplex,metadata,available_metrics,created_at",
                   "type": "string"
                 }
               },

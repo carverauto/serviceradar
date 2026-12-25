@@ -48,6 +48,12 @@ pub(super) struct InterfaceRow {
     if_admin_status: Option<i32>,
     #[diesel(sql_type = Nullable<Int4>)]
     if_oper_status: Option<i32>,
+    #[diesel(sql_type = Nullable<Timestamptz>)]
+    oper_status_changed_at: Option<DateTime<Utc>>,
+    #[diesel(sql_type = Nullable<Int4>)]
+    prev_if_oper_status: Option<i32>,
+    #[diesel(sql_type = Nullable<Timestamptz>)]
+    last_up_at: Option<DateTime<Utc>>,
     #[diesel(sql_type = Nullable<Jsonb>)]
     metadata: Option<DbJson>,
     #[diesel(sql_type = Nullable<Jsonb>)]
@@ -92,6 +98,9 @@ impl InterfaceRow {
             "ip_addresses": self.ip_addresses.unwrap_or_default(),
             "if_admin_status": self.if_admin_status,
             "if_oper_status": self.if_oper_status,
+            "oper_status_changed_at": self.oper_status_changed_at,
+            "prev_if_oper_status": self.prev_if_oper_status,
+            "last_up_at": self.last_up_at,
             "metadata": self
                 .metadata
                 .map_or(serde_json::json!({}), serde_json::Value::from),

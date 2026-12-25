@@ -1049,6 +1049,41 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
       downsample: false
     },
     %{
+      id: "bmp_peer_sessions",
+      label: "BMP Peer Sessions",
+      route: "/observability/bmp",
+      default_time: "",
+      default_sort_field: "last_transition_at",
+      default_sort_dir: "desc",
+      default_filter_field: "router_ip",
+      filter_fields: [
+        "router_ip",
+        "peer_ip",
+        "peer_asn",
+        "local_asn",
+        "peer_type",
+        "peer_distinguisher",
+        "peer_bgp_id",
+        "state",
+        "confidence",
+        "last_reason_code",
+        "last_reason",
+        "connection_id",
+        "device_uid",
+        "interface_uid",
+        "interface_join_status"
+      ],
+      numeric_fields: ["peer_type", "peer_asn", "local_asn", "last_reason_code"],
+      timestamp_fields: ["last_transition_at", "unknown_or_down_since", "updated_at"],
+      exact_fields: ["state", "confidence", "interface_join_status", "device_uid", "interface_uid"],
+      known_values: %{
+        "state" => ["up", "down"],
+        "confidence" => ["live", "unknown"],
+        "interface_join_status" => ["matched", "ambiguous", "router_ambiguous", "unmatched"]
+      },
+      downsample: false
+    },
+    %{
       id: "horizon_outages",
       label: "Horizon Outages",
       default_time: "last_24h",
@@ -2594,6 +2629,9 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
         "ip_addresses",
         "admin_status",
         "oper_status",
+        "oper_status_changed_at",
+        "prev_if_oper_status",
+        "last_up_at",
         "favorited",
         "metrics_enabled",
         "latest"
@@ -2879,7 +2917,12 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     "web_properties" => "websites",
     "web_property" => "websites",
     "rum_beacons" => "rum",
-    "rum_beacon" => "rum"
+    "rum_beacon" => "rum",
+    "bmp_peer_session" => "bmp_peer_sessions",
+    "bgp_peer_sessions" => "bmp_peer_sessions",
+    "bgp_peer_session" => "bmp_peer_sessions",
+    "bgp_peers" => "bmp_peer_sessions",
+    "bmp_peers" => "bmp_peer_sessions"
   }
 
   @completion_field_groups [

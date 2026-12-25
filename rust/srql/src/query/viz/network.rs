@@ -29,6 +29,17 @@ pub(super) fn interfaces() -> VizMeta {
             col("ip_addresses", ColumnType::TextArray, None),
             col("if_admin_status", ColumnType::Int, None),
             col("if_oper_status", ColumnType::Int, None),
+            col(
+                "oper_status_changed_at",
+                ColumnType::Timestamptz,
+                Some(ColumnSemantic::Time),
+            ),
+            col("prev_if_oper_status", ColumnType::Int, None),
+            col(
+                "last_up_at",
+                ColumnType::Timestamptz,
+                Some(ColumnSemantic::Time),
+            ),
             col("agent_id", ColumnType::Text, Some(ColumnSemantic::Id)),
             col("gateway_id", ColumnType::Text, Some(ColumnSemantic::Id)),
             col("metadata", ColumnType::Jsonb, None),
@@ -107,6 +118,57 @@ pub(super) fn bmp_events() -> VizMeta {
             col("raw_data", ColumnType::Text, None),
             col(
                 "created_at",
+                ColumnType::Timestamptz,
+                Some(ColumnSemantic::Time),
+            ),
+        ],
+        suggestions: vec![VizSuggestion {
+            kind: VizKind::Table,
+            x: None,
+            y: None,
+            series: None,
+        }],
+    }
+}
+
+pub(super) fn bmp_peer_sessions() -> VizMeta {
+    VizMeta {
+        columns: vec![
+            col("id", ColumnType::Text, Some(ColumnSemantic::Id)),
+            col("router_ip", ColumnType::Text, None),
+            col("peer_type", ColumnType::Int, None),
+            col("peer_distinguisher", ColumnType::Text, None),
+            col("peer_ip", ColumnType::Text, None),
+            col("peer_asn", ColumnType::Int, None),
+            col("peer_bgp_id", ColumnType::Text, None),
+            col("local_asn", ColumnType::Int, None),
+            col("state", ColumnType::Text, Some(ColumnSemantic::Label)),
+            col("confidence", ColumnType::Text, Some(ColumnSemantic::Label)),
+            col(
+                "last_transition_at",
+                ColumnType::Timestamptz,
+                Some(ColumnSemantic::Time),
+            ),
+            col("last_reason_code", ColumnType::Int, None),
+            col("last_reason", ColumnType::Text, None),
+            col("connection_id", ColumnType::Text, None),
+            col("last_stream_seq", ColumnType::Int, None),
+            col(
+                "unknown_or_down_since",
+                ColumnType::Timestamptz,
+                Some(ColumnSemantic::Time),
+            ),
+            col("device_uid", ColumnType::Text, Some(ColumnSemantic::Id)),
+            col("interface_uid", ColumnType::Text, Some(ColumnSemantic::Id)),
+            col("interface_join_status", ColumnType::Text, None),
+            col("interface_join_candidates", ColumnType::TextArray, None),
+            col(
+                "inserted_at",
+                ColumnType::Timestamptz,
+                Some(ColumnSemantic::Time),
+            ),
+            col(
+                "updated_at",
                 ColumnType::Timestamptz,
                 Some(ColumnSemantic::Time),
             ),

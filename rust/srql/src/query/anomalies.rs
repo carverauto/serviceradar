@@ -4,6 +4,7 @@ use super::{
     BindParam, QueryPlan, bind_sql_param,
     filters_common::{NumericComparison, NumericKind},
     identity::{JsonPayload, order_by, reject_aggregations, rewrite_placeholders, text_condition},
+    stats_common::{group_by_clause, grouped_order_clause, parse_grouped_count_spec},
 };
 use crate::{
     error::{Result, ServiceError},
@@ -80,7 +81,18 @@ pub(super) fn to_sql_and_params(plan: &QueryPlan) -> Result<(String, Vec<BindPar
             ));
         }
     };
-    reject_aggregations(plan, source.table)?;
+    let episodes = matches!(plan.entity, Entity::AnomalyEpisodes);
+    if episodes {
+        if plan.downsample.is_some() {
+            return Err(ServiceError::InvalidRequest(format!(
+                "{} does not support downsample",
+                source.table
+            )));
+        }
+    } else {
+        reject_aggregations(plan, source.table)?;
+    }
+
     let mut binds = Vec::new();
     let mut conditions = Vec::new();
     let time = source.timestamp;
@@ -96,16 +108,81 @@ pub(super) fn to_sql_and_params(plan: &QueryPlan) -> Result<(String, Vec<BindPar
     for filter in &plan.filters {
         conditions.push(condition(&plan.entity, filter, &mut binds)?);
     }
+    let where_sql = if conditions.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {}", conditions.join(" AND "))
+    };
+
+    if episodes
+        && let Some(raw_stats) = plan
+            .stats
+            .as_ref()
+            .map(|s| s.as_raw().trim())
+            .filter(|s| !s.is_empty())
+    {
+        let spec = parse_grouped_count_spec(
+            raw_stats,
+            source.table,
+            false,
+            resolve_episode_distinct,
+            resolve_episode_group,
+        )?;
+        let mut select_parts = Vec::with_capacity(spec.groups.len() + spec.aggs.len());
+        for (key, expr) in &spec.groups {
+            select_parts.push(format!("{expr} AS {key}"));
+        }
+        for agg in &spec.aggs {
+            select_parts.push(format!("{}::bigint AS \"{}\"", agg.sql_expr, agg.alias));
+        }
+        if spec.groups.is_empty() {
+            let sql = format!(
+                "SELECT {} FROM platform.{}{where_sql}",
+                select_parts.join(", "),
+                source.table
+            );
+            return Ok((rewrite_placeholders(&sql), binds));
+        }
+        let group_sql = group_by_clause(&spec.groups);
+        let order_sql = grouped_order_clause(&plan.order, &spec);
+        binds.push(BindParam::Int(plan.limit.max(1)));
+        binds.push(BindParam::Int(plan.offset.max(0)));
+        let sql = format!(
+            "SELECT {} FROM platform.{}{where_sql}{group_sql}{order_sql} LIMIT ? OFFSET ?",
+            select_parts.join(", "),
+            source.table
+        );
+        return Ok((rewrite_placeholders(&sql), binds));
+    }
+
     let mut order = order_by(&plan.order, source.sorts, &format!("{time} DESC"))?;
     order.push_str(&format!(", {} DESC", source.key));
     binds.push(BindParam::Int(plan.limit));
     binds.push(BindParam::Int(plan.offset));
     let sql = format!(
         "SELECT episode_uid, device_uid, detector, metric_name, if_index, {time} AT TIME ZONE 'UTC' AS {time}, {}
-         FROM platform.{} WHERE {} ORDER BY {order} LIMIT ? OFFSET ?",
-        source.columns, source.table, conditions.join(" AND ")
+         FROM platform.{}{where_sql} ORDER BY {order} LIMIT ? OFFSET ?",
+        source.columns, source.table
     );
     Ok((rewrite_placeholders(&sql), binds))
+}
+
+fn resolve_episode_distinct(field: &str) -> Option<&'static str> {
+    match field {
+        "device_uid" | "device_id" => Some("device_uid"),
+        _ => None,
+    }
+}
+
+fn resolve_episode_group(field: &str) -> Option<(&'static str, &'static str)> {
+    match field {
+        "device_uid" => Some(("device_uid", "device_uid")),
+        "severity_id" => Some(("severity_id", "severity_id")),
+        "peak_severity_id" => Some(("peak_severity_id", "peak_severity_id")),
+        "metric_class" => Some(("metric_class", "metric_class")),
+        "status" => Some(("status", "status")),
+        _ => None,
+    }
 }
 
 fn condition(entity: &Entity, filter: &Filter, binds: &mut Vec<BindParam>) -> Result<String> {

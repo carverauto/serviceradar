@@ -1617,10 +1617,30 @@ fn translate_alerts_stats_rejects_non_count_aggregations() {
 }
 
 #[test]
-fn translate_alerts_stats_requires_a_group() {
+fn translate_alerts_stats_supports_ungrouped_distinct_and_tags_site() {
+    let ungrouped =
+        translate_query("in:alerts stats:count() as n").expect("ungrouped alerts stats");
+    assert!(ungrouped.contains("COUNT(*)::bigint"), "{ungrouped}");
+    assert!(!ungrouped.contains("GROUP BY"), "{ungrouped}");
+
+    let distinct = translate_query(
+        r#"in:alerts stats:"count() as total, count(distinct device_uid) as devices""#,
+    )
+    .expect("distinct alerts stats");
     assert!(
-        translate_query("in:alerts stats:count() as n").is_err(),
-        "an ungrouped alerts stats request must be rejected, not silently listed"
+        distinct.contains("COUNT(DISTINCT src.device_uid)::bigint"),
+        "{distinct}"
+    );
+
+    let by_site = translate_query("in:alerts stats:count() as n by tags.site")
+        .expect("alerts tags.site stats");
+    assert!(
+        by_site.contains("LEFT JOIN platform.ocsf_devices d ON d.uid = src.device_uid"),
+        "{by_site}"
+    );
+    assert!(
+        by_site.contains("GROUP BY COALESCE(d.tags->>'site', 'Unknown')"),
+        "{by_site}"
     );
 }
 
@@ -2635,7 +2655,8 @@ fn bucketed_camera_queries_never_reach_the_generic_downsample_builder() {
     let err = translate_request(&config, request_for(query))
         .expect_err("cameras do not support downsampling");
     assert!(
-        err.to_string().contains("camera_sources does not support downsampling"),
+        err.to_string()
+            .contains("camera_sources does not support downsampling"),
         "unexpected error: {err}"
     );
 }

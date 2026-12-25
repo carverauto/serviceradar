@@ -30,6 +30,8 @@ pub(super) fn parse_entity(raw: &str) -> Result<Entity> {
             Ok(Entity::DnsActivity)
         }
         "bmp_events" | "bmp_event" | "bmp_routing_events" => Ok(Entity::BmpEvents),
+        "bmp_peer_sessions" | "bmp_peer_session" | "bgp_peer_sessions" | "bgp_peer_session"
+        | "bgp_peers" | "bmp_peers" => Ok(Entity::BmpPeerSessions),
         "horizon_outages" => Ok(Entity::HorizonOutages),
         "horizon_bgp" => Ok(Entity::HorizonBgp),
         "horizon_zombies" => Ok(Entity::HorizonZombies),

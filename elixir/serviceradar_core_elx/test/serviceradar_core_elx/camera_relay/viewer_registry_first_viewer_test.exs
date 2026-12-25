@@ -39,6 +39,14 @@ defmodule ServiceRadarCoreElx.CameraRelay.ViewerRegistryFirstViewerTest do
     def fetch_session(relay_session_id), do: %{relay_session_id: relay_session_id, status: "active"}
   end
 
+  defmodule QuiescentTrackerStub do
+    @moduledoc false
+
+    def sync_viewer_count(_relay_session_id, _viewer_count, _attrs \\ %{}), do: :ok
+    def mark_closing(_relay_session_id, _attrs), do: :ok
+    def fetch_session(_relay_session_id), do: nil
+  end
+
   setup_all do
     {:ok, _} = Application.ensure_all_started(:phoenix_pubsub)
     if !Process.whereis(ServiceRadar.PubSub), do: start_supervised!({Phoenix.PubSub, name: ServiceRadar.PubSub})
@@ -52,9 +60,8 @@ defmodule ServiceRadarCoreElx.CameraRelay.ViewerRegistryFirstViewerTest do
     use_closer(:closing)
 
     on_exit(fn ->
+      drain_and_restore(previous)
       Application.delete_env(:serviceradar_core_elx, :first_viewer_test_pid)
-      Enum.each(Map.values(:sys.get_state(ViewerRegistry).close_timers), &Process.cancel_timer/1)
-      :sys.replace_state(ViewerRegistry, fn _state -> previous end)
     end)
 
     {:ok, relay: "relay-first-viewer-#{System.unique_integer([:positive])}"}
@@ -121,6 +128,8 @@ defmodule ServiceRadarCoreElx.CameraRelay.ViewerRegistryFirstViewerTest do
     test_pid = self()
 
     :sys.replace_state(ViewerRegistry, fn state ->
+      reset_viewers_table(%{})
+
       Map.merge(state, %{
         viewers: %{},
         close_timers: %{},
@@ -149,5 +158,66 @@ defmodule ServiceRadarCoreElx.CameraRelay.ViewerRegistryFirstViewerTest do
     assert Process.read_timer(ref) > @idle_close_ms
     Process.cancel_timer(ref)
     send(ViewerRegistry, {:idle_close_relay, relay})
+  end
+
+  defp drain_and_restore(previous) do
+    :sys.replace_state(ViewerRegistry, fn state ->
+      state
+      |> cancel_close_timers()
+      |> Map.put(:idle_close_ms, previous.idle_close_ms)
+      |> Map.put(:session_tracker, QuiescentTrackerStub)
+    end)
+
+    await_closing_tasks()
+
+    :sys.replace_state(ViewerRegistry, fn state ->
+      _ = cancel_close_timers(state)
+      reset_viewers_table(previous.viewers)
+      previous
+    end)
+  end
+
+  defp reset_viewers_table(viewers) do
+    true = :ets.delete_all_objects(:camera_relay_viewers)
+    true = :ets.insert(:camera_relay_viewers, Enum.to_list(viewers))
+  end
+
+  defp await_closing_tasks(deadline \\ System.monotonic_time(:millisecond) + 1_000) do
+    case :sys.get_state(ViewerRegistry).closing do
+      closing when map_size(closing) == 0 ->
+        :ok
+
+      closing ->
+        remaining = deadline - System.monotonic_time(:millisecond)
+
+        if remaining <= 0 do
+          raise "ViewerRegistry still has in-flight closing tasks during teardown: #{inspect(closing)}"
+        end
+
+        wait_for_closing_task(remaining)
+        await_closing_tasks(deadline)
+    end
+  end
+
+  defp wait_for_closing_task(remaining) do
+    case Task.Supervisor.children(ServiceRadarCoreElx.CameraRelay.ViewerRegistry.TaskSupervisor) do
+      [pid | _] -> await_process_down(pid, remaining)
+      [] -> Process.sleep(1)
+    end
+  end
+
+  defp await_process_down(pid, remaining) do
+    ref = Process.monitor(pid)
+
+    receive do
+      {:DOWN, ^ref, :process, ^pid, _reason} -> :ok
+    after
+      remaining -> Process.demonitor(ref, [:flush])
+    end
+  end
+
+  defp cancel_close_timers(state) do
+    Enum.each(Map.values(Map.get(state, :close_timers, %{})), &Process.cancel_timer/1)
+    Map.put(state, :close_timers, %{})
   end
 end
