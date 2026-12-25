@@ -973,7 +973,10 @@ defmodule ServiceRadar.EventWriter.PipelineAckTest do
       "FE RPC failure, address=TNetworkAddress(hostname:192.0.2.11, port:9020), reason: No more data to read.",
       "Service is shutting down",
       "Failed to load data into tablet 1, because of too many versions, current/limit: 1001/1000. You can reduce the loading job concurrency",
-      "Memory of process exceed limit. try consume:1 Used: 2, Limit: 1. Mem usage has exceed the limit of BE",
+      "Memory of process exceed limit. try consume:1 Used: 2, Limit: 1.",
+      "Memory of query_pool exceed limit. try consume:1 Used: 2, Limit: 1.",
+      "Memory of load exceed limit. try consume:1 Used: 2, Limit: 1.",
+      "Mem usage has exceed the limit of BE",
       "memory limit exceeded, please reduce load frequency",
       "current running txns on db 1 is 1000, larger than limit 1000"
     ]
@@ -990,13 +993,18 @@ defmodule ServiceRadar.EventWriter.PipelineAckTest do
       refute log =~ "[error]"
     end
 
-    {[failed], log} = run_failing_load("too many filtered rows")
+    for message <- [
+          "too many filtered rows",
+          "The size of a row (1048577) exceed the limit of 1048576 bytes"
+        ] do
+      {[failed], log} = run_failing_load(message)
 
-    assert {:failed, {:warehouse_load, _, {:load_status, "Fail", "too many filtered rows", _}}} =
-             failed.status
+      assert {:failed, {:warehouse_load, _, {:load_status, "Fail", ^message, _}}} =
+               failed.status
 
-    assert log =~ "[error]"
-    assert log =~ "Batch processing failed"
+      assert log =~ "[error]"
+      assert log =~ "Batch processing failed"
+    end
   end
 
   test "a batch on its last attempt is stored without the message the warehouse rejects" do
@@ -1034,6 +1042,60 @@ defmodule ServiceRadar.EventWriter.PipelineAckTest do
     assert first.status == :ok
     assert {:failed, {:warehouse_load, _, _}} = rejected.status
     assert last.status == :ok
+  end
+
+  test "a batch on its last attempt in which every message is rejected is reported as failed" do
+    starrocks = StarRocks
+    previous = Application.get_env(:serviceradar_core, starrocks, [])
+    on_exit(fn -> Application.put_env(:serviceradar_core, starrocks, previous) end)
+    start_supervised!(LoadSupervisor)
+
+    parent = self()
+    handler_id = "pipeline-all-failed-#{System.unique_integer([:positive])}"
+
+    :telemetry.attach_many(
+      handler_id,
+      [
+        [:serviceradar, :event_writer, :batch, :completed],
+        [:serviceradar, :event_writer, :batch_failed]
+      ],
+      fn event, measurements, metadata, _config ->
+        send(parent, {:batch_event, event, measurements, metadata})
+      end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(handler_id) end)
+
+    messages =
+      for index <- 1..2 do
+        message = span_message("rejected", index)
+
+        ack = %{
+          stream: "events",
+          consumer: "synthetic",
+          delivery_count: 1,
+          stream_sequence: index
+        }
+
+        %{message | metadata: Map.merge(message.metadata, %{jetstream_ack: ack, max_deliver: 1})}
+      end
+
+    {results, _log} =
+      run_loads(messages, fn _rows ->
+        %{"Status" => "Fail", "Message" => "too many filtered rows"}
+      end)
+
+    assert Enum.all?(results, &match?({:failed, {:warehouse_load, _, _}}, &1.status))
+
+    assert_received {:batch_event, [:serviceradar, :event_writer, :batch, :completed],
+                     %{batch_size: 2}, %{result: :error}}
+
+    assert_received {:batch_event, [:serviceradar, :event_writer, :batch_failed], %{count: 2},
+                     _metadata}
+
+    refute_received {:batch_event, [:serviceradar, :event_writer, :batch, :completed], _,
+                     %{result: :ok}}
   end
 
   test "a trace batch rejected while trace migration is paused is transient and NAKed with backoff" do

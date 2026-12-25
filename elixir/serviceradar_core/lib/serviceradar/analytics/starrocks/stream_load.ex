@@ -288,8 +288,10 @@ defmodule ServiceRadar.Analytics.StarRocks.StreamLoad do
     "current running txns on db",
     "memory limit exceeded",
     "memory of process exceed limit",
+    "memory of query_pool exceed limit",
+    "memory of load exceed limit",
     "memory usage exceeds the limit",
-    "exceed the limit of",
+    "mem usage has exceed the limit of",
     "exceed http cuncurrent limit"
   ]
 

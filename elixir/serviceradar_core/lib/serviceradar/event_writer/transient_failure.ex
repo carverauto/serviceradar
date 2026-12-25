@@ -36,20 +36,30 @@ defmodule ServiceRadar.EventWriter.TransientFailure do
 
   # A load the warehouse rejected for its data or schema stays an error.
   defp transient?({:warehouse_load, _dataset, reason}), do: StreamLoad.transient?(reason)
-  defp transient?({:exposure_delivery_session_unavailable, _reason}), do: true
+
+  defp transient?({tag, _reason})
+       when tag in [:exposure_delivery_session_unavailable, :direct_session_unavailable],
+       do: true
+
   defp transient?(reason) when is_atom(reason), do: reason in @transient_reasons
   defp transient?(%DBConnection.ConnectionError{}), do: true
 
-  defp transient?(%Postgrex.Error{postgres: %{pg_code: sqlstate}}) when is_binary(sqlstate),
-    do:
-      sqlstate in @transient_sqlstates or
-        binary_part(sqlstate, 0, 2) in @transient_sqlstate_classes
+  defp transient?(%Postgrex.Error{postgres: %{pg_code: sqlstate}}),
+    do: transient_sqlstate?(sqlstate)
 
-  # Ash reports a lost connection inside an action as an UnknownError holding its text.
-  defp transient?(%UnknownError{error: error}) when is_binary(error),
-    do: String.contains?(error, "(DBConnection.ConnectionError)")
+  # Ash reports an exception raised inside an action as an UnknownError holding its rendered
+  # text, such as "** (Postgrex.Error) FATAL 57P01 (admin_shutdown) ...".
+  defp transient?(%UnknownError{error: error}) when is_binary(error) do
+    String.contains?(error, "(DBConnection.ConnectionError)") or
+      case Regex.run(~r/\(Postgrex\.Error\) [A-Z]+ ([0-9A-Z]{5}) \(/, error) do
+        [_match, sqlstate] -> transient_sqlstate?(sqlstate)
+        nil -> false
+      end
+  end
 
   defp transient?(%UnknownError{error: error}), do: transient?(error)
+
+  defp transient?(reasons) when is_list(reasons), do: Enum.any?(reasons, &transient?/1)
 
   defp transient?(%{__exception__: true, errors: errors}) when is_list(errors),
     do: Enum.any?(errors, &transient?/1)
@@ -59,4 +69,9 @@ defmodule ServiceRadar.EventWriter.TransientFailure do
     do: reason |> Tuple.to_list() |> Enum.any?(&transient?/1)
 
   defp transient?(_reason), do: false
+
+  defp transient_sqlstate?(<<class::binary-size(2), _rest::binary>> = sqlstate),
+    do: sqlstate in @transient_sqlstates or class in @transient_sqlstate_classes
+
+  defp transient_sqlstate?(_sqlstate), do: false
 end

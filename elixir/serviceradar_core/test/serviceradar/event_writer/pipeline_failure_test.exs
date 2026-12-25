@@ -8,6 +8,7 @@ defmodule ServiceRadar.EventWriter.PipelineFailureTest do
 
   import ExUnit.CaptureLog
 
+  alias Ash.Error.Unknown.UnknownError
   alias Broadway.Message
   alias ServiceRadar.EventWriter.BatchRun
   alias ServiceRadar.EventWriter.FailureLog
@@ -69,13 +70,19 @@ defmodule ServiceRadar.EventWriter.PipelineFailureTest do
       {:error,
        %Ash.Error.Unknown{
          errors: [
-           %Ash.Error.Unknown.UnknownError{
+           %UnknownError{
              error: "** (DBConnection.ConnectionError) tcp recv: closed"
            }
          ]
        }},
       {:error,
-       {:warehouse_load, :logs, {:load_status, "Fail", "too many versions, limit: 1000", "sr-1"}}}
+       {:warehouse_load, :logs, {:load_status, "Fail", "too many versions, limit: 1000", "sr-1"}}},
+      {:error, Ash.Error.to_error_class(postgres_error("57P01", "FATAL"))},
+      {:error, rendered_in_ash(postgres_error("57P01", "FATAL"))},
+      {:error, rendered_in_ash(postgres_error("40001"))},
+      {:error, [Ash.Error.to_error_class(%DBConnection.ConnectionError{message: "closed"})]},
+      {:error, [Ash.Error.to_error_class(rendered_in_ash(postgres_error("08006")))]},
+      {:error, {:direct_session_unavailable, :connect_timeout}}
     ]
 
     for {outage, index} <- Enum.with_index(outages) do
@@ -144,9 +151,21 @@ defmodule ServiceRadar.EventWriter.PipelineFailureTest do
   test "a database error about the values is not taken for an outage" do
     messages = messages(["a"], 1)
 
-    for sqlstate <- ["22P02", "23502", "42P01"] do
-      Store.down({:error, postgres_error(sqlstate)})
-      assert {:error, %Postgrex.Error{}} = BatchRun.run(Store, messages, fn _ -> false end)
+    permanent = [
+      postgres_error("22P02"),
+      postgres_error("23502"),
+      postgres_error("42P01"),
+      %Postgrex.Error{postgres: %{code: :unknown, pg_code: "5"}},
+      Ash.Error.to_error_class(postgres_error("23502")),
+      rendered_in_ash(postgres_error("22P02")),
+      rendered_in_ash(postgres_error("23502", "ERROR", "null in column 08006 (synthetic)")),
+      [Ash.Error.to_error_class(rendered_in_ash(postgres_error("42P01")))],
+      {:session_unavailable, :connect_timeout}
+    ]
+
+    for reason <- permanent do
+      Store.down({:error, reason})
+      assert {:error, ^reason} = BatchRun.run(Store, messages, fn _ -> false end)
     end
 
     Store.down({:error, postgres_error("08006")})
@@ -155,8 +174,13 @@ defmodule ServiceRadar.EventWriter.PipelineFailureTest do
              BatchRun.run(Store, messages, fn _ -> false end)
   end
 
-  defp postgres_error(sqlstate),
-    do: Postgrex.Error.exception(postgres: %{code: sqlstate, message: "synthetic"})
+  defp postgres_error(sqlstate, severity \\ "ERROR", message \\ "synthetic") do
+    Postgrex.Error.exception(postgres: %{code: sqlstate, severity: severity, message: message})
+  end
+
+  # What Ash holds for an exception raised inside an action: its rendered text.
+  defp rendered_in_ash(exception),
+    do: UnknownError.exception(error: Exception.format(:error, exception, []))
 
   # One delivery of a batch: what each message was answered, in order.
   defp deliver(names, delivery) do

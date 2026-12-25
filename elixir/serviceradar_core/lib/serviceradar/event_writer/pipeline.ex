@@ -422,12 +422,17 @@ defmodule ServiceRadar.EventWriter.Pipeline do
         # The batch is logged by its most severe failure, so a record that failed for an
         # unexplained reason is not hidden behind a transient one before it.
         reason = Enum.find(reasons, hd(reasons), &(batch_failure_level(&1) == :error))
-        log_batch_failure(batcher, reason, map_size(failed_by_message))
 
-        EventWriterTelemetry.emit_batch(:ok, messages, count, duration, %{
-          stream: batcher,
-          processor: processor
-        })
+        if map_size(failed_by_message) == length(messages) do
+          report_failed_batch(batcher, processor, messages, reason, duration)
+        else
+          log_batch_failure(batcher, reason, map_size(failed_by_message))
+
+          EventWriterTelemetry.emit_batch(:ok, messages, count, duration, %{
+            stream: batcher,
+            processor: processor
+          })
+        end
 
         Enum.map(messages, fn message ->
           case Map.get(failed_by_message, message) do
@@ -437,23 +442,26 @@ defmodule ServiceRadar.EventWriter.Pipeline do
         end)
 
       {:error, reason} ->
-        EventWriterTelemetry.emit_batch(:error, messages, length(messages), duration, %{
-          stream: batcher,
-          processor: processor
-        })
-
-        :telemetry.execute(
-          [:serviceradar, :event_writer, :batch_failed],
-          %{count: length(messages)},
-          %{stream: batcher, processor: processor, reason: inspect(reason)}
-        )
-
-        if log_batch_failure(batcher, reason, length(messages)) == :error do
-          # No-op when no batch span is active (telemetry subjects).
-          Otel.set_error(reason)
-        end
-
+        report_failed_batch(batcher, processor, messages, reason, duration)
         Enum.map(messages, &Message.failed(&1, reason))
+    end
+  end
+
+  defp report_failed_batch(batcher, processor, messages, reason, duration) do
+    EventWriterTelemetry.emit_batch(:error, messages, length(messages), duration, %{
+      stream: batcher,
+      processor: processor
+    })
+
+    :telemetry.execute(
+      [:serviceradar, :event_writer, :batch_failed],
+      %{count: length(messages)},
+      %{stream: batcher, processor: processor, reason: inspect(reason)}
+    )
+
+    if log_batch_failure(batcher, reason, length(messages)) == :error do
+      # No-op when no batch span is active (telemetry subjects).
+      Otel.set_error(reason)
     end
   end
 
