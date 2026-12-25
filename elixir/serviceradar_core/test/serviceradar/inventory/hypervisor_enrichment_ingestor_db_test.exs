@@ -2,9 +2,11 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestorDbTest do
   use ServiceRadar.DataCase, async: true
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Inventory.DeduplicationTask
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceIdentifier
   alias ServiceRadar.Inventory.HypervisorEnrichmentIngestor
+  alias ServiceRadar.Inventory.IdentityDecision
   alias ServiceRadar.Inventory.IdentityReconciler
   alias ServiceRadar.Inventory.IntegrationIdentity
   alias ServiceRadar.Inventory.ProxmoxEnrichmentIngestor
@@ -564,11 +566,14 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestorDbTest do
              ).rows
   end
 
-  test "resolves hosts to existing devices by case-insensitive hostname", %{actor: actor} do
+  test "a host whose only link to a live device is its name creates its own device and opens a review",
+       %{actor: actor} do
     suffix = System.unique_integer([:positive])
     provider = "testhv"
     host_ref = "#{provider}:node:pve-case-#{suffix}"
     existing_uid = "sr:existing-host-case-#{suffix}"
+    name = "PVE-Case-#{suffix}"
+    ip = "198.51.100.#{rem(suffix, 200) + 1}"
 
     {:ok, _device} =
       Device
@@ -578,8 +583,8 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestorDbTest do
           uid: existing_uid,
           type: "Server",
           type_id: 1,
-          name: "PVE-Case-#{suffix}",
-          hostname: "PVE-Case-#{suffix}",
+          name: name,
+          hostname: name,
           discovery_sources: ["mapper"],
           is_managed: false
         },
@@ -594,9 +599,9 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestorDbTest do
         "hosts" => [
           %{
             "provider_ref" => host_ref,
-            "name" => "pve-case-#{suffix}",
+            "name" => String.downcase(name),
             "status" => "online",
-            "metadata" => %{"ip" => "10.61.#{rem(suffix, 200)}.11"}
+            "metadata" => %{"ip" => ip}
           }
         ]
       }
@@ -604,7 +609,7 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestorDbTest do
 
     assert :ok = HypervisorEnrichmentIngestor.ingest(payload, %{}, actor: actor)
 
-    assert [[^existing_uid]] =
+    assert [[host_uid]] =
              Repo.query!(
                """
                SELECT device_uid
@@ -613,6 +618,234 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestorDbTest do
                """,
                [provider, host_ref]
              ).rows
+
+    assert is_binary(host_uid)
+    assert String.starts_with?(host_uid, "sr:")
+    refute host_uid == existing_uid
+
+    decision = assert_hypervisor_name_review!(host_uid, existing_uid, ip, actor)
+    assert decision.evidence["name"] == String.downcase(name)
+    assert decision.evidence["ip"] == ip
+    assert decision.evidence["incoming_device_uid"] == host_uid
+    assert decision.evidence["existing_device_uid"] == existing_uid
+    assert decision.occurrence_count == 1
+
+    # Re-ingesting the now-existing host emits no review (created-only).
+    assert :ok = HypervisorEnrichmentIngestor.ingest(payload, %{}, actor: actor)
+    {:ok, decisions} = IdentityDecision.for_device(host_uid, actor: actor)
+
+    assert [%{occurrence_count: 1}] =
+             Enum.filter(
+               decisions,
+               &(&1.source == "hypervisor_name" and &1.reason == "hostname_agreement_not_identity")
+             )
+  end
+
+  test "a guest whose only link to a live device is its name creates its own device and reviews only unique matches",
+       %{actor: actor} do
+    suffix = System.unique_integer([:positive])
+    provider = "testhv"
+    host_ref = "#{provider}:node:pve-guest-name-#{suffix}"
+    unique_guest_ref = "#{provider}:guest:pve-guest-name-#{suffix}:vm:201"
+    ambig_guest_ref = "#{provider}:guest:pve-guest-name-#{suffix}:vm:202"
+    unique_name = "guest-unique-#{suffix}.example.com"
+    ambig_name = "guest-ambig-#{suffix}.example.com"
+    unique_ip = "192.0.2.#{rem(suffix, 100) + 10}"
+    ambig_ip = "192.0.2.#{rem(suffix, 100) + 120}"
+    unique_existing = "sr:existing-guest-unique-#{suffix}"
+    ambig_existing_a = "sr:existing-guest-ambig-a-#{suffix}"
+    ambig_existing_b = "sr:existing-guest-ambig-b-#{suffix}"
+
+    for {uid, name} <- [
+          {unique_existing, unique_name},
+          {ambig_existing_a, ambig_name},
+          {ambig_existing_b, ambig_name}
+        ] do
+      {:ok, _} =
+        Device
+        |> Ash.Changeset.for_create(
+          :create,
+          %{
+            uid: uid,
+            type: "Server",
+            type_id: 1,
+            name: name,
+            hostname: name,
+            discovery_sources: ["mapper"],
+            is_managed: false
+          },
+          actor: actor
+        )
+        |> Ash.create()
+    end
+
+    payload = %{
+      "details" => %{
+        "schema" => "serviceradar.hypervisor_enrichment.v1",
+        "provider" => provider,
+        "hosts" => [
+          %{
+            "provider_ref" => host_ref,
+            "name" => "pve-guest-name-#{suffix}.example.com",
+            "status" => "online",
+            "metadata" => %{"ip" => "198.51.100.#{rem(suffix, 200) + 1}"}
+          }
+        ],
+        "guests" => [
+          %{
+            "provider_ref" => unique_guest_ref,
+            "host_provider_ref" => host_ref,
+            "name" => unique_name,
+            "guest_type" => "vm",
+            "vmid" => 201,
+            "status" => "running"
+          },
+          %{
+            "provider_ref" => ambig_guest_ref,
+            "host_provider_ref" => host_ref,
+            "name" => ambig_name,
+            "guest_type" => "vm",
+            "vmid" => 202,
+            "status" => "running"
+          }
+        ],
+        "network_interfaces" => [
+          %{
+            "provider_ref" => "#{unique_guest_ref}:net0",
+            "host_provider_ref" => host_ref,
+            "guest_provider_ref" => unique_guest_ref,
+            "name" => "net0",
+            "mac_address" => "00:00:5e:00:53:11",
+            "ip_addresses" => ["#{unique_ip}/24"],
+            "source" => "qemu_agent",
+            "metadata" => %{"partition" => "default"}
+          },
+          %{
+            "provider_ref" => "#{ambig_guest_ref}:net0",
+            "host_provider_ref" => host_ref,
+            "guest_provider_ref" => ambig_guest_ref,
+            "name" => "net0",
+            "mac_address" => "00:00:5e:00:53:12",
+            "ip_addresses" => ["#{ambig_ip}/24"],
+            "source" => "qemu_agent",
+            "metadata" => %{"partition" => "default"}
+          }
+        ]
+      }
+    }
+
+    assert :ok = HypervisorEnrichmentIngestor.ingest(payload, %{}, actor: actor)
+
+    %{rows: guest_rows} =
+      Repo.query!(
+        """
+        SELECT provider_ref, device_uid
+        FROM platform.virtualization_guests
+        WHERE provider = $1 AND provider_ref = ANY($2)
+        """,
+        [provider, [unique_guest_ref, ambig_guest_ref]]
+      )
+
+    guest_uids = Map.new(guest_rows, fn [ref, uid] -> {ref, uid} end)
+    unique_uid = Map.fetch!(guest_uids, unique_guest_ref)
+    ambig_uid = Map.fetch!(guest_uids, ambig_guest_ref)
+
+    refute unique_uid == unique_existing
+    refute ambig_uid in [ambig_existing_a, ambig_existing_b]
+
+    assert_hypervisor_name_review!(unique_uid, unique_existing, unique_ip, actor)
+
+    {:ok, ambig_decisions} = IdentityDecision.for_device(ambig_uid, actor: actor)
+
+    refute Enum.any?(
+             ambig_decisions,
+             &(&1.source == "hypervisor_name" and &1.reason == "hostname_agreement_not_identity")
+           )
+  end
+
+  test "keeps created device and name review when a later persist step fails", %{actor: actor} do
+    suffix = System.unique_integer([:positive])
+    provider = "testhv"
+    host_ref = "#{provider}:node:pve-later-fail-#{suffix}"
+    existing_uid = "sr:existing-later-fail-#{suffix}"
+    name = "pve-later-fail-#{suffix}.example.com"
+    ip = "203.0.113.#{rem(suffix, 200) + 1}"
+
+    {:ok, _device} =
+      Device
+      |> Ash.Changeset.for_create(
+        :create,
+        %{
+          uid: existing_uid,
+          type: "Server",
+          type_id: 1,
+          name: name,
+          hostname: name,
+          discovery_sources: ["mapper"],
+          is_managed: false
+        },
+        actor: actor
+      )
+      |> Ash.create()
+
+    payload = %{
+      "details" => %{
+        "schema" => "serviceradar.hypervisor_enrichment.v1",
+        "provider" => provider,
+        "clusters" => [
+          %{
+            "provider_ref" => "#{provider}:cluster:bad-#{suffix}",
+            "name" => "bad-cluster-#{suffix}",
+            "identity_state" => "invalid-state"
+          }
+        ],
+        "hosts" => [
+          %{
+            "provider_ref" => host_ref,
+            "name" => name,
+            "status" => "online",
+            "metadata" => %{"ip" => ip}
+          }
+        ]
+      }
+    }
+
+    assert {:error, _reason} = HypervisorEnrichmentIngestor.ingest(payload, %{}, actor: actor)
+
+    assert [[created_uid]] =
+             Repo.query!(
+               """
+               SELECT di.device_id
+               FROM platform.device_identifiers di
+               JOIN platform.ocsf_devices d ON d.uid = di.device_id AND d.deleted_at IS NULL
+               WHERE di.identifier_type = 'integration_id' AND di.identifier_value = $1
+               """,
+               [host_ref]
+             ).rows
+
+    refute created_uid == existing_uid
+    assert_hypervisor_name_review!(created_uid, existing_uid, ip, actor)
+  end
+
+  defp assert_hypervisor_name_review!(incoming_uid, existing_uid, ip, actor) do
+    pair = Enum.sort([incoming_uid, existing_uid])
+    {:ok, decisions} = IdentityDecision.for_device(existing_uid, actor: actor)
+
+    decision =
+      Enum.find(
+        decisions,
+        &(&1.decision_kind == :policy_block and
+            &1.reason == "hostname_agreement_not_identity" and
+            &1.source == "hypervisor_name" and
+            &1.device_uids == pair and
+            &1.subject == ip)
+      )
+
+    assert decision, "expected hypervisor_name decision for #{inspect(pair)}"
+
+    {:ok, tasks} = DeduplicationTask.for_device(existing_uid, actor: actor)
+    assert Enum.any?(tasks, &(&1.device_uids == pair and &1.status == :open))
+    decision
   end
 
   test "resolves hosts to existing devices by host NIC MAC identity", %{actor: actor} do
