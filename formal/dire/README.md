@@ -116,20 +116,39 @@ Run them all with `bazel test --config=remote //formal/dire/...`; `make test` ru
     write that restores a `source_retired` tombstone. Any other sighting of a `source_retired`
     or `seed_released` tombstone is dropped, as the write to a merged-away row is.
   - `ReseedWork` is `BatchResolver`'s Phase-2 reseed (`resolve_final_id/6`): a source update
-    whose target is a tombstone no write revives (merged away, or retained) goes to a reseeded
-    uid instead of being dropped on every sync. The chain skips a uid a merge redirects, a purged
-    merged-away uid and an unrevivable tombstone, so it reaches only work `StartWork` reaches on
-    that uid; `NoPurgedResurrection` fails if the chain may take a purged merged-away uid, and
+    whose target is a tombstone no write revives (merged away, or retained, but not one an
+    operator deleted) goes to a reseeded uid instead of being dropped on every sync. The chain
+    skips a uid a merge redirects, a purged merged-away uid and an unrevivable tombstone, so it
+    reaches only work `StartWork` reaches on that uid; `NoPurgedResurrection` fails if the chain may take a purged merged-away uid, and
     `lifecycle_vacuity_reseed` expects `NeverReseeds` to fail.
+  - `SoftDelete` takes a reason class: `operator` for `Device.operator_delete_reasons/0`
+    (`ui_delete`, `bulk_delete`) and `other` for every other administrative or remediation
+    delete. An operator's deletion is retained like a `source_retired` one, and stricter: the
+    return of a retired id does not restore it, and an update that resolves to it is dropped, not
+    reseeded. `Purge` keeps its address and identifiers, where it clears them for every other
+    record, so the deletion still applies to what is seen after the purge.
+  - `OperatorRestore` is an operator restoring such a device, purged or not. The model needs the
+    step: without it only a record that was once merged away could return, by `Unmerge`, and the
+    states after a restore (an address another record took meanwhile, an ingest in flight) would
+    go unchecked. The code lets an operator restore any tombstone; the model has the step for this
+    class only.
+  - Three properties cover it. `OperatorDeletionStands`: only `OperatorRestore` or an `Unmerge` of
+    the record itself ends the deletion. `OperatorDeletionKeepsIdentifiers`: while it stands, the
+    identifiers the record held stay with it. `OperatorDeletionKeepsAddressUnseeded`: while it
+    stands, no sweep seeds a record at its address, nor past it as the address root. The last is
+    about sweeps only; see "What the models do not express".
   - `Sweep` matches the live holder of the address, or else a tombstone. It restores an expired
-    tombstone whatever its sources, never a merged-away or retained one, and any other by
+    tombstone whatever its sources, never a merged-away or retained one (an operator's deletion
+    is found by its address after its purge too), and any other by
     `restore_eligible?/1`'s rule (`SweepRestore`). Otherwise it writes the sighting to a live
     record (`SweepRefresh`) and leaves a tombstone exactly as it was (`SweepSkip`).
     `SweepCreate` seeds a row that never existed at an address no row holds, and marks it
     sweep-only (`sweepOnly`). Three things clear that flag: a write from any other source, an
     agent check-in, and merging in a record another source found.
   - `ExpiryEnabled` and `RetirementEnabled` turn expiry and retirement on and off, as
-    `DeviceCleanupSettings` does.
+    `DeviceCleanupSettings` does. `OperatorDeletionEnabled` is a definition that is TRUE unless a
+    configuration replaces it with `OperatorDeletionOff`, so the traces allow both reason classes
+    without naming it. It is a bound on the state space, not a setting of the code.
 
 Every action names the Elixir function it models. Each model describes the code as it is.
 Known defects are switches in a `Bugs` constant, and an action takes its defective branch only
@@ -144,7 +163,7 @@ configuration sets it.
 | `*_goal*` | none | pass | The goal requirements hold for the intended design. |
 | `*_witness_<switch>` | one (or a named pair) | `violation:<Property>` | The defect is still present in the model. |
 | `lifecycle_current` | all lifecycle switches | pass | The lifecycle invariants that hold even for today's code. |
-| `resolution_vacuity_*`, `lifecycle_vacuity_*` | none | `violation:<Never...>` | The goal still does each thing a property is about: it merges, converges, records decisions, merges a re-keyed pair, leaves an address a census reports with a record the census does not identify, expires, grace-deletes (a record still holding a MAC among them), lets another record claim a MAC a sole-source retirement released, reactivates a retired id, moves a source update off an unrevivable tombstone and restores an expired sweep-only device. A goal model that never did one of them would pass that property vacuously. |
+| `resolution_vacuity_*`, `lifecycle_vacuity_*` | none | `violation:<Never...>` | The goal still does each thing a property is about: it merges, converges, records decisions, merges a re-keyed pair, leaves an address a census reports with a record the census does not identify, expires, grace-deletes (a record still holding a MAC among them), lets another record claim a MAC a sole-source retirement released, reactivates a retired id, moves a source update off an unrevivable tombstone, restores an expired sweep-only device, drops a write and skips a sweep that reach a purged operator deletion, and lets an operator restore one. A goal model that never did one of them would pass that property vacuously. |
 | `resolution_unsafe_<alternative>` | none; one `Unsafe` alternative | `violation:NoFalseMerge` | The rejected alternative still merges two physical devices. If TLC finds no violation, or a different one, the target fails. |
 
 The lifecycle goal is split so that each check stays inside its budget. `lifecycle_goal` (three
@@ -157,8 +176,17 @@ configurations of their own check retirement, the grace delete and reactivation:
 configuration grace-deletes a record that still holds its MAC (one `Retire` marked).
 `lifecycle_goal_retirement_mac` also checks `OnlySoleRetirementArchivesMacs`, and
 `lifecycle_vacuity_sole_release_mac` expects `NeverClaimsReleasedMac` to fail: another live
-record registers a MAC `RetireSole` released. `lifecycle_current` turns both
-expiry and retirement on, so today's switches are checked against every action.
+record registers a MAC `RetireSole` released. `lifecycle_current` turns expiry, retirement and
+operator deletions on, so today's switches are checked against every action.
+
+`lifecycle_goal_operator_deletion` checks operator deletions with every other lifecycle action on
+(two devices, a source identifier and a MAC). The other goal and vacuity configurations turn them
+off to stay inside their budgets. Three vacuity configurations use the same bounds:
+`lifecycle_vacuity_operator_withheld` expects `NeverWithholdsPurgedOperatorDeletion` to fail (a
+write reaches a purged deletion that still holds an identifier, and is dropped),
+`lifecycle_vacuity_operator_sweep` expects `NeverSkipsPurgedOperatorDeletion` to fail (a sweep
+answers at its address and leaves it), and `lifecycle_vacuity_operator_restore` expects
+`NeverRestoresOperatorDeletion` to fail.
 
 `lifecycle_goal_no_expiry` sets `ExpiryEnabled = FALSE`. Every property the models check is a
 safety property, and turning an action off only removes behaviors, so today the configuration
@@ -378,9 +406,9 @@ new live device with a different ordinal. It also checks that the root is the ad
 the new device is one of the first eight uids of the `Ids.reseeded_device_id/1` chain from the
 root's previous pointer, or from the root when it had none. The model records the root in
 `act.v` and its revision change in `act.bumped`, without reviving it. It does not model uid
-hashing, so it lets any retained root that is not `source_retired` take the step; the recorder
-holds the code to the swept address's own root and chain. Whether a sweep wrote a row is read
-from the row's version, since a sighting's one-second timestamps can equal an earlier
+hashing, so it lets any retained root but a `source_retired` one or an operator's deletion take
+the step; the recorder holds the code to the swept address's own root and chain. Whether a sweep
+wrote a row is read from the row's version, since a sighting's one-second timestamps can equal an earlier
 step's. The archive is read from
 `device_identifier_archive`. A merge moves an archived row to the survivor, while the model
 keeps the device the id retired from and follows the merge, so no trace merges a record after
@@ -686,10 +714,32 @@ already explores both arrival orders under `EvidenceConverges`.
   enabled for the same uid: the code sends an evidence sighting, or a source update returning a
   retired id, to the tombstone, and every other source update to the reseed. The model allows
   both for any write, which only adds behaviors.
+- An address-only sighting of a device an operator deleted, other than a sweep's. The model does
+  not type a write by its evidence, so `CommitWork` lets any other record take the address, and
+  `OperatorDeletionKeepsAddressUnseeded` promises nothing about it. In the code a record with
+  identifiers of its own takes the address, as a new device leased it would. A sync update that
+  reports only the address resolves to the tombstone and is withheld (`Sync.Lookups`). A mapper
+  poll or candidate address without a MAC looks up live holders only (`Resolver.lookup_by_ip/3`),
+  so it seeds a new record there unless the deleted device is the address's own seed or still
+  holds a confirmed alias of it.
+- The agent id repair. `Registrar.repair_agent_identifier/3` moves an agent id to the device a
+  check-in resolved to, from any holder that is not a live device bound to that agent, an
+  operator's deletion included. No lifecycle action models it, so
+  `OperatorDeletionKeepsIdentifiers` does not cover an agent id it moves. A check-in reaches it
+  only when nothing else it reports resolves to the tombstone, since resolution does not trust a
+  tombstone's agent id (`Resolver.trusted_identifier_match?/4`).
+- An operator's deletion of a record that is already deleted. `Device :bulk_soft_delete` reads
+  deleted records too, so it rewrites the reason of a tombstone, a merged-away one included. The
+  model's `SoftDelete` takes a live record only.
+- A sweep's seed chain past its root. `SweepCreate` never uses an operator's deletion or a
+  `source_retired` record as the root; that the walk also stops at one further down the chain is
+  left to the tests.
+- A purged `source_retired` record. The code keeps its reason and withholds a write that reaches
+  it; the model lets a write revive it, which only adds behaviors.
 - Batch matching against a retained tombstone. `BatchResolver.strong_match/2` refuses a
-  source-authoritative update a `source_retired` or `seed_released` tombstone reached through a
-  non-source identifier (a MAC, an integration id), so the update gets a record of its own instead
-  of being withheld at the fence. The resolution model has no retained tombstone to match: the
+  source-authoritative update a retained tombstone reached through a non-source identifier (a
+  MAC, an integration id), so the update gets a record of its own instead of being withheld at the
+  fence. The resolution model has no retained tombstone to match: the
   grace delete is the lifecycle model's, and a released seed is a record that no longer exists.
   The lifecycle model resolves by uid, not by identifier, so the refusal is the uid choice
   `ReseedWork` makes. The integration tests in `sync_batch_resolution_test.exs` pin it.
