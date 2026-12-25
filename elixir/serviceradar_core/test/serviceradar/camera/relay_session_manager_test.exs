@@ -621,6 +621,8 @@ defmodule ServiceRadar.Camera.RelaySessionManagerTest do
                  force: true,
                  dispatch_close: fn _, _, opts, _ -> {:ok, opts[:command_id]} end
                )
+
+      Fixtures.expire_owner(ctx, Fixtures.owner(ctx))
     end
   end
 
