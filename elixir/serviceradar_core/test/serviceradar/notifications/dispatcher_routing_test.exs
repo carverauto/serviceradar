@@ -263,6 +263,22 @@ defmodule ServiceRadar.Notifications.DispatcherRoutingTest do
       assert delivery.alert_snapshot["severity"] == "critical"
     end
 
+    test "the snapshot captures rule_name from incident_rule_name metadata even without a rule row",
+         %{actor: actor} do
+      alert =
+        create_alert!(actor, %{
+          "alert_class" => "device_down",
+          "incident_rule_name" => "interface-flapping"
+        })
+
+      now = DateTime.shift(alert.triggered_at, second: 1)
+
+      assert {:ok, _result} = Dispatcher.route(alert.id, :fire, actor: actor, now: now)
+      assert [delivery] = deliveries_for(alert, actor)
+
+      assert delivery.alert_snapshot["rule_name"] == "interface-flapping"
+    end
+
     test "the delivery resolves max_attempts and the payload format up front", %{
       actor: actor,
       channel: channel

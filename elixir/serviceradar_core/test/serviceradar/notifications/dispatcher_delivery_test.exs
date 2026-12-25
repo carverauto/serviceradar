@@ -25,6 +25,7 @@ defmodule ServiceRadar.Notifications.DispatcherDeliveryTest do
   alias ServiceRadar.Credentials.CredentialBrokerGrant
   alias ServiceRadar.Credentials.CredentialSecretProvider
   alias ServiceRadar.Credentials.NetworkCredentialSecret
+  alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Monitoring.Alert
   alias ServiceRadar.Notifications.Dispatcher
   alias ServiceRadar.Notifications.NotificationChannel
@@ -34,8 +35,12 @@ defmodule ServiceRadar.Notifications.DispatcherDeliveryTest do
   alias ServiceRadar.Notifications.NotificationEscalationStepChannel
   alias ServiceRadar.Notifications.NotificationProvider
   alias ServiceRadar.Notifications.NotificationRoute
+  alias ServiceRadar.Notifications.NotificationTemplate
   alias ServiceRadar.Notifications.RateLimiter
+  alias ServiceRadar.Notifications.SeedFingerprint
+  alias ServiceRadar.Notifications.TemplateSeeder
   alias ServiceRadar.Notifications.Transport.Result
+  alias ServiceRadar.Observability.StatefulAlertRule
   alias ServiceRadar.Plugins.SecretRefs
   alias ServiceRadar.Repo
   alias ServiceRadar.TestSupport
@@ -604,6 +609,95 @@ defmodule ServiceRadar.Notifications.DispatcherDeliveryTest do
     end
   end
 
+  describe "rendered device and rule context" do
+    test "discord embed renders device name and alert rule name from the loaded device and rule",
+         %{actor: actor} do
+      seed_discord_template!(actor)
+
+      device =
+        create_device!(actor,
+          name: "switch-alpha",
+          hostname: "switch-alpha.example.test",
+          ip: "192.0.2.10"
+        )
+
+      rule_name = "packet-loss-alert-#{System.unique_integer([:positive])}"
+      rule = create_rule!(actor, rule_name)
+
+      %{id: id, now: now} =
+        planned_for_discord!(actor,
+          device_uid: device.uid,
+          metadata: %{"alert_class" => "device_down", "incident_rule_id" => rule.id}
+        )
+
+      assert {:ok, :sent} =
+               Dispatcher.deliver(id, actor: actor, now: now, transport: StubTransport)
+
+      assert [request] = StubTransport.requests()
+      assert [%{"description" => description}] = request.payload["embeds"]
+      assert description =~ "**Device:** switch-alpha (192.0.2.10)"
+      assert description =~ "**Rule:** #{rule_name}"
+      assert request.metadata["template_context"]["device"]["name"] == "switch-alpha"
+      assert request.metadata["template_context"]["alert"]["rule_name"] == rule_name
+    end
+
+    test "falls back to device hostname and fills rule name from live rule for pre-existing snapshots",
+         %{actor: actor} do
+      seed_discord_template!(actor)
+
+      device =
+        create_device!(actor,
+          name: "",
+          hostname: "router-beta.example.test",
+          ip: "192.0.2.20"
+        )
+
+      rule_name = "cpu-saturation-alert-#{System.unique_integer([:positive])}"
+      rule = create_rule!(actor, rule_name)
+
+      %{id: id, now: now} =
+        planned_for_discord!(actor,
+          device_uid: device.uid,
+          metadata: %{"alert_class" => "device_down", "incident_rule_id" => rule.id}
+        )
+
+      # Simulate a delivery row queued before `alert_snapshot` stored `rule_name`.
+      delivery = reload!(id, actor)
+      legacy_snapshot = Map.delete(delivery.alert_snapshot, "rule_name")
+
+      {1, nil} =
+        Repo.update_all(
+          from(d in NotificationDelivery, where: d.id == ^id),
+          set: [alert_snapshot: legacy_snapshot]
+        )
+
+      assert {:ok, :sent} =
+               Dispatcher.deliver(id, actor: actor, now: now, transport: StubTransport)
+
+      assert [request] = StubTransport.requests()
+      assert [%{"description" => description}] = request.payload["embeds"]
+      assert description =~ "**Device:** router-beta.example.test (192.0.2.20)"
+      assert description =~ "**Rule:** #{rule_name}"
+      assert request.metadata["template_context"]["device"]["name"] == "router-beta.example.test"
+      assert request.metadata["template_context"]["alert"]["rule_name"] == rule_name
+    end
+
+    test "keeps device name unset when both name and hostname are blank", %{actor: actor} do
+      seed_discord_template!(actor)
+      device = create_device!(actor, name: "   ", hostname: nil, ip: "192.0.2.30")
+
+      %{id: id, now: now} = planned_for_discord!(actor, device_uid: device.uid)
+
+      assert {:ok, :sent} =
+               Dispatcher.deliver(id, actor: actor, now: now, transport: StubTransport)
+
+      assert [request] = StubTransport.requests()
+      assert [%{"description" => description}] = request.payload["embeds"]
+      assert description =~ "**Device:** unknown (192.0.2.30)"
+      assert is_nil(request.metadata["template_context"]["device"]["name"])
+    end
+  end
+
   # --- fixtures -------------------------------------------------------------
 
   defp planned!(actor, channel_opts \\ []) do
@@ -627,16 +721,106 @@ defmodule ServiceRadar.Notifications.DispatcherDeliveryTest do
     |> Ash.read_one!(actor: actor)
   end
 
-  defp create_alert!(actor) do
+  defp planned_for_discord!(actor, alert_attrs) do
+    provider =
+      NotificationProvider
+      |> Ash.Changeset.for_create(
+        :create,
+        %{
+          provider_key: "discord-#{System.unique_integer([:positive])}",
+          provider_type: :native,
+          display_name: "Test Discord",
+          capabilities: [:send, :test],
+          supported_routes: [:control_plane],
+          payload_formats: [:discord_embed],
+          config_schema: %{},
+          implementation_module: "ServiceRadar.Notifications.Transports.Discord"
+        },
+        actor: actor
+      )
+      |> Ash.create!(actor: actor)
+      |> Ash.Changeset.for_update(:activate, %{}, actor: actor)
+      |> Ash.update!(actor: actor)
+
+    channel =
+      NotificationChannel
+      |> Ash.Changeset.for_create(
+        :create,
+        %{
+          name: "discord-channel-#{System.unique_integer([:positive])}",
+          provider_id: provider.id,
+          config: %{}
+        },
+        actor: actor
+      )
+      |> Ash.create!(actor: actor)
+
+    policy = create_policy!(actor)
+    step = create_step!(actor, policy)
+    attach!(actor, step, channel)
+    create_route!(actor, policy)
+
+    alert = create_alert!(actor, alert_attrs)
+    now = DateTime.shift(alert.triggered_at, second: 1)
+
+    assert {:ok, %{planned: [id]}} = Dispatcher.route(alert.id, :fire, actor: actor, now: now)
+
+    %{id: id, alert: alert, channel: channel, now: now}
+  end
+
+  defp seed_discord_template!(actor) do
+    case NotificationTemplate.get_by_selection("default", :discord_embed, nil, actor: actor) do
+      {:ok, %NotificationTemplate{} = existing} ->
+        existing
+
+      {:ok, nil} ->
+        template =
+          Enum.find(TemplateSeeder.default_templates(), &(&1.payload_format == :discord_embed))
+
+        attrs =
+          Map.put(
+            template,
+            :template_fingerprint,
+            SeedFingerprint.fingerprint(template, TemplateSeeder.managed_fields())
+          )
+
+        NotificationTemplate
+        |> Ash.Changeset.for_create(:create_managed, attrs, actor: actor)
+        |> Ash.create!(actor: actor)
+    end
+  end
+
+  defp create_device!(actor, attrs) do
+    unique = System.unique_integer([:positive])
+
+    Device
+    |> Ash.Changeset.for_create(
+      :create,
+      Map.merge(%{uid: "sr:test-device-#{unique}"}, Map.new(attrs)),
+      actor: actor
+    )
+    |> Ash.create!(actor: actor)
+  end
+
+  defp create_rule!(actor, name) do
+    StatefulAlertRule
+    |> Ash.Changeset.for_create(:create, %{name: name}, actor: actor)
+    |> Ash.create!(actor: actor)
+  end
+
+  defp create_alert!(actor, extra \\ []) do
     Alert
     |> Ash.Changeset.for_create(
       :trigger,
-      %{
-        title: "Device unreachable #{System.unique_integer([:positive])}",
-        description: "ICMP failed three times",
-        severity: :critical,
-        source_type: :device
-      },
+      Map.merge(
+        %{
+          title: "Device unreachable #{System.unique_integer([:positive])}",
+          description: "ICMP failed three times",
+          severity: :critical,
+          source_type: :device
+        },
+        Map.new(extra)
+      ),
       actor: actor
     )
     |> Ash.create!(actor: actor)
