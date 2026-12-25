@@ -1,0 +1,972 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter_webrtc/flutter_webrtc.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'camera_api.dart';
+import 'camera_models.dart';
+
+const String liveOffMessage = 'Live view is turned off on this installation.';
+
+/// Process-wide cap on concurrent live WebRTC viewers.
+class CameraLiveSessionRegistry {
+  CameraLiveSessionRegistry({this.maxLocalSessions = 4});
+
+  static final CameraLiveSessionRegistry instance = CameraLiveSessionRegistry();
+
+  final int maxLocalSessions;
+  final Set<Object> _activeOwners = {};
+
+  int get activeCount => _activeOwners.length;
+
+  /// Attempts to reserve a live viewer slot for [owner].
+  ///
+  /// Enforces `activeCount < min(serverAvailable ?? maxLocalSessions, maxLocalSessions)`.
+  bool tryAcquire(Object owner, {int? serverAvailable}) {
+    if (_activeOwners.contains(owner)) return true;
+    final effectiveCap = serverAvailable == null
+        ? maxLocalSessions
+        : math.min(serverAvailable, maxLocalSessions);
+    if (effectiveCap <= 0) return false;
+    if (_activeOwners.length >= effectiveCap) return false;
+    _activeOwners.add(owner);
+    return true;
+  }
+
+  /// Releases the slot held by [owner], if any.
+  void release(Object owner) {
+    _activeOwners.remove(owner);
+  }
+}
+
+/// Abstract WebRTC peer wrapper so state-machine tests run without native plugins.
+abstract interface class CameraWebRtcPeer {
+  Future<String> acceptOfferAndCreateAnswer({
+    required String offerSdp,
+    required List<CameraIceServer> iceServers,
+    required void Function(CameraIceCandidate) onLocalCandidate,
+    required void Function(String connectionState) onConnectionState,
+    required void Function() onFirstFrame,
+  });
+
+  Future<void> addRemoteCandidate(CameraIceCandidate candidate);
+
+  Widget buildVideoView({BoxFit fit = BoxFit.contain});
+
+  Future<void> dispose();
+}
+
+/// Factory for creating [CameraWebRtcPeer] instances.
+abstract interface class CameraWebRtcPeerFactory {
+  Future<CameraWebRtcPeer> create();
+}
+
+/// Production [CameraWebRtcPeerFactory] backed by `package:flutter_webrtc`.
+class FlutterWebRtcPeerFactory implements CameraWebRtcPeerFactory {
+  const FlutterWebRtcPeerFactory();
+
+  @override
+  Future<CameraWebRtcPeer> create() async {
+    final renderer = RTCVideoRenderer();
+    await renderer.initialize();
+    return _FlutterWebRtcPeer(renderer);
+  }
+}
+
+class _FlutterWebRtcPeer implements CameraWebRtcPeer {
+  _FlutterWebRtcPeer(this._renderer);
+
+  final RTCVideoRenderer _renderer;
+  RTCPeerConnection? _pc;
+  bool _disposed = false;
+  bool _firstFrameFired = false;
+
+  @override
+  Future<String> acceptOfferAndCreateAnswer({
+    required String offerSdp,
+    required List<CameraIceServer> iceServers,
+    required void Function(CameraIceCandidate) onLocalCandidate,
+    required void Function(String connectionState) onConnectionState,
+    required void Function() onFirstFrame,
+  }) async {
+    void fireFirstFrame() {
+      if (_firstFrameFired || _disposed) return;
+      _firstFrameFired = true;
+      onFirstFrame();
+    }
+
+    _renderer.onFirstFrameRendered = fireFirstFrame;
+
+    final config = <String, Object>{
+      'iceServers': iceServers.map((s) => s.toPeerConfigMap()).toList(),
+      'sdpSemantics': 'unified-plan',
+    };
+    final pc = await createPeerConnection(config);
+    if (_disposed) {
+      await pc.close();
+      await pc.dispose();
+      throw StateError('WebRTC peer disposed during setup.');
+    }
+    _pc = pc;
+
+    pc.onIceCandidate = (candidate) {
+      if (_disposed) return;
+      final sdpCandidate = candidate.candidate;
+      if (sdpCandidate == null || sdpCandidate.isEmpty) return;
+      onLocalCandidate(
+        CameraIceCandidate(
+          candidate: sdpCandidate,
+          sdpMid: candidate.sdpMid,
+          sdpMLineIndex: candidate.sdpMLineIndex,
+        ),
+      );
+    };
+
+    pc.onConnectionState = (state) {
+      if (_disposed) return;
+      onConnectionState(_connectionStateName(state));
+    };
+
+    pc.onTrack = (event) {
+      if (_disposed) return;
+      // Mute all incoming audio tracks; live tiles are video-only.
+      if (event.track.kind == 'audio') {
+        event.track.enabled = false;
+      }
+      if (event.streams.isNotEmpty) {
+        final stream = event.streams.first;
+        for (final audioTrack in stream.getAudioTracks()) {
+          audioTrack.enabled = false;
+        }
+        _renderer.srcObject = stream;
+      }
+    };
+
+    await pc.setRemoteDescription(RTCSessionDescription(offerSdp, 'offer'));
+    final answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+    final answerSdp = answer.sdp;
+    if (answerSdp == null || answerSdp.isEmpty) {
+      throw StateError('WebRTC answer SDP was empty.');
+    }
+    return answerSdp;
+  }
+
+  @override
+  Future<void> addRemoteCandidate(CameraIceCandidate candidate) async {
+    final pc = _pc;
+    if (pc == null || _disposed) return;
+    await pc.addCandidate(
+      RTCIceCandidate(
+        candidate.candidate,
+        candidate.sdpMid,
+        candidate.sdpMLineIndex,
+      ),
+    );
+  }
+
+  @override
+  Widget buildVideoView({BoxFit fit = BoxFit.contain}) {
+    final objectFit = fit == BoxFit.cover
+        ? RTCVideoViewObjectFit.RTCVideoViewObjectFitCover
+        : RTCVideoViewObjectFit.RTCVideoViewObjectFitContain;
+    return RTCVideoView(_renderer, objectFit: objectFit);
+  }
+
+  @override
+  Future<void> dispose() async {
+    if (_disposed) return;
+    _disposed = true;
+    _renderer.onFirstFrameRendered = null;
+    _renderer.srcObject = null;
+    final pc = _pc;
+    _pc = null;
+    if (pc != null) {
+      try {
+        await pc.close();
+      } on Object {
+        // Ignore teardown errors.
+      }
+      try {
+        await pc.dispose();
+      } on Object {
+        // Ignore teardown errors.
+      }
+    }
+    try {
+      await _renderer.dispose();
+    } on Object {
+      // Ignore teardown errors.
+    }
+  }
+
+  String _connectionStateName(RTCPeerConnectionState state) => switch (state) {
+    RTCPeerConnectionState.RTCPeerConnectionStateNew => 'new',
+    RTCPeerConnectionState.RTCPeerConnectionStateConnecting => 'connecting',
+    RTCPeerConnectionState.RTCPeerConnectionStateConnected => 'connected',
+    RTCPeerConnectionState.RTCPeerConnectionStateDisconnected => 'disconnected',
+    RTCPeerConnectionState.RTCPeerConnectionStateFailed => 'failed',
+    RTCPeerConnectionState.RTCPeerConnectionStateClosed => 'closed',
+  };
+}
+
+enum CameraLivePhase { idle, connecting, live, reconnecting, liveOff, ended }
+
+/// Immutable snapshot of [CameraLiveController] state.
+class CameraLiveState {
+  const CameraLiveState({
+    this.phase = CameraLivePhase.idle,
+    this.statusLabel = 'Idle',
+    this.detailMessage,
+    this.resolutionLabel,
+    this.canRetry = false,
+    this.hasFirstFrame = false,
+    this.peer,
+  });
+
+  final CameraLivePhase phase;
+  final String statusLabel;
+  final String? detailMessage;
+  final String? resolutionLabel;
+  final bool canRetry;
+  final bool hasFirstFrame;
+  final CameraWebRtcPeer? peer;
+
+  CameraLiveState copyWith({
+    CameraLivePhase? phase,
+    String? statusLabel,
+    String? detailMessage,
+    bool clearDetailMessage = false,
+    String? resolutionLabel,
+    bool clearResolutionLabel = false,
+    bool? canRetry,
+    bool? hasFirstFrame,
+    CameraWebRtcPeer? peer,
+    bool clearPeer = false,
+  }) {
+    return CameraLiveState(
+      phase: phase ?? this.phase,
+      statusLabel: statusLabel ?? this.statusLabel,
+      detailMessage: clearDetailMessage
+          ? null
+          : (detailMessage ?? this.detailMessage),
+      resolutionLabel: clearResolutionLabel
+          ? null
+          : (resolutionLabel ?? this.resolutionLabel),
+      canRetry: canRetry ?? this.canRetry,
+      hasFirstFrame: hasFirstFrame ?? this.hasFirstFrame,
+      peer: clearPeer ? null : (peer ?? this.peer),
+    );
+  }
+}
+
+/// Manages the lifecycle of a single live camera WebRTC relay viewer.
+///
+/// Guarantees every opened viewer session and relay session is closed exactly
+/// once (with at most one retry on transient close failure) on stop, error,
+/// backgrounding, late responses, or disposal.
+class CameraLiveController extends ChangeNotifier {
+  CameraLiveController({
+    required this.api,
+    required this.cameraSourceId,
+    CameraWebRtcPeerFactory? peerFactory,
+    CameraLiveSessionRegistry? registry,
+    this.relayPollInterval = const Duration(seconds: 1),
+    this.relayReadyTimeout = const Duration(seconds: 30),
+    this.activatingRetryDelay = const Duration(seconds: 1),
+    this.maxActivatingRetries = 10,
+    this.candidatePollInterval = const Duration(seconds: 1),
+    this.candidateFlushDelay = const Duration(milliseconds: 120),
+    this.reconnectDelays = const [
+      Duration(seconds: 1),
+      Duration(seconds: 2),
+      Duration(seconds: 4),
+    ],
+    this.liveResetDuration = const Duration(seconds: 30),
+    DateTime Function()? now,
+  }) : peerFactory = peerFactory ?? const FlutterWebRtcPeerFactory(),
+       registry = registry ?? CameraLiveSessionRegistry.instance,
+       _now = now ?? DateTime.now;
+
+  final CameraApi api;
+  final String cameraSourceId;
+  final CameraWebRtcPeerFactory peerFactory;
+  final CameraLiveSessionRegistry registry;
+  final Duration relayPollInterval;
+  final Duration relayReadyTimeout;
+  final Duration activatingRetryDelay;
+  final int maxActivatingRetries;
+  final Duration candidatePollInterval;
+  final Duration candidateFlushDelay;
+  final List<Duration> reconnectDelays;
+  final Duration liveResetDuration;
+  final DateTime Function() _now;
+
+  CameraLiveState _state = const CameraLiveState();
+  CameraLiveState get state => _state;
+
+  int _generation = 0;
+  bool _disposed = false;
+  int _reconnectAttempt = 0;
+
+  int _lastTileWidth = 640;
+  int _lastTileHeight = 360;
+  bool _lastIsMetered = false;
+  String? _lastFallbackProfileId;
+
+  String? _activeRelayId;
+  String? _activeViewerId;
+  CameraWebRtcPeer? _activePeer;
+  bool _iceGatheringComplete = false;
+  final Set<String> _seenRemoteCandidates = {};
+  final List<CameraIceCandidate> _outboundCandidates = [];
+
+  final Set<String> _closingViewerKeys = {};
+  final Set<String> _closingRelayIds = {};
+
+  final Set<Completer<void>> _activeWaits = {};
+  final Set<Timer> _activeTimers = {};
+  Timer? _candidateFlushTimer;
+  Timer? _liveResetTimer;
+
+  /// Starts live playback for this camera.
+  Future<void> start({
+    required int tileWidth,
+    required int tileHeight,
+    bool isMetered = false,
+    String? fallbackProfileId,
+  }) async {
+    if (_disposed) return;
+    _lastTileWidth = tileWidth;
+    _lastTileHeight = tileHeight;
+    _lastIsMetered = isMetered;
+    _lastFallbackProfileId = fallbackProfileId;
+    _reconnectAttempt = 0;
+
+    final gen = ++_generation;
+    _cancelTimers();
+    await _teardownCurrentAttempt(reason: 'viewer_restarted');
+    if (!_isCurrent(gen)) return;
+
+    await _runAttempt(gen);
+  }
+
+  /// Retries live playback after a recoverable error.
+  Future<void> retry() => start(
+    tileWidth: _lastTileWidth,
+    tileHeight: _lastTileHeight,
+    isMetered: _lastIsMetered,
+    fallbackProfileId: _lastFallbackProfileId,
+  );
+
+  /// Triggers a reconnect cycle when connectivity changes during live playback.
+  Future<void> onNetworkChanged() async {
+    if (_disposed) return;
+    if (_state.phase != CameraLivePhase.live &&
+        _state.phase != CameraLivePhase.connecting &&
+        _state.phase != CameraLivePhase.reconnecting) {
+      return;
+    }
+    await _scheduleReconnect(_generation, 'Network changed. Reconnecting...');
+  }
+
+  /// Stops live playback when backgrounded unless Picture-in-Picture is active.
+  Future<void> onBackground({bool pipActive = false}) async {
+    if (pipActive) return;
+    await stop();
+  }
+
+  /// Stops live playback and closes any open viewer and relay sessions.
+  Future<void> stop({String reason = 'viewer_closed'}) async {
+    _generation++;
+    _cancelTimers();
+    await _teardownCurrentAttempt(reason: reason);
+    registry.release(this);
+    if (!_disposed) {
+      _setState(
+        const CameraLiveState(
+          phase: CameraLivePhase.ended,
+          statusLabel: 'Ended',
+          canRetry: true,
+        ),
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    _generation++;
+    _cancelTimers();
+    final relayId = _activeRelayId;
+    final viewerId = _activeViewerId;
+    final peer = _activePeer;
+    _activeRelayId = null;
+    _activeViewerId = null;
+    _activePeer = null;
+    registry.release(this);
+    unawaited(_closeViewerOnce(relayId, viewerId));
+    unawaited(_closeRelayOnce(relayId, 'viewer_disposed'));
+    if (peer != null) {
+      unawaited(peer.dispose());
+    }
+    super.dispose();
+  }
+
+  /// Caps requested tile dimensions to 640x360 when on a metered network.
+  static ({int width, int height}) effectiveTileSize({
+    required int width,
+    required int height,
+    required bool isMetered,
+  }) {
+    final safeW = width > 0 ? width : 640;
+    final safeH = height > 0 ? height : 360;
+    if (!isMetered) return (width: safeW, height: safeH);
+    const maxW = 640;
+    const maxH = 360;
+    if (safeW <= maxW && safeH <= maxH) return (width: safeW, height: safeH);
+    final scale = math.min(maxW / safeW, maxH / safeH);
+    return (
+      width: math.max(1, (safeW * scale).round()),
+      height: math.max(1, (safeH * scale).round()),
+    );
+  }
+
+  Future<void> _runAttempt(int gen) async {
+    final tile = effectiveTileSize(
+      width: _lastTileWidth,
+      height: _lastTileHeight,
+      isMetered: _lastIsMetered,
+    );
+
+    _setState(
+      CameraLiveState(
+        phase: _reconnectAttempt > 0
+            ? CameraLivePhase.reconnecting
+            : CameraLivePhase.connecting,
+        statusLabel: _reconnectAttempt > 0 ? 'Reconnecting' : 'Connecting',
+        resolutionLabel: '${tile.width}x${tile.height}',
+      ),
+    );
+
+    int? serverAvailable;
+    try {
+      final budget = await api.fetchLiveBudget();
+      if (!_isCurrent(gen)) return;
+      serverAvailable = budget?.available;
+    } on Object {
+      // Missing or temporarily unreadable budget does not block relay open.
+      if (!_isCurrent(gen)) return;
+    }
+
+    if (!registry.tryAcquire(this, serverAvailable: serverAvailable)) {
+      _setState(
+        const CameraLiveState(
+          phase: CameraLivePhase.ended,
+          statusLabel: 'Limit reached',
+          detailMessage: 'Live view limit reached. Close another live camera to start this one.',
+          canRetry: true,
+        ),
+      );
+      return;
+    }
+
+    CameraRelaySession relay;
+    try {
+      relay = await api.openRelaySession(
+        cameraSourceId,
+        tileWidth: tile.width,
+        tileHeight: tile.height,
+        streamProfileId: _lastFallbackProfileId,
+      );
+    } on CameraApiException catch (error) {
+      if (!_isCurrent(gen)) return;
+      if (_isTerminalOpenError(error.code)) {
+        registry.release(this);
+        _setState(
+          CameraLiveState(
+            phase: CameraLivePhase.ended,
+            statusLabel: 'Unavailable',
+            detailMessage: error.userMessage,
+            canRetry: error.code != 'camera_retired',
+          ),
+        );
+        return;
+      }
+      await _scheduleReconnect(gen, error.userMessage);
+      return;
+    } on Object {
+      if (!_isCurrent(gen)) return;
+      await _scheduleReconnect(gen, 'Could not start live video.');
+      return;
+    }
+
+    if (!_isCurrent(gen)) {
+      await _closeRelayOnce(relay.id, 'viewer_closed');
+      return;
+    }
+
+    _activeRelayId = relay.id;
+
+    if (!relay.webrtcEnabled) {
+      await _teardownCurrentAttempt(reason: 'webrtc_disabled');
+      registry.release(this);
+      if (!_isCurrent(gen)) return;
+      _setState(
+        const CameraLiveState(
+          phase: CameraLivePhase.liveOff,
+          statusLabel: 'Live off',
+          detailMessage: liveOffMessage,
+          canRetry: false,
+        ),
+      );
+      return;
+    }
+
+    final readyRelay = await _waitForRelayReady(gen, relay);
+    if (!_isCurrent(gen) || readyRelay == null) return;
+
+    final webrtcSession = await _createWebRtcViewerWithRetry(
+      gen,
+      readyRelay.id,
+    );
+    if (!_isCurrent(gen) || webrtcSession == null) return;
+
+    final offerSdp = webrtcSession.offerSdp;
+    if (offerSdp == null || offerSdp.isEmpty) {
+      await _scheduleReconnect(gen, 'Live offer was missing.');
+      return;
+    }
+
+    _iceGatheringComplete = webrtcSession.iceGatheringState == 'complete';
+    _seenRemoteCandidates.clear();
+    _outboundCandidates.clear();
+
+    final CameraWebRtcPeer peer;
+    try {
+      peer = await peerFactory.create();
+    } on Object {
+      if (!_isCurrent(gen)) return;
+      await _scheduleReconnect(gen, 'Could not initialize video player.');
+      return;
+    }
+    if (!_isCurrent(gen)) {
+      await peer.dispose();
+      return;
+    }
+    _activePeer = peer;
+
+    final iceServers = webrtcSession.iceServers.isNotEmpty
+        ? webrtcSession.iceServers
+        : readyRelay.iceServers;
+
+    final String answerSdp;
+    try {
+      answerSdp = await peer.acceptOfferAndCreateAnswer(
+        offerSdp: offerSdp,
+        iceServers: iceServers,
+        onLocalCandidate: (candidate) {
+          if (!_isCurrent(gen)) return;
+          _enqueueOutboundCandidate(
+            gen,
+            readyRelay.id,
+            webrtcSession,
+            candidate,
+          );
+        },
+        onConnectionState: (connectionState) {
+          if (!_isCurrent(gen)) return;
+          _handlePeerConnectionState(gen, connectionState);
+        },
+        onFirstFrame: () {
+          if (!_isCurrent(gen)) return;
+          _markLive(gen, firstFrame: true);
+        },
+      );
+    } on Object {
+      if (!_isCurrent(gen)) return;
+      await _scheduleReconnect(gen, 'Could not negotiate live video.');
+      return;
+    }
+    if (!_isCurrent(gen)) return;
+
+    await _addNewRemoteCandidates(peer, webrtcSession.remoteIceCandidates);
+    if (!_isCurrent(gen)) return;
+
+    CameraWebRtcSession answerResponse;
+    try {
+      answerResponse = await api.submitWebRtcAnswer(
+        readyRelay.id,
+        webrtcSession.viewerSessionId,
+        answerSdp,
+      );
+    } on CameraApiException catch (error) {
+      if (!_isCurrent(gen)) return;
+      await _scheduleReconnect(gen, error.userMessage);
+      return;
+    } on Object {
+      if (!_isCurrent(gen)) return;
+      await _scheduleReconnect(gen, 'Could not submit WebRTC answer.');
+      return;
+    }
+    if (!_isCurrent(gen)) return;
+
+    await _addNewRemoteCandidates(peer, answerResponse.remoteIceCandidates);
+    if (answerResponse.iceGatheringState == 'complete') {
+      _iceGatheringComplete = true;
+    }
+
+    _setState(
+      _state.copyWith(
+        phase: CameraLivePhase.connecting,
+        statusLabel: 'Connecting',
+        peer: peer,
+      ),
+    );
+
+    unawaited(
+      _pollRemoteCandidates(gen, readyRelay.id, webrtcSession.viewerSessionId),
+    );
+  }
+
+  Future<CameraRelaySession?> _waitForRelayReady(
+    int gen,
+    CameraRelaySession initial,
+  ) async {
+    var current = initial;
+    final deadline = _now().add(relayReadyTimeout);
+
+    while (_isCurrent(gen)) {
+      if (current.playbackState == 'ready') return current;
+      if (current.playbackState == 'failed' ||
+          current.playbackState == 'closed') {
+        await _scheduleReconnect(
+          gen,
+          current.failureReason ?? 'Live session ended before starting.',
+        );
+        return null;
+      }
+      if (!_now().isBefore(deadline)) {
+        await _scheduleReconnect(gen, 'Timed out waiting for live video.');
+        return null;
+      }
+      await _wait(relayPollInterval);
+      if (!_isCurrent(gen)) return null;
+
+      try {
+        current = await api.getRelaySession(initial.id);
+      } on CameraApiException catch (error) {
+        if (!_isCurrent(gen)) return null;
+        await _scheduleReconnect(gen, error.userMessage);
+        return null;
+      } on Object {
+        if (!_isCurrent(gen)) return null;
+        await _scheduleReconnect(gen, 'Lost contact while starting live view.');
+        return null;
+      }
+    }
+    return null;
+  }
+
+  Future<CameraWebRtcSession?> _createWebRtcViewerWithRetry(
+    int gen,
+    String relayId,
+  ) async {
+    for (var attempt = 0; attempt <= maxActivatingRetries; attempt++) {
+      if (!_isCurrent(gen)) return null;
+      try {
+        final session = await api.createWebRtcSession(relayId);
+        if (!_isCurrent(gen)) {
+          await _closeViewerOnce(relayId, session.viewerSessionId);
+          return null;
+        }
+        _activeViewerId = session.viewerSessionId;
+        return session;
+      } on CameraApiException catch (error) {
+        if (!_isCurrent(gen)) return null;
+        if (error.code == 'relay_session_activating' &&
+            attempt < maxActivatingRetries) {
+          await _wait(activatingRetryDelay);
+          continue;
+        }
+        await _scheduleReconnect(gen, error.userMessage);
+        return null;
+      } on Object {
+        if (!_isCurrent(gen)) return null;
+        await _scheduleReconnect(gen, 'Could not start WebRTC viewer.');
+        return null;
+      }
+    }
+    return null;
+  }
+
+  void _enqueueOutboundCandidate(
+    int gen,
+    String relayId,
+    CameraWebRtcSession session,
+    CameraIceCandidate candidate,
+  ) {
+    _outboundCandidates.add(candidate);
+    if (_outboundCandidates.length >= maxIceCandidateBatchSize) {
+      unawaited(
+        _flushOutboundCandidates(gen, relayId, session.viewerSessionId),
+      );
+      return;
+    }
+    _candidateFlushTimer ??= _startTimer(candidateFlushDelay, () {
+      _candidateFlushTimer = null;
+      unawaited(
+        _flushOutboundCandidates(gen, relayId, session.viewerSessionId),
+      );
+    });
+  }
+
+  Future<void> _flushOutboundCandidates(
+    int gen,
+    String relayId,
+    String viewerId,
+  ) async {
+    _candidateFlushTimer?.cancel();
+    _candidateFlushTimer = null;
+    if (!_isCurrent(gen) || _outboundCandidates.isEmpty) {
+      _outboundCandidates.clear();
+      return;
+    }
+    final batch = List<CameraIceCandidate>.from(_outboundCandidates);
+    _outboundCandidates.clear();
+    try {
+      await api.addWebRtcCandidates(relayId, viewerId, batch);
+    } on Object {
+      // Non-fatal; peer connection may still complete via gathered candidates.
+    }
+  }
+
+  Future<void> _pollRemoteCandidates(
+    int gen,
+    String relayId,
+    String viewerId,
+  ) async {
+    while (_isCurrent(gen) &&
+        !_iceGatheringComplete &&
+        _state.phase != CameraLivePhase.live) {
+      await _wait(candidatePollInterval);
+      if (!_isCurrent(gen) ||
+          _iceGatheringComplete ||
+          _state.phase == CameraLivePhase.live) {
+        return;
+      }
+      try {
+        final session = await api.getWebRtcSession(relayId, viewerId);
+        if (!_isCurrent(gen)) return;
+        final peer = _activePeer;
+        if (peer != null) {
+          await _addNewRemoteCandidates(peer, session.remoteIceCandidates);
+        }
+        if (session.iceGatheringState == 'complete') {
+          _iceGatheringComplete = true;
+          return;
+        }
+      } on Object {
+        if (!_isCurrent(gen)) return;
+      }
+    }
+  }
+
+  Future<void> _addNewRemoteCandidates(
+    CameraWebRtcPeer peer,
+    List<CameraIceCandidate> candidates,
+  ) async {
+    for (final candidate in candidates) {
+      if (!_seenRemoteCandidates.add(candidate.candidate)) continue;
+      try {
+        await peer.addRemoteCandidate(candidate);
+      } on Object {
+        // Ignore individual invalid/stale trickle candidates.
+      }
+    }
+  }
+
+  void _handlePeerConnectionState(int gen, String connectionState) {
+    if (!_isCurrent(gen)) return;
+    if (connectionState == 'connected') {
+      _markLive(gen, firstFrame: false);
+    } else if (connectionState == 'failed' ||
+        connectionState == 'disconnected') {
+      unawaited(
+        _scheduleReconnect(
+          gen,
+          connectionState == 'failed'
+              ? 'Live video connection failed.'
+              : 'Live video disconnected.',
+        ),
+      );
+    }
+  }
+
+  void _markLive(int gen, {required bool firstFrame}) {
+    if (!_isCurrent(gen)) return;
+    _setState(
+      _state.copyWith(
+        phase: CameraLivePhase.live,
+        statusLabel: 'Live',
+        clearDetailMessage: true,
+        canRetry: false,
+        hasFirstFrame: firstFrame || _state.hasFirstFrame,
+        peer: _activePeer,
+      ),
+    );
+    _liveResetTimer ??= _startTimer(liveResetDuration, () {
+      _liveResetTimer = null;
+      if (_isCurrent(gen) && _state.phase == CameraLivePhase.live) {
+        _reconnectAttempt = 0;
+      }
+    });
+  }
+
+  Future<void> _scheduleReconnect(int gen, String reason) async {
+    if (!_isCurrent(gen)) return;
+    final nextGen = ++_generation;
+    _cancelTimers();
+    await _teardownCurrentAttempt(reason: 'viewer_reconnecting');
+    if (!_isCurrent(nextGen)) return;
+
+    if (_reconnectAttempt >= reconnectDelays.length) {
+      registry.release(this);
+      _setState(
+        CameraLiveState(
+          phase: CameraLivePhase.ended,
+          statusLabel: 'Ended',
+          detailMessage: reason,
+          canRetry: true,
+        ),
+      );
+      return;
+    }
+
+    final delay = reconnectDelays[_reconnectAttempt];
+    _reconnectAttempt++;
+    _setState(
+      CameraLiveState(
+        phase: CameraLivePhase.reconnecting,
+        statusLabel: 'Reconnecting',
+        detailMessage: reason,
+        canRetry: false,
+      ),
+    );
+
+    await _wait(delay);
+    if (!_isCurrent(nextGen)) return;
+    await _runAttempt(nextGen);
+  }
+
+  Future<void> _teardownCurrentAttempt({required String reason}) async {
+    final relayId = _activeRelayId;
+    final viewerId = _activeViewerId;
+    final peer = _activePeer;
+    _activeRelayId = null;
+    _activeViewerId = null;
+    _activePeer = null;
+    _outboundCandidates.clear();
+    _seenRemoteCandidates.clear();
+    _iceGatheringComplete = false;
+
+    await _closeViewerOnce(relayId, viewerId);
+    await _closeRelayOnce(relayId, reason);
+    if (peer != null) {
+      await peer.dispose();
+    }
+  }
+
+  Future<void> _closeViewerOnce(String? relayId, String? viewerId) async {
+    if (relayId == null ||
+        relayId.isEmpty ||
+        viewerId == null ||
+        viewerId.isEmpty) {
+      return;
+    }
+    final key = '$relayId::$viewerId';
+    if (!_closingViewerKeys.add(key)) return;
+    await _runCloseWithOneRetry(
+      () => api.closeWebRtcSession(relayId, viewerId),
+    );
+  }
+
+  Future<void> _closeRelayOnce(String? relayId, String reason) async {
+    if (relayId == null || relayId.isEmpty) return;
+    if (!_closingRelayIds.add(relayId)) return;
+    await _runCloseWithOneRetry(
+      () => api.closeRelaySession(relayId, reason: reason),
+    );
+  }
+
+  Future<void> _runCloseWithOneRetry(Future<void> Function() action) async {
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        await action();
+        return;
+      } on CameraApiException catch (error) {
+        if (error.statusCode == 404 || error.statusCode == 409) return;
+        if (attempt == 1) return;
+      } on Object {
+        if (attempt == 1) return;
+      }
+    }
+  }
+
+  bool _isTerminalOpenError(String code) => const {
+    'camera_retired',
+    'live_budget_exhausted',
+    'forbidden',
+    'unauthorized',
+  }.contains(code);
+
+  bool _isCurrent(int gen) => !_disposed && _generation == gen;
+
+  Timer _startTimer(Duration delay, VoidCallback action) {
+    late final Timer timer;
+    timer = Timer(delay, () {
+      _activeTimers.remove(timer);
+      action();
+    });
+    _activeTimers.add(timer);
+    return timer;
+  }
+
+  Future<void> _wait(Duration delay) {
+    if (delay <= Duration.zero) return Future.value();
+    final completer = Completer<void>();
+    _activeWaits.add(completer);
+    late final Timer timer;
+    timer = Timer(delay, () {
+      _activeTimers.remove(timer);
+      _activeWaits.remove(completer);
+      if (!completer.isCompleted) completer.complete();
+    });
+    _activeTimers.add(timer);
+    return completer.future;
+  }
+
+  void _cancelTimers() {
+    _candidateFlushTimer?.cancel();
+    _candidateFlushTimer = null;
+    _liveResetTimer?.cancel();
+    _liveResetTimer = null;
+    for (final timer in _activeTimers.toList()) {
+      timer.cancel();
+    }
+    _activeTimers.clear();
+    for (final waiter in _activeWaits.toList()) {
+      if (!waiter.isCompleted) waiter.complete();
+    }
+    _activeWaits.clear();
+  }
+
+  void _setState(CameraLiveState next) {
+    _state = next;
+    if (!_disposed) {
+      notifyListeners();
+    }
+  }
+}

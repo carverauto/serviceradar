@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_web_auth_2/flutter_web_auth_2.dart';
 import 'package:serviceradar_mobile/core/core.dart';
+import 'package:serviceradar_mobile/features/cameras/camera_live_controller.dart';
 import 'package:serviceradar_mobile/features/devices/device_models.dart'
     show effectiveDevicePresence;
 import 'package:serviceradar_mobile/features/home/home_state_model.dart';
@@ -68,6 +69,10 @@ final installationStoreProvider = Provider<InstallationStore>(
 
 final deviceAuthProvider = Provider<DeviceAuthProvider>(
   (ref) => LocalAuthDeviceAuthProvider(),
+);
+
+final cameraLiveSessionRegistryProvider = Provider<CameraLiveSessionRegistry>(
+  (ref) => CameraLiveSessionRegistry(),
 );
 
 final appLockControllerProvider = Provider<AppLockController>((ref) {

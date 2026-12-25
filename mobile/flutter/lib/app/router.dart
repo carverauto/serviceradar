@@ -11,6 +11,7 @@ import 'package:serviceradar_mobile/features/alerts/alerts_screen.dart';
 import 'package:serviceradar_mobile/features/auth/connect_screen.dart';
 import 'package:serviceradar_mobile/features/auth/installations_screen.dart';
 import 'package:serviceradar_mobile/features/auth/settings_screen.dart';
+import 'package:serviceradar_mobile/features/cameras/cameras.dart';
 import 'package:serviceradar_mobile/features/dashboards/dashboards.dart';
 import 'package:serviceradar_mobile/features/devices/devices.dart';
 import 'package:serviceradar_mobile/features/explore/explore.dart';
@@ -42,6 +43,20 @@ class ActiveApiSession {
 
   SrqlQuestionResultsDataSource questionSource(ServiceRadarApi api) =>
       SrqlQuestionResultsDataSource(api: api, baseUri: baseUri, auth: auth);
+
+  CameraApi cameraApi(
+    ServiceRadarApi api,
+    MobileHttpClient httpClient, {
+    Future<T> Function<T>(Future<T> Function() action)? requestGate,
+    DateTime Function()? now,
+  }) => CameraApi(
+    api: api,
+    httpClient: httpClient,
+    baseUri: baseUri,
+    auth: auth,
+    requestGate: requestGate,
+    now: now,
+  );
 }
 
 /// Resolves the active server URI and its per-request token boundary (`null`
@@ -109,6 +124,35 @@ final savedQuestionsControllerProvider = Provider<SavedQuestionsController>((
   return controller;
 });
 
+/// Camera API scoped to the active authenticated session.
+final cameraApiProvider = Provider<CameraApi?>((ref) {
+  ref.watch(activeInstallationProvider.select((rec) => rec?.id));
+  ref.watch(signOutGenerationProvider);
+  final session = ref.watch(activeApiSessionProvider).value;
+  if (session == null) return null;
+  final lock = ref.watch(appLockControllerProvider);
+  final clock = ref.watch(clockProvider);
+  return session.cameraApi(
+    ref.watch(serviceRadarApiProvider),
+    ref.watch(mobileHttpClientProvider),
+    requestGate: lock.runWhenUnlocked,
+    now: clock.now,
+  );
+});
+
+/// Snapshot/thumbnail queue scoped per installation and wiped on sign-out or
+/// installation switch.
+final cameraSnapshotQueueProvider = Provider<CameraSnapshotQueue?>((ref) {
+  ref.watch(activeInstallationProvider.select((rec) => rec?.id));
+  ref.watch(signOutGenerationProvider);
+  final cameraApi = ref.watch(cameraApiProvider);
+  if (cameraApi == null) return null;
+  final clock = ref.watch(clockProvider);
+  final queue = CameraSnapshotQueue(api: cameraApi, now: clock.now);
+  ref.onDispose(queue.dispose);
+  return queue;
+});
+
 final fieldSurveyChannelProvider = Provider<FieldSurveyChannel>(
   (ref) => FieldSurveyChannel(),
 );
@@ -125,6 +169,7 @@ abstract final class AppRoutes {
   static const trafficDetail = '/explore/traffic/detail';
   static const question = '/explore/question';
   static const deviceGroup = '/devices/group';
+  static const cameraDetail = '/cameras/:id';
   static const scaleAlerts = '/scale/alerts';
   static const scaleAnomalies = '/scale/anomalies';
   static const scaleBgp = '/scale/bgp';
@@ -442,6 +487,48 @@ final appRouterProvider = Provider<GoRouter>((ref) {
               dataSource:
                   r.watch(devicesDataSourceProvider) ?? s.devicesSource(api),
             ),
+          );
+        },
+      ),
+      GoRoute(
+        path: AppRoutes.cameraDetail,
+        builder: (context, state) {
+          final cameraId = state.pathParameters['id'] ?? '';
+          final initialCamera = state.extra is CameraSource
+              ? state.extra! as CameraSource
+              : null;
+          return _SessionGate(
+            builder: (ctx, r, s, _) {
+              final cameraApi = r.watch(cameraApiProvider);
+              final snapshotQueue = r.watch(cameraSnapshotQueueProvider);
+              if (cameraApi == null || snapshotQueue == null) {
+                return Scaffold(
+                  backgroundColor: ShiftPalette.of(ctx).colors.canvas,
+                  body: const Center(child: CircularProgressIndicator()),
+                );
+              }
+              final bootstrap = r.watch(bootstrapProvider).value;
+              final liveRegistry = r.watch(cameraLiveSessionRegistryProvider);
+              if (initialCamera != null) {
+                return CameraDetailScreen(
+                  camera: initialCamera,
+                  api: cameraApi,
+                  snapshotQueue: snapshotQueue,
+                  baseUri: s.baseUri,
+                  bootstrap: bootstrap,
+                  liveRegistry: liveRegistry,
+                  now: r.watch(clockProvider).now(),
+                );
+              }
+              return CameraDetailRouteLoader(
+                cameraId: cameraId,
+                api: cameraApi,
+                snapshotQueue: snapshotQueue,
+                baseUri: s.baseUri,
+                bootstrap: bootstrap,
+                liveRegistry: liveRegistry,
+              );
+            },
           );
         },
       ),
@@ -829,6 +916,22 @@ class _AppShellRouteState extends ConsumerState<_AppShellRoute> {
               extra: d,
             ),
           ),
+          camerasBuilder: (_) {
+            final cameraApi = ref.watch(cameraApiProvider);
+            final snapshotQueue = ref.watch(cameraSnapshotQueueProvider);
+            if (cameraApi == null || snapshotQueue == null) {
+              return const Center(child: CircularProgressIndicator());
+            }
+            return CamerasScreen(
+              api: cameraApi,
+              snapshotQueue: snapshotQueue,
+              bootstrap: bootstrap,
+              onOpenCamera: (camera) => context.push(
+                '/cameras/${Uri.encodeComponent(camera.id)}',
+                extra: camera,
+              ),
+            );
+          },
           exploreBuilder: (_) => ExploreScreen(
             bootstrap: bootstrap,
             api: api,

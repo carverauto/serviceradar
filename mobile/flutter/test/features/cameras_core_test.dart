@@ -1,0 +1,1178 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:serviceradar_mobile/core/network/api_auth.dart';
+import 'package:serviceradar_mobile/core/network/http_transport.dart';
+import 'package:serviceradar_mobile/core/network/serviceradar_api.dart';
+import 'package:serviceradar_mobile/features/cameras/camera_api.dart';
+import 'package:serviceradar_mobile/features/cameras/camera_live_controller.dart';
+import 'package:serviceradar_mobile/features/cameras/camera_models.dart';
+import 'package:serviceradar_mobile/features/cameras/camera_recordings_controller.dart';
+import 'package:serviceradar_mobile/features/cameras/camera_snapshot_queue.dart';
+
+const _baseUriString = 'https://monitor.example.invalid';
+const _camId = '00000000-0000-4000-8000-000000000101';
+const _profileId = '00000000-0000-4000-8000-000000000201';
+const _relayId = '00000000-0000-4000-8000-000000000301';
+const _viewerId = '00000000-0000-4000-8000-000000000401';
+const _blockId1 = '00000000-0000-4000-8000-000000000501';
+const _blockId2 = '00000000-0000-4000-8000-000000000502';
+
+MobileHttpResponse _jsonResponse(
+  int statusCode,
+  Object body, {
+  Map<String, String> headers = const {},
+}) {
+  return MobileHttpResponse(
+    statusCode: statusCode,
+    headers: {'content-type': 'application/json', ...headers},
+    bodyBytes: Uint8List.fromList(utf8.encode(jsonEncode(body))),
+  );
+}
+
+MobileHttpResponse _bytesResponse(
+  int statusCode,
+  List<int> bytes, {
+  Map<String, String> headers = const {},
+}) {
+  return MobileHttpResponse(
+    statusCode: statusCode,
+    headers: {'content-type': 'image/jpeg', ...headers},
+    bodyBytes: Uint8List.fromList(bytes),
+  );
+}
+
+class _FakeHttpClient implements MobileHttpClient {
+  _FakeHttpClient(this.handler);
+
+  final Future<MobileHttpResponse> Function(MobileHttpRequest request) handler;
+  final List<MobileHttpRequest> requests = [];
+
+  @override
+  Future<MobileHttpResponse> send(MobileHttpRequest request) {
+    requests.add(request);
+    return handler(request);
+  }
+
+  @override
+  void close() {}
+}
+
+class _RefreshingApiAuth implements ApiAuth {
+  int refreshes = 0;
+  String _token = 'expired-synthetic-token';
+
+  @override
+  Future<T> run<T>(Future<T> Function(String accessToken) action) async {
+    try {
+      return await action(_token);
+    } on MobileHttpException catch (error) {
+      if (error.statusCode != 401) rethrow;
+      refreshes++;
+      _token = 'fresh-synthetic-token';
+      return action(_token);
+    }
+  }
+}
+
+class _FakePeer implements CameraWebRtcPeer {
+  final List<CameraIceCandidate> addedRemoteCandidates = [];
+  bool disposed = false;
+  void Function(CameraIceCandidate)? onLocalCandidate;
+  void Function(String)? onConnectionState;
+  void Function()? onFirstFrame;
+  String? receivedOfferSdp;
+  List<CameraIceServer> receivedIceServers = const [];
+
+  @override
+  Future<String> acceptOfferAndCreateAnswer({
+    required String offerSdp,
+    required List<CameraIceServer> iceServers,
+    required void Function(CameraIceCandidate) onLocalCandidate,
+    required void Function(String connectionState) onConnectionState,
+    required void Function() onFirstFrame,
+  }) async {
+    receivedOfferSdp = offerSdp;
+    receivedIceServers = iceServers;
+    this.onLocalCandidate = onLocalCandidate;
+    this.onConnectionState = onConnectionState;
+    this.onFirstFrame = onFirstFrame;
+    return 'v=0\r\no=- 1 1 IN IP4 192.0.2.1\r\ns=answer\r\n';
+  }
+
+  @override
+  Future<void> addRemoteCandidate(CameraIceCandidate candidate) async {
+    addedRemoteCandidates.add(candidate);
+  }
+
+  @override
+  Widget buildVideoView({BoxFit fit = BoxFit.contain}) =>
+      const SizedBox.shrink();
+
+  @override
+  Future<void> dispose() async {
+    disposed = true;
+  }
+}
+
+class _FakePeerFactory implements CameraWebRtcPeerFactory {
+  final List<_FakePeer> created = [];
+
+  @override
+  Future<CameraWebRtcPeer> create() async {
+    final peer = _FakePeer();
+    created.add(peer);
+    return peer;
+  }
+}
+
+CameraApi _makeApi(
+  _FakeHttpClient http, {
+  ApiAuth auth = const StaticApiAuth('synthetic-token'),
+  Future<T> Function<T>(Future<T> Function() action)? requestGate,
+  DateTime Function()? now,
+}) {
+  final baseUri = Uri.parse(_baseUriString);
+  return CameraApi(
+    api: ServiceRadarApi(httpClient: http, requestGate: requestGate, now: now),
+    httpClient: http,
+    baseUri: baseUri,
+    auth: auth,
+    requestGate: requestGate,
+    now: now,
+  );
+}
+
+void main() {
+  group('Camera models', () {
+    test('parses CameraSource with stream profiles and helpers', () {
+      final camera = CameraSource.fromJson({
+        'id': _camId,
+        'display_name': 'North entrance',
+        'device_uid': 'sr:cam-001',
+        'vendor': 'SyntheticCam',
+        'vendor_camera_id': 'vc-1',
+        'availability_status': 'available',
+        'lifecycle_state': 'active',
+        'site': 'Main campus',
+        'stream_profiles': [
+          {
+            'id': _profileId,
+            'profile_name': 'low',
+            'codec_hint': 'h264',
+            'container_hint': 'fmp4',
+            'rtsp_transport': 'tcp',
+            'vendor_profile_id': 'sub',
+          },
+        ],
+      });
+
+      expect(camera.effectiveName, 'North entrance');
+      expect(camera.isOnline, isTrue);
+      expect(camera.isOffline, isFalse);
+      expect(camera.isRetired, isFalse);
+      expect(camera.primaryProfileId, _profileId);
+      expect(camera.streamProfiles.single.codecHint, 'h264');
+
+      final fallbackName = CameraSource.fromJson({
+        'id': _camId,
+        'display_name': '   ',
+        'vendor_camera_id': 'bay-2-cam',
+        'lifecycle_state': 'retired',
+        'availability_status': 'available',
+      });
+      expect(fallbackName.effectiveName, 'bay-2-cam');
+      expect(fallbackName.isRetired, isTrue);
+      expect(fallbackName.isOnline, isFalse);
+    });
+
+    test('parses relay, WebRTC, ICE, and budget shapes', () {
+      final budget = CameraLiveBudget.fromJson({
+        'data': {'limit': 8, 'in_use': 3},
+      });
+      expect(budget.limit, 8);
+      expect(budget.inUse, 3);
+      expect(budget.available, 5);
+
+      final relay = CameraRelaySession.fromJson({
+        'data': {
+          'id': _relayId,
+          'camera_source_id': _camId,
+          'stream_profile_id': _profileId,
+          'status': 'active',
+          'playback_state': 'ready',
+          'webrtc_enabled': true,
+          'webrtc_ice_servers': [
+            {
+              'urls': ['stun:stun.example.invalid:3478'],
+              'username': 'u1',
+              'credential': 'c1',
+            },
+          ],
+          'lease_expires_at': '2026-12-25T18:00:00Z',
+        },
+      });
+      expect(relay.webrtcEnabled, isTrue);
+      expect(relay.playbackState, 'ready');
+      expect(relay.iceServers.single.toPeerConfigMap(), {
+        'urls': ['stun:stun.example.invalid:3478'],
+        'username': 'u1',
+        'credential': 'c1',
+      });
+
+      final webrtc = CameraWebRtcSession.fromJson({
+        'data': {
+          'relay_session_id': _relayId,
+          'viewer_session_id': _viewerId,
+          'offer_sdp': 'v=0\r\n',
+          'ice_gathering_state': 'gathering',
+          'remote_ice_candidates': [
+            {
+              'candidate': 'candidate:1 1 UDP 1 192.0.2.10 5000 typ host',
+              'sdpMid': '0',
+              'sdpMLineIndex': 0,
+            },
+          ],
+        },
+      });
+      expect(webrtc.viewerSessionId, _viewerId);
+      expect(webrtc.remoteIceCandidates.single.sdpMid, '0');
+    });
+
+    test('parses timeline coverage and guards playback window secrets', () {
+      final coverage = CameraTimelineCoverage.fromJson({
+        'data': {
+          'camera_source_id': _camId,
+          'from_us': 1000000,
+          'to_us': 10000000,
+          'scheduled_continuous?': true,
+          'blocks': [
+            {
+              'id': _blockId1,
+              'entry_id': _blockId1,
+              'camera_source_id': _camId,
+              'timeline_start_us': 1000000,
+              'timeline_end_us': 4000000,
+              'playable?': true,
+              'provisional?': false,
+              'reanchored?': true,
+              'copy_state': 'local_only',
+            },
+          ],
+          'gaps': [
+            {
+              'id': 'gap-1',
+              'start_us': 4000000,
+              'effective_end_us': 7000000,
+              'reason': 'camera_offline',
+              'open?': true,
+            },
+          ],
+          'buckets': [
+            {
+              'index': 0,
+              'start_us': 1000000,
+              'end_us': 4000000,
+              'state': 'recorded',
+              'states': ['recorded'],
+              'block_count': 1,
+              'gap_count': 0,
+              'gap_reasons': <String>[],
+            },
+          ],
+        },
+      });
+
+      expect(coverage.scheduledContinuous, isTrue);
+      expect(coverage.blocks.single.playable, isTrue);
+      expect(coverage.blocks.single.reanchored, isTrue);
+      expect(coverage.blocks.single.duration, const Duration(seconds: 3));
+      expect(coverage.gaps.single.isOpen, isTrue);
+      expect(coverage.gaps.single.humanReason, 'Camera offline');
+      expect(coverage.buckets.single.state, 'recorded');
+
+      final window = CameraPlaybackWindow.fromJson({
+        'data': {
+          'playlist_path':
+              '/api/mobile/v1/media/cameras/$_camId/playlist.m3u8?media_token=secret-ticket-xyz',
+          'expires_at': '2026-12-25T18:10:00Z',
+          'from_us': 1000000,
+          'to_us': 601000000,
+        },
+      });
+      expect(window.toString(), isNot(contains('secret-ticket-xyz')));
+      expect(window.toString(), isNot(contains('playlist.m3u8')));
+      expect(
+        window.resolvePlaylistUri(Uri.parse(_baseUriString)).toString(),
+        '$_baseUriString/api/mobile/v1/media/cameras/$_camId/playlist.m3u8?media_token=secret-ticket-xyz',
+      );
+
+      final badWindow = CameraPlaybackWindow(
+        playlistPath: '//evil.example.invalid/playlist.m3u8',
+        expiresAt: _epoch,
+        fromUs: 0,
+        toUs: 1000,
+      );
+      expect(badWindow.resolvePlaylistUri(Uri.parse(_baseUriString)), isNull);
+    });
+  });
+
+  group('CameraApi', () {
+    test('listCameras quotes SRQL safely and falls back on HTTP 400', () async {
+      final http = _FakeHttpClient((request) async {
+        final body = jsonDecode(utf8.decode(request.body!)) as Map;
+        final query = body['query'] as String;
+        if (query.contains('display_name:')) {
+          return _jsonResponse(400, {'error': 'bad_query'});
+        }
+        return _jsonResponse(200, {
+          'results': [
+            {
+              'id': _camId,
+              'display_name': 'Loading bay 2',
+              'availability_status': 'available',
+            },
+          ],
+          'pagination': {'next_cursor': 'cursor-2'},
+        });
+      });
+
+      final api = _makeApi(http);
+      final page = await api.listCameras(
+        search: 'Bay "2"',
+        vendor: 'Synthetic',
+        limit: 25,
+      );
+
+      expect(http.requests.length, 2);
+      final firstBody =
+          jsonDecode(utf8.decode(http.requests.first.body!)) as Map;
+      expect(firstBody['query'], contains(r'display_name:%Bay \"2\"%'));
+      expect(firstBody['query'], contains('vendor:"Synthetic"'));
+      final secondBody = jsonDecode(utf8.decode(http.requests[1].body!)) as Map;
+      expect(secondBody['query'], 'in:camera_sources limit:25');
+      expect(page.cameras.single.effectiveName, 'Loading bay 2');
+      expect(page.nextCursor, 'cursor-2');
+    });
+
+    test('fetchSnapshot parses 200, 404, 409, and 503 responses', () async {
+      var mode = 0;
+      final http = _FakeHttpClient((request) async {
+        return switch (mode) {
+          0 => _bytesResponse(
+            200,
+            const [0xFF, 0xD8, 0xFF],
+            headers: {
+              'x-camera-captured-at': '2026-12-25T18:00:00Z',
+              'x-camera-image-source': 'live_cache',
+            },
+          ),
+          1 => _jsonResponse(
+            404,
+            {
+              'error': 'snapshot_not_available',
+              'reason': 'pending',
+              'availability_status': 'available',
+            },
+            headers: {'retry-after': '7'},
+          ),
+          2 => _jsonResponse(409, {'error': 'camera_retired'}),
+          _ => _jsonResponse(
+            503,
+            {'error': 'snapshot_unavailable'},
+            headers: {'retry-after': '12'},
+          ),
+        };
+      });
+
+      final api = _makeApi(http);
+
+      final img = await api.fetchSnapshot(_camId);
+      expect(img, isA<CameraSnapshotImage>());
+      expect((img as CameraSnapshotImage).imageSource, 'live_cache');
+
+      mode = 1;
+      final na = await api.fetchSnapshot(_camId);
+      expect(na, isA<CameraSnapshotNotAvailable>());
+      expect(
+        (na as CameraSnapshotNotAvailable).retryAfter,
+        const Duration(seconds: 7),
+      );
+
+      mode = 2;
+      expect(await api.fetchSnapshot(_camId), isA<CameraSnapshotRetired>());
+
+      mode = 3;
+      final err = await api.fetchSnapshot(_camId);
+      expect(err, isA<CameraSnapshotError>());
+      expect(
+        (err as CameraSnapshotError).retryAfter,
+        const Duration(seconds: 12),
+      );
+    });
+
+    test('batches WebRTC candidates into chunks of at most 32', () async {
+      final http = _FakeHttpClient(
+        (_) async => _jsonResponse(200, {'data': {}}),
+      );
+      final api = _makeApi(http);
+
+      final candidates = List.generate(
+        65,
+        (i) => CameraIceCandidate(
+          candidate: 'candidate:$i 1 UDP 1 192.0.2.10 ${5000 + i} typ host',
+          sdpMid: '0',
+          sdpMLineIndex: 0,
+        ),
+      );
+
+      await api.addWebRtcCandidates(_relayId, _viewerId, candidates);
+
+      expect(http.requests.length, 3);
+      final b1 = jsonDecode(utf8.decode(http.requests[0].body!)) as Map;
+      final b2 = jsonDecode(utf8.decode(http.requests[1].body!)) as Map;
+      final b3 = jsonDecode(utf8.decode(http.requests[2].body!)) as Map;
+      expect((b1['candidates'] as List).length, 32);
+      expect((b2['candidates'] as List).length, 32);
+      expect(b3.containsKey('candidate'), isTrue);
+    });
+
+    test(
+      'openRelaySession falls back to stream_profile_id on HTTP 400',
+      () async {
+        final http = _FakeHttpClient((request) async {
+          final body = jsonDecode(utf8.decode(request.body!)) as Map;
+          if (body.containsKey('tile')) {
+            return _jsonResponse(400, {'error': 'invalid_request'});
+          }
+          return _jsonResponse(201, {
+            'data': {
+              'id': _relayId,
+              'camera_source_id': _camId,
+              'stream_profile_id': _profileId,
+              'status': 'active',
+              'playback_state': 'ready',
+              'webrtc_enabled': true,
+            },
+          });
+        });
+
+        final api = _makeApi(http);
+        final relay = await api.openRelaySession(
+          _camId,
+          tileWidth: 640,
+          tileHeight: 360,
+          streamProfileId: _profileId,
+        );
+
+        expect(http.requests.length, 2);
+        expect(relay.id, _relayId);
+      },
+    );
+
+    test(
+      'fetchTimeline sends exact from_us/to_us/bucket_count params',
+      () async {
+        final http = _FakeHttpClient(
+          (_) async => _jsonResponse(200, {
+            'data': {
+              'camera_source_id': _camId,
+              'from_us': 1000,
+              'to_us': 5000,
+              'blocks': <Object>[],
+              'gaps': <Object>[],
+              'buckets': <Object>[],
+            },
+          }),
+        );
+        final api = _makeApi(http);
+        await api.fetchTimeline(
+          _camId,
+          fromUs: 1000,
+          toUs: 5000,
+          streamProfileId: _profileId,
+          bucketCount: 96,
+        );
+
+        final uri = http.requests.single.uri;
+        expect(uri.path, '/api/cameras/$_camId/timeline');
+        expect(uri.queryParameters, {
+          'from_us': '1000',
+          'to_us': '5000',
+          'bucket_count': '96',
+          'stream_profile_id': _profileId,
+        });
+      },
+    );
+
+    test(
+      'auto-refreshes token on 401 via ApiAuth and honors requestGate',
+      () async {
+        var gateCalls = 0;
+        final auth = _RefreshingApiAuth();
+        final http = _FakeHttpClient((request) async {
+          if (request.headers['authorization'] ==
+              'Bearer expired-synthetic-token') {
+            return _jsonResponse(401, {'error': 'unauthorized'});
+          }
+          return _jsonResponse(200, {
+            'data': {'limit': 4, 'in_use': 1, 'available': 3},
+          });
+        });
+
+        final api = _makeApi(
+          http,
+          auth: auth,
+          requestGate: <T>(Future<T> Function() action) {
+            gateCalls++;
+            return action();
+          },
+        );
+        final budget = await api.fetchLiveBudget();
+
+        expect(auth.refreshes, 1);
+        expect(gateCalls, 2);
+        expect(budget?.available, 3);
+      },
+    );
+
+    test('fetchLiveBudget returns null on 404', () async {
+      final http = _FakeHttpClient((_) async => _jsonResponse(404, {}));
+      final api = _makeApi(http);
+      expect(await api.fetchLiveBudget(), isNull);
+    });
+  });
+
+  group('CameraSnapshotQueue', () {
+    test('caps concurrency at 4, honors Retry-After, and caches LRU', () async {
+      var now = DateTime.utc(2026, 12, 25, 18, 0, 0);
+      var concurrent = 0;
+      var maxSeen = 0;
+      final completers = <String, Completer<MobileHttpResponse>>{};
+
+      final http = _FakeHttpClient((request) async {
+        final id = request.uri.pathSegments[2];
+        if (id == 'retry-cam') {
+          return _jsonResponse(
+            404,
+            {'error': 'snapshot_not_available', 'reason': 'pending'},
+            headers: {'retry-after': '10'},
+          );
+        }
+        concurrent++;
+        if (concurrent > maxSeen) maxSeen = concurrent;
+        final c = completers.putIfAbsent(id, Completer.new);
+        final res = await c.future;
+        concurrent--;
+        return res;
+      });
+
+      final queue = CameraSnapshotQueue(
+        api: _makeApi(http, now: () => now),
+        maxConcurrent: 4,
+        maxEntries: 3,
+        now: () => now,
+      );
+
+      final futures = [
+        for (var i = 0; i < 6; i++) queue.requestSnapshot('cam-$i'),
+      ];
+      await Future<void>.delayed(Duration.zero);
+      expect(maxSeen, 4);
+      expect(queue.activeRequestCount, 4);
+
+      for (var i = 0; i < 6; i++) {
+        completers
+            .putIfAbsent('cam-$i', Completer.new)
+            .complete(_bytesResponse(200, [i]));
+        await Future<void>.delayed(Duration.zero);
+      }
+      await Future.wait(futures);
+      expect(maxSeen, 4);
+      expect(queue.cacheSize, 3);
+
+      // Retry-After blocks premature refetch until clock advances.
+      final firstNa = await queue.requestSnapshot('retry-cam');
+      expect(firstNa, isA<CameraSnapshotNotAvailable>());
+      final requestsBefore = http.requests.length;
+
+      now = now.add(const Duration(seconds: 5));
+      await queue.requestSnapshot('retry-cam');
+      expect(http.requests.length, requestsBefore);
+
+      now = now.add(const Duration(seconds: 6));
+      await queue.requestSnapshot('retry-cam');
+      expect(http.requests.length, requestsBefore + 1);
+
+      queue.clear();
+      expect(queue.cacheSize, 0);
+      queue.dispose();
+    });
+  });
+
+  group('CameraLiveController', () {
+    test(
+      'happy path connects, deduplicates ICE, and closes exact-once',
+      () async {
+        var viewerCloses = 0;
+        var relayCloses = 0;
+        var submittedAnswer = false;
+        final peerFactory = _FakePeerFactory();
+        final registry = CameraLiveSessionRegistry();
+
+        final http = _FakeHttpClient((request) async {
+          final path = request.uri.path;
+          if (request.method == 'GET' && path == '/api/camera-live-budget') {
+            return _jsonResponse(200, {
+              'data': {'limit': 4, 'in_use': 0, 'available': 4},
+            });
+          }
+          if (request.method == 'POST' &&
+              path == '/api/camera-relay-sessions') {
+            return _jsonResponse(201, {
+              'data': {
+                'id': _relayId,
+                'camera_source_id': _camId,
+                'status': 'active',
+                'playback_state': 'ready',
+                'webrtc_enabled': true,
+              },
+            });
+          }
+          if (request.method == 'POST' && path.endsWith('/webrtc/session')) {
+            return _jsonResponse(201, {
+              'data': {
+                'relay_session_id': _relayId,
+                'viewer_session_id': _viewerId,
+                'offer_sdp': 'v=0\r\ns=offer\r\n',
+                'ice_gathering_state': 'gathering',
+                'remote_ice_candidates': [
+                  {
+                    'candidate':
+                        'candidate:dup 1 UDP 1 192.0.2.2 5000 typ host',
+                  },
+                ],
+              },
+            });
+          }
+          if (request.method == 'POST' && path.endsWith('/answer')) {
+            submittedAnswer = true;
+            return _jsonResponse(200, {
+              'data': {
+                'relay_session_id': _relayId,
+                'viewer_session_id': _viewerId,
+                'ice_gathering_state': 'complete',
+                'remote_ice_candidates': [
+                  {
+                    'candidate':
+                        'candidate:dup 1 UDP 1 192.0.2.2 5000 typ host',
+                  },
+                  {
+                    'candidate':
+                        'candidate:new 1 UDP 1 192.0.2.3 5001 typ host',
+                  },
+                ],
+              },
+            });
+          }
+          if (request.method == 'DELETE' && path.contains('/webrtc/session/')) {
+            viewerCloses++;
+            return _jsonResponse(200, {'data': {}});
+          }
+          if (request.method == 'POST' && path.endsWith('/close')) {
+            relayCloses++;
+            return _jsonResponse(200, {
+              'data': {
+                'id': _relayId,
+                'camera_source_id': _camId,
+                'status': 'closed',
+                'playback_state': 'closed',
+                'webrtc_enabled': true,
+              },
+            });
+          }
+          return _jsonResponse(200, {'data': {}});
+        });
+
+        final controller = CameraLiveController(
+          api: _makeApi(http),
+          cameraSourceId: _camId,
+          peerFactory: peerFactory,
+          registry: registry,
+          relayPollInterval: const Duration(milliseconds: 5),
+          candidatePollInterval: const Duration(milliseconds: 5),
+          liveResetDuration: const Duration(milliseconds: 20),
+        );
+
+        await controller.start(
+          tileWidth: 1280,
+          tileHeight: 720,
+          isMetered: true,
+        );
+        expect(submittedAnswer, isTrue);
+        expect(controller.state.resolutionLabel, '640x360');
+
+        final peer = peerFactory.created.single;
+        // Duplicate remote candidate was filtered out.
+        expect(peer.addedRemoteCandidates.length, 2);
+
+        peer.onConnectionState?.call('connected');
+        peer.onFirstFrame?.call();
+        expect(controller.state.phase, CameraLivePhase.live);
+        expect(controller.state.hasFirstFrame, isTrue);
+        expect(registry.activeCount, 1);
+
+        // Calling stop, onBackground, and dispose closes viewer & relay exact-once.
+        await controller.stop();
+        await controller.onBackground(pipActive: false);
+        controller.dispose();
+
+        expect(viewerCloses, 1);
+        expect(relayCloses, 1);
+        expect(peer.disposed, isTrue);
+        expect(registry.activeCount, 0);
+      },
+    );
+
+    test('webrtc_enabled=false closes relay and enters liveOff', () async {
+      var relayCloses = 0;
+      final registry = CameraLiveSessionRegistry();
+      final http = _FakeHttpClient((request) async {
+        if (request.method == 'GET' &&
+            request.uri.path == '/api/camera-live-budget') {
+          return _jsonResponse(404, {});
+        }
+        if (request.method == 'POST' &&
+            request.uri.path == '/api/camera-relay-sessions') {
+          return _jsonResponse(201, {
+            'data': {
+              'id': _relayId,
+              'camera_source_id': _camId,
+              'status': 'active',
+              'playback_state': 'ready',
+              'webrtc_enabled': false,
+            },
+          });
+        }
+        if (request.method == 'POST' && request.uri.path.endsWith('/close')) {
+          relayCloses++;
+          return _jsonResponse(200, {
+            'data': {
+              'id': _relayId,
+              'camera_source_id': _camId,
+              'status': 'closed',
+              'playback_state': 'closed',
+              'webrtc_enabled': false,
+            },
+          });
+        }
+        return _jsonResponse(200, {});
+      });
+
+      final controller = CameraLiveController(
+        api: _makeApi(http),
+        cameraSourceId: _camId,
+        peerFactory: _FakePeerFactory(),
+        registry: registry,
+      );
+
+      await controller.start(tileWidth: 640, tileHeight: 360);
+      expect(controller.state.phase, CameraLivePhase.liveOff);
+      expect(
+        controller.state.detailMessage,
+        'Live view is turned off on this installation.',
+      );
+      expect(relayCloses, 1);
+      expect(registry.activeCount, 0);
+      controller.dispose();
+    });
+
+    test(
+      'retries relay_session_activating and retries failed close once',
+      () async {
+        var webrtcAttempts = 0;
+        var closeAttempts = 0;
+        final http = _FakeHttpClient((request) async {
+          final path = request.uri.path;
+          if (request.method == 'GET' && path == '/api/camera-live-budget') {
+            return _jsonResponse(404, {});
+          }
+          if (request.method == 'POST' &&
+              path == '/api/camera-relay-sessions') {
+            return _jsonResponse(201, {
+              'data': {
+                'id': _relayId,
+                'camera_source_id': _camId,
+                'status': 'active',
+                'playback_state': 'ready',
+                'webrtc_enabled': true,
+              },
+            });
+          }
+          if (request.method == 'POST' && path.endsWith('/webrtc/session')) {
+            webrtcAttempts++;
+            if (webrtcAttempts < 3) {
+              return _jsonResponse(409, {'error': 'relay_session_activating'});
+            }
+            return _jsonResponse(201, {
+              'data': {
+                'relay_session_id': _relayId,
+                'viewer_session_id': _viewerId,
+                'offer_sdp': 'v=0\r\ns=offer\r\n',
+                'ice_gathering_state': 'complete',
+              },
+            });
+          }
+          if (request.method == 'POST' && path.endsWith('/answer')) {
+            return _jsonResponse(200, {
+              'data': {
+                'relay_session_id': _relayId,
+                'viewer_session_id': _viewerId,
+                'ice_gathering_state': 'complete',
+              },
+            });
+          }
+          if (request.method == 'POST' && path.endsWith('/close')) {
+            closeAttempts++;
+            if (closeAttempts == 1) {
+              return _jsonResponse(503, {'error': 'temporary'});
+            }
+            return _jsonResponse(200, {
+              'data': {
+                'id': _relayId,
+                'camera_source_id': _camId,
+                'status': 'closed',
+                'playback_state': 'closed',
+                'webrtc_enabled': true,
+              },
+            });
+          }
+          return _jsonResponse(200, {'data': {}});
+        });
+
+        final controller = CameraLiveController(
+          api: _makeApi(http),
+          cameraSourceId: _camId,
+          peerFactory: _FakePeerFactory(),
+          registry: CameraLiveSessionRegistry(),
+          activatingRetryDelay: const Duration(milliseconds: 5),
+        );
+
+        await controller.start(tileWidth: 640, tileHeight: 360);
+        expect(webrtcAttempts, 3);
+        await controller.stop();
+        expect(closeAttempts, 2);
+        controller.dispose();
+      },
+    );
+
+    test('enforces registry budget limit and metered cap', () {
+      expect(
+        CameraLiveController.effectiveTileSize(
+          width: 1920,
+          height: 1080,
+          isMetered: true,
+        ),
+        (width: 640, height: 360),
+      );
+
+      final registry = CameraLiveSessionRegistry(maxLocalSessions: 4);
+      final owners = [Object(), Object(), Object(), Object(), Object()];
+      expect(registry.tryAcquire(owners[0], serverAvailable: 2), isTrue);
+      expect(registry.tryAcquire(owners[1], serverAvailable: 2), isTrue);
+      expect(registry.tryAcquire(owners[2], serverAvailable: 2), isFalse);
+      registry.release(owners[0]);
+      expect(registry.tryAcquire(owners[2], serverAvailable: 2), isTrue);
+    });
+
+    test(
+      'backs off 3 times on pending timeout and closes late relay',
+      () async {
+        var openCount = 0;
+        var closeCount = 0;
+        final lateOpen = Completer<MobileHttpResponse>();
+
+        final http = _FakeHttpClient((request) async {
+          final path = request.uri.path;
+          if (request.method == 'GET' && path == '/api/camera-live-budget') {
+            return _jsonResponse(404, {});
+          }
+          if (request.method == 'POST' &&
+              path == '/api/camera-relay-sessions') {
+            openCount++;
+            if (openCount == 99) return lateOpen.future;
+            return _jsonResponse(201, {
+              'data': {
+                'id': 'relay-$openCount',
+                'camera_source_id': _camId,
+                'status': 'opening',
+                'playback_state': 'pending',
+                'webrtc_enabled': true,
+              },
+            });
+          }
+          if (request.method == 'GET' &&
+              path.startsWith('/api/camera-relay-sessions/')) {
+            return _jsonResponse(200, {
+              'data': {
+                'id': path.split('/').last,
+                'camera_source_id': _camId,
+                'status': 'opening',
+                'playback_state': 'pending',
+                'webrtc_enabled': true,
+              },
+            });
+          }
+          if (request.method == 'POST' && path.endsWith('/close')) {
+            closeCount++;
+            return _jsonResponse(200, {
+              'data': {
+                'id': 'relay-closed',
+                'camera_source_id': _camId,
+                'status': 'closed',
+                'playback_state': 'closed',
+                'webrtc_enabled': true,
+              },
+            });
+          }
+          return _jsonResponse(200, {});
+        });
+
+        final controller = CameraLiveController(
+          api: _makeApi(http),
+          cameraSourceId: _camId,
+          peerFactory: _FakePeerFactory(),
+          registry: CameraLiveSessionRegistry(),
+          relayPollInterval: const Duration(milliseconds: 5),
+          relayReadyTimeout: const Duration(milliseconds: 10),
+          reconnectDelays: const [
+            Duration(milliseconds: 5),
+            Duration(milliseconds: 10),
+            Duration(milliseconds: 15),
+          ],
+        );
+
+        await controller.start(tileWidth: 640, tileHeight: 360);
+        expect(openCount, 4); // initial + 3 reconnect attempts
+        expect(closeCount, 4); // each opened relay closed exactly once
+        expect(controller.state.phase, CameraLivePhase.ended);
+        expect(controller.state.canRetry, isTrue);
+        controller.dispose();
+      },
+    );
+
+    test('closes a relay returned after stop()', () async {
+      final openCompleter = Completer<MobileHttpResponse>();
+      var closeCount = 0;
+
+      final http = _FakeHttpClient((request) async {
+        final path = request.uri.path;
+        if (request.method == 'GET' && path == '/api/camera-live-budget') {
+          return _jsonResponse(404, {});
+        }
+        if (request.method == 'POST' && path == '/api/camera-relay-sessions') {
+          return openCompleter.future;
+        }
+        if (request.method == 'POST' && path.endsWith('/close')) {
+          closeCount++;
+          return _jsonResponse(200, {
+            'data': {
+              'id': _relayId,
+              'camera_source_id': _camId,
+              'status': 'closed',
+              'playback_state': 'closed',
+              'webrtc_enabled': true,
+            },
+          });
+        }
+        return _jsonResponse(200, {});
+      });
+
+      final controller = CameraLiveController(
+        api: _makeApi(http),
+        cameraSourceId: _camId,
+        peerFactory: _FakePeerFactory(),
+        registry: CameraLiveSessionRegistry(),
+      );
+
+      final startFuture = controller.start(tileWidth: 640, tileHeight: 360);
+      await Future<void>.delayed(Duration.zero);
+      await controller.stop();
+      openCompleter.complete(
+        _jsonResponse(201, {
+          'data': {
+            'id': _relayId,
+            'camera_source_id': _camId,
+            'status': 'active',
+            'playback_state': 'ready',
+            'webrtc_enabled': true,
+          },
+        }),
+      );
+      await startFuture;
+
+      expect(closeCount, 1);
+      controller.dispose();
+    });
+  });
+
+  group('CameraRecordingsController', () {
+    test('caps playback window to 10m, prefetches, renews, and skips gaps', () async {
+      final day = DateTime(2026, 12, 25);
+      final dayStartUs = day.toUtc().microsecondsSinceEpoch;
+      final b1Start = dayStartUs + const Duration(hours: 1).inMicroseconds;
+      final b1End =
+          dayStartUs + const Duration(hours: 1, minutes: 25).inMicroseconds;
+      final gapStart = b1End;
+      final gapEnd = dayStartUs + const Duration(hours: 2).inMicroseconds;
+      final b2Start = gapEnd;
+      final b2End =
+          dayStartUs + const Duration(hours: 2, minutes: 15).inMicroseconds;
+
+      final playbackRequests = <Map<String, Object?>>[];
+      var failRenewal = false;
+
+      final http = _FakeHttpClient((request) async {
+        if (request.method == 'GET' && request.uri.path.endsWith('/timeline')) {
+          return _jsonResponse(200, {
+            'data': {
+              'camera_source_id': _camId,
+              'from_us': dayStartUs,
+              'to_us': DateTime(2026, 12, 26).toUtc().microsecondsSinceEpoch,
+              'blocks': [
+                {
+                  'id': _blockId1,
+                  'camera_source_id': _camId,
+                  'timeline_start_us': b1Start,
+                  'timeline_end_us': b1End,
+                  'playable?': true,
+                },
+                {
+                  'id': _blockId2,
+                  'camera_source_id': _camId,
+                  'timeline_start_us': b2Start,
+                  'timeline_end_us': b2End,
+                  'playable?': true,
+                },
+              ],
+              'gaps': [
+                {
+                  'id': 'gap-1',
+                  'start_us': gapStart,
+                  'end_us': gapEnd,
+                  'reason': 'camera_offline',
+                  'open?': false,
+                },
+              ],
+              'buckets': <Object>[],
+            },
+          });
+        }
+        if (request.method == 'POST' &&
+            request.uri.path.endsWith('/playback')) {
+          if (failRenewal) {
+            return _jsonResponse(503, {'error': 'temporary'});
+          }
+          final body = Map<String, Object?>.from(
+            jsonDecode(utf8.decode(request.body!)) as Map,
+          );
+          playbackRequests.add(body);
+          final fromUs = body['from_us'] as int;
+          final toUs = body['to_us'] as int;
+          return _jsonResponse(201, {
+            'data': {
+              'playlist_path':
+                  '/api/mobile/v1/media/cameras/$_camId/playlist.m3u8?media_token=t-$fromUs',
+              'expires_at': '2026-12-25T19:00:00Z',
+              'from_us': fromUs,
+              'to_us': toUs,
+            },
+          });
+        }
+        return _jsonResponse(404, {});
+      });
+
+      final controller = CameraRecordingsController(
+        api: _makeApi(http),
+        cameraSourceId: _camId,
+        baseUri: Uri.parse(_baseUriString),
+        initialDay: day,
+      );
+
+      await controller.loadDay(day);
+      expect(controller.playableBlocks.length, 2);
+
+      // Start playback at block 1: capped to <= 10 minutes.
+      final first = await controller.playFrom(
+        DateTime.fromMicrosecondsSinceEpoch(b1Start, isUtc: true),
+      );
+      expect(first, isNotNull);
+      expect(first!.duration, maxPlaybackWindowDuration);
+      expect(controller.state.currentBlockIndex, 0);
+
+      // Before 60s remaining: no prefetch.
+      await controller.prefetchNextWindowIfNeeded(const Duration(minutes: 8));
+      expect(playbackRequests.length, 1);
+
+      // Within 60s of window end: prefetches next <= 10m window.
+      await controller.prefetchNextWindowIfNeeded(
+        const Duration(minutes: 9, seconds: 10),
+      );
+      expect(playbackRequests.length, 2);
+      expect(controller.prefetchedWindow?.fromUs, first.toUs);
+
+      // Silent ticket renewal does not surface an error on failure.
+      failRenewal = true;
+      final failedRenew = await controller.renewExpiredTicket(
+        DateTime.fromMicrosecondsSinceEpoch(b1Start + 1000000, isUtc: true),
+      );
+      expect(failedRenew, isNull);
+      expect(controller.state.error, isNull);
+      failRenewal = false;
+
+      // Seeking into a gap reports gapNotice and nextRecordedAfterGap.
+      final gapSeek = await controller.playFrom(
+        DateTime.fromMicrosecondsSinceEpoch(gapStart + 1000000, isUtc: true),
+      );
+      expect(gapSeek, isNull);
+      expect(controller.state.gapNotice, 'Camera offline');
+      expect(
+        controller.state.nextRecordedAfterGap,
+        DateTime.fromMicrosecondsSinceEpoch(b2Start, isUtc: true),
+      );
+
+      // Jump past gap and step back to previous block.
+      await controller.jumpToNextRecordedAfter(
+        DateTime.fromMicrosecondsSinceEpoch(gapStart, isUtc: true),
+      );
+      expect(controller.state.currentBlockIndex, 1);
+      await controller.stepPreviousBlock();
+      expect(controller.state.currentBlockIndex, 0);
+      await controller.stepNextBlock();
+      expect(controller.state.currentBlockIndex, 1);
+
+      controller.dispose();
+    });
+
+    test('loadDay sets permissionDenied on HTTP 403', () async {
+      final http = _FakeHttpClient(
+        (_) async => _jsonResponse(403, {'error': 'forbidden'}),
+      );
+      final controller = CameraRecordingsController(
+        api: _makeApi(http),
+        cameraSourceId: _camId,
+        baseUri: Uri.parse(_baseUriString),
+      );
+
+      await controller.loadDay(DateTime(2026, 12, 25));
+      expect(controller.state.permissionDenied, isTrue);
+      expect(controller.state.coverage, isNull);
+      controller.dispose();
+    });
+  });
+}
+
+final _epoch = DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);

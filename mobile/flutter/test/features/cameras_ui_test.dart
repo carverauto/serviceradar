@@ -1,0 +1,759 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:serviceradar_mobile/core/core.dart';
+import 'package:serviceradar_mobile/features/cameras/cameras.dart';
+import 'package:serviceradar_mobile/theme/shift_theme.dart';
+
+// 1x1 transparent PNG (synthetic fixture for real Image.memory decoding).
+final Uint8List _tinyPng = Uint8List.fromList(const <int>[
+  0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, //
+  0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, //
+  0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, //
+  0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, //
+  0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, //
+  0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, //
+  0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, //
+  0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, //
+  0x42, 0x60, 0x82, //
+]);
+
+const _cam1Id = '00000000-0000-4000-8000-000000000001';
+const _cam2Id = '00000000-0000-4000-8000-000000000002';
+const _cam3Id = '00000000-0000-4000-8000-000000000003';
+const _relay1Id = '00000000-0000-4000-8000-000000000101';
+const _viewer1Id = '00000000-0000-4000-8000-000000000201';
+final _baseUri = Uri.parse('https://cameras.example.com');
+final _fixedNow = DateTime.utc(2026, 6, 15, 14, 30, 0);
+
+class _FakeAuth implements ApiAuth {
+  @override
+  Future<T> run<T>(Future<T> Function(String accessToken) action) =>
+      action('synthetic-token');
+}
+
+class _FakeHttpClient implements MobileHttpClient {
+  _FakeHttpClient(this._handler);
+
+  final FutureOr<MobileHttpResponse> Function(MobileHttpRequest request)
+  _handler;
+  final List<MobileHttpRequest> requests = [];
+
+  @override
+  Future<MobileHttpResponse> send(MobileHttpRequest request) async {
+    requests.add(request);
+    return _handler(request);
+  }
+
+  @override
+  void close() {}
+}
+
+MobileHttpResponse _json(int status, Object body) => MobileHttpResponse(
+  statusCode: status,
+  headers: const {'content-type': 'application/json'},
+  bodyBytes: Uint8List.fromList(utf8.encode(jsonEncode(body))),
+);
+
+MobileHttpResponse _png(DateTime capturedAt) => MobileHttpResponse(
+  statusCode: 200,
+  headers: {
+    'content-type': 'image/png',
+    'x-camera-captured-at': capturedAt.toIso8601String(),
+    'x-camera-image-source': 'live_cache',
+  },
+  bodyBytes: _tinyPng,
+);
+
+Map<String, Object?> _camJson(
+  String id,
+  String name, {
+  String status = 'available',
+  String vendor = 'ExampleCam',
+  String site = 'North campus',
+  String? lastEventType,
+}) => {
+  'id': id,
+  'display_name': name,
+  'availability_status': status,
+  'vendor': vendor,
+  'site': site,
+  'last_event_type': ?lastEventType,
+  'stream_profiles': [
+    {'id': 'prof-$id', 'profile_name': 'main'},
+  ],
+};
+
+class _FakeWebRtcPeer implements CameraWebRtcPeer {
+  _FakeWebRtcPeer();
+
+  bool disposed = false;
+  void Function(String)? onConnectionState;
+  void Function()? onFirstFrame;
+
+  @override
+  Future<String> acceptOfferAndCreateAnswer({
+    required String offerSdp,
+    required List<CameraIceServer> iceServers,
+    required void Function(CameraIceCandidate) onLocalCandidate,
+    required void Function(String connectionState) onConnectionState,
+    required void Function() onFirstFrame,
+  }) async {
+    this.onConnectionState = onConnectionState;
+    this.onFirstFrame = onFirstFrame;
+    return 'v=0\r\ns=synthetic-answer\r\n';
+  }
+
+  @override
+  Future<void> addRemoteCandidate(CameraIceCandidate candidate) async {}
+
+  @override
+  Widget buildVideoView({BoxFit fit = BoxFit.contain}) =>
+      const ColoredBox(key: ValueKey('fake_webrtc_video'), color: Colors.black);
+
+  @override
+  Future<void> dispose() async {
+    disposed = true;
+  }
+}
+
+class _FakeWebRtcPeerFactory implements CameraWebRtcPeerFactory {
+  _FakeWebRtcPeerFactory();
+
+  final List<_FakeWebRtcPeer> created = [];
+
+  @override
+  Future<CameraWebRtcPeer> create() async {
+    final peer = _FakeWebRtcPeer();
+    created.add(peer);
+    return peer;
+  }
+}
+
+class _FakeHlsPlayer implements CameraHlsPlayer {
+  _FakeHlsPlayer(this.uri);
+
+  final Uri uri;
+  bool initialized = false;
+  bool playing = false;
+  bool disposed = false;
+  Duration currentPosition = const Duration(seconds: 20);
+  final Duration totalDuration = const Duration(minutes: 5);
+  final List<Duration> seeks = [];
+
+  @override
+  VoidCallback? onStateChanged;
+
+  @override
+  Future<void> initialize() async {
+    initialized = true;
+    onStateChanged?.call();
+  }
+
+  @override
+  Future<void> play() async {
+    playing = true;
+    onStateChanged?.call();
+  }
+
+  @override
+  Future<void> pause() async {
+    playing = false;
+    onStateChanged?.call();
+  }
+
+  @override
+  Future<void> seekTo(Duration position) async {
+    currentPosition = position < Duration.zero ? Duration.zero : position;
+    seeks.add(currentPosition);
+    onStateChanged?.call();
+  }
+
+  @override
+  Duration get position => currentPosition;
+
+  @override
+  Duration get duration => totalDuration;
+
+  @override
+  bool get isPlaying => playing;
+
+  @override
+  bool get isInitialized => initialized;
+
+  @override
+  bool get hasError => false;
+
+  @override
+  bool get isAuthError => false;
+
+  @override
+  String? get errorDescription => null;
+
+  @override
+  Widget buildView({BoxFit fit = BoxFit.contain}) =>
+      const ColoredBox(key: ValueKey('fake_hls_video'), color: Colors.blueGrey);
+
+  @override
+  Future<void> dispose() async {
+    disposed = true;
+  }
+}
+
+class _FakeHlsPlayerFactory implements CameraHlsPlayerFactory {
+  final List<_FakeHlsPlayer> created = [];
+
+  @override
+  CameraHlsPlayer create(Uri playlistUri) {
+    final player = _FakeHlsPlayer(playlistUri);
+    created.add(player);
+    return player;
+  }
+}
+
+CameraApi _makeApi(_FakeHttpClient client) => CameraApi(
+  api: ServiceRadarApi(httpClient: client, now: () => _fixedNow),
+  httpClient: client,
+  baseUri: _baseUri,
+  auth: _FakeAuth(),
+  now: () => _fixedNow,
+);
+
+Widget _host(Widget child, {Size size = const Size(390, 844)}) => MaterialApp(
+  theme: buildShiftTheme(Brightness.light, TargetPlatform.iOS),
+  home: MediaQuery(
+    data: MediaQueryData(size: size, disableAnimations: true),
+    child: child,
+  ),
+);
+
+BootstrapInfo _bootstrap({
+  bool camerasAvailable = true,
+  bool liveAvailable = true,
+  FeatureUnavailableReason? camerasReason,
+  FeatureUnavailableReason? liveReason,
+}) => BootstrapInfo(
+  apiLevel: 1,
+  user: const MobileUser(
+    id: 'user-synthetic-1',
+    displayName: 'Alex Operator',
+    email: 'operator@example.com',
+    role: 'admin',
+  ),
+  permissions: const {'cameras.view'},
+  features: {
+    'cameras': FeatureStatus(
+      id: MobileFeatureId.cameras,
+      rawId: 'cameras',
+      available: camerasAvailable,
+      reason: camerasReason,
+    ),
+    'camera_live_view': FeatureStatus(
+      id: MobileFeatureId.cameraLiveView,
+      rawId: 'camera_live_view',
+      available: liveAvailable,
+      reason: liveReason,
+    ),
+  },
+);
+
+void _usePhoneViewport(WidgetTester tester) {
+  tester.view.physicalSize = const Size(390, 844);
+  tester.view.devicePixelRatio = 1.0;
+  addTearDown(tester.view.resetPhysicalSize);
+  addTearDown(tester.view.resetDevicePixelRatio);
+}
+
+void main() {
+  group('CamerasScreen', () {
+    testWidgets(
+      'renders hero + 2-column grid with decoded snapshots, handles unavailable snapshot, filters, and taps to open detail',
+      (tester) async {
+        _usePhoneViewport(tester);
+        final queries = <String>[];
+        final client = _FakeHttpClient((req) {
+          if (req.uri.path == '/api/query') {
+            final body =
+                jsonDecode(utf8.decode(req.body!)) as Map<String, Object?>;
+            final q = body['query'] as String;
+            queries.add(q);
+            if (q.contains('unavailable')) {
+              return _json(200, {
+                'results': [
+                  _camJson(
+                    _cam3Id,
+                    'West yard',
+                    status: 'unavailable',
+                    vendor: 'YardVision',
+                  ),
+                ],
+                'pagination': <String, Object?>{},
+              });
+            }
+            return _json(200, {
+              'results': [
+                _camJson(
+                  _cam1Id,
+                  'North entrance',
+                  vendor: 'ExampleCam',
+                  lastEventType: 'motion',
+                ),
+                _camJson(_cam2Id, 'Loading bay 2', vendor: 'BayOptics'),
+                _camJson(
+                  _cam3Id,
+                  'West yard',
+                  status: 'unavailable',
+                  vendor: 'YardVision',
+                ),
+              ],
+              'pagination': <String, Object?>{},
+            });
+          }
+          if (req.uri.path == '/api/cameras/$_cam1Id/snapshot' ||
+              req.uri.path == '/api/cameras/$_cam2Id/snapshot') {
+            return _png(_fixedNow);
+          }
+          if (req.uri.path == '/api/cameras/$_cam3Id/snapshot') {
+            return _json(404, {
+              'reason': 'offline',
+              'availability_status': 'unavailable',
+            });
+          }
+          return _json(404, {'error': 'not_found'});
+        });
+        final api = _makeApi(client);
+        final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
+        addTearDown(queue.dispose);
+
+        CameraSource? opened;
+        await tester.pumpWidget(
+          _host(
+            CamerasScreen(
+              api: api,
+              snapshotQueue: queue,
+              bootstrap: _bootstrap(),
+              onOpenCamera: (c) => opened = c,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Cameras'), findsOneWidget);
+        expect(find.text('2 of 3 are online.'), findsOneWidget);
+        expect(find.text('North entrance'), findsOneWidget);
+        expect(find.text('Loading bay 2'), findsOneWidget);
+        expect(find.text('West yard'), findsOneWidget);
+        expect(find.text('Motion'), findsOneWidget);
+        expect(find.text('Camera offline'), findsOneWidget);
+        expect(find.byType(Image), findsNWidgets(2));
+
+        // Density toggle switches to 1-column layout without errors.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('cameras_density_toggle')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('North entrance'), findsOneWidget);
+
+        // Open hero camera tile.
+        await tester.tap(find.text('North entrance'));
+        await tester.pump();
+        expect(opened?.id, _cam1Id);
+
+        // Filter sheet queries Offline cameras.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('cameras_filter_button')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Offline'));
+        await tester.tap(find.text('Apply'));
+        await tester.pumpAndSettle();
+        expect(queries.last, contains('availability_status:"unavailable"'));
+        expect(find.text('West yard'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'shows graceful unavailable message when bootstrap disables cameras',
+      (tester) async {
+        final client = _FakeHttpClient((_) => _json(200, {'results': []}));
+        final api = _makeApi(client);
+        final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
+        addTearDown(queue.dispose);
+
+        await tester.pumpWidget(
+          _host(
+            CamerasScreen(
+              api: api,
+              snapshotQueue: queue,
+              bootstrap: _bootstrap(
+                camerasAvailable: false,
+                camerasReason: FeatureUnavailableReason.permissionRequired,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Cameras unavailable'), findsOneWidget);
+        expect(
+          find.text(
+            'You do not have permission to view cameras on this installation.',
+          ),
+          findsOneWidget,
+        );
+        expect(client.requests, isEmpty);
+      },
+    );
+  });
+
+  group('CameraDetailScreen', () {
+    CameraSource makeCamera() => CameraSource.fromJson(
+      _camJson(_cam1Id, 'North entrance', site: 'North campus'),
+    );
+
+    Map<String, Object?> makeTimelineJson({bool empty = false}) {
+      final block1Start = _fixedNow.subtract(const Duration(minutes: 40));
+      final block1End = _fixedNow.subtract(const Duration(minutes: 35));
+      final gapStart = _fixedNow.subtract(const Duration(minutes: 35));
+      final gapEnd = _fixedNow.subtract(const Duration(minutes: 15));
+      final block2Start = _fixedNow.subtract(const Duration(minutes: 15));
+      final block2End = _fixedNow.subtract(const Duration(minutes: 5));
+      return {
+        'data': {
+          'camera_source_id': _cam1Id,
+          'from_us': _fixedNow
+              .subtract(const Duration(hours: 2))
+              .microsecondsSinceEpoch,
+          'to_us': _fixedNow.microsecondsSinceEpoch,
+          'blocks': empty
+              ? []
+              : [
+                  {
+                    'id': 'blk-1',
+                    'recording_block_id': 'rb-1',
+                    'camera_source_id': _cam1Id,
+                    'timeline_start_us': block1Start.microsecondsSinceEpoch,
+                    'timeline_end_us': block1End.microsecondsSinceEpoch,
+                    'playable?': true,
+                  },
+                  {
+                    'id': 'blk-2',
+                    'recording_block_id': 'rb-2',
+                    'camera_source_id': _cam1Id,
+                    'timeline_start_us': block2Start.microsecondsSinceEpoch,
+                    'timeline_end_us': block2End.microsecondsSinceEpoch,
+                    'playable?': true,
+                  },
+                ],
+          'gaps': empty
+              ? []
+              : [
+                  {
+                    'id': 'gap-1',
+                    'start_us': gapStart.microsecondsSinceEpoch,
+                    'end_us': gapEnd.microsecondsSinceEpoch,
+                    'reason': 'agent_offline',
+                  },
+                ],
+          'buckets': [],
+        },
+      };
+    }
+
+    testWidgets(
+      'shows poster while connecting, transitions to live, plays recording and returns to live, and closes WebRTC on dispose',
+      (tester) async {
+        _usePhoneViewport(tester);
+        final peerFactory = _FakeWebRtcPeerFactory();
+        final hlsFactory = _FakeHlsPlayerFactory();
+        var closeRelayCalls = 0;
+        var closeViewerCalls = 0;
+
+        final client = _FakeHttpClient((req) {
+          final path = req.uri.path;
+          if (path == '/api/cameras/$_cam1Id/snapshot') {
+            return _png(_fixedNow);
+          }
+          if (path == '/api/camera-live-budget') {
+            return _json(200, {'limit': 4, 'in_use': 0, 'available': 4});
+          }
+          if (path == '/api/camera-relay-sessions' && req.method == 'POST') {
+            return _json(200, {
+              'data': {
+                'id': _relay1Id,
+                'camera_source_id': _cam1Id,
+                'status': 'active',
+                'playback_state': 'ready',
+                'webrtc_enabled': true,
+                'ice_servers': [],
+              },
+            });
+          }
+          if (path == '/api/camera-relay-sessions/$_relay1Id/webrtc/session' &&
+              req.method == 'POST') {
+            return _json(200, {
+              'data': {
+                'relay_session_id': _relay1Id,
+                'viewer_session_id': _viewer1Id,
+                'offer_sdp': 'v=0\r\ns=synthetic-offer\r\n',
+                'ice_servers': [],
+                'remote_ice_candidates': [],
+                'ice_gathering_state': 'complete',
+              },
+            });
+          }
+          if (path ==
+              '/api/camera-relay-sessions/$_relay1Id/webrtc/session/$_viewer1Id/answer') {
+            return _json(200, {
+              'data': {
+                'relay_session_id': _relay1Id,
+                'viewer_session_id': _viewer1Id,
+                'remote_ice_candidates': [],
+                'ice_gathering_state': 'complete',
+              },
+            });
+          }
+          if (path ==
+                  '/api/camera-relay-sessions/$_relay1Id/webrtc/session/$_viewer1Id' &&
+              req.method == 'DELETE') {
+            closeViewerCalls++;
+            return _json(200, {'ok': true});
+          }
+          if (path == '/api/camera-relay-sessions/$_relay1Id/close') {
+            closeRelayCalls++;
+            return _json(200, {
+              'data': {
+                'id': _relay1Id,
+                'camera_source_id': _cam1Id,
+                'status': 'closed',
+                'playback_state': 'closed',
+                'webrtc_enabled': true,
+              },
+            });
+          }
+          if (path == '/api/cameras/$_cam1Id/timeline') {
+            return _json(200, makeTimelineJson());
+          }
+          if (path.startsWith(
+            '/api/cameras/$_cam1Id/timeline/thumbnails/block/',
+          )) {
+            return _png(_fixedNow);
+          }
+          if (path == '/api/mobile/v1/cameras/$_cam1Id/playback') {
+            final startUs = _fixedNow
+                .subtract(const Duration(minutes: 15))
+                .microsecondsSinceEpoch;
+            return _json(200, {
+              'data': {
+                'playlist_path':
+                    '/api/mobile/v1/hls/synthetic-ticket/index.m3u8',
+                'expires_at': _fixedNow
+                    .add(const Duration(minutes: 10))
+                    .toIso8601String(),
+                'from_us': startUs,
+                'to_us': startUs + 10 * 60 * 1000 * 1000,
+              },
+            });
+          }
+          return _json(404, {'error': 'not_found'});
+        });
+
+        final api = _makeApi(client);
+        final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
+        addTearDown(queue.dispose);
+
+        await tester.pumpWidget(
+          _host(
+            CameraDetailScreen(
+              camera: makeCamera(),
+              api: api,
+              snapshotQueue: queue,
+              baseUri: _baseUri,
+              bootstrap: _bootstrap(),
+              liveRegistry: CameraLiveSessionRegistry(),
+              peerFactory: peerFactory,
+              hlsPlayerFactory: hlsFactory,
+              now: _fixedNow,
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        // Poster is rendered while connecting; live WebRTC peer not yet connected.
+        expect(find.byType(Image), findsWidgets);
+        expect(find.text('Connecting'), findsOneWidget);
+        expect(peerFactory.created, hasLength(1));
+
+        // Transition peer to connected + first frame.
+        peerFactory.created.first.onConnectionState?.call('connected');
+        peerFactory.created.first.onFirstFrame?.call();
+        await tester.pump();
+        expect(find.text('Live'), findsOneWidget);
+        expect(find.byKey(const ValueKey('fake_webrtc_video')), findsOneWidget);
+
+        // Recordings timeline shows gap + Jump to next.
+        expect(find.text('Recordings'), findsOneWidget);
+        expect(find.text('Not recorded for 20 min'), findsOneWidget);
+        expect(find.text('Recorder offline'), findsOneWidget);
+        expect(find.text('Jump to next'), findsOneWidget);
+
+        // Tapping a recorded clip stops live WebRTC and switches to Recorded mode.
+        await tester.tap(find.text('Recorded, 10 min'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        expect(closeViewerCalls, 1);
+        expect(closeRelayCalls, 1);
+        expect(find.textContaining('Recorded '), findsWidgets);
+        expect(find.text('Back to live'), findsOneWidget);
+        expect(find.byKey(const ValueKey('fake_hls_video')), findsOneWidget);
+        expect(hlsFactory.created, hasLength(1));
+
+        final player = hlsFactory.created.first;
+        expect(player.isPlaying, isTrue);
+
+        // Exercise floating transport bar controls.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_play_pause_button')),
+        );
+        await tester.pump();
+        expect(player.isPlaying, isFalse);
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_forward_10_button')),
+        );
+        await tester.pump();
+        expect(player.seeks.last, const Duration(seconds: 30));
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_back_10_button')),
+        );
+        await tester.pump();
+        expect(player.seeks.last, const Duration(seconds: 20));
+
+        // Back to live disposes HLS player and starts a new live peer.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_back_to_live_button')),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(player.disposed, isTrue);
+        expect(find.text('Back to live'), findsNothing);
+
+        // Disposing screen closes WebRTC cleanly.
+        await tester.pumpWidget(_host(const SizedBox.shrink()));
+        await tester.pump();
+        expect(peerFactory.created.every((p) => p.disposed), isTrue);
+      },
+    );
+
+    testWidgets(
+      'shows live-off message and does not open relay when bootstrap disables live view',
+      (tester) async {
+        _usePhoneViewport(tester);
+        final client = _FakeHttpClient((req) {
+          if (req.uri.path == '/api/cameras/$_cam1Id/snapshot') {
+            return _png(_fixedNow);
+          }
+          if (req.uri.path == '/api/cameras/$_cam1Id/timeline') {
+            return _json(200, makeTimelineJson(empty: true));
+          }
+          return _json(404, {'error': 'not_found'});
+        });
+        final api = _makeApi(client);
+        final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
+        addTearDown(queue.dispose);
+
+        await tester.pumpWidget(
+          _host(
+            CameraDetailScreen(
+              camera: makeCamera(),
+              api: api,
+              snapshotQueue: queue,
+              baseUri: _baseUri,
+              bootstrap: _bootstrap(
+                liveAvailable: false,
+                liveReason: FeatureUnavailableReason.webrtcDisabled,
+              ),
+              liveRegistry: CameraLiveSessionRegistry(),
+              now: _fixedNow,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text(liveOffMessage), findsOneWidget);
+        expect(
+          client.requests.any(
+            (r) => r.uri.path == '/api/camera-relay-sessions',
+          ),
+          isFalse,
+        );
+      },
+    );
+
+    testWidgets('hides Recordings section when timeline returns 403', (
+      tester,
+    ) async {
+      _usePhoneViewport(tester);
+      final client = _FakeHttpClient((req) {
+        if (req.uri.path == '/api/cameras/$_cam1Id/snapshot') {
+          return _png(_fixedNow);
+        }
+        if (req.uri.path == '/api/cameras/$_cam1Id/timeline') {
+          return _json(403, {'error': 'forbidden'});
+        }
+        if (req.uri.path == '/api/camera-relay-sessions' &&
+            req.method == 'POST') {
+          return _json(200, {
+            'data': {
+              'id': _relay1Id,
+              'camera_source_id': _cam1Id,
+              'status': 'active',
+              'playback_state': 'ready',
+              'webrtc_enabled': false,
+            },
+          });
+        }
+        if (req.uri.path == '/api/camera-relay-sessions/$_relay1Id/close') {
+          return _json(200, {
+            'data': {
+              'id': _relay1Id,
+              'camera_source_id': _cam1Id,
+              'status': 'closed',
+              'playback_state': 'closed',
+              'webrtc_enabled': false,
+            },
+          });
+        }
+        return _json(404, {'error': 'not_found'});
+      });
+      final api = _makeApi(client);
+      final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
+      addTearDown(queue.dispose);
+
+      await tester.pumpWidget(
+        _host(
+          CameraDetailScreen(
+            camera: makeCamera(),
+            api: api,
+            snapshotQueue: queue,
+            baseUri: _baseUri,
+            bootstrap: _bootstrap(),
+            liveRegistry: CameraLiveSessionRegistry(),
+            peerFactory: _FakeWebRtcPeerFactory(),
+            now: _fixedNow,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text(liveOffMessage), findsOneWidget);
+      expect(find.text('Recordings'), findsNothing);
+    });
+  });
+}
