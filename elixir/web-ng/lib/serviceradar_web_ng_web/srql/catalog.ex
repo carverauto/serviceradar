@@ -2,6 +2,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
   @moduledoc false
 
   alias ServiceRadar.DeclarativeChecks.DeclarativeCheck
+  alias ServiceRadar.Inventory.DeletedDeviceSighting
   alias ServiceRadar.Security.SecurityEvent
   alias ServiceRadarWebNG.SRQL.EntityAccess
   alias ServiceRadarWebNG.SRQL.Provider
@@ -424,6 +425,39 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
         "previous_deleted_reason",
         "revived_by_application"
       ],
+      downsample: false
+    },
+    %{
+      id: "deleted_device_sightings",
+      label: "Deleted Device Sightings",
+      route: "/devices",
+      default_time: "",
+      default_sort_field: "last_seen_at",
+      default_sort_dir: "desc",
+      default_filter_field: "device_uid",
+      filter_fields: [
+        "device_uid",
+        "address",
+        "hostname",
+        "mac",
+        "observer_kind",
+        "observer_ref",
+        "acknowledged",
+        "acknowledged_by",
+        "seen_count",
+        "first_seen_at",
+        "last_seen_at",
+        "acknowledged_at"
+      ],
+      boolean_fields: ["acknowledged"],
+      numeric_fields: ["seen_count"],
+      timestamp_fields: ["first_seen_at", "last_seen_at", "acknowledged_at"],
+      address_fields: ["address"],
+      default_exact_fields: ["device_uid", "observer_kind", "observer_ref"],
+      stats_fields: ["observer_kind", "observer_ref", "device_uid", "address", "acknowledged"],
+      known_values: %{
+        "observer_kind" => Enum.map(DeletedDeviceSighting.observer_kinds(), &to_string/1)
+      },
       downsample: false
     },
     %{
@@ -2911,6 +2945,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     "vulnerability_matches" => "endpoint_vulnerability_assessments",
     "cve_matches" => "endpoint_vulnerability_assessments",
     "advisory_matches" => "endpoint_vulnerability_assessments",
+    "deleted_device_sighting" => "deleted_device_sightings",
+    "deleted_sightings" => "deleted_device_sightings",
     "declarative_results" => "declarative_check_results",
     "declarative_verdicts" => "declarative_check_results",
     "website" => "websites",

@@ -2225,6 +2225,26 @@ VALUES
     ('identity-revived', NOW() - INTERVAL '3 days', 'operator',
      'phantom apipa address', NOW() - INTERVAL '2 days', 'serviceradar-core');
 
+-- `identity-src` is already deleted by an operator above. Two sweeps and the mapper still
+-- find it; the mapper's row is acknowledged. The second sweep's acknowledgement lapsed when
+-- the reported hostname changed.
+INSERT INTO public.deleted_device_sightings
+    (id, device_uid, observer_kind, observer_ref, address, hostname, mac,
+     first_seen_at, last_seen_at, seen_count,
+     acknowledged_at, acknowledged_by, acknowledged_hostname, acknowledged_mac)
+SELECT id::uuid, 'identity-src', kind, ref, '192.0.2.77', hostname, mac,
+       timezone('utc', NOW()) - INTERVAL '2 days', timezone('utc', NOW()) - age, seen,
+       CASE WHEN ack THEN timezone('utc', NOW()) - INTERVAL '1 day' END,
+       CASE WHEN ack THEN 'operator@example.com' END, ack_hostname, mac
+FROM (VALUES
+    ('99999999-9999-4999-8999-0000000000a1', 'sweep', 'sweep-a', NULL, NULL,
+     INTERVAL '10 minutes', 5, FALSE, NULL),
+    ('99999999-9999-4999-8999-0000000000a2', 'sweep', 'sweep-b', 'new-host.example.com', NULL,
+     INTERVAL '5 minutes', 7, TRUE, 'old-host.example.com'),
+    ('99999999-9999-4999-8999-0000000000a3', 'mapper', 'job-a', 'old-host.example.com',
+     '02005E00530A', INTERVAL '30 hours', 2, TRUE, 'old-host.example.com')
+) AS v (id, kind, ref, hostname, mac, age, seen, ack, ack_hostname);
+
 -- identity-survivor reports 00:00:01 as its current mac column and 00:00:99 on
 -- an interface. Both are corroborated; the third is history.
 INSERT INTO public.device_interface_macs (device_id, mac, partition, first_seen, last_seen)

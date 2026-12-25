@@ -814,6 +814,41 @@ async fn comprehensive_queries_match_fixtures() {
             })),
         },
         TestCase {
+            // `sweep-b` was acknowledged under another hostname, so it counts again.
+            query: "in:deleted_device_sightings observer_kind:sweep acknowledged:false sort:last_seen_at:desc",
+            expected_count: 2,
+            validator: Some(Box::new(|body| {
+                let rows = &body["results"];
+                assert_eq!(rows[0]["observer_ref"], "sweep-b");
+                assert_eq!(rows[1]["observer_ref"], "sweep-a");
+                assert_eq!(rows[1]["seen_count"], 5);
+                assert_eq!(rows[1]["device_name"], "Identity Source");
+                assert_eq!(rows[1]["deleted_by"], "operator");
+            })),
+        },
+        TestCase {
+            query: "in:deleted_sightings mac:02:00:5e:00:53:0a",
+            expected_count: 1,
+            validator: Some(Box::new(|body| {
+                let row = &body["results"][0];
+                assert_eq!(row["acknowledged"], true);
+                assert_eq!(row["acknowledged_by"], "operator@example.com");
+            })),
+        },
+        TestCase {
+            query: "in:deleted_device_sightings device_uid:identity-src time:last_24h",
+            expected_count: 2,
+            validator: None,
+        },
+        TestCase {
+            query: "in:deleted_device_sightings address:192.0.2.77 stats:count() as n by observer_kind",
+            expected_count: 2,
+            validator: Some(Box::new(|body| {
+                assert_eq!(body["results"][0]["observer_kind"], "sweep");
+                assert_eq!(body["results"][0]["n"], 2);
+            })),
+        },
+        TestCase {
             query: "in:device_identifiers device_id:identity-survivor identifier_type:mac",
             expected_count: 3,
             validator: Some(Box::new(|body| {

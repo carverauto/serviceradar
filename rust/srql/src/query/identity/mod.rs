@@ -17,6 +17,8 @@
 //!   declined or overridden merges), one row per distinct decision.
 //! * [`deduplication_tasks`] -- the device sets those decisions left for an
 //!   operator, one task per set, with how each was resolved.
+//! * [`deleted_device_sightings`] -- what still finds a device an operator
+//!   deleted, one row per device and observer.
 //!
 //! These build SQL text with `?` placeholders rather than the Diesel DSL. Two
 //! of them are recursive CTEs and two project computed columns that are not on
@@ -25,6 +27,7 @@
 
 pub(super) mod decisions;
 pub(super) mod deduplication_tasks;
+pub(super) mod deleted_device_sightings;
 pub(super) mod device_identifiers;
 pub(super) mod device_revival_audit;
 pub(super) mod evidence_edges;

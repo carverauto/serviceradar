@@ -179,6 +179,9 @@ pub(super) fn parse_entity(raw: &str) -> Result<Entity> {
         }
         "merge_audit" | "device_merges" | "merges" => Ok(Entity::MergeAudit),
         "device_revival_audit" | "device_revivals" | "revivals" => Ok(Entity::DeviceRevivalAudit),
+        "deleted_device_sightings" | "deleted_device_sighting" | "deleted_sightings" => {
+            Ok(Entity::DeletedDeviceSightings)
+        }
         "device_availability_history"
         | "device_availability_transitions"
         | "availability_history" => Ok(Entity::DeviceAvailabilityHistory),

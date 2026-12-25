@@ -123,6 +123,9 @@ impl QueryEngine {
                 Entity::DeviceRevivalAudit => {
                     identity::device_revival_audit::execute(&mut conn, &plan).await?
                 }
+                Entity::DeletedDeviceSightings => {
+                    identity::deleted_device_sightings::execute(&mut conn, &plan).await?
+                }
                 Entity::DeviceAvailabilityHistory => {
                     device_availability_history::execute(&mut conn, &plan).await?
                 }
