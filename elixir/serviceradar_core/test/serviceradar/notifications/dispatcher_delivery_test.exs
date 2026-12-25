@@ -612,8 +612,6 @@ defmodule ServiceRadar.Notifications.DispatcherDeliveryTest do
   describe "rendered device and rule context" do
     test "discord embed renders device name and alert rule name from the loaded device and rule",
          %{actor: actor} do
-      seed_discord_template!(actor)
-
       device =
         create_device!(actor,
           name: "switch-alpha",
@@ -643,8 +641,6 @@ defmodule ServiceRadar.Notifications.DispatcherDeliveryTest do
 
     test "falls back to device hostname and fills rule name from live rule for pre-existing snapshots",
          %{actor: actor} do
-      seed_discord_template!(actor)
-
       device =
         create_device!(actor,
           name: "",
@@ -685,8 +681,6 @@ defmodule ServiceRadar.Notifications.DispatcherDeliveryTest do
 
     test "fills rule name from snapshot metadata when a pre-existing delivery's alert is gone",
          %{actor: actor} do
-      seed_discord_template!(actor)
-
       %{id: id, now: now} =
         planned_for_discord!(actor,
           metadata: %{
@@ -719,7 +713,6 @@ defmodule ServiceRadar.Notifications.DispatcherDeliveryTest do
     end
 
     test "keeps device name unset when both name and hostname are blank", %{actor: actor} do
-      seed_discord_template!(actor)
       device = create_device!(actor, name: "   ", hostname: nil, ip: "192.0.2.30")
 
       %{id: id, now: now} = planned_for_discord!(actor, device_uid: device.uid)
@@ -778,6 +771,8 @@ defmodule ServiceRadar.Notifications.DispatcherDeliveryTest do
       |> Ash.Changeset.for_update(:activate, %{}, actor: actor)
       |> Ash.update!(actor: actor)
 
+    seed_discord_template!(actor, provider.provider_key)
+
     channel =
       NotificationChannel
       |> Ash.Changeset.for_create(
@@ -804,26 +799,21 @@ defmodule ServiceRadar.Notifications.DispatcherDeliveryTest do
     %{id: id, alert: alert, channel: channel, now: now}
   end
 
-  defp seed_discord_template!(actor) do
-    case NotificationTemplate.get_by_selection("default", :discord_embed, nil, actor: actor) do
-      {:ok, %NotificationTemplate{} = existing} ->
-        existing
+  defp seed_discord_template!(actor, provider_key) do
+    template =
+      Enum.find(TemplateSeeder.default_templates(), &(&1.payload_format == :discord_embed))
 
-      {:ok, nil} ->
-        template =
-          Enum.find(TemplateSeeder.default_templates(), &(&1.payload_format == :discord_embed))
+    attrs =
+      template
+      |> Map.put(
+        :template_fingerprint,
+        SeedFingerprint.fingerprint(template, TemplateSeeder.managed_fields())
+      )
+      |> Map.put(:provider_key, provider_key)
 
-        attrs =
-          Map.put(
-            template,
-            :template_fingerprint,
-            SeedFingerprint.fingerprint(template, TemplateSeeder.managed_fields())
-          )
-
-        NotificationTemplate
-        |> Ash.Changeset.for_create(:create_managed, attrs, actor: actor)
-        |> Ash.create!(actor: actor)
-    end
+    NotificationTemplate
+    |> Ash.Changeset.for_create(:create_managed, attrs, actor: actor)
+    |> Ash.create!(actor: actor)
   end
 
   defp create_device!(actor, attrs) do
