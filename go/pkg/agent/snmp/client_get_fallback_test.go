@@ -381,6 +381,46 @@ func TestSNMPClientImplGet_DeadHostAbortsAcrossMultipleChunksAfterTwoLeafTimeout
 	require.Equal(t, 2, singleOIDRequests, "exactly 2 consecutive leaf timeouts before abort")
 }
 
+func TestSNMPClientImplGet_CloseDuringGetDoesNotReopenOrSplit(t *testing.T) {
+	oids := []string{".1.3.6.1.2.1.31.1.1.1.6.1", ".1.3.6.1.2.1.31.1.1.1.6.2"}
+
+	var impl atomic.Pointer[SNMPClientImpl]
+	responder := startFakeUDPResponder(t, func(_ *gosnmp.SnmpPacket) (*gosnmp.SnmpPacket, bool) {
+		if c := impl.Load(); c != nil {
+			_ = c.Close()
+		}
+		return nil, true
+	})
+
+	client, err := newSNMPClient(&Target{
+		Host:      "127.0.0.1",
+		Port:      responder.port,
+		Community: "public",
+		Version:   Version2c,
+		Timeout:   Duration(40 * time.Millisecond),
+		Retries:   1,
+	})
+	require.NoError(t, err)
+	clientImpl, ok := client.(*SNMPClientImpl)
+	require.True(t, ok)
+	impl.Store(clientImpl)
+
+	results, getErr := client.Get(oids)
+	require.ErrorIs(t, getErr, ErrSNMPClientClosed)
+	require.Nil(t, results)
+
+	for _, req := range responder.getRequests() {
+		require.Len(t, req.oids, len(oids), "a closed client must not split onto a reopened session")
+	}
+
+	clientImpl.mu.RLock()
+	session := clientImpl.session
+	reconnects := clientImpl.reconnects
+	clientImpl.mu.RUnlock()
+	require.Nil(t, session, "Get must not leave a reopened socket behind after Close")
+	require.Equal(t, 0, reconnects)
+}
+
 func TestSNMPClientImplGet_RememberLatestEngineUsesReplacedSession(t *testing.T) {
 	// Verify rememberLatestEngine reads the latest open s.session rather than
 	// an initial session that was replaced during Get error recovery.

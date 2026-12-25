@@ -44,6 +44,7 @@ type SNMPClientImpl struct {
 	mu         sync.RWMutex
 	lastError  error
 	reconnects int
+	closes     int
 }
 
 // SNMPError wraps SNMP-specific errors with additional context.
@@ -104,6 +105,24 @@ func newGoSNMP(target *Target) (*gosnmp.GoSNMP, error) {
 	}
 
 	return client, nil
+}
+
+// reopenSessionUnlessClosed returns the open session, reopening one only if
+// Close has not been called since the caller observed closes.
+func (s *SNMPClientImpl) reopenSessionUnlessClosed(closes int) (*gosnmp.GoSNMP, error) {
+	s.mu.RLock()
+	closed := s.closes != closes
+	s.mu.RUnlock()
+
+	if closed {
+		return nil, &SNMPError{
+			Op:      "get",
+			Target:  s.target.Host,
+			Wrapped: ErrSNMPClientClosed,
+		}
+	}
+
+	return s.openSession()
 }
 
 // openSession returns the open session, opening one (a UDP socket) if none is.
@@ -173,6 +192,10 @@ func (s *SNMPClientImpl) Get(oids []string) (map[string]interface{}, error) {
 	}
 	defer s.rememberLatestEngine()
 
+	s.mu.RLock()
+	closes := s.closes
+	s.mu.RUnlock()
+
 	var errs []error
 	consecutiveLeafTimeouts := 0
 	aborted := false
@@ -184,7 +207,7 @@ func (s *SNMPClientImpl) Get(oids []string) (map[string]interface{}, error) {
 		}
 
 		chunk := oids[i:end]
-		s.getChunkWithFallback(chunk, false, allResults, &errs, &consecutiveLeafTimeouts, &aborted)
+		s.getChunkWithFallback(chunk, false, closes, allResults, &errs, &consecutiveLeafTimeouts, &aborted)
 	}
 
 	if len(errs) > 0 {
@@ -202,6 +225,7 @@ func (s *SNMPClientImpl) Get(oids []string) (map[string]interface{}, error) {
 func (s *SNMPClientImpl) getChunkWithFallback(
 	chunk []string,
 	isFallback bool,
+	closes int,
 	allResults map[string]interface{},
 	errs *[]error,
 	consecutiveLeafTimeouts *int,
@@ -211,7 +235,7 @@ func (s *SNMPClientImpl) getChunkWithFallback(
 		return
 	}
 
-	session, err := s.openSession()
+	session, err := s.reopenSessionUnlessClosed(closes)
 	if err != nil {
 		*errs = append(*errs, err)
 		*aborted = true
@@ -230,10 +254,10 @@ func (s *SNMPClientImpl) getChunkWithFallback(
 	}
 
 	if err != nil {
-		s.handleError(err)
+		s.handleError(session, err)
 
 		if len(chunk) > 1 {
-			s.splitAndFetchChunk(chunk, allResults, errs, consecutiveLeafTimeouts, aborted)
+			s.splitAndFetchChunk(chunk, closes, allResults, errs, consecutiveLeafTimeouts, aborted)
 
 			return
 		}
@@ -259,7 +283,7 @@ func (s *SNMPClientImpl) getChunkWithFallback(
 
 	if result == nil {
 		if len(chunk) > 1 {
-			s.splitAndFetchChunk(chunk, allResults, errs, consecutiveLeafTimeouts, aborted)
+			s.splitAndFetchChunk(chunk, closes, allResults, errs, consecutiveLeafTimeouts, aborted)
 
 			return
 		}
@@ -276,7 +300,7 @@ func (s *SNMPClientImpl) getChunkWithFallback(
 	if result.Error != gosnmp.NoError {
 		// Received a valid SNMP response PDU; keep the session open and isolate bad OIDs.
 		if len(chunk) > 1 {
-			s.splitAndFetchChunk(chunk, allResults, errs, consecutiveLeafTimeouts, aborted)
+			s.splitAndFetchChunk(chunk, closes, allResults, errs, consecutiveLeafTimeouts, aborted)
 
 			return
 		}
@@ -293,7 +317,7 @@ func (s *SNMPClientImpl) getChunkWithFallback(
 	chunkResults, err := s.collectChunkResults(result.Variables)
 	if err != nil {
 		if len(chunk) > 1 {
-			s.splitAndFetchChunk(chunk, allResults, errs, consecutiveLeafTimeouts, aborted)
+			s.splitAndFetchChunk(chunk, closes, allResults, errs, consecutiveLeafTimeouts, aborted)
 
 			return
 		}
@@ -314,15 +338,16 @@ func (s *SNMPClientImpl) getChunkWithFallback(
 
 func (s *SNMPClientImpl) splitAndFetchChunk(
 	chunk []string,
+	closes int,
 	allResults map[string]interface{},
 	errs *[]error,
 	consecutiveLeafTimeouts *int,
 	aborted *bool,
 ) {
 	mid := len(chunk) / 2
-	s.getChunkWithFallback(chunk[:mid], true, allResults, errs, consecutiveLeafTimeouts, aborted)
+	s.getChunkWithFallback(chunk[:mid], true, closes, allResults, errs, consecutiveLeafTimeouts, aborted)
 	if !*aborted {
-		s.getChunkWithFallback(chunk[mid:], true, allResults, errs, consecutiveLeafTimeouts, aborted)
+		s.getChunkWithFallback(chunk[mid:], true, closes, allResults, errs, consecutiveLeafTimeouts, aborted)
 	}
 }
 
@@ -381,7 +406,7 @@ func (s *SNMPClientImpl) Walk(oid string, maxRows int, timeout time.Duration) ([
 			return collector.results, err
 		}
 
-		s.handleError(err)
+		s.handleError(session, err)
 
 		return nil, &SNMPError{
 			Op:      "walk",
@@ -486,6 +511,8 @@ func (s *SNMPClientImpl) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	s.closes++
+
 	return s.closeLocked()
 }
 
@@ -512,12 +539,17 @@ func (s *SNMPClientImpl) GetLastError() error {
 }
 
 // handleError records a failed request and closes its session, so the next
-// request reconnects on a fresh socket instead of abandoning this one open.
-func (s *SNMPClientImpl) handleError(err error) {
+// request reconnects on a fresh socket instead of abandoning this one open. A
+// session Close already dropped is not counted as a reconnect.
+func (s *SNMPClientImpl) handleError(session *gosnmp.GoSNMP, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	s.lastError = err
+	if s.session != session {
+		return
+	}
+
 	s.reconnects++
 
 	_ = s.closeLocked()

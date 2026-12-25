@@ -1132,16 +1132,8 @@ func (c *SNMPCollector) hasPositiveHighSpeed(ifIndex int) bool {
 }
 
 func (c *SNMPCollector) maybeProbeInterfaceSpeed(ctx context.Context, tracker *pollCounterTracker) {
-	if tracker == nil || len(tracker.byIndex) == 0 {
+	if tracker == nil || len(tracker.byIndex) == 0 || c.speedProbeInterrupted(ctx) {
 		return
-	}
-
-	select {
-	case <-ctx.Done():
-		return
-	case <-c.done:
-		return
-	default:
 	}
 
 	missing := make([]int, 0, len(tracker.byIndex))
@@ -1164,11 +1156,22 @@ func (c *SNMPCollector) maybeProbeInterfaceSpeed(ctx context.Context, tracker *p
 	}
 
 	if anyWalkMissing {
-		c.probeInterfaceSpeedByWalk(missing)
+		c.probeInterfaceSpeedByWalk(ctx, missing)
 		return
 	}
 
-	c.probeInterfaceSpeedByGet(missing)
+	c.probeInterfaceSpeedByGet(ctx, missing)
+}
+
+func (c *SNMPCollector) speedProbeInterrupted(ctx context.Context) bool {
+	select {
+	case <-ctx.Done():
+		return true
+	case <-c.done:
+		return true
+	default:
+		return false
+	}
 }
 
 func (c *SNMPCollector) claimSpeedProbeSlot(now time.Time) bool {
@@ -1183,7 +1186,7 @@ func (c *SNMPCollector) claimSpeedProbeSlot(now time.Time) bool {
 	return true
 }
 
-func (c *SNMPCollector) probeInterfaceSpeedByWalk(missing []int) {
+func (c *SNMPCollector) probeInterfaceSpeedByWalk(ctx context.Context, missing []int) {
 	targetName := ""
 	var version SNMPVersion
 	if c.target != nil {
@@ -1217,7 +1220,7 @@ func (c *SNMPCollector) probeInterfaceSpeedByWalk(missing []int) {
 			break
 		}
 	}
-	if !needLowSpeed {
+	if !needLowSpeed || c.speedProbeInterrupted(ctx) {
 		return
 	}
 
@@ -1239,7 +1242,7 @@ func (c *SNMPCollector) probeInterfaceSpeedByWalk(missing []int) {
 	}
 }
 
-func (c *SNMPCollector) probeInterfaceSpeedByGet(missing []int) {
+func (c *SNMPCollector) probeInterfaceSpeedByGet(ctx context.Context, missing []int) {
 	targetName := ""
 	var version SNMPVersion
 	if c.target != nil {
@@ -1272,7 +1275,7 @@ func (c *SNMPCollector) probeInterfaceSpeedByGet(missing []int) {
 			lowOIDs = append(lowOIDs, "."+oidColIfSpeed+"."+strconv.Itoa(ifIdx))
 		}
 	}
-	if len(lowOIDs) == 0 {
+	if len(lowOIDs) == 0 || c.speedProbeInterrupted(ctx) {
 		return
 	}
 
