@@ -589,6 +589,7 @@ defmodule ServiceRadarWebNGWeb.Layouts do
   defp operations_page_title("/dashboards"), do: "Dashboards"
   defp operations_page_title("/devices/wifi"), do: "WiFi Inventory"
   defp operations_page_title("/devices/deduplication"), do: "De-duplication tasks"
+  defp operations_page_title("/devices/deleted-seen"), do: "Deleted, still seen"
   defp operations_page_title("/cameras"), do: "Vantage"
   defp operations_page_title("/topology"), do: "Topology"
   defp operations_page_title("/events"), do: "Events"

@@ -11,6 +11,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Actions do
   alias ServiceRadar.SweepJobs.SweepProfile.BannerGrab
   alias ServiceRadarWebNGWeb.Live.Settings.NetworksLive.AgentPicker
   alias ServiceRadarWebNGWeb.Settings.NetworksLive.FormComponents
+  alias ServiceRadarWebNGWeb.Settings.NetworksLive.Index.View.DeletedDevicesFound
   alias ServiceRadarWebNGWeb.Settings.NetworksLive.TargetBuilder
 
   def apply_action(socket, :index, params) do
@@ -201,6 +202,9 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Actions do
         lease_agents =
           if connected?(socket), do: load_sweep_lease_agents(scope, lease_horizons), else: %{}
 
+        deleted_devices_found =
+          if connected?(socket), do: DeletedDevicesFound.load(scope, group.id)
+
         socket
         |> assign(:page_title, group.name)
         |> assign(:current_path, "/settings/networks")
@@ -209,6 +213,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Actions do
         |> assign(:sweep_group_summary_agents, summary_agents)
         |> assign(:sweep_lease_horizons, lease_horizons)
         |> assign(:sweep_lease_agents, lease_agents)
+        |> assign(:sweep_deleted_devices_found, deleted_devices_found)
     end
   end
 

@@ -18,7 +18,7 @@ defmodule ServiceRadarWebNGWeb.Settings.InventoryCleanupLive.Form do
             An expired device is restored when a sweep finds it answering or a sync reports it
             again. A sweep restores another deleted device only if it finds the address answering
             and a source other than the sweep also found the device, and never a merged or retired
-            one.
+            one. A device that a person deleted stays deleted until someone restores it.
           </p>
         </div>
         <div class="flex items-center gap-2">

@@ -303,7 +303,8 @@ the MACs identify.
   agent whose id only the deleted device holds stays connected, but its check-in
   does not restore the device. The purge keeps that agent and its checks. A
   source that reports a different id behind the same MAC gets a record of its
-  own.
+  own. The devices found again are listed under
+  [Deleted, still seen](./network-sweeps.md#deleted-devices-that-a-sweep-still-finds).
 - Evidence that is only an address goes to a live device holding it, whatever
   tombstones share it. With no live holder, the most recently deleted record at
   that address decides: when an operator deleted it, nothing is created or

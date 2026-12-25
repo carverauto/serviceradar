@@ -1480,6 +1480,7 @@ defmodule ServiceRadarWebNGWeb.Router do
       live("/devices", DeviceLive.Index, :index)
       live("/devices/wifi", DeviceLive.Wifi, :index)
       live("/devices/deduplication", DeduplicationLive.Index, :index)
+      live("/devices/deleted-seen", DeletedDevicesLive.Index, :index)
       live("/devices/:uid", DeviceLive.Show, :show)
       live("/devices/:uid/proxmox-console", ProxmoxConsoleLive.Show, :show)
       live("/devices/:uid/remote-access/ssh", RemoteAccessLive.SSH, :show)

@@ -36,6 +36,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
 
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Dashboard.Plugins.Table, as: TablePlugin
+  alias ServiceRadarWebNGWeb.DeviceLive.DeletionSightingsComponents
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceEditAccess
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceStateData
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime
@@ -205,6 +206,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
                 :if={is_map(@device_row)}
                 device_row={@device_row}
                 vulnerability_score={@software.risk_score}
+              />
+
+              <DeletionSightingsComponents.section
+                sightings={@deletion_sightings}
+                current_scope={@current_scope}
+                timezone={@current_scope.user.timezone || "Etc/UTC"}
               />
 
               <.discovery_sources_section

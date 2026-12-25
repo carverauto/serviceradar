@@ -178,7 +178,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceHeaderComponents do
           phx-click="restore_device"
           variant="outline"
           size="sm"
-          phx-confirm="Restore this device to the active inventory?"
+          data-confirm="Restore this device to the active inventory?"
         >
           <.icon name="hero-arrow-path" class="size-4" /> Restore
         </.ui_button>
@@ -205,7 +205,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceHeaderComponents do
           phx-click="delete_device"
           variant="danger"
           size="sm"
-          phx-confirm="Delete this device? It will be hidden from inventory but can be restored later."
+          data-confirm="Delete this device? It stays deleted until someone restores it, even if a sweep or an agent finds it again."
         >
           <.icon name="hero-trash" class="size-4" /> Delete
         </.ui_button>

@@ -159,8 +159,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.BulkModals do
       </:title>
 
       <p class="text-sm text-sr-muted">
-        This will hide {@selected_count} selected device(s) from inventory. They can be restored
-        later.
+        This will hide {@selected_count} selected device(s) from inventory. They stay deleted until
+        someone restores them, even if a sweep or an agent finds them again.
       </p>
 
       <.form

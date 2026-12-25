@@ -9,6 +9,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.FormComponents do
   import ServiceRadarWebNGWeb.Settings.NetworksLive.AgentPickerComponents
 
   alias ServiceRadar.SweepJobs.SweepProfile.BannerGrab
+  alias ServiceRadarWebNGWeb.Settings.NetworksLive.Index.View.DeletedDevicesFound
   alias ServiceRadarWebNGWeb.Settings.NetworksLive.Index.View.LeaseHorizons
   alias ServiceRadarWebNGWeb.SRQL.Catalog
 
@@ -712,6 +713,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.FormComponents do
   attr :lease_horizons, :list, default: []
   attr :lease_agents, :map, default: %{}
   attr :timezone, :string, required: true
+  attr :deleted_devices_found, :any, default: nil, doc: "see DeletedDevicesFound.load/2"
 
   def group_detail(assigns) do
     ~H"""
@@ -776,6 +778,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.FormComponents do
               />
             </div>
           </div>
+          <DeletedDevicesFound.field group_id={@group.id} found={@deleted_devices_found} />
         </div>
       </.ui_panel>
 

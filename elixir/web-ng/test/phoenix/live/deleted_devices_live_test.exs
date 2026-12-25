@@ -1,0 +1,278 @@
+defmodule ServiceRadarWebNGWeb.DeletedDevicesLiveTest do
+  @moduledoc """
+  "Deleted, still seen" against the database: which devices are listed, what each action writes,
+  and who may take it. Every read is filtered to a sweep group of the test's own, so rows from
+  another test cannot change the result.
+  """
+  use ServiceRadarWebNGWeb.ConnCase, async: false
+
+  import Phoenix.LiveViewTest
+
+  alias ServiceRadar.Identity.DeviceLookup
+  alias ServiceRadar.Inventory.DeletedDeviceSighting
+  alias ServiceRadar.Inventory.DeletedDeviceSightings
+  alias ServiceRadar.Inventory.Device
+  alias ServiceRadar.SweepJobs.SweepGroup
+  alias ServiceRadarWebNG.Accounts.Scope
+  alias ServiceRadarWebNG.AshTestHelpers
+  alias ServiceRadarWebNG.Devices.DeletedStillSeen
+  alias ServiceRadarWebNG.Devices.DeletedStillSeen.Decisions
+
+  require Ash.Query
+
+  @moduletag :web_ng_shared_fixture_db
+
+  setup do
+    group =
+      SweepGroup
+      |> Ash.Changeset.for_create(:create, %{name: "Sweep #{System.unique_integer([:positive])}"},
+        actor: AshTestHelpers.system_actor()
+      )
+      |> Ash.create!()
+
+    %{group: group, filter: %{observer_kind: "sweep", observer_ref: group.id}}
+  end
+
+  describe "an operator" do
+    setup %{conn: conn} do
+      operator = AshTestHelpers.operator_user_fixture()
+      %{conn: log_in_user(conn, operator), operator: operator, scope: Scope.for_user(operator)}
+    end
+
+    test "sees who deleted a device, what finds it and what it now reports", ctx do
+      device = deleted_device!(%{hostname: "old01.example.com"}, to_string(ctx.operator.id))
+      see(device, ctx.group.id, hostname: "new01.example.com")
+
+      {:ok, view, _html} = live(ctx.conn, view_path(ctx.group))
+
+      assert has_element?(view, row(device), "old01.example.com")
+      assert has_element?(view, row(device), device.ip)
+      assert has_element?(view, row(device), to_string(ctx.operator.email))
+      assert has_element?(view, row(device), ctx.group.name)
+      assert has_element?(view, "#{row(device)} [data-reported=hostname]", "new01.example.com")
+    end
+
+    test "gets devices an agent reports from first, one row and one count per device", ctx do
+      quiet = deleted_device!()
+      running = deleted_device!()
+      see(running, ctx.group.id)
+      DeletedDeviceSightings.record(:agent, [%{device_uid: running.uid, observer_ref: "agent-of-#{running.uid}"}])
+      see(quiet, ctx.group.id)
+
+      assert {:ok, 2} = DeletedStillSeen.count(ctx.scope, ctx.filter)
+      assert [first, second] = [1, 2, 3] |> Enum.map(&page!(ctx, &1)) |> Enum.uniq()
+      assert {first, second} == {[running.uid], [quiet.uid]}
+    end
+
+    test "keeps a device deleted until something new is reported", ctx do
+      device = deleted_device!()
+      see(device, ctx.group.id, hostname: "seen01.example.com")
+      {:ok, view, _html} = live(ctx.conn, view_path(ctx.group))
+
+      click(view, device, "keep")
+
+      refute has_element?(view, row(device))
+      assert {:ok, 0} = DeletedStillSeen.count(ctx.scope, ctx.filter)
+      assert [%{acknowledged: true, acknowledged_by: by}] = sightings(device)
+      assert by == to_string(ctx.operator.email)
+
+      view |> element("#deleted-seen-show-kept") |> render_click()
+      assert has_element?(view, row(device), "Kept")
+
+      see(device, ctx.group.id, hostname: "seen02.example.com")
+      assert {:ok, 1} = DeletedStillSeen.count(ctx.scope, ctx.filter)
+    end
+
+    test "does not acknowledge a report that arrived after the page was loaded", ctx do
+      device = deleted_device!()
+      see(device, ctx.group.id, hostname: "seen01.example.com")
+      {:ok, view, _html} = live(ctx.conn, view_path(ctx.group))
+      see(device, ctx.group.id, hostname: "seen02.example.com")
+
+      click(view, device, "keep")
+
+      assert has_element?(view, "[role=alert]", "Something new was reported")
+      assert has_element?(view, row(device), "seen02.example.com")
+      assert [%{acknowledged: false}] = sightings(device)
+    end
+
+    test "adds a separate device that later sweeps of the address find", ctx do
+      device = deleted_device!()
+      see(device, ctx.group.id, hostname: "replacement.example.com", mac: "00:00:5E:00:53:0A")
+      {:ok, view, _html} = live(ctx.conn, view_path(ctx.group))
+
+      click(view, device, "add_as_new", %{"address" => device.ip})
+
+      refute has_element?(view, row(device))
+      assert deleted?(device)
+      assert [%{acknowledged: true, acknowledged_by: by}] = sightings(device)
+      assert by == to_string(ctx.operator.email)
+
+      assert {:ok, %{} = holders} =
+               DeviceLookup.batch_live_holders([device.ip], device.partition, AshTestHelpers.system_actor())
+
+      new_uid = Map.fetch!(holders, device.ip)
+      assert new_uid != device.uid
+      assert {:ok, added} = Device.get_by_uid(new_uid, false, actor: AshTestHelpers.system_actor())
+      assert {added.hostname, added.mac} == {"replacement.example.com", "00005E00530A"}
+
+      resolved =
+        DeviceLookup.batch_resolve_by_ip([device.ip],
+          actor: AshTestHelpers.system_actor(),
+          partition: device.partition,
+          include_deleted: true
+        )
+
+      assert resolved[device.ip].canonical_device_id == new_uid
+
+      # The same request again adds nothing.
+      assert {:error, :address_in_use} = Decisions.add_as_new(ctx.scope, device.uid, device.ip, [])
+    end
+
+    test "adds a device only at an address the deleted one was seen at", ctx do
+      device = deleted_device!()
+      see(device, ctx.group.id)
+      {:ok, view, _html} = live(ctx.conn, view_path(ctx.group))
+
+      click(view, device, "add_as_new", %{"address" => "192.0.2.254"})
+
+      assert has_element?(view, "[role=alert]", "no longer seen at that address")
+      assert [%{acknowledged: false}] = sightings(device)
+    end
+
+    test "restores a device once, and a second click changes nothing", ctx do
+      device = deleted_device!()
+      see(device, ctx.group.id)
+      {:ok, view, _html} = live(ctx.conn, view_path(ctx.group))
+
+      click(view, device, "restore")
+
+      refute deleted?(device)
+      refute has_element?(view, row(device))
+
+      assert render_click(view, "restore", %{"uid" => device.uid}) =~ "no longer in this list"
+      refute deleted?(device)
+    end
+
+    test "finds the kept sighting on the deleted device's own page", ctx do
+      device = deleted_device!()
+      see(device, ctx.group.id)
+      [sighting] = sightings(device)
+      :ok = Decisions.keep_deleted(ctx.scope, device.uid, DeletedStillSeen.open_reports([sighting]))
+
+      {:ok, view, _html} = live(ctx.conn, ~p"/devices/#{device.uid}")
+      render_async(view, 10_000)
+
+      assert has_element?(view, "#deletion-sighting-#{sighting.id}", ctx.group.name)
+      assert has_element?(view, "#deletion-sighting-#{sighting.id}", to_string(ctx.operator.email))
+    end
+  end
+
+  test "a user who may only create devices can add one, which acknowledges the sightings", ctx do
+    device = deleted_device!()
+    see(device, ctx.group.id)
+    [sighting] = sightings(device)
+    reports = DeletedStillSeen.open_reports([sighting])
+    scope = create_only_scope()
+
+    assert {:error, :forbidden} = Decisions.keep_deleted(scope, device.uid, reports)
+    assert [%{acknowledged: false}] = sightings(device)
+
+    assert {:ok, %Device{}} = Decisions.add_as_new(scope, device.uid, device.ip, reports)
+    assert [%{acknowledged: true, acknowledged_by: "creator@example.com"}] = sightings(device)
+  end
+
+  test "a sweep job's page counts the deleted devices it finds and links to them", ctx do
+    device = deleted_device!()
+    see(device, ctx.group.id)
+    conn = log_in_user(ctx.conn, AshTestHelpers.admin_user_fixture())
+
+    {:ok, view, _html} = live(conn, ~p"/settings/networks/groups/#{ctx.group.id}")
+    assert has_element?(view, "#sweep-group-deleted-devices a", "1")
+
+    {:ok, list, _html} =
+      view |> element("#sweep-group-deleted-devices a") |> render_click() |> follow_redirect(conn)
+
+    assert has_element?(list, row(device))
+  end
+
+  test "a viewer reads the list, and a forged action is refused", ctx do
+    device = deleted_device!()
+    see(device, ctx.group.id)
+    conn = log_in_user(ctx.conn, AshTestHelpers.viewer_user_fixture())
+    {:ok, view, _html} = live(conn, view_path(ctx.group))
+
+    assert has_element?(view, row(device), ctx.group.name)
+    refute has_element?(view, "#{row(device)} button")
+
+    for {event, extra} <- [{"restore", %{}}, {"keep", %{}}, {"add_as_new", %{"address" => device.ip}}] do
+      assert render_click(view, event, Map.put(extra, "uid", device.uid)) =~ "permission to do that"
+    end
+
+    assert deleted?(device)
+    assert [%{acknowledged: false}] = sightings(device)
+  end
+
+  defp create_only_scope do
+    permissions = MapSet.new(["devices.view", "devices.create"])
+
+    user = %{
+      id: Ecto.UUID.generate(),
+      email: "creator@example.com",
+      role: :custom,
+      permissions: permissions
+    }
+
+    %Scope{user: user, permissions: permissions}
+  end
+
+  defp view_path(group), do: ~p"/devices/deleted-seen?#{[observer_kind: "sweep", observer_ref: group.id]}"
+
+  defp row(device), do: ~s(#deleted-seen-rows tr[data-device-uid="#{device.uid}"])
+
+  # Through the button, so that a hidden or disabled one fails the test.
+  defp click(view, device, event, values \\ %{}) do
+    view |> element(~s(#{row(device)} button[phx-click="#{event}"])) |> render_click(values)
+  end
+
+  defp page!(ctx, page) do
+    {:ok, %{entries: entries, total: 2}} = DeletedStillSeen.page(ctx.scope, ctx.filter, page: page, page_size: 1)
+    Enum.map(entries, & &1.uid)
+  end
+
+  defp deleted_device!(attrs \\ %{}, deleted_by \\ "operator@example.com") do
+    device =
+      %{uid: "sr:" <> Ecto.UUID.generate(), ip: free_address()}
+      |> Map.merge(attrs)
+      |> AshTestHelpers.device_fixture()
+
+    {:ok, _deleted} = Device.soft_delete(device, "ui_delete", deleted_by, actor: AshTestHelpers.system_actor())
+    device
+  end
+
+  # One address per device, from the documentation prefix and in canonical form.
+  defp free_address do
+    n = System.unique_integer([:positive])
+    "2001:db8::#{hextet(div(n, 65_535))}:#{hextet(n)}"
+  end
+
+  defp hextet(n), do: (rem(n, 65_535) + 1) |> Integer.to_string(16) |> String.downcase()
+
+  defp see(device, group_id, reported \\ []) do
+    :ok =
+      DeletedDeviceSightings.record(:sweep, [
+        Map.merge(%{device_uid: device.uid, observer_ref: group_id, address: device.ip}, Map.new(reported))
+      ])
+  end
+
+  defp sightings(device) do
+    DeletedDeviceSighting
+    |> Ash.Query.filter(device_uid == ^device.uid)
+    |> Ash.read!(actor: AshTestHelpers.system_actor())
+  end
+
+  defp deleted?(device) do
+    {:ok, found} = Device.get_by_uid(device.uid, true, actor: AshTestHelpers.system_actor())
+    not is_nil(found.deleted_at)
+  end
+end

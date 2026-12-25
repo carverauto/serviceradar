@@ -245,10 +245,36 @@ targets:
   devices. They were devices when the agent's sweep config compiled, so if no
   device holds that address any more, it was deleted or moved since. The result
   is recorded without a device rather than bringing back a bare copy.
+- A host at the address of a device that someone deleted does not become a new
+  device, and the deleted device does not come back. See
+  [Deleted Devices That a Sweep Still Finds](#deleted-devices-that-a-sweep-still-finds).
 - Turn the setting off for a group that should watch its static targets
   without adding to inventory.
 
 A result recorded without a device still counts toward the run's host totals.
+
+### Deleted Devices That a Sweep Still Finds
+
+A device that someone deletes stays deleted until someone restores it. When a
+sweep, discovery job, integration, camera plugin or agent finds it again,
+ServiceRadar records what found it and when.
+
+The **Devices** page then shows **Deleted, still seen** with the number of
+devices. It opens a list with who deleted each device, what still finds it, and
+the reported hostname and MAC when they differ from the device's own. A sweep
+group's page shows how many deleted devices that group still finds, with a link
+to them. A deleted device's own page lists everything that has found it.
+
+Each device in the list has these actions:
+
+| Action | Effect | Permission |
+| --- | --- | --- |
+| **Restore** | Puts the device back in the inventory. | `devices.update` |
+| **Add as new device** | Adds a separate device at the reported address. The deleted device stays deleted. Later sweeps update the new device. | `devices.create` |
+| **Keep deleted** | Hides the device from the list and the count. It returns when something else finds it, or when its reported hostname or MAC changes. | `devices.update` |
+
+**Kept deleted** shows the devices that were kept. Viewing the list needs
+`devices.view`. Access to a device group is not enough for these actions.
 
 ## Running Scans Panel
 
@@ -306,12 +332,11 @@ normal interval.
   device holding it as a confirmed alias seen within that window, then the device
   whose primary IP it is, then a device holding it as a detected alias seen within
   the window, then an older alias (confirmed ahead of detected). When no live
-  device holds the address, the most recently deleted holder is used, so the
-  sweep restores an eligible tombstone if the address answers and leaves a
-  retained or operator-deleted tombstone deleted without adding a new device
-  for the address. A sweep that finds the address down leaves a deleted device
-  deleted. Only an answered probe confirms
-  a detected alias, and only one held by a live device. ICMP and SNMP metrics
+  device holds the address, the device deleted from it most recently decides, and
+  the sweep adds no new device. If the address answers, the sweep can restore a
+  device that was deleted automatically. It never restores one that a person
+  deleted, and an address that is down restores nothing. Only an answered probe
+  confirms a detected alias, and only one held by a live device. ICMP and SNMP metrics
   attributed by target address follow the same order, so a device's sweep result
   and its ICMP readings land on the same device. Event device correlation, which
   keys alerts and findings to a device, considers only confirmed aliases and
