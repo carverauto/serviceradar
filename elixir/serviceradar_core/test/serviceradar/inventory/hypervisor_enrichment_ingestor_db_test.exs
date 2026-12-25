@@ -763,6 +763,90 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestorDbTest do
            )
   end
 
+  test "two same-named guests created in one batch get one review for their pair", %{
+    actor: actor
+  } do
+    suffix = System.unique_integer([:positive])
+    provider = "testhv"
+    host_ref = "#{provider}:node:pve-twin-#{suffix}"
+    guest_a_ref = "#{provider}:guest:pve-twin-#{suffix}:vm:301"
+    guest_b_ref = "#{provider}:guest:pve-twin-#{suffix}:vm:302"
+    twin_name = "guest-twin-#{suffix}.example.com"
+    ip_a = "192.0.2.#{rem(suffix, 100) + 10}"
+    ip_b = "192.0.2.#{rem(suffix, 100) + 120}"
+
+    guest = fn ref, vmid ->
+      %{
+        "provider_ref" => ref,
+        "host_provider_ref" => host_ref,
+        "name" => twin_name,
+        "guest_type" => "vm",
+        "vmid" => vmid,
+        "status" => "running"
+      }
+    end
+
+    nic = fn ref, mac, ip ->
+      %{
+        "provider_ref" => "#{ref}:net0",
+        "host_provider_ref" => host_ref,
+        "guest_provider_ref" => ref,
+        "name" => "net0",
+        "mac_address" => mac,
+        "ip_addresses" => ["#{ip}/24"],
+        "source" => "qemu_agent",
+        "metadata" => %{"partition" => "default"}
+      }
+    end
+
+    payload = %{
+      "details" => %{
+        "schema" => "serviceradar.hypervisor_enrichment.v1",
+        "provider" => provider,
+        "hosts" => [
+          %{
+            "provider_ref" => host_ref,
+            "name" => "pve-twin-#{suffix}.example.com",
+            "status" => "online",
+            "metadata" => %{"ip" => "198.51.100.#{rem(suffix, 200) + 1}"}
+          }
+        ],
+        "guests" => [guest.(guest_a_ref, 301), guest.(guest_b_ref, 302)],
+        "network_interfaces" => [
+          nic.(guest_a_ref, "00:00:5e:00:53:21", ip_a),
+          nic.(guest_b_ref, "00:00:5e:00:53:22", ip_b)
+        ]
+      }
+    }
+
+    assert :ok = HypervisorEnrichmentIngestor.ingest(payload, %{}, actor: actor)
+
+    %{rows: guest_rows} =
+      Repo.query!(
+        """
+        SELECT provider_ref, device_uid
+        FROM platform.virtualization_guests
+        WHERE provider = $1 AND provider_ref = ANY($2)
+        """,
+        [provider, [guest_a_ref, guest_b_ref]]
+      )
+
+    guest_uids = Map.new(guest_rows, fn [ref, uid] -> {ref, uid} end)
+    uid_a = Map.fetch!(guest_uids, guest_a_ref)
+    uid_b = Map.fetch!(guest_uids, guest_b_ref)
+    refute uid_a == uid_b
+
+    {:ok, decisions} = IdentityDecision.for_device(uid_a, actor: actor)
+
+    assert [_one] =
+             Enum.filter(
+               decisions,
+               &(&1.source == "hypervisor_name" and
+                   &1.reason == "hostname_agreement_not_identity" and
+                   &1.device_uids == Enum.sort([uid_a, uid_b]))
+             )
+  end
+
   test "keeps created device and name review when a later persist step fails", %{actor: actor} do
     suffix = System.unique_integer([:positive])
     provider = "testhv"

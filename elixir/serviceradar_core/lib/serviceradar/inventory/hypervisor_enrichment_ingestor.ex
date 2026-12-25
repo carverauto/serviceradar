@@ -1803,32 +1803,36 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
     sql = """
     WITH wanted(uid, partition, lookup_name) AS (
       SELECT * FROM unnest($1::text[], $2::text[], $3::text[])
-    )
-    SELECT w.uid, d.uid AS matched_uid
-    FROM wanted w
-    JOIN LATERAL (
-      SELECT cand.uid
+    ),
+    matches AS (
+      SELECT cand.uid,
+             COALESCE(cand.partition, 'default') AS partition,
+             LOWER(cand.name) AS lower_name,
+             LOWER(cand.hostname) AS lower_hostname
       FROM platform.ocsf_devices cand
       WHERE cand.deleted_at IS NULL
         AND cand.source_retired_at IS NULL
-        AND COALESCE(cand.partition, 'default') = w.partition
-        AND cand.uid <> w.uid
-        AND (LOWER(cand.name) = w.lookup_name OR LOWER(cand.hostname) = w.lookup_name)
-      ORDER BY cand.uid
-      LIMIT 2
-    ) d ON true
+        AND COALESCE(cand.partition, 'default') = ANY($2::text[])
+        AND (LOWER(cand.name) = ANY($3::text[]) OR LOWER(cand.hostname) = ANY($3::text[]))
+    )
+    SELECT w.uid, MIN(m.uid) AS matched_uid
+    FROM wanted w
+    JOIN matches m
+      ON m.partition = w.partition
+     AND m.uid <> w.uid
+     AND (m.lower_name = w.lookup_name OR m.lower_hostname = w.lookup_name)
+    GROUP BY w.uid
+    HAVING COUNT(DISTINCT m.uid) = 1
     """
 
     case Repo.query(sql, [uids, partitions, lookup_names]) do
       {:ok, %{rows: rows}} ->
-        matches_by_uid =
-          Enum.group_by(rows, fn [uid, _matched_uid] -> uid end, fn [_uid, matched_uid] ->
-            matched_uid
-          end)
+        matches_by_uid = Map.new(rows, fn [uid, matched_uid] -> {uid, matched_uid} end)
 
-        Enum.flat_map(candidates, fn candidate ->
-          case Map.get(matches_by_uid, candidate.uid, []) do
-            [matched_uid] ->
+        candidates
+        |> Enum.flat_map(fn candidate ->
+          case Map.get(matches_by_uid, candidate.uid) do
+            matched_uid when is_binary(matched_uid) ->
               [
                 %{
                   kind: :policy_block,
@@ -1845,10 +1849,11 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
                 }
               ]
 
-            _none_or_ambiguous ->
+            nil ->
               []
           end
         end)
+        |> Enum.uniq_by(&Enum.sort(&1.device_uids))
 
       {:error, reason} ->
         Logger.warning(
