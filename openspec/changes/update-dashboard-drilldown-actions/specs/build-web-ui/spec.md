@@ -5,7 +5,7 @@ The `/dashboard` LiveView SHALL make summary cards and panels that represent dri
 #### Scenario: Top KPI cards open matching drill-ins
 - **GIVEN** an authenticated operator is viewing `/dashboard`
 - **WHEN** the operator activates the Total Assets, Threat Level, Network Health, Camera Fleet, or Wi-Fi Coverage KPI card
-- **THEN** the UI SHALL navigate respectively to `/devices`, `/events`, `/services`, `/cameras`, or `/spatial/field-surveys`
+- **THEN** the UI SHALL navigate respectively to `/devices`, `/observability/events`, `/observability/netflows`, `/cameras`, or `/spatial/field-surveys`
 - **AND** each card SHALL expose an accessible label that describes the drill-in target
 
 #### Scenario: Rich dashboard panels are clickable
