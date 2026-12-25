@@ -67,7 +67,7 @@ config :serviceradar_core, Oban,
     ansible_retention: 1
   ],
   plugins: [
-    Oban.Plugins.Pruner,
+    {Oban.Plugins.Pruner, max_age: 60 * 60 * 24 * 7},
     # ServiceRadar.Jobs.TimeLimit.rescue_after/0, which cannot be called here.
     {Oban.Plugins.Lifeline, rescue_after: to_timeout(hour: 7)},
     {Oban.Plugins.Cron,

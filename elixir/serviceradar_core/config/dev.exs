@@ -98,7 +98,7 @@ config :serviceradar_core, Oban,
   prefix: "platform",
   queues: [default: 10, alerts: 5, sweeps: 20, edge: 10, nats_accounts: 3],
   plugins: [
-    Oban.Plugins.Pruner,
+    {Oban.Plugins.Pruner, max_age: 60 * 60 * 24 * 7},
     {Oban.Plugins.Cron, crontab: []}
   ]
 

@@ -670,6 +670,7 @@ NETWORKS_LIVE_DB_SHARD_SRCS = [
         "test/phoenix/controllers/page_controller_test.exs",
         "test/phoenix/controllers/topology_snapshot_controller_test.exs",
         "test/phoenix/live/admin/edge_package_live_test.exs",
+        "test/phoenix/live/admin/job_live_show_db_test.exs",
         "test/phoenix/live/agent_live/index_test.exs",
         "test/phoenix/live/ansible_catalog_live_test.exs",
         "test/phoenix/live/ansible_launch_live_test.exs",

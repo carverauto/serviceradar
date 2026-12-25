@@ -75,7 +75,7 @@ config :serviceradar_core, :spiffe,
 config :serviceradar_core, Oban,
   repo: ServiceRadar.Repo,
   queues: [default: 10, alerts: 5, sweeps: 20, edge: 10],
-  plugins: [Oban.Plugins.Pruner]
+  plugins: [{Oban.Plugins.Pruner, max_age: 60 * 60 * 24 * 7}]
 ```
 
 ## Ash Domains

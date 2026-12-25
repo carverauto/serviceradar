@@ -1506,7 +1506,7 @@ if config_env() == :prod do
       nvr_archive: String.to_integer(System.get_env("OBAN_QUEUE_NVR_ARCHIVE") || "2")
     ],
     plugins: [
-      Oban.Plugins.Pruner,
+      {Oban.Plugins.Pruner, max_age: 60 * 60 * 24 * 7},
       # An orphaned `executing` row blocks every insert of a worker that is unique
       # over it, so one must never stay for good.
       {Oban.Plugins.Lifeline, rescue_after: oban_lifeline_rescue_after_ms},
