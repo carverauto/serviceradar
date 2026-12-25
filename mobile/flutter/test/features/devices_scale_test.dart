@@ -46,6 +46,20 @@ class _FakeHttpClient implements MobileHttpClient {
   void close() {}
 }
 
+MobileHttpResponse _srqlScalarJson(String column, Object value) {
+  final body = jsonEncode(<String, Object?>{
+    'results': <Object>[value],
+    'schema': <String, Object?>{
+      'columns': <String>[column],
+    },
+  });
+  return MobileHttpResponse(
+    statusCode: 200,
+    headers: const <String, String>{'content-type': 'application/json'},
+    bodyBytes: Uint8List.fromList(utf8.encode(body)),
+  );
+}
+
 MobileHttpResponse _srqlJson(List<Map<String, Object?>> results) {
   final body = jsonEncode(<String, Object?>{
     'results': results,
@@ -1736,6 +1750,62 @@ void main() {
       expect(find.text('7 days'), findsOneWidget);
     });
 
+    testWidgets('DeviceDetailScreen falls back to the loaded range when a quick second range change fails', (tester) async {
+      _usePhoneViewport(tester);
+      final pending = <PortTimeRange, Completer<List<DeviceMeasure>>>{};
+      final source = _ScriptedDevicesSource(
+        measures: (range) {
+          final completer = Completer<List<DeviceMeasure>>();
+          pending[range] = completer;
+          return completer.future;
+        },
+      );
+
+      await tester.pumpWidget(
+        _wrap(
+          DeviceDetailScreen(
+            device: const DeviceRecord(uid: uid),
+            initialDetail: const DeviceDetailData(
+              device: DeviceRecord(uid: uid, hostname: 'host01.example.com'),
+              measures: <DeviceMeasure>[
+                DeviceMeasure(
+                  label: 'CPU',
+                  value: '37',
+                  unit: '%',
+                  samples: <double>[20, 37],
+                ),
+              ],
+            ),
+            dataSource: source,
+            now: _fixedNow,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('24 hours'));
+      await tester.pump();
+      await tester.tap(find.text('7 days'));
+      await tester.pump();
+      expect(source.measureRanges, <PortTimeRange>[
+        PortTimeRange.last7d,
+        PortTimeRange.last1h,
+      ]);
+
+      pending[PortTimeRange.last1h]!.completeError(
+        StateError('metrics backend busy'),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey<String>('device_metrics_error_banner')),
+        findsOneWidget,
+      );
+      expect(find.text('37'), findsOneWidget);
+      expect(find.text('24 hours'), findsOneWidget);
+      expect(find.text('7 days'), findsNothing);
+    });
+
     test('loadFleet removes >30-day stale devices from each breakdown group', () async {
       final client = _FakeHttpClient((query, _) {
         if (query.contains('stats:"count() as devices by availability"')) {
@@ -1772,9 +1842,7 @@ void main() {
             'in:devices availability:unavailable '
                 'availability_changed_at:<2026-07-13T14:30:00Z '
                 'stats:"count() as devices" limit:1') {
-          return _srqlJson(<Map<String, Object?>>[
-            <String, Object?>{'devices': 120},
-          ]);
+          return _srqlScalarJson('devices', 120);
         }
         if (query ==
             'in:devices availability:unavailable '

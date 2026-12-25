@@ -58,6 +58,7 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
   String? _error;
   _DetailMetricTab? _metricTab;
   PortTimeRange _timeRange = PortTimeRange.last24h;
+  PortTimeRange _loadedRange = PortTimeRange.last24h;
   String? _measuresError;
   PortTimeRange? _measuresFailedRange;
   int _detailGeneration = 0;
@@ -105,6 +106,7 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
     if (source == null) return;
     final generation = ++_detailGeneration;
     final measuresGeneration = ++_measuresGeneration;
+    final range = _timeRange;
     setState(() {
       _loading = true;
       _error = null;
@@ -112,7 +114,7 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
     try {
       final loaded = await source.loadDeviceDetail(
         widget.device.uid,
-        range: _timeRange,
+        range: range,
       );
       if (!mounted || generation != _detailGeneration) return;
       final current = _detail;
@@ -122,6 +124,7 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
             ? loaded
             : _withMeasures(loaded, current.measures);
         if (measuresCurrent) {
+          _loadedRange = range;
           _measuresError = null;
           _measuresFailedRange = null;
         }
@@ -136,7 +139,7 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
     }
   }
 
-  Future<void> _loadMeasures({required PortTimeRange previous}) async {
+  Future<void> _loadMeasures() async {
     final source = widget.dataSource;
     if (source == null) return;
     final generation = ++_measuresGeneration;
@@ -148,6 +151,7 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
       );
       if (!mounted || generation != _measuresGeneration) return;
       setState(() {
+        _loadedRange = range;
         _measuresError = null;
         _measuresFailedRange = null;
         _detail = _withMeasures(
@@ -158,7 +162,7 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
     } catch (err) {
       if (!mounted || generation != _measuresGeneration) return;
       setState(() {
-        _timeRange = previous;
+        _timeRange = _loadedRange;
         _measuresFailedRange = range;
         _measuresError = sanitizeShiftErrorMessage(err.toString());
       });
@@ -168,9 +172,8 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
   void _retryMeasures() {
     final failed = _measuresFailedRange;
     if (failed == null) return;
-    final previous = _timeRange;
     setState(() => _timeRange = failed);
-    _loadMeasures(previous: previous);
+    _loadMeasures();
   }
 
   void _openPorts(DeviceDetailData detail) {
@@ -193,10 +196,9 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
 
   void _cycleRange() {
     const ranges = PortTimeRange.values;
-    final previous = _timeRange;
-    final nextIdx = (ranges.indexOf(previous) + 1) % ranges.length;
+    final nextIdx = (ranges.indexOf(_timeRange) + 1) % ranges.length;
     setState(() => _timeRange = ranges[nextIdx]);
-    _loadMeasures(previous: previous);
+    _loadMeasures();
   }
 
   String _rangeLabel(PortTimeRange range) => switch (range) {

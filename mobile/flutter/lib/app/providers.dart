@@ -2077,9 +2077,9 @@ class HomeDataController extends Notifier<HomeDataState> {
       recentEvents = parsed;
     }
     if (eventsCountRes.ok) {
+      final row = eventsCountRes.result!.results.firstOrNull;
       eventsCount =
-          asInt(eventsCountRes.result!.results.firstOrNull?['total']) ??
-          eventsCount;
+          asInt(row?['total']) ?? asInt(row?['count']) ?? eventsCount;
     } else if (events12hRes.ok) {
       eventsCount = recentEvents.length;
     }

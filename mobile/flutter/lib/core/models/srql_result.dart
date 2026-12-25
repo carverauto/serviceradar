@@ -33,15 +33,20 @@ class SrqlResult {
   final String? error;
 
   factory SrqlResult.fromJson(Map<String, Object?> json) {
-    final rows = <Map<String, Object?>>[];
-    for (final item in asJsonList(json['results'])) {
-      final map = asJsonMap(item);
-      if (map != null) rows.add(Map.unmodifiable(map));
-    }
     final schemaMap = asJsonMap(json['schema']);
     final columns = schemaMap == null
         ? const <String>[]
         : asStringList(schemaMap['columns']);
+    final scalarColumn = columns.length == 1 ? columns.first : null;
+    final rows = <Map<String, Object?>>[];
+    for (final item in asJsonList(json['results'])) {
+      final map = asJsonMap(item);
+      if (map != null) {
+        rows.add(Map.unmodifiable(map));
+      } else if (scalarColumn != null && item != null) {
+        rows.add(Map.unmodifiable(<String, Object?>{scalarColumn: item}));
+      }
+    }
     return SrqlResult(
       results: List.unmodifiable(rows),
       pagination: SrqlPagination.fromJson(asJsonMap(json['pagination'])),

@@ -3,6 +3,28 @@ import 'package:serviceradar_mobile/core/models/models.dart';
 
 void main() {
   group('Domain model invariants', () {
+    test('SrqlResult keys CNPG single-column scalar rows by the column', () {
+      final result = SrqlResult.fromJson(<String, Object?>{
+        'results': <Object?>[400],
+        'schema': <String, Object?>{
+          'columns': <String>['devices'],
+        },
+      });
+      expect(result.results, <Map<String, Object?>>[
+        <String, Object?>{'devices': 400},
+      ]);
+    });
+
+    test('SrqlResult drops scalar rows when columns are not one name', () {
+      final result = SrqlResult.fromJson(<String, Object?>{
+        'results': <Object?>[400],
+        'schema': <String, Object?>{
+          'columns': <String>['a', 'b'],
+        },
+      });
+      expect(result.results, isEmpty);
+    });
+
     test('BgpPeerSession checks confidence before state', () {
       const lowConfDown = BgpPeerSession(
         peerIp: '192.0.2.1',

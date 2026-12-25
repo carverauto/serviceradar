@@ -6,6 +6,7 @@ use crate::{
     parser::{Entity, Filter, OrderDirection},
 };
 use chrono::{SecondsFormat, Timelike, Utc};
+use std::borrow::Cow;
 use flow_spread::FlowSpread;
 
 mod bmp_events;
@@ -1606,6 +1607,7 @@ fn stats_select(
                 continue;
             }
             let col = stats_group_column(plan, col);
+            let col: &str = &col;
             let alias = group_alias(col);
             if aliases.contains(&alias) {
                 continue;
@@ -1705,18 +1707,18 @@ fn flow_spread(
 /// For events CNPG reads a group field unquoted and case-insensitively, and
 /// answers `device` and `device_uid` as the one `device` key. Any other
 /// entity's field is returned as it was written.
-fn stats_group_column<'a>(plan: &QueryPlan, field: &'a str) -> &'a str {
+fn stats_group_column<'a>(plan: &QueryPlan, field: &'a str) -> Cow<'a, str> {
     match plan.entity {
-        Entity::Logs => super::logs::resolve_group_field(field).unwrap_or(field),
+        Entity::Logs => Cow::Borrowed(super::logs::resolve_group_field(field).unwrap_or(field)),
         Entity::Events => {
             let bare = field.trim().trim_matches('"').trim_matches('\'');
             if bare.eq_ignore_ascii_case("device") || bare.eq_ignore_ascii_case("device_uid") {
-                "device"
+                Cow::Borrowed("device")
             } else {
-                bare
+                Cow::Owned(bare.to_ascii_lowercase())
             }
         }
-        _ => field,
+        _ => Cow::Borrowed(field),
     }
 }
 
@@ -1729,7 +1731,7 @@ fn stats_group_aliases(plan: &QueryPlan) -> Vec<String> {
         .map(str::trim)
         .filter(|col| !col.is_empty())
     {
-        let alias = group_alias(stats_group_column(plan, col));
+        let alias = group_alias(&stats_group_column(plan, col));
         if !aliases.contains(&alias) {
             aliases.push(alias);
         }
@@ -3453,13 +3455,14 @@ fn order_sql(plan: &QueryPlan, time_column: &str) -> Result<String> {
         let mut group_sort = false;
         let field = if let Some(stats) = &plan.stats {
             let aggregate = parse_aggregations(stats)?
-                .iter()
-                .any(|agg| agg.alias == order.field);
-            let name = if aggregate {
-                order.field.clone()
-            } else {
-                stats_group_column(plan, &order.field).to_string()
+                .into_iter()
+                .find(|agg| agg.alias.eq_ignore_ascii_case(&order.field))
+                .map(|agg| agg.alias);
+            let name = match &aggregate {
+                Some(alias) => alias.to_string(),
+                None => stats_group_column(plan, &order.field).to_string(),
             };
+            let aggregate = aggregate.is_some();
             if !aggregate {
                 if !groups.contains(&name) {
                     return Err(ServiceError::InvalidRequest(

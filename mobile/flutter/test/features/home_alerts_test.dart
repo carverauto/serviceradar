@@ -832,16 +832,25 @@ void main() {
       expect(container.read(homeDataControllerProvider).traffic, isNull);
     });
 
-    test('HomeDataController excludes devices not seen for over 30 days from offline and total', () async {
+    test('HomeDataController reads CNPG scalar counts for stale devices and events', () async {
       final store = await _seedStore(testInstallation);
       final client = _FakeHttpClient((request) {
         final query = _requestSrqlQuery(request);
         if (query.startsWith('in:devices availability:unavailable') &&
             query.contains('availability_changed_at:<')) {
           return _jsonResponse(200, {
-            'results': [
-              {'devices': 40},
-            ],
+            'results': [40],
+            'schema': {
+              'columns': ['devices'],
+            },
+          });
+        }
+        if (query == 'in:events time:last_12h stats:"count() as total"') {
+          return _jsonResponse(200, {
+            'results': [42],
+            'schema': {
+              'columns': ['count'],
+            },
           });
         }
         if (query.startsWith('in:devices') &&
@@ -880,6 +889,7 @@ void main() {
       expect(counts.devicesOnline, 50);
       expect(counts.devicesOffline, 0);
       expect(counts.devicesTotal, 50);
+      expect(counts.eventsLast12h, 42);
     });
 
     testWidgets(

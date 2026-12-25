@@ -257,6 +257,28 @@ fn events_grouped_count_by_device_compiles_on_starrocks() {
 }
 
 #[test]
+fn events_grouped_stats_fields_are_case_insensitive_on_both_backends() {
+    let by_upper = r#"in:events time:last_24h stats:"count() as events by SEVERITY_ID" limit:10"#;
+    translate_pg(by_upper);
+    let sr = translate_sr(by_upper);
+    assert!(sr.sql.contains("AS severity_id"), "{}", sr.sql);
+
+    let sort_upper = r#"in:events time:last_24h stats:"count() as events by severity_id" sort:SEVERITY_ID:desc limit:10"#;
+    translate_pg(sort_upper);
+    let sr = translate_sr(sort_upper);
+    assert!(
+        sr.sql.contains("ORDER BY severity_id DESC NULLS LAST"),
+        "{}",
+        sr.sql
+    );
+
+    let sort_alias = r#"in:events time:last_24h stats:"count() as events by severity_id" sort:EVENTS:desc limit:10"#;
+    translate_pg(sort_alias);
+    let sr = translate_sr(sort_alias);
+    assert!(sr.sql.contains("ORDER BY events DESC"), "{}", sr.sql);
+}
+
+#[test]
 fn events_grouped_device_sort_and_default_order_match_cnpg() {
     for sort in ["device", "device_uid", "DEVICE"] {
         let query = format!(
