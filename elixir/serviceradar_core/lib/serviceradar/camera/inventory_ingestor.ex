@@ -30,6 +30,7 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Ash.Page
+  alias ServiceRadar.Camera.DeletedDeviceReports
   alias ServiceRadar.Camera.InventoryIngestTally
   alias ServiceRadar.Camera.InventoryReconciliation
   alias ServiceRadar.Camera.PtzCapabilities
@@ -262,9 +263,30 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
     |> source_identity()
     |> RetiredSourceObservation.screen(descriptor_device_uid(descriptor), observed_at, actor)
     |> case do
-      :live -> sync_device_inventory(descriptor, status, observed_at, actor)
-      other -> other
+      :live ->
+        sync_device_inventory(descriptor, status, observed_at, actor)
+
+      {:error, _reason} = error ->
+        error
+
+      withheld ->
+        record_deleted_device(withheld, descriptor, status, actor)
+        withheld
     end
+  end
+
+  defp record_deleted_device(withheld, descriptor, status, actor) do
+    DeletedDeviceReports.record(
+      withheld,
+      %{
+        device_uid: descriptor_device_uid(descriptor),
+        observer_ref: provenance_assignment_id(status) || status_value(status, :agent_id),
+        address: descriptor_ip(descriptor),
+        hostname: descriptor_hostname(descriptor),
+        mac: descriptor_mac(descriptor)
+      },
+      actor
+    )
   end
 
   defp reconcile_snapshot(%{inventory_complete?: true} = context) do

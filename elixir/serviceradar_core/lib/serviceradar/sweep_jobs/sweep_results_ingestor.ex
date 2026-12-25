@@ -62,6 +62,7 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
   alias ServiceRadar.Inventory.MergeAudit
   alias ServiceRadar.Repo
   alias ServiceRadar.SweepJobs.AliasRecency
+  alias ServiceRadar.SweepJobs.DeletedDeviceAnswers
   alias ServiceRadar.SweepJobs.DiscoveryScope
   alias ServiceRadar.SweepJobs.MapperPromotion
   alias ServiceRadar.SweepJobs.PortCoverage
@@ -638,6 +639,10 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
       actor
     )
 
+    ingested_batches
+    |> answered_devices()
+    |> DeletedDeviceAnswers.record(reporter_context.resolved_group_id)
+
     case outcome do
       {:ok, stats} ->
         promotion_stats =
@@ -653,6 +658,14 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
       {:error, _} = error ->
         error
     end
+  end
+
+  defp answered_devices(ingested_batches) do
+    for {results, devices} <- ingested_batches,
+        result <- results,
+        result_available?(result),
+        device_uid = device_id_for_ip(devices, extract_ip(result)),
+        do: {device_uid, result}
   end
 
   defp finalize_results(
@@ -968,12 +981,20 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
 
       hosts_to_create = Map.drop(available_unknown_hosts, Map.keys(active_existing_map))
 
-      # Created in uid order, the order every other writer locks device rows in, so two
-      # transactions seeding overlapping addresses wait on each other instead of deadlocking.
-      seed_uid_collisions =
+      {withheld, seeds} =
         hosts_to_create
         |> Map.values()
         |> seed_uids(partition, actor)
+        |> Enum.split_with(&match?({_result, {:withheld, _uid}}, &1))
+
+      withheld
+      |> Enum.map(fn {result, {:withheld, uid}} -> {uid, result} end)
+      |> DeletedDeviceAnswers.record(group && group.id)
+
+      # Created in uid order, the order every other writer locks device rows in, so two
+      # transactions seeding overlapping addresses wait on each other instead of deadlocking.
+      seed_uid_collisions =
+        seeds
         |> Enum.sort_by(&seed_creation_uid/1)
         |> Enum.reduce(0, fn
           {result, plan}, acc when is_map(plan) ->
@@ -1035,7 +1056,7 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
 
         cond do
           unseedable?(row) ->
-            []
+            [{result, {:withheld, root}}]
 
           head || purged_seed?(row) || MapSet.member?(merged_away, root) ->
             plan = %{root: row, head: head, pins: %{root => seed_pin(row)}}
@@ -1105,8 +1126,8 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
       {:ok, plan} ->
         [{result, plan}]
 
-      :withheld ->
-        []
+      {:withheld, uid} ->
+        [{result, {:withheld, uid}}]
 
       {:error, reason} ->
         Logger.warning(
@@ -1126,7 +1147,7 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
 
       cond do
         unseedable?(row) ->
-          :withheld
+          {:withheld, uid}
 
         canonical != uid or purged_seed?(row) ->
           next = Ids.reseeded_device_id(uid)
@@ -1141,7 +1162,7 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
           {:ok, Map.merge(plan, %{next: uid, action: :create})}
 
         true ->
-          :withheld
+          {:withheld, uid}
       end
     end
   end

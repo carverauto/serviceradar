@@ -29,6 +29,7 @@ defmodule ServiceRadar.Edge.AgentGatewaySync do
   alias ServiceRadar.Infrastructure.StateMonitor
   alias ServiceRadar.Inventory.Availability
   alias ServiceRadar.Inventory.Availability.LegacyWrites
+  alias ServiceRadar.Inventory.DeletedDeviceSightings
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceIdentifier
   alias ServiceRadar.Inventory.DevicePubSub
@@ -746,6 +747,16 @@ defmodule ServiceRadar.Edge.AgentGatewaySync do
 
       {:ok, device} ->
         if Device.retained_tombstone?(device) do
+          DeletedDeviceSightings.record(:agent, [
+            %{
+              device_uid: device.uid,
+              observer_ref: agent_id,
+              address: source_ip,
+              hostname: hostname,
+              mac: agent_identity_macs(attrs)
+            }
+          ])
+
           refuse_retained_device(device, agent_id)
         else
           # Update existing device (a soft-deleted one is restored: see gateway_update_action/1)

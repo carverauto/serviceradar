@@ -42,6 +42,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   alias ServiceRadar.Inventory.Sync.RankedAttributeWrite
   alias ServiceRadar.Inventory.Sync.StateEvents
   alias ServiceRadar.NetworkDiscovery.BmpSessions.Joiner, as: BmpSessionJoiner
+  alias ServiceRadar.NetworkDiscovery.DeletedDevicePolls
   alias ServiceRadar.NetworkDiscovery.MapperJob
   alias ServiceRadar.NetworkDiscovery.TopologyGraph
   alias ServiceRadar.NetworkDiscovery.TopologyLink
@@ -650,7 +651,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
            mac,
            candidate_ip,
            partition,
-           record.local_device_id,
+           record,
            metadata,
            actor
          ) do
@@ -678,10 +679,12 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
          mac,
          candidate_ip,
          partition,
-         source_device_id,
+         record,
          metadata,
          actor
        ) do
+    source_device_id = record.local_device_id
+
     with {:ok, uid} <- resolve_device_uid_via_dire(candidate_ip, partition, [mac], actor) do
       entry =
         sighting_entry(
@@ -689,7 +692,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
           candidate_ip,
           partition,
           [mac],
-          sighting_metadata(metadata, source_device_id)
+          sighting_metadata(metadata, source_device_id),
+          record
         )
 
       # DIRE resolved the sighting onto a known identity (MAC identifier, alias,
@@ -874,7 +878,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     case resolve_or_create_topology_candidate_uid(
            candidate_ip,
            partition,
-           record.local_device_id,
+           record,
            metadata,
            actor
          ) do
@@ -891,13 +895,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     end
   end
 
-  defp resolve_or_create_topology_candidate_uid(
-         candidate_ip,
-         partition,
-         source_device_id,
-         metadata,
-         actor
-       ) do
+  defp resolve_or_create_topology_candidate_uid(candidate_ip, partition, record, metadata, actor) do
     case lookup_device_uids_by_ip([candidate_ip]) do
       %{^candidate_ip => uid} ->
         {:ok, uid}
@@ -911,7 +909,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
             create_topology_candidate_device_for_ip(
               candidate_ip,
               partition,
-              source_device_id,
+              record,
               metadata,
               actor
             )
@@ -919,21 +917,15 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     end
   end
 
-  defp create_topology_candidate_device_for_ip(
-         candidate_ip,
-         partition,
-         source_device_id,
-         metadata,
-         actor
-       ) do
+  defp create_topology_candidate_device_for_ip(candidate_ip, partition, record, metadata, actor) do
     with {:ok, uid} <- resolve_device_uid_via_dire(candidate_ip, partition, [], actor) do
-      metadata = sighting_metadata(metadata, source_device_id)
+      metadata = sighting_metadata(metadata, record.local_device_id)
 
       # DIRE resolved the sighting onto a known identity (identifier, alias, or
       # merge-audit canonical hit) — reuse it through its lifecycle, never duplicate.
       with :new <-
              retained_mapper_uid(
-               sighting_entry(uid, candidate_ip, partition, [], metadata),
+               sighting_entry(uid, candidate_ip, partition, [], metadata, record),
                %{},
                %{},
                actor
@@ -1084,7 +1076,10 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       |> Enum.map(fn {device_id, grouped} -> build_grouped_alias_update(device_id, grouped) end)
 
     persist_role_metadata(grouped_updates, actor)
-    ensure_candidate_devices(candidate_entries(grouped_updates), actor)
+
+    ensure_candidate_devices(candidate_entries(grouped_updates), actor,
+      reported_by: Map.new(records, &{&1.device_id, &1})
+    )
 
     updates =
       grouped_updates
@@ -1645,11 +1640,13 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   # would have found it.
   #
   # `:alias_reader` replaces the batched alias read, so a test can make it fail
-  # and observe the per-address fallback.
+  # and observe the per-address fallback. `:reported_by` maps a source device id
+  # to the record that reported its candidate addresses.
   @spec ensure_candidate_devices([{String.t(), String.t() | nil, String.t()}], term(), keyword()) ::
           :ok
   def ensure_candidate_devices(entries, actor, opts \\ []) do
     alias_reader = Keyword.get(opts, :alias_reader, &alias_rows_by_ip/2)
+    reported_by = Keyword.get(opts, :reported_by, %{})
 
     entries =
       Enum.filter(entries, fn {ip, _partition, _source} -> seedable_candidate_address?(ip) end)
@@ -1670,7 +1667,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
               held
 
             _ ->
-              _ = create_candidate_device_for_ip(ip, partition, source_device_id, actor)
+              record = Map.get(reported_by, source_device_id)
+              _ = create_candidate_device_for_ip(ip, partition, source_device_id, record, actor)
               MapSet.put(held, ip)
           end
         end
@@ -1685,7 +1683,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     |> Enum.reduce(%{}, &Map.merge(&2, lookup_device_uids_by_ip(&1)))
   end
 
-  defp create_candidate_device_for_ip(ip, partition, source_device_id, actor) do
+  defp create_candidate_device_for_ip(ip, partition, source_device_id, record, actor) do
     with {:ok, uid} <- resolve_device_uid_via_dire(ip, partition, [], actor) do
       metadata = %{
         "identity_state" => "provisional",
@@ -1696,7 +1694,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       # DIRE resolved the candidate IP onto a known identity — reuse it through its lifecycle.
       with :new <-
              retained_mapper_uid(
-               sighting_entry(uid, ip, partition, [], metadata),
+               sighting_entry(uid, ip, partition, [], metadata, record),
                %{},
                %{},
                actor
@@ -1830,7 +1828,10 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     partition = partition_for_device_ip(device_ip, records)
 
     with {:ok, device_uid} <- resolve_device_uid_via_dire(device_ip, partition, [], actor) do
-      entry = sighting_entry(device_uid, device_ip, partition, [], address_seed_metadata())
+      record = record_for_device_ip(device_ip, records)
+
+      entry =
+        sighting_entry(device_uid, device_ip, partition, [], address_seed_metadata(), record)
 
       with :new <- retained_mapper_uid(entry, parent_ips, ip_to_uid, actor) do
         create_address_seeded_device(device_uid, device_ip, parent_ips, ip_to_uid, actor)
@@ -1843,15 +1844,20 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
   # Weak (address or sighting) evidence for a resolved uid. It never adopts an
   # address holder or stamps an identity observation the way a polled MAC does.
-  defp sighting_entry(uid, device_ip, partition, macs, metadata),
+  # `reported_by` is the interface or topology record the evidence came from.
+  defp sighting_entry(uid, device_ip, partition, macs, metadata, reported_by),
     do: %{
       uid: uid,
       device_ip: device_ip,
       partition: partition,
       macs: macs,
       metadata: metadata,
+      reported_by: reported_by,
       strong: false
     }
+
+  defp record_for_device_ip(device_ip, records),
+    do: Enum.find(records, &(&1.device_ip == device_ip))
 
   defp sighting_metadata(metadata, source_device_id) do
     metadata
@@ -1874,6 +1880,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     cond do
       Device.operator_deleted?(holder) ->
         leave_deleted(holder)
+        DeletedDevicePolls.record([{holder.uid, entry, entry.reported_by}])
         {:error, :retained_tombstone}
 
       holder && (is_nil(holder.deleted_at) or Device.operator_deleted?(device)) ->
@@ -1895,7 +1902,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       {:restored, device, _purged?} ->
         {:ok, device.uid}
 
-      :skip ->
+      {:skip, blocking_uid} ->
+        DeletedDevicePolls.record([{blocking_uid, entry, entry.reported_by}])
         {:error, :retained_tombstone}
 
       {:purged, device} ->
@@ -2103,10 +2111,16 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
           :new ->
             {existing, restored, identity_purged, [entry | new], succeed}
 
-          :skip ->
+          {:skip, _blocking_uid} ->
             {existing, restored, identity_purged, new, succeed}
         end
       end)
+
+    DeletedDevicePolls.record(
+      for entry <- polled, {:skip, blocking_uid} <- [Map.fetch!(states, entry.uid)] do
+        {blocking_uid, entry, record_for_device_ip(entry.device_ip, records)}
+      end
+    )
 
     # One observation time for the whole poll: a holder this poll also observed is not older
     # than the device moving onto its address, so it keeps the address.
@@ -2211,6 +2225,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   # a purged one and one reached through the successor pointer. An identity-purged DIRE or
   # nil-actor tombstone, or one a person made without an operator reason, keeps that row and its
   # ordinal; rediscovery allocates a fresh successor. The walk continues only past those purged rows.
+  # `{:skip, uid}` names the tombstone that keeps the resolved uid deleted.
   defp polled_device_state(nil, _actor), do: :new
 
   defp polled_device_state(%Device{deleted_at: nil} = device, _actor), do: {:existing, device}
@@ -2233,11 +2248,21 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   defp purged_successor_state(%Device{} = device, actor) do
     if successor_eligible_purge?(device) do
       case plan_purged_successor(device, actor) do
-        {:existing, successor} -> {:existing, successor}
-        {:succeed, _, _, _, _, _} = planned -> planned
-        {:restored, _, _} = restored -> restored
-        {:purged, row} -> {:purged, row}
-        :skip -> leave_deleted(device)
+        {:existing, successor} ->
+          {:existing, successor}
+
+        {:succeed, _, _, _, _, _} = planned ->
+          planned
+
+        {:restored, _, _} = restored ->
+          restored
+
+        {:purged, row} ->
+          {:purged, row}
+
+        {:skip, _uid} = skip ->
+          leave_deleted(device)
+          skip
       end
     else
       leave_deleted(device)
@@ -2284,7 +2309,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
       result ->
         Logger.warning("Mapper could not restore device #{device.uid}: #{inspect(result)}")
-        :skip
+        {:skip, device.uid}
     end
   end
 
@@ -2332,7 +2357,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
           "Mapper could not read purged identity successors for #{root.uid}: #{inspect(reason)}"
         )
 
-        :skip
+        {:skip, root.uid}
     end
   end
 
@@ -2367,7 +2392,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   defp successor_decision(_root, _head, {:restore, row}, _pins, actor),
     do: restore_polled_device(row, actor)
 
-  defp successor_decision(_root, _head, :skip, _pins, _actor), do: :skip
+  defp successor_decision(_root, _head, {:skip, _uid} = skip, _pins, _actor), do: skip
 
   defp successor_rows(uids, actor) do
     Device
@@ -2402,7 +2427,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
               {:cont, {seen, :exhausted}}
 
             true ->
-              {:halt, {seen, :skip}}
+              {:halt, {seen, {:skip, uid}}}
           end
       end
     end)
@@ -2817,7 +2842,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
         "by #{inspect(device.deleted_by)}); its polls are not attached"
     )
 
-    :skip
+    {:skip, device.uid}
   end
 
   defp rehydrate_purged_devices([], _parent_ips, _context, _observed_at, _actor), do: []
