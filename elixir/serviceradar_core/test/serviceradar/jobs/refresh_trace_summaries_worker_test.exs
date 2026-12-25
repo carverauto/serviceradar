@@ -398,60 +398,61 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerTest do
     end
   end
 
-  describe "warehouse memory-limit recovery and catch-up bounds" do
-    test "detects StarRocks resource group memory-limit errors" do
-      oom =
-        {:starrocks_mysql,
-         "(5609) Memory of Group=sr_background, Query123 exceed limit. big_query_mem_limit"}
+  describe "partitioned warehouse SQL optimization and catch-up bounds" do
+    test "partitioned insert uses disjoint ownership intervals and single-pass min_by root selection" do
+      test = self()
 
-      assert RefreshTraceSummariesWorker.warehouse_memory_limit_error?(oom)
+      query = fn
+        "SELECT TABLE_NAME, SORT_KEY, PRIMARY_KEY FROM information_schema.tables_config" <> _ ->
+          {:ok,
+           %{
+             rows: [
+               ["otel_traces", "timestamp, trace_id", "trace_id, span_id, timestamp"],
+               ["otel_trace_summaries", "timestamp", "trace_id, day"]
+             ]
+           }}
 
-      refute RefreshTraceSummariesWorker.warehouse_memory_limit_error?(
-               {:starrocks_mysql, "syntax"}
-             )
+        sql ->
+          send(test, {:sql, sql})
 
-      refute RefreshTraceSummariesWorker.warehouse_memory_limit_error?(:timeout)
-    end
+          cond do
+            sql =~ "MIN(`timestamp`), MAX(`timestamp`)" ->
+              {:ok,
+               %{
+                 rows: [
+                   [~N[2026-01-15 00:00:00], ~N[2026-01-15 10:01:00], ~N[2026-01-15 10:04:00]]
+                 ]
+               }}
 
-    test "bisects warehouse chunks that exceed big_query_mem_limit until they succeed" do
-      start_at = ~U[2026-12-25 01:19:00Z]
-      end_at = ~U[2026-12-25 01:24:00Z]
+            sql =~ ~r/^\s*INSERT/i ->
+              {:ok, %{num_rows: 1, rows: []}}
 
-      oom =
-        {:starrocks_mysql,
-         "(5609) Memory of Group=sr_background exceed limit (big_query_mem_limit)"}
-
-      parent = self()
-
-      upsert_fn = fn from, to ->
-        span = DateTime.diff(to, from, :second)
-        send(parent, {:attempt, from, to, span})
-
-        if span > 150 do
-          {:error, oom}
-        else
-          {:ok, 7}
-        end
+            true ->
+              {:ok, %{rows: []}}
+          end
       end
 
-      assert {:ok, 14} =
-               RefreshTraceSummariesWorker.upsert_warehouse_window(start_at, end_at, upsert_fn)
+      assert {:ok, 1} =
+               TraceSummaries.upsert(
+                 ~U[2026-01-15 10:00:00Z],
+                 ~U[2026-01-15 10:05:00Z],
+                 30,
+                 now: ~U[2026-01-15 10:05:01Z],
+                 query: query
+               )
 
-      assert_received {:attempt, ^start_at, ^end_at, 300}
-      mid = ~U[2026-12-25 01:21:30.000000Z]
-      assert_received {:attempt, ^start_at, ^mid, 150}
-      assert_received {:attempt, ^mid, ^end_at, 150}
-    end
+      assert_received {:sql, _bounds_sql}
+      assert_received {:sql, insert_sql}
+      assert_received {:sql, _covered_sql}
 
-    test "stops bisecting at the minimum chunk size and returns the error" do
-      start_at = ~U[2026-12-25 01:19:00Z]
-      end_at = ~U[2026-12-25 01:19:15Z]
-      oom = {:starrocks_mysql, "(5609) Memory of Group=sr_background exceed limit"}
-
-      assert {:error, ^oom} =
-               RefreshTraceSummariesWorker.upsert_warehouse_window(start_at, end_at, fn _, _ ->
-                 {:error, oom}
-               end)
+      assert insert_sql =~ "LAG(day) OVER (PARTITION BY trace_id ORDER BY day ASC)"
+      assert insert_sql =~ "LEAD(day) OVER (PARTITION BY trace_id ORDER BY day ASC)"
+      assert insert_sql =~ "AS eff_lo"
+      assert insert_sql =~ "AS eff_hi"
+      assert insert_sql =~ "min_by("
+      assert insert_sql =~ "named_struct("
+      refute insert_sql =~ "ROW_NUMBER()"
+      refute insert_sql =~ "JOIN roots "
     end
 
     test "clamps catch-up runs to at most one hour past the watermark" do

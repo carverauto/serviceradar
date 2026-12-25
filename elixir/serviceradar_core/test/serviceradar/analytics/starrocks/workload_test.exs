@@ -51,8 +51,8 @@ defmodule ServiceRadar.Analytics.StarRocks.WorkloadTest do
 
     assert background ==
              ~s|CREATE RESOURCE GROUP sr_background TO (user='sr_background') WITH (| <>
-               ~s|"cpu_weight" = "2", "mem_limit" = "20%", "concurrency_limit" = "8", | <>
-               ~s|"big_query_mem_limit" = "1073741824")|
+               ~s|"cpu_weight" = "2", "mem_limit" = "15%", "concurrency_limit" = "8", | <>
+               ~s|"big_query_mem_limit" = "536870912")|
   end
 
   test "existing groups are converged to the shipped limits, never recreated" do

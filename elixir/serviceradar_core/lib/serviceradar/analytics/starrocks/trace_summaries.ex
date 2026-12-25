@@ -436,7 +436,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
 
   defp candidates_sql(ctx) do
     """
-    SELECT trace_id, span_id, `timestamp` FROM #{spans(ctx.opts)}
+    SELECT trace_id, `timestamp` FROM #{spans(ctx.opts)}
     WHERE #{ctx.selector} AND `timestamp` >= #{literal(ctx.retention_floor)}
     """
   end
@@ -489,10 +489,66 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
       "AND #{ts} < DATE_ADD(#{day}, INTERVAL #{@day_seconds + h()} SECOND)"
   end
 
-  # Rank 1 is the owner: the containing row with the smallest (created_at, day).
-  defp owner_rank(span, row) do
-    "ROW_NUMBER() OVER (PARTITION BY #{span}.trace_id, #{span}.span_id, #{span}.`timestamp` " <>
-      "ORDER BY #{row}.created_at ASC, #{row}.day ASC)"
+  # Every row's window is W(day) = [day - H, day + 1d + H) with 2H < 1d, so
+  # only an immediate adjacent day (day - 1 or day + 1) can overlap it.
+  # Comparing creation order (created_at, day) with the immediate predecessor
+  # and successor via LAG/LEAD shrinks each row's window to its exact
+  # pairwise-disjoint ownership interval [eff_lo, eff_hi). That eliminates
+  # wide span-level ROW_NUMBER() sorts while preserving first-created-row
+  # ownership semantics identically.
+  defp disjoint_intervals_sql(source_cte, alias_name) do
+    """
+    SELECT
+      #{alias_name}.trace_id,
+      #{alias_name}.day,
+      #{alias_name}.created_at,
+      IF(
+        #{alias_name}.prev_day = DATE_SUB(#{alias_name}.day, INTERVAL 1 DAY)
+          AND #{alias_name}.prev_created_at <= #{alias_name}.created_at,
+        DATE_ADD(#{alias_name}.day, INTERVAL #{h()} SECOND),
+        DATE_SUB(#{alias_name}.day, INTERVAL #{h()} SECOND)
+      ) AS eff_lo,
+      IF(
+        #{alias_name}.next_day = DATE_ADD(#{alias_name}.day, INTERVAL 1 DAY)
+          AND #{alias_name}.next_created_at < #{alias_name}.created_at,
+        DATE_ADD(#{alias_name}.day, INTERVAL #{@day_seconds - h()} SECOND),
+        DATE_ADD(#{alias_name}.day, INTERVAL #{@day_seconds + h()} SECOND)
+      ) AS eff_hi
+    FROM (
+      SELECT
+        trace_id,
+        day,
+        created_at,
+        LAG(day) OVER (PARTITION BY trace_id ORDER BY day ASC) AS prev_day,
+        LAG(created_at) OVER (PARTITION BY trace_id ORDER BY day ASC) AS prev_created_at,
+        LEAD(day) OVER (PARTITION BY trace_id ORDER BY day ASC) AS next_day,
+        LEAD(created_at) OVER (PARTITION BY trace_id ORDER BY day ASC) AS next_created_at
+      FROM #{source_cte}
+    ) #{alias_name}
+    """
+  end
+
+  # Encodes (parent_span_id IS NULL DESC, start_time_unix_nano ASC NULLS LAST,
+  # span_id ASC) as a lexicographically comparable key for single-pass
+  # min_by(named_struct(...), key) root selection, eliminating the separate
+  # roots ROW_NUMBER() pass, MULTI_CAST, and final hash join.
+  defp root_sort_key do
+    """
+    concat(
+      IF(t.parent_span_id IS NULL, '0', '1'),
+      IF(t.start_time_unix_nano IS NULL, '2', IF(t.start_time_unix_nano < 0, '0', '1')),
+      IF(
+        t.start_time_unix_nano IS NULL,
+        '00000000000000000000',
+        IF(
+          t.start_time_unix_nano < 0,
+          lpad(CAST((t.start_time_unix_nano + 9223372036854775807) + 1 AS VARCHAR), 20, '0'),
+          lpad(CAST(t.start_time_unix_nano AS VARCHAR), 20, '0')
+        )
+      ),
+      COALESCE(t.span_id, '')
+    )
+    """
   end
 
   defp insert_sql(ctx, bounds) do
@@ -527,13 +583,16 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
       UNION ALL
       SELECT trace_id, day, #{created_at} AS created_at FROM fresh
     ),
+    candidate_intervals AS (
+      #{disjoint_intervals_sql("candidate_keys", "ck")}
+    ),
     written AS (
-      SELECT DISTINCT trace_id, day FROM (
-        SELECT c.trace_id, k.day, #{owner_rank("c", "k")} AS rk
-        FROM cand c
-        JOIN candidate_keys k ON k.trace_id = c.trace_id AND #{in_window("c.`timestamp`", "k.day")}
-      ) ranked
-      WHERE rk = 1
+      SELECT DISTINCT k.trace_id, k.day
+      FROM cand c
+      JOIN candidate_intervals k
+        ON k.trace_id = c.trace_id
+        AND c.`timestamp` >= k.eff_lo
+        AND c.`timestamp` < k.eff_hi
     ),
     row_keys AS (
       SELECT trace_id, day, created_at FROM existing
@@ -541,64 +600,60 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
       SELECT f.trace_id, f.day, #{created_at} AS created_at
       FROM fresh f LEFT SEMI JOIN written w ON w.trace_id = f.trace_id AND w.day = f.day
     ),
-    trace_spans AS (
-      SELECT t.trace_id, t.span_id, t.parent_span_id, t.name, t.service_name,
-             t.service_namespace, t.deployment_environment, t.kind, t.status_code,
-             t.status_message, t.start_time_unix_nano, t.end_time_unix_nano, t.`timestamp`
-      FROM #{spans_table} t
-      WHERE #{on_dates("t.`timestamp`", bounds.dates, 2)}
-        AND t.`timestamp` >= #{literal(ctx.retention_floor)}
-        AND t.trace_id IN (SELECT trace_id FROM written)
-    ),
-    owned AS (
-      SELECT ranked.* FROM (
-        SELECT t.*, k.day AS owner_day, k.created_at AS owner_created_at,
-               #{owner_rank("t", "k")} AS owner_rank
-        FROM trace_spans t
-        JOIN row_keys k ON k.trace_id = t.trace_id AND #{in_window("t.`timestamp`", "k.day")}
-      ) ranked
-      LEFT SEMI JOIN written w ON w.trace_id = ranked.trace_id AND w.day = ranked.owner_day
-      WHERE ranked.owner_rank = 1
-    ),
-    roots AS (
-      SELECT * FROM (
-        SELECT o.*, ROW_NUMBER() OVER (
-          PARTITION BY trace_id, owner_day
-          ORDER BY (parent_span_id IS NULL) DESC, start_time_unix_nano ASC NULLS LAST, span_id ASC
-        ) AS root_rank
-        FROM owned o
-      ) ranked
-      WHERE root_rank = 1
+    written_intervals AS (
+      #{disjoint_intervals_sql("row_keys", "rk")}
+      LEFT SEMI JOIN written w ON w.trace_id = rk.trace_id AND w.day = rk.day
     ),
     aggregated AS (
       SELECT
-        trace_id,
-        owner_day,
-        MIN(owner_created_at) AS created_at,
-        MAX(`timestamp`) AS ts,
-        MIN(start_time_unix_nano) AS start_ns,
-        MAX(end_time_unix_nano) AS end_ns,
-        CASE WHEN COUNT(service_name) = 0 THEN NULL
+        t.trace_id,
+        wk.day AS owner_day,
+        MIN(wk.created_at) AS created_at,
+        MAX(t.`timestamp`) AS ts,
+        MIN(t.start_time_unix_nano) AS start_ns,
+        MAX(t.end_time_unix_nano) AS end_ns,
+        min_by(
+          named_struct(
+            'span_id', t.span_id,
+            'name', t.name,
+            'service_name', t.service_name,
+            'service_namespace', t.service_namespace,
+            'deployment_environment', t.deployment_environment,
+            'kind', t.kind,
+            'status_code', t.status_code,
+            'status_message', t.status_message
+          ),
+          #{root_sort_key()}
+        ) AS root_span,
+        CASE WHEN COUNT(t.service_name) = 0 THEN NULL
           ELSE array_sort(array_distinct(array_filter(
             x -> x IS NOT NULL AND length(x) <= #{@max_service_set_name_bytes},
-            array_agg(service_name)
+            array_agg(t.service_name)
           )))
         END AS service_set,
         COUNT(*) AS span_count,
-        SUM(CASE WHEN status_code = 2 THEN 1 ELSE 0 END) AS error_count
-      FROM owned
-      GROUP BY trace_id, owner_day
+        SUM(CASE WHEN t.status_code = 2 THEN 1 ELSE 0 END) AS error_count
+      FROM #{spans_table} t
+      JOIN written_intervals wk
+        ON wk.trace_id = t.trace_id
+        AND t.`timestamp` >= wk.eff_lo
+        AND t.`timestamp` < wk.eff_hi
+      WHERE #{on_dates("t.`timestamp`", bounds.dates, 2)}
+        AND t.`timestamp` >= #{literal(ctx.retention_floor)}
+      GROUP BY t.trace_id, wk.day
     )
     SELECT
-      a.trace_id, a.owner_day, a.ts, r.span_id, r.name, r.service_name,
-      COALESCE(r.service_namespace, ''), COALESCE(r.deployment_environment, ''), r.kind,
+      a.trace_id, a.owner_day, a.ts,
+      a.root_span.span_id, a.root_span.name, a.root_span.service_name,
+      COALESCE(a.root_span.service_namespace, ''),
+      COALESCE(a.root_span.deployment_environment, ''),
+      a.root_span.kind,
       a.start_ns, a.end_ns, CAST(a.end_ns - a.start_ns AS DOUBLE) / 1000000.0,
-      r.status_code, r.status_message, a.service_set, a.span_count,
+      a.root_span.status_code, a.root_span.status_message, a.service_set, a.span_count,
       COALESCE(a.error_count, 0),
       #{literal(ctx.now)},
       a.created_at
     FROM aggregated a
-    JOIN roots r ON r.trace_id = a.trace_id AND r.owner_day = a.owner_day
     """
   end
 
