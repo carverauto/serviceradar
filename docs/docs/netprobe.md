@@ -135,6 +135,12 @@ to a level above 2. On a Proxmox kernel at level 4 the kernel refuses
 Attaching the process attribution probes makes that call. The drop described above
 removes `CAP_SYS_ADMIN` from the running process.
 
+`CAP_DAC_READ_SEARCH` is in the bounding set for the same startup phase. Before the
+drop, netprobe reads `/proc/net/tcp`, `/proc/net/tcp6` and each process's
+`/proc/<pid>/fd` once, to inventory the TCP listeners that were already open when it
+started. Another user's `/proc/<pid>/fd` cannot be opened with `CAP_SYS_PTRACE`
+alone. The drop removes `CAP_DAC_READ_SEARCH` along with `CAP_SYS_ADMIN`.
+
 List host interfaces before enabling capture:
 
 ```bash

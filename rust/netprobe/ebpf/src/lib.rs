@@ -1262,7 +1262,7 @@ fn emit_event_with_cached_owner(
                 canonical_flow.source_endpoint,
             )
         }
-    } else if close_event {
+    } else if close_event && old_state != TCP_LISTEN_STATE {
         return;
     } else {
         empty_process_owner_record(

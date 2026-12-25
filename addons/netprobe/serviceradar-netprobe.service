@@ -76,8 +76,15 @@ RestartSec=5
 # holds it from the bounding set while it attaches the probes. The privilege drop then
 # reduces permitted and effective to CAP_SYS_PTRACE, so the serving process does not
 # hold it. Like CAP_SYS_PTRACE, it is deliberately not in AmbientCapabilities.
+#
+# CAP_DAC_READ_SEARCH is also for the root startup phase only. Before the drop netprobe
+# reads /proc/net/tcp{,6} and every process's /proc/<pid>/fd once to inventory the TCP
+# listeners that were open before it started. /proc/<pid>/fd of a process owned by
+# another user is mode 0500, and CAP_SYS_PTRACE does not grant opening it. The
+# privilege drop removes CAP_DAC_READ_SEARCH together with CAP_SYS_ADMIN; it is not in
+# AmbientCapabilities.
 AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN CAP_BPF CAP_PERFMON
-CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN CAP_BPF CAP_PERFMON CAP_SETUID CAP_SETGID CAP_SYS_PTRACE CAP_SYS_ADMIN
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN CAP_BPF CAP_PERFMON CAP_SETUID CAP_SETGID CAP_SYS_PTRACE CAP_SYS_ADMIN CAP_DAC_READ_SEARCH
 # File capabilities on the staged binary are only honored on exec when no_new_privs is
 # off; leaving it off also lets the updater's setcap grant take effect.
 NoNewPrivileges=false

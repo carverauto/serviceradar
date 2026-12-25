@@ -346,7 +346,8 @@ impl SocketInventory {
     /// service that owns them restarts. A listener an event has already reported is
     /// left alone: the event carries the better owner identity.
     fn seed_at(&mut self, listeners: Vec<ProcessSnapshotEntry>, now: Instant) {
-        for entry in listeners {
+        for mut entry in listeners {
+            entry.redacted_cmdline = cap_redacted_cmdline(entry.redacted_cmdline);
             let Some(key) = SocketInventoryKey::from_entry(&entry) else {
                 continue;
             };
@@ -1228,18 +1229,9 @@ impl ProcfsEnricher {
         process_info: &HashMap<u32, ProcessInfoRecord>,
         observed_at_unix_nano: i64,
     ) -> ProcessSnapshot {
-        // Other users' `/proc/<pid>/fd` is readable only with the capability the
-        // privileged thread kept, so the socket-to-process scan runs there. The
-        // per-process detail reads below must stay outside it: they call
-        // `run_privileged` themselves, which would wait on the thread it runs on.
-        let root = self.root.clone();
-        let (sockets, owners) = capabilities::run_privileged(move || {
-            let sockets = listening_sockets(&root);
-            let wanted_inodes = sockets.iter().map(|socket| socket.inode).collect();
-            let owners = socket_owners(&root, wanted_inodes);
-            (sockets, owners)
-        })
-        .unwrap_or_default();
+        let sockets = listening_tcp_sockets(&self.root);
+        let wanted_inodes = sockets.iter().map(|socket| socket.inode).collect();
+        let owners = socket_owners(&self.root, wanted_inodes);
         let mut entries = Vec::new();
 
         for socket in sockets {
@@ -1260,7 +1252,7 @@ impl ProcfsEnricher {
             entries.push(ProcessSnapshotEntry {
                 local_ip: socket.local_ip.to_string(),
                 local_port: u32::from(socket.local_port),
-                transport_protocol: socket.transport_protocol.clone(),
+                transport_protocol: "tcp".to_string(),
                 pid: process.pid,
                 tgid: process.tgid,
                 uid: process.uid,
@@ -1689,6 +1681,10 @@ impl AyaAttributionReader {
         self.socket_inventory.is_dirty()
     }
 
+    fn prune_inventory(&mut self, now: Instant) {
+        self.socket_inventory.prune(now);
+    }
+
     fn process_pending_metadata(&mut self) -> Vec<(ProcessDetailsCacheKey, ProcessDetails)> {
         let updated = self.metadata.process_pending();
         for (owner, details) in &updated {
@@ -1803,6 +1799,11 @@ impl FlowAttributionRuntime {
         metrics: Metrics,
         runtime_config: FlowAttributionRuntimeConfig,
     ) -> std::io::Result<Self> {
+        // The probes are already attached, so a listener opened from here on
+        // arrives as an event; this covers the ones opened before.
+        let seeded = reader.seed_existing_listeners();
+        log::info!("listener inventory seeded with {seeded} existing listener(s)");
+        metrics.set_attribution_cache_entries("socket_inventory", seeded);
         let stop = Arc::new(AtomicBool::new(false));
         let stop_worker = Arc::clone(&stop);
         let thread = thread::Builder::new()
@@ -1824,11 +1825,6 @@ impl FlowAttributionRuntime {
                     Instant::now() - PROCESS_SNAPSHOT_DIRTY_MIN_INTERVAL;
                 let mut last_resend = Instant::now();
                 let mut last_cache_prune = Instant::now();
-                // The probes are already attached, so a listener opened from here
-                // on arrives as an event; this covers the ones opened before.
-                let seeded = reader.seed_existing_listeners();
-                log::info!("listener inventory seeded with {seeded} existing listener(s)");
-                metrics.set_attribution_cache_entries("socket_inventory", seeded);
                 while !stop_worker.load(Ordering::Relaxed) {
                     drain_ring(
                         &mut reader,
@@ -1889,6 +1885,11 @@ impl FlowAttributionRuntime {
                             Instant::now(),
                         );
                         metrics.set_attribution_cache_entries("flow_attribution", cache.len());
+                        reader.prune_inventory(Instant::now());
+                        metrics.set_attribution_cache_entries(
+                            "socket_inventory",
+                            reader.inventory_len(),
+                        );
                         last_cache_prune = Instant::now();
                     }
                     if let Some(interval) = runtime_config.process_snapshot_interval {
@@ -3141,23 +3142,20 @@ struct ListeningSocket {
     inode: u64,
     local_ip: IpAddr,
     local_port: u16,
-    transport_protocol: String,
 }
 
-fn listening_sockets(proc_root: &Path) -> Vec<ListeningSocket> {
-    let mut sockets = Vec::new();
-    sockets.extend(read_proc_net_sockets(proc_root, "tcp", false, "tcp"));
-    sockets.extend(read_proc_net_sockets(proc_root, "tcp6", true, "tcp"));
-    sockets.extend(read_proc_net_sockets(proc_root, "udp", false, "udp"));
-    sockets.extend(read_proc_net_sockets(proc_root, "udp6", true, "udp"));
+/// TCP sockets in `LISTEN`. UDP has no listen or close event to keep an inventory
+/// row current after startup, so it is not read.
+fn listening_tcp_sockets(proc_root: &Path) -> Vec<ListeningSocket> {
+    let mut sockets = read_proc_net_tcp_listeners(proc_root, "tcp", false);
+    sockets.extend(read_proc_net_tcp_listeners(proc_root, "tcp6", true));
     sockets
 }
 
-fn read_proc_net_sockets(
+fn read_proc_net_tcp_listeners(
     proc_root: &Path,
     file_name: &str,
     ipv6: bool,
-    protocol: &str,
 ) -> Vec<ListeningSocket> {
     let Ok(contents) = fs::read_to_string(proc_root.join("net").join(file_name)) else {
         return Vec::new();
@@ -3166,29 +3164,25 @@ fn read_proc_net_sockets(
     contents
         .lines()
         .skip(1)
-        .filter_map(|line| parse_proc_net_socket(line, ipv6, protocol))
+        .filter_map(|line| parse_proc_net_tcp_listener(line, ipv6))
         .collect()
 }
 
-fn parse_proc_net_socket(line: &str, ipv6: bool, protocol: &str) -> Option<ListeningSocket> {
+fn parse_proc_net_tcp_listener(line: &str, ipv6: bool) -> Option<ListeningSocket> {
     let fields = line.split_whitespace().collect::<Vec<_>>();
     let local_address = *fields.get(1)?;
     let state = *fields.get(3)?;
-    if protocol == "tcp" && state != "0A" {
+    if state != "0A" {
         return None;
     }
 
     let inode = fields.get(9)?.parse().ok()?;
     let (local_ip, local_port) = parse_proc_net_endpoint(local_address, ipv6)?;
-    if protocol == "udp" && local_port == 0 {
-        return None;
-    }
 
     Some(ListeningSocket {
         inode,
         local_ip,
         local_port,
-        transport_protocol: protocol.to_string(),
     })
 }
 
@@ -4609,10 +4603,9 @@ mod tests {
 
     #[test]
     fn parses_proc_net_tcp_listener() {
-        let socket = super::parse_proc_net_socket(
+        let socket = super::parse_proc_net_tcp_listener(
             "0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000 0 0 4242 1 0000000000000000 100 0 0 10 0",
             false,
-            "tcp",
         )
         .unwrap();
 

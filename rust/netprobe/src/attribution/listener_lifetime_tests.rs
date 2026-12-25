@@ -170,3 +170,29 @@ fn listeners_open_before_startup_are_seeded_and_then_follow_events() {
         ]
     );
 }
+
+/// A seeded row is published under the same single-string, 256-byte command-line
+/// contract as a row an event created (`ProcessSnapshotEntry.redacted_cmdline`).
+#[test]
+fn a_seeded_listener_publishes_the_capped_command_line() {
+    let proc_root = tempfile::tempdir().unwrap();
+    write_stat(proc_root.path(), 700, 5_000);
+    let mut inventory = SocketInventory::with_proc_root(proc_root.path());
+    let start = Instant::now();
+    let argv0 = format!("/opt/{}/server", "a".repeat(300));
+
+    inventory.seed_at(
+        vec![ProcessSnapshotEntry {
+            redacted_cmdline: vec![argv0.clone(), "[redacted 2 arg(s)]".to_string()],
+            ..existing_listener(WEB_PORT, 700, "server")
+        }],
+        start,
+    );
+
+    let entries = inventory
+        .snapshot_if_dirty_at(1, start)
+        .expect("seeding publishes a snapshot")
+        .entries;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].redacted_cmdline, vec![argv0[..256].to_string()]);
+}
