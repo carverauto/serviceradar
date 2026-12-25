@@ -18,7 +18,7 @@ common --android_platforms=@@//platforms:android_arm64,@@//platforms:android_arm
 
 test --test_output=errors
 
-# Linux executors. Apple targets build on macOS runners and do not use this config.
+# Linux executors. Apple targets build on a macOS host and do not use this config.
 build:remote --bes_backend=grpcs://carverauto.buildbuddy.io
 build:remote --bes_results_url=https://carverauto.buildbuddy.io/invocation/
 build:remote --remote_cache=grpcs://cache-proxy.carverauto.dev:443

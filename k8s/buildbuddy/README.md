@@ -387,7 +387,7 @@ Why a pool of its own: LargeIngestionGate (each staging push plus nightly, ~16 r
 BazelCI (PRs, ~49 runs/day, ~22 min) shared pool `workflows` and kept evicting each other's
 warm runner, so ~45% of runs started cold (cold `bazel build //...` up to 36 min against 1-5
 min warm; one PR run hit BuildBuddy's 1h remote-run cap). `buildbuddy.yaml` sends
-LargeIngestionGate to `pool: "workflows-lig"` and the four pull-request BazelCI actions to
+LargeIngestionGate to `pool: "workflows-lig"` and the three pull-request BazelCI actions to
 `pool: "workflows-pr"` (Helm release `buildbuddy-workflows-pr`, `values-workflows-pr.yaml`);
 every other action stays on `workflows`. Deploy
 the executor BEFORE merging a pool change, or the next staging push fails with
