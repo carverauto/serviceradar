@@ -13,7 +13,10 @@ defmodule ServiceRadar.Camera.RelaySessionManager do
   epoch has an unexpired consumer.
 
   Opening a relay of a retired camera source is refused with
-  `{:error, :camera_retired}`.
+  `{:error, :camera_retired}`. Opening a relay of a source whose
+  `availability_status` is `"offline"`, `"unavailable"`, or `"disabled"` is
+  refused with `{:error, {:camera_unavailable, status}}` before reserving a
+  relay or dispatching an agent command.
   """
 
   alias ServiceRadar.Actors.SystemActor
@@ -28,6 +31,8 @@ defmodule ServiceRadar.Camera.RelaySessionManager do
   alias ServiceRadar.Edge.AgentCommand
   alias ServiceRadar.Edge.AgentCommandBus
 
+  @unavailable_statuses ["offline", "unavailable", "disabled"]
+
   def request_open(camera_source_id, stream_profile_id, opts \\ []) do
     requester = resolve_requester(opts)
     read_opts = Keyword.put(read_ash_opts(opts, requester), :not_found_error?, false)
@@ -36,6 +41,7 @@ defmodule ServiceRadar.Camera.RelaySessionManager do
     with :ok <- authorize_requester(requester),
          {:ok, %Source{} = source} <- Source.get_by_id(camera_source_id, read_opts),
          :ok <- refuse_retired(source),
+         :ok <- refuse_unavailable(source),
          {:ok, %StreamProfile{}} <-
            StreamProfile.get_for_relay(stream_profile_id, camera_source_id, read_opts),
          :ok <- validate_source_assignment(source),
@@ -472,6 +478,20 @@ defmodule ServiceRadar.Camera.RelaySessionManager do
   # never streamed; its recordings stay reachable through the recording paths.
   defp refuse_retired(%Source{retired_at: nil}), do: :ok
   defp refuse_retired(%Source{}), do: {:error, :camera_retired}
+
+  # A camera explicitly marked offline, unavailable, or disabled cannot be
+  # streamed; fail fast before reserving a relay or dispatching an agent
+  # command that would wait for an RTSP timeout. Unknown, nil, and degraded
+  # sources remain openable.
+  defp refuse_unavailable(%Source{availability_status: status}) when is_binary(status) do
+    normalized = status |> String.trim() |> String.downcase()
+
+    if normalized in @unavailable_statuses,
+      do: {:error, {:camera_unavailable, normalized}},
+      else: :ok
+  end
+
+  defp refuse_unavailable(%Source{}), do: :ok
 
   # The stored gateway is only a hint; resolve_current_source_gateway/3 asks the
   # agent's live control session for the authoritative gateway node.

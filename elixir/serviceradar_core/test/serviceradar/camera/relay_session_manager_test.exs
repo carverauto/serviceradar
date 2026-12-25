@@ -585,6 +585,45 @@ defmodule ServiceRadar.Camera.RelaySessionManagerTest do
     assert Fixtures.sessions(ctx) == []
   end
 
+  test "refuses offline, unavailable, and disabled cameras before reserving or dispatching",
+       ctx do
+    for {raw, expected} <- [
+          {"offline", "offline"},
+          {" OFFLINE ", "offline"},
+          {"unavailable", "unavailable"},
+          {"disabled", "disabled"}
+        ] do
+      {:ok, _} = Source.update_source(ctx.source, %{availability_status: raw}, ctx.opts)
+
+      assert {:error, {:camera_unavailable, ^expected}} =
+               Fixtures.open(ctx,
+                 control_gateway_resolver: fn _, _ ->
+                   flunk("unavailable camera resolved a gateway")
+                 end,
+                 dispatch_open: fn _, _, _, _ ->
+                   flunk("unavailable camera dispatched camera.open_relay")
+                 end
+               )
+
+      assert Fixtures.sessions(ctx) == []
+    end
+  end
+
+  test "allows nil, unknown, available, online, and degraded cameras to open", ctx do
+    for status <- [nil, "unknown", "available", "online", "degraded"] do
+      {:ok, _} = Source.update_source(ctx.source, %{availability_status: status}, ctx.opts)
+
+      assert {:ok, session} = Fixtures.open(ctx)
+
+      assert {:ok, _} =
+               RelaySessionManager.request_close(session.id,
+                 actor: ctx.actor,
+                 force: true,
+                 dispatch_close: fn _, _, opts, _ -> {:ok, opts[:command_id]} end
+               )
+    end
+  end
+
   test "failed open dispatch retires its reservation and allows a new attempt", ctx do
     assert {:error, :delivery_failed} =
              Fixtures.open(ctx,

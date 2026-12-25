@@ -13,11 +13,14 @@ defmodule ServiceRadarWebNGWeb.CameraMultiviewTest do
                "Assigned agent agent-sr-test-pve04 is offline"
     end
 
-    test "formats forbidden and retired camera refusals" do
+    test "formats forbidden, retired, and unavailable camera refusals" do
       assert CameraMultiview.format_error(:forbidden) == "Not authorized for camera relay access"
 
       assert CameraMultiview.format_error(:camera_retired) ==
                "This camera was removed, so it has no live view. Its retained recordings stay available."
+
+      assert CameraMultiview.format_error({:camera_unavailable, "offline"}) ==
+               "This camera is offline, so it has no live view."
     end
   end
 

@@ -114,7 +114,15 @@ defmodule ServiceRadarWebNGWeb.CameraRelayRetryTest do
       ended = put_ended_session("relay lease expired")
       put_open_result({:error, :camera_retired})
 
-      assert %{session: nil, error: "This camera was removed" <> _} =
+      assert %{session: nil, relay_retry: nil, error: "This camera was removed" <> _} =
+               CameraMultiview.refresh_tile_session(nil, tile(ended))
+    end
+
+    test "stops without retrying when the camera is unavailable" do
+      ended = put_ended_session("relay lease expired")
+      put_open_result({:error, {:camera_unavailable, "offline"}})
+
+      assert %{session: nil, relay_retry: nil, error: "This camera is offline" <> _} =
                CameraMultiview.refresh_tile_session(nil, tile(ended))
     end
 

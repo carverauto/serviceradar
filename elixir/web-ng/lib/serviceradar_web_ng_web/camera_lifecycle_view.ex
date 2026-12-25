@@ -48,6 +48,16 @@ defmodule ServiceRadarWebNGWeb.CameraLifecycleView do
   @spec relay_refused_message() :: String.t()
   def relay_refused_message, do: @relay_refused
 
+  @doc "The message shown when relay open is refused for an offline, unavailable, or disabled camera."
+  @spec unavailable_message(String.t() | nil) :: String.t()
+  def unavailable_message(status) when is_binary(status) do
+    trimmed = String.trim(status)
+    label = if trimmed == "", do: "unavailable", else: String.downcase(trimmed)
+    "This camera is #{label}, so it has no live view."
+  end
+
+  def unavailable_message(_status), do: "This camera is unavailable, so it has no live view."
+
   @doc """
   A live tile for a retired camera: no session, the removed state, and the
   retire time and reason the page renders.
