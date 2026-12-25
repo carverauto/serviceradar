@@ -18,7 +18,7 @@ Each ServiceRadar collector SHALL use the shared crates it adopts for those func
 - **THEN** it can depend on that crate without the other two
 
 ### Requirement: Collectors publish binary batches without JSON re-encoding
-The log collector, the SNMP trap daemon and the BMP collector SHALL publish records in a binary format that EventWriter or their consumer stores directly, and SHALL NOT encode records as JSON for core to decode and re-encode. The flow collector keeps its existing protobuf output.
+The log collector, the SNMP trap daemon and the BMP collector SHALL publish records in a binary format that EventWriter or their consumer stores directly, and SHALL NOT encode records as JSON for core to decode and re-encode. The SNMP trap daemon switches in the one release that `add-snmp-trap-engine-and-mib-library` defines and publishes JSON on `logs.snmp` until then. The flow collector keeps its existing protobuf output.
 
 #### Scenario: Syslog and OTLP logs
 - **WHEN** the log collector receives syslog or OTLP logs
@@ -28,7 +28,7 @@ The log collector, the SNMP trap daemon and the BMP collector SHALL publish reco
 #### Scenario: SNMP traps
 - **WHEN** the trap daemon receives a trap
 - **THEN** it emits the stored field values itself, without the rules crate or any rule engine
-- **AND** it publishes them as binary batches through the publish crate, as a collector without a ruleset does under `collector-rule-distribution`
+- **AND** it publishes them as binary batches through the publish crate, on the trap subject that `snmp-trap-ingestion` defines
 - **AND** the stored record does not contain the SNMP community string
 
 #### Scenario: BGP monitoring updates

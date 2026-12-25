@@ -8,6 +8,7 @@ defmodule ServiceRadarCoreElx.ProductionRuntimeConfigTest do
 
   alias Oban.Plugins.Cron
   alias Oban.Plugins.Lifeline
+  alias Oban.Pruner
   alias ServiceRadar.Analytics.StarRocks
   alias ServiceRadar.Automation.Ansible.FileCallbackResponsePolicyProvider
   alias ServiceRadar.Edge.AgentCommandCleanupWorker
@@ -29,6 +30,7 @@ defmodule ServiceRadarCoreElx.ProductionRuntimeConfigTest do
   @prod_config Path.expand("../../config/prod.exs", __DIR__)
   @runtime_config Path.expand("../../config/runtime.exs", __DIR__)
   @core_base_config Path.expand("../../../serviceradar_core/config/config.exs", __DIR__)
+  @core_dev_config Path.expand("../../../serviceradar_core/config/dev.exs", __DIR__)
   @core_runtime_config Path.expand("../../../serviceradar_core/config/runtime.exs", __DIR__)
 
   @required_production_workers [
@@ -1341,6 +1343,27 @@ defmodule ServiceRadarCoreElx.ProductionRuntimeConfigTest do
         assert serviceradar_cfg[:nats_leaf_listener_enabled] == expected_leaf,
                "expected nats_leaf_listener_enabled=#{expected_leaf} in #{path} for #{inspect(leaf_env)}"
       end
+    end
+  end
+
+  test "core and core_elx Oban configs retain finished jobs for 7 days via Pruner" do
+    configs = [
+      {@runtime_config, :prod},
+      {@core_base_config, :prod},
+      {@core_base_config, :dev},
+      {@core_dev_config, :dev},
+      {@core_runtime_config, :prod}
+    ]
+
+    for {path, env} <- configs do
+      oban_opts = Config.Reader.read!(path, env: env)[:serviceradar_core][Oban]
+      conf = Oban.Config.new(oban_opts)
+
+      assert {Pruner, pruner_opts} = List.keyfind(conf.plugins, Pruner, 0),
+             "expected Oban.Pruner in #{path} (env: #{env})"
+
+      assert pruner_opts[:max_age] == 604_800,
+             "expected Oban.Pruner max_age == 604_800 in #{path} (env: #{env}), got: #{inspect(pruner_opts)}"
     end
   end
 end

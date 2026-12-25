@@ -168,14 +168,11 @@ Each step ships on its own and is measured before and after.
 4. OTLP logs: rules applied in the collector, including for protobuf. This
    settles task 3.1a of `accelerate-log-ingestion`. One release later, core
    drops Zen for `logs.otel`.
-5. Trap daemon: final fields emitted natively, binary batches through the
-   publish crate, no rules. The rule editor stops offering the trap subject in
-   that release. One release later, core drops Zen for `logs.snmp` and the
-   seeded trap rules, including `snmp_severity`, are removed in the same
-   release.
+5. Trap daemon: defined by `add-snmp-trap-engine-and-mib-library`. It publishes
+   finished records through the publish crate and runs no rules.
 6. BMP collector: binary batches through the publish crate in place of JSON.
-7. Receive crate, adopted first by syslog, then the trap daemon and the flow
-   collector. The flow collector adopts only this crate; it already publishes
+7. Receive crate. The trap daemon builds and uses its UDP part first; syslog and
+   the flow collector follow. The flow collector adopts only this crate; it already publishes
    protobuf.
 
 Which crates each collector adopts:
@@ -190,22 +187,10 @@ Which crates each collector adopts:
 
 ### 8. Traps need no rules
 
-The seeded trap rule (`snmp_severity`) sets severity, derived `source_ip`,
-`source` and `service_name` set to `snmp`, the rule's `body` text, and
-`attributes.snmp` source, version, community, varbinds, trap OID and detail.
-That is field mapping. The daemon produces all of those fields when it builds
-the record, except `attributes.snmp.community`, which is a credential and is no
-longer stored. The exact expressions are those in
-`elixir/serviceradar_core/priv/zen/rules/snmp_severity.json`; task 6.2's
-comparison with today's stored row is the authority on what the daemon emits.
-
-The trap daemon therefore does not use the rules crate. It does adopt the
-receive crate, with the io_uring and AF_XDP backends available to it as for any
-collector, and publishes binary batches through the publish crate as a
-collector without a ruleset does (decision 4). Both are definite steps, not
-gated on trap volume: a trap storm is the case where receive and encode cost
-matter, so the move is measured by CPU and by traps lost during a synthetic
-trap storm, before and after.
+The seeded trap rule (`snmp_severity`) is field mapping, so the trap daemon does
+not use the rules crate. It builds the finished record itself and uses the receive
+and publish crates. `add-snmp-trap-engine-and-mib-library` defines that record, its
+subject and stream, and the removal of Zen from `logs.snmp`.
 
 ## Risks / Trade-offs
 

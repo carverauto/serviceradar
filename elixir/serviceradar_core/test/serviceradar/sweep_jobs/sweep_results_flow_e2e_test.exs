@@ -1913,6 +1913,49 @@ defmodule ServiceRadar.SweepJobs.SweepResultsFlowE2ETest do
     assert revival_audit_rows(device.uid) == []
   end
 
+  # Another discovery source lets a sweep bring an operator-deleted device back, but only when
+  # its address answers. A sweep that keeps covering the address of a device that is gone must
+  # not undo the deletion.
+  test "a sweep that finds an operator-deleted non-sweep device down leaves it deleted", %{
+    actor: actor,
+    agent_id: agent_id
+  } do
+    unique_id = Ash.UUID.generate()
+    ip = unique_ip("operator-deleted-down-#{unique_id}")
+    group = seed_sweep_group!(actor, "Sweep Operator Deleted Down #{unique_id}", ip)
+
+    assert {:ok, device} =
+             Device
+             |> Ash.Changeset.for_create(
+               :create,
+               %{
+                 uid: "device-operator-deleted-down-#{unique_id}",
+                 ip: ip,
+                 hostname: "operator-deleted-down-#{unique_id}",
+                 discovery_sources: ["camera_plugin", "sweep"],
+                 is_available: true
+               },
+               actor: actor
+             )
+             |> Ash.create()
+
+    assert {:ok, _deleted} =
+             device
+             |> Ash.Changeset.for_update(
+               :soft_delete,
+               %{deleted_reason: "ui_delete", deleted_by: "sweep_results_flow_e2e"},
+               actor: actor
+             )
+             |> Ash.update()
+
+    before_sweep = row_state(actor, device.uid)
+
+    assert {:ok, stats} = ingest_report(actor, group.id, agent_id, unavailable_result(ip))
+    assert stats.devices_created == 0
+    assert row_state(actor, device.uid) == before_sweep
+    assert revival_audit_rows(device.uid) == []
+  end
+
   # A marked record (`source_retired_at`) stays live until the grace pass deletes it, and a
   # sweep may keep finding it there. That is evidence: it neither clears the mark nor counts
   # as an identity-bearing observation.

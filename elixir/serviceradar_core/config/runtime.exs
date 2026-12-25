@@ -1847,7 +1847,7 @@ if config_env() == :prod do
       ansible_retention: String.to_integer(System.get_env("OBAN_QUEUE_ANSIBLE_RETENTION") || "1")
     ],
     plugins: [
-      Oban.Plugins.Pruner,
+      {Oban.Plugins.Pruner, max_age: 60 * 60 * 24 * 7},
       {Oban.Plugins.Lifeline, rescue_after: oban_lifeline_rescue_after_ms},
       {Oban.Plugins.Cron, crontab: ServiceRadar.Jobs.CoreCrontab.cron_entries()}
     ],

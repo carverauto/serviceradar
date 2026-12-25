@@ -37,14 +37,9 @@
 
 ## 6. SNMP traps
 
-- [ ] 6.1 The trap daemon emits itself every field the seeded `snmp_severity` rule sets today: severity, derived `source_ip`, `source` and `service_name` set to `snmp`, the rule's `body` text (with its fallbacks), and `attributes.snmp.source`, `.version`, `.varbinds`, `.trap_oid` and `.detail`. It does not store `attributes.snmp.community`.
-- [ ] 6.2 Shared test cases hold the daemon's output to the row stored today, apart from the community string.
-- [ ] 6.3 The trap daemon publishes binary batches through the publish crate, as a collector without a ruleset does (3.1). It does not use the rules crate.
-- [ ] 6.3a Grant the trap daemon's NATS user publish on `logs.normalized.snmp` in the chart, Compose and the edge permission generators, before 6.3 ships. Keep `logs.snmp` allowed until 6.5, so the previous trap daemon still publishes during the one-release window.
-- [ ] 6.4 In the release that ships 6.3, the rule editor stops offering the trap subject. Upgrade note for installs with a custom trap rule.
-- [ ] 6.5 One release after 6.3 ships, EventWriter stops evaluating Zen for `logs.snmp`. In the same release, remove the seeded trap rules (including `snmp_severity`) and stop seeding a passthrough rule and template for the trap subject; until then they stay, so the previous trap daemon's JSON is still stored as today.
-- [ ] 6.6 Once 8.1 lands, the trap daemon adopts the receive crate, with the io_uring and AF_XDP backends available to it.
-- [ ] 6.7 Record CPU and the number of traps lost during a synthetic trap storm, before and after 6.3 and 6.6.
+The trap daemon's record, subject, stream, grants, receive path, rule editor change
+and Zen removal are defined by `add-snmp-trap-engine-and-mib-library`. That change
+uses the receive and publish crates described here. No task remains in this section.
 
 ## 7. BMP collector
 
@@ -53,12 +48,12 @@
 
 ## 8. Receive crate
 
-- [ ] 8.1 Build the receive crate from the backends `add-zero-copy-log-receivers` specifies. Syslog adopts the portable backend first.
+- [ ] 8.1 Complete the receive crate from the backends `add-zero-copy-log-receivers` specifies. Its UDP part is built with the trap daemon as first user (task 6.2 of `add-snmp-trap-engine-and-mib-library`, socket backend only). Syslog adopts the portable backend next.
 - [ ] 8.2 The flow collector adopts the receive crate. It keeps its protobuf output and does not adopt the rules or publish crates.
 - [ ] 8.3 Accelerated backends stay off by default; each is measured where it is enabled.
 
 ## 9. Verification
 
 - [ ] 9.1 `openspec validate refactor-collectors-onto-shared-ingest-pipeline --strict` passes.
-- [ ] 9.2 After 3.3, 5.2 and 6.5, the only subjects EventWriter evaluates Zen for are `logs.internal.*`.
+- [ ] 9.2 After 3.3, 5.2 and task 10.1 of `add-snmp-trap-engine-and-mib-library`, the only subjects EventWriter evaluates Zen for are `logs.internal.*`.
 - [ ] 9.3 Docs: collector configuration, edge onboarding and the rule editor pages describe the NATS rules bucket and the pass-through behaviour.

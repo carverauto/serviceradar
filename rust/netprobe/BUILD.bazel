@@ -115,7 +115,7 @@ NETPROBE_RUSTC_FLAGS = select({
     "//conditions:default": [],
 })
 
-NETPROBE_VERSION = "0.2.83"
+NETPROBE_VERSION = "0.2.84"
 
 cargo_build_script(
     name = "build_script",
@@ -251,6 +251,33 @@ rust_test(
         "NETPROBE_TEST_EBPF_OBJECT": "$(rootpath //rust/netprobe/ebpf:netprobe_ebpf_object)",
     },
     target_compatible_with = ["@platforms//os:linux"],
+)
+
+# Acceptance gate for eBPF PID-map sizing (config defaults, clamping, CapturePlan
+# propagation, NetprobeMapMaxEntries, compiled ELF map symbols/ceilings, and
+# netprobe binary CLI/env flag acceptance).
+rust_test(
+    name = "ebpf_map_sizing_test",
+    srcs = ["tests/ebpf_map_sizing.rs"],
+    args = [
+        "--include-ignored",
+        "--nocapture",
+    ],
+    crate_features = NETPROBE_FEATURES,
+    data = [
+        ":netprobe",
+        "//rust/netprobe/ebpf:netprobe_ebpf_object",
+    ],
+    env = {
+        "NETPROBE_BINARY": "$(rootpath :netprobe)",
+        "NETPROBE_TEST_EBPF_OBJECT": "$(rootpath //rust/netprobe/ebpf:netprobe_ebpf_object)",
+    },
+    proc_macro_deps = NETPROBE_PROC_MACROS,
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = NETPROBE_DEPS + [
+        ":netprobe_lib",
+        "@crates//:tempfile",
+    ],
 )
 
 # S2 acceptance: a capture driven over the real IPC socket, against a real ring.

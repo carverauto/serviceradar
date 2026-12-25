@@ -18,6 +18,7 @@ defmodule ServiceRadarWebNG.JobCatalogTest do
 
   alias ServiceRadar.Integrations.ArmisNorthboundRunWorker
   alias ServiceRadar.Inventory.DeviceHostnameRdnsSettings.Scheduler
+  alias ServiceRadar.Jobs.RefreshTraceSummariesWorker
   alias ServiceRadar.Jobs.SettingsBackupDestination.ExportScheduler
   alias ServiceRadar.ObjectStore.RetentionWorker, as: ObjectStoreRetentionWorker
   alias ServiceRadarWebNG.Jobs.JobCatalog
@@ -210,5 +211,71 @@ defmodule ServiceRadarWebNG.JobCatalogTest do
     assert {:module, ServiceRadarWebNG.Jobs} = Code.ensure_loaded(ServiceRadarWebNG.Jobs)
     assert ServiceRadarWebNG.Jobs.__info__(:functions) == []
     assert {:error, :nofile} = Code.ensure_loaded(ServiceRadarWebNG.Jobs.Schedule)
+  end
+
+  describe "cron_jobs/0" do
+    setup do
+      original_oban = Application.fetch_env(:serviceradar_core, Oban)
+
+      on_exit(fn ->
+        case original_oban do
+          {:ok, value} -> Application.put_env(:serviceradar_core, Oban, value)
+          :error -> Application.delete_env(:serviceradar_core, Oban)
+        end
+      end)
+
+      :ok
+    end
+
+    test "resolves normalized Oban.Cron plugin tuples" do
+      config =
+        Oban.Config.new(
+          repo: ServiceRadar.Repo,
+          plugins: [
+            {Oban.Plugins.Cron,
+             crontab: [
+               {"*/2 * * * *", RefreshTraceSummariesWorker, queue: :maintenance}
+             ]}
+          ]
+        )
+
+      assert [{Oban.Cron, _}] = config.plugins
+
+      Application.put_env(:serviceradar_core, Oban,
+        repo: ServiceRadar.Repo,
+        plugins: config.plugins
+      )
+
+      assert {:ok, job} =
+               JobCatalog.get_job("cron:ServiceRadar.Jobs.RefreshTraceSummariesWorker")
+
+      assert job.source == :cron_plugin
+      assert job.worker == RefreshTraceSummariesWorker
+      assert job.queue == :maintenance
+      assert job.cron == "*/2 * * * *"
+    end
+
+    test "falls back to CoreCrontab when local Oban has a plugin list without Cron" do
+      Application.put_env(:serviceradar_core, Oban,
+        repo: ServiceRadar.Repo,
+        plugins: [{Oban.Plugins.Pruner, max_age: 604_800}]
+      )
+
+      assert {:ok, job} =
+               JobCatalog.get_job("cron:ServiceRadar.Jobs.RefreshTraceSummariesWorker")
+
+      assert job.source == :cron_plugin
+      assert job.worker == RefreshTraceSummariesWorker
+      assert job.queue == :maintenance
+      assert is_binary(job.cron)
+    end
+
+    test "returns empty list when Oban plugins are false or Oban is disabled" do
+      Application.put_env(:serviceradar_core, Oban, repo: ServiceRadar.Repo, plugins: false)
+      assert JobCatalog.cron_jobs() == []
+
+      Application.put_env(:serviceradar_core, Oban, false)
+      assert JobCatalog.cron_jobs() == []
+    end
   end
 end

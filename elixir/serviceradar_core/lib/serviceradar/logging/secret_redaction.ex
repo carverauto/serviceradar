@@ -51,6 +51,19 @@ defmodule ServiceRadar.Logging.SecretRedaction do
   @sensitive_key_set MapSet.new(@sensitive_keys)
   @sensitive_key_suffixes Enum.map(@sensitive_keys, &("_" <> &1))
 
+  # The shortest names every redacted key contains: `sensitive_keys/0` and `key`, without those
+  # that contain another. Most text and most keys hold none of them, and finding that out costs
+  # far less than the patterns, which run on every string of every stored log.
+  @key_fragments Enum.reject(["key" | @sensitive_keys], fn name ->
+                   Enum.any?(
+                     ["key" | @sensitive_keys],
+                     &(&1 != name and String.contains?(name, &1))
+                   )
+                 end)
+
+  # Every pattern needs one of these between a key and its value, or in front of the pair.
+  @text_separators ["=", ":", "{"]
+
   # Terms larger than this are not walked. The OTLP exporter renders any value
   # this large as `<truncated>` (see `otel_exporter_logs_otlp.erl`,
   # MAX_TERM_WORDS), so nothing in it can be exported, and walking a
@@ -157,12 +170,16 @@ defmodule ServiceRadar.Logging.SecretRedaction do
   """
   @spec redact_text(String.t()) :: String.t()
   def redact_text(text) when is_binary(text) do
-    %{assignment: assignment, pair: pair, raw_key: raw_key} = patterns()
+    %{assignment: assignment, pair: pair, raw_key: raw_key} = patterns = patterns()
 
-    text
-    |> replace_values(assignment)
-    |> replace_values(pair)
-    |> replace_values(raw_key)
+    if may_hold_secret?(text, patterns) do
+      text
+      |> replace_values(assignment)
+      |> replace_values(pair)
+      |> replace_values(raw_key)
+    else
+      text
+    end
   end
 
   def redact_text(text), do: text
@@ -259,6 +276,16 @@ defmodule ServiceRadar.Logging.SecretRedaction do
 
   defp raw_key_material?(_key, _value), do: false
 
+  # Whether any pattern can match. They ignore the case of ASCII letters only, as this does.
+  defp may_hold_secret?(text, patterns) do
+    :binary.match(text, patterns.text_separator) != :nomatch and
+      text |> String.downcase(:ascii) |> holds_key_fragment?(patterns)
+  end
+
+  defp holds_key_fragment?(text, patterns),
+    do: :binary.match(text, patterns.key_fragment) != :nomatch
+
+  # The folded name of a key that may be sensitive, or `nil` for one that cannot be.
   defp normalize_key(key) when is_atom(key), do: key |> Atom.to_string() |> fold_key()
   defp normalize_key(key) when is_binary(key), do: fold_key(key)
 
@@ -271,7 +298,10 @@ defmodule ServiceRadar.Logging.SecretRedaction do
 
   defp normalize_key(_key), do: nil
 
-  defp fold_key(key), do: key |> String.downcase() |> String.replace(~r/[^a-z0-9_]+/, "_")
+  defp fold_key(key) do
+    key = String.downcase(key)
+    if holds_key_fragment?(key, patterns()), do: String.replace(key, ~r/[^a-z0-9_]+/, "_")
+  end
 
   defp chardata_to_binary(chardata) do
     case :unicode.characters_to_binary(chardata) do
@@ -298,7 +328,7 @@ defmodule ServiceRadar.Logging.SecretRedaction do
   defp replacement(~s(") <> _rest), do: ~s("#{@redacted}")
   defp replacement(_value), do: @redacted
 
-  # The patterns are built from the key list, so they are compiled once and
+  # The patterns are built from the key lists, so they are compiled once and
   # cached rather than recompiled for every log line.
   defp patterns do
     case :persistent_term.get({__MODULE__, :patterns}, nil) do
@@ -355,6 +385,8 @@ defmodule ServiceRadar.Logging.SecretRedaction do
     word_start = ~S/(?<![A-Za-z0-9_])/
 
     %{
+      text_separator: :binary.compile_pattern(@text_separators),
+      key_fragment: :binary.compile_pattern(@key_fragments),
       # password: "x" / password => <<"x">> / "password":"x" / password=x
       assignment:
         Regex.compile!("(" <> word_start <> quoted_name <> separator <> ")(" <> value <> ")", "i"),

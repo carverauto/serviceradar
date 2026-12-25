@@ -387,9 +387,9 @@ Expire(u) ==
 \* (include_deleted: true) prefers the live holder of p and otherwise falls back to a tombstone.
 \* The code takes the most recently deleted one (Device.address_holder_order/0); the model leaves
 \* the choice nondeterministic, which only adds behaviors. A purged record holds an address only when an
-\* operator deleted it, and the lookup finds it by that. restore_deleted_devices/3 then restores
+\* operator deleted it, and the lookup finds it by that. restore_deleted_devices/2 then restores
 \* the match through :restore (which bumps) when the code allows it:
-\*  - a merged-away tombstone never: eligible_restore_uids/2 skips it and records the skip;
+\*  - a merged-away tombstone never: eligible_restore_uids/1 skips it and records the skip;
 \*  - a source_retired, seed_released or operator tombstone never (D5, Device.retained_reasons/0);
 \*  - an expired tombstone always, whatever its sources (D12);
 \*  - any other tombstone only when restore_eligible?/1 finds a discovery source other than
@@ -398,9 +398,9 @@ Expire(u) ==
 \* (deleted_at IS NULL): a live match takes it (SweepRefresh), and an unrestored tombstone is left
 \* exactly as it was (SweepSkip). Availability and last_seen_time are not state here, so neither
 \* step changes a modeled variable, and the appended "sweep" discovery source changes no record's
-\* sweep-only flag. A sweep that finds the address down is not modeled: it restores only a
-\* tombstone an answering sweep restores too, never an expired one, and its hysteresis write
-\* lands on a live record only, so it reaches no state an answering sweep does not.
+\* sweep-only flag. A sweep that finds the address down is not modeled: it never restores a
+\* tombstone, and its hysteresis write lands on a live record only, so it changes no modeled
+\* variable.
 \* (The former event_writer/processors/sweep.ex carried a copy of this path but was
 \* unregistered and has been removed, so it never ran; the live sweep path is
 \* sweep_jobs/sweep_results_ingestor.ex.)

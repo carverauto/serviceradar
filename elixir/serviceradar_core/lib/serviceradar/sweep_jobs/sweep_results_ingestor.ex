@@ -1975,8 +1975,10 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
       unavailable_uids = Enum.filter(unavailable_uids, &MapSet.member?(changed_uid_set, &1))
 
       # Before the status updates, which write only live records: a restored device takes the
-      # sighting, and an unrestored tombstone is left exactly as it was.
-      restore_deleted_devices(changed_uids, MapSet.new(available_uids), actor)
+      # sighting, and an unrestored tombstone is left exactly as it was. Only an answer
+      # restores a deleted device: a sweep that finds the address down is no evidence that
+      # the device is back, so it stays deleted.
+      restore_deleted_devices(available_uids, actor)
 
       recovered_rows =
         update_device_statuses_available(
@@ -2291,11 +2293,13 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
 
   defp valid_uuid_or_nil(_value), do: nil
 
-  defp restore_deleted_devices(device_uids, answered, actor) do
+  defp restore_deleted_devices([], _actor), do: :ok
+
+  defp restore_deleted_devices(device_uids, actor) do
     case load_deleted_devices(device_uids, actor) do
       {:ok, devices} ->
         devices
-        |> eligible_restore_uids(answered)
+        |> eligible_restore_uids()
         |> restore_eligible_devices(actor)
 
       {:error, reason} ->
@@ -2318,25 +2322,23 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
     exception -> {:error, exception}
   end
 
-  defp eligible_restore_uids(devices, answered) do
+  defp eligible_restore_uids(devices) do
     {merged, others} = Enum.split_with(devices, &merged_away?/1)
     {retained, others} = Enum.split_with(others, &Device.retained_tombstone?/1)
     record_restore_skips(merged, "merged-away", @merged_restore_skipped_event)
     record_restore_skips(retained, "retained", @retained_restore_skipped_event)
 
     others
-    |> Enum.filter(&sweep_restorable?(&1, answered))
+    |> Enum.filter(&sweep_restorable?/1)
     |> Enum.map(& &1.uid)
   end
 
-  # An expired device (EphemeralDeviceExpiry) returns once its address answers, whatever its
-  # discovery sources (add-source-id-succession D12): expiry judged it gone, and the answer
-  # disproves that. A sweep that finds it down disproves nothing, so it stays deleted. Every
-  # other tombstone keeps restore_eligible?/1's rule.
-  defp sweep_restorable?(%{deleted_reason: "stale_ephemeral", uid: uid}, answered),
-    do: MapSet.member?(answered, uid)
-
-  defp sweep_restorable?(device, _answered), do: restore_eligible?(device)
+  # An answering sweep restores an expired device (EphemeralDeviceExpiry) whatever its
+  # discovery sources (add-source-id-succession D12), because expiry judged it gone and the
+  # answer disproves that. Every other tombstone has to meet restore_eligible?/1's rule.
+  defp sweep_restorable?(device) do
+    device.deleted_reason == "stale_ephemeral" or restore_eligible?(device)
+  end
 
   # A device merged into another is never restored by a sweep (#4617). The address lookup
   # falls back to a tombstone when no live device holds the address, so a sweep that

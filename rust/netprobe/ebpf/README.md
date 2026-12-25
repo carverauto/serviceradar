@@ -37,7 +37,16 @@ Pinned map capacity bounds are explicit in the eBPF object:
 - `flow_table`: 65,536 LRU entries per interface slot, with 16 interface slots
   in the object default. The Phase 3 loader should override `max_entries` before
   load to `65,536 * allowlisted_interface_count` once the allowlist is known.
-- `flow_to_pid`: 1,048,576 LRU entries.
+- `flow_to_pid`: 1,048,576 LRU entry object ceiling; overridden by the userspace
+  loader (`ebpf_loader.rs`) to 65,536 entries by default (configurable via
+  `flow_to_pid_max_entries`, `--flow-to-pid-max-entries`, or
+  `SERVICERADAR_NETPROBE_FLOW_TO_PID_MAX_ENTRIES`; `0` selects the default,
+  values above 1,048,576 are clamped).
+- `socket_to_pid`: 1,048,576 LRU entry object ceiling; overridden by the
+  userspace loader (`ebpf_loader.rs`) to 65,536 entries by default
+  (configurable via `socket_to_pid_max_entries`, `--socket-to-pid-max-entries`,
+  or `SERVICERADAR_NETPROBE_SOCKET_TO_PID_MAX_ENTRIES`; `0` selects the default,
+  values above 1,048,576 are clamped).
 - `process_info`: 8,192 hash entries.
 - `interface_allowlist`: 1,024 hash entries.
 

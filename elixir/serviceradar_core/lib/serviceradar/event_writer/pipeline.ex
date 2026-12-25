@@ -530,6 +530,8 @@ defmodule ServiceRadar.EventWriter.Pipeline do
     level
   end
 
+  defp batch_failure_level(%TransientMessageError{reason: :exposure_delivery_busy}), do: :debug
+
   defp batch_failure_level(%struct{})
        when struct in [EdgeRecordTransientError, TransientMessageError], do: :transient
 
@@ -549,6 +551,9 @@ defmodule ServiceRadar.EventWriter.Pipeline do
 
   defp quiet_batch_failure_text(%EdgeRecordDeferredError{}),
     do: "Recovery receipt committed; awaiting remaining work"
+
+  defp quiet_batch_failure_text(%TransientMessageError{reason: :exposure_delivery_busy}),
+    do: "Exposure delivery bucket busy on peer replica; redelivering colliding records"
 
   @impl true
   def handle_failed(messages, _context) do

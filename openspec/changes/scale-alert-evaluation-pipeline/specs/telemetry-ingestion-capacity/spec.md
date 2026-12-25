@@ -15,6 +15,7 @@ ServiceRadar SHALL document its supported ingestion target as explicit per-signa
 ### Requirement: Telemetry streams are signal-separated and elastic
 Logs, events, OpenTelemetry signals and metrics SHALL be carried on separate JetStream streams, replicated as the profile's replica count allows. Their subjects SHALL carry a block from the same fixed block layout as alert candidates, hashed from the source device or address.
 A CNPG runtime setting per signal SHALL set the number of physical streams, defaulting to one, and another SHALL set each stream's size. For every active profile except `compact`, the size setting's code default SHALL be derived from the active JetStream profile; `compact` SHALL be exempt from this pipeline-specific default.
+SNMP traps SHALL be carried on their own `SNMP_TRAPS` stream with block subjects from the same layout and a fixed, finite size in every profile, `compact` included, as `add-snmp-trap-engine-and-mib-library` defines. The per-signal stream count and size settings and the block moves in this requirement SHALL NOT apply to it.
 Each block of a stream whose records feed alert evaluation SHALL be consumed by one EventWriter replica at a time, through that block's own durable, under a fenced lease. A change SHALL move blocks between streams online with the candidate-stream move protocol, so that a source's records keep their order and no record is lost.
 
 #### Scenario: A log burst does not consume the events buffer
@@ -65,7 +66,7 @@ EventWriter SHALL acknowledge a source message only after its records are stored
 - **THEN** the source message SHALL remain unacknowledged until the load succeeds
 
 ### Requirement: Collectors batch and pipeline publishes
-Log and trap collectors SHALL pack multiple records of one block subject per JetStream message, in source order, up to a record, byte or time limit, only once the old `events` stream no longer binds their subjects, and SHALL publish one record per message until then and SHALL keep a bounded number of publishes awaiting acknowledgement, so collector throughput does not depend on one round trip per record.
+Log and trap collectors SHALL pack multiple records of one block subject per JetStream message, in source order, up to a record, byte or time limit. A log collector SHALL do so only once the old `events` stream no longer binds its subjects, and SHALL publish one record per message until then. The trap daemon SHALL do so from the first release that uses the trap stream, which `events` never binds. Both SHALL keep a bounded number of publishes awaiting acknowledgement, so collector throughput does not depend on one round trip per record.
 
 #### Scenario: Collector throughput is not round-trip bound
 - **GIVEN** a synthetic syslog source sending 20,000 records per second to one collector

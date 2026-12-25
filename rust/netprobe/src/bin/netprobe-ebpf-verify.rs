@@ -19,6 +19,14 @@ struct Args {
     #[arg(long, default_value_t = 65_536)]
     flow_table_max_entries: u32,
 
+    /// Override the flow_to_pid max_entries value used by the loader (0 = default 65,536).
+    #[arg(long, default_value_t = 0)]
+    flow_to_pid_max_entries: u32,
+
+    /// Override the socket_to_pid max_entries value used by the loader (0 = default 65,536).
+    #[arg(long, default_value_t = 0)]
+    socket_to_pid_max_entries: u32,
+
     /// Expected kernel family for CI lanes: 5.8, 5.15, or 6.x.
     #[arg(long)]
     expect_kernel: Option<String>,
@@ -44,6 +52,8 @@ fn main() -> Result<()> {
 
     let config = Config {
         flow_table_max_entries: args.flow_table_max_entries,
+        flow_to_pid_max_entries: args.flow_to_pid_max_entries,
+        socket_to_pid_max_entries: args.socket_to_pid_max_entries,
         ..Default::default()
     };
     let mut ebpf = load_netprobe_ebpf(&args.object, &config)?;

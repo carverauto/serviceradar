@@ -620,7 +620,8 @@ Findings and changes, keyed to `capacity.md` S1-S5 and S13:
   acknowledges the contributing source messages only after the load succeeds,
   so the existing Stream Load knobs finally shape loads. Loads per table per
   replica stay at about 1/s or less at the design point; a small install
-  flushes on age.
+  flushes on age. Once `add-rust-telemetry-writer` has replaced EventWriter's
+  storage path, this coalescer is built in the Rust writer, not in EventWriter.
 - **Store and route in parallel.** Routing does not wait for the coalesced
   load, except that a by-reference candidate (D8) is published after its
   record's store succeeds. The source acknowledgement waits for both. An alert can be visible a
@@ -634,11 +635,13 @@ Findings and changes, keyed to `capacity.md` S1-S5 and S13:
   transient ones NAK with backoff (store) or retry in place (route), and only
   permanent ones (decode or schema errors) are copied to `TELEMETRY_DLQ_V1`
   with PubAck before `+TERM`.
-- **Collectors (S1).** flowgger and trapd NATS outputs pack up to N records
-  or T ms per message and keep K PubAcks in flight. They pack only once the
+- **Collectors (S1).** The trap service packs its own stream, which no old
+  stream binds (`add-snmp-trap-engine-and-mib-library`). The flowgger NATS
+  output packs up to N records
+  or T ms per message and keeps K PubAcks in flight. It packs only once the
   migration has unbound the old streams, so a multi-record message lands
   only in a replacement stream that release-N replicas consume; while an
-  old stream still binds their subjects they publish one record per
+  old stream still binds its subjects it publishes one record per
   message, which a pre-cutover replica can decode. A batched message holds
   only records of one block subject, in source order, so each source's
   records stay on its own block. When the stream refuses a
@@ -712,6 +715,14 @@ profile's render-time need is unchanged:
 
 With several candidate streams, the total is divided evenly. G4 replaces the
 2:1 ratio with the measured one.
+
+The SNMP trap stream, the MIB operator layer bucket, its pointer bucket and,
+where present, the library update bucket of
+`add-snmp-trap-engine-and-mib-library` are separate from the telemetry
+streams. Where they come out of `events` (`tenant-2g`, and `medium` including
+the library update bucket), they are reserved first and the rest is divided as above, so the last column is
+smaller there by their size. `compact` stays exempt from this pipeline's
+derived defaults, but the trap stream still has a fixed size there.
 `SERVICERADAR_ALERT_EVALUATION_MODE` and its Helm rendering are removed.
 
 ### D12: Online block moves for split and merge, with health recommendations
