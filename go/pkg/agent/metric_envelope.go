@@ -1397,6 +1397,10 @@ func snmpPointMetadata(result snmpMetricResult, numeric bool) map[string]string 
 
 	if !numeric {
 		metadata["non_numeric"] = "true"
+	} else if result.MaxCounterRatePerSecond > 0 &&
+		!math.IsNaN(result.MaxCounterRatePerSecond) &&
+		!math.IsInf(result.MaxCounterRatePerSecond, 0) {
+		metadata["max_counter_rate_per_second"] = strconv.FormatFloat(result.MaxCounterRatePerSecond, 'f', -1, 64)
 	}
 
 	return metadata
