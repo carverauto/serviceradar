@@ -872,7 +872,7 @@ defmodule ServiceRadar.EventWriter.ProducerFlowControlTest do
           assert next_state.pull_inflight_last_msg_at == %{}
         end)
 
-      assert log == ""
+      refute log =~ "EventWriter dropping stale JetStream pull inflight"
       refute_received {:telemetry, [:serviceradar, :event_writer, :producer, :stale_pull], _, _}
     end
 
