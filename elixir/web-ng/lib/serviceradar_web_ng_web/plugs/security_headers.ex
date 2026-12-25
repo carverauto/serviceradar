@@ -29,6 +29,9 @@ defmodule ServiceRadarWebNGWeb.Plugs.SecurityHeaders do
       on the response is rewritten as `content-security-policy-report-only`.
     * `:csp_report_uri` — when set, appended to the CSP body as
       `; report-uri=<uri>`. Default `nil`.
+    * `:map_tile_origins` — when `true`, appends cached validated map tile
+      origins from `ServiceRadarWebNG.Dashboards.MapTileOriginCache` to the
+      CSP `img-src` directive for signed-in users. Default `false`.
 
   Runtime configuration overrides every option:
 
@@ -81,10 +84,11 @@ defmodule ServiceRadarWebNGWeb.Plugs.SecurityHeaders do
   end
 
   # HSTS and Permissions-Policy come from palisade. CSP stays here: the router
-  # already set a product policy (map tiles, and so on) and this plug only
-  # appends `report-uri` or moves that policy to report-only. Palisade's own
-  # referrer, content-type and frame headers are left off so Phoenix's
-  # `put_secure_browser_headers/2` remains the source for those.
+  # already set a product policy (map tiles, and so on) and this plug appends
+  # configured map tile origins (when `:map_tile_origins` is enabled for
+  # signed-in users), appends `report-uri`, or moves that policy to report-only.
+  # Palisade's own referrer, content-type and frame headers are left off so
+  # Phoenix's `put_secure_browser_headers/2` remains the source for those.
   defp palisade_headers(opts) do
     PalisadeHeaders.init(
       content_security_policy: false,

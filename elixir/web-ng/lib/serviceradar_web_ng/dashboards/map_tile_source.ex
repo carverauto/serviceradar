@@ -1,5 +1,5 @@
 defmodule ServiceRadarWebNG.Dashboards.MapTileSource do
-  @moduledoc "The settings that hold the raster tile source of maps in the mobile apps."
+  @moduledoc "The settings that hold the raster tile source for mobile maps and web dashboard fallback maps."
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Integrations.MapboxSettings
@@ -7,8 +7,8 @@ defmodule ServiceRadarWebNG.Dashboards.MapTileSource do
   require Logger
 
   @doc """
-  The saved settings, or nil. A failed read is nil too, and logged: the apps then
-  draw their outline map, which is better than no dashboard.
+  The saved settings, or nil. A failed read is nil too, and logged: maps then
+  draw their outline basemap, which is better than no dashboard.
 
   Reads as the system because not every role that opens a dashboard may read the
   settings. Callers give the viewer only the tile source.

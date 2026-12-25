@@ -1,7 +1,7 @@
 defmodule ServiceRadarWebNGWeb.Settings.IntegrationsLive.MapTiles do
   @moduledoc """
-  The raster tile source of maps in the mobile apps, on the Mapbox tab of
-  `Settings -> Integrations`.
+  The raster tile source for mobile maps and web dashboard fallback maps, on the
+  Mapbox tab of `Settings -> Integrations`.
 
   It has its own form because it does not depend on the Mapbox fields, although
   `MapboxSettings` stores both.

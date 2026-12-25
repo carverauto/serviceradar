@@ -133,7 +133,7 @@ function fallbackTileUrl(template, index) {
 }
 
 function createAbortError() {
-  if (typeof DOMException === "function") return new DOMException("Aborted", "AbortError")
+  if (typeof globalThis.DOMException === "function") return new globalThis.DOMException("Aborted", "AbortError")
   const error = new Error("Aborted")
   error.name = "AbortError"
   return error
@@ -146,7 +146,7 @@ function loadTileImage(url, signal) {
       return
     }
 
-    const image = new Image()
+    const image = new globalThis.Image()
     image.crossOrigin = "anonymous"
 
     const cleanup = () => {
