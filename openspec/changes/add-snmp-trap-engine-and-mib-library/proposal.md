@@ -46,8 +46,10 @@ The trap daemon (`rust/trapd`) also has defects that no translation can repair:
   owns its socket and state, and handling a trap allocates no heap memory after
   start-up. It receives through ordinary batched sockets behind the shared receive
   interface; accelerated backends stay in `add-zero-copy-log-receivers`.
-- **Bulk writes.** `EventWriter` stores traps in large loads through a batcher of
-  their own.
+- **Bulk writes.** The Rust writer of `add-rust-telemetry-writer` stores traps in
+  large loads with their own load share. Until it is released, `EventWriter`
+  stores the trap stream through its existing Logs path. Trap rows need no
+  write-path redaction.
 - **BREAKING:** `attributes.snmp.community` is no longer stored.
 - **BREAKING:** custom Zen rules on `logs.snmp` stop affecting traps as soon as
   the new trap daemon is deployed. They still apply to traps from older daemons

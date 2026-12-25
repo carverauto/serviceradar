@@ -15,7 +15,7 @@ With a stream and spool sized for the run, the trap engine SHALL receive, transl
 - **AND** the UI shows the backlog and its age
 
 ### Requirement: Bulk trap storage
-EventWriter SHALL store traps in loads that combine many batches, bounded by rows, bytes and age, SHALL acknowledge a batch only after its rows are stored, and SHALL give traps their own share of concurrent loads. The sustained storage rate SHALL be measured and documented separately for StarRocks and CNPG installs.
+The component that stores traps SHALL store them in loads that combine many batches, bounded by rows, bytes and age, SHALL acknowledge a batch only after its rows are stored, and SHALL give traps their own share of concurrent loads. The sustained storage rate SHALL be measured and documented separately for StarRocks and CNPG installs.
 
 #### Scenario: Peak is stored afterwards
 - **WHEN** a 30-minute peak of 150 million traps has been queued on a StarRocks install of the documented size
@@ -134,10 +134,10 @@ The trap engine SHALL publish traps in batches, keep at most one unacknowledged 
 - **THEN** traps received meanwhile are spooled and are stored in core after it returns
 
 ### Requirement: Trusted trap subject
-EventWriter SHALL store a batch on the trap subject `traps.snmp.v1.<partition>.b<block>` without running rules and SHALL refuse a batch without a known schema header. The partition SHALL be one safe subject token that encodes the partition name reversibly. The broker SHALL allow a trap receiver's credential, and an edge leaf's credential, to publish only on its own partition's trap subjects. EventWriter SHALL take a record's partition from the delivered subject, never from a header or the record, and SHALL ignore the `Sr-Agent-Id` and `Sr-Partition` headers on this subject. A record SHALL NOT claim an agent; it MAY name the collector as descriptive text only. Until the edge leaf's grant for trap subjects is narrowed to its own partition, edge traps SHALL NOT be accepted on this subject.
+The component that stores traps SHALL store a batch on the trap subject `traps.snmp.v1.<partition>.b<block>` without running rules and SHALL refuse a batch without a known schema header. The partition SHALL be one safe subject token that encodes the partition name reversibly. The broker SHALL allow a trap receiver's credential, and an edge leaf's credential, to publish only on its own partition's trap subjects, and SHALL deny `traps.snmp.v1.>` to every other identity with a wildcard publish grant. That component SHALL take a record's partition from the delivered subject, never from a header or the record, and SHALL ignore the `Sr-Agent-Id` and `Sr-Partition` headers on this subject. A record SHALL NOT claim an agent; it MAY name the collector as descriptive text only. Until the edge leaf's grant for trap subjects is narrowed to its own partition, edge traps SHALL NOT be accepted on this subject.
 
 #### Scenario: Another identity publishes
-- **WHEN** any other NATS identity publishes on the trap subject
+- **WHEN** any other NATS identity publishes on the trap subject, including one with a wildcard publish grant
 - **THEN** the broker refuses it
 
 #### Scenario: Another partition's subject
@@ -206,7 +206,7 @@ The trap engine SHALL report received, kernel-dropped, truncated, malformed, unr
 - **THEN** the drop counter still rises by the number of datagrams dropped
 
 ### Requirement: Traps are linked to devices
-Core SHALL link a stored trap to the inventory device whose confirmed address, in the partition taken from the trap subject, is the trap's source address, and a promoted event SHALL carry that device. The default installation SHALL preserve the source address.
+Core SHALL link a stored trap to the inventory device whose confirmed address, in the partition taken from the trap subject, is the trap's source address, directly or through a snapshot of confirmed device addresses that core publishes to the component that stores traps, and a promoted event SHALL carry that device. The default installation SHALL preserve the source address.
 
 #### Scenario: Source is a managed device
 - **WHEN** a trap arrives from the confirmed management address of an inventory device

@@ -15,6 +15,12 @@ Related changes:
   are selected.
 - `scale-alert-evaluation-pipeline` defines block subjects, load coalescing and
   redelivery rules for telemetry.
+- `add-rust-telemetry-writer` (proposed, issue #7829) replaces the Elixir
+  EventWriter with a Rust writer, coalesces loads there, and stops redacting
+  stored records on the write path.
+
+In this document "the writer" is the component that stores traps: EventWriter
+until the Rust writer is released, then the Rust writer.
 
 ## Goals and non-goals
 
@@ -240,28 +246,30 @@ Rules for the backend:
   partition name is encoded reversibly into one safe subject token. The block is
   hashed from the source address with the layout in
   `scale-alert-evaluation-pipeline`. A batch holds one partition and block, in
-  arrival order. EventWriter's filters stay per block, across partitions.
-- **EventWriter owns the stream.** It has a finite size, refuses new messages when it
+  arrival order. The writer's filters stay per block, across partitions.
+- **The writer owns the stream.** It has a finite size, refuses new messages when it
   is full, has no age limit, and frees space when a batch is stored. Its consumer
   has no delivery limit and backs off, so a store outage delays traps and never ends
   them.
-- **Trust.** EventWriter requires the `otlp-normalized-v1` schema header on this
+- **Trust.** The writer requires the `otlp-normalized-v1` schema header on this
   subject, never reads JSON there and never runs Zen. The NATS credential of a trap
   receiver, and of an edge leaf, may publish only to its own partition's trap
-  subjects, so the broker enforces the partition. EventWriter reads the partition
+  subjects, so the broker enforces the partition. Every other identity with a
+  wildcard publish grant is denied `traps.snmp.v1.>`. The writer reads the partition
   from the delivered subject, never from a header or the record, and ignores
   `Sr-Agent-Id` and `Sr-Partition` on this subject. No agent is claimed: the record
   names the collector only as descriptive text, not as an identity. Today the leaf
-  may publish to `>`; until its grant for trap subjects is narrowed, edge traps are
-  not accepted on this subject.
+  may publish to `>`; until its grant for trap subjects is narrowed, it is denied
+  `traps.snmp.v1.>`, edge receivers keep `logs.snmp`, and edge traps are not
+  accepted on this subject.
 - **Order.** The publisher keeps at most one unacknowledged batch per partition and
   block, and runs blocks in parallel. A block with spooled batches publishes those
   first, oldest first, and new batches of that block join the end of its spool.
   Other blocks continue.
 - **Batches** close at 256 records, 256 KiB or 100 ms and are compressed with zstd.
-  EventWriter limits the decompressed size.
+  The writer limits the decompressed size.
 - **Retry** reuses the bytes and the message ID. A long outage outlasts JetStream's
-  duplicate window, so the stream may hold a batch twice. EventWriter derives row IDs
+  duplicate window, so the stream may hold a batch twice. The writer derives row IDs
   from the message ID and record position, so each trap is stored once. The existing
   publisher gives up after 90 seconds and ends the process; trapd hands the batch to
   the spool instead. The shared publish crate makes no ordering promise today, so
@@ -292,27 +300,34 @@ This supports bulk writes. It is not a rating: runs were short, the data was
 repetitive, and production uses shared storage. Too many small loads broke the logs
 table, not the row rate, and EventWriter is the first limit.
 
-**What we build first:**
+**No redaction needed.** Trap rows need no write-path redaction: the receiver
+already leaves out the community. This change does not depend on redaction.
 
-1. A trap batcher in EventWriter that loads by row count, bytes and age: up to
-   45,000 rows or 96 MiB, or 2 seconds. StarRocks refuses JSON loads over 100 MiB by
-   default. This is the load coalescer of `scale-alert-evaluation-pipeline`, used for
-   traps first.
-2. Its own share of concurrent loads and waiting memory, so a trap storm cannot block
-   other data.
-3. Cheaper redaction, which helps every log.
-4. "Too many versions" and "memory limit exceeded" treated as temporary. Today they
-   are retried without a pause and dropped after five attempts. This affects all logs
-   now, so it is an early task.
+**Where loads are built.** The bulk loads, their limits and their load share are
+built once, in the Rust writer of `add-rust-telemetry-writer`, which consumes the
+trap stream. No second batcher is built in Elixir. Until that writer is released,
+EventWriter stores the trap stream with its existing Logs path. That is correct, but
+it does not claim the target rate.
 
-**Then we measure** for at least an hour on shared storage with three compute nodes.
-The gate: a 30-minute peak (150 million traps) is stored within four hours. If it
-fails:
+The Rust writer, for traps:
+
+1. Loads by row count, bytes and age: up to 45,000 rows or 96 MiB, or 2 seconds.
+   StarRocks refuses JSON loads over 100 MiB by default.
+2. Has its own share of concurrent loads and waiting memory for traps, so a trap
+   storm cannot block other data.
+3. Treats "too many versions" and "memory limit exceeded" as temporary. Today
+   EventWriter retries them without a pause and drops them after five attempts.
+   #7823 makes a store outage or overload never discard telemetry, and is an early
+   task.
+
+**Then we measure** the Rust writer for at least an hour on shared storage with
+three compute nodes. The gate: a 30-minute peak (150 million traps) is stored within
+four hours. If it fails:
 
 - Loads fail with the logs table: move traps to their own table with primary key
   `(timestamp, batch_id, batch_seq)`, and let log queries read both.
-- EventWriter's CPU is the limit: encode the load in a Rust NIF inside EventWriter,
-  which keeps the partition taken from the subject.
+- The writer's CPU is the limit: improve the Rust writer's load encoding or run
+  more writer replicas, which take blocks of the trap stream.
 
 Having trapd build finished StarRocks rows was rejected. It would let an edge sender
 claim another partition, need separate handling for CNPG, and risk broken rows from
@@ -322,8 +337,10 @@ CNPG installs use the same path up to the insert. Their rate is measured separat
 
 **Queue size.** 150 million traps take very roughly 20 to 50 GB compressed, which only
 the largest profile can hold. The trap stream and the operator layer bucket have a
-finite size in every profile, `compact` included. In `tenant-2g`, `compact` and
-`medium` they come out of `events`, which makes the `events` buffer shorter there.
+finite size in every profile, `compact` included, as does the operator layer's
+pointer bucket. In `tenant-2g`, `compact` and `medium` they come out of `events`,
+and in `medium` so does the library update bucket. This makes the `events` buffer
+shorter there.
 The exact sizes are set by task 6.5 with the render check, once the operator layer
 has been measured. The documentation states how long each profile lasts at the full
 rate.
@@ -346,7 +363,8 @@ rate.
   layer that translated it.
 - `attributes.device_uid`: added by core, because trapd has no inventory. Core matches
   the source address and the partition from the subject against confirmed device
-  addresses. Without a
+  addresses. When the Rust writer stores traps, it matches against a snapshot of
+  those addresses that core publishes. Without a
   unique match the field is left out.
 
 **Severity** comes from the notification's catalog entry: the operator's value, then

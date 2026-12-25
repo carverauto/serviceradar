@@ -20,7 +20,7 @@ section 8 needs 3 and 5, and section 9 needs 4.
 - [ ] 2.3 Keep exact bytes and the type for each varbind, except `snmpTrapCommunity`, and mark partly decoded traps. After a varbind that cannot be decoded, record its position and the number of bytes left, never the bytes. Never publish, store or log raw packet bytes.
 - [ ] 2.4 Do not exit on a publish error. Count received, malformed, published and failed traps.
 - [ ] 2.5 Confirm that #7823 (a store outage or overload never discards telemetry) is released before trap volume grows.
-- [ ] 2.6 In EventWriter, match each distinct trap source address in a batch to a device by address and partition, confirmed addresses only, taking the partition from the trap subject on the new subject and never from a header, and store `attributes.device_uid`. A failed lookup never fails the batch. Test a trap page, a promoted event, overlapping addresses in two partitions and an unknown source.
+- [ ] 2.6 In the writer, match each distinct trap source address in a batch to a device by address and partition, confirmed addresses only, taking the partition from the trap subject on the new subject and never from a header, and store `attributes.device_uid`. The Rust writer matches against a snapshot of confirmed device addresses that core publishes. A failed lookup never fails the batch. Test a trap page, a promoted event, overlapping addresses in two partitions and an unknown source.
 - [ ] 2.7 Change the trap service default to `externalTrafficPolicy: Local`, with a chart test and an upgrade note.
 - [ ] 2.8 Add a trap sources page from stored rows: source, device, last trap time and count, with the address that devices must send to.
 - [ ] 2.9 Correct `docs/docs/snmp.md`: how to confirm delivery, what sets severity, and how to keep the source address on Compose and behind a gateway.
@@ -58,8 +58,8 @@ section 8 needs 3 and 5, and section 9 needs 4.
 - [ ] 6.2 Create the UDP part of the shared receive crate with the socket backend, granted buffer size and drop total. Set the default worker count from 1.3; more than one worker needs 1.4.
 - [ ] 6.3 Extract the publish crate from `rust/flowgger` (task 4.2 of `refactor-collectors-onto-shared-ingest-pipeline`) with a selectable retry limit, and add zstd batches. If the crate has no such mode, add an option there that keeps at most one unacknowledged batch per partition and block and runs blocks in parallel.
 - [ ] 6.4 Add the disk spool with volume, size setting, sync, replay, shutdown flush and grace period. A block with spooled batches publishes those first, oldest first, and its new batches join the end of its spool. Test a lost acknowledgement followed by a ten-minute outage, a retried batch with a later batch of the same block, and a spool that drains while new traps for that block arrive.
-- [ ] 6.5 Add stream `SNMP_TRAPS` on `traps.snmp.v1.<partition>.b<block>`, its per-block consumers across partitions, and a budget entry in every JetStream profile, `compact` included, the Compose presets and the packaged settings. In `tenant-2g`, `compact` and `medium` take the trap stream and the operator layer bucket from `events`, and set the exact sizes with the render check once the operator layer has been measured. Encode partition names reversibly into one safe subject token. Test the encoding round trip, that EventWriter takes the partition from the subject and ignores `Sr-Agent-Id` and `Sr-Partition`, and that the subject never reaches EventWriter's default batcher.
-- [ ] 6.6 Grant the trap and metrics subjects, each trap receiver only for its own partition's trap subjects. Chart: replace trapd's broad `$JS.API.>` grant. Compose: give trapd its own credential, because the shared one is denied trusted subjects. Edge: update all four permission and bundle generators. Test each identity against a real broker, including a refused publish.
+- [ ] 6.5 Add stream `SNMP_TRAPS` on `traps.snmp.v1.<partition>.b<block>`, its per-block consumers across partitions, and a budget entry in every JetStream profile, `compact` included, the Compose presets and the packaged settings. In `tenant-2g`, `compact` and `medium` take the trap stream, the operator layer bucket and its pointer bucket from `events`, and set the exact sizes with the render check once the operator layer has been measured. Encode partition names reversibly into one safe subject token. Test the encoding round trip, that the writer takes the partition from the subject and ignores `Sr-Agent-Id` and `Sr-Partition`, and that the subject never reaches EventWriter's default batcher.
+- [ ] 6.6 Grant the trap and metrics subjects, each trap receiver only for its own partition's trap subjects. Deny `traps.snmp.v1.>` to every identity with a wildcard publish grant: the chart's `serviceradar-tools` and `O=ServiceRadar` users, the shared Compose and packaged platform credential, and the edge leaf until 6.14. Chart: replace trapd's broad `$JS.API.>` grant. Compose and packages: give trapd its own credential, because the shared one is denied trusted subjects. Test each identity against a real broker, including a refused publish for each wildcard identity.
 - [ ] 6.7 Store the record in Decision 11. Test that StarRocks and CNPG rows match.
 - [ ] 6.8 Answer informs after durable storage, and store a retransmitted inform once.
 - [ ] 6.9 Add the allocation gate and a scripted, seeded test source that covers loss, duplicates, broker outage and restart.
@@ -67,14 +67,14 @@ section 8 needs 3 and 5, and section 9 needs 4.
 - [ ] 6.11 Raise one event when all trap traffic stops for the configured period.
 - [ ] 6.12 Stop offering the trap subject in the rule editor, show the notice for custom trap rules, and list enabled rules affected by the new severity.
 - [ ] 6.13 After 6.14, verify delivery from a real managed leaf through a ten-minute disconnection.
-- [ ] 6.14 Narrow the edge leaf's grant for trap subjects, which today may publish to `>`, to its own partition's trap subjects. Test against a real broker that a leaf cannot publish another partition's traps. Until this lands, edge traps are not accepted on the new subject.
+- [ ] 6.14 Narrow the edge leaf's grant for trap subjects, which today may publish to `>`, to its own partition's trap subjects. With it, add the edge trap receiver's grant in all four edge permission and bundle generators and switch the edge receiver to the new subject. Test against a real broker that a leaf cannot publish another partition's traps. Until this lands, edge receivers keep `logs.snmp` and edge traps are not accepted on the new subject.
 
 ## 7. Bulk storage and the load test
 
-- [ ] 7.1 Confirm that #7824 (cheaper secret redaction) is released, and time trap rows again with it.
-- [ ] 7.2 Add the trap batcher and load coalescer with row, byte and age limits, its own concurrency and its own share of load admission.
-- [ ] 7.3 Store traps at rising rates for at least one hour on shared storage with three compute nodes, and on CNPG. Record rows per second, CPU, table versions and stored size. Apply the gate in Decision 10.
-- [ ] 7.4 Only if 7.3 fails: add the separate trap table or the Rust load encoder, whichever limit was reached, and measure again.
+- [ ] 7.1 In the Rust writer of `add-rust-telemetry-writer`, consume the trap stream with row, byte and age load limits, its own concurrency and its own share of load admission. Build no trap batcher in Elixir; until the Rust writer is released, EventWriter stores the trap stream with its existing Logs path.
+- [ ] 7.2 Publish from core the snapshot of confirmed device addresses by partition that the Rust writer uses for task 2.6, and test a trap stored by the Rust writer with an overlapping address in two partitions.
+- [ ] 7.3 Store traps with the Rust writer at rising rates for at least one hour on shared storage with three compute nodes, and on CNPG. Record rows per second, CPU, table versions and stored size. Apply the gate in Decision 10.
+- [ ] 7.4 Only if 7.3 fails: add the separate trap table, or improve the Rust writer's load encoding or replica count, whichever limit was reached, and measure again.
 - [ ] 7.5 Load-test the whole path in a disposable namespace: 83,334 traps per second for 30 minutes, 250,000 per second for 60 seconds, and loss of a pod, a broker node and the warehouse. Record stream and spool sizes, loss at each point and drain time.
 
 ## 8. Catalog updates
@@ -84,7 +84,7 @@ section 8 needs 3 and 5, and section 9 needs 4.
 - [ ] 8.3 Add scheduled and on-demand sync from `serviceradar-mibs` in core, with the offline bundle upload. When the egress proxy refuses the host, the UI names it.
 - [ ] 8.4 Test an altered index, an older index, an interrupted download, and operator modules kept across an update.
 - [ ] 8.5 Extend distribution to edge sites after tasks 2.1 to 2.3 of `refactor-collectors-onto-shared-ingest-pipeline`.
-- [ ] 8.6 Core uses a library update at once. Distribute it to trapd through its own bucket, with a budget entry, only in `small` and larger profiles. In `tenant-2g` and `compact`, the update page says that trapd gets it with the next image. Test both.
+- [ ] 8.6 Core uses a library update at once. Distribute it to trapd through its own bucket, with a budget entry, only in `small` and larger profiles, taking it from `events` in `medium`. In `tenant-2g` and `compact`, the update page says that trapd gets it with the next image. Test both.
 
 ## 9. SNMP walker
 
