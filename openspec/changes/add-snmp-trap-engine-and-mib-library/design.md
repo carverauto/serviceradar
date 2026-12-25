@@ -259,9 +259,12 @@ Rules for the backend:
   from the delivered subject, never from a header or the record, and ignores
   `Sr-Agent-Id` and `Sr-Partition` on this subject. No agent is claimed: the record
   names the collector only as descriptive text, not as an identity. Today the leaf
-  may publish to `>`; until its grant for trap subjects is narrowed, it is denied
-  `traps.snmp.v1.>`, edge receivers keep `logs.snmp`, and edge traps are not
-  accepted on this subject.
+  may publish to `>`. The broker lets any matching deny win, so a leaf that keeps
+  `>` cannot be limited to its own partition's trap subjects. Replacing `>` with a
+  complete list of the subjects a leaf forwards is a separate security change with
+  its own proposal, because it touches every edge collector. Until it lands, the
+  leaf is denied `traps.snmp.v1.>`, edge receivers keep `logs.snmp`, and edge traps
+  are not accepted on this subject.
 - **Order.** The publisher keeps at most one unacknowledged batch per partition and
   block, and runs blocks in parallel. A block with spooled batches publishes those
   first, oldest first, and new batches of that block join the end of its spool.

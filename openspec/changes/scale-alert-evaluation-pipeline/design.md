@@ -620,7 +620,8 @@ Findings and changes, keyed to `capacity.md` S1-S5 and S13:
   acknowledges the contributing source messages only after the load succeeds,
   so the existing Stream Load knobs finally shape loads. Loads per table per
   replica stay at about 1/s or less at the design point; a small install
-  flushes on age.
+  flushes on age. Once `add-rust-telemetry-writer` has replaced EventWriter's
+  storage path, this coalescer is built in the Rust writer, not in EventWriter.
 - **Store and route in parallel.** Routing does not wait for the coalesced
   load, except that a by-reference candidate (D8) is published after its
   record's store succeeds. The source acknowledgement waits for both. An alert can be visible a

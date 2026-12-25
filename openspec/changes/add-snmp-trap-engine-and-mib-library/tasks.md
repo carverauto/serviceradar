@@ -67,7 +67,7 @@ section 8 needs 3 and 5, and section 9 needs 4.
 - [ ] 6.11 Raise one event when all trap traffic stops for the configured period.
 - [ ] 6.12 Stop offering the trap subject in the rule editor, show the notice for custom trap rules, and list enabled rules affected by the new severity.
 - [ ] 6.13 After 6.14, verify delivery from a real managed leaf through a ten-minute disconnection.
-- [ ] 6.14 Narrow the edge leaf's grant for trap subjects, which today may publish to `>`, to its own partition's trap subjects. With it, add the edge trap receiver's grant in all four edge permission and bundle generators and switch the edge receiver to the new subject. Test against a real broker that a leaf cannot publish another partition's traps. Until this lands, edge receivers keep `logs.snmp` and edge traps are not accepted on the new subject.
+- [ ] 6.14 Prerequisite: the separate security change that replaces the edge leaf's `publish: [">"]` with a complete list of the subjects a leaf forwards. It is separate because the broker lets any matching deny win, so a leaf that keeps `>` cannot be limited to its own partition's trap subjects, and the list touches every edge collector. After it lands, add only the trap subjects of the leaf's own partition to that list. With it, add the edge trap receiver's grant in all four edge permission and bundle generators and switch the edge receiver to the new subject. Test against a real broker that a leaf cannot publish another partition's traps. Until this lands, edge receivers keep `logs.snmp` and edge traps are not accepted on the new subject.
 
 ## 7. Bulk storage and the load test
 
