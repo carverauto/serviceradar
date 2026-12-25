@@ -15,12 +15,14 @@ before or after its data is purged, and none of them SHALL create another device
 A sync carrying the deleted device's own source identifier SHALL be withheld on the tombstone
 and SHALL NOT be re-seeded onto a new uid. The return of a retired source identifier whose
 last holder an operator deleted SHALL neither restore that device nor issue the identifier to
-a new device. An agent identifier that names an operator-deleted device SHALL still match it,
-so the check-in is refused. A source reporting a different source identifier behind the same
+a new device. An agent identifier that names an operator-deleted device SHALL still match it
+when no live device matches the check-in, so the check-in is refused; a live device SHALL NOT
+be passed over for the tombstone. A source reporting a different source identifier behind the same
 MAC SHALL get a device of its own.
 When it purges an operator-deleted device, the system SHALL keep its name, hostname, address
 and identifiers, SHALL NOT collect those identifiers by age, and SHALL keep its sightings and
-their acknowledgements. Every other deletion SHALL be purged as before. A tombstone purged
+their acknowledgements, and SHALL keep its agent and the agent's checks with the agent still
+naming the tombstone. Every other deletion, its agents included, SHALL be purged as before. A tombstone purged
 before this rule applied SHALL be recognized only by uid and address seed.
 No sweep write SHALL change the availability or last-seen time of a tombstone that the sweep
 does not restore.
@@ -114,6 +116,7 @@ does not restore.
 - **WHEN** that agent checks in
 - **THEN** the check-in SHALL reach the tombstone and be refused
 - **AND** no device SHALL be created for the agent
+- **AND** the agent SHALL stay connected and listed, with its checks
 
 ## ADDED Requirements
 

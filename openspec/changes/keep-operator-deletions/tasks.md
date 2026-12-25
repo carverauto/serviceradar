@@ -1,8 +1,8 @@
 ## 1. Permanent operator deletions
 - [ ] 1.1 Make `ui_delete` and `bulk_delete` retained reasons and a named operator subset, and check that only operator actions write them
-- [ ] 1.2 Withhold, without re-seeding or re-issuing, in `BatchResolver` and `SourceReactivation`; match `agent_id` to an operator-deleted device in `Resolver` and `BatchResolver`; use the shared list in `MapperResultsIngestor`
+- [ ] 1.2 Withhold, without re-seeding or re-issuing, in `BatchResolver` and `SourceReactivation`; match `agent_id` to an operator-deleted device, only when no live device matches, in `Resolver` and `BatchResolver`; use the shared list in `MapperResultsIngestor`
 - [ ] 1.3 Test that sweep, mapper, sync, source reactivation, camera inventory and agent check-in leave an operator-deleted device deleted and create no other device, and that an operator restore still works
-- [ ] 1.4 Keep the deletion after the purge: keep `name`, `hostname`, `ip` and `device_identifiers` rows, exclude those identifiers from the daily identifier cleanup, keep sightings and acknowledgements, and seed no device for its address
+- [ ] 1.4 Keep the deletion after the purge: keep `name`, `hostname`, `ip` and `device_identifiers` rows, exclude those identifiers from the daily identifier cleanup, keep sightings and acknowledgements, keep the `platform.ocsf_agents` row and its child rows with `device_uid` on the tombstone, and seed no device for its address
 - [ ] 1.5 Update the lifecycle model in `formal/dire` and `docs/docs/dire-identity-model.md`
 
 ## 2. Sightings
