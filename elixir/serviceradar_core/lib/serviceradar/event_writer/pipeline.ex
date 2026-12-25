@@ -771,8 +771,8 @@ defmodule ServiceRadar.EventWriter.Pipeline do
   # loads. Batchers sharing one consumer (`:events` and `:flow_attribution`
   # both read EVENTS) split that headroom, so in the worst case they flush on
   # age instead of stalling. A busy stream then flushes on size and a quiet one
-  # on age. Live event batchers flush sooner. Without the warehouse, or when `max_ack_pending` is unknown, the
-  # batch size is left as configured.
+  # on age. Live event batchers flush sooner. Without the warehouse, or when
+  # `max_ack_pending` is unknown, the batch size is left as configured.
   def size_warehouse_batchers(batchers, _config, nil), do: batchers
 
   def size_warehouse_batchers(batchers, %Config{} = config, sizing) do
