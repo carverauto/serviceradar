@@ -49,8 +49,12 @@ second index or run a fleet-wide startup transaction. Dirty delivery and periodi
 reconciliation remain responsible for changes behind an earlier cursor.
 
 After the configured deletion retention period, an allocated device keeps only
-its canonical identity tombstone, deletion lineage and legacy merge pointers.
-Mutable inventory fields and ordinary dependent records are removed. The
+its canonical identity tombstone, deletion lineage and legacy merge pointers,
+except for an operator-deleted device (`ui_delete`, `bulk_delete`), which also
+keeps `name`, `hostname`, `ip`, `device_identifiers` and `ocsf_agents` (with
+their checks) so the deletion continues to apply after the purge (see
+[DIRE identity model](docs/dire-identity-model.md)). For every other deletion,
+mutable inventory fields and ordinary dependent records are removed. The
 structural type, empty collection and boolean defaults are reset explicitly;
 other nullable fields are cleared, including source observations and addresses.
 Required creation/modification timestamps record the scrub time instead of
@@ -68,7 +72,9 @@ After retention, a sweep may create a fresh provisional device through the
 existing bounded successor-UID chain; it never revives the old seed or transfers
 its ordinal. The same rule applies to a payload-purged seed whose merge was
 explicitly reversed. Source-retired records retain their guarded source-return
-and operator-restore policy. Repeated sweeps reuse the new live seed.
+and operator-restore policy. Operator-deleted records likewise never gain a
+sweep successor and stay deleted until an operator restores them. Repeated
+sweeps reuse the new live seed.
 
 The ordinal widening runs in its own migration transaction before the inventory
 marker and lifecycle hooks. Integer-to-bigint conversion still rewrites the

@@ -249,9 +249,12 @@ Merged-away device IDs are never resurrected: resolution follows the
 unless an unmerge reversed that merge. In batch ingestion, a source-authoritative
 update cannot follow a redirect onto a survivor holding a conflicting source
 identifier. It also cannot attach through a non-source identifier to a retained
-tombstone (`source_retired` or `seed_released`). If its final target is an
-unrevivable tombstone or a conflicting redirect, resolution uses its own
-deterministic UID or a reseeded UID, preserving the old record. The reseed
+tombstone (`source_retired`, `seed_released`, or an operator deletion:
+`ui_delete`, `bulk_delete`). If its final target is an operator-deleted
+tombstone, resolution keeps that target so the identity fence withholds the
+update; for any other unrevivable tombstone or a conflicting redirect,
+resolution uses its own deterministic UID or a reseeded UID, preserving the old
+record. The reseed
 skips a UID held by a record with a conflicting source identifier or claimed
 for one by an earlier update in the same batch.
 Sweep seeding follows the same mapping:
@@ -295,7 +298,8 @@ the MACs identify.
   operator restores it. No poll, sweep, integration sync or agent check-in
   revives it, and its source ids, MACs and address get no other record while no
   live device holds them. The deletion outlives the retention purge, which
-  removes the device's data but keeps its name, address and identifiers. An
+  removes the device's data but keeps its name, hostname, address and
+  identifiers. An
   agent whose id only the deleted device holds stays connected, but its check-in
   does not restore the device. The purge keeps that agent and its checks. A
   source that reports a different id behind the same MAC gets a record of its
@@ -475,7 +479,8 @@ for dry-run review, execution gates, and device/source allowlists.
   Retirements are logged with values and counted in telemetry. Source-authoritative
   identifiers (Armis and NetBox device ids) are never capped.
 - TTL garbage collection for unseen identifiers (default 90 days;
-  `DeviceIdentifierGcWorker`). Source-authoritative identifiers are never collected by age.
+  `DeviceIdentifierGcWorker`). Source-authoritative identifiers and identifiers
+  of an operator-deleted device are never collected by age.
 - Source id retirement (`Identity.SourceRetirement`, run by `SourceRetirementWorker` after an
   exact Armis collection activates; on by default, Settings -> Network Services -> Discovery ->
   Inventory Cleanup, `/settings/networks/inventory-cleanup`):
@@ -544,6 +549,8 @@ for dry-run review, execution gates, and device/source allowlists.
   shared MAC and hostname without first-seen agreement re-issues the id. The return moves the newest archived row and its integration id back,
   restores a tombstone through the audited restore path (releasing an address another live
   record holds), clears the mark and records `source_id_reactivated`, in one transaction.
+  When the qualifying holder is a tombstone an operator deleted, the return neither restores
+  it nor re-issues the id: the updates carrying the id are withheld.
   Otherwise the id is re-issued: the update is written as a new record, never to a record that
   held the id, and a `source_id_reissued` decision naming it and the holders opens a
   de-duplication task. Nothing merges two live records. A failed read or return withholds the

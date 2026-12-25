@@ -423,10 +423,11 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
   end
 
   # An unchanged collection skips the device writes only while no device it names can be
-  # revived. A member deleted since activation (by an operator or a cleanup, not by the
-  # source) is otherwise never written back: the source keeps sending the same collection,
-  # so the skip would hold forever. Processing it re-runs the device sync, which revives the
-  # member; activation itself stays idempotent.
+  # revived. A member soft-deleted with a revivable reason since activation (such as a
+  # non-retained cleanup, not a merge, source retirement, or operator deletion) is otherwise
+  # never written back: the source keeps sending the same collection, so the skip would hold
+  # forever. Processing it re-runs the device sync, which revives the member; activation
+  # itself stays idempotent.
   defp idempotent_disposition(snapshot) do
     if nothing_to_revive?(snapshot), do: {:ok, :idempotent}, else: {:ok, :process}
   end

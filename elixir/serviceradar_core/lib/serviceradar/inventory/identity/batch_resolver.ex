@@ -575,7 +575,7 @@ defmodule ServiceRadar.Inventory.Identity.BatchResolver do
               source_mismatch?(ids, device_id, preloads) ->
                 nil
 
-              # A retained tombstone (`source_retired`, `seed_released`) never
+              # A retained tombstone (`Device.retained_reasons/0`) never
               # redirects and is withheld at the identity fence, so a
               # source-authoritative update never attaches to one through a
               # non-source identifier.

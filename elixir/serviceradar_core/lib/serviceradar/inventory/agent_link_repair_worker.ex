@@ -12,10 +12,10 @@ defmodule ServiceRadar.Inventory.AgentLinkRepairWorker do
   often coincides with the agent dropping offline, so the previously
   active-only scope never re-examined exactly the rows that needed it.
 
-  1. If `device_uid` points at a tombstoned device, it follows the merge
-     audit trail (`IdentityReconciler.follow_canonical_device_id/2`) and
-     repoints the agent at the surviving canonical device via the audited
-     `:reassign_device` action.
+  1. If `device_uid` points at a tombstoned device, it leaves an operator-deleted
+     device alone; otherwise it follows the merge audit trail
+     (`IdentityReconciler.follow_canonical_device_id/2`) and repoints the agent at
+     the surviving canonical device via the audited `:reassign_device` action.
   2. If `device_uid` points at a LIVE device that is NOT the agent's host —
      detected behaviorally: the linked device is reciprocally owned by a
      DIFFERENT agent (`AgentAnchor.conflicts_with_anchor?/3`, built on the
