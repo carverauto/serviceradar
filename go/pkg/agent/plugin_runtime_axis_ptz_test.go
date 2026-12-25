@@ -379,12 +379,14 @@ func TestAxisCameraWasmPTZPrepareAndRealmGuard(t *testing.T) {
 	require.Empty(t, requests, "opening a prepared camera must make zero camera requests")
 	mu.Unlock()
 
-	// 3. First move goes directly to ptz.cgi reusing the prepared Digest nonce.
+	// 3. The first command goes directly to ptz.cgi reusing the prepared Digest
+	//    nonce. It is a preset: a move also needs a confirmation every second,
+	//    which plugin runs under the race detector can outlast.
 	ptzManager.Handle(&proto.CameraPtzRequest{
 		SessionId: "s1",
 		Seq:       2,
-		Action: &proto.CameraPtzRequest_Move{
-			Move: &proto.CameraPtzMove{HoldId: "hold-1", Pan: -40, Tilt: 15},
+		Action: &proto.CameraPtzRequest_Preset{
+			Preset: &proto.CameraPtzGotoPreset{PresetId: openedEv.GetOpened().GetPresets()[0].GetId()},
 		},
 	})
 	appliedEv := nextEvent()
@@ -394,22 +396,28 @@ func TestAxisCameraWasmPTZPrepareAndRealmGuard(t *testing.T) {
 	ptzManager.Handle(&proto.CameraPtzRequest{
 		SessionId: "s1",
 		Seq:       3,
-		Action:    &proto.CameraPtzRequest_Close{Close: &proto.CameraPtzClose{}},
+		Action:    &proto.CameraPtzRequest_Stop{Stop: &proto.CameraPtzStop{}},
 	})
 	stoppedEv := nextEvent()
 	require.Equal(t, "s1", stoppedEv.GetSessionId())
-	require.Equal(t, cameraPTZStopClosed, stoppedEv.GetStopped().GetReason())
+	require.Equal(t, cameraPTZStopReleased, stoppedEv.GetStopped().GetReason())
 	require.True(t, stoppedEv.GetStopped().GetConfirmed())
+	ptzManager.Handle(&proto.CameraPtzRequest{
+		SessionId: "s1",
+		Seq:       4,
+		Action:    &proto.CameraPtzRequest_Close{Close: &proto.CameraPtzClose{}},
+	})
+	require.Equal(t, cameraPTZStopClosed, nextEvent().GetStopped().GetReason())
 
 	mu.Lock()
 	require.Equal(t, []string{
-		"/axis-cgi/com/ptz.cgi?continuouspantiltmove=-40,15&continuouszoommove=0",
+		"/axis-cgi/com/ptz.cgi?gotoserverpresetname=Loading+dock",
 		"/axis-cgi/com/ptz.cgi?move=stop&continuouszoommove=0",
 	}, requests)
-	require.Equal(t, challengesBeforeOpen, challenges, "move and stop reuse the prepared Digest challenge")
+	require.Equal(t, challengesBeforeOpen, challenges, "preset and stop reuse the prepared Digest challenge")
 
 	// 4. Adversarial: another camera now answers at the prepared address with a
-	//    different Digest realm. The prepared move must not log into it or move it.
+	//    different Digest realm. The prepared command must not log into it or move it.
 	replacedCamera = true
 	requests = nil
 	mu.Unlock()
@@ -429,8 +437,8 @@ func TestAxisCameraWasmPTZPrepareAndRealmGuard(t *testing.T) {
 	ptzManager.Handle(&proto.CameraPtzRequest{
 		SessionId: "s2",
 		Seq:       2,
-		Action: &proto.CameraPtzRequest_Move{
-			Move: &proto.CameraPtzMove{HoldId: "hold-2", Pan: 35, Tilt: 0},
+		Action: &proto.CameraPtzRequest_Preset{
+			Preset: &proto.CameraPtzGotoPreset{PresetId: openedEv.GetOpened().GetPresets()[0].GetId()},
 		},
 	})
 	failedEv := nextEvent()
@@ -450,7 +458,7 @@ func TestAxisCameraWasmPTZPrepareAndRealmGuard(t *testing.T) {
 			ptzHits++
 		}
 	}
-	require.Equal(t, 1, ptzHits, "prepared move must not retry ptz.cgi against another realm")
+	require.Equal(t, 1, ptzHits, "prepared command must not retry ptz.cgi against another realm")
 	require.False(t, otherRealmAuth, "prepared login must never answer another camera's Digest realm on ptz.cgi")
 	mu.Unlock()
 }
