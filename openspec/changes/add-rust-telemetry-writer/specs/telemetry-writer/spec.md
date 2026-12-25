@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: One writer service stores every telemetry stream
-A standalone service, `serviceradar-event-writer`, SHALL be the only consumer that stores telemetry from JetStream, for every stream the EventWriter consumed before this change. `serviceradar-core` SHALL NOT run a telemetry consumer pipeline, and no second implementation of a stream's decode, normalization or storage SHALL remain.
+A standalone service, `serviceradar-telemetry-writer`, SHALL be the only consumer that stores telemetry from JetStream, for every stream the EventWriter consumed before this change. `serviceradar-core` SHALL NOT run a telemetry consumer pipeline, and no second implementation of a stream's decode, normalization or storage SHALL remain.
 
 #### Scenario: Core runs no ingestion pipeline
 - **WHEN** a `serviceradar-core` replica starts
@@ -14,7 +14,7 @@ A standalone service, `serviceradar-event-writer`, SHALL be the only consumer th
 - **THEN** it SHALL fail if any of them has no transform bound to it in the writer
 
 ### Requirement: Exactly one telemetry backend is written
-The writer SHALL write telemetry to StarRocks when StarRocks is enabled and to CNPG when it is not, and SHALL never write a record to both. Flow, flow-attribution and exposure datasets SHALL have no CNPG path. Without StarRocks the writer SHALL acknowledge flow and flow-attribution observation messages without storing them and SHALL count them, and SHALL NOT bind or consume the exposure streams (`EXPOSURE_TRANSITIONS`, `EXPOSURE_DIMENSIONS`, `EXPOSURE_RECOVERY`), whose durables the coordinator does not create without StarRocks.
+The writer SHALL write telemetry to StarRocks when StarRocks is enabled and to CNPG when it is not, and SHALL never write a record to both. Flow, flow-attribution and exposure datasets SHALL have no CNPG path. Without StarRocks the writer SHALL acknowledge flow messages, flow-attribution observations and versioned flow-attribution updates (`events.flow.attribution`) without storing them and SHALL count them, and SHALL NOT bind or consume the exposure streams (`EXPOSURE_TRANSITIONS`, `EXPOSURE_DIMENSIONS`, `EXPOSURE_RECOVERY`), whose durables the coordinator does not create without StarRocks.
 
 #### Scenario: StarRocks is enabled
 - **WHEN** the writer stores a batch of logs with StarRocks enabled

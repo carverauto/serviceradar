@@ -26,8 +26,11 @@ Tuning Broadway would not reach the target and would be spent on code a
 rewrite deletes. The owner chose the rewrite, for every dataset at once.
 
 ## What Changes
-- **A standalone Rust service, `serviceradar-event-writer`**, consumes every
-  stream EventWriter reads today (`streams.md`). It runs one worker per core
+- **A standalone Rust service, `serviceradar-telemetry-writer`**, consumes
+  every stream EventWriter reads today (`streams.md`). It is the one path
+  from JetStream to the store for every signal: logs, traces, metrics, flows,
+  events, SNMP traps, edge records and inventory snapshots. A new signal gets
+  a transform in the writer, never a consumer of its own. It runs one worker per core
   with nothing shared on the record path, decodes straight into load buffers,
   coalesces loads per table, and acknowledges in batches after the store
   commits.
@@ -70,7 +73,7 @@ rewrite deletes. The owner chose the rewrite, for every dataset at once.
   against Rust comparison is decided).
 - Ordering prerequisite: `scale-event-writer-across-core-replicas` must be
   archived first, because this change removes the requirements it adds.
-- Affected code: new `rust/event-writer`, `rust/jetstream-pull`,
+- Affected code: new `rust/telemetry-writer`, `rust/jetstream-pull`,
   `rust/starrocks-load`, `rust/cnpg-copy`, `rust/rule-index`; changed
   `rust/zen-normalize`; in `serviceradar_core`, `event_writer/` is replaced
   by state owners and snapshot publishers, and `ConsumerReconciler` stays;

@@ -37,7 +37,7 @@ Source and test files stay near 500 lines each, with tests in their own files.
 - [ ] 3.8 Snapshot client: manifest, digest check, build off the record path, atomic swap, last valid version kept, version and age reported.
 
 ## 4. The service
-- [ ] 4.1 `rust/event-writer`: one worker per core, each with its own runtime, connection, subscriptions, buffers and store connections; readiness; the termination sequence of design.md D11.
+- [ ] 4.1 `rust/telemetry-writer`: one worker per core, each with its own runtime, connection, subscriptions, buffers and store connections; readiness; the termination sequence of design.md D11.
 - [ ] 4.2 Per-table coalescer and acknowledgement tracking across tables, candidates and state inputs (takes over `scale-alert-evaluation-pipeline` task 6.4).
 - [ ] 4.3 Per-dataset adaptive load admission within CNPG bounds.
 - [ ] 4.4 Failure handling: split a rejected load by source message, dead-letter copy before a delivery ends, independent units acknowledged independently (takes over `scale-alert-evaluation-pipeline` task 6.5).

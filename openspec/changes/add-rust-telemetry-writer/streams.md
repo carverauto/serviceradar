@@ -10,7 +10,7 @@ enabled, CNPG when it is not. Never both.
 
 ## How each stream is split
 
-The **writer** column is what `serviceradar-event-writer` does itself. The
+The **writer** column is what `serviceradar-telemetry-writer` does itself. The
 **core owner** column is state in CNPG or Dgraph that core keeps applying,
 from the state inputs the writer publishes (design D2). "Candidates" are the
 alert candidates of `scale-alert-evaluation-pipeline`.
@@ -23,7 +23,7 @@ alert candidates of `scale-alert-evaluation-pipeline`.
 | `otel.traces.>` | `OtelTraces` | decode, rows to `otel_traces`, honours the trace write gate | service catalog; trace summary refresh request |
 | `flows.raw.*` and configured extras | `Flows` | decode, enrichment from snapshots, rows to `ocsf_network_activity` (StarRocks only; acknowledged unstored without it, as today) | `netflow_interface_cache`, `bgp_routing_info` (made idempotent, task 1.2) |
 | `flows.attribution.observations` | `FlowAttributionObservations` | rows to `flow_process_attribution_observations` (StarRocks only) | none |
-| `events.flow.attribution` | `FlowAttributionUpdates` | versioned partial update of `ocsf_network_activity` | none |
+| `events.flow.attribution` | `FlowAttributionUpdates` | versioned partial update of `ocsf_network_activity` (StarRocks only; acknowledged unstored and counted without it) | none |
 | `events.>` | `Events` | decode OCSF, rows to `events`; Horizon projection rows and publishes; candidates | none beyond the candidate path |
 | `pdns.ocsf` | `PowerDNS` | as `events.>` | none |
 | `mqtt.events.>` | `AxisMqttEvents` | decode AXIS JSON, attribution, rows to `events`; candidates | none |
@@ -36,7 +36,7 @@ alert candidates of `scale-alert-evaluation-pipeline`.
 | `vulnerability.assessment.transitions.>` | `ExposureTransitions` | rows to `exposure_facts`, `exposure_transitions_log`, `exposure_retired_ordinals` (StarRocks only; not consumed without it) | delivery journal `exposure_delivery_batches`, bucket ownership (design D2, protocol task 0.6) |
 | `exposure.dimensions.*` | `ExposureDimensions` | rows to `exposure_cve_dim`, `exposure_package_dim` (StarRocks only; not consumed without it) | delivery lanes 16 and 17, per the delivery protocol (task 0.6) |
 | `exposure.>` (recovery) | `ExposureSnapshots` | rows for snapshot pages (StarRocks only; not consumed without it) | `exposure_snapshot_generations`, `exposure_delivery_batches`, finalizer fence, bucket delivery lanes, per the delivery protocol (task 0.6) |
-| `trivy.report.>` | `TrivyReports` | decode and validate, rows to `logs`; state input | service catalog; `trivy_reports`, `trivy_findings`, `last_promoted_digest`; decides each finding transition and publishes its event on an `events.` subject, recording the new digest only after that publish has a PubAck (protocol task 0.6) |
+| `trivy.report.>` | `TrivyReports` | decode and validate, rows to `logs`; state input | service catalog; `trivy_reports`, `trivy_findings`, `last_promoted_digest`; decides each finding transition and publishes its event on an `events.` subject; creates the priority `Alert` for a Critical transition, as `AlertGenerator` does today; records the new digest only after that publish has a PubAck and, for a Critical transition, the alert exists (protocol task 0.6) |
 | `inventory.k8s.nodes` | `K8sNodes` | decode and validate | `k8s_node_snapshots`, `k8s_nodes_current`, readiness events |
 | `inventory.k8s.public_endpoints` | `K8sPublicEndpoints` | decode and validate | `public_endpoints_current`, `k8s_public_endpoint_snapshots` |
 | `bmp.events.>`, `arancini.updates.>`, `arancini.peers.>`, `siem.events.>` | `AnalyticsSignals` | decode (JSON, Cap'n Proto), rows to `bmp_routing_events` and `events`; candidates | `bmp_peer_sessions`, causal transition decisions |

@@ -67,7 +67,7 @@ Non-Goals:
  JetStream source streams (layout owned by scale-alert-evaluation-pipeline)
    | pull, large batches, per-core subscriptions
    v
- serviceradar-event-writer  (Rust, N replicas, one worker per core)
+ serviceradar-telemetry-writer  (Rust, N replicas, one worker per core)
    decode -> normalize (Zen only where no collector did) -> attribute
      |-- store : per-table coalescer -> StarRocks Stream Load | CNPG COPY --+
      |-- route : compiled rule index -> alert candidates ------------------+
@@ -96,10 +96,21 @@ Core keeps three ingestion duties and loses the rest:
 
 ### D1: One Rust service consumes every stream; Broadway is deleted
 
-`serviceradar-event-writer` is the only consumer of every stream in
+`serviceradar-telemetry-writer` is the only consumer of every stream in
 `streams.md`. The release that ships it removes `EventWriter.Pipeline`,
 `Producer`, every processor under `event_writer/processors/` and the
 StarRocks and CNPG write paths they use from core.
+
+The writer is the one path from JetStream to the store for every signal:
+logs, traces, metrics, flows, events, SNMP traps, edge records and inventory
+snapshots. A new signal gets a transform in the writer, never a consumer of
+its own.
+
+Durable names, stream metadata (including the `serviceradar.owner` value
+`event-writer`) and existing metric subjects such as
+`metrics.event_writer.warehouse` keep their names, so cursors and dashboards
+carry over. Where a pending spec says EventWriter for consuming, storing or
+routing telemetry, it means this service.
 
 Development is incremental and dark: crates and transforms merge behind the
 parity oracle (D14) and run only in CI and in disposable namespaces. The
@@ -181,8 +192,10 @@ reading: exposure delivery (bucket locks on a dedicated session, a delivery
 journal, replay of an unfinished batch), analytics lifecycle (episodes and
 transitions committed with their lifecycle event rows), Trivy promotion
 (core's owner keeps `trivy_reports`, `trivy_findings` and the last promoted
-digest, decides each finding transition, publishes its event, and records
-the new digest only after that event has a PubAck) and edge records (D12).
+digest, decides each finding transition, publishes its event, creates the
+priority `Alert` for a Critical transition as `AlertGenerator` does today,
+and records the new digest only after that event has a PubAck and, for a
+Critical transition, the alert exists) and edge records (D12).
 Task 0.6 writes each owner protocol down, with its invariants and a
 fault-injection case per invariant, before any of that code is written.
 
@@ -285,8 +298,9 @@ CNPG, when StarRocks is disabled:
   churn.
 - The writer's database role can write telemetry tables and nothing else.
 - Flows, flow attribution and exposure have no CNPG path. Without StarRocks
-  the writer acknowledges flows and flow-attribution observations without
-  storing them, as today. It does not bind or consume the exposure streams
+  the writer acknowledges flows, flow-attribution observations and versioned
+  flow-attribution updates (`events.flow.attribution`) without storing them,
+  and counts them. It does not bind or consume the exposure streams
   (`EXPOSURE_TRANSITIONS`, `EXPOSURE_DIMENSIONS`, `EXPOSURE_RECOVERY`), and
   core's reconciler does not create their durables, exactly as
   `EventWriter.Config.load_non_flow_streams/1` excludes them today.
