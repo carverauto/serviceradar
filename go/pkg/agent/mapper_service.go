@@ -463,7 +463,15 @@ func (p *MapperResultPublisher) PublishTopologyLink(_ context.Context, link *map
 	return nil
 }
 
-// PublishRunReport stores the latest run report per mapper job ID until acknowledged.
+func runReportKey(jobID string, sweep bool) string {
+	if sweep {
+		return jobID + "\x00sweep"
+	}
+	return jobID
+}
+
+// PublishRunReport stores the latest run report per mapper job ID and trigger kind
+// (sweep vs scheduled/manual) until acknowledged.
 func (p *MapperResultPublisher) PublishRunReport(_ context.Context, report *mapper.RunReport) error {
 	if report == nil {
 		return nil
@@ -481,7 +489,7 @@ func (p *MapperResultPublisher) PublishRunReport(_ context.Context, report *mapp
 	if p.runReports == nil {
 		p.runReports = make(map[string]*mapper.RunReport)
 	}
-	p.runReports[jobID] = &reportCopy
+	p.runReports[runReportKey(jobID, reportCopy.TriggerSource == "sweep")] = &reportCopy
 	p.seq++
 	p.mu.Unlock()
 
@@ -498,14 +506,14 @@ func (p *MapperResultPublisher) PeekRunReports() []*mapper.RunReport {
 	}
 
 	keys := make([]string, 0, len(p.runReports))
-	for jobID := range p.runReports {
-		keys = append(keys, jobID)
+	for key := range p.runReports {
+		keys = append(keys, key)
 	}
 	sort.Strings(keys)
 
 	out := make([]*mapper.RunReport, 0, len(keys))
-	for _, jobID := range keys {
-		report := p.runReports[jobID]
+	for _, key := range keys {
+		report := p.runReports[key]
 		if report == nil {
 			continue
 		}
@@ -526,9 +534,11 @@ func (p *MapperResultPublisher) AckRunReports(acked []RunReportAck) {
 	defer p.mu.Unlock()
 
 	for _, ack := range acked {
-		cur := p.runReports[ack.JobID]
-		if cur != nil && cur.DiscoveryID == ack.DiscoveryID {
-			delete(p.runReports, ack.JobID)
+		for _, key := range []string{runReportKey(ack.JobID, false), runReportKey(ack.JobID, true)} {
+			cur := p.runReports[key]
+			if cur != nil && cur.DiscoveryID == ack.DiscoveryID {
+				delete(p.runReports, key)
+			}
 		}
 	}
 }

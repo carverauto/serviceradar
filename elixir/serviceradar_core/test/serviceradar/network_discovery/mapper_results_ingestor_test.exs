@@ -2036,7 +2036,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
                MapperResultsIngestor.parse_run_status_message(%{
                  message:
                    Jason.encode!(%{
-                     "job_id" => "22222222-2222-2222-2222-222222222222",
+                     "mapper_job_id" => "22222222-2222-2222-2222-222222222222",
                      "status" => "success",
                      "interface_count" => 42,
                      "completed_at" => ts
@@ -2051,6 +2051,16 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
       assert {:error, _} =
                MapperResultsIngestor.parse_run_status_message(%{
                  message: Jason.encode!(%{"mapper_job_id" => "id-1", "status" => "unknown"})
+               })
+
+      assert {:error, _} =
+               MapperResultsIngestor.parse_run_status_message(%{
+                 message: Jason.encode!(%{"job_id" => "id-1", "status" => "success"})
+               })
+
+      assert {:error, _} =
+               MapperResultsIngestor.parse_run_status_message(%{
+                 message: Jason.encode!(%{"mapper_job_id" => "id-1", "trigger_source" => "sweep"})
                })
     end
 

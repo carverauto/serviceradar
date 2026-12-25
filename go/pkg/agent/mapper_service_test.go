@@ -590,6 +590,56 @@ func TestMapperResultPublisherRunReportPeekAndAck(t *testing.T) {
 	}
 }
 
+func TestMapperResultPublisherSweepRunReportDoesNotClobberPendingScheduledReport(t *testing.T) {
+	t.Parallel()
+
+	publisher := NewMapperResultPublisher()
+
+	if err := publisher.PublishRunReport(t.Context(), &mapper.RunReport{
+		JobID:         "job-1",
+		DiscoveryID:   "disc-scheduled",
+		TriggerSource: "scheduled",
+		Status:        "error",
+		Error:         "192.0.2.10: timeout",
+	}); err != nil {
+		t.Fatalf("PublishRunReport(scheduled) error = %v", err)
+	}
+	if err := publisher.PublishRunReport(t.Context(), &mapper.RunReport{
+		JobID:         "job-1",
+		DiscoveryID:   "disc-sweep",
+		TriggerSource: "sweep",
+		Status:        "success",
+	}); err != nil {
+		t.Fatalf("PublishRunReport(sweep) error = %v", err)
+	}
+
+	pending := publisher.PeekRunReports()
+	if len(pending) != 2 {
+		t.Fatalf("expected scheduled and sweep reports pending, got %+v", pending)
+	}
+	byDiscovery := map[string]*mapper.RunReport{}
+	for _, report := range pending {
+		byDiscovery[report.DiscoveryID] = report
+	}
+	if r := byDiscovery["disc-scheduled"]; r == nil || r.Status != "error" || r.Error != "192.0.2.10: timeout" {
+		t.Fatalf("scheduled report lost or altered: %+v", pending)
+	}
+	if byDiscovery["disc-sweep"] == nil {
+		t.Fatalf("sweep report missing: %+v", pending)
+	}
+
+	publisher.AckRunReports([]RunReportAck{{JobID: "job-1", DiscoveryID: "disc-sweep"}})
+	remaining := publisher.PeekRunReports()
+	if len(remaining) != 1 || remaining[0].DiscoveryID != "disc-scheduled" {
+		t.Fatalf("acking sweep report should leave scheduled report, got %+v", remaining)
+	}
+
+	publisher.AckRunReports([]RunReportAck{{JobID: "job-1", DiscoveryID: "disc-scheduled"}})
+	if remaining := publisher.PeekRunReports(); len(remaining) != 0 {
+		t.Fatalf("expected all reports acked, got %+v", remaining)
+	}
+}
+
 func TestMapperServiceRunScheduledJobWithTriggerForwardsTriggerSource(t *testing.T) {
 	t.Parallel()
 

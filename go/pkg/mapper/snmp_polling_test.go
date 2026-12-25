@@ -1916,6 +1916,27 @@ func TestSNMPSeedFailureTrackingAndCIDREvaluation(t *testing.T) {
 		assert.Contains(t, report.Error, "198.51.100.10/32: ifTable walk timeout")
 	})
 
+	t.Run("topology sysinfo success keeps enrichment interface error", func(t *testing.T) {
+		job := &DiscoveryJob{
+			ID:     "job-full-phases",
+			Status: &DiscoveryStatus{Status: DiscoveryStatusRunning},
+			Params: &DiscoveryParams{
+				Type:  DiscoveryTypeFull,
+				Mode:  "snmp",
+				Seeds: []string{"198.51.100.20"},
+			},
+			Results: &DiscoveryResults{},
+		}
+		engine.recordSNMPTargetSysInfoSuccess(job, "198.51.100.20")
+		engine.recordSNMPTargetInterfaceFailure(job, "198.51.100.20", errors.New("ifXTable walk timeout"))
+		engine.recordSNMPTargetSysInfoSuccess(job, "198.51.100.20")
+
+		report := engine.buildRunReportLocked(job)
+		assert.Equal(t, "error", report.Status)
+		assert.Equal(t, 1, report.FailedSeeds)
+		assert.Contains(t, report.Error, "198.51.100.20: ifXTable walk timeout")
+	})
+
 	t.Run("api_only skips SNMP seed tracking", func(t *testing.T) {
 		job := &DiscoveryJob{
 			ID:     "job-api-only",
@@ -1961,7 +1982,7 @@ func TestSNMPScanTargetRecordsClientSetupAndQueryFailures(t *testing.T) {
 	outcome := job.targetSNMPOutcomes["192.0.2.44"]
 	require.NotNil(t, outcome)
 	assert.False(t, outcome.sysInfoOK)
-	assert.Contains(t, outcome.lastErr, "unsupported SNMP version")
+	assert.Contains(t, outcome.sysInfoErr, "unsupported SNMP version")
 
 	// Also verify handleInterfaceDiscoverySNMP records queryInterfaces failure.
 	job2 := &DiscoveryJob{
@@ -1978,7 +1999,7 @@ func TestSNMPScanTargetRecordsClientSetupAndQueryFailures(t *testing.T) {
 	require.NotNil(t, outcome2)
 	assert.True(t, outcome2.sysInfoOK)
 	assert.False(t, outcome2.interfacesOK)
-	assert.NotEmpty(t, outcome2.lastErr)
+	assert.NotEmpty(t, outcome2.interfacesErr)
 }
 
 func TestTruncateUTF8BytesRespectsRuneBoundary(t *testing.T) {

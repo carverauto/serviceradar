@@ -145,7 +145,7 @@ func (e *DiscoveryEngine) recordSNMPTargetSysInfoSuccess(job *DiscoveryJob, targ
 		job.targetSNMPOutcomes[targetIP] = outcome
 	}
 	outcome.sysInfoOK = true
-	outcome.lastErr = ""
+	outcome.sysInfoErr = ""
 }
 
 func (e *DiscoveryEngine) recordSNMPTargetFailure(job *DiscoveryJob, targetIP string, mode snmpPollingMode, err error) {
@@ -165,13 +165,13 @@ func (e *DiscoveryEngine) recordSNMPTargetFailure(job *DiscoveryJob, targetIP st
 	switch mode {
 	case snmpPollingModeIdentity:
 		outcome.sysInfoOK = false
-		outcome.lastErr = err.Error()
+		outcome.sysInfoErr = err.Error()
 	case snmpPollingModeEnrichment:
 		outcome.interfacesOK = false
-		outcome.lastErr = err.Error()
+		outcome.interfacesErr = err.Error()
 	case snmpPollingModeTopology:
 		if !outcome.sysInfoOK {
-			outcome.lastErr = err.Error()
+			outcome.sysInfoErr = err.Error()
 		}
 	}
 }
@@ -191,9 +191,7 @@ func (e *DiscoveryEngine) recordSNMPTargetInterfaceSuccess(job *DiscoveryJob, ta
 		job.targetSNMPOutcomes[targetIP] = outcome
 	}
 	outcome.interfacesOK = true
-	if outcome.sysInfoOK {
-		outcome.lastErr = ""
-	}
+	outcome.interfacesErr = ""
 }
 
 func (e *DiscoveryEngine) recordSNMPTargetInterfaceFailure(job *DiscoveryJob, targetIP string, err error) {
@@ -211,7 +209,7 @@ func (e *DiscoveryEngine) recordSNMPTargetInterfaceFailure(job *DiscoveryJob, ta
 		job.targetSNMPOutcomes[targetIP] = outcome
 	}
 	outcome.interfacesOK = false
-	outcome.lastErr = err.Error()
+	outcome.interfacesErr = err.Error()
 }
 
 func controllerOutcomeKey(kind, apiName, baseURL string) string {
@@ -501,13 +499,16 @@ func targetFailureReason(outcome *targetSNMPOutcome, needsInterfaces bool) strin
 	if outcome == nil {
 		return "no SNMP response"
 	}
-	if outcome.lastErr != "" {
-		return outcome.lastErr
-	}
 	if !outcome.sysInfoOK {
+		if outcome.sysInfoErr != "" {
+			return outcome.sysInfoErr
+		}
 		return "SNMP sysinfo failed"
 	}
 	if needsInterfaces && !outcome.interfacesOK {
+		if outcome.interfacesErr != "" {
+			return outcome.interfacesErr
+		}
 		return "interface query failed"
 	}
 	return "SNMP polling failed"

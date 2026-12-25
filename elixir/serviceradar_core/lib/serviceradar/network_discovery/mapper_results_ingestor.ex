@@ -91,7 +91,6 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
         record_job_runs(updates,
           status: :error,
           source_kind: :interfaces,
-          include_interface_counts: true,
           override_interface_count: 0,
           error: "no interfaces discovered"
         )
@@ -116,7 +115,6 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
             record_job_runs(updates,
               status: :success,
               source_kind: :interfaces,
-              include_interface_counts: true,
               accepted_counts: extract_job_counts(accepted)
             )
 
@@ -126,7 +124,6 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
             record_job_runs(updates,
               status: :error,
               source_kind: :interfaces,
-              include_interface_counts: true,
               override_interface_count: 0,
               error: reason
             )
@@ -6339,16 +6336,13 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   def parse_run_status_message(status) when is_map(status) do
     with {:ok, payload} <- decode_status_message(get_value(status, [:message, "message"])),
          job_id when is_binary(job_id) <-
-           get_string(payload, ["mapper_job_id", :mapper_job_id, "job_id", :job_id]),
+           get_string(payload, ["mapper_job_id", :mapper_job_id]),
          trigger_source =
            payload
            |> get_string(["trigger_source", :trigger_source])
            |> normalize_trigger_source(),
          {:ok, run_status} <-
-           validate_run_status(
-             trigger_source,
-             parse_run_status(get_value(payload, ["status", :status]))
-           ) do
+           validate_run_status(parse_run_status(get_value(payload, ["status", :status]))) do
       completed_at =
         parse_optional_timestamp(get_value(payload, ["completed_at", :completed_at])) ||
           parse_optional_timestamp(get_value(status, [:timestamp, "timestamp"])) ||
@@ -6380,9 +6374,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
   def parse_run_status_message(_), do: {:error, :invalid_run_status_message}
 
-  defp validate_run_status("sweep", run_status), do: {:ok, run_status}
-  defp validate_run_status(_trigger_source, nil), do: {:error, :invalid_run_status}
-  defp validate_run_status(_trigger_source, run_status), do: {:ok, run_status}
+  defp validate_run_status(nil), do: {:error, :invalid_run_status}
+  defp validate_run_status(run_status), do: {:ok, run_status}
 
   @doc false
   def extract_job_run_summaries(updates, fallback_now \\ nil) when is_list(updates) do

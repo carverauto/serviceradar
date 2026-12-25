@@ -165,9 +165,10 @@ type DiscoveryJob struct {
 }
 
 type targetSNMPOutcome struct {
-	sysInfoOK    bool
-	interfacesOK bool
-	lastErr      string
+	sysInfoOK     bool
+	interfacesOK  bool
+	sysInfoErr    string
+	interfacesErr string
 }
 
 type controllerOutcome struct {
