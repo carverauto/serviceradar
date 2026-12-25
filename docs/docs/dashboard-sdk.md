@@ -52,28 +52,35 @@ labels for a paged results frame come from `in:devices uid:(…)` with at most
 The host, examples, and React hook contract live on the
 [developer portal Dashboard SDK page](https://developer.serviceradar.cloud/docs/v2/dashboard-sdk).
 
-## Map tiles in the mobile apps
+## Map tiles
 
-The iOS and Android apps draw the maps of dashboard packages that have a mobile
-view. Without a tile source, they draw country outlines behind the data. To show
-map tiles, open **Settings -> Network Services -> Integrations -> Mapbox** and
-fill in **Map tiles for the mobile apps**:
+The iOS and Android apps draw maps for dashboard packages that have a mobile
+view, and the web UI uses a token-free fallback basemap for dashboard package
+maps when **Enable Mapbox maps** (with a valid Mapbox public token) is not
+active. Without a tile source, both draw bundled country outlines behind the
+data. To layer raster map tiles over those outlines, open
+**Settings -> Network Services -> Integrations -> Mapbox** and fill in
+**Map tiles for the mobile apps**:
 
 | Field | Value |
 | --- | --- |
 | Light address | An `https` address of raster tiles with `{z}`, `{x}` and `{y}`, such as `https://tiles.example.com/light/{z}/{x}/{y}.png`. Other placeholders, such as `{s}` and `{r}`, are not supported. |
-| Dark address | Optional. Without it, the apps use the light address in dark mode too. |
+| Dark address | Optional. Without it, maps use the light address in dark mode too. |
 | Attribution | One line of plain text, shown on every map. It is required, and the tile provider's terms decide what it says. |
 
-Phones load the tiles straight from this address, not through ServiceRadar. It
-must be reachable from the phones, and any key in it is visible to everyone who
-can sign in on a phone. Use a key that is limited to this purpose. Settings
-backups leave out query parameters that look like keys or tokens, so enter the
-addresses again after a restore. A key in the path of an address stays in the
-backup.
+Phones and browsers load the tiles straight from this address, not through
+ServiceRadar. For signed-in web users, ServiceRadar automatically adds the
+validated `https://host[:port]` tile origin(s) to the browser
+`Content-Security-Policy` `img-src` directive. Because clients load tiles
+directly, the address must be reachable from phones and browsers, and any key
+in it is visible to every signed-in user. Use a key that is limited to this
+purpose. Settings backups leave out query parameters that look like keys or
+tokens, so enter the addresses again after a restore. A key in the path of an
+address stays in the backup.
 
-The setting does not depend on **Enable Mapbox maps**, which is about maps in the
-web UI.
+The setting does not depend on **Enable Mapbox maps**. When Mapbox is enabled
+with a valid public token, web dashboard maps use the configured Mapbox GL
+styles instead of the fallback basemap.
 
 ## Related ServiceRadar Docs
 

@@ -6,8 +6,9 @@ defmodule ServiceRadar.Integrations.MapboxSettings do
   The Mapbox access token is still a "public" token client-side, but we treat it
   as a managed secret.
 
-  The `tile_*` attributes are the raster tile source for maps in the mobile apps.
-  They do not depend on `enabled`, which is about Mapbox in the web UI.
+  The `tile_*` attributes are the raster tile source for mobile maps and web
+  dashboard fallback maps. They do not depend on `enabled`, which controls
+  Mapbox GL in the web UI.
   """
 
   use Ash.Resource,
