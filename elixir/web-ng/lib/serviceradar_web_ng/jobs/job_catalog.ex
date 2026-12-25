@@ -15,11 +15,13 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
   """
 
   alias Oban.Cron.Expression
+  alias Oban.Worker
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Edge.OnboardingPackage
   alias ServiceRadar.Integrations.ArmisNorthboundRunWorker
   alias ServiceRadar.Integrations.IntegrationSource
   alias ServiceRadar.Inventory.DeviceHostnameRdnsSettings
+  alias ServiceRadar.Jobs.CoreCrontab
   alias ServiceRadar.Jobs.SettingsBackupDestination
   alias ServiceRadar.Monitoring.Alert
   alias ServiceRadar.Monitoring.PollingSchedule
@@ -263,6 +265,8 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
   end
 
   defp trigger_entry(resource, trigger) do
+    worker = trigger.worker_module_name || trigger.worker
+
     %{
       id: "ash_oban:#{resource_id(resource)}:#{trigger.name}",
       name: "#{resource_label(resource)}: #{humanize_trigger_name(trigger.name)}",
@@ -271,11 +275,11 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
       cron: trigger.scheduler_cron,
       queue: trigger.queue,
       enabled: true,
-      worker: trigger.worker_module_name || trigger.worker,
+      worker: worker,
       scheduler: trigger.scheduler_module_name || trigger.scheduler,
       resource: resource,
       action: trigger.action,
-      last_run_at: nil,
+      last_run_at: if(worker, do: get_last_run(worker)),
       next_run_at: next_run_at(trigger.scheduler_cron),
       args_filter: nil,
       integration_source_id: nil
@@ -299,7 +303,7 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
     import Ecto.Query
 
     limit = Keyword.get(opts, :limit, 5)
-    worker_str = inspect(worker)
+    worker_str = Worker.to_string(worker)
     args_filter = Keyword.get(opts, :args_filter)
 
     try do
@@ -308,7 +312,7 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
       |> maybe_filter_args(args_filter)
       |> order_by([j], desc: j.inserted_at)
       |> limit(^limit)
-      |> ServiceRadar.Repo.all()
+      |> ServiceRadar.Repo.all(prefix: oban_prefix())
     rescue
       _ -> []
     end
@@ -407,29 +411,47 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
     import Ecto.Query
 
     hours = Keyword.get(opts, :hours, 24)
-    worker_str = inspect(worker)
+    worker_str = Worker.to_string(worker)
     args_filter = Keyword.get(opts, :args_filter)
 
     try do
       since = DateTime.shift(DateTime.utc_now(), hour: -hours)
 
-      # Get all jobs in the time range
+      # Get attempted/executed jobs in the time range
       jobs =
         Oban.Job
         |> where([j], j.worker == ^worker_str)
-        |> where([j], j.inserted_at >= ^since)
+        |> where([j], j.state in ["completed", "discarded", "cancelled", "retryable", "executing"])
+        |> where(
+          [j],
+          fragment(
+            "coalesce(?, ?, ?, ?, ?)",
+            j.completed_at,
+            j.discarded_at,
+            j.cancelled_at,
+            j.attempted_at,
+            j.inserted_at
+          ) >= ^since
+        )
         |> maybe_filter_args(args_filter)
         |> select([j], %{
           state: j.state,
           inserted_at: j.inserted_at,
-          completed_at: j.completed_at
+          attempted_at: j.attempted_at,
+          completed_at: j.completed_at,
+          discarded_at: j.discarded_at,
+          cancelled_at: j.cancelled_at
         })
-        |> ServiceRadar.Repo.all()
+        |> ServiceRadar.Repo.all(prefix: oban_prefix())
 
-      # Bucket by hour
+      # Bucket by effective execution/activity hour
       jobs
       |> Enum.group_by(fn job ->
-        job.inserted_at
+        timestamp =
+          job.completed_at || job.discarded_at || job.cancelled_at || job.attempted_at ||
+            job.inserted_at
+
+        timestamp
         |> DateTime.truncate(:second)
         |> Map.put(:minute, 0)
         |> Map.put(:second, 0)
@@ -469,7 +491,7 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
     import Ecto.Query
 
     hours = Keyword.get(opts, :hours, 24)
-    worker_str = inspect(worker)
+    worker_str = Worker.to_string(worker)
     args_filter = Keyword.get(opts, :args_filter)
 
     try do
@@ -478,18 +500,31 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
       stats =
         Oban.Job
         |> where([j], j.worker == ^worker_str)
-        |> where([j], j.inserted_at >= ^since)
+        |> where([j], j.state in ["completed", "discarded", "cancelled", "retryable", "executing"])
+        |> where(
+          [j],
+          fragment(
+            "coalesce(?, ?, ?, ?, ?)",
+            j.completed_at,
+            j.discarded_at,
+            j.cancelled_at,
+            j.attempted_at,
+            j.inserted_at
+          ) >= ^since
+        )
         |> maybe_filter_args(args_filter)
         |> select([j], %{
           state: j.state,
+          attempt: j.attempt,
           attempted_at: j.attempted_at,
           completed_at: j.completed_at
         })
-        |> ServiceRadar.Repo.all()
+        |> ServiceRadar.Repo.all(prefix: oban_prefix())
 
       total = length(stats)
       completed = Enum.count(stats, &(&1.state == "completed"))
       failed = Enum.count(stats, &(&1.state in ["discarded", "cancelled"]))
+      retried = Enum.count(stats, &(&1.attempt > 1))
 
       # Calculate average duration for completed jobs
       durations =
@@ -505,55 +540,67 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
         total: total,
         completed: completed,
         failed: failed,
+        retried: retried,
         success_rate: if(total > 0, do: completed / total * 100, else: 0),
         avg_duration_ms: avg_duration
       }
     rescue
-      _ -> %{total: 0, completed: 0, failed: 0, success_rate: 0, avg_duration_ms: nil}
+      _ -> %{total: 0, completed: 0, failed: 0, retried: 0, success_rate: 0, avg_duration_ms: nil}
     end
   end
 
   # Get Oban.Plugins.Cron configuration
   defp get_cron_config do
-    plugins =
-      case get_oban_plugins() do
-        plugins when is_list(plugins) -> plugins
-      end
+    {source, plugins} = get_oban_plugins()
 
-    plugins
-    |> Enum.find_value(fn
-      {Oban.Plugins.Cron, opts} when is_list(opts) -> Keyword.get(opts, :crontab, [])
-      _ -> nil
-    end)
-    |> case do
-      crontab when is_list(crontab) -> crontab
-      _ -> nil
+    crontab =
+      Enum.find_value(plugins, fn
+        {plugin, opts} when plugin in [Oban.Cron, Oban.Plugins.Cron] and is_list(opts) ->
+          Keyword.get(opts, :crontab, [])
+
+        _ ->
+          nil
+      end)
+
+    cond do
+      is_list(crontab) -> crontab
+      source == :local -> CoreCrontab.cron_entries()
+      true -> nil
     end
   end
 
   defp get_oban_plugins do
-    plugins =
-      case coordinator_node() do
-        {:ok, node} ->
-          case :rpc.call(node, Oban, :config, [Oban]) do
-            %Oban.Config{plugins: plugins} when is_list(plugins) -> plugins
-            _ -> []
-          end
+    case coordinator_node() do
+      {:ok, node} ->
+        case :rpc.call(node, Oban, :config, [Oban], 5_000) do
+          %Oban.Config{plugins: plugins} when is_list(plugins) ->
+            {:coordinator, plugins}
 
-        :error ->
-          case Application.get_env(:serviceradar_core, Oban, []) do
-            oban_config when is_list(oban_config) ->
-              Keyword.get(oban_config, :plugins, [])
+          _ ->
+            local_oban_plugins()
+        end
 
-            _ ->
-              # Some environments set `config :serviceradar_core, Oban, false` to disable Oban.
-              []
-          end
-      end
-
-    if is_list(plugins), do: plugins, else: []
+      :error ->
+        local_oban_plugins()
+    end
   rescue
-    _ -> []
+    _ -> local_oban_plugins()
+  end
+
+  defp local_oban_plugins do
+    case Application.get_env(:serviceradar_core, Oban, []) do
+      oban_config when is_list(oban_config) ->
+        case Keyword.get(oban_config, :plugins) do
+          plugins when is_list(plugins) -> {:local, plugins}
+          _ -> {:disabled, []}
+        end
+
+      _ ->
+        # Some environments set `config :serviceradar_core, Oban, false` to disable Oban.
+        {:disabled, []}
+    end
+  rescue
+    _ -> {:disabled, []}
   end
 
   defp coordinator_node do
@@ -693,7 +740,7 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
         worker: ObjectStoreRetentionWorker,
         resource: nil,
         action: nil,
-        last_run_at: get_last_run(ObjectStoreRetentionWorker),
+        last_run_at: get_last_run(ObjectStoreRetentionWorker, %{"manual" => true}),
         next_run_at: nil,
         args_filter: %{"manual" => true},
         integration_source_id: nil
@@ -709,7 +756,7 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
         worker: @plugin_blob_retention_worker,
         resource: nil,
         action: nil,
-        last_run_at: get_last_run(@plugin_blob_retention_worker),
+        last_run_at: get_last_run(@plugin_blob_retention_worker, %{"manual" => true}),
         next_run_at: nil,
         args_filter: %{"manual" => true},
         integration_source_id: nil
@@ -725,7 +772,7 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
         worker: @dashboard_package_retention_worker,
         resource: nil,
         action: nil,
-        last_run_at: get_last_run(@dashboard_package_retention_worker),
+        last_run_at: get_last_run(@dashboard_package_retention_worker, %{"manual" => true}),
         next_run_at: nil,
         args_filter: %{"manual" => true},
         integration_source_id: nil
@@ -766,17 +813,20 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
   end
 
   # Get last run time for a worker
-  defp get_last_run(worker) when is_atom(worker) do
+  defp get_last_run(worker, args_filter \\ nil) when is_atom(worker) do
     import Ecto.Query
+
+    worker_str = Worker.to_string(worker)
 
     try do
       Oban.Job
-      |> where([j], j.worker == ^inspect(worker))
+      |> where([j], j.worker == ^worker_str)
       |> where([j], j.state == "completed")
+      |> maybe_filter_args(args_filter)
       |> order_by([j], desc: j.completed_at)
       |> limit(1)
       |> select([j], j.completed_at)
-      |> ServiceRadar.Repo.one()
+      |> ServiceRadar.Repo.one(prefix: oban_prefix())
     rescue
       _ -> nil
     end
@@ -785,9 +835,11 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
   defp next_scheduled_at(worker) when is_atom(worker) do
     import Ecto.Query
 
+    worker_str = Worker.to_string(worker)
+
     try do
       Oban.Job
-      |> where([j], j.worker == ^inspect(worker))
+      |> where([j], j.worker == ^worker_str)
       |> where([j], j.state == "scheduled")
       |> order_by([j], asc: j.scheduled_at)
       |> limit(1)
@@ -801,9 +853,11 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
   defp worker_seeded?(worker) when is_atom(worker) do
     import Ecto.Query
 
+    worker_str = Worker.to_string(worker)
+
     try do
       Oban.Job
-      |> where([j], j.worker == ^inspect(worker))
+      |> where([j], j.worker == ^worker_str)
       |> where([j], j.state in ["available", "scheduled", "executing", "retryable"])
       |> limit(1)
       |> ServiceRadar.Repo.exists?(prefix: oban_prefix())

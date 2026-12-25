@@ -451,11 +451,11 @@ defmodule ServiceRadarWebNGWeb.Admin.JobLive.Show do
                         {Float.round(@stats.completed / @stats.total * 100, 1)}%
                       </span>
                     </div>
-                    <%= if @stats.avg_duration do %>
+                    <%= if @stats.avg_duration_ms do %>
                       <div class="flex justify-between">
                         <span>Avg Duration</span>
                         <span class="font-semibold text-sr-ink">
-                          {format_ms(@stats.avg_duration)}
+                          {format_ms(@stats.avg_duration_ms)}
                         </span>
                       </div>
                     <% end %>
@@ -625,6 +625,9 @@ defmodule ServiceRadarWebNGWeb.Admin.JobLive.Show do
 
   defp assign_job(socket, job) do
     show_oban_web = show_oban_web?(socket.assigns.current_scope || %{})
+    chart_hours = socket.assigns[:chart_hours] || 24
+    refresh_interval = socket.assigns[:refresh_interval] || 0
+    refresh_timer = socket.assigns[:refresh_timer]
 
     recent_runs =
       if job.worker do
@@ -633,18 +636,15 @@ defmodule ServiceRadarWebNGWeb.Admin.JobLive.Show do
         []
       end
 
-    stats = calculate_stats(recent_runs)
-
     socket
     |> assign(:page_title, job.name)
     |> assign(:job, job)
     |> assign(:recent_runs, recent_runs)
     |> assign(:recent_runs_limit, 20)
-    |> assign(:stats, stats)
-    |> assign(:refresh_interval, 0)
+    |> assign(:refresh_interval, refresh_interval)
     |> assign(:refresh_intervals, @refresh_intervals)
-    |> assign(:refresh_timer, nil)
-    |> assign(:chart_hours, 24)
+    |> assign(:refresh_timer, refresh_timer)
+    |> assign(:chart_hours, chart_hours)
     |> assign(:show_oban_web, show_oban_web)
     |> load_chart_data()
   end
@@ -653,11 +653,16 @@ defmodule ServiceRadarWebNGWeb.Admin.JobLive.Show do
     job = socket.assigns.job
     hours = socket.assigns.chart_hours
 
-    chart_data =
+    {chart_data, stats} =
       if job.worker do
-        JobCatalog.get_execution_stats(job, hours: hours)
+        aggregated_stats =
+          job
+          |> JobCatalog.get_aggregated_stats(hours: hours)
+          |> Map.put_new(:retried, 0)
+
+        {JobCatalog.get_execution_stats(job, hours: hours), aggregated_stats}
       else
-        []
+        {[], %{total: 0, completed: 0, failed: 0, retried: 0, success_rate: 0, avg_duration_ms: nil}}
       end
 
     # Calculate max value for chart scaling
@@ -669,51 +674,7 @@ defmodule ServiceRadarWebNGWeb.Admin.JobLive.Show do
     socket
     |> assign(:chart_data, chart_data)
     |> assign(:chart_max, max_value)
-  end
-
-  defp calculate_stats(runs) do
-    total = length(runs)
-
-    completed =
-      Enum.count(runs, fn run ->
-        state = normalize_state(run.state)
-        state == :completed
-      end)
-
-    failed =
-      Enum.count(runs, fn run ->
-        state = normalize_state(run.state)
-        state in [:discarded, :cancelled]
-      end)
-
-    retried =
-      Enum.count(runs, fn run ->
-        run.attempt > 1
-      end)
-
-    durations =
-      runs
-      |> Enum.filter(fn run ->
-        run.completed_at && run.attempted_at
-      end)
-      |> Enum.map(fn run ->
-        DateTime.diff(run.completed_at, run.attempted_at, :millisecond)
-      end)
-
-    avg_duration =
-      if durations == [] do
-        nil
-      else
-        Enum.sum(durations) / length(durations)
-      end
-
-    %{
-      total: total,
-      completed: completed,
-      failed: failed,
-      retried: retried,
-      avg_duration: avg_duration
-    }
+    |> assign(:stats, stats)
   end
 
   defp schedule_refresh(socket) do
