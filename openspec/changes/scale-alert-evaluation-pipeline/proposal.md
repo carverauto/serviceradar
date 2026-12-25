@@ -68,7 +68,8 @@ ones.
 - **Ingestion at fleet scale.** Logs, events and metrics move to separate R3,
   DiscardNew streams with block subjects from the same layout. Each signal
   defaults to one stream and splits online by setting with the same move
-  protocol. EventWriter gets concurrent
+  protocol. SNMP traps keep their own stream, `SNMP_TRAPS`, defined by
+  `add-snmp-trap-engine-and-mib-library`. EventWriter gets concurrent
   batchers per signal and a warehouse load coalescer (rows, bytes, age).
   Collectors batch records per message and pipeline PubAcks. Transient
   failures retry without a delivery cap; poison goes to the DLQ. The
@@ -99,7 +100,7 @@ ones.
   `FalcoEvents`, `TrivyReports`, `AnalyticsSignals`, `Logs`, `Metrics`),
   `EventWriter.Config`, `Pipeline` and `ConsumerReconciler`, the StarRocks
   `Destination`, the notification routing outbox, web-ng alert actions, the
-  flowgger and trapd NATS outputs, Helm NATS profiles and `buildbuddy.yaml`.
+  flowgger NATS output, Helm NATS profiles and `buildbuddy.yaml`.
 - **Ordering prerequisites.** `refactor-durable-alert-admission` (implemented
   by #5473) must be archived before this change, because this change removes
   the requirements it adds. The pending anomaly-open eligibility fix
