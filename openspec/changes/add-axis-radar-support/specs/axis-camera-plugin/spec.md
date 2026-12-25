@@ -47,6 +47,12 @@ The system SHALL offer an AXIS event mode in which the agent keeps an event conn
 - **WHEN** an alarm starts and ends within 2 seconds
 - **THEN** both changes are stored for the radar's device
 
+#### Scenario: An event does not wait for the next poll
+- **GIVEN** a connected radar and a gateway that can be reached
+- **WHEN** an alarm starts
+- **THEN** the agent sends it without waiting for its next delivery poll
+- **AND** the server writes it to the telemetry store without waiting for the load interval of bulk telemetry
+
 #### Scenario: Reconnect
 - **GIVEN** a connection that was lost and restored while no state changed
 - **WHEN** the device replays its current states

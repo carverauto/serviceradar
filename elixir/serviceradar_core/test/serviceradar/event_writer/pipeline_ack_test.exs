@@ -1321,6 +1321,27 @@ defmodule ServiceRadar.EventWriter.PipelineAckTest do
       assert sized[:logs] == [batch_size: 128, batch_timeout: 2_000]
     end
 
+    test "event batches flush within 3 seconds whatever the load max age" do
+      batchers = [
+        events: [batch_size: 100, batch_timeout: 1_000],
+        axis_mqtt_events: [batch_size: 100, batch_timeout: 1_000],
+        metrics: [batch_size: 100, batch_timeout: 1_000]
+      ]
+
+      timeouts = fn max_age_ms ->
+        batchers
+        |> Pipeline.size_warehouse_batchers(%Config{streams: []}, %{
+          @sizing
+          | max_age_ms: max_age_ms
+        })
+        |> Enum.map(fn {name, opts} -> {name, opts[:batch_timeout]} end)
+      end
+
+      assert timeouts.(10_000) == [events: 3_000, axis_mqtt_events: 3_000, metrics: 10_000]
+      # A deployment that asks for fresher data still gets it.
+      assert timeouts.(2_000) == [events: 2_000, axis_mqtt_events: 2_000, metrics: 2_000]
+    end
+
     test "a configured batch size the consumer cannot deliver is capped" do
       sized = Pipeline.size_warehouse_batchers(@metrics_batchers, %Config{streams: []}, @sizing)
 
