@@ -30,6 +30,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessDesktopTargetsLive do
   @target_kinds %{"inventory_device" => :inventory_device}
   @clipboard_modes ~w(disabled local_to_remote remote_to_local bidirectional)
   @recording_modes ~w(metadata_only screen_content)
+  @screen_policy_form_keys ~w(max_width max_height frame_rate bitrate_kbps)
   @target_tls_modes ~w(verify_ca skip_verify)
 
   @impl true
@@ -833,15 +834,20 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessDesktopTargetsLive do
 
   defp merge_existing_target_policies(attrs, %RemoteAccessDesktopTarget{} = target) do
     attrs
-    |> merge_existing_policy_map(:nla, target.nla)
-    |> merge_existing_policy_map(:redirection_policy, target.redirection_policy)
-    |> merge_existing_policy_map(:recording_policy, target.recording_policy)
+    |> merge_existing_policy_map(:nla, target.nla, [])
+    |> merge_existing_policy_map(:redirection_policy, target.redirection_policy, [])
+    |> merge_existing_policy_map(:recording_policy, target.recording_policy, ["screen_enabled"])
+    |> merge_existing_policy_map(:screen_policy, target.screen_policy, @screen_policy_form_keys)
   end
 
-  defp merge_existing_policy_map(attrs, key, existing_value) do
+  defp merge_existing_policy_map(attrs, key, existing_value, form_owned_keys) do
     case Map.fetch(attrs, key) do
       {:ok, submitted} when is_map(submitted) ->
-        existing = normalize_string_key_map(existing_value)
+        existing =
+          existing_value
+          |> normalize_string_key_map()
+          |> Map.drop(form_owned_keys)
+
         Map.put(attrs, key, Map.merge(existing, submitted))
 
       _ ->
@@ -1076,7 +1082,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessDesktopTargetsLive do
       "target_tls_ca_bundle_pem" => policy_value(target.target_tls, "ca_bundle_pem", ""),
       "nla_required" => if(policy_value(target.nla, "required", true), do: "true", else: "false"),
       "approval_required" => if(target.approval_required, do: "true", else: "false"),
-      "recording_mode" => policy_value(target.recording_policy, "mode", "metadata_only"),
+      "recording_mode" => target_recording_mode(target.recording_policy),
       "kdc_proxy_url" => policy_value(target.metadata, "rdp.kdc_proxy_url", ""),
       "kerberos_hostname" => policy_value(target.metadata, "rdp.kerberos_hostname", ""),
       "max_width" => policy_number(target.screen_policy, "max_width"),
@@ -1086,6 +1092,15 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessDesktopTargetsLive do
       "clipboard" => policy_value(target.redirection_policy, "clipboard", "disabled"),
       "allowed_principals" => Enum.join(target.allowed_principals || [], "\n")
     })
+  end
+
+  defp target_recording_mode(policy) do
+    if policy_value(policy, "mode", "metadata_only") == "screen_content" or
+         truthy?(policy_value(policy, "screen_enabled", false)) do
+      "screen_content"
+    else
+      "metadata_only"
+    end
   end
 
   defp normalize_form_params(params), do: Map.merge(default_target_params(), Map.new(params))

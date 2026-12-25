@@ -359,6 +359,67 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessDesktopTargetsLiveTest do
     assert unchecked.recording_policy == %{"mode" => "screen_content", "retention_days" => 30}
   end
 
+  test "preserves non-form screen policy limits on edit while clearing a removed form limit", %{
+    conn: conn,
+    scope: scope
+  } do
+    target =
+      desktop_target_fixture("screen-policy-edit", %{
+        screen_policy: %{
+          "max_width" => 1920,
+          "frame_rate" => 15,
+          "idle_seconds" => 180,
+          "ttl_seconds" => 900
+        }
+      })
+
+    {:ok, lv, _html} = live(conn, ~p"/settings/networks/desktop-targets/#{target.id}/edit")
+
+    lv
+    |> form("form[phx-submit='save_target']",
+      desktop_target: %{"max_width" => "1280", "frame_rate" => ""}
+    )
+    |> render_submit()
+
+    assert_patch(lv, ~p"/settings/networks/desktop-targets")
+
+    updated = get_target_by_name!(scope, target.name)
+
+    assert updated.screen_policy == %{
+             "max_width" => 1280,
+             "idle_seconds" => 180,
+             "ttl_seconds" => 900
+           }
+  end
+
+  test "switching recording to metadata only clears a legacy screen_enabled flag", %{
+    conn: conn,
+    scope: scope
+  } do
+    target =
+      desktop_target_fixture("recording-screen-enabled", %{
+        recording_policy: %{"screen_enabled" => true, "retention_days" => 30}
+      })
+
+    {:ok, lv, _html} = live(conn, ~p"/settings/networks/desktop-targets/#{target.id}/edit")
+
+    assert has_element?(
+             lv,
+             "select[name='desktop_target[recording_mode]'] option[value='screen_content'][selected]"
+           )
+
+    lv
+    |> form("form[phx-submit='save_target']",
+      desktop_target: %{"recording_mode" => "metadata_only"}
+    )
+    |> render_submit()
+
+    assert_patch(lv, ~p"/settings/networks/desktop-targets")
+
+    updated = get_target_by_name!(scope, target.name)
+    assert updated.recording_policy == %{"mode" => "metadata_only", "retention_days" => 30}
+  end
+
   test "rejects non-TCP KDC proxy URLs in the settings form", %{conn: conn} do
     target_name = "Invalid KDC #{System.unique_integer([:positive])}"
     rdp_route_fixture("invalid-kdc")
