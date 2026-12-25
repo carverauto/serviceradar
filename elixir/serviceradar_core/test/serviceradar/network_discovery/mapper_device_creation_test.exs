@@ -758,7 +758,10 @@ defmodule ServiceRadar.NetworkDiscovery.MapperDeviceCreationTest do
       assert tombstone.identity_revision == purged_revision
       refute get_in(tombstone.metadata || %{}, ["_seed_successor"])
       assert revival_audit_rows(uid) == []
-      assert is_nil(mac_owner(actor, IdentityReconciler.normalize_mac(mac)))
+
+      # An operator's deletion keeps the identifiers that recognize the device.
+      expected_owner = if reason in Device.operator_delete_reasons(), do: uid
+      assert mac_owner(actor, IdentityReconciler.normalize_mac(mac)) == expected_owner
     end
   end
 

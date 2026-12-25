@@ -426,7 +426,8 @@ defmodule ServiceRadar.Inventory.Identity.BatchResolver do
   end
 
   defp unrevivable_or_purged_merged?(uid, actor) do
-    unrevivable_ids([uid], actor) != [] or purged_merged_ids([uid], actor) != []
+    unrevivable_ids([uid], ["merged" | Device.retained_reasons()], actor) != [] or
+      purged_merged_ids([uid], actor) != []
   end
 
   defp unrevivable_source_targets(candidates, canonical, reissued, actor) do
@@ -447,14 +448,17 @@ defmodule ServiceRadar.Inventory.Identity.BatchResolver do
       |> Enum.filter(&Ids.serviceradar_uuid?/1)
       |> Enum.uniq()
 
-    MapSet.new(unrevivable_ids(targets, actor))
+    # An operator's deletion covers the source id it was made on. The update stays on that
+    # tombstone, where the identity fence withholds it, instead of getting a new record.
+    reasons = ["merged" | Device.retained_reasons() -- Device.operator_delete_reasons()]
+
+    MapSet.new(unrevivable_ids(targets, reasons, actor))
   end
 
-  defp unrevivable_ids([], _actor), do: []
+  defp unrevivable_ids([], _reasons, _actor), do: []
 
-  defp unrevivable_ids(candidate_ids, actor) do
+  defp unrevivable_ids(candidate_ids, reasons, actor) do
     query_opts = if actor, do: [actor: actor], else: []
-    reasons = ["merged" | Device.retained_reasons()]
 
     Device
     |> Ash.Query.for_read(:read, %{include_deleted: true})

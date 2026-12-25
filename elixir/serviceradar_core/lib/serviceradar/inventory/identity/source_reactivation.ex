@@ -9,7 +9,8 @@ defmodule ServiceRadar.Inventory.Identity.SourceReactivation do
   The holders are the records the archive says held it, each followed to its merge survivor.
   The identifier returns to a holder when exactly one qualifies:
 
-    * it is live, or a tombstone that was not merged away;
+    * it is live, or a tombstone that was not merged away (the updates of one an operator
+      deleted are withheld: the return never undoes that deletion);
     * it holds no other identifier of the type in the identifier's scope (its identifier
       partition);
     * it shares a hardware MAC (`SourceCorroboration.hardware_macs/1`) with the update: its own
@@ -953,9 +954,17 @@ defmodule ServiceRadar.Inventory.Identity.SourceReactivation do
     end
   end
 
+  # The id is this record's, and an operator deleted it: the update is withheld, neither
+  # reviving the record nor re-issuing the id to a new one.
+  defp revive(%Device{} = device, actor) do
+    if Device.operator_deleted?(device),
+      do: {:withhold, :operator_deleted, nil},
+      else: revive_tombstone(device, actor)
+  end
+
   # :restore clears an address another live record holds (ReleaseContestedAddress); the check
   # under the holder's lock only reports that it will.
-  defp revive(%Device{uid: device_uid}, actor) do
+  defp revive_tombstone(%Device{uid: device_uid}, actor) do
     cleared_ip = ip_conflict?(device_uid)
 
     Device

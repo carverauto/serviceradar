@@ -1034,7 +1034,7 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
         head = successor_pointer(row)
 
         cond do
-          source_retired?(row) ->
+          unseedable?(row) ->
             []
 
           head || purged_seed?(row) || MapSet.member?(merged_away, root) ->
@@ -1081,13 +1081,15 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
 
   defp successor_pointer(_row), do: nil
 
-  defp source_retired?(%{deleted_at: deleted, deleted_reason: "source_retired"}),
+  # The address of a record its source retired, or that an operator deleted, gets no new seed,
+  # before or after the record is purged.
+  defp unseedable?(%{deleted_at: deleted, deleted_reason: "source_retired"}),
     do: not is_nil(deleted)
 
-  defp source_retired?(_row), do: false
+  defp unseedable?(row), do: Device.operator_deleted?(row)
 
   defp purged_seed?(%{identity_purged_at: purged, deleted_at: deleted} = row),
-    do: not is_nil(purged) and not is_nil(deleted) and not source_retired?(row)
+    do: not is_nil(purged) and not is_nil(deleted) and not unseedable?(row)
 
   defp purged_seed?(_row), do: false
 
@@ -1121,7 +1123,7 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
       plan = %{plan | pins: Map.put(plan.pins, uid, seed_pin(row))}
 
       cond do
-        source_retired?(row) ->
+        unseedable?(row) ->
           :withheld
 
         canonical != uid or purged_seed?(row) ->

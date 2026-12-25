@@ -18,6 +18,7 @@ defmodule ServiceRadar.Inventory.DeviceCleanupWorker do
   import Ecto.Query
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceCleanupSettings
   alias ServiceRadar.Inventory.EphemeralDeviceExpiry
   alias ServiceRadar.Inventory.SourceRetiredExpiry
@@ -41,6 +42,11 @@ defmodule ServiceRadar.Inventory.DeviceCleanupWorker do
 
   # Identity assignments outlive payload retention; they are never purge children.
   @identity_children ["platform.device_fleet_ordinals"]
+
+  # What recognizes a device again. A device an operator deleted keeps these columns, and its
+  # device_identifiers rows, so that the deletion still applies after the purge
+  # (change `keep-operator-deletions`, D2).
+  @recognition_columns ["name", "hostname", "ip"]
 
   # Audit/quarantine history keeps its full canonical record, unlike identity-only
   # retention which permits mutable inventory payloads to be scrubbed.
@@ -509,7 +515,9 @@ defmodule ServiceRadar.Inventory.DeviceCleanupWorker do
     {detached, followed} = Enum.split_with(followed, &(&1.delete_action in ["n", "d"]))
 
     deletes =
-      collect_deletes(followed, "platform.ocsf_devices", "uid = ANY($1)", MapSet.new(), 0)
+      followed
+      |> collect_deletes("platform.ocsf_devices", "uid = ANY($1)", MapSet.new(), 0)
+      |> Enum.map(&keep_operator_deleted_identifiers/1)
 
     retained =
       retained
@@ -535,6 +543,21 @@ defmodule ServiceRadar.Inventory.DeviceCleanupWorker do
     }
   end
 
+  # Internal service identities have no ordinal, so their rows are deleted, not scrubbed.
+  defp keep_operator_deleted_identifiers({"platform.device_identifiers" = table, predicate}) do
+    {table,
+     predicate <>
+       " AND device_id NOT IN (SELECT uid FROM platform.ocsf_devices " <>
+       "WHERE uid = ANY($1) AND uid NOT LIKE 'serviceradar:%' AND #{operator_deleted_sql()})"}
+  end
+
+  defp keep_operator_deleted_identifiers(delete), do: delete
+
+  defp operator_deleted_sql do
+    reasons = Enum.map_join(Device.operator_delete_reasons(), ", ", &"'#{&1}'")
+    "deleted_reason IN (#{reasons})"
+  end
+
   defp identity_scrub_sql do
     # Reset only structural defaults; an arbitrary future default must not
     # repopulate redacted identity or source data. first_seen_time and
@@ -554,8 +577,12 @@ defmodule ServiceRadar.Inventory.DeviceCleanupWorker do
       """)
 
     cleared =
-      Enum.map_join(rows, ", ", fn [column, reset_default?] ->
-        "#{column} = #{if reset_default?, do: "DEFAULT", else: "NULL"}"
+      Enum.map_join(rows, ", ", fn
+        [column, _reset_default?] when column in @recognition_columns ->
+          "#{column} = CASE WHEN #{operator_deleted_sql()} THEN #{column} END"
+
+        [column, reset_default?] ->
+          "#{column} = #{if reset_default?, do: "DEFAULT", else: "NULL"}"
       end)
 
     "UPDATE platform.ocsf_devices SET " <>

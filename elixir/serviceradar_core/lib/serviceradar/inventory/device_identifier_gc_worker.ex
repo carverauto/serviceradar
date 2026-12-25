@@ -17,6 +17,9 @@ defmodule ServiceRadar.Inventory.DeviceIdentifierGcWorker do
       retirement, merge or unmerge: retirement
       (`ServiceRadar.Inventory.Identity.SourceRetirement`) archives it once the
       source has proved it stopped reporting it, and an age alone proves nothing.
+    * Identifiers of a device an operator deleted are never collected: they are how the
+      device is recognized, and kept deleted, when it is seen again
+      (`ServiceRadar.Inventory.Device.operator_delete_reasons/0`).
     * Deletes are batched (`batch_size` rows per delete, at most
       `max_batches` batches per run) so a backlogged table cannot wedge the
       maintenance queue.
@@ -42,6 +45,7 @@ defmodule ServiceRadar.Inventory.DeviceIdentifierGcWorker do
 
   import Ecto.Query, only: [from: 2]
 
+  alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.Identity.SourceAuthorityGuard
   alias ServiceRadar.Jobs.SelfScheduling
   alias ServiceRadar.Repo
@@ -173,6 +177,7 @@ defmodule ServiceRadar.Inventory.DeviceIdentifierGcWorker do
 
     query =
       from(di in "device_identifiers",
+        as: :identifier,
         where: di.last_seen < ^cutoff,
         where: di.identifier_type not in ^source_types,
         where:
@@ -191,6 +196,15 @@ defmodule ServiceRadar.Inventory.DeviceIdentifierGcWorker do
               "NOT EXISTS (SELECT 1 FROM platform.ocsf_devices d WHERE d.uid = ? AND d.deleted_reason = 'armis_source_device_id_ghost_cleanup')",
               di.device_id
             ),
+        where:
+          not exists(
+            from(d in "ocsf_devices",
+              where:
+                d.uid == parent_as(:identifier).device_id and not is_nil(d.deleted_at) and
+                  d.deleted_reason in ^Device.operator_delete_reasons(),
+              select: 1
+            )
+          ),
         order_by: [asc: di.id],
         limit: ^batch_size,
         select: {di.id, di.identifier_type}

@@ -291,6 +291,13 @@ the MACs identify.
   globally-unique interface MAC, whether it has none or only randomized ones,
   falls back to the address: the live holder, then a confirmed alias, then an
   address-seeded device.
+- A device an operator deletes, from its page or in bulk, stays deleted until an
+  operator restores it. No poll, sweep, integration sync or agent check-in
+  revives it, and its source ids, MACs and address get no other record while no
+  live device holds them. The deletion outlives the retention purge, which
+  removes the device's data but keeps its name, address and identifiers. A
+  source that reports a different id behind the same MAC gets a record of its
+  own.
 - A poll never revives a device an operator deleted, one a merge
   tombstoned, or one a DIRE remediation removed (`deleted_reason` starting
   with `dire_remediation`). A device another automatic process deleted (a

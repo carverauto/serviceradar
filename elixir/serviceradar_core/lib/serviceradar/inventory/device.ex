@@ -175,10 +175,14 @@ defmodule ServiceRadar.Inventory.Device do
   # The grace pass releases the address in the same statement as the delete.
   @soft_delete_fields [:deleted_reason, :deleted_by, :ip]
 
-  # Tombstones that evidence never revives: a record soft-deleted because its source
-  # retired its ids, or a released seed. Only an operator restore or the return of a
-  # retired source id brings one back (change `add-source-id-succession`, D5 and D8).
-  @retained_reasons ["source_retired", "seed_released"]
+  # A person deleted the device, from its page or in bulk. Only operator actions write these.
+  @operator_delete_reasons ["ui_delete", "bulk_delete"]
+
+  # Tombstones that evidence never revives: an operator deletion, a record soft-deleted
+  # because its source retired its ids, or a released seed. Only an operator restore brings
+  # one back, or the return of a retired source id for the last two (changes
+  # `keep-operator-deletions` D1, and `add-source-id-succession` D5 and D8).
+  @retained_reasons ["source_retired", "seed_released" | @operator_delete_reasons]
 
   postgres do
     table "ocsf_devices"
@@ -1290,7 +1294,8 @@ defmodule ServiceRadar.Inventory.Device do
   @doc """
   Deletion reasons that mark a retained tombstone: evidence (a sweep, a check-in, an
   address or MAC match) never revives one. Only an operator restore, an unmerge or the
-  return of a retired source id does, through `:restore` with `allow_retained: true`.
+  return of a retired source id does, through `:restore` with `allow_retained: true`. An
+  operator deletion (`operator_delete_reasons/0`) does not end with the return of a source id.
   """
   @spec retained_reasons() :: [String.t()]
   def retained_reasons, do: @retained_reasons
@@ -1304,6 +1309,20 @@ defmodule ServiceRadar.Inventory.Device do
     do: retained_reason?(reason)
 
   def retained_tombstone?(_device), do: false
+
+  @doc """
+  Deletion reasons only an operator's action writes. Such a deletion is a decision: it
+  outlives the retention purge, and its source ids and address get no other record.
+  """
+  @spec operator_delete_reasons() :: [String.t()]
+  def operator_delete_reasons, do: @operator_delete_reasons
+
+  @doc "Whether `device` is a tombstone an operator made (see `operator_delete_reasons/0`)."
+  @spec operator_deleted?(term()) :: boolean()
+  def operator_deleted?(%{deleted_at: %DateTime{}, deleted_reason: reason}),
+    do: reason in @operator_delete_reasons
+
+  def operator_deleted?(_device), do: false
 
   defp actor_identifier(nil), do: nil
 

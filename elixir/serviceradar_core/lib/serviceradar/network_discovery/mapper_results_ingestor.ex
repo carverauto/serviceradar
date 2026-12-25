@@ -2141,11 +2141,11 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
   # What a resolved uid is: a device to write, an existing one to keep, or a tombstone.
   # Unpurged operator deletes, merge tombstones, and retained tombstones
-  # (`Device.retained_reasons/0`: source retired or released seed) stay deleted. The Resolver
+  # (`Device.retained_reasons/0`) stay deleted. The Resolver
   # has already followed a merge. A restorable `system:` delete is restored in place, including
-  # a purged one and one reached through the successor pointer. An identity-purged operator,
-  # DIRE, or nil-actor tombstone keeps that row and its ordinal; rediscovery allocates a fresh
-  # successor. The walk continues only past those purged rows.
+  # a purged one and one reached through the successor pointer. An identity-purged DIRE or
+  # nil-actor tombstone, or one a person made without an operator reason, keeps that row and its
+  # ordinal; rediscovery allocates a fresh successor. The walk continues only past those purged rows.
   defp polled_device_state(nil, _actor), do: :new
 
   defp polled_device_state(%Device{deleted_at: nil} = device, _actor), do: {:existing, device}
@@ -2668,7 +2668,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
         deleted_reason: reason,
         discovery_sources: sources
       } ->
-        reason not in ["merged", "source_retired", "seed_released"] and is_list(sources) and
+        reason != "merged" and not Device.retained_reason?(reason) and is_list(sources) and
           "mapper" in sources
 
       _ ->

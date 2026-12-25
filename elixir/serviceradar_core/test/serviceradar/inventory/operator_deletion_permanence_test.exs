@@ -1,0 +1,208 @@
+defmodule ServiceRadar.Inventory.OperatorDeletionPermanenceTest do
+  @moduledoc """
+  A device an operator deleted stays deleted, before and after its data is purged, whatever
+  sees it again (requirement "Restore Soft-Deleted Devices"). Neither the record nor another
+  one for the same device comes back until an operator restores it.
+  """
+  use ServiceRadar.DataCase, async: true
+
+  alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Edge.AgentGatewaySync
+  alias ServiceRadar.Inventory.Device
+  alias ServiceRadar.Inventory.DeviceCleanupWorker
+  alias ServiceRadar.Inventory.SyncIngestor
+  alias ServiceRadar.Repo
+  alias ServiceRadar.SweepJobs.SweepGroup
+  alias ServiceRadar.SweepJobs.SweepResultsIngestor
+  alias ServiceRadar.TestSupport
+
+  require Ash.Query
+
+  @moduletag :integration
+
+  setup_all do
+    TestSupport.start_core!()
+    :ok
+  end
+
+  setup do
+    n = System.unique_integer([:positive, :monotonic])
+
+    {:ok,
+     actor: SystemActor.system(:operator_deletion_permanence_test),
+     ip: TestSupport.unique_device_ip(),
+     hostname: "deleted-#{n}.example.com",
+     netbox_id: "operator-deletion-#{n}",
+     mac: mac(n)}
+  end
+
+  for reason <- ["ui_delete", "bulk_delete"], state <- [:deleted, :purged] do
+    test "an integration reporting a #{state} device (#{reason}) brings nothing back", ctx do
+      device = sync_device!(ctx)
+      delete!(ctx, device, unquote(reason), unquote(state))
+      before = row(device.uid)
+
+      SyncIngestor.ingest_updates([netbox_update(ctx)], actor: ctx.actor)
+
+      assert row(device.uid) == before
+      assert live_uids(ctx) == []
+    end
+
+    test "a sweep answered at the address of a #{state} device (#{reason}) brings nothing back",
+         ctx do
+      device = sync_device!(ctx)
+      delete!(ctx, device, unquote(reason), unquote(state))
+      before = row(device.uid)
+
+      assert {:ok, %{devices_created: 0}} = sweep(ctx)
+
+      assert row(device.uid) == before
+      assert live_uids(ctx) == []
+    end
+  end
+
+  for state <- [:deleted, :purged] do
+    test "an agent checking in on a #{state} device brings nothing back", ctx do
+      agent_id = "agent-#{ctx.netbox_id}"
+
+      attrs = %{
+        hostname: ctx.hostname,
+        os: "linux",
+        arch: "amd64",
+        partition: "default",
+        source_ip: ctx.ip,
+        capabilities: []
+      }
+
+      assert {:ok, uid} = AgentGatewaySync.ensure_device_for_agent(agent_id, attrs)
+      {:ok, device} = Device.get_by_uid(uid, false, actor: ctx.actor)
+      delete!(ctx, device, "ui_delete", unquote(state))
+      before = row(uid)
+
+      assert {:error, {:retained_tombstone, ^uid}} =
+               AgentGatewaySync.ensure_device_for_agent(agent_id, attrs)
+
+      assert row(uid) == before
+      assert live_uids(ctx) == []
+    end
+  end
+
+  test "a purge keeps what recognizes the device, and an operator can still restore it", ctx do
+    device = sync_device!(ctx)
+    delete!(ctx, device, "ui_delete", :purged)
+
+    assert {:ok, purged} = Device.get_by_uid(device.uid, true, actor: ctx.actor)
+    assert purged.identity_purged_at
+    assert {purged.hostname, purged.ip} == {ctx.hostname, ctx.ip}
+
+    assert {:ok, _} = Device.restore(purged, %{allow_retained: true}, actor: ctx.actor)
+    SyncIngestor.ingest_updates([netbox_update(ctx)], actor: ctx.actor)
+
+    assert live_uids(ctx) == [device.uid]
+  end
+
+  test "another source id behind the deleted device's MAC gets a record of its own", ctx do
+    device = sync_device!(ctx)
+    delete!(ctx, device, "ui_delete", :deleted)
+
+    other = %{
+      ctx
+      | netbox_id: ctx.netbox_id <> "-other",
+        ip: TestSupport.unique_device_ip(),
+        hostname: "other-" <> ctx.hostname
+    }
+
+    SyncIngestor.ingest_updates([netbox_update(other)], actor: ctx.actor)
+
+    assert [uid] = live_uids(other)
+    assert uid != device.uid
+    assert live_uids(ctx) == []
+  end
+
+  defp sync_device!(ctx) do
+    assert :ok = SyncIngestor.ingest_updates([netbox_update(ctx)], actor: ctx.actor)
+    assert [uid] = live_uids(ctx)
+    {:ok, device} = Device.get_by_uid(uid, false, actor: ctx.actor)
+    device
+  end
+
+  defp netbox_update(ctx) do
+    %{
+      "ip" => ctx.ip,
+      "mac" => ctx.mac,
+      "hostname" => ctx.hostname,
+      "source" => "netbox",
+      "metadata" => %{"netbox_device_id" => ctx.netbox_id}
+    }
+  end
+
+  defp delete!(ctx, device, reason, state) do
+    assert {:ok, _} = Device.soft_delete(device, reason, "operator-1", actor: ctx.actor)
+
+    if state == :purged do
+      assert {%{errors: 0}, 1} =
+               DeviceCleanupWorker.hard_delete_records(%{deleted: 0, errors: 0}, [
+                 %{uid: device.uid}
+               ])
+    end
+  end
+
+  defp sweep(ctx) do
+    {:ok, group} =
+      SweepGroup
+      |> Ash.Changeset.for_create(
+        :create,
+        %{
+          name: "Operator deletion #{ctx.netbox_id}",
+          partition: "default",
+          agent_ids: [],
+          static_targets: [ctx.ip]
+        },
+        actor: ctx.actor
+      )
+      |> Ash.create()
+
+    agent_id = "agent-" <> Ash.UUID.generate()
+
+    SweepResultsIngestor.ingest_results(
+      [%{"host_ip" => ctx.ip, "available" => true}],
+      Ash.UUID.generate(),
+      actor: ctx.actor,
+      sweep_group_id: group.id,
+      agent_id: agent_id,
+      authenticated_agent_id: agent_id,
+      authenticated_partition_id: "default",
+      config_version: "operator-deletion"
+    )
+  end
+
+  # The device a source would bring back, by the address or the name it reports.
+  defp live_uids(ctx) do
+    %{rows: rows} =
+      Repo.query!(
+        "SELECT uid FROM platform.ocsf_devices WHERE deleted_at IS NULL AND (ip = $1 OR hostname = $2) ORDER BY uid",
+        [ctx.ip, ctx.hostname]
+      )
+
+    List.flatten(rows)
+  end
+
+  defp row(uid) do
+    %{rows: [row]} =
+      Repo.query!(
+        "SELECT deleted_at, deleted_by, deleted_reason, identity_revision, last_seen_time FROM platform.ocsf_devices WHERE uid = $1",
+        [uid]
+      )
+
+    row
+  end
+
+  # A globally unique address: a locally administered one does not identify a device.
+  defp mac(n) do
+    <<a, b, c>> = <<rem(n, 16_777_216)::24>>
+
+    Enum.map_join([0x00, 0x00, 0x5E, a, b, c], ":", fn octet ->
+      octet |> Integer.to_string(16) |> String.pad_leading(2, "0")
+    end)
+  end
+end
