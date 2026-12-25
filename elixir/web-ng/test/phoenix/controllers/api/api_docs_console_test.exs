@@ -108,7 +108,9 @@ defmodule ServiceRadarWebNGWeb.Api.ApiDocsConsoleTest do
   end
 
   defp script_src_directive(conn) do
-    [csp] = get_resp_header(conn, "content-security-policy")
+    [csp] =
+      get_resp_header(conn, "content-security-policy") ++
+        get_resp_header(conn, "content-security-policy-report-only")
 
     csp
     |> String.split(";")
