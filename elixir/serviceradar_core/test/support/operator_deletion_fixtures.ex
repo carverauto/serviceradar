@@ -11,6 +11,8 @@ defmodule ServiceRadar.TestSupport.OperatorDeletionFixtures do
   alias ServiceRadar.Repo
   alias ServiceRadar.TestSupport
 
+  require Ash.Query
+
   @doc "A fresh device description: address, name, NetBox id and MACs, all invented."
   def operator_deletion_context(component) do
     n = System.unique_integer([:positive, :monotonic])
@@ -81,6 +83,17 @@ defmodule ServiceRadar.TestSupport.OperatorDeletionFixtures do
                  %{uid: device.uid}
                ])
     end
+  end
+
+  def restore!(ctx, %Device{uid: uid}) do
+    assert %Ash.BulkResult{status: :success} =
+             Device
+             |> Ash.Query.for_read(:read, %{include_deleted: true})
+             |> Ash.Query.filter(uid == ^uid)
+             |> Ash.bulk_update(:restore, %{allow_retained: true},
+               actor: ctx.actor,
+               return_errors?: true
+             )
   end
 
   def address_update(ctx) do

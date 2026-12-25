@@ -19,8 +19,6 @@ defmodule ServiceRadar.Inventory.OperatorDeletionPermanenceTest do
   alias ServiceRadar.SweepJobs.SweepResultsIngestor
   alias ServiceRadar.TestSupport
 
-  require Ash.Query
-
   @moduletag :integration
 
   setup_all do
@@ -146,7 +144,7 @@ defmodule ServiceRadar.Inventory.OperatorDeletionPermanenceTest do
     assert purged.identity_purged_at
     assert {purged.hostname, purged.ip} == {ctx.hostname, ctx.ip}
 
-    assert {:ok, _} = Device.restore(purged, %{allow_retained: true}, actor: ctx.actor)
+    restore!(ctx, purged)
     SyncIngestor.ingest_updates([netbox_update(ctx)], actor: ctx.actor)
 
     assert live_uids(ctx) == [device.uid]
