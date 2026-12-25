@@ -772,9 +772,10 @@ fn attach_xdp_program(ebpf: &mut Ebpf, interfaces: &[String]) -> Result<()> {
 // alive inside the owned `Ebpf`, so attribution persists for the runtime's life.
 fn attach_attribution_probes(ebpf: &mut Ebpf) -> Result<InetSockSetStateLayout> {
     crate::kernel_layout::ensure_supported_sock_common_layout()?;
-    // tcp_connect/tcp_close/udp_sendmsg/udp_recvmsg are kprobes; inet_csk_accept
-    // is a kretprobe. aya represents both as KProbe and attaches by the program's
-    // section kind, so the same load/attach call works for all of them.
+    // tcp_connect/inet_csk_listen_start/tcp_close/udp_sendmsg/udp_recvmsg are
+    // kprobes; inet_csk_accept is a kretprobe. aya represents both as KProbe
+    // and attaches by the program's section kind, so the same load/attach call
+    // works for all of them.
     for name in [
         "tcp_connect",
         "inet_csk_accept",

@@ -1,12 +1,13 @@
 //! How long a listener stays in the inventory, and how one that predates netprobe
 //! gets into it.
 
-use std::{fs, path::Path, time::Instant};
+use std::{collections::HashMap, fs, path::Path, time::Instant};
 
 use super::{
     AF_INET, AttributedFlow, EVENT_INET_SOCK_SET_STATE, FLOW_ATTRIBUTION_CACHE_TTL,
-    FLOW_ENDPOINT_A, FlowKey, FlowPidRecord, IPPROTO_TCP, ProcessDetails, ProcessSnapshotEntry,
-    SocketInventory, TCP_LISTEN_STATE,
+    FLOW_ENDPOINT_A, FlowAttributionRecord, FlowKey, FlowPidRecord, FlowTupleRecord, IPPROTO_TCP,
+    ProcessDetails, ProcessSnapshotEntry, ProcfsEnricher, SocketInventory, TCP_CLOSE_STATE,
+    TCP_LISTEN_STATE,
 };
 
 const SSH_PORT: u16 = 22;
@@ -107,23 +108,38 @@ fn an_idle_listener_stays_while_its_owner_runs_and_goes_when_the_owner_does() {
     inventory.update_at(&listen_event(WEB_PORT, 701, 11, "web"), start);
     inventory.update_at(&listen_event(9090, 702, 12, "metrics"), start);
     snapshot(&mut inventory, start);
+    assert!(
+        !inventory.is_dirty(),
+        "snapshot clears dirty before quiet-host pruning"
+    );
 
     // Nothing reports a listening socket again until it closes. Well past the
-    // inventory lifetime: sshd is still running, web exited, and pid 702 now
-    // names a different process.
+    // inventory lifetime on an otherwise quiet host (no unrelated events):
+    // sshd is still running, web exited, and pid 702 now names a different
+    // process. Pruning alone must mark the clean inventory dirty and publish
+    // the updated listing.
     fs::remove_dir_all(proc_root.path().join("701")).unwrap();
     write_stat(proc_root.path(), 702, 9_999);
     let later = start + FLOW_ATTRIBUTION_CACHE_TTL * 3;
-    write_stat(proc_root.path(), 703, 6_000);
-    inventory.update_at(&listen_event(8443, 703, 13, "api"), later);
-
+    inventory.prune(later);
+    assert!(
+        inventory.is_dirty(),
+        "exited and pid-reused owners must dirty a clean inventory on prune"
+    );
     assert_eq!(
         snapshot(&mut inventory, later),
-        vec![
-            (22, 700, "sshd".to_string()),
-            (8443, 703, "api".to_string())
-        ]
+        vec![(22, 700, "sshd".to_string())]
     );
+
+    // Pruning again while sshd is still running must keep the listener and
+    // leave the inventory clean so a quiet host does not emit redundant snapshots.
+    let much_later = later + FLOW_ATTRIBUTION_CACHE_TTL * 2;
+    inventory.prune(much_later);
+    assert!(
+        !inventory.is_dirty(),
+        "refreshing a still-running owner must not dirty the inventory"
+    );
+    assert!(inventory.snapshot_if_dirty_at(2, much_later).is_none());
 }
 
 #[test]
@@ -195,4 +211,167 @@ fn a_seeded_listener_publishes_the_capped_command_line() {
         .entries;
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].redacted_cmdline, vec![argv0[..256].to_string()]);
+}
+
+/// Closing a seeded listener produces a `TCP_LISTEN -> TCP_CLOSE` tracepoint
+/// record with zero owner IDs (the socket never passed `inet_csk_listen_start`
+/// while netprobe was running). Userspace must remove the listener by tuple,
+/// while ignoring non-listen closes (e.g. an accepted child socket closing on
+/// the same local port).
+#[test]
+fn closing_a_seeded_listener_without_a_cached_owner_removes_it() {
+    let proc_root = tempfile::tempdir().unwrap();
+    write_stat(proc_root.path(), 700, 5_000);
+    let mut inventory = SocketInventory::with_proc_root(proc_root.path());
+    let start = Instant::now();
+
+    inventory.seed_at(vec![existing_listener(SSH_PORT, 700, "sshd")], start);
+    assert_eq!(
+        snapshot(&mut inventory, start),
+        vec![(SSH_PORT as u32, 700, "sshd".to_string())]
+    );
+    assert!(!inventory.is_dirty());
+
+    let mut local_addr = [0u8; 16];
+    local_addr[..4].copy_from_slice(&[192, 0, 2, 10]);
+
+    // Adversarial boundary: an accepted child socket closing (TCP_ESTABLISHED ->
+    // TCP_CLOSE) on the same local IP/port must NOT remove the listener row.
+    let child_close = FlowAttributionRecord {
+        version: 1,
+        event_kind: EVENT_INET_SOCK_SET_STATE,
+        pid: 0,
+        tgid: 0,
+        uid: 0,
+        gid: 0,
+        socket_address: 0xdead,
+        process_generation_ns: 0,
+        old_state: 1, // TCP_ESTABLISHED
+        new_state: TCP_CLOSE_STATE,
+        tuple: FlowTupleRecord {
+            family: AF_INET,
+            protocol: IPPROTO_TCP,
+            source_port: SSH_PORT,
+            destination_port: 51_234,
+            source_addr: local_addr,
+            destination_addr: [192, 0, 2, 99, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        },
+        comm: [0; 16],
+    };
+    inventory.remove_record(&child_close);
+    assert!(
+        !inventory.is_dirty(),
+        "closing an established connection must not remove the listener"
+    );
+
+    // Ownerless listener close (TCP_LISTEN -> TCP_CLOSE, pid=0, tgid=0).
+    let listen_close = FlowAttributionRecord {
+        old_state: TCP_LISTEN_STATE,
+        tuple: FlowTupleRecord {
+            destination_port: 0,
+            destination_addr: [0; 16],
+            ..child_close.tuple
+        },
+        ..child_close
+    };
+    inventory.remove_record(&listen_close);
+    assert!(
+        inventory.is_dirty(),
+        "ownerless TCP_LISTEN -> TCP_CLOSE must remove the seeded listener"
+    );
+    assert!(snapshot(&mut inventory, start).is_empty());
+}
+
+/// Startup procfs seeding reads TCP `LISTEN` (`0A`) sockets from `net/tcp` and
+/// `net/tcp6` only (ignoring `net/udp`, `net/udp6`, and non-`0A` TCP rows), and
+/// an empty startup seed still publishes an initial empty snapshot.
+#[test]
+fn startup_procfs_seeding_reads_tcp_listeners_only_and_empty_seed_publishes() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join("net")).unwrap();
+    fs::write(
+        root.path().join("net/tcp"),
+        concat!(
+            "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n",
+            "   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1000 0 4242 1 0000000000000000 100 0 0 10 0\n",
+            "   1: 0100007F:1F90 0A0200C0:C350 01 00000000:00000000 00:00000000 00000000 1000 0 4243 1 0000000000000000 100 0 0 10 0\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        root.path().join("net/tcp6"),
+        concat!(
+            "  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n",
+            "   0: 00000000000000000000000001000000:20FB 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000 1000 0 4244 1 0000000000000000 100 0 0 10 0\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        root.path().join("net/udp"),
+        concat!(
+            "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n",
+            "   0: 00000000:14E9 00000000:0000 07 00000000:00000000 00:00000000 00000000 1000 0 4245 2 0000000000000000 0\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        root.path().join("net/udp6"),
+        concat!(
+            "  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n",
+            "   0: 00000000000000000000000000000000:14EA 00000000000000000000000000000000:0000 07 00000000:00000000 00:00000000 00000000 1000 0 4246 2 0000000000000000 0\n",
+        ),
+    )
+    .unwrap();
+
+    let pid_dir = root.path().join("700");
+    fs::create_dir_all(pid_dir.join("fd")).unwrap();
+    write_stat(root.path(), 700, 5_000);
+    fs::write(pid_dir.join("cmdline"), b"/usr/bin/demo\0--flag\0").unwrap();
+    fs::write(pid_dir.join("cgroup"), "").unwrap();
+    fs::write(pid_dir.join("comm"), "demo\n").unwrap();
+    fs::write(
+        pid_dir.join("status"),
+        "Uid:\t1000\t1000\t1000\t1000\nGid:\t1000\t1000\t1000\t1000\nVmSize:\t1234 kB\n",
+    )
+    .unwrap();
+    for (fd, inode) in [
+        ("3", 4242),
+        ("4", 4243),
+        ("5", 4244),
+        ("6", 4245),
+        ("7", 4246),
+    ] {
+        std::os::unix::fs::symlink(format!("socket:[{inode}]"), pid_dir.join("fd").join(fd))
+            .unwrap();
+    }
+
+    let seeded = ProcfsEnricher::with_root(root.path()).process_snapshot(&HashMap::new(), 1);
+    let mut observed: Vec<(String, String, u32)> = seeded
+        .entries
+        .iter()
+        .map(|entry| {
+            (
+                entry.transport_protocol.clone(),
+                entry.local_ip.clone(),
+                entry.local_port,
+            )
+        })
+        .collect();
+    observed.sort();
+    assert_eq!(
+        observed,
+        vec![
+            ("tcp".to_string(), "127.0.0.1".to_string(), 8080),
+            ("tcp".to_string(), "::1".to_string(), 8443),
+        ]
+    );
+
+    // Empty host startup still publishes an initial empty snapshot.
+    let mut empty_inventory = SocketInventory::with_proc_root(root.path());
+    let start = Instant::now();
+    empty_inventory.seed_at(Vec::new(), start);
+    let empty_snapshot = empty_inventory
+        .snapshot_if_dirty_at(1, start)
+        .expect("empty startup seed must still publish a snapshot");
+    assert!(empty_snapshot.entries.is_empty());
 }

@@ -88,7 +88,7 @@ pub struct StartupSnapshot {
     pub capture: CapturePlan,
 }
 
-/// The five broadcast channels netprobe publishes telemetry on.
+/// The five channels netprobe publishes telemetry on.
 ///
 /// Grouped because they are one thing -- "where netprobe's telemetry comes from"
 /// -- and passing them as five positional senders made every call site a place to
@@ -1140,6 +1140,46 @@ mod tests {
         assert_eq!(
             payload.snapshot.expect("snapshot").fingerprint,
             "synthetic-1"
+        );
+
+        // A later update reaches the already-attached stream, and a second
+        // subscriber joining afterwards gets the latest snapshot immediately.
+        process.send_replace(Some(ProcessSnapshot {
+            fingerprint: "synthetic-2".to_owned(),
+            observed_at_unix_nano: 1_700_000_120_000_000_000,
+            ..Default::default()
+        }));
+
+        let next_batch = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next())
+            .await
+            .expect("stream did not yield update")
+            .expect("stream ended")
+            .expect("batch");
+        let next_envelope =
+            discovery_pb::DiscoveryEnvelope::decode(next_batch.records[0].payload.as_slice())
+                .expect("envelope");
+        let next_payload =
+            ProcessSnapshotBatch::decode(next_envelope.payload.as_slice()).expect("process batch");
+        assert_eq!(
+            next_payload.snapshot.expect("snapshot").fingerprint,
+            "synthetic-2"
+        );
+
+        let mut late_stream = addon.stream_telemetry();
+        let late_batch =
+            tokio::time::timeout(std::time::Duration::from_secs(5), late_stream.next())
+                .await
+                .expect("late stream did not yield")
+                .expect("late stream ended")
+                .expect("batch");
+        let late_envelope =
+            discovery_pb::DiscoveryEnvelope::decode(late_batch.records[0].payload.as_slice())
+                .expect("envelope");
+        let late_payload =
+            ProcessSnapshotBatch::decode(late_envelope.payload.as_slice()).expect("process batch");
+        assert_eq!(
+            late_payload.snapshot.expect("snapshot").fingerprint,
+            "synthetic-2"
         );
     }
 

@@ -110,8 +110,9 @@ This keeps BPF/network privileges and CPU accounting isolated from the base agen
 
 ### Privileges after startup
 
-netprobe starts as root only long enough to load its eBPF programs, then drops to the
-`serviceradar` account. After the drop it keeps exactly one capability,
+netprobe starts as root only long enough to load its eBPF programs and seed the
+initial listener inventory, then drops to the `serviceradar` account. After the drop
+it keeps exactly one capability,
 `CAP_SYS_PTRACE`, in its permitted and effective sets. The inheritable and ambient sets
 stay empty, so nothing netprobe starts inherits it. The service unit lists
 `CAP_SYS_PTRACE` in `CapabilityBoundingSet` and not in `AmbientCapabilities`.
