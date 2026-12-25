@@ -61,6 +61,10 @@ class ActiveApiSession {
     MobileHttpClient httpClient, {
     Future<T> Function<T>(Future<T> Function() action)? requestGate,
     DateTime Function()? now,
+    Future<({Map<String, Object?> snapshot, DateTime cachedAt})?> Function()?
+    loadDiskCache,
+    Future<void> Function(Map<String, Object?> snapshot, DateTime cachedAt)?
+    saveDiskCache,
   }) => CameraApi(
     api: api,
     httpClient: httpClient,
@@ -68,6 +72,8 @@ class ActiveApiSession {
     auth: auth,
     requestGate: requestGate,
     now: now,
+    loadDiskCache: loadDiskCache,
+    saveDiskCache: saveDiskCache,
   );
 }
 
@@ -154,11 +160,19 @@ final cameraApiProvider = Provider<CameraApi?>((ref) {
   if (session == null) return null;
   final lock = ref.watch(appLockControllerProvider);
   final clock = ref.watch(clockProvider);
+  final store = ref.watch(installationStoreProvider);
+  final installationId = session.installation.id;
   return session.cameraApi(
     ref.watch(serviceRadarApiProvider),
     ref.watch(mobileHttpClientProvider),
     requestGate: lock.runWhenUnlocked,
     now: clock.now,
+    loadDiskCache: () => store.loadCachedCameraFleet(installationId),
+    saveDiskCache: (snapshot, cachedAt) => store.saveCachedCameraFleet(
+      installationId,
+      snapshot,
+      cachedAt: cachedAt,
+    ),
   );
 });
 
@@ -890,6 +904,12 @@ class _AppShellRouteState extends ConsumerState<_AppShellRoute> {
     }
   }
 
+  bool _isCamerasBlocked() {
+    final bootstrap = ref.read(bootstrapProvider).value;
+    final status = bootstrap?.features[MobileFeatureId.cameras.wireName];
+    return status != null && !status.available;
+  }
+
   void _ensureInitialDataLoaded(ActiveApiSession session) {
     if (_lastLoadedInstallationId == session.installation.id) return;
     _lastLoadedInstallationId = session.installation.id;
@@ -903,11 +923,24 @@ class _AppShellRouteState extends ConsumerState<_AppShellRoute> {
       if (devicesSource != null) {
         unawaited(devicesSource.warmCache(now: now));
       }
+      if (!_isCamerasBlocked()) {
+        final cameraApi = ref.read(cameraApiProvider);
+        if (cameraApi != null) {
+          unawaited(cameraApi.warmFleetCache());
+        }
+      }
       _devicesRefreshTimer = Timer.periodic(const Duration(seconds: 60), (_) {
         if (!mounted || ref.read(appLockStateProvider).isLocked) return;
         final source = ref.read(devicesDataSourceProvider);
-        if (source == null) return;
-        unawaited(source.warmCache(now: ref.read(clockProvider).now()));
+        if (source != null) {
+          unawaited(source.warmCache(now: ref.read(clockProvider).now()));
+        }
+        if (!_isCamerasBlocked()) {
+          final cameraApi = ref.read(cameraApiProvider);
+          if (cameraApi != null) {
+            unawaited(cameraApi.warmFleetCache());
+          }
+        }
       });
     });
   }

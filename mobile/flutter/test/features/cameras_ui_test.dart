@@ -1677,5 +1677,123 @@ void main() {
         expect(queries.length, greaterThan(callsAfterSeed));
       },
     );
+
+    testWidgets(
+      'hydrates instantly from disk cache on cold start and updates live via fleetListenable',
+      (tester) async {
+        _usePhoneViewport(tester);
+        var currentNow = _fixedNow;
+        final queries = <String>[];
+        final refreshGate = Completer<void>();
+        var offlineCount = 120;
+        final baseClient = makeLargeFleetClient(
+          queries: queries,
+          offlineCount: 120,
+        );
+        final client = _FakeHttpClient((req) async {
+          if (req.uri.path == '/api/query') {
+            await refreshGate.future;
+            final body =
+                jsonDecode(utf8.decode(req.body!)) as Map<String, Object?>;
+            final q = body['query'] as String;
+            queries.add(q);
+            if (q.contains('by availability_status')) {
+              return _json(200, {
+                'results': [
+                  {
+                    'availability_status': 'available',
+                    'cameras': 8000 - offlineCount,
+                  },
+                  {
+                    'availability_status': 'unavailable',
+                    'cameras': offlineCount,
+                  },
+                ],
+              });
+            }
+            if (q.contains('by region,availability_status')) {
+              return _json(200, {
+                'results': [
+                  {
+                    'region': 'Region East',
+                    'availability_status': 'unavailable',
+                    'cameras': offlineCount,
+                  },
+                  {
+                    'region': 'Region East',
+                    'availability_status': 'available',
+                    'cameras': 4000 - offlineCount,
+                  },
+                ],
+              });
+            }
+            return _json(200, {'results': <Object>[]});
+          }
+          return baseClient.send(req);
+        });
+
+        final seededAt = _fixedNow.subtract(const Duration(seconds: 90));
+        final seededSnapshot = CameraFleetSnapshot(
+          totalCount: 8000,
+          onlineCount: 7880,
+          offlineCount: 120,
+          unknownCount: 0,
+          asOf: seededAt,
+          groups: const {
+            CameraGroupBy.region: [
+              CameraGroupSummary(
+                id: 'Region East',
+                rawKey: 'Region East',
+                label: 'Region East',
+                groupBy: CameraGroupBy.region,
+                totalCount: 4000,
+                offlineCount: 120,
+                onlineCount: 3880,
+                unknownCount: 0,
+                fraction: 1.0,
+              ),
+            ],
+          },
+        );
+
+        final api = CameraApi(
+          api: ServiceRadarApi(httpClient: client, now: () => currentNow),
+          httpClient: client,
+          baseUri: _baseUri,
+          auth: _FakeAuth(),
+          now: () => currentNow,
+          loadDiskCache: () async =>
+              (snapshot: seededSnapshot.toCacheJson(), cachedAt: seededAt),
+        );
+        final queue = CameraSnapshotQueue(api: api, now: () => currentNow);
+        addTearDown(queue.dispose);
+
+        await tester.pumpWidget(
+          _host(
+            CamerasScreen(
+              api: api,
+              snapshotQueue: queue,
+              bootstrap: _bootstrap(),
+              now: currentNow,
+            ),
+          ),
+        );
+        // Disk hydration resolves without waiting on the blocked network.
+        await tester.pump();
+        await tester.pump();
+
+        expect(find.text('120 offline'), findsOneWidget);
+        expect(find.text('7,880 of 8,000 online'), findsOneWidget);
+
+        // Background refresh finishes with updated counts and updates via
+        // fleetListenable smoothly.
+        offlineCount = 42;
+        refreshGate.complete();
+        await tester.pumpAndSettle();
+
+        expect(find.text('42 offline'), findsOneWidget);
+        expect(find.text('7,958 of 8,000 online'), findsOneWidget);
+      },
+    );
   });
 }

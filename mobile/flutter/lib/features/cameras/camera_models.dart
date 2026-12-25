@@ -35,6 +35,17 @@ class CameraStreamProfile {
     );
   }
 
+  Map<String, Object?> toCacheJson() => <String, Object?>{
+    'id': id,
+    if (profileName != null) 'profile_name': profileName,
+    if (codecHint != null) 'codec_hint': codecHint,
+    if (containerHint != null) 'container_hint': containerHint,
+    if (rtspTransport != null) 'rtsp_transport': rtspTransport,
+    if (vendorProfileId != null) 'vendor_profile_id': vendorProfileId,
+    if (lastSeenAt != null)
+      'last_seen_at': lastSeenAt!.toUtc().toIso8601String(),
+  };
+
   String get _effectiveRawName {
     final name = profileName?.trim();
     if (name != null && name.isNotEmpty) return name;
@@ -303,6 +314,28 @@ class CameraSource {
           : CameraPtzCapabilities.fromJson(ptzMap),
     );
   }
+
+  Map<String, Object?> toCacheJson() => <String, Object?>{
+    'id': id,
+    'display_name': displayName,
+    if (deviceUid != null) 'device_uid': deviceUid,
+    if (vendor != null) 'vendor': vendor,
+    if (vendorCameraId != null) 'vendor_camera_id': vendorCameraId,
+    if (availabilityStatus != null) 'availability_status': availabilityStatus,
+    if (availabilityReason != null) 'availability_reason': availabilityReason,
+    if (lifecycleState != null) 'lifecycle_state': lifecycleState,
+    if (site != null) 'site': site,
+    if (lastActivityAt != null)
+      'last_activity_at': lastActivityAt!.toUtc().toIso8601String(),
+    if (lastEventAt != null)
+      'last_event_at': lastEventAt!.toUtc().toIso8601String(),
+    if (lastEventType != null) 'last_event_type': lastEventType,
+    if (updatedAt != null) 'updated_at': updatedAt!.toUtc().toIso8601String(),
+    if (streamProfiles.isNotEmpty)
+      'stream_profiles': [
+        for (final profile in streamProfiles) profile.toCacheJson(),
+      ],
+  };
 }
 
 /// Paginated response for [CameraSource] listings.
@@ -836,6 +869,9 @@ const int kSmallCameraFleetThreshold = 25;
 /// Maximum recent-motion cameras shown in the large-fleet overview strip.
 const int kMaxRecentMotionCameras = 12;
 
+/// Maximum sample cameras persisted in the disk cache for small fleets.
+const int kMaxCachedSampleCameras = 50;
+
 /// Formats an integer count with thousands separators (e.g. `8,000`).
 String formatCameraCount(int value) {
   final isNegative = value < 0;
@@ -1004,6 +1040,63 @@ class CameraGroupSummary {
         ),
     ]);
   }
+
+  Map<String, Object?> toCacheJson() => <String, Object?>{
+    'id': id,
+    if (rawKey != null) 'raw_key': rawKey,
+    'label': label,
+    'group_by': groupBy.name,
+    'total_count': totalCount,
+    'offline_count': offlineCount,
+    'online_count': onlineCount,
+    'unknown_count': unknownCount,
+    'fraction': fraction,
+  };
+
+  static CameraGroupSummary? fromCacheJson(Map<String, Object?> json) {
+    final id = asString(json['id']);
+    final label = asString(json['label']);
+    final groupByName = asString(json['group_by']);
+    final total = asInt(json['total_count']);
+    final offline = asInt(json['offline_count']);
+    final online = asInt(json['online_count']);
+    final unknown = asInt(json['unknown_count']);
+    if (id == null ||
+        id.isEmpty ||
+        label == null ||
+        label.isEmpty ||
+        groupByName == null ||
+        total == null ||
+        offline == null ||
+        online == null ||
+        unknown == null ||
+        total < 0 ||
+        offline < 0 ||
+        online < 0 ||
+        unknown < 0) {
+      return null;
+    }
+    CameraGroupBy? groupBy;
+    for (final value in CameraGroupBy.values) {
+      if (value.name == groupByName) {
+        groupBy = value;
+        break;
+      }
+    }
+    if (groupBy == null) return null;
+    final fraction = (asDouble(json['fraction']) ?? 0.0).clamp(0.0, 1.0);
+    return CameraGroupSummary(
+      id: id,
+      rawKey: asString(json['raw_key']),
+      label: label,
+      groupBy: groupBy,
+      totalCount: total,
+      offlineCount: offline,
+      onlineCount: online,
+      unknownCount: unknown,
+      fraction: fraction,
+    );
+  }
 }
 
 /// Server-backed fleet snapshot for `CamerasScreen`.
@@ -1056,16 +1149,10 @@ class CameraFleetSnapshot {
     return '$onlineText of $totalText online';
   }
 
-  /// Builds a [CameraFleetSnapshot] from a bounded list of camera rows (used
-  /// as fallback when the server rejects `stats:` queries with HTTP 400).
-  factory CameraFleetSnapshot.fromCameras(
-    List<CameraSource> cameras, {
-    required DateTime asOf,
-    List<CameraSource>? recentMotion,
-  }) {
-    var online = 0;
-    var offline = 0;
-    var unknown = 0;
+  /// Builds worst-first vendor group summaries from a list of camera records.
+  static List<CameraGroupSummary> vendorGroupsFromCameras(
+    List<CameraSource> cameras,
+  ) {
     final vendorBuckets = <String, ({int on, int off, int unk})>{};
     for (final cam in cameras) {
       if (cam.isRetired) continue;
@@ -1075,17 +1162,14 @@ class CameraFleetSnapshot {
           : CameraGroupBy.vendor.emptyLabel;
       final cur = vendorBuckets[key] ?? (on: 0, off: 0, unk: 0);
       if (cam.isOnline) {
-        online++;
         vendorBuckets[key] = (on: cur.on + 1, off: cur.off, unk: cur.unk);
       } else if (cam.isOffline) {
-        offline++;
         vendorBuckets[key] = (on: cur.on, off: cur.off + 1, unk: cur.unk);
       } else {
-        unknown++;
         vendorBuckets[key] = (on: cur.on, off: cur.off, unk: cur.unk + 1);
       }
     }
-    final vendorGroups = CameraGroupSummary.sortWorstFirst([
+    return CameraGroupSummary.sortWorstFirst([
       for (final entry in vendorBuckets.entries)
         CameraGroupSummary(
           id: entry.key == CameraGroupBy.vendor.emptyLabel
@@ -1103,6 +1187,29 @@ class CameraFleetSnapshot {
           fraction: 0,
         ),
     ]);
+  }
+
+  /// Builds a [CameraFleetSnapshot] from a bounded list of camera rows (used
+  /// as fallback when the server rejects `stats:` queries with HTTP 400).
+  factory CameraFleetSnapshot.fromCameras(
+    List<CameraSource> cameras, {
+    required DateTime asOf,
+    List<CameraSource>? recentMotion,
+  }) {
+    var online = 0;
+    var offline = 0;
+    var unknown = 0;
+    for (final cam in cameras) {
+      if (cam.isRetired) continue;
+      if (cam.isOnline) {
+        online++;
+      } else if (cam.isOffline) {
+        offline++;
+      } else {
+        unknown++;
+      }
+    }
+    final vendorGroups = vendorGroupsFromCameras(cameras);
     final motion =
         recentMotion ??
         cameras
@@ -1118,6 +1225,95 @@ class CameraFleetSnapshot {
       groups: Map.unmodifiable({CameraGroupBy.vendor: vendorGroups}),
       recentMotion: List.unmodifiable(motion.take(kMaxRecentMotionCameras)),
       sampleCameras: List.unmodifiable(cameras),
+    );
+  }
+
+  Map<String, Object?> toCacheJson() => <String, Object?>{
+    'total_count': totalCount,
+    'online_count': onlineCount,
+    'offline_count': offlineCount,
+    'unknown_count': unknownCount,
+    'as_of': asOf.toUtc().toIso8601String(),
+    'groups': <String, Object?>{
+      for (final entry in groups.entries)
+        entry.key.name: [for (final group in entry.value) group.toCacheJson()],
+    },
+    'recent_motion': [
+      for (final cam in recentMotion.take(kMaxRecentMotionCameras))
+        cam.toCacheJson(),
+    ],
+    'sample_cameras': [
+      for (final cam in sampleCameras.take(kMaxCachedSampleCameras))
+        cam.toCacheJson(),
+    ],
+  };
+
+  static CameraFleetSnapshot? fromCacheJson(Map<String, Object?> json) {
+    final total = asInt(json['total_count']);
+    final online = asInt(json['online_count']);
+    final offline = asInt(json['offline_count']);
+    final unknown = asInt(json['unknown_count']);
+    final asOf = asDateTime(json['as_of']);
+    if (total == null ||
+        online == null ||
+        offline == null ||
+        unknown == null ||
+        asOf == null ||
+        total < 0 ||
+        online < 0 ||
+        offline < 0 ||
+        unknown < 0) {
+      return null;
+    }
+
+    final groups = <CameraGroupBy, List<CameraGroupSummary>>{};
+    final rawGroups = json['groups'];
+    if (rawGroups != null) {
+      final groupsMap = asJsonMap(rawGroups);
+      if (groupsMap == null) return null;
+      for (final by in CameraGroupBy.values) {
+        final rawList = groupsMap[by.name];
+        if (rawList == null) continue;
+        final parsed = <CameraGroupSummary>[];
+        for (final entry in asJsonList(rawList)) {
+          final map = asJsonMap(entry);
+          if (map == null) continue;
+          final group = CameraGroupSummary.fromCacheJson(map);
+          if (group != null) parsed.add(group);
+        }
+        groups[by] = List.unmodifiable(parsed);
+      }
+    }
+
+    final recentMotion = <CameraSource>[];
+    for (final entry in asJsonList(
+      json['recent_motion'],
+    ).take(kMaxRecentMotionCameras)) {
+      final map = asJsonMap(entry);
+      if (map == null) continue;
+      final cam = CameraSource.fromJson(map);
+      if (cam.id.isNotEmpty) recentMotion.add(cam);
+    }
+
+    final sampleCameras = <CameraSource>[];
+    for (final entry in asJsonList(
+      json['sample_cameras'],
+    ).take(kMaxCachedSampleCameras)) {
+      final map = asJsonMap(entry);
+      if (map == null) continue;
+      final cam = CameraSource.fromJson(map);
+      if (cam.id.isNotEmpty) sampleCameras.add(cam);
+    }
+
+    return CameraFleetSnapshot(
+      totalCount: total,
+      onlineCount: online,
+      offlineCount: offline,
+      unknownCount: unknown,
+      asOf: asOf,
+      groups: Map.unmodifiable(groups),
+      recentMotion: List.unmodifiable(recentMotion),
+      sampleCameras: List.unmodifiable(sampleCameras),
     );
   }
 }

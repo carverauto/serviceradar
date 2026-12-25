@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
+
+import 'package:flutter/foundation.dart';
 
 import '../../core/models/json_helpers.dart';
 import '../../core/network/api_auth.dart';
@@ -23,24 +25,106 @@ class CameraApi {
     required this.baseUri,
     required this.auth,
     this._requestGate,
+    this.loadDiskCache,
+    this.saveDiskCache,
     DateTime Function()? now,
   }) : _now = now ?? DateTime.now;
+
+  static const Duration _fleetCacheTtl = Duration(seconds: 60);
 
   final ServiceRadarApi api;
   final MobileHttpClient httpClient;
   final Uri baseUri;
   final ApiAuth auth;
   final Future<T> Function<T>(Future<T> Function() action)? _requestGate;
+  final Future<({Map<String, Object?> snapshot, DateTime cachedAt})?>
+  Function()?
+  loadDiskCache;
+  final Future<void> Function(Map<String, Object?> snapshot, DateTime cachedAt)?
+  saveDiskCache;
   final DateTime Function() _now;
 
   /// In-memory stale-while-revalidate cache of the latest fleet summary.
   CameraFleetSnapshot? cachedFleet;
   DateTime? cachedFleetAt;
+  Future<CameraFleetSnapshot>? _inFlightFleet;
+  int _cacheGeneration = 0;
+  final ValueNotifier<CameraFleetSnapshot?> _fleetNotifier =
+      ValueNotifier<CameraFleetSnapshot?>(null);
+
+  /// Emits whenever [cachedFleet] is hydrated, refreshed, or cleared.
+  ValueListenable<CameraFleetSnapshot?> get fleetListenable => _fleetNotifier;
 
   /// Clears the cached fleet summary (used on sign-out or hard reset).
   void clearFleetCache() {
+    _cacheGeneration++;
     cachedFleet = null;
     cachedFleetAt = null;
+    _inFlightFleet = null;
+    _fleetNotifier.value = null;
+  }
+
+  /// Populates [cachedFleet] from [loadDiskCache] when empty.
+  Future<void> hydrateFleetFromDisk() async {
+    final loader = loadDiskCache;
+    if (cachedFleet != null || loader == null) return;
+    final gen = _cacheGeneration;
+    ({Map<String, Object?> snapshot, DateTime cachedAt})? entry;
+    try {
+      entry = await loader();
+    } on Object {
+      return;
+    }
+    if (entry == null || gen != _cacheGeneration || cachedFleet != null) {
+      return;
+    }
+    final snapshot = CameraFleetSnapshot.fromCacheJson(entry.snapshot);
+    if (snapshot == null) return;
+    cachedFleet = snapshot;
+    cachedFleetAt = entry.cachedAt.toUtc();
+    _fleetNotifier.value = snapshot;
+  }
+
+  /// Hydrates cached fleet data from disk immediately and quietly refreshes in
+  /// the background when missing or older than [_fleetCacheTtl].
+  Future<void> warmFleetCache() async {
+    await hydrateFleetFromDisk();
+    final cachedAt = cachedFleetAt;
+    final age = cachedAt == null
+        ? null
+        : _now().toUtc().difference(cachedAt.toUtc());
+    final isFresh =
+        cachedFleet != null &&
+        age != null &&
+        !age.isNegative &&
+        age < _fleetCacheTtl;
+    if (isFresh) return;
+    try {
+      await loadCameraFleetSummary();
+    } on Object {
+      // Best-effort startup prefetch: swallow errors quietly.
+    }
+  }
+
+  Future<void> _persistFleet(
+    CameraFleetSnapshot snapshot,
+    DateTime cachedAt,
+  ) async {
+    final saver = saveDiskCache;
+    if (saver == null) return;
+    try {
+      await saver(snapshot.toCacheJson(), cachedAt);
+    } on Object {
+      // Best-effort persistence: ignore cache write failures.
+    }
+  }
+
+  void _commitFleetCache(CameraFleetSnapshot snapshot, DateTime now, int gen) {
+    if (gen != _cacheGeneration) return;
+    cachedFleet = snapshot;
+    cachedFleetAt = now;
+    _fleetNotifier.value = snapshot;
+    unawaited(_persistFleet(snapshot, now));
   }
 
   Uri _endpoint(String path, [Map<String, String>? query]) {
@@ -104,13 +188,34 @@ class CameraApi {
   /// (`availability_status`, `region`, `vendor`, `model`) plus a bounded
   /// recent-motion query (`limit:12`).
   ///
-  /// Falls back cleanly to [listCameras] when the server rejects `stats:` with
-  /// HTTP 400 (or returns non-stats rows).
-  Future<CameraFleetSnapshot> loadCameraFleetSummary() async {
+  /// Phase 1 runs `totals`, a bounded 50-camera sample list, and recent motion
+  /// in parallel so small fleets (`<= 25`) finish in a single round-trip.
+  /// Large fleets (`> 25`) follow up with parallel grouped stats queries.
+  ///
+  /// Concurrent callers share the same in-flight request. Falls back cleanly
+  /// to [listCameras] when the server rejects `stats:` with HTTP 400 (or
+  /// returns non-stats rows).
+  Future<CameraFleetSnapshot> loadCameraFleetSummary() {
+    final existing = _inFlightFleet;
+    if (existing != null) return existing;
+    final gen = _cacheGeneration;
+    late final Future<CameraFleetSnapshot> future;
+    future = _fetchCameraFleetSummary(gen).whenComplete(() {
+      if (identical(_inFlightFleet, future)) {
+        _inFlightFleet = null;
+      }
+    });
+    _inFlightFleet = future;
+    return future;
+  }
+
+  Future<CameraFleetSnapshot> _fetchCameraFleetSummary(int gen) async {
     final now = _now().toUtc();
     const totalsQuery =
         'in:camera_sources stats:"count() as cameras by availability_status" '
         'limit:50';
+    const sampleQuery =
+        'in:camera_sources sort:display_name:asc limit:$kMaxCachedSampleCameras';
     const regionQuery =
         'in:camera_sources '
         'stats:"count() as cameras by region,availability_status" limit:200';
@@ -124,22 +229,53 @@ class CameraApi {
         'in:camera_sources last_event_type:"motion" '
         'sort:last_event_at:desc limit:$kMaxRecentMotionCameras';
 
-    List<Map<String, Object?>> totalRows;
-    try {
-      totalRows = await _runSrqlRows(totalsQuery, limit: 50);
-    } on MobileHttpException catch (error) {
-      if (error.statusCode != 400) {
-        throw _mapHttpException(error);
+    Future<List<Map<String, Object?>>> safeRows(String query, int limit) async {
+      try {
+        return await _runSrqlRows(query, limit: limit);
+      } on MobileHttpException {
+        return const <Map<String, Object?>>[];
+      } on Object {
+        return const <Map<String, Object?>>[];
       }
-      final fallbackPage = await listCameras(limit: 200);
-      final snapshot = CameraFleetSnapshot.fromCameras(
-        fallbackPage.cameras,
-        asOf: now,
-      );
-      cachedFleet = snapshot;
-      cachedFleetAt = now;
-      return snapshot;
     }
+
+    Future<({List<Map<String, Object?>>? rows, Object? error})>
+    runTotals() async {
+      try {
+        return (rows: await _runSrqlRows(totalsQuery, limit: 50), error: null);
+      } on Object catch (error) {
+        return (rows: null, error: error);
+      }
+    }
+
+    final totalsFuture = runTotals();
+    final sampleFuture = safeRows(sampleQuery, kMaxCachedSampleCameras);
+    final motionFuture = safeRows(motionQuery, kMaxRecentMotionCameras);
+
+    final (totalsResult, sampleRows, motionRows) = await (
+      totalsFuture,
+      sampleFuture,
+      motionFuture,
+    ).wait;
+
+    final totalsError = totalsResult.error;
+    if (totalsError != null) {
+      if (totalsError is MobileHttpException) {
+        if (totalsError.statusCode != 400) {
+          throw _mapHttpException(totalsError);
+        }
+        final fallbackPage = await listCameras(limit: 200);
+        final snapshot = CameraFleetSnapshot.fromCameras(
+          fallbackPage.cameras,
+          asOf: now,
+        );
+        _commitFleetCache(snapshot, now, gen);
+        return snapshot;
+      }
+      throw totalsError;
+    }
+
+    final totalRows = totalsResult.rows!;
 
     // If a server or mock returned raw camera rows instead of stats rows,
     // gracefully fall back to building the snapshot from listCameras().
@@ -150,8 +286,7 @@ class CameraApi {
         fallbackPage.cameras,
         asOf: now,
       );
-      cachedFleet = snapshot;
-      cachedFleetAt = now;
+      _commitFleetCache(snapshot, now, gen);
       return snapshot;
     }
 
@@ -172,21 +307,34 @@ class CameraApi {
     }
     final total = online + offline + unknown;
 
-    Future<List<Map<String, Object?>>> safeRows(String query, int limit) async {
-      try {
-        return await _runSrqlRows(query, limit: limit);
-      } on MobileHttpException {
-        return const <Map<String, Object?>>[];
-      } on Object {
-        return const <Map<String, Object?>>[];
-      }
+    final motionCameras = _toCameraPage(
+      motionRows,
+      null,
+    ).cameras.take(kMaxRecentMotionCameras).toList(growable: false);
+
+    if (total <= kSmallCameraFleetThreshold) {
+      final sampleCameras = _toCameraPage(sampleRows, null).cameras;
+      final vendorGroups = CameraFleetSnapshot.vendorGroupsFromCameras(
+        sampleCameras,
+      );
+      final snapshot = CameraFleetSnapshot(
+        totalCount: total,
+        onlineCount: online,
+        offlineCount: offline,
+        unknownCount: unknown,
+        asOf: now,
+        groups: Map.unmodifiable({CameraGroupBy.vendor: vendorGroups}),
+        recentMotion: List.unmodifiable(motionCameras),
+        sampleCameras: List.unmodifiable(sampleCameras),
+      );
+      _commitFleetCache(snapshot, now, gen);
+      return snapshot;
     }
 
     final extras = await Future.wait<List<Map<String, Object?>>>([
       safeRows(regionQuery, 200),
       safeRows(vendorQuery, 200),
       safeRows(modelQuery, 200),
-      safeRows(motionQuery, kMaxRecentMotionCameras),
     ]);
 
     final regionGroups = CameraGroupSummary.fromStatsRows(
@@ -201,19 +349,6 @@ class CameraApi {
       CameraGroupBy.model,
       extras[2],
     );
-    final motionCameras = _toCameraPage(
-      extras[3],
-      null,
-    ).cameras.take(kMaxRecentMotionCameras).toList(growable: false);
-
-    List<CameraSource> sampleCameras = const <CameraSource>[];
-    if (total > 0 && total <= kSmallCameraFleetThreshold) {
-      try {
-        sampleCameras = (await listCameras(limit: 50)).cameras;
-      } on CameraApiException {
-        sampleCameras = const <CameraSource>[];
-      }
-    }
 
     final snapshot = CameraFleetSnapshot(
       totalCount: total,
@@ -227,10 +362,9 @@ class CameraApi {
         CameraGroupBy.model: modelGroups,
       }),
       recentMotion: List.unmodifiable(motionCameras),
-      sampleCameras: List.unmodifiable(sampleCameras),
+      sampleCameras: const <CameraSource>[],
     );
-    cachedFleet = snapshot;
-    cachedFleetAt = now;
+    _commitFleetCache(snapshot, now, gen);
     return snapshot;
   }
 

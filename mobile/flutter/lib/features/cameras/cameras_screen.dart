@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -54,6 +55,7 @@ class _CamerasScreenState extends State<CamerasScreen> {
   Timer? _debounce;
 
   CameraFleetSnapshot? _fleet;
+  ValueListenable<CameraFleetSnapshot?>? _fleetListenable;
   CameraGroupBy _groupBy = CameraGroupBy.region;
   bool _loadingFleet = false;
   bool _refreshingFleet = false;
@@ -131,6 +133,7 @@ class _CamerasScreenState extends State<CamerasScreen> {
     if (widget.initialStarredIds != null) {
       _starredIds = Set<String>.of(widget.initialStarredIds!);
     }
+    _attachFleetListenable(widget.api);
     if (widget.initialCameras != null) {
       final sorted = _sortCameras(widget.initialCameras!);
       _cameras = sorted;
@@ -139,26 +142,84 @@ class _CamerasScreenState extends State<CamerasScreen> {
     } else if (widget.initialFleet != null) {
       _applyFleet(widget.initialFleet!);
     } else if (!_isCamerasFeatureBlocked) {
-      final cached = widget.api.cachedFleet;
-      final cachedAt = widget.api.cachedFleetAt;
-      if (cached != null) {
-        _applyFleet(cached);
-        final age = cachedAt == null
-            ? null
-            : _now.toUtc().difference(cachedAt.toUtc());
-        final isFresh = age != null && !age.isNegative && age < _fleetCacheTtl;
-        if (!isFresh) {
-          unawaited(_loadFleet(silent: true));
-        }
-      } else {
-        unawaited(_loadFleet());
-      }
+      _initFromCacheOrLoad(widget.api);
     }
 
     if (widget.loadStarredIds != null && widget.initialStarredIds == null) {
       unawaited(_refreshStarredIds());
     } else if (_starredIds.isNotEmpty) {
       unawaited(_resolveMissingStarredCameras());
+    }
+  }
+
+  void _attachFleetListenable(CameraApi api) {
+    final next = api.fleetListenable;
+    if (identical(_fleetListenable, next)) return;
+    _fleetListenable?.removeListener(_onFleetListenableChanged);
+    _fleetListenable = next;
+    _fleetListenable?.addListener(_onFleetListenableChanged);
+  }
+
+  void _onFleetListenableChanged() {
+    if (!mounted || _isCamerasFeatureBlocked || widget.initialCameras != null) {
+      return;
+    }
+    final next = _fleetListenable?.value;
+    if (next == null || identical(next, _fleet)) return;
+    setState(() {
+      _applyFleet(next);
+      _loadingFleet = false;
+      _refreshingFleet = false;
+      _loading = false;
+      _fleetError = null;
+      _error = null;
+      _staleError = null;
+    });
+    unawaited(_resolveMissingStarredCameras());
+  }
+
+  void _initFromCacheOrLoad(CameraApi api) {
+    final cached = api.cachedFleet;
+    if (cached != null) {
+      _applyFleet(cached);
+      _refreshIfStale(api);
+    } else if (api.loadDiskCache != null) {
+      unawaited(_hydrateAndLoad(api));
+    } else {
+      unawaited(_loadFleet());
+    }
+  }
+
+  void _refreshIfStale(CameraApi api) {
+    final cachedAt = api.cachedFleetAt;
+    final age = cachedAt == null
+        ? null
+        : _now.toUtc().difference(cachedAt.toUtc());
+    final isFresh = age != null && !age.isNegative && age < _fleetCacheTtl;
+    if (!isFresh) {
+      unawaited(_loadFleet(silent: true));
+    }
+  }
+
+  Future<void> _hydrateAndLoad(CameraApi api) async {
+    final gen = ++_loadGeneration;
+    await api.hydrateFleetFromDisk();
+    if (!mounted || gen != _loadGeneration || _isCamerasFeatureBlocked) return;
+    final hydrated = api.cachedFleet;
+    if (_fleet == null && hydrated != null) {
+      setState(() {
+        _applyFleet(hydrated);
+        _loadingFleet = false;
+        _loading = false;
+        _fleetError = null;
+        _error = null;
+      });
+      unawaited(_resolveMissingStarredCameras());
+    }
+    if (_fleet == null) {
+      unawaited(_loadFleet());
+    } else {
+      _refreshIfStale(api);
     }
   }
 
@@ -172,6 +233,7 @@ class _CamerasScreenState extends State<CamerasScreen> {
     }
     if (oldWidget.api != widget.api ||
         oldWidget.bootstrap != widget.bootstrap) {
+      _attachFleetListenable(widget.api);
       if (_isCamerasFeatureBlocked) {
         _loadGeneration++;
         setState(() {
@@ -185,11 +247,13 @@ class _CamerasScreenState extends State<CamerasScreen> {
           _fleetError = null;
           _staleError = null;
         });
-      } else if (oldWidget.api != widget.api) {
+      } else if (oldWidget.api != widget.api && widget.initialCameras == null) {
         final cached = widget.api.cachedFleet;
         if (cached != null) {
           setState(() => _applyFleet(cached));
-          unawaited(_loadFleet(silent: true));
+          _refreshIfStale(widget.api);
+        } else if (widget.api.loadDiskCache != null) {
+          unawaited(_hydrateAndLoad(widget.api));
         } else {
           unawaited(_loadFleet());
         }
@@ -199,6 +263,7 @@ class _CamerasScreenState extends State<CamerasScreen> {
 
   @override
   void dispose() {
+    _fleetListenable?.removeListener(_onFleetListenableChanged);
     _debounce?.cancel();
     _searchController.dispose();
     super.dispose();

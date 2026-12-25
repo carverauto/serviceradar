@@ -135,6 +135,10 @@ CameraApi _makeApi(
   _FakeHttpClient http, {
   ApiAuth auth = const StaticApiAuth('synthetic-token'),
   Future<T> Function<T>(Future<T> Function() action)? requestGate,
+  Future<({Map<String, Object?> snapshot, DateTime cachedAt})?> Function()?
+  loadDiskCache,
+  Future<void> Function(Map<String, Object?> snapshot, DateTime cachedAt)?
+  saveDiskCache,
   DateTime Function()? now,
 }) {
   final baseUri = Uri.parse(_baseUriString);
@@ -144,6 +148,8 @@ CameraApi _makeApi(
     baseUri: baseUri,
     auth: auth,
     requestGate: requestGate,
+    loadDiskCache: loadDiskCache,
+    saveDiskCache: saveDiskCache,
     now: now,
   );
 }
@@ -1784,7 +1790,360 @@ void main() {
       expect(fleet.recentMotion.length, 12);
       expect(api.cachedFleet, same(fleet));
       expect(api.cachedFleetAt, fixedNow);
-      expect(queries.any((q) => q.contains('sort:display_name:asc')), isFalse);
+      expect(fleet.sampleCameras, isEmpty);
+      expect(queries.where((q) => q.contains('sort:display_name:asc')), [
+        'in:camera_sources sort:display_name:asc limit:50',
+      ]);
+    });
+
+    test('CameraFleetSnapshot cache JSON round-trips, caps lists, and rejects corrupt data', () {
+      final fixedNow = DateTime.utc(2026, 6, 15, 14, 30, 0);
+      final sampleCameras = List.generate(
+        60,
+        (i) => CameraSource.fromJson({
+          'id':
+              '00000000-0000-4000-8000-${(i + 1).toString().padLeft(12, '0')}',
+          'display_name': 'Bay ${i + 1}',
+          'device_uid': 'sr:cam-${i + 1}',
+          'vendor': 'Acme Optics',
+          'vendor_camera_id': 'vc-${i + 1}',
+          'availability_status': i == 0 ? 'unavailable' : 'available',
+          'availability_reason': i == 0 ? 'timeout' : null,
+          'lifecycle_state': 'active',
+          'site': 'North campus',
+          'last_activity_at': fixedNow.toIso8601String(),
+          'last_event_at': fixedNow
+              .subtract(Duration(minutes: i))
+              .toIso8601String(),
+          'last_event_type': i < 15 ? 'motion' : null,
+          'updated_at': fixedNow.toIso8601String(),
+          'stream_profiles': [
+            {
+              'id': 'prof-${i + 1}',
+              'profile_name': 'main',
+              'codec_hint': 'h264',
+              'container_hint': 'fmp4',
+              'rtsp_transport': 'tcp',
+              'vendor_profile_id': 'vp-${i + 1}',
+              'last_seen_at': fixedNow.toIso8601String(),
+            },
+          ],
+        }),
+      );
+      final original = CameraFleetSnapshot(
+        totalCount: 60,
+        onlineCount: 59,
+        offlineCount: 1,
+        unknownCount: 0,
+        asOf: fixedNow,
+        groups: {
+          CameraGroupBy.vendor: const [
+            CameraGroupSummary(
+              id: 'Acme Optics',
+              rawKey: 'Acme Optics',
+              label: 'Acme Optics',
+              groupBy: CameraGroupBy.vendor,
+              totalCount: 60,
+              offlineCount: 1,
+              onlineCount: 59,
+              unknownCount: 0,
+              fraction: 1.0,
+            ),
+          ],
+        },
+        recentMotion: sampleCameras.take(15).toList(),
+        sampleCameras: sampleCameras,
+      );
+
+      final encoded = jsonDecode(jsonEncode(original.toCacheJson())) as Map;
+      final roundTripped = CameraFleetSnapshot.fromCacheJson(
+        Map<String, Object?>.from(encoded),
+      );
+
+      expect(roundTripped, isNotNull);
+      expect(roundTripped!.totalCount, 60);
+      expect(roundTripped.onlineCount, 59);
+      expect(roundTripped.offlineCount, 1);
+      expect(roundTripped.asOf, fixedNow);
+      expect(roundTripped.recentMotion.length, kMaxRecentMotionCameras);
+      expect(roundTripped.sampleCameras.length, kMaxCachedSampleCameras);
+      expect(roundTripped.sampleCameras.first.vendor, 'Acme Optics');
+      expect(roundTripped.sampleCameras.first.availabilityReason, 'timeout');
+      expect(
+        roundTripped.sampleCameras.first.streamProfiles.single.codecHint,
+        'h264',
+      );
+      expect(
+        roundTripped.groups[CameraGroupBy.vendor]!.single.label,
+        'Acme Optics',
+      );
+      expect(roundTripped.groups[CameraGroupBy.vendor]!.single.offlineCount, 1);
+
+      // Corrupt payloads gracefully return null.
+      expect(CameraFleetSnapshot.fromCacheJson(<String, Object?>{}), isNull);
+      expect(
+        CameraFleetSnapshot.fromCacheJson({
+          'total_count': -1,
+          'online_count': 0,
+          'offline_count': 0,
+          'unknown_count': 0,
+          'as_of': fixedNow.toIso8601String(),
+        }),
+        isNull,
+      );
+      expect(
+        CameraFleetSnapshot.fromCacheJson({
+          'total_count': 1,
+          'online_count': 1,
+          'offline_count': 0,
+          'unknown_count': 0,
+          'as_of': 'not-a-date',
+        }),
+        isNull,
+      );
+      expect(
+        CameraFleetSnapshot.fromCacheJson({
+          'total_count': 1,
+          'online_count': 1,
+          'offline_count': 0,
+          'unknown_count': 0,
+          'as_of': fixedNow.toIso8601String(),
+          'groups': 'corrupt',
+        }),
+        isNull,
+      );
+      expect(
+        CameraGroupSummary.fromCacheJson({
+          'id': 'g1',
+          'label': 'Bad',
+          'group_by': 'unknown_dimension',
+          'total_count': 1,
+          'offline_count': 0,
+          'online_count': 1,
+          'unknown_count': 0,
+        }),
+        isNull,
+      );
+    });
+
+    test('InstallationStore persists cached camera fleet per installation and wipes on sign-out', () async {
+      final store = InstallationStore(InMemoryKeyValueStore());
+      const instA = '00000000-0000-4000-8000-00000000a001';
+      const instB = '00000000-0000-4000-8000-00000000b001';
+      final cachedAt = DateTime.utc(2026, 6, 15, 14, 30, 0);
+      final snapshotJson = <String, Object?>{
+        'total_count': 2,
+        'online_count': 2,
+        'offline_count': 0,
+        'unknown_count': 0,
+        'as_of': cachedAt.toIso8601String(),
+      };
+
+      expect(await store.loadCachedCameraFleet(instA), isNull);
+
+      await store.saveCachedCameraFleet(
+        instA,
+        snapshotJson,
+        cachedAt: cachedAt,
+      );
+      final loadedA = await store.loadCachedCameraFleet(instA);
+      expect(loadedA, isNotNull);
+      expect(loadedA!.cachedAt, cachedAt);
+      expect(loadedA.snapshot['total_count'], 2);
+      expect(await store.loadCachedCameraFleet(instB), isNull);
+
+      await store.saveCachedCameraFleet(
+        instB,
+        snapshotJson,
+        cachedAt: cachedAt,
+      );
+      await store.wipeForSignOut(instA);
+      expect(await store.loadCachedCameraFleet(instA), isNull);
+      expect(await store.loadCachedCameraFleet(instB), isNotNull);
+    });
+
+    test('CameraApi.loadCameraFleetSummary resolves small fleet in 1 parallel round-trip', () async {
+      final fixedNow = DateTime.utc(2026, 6, 15, 14, 30, 0);
+      final queries = <String>[];
+      final gate = Completer<void>();
+
+      final http = _FakeHttpClient((request) async {
+        final body = jsonDecode(utf8.decode(request.body!)) as Map;
+        final query = body['query'] as String;
+        queries.add(query);
+        await gate.future;
+        if (query.contains('by availability_status')) {
+          return _jsonResponse(200, {
+            'results': [
+              {'availability_status': 'available', 'cameras': 2},
+              {'availability_status': 'unavailable', 'cameras': 1},
+            ],
+          });
+        }
+        if (query.contains('sort:display_name:asc')) {
+          return _jsonResponse(200, {
+            'results': [
+              {
+                'id': _camId,
+                'display_name': 'North entrance',
+                'availability_status': 'available',
+                'vendor': 'Acme Optics',
+              },
+              {
+                'id': '00000000-0000-4000-8000-000000000102',
+                'display_name': 'East gate',
+                'availability_status': 'available',
+                'vendor': 'Acme Optics',
+              },
+              {
+                'id': '00000000-0000-4000-8000-000000000103',
+                'display_name': 'West dock',
+                'availability_status': 'unavailable',
+                'vendor': 'Bay Vision',
+              },
+            ],
+          });
+        }
+        if (query.contains('last_event_type:"motion"')) {
+          return _jsonResponse(200, {
+            'results': [
+              {
+                'id': _camId,
+                'display_name': 'North entrance',
+                'availability_status': 'available',
+                'last_event_type': 'motion',
+                'last_event_at': fixedNow.toIso8601String(),
+              },
+            ],
+          });
+        }
+        return _jsonResponse(500, {'error': 'unexpected_query'});
+      });
+
+      final api = _makeApi(http, now: () => fixedNow);
+      final fleetFuture = api.loadCameraFleetSummary();
+      // Yield once so all Phase 1 requests start before the gate opens.
+      await Future<void>.delayed(Duration.zero);
+
+      expect(queries.length, 3);
+      expect(queries.any((q) => q.contains('by availability_status')), isTrue);
+      expect(queries.any((q) => q.contains('sort:display_name:asc')), isTrue);
+      expect(
+        queries.any((q) => q.contains('last_event_type:"motion"')),
+        isTrue,
+      );
+
+      gate.complete();
+      final fleet = await fleetFuture;
+
+      // No Phase 2 grouped stats queries issued for small fleets (<= 25).
+      expect(queries.length, 3);
+      expect(queries.any((q) => q.contains('by region')), isFalse);
+      expect(queries.any((q) => q.contains('by vendor')), isFalse);
+      expect(queries.any((q) => q.contains('by model')), isFalse);
+      expect(fleet.isSmallFleet, isTrue);
+      expect(fleet.totalCount, 3);
+      expect(fleet.sampleCameras.length, 3);
+      expect(fleet.recentMotion.single.id, _camId);
+      expect(fleet.groups[CameraGroupBy.vendor]!.first.label, 'Bay Vision');
+      expect(fleet.groups[CameraGroupBy.vendor]!.first.offlineCount, 1);
+    });
+
+    test('CameraApi deduplicates concurrent fleet loads and guards clearFleetCache', () async {
+      final fixedNow = DateTime.utc(2026, 6, 15, 14, 30, 0);
+      final gate = Completer<void>();
+      var requestCount = 0;
+
+      final http = _FakeHttpClient((request) async {
+        requestCount++;
+        final body = jsonDecode(utf8.decode(request.body!)) as Map;
+        final query = body['query'] as String;
+        await gate.future;
+        if (query.contains('by availability_status')) {
+          return _jsonResponse(200, {
+            'results': [
+              {'availability_status': 'available', 'cameras': 1},
+            ],
+          });
+        }
+        if (query.contains('sort:display_name:asc')) {
+          return _jsonResponse(200, {
+            'results': [
+              {
+                'id': _camId,
+                'display_name': 'North entrance',
+                'availability_status': 'available',
+              },
+            ],
+          });
+        }
+        return _jsonResponse(200, {'results': <Object>[]});
+      });
+
+      final api = _makeApi(http, now: () => fixedNow);
+      final f1 = api.loadCameraFleetSummary();
+      final f2 = api.loadCameraFleetSummary();
+      await Future<void>.delayed(Duration.zero);
+
+      expect(requestCount, 3);
+
+      // Clearing cache mid-flight prevents stale completion from repopulating.
+      api.clearFleetCache();
+      gate.complete();
+      await Future.wait([f1, f2]);
+      expect(api.cachedFleet, isNull);
+      expect(api.fleetListenable.value, isNull);
+    });
+
+    test('CameraApi.warmFleetCache hydrates from disk, skips fresh refresh, and swallows stale errors', () async {
+      var currentNow = DateTime.utc(2026, 6, 15, 14, 30, 0);
+      final store = InstallationStore(InMemoryKeyValueStore());
+      const instId = '00000000-0000-4000-8000-00000000c001';
+      final seeded = CameraFleetSnapshot(
+        totalCount: 40,
+        onlineCount: 38,
+        offlineCount: 2,
+        unknownCount: 0,
+        asOf: currentNow,
+      );
+      await store.saveCachedCameraFleet(
+        instId,
+        seeded.toCacheJson(),
+        cachedAt: currentNow,
+      );
+
+      var httpCalls = 0;
+      final http = _FakeHttpClient((request) async {
+        httpCalls++;
+        return _jsonResponse(503, {'error': 'down'});
+      });
+
+      final api = _makeApi(
+        http,
+        now: () => currentNow,
+        loadDiskCache: () => store.loadCachedCameraFleet(instId),
+        saveDiskCache: (snap, at) =>
+            store.saveCachedCameraFleet(instId, snap, cachedAt: at),
+      );
+
+      final emissions = <CameraFleetSnapshot?>[];
+      api.fleetListenable.addListener(
+        () => emissions.add(api.fleetListenable.value),
+      );
+
+      // Fresh (+20s): hydrates from disk and makes zero network requests.
+      currentNow = currentNow.add(const Duration(seconds: 20));
+      await api.warmFleetCache();
+      expect(api.cachedFleet?.totalCount, 40);
+      expect(api.cachedFleet?.offlineCount, 2);
+      expect(emissions.length, 1);
+      expect(httpCalls, 0);
+
+      // Stale (+120s): attempts refresh, swallows error, retains cached fleet.
+      currentNow = currentNow.add(const Duration(seconds: 120));
+      await api.warmFleetCache();
+      expect(httpCalls, greaterThan(0));
+      expect(api.cachedFleet?.totalCount, 40);
     });
 
     test(
