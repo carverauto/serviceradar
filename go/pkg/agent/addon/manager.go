@@ -154,6 +154,9 @@ type Manager struct {
 
 	mu      sync.Mutex
 	runners map[string]*runner
+	// retired holds, per add-on ID, the last runner taken out of runners until
+	// its process has ended: a successor must wait for it, and so must Stop.
+	retired map[string]*runner
 	closed  bool
 	// localOtlpEndpoint is the self-telemetry OTLP endpoint injected into
 	// spawned add-on environments, derived from the otel-collector add-on's
@@ -171,6 +174,7 @@ func NewManager(cfg Config) *Manager {
 	return &Manager{
 		cfg:       applyDefaults(cfg),
 		runners:   make(map[string]*runner),
+		retired:   make(map[string]*runner),
 		digestHub: newMediaDigestHub(),
 	}
 }
@@ -209,6 +213,7 @@ func (m *Manager) Apply(_ context.Context, specs []Spec) error {
 	retire := func(id string, r *runner) {
 		r.cancelRun()
 		delete(m.runners, id)
+		m.retired[id] = r
 		toStop = append(toStop, r)
 	}
 
@@ -222,12 +227,12 @@ func (m *Manager) Apply(_ context.Context, specs []Spec) error {
 		r, ok := m.runners[id]
 		switch {
 		case !ok:
-			m.startRunnerLocked(spec, nil)
+			m.startRunnerLocked(spec)
 		case r.needsRestart(spec):
 			// A restart-boundary field changed: replace the runner immediately
 			// so operator remediation is not held behind a circuit cooldown.
 			retire(id, r)
-			m.startRunnerLocked(spec, r)
+			m.startRunnerLocked(spec)
 		case r.finished():
 			// Refused and circuit-open runners stay visible until their limits
 			// change or cooldown expires, while still absorbing config-only
@@ -240,11 +245,11 @@ func (m *Manager) Apply(_ context.Context, specs []Spec) error {
 				continue
 			}
 			retire(id, r)
-			m.startRunnerLocked(spec, r)
+			m.startRunnerLocked(spec)
 		default:
 			if r.update(spec) {
 				retire(id, r)
-				m.startRunnerLocked(spec, r)
+				m.startRunnerLocked(spec)
 			}
 		}
 	}
@@ -253,6 +258,11 @@ func (m *Manager) Apply(_ context.Context, specs []Spec) error {
 
 	for _, r := range toStop {
 		<-r.done
+		m.mu.Lock()
+		if m.retired[r.id] == r {
+			delete(m.retired, r.id)
+		}
+		m.mu.Unlock()
 	}
 
 	return nil
@@ -274,10 +284,11 @@ func (m *Manager) SetCredentialResolver(resolver coreaddon.CredentialResolver) {
 }
 
 // startRunnerLocked creates and starts a supervisor for spec, which waits for
-// the process of the runner it replaces, if any. The caller holds m.mu.
-func (m *Manager) startRunnerLocked(spec Spec, replaced *runner) {
+// the process of the retired runner of the same add-on, if any. The caller
+// holds m.mu.
+func (m *Manager) startRunnerLocked(spec Spec) {
 	r := newRunner(spec, m.cfg)
-	if replaced != nil {
+	if replaced, ok := m.retired[spec.ID]; ok {
 		r.replacedDone = replaced.done
 	}
 	r.localOtlpEndpoint = m.currentLocalOtlpEndpoint
@@ -356,15 +367,19 @@ func (m *Manager) Stop(ctx context.Context) error {
 		return nil
 	}
 	m.closed = true
-	runners := make([]*runner, 0, len(m.runners))
+	runners := make([]*runner, 0, len(m.runners)+len(m.retired))
 	for _, r := range m.runners {
 		runners = append(runners, r)
 	}
+	for _, r := range m.retired {
+		runners = append(runners, r)
+	}
 	m.runners = make(map[string]*runner)
+	m.retired = make(map[string]*runner)
 	m.mu.Unlock()
 
 	for _, r := range runners {
-		r.cancel()
+		r.cancelRun()
 	}
 	for _, r := range runners {
 		select {

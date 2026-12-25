@@ -176,3 +176,65 @@ func TestAReplacementStartsOnlyAfterTheOldProcessEnded(t *testing.T) {
 		t.Fatalf("the new process started while the old one was running: %v", err)
 	}
 }
+
+// startRemoval removes every add-on on its own goroutine and returns once the
+// manager no longer lists the add-on, while the removal still waits for the
+// process of an add-on that ignores requests to stop.
+func startRemoval(t *testing.T, mgr *Manager, id string) <-chan error {
+	t.Helper()
+	removed := make(chan error, 1)
+	go func() { removed <- mgr.Apply(context.Background(), nil) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, listed := statusByID(mgr, id); !listed {
+			return removed
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the manager still lists %s after its removal", id)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestStopWaitsForAnAddonThatIsBeingRemoved(t *testing.T) {
+	t.Setenv(stopAddonStuckEnv, "1")
+	dir := t.TempDir()
+	cfg := testConfig(t)
+	cfg.StopTimeout = 2 * time.Second
+	mgr, spec := startStopAddon(t, cfg, dir)
+	pid, err := os.ReadFile(filepath.Join(dir, "pid"))
+	if err != nil {
+		t.Fatalf("pid of the add-on: %v", err)
+	}
+
+	removed := startRemoval(t, mgr, spec.ID)
+	stopManager(t, mgr)
+
+	if processAlive(string(pid)) {
+		t.Fatal("Stop returned while the removed add-on was still running")
+	}
+	if err := <-removed; err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+}
+
+func TestAnAddonAddedAgainStartsOnlyAfterItsRemovalEnded(t *testing.T) {
+	t.Setenv(stopAddonStuckEnv, "1")
+	dir := t.TempDir()
+	cfg := testConfig(t)
+	cfg.StopTimeout = 2 * time.Second
+	mgr, spec := startStopAddon(t, cfg, dir)
+
+	removed := startRemoval(t, mgr, spec.ID)
+	if err := mgr.Apply(context.Background(), []Spec{spec}); err != nil {
+		t.Fatalf("add again: %v", err)
+	}
+	if err := <-removed; err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	waitForState(t, mgr, spec.ID, 15*time.Second)
+
+	if _, err := os.Stat(filepath.Join(dir, "overlap")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the add-on started again while its removed process was running: %v", err)
+	}
+}
