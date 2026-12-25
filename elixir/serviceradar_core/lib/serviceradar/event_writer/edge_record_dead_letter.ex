@@ -76,10 +76,11 @@ defmodule ServiceRadar.EventWriter.EdgeRecordDeadLetter do
   alias ServiceRadar.Edge.PipelineStats
   alias ServiceRadar.Edge.StreamRoute
   alias ServiceRadar.Edge.WireDecode
-  alias ServiceRadar.EventWriter.EdgeRecordDeadLetter.FailureLog
   alias ServiceRadar.EventWriter.EdgeRecordDeferredError
   alias ServiceRadar.EventWriter.EdgeRecordRefusedError
+  alias ServiceRadar.EventWriter.FailureLog
   alias ServiceRadar.EventWriter.Telemetry, as: EventWriterTelemetry
+  alias ServiceRadar.EventWriter.TransientMessageError
   alias ServiceRadar.NATS.JetStreamPublish
   alias ServiceRadar.NATS.PublishDeniedError
 
@@ -368,6 +369,9 @@ defmodule ServiceRadar.EventWriter.EdgeRecordDeadLetter do
 
   defp reason_class(%{status: status}), do: EventWriterTelemetry.failure_class(status)
   defp reason_class(_message), do: "error"
+
+  defp reason_detail(%{status: {:failed, %TransientMessageError{reason: reason}}}),
+    do: reason_detail(%{status: {:failed, reason}})
 
   defp reason_detail(%{status: {:failed, %{__exception__: true} = error}}),
     do: bounded(Exception.message(error))

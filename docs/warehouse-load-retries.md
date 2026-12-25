@@ -34,13 +34,24 @@ Delete-and-replace deliveries have a separate label lifetime so redelivery can
 restore a previously replaced row; see the replacement contract in
 [`Destination`](../elixir/serviceradar_core/lib/serviceradar/analytics/starrocks/destination.ex).
 
-After the budget or attempt limit is reached, the error returns to the
-processor. For retryable load errors and load-admission refusals, EventWriter
-NAKs the affected records with backoff for JetStream redelivery. Look for
-`Batch holds records that failed transiently; redelivering them`, rate-limited
-to one warning per batcher per minute. Data and schema rejections such as
-`too many filtered rows` remain batch errors. The final configured delivery
-emits the terminal-delivery error and dead-letter telemetry before TERM.
+StarRocks overload responses (tablet-version, running-transaction, memory, or
+HTTP concurrency limits matched by `StreamLoad.transient?/1`) are not retried
+within the Stream Load call, since retrying immediately would add load. After
+an overload response or once the budget or attempt limit is reached, the error
+returns to the processor. For transient warehouse failures (retryable load
+errors, overload responses, and load-admission refusals), EventWriter NAKs the
+affected records with backoff and never terminates them: JetStream durables
+have no broker delivery limit (`max_deliver: -1`), so the records are
+redelivered until stored or until the stream's own age or size limit removes
+them. Look for `Batch holds records that failed transiently; redelivering
+them`, rate-limited to one warning per batcher per minute.
+
+Data and schema rejections such as `too many filtered rows` (and other
+non-transient errors) remain batch errors. EventWriter counts them per node
+against the stream's `max_deliver` limit and NAKs with backoff between
+attempts. On the last attempt it splits the batch in halves so only the
+failing records are lost, then emits dead-letter telemetry and the
+`EventWriter gave up on a message it could not store` error log before TERM.
 
 Warehouse primary keys protect replays regrouped into different batches. See
 the [data pipeline](docs/data-pipeline.md) for backend routing.

@@ -101,8 +101,8 @@ defmodule ServiceRadar.Logging.ConsoleFormatter do
     since snapshot_id source source_id sqlstate stage stale stale_conflict_cutoff_seconds
     stale_executing_minutes stale_job_count stale_oban_job_id stale_run_cutoff_seconds
     starvation_threshold_minutes state stats status step step_number
-    storage_id stream subject subject_partition success sweep_group_execution_id sweep_group_id
-    sweep_group_name table tables target_count target_id target_key threshold
+    storage_id stream stream_sequence subject subject_partition success sweep_group_execution_id
+    sweep_group_id sweep_group_name table tables target_count target_id target_key threshold
     threshold_per_minute timeout_ms token_type topic total_spans transition_class trigger_mode
     type unexported_chunks update_kind updated_count upto url usage_pct user_id version view
     viewer_id volume_bytes window_minutes worker

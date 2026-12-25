@@ -1,12 +1,12 @@
 defmodule ServiceRadar.EventWriter.TransientMessageError do
   @moduledoc """
   The failure of a message for a reason that is not the message's fault, so a
-  later delivery of the same bytes can succeed: a database error or timeout.
-  `reason` is the processor's reason.
+  later delivery of the same bytes can succeed: a store that is unreachable,
+  restarting or overloaded. `reason` is the processor's reason.
 
-  `ServiceRadar.EventWriter.Pipeline` NAKs such a message with backoff rather
-  than for immediate redelivery, and terminates it as a dead letter on its
-  final delivery.
+  `ServiceRadar.EventWriter.Pipeline` NAKs such a message with backoff, and
+  never terminates it: it is redelivered until it is stored or its stream's own
+  age or size limit removes it.
   """
 
   defexception [:reason]

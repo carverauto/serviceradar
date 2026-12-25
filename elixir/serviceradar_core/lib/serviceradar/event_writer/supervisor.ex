@@ -23,8 +23,8 @@ defmodule ServiceRadar.EventWriter.Supervisor do
      service catalog upsert; started before the pipelines that use it
   3. `EventWriter.AnomalyEpisodeGuardTables` - owner of the anomaly episode
      rate-guard and flood-tripwire counters; started before the pipelines
-  4. `EventWriter.EdgeRecordDeadLetter.FailureLog` - first failure of each
-     edge-record delivery still being retried, named by its dead-letter
+  4. `EventWriter.FailureLog` - first failure and failure count of
+     each delivery still being retried
   5. One `EventWriter.Pipeline` per consumer group of the worker streams, named
      `ServiceRadar.EventWriter.Pipeline.<Group>`
   6. One `EventWriter.Pipeline` per consumer group of the raw-flow streams, named
@@ -77,7 +77,7 @@ defmodule ServiceRadar.EventWriter.Supervisor do
         ServiceRadar.Edge.PipelineStats,
         ServiceRadar.EventWriter.ServiceCatalogCache,
         ServiceRadar.EventWriter.AnomalyEpisodeGuardTables,
-        ServiceRadar.EventWriter.EdgeRecordDeadLetter.FailureLog
+        ServiceRadar.EventWriter.FailureLog
       ]
       |> pipelines(config, Pipeline)
       |> pipelines(flow_config, ServiceRadar.EventWriter.FlowPipeline)

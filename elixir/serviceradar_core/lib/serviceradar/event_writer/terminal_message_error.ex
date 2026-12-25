@@ -6,7 +6,7 @@ defmodule ServiceRadar.EventWriter.TerminalMessageError do
 
   `ServiceRadar.EventWriter.Pipeline` terminates (`+TERM`) such a message on
   the delivery that failed and records it as a dead letter, as it does for a
-  message on its final delivery. A processor returns it only once anything it
+  message that reached its retry limit. A processor returns it only once anything it
   must record about the failure has been stored.
   """
 

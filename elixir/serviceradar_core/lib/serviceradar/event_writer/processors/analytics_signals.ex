@@ -1206,8 +1206,8 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals do
   end
 
   # A warehouse load that failed because StarRocks was unreachable, restarting
-  # or saturated is redelivered with backoff (the pipeline marks it transient);
-  # it is an error only when its final delivery dead-letters it.
+  # or saturated is redelivered with backoff until it is stored (the pipeline
+  # marks it transient), so it is not an error.
   defp transient_warehouse_failure?({:error, {:warehouse_load, _dataset, load_reason}}),
     do: StreamLoad.transient?(load_reason)
 

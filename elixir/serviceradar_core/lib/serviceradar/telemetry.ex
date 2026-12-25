@@ -936,7 +936,7 @@ defmodule ServiceRadar.Telemetry do
         event_name: [:serviceradar, :event_writer, :dead_letter],
         measurement: :count,
         tags: [:subject_class, :stream, :consumer, :reason_class],
-        description: "EventWriter messages terminally acked at JetStream max_deliver"
+        description: "EventWriter messages given up as impossible to store"
       ),
       counter("serviceradar.event_writer.edge_record.dead_letter.count",
         event_name: [:serviceradar, :event_writer, :edge_record, :dead_letter],

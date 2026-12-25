@@ -723,7 +723,10 @@ defmodule ServiceRadar.EventWriter.Config do
   end
 
   @doc """
-  Returns the default consumer `max_deliver`.
+  Returns the default `max_deliver`: how many times a message may fail for a
+  reason of its own before EventWriter gives up on it. Failures of the store
+  (`ServiceRadar.EventWriter.TransientFailure`) do not count, and the broker's
+  consumers have no delivery limit.
   """
   @spec default_max_deliver() :: pos_integer()
   def default_max_deliver, do: @default_max_deliver

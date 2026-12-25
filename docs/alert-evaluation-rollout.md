@@ -83,14 +83,20 @@ transition is recorded on the health timeline and published as a
 `health.state_change` log that an alert rule can match.
 
 Only genuine failures still fail a batch: draining, unavailable capability,
-database errors, and a failed deferral write. They log at error, NAK
-immediately until the delivery limit, then take a terminal acknowledgement and
-an error log. The acknowledgement policy is implemented in
-`ServiceRadar.EventWriter.Pipeline`; regression coverage is in
-`pipeline_ack_test.exs`, `falco_events_integration_test.exs` and
-`alert_admission_backlog_test.exs` under
-`elixir/serviceradar_core/test/serviceradar/event_writer/` (the Falco test in
-`processors/`), and in `processors/analytics_signals_process_batch_db_test.exs`.
+database errors, and a failed deferral write. Transient store failures
+(database connection errors, failover, resource exhaustion, and deadlocks,
+classified by `ServiceRadar.EventWriter.TransientFailure`) log a rate-limited
+warning and NAK with backoff until stored or expired by the stream; they never
+count toward the retry limit or take a terminal acknowledgement. Other
+failures log at error and NAK with backoff until EventWriter's per-node
+`max_deliver` limit, splitting the batch on the last attempt so only failing
+messages are lost, then take a terminal acknowledgement and an error log. The
+acknowledgement policy is implemented in `ServiceRadar.EventWriter.Pipeline`;
+regression coverage is in `pipeline_ack_test.exs`, `pipeline_failure_test.exs`,
+`falco_events_integration_test.exs` and `alert_admission_backlog_test.exs`
+under `elixir/serviceradar_core/test/serviceradar/event_writer/` (the Falco
+test in `processors/`), and in
+`processors/analytics_signals_process_batch_db_test.exs`.
 
 Admission bounds use `SERVICERADAR_ALERT_EVALUATION_` followed by
 `ADMISSION_TIMEOUT_MS`, `BATCH_RECORDS`, `BATCH_WORK`, `PENDING_COUNT`,

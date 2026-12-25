@@ -279,25 +279,49 @@ defmodule ServiceRadar.Analytics.StarRocks.StreamLoad do
     "connection refused"
   ]
 
-  defp retryable_load_message?(msg) do
+  # A Fail whose message is one of these reports a warehouse that has more work than it can
+  # take: tablet versions or running transactions at their limit, or a shared memory budget
+  # exhausted. The rows are not at fault, but the load does not retry itself: that would add
+  # to the overload. The caller redelivers them later. "cuncurrent" is StarRocks' spelling.
+  @overload_fail_messages [
+    "too many versions",
+    "current running txns on db",
+    "memory limit exceeded",
+    "memory of process exceed limit",
+    "memory of query_pool exceed limit",
+    "memory of load exceed limit",
+    "memory usage exceeds the limit",
+    "mem usage has exceed the limit of",
+    "exceed http cuncurrent limit"
+  ]
+
+  defp retryable_load_message?(msg), do: contains_any?(msg, @transport_fail_messages)
+
+  defp overloaded?({:load_status, status, msg, _label})
+       when status in ["Fail", "FAIL"] and is_binary(msg),
+       do: contains_any?(msg, @overload_fail_messages)
+
+  defp overloaded?(_reason), do: false
+
+  defp contains_any?(msg, fragments) do
     msg = String.downcase(msg)
-    Enum.any?(@transport_fail_messages, &String.contains?(msg, &1))
+    Enum.any?(fragments, &String.contains?(msg, &1))
   end
 
   @doc """
   Whether a failed load's reason is transient: a later delivery of the same
   rows can succeed, because the failure was the warehouse being unreachable,
   restarting or saturated rather than anything about the rows. These are the
-  reasons a load retries itself, which `persist/3` has already done, and the
-  load admission refusals. Every other reason, a data or schema rejection
-  among them, is not.
+  reasons a load retries itself, which `persist/3` has already done, the
+  warehouse reporting an overload, and the load admission refusals. Every other
+  reason, a data or schema rejection among them, is not.
   """
   @spec transient?(term()) :: boolean()
   def transient?(reason)
       when reason in [:load_admission_unavailable, :load_admission_full, :load_admission_timeout],
       do: true
 
-  def transient?(reason), do: retryable?(reason)
+  def transient?(reason), do: retryable?(reason) or overloaded?(reason)
 
   def load_label(table, rows) when is_binary(table) and is_list(rows) do
     identities =

@@ -27,8 +27,8 @@ defmodule ServiceRadar.Observability.StatefulEvaluationLedger do
   A deployment whose alert evaluation is not activated (`Rollout.mode/0` is
   `:prepared`) admits nothing, by design, and the engine answers
   `{:error, :alert_evaluation_not_activated}`. EventWriter must still store and
-  acknowledge its records then: a rejection fails the batch, JetStream
-  redelivers it until `max_deliver` and drops it. Lifecycle transitions commit
+  acknowledge its records then: a rejection fails the batch, which is
+  redelivered until its retry limit and dropped. Lifecycle transitions commit
   before admission, so that redelivery retries evaluation and does not roll the
   transition back. So the not-activated refusal is a skip, not a failure:
   nothing is recorded or promoted, and a periodic warning says alert rules are
