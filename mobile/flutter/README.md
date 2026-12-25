@@ -9,11 +9,12 @@ implementation is verified on physical devices.
 `mobile/flutter/` intentionally uses the standard Flutter/Dart CLI toolchain
 outside the nested `mobile/` Bazel module (no `BUILD.bazel` files live here) so
 server PRs and `BazelCI Mobile` remain unaffected. Pull requests touching this
-tree are verified by `.github/workflows/mobile-flutter.yml`:
+tree or the shared fixtures under `contracts/mobile/` are verified by
+`.github/workflows/mobile-flutter.yml`:
 
 ```bash
 cd mobile/flutter
-flutter pub get
+flutter pub get --enforce-lockfile
 dart run tool/generate_tokens.dart
 git diff --exit-code lib/theme/tokens.g.dart
 dart format --output=none --set-exit-if-changed lib test tool
