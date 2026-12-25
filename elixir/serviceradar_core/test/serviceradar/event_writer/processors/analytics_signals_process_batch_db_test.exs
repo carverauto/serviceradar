@@ -4,11 +4,12 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsProcessBatchDBTest
   alias Broadway.Message
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.EventWriter.AnomalyEpisodeGuardTables
+  alias ServiceRadar.EventWriter.FailureLog
   alias ServiceRadar.EventWriter.LifecycleAdmissionDrainWorker
   alias ServiceRadar.EventWriter.Pipeline
   alias ServiceRadar.EventWriter.Processors.AnalyticsSignals
   alias ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistry
-  alias ServiceRadar.EventWriter.TransientMessageError
+  alias ServiceRadar.EventWriter.RetryLimit
   alias ServiceRadar.Observability.AlertEvaluationWork
   alias ServiceRadar.Observability.AnomalyEpisodeStaleCloseWorker
   alias ServiceRadar.Observability.StatefulAlertEngine
@@ -1691,8 +1692,10 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsProcessBatchDBTest
              |> Ash.read!(actor: actor)
   end
 
-  test "draining and unavailable capability retry with backoff while unrecognised errors log error (#6062)" do
+  test "non-readiness errors in analytics predictions log at error and are retried with backoff up to the limit (#6062)" do
     peer_ready = Application.get_env(:serviceradar_core, :analytics_signals_peer_ready)
+    failure_log_running? = Process.whereis(FailureLog) != nil
+    if !failure_log_running?, do: start_supervised!(FailureLog)
 
     Application.put_env(
       :serviceradar_core,
@@ -1703,48 +1706,57 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsProcessBatchDBTest
     series_key = "synthetic:non-readiness:#{System.unique_integer([:positive])}"
     event_id = "prediction-non-readiness-#{System.unique_integer([:positive])}"
     raw_message = anomaly_message(series_key, event_id)
+    run = System.unique_integer([:positive]) * 10
+    parent = self()
+
+    reasons = [
+      :alert_evaluation_draining,
+      :alert_evaluation_capability_unavailable,
+      :db_unavailable
+    ]
+
+    messages =
+      for {reason, index} <- Enum.with_index(reasons, 1) do
+        {reason,
+         %Message{
+           data: raw_message.data,
+           metadata:
+             Map.merge(raw_message.metadata, %{
+               reply_to: "$JS.ACK.analytics_predictions.consumer.1.1.1.0.0",
+               jetstream_ack: %{
+                 stream: "analytics_predictions",
+                 consumer: "consumer",
+                 delivery_count: 1,
+                 stream_sequence: run + index
+               },
+               max_deliver: 5
+             }),
+           acknowledger:
+             {Pipeline, :ack_ref,
+              %{
+                ack_fun: fn action ->
+                  send(parent, {:jetstream_ack, action})
+                  :ok
+                end
+              }}
+         }}
+      end
 
     on_exit(fn ->
       restore_env(:analytics_signals_peer_ready, peer_ready)
       delete_episode_fixture!(series_key)
+
+      if failure_log_running?,
+        do: Enum.each(messages, fn {_reason, message} -> RetryLimit.forget(message) end)
     end)
 
-    parent = self()
-
-    broadway_message = %Message{
-      data: raw_message.data,
-      metadata:
-        Map.merge(raw_message.metadata, %{
-          reply_to: "$JS.ACK.analytics_predictions.consumer.1.1.1.0.0",
-          jetstream_ack: %{
-            stream: "analytics_predictions",
-            consumer: "consumer",
-            delivery_count: 1
-          },
-          max_deliver: 5
-        }),
-      acknowledger:
-        {Pipeline, :ack_ref,
-         %{
-           ack_fun: fn action ->
-             send(parent, {:jetstream_ack, action})
-             :ok
-           end
-         }}
-    }
-
-    for reason <- [:alert_evaluation_draining, :alert_evaluation_capability_unavailable],
-        delivery_count <- [1, 5, 10] do
+    for {reason, broadway_message} <- messages, failure <- 1..5 do
       Application.put_env(:serviceradar_core, :analytics_signals_peer_ready, {:error, reason})
-      message = put_in(broadway_message.metadata.jetstream_ack.delivery_count, delivery_count)
+      message = put_in(broadway_message.metadata.jetstream_ack.delivery_count, failure)
 
       log =
         ExUnit.CaptureLog.capture_log([level: :info], fn ->
-          assert [
-                   %Message{
-                     status: {:failed, %TransientMessageError{reason: ^reason}}
-                   } = failed_msg
-                 ] =
+          assert [%Message{status: {:failed, ^reason}} = failed_msg] =
                    Pipeline.handle_batch(
                      :analytics_predictions,
                      [message],
@@ -1756,41 +1768,16 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsProcessBatchDBTest
           assert :ok = Pipeline.ack(:ack_ref, [], [failed_msg])
         end)
 
-      assert_received {:jetstream_ack, action}
-      assert {:nack, delay} = action
-      assert is_integer(delay) and delay >= 10_000
-      refute_received {:jetstream_ack, _}
-      refute log =~ "[error]"
+      if failure == 5 do
+        assert_received {:jetstream_ack, :term}
+      else
+        assert_received {:jetstream_ack, {:nack, delay}}
+        assert delay >= 10_000
+      end
+
+      assert log =~ "[error]"
+      assert log =~ "Batch processing failed"
     end
-
-    Application.put_env(
-      :serviceradar_core,
-      :analytics_signals_peer_ready,
-      {:error, :db_unavailable}
-    )
-
-    message = put_in(broadway_message.metadata.jetstream_ack.delivery_count, 1)
-
-    log =
-      ExUnit.CaptureLog.capture_log([level: :info], fn ->
-        assert [%Message{status: {:failed, :db_unavailable}} = failed_msg] =
-                 Pipeline.handle_batch(
-                   :analytics_predictions,
-                   [message],
-                   %{batch_key: :default},
-                   %{}
-                 )
-
-        Pipeline.handle_failed([failed_msg], %{})
-        assert :ok = Pipeline.ack(:ack_ref, [], [failed_msg])
-      end)
-
-    assert_received {:jetstream_ack, action}
-    assert {:nack, delay} = action
-    assert is_integer(delay) and delay >= 10_000
-    refute_received {:jetstream_ack, _}
-    assert log =~ "[error]"
-    assert log =~ "Batch processing failed"
   end
 
   # Prepared mode admits nothing, by design. The transition still commits, so
