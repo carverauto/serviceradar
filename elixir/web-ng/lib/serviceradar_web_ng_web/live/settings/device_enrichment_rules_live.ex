@@ -664,7 +664,7 @@ defmodule ServiceRadarWebNGWeb.Settings.DeviceEnrichmentRulesLive do
                       :if={file.source == :override}
                       phx-click="delete_file"
                       phx-value-file={file.name}
-                      phx-confirm={"Delete #{file.name}?"}
+                      data-confirm={"Delete #{file.name}?"}
                       size="xs"
                       variant="outline"
                     >

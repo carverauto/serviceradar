@@ -187,7 +187,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceHeaderComponents do
           phx-click="mark_device_active"
           variant="outline"
           size="sm"
-          phx-confirm="Return this device to service?"
+          data-confirm="Return this device to service?"
         >
           <.icon name="hero-play-circle" class="size-4" /> In service
         </.ui_button>
@@ -196,7 +196,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceHeaderComponents do
           phx-click="mark_device_inactive"
           variant="outline"
           size="sm"
-          phx-confirm="Mark this device out of service? Operational events and alerts for it will be suppressed."
+          data-confirm="Mark this device out of service? Operational events and alerts for it will be suppressed."
         >
           <.icon name="hero-pause-circle" class="size-4" /> Out of service
         </.ui_button>

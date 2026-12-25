@@ -26,7 +26,7 @@ defmodule ServiceRadarWebNGWeb.Settings.InventoryCleanupLive.Form do
             variant="outline"
             size="sm"
             phx-click="run_cleanup_now"
-            phx-confirm="Run cleanup now? This will permanently purge devices past the retention window."
+            data-confirm="Run cleanup now? This will permanently purge devices past the retention window."
           >
             <.icon name="hero-arrow-path" class="size-4" /> Run cleanup now
           </.ui_button>
