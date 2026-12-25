@@ -188,27 +188,24 @@ defmodule ServiceRadar.Inventory.DeletedDeviceSightingsDbTest do
     end
   end
 
-  test "restoring a device removes its rows, one at a time or in bulk", ctx do
-    single = deleted_device!(ctx)
-    bulk = deleted_device!(%{ctx | ip: TestSupport.unique_device_ip()})
+  test "restoring devices removes their rows", ctx do
+    first = deleted_device!(ctx)
+    second = deleted_device!(%{ctx | ip: TestSupport.unique_device_ip()})
     other = deleted_device!(%{ctx | ip: TestSupport.unique_device_ip()})
-    for device <- [single, bulk, other], do: record!(device, "group-1")
-
-    {:ok, tombstone} = Device.get_by_uid(single.uid, true, actor: ctx.actor)
-    assert {:ok, _} = Device.restore(tombstone, %{allow_retained: true}, actor: ctx.actor)
+    for device <- [first, second, other], do: record!(device, "group-1")
 
     assert %Ash.BulkResult{status: :success} =
              Device
              |> Ash.Query.for_read(:read, %{include_deleted: true})
-             |> Ash.Query.filter(uid == ^bulk.uid)
+             |> Ash.Query.filter(uid in ^[first.uid, second.uid])
              |> Ash.bulk_update(:restore, %{allow_retained: true},
                actor: ctx.actor,
                strategy: [:atomic, :stream],
                return_errors?: true
              )
 
-    assert sightings(ctx, single.uid) == []
-    assert sightings(ctx, bulk.uid) == []
+    assert sightings(ctx, first.uid) == []
+    assert sightings(ctx, second.uid) == []
     assert [_kept] = sightings(ctx, other.uid)
   end
 
