@@ -198,20 +198,32 @@ defmodule ServiceRadar.LoggerMetadataContractTest do
 
   defp source_files(app), do: Path.wildcard(Path.join([@elixir_root, app, "lib/**/*.ex"]))
 
+  # Files are parsed in parallel, and a file that never names Logger is not
+  # parsed: it cannot hold a call the scan matches.
   defp metadata_key_uses(app) do
-    Enum.flat_map(source_files(app), fn path ->
+    app
+    |> source_files()
+    |> Task.async_stream(&file_metadata_key_uses/1, timeout: :infinity, ordered: false)
+    |> Enum.flat_map(fn {:ok, uses} -> uses end)
+  end
+
+  defp file_metadata_key_uses(path) do
+    source = File.read!(path)
+
+    if String.contains?(source, "Logger") do
       relative = Path.relative_to(path, @elixir_root)
 
       {_ast, uses} =
-        path
-        |> File.read!()
+        source
         |> Code.string_to_quoted!(file: path)
         |> Macro.prewalk([], fn node, acc ->
           {node, literal_metadata_keys(node, relative) ++ acc}
         end)
 
       uses
-    end)
+    else
+      []
+    end
   end
 
   # `Logger.warning(message, key: value)`. Metadata passed as a variable cannot

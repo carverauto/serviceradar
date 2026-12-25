@@ -1,0 +1,56 @@
+ex_unit_test: stage test inputs with one `cp` per directory.
+
+The test script ran `dirname`, `mkdir` and `cp` for every input, three processes
+per file, before Elixir started. A target with 3,600 inputs spent about 20
+seconds of its time limit there. Applied after ex_unit_parallel_require.patch.
+
+--- a/private/ex_unit_test.bzl
++++ b/private/ex_unit_test.bzl
+@@ -129,6 +129,32 @@
+ """.format(files = ",\n         ".join(paths)),
+     )
+     return output
++
++def _staging_commands(files):
++    """Shell commands that copy `files` under TEST_TMPDIR, one `cp` per directory.
++
++    A `mkdir`, `dirname` and `cp` per file is three processes per file. A target with 3,600
++    inputs spent about 20 seconds of its time limit on that before Elixir started, and longer
++    on a busy executor. A staged file always keeps its base name, so `cp` can take a whole
++    directory's files at once.
++    """
++    by_dir = {}
++    for f in files:
++        directory = _staged_path(f).rpartition("/")[0]
++        by_dir.setdefault(directory, {})[_runfiles_path(f)] = None
++    if not by_dir:
++        return []
++    targets = {
++        directory: '"{}"'.format(path_join("${TEST_TMPDIR}", directory) if directory else "${TEST_TMPDIR}")
++        for directory in by_dir
++    }
++    return ["mkdir -p " + " ".join(targets.values())] + [
++        "cp {} {}/".format(
++            " ".join(['"{}"'.format(src) for src in sources]),
++            targets[directory],
++        )
++        for directory, sources in by_dir.items()
++    ]
+ 
+ def _impl(ctx):
+     # TEST_TMPDIR, not TEST_UNDECLARED_OUTPUTS_DIR.
+@@ -152,13 +178,7 @@
+     # test.log, and it `rm`s it after the pass/fail grep below. Switching to TEST_TMPDIR keeps
+     # the same layout and writability, and leaves undeclared outputs meaning what Bazel says it
+     # means -- whatever a test chooses to write there.
+-    copy_srcs_and_data_commands = [
+-        'mkdir -p $(dirname "{dst}") && cp "{src}" "{dst}"'.format(
+-            src = _runfiles_path(s),
+-            dst = path_join("${TEST_TMPDIR}", _staged_path(s)),
+-        )
+-        for s in ctx.files.srcs + ctx.files.data
+-    ]
++    copy_srcs_and_data_commands = _staging_commands(ctx.files.srcs + ctx.files.data)
+ 
+     direct_entries = []
+     direct_files = []
