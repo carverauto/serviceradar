@@ -104,8 +104,8 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Data.StatesCards do
             icon: "hero-heart",
             tone: network_health_tone(services),
             sparkline: Map.get(sparklines, :network_health, []),
-            href: "/services",
-            aria_label: "Open service health"
+            href: "/observability/netflows",
+            aria_label: "Open NetFlow analytics"
           },
           %{
             title: "Camera Fleet",
