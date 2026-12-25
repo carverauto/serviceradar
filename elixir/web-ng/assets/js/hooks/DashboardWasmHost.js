@@ -68,7 +68,7 @@ function isValidHttpsTileUrl(url) {
       parsed.protocol === "https:" &&
       !parsed.username &&
       !parsed.password &&
-      /^(?:[A-Za-z0-9.-]+|\[[A-Fa-f0-9:.]+\])$/.test(parsed.hostname)
+      /^(?:[A-Za-z0-9._-]+|\[[A-Fa-f0-9:.]+\])$/.test(parsed.hostname)
     )
   } catch (_error) {
     return false

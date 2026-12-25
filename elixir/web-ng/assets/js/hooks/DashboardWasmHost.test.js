@@ -1921,6 +1921,10 @@ describe("DashboardWasmHost map fallback style and SVG outlines", () => {
     )
     expect(lightOnlyDarkHook.currentStyle().sources.customTiles.tiles).toEqual([SAMPLE_LIGHT_TILES])
 
+    const underscoreHostTiles = "https://map_tiles.example.com/{z}/{x}/{y}.png"
+    const underscoreHostHook = mapHookContext({tile_url_light: underscoreHostTiles}, {dark: false})
+    expect(underscoreHostHook.currentStyle().sources.customTiles.tiles).toEqual([underscoreHostTiles])
+
     for (const url of [
       "https://{z}.tiles.example.com/{x}/{y}.png",
       "https://tiles.example.com:844{z}/{x}/{y}.png",

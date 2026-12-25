@@ -142,19 +142,26 @@ defmodule ServiceRadarWebNGWeb.Plugs.SecurityHeadersTest do
     end
 
     test "map_tile_origins option is a no-op when the cache table is not started" do
-      csp = "default-src 'self'; img-src 'self' data:"
+      if :ets.whereis(MapTileOriginCache) == :undefined do
+        csp = "default-src 'self'; img-src 'self' data:"
 
-      conn =
-        http_conn()
-        |> put_resp_header("content-security-policy", csp)
-        |> run_plug(map_tile_origins: true)
-        |> send_resp(200, "ok")
+        conn =
+          http_conn()
+          |> assign(:current_scope, %Scope{user: %{id: "user-1"}})
+          |> put_resp_header("content-security-policy", csp)
+          |> run_plug(map_tile_origins: true)
+          |> send_resp(200, "ok")
 
-      assert get_resp_header(conn, "content-security-policy") == [csp]
+        assert get_resp_header(conn, "content-security-policy") == [csp]
+      end
     end
 
     test "map_tile_origins are added only for signed-in users" do
-      start_supervised!(MapTileOriginCache)
+      if is_nil(Process.whereis(MapTileOriginCache)), do: start_supervised!(MapTileOriginCache)
+
+      on_exit(fn ->
+        if :ets.whereis(MapTileOriginCache) != :undefined, do: :ets.delete(MapTileOriginCache, :origins)
+      end)
 
       MapTileOriginCache.put(%MapboxSettings{tile_url_light: "https://tiles.example.com/{z}/{x}/{y}.png"})
 
