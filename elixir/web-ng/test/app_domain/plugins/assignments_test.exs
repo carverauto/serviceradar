@@ -14,6 +14,7 @@ defmodule ServiceRadarWebNG.Plugins.AssignmentsTest do
   alias ServiceRadar.Plugins.PluginAssignment
   alias ServiceRadar.Plugins.PluginPackage
   alias ServiceRadar.Plugins.SecretRefs
+  alias ServiceRadar.Repo
   alias ServiceRadarWebNG.Plugins.Assignments
   alias ServiceRadarWebNG.Plugins.Packages
 
@@ -141,6 +142,72 @@ defmodule ServiceRadarWebNG.Plugins.AssignmentsTest do
              "page" => 177,
              "unrelated" => %{"max_pages" => 5_000}
            }
+  end
+
+  describe "revoking a package" do
+    setup do
+      plugin_id = unique_plugin_id("revoke")
+      _plugin = create_plugin(plugin_id)
+      package = plugin_id |> create_package("1.0.0") |> approve_package!()
+
+      {:ok,
+       package: package,
+       manual: create_assignment!("agent-revoke-manual", package.id, []),
+       policy_owned: create_assignment!("agent-revoke-policy", package.id, source: :policy)}
+    end
+
+    test "disables its manual and policy-owned assignments for a plugin manager", ctx do
+      operator = actor_with_permissions(["settings.plugins.manage"])
+
+      assert {:ok, %{status: :revoked}} =
+               Packages.revoke(ctx.package.id, %{denied_reason: "example"}, actor: operator)
+
+      for assignment <- [ctx.manual, ctx.policy_owned] do
+        assert %{enabled: false, disabled_reason: :package_revoked, disabled_by: disabled_by} =
+                 reload(assignment)
+
+        assert disabled_by == operator.id
+      end
+    end
+
+    test "changes nothing for an actor who may not manage plugins", ctx do
+      assert {:error, %Ash.Error.Forbidden{}} =
+               Packages.revoke(ctx.package.id, %{denied_reason: "example"}, actor: actor_with_permissions([]))
+
+      assert_untouched(ctx)
+    end
+
+    test "leaves the package approved when an assignment cannot be disabled", ctx do
+      # Rolled back with the sandbox transaction.
+      Repo.query!(
+        "ALTER TABLE platform.plugin_assignments ADD CONSTRAINT synthetic_disable_fault " <>
+          "CHECK (enabled OR agent_uid <> '#{ctx.policy_owned.agent_uid}') NOT VALID"
+      )
+
+      assert {:error, _reason} =
+               Packages.revoke(ctx.package.id, %{denied_reason: "example"},
+                 actor: actor_with_permissions(["settings.plugins.manage"])
+               )
+
+      assert_untouched(ctx)
+    end
+  end
+
+  defp assert_untouched(ctx) do
+    assert reload(ctx.package).status == :approved
+    assert reload(ctx.manual).enabled
+    assert reload(ctx.policy_owned).enabled
+  end
+
+  defp reload(%resource{id: id}), do: Ash.get!(resource, id, actor: system_actor())
+
+  defp actor_with_permissions(permissions) do
+    %{
+      id: Ecto.UUID.generate(),
+      email: "operator-#{System.unique_integer([:positive])}@example.com",
+      role: :viewer,
+      permissions: MapSet.new(permissions)
+    }
   end
 
   defp unique_plugin_id(prefix), do: "assignment-#{prefix}-#{System.unique_integer([:positive])}"
