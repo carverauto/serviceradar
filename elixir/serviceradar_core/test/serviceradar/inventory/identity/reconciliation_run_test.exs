@@ -345,13 +345,20 @@ defmodule ServiceRadar.Inventory.Identity.ReconciliationRunTest do
       interface_mac!(near, far_mac, partition)
       interface_mac!(far, near_mac, other_partition)
 
-      groups =
+      partitions = [partition, other_partition]
+
+      rows =
         DuplicateSweep.interface_mac_chassis_groups_query()
         |> Repo.all()
-        |> DuplicateSweep.interface_mac_chassis_groups_from_rows()
-        |> Enum.filter(fn {{group_partition, _kind, _mac}, _members} ->
-          group_partition in [partition, other_partition]
-        end)
+        |> Enum.filter(fn row -> elem(row, 3) in partitions or elem(row, 4) in partitions end)
+
+      assert Enum.sort(rows) ==
+               Enum.sort([
+                 {wan_mac, lan, wan, partition, partition, partition, partition},
+                 {lan_mac, wan, lan, partition, partition, partition, partition}
+               ])
+
+      groups = DuplicateSweep.interface_mac_chassis_groups_from_rows(rows)
 
       assert [{{^partition, :interface_mac_chassis, evidence}, members}] = groups
       assert evidence == Enum.min([lan_mac, wan_mac])
@@ -380,13 +387,15 @@ defmodule ServiceRadar.Inventory.Identity.ReconciliationRunTest do
       moved_owner = device!(partition: partition, mac: colon("00" <> station()))
       register_mac!(moved_owner, historical, partition)
 
-      groups =
+      rows =
         DuplicateSweep.column_mac_groups_query()
         |> Repo.all()
-        |> DuplicateSweep.column_mac_groups_from_rows()
-        |> Enum.filter(fn {{group_partition, _kind, _mac}, _members} ->
-          group_partition == partition
-        end)
+        |> Enum.filter(fn row -> elem(row, 3) == partition end)
+
+      assert [{^current, ^carrier, ^owner, ^partition, ^partition, ^partition, _owner_mac}] =
+               rows
+
+      groups = DuplicateSweep.column_mac_groups_from_rows(rows)
 
       assert [{{^partition, :mac_column, ^current}, members}] = groups
       assert MapSet.equal?(members, MapSet.new([carrier, owner]))
