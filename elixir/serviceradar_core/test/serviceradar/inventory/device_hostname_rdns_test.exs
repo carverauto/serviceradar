@@ -38,6 +38,29 @@ defmodule ServiceRadar.Inventory.DeviceHostnameRdnsTest do
              now
            )
 
+    assert DeviceHostnameRdns.candidate?(
+             %{ip: "fe80::1%eth0", hostname: "fe80::1%eth0", metadata: %{}},
+             settings,
+             now
+           )
+
+    assert DeviceHostnameRdns.candidate?(
+             %{ip: "2001:db8::1%eth0/64", hostname: "2001:db8::1", metadata: %{}},
+             settings,
+             now
+           )
+
+    assert DeviceHostnameRdns.candidate?(
+             %{
+               ip: "192.0.2.1/24",
+               hostname: "leaf-01.example.com",
+               name: "2001:db8::1%eth0/64",
+               metadata: %{}
+             },
+             settings,
+             now
+           )
+
     refute DeviceHostnameRdns.candidate?(
              %{
                ip: "192.0.2.8",
@@ -60,6 +83,35 @@ defmodule ServiceRadar.Inventory.DeviceHostnameRdnsTest do
              settings,
              now
            )
+  end
+
+  test "run normalizes CIDR and IPv6 zone-IDs before passing IP to lookup" do
+    devices = [
+      %{uid: "sr:cidr-v4", ip: "192.0.2.1/24", hostname: nil, metadata: %{}},
+      %{uid: "sr:cidr-v6", ip: "2001:db8::1/64", hostname: nil, metadata: %{}},
+      %{uid: "sr:zone-v6", ip: "fe80::1%eth0", hostname: nil, metadata: %{}},
+      %{uid: "sr:zone-cidr-v6", ip: "2001:db8::2%eth0/64", hostname: nil, metadata: %{}}
+    ]
+
+    lookup = fn ip, _opts ->
+      send(self(), {:lookup_ip, ip})
+      {"host.example.com", "ok", nil}
+    end
+
+    assert {:ok, %{looked_up: 4, updated: 4, skipped: 0, errors: 0}} =
+             DeviceHostnameRdns.run(
+               %{batch_size: 10, timeout_ms: 250, overwrite_existing: false},
+               devices: devices,
+               lookup: lookup,
+               persist: fn _device, _hostname, _status, _error, _now, _actor -> :updated end,
+               cache?: false
+             )
+
+    assert_received {:lookup_ip, "192.0.2.1"}
+    assert_received {:lookup_ip, "2001:db8::1"}
+    assert_received {:lookup_ip, "fe80::1"}
+    assert_received {:lookup_ip, "2001:db8::2"}
+    refute_received {:lookup_ip, _}
   end
 
   test "run preserves SRQL :name without masking a missing :hostname" do

@@ -74,7 +74,7 @@ defmodule ServiceRadar.Inventory.DeviceHostnameRdns do
       $1::boolean
       OR d.hostname IS NULL
       OR d.hostname ~ '^\s*[0-9A-Fa-fxX.:]*(%[^/]*)?(/.*)?\s*$'
-      OR lower(btrim(d.hostname)) = lower(btrim(split_part(btrim(d.ip), '/', 1)))
+      OR lower(btrim(d.hostname)) = lower(btrim(split_part(split_part(btrim(d.ip), '%', 1), '/', 1)))
       OR (
         COALESCE((d.attribute_provenance -> 'name' ->> 'strength')::int, 0) < 3
         AND (
@@ -83,7 +83,7 @@ defmodule ServiceRadar.Inventory.DeviceHostnameRdns do
             NULLIF(btrim(d.name), '') IS NOT NULL
             AND (
               d.name ~ '^\s*[0-9A-Fa-fxX.:]+(%[^/]*)?(/.*)?\s*$'
-              OR lower(btrim(d.name)) = lower(btrim(split_part(btrim(d.ip), '/', 1)))
+              OR lower(btrim(d.name)) = lower(btrim(split_part(split_part(btrim(d.ip), '%', 1), '/', 1)))
             )
           )
         )
@@ -850,8 +850,12 @@ defmodule ServiceRadar.Inventory.DeviceHostnameRdns do
             :skipped
 
           {:error, reason} ->
-            log_update_error(device, reason)
-            {:error, reason}
+            if stale_record_error?(reason) do
+              :skipped
+            else
+              log_update_error(device, reason)
+              {:error, reason}
+            end
         end
     end
   end
@@ -879,8 +883,12 @@ defmodule ServiceRadar.Inventory.DeviceHostnameRdns do
             :skipped
 
           {:error, reason} ->
-            log_update_error(device, reason)
-            {:error, reason}
+            if stale_record_error?(reason) do
+              :skipped
+            else
+              log_update_error(device, reason)
+              {:error, reason}
+            end
         end
 
       {:error, reason} ->
@@ -894,6 +902,12 @@ defmodule ServiceRadar.Inventory.DeviceHostnameRdns do
     |> Ash.Changeset.for_update(:merge_metadata, %{metadata_patch: patch || %{}})
     |> Ash.update(actor: actor)
   end
+
+  defp stale_record_error?(%Ash.Error.Invalid{errors: errors}) when is_list(errors) do
+    Enum.any?(errors, &match?(%Ash.Error.Changes.StaleRecord{}, &1))
+  end
+
+  defp stale_record_error?(_reason), do: false
 
   defp log_update_error(device, reason) do
     Logger.warning("DeviceHostnameRdns: failed to update device",
@@ -1002,6 +1016,8 @@ defmodule ServiceRadar.Inventory.DeviceHostnameRdns do
     value
     |> String.trim()
     |> String.split("/", parts: 2)
+    |> List.first()
+    |> String.split("%", parts: 2)
     |> List.first()
     |> to_string()
   end

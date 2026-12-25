@@ -86,6 +86,7 @@ defmodule ServiceRadar.Inventory.Sync.RankedAttributeWrite do
         )),
       modified_time = timezone('utc', now())
   WHERE d.uid = $1
+    AND d.deleted_at IS NULL
     AND (
       #{@name_accepted_sql}
       OR #{@vendor_accepted_sql}

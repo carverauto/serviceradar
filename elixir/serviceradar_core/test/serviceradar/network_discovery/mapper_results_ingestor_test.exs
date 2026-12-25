@@ -2118,6 +2118,79 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
       refute MapperResultsIngestor.stale_run?(nil, ~U[2026-12-25 17:04:59Z])
       refute MapperResultsIngestor.stale_run?(base, nil)
     end
+
+    test "build_job_run_attrs/4 records :error on topology bulk failure without touching interface count" do
+      ts = ~U[2026-12-25 17:06:00Z]
+      job_id = "33333333-3333-3333-3333-333333333333"
+      job = %{id: job_id, last_run_status: :success, discovery_type: :topology}
+
+      summary = %{
+        count: 2,
+        sweep_only?: false,
+        run_error: nil,
+        run_interface_count: nil,
+        update_ts: ts
+      }
+
+      tuple_ctx =
+        MapperResultsIngestor.build_run_context(
+          status: :error,
+          source_kind: :topology,
+          error: {:db_error, :timeout}
+        )
+
+      tuple_attrs = MapperResultsIngestor.build_job_run_attrs(job, job_id, summary, tuple_ctx)
+
+      assert tuple_attrs == %{
+               last_run_at: ts,
+               last_run_status: :error,
+               last_run_error: "{:db_error, :timeout}"
+             }
+
+      refute Map.has_key?(tuple_attrs, :last_run_interface_count)
+
+      string_ctx =
+        MapperResultsIngestor.build_run_context(
+          status: :error,
+          source_kind: :topology,
+          error: "topology insert failed"
+        )
+
+      assert MapperResultsIngestor.build_job_run_attrs(job, job_id, summary, string_ctx) == %{
+               last_run_at: ts,
+               last_run_status: :error,
+               last_run_error: "topology insert failed"
+             }
+    end
+
+    test "build_job_run_attrs/4 on topology success preserves existing :error and initializes nil on :topology" do
+      ts = ~U[2026-12-25 17:07:00Z]
+      job_id = "44444444-4444-4444-4444-444444444444"
+      ctx = MapperResultsIngestor.build_run_context(status: :success, source_kind: :topology)
+
+      summary = %{
+        count: 1,
+        sweep_only?: false,
+        run_error: nil,
+        run_interface_count: nil,
+        update_ts: ts
+      }
+
+      errored_job = %{id: job_id, last_run_status: :error, discovery_type: :topology}
+
+      assert MapperResultsIngestor.build_job_run_attrs(errored_job, job_id, summary, ctx) == %{
+               last_run_at: ts
+             }
+
+      fresh_topology_job = %{id: job_id, last_run_status: nil, discovery_type: :topology}
+
+      assert MapperResultsIngestor.build_job_run_attrs(fresh_topology_job, job_id, summary, ctx) ==
+               %{
+                 last_run_at: ts,
+                 last_run_status: :success,
+                 last_run_error: nil
+               }
+    end
   end
 
   defp claimed_index(rows, base \\ nil) do

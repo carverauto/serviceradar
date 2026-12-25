@@ -12,6 +12,8 @@ defmodule ServiceRadar.Inventory.DeviceHostnameRdnsEligibleUidsDbTest do
   use ServiceRadar.DataCase, async: true
 
   alias ServiceRadar.Inventory.DeviceHostnameRdns
+  alias ServiceRadar.Inventory.Sync.AttributeStrength
+  alias ServiceRadar.Inventory.Sync.RankedAttributeWrite
   alias ServiceRadar.Repo
 
   @moduletag :integration
@@ -52,6 +54,39 @@ defmodule ServiceRadar.Inventory.DeviceHostnameRdnsEligibleUidsDbTest do
         end
       end
     end
+  end
+
+  test "RankedAttributeWrite.write_status rejects and leaves soft-deleted tombstones untouched" do
+    partition = "rdns-tomb-#{System.unique_integer([:positive])}"
+    uid = "sr:rdns-tomb-#{System.unique_integer([:positive])}"
+
+    Repo.query!(
+      """
+      INSERT INTO platform.ocsf_devices
+        (uid, ip, hostname, name, attribute_provenance, metadata, partition, type_id,
+         first_seen_time, last_seen_time, deleted_at, deleted_reason, deleted_by)
+      VALUES ($1, '192.0.2.45', NULL, '192.0.2.45', '{}'::jsonb, '{}'::jsonb, $2, 0,
+              now(), now(), now(), 'stale', 'test')
+      """,
+      [uid, partition]
+    )
+
+    assert {:ok, :rejected} =
+             RankedAttributeWrite.write_status(
+               uid,
+               %{hostname: "tomb.example.com", name: "tomb.example.com"},
+               %{"name" => AttributeStrength.tag("name", :observed, "rdns")}
+             )
+
+    assert %{rows: [[nil, "192.0.2.45", %{}]]} =
+             Repo.query!(
+               """
+               SELECT hostname, name, attribute_provenance
+               FROM platform.ocsf_devices
+               WHERE uid = $1
+               """,
+               [uid]
+             )
   end
 
   defp insert_fixture!(partition, spec) do
@@ -194,6 +229,14 @@ defmodule ServiceRadar.Inventory.DeviceHostnameRdnsEligibleUidsDbTest do
         %{},
         [plain: false, overwrite: true, ignore_retry: false],
         name: nil
+      ),
+      spec(
+        n,
+        :zone_cidr_ip_matching_hostname,
+        "2001:db8::29%eth0/64",
+        "2001:db8::29",
+        %{},
+        always
       ),
       spec(n, :no_ip, nil, nil, %{}, never),
       spec(n, :blank_ip, "   ", nil, %{}, never)

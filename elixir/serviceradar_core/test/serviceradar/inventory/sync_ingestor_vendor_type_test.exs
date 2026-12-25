@@ -2122,6 +2122,82 @@ defmodule ServiceRadar.Inventory.SyncIngestorVendorTypeTest do
       assert %{ip: ^link_local, name: nil} = stored(link_local_device)
       assert name_provenance(link_local_device) == nil
     end
+
+    test "RDNS run skips soft-deleted tombstones and leaves them untouched", %{actor: actor} do
+      device = new_device!(actor)
+      {:ok, live} = Device.get_by_uid(device.uid, false, actor: actor)
+      {:ok, _deleted} = Device.soft_delete(live, "stale", "test", actor: actor)
+      {:ok, tombstone} = Device.get_by_uid(device.uid, true, actor: actor)
+
+      assert {:ok, %{looked_up: 1, updated: 0, skipped: 1, errors: 0}} =
+               DeviceHostnameRdns.run(
+                 %{batch_size: 10, timeout_ms: 250, overwrite_existing: true},
+                 devices: [tombstone],
+                 actor: actor,
+                 now: ~U[2026-08-14 13:00:00Z],
+                 cache?: false,
+                 lookup: fn _ip, _opts -> {"tombstone.example.com", "ok", nil} end
+               )
+
+      assert %{name: nil, hostname: nil} = stored(device)
+      assert name_provenance(device) == nil
+      assert rdns_looked_up_at_meta(device) == nil
+    end
+
+    test "follow_kept_address_names handles IPv6 zone-IDs and CIDR names", %{actor: actor} do
+      uniq = System.unique_integer([:positive, :monotonic])
+      hex = Integer.to_string(rem(uniq, 60_000) + 100, 16)
+      zone_ip = "fe80::#{hex}%eth0"
+      zone_name_v4 = unique_ip()
+      cidr_name_v4 = unique_ip()
+
+      zone_name_device = new_device!(actor)
+      cidr_name_device = new_device!(actor)
+      zone_ip_device = new_device!(actor)
+
+      Repo.query!(
+        """
+        UPDATE platform.ocsf_devices
+        SET name = 'fe80::1%eth0', hostname = NULL, attribute_provenance = '{}'::jsonb
+        WHERE uid = $1
+        """,
+        [zone_name_device.uid]
+      )
+
+      Repo.query!(
+        """
+        UPDATE platform.ocsf_devices
+        SET name = '2001:db8::99/64', hostname = 'cidr-edge.example.com',
+            attribute_provenance = '{}'::jsonb
+        WHERE uid = $1
+        """,
+        [cidr_name_device.uid]
+      )
+
+      Repo.query!(
+        """
+        UPDATE platform.ocsf_devices
+        SET ip = $2, name = '192.0.2.92/24', hostname = NULL, attribute_provenance = '{}'::jsonb
+        WHERE uid = $1
+        """,
+        [zone_ip_device.uid, zone_ip]
+      )
+
+      ingest!(actor, [
+        census_update(%{zone_name_device | ip: zone_name_v4}),
+        census_update(%{cidr_name_device | ip: cidr_name_v4}),
+        census_update(%{zone_ip_device | ip: zone_ip})
+      ])
+
+      assert %{ip: ^zone_name_v4, name: ^zone_name_v4} = stored(zone_name_device)
+
+      assert %{name: "cidr-edge.example.com", hostname: "cidr-edge.example.com"} =
+               stored(cidr_name_device)
+
+      assert name_provenance(cidr_name_device) == %{"source" => "observed", "strength" => 2}
+      assert %{ip: ^zone_ip, name: nil} = stored(zone_ip_device)
+      assert name_provenance(zone_ip_device) == nil
+    end
   end
 
   describe "the attribute strength decision" do

@@ -6527,11 +6527,13 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     end
   end
 
-  defp build_job_run_attrs(_job, _job_id, %{sweep_only?: true} = summary, _run_context) do
+  @doc false
+  def build_job_run_attrs(_job, _job_id, %{sweep_only?: true} = summary, _run_context) do
     %{last_run_at: summary.update_ts}
   end
 
-  defp build_job_run_attrs(job, job_id, summary, run_context) do
+  @doc false
+  def build_job_run_attrs(job, job_id, summary, run_context) do
     {effective_status, effective_error} =
       cond do
         summary.run_error != nil ->
@@ -6604,7 +6606,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   defp format_run_error(value) when is_binary(value), do: normalize_optional_string(value)
   defp format_run_error(value), do: inspect(value)
 
-  defp build_run_context(opts) do
+  @doc false
+  def build_run_context(opts) do
     %{
       now: DateTime.truncate(DateTime.utc_now(), :second),
       actor: SystemActor.system(:mapper_job_status),
