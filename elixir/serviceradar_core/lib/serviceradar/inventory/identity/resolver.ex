@@ -858,6 +858,21 @@ defmodule ServiceRadar.Inventory.Identity.Resolver do
     end
   end
 
+  @doc """
+  Whether `device_id` is live and `candidate`, chosen from `matches`, is a device an operator
+  deleted that no source-authoritative identifier in `matches` names: the live device then
+  keeps the update. `{:error, reason}` when the devices cannot be read.
+  """
+  @spec keep_live_over_operator_deleted?(String.t(), String.t(), term(), term()) ::
+          {:ok, boolean()} | {:error, term()}
+  def keep_live_over_operator_deleted?(device_id, candidate, matches, actor) do
+    with {:ok, states} <- matched_device_states(Enum.uniq([device_id, candidate]), actor) do
+      {:ok,
+       Map.get(states, device_id) == :live and Map.get(states, candidate) == :operator_deleted and
+         not source_id_names?(matches, candidate)}
+    end
+  end
+
   defp source_id_names?(matches, device_id) do
     source_types = SourceAuthorityGuard.source_identifier_types()
 

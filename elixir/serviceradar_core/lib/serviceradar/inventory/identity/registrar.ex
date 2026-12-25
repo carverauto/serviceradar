@@ -554,11 +554,27 @@ defmodule ServiceRadar.Inventory.Identity.Registrar do
         {device_id, []}
 
       [only_id] ->
-        {only_id, []}
+        keep_live_device(device_id, only_id, matches, actor, fn -> {only_id, []} end)
 
       _ ->
         canonical_id = Resolver.select_canonical_device_id(device_id, matches, actor)
-        resolve_conflicts_for_canonical(device_id, canonical_id, device_ids, matches)
+
+        keep_live_device(device_id, canonical_id, matches, actor, fn ->
+          resolve_conflicts_for_canonical(device_id, canonical_id, device_ids, matches)
+        end)
+    end
+  end
+
+  # A live device the caller resolved keeps the update over a match an operator deleted
+  # (`Resolver.keep_live_over_operator_deleted?/4`), and so when that cannot be read.
+  defp keep_live_device(device_id, canonical_id, matches, actor, otherwise) do
+    if Ids.present_id?(device_id) and device_id != canonical_id do
+      case Resolver.keep_live_over_operator_deleted?(device_id, canonical_id, matches, actor) do
+        {:ok, false} -> otherwise.()
+        _keep -> {device_id, []}
+      end
+    else
+      otherwise.()
     end
   end
 

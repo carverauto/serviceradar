@@ -36,7 +36,8 @@ defmodule ServiceRadar.Inventory.OperatorDeletionPermanenceTest do
      ip: TestSupport.unique_device_ip(),
      hostname: "deleted-#{n}.example.com",
      netbox_id: "operator-deletion-#{n}",
-     mac: mac(n)}
+     mac: mac(n),
+     live_mac: mac(System.unique_integer([:positive, :monotonic]))}
   end
 
   for reason <- ["ui_delete", "bulk_delete"], state <- [:deleted, :purged] do
@@ -94,7 +95,7 @@ defmodule ServiceRadar.Inventory.OperatorDeletionPermanenceTest do
     test "an agent on a #{state} device an integration created brings nothing back", ctx do
       device = sync_device!(ctx)
       agent_id = "agent-#{ctx.netbox_id}"
-      register_agent!(ctx, device.uid, agent_id)
+      register!(ctx, device.uid, :agent_id, agent_id)
       delete!(ctx, device, "ui_delete", unquote(state))
       before = row(device.uid)
       uid = device.uid
@@ -119,7 +120,7 @@ defmodule ServiceRadar.Inventory.OperatorDeletionPermanenceTest do
   test "an agent whose MAC a live device holds reaches that device", ctx do
     deleted = sync_device!(ctx)
     agent_id = "agent-#{ctx.netbox_id}"
-    register_agent!(ctx, deleted.uid, agent_id)
+    register!(ctx, deleted.uid, :agent_id, agent_id)
     delete!(ctx, deleted, "ui_delete", :deleted)
 
     live = %{
@@ -212,13 +213,15 @@ defmodule ServiceRadar.Inventory.OperatorDeletionPermanenceTest do
     deleted = sync_device!(ctx)
     delete!(ctx, deleted, "ui_delete", :purged)
     live = address_seed!(ctx)
-    before = {row(deleted.uid), row(live.uid)}
+    before = row(deleted.uid)
 
     SyncIngestor.ingest_updates([address_update(ctx)], actor: ctx.actor)
 
     assert live_uids(ctx) == [live.uid]
-    assert row(deleted.uid) == elem(before, 0)
-    refute row(live.uid) == elem(before, 1)
+    assert row(deleted.uid) == before
+    assert {:ok, updated} = Device.get_by_uid(live.uid, false, actor: ctx.actor)
+    assert updated.hostname == ctx.hostname
+    assert "netbox" in updated.discovery_sources
   end
 
   test "a bulk delete gives a tombstone without a reason the operator's reason", ctx do
@@ -231,40 +234,95 @@ defmodule ServiceRadar.Inventory.OperatorDeletionPermanenceTest do
              Device.get_by_uid(device.uid, true, actor: ctx.actor)
   end
 
-  test "an agent with two NICs, one on an operator-deleted device, reaches the live device",
+  test "an agent with two NICs, one on an operator-deleted device, registers on the live device",
        ctx do
+    {deleted, live_uid, agent_id} = agent_on_two_devices!(ctx)
+    before = {row(deleted.uid), identifiers(deleted.uid) -- [{"agent_id", agent_id}]}
+    new_mac = new_mac()
+
+    # The deleted device's NIC comes first.
+    assert {:ok, ^live_uid} =
+             AgentGatewaySync.ensure_device_for_agent(
+               agent_id,
+               agent_attrs(ctx, [ctx.mac, ctx.live_mac, new_mac])
+             )
+
+    assert {"mac", new_mac} in identifiers(live_uid)
+    # The agent id repair moves the agent id to the live device; nothing else leaves.
+    assert {row(deleted.uid), identifiers(deleted.uid) -- [{"agent_id", agent_id}]} == before
+  end
+
+  test "an agent matching two operator-deleted devices and a live one registers on the live device",
+       ctx do
+    {deleted, live_uid, agent_id} = agent_on_two_devices!(ctx)
+
+    other =
+      sync_device!(%{ctx | netbox_id: ctx.netbox_id <> "-other", mac: new_mac(), ip: new_ip()})
+
+    sha256 = 32 |> :crypto.strong_rand_bytes() |> Base.encode16(case: :lower)
+    register!(ctx, other.uid, :tls_certificate_fingerprint, "pve:sha256:" <> sha256)
+    delete!(ctx, other, "ui_delete", :deleted)
+    before = held(deleted, other, agent_id)
+    new_mac = new_mac()
+
+    attrs =
+      ctx
+      |> agent_attrs([ctx.mac, ctx.live_mac, new_mac])
+      |> Map.put(:host_tls_fingerprints, [%{port: 8006, sha256: sha256}])
+
+    assert {:ok, ^live_uid} = AgentGatewaySync.ensure_device_for_agent(agent_id, attrs)
+
+    assert {"mac", new_mac} in identifiers(live_uid)
+    assert held(deleted, other, agent_id) == before
+  end
+
+  defp held(deleted, other, agent_id) do
+    Map.new([deleted.uid, other.uid], fn uid ->
+      {uid, {row(uid), identifiers(uid) -- [{"agent_id", agent_id}]}}
+    end)
+  end
+
+  # An operator-deleted device holding an agent id and a MAC, and a live device holding
+  # another MAC of the same host.
+  defp agent_on_two_devices!(ctx) do
     deleted = sync_device!(ctx)
     agent_id = "agent-#{ctx.netbox_id}"
-    register_agent!(ctx, deleted.uid, agent_id)
+    register!(ctx, deleted.uid, :agent_id, agent_id)
     delete!(ctx, deleted, "ui_delete", :deleted)
 
     live = %{
       ctx
       | netbox_id: ctx.netbox_id <> "-live",
-        ip: TestSupport.unique_device_ip(),
+        ip: new_ip(),
         hostname: "live-" <> ctx.hostname,
-        mac: mac(System.unique_integer([:positive, :monotonic]))
+        mac: ctx.live_mac
     }
 
-    live_uid = sync_device!(live).uid
-
-    # The deleted device's NIC comes first.
-    assert {:ok, ^live_uid} =
-             IdentityReconciler.resolve_device_id(
-               %{
-                 device_id: nil,
-                 ip: live.ip,
-                 mac: ctx.mac,
-                 mac_addresses: [ctx.mac, live.mac],
-                 partition: "default",
-                 metadata: %{"agent_id" => agent_id}
-               },
-               actor: ctx.actor
-             )
-
-    assert {:ok, %Device{deleted_reason: "ui_delete"}} =
-             Device.get_by_uid(deleted.uid, true, actor: ctx.actor)
+    {deleted, sync_device!(live).uid, agent_id}
   end
+
+  defp agent_attrs(ctx, macs) do
+    %{
+      hostname: "agent-" <> ctx.hostname,
+      partition: "default",
+      source_ip: new_ip(),
+      host_macs: macs,
+      capabilities: []
+    }
+  end
+
+  defp identifiers(uid) do
+    %{rows: rows} =
+      Repo.query!(
+        "SELECT identifier_type, identifier_value FROM platform.device_identifiers WHERE device_id = $1 ORDER BY 1, 2",
+        [uid]
+      )
+
+    Enum.map(rows, &List.to_tuple/1)
+  end
+
+  defp new_ip, do: TestSupport.unique_device_ip()
+  defp new_mac, do: mac(System.unique_integer([:positive, :monotonic]))
 
   defp sync_device!(ctx) do
     assert :ok = SyncIngestor.ingest_updates([netbox_update(ctx)], actor: ctx.actor)
@@ -273,12 +331,12 @@ defmodule ServiceRadar.Inventory.OperatorDeletionPermanenceTest do
     device
   end
 
-  defp register_agent!(ctx, uid, agent_id) do
+  defp register!(ctx, uid, type, value) do
     DeviceIdentifier
     |> Ash.Changeset.for_create(:upsert, %{
       device_id: uid,
-      identifier_type: :agent_id,
-      identifier_value: agent_id,
+      identifier_type: type,
+      identifier_value: value,
       partition: "default",
       confidence: :strong,
       source: "operator_deletion_permanence_test"
