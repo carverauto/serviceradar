@@ -34,6 +34,160 @@ class CameraStreamProfile {
       lastSeenAt: asDateTime(json['last_seen_at']),
     );
   }
+
+  String get _effectiveRawName {
+    final name = profileName?.trim();
+    if (name != null && name.isNotEmpty) return name;
+    final vendor = vendorProfileId?.trim();
+    if (vendor != null && vendor.isNotEmpty) return vendor;
+    return '';
+  }
+
+  String? get _qualityTier {
+    final lower = _effectiveRawName.toLowerCase();
+    if (lower.isEmpty) return null;
+    if (lower.contains('main') ||
+        lower.contains('high') ||
+        lower.contains('4k') ||
+        lower.contains('2160') ||
+        lower.contains('1080') ||
+        lower.contains('uhd') ||
+        RegExp(r'(^|[^a-z])hd([^a-z]|$)').hasMatch(lower)) {
+      return 'High';
+    }
+    if (lower.contains('sub') ||
+        lower.contains('low') ||
+        lower.contains('360') ||
+        lower.contains('480') ||
+        RegExp(r'(^|[^a-z])sd([^a-z]|$)').hasMatch(lower)) {
+      return 'Low';
+    }
+    if (lower.contains('med') ||
+        lower.contains('mid') ||
+        lower.contains('720') ||
+        lower.contains('balanced')) {
+      return 'Medium';
+    }
+    return null;
+  }
+
+  /// Short label suitable for quality switcher pills (`High`, `Medium`, `Low`).
+  String get shortQualityLabel {
+    final tier = _qualityTier;
+    if (tier != null) return tier;
+    final raw = _effectiveRawName;
+    if (raw.isEmpty) return 'Stream';
+    return _capitalize(raw);
+  }
+
+  /// Human-friendly quality label for profile selection sheets.
+  String get displayLabel {
+    final raw = _effectiveRawName;
+    final tier = _qualityTier;
+    if (tier != null) {
+      if (raw.toLowerCase() == tier.toLowerCase()) return tier;
+      return '$tier · $raw';
+    }
+    final base = raw.isEmpty ? 'Stream' : _capitalize(raw);
+    final codec = codecHint?.trim();
+    if (codec != null && codec.isNotEmpty) {
+      return '$base · ${codec.toUpperCase()}';
+    }
+    return base;
+  }
+
+  static String _capitalize(String value) {
+    final cleaned = value.replaceAll('_', ' ').replaceAll('-', ' ').trim();
+    if (cleaned.isEmpty) return value;
+    return '${cleaned[0].toUpperCase()}${cleaned.substring(1)}';
+  }
+}
+
+/// PTZ capabilities reported by a camera source (`pan_tilt`, `zoom`, `presets`).
+class CameraPtzCapabilities {
+  const CameraPtzCapabilities({
+    this.panTilt = false,
+    this.zoom = false,
+    this.presets = false,
+  });
+
+  final bool panTilt;
+  final bool zoom;
+  final bool presets;
+
+  bool get isSupported => panTilt || zoom || presets;
+
+  factory CameraPtzCapabilities.fromJson(Object? json) {
+    final map = asJsonMap(json);
+    if (map == null) return const CameraPtzCapabilities();
+    return CameraPtzCapabilities(
+      panTilt: asBool(map['pan_tilt']) ?? false,
+      zoom: asBool(map['zoom']) ?? false,
+      presets: asBool(map['presets']) ?? false,
+    );
+  }
+}
+
+/// Saved PTZ preset position advertised by a camera.
+class CameraPtzPreset {
+  const CameraPtzPreset({required this.id, required this.name});
+
+  final String id;
+  final String name;
+
+  factory CameraPtzPreset.fromJson(Map<String, Object?> json) {
+    final id = asStringOrEmpty(json['id']);
+    final name =
+        asString(json['name'])?.trim() ?? asString(json['label'])?.trim() ?? id;
+    return CameraPtzPreset(id: id, name: name.isEmpty ? id : name);
+  }
+}
+
+/// Status response from `GET /api/mobile/v1/cameras/:id/ptz`.
+class CameraPtzStatus {
+  const CameraPtzStatus({
+    this.capabilities = const CameraPtzCapabilities(),
+    this.presets = const [],
+    this.controllerName,
+    this.isControlledByMe = false,
+    this.supported = false,
+  });
+
+  final CameraPtzCapabilities capabilities;
+  final List<CameraPtzPreset> presets;
+  final String? controllerName;
+  final bool isControlledByMe;
+  final bool supported;
+
+  factory CameraPtzStatus.fromJson(Map<String, Object?> json) {
+    final map = asJsonMap(json['data']) ?? json;
+    final capabilities = CameraPtzCapabilities.fromJson(
+      map['capabilities'] ?? map['ptz_capabilities'] ?? map['ptz'],
+    );
+    final presets = <CameraPtzPreset>[];
+    for (final raw in asJsonList(map['presets'])) {
+      final presetMap = asJsonMap(raw);
+      if (presetMap != null) {
+        final preset = CameraPtzPreset.fromJson(presetMap);
+        if (preset.id.isNotEmpty) presets.add(preset);
+      }
+    }
+    final controllerMap = asJsonMap(map['controller']);
+    final controllerName =
+        asString(map['controller_name']) ??
+        asString(controllerMap?['name']) ??
+        asString(controllerMap?['display_name']);
+    return CameraPtzStatus(
+      capabilities: capabilities,
+      presets: List.unmodifiable(presets),
+      controllerName: controllerName,
+      isControlledByMe:
+          asBool(map['is_controlled_by_me']) ??
+          asBool(map['controlled_by_me']) ??
+          false,
+      supported: asBool(map['supported']) ?? capabilities.isSupported,
+    );
+  }
 }
 
 /// Camera inventory record from SRQL `in:camera_sources`.
@@ -53,6 +207,7 @@ class CameraSource {
     this.lastEventType,
     this.updatedAt,
     this.streamProfiles = const [],
+    this.ptzCapabilities,
   });
 
   final String id;
@@ -69,6 +224,9 @@ class CameraSource {
   final String? lastEventType;
   final DateTime? updatedAt;
   final List<CameraStreamProfile> streamProfiles;
+  final CameraPtzCapabilities? ptzCapabilities;
+
+  bool get supportsPtz => ptzCapabilities?.isSupported ?? false;
 
   String get effectiveName {
     final trimmed = displayName.trim();
@@ -123,6 +281,8 @@ class CameraSource {
     }
 
     final tags = asJsonMap(json['tags']);
+    final rawPtz = json['ptz_capabilities'] ?? json['ptz'];
+    final ptzMap = asJsonMap(rawPtz);
     return CameraSource(
       id: asStringOrEmpty(json['id']),
       displayName: asStringOrEmpty(json['display_name']),
@@ -138,6 +298,9 @@ class CameraSource {
       lastEventType: asString(json['last_event_type']),
       updatedAt: asDateTime(json['updated_at']),
       streamProfiles: List.unmodifiable(profiles),
+      ptzCapabilities: ptzMap == null
+          ? null
+          : CameraPtzCapabilities.fromJson(ptzMap),
     );
   }
 }

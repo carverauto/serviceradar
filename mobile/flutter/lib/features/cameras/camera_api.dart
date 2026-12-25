@@ -582,6 +582,117 @@ class CameraApi {
     return window;
   }
 
+  /// `GET /api/mobile/v1/cameras/:id/ptz`.
+  Future<CameraPtzStatus> fetchPtzStatus(String cameraSourceId) async {
+    final response = await _sendPtzOrThrow(
+      method: 'GET',
+      path: '/api/mobile/v1/cameras/${Uri.encodeComponent(cameraSourceId)}/ptz',
+    );
+    final map = _decodeJsonMap(response.bodyBytes);
+    if (map == null) {
+      throw const CameraApiException(
+        code: 'invalid_response',
+        userMessage: 'PTZ status could not be read.',
+      );
+    }
+    return CameraPtzStatus.fromJson(map);
+  }
+
+  /// `POST /api/mobile/v1/cameras/:id/ptz/move`.
+  Future<void> ptzMove(
+    String cameraSourceId, {
+    required String holdId,
+    required int pan,
+    required int tilt,
+    required int zoom,
+  }) async {
+    await _sendPtzOrThrow(
+      method: 'POST',
+      path:
+          '/api/mobile/v1/cameras/${Uri.encodeComponent(cameraSourceId)}/ptz/move',
+      contentType: 'application/json',
+      jsonBody: {'hold_id': holdId, 'pan': pan, 'tilt': tilt, 'zoom': zoom},
+    );
+  }
+
+  /// `POST /api/mobile/v1/cameras/:id/ptz/hold`.
+  Future<void> ptzHold(String cameraSourceId, {required String holdId}) async {
+    await _sendPtzOrThrow(
+      method: 'POST',
+      path:
+          '/api/mobile/v1/cameras/${Uri.encodeComponent(cameraSourceId)}/ptz/hold',
+      contentType: 'application/json',
+      jsonBody: {'hold_id': holdId},
+    );
+  }
+
+  /// `POST /api/mobile/v1/cameras/:id/ptz/stop`.
+  Future<void> ptzStop(String cameraSourceId) async {
+    await _sendPtzOrThrow(
+      method: 'POST',
+      path:
+          '/api/mobile/v1/cameras/${Uri.encodeComponent(cameraSourceId)}/ptz/stop',
+      contentType: 'application/json',
+      jsonBody: const <String, Object?>{},
+    );
+  }
+
+  /// `POST /api/mobile/v1/cameras/:id/ptz/preset`.
+  Future<void> ptzPreset(
+    String cameraSourceId, {
+    required String presetId,
+  }) async {
+    await _sendPtzOrThrow(
+      method: 'POST',
+      path:
+          '/api/mobile/v1/cameras/${Uri.encodeComponent(cameraSourceId)}/ptz/preset',
+      contentType: 'application/json',
+      jsonBody: {'preset_id': presetId},
+    );
+  }
+
+  /// `POST /api/mobile/v1/cameras/:id/ptz/release`.
+  Future<void> ptzRelease(String cameraSourceId) async {
+    await _sendPtzOrThrow(
+      method: 'POST',
+      path:
+          '/api/mobile/v1/cameras/${Uri.encodeComponent(cameraSourceId)}/ptz/release',
+      contentType: 'application/json',
+      jsonBody: const <String, Object?>{},
+    );
+  }
+
+  Future<MobileHttpResponse> _sendPtzOrThrow({
+    required String method,
+    required String path,
+    String? contentType,
+    Object? jsonBody,
+  }) async {
+    final MobileHttpResponse response;
+    try {
+      response = await _sendAuthorized(
+        method: method,
+        path: path,
+        contentType: contentType,
+        jsonBody: jsonBody,
+      );
+    } on MobileHttpException catch (error) {
+      throw _mapHttpException(error);
+    }
+    if (response.statusCode == 404) {
+      throw const CameraApiException(
+        code: 'ptz_route_missing',
+        statusCode: 404,
+        userMessage:
+            'PTZ control from the phone needs a ServiceRadar server update.',
+      );
+    }
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw _mapErrorResponse(response);
+    }
+    return response;
+  }
+
   Future<MobileHttpResponse> _sendJsonOrThrow({
     required String method,
     required String path,
@@ -668,6 +779,11 @@ class CameraApi {
         'This recording failed integrity verification.',
       'playback_capacity_exhausted' =>
         'Playback capacity is full. Please try again shortly.',
+      'ptz_unsupported' => 'This camera does not support PTZ control.',
+      'ptz_busy' || 'ptz_controlled_by_other' =>
+        'Another operator is controlling this camera.',
+      'ptz_route_missing' =>
+        'PTZ control from the phone needs a ServiceRadar server update.',
       'unauthorized' => 'Your session is no longer valid.',
       'forbidden' => 'You do not have permission for this camera.',
       _ =>

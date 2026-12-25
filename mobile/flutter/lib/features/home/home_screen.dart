@@ -99,6 +99,32 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     }
   }
 
+  Future<void> _showEventDetailSheet(HomeEventItem event) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      useSafeArea: true,
+      isScrollControlled: true,
+      builder: (sheetContext) => _HomeEventDetailSheet(
+        event: event,
+        onOpenDevice:
+            event.deviceUid != null &&
+                event.deviceUid!.trim().isNotEmpty &&
+                widget.onOpenEventDevice != null
+            ? () {
+                Navigator.of(sheetContext).pop();
+                widget.onOpenEventDevice!(event.deviceUid!.trim());
+              }
+            : null,
+        onViewAllEvents: widget.onOpenEvents != null
+            ? () {
+                Navigator.of(sheetContext).pop();
+                widget.onOpenEvents!();
+              }
+            : null,
+      ),
+    );
+  }
+
   Future<void> _showSnoozeSheet(AlertRecord alert) async {
     const options = <(String, Duration)>[
       ('15 minutes', Duration(minutes: 15)),
@@ -582,16 +608,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         children: <Widget>[
                           for (var i = 0; i < homeData.recentEvents.length; i++)
                             _HomeTimelineEventRow(
+                              key: ValueKey<String>(
+                                'home_event_row_${homeData.recentEvents[i].id}',
+                              ),
                               event: homeData.recentEvents[i],
                               isFirst: i == 0,
                               isLast: i == homeData.recentEvents.length - 1,
-                              onTap:
-                                  homeData.recentEvents[i].deviceUid != null &&
-                                      widget.onOpenEventDevice != null
-                                  ? () => widget.onOpenEventDevice!(
-                                      homeData.recentEvents[i].deviceUid!,
-                                    )
-                                  : null,
+                              onTap: () => _showEventDetailSheet(
+                                homeData.recentEvents[i],
+                              ),
                             ),
                         ],
                       ),
@@ -798,16 +823,17 @@ class _CompactStickyHeader extends StatelessWidget {
 
 class _HomeTimelineEventRow extends StatelessWidget {
   const _HomeTimelineEventRow({
+    super.key,
     required this.event,
     required this.isFirst,
     required this.isLast,
-    this.onTap,
+    required this.onTap,
   });
 
   final HomeEventItem event;
   final bool isFirst;
   final bool isLast;
-  final VoidCallback? onTap;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -885,33 +911,45 @@ class _HomeTimelineEventRow extends StatelessWidget {
                       ? null
                       : Border(bottom: BorderSide(color: palette.colors.line)),
                 ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisAlignment: MainAxisAlignment.center,
+                child: Row(
                   children: <Widget>[
-                    Text(
-                      event.title,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: ShiftTypography.body.toTextStyle(
-                        color: palette.colors.ink,
-                        platform: palette.platform,
-                        weightOverride: FontWeight.w600,
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: <Widget>[
+                          Text(
+                            event.title,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: ShiftTypography.body.toTextStyle(
+                              color: palette.colors.ink,
+                              platform: palette.platform,
+                              weightOverride: FontWeight.w600,
+                            ),
+                          ),
+                          if (event.source != null &&
+                              event.source!.trim().isNotEmpty) ...<Widget>[
+                            const SizedBox(height: 2),
+                            Text(
+                              event.source!,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: ShiftTypography.detail.toTextStyle(
+                                color: palette.colors.muted,
+                                platform: palette.platform,
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
                     ),
-                    if (event.source != null &&
-                        event.source!.trim().isNotEmpty) ...<Widget>[
-                      const SizedBox(height: 2),
-                      Text(
-                        event.source!,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: ShiftTypography.detail.toTextStyle(
-                          color: palette.colors.muted,
-                          platform: palette.platform,
-                        ),
-                      ),
-                    ],
+                    const SizedBox(width: ShiftSpacing.small),
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      size: 18,
+                      color: palette.colors.muted,
+                    ),
                   ],
                 ),
               ),
@@ -921,12 +959,244 @@ class _HomeTimelineEventRow extends StatelessWidget {
       ),
     );
 
-    if (onTap == null) return rowContent;
     return InkWell(
       onTap: onTap,
       splashColor: palette.colors.selected,
       highlightColor: palette.colors.selected,
       child: rowContent,
+    );
+  }
+}
+
+class _HomeEventDetailSheet extends StatelessWidget {
+  const _HomeEventDetailSheet({
+    required this.event,
+    this.onOpenDevice,
+    this.onViewAllEvents,
+  });
+
+  final HomeEventItem event;
+  final VoidCallback? onOpenDevice;
+  final VoidCallback? onViewAllEvents;
+
+  static String _severityLabel(AlertSeverity severity) {
+    final name = severity.name;
+    if (name.isEmpty) return 'Event';
+    return '${name[0].toUpperCase()}${name.substring(1)}';
+  }
+
+  static String _formatLocalTimestamp(DateTime timestamp) {
+    final local = timestamp.toLocal();
+    const months = <String>[
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ];
+    final hh = local.hour.toString().padLeft(2, '0');
+    final mm = local.minute.toString().padLeft(2, '0');
+    return '${local.day} ${months[local.month - 1]} ${local.year}, $hh:$mm';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = ShiftPalette.of(context);
+    final isHigh = event.severity.isHighPriority;
+    final isWarning = event.severity == AlertSeverity.warning;
+    final dotColor = isHigh
+        ? palette.status.critical.fill
+        : isWarning
+        ? palette.status.warning.fill
+        : palette.colors.muted;
+    final sourceText = event.source?.trim();
+    final deviceUid = event.deviceUid?.trim();
+    final hasDevice = deviceUid != null && deviceUid.isNotEmpty;
+    final hasSource = sourceText != null && sourceText.isNotEmpty;
+    final hasActions = onOpenDevice != null || onViewAllEvents != null;
+
+    return SafeArea(
+      child: Padding(
+        key: const ValueKey<String>('home_event_detail_sheet'),
+        padding: EdgeInsets.fromLTRB(
+          ShiftSpacing.side,
+          ShiftSpacing.medium,
+          ShiftSpacing.side,
+          ShiftSpacing.medium + MediaQuery.viewInsetsOf(context).bottom,
+        ),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  Container(
+                    width: 8,
+                    height: 8,
+                    decoration: BoxDecoration(
+                      color: dotColor,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    _severityLabel(event.severity),
+                    style: ShiftTypography.label.toTextStyle(
+                      color: isHigh
+                          ? palette.status.critical.foreground
+                          : isWarning
+                          ? palette.status.warning.foreground
+                          : palette.colors.muted,
+                      platform: palette.platform,
+                      weightOverride: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    '·',
+                    style: ShiftTypography.detail.toTextStyle(
+                      color: palette.colors.muted,
+                      platform: palette.platform,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      _formatLocalTimestamp(event.timestamp),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: ShiftTypography.detail.toTextStyle(
+                        color: palette.colors.muted,
+                        platform: palette.platform,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: ShiftSpacing.small),
+              Text(
+                event.title,
+                style: ShiftTypography.narrow.sheetTitle.toTextStyle(
+                  color: palette.colors.ink,
+                  platform: palette.platform,
+                ),
+              ),
+              if (hasSource || hasDevice) ...<Widget>[
+                const SizedBox(height: ShiftSpacing.medium),
+                const ShiftHairlineDivider(indent: 0),
+                if (hasSource)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 10),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        SizedBox(
+                          width: 72,
+                          child: Text(
+                            'Source',
+                            style: ShiftTypography.detail.toTextStyle(
+                              color: palette.colors.muted,
+                              platform: palette.platform,
+                            ),
+                          ),
+                        ),
+                        Expanded(
+                          child: Text(
+                            sourceText,
+                            style: ShiftTypography.detail.toTextStyle(
+                              color: palette.colors.ink,
+                              platform: palette.platform,
+                              weightOverride: FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                if (hasSource && hasDevice)
+                  const ShiftHairlineDivider(indent: 0),
+                if (hasDevice)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 10),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        SizedBox(
+                          width: 72,
+                          child: Text(
+                            'Device',
+                            style: ShiftTypography.detail.toTextStyle(
+                              color: palette.colors.muted,
+                              platform: palette.platform,
+                            ),
+                          ),
+                        ),
+                        Expanded(
+                          child: Text(
+                            deviceUid,
+                            style: ShiftTypography.detail.toTextStyle(
+                              color: palette.colors.ink,
+                              platform: palette.platform,
+                              weightOverride: FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+              if (hasActions) ...<Widget>[
+                const SizedBox(height: ShiftSpacing.medium),
+                Wrap(
+                  spacing: ShiftSpacing.betweenButtons,
+                  runSpacing: ShiftSpacing.small,
+                  children: <Widget>[
+                    if (onOpenDevice != null)
+                      FilledButton(
+                        key: const ValueKey<String>(
+                          'home_event_open_device_button',
+                        ),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: palette.colors.ink,
+                          foregroundColor: palette.colors.surface,
+                          shape: const StadiumBorder(),
+                          minimumSize: Size(palette.minTapTarget, 40),
+                          padding: const EdgeInsets.symmetric(horizontal: 20),
+                          elevation: 0,
+                        ),
+                        onPressed: onOpenDevice,
+                        child: const Text('Open device'),
+                      ),
+                    if (onViewAllEvents != null)
+                      OutlinedButton(
+                        key: const ValueKey<String>(
+                          'home_event_view_all_button',
+                        ),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: palette.colors.ink,
+                          side: BorderSide(color: palette.colors.outline),
+                          shape: const StadiumBorder(),
+                          minimumSize: Size(palette.minTapTarget, 40),
+                          padding: const EdgeInsets.symmetric(horizontal: 20),
+                        ),
+                        onPressed: onViewAllEvents,
+                        child: const Text('View all events'),
+                      ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

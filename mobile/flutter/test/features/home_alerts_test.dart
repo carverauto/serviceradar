@@ -1063,6 +1063,124 @@ void main() {
         );
       },
     );
+
+    testWidgets(
+      'Last 12 hours events are all clickable with detail sheet actions',
+      (tester) async {
+        final openedDevices = <String>[];
+        var openedAllEvents = 0;
+
+        await tester.pumpWidget(
+          _wrapApp(
+            HomeScreen(
+              onOpenEventDevice: openedDevices.add,
+              onOpenEvents: () => openedAllEvents++,
+            ),
+            size: const Size(390, 900),
+            overrides: [
+              clockProvider.overrideWithValue(_FixedClock(baseNow)),
+              alertsControllerProvider.overrideWith(
+                () => _SeededAlertsController(const AlertsState(alerts: [])),
+              ),
+              homeDataControllerProvider.overrideWith(
+                () => _SeededHomeDataController(
+                  HomeDataState(
+                    counts: const HomeCounts(
+                      devicesTotal: 12,
+                      devicesOnline: 12,
+                      eventsLast12h: 2,
+                    ),
+                    lastUpdatedAt: baseNow.subtract(const Duration(minutes: 1)),
+                    recentEvents: [
+                      HomeEventItem(
+                        id: 'ev-no-dev',
+                        title: 'Scheduled snapshot finished',
+                        source: 'Synthetic job',
+                        severity: AlertSeverity.info,
+                        timestamp: baseNow.subtract(const Duration(hours: 1)),
+                      ),
+                      HomeEventItem(
+                        id: 'ev-with-dev',
+                        title: 'Link flap on core switch',
+                        source: 'core-sw-01.example.invalid',
+                        severity: AlertSeverity.warning,
+                        deviceUid: 'sr:dev-synthetic-42',
+                        timestamp: baseNow.subtract(const Duration(hours: 2)),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+
+        final noDevRow = find.byKey(
+          const ValueKey<String>('home_event_row_ev-no-dev'),
+        );
+        final withDevRow = find.byKey(
+          const ValueKey<String>('home_event_row_ev-with-dev'),
+        );
+        final listView = find.byType(ListView).first;
+        await tester.scrollUntilVisible(
+          withDevRow,
+          160,
+          scrollable: find
+              .descendant(of: listView, matching: find.byType(Scrollable))
+              .first,
+        );
+        await tester.pumpAndSettle();
+
+        // Both rows show a trailing chevron.
+        expect(
+          find.descendant(
+            of: noDevRow,
+            matching: find.byIcon(Icons.chevron_right_rounded),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: withDevRow,
+            matching: find.byIcon(Icons.chevron_right_rounded),
+          ),
+          findsOneWidget,
+        );
+
+        // Tap event without deviceUid -> detail sheet + View all events only.
+        await tester.tap(noDevRow);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('home_event_detail_sheet')),
+          findsOneWidget,
+        );
+        expect(find.text('Scheduled snapshot finished'), findsWidgets);
+        expect(
+          find.byKey(const ValueKey<String>('home_event_open_device_button')),
+          findsNothing,
+        );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('home_event_view_all_button')),
+        );
+        await tester.pumpAndSettle();
+        expect(openedAllEvents, 1);
+        expect(openedDevices, isEmpty);
+
+        // Tap event with deviceUid -> shows Open device and fires callback.
+        await tester.tap(withDevRow);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('home_event_detail_sheet')),
+          findsOneWidget,
+        );
+        expect(find.text('sr:dev-synthetic-42'), findsOneWidget);
+        await tester.tap(
+          find.byKey(const ValueKey<String>('home_event_open_device_button')),
+        );
+        await tester.pumpAndSettle();
+        expect(openedDevices, <String>['sr:dev-synthetic-42']);
+      },
+    );
   });
 
   group('HomeDashboardSwitcher sheet', () {

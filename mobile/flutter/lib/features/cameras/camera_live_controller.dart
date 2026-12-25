@@ -314,6 +314,7 @@ class CameraLiveController extends ChangeNotifier {
   int _lastTileHeight = 360;
   bool _lastIsMetered = false;
   String? _lastFallbackProfileId;
+  String? _lastPreferredProfileId;
 
   String? _activeRelayId;
   String? _activeViewerId;
@@ -336,12 +337,17 @@ class CameraLiveController extends ChangeNotifier {
     required int tileHeight,
     bool isMetered = false,
     String? fallbackProfileId,
+    String? preferredProfileId,
   }) async {
     if (_disposed) return;
     _lastTileWidth = tileWidth;
     _lastTileHeight = tileHeight;
     _lastIsMetered = isMetered;
     _lastFallbackProfileId = fallbackProfileId;
+    _lastPreferredProfileId =
+        (preferredProfileId != null && preferredProfileId.isNotEmpty)
+        ? preferredProfileId
+        : null;
     _reconnectAttempt = 0;
 
     final gen = ++_generation;
@@ -358,6 +364,7 @@ class CameraLiveController extends ChangeNotifier {
     tileHeight: _lastTileHeight,
     isMetered: _lastIsMetered,
     fallbackProfileId: _lastFallbackProfileId,
+    preferredProfileId: _lastPreferredProfileId,
   );
 
   /// Triggers a reconnect cycle when connectivity changes during live playback.
@@ -435,6 +442,8 @@ class CameraLiveController extends ChangeNotifier {
   }
 
   Future<void> _runAttempt(int gen) async {
+    final preferredProfileId = _lastPreferredProfileId;
+    final hasPreferredProfile = preferredProfileId != null;
     final tile = effectiveTileSize(
       width: _lastTileWidth,
       height: _lastTileHeight,
@@ -447,7 +456,9 @@ class CameraLiveController extends ChangeNotifier {
             ? CameraLivePhase.reconnecting
             : CameraLivePhase.connecting,
         statusLabel: _reconnectAttempt > 0 ? 'Reconnecting' : 'Connecting',
-        resolutionLabel: '${tile.width}x${tile.height}',
+        resolutionLabel: hasPreferredProfile
+            ? null
+            : '${tile.width}x${tile.height}',
       ),
     );
 
@@ -477,9 +488,11 @@ class CameraLiveController extends ChangeNotifier {
     try {
       relay = await api.openRelaySession(
         cameraSourceId,
-        tileWidth: tile.width,
-        tileHeight: tile.height,
-        streamProfileId: _lastFallbackProfileId,
+        tileWidth: hasPreferredProfile ? null : tile.width,
+        tileHeight: hasPreferredProfile ? null : tile.height,
+        streamProfileId: hasPreferredProfile
+            ? preferredProfileId
+            : _lastFallbackProfileId,
       );
     } on CameraApiException catch (error) {
       if (!_isCurrent(gen)) return;

@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:typed_data';
-import 'dart:ui';
 
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
@@ -11,9 +10,12 @@ import '../../theme/shift_theme.dart';
 import '../../widgets/shift_chrome.dart';
 import '../../widgets/shift_states.dart';
 import 'camera_api.dart';
+import 'camera_controls.dart';
+import 'camera_fullscreen_page.dart';
 import 'camera_hls_player.dart';
 import 'camera_live_controller.dart';
 import 'camera_models.dart';
+import 'camera_ptz_controller.dart';
 import 'camera_recordings_controller.dart';
 import 'camera_recordings_timeline.dart';
 import 'camera_snapshot_queue.dart';
@@ -54,14 +56,18 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     with WidgetsBindingObserver {
   late final CameraLiveController _liveController;
   late final CameraRecordingsController _recordingsController;
+  late final CameraPtzController _ptzController;
   late final CameraHlsPlayerFactory _hlsFactory;
+  final _DetailUiNotifier _uiNotifier = _DetailUiNotifier();
+  late final Listenable _fullscreenListenable;
 
   CameraHlsPlayer? _hlsPlayer;
   Uri? _activePlaylistUri;
   bool _isRecordingMode = false;
-  bool _isFullscreen = false;
+  bool _ptzPanelOpen = false;
   bool _renewingTicket = false;
   bool _pausedByLifecycle = false;
+  String? _selectedStreamProfileId;
   Uint8List? _posterBytes;
 
   bool get _isLiveDisabledByBootstrap {
@@ -100,6 +106,17 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       baseUri: widget.baseUri,
       initialDay: widget.now,
     )..addListener(_onControllersChanged);
+    _ptzController = CameraPtzController(
+      api: widget.api,
+      cameraSourceId: widget.camera.id,
+      initialCapabilities: widget.camera.ptzCapabilities,
+    );
+    _fullscreenListenable = Listenable.merge([
+      _liveController,
+      _recordingsController,
+      _ptzController,
+      _uiNotifier,
+    ]);
 
     _loadPoster();
     unawaited(
@@ -123,6 +140,8 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     _recordingsController
       ..removeListener(_onControllersChanged)
       ..dispose();
+    _ptzController.dispose();
+    _uiNotifier.dispose();
     super.dispose();
   }
 
@@ -131,6 +150,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
       _pausedByLifecycle = true;
+      unawaited(_ptzController.release());
       unawaited(_liveController.onBackground(pipActive: false));
       final player = _hlsPlayer;
       if (player != null && player.isPlaying) {
@@ -153,6 +173,11 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     setState(() {});
   }
 
+  void _notifyDetailChanged() {
+    _uiNotifier.ping();
+    if (mounted) setState(() {});
+  }
+
   void _loadPoster() {
     final cached = widget.snapshotQueue.cachedSnapshot(widget.camera.id);
     if (cached != null) {
@@ -163,9 +188,80 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     widget.snapshotQueue.requestSnapshot(camId).then((res) {
       if (!mounted || widget.camera.id != camId) return;
       if (res is CameraSnapshotImage) {
-        setState(() => _posterBytes = res.bytes);
+        _posterBytes = res.bytes;
+        _notifyDetailChanged();
       }
     });
+  }
+
+  String get _qualityLabel {
+    final selectedId = _selectedStreamProfileId;
+    if (selectedId == null) return 'Auto';
+    for (final profile in widget.camera.streamProfiles) {
+      if (profile.id == selectedId) return profile.shortQualityLabel;
+    }
+    return 'Auto';
+  }
+
+  Future<void> _selectStreamProfile(String? profileId) async {
+    if (_selectedStreamProfileId == profileId) return;
+    _selectedStreamProfileId = profileId;
+    _notifyDetailChanged();
+    if (!_isRecordingMode && !_isLiveDisabledByBootstrap) {
+      await _liveController.stop(reason: 'profile_switched');
+      if (!mounted) return;
+      await _startLive();
+    }
+  }
+
+  void _togglePtzPanel() {
+    final next = !_ptzPanelOpen;
+    _ptzPanelOpen = next;
+    _notifyDetailChanged();
+    if (next) {
+      unawaited(_ptzController.prepare());
+    } else {
+      unawaited(_ptzController.stopMove());
+    }
+  }
+
+  Future<void> _openFullscreen() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        fullscreenDialog: true,
+        builder: (routeContext) => CameraFullscreenPage(
+          camera: widget.camera,
+          listenable: _fullscreenListenable,
+          ptzController: _ptzController,
+          buildVideoStage: (ctx) =>
+              _buildVideoStage(ShiftPalette.of(ctx), _liveController.state),
+          isRecordingMode: () => _isRecordingMode,
+          statusBadgeLabel: () => _isRecordingMode
+              ? _formatRecordedTimestamp()
+              : (_isLiveDisabledByBootstrap ||
+                    _liveController.state.phase == CameraLivePhase.liveOff)
+              ? 'Live off'
+              : _liveController.state.statusLabel,
+          isLiveActive: () =>
+              !_isLiveDisabledByBootstrap &&
+              _liveController.state.phase == CameraLivePhase.live,
+          qualityLabel: () => _qualityLabel,
+          selectedProfileId: () => _selectedStreamProfileId,
+          onSelectProfile: (id) => unawaited(_selectStreamProfile(id)),
+          isPlayingRecording: () => _hlsPlayer?.isPlaying ?? false,
+          onPreviousBlock: () => unawaited(_stepPrevious()),
+          onBack10: () =>
+              unawaited(_seekRelative(const Duration(seconds: -10))),
+          onTogglePlay: () => unawaited(_togglePlayPause()),
+          onForward10: () =>
+              unawaited(_seekRelative(const Duration(seconds: 10))),
+          onNextBlock: () => unawaited(_stepNext()),
+          onBackToLive: () => unawaited(_backToLive()),
+          initialPtzVisible: _ptzPanelOpen,
+        ),
+      ),
+    );
+    if (mounted) _notifyDetailChanged();
   }
 
   Future<void> _startLive() async {
@@ -174,11 +270,15 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       tileHeight: 720,
       isMetered: widget.isMetered,
       fallbackProfileId: widget.camera.primaryProfileId,
+      preferredProfileId: _selectedStreamProfileId,
     );
   }
 
   Future<void> _enterRecordedMode(DateTime targetUtc) async {
-    setState(() => _isRecordingMode = true);
+    _isRecordingMode = true;
+    _ptzPanelOpen = false;
+    _notifyDetailChanged();
+    unawaited(_ptzController.release());
     await _liveController.stop(reason: 'switched_to_recording');
     final window = await _recordingsController.playFrom(
       targetUtc,
@@ -193,10 +293,9 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
 
   Future<void> _backToLive() async {
     _disposeHlsPlayer();
-    setState(() {
-      _isRecordingMode = false;
-      _activePlaylistUri = null;
-    });
+    _isRecordingMode = false;
+    _activePlaylistUri = null;
+    _notifyDetailChanged();
     if (!_isLiveDisabledByBootstrap) {
       await _startLive();
     }
@@ -212,13 +311,13 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       await player.initialize();
       if (!mounted || _hlsPlayer != player) return;
       await player.play();
-      if (mounted) setState(() {});
+      _notifyDetailChanged();
     } on Object {
       if (!mounted || _hlsPlayer != player) return;
       if (player.isAuthError) {
         unawaited(_renewExpiredTicket());
       } else {
-        setState(() {});
+        _notifyDetailChanged();
       }
     }
   }
@@ -234,7 +333,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
         _recordingsController.prefetchNextWindowIfNeeded(player.position),
       );
     }
-    setState(() {});
+    _notifyDetailChanged();
   }
 
   Future<void> _renewExpiredTicket() async {
@@ -273,27 +372,33 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     } else {
       await player.play();
     }
-    if (mounted) setState(() {});
+    _notifyDetailChanged();
   }
 
   Future<void> _seekRelative(Duration delta) async {
     final player = _hlsPlayer;
     if (player == null) return;
     await player.seekTo(player.position + delta);
-    if (mounted) setState(() {});
+    _notifyDetailChanged();
   }
 
   Future<void> _stepPrevious() async {
     final window = await _recordingsController.stepPreviousBlock();
     if (!mounted || window == null) return;
-    setState(() => _isRecordingMode = true);
+    _isRecordingMode = true;
+    _ptzPanelOpen = false;
+    _notifyDetailChanged();
+    unawaited(_ptzController.release());
     await _liveController.stop(reason: 'switched_to_recording');
   }
 
   Future<void> _stepNext() async {
     final window = await _recordingsController.stepNextBlock();
     if (!mounted || window == null) return;
-    setState(() => _isRecordingMode = true);
+    _isRecordingMode = true;
+    _ptzPanelOpen = false;
+    _notifyDetailChanged();
+    unawaited(_ptzController.release());
     await _liveController.stop(reason: 'switched_to_recording');
   }
 
@@ -323,40 +428,15 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     final palette = ShiftPalette.of(context);
     final liveState = _liveController.state;
     final recState = _recordingsController.state;
+    final liveDisabled =
+        _isLiveDisabledByBootstrap ||
+        liveState.phase == CameraLivePhase.liveOff;
     final subtitle = [
       if (widget.camera.site?.trim().isNotEmpty == true)
         widget.camera.site!.trim(),
       if (widget.camera.vendor?.trim().isNotEmpty == true)
         widget.camera.vendor!.trim(),
     ].join(' · ');
-
-    if (_isFullscreen) {
-      return Scaffold(
-        backgroundColor: Colors.black,
-        body: SafeArea(
-          child: Stack(
-            fit: StackFit.expand,
-            children: <Widget>[
-              Center(
-                child: AspectRatio(
-                  aspectRatio: 16 / 9,
-                  child: _buildVideoStage(palette, liveState),
-                ),
-              ),
-              Positioned(
-                top: ShiftSpacing.small,
-                right: ShiftSpacing.side,
-                child: ShiftCircleButton(
-                  icon: Icons.fullscreen_exit_rounded,
-                  tooltip: 'Exit fullscreen',
-                  onPressed: () => setState(() => _isFullscreen = false),
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
 
     return Scaffold(
       backgroundColor: palette.colors.canvas,
@@ -413,7 +493,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
                         key: const ValueKey<String>('camera_fullscreen_button'),
                         icon: Icons.fullscreen_rounded,
                         tooltip: 'Fullscreen',
-                        onPressed: () => setState(() => _isFullscreen = true),
+                        onPressed: () => unawaited(_openFullscreen()),
                       ),
                     ],
                   ),
@@ -433,6 +513,8 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
                   ),
                 ),
                 _buildStatusRow(palette, liveState),
+                if (!_isRecordingMode && !liveDisabled && _ptzPanelOpen)
+                  CameraPtzPanel(controller: _ptzController),
                 if (!recState.permissionDenied)
                   Expanded(
                     child: CameraRecordingsTimeline(
@@ -450,11 +532,14 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
                       onSelectBlock: (block) =>
                           unawaited(_enterRecordedMode(block.startAt)),
                       onJumpToNextAfter: (atUtc) async {
+                        _isRecordingMode = true;
+                        _ptzPanelOpen = false;
+                        _notifyDetailChanged();
+                        unawaited(_ptzController.release());
                         await _liveController.stop(
                           reason: 'switched_to_recording',
                         );
                         if (!mounted) return;
-                        setState(() => _isRecordingMode = true);
                         await _recordingsController.jumpToNextRecordedAfter(
                           atUtc,
                         );
@@ -476,7 +561,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
                 left: 0,
                 right: 0,
                 bottom: 0,
-                child: _RecordedTransportBar(
+                child: CameraRecordedTransportBar(
                   isPlaying: _hlsPlayer?.isPlaying ?? false,
                   onPrevious: () => unawaited(_stepPrevious()),
                   onBack10: () =>
@@ -673,7 +758,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
           if (!liveDisabled &&
               liveState.phase == CameraLivePhase.ended &&
               liveState.canRetry) ...<Widget>[
-            const SizedBox(width: ShiftSpacing.small),
+            const SizedBox(width: ShiftSpacing.xsmall),
             TextButton(
               onPressed: () => unawaited(_liveController.retry()),
               style: TextButton.styleFrom(
@@ -685,10 +770,77 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
               child: const Text('Try again'),
             ),
           ],
-          const SizedBox(width: ShiftSpacing.small),
+          if (!liveDisabled &&
+              widget.camera.streamProfiles.isNotEmpty) ...<Widget>[
+            const SizedBox(width: ShiftSpacing.xsmall),
+            CameraQualityPill(
+              key: const ValueKey<String>('camera_quality_button'),
+              label: _qualityLabel,
+              onPressed: () => showCameraQualitySheet(
+                context,
+                profiles: widget.camera.streamProfiles,
+                selectedProfileId: _selectedStreamProfileId,
+                onSelect: (id) => unawaited(_selectStreamProfile(id)),
+              ),
+            ),
+          ],
+          if (!liveDisabled) ...<Widget>[
+            const SizedBox(width: ShiftSpacing.xsmall),
+            Tooltip(
+              message: _ptzPanelOpen ? 'Hide PTZ controls' : 'PTZ controls',
+              child: Semantics(
+                button: true,
+                label: 'PTZ controls',
+                child: Material(
+                  color: _ptzPanelOpen
+                      ? palette.colors.ink
+                      : palette.colors.subtle,
+                  shape: const StadiumBorder(),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    key: const ValueKey<String>('camera_ptz_toggle_button'),
+                    onTap: _togglePtzPanel,
+                    customBorder: const StadiumBorder(),
+                    child: SizedBox(
+                      height: 36,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            Icon(
+                              Icons.control_camera_rounded,
+                              size: 16,
+                              color: _ptzPanelOpen
+                                  ? palette.colors.surface
+                                  : palette.colors.ink,
+                            ),
+                            const SizedBox(width: 4),
+                            Text(
+                              'PTZ',
+                              style: ShiftTypography.caption
+                                  .toTextStyle(
+                                    color: _ptzPanelOpen
+                                        ? palette.colors.surface
+                                        : palette.colors.ink,
+                                    platform: palette.platform,
+                                  )
+                                  .copyWith(fontWeight: FontWeight.w600),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(width: ShiftSpacing.xsmall),
           const ShiftCircleButton(
             icon: Icons.volume_off_rounded,
             tooltip: 'Audio is muted',
+            size: 36,
             onPressed: null,
           ),
         ],
@@ -697,103 +849,8 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   }
 }
 
-class _RecordedTransportBar extends StatelessWidget {
-  const _RecordedTransportBar({
-    required this.isPlaying,
-    required this.onPrevious,
-    required this.onBack10,
-    required this.onTogglePlay,
-    required this.onForward10,
-    required this.onNext,
-  });
-
-  final bool isPlaying;
-  final VoidCallback onPrevious;
-  final VoidCallback onBack10;
-  final VoidCallback onTogglePlay;
-  final VoidCallback onForward10;
-  final VoidCallback onNext;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = ShiftPalette.of(context);
-    final isLight = palette.brightness == Brightness.light;
-    final bg = isLight
-        ? palette.colors.surface.withValues(alpha: 0.94)
-        : palette.colors.raised.withValues(alpha: 0.94);
-
-    return SafeArea(
-      top: false,
-      minimum: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(999),
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-            decoration: BoxDecoration(
-              color: bg,
-              borderRadius: BorderRadius.circular(999),
-              border: Border.all(color: palette.colors.line, width: 0.75),
-            ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-              children: <Widget>[
-                ShiftCircleButton(
-                  key: const ValueKey<String>('camera_prev_block_button'),
-                  icon: Icons.skip_previous_rounded,
-                  tooltip: 'Previous recording',
-                  onPressed: onPrevious,
-                ),
-                ShiftCircleButton(
-                  key: const ValueKey<String>('camera_back_10_button'),
-                  icon: Icons.replay_10_rounded,
-                  tooltip: 'Back 10 seconds',
-                  onPressed: onBack10,
-                ),
-                Semantics(
-                  button: true,
-                  label: isPlaying ? 'Pause' : 'Play',
-                  child: Material(
-                    color: palette.colors.ink,
-                    shape: const StadiumBorder(),
-                    clipBehavior: Clip.antiAlias,
-                    child: InkWell(
-                      key: const ValueKey<String>('camera_play_pause_button'),
-                      onTap: onTogglePlay,
-                      child: SizedBox(
-                        width: 78,
-                        height: 50,
-                        child: Icon(
-                          isPlaying
-                              ? Icons.pause_rounded
-                              : Icons.play_arrow_rounded,
-                          color: palette.colors.surface,
-                          size: 28,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-                ShiftCircleButton(
-                  key: const ValueKey<String>('camera_forward_10_button'),
-                  icon: Icons.forward_10_rounded,
-                  tooltip: 'Forward 10 seconds',
-                  onPressed: onForward10,
-                ),
-                ShiftCircleButton(
-                  key: const ValueKey<String>('camera_next_block_button'),
-                  icon: Icons.skip_next_rounded,
-                  tooltip: 'Next recording',
-                  onPressed: onNext,
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
+class _DetailUiNotifier extends ChangeNotifier {
+  void ping() => notifyListeners();
 }
 
 /// Loads a [CameraSource] by ID when `/cameras/:id` is opened without `extra`.

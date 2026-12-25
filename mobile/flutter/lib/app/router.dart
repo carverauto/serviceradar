@@ -976,19 +976,11 @@ Future<ScaleAnomalyItem> _loadAnomalyEvidence(
   WidgetRef ref,
   ActiveApiSession session,
   ScaleAnomalyItem item,
-) async {
-  final center = item.effectiveAnomalyAt;
-  if (center == null || item.episode.episodeUid.isEmpty) return item;
-  final rows = await _runScaleSrql(
-    ref,
-    session,
-    SrqlQueryBuilder.anomalyEvidence(
-      item.episode.episodeUid,
-      start: center.subtract(item.windowHalfSpan),
-      end: center.add(item.windowHalfSpan),
-    ),
+) {
+  return loadAnomalyEvidenceWithRunner(
+    item,
+    runQuery: (query) => _runScaleSrql(ref, session, query),
   );
-  return item.withTransitions(rows.map(AnomalyTransition.fromJson).toList());
 }
 
 Future<List<ScaleBgpPeer>> _loadBgpPeers(_ScaleSrqlRunner run) async {

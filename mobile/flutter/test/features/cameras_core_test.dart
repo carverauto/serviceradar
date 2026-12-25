@@ -10,6 +10,7 @@ import 'package:serviceradar_mobile/core/network/serviceradar_api.dart';
 import 'package:serviceradar_mobile/features/cameras/camera_api.dart';
 import 'package:serviceradar_mobile/features/cameras/camera_live_controller.dart';
 import 'package:serviceradar_mobile/features/cameras/camera_models.dart';
+import 'package:serviceradar_mobile/features/cameras/camera_ptz_controller.dart';
 import 'package:serviceradar_mobile/features/cameras/camera_recordings_controller.dart';
 import 'package:serviceradar_mobile/features/cameras/camera_snapshot_queue.dart';
 
@@ -1172,6 +1173,235 @@ void main() {
       expect(controller.state.coverage, isNull);
       controller.dispose();
     });
+  });
+
+  group('PTZ & stream quality', () {
+    test('parses CameraPtzCapabilities, CameraSource.supportsPtz, and CameraStreamProfile.displayLabel', () {
+      final caps = CameraPtzCapabilities.fromJson({
+        'pan_tilt': true,
+        'zoom': false,
+        'presets': true,
+      });
+      expect(caps.panTilt, isTrue);
+      expect(caps.zoom, isFalse);
+      expect(caps.presets, isTrue);
+      expect(caps.isSupported, isTrue);
+
+      expect(CameraPtzCapabilities.fromJson(null).isSupported, isFalse);
+      expect(
+        CameraPtzCapabilities.fromJson({
+          'pan_tilt': false,
+          'zoom': false,
+          'presets': false,
+        }).isSupported,
+        isFalse,
+      );
+
+      final ptzCam = CameraSource.fromJson({
+        'id': _camId,
+        'display_name': 'Courtyard PTZ',
+        'ptz_capabilities': {'pan_tilt': true, 'zoom': true, 'presets': false},
+      });
+      expect(ptzCam.supportsPtz, isTrue);
+
+      final legacyPtzCam = CameraSource.fromJson({
+        'id': _camId,
+        'display_name': 'Gate PTZ',
+        'ptz': {'pan_tilt': false, 'zoom': true, 'presets': false},
+      });
+      expect(legacyPtzCam.supportsPtz, isTrue);
+
+      final fixedCam = CameraSource.fromJson({
+        'id': _camId,
+        'display_name': 'Lobby fixed',
+      });
+      expect(fixedCam.supportsPtz, isFalse);
+
+      const highProfile = CameraStreamProfile(
+        id: 'p-high',
+        profileName: 'main_1080',
+        codecHint: 'h264',
+      );
+      const medProfile = CameraStreamProfile(
+        id: 'p-med',
+        profileName: 'mid_720',
+        codecHint: 'h264',
+      );
+      const lowProfile = CameraStreamProfile(
+        id: 'p-low',
+        profileName: 'sub',
+        codecHint: 'h264',
+      );
+      const customProfile = CameraStreamProfile(
+        id: 'p-custom',
+        profileName: 'night_view',
+        codecHint: 'hevc',
+      );
+      expect(highProfile.displayLabel, 'High · main_1080');
+      expect(highProfile.shortQualityLabel, 'High');
+      expect(medProfile.displayLabel, 'Medium · mid_720');
+      expect(medProfile.shortQualityLabel, 'Medium');
+      expect(lowProfile.displayLabel, 'Low · sub');
+      expect(lowProfile.shortQualityLabel, 'Low');
+      expect(customProfile.displayLabel, 'Night view · HEVC');
+      expect(customProfile.shortQualityLabel, 'Night view');
+    });
+
+    test('CameraLiveController sends stream_profile_id without tile when preferredProfileId is set', () async {
+      final openBodies = <Map<String, Object?>>[];
+      final http = _FakeHttpClient((request) async {
+        final path = request.uri.path;
+        if (request.method == 'GET' && path == '/api/camera-live-budget') {
+          return _jsonResponse(404, {});
+        }
+        if (request.method == 'POST' && path == '/api/camera-relay-sessions') {
+          openBodies.add(
+            Map<String, Object?>.from(
+              jsonDecode(utf8.decode(request.body!)) as Map,
+            ),
+          );
+          return _jsonResponse(201, {
+            'data': {
+              'id': _relayId,
+              'camera_source_id': _camId,
+              'status': 'active',
+              'playback_state': 'ready',
+              'webrtc_enabled': false,
+            },
+          });
+        }
+        if (request.method == 'POST' && path.endsWith('/close')) {
+          return _jsonResponse(200, {'data': {}});
+        }
+        return _jsonResponse(200, {'data': {}});
+      });
+
+      final controller = CameraLiveController(
+        api: _makeApi(http),
+        cameraSourceId: _camId,
+        peerFactory: _FakePeerFactory(),
+        registry: CameraLiveSessionRegistry(),
+      );
+
+      await controller.start(
+        tileWidth: 1280,
+        tileHeight: 720,
+        preferredProfileId: 'prof-low',
+      );
+      expect(openBodies.single, {
+        'camera_source_id': _camId,
+        'stream_profile_id': 'prof-low',
+      });
+      expect(openBodies.single.containsKey('tile'), isFalse);
+
+      await controller.retry();
+      expect(openBodies.last, {
+        'camera_source_id': _camId,
+        'stream_profile_id': 'prof-low',
+      });
+      controller.dispose();
+    });
+
+    test('CameraPtzController sends press-and-hold heartbeats, stops, goes to preset, and releases on dispose', () async {
+      final calls = <String>[];
+      final holdIds = <String>[];
+      final http = _FakeHttpClient((request) async {
+        calls.add('${request.method} ${request.uri.path}');
+        if (request.method == 'GET' && request.uri.path.endsWith('/ptz')) {
+          return _jsonResponse(200, {
+            'data': {
+              'capabilities': {'pan_tilt': true, 'zoom': true, 'presets': true},
+              'presets': [
+                {'id': 'home', 'name': 'Gate home'},
+                {'id': 'dock', 'name': 'Loading dock'},
+              ],
+              'controller_name': 'Alex Operator',
+              'is_controlled_by_me': false,
+              'supported': true,
+            },
+          });
+        }
+        if (request.body != null && request.body!.isNotEmpty) {
+          final body = jsonDecode(utf8.decode(request.body!)) as Map;
+          final holdId = body['hold_id'];
+          if (holdId is String) holdIds.add(holdId);
+        }
+        return _jsonResponse(200, {
+          'data': {'ok': true},
+        });
+      });
+
+      final ptz = CameraPtzController(
+        api: _makeApi(http),
+        cameraSourceId: _camId,
+        holdInterval: const Duration(milliseconds: 20),
+      );
+
+      await ptz.prepare();
+      expect(ptz.prepared, isTrue);
+      expect(ptz.routeMissing, isFalse);
+      expect(ptz.presets.map((p) => p.name).toList(), [
+        'Gate home',
+        'Loading dock',
+      ]);
+      expect(ptz.controllerName, 'Alex Operator');
+
+      await ptz.startMove(pan: 1);
+      expect(ptz.moving, isTrue);
+      expect(ptz.activeDirection, 'right');
+
+      await Future<void>.delayed(const Duration(milliseconds: 65));
+      await ptz.stopMove();
+      expect(ptz.moving, isFalse);
+      expect(calls.where((c) => c.endsWith('/ptz/move')).length, 1);
+      expect(
+        calls.where((c) => c.endsWith('/ptz/hold')).length,
+        greaterThanOrEqualTo(1),
+      );
+      expect(holdIds.toSet().length, 1);
+      expect(calls.where((c) => c.endsWith('/ptz/stop')).length, 1);
+
+      final holdsAfterStop = calls.where((c) => c.endsWith('/ptz/hold')).length;
+      await Future<void>.delayed(const Duration(milliseconds: 45));
+      expect(
+        calls.where((c) => c.endsWith('/ptz/hold')).length,
+        holdsAfterStop,
+      );
+
+      await ptz.goToPreset('home');
+      expect(calls.where((c) => c.endsWith('/ptz/preset')).length, 1);
+
+      ptz.dispose();
+      await Future<void>.delayed(Duration.zero);
+      expect(calls.where((c) => c.endsWith('/ptz/release')).length, 1);
+    });
+
+    test(
+      'CameraPtzController marks routeMissing cleanly on HTTP 404',
+      () async {
+        final http = _FakeHttpClient(
+          (_) async => _jsonResponse(404, {'error': 'not_found'}),
+        );
+        final ptz = CameraPtzController(
+          api: _makeApi(http),
+          cameraSourceId: _camId,
+        );
+
+        await ptz.prepare();
+        expect(ptz.routeMissing, isTrue);
+        expect(
+          ptz.notice,
+          'PTZ control from the phone needs a ServiceRadar server update.',
+        );
+        expect(http.requests, hasLength(1));
+
+        // Subsequent prepare or move calls do not spam the missing route.
+        await ptz.prepare();
+        await ptz.startMove(tilt: 1);
+        expect(http.requests, hasLength(1));
+        ptz.dispose();
+      },
+    );
   });
 }
 

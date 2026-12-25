@@ -47,7 +47,11 @@ class _DevicesScreenState extends State<DevicesScreen> {
   DeviceFleetSnapshot? _snapshot;
   DeviceGroupBy _groupBy = DeviceGroupBy.type;
   bool _loading = false;
+  bool _refreshing = false;
   String? _error;
+  String? _staleError;
+
+  static const Duration _fleetCacheTtl = Duration(seconds: 60);
 
   String _activeQuery = '';
   bool _searching = false;
@@ -59,9 +63,23 @@ class _DevicesScreenState extends State<DevicesScreen> {
   @override
   void initState() {
     super.initState();
-    _snapshot = widget.initialSnapshot;
-    if (_snapshot == null && widget.dataSource != null) {
-      _loadFleet();
+    final source = widget.dataSource;
+    _snapshot = widget.initialSnapshot ?? source?.cachedFleet;
+    if (widget.initialSnapshot == null && source != null) {
+      final cachedAt = source.cachedFleetAt;
+      final age = cachedAt == null
+          ? null
+          : _now.toUtc().difference(cachedAt.toUtc());
+      final cacheIsFresh =
+          _snapshot != null &&
+          age != null &&
+          !age.isNegative &&
+          age < _fleetCacheTtl;
+      if (_snapshot == null) {
+        _loadFleet();
+      } else if (!cacheIsFresh) {
+        _loadFleet(silent: true);
+      }
     }
   }
 
@@ -81,12 +99,19 @@ class _DevicesScreenState extends State<DevicesScreen> {
     super.dispose();
   }
 
-  Future<void> _loadFleet() async {
+  Future<void> _loadFleet({bool silent = false}) async {
     final source = widget.dataSource;
     if (source == null) return;
+    final hasCached = silent && _snapshot != null;
     setState(() {
-      _loading = true;
-      _error = null;
+      if (hasCached) {
+        _refreshing = true;
+        _staleError = null;
+      } else {
+        _loading = true;
+        _error = null;
+        _staleError = null;
+      }
     });
     try {
       final snapshot = await source.loadFleet(now: _now);
@@ -94,15 +119,24 @@ class _DevicesScreenState extends State<DevicesScreen> {
       setState(() {
         _snapshot = snapshot;
         _loading = false;
+        _refreshing = false;
+        _error = null;
+        _staleError = null;
         if (!snapshot.hasSiteTags && _groupBy == DeviceGroupBy.site) {
           _groupBy = DeviceGroupBy.type;
         }
       });
     } catch (err) {
       if (!mounted) return;
+      final message = sanitizeShiftErrorMessage(err.toString());
       setState(() {
         _loading = false;
-        _error = sanitizeShiftErrorMessage(err.toString());
+        _refreshing = false;
+        if (hasCached) {
+          _staleError = message;
+        } else {
+          _error = message;
+        }
       });
     }
   }
@@ -300,6 +334,18 @@ class _DevicesScreenState extends State<DevicesScreen> {
               onChanged: _onSearchChanged,
               onSubmitted: _executeSearch,
             ),
+            if (_refreshing)
+              LinearProgressIndicator(
+                key: const ValueKey<String>('devices_refreshing_indicator'),
+                minHeight: 2,
+                backgroundColor: palette.colors.line,
+                color: palette.colors.brand,
+              ),
+            if (_staleError != null && snapshot != null && _activeQuery.isEmpty)
+              _DevicesStaleBanner(
+                message: _staleError!,
+                onRetry: () => _loadFleet(silent: true),
+              ),
             Expanded(
               child: _activeQuery.isNotEmpty
                   ? _buildSearchBody(palette)
@@ -397,7 +443,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
     );
 
     return RefreshIndicator(
-      onRefresh: _loadFleet,
+      onRefresh: () => _loadFleet(silent: true),
       child: ListView(
         key: const ValueKey<String>('devices_small_fleet_list'),
         padding: const EdgeInsets.only(bottom: 96),
@@ -485,7 +531,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
     );
 
     return RefreshIndicator(
-      onRefresh: _loadFleet,
+      onRefresh: () => _loadFleet(silent: true),
       child: ListView(
         key: const ValueKey<String>('devices_large_fleet_list'),
         padding: const EdgeInsets.only(bottom: 96),
@@ -911,6 +957,62 @@ class _RemoteGroupLoaderScreenState extends State<_RemoteGroupLoaderScreen> {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _DevicesStaleBanner extends StatelessWidget {
+  const _DevicesStaleBanner({required this.message, required this.onRetry});
+
+  final String message;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = ShiftPalette.of(context);
+    return Container(
+      key: const ValueKey<String>('devices_stale_banner'),
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(
+        horizontal: ShiftSpacing.side,
+        vertical: 8,
+      ),
+      decoration: BoxDecoration(
+        color: palette.amberWash,
+        border: Border(bottom: BorderSide(color: palette.colors.line)),
+      ),
+      child: Row(
+        children: <Widget>[
+          Icon(
+            Icons.info_outline_rounded,
+            size: 16,
+            color: palette.status.warning.foreground,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'Showing saved view. $message',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: ShiftTypography.caption.toTextStyle(
+                color: palette.colors.ink,
+                platform: palette.platform,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          TextButton(
+            style: TextButton.styleFrom(
+              foregroundColor: palette.colors.brand,
+              minimumSize: const Size(0, 32),
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            onPressed: onRetry,
+            child: const Text('Retry'),
+          ),
+        ],
       ),
     );
   }
