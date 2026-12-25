@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"math"
+	"regexp"
 	"testing"
 	"time"
 
@@ -699,4 +701,95 @@ func TestBuildSNMPMetricBatchCarriesRawOIDIndex(t *testing.T) {
 	require.Equal(t, "4", entry(byName["service_name"].Metadata, "oid_index"))
 	// A scalar get has no index, and must not be given one.
 	require.Empty(t, entry(byName["node_role"].Metadata, "oid_index"))
+}
+
+func TestBuildSNMPMetricBatchEmitsMaxCounterRateInMetadataOnly(t *testing.T) {
+	t.Parallel()
+
+	ifIndex := 7
+	batch, err := buildSNMPMetricBatch([]snmpMetricResult{
+		{
+			Target:                  "router-a",
+			Host:                    "192.0.2.20",
+			Metric:                  "ifHCInOctets",
+			OID:                     ".1.3.6.1.2.1.31.1.1.1.6.7",
+			Value:                   uint64(123456),
+			RawValue:                uint64(123456),
+			Timestamp:               time.Date(2026, 6, 12, 0, 0, 0, 0, time.UTC),
+			DataType:                "counter",
+			IfIndex:                 &ifIndex,
+			InterfaceUID:            "ifindex:7",
+			MaxCounterRatePerSecond: 15_625_000_000, // 100 Gbps -> must be plain decimal, not 1.5625e+10
+		},
+		{
+			Target:                  "router-a",
+			Host:                    "192.0.2.20",
+			Metric:                  "ifHCInUcastPkts",
+			OID:                     ".1.3.6.1.2.1.31.1.1.1.7.7",
+			Value:                   uint64(99),
+			RawValue:                uint64(99),
+			Timestamp:               time.Date(2026, 6, 12, 0, 0, 0, 0, time.UTC),
+			DataType:                "counter",
+			IfIndex:                 &ifIndex,
+			InterfaceUID:            "ifindex:7",
+			MaxCounterRatePerSecond: 2_441_406.25,
+		},
+		{
+			Target:                  "router-a",
+			Host:                    "192.0.2.20",
+			Metric:                  "node_version",
+			OID:                     ".1.3.6.1.4.1.14823.1.6.1.1.1.1.1.3.0",
+			Value:                   "1.2.3",
+			RawValue:                "1.2.3",
+			Timestamp:               time.Date(2026, 6, 12, 0, 0, 0, 0, time.UTC),
+			DataType:                "string",
+			MaxCounterRatePerSecond: 1234, // non-numeric reading must never emit ceiling
+		},
+		{
+			Target:                  "router-a",
+			Host:                    "192.0.2.20",
+			Metric:                  "ifOutOctets",
+			OID:                     ".1.3.6.1.2.1.2.2.1.16.7",
+			Value:                   uint64(42),
+			RawValue:                uint64(42),
+			Timestamp:               time.Date(2026, 6, 12, 0, 0, 0, 0, time.UTC),
+			DataType:                "counter",
+			IfIndex:                 &ifIndex,
+			InterfaceUID:            "ifindex:7",
+			MaxCounterRatePerSecond: math.NaN(),
+		},
+		{
+			Target:                  "router-a",
+			Host:                    "192.0.2.20",
+			Metric:                  "ifInErrors",
+			OID:                     ".1.3.6.1.2.1.2.2.1.14.7",
+			Value:                   uint64(0),
+			RawValue:                uint64(0),
+			Timestamp:               time.Date(2026, 6, 12, 0, 0, 0, 0, time.UTC),
+			DataType:                "counter",
+			IfIndex:                 &ifIndex,
+			InterfaceUID:            "ifindex:7",
+			MaxCounterRatePerSecond: math.Inf(1),
+		},
+	}, metricEnvelopeContext{AgentID: "agent-1", GatewayID: "gateway-1", Partition: defaultPartition})
+	require.NoError(t, err)
+
+	plainDecimal := regexp.MustCompile(`^[0-9]+(\.[0-9]+){0,1}$`)
+	byName := metricsByName(batch)
+
+	octetsMetric := byName["ifHCInOctets"]
+	octetsRate := entry(octetsMetric.Points[0].Metadata, "max_counter_rate_per_second")
+	require.Equal(t, "15625000000", octetsRate)
+	require.Regexp(t, plainDecimal, octetsRate)
+	require.Empty(t, entry(octetsMetric.Points[0].Attributes, "max_counter_rate_per_second"))
+	require.Empty(t, entry(octetsMetric.Tags, "max_counter_rate_per_second"))
+
+	pktsMetric := byName["ifHCInUcastPkts"]
+	pktsRate := entry(pktsMetric.Points[0].Metadata, "max_counter_rate_per_second")
+	require.Equal(t, "2441406.25", pktsRate)
+	require.Regexp(t, plainDecimal, pktsRate)
+
+	require.Empty(t, entry(byName["node_version"].Points[0].Metadata, "max_counter_rate_per_second"))
+	require.Empty(t, entry(byName["ifOutOctets"].Points[0].Metadata, "max_counter_rate_per_second"))
+	require.Empty(t, entry(byName["ifInErrors"].Points[0].Metadata, "max_counter_rate_per_second"))
 }

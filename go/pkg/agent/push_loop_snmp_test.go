@@ -17,6 +17,7 @@
 package agent
 
 import (
+	"regexp"
 	"testing"
 	"time"
 
@@ -47,17 +48,18 @@ func TestBuildSNMPDrainedResultsPreservesCounterSemantics(t *testing.T) {
 	metrics := map[string][]snmpchecker.DataPoint{
 		"core-switch|ifHCInOctets::ifindex:7": {
 			{
-				OIDName:      "ifHCInOctets::ifindex:7",
-				Value:        uint64(9_007_199_254_740_993),
-				RawValue:     uint64(9_007_199_254_740_993),
-				Timestamp:    observedAt,
-				DataType:     snmpchecker.TypeCounter,
-				Scale:        1,
-				Delta:        false,
-				Kind:         "sum",
-				Temporality:  "cumulative",
-				IsMonotonic:  true,
-				CounterWidth: 64,
+				OIDName:                 "ifHCInOctets::ifindex:7",
+				Value:                   uint64(9_007_199_254_740_993),
+				RawValue:                uint64(9_007_199_254_740_993),
+				Timestamp:               observedAt,
+				DataType:                snmpchecker.TypeCounter,
+				Scale:                   1,
+				Delta:                   false,
+				Kind:                    "sum",
+				Temporality:             "cumulative",
+				IsMonotonic:             true,
+				CounterWidth:            64,
+				MaxCounterRatePerSecond: 1_562_500_000,
 			},
 		},
 	}
@@ -78,6 +80,7 @@ func TestBuildSNMPDrainedResultsPreservesCounterSemantics(t *testing.T) {
 	require.Equal(t, "cumulative", result.Temporality)
 	require.True(t, result.IsMonotonic)
 	require.Equal(t, 64, result.CounterWidth)
+	require.InDelta(t, 1_562_500_000.0, result.MaxCounterRatePerSecond, 1e-6)
 	require.Equal(t, "ifindex:7", result.InterfaceUID)
 	require.NotNil(t, result.IfIndex)
 	require.Equal(t, 7, *result.IfIndex)
@@ -233,4 +236,94 @@ func TestBuildSNMPDrainedResultsCopiesProfileID(t *testing.T) {
 	require.Len(t, results, 1)
 	require.Equal(t, profileID, results[0].ProfileID)
 	require.Equal(t, "6.11.15", results[0].Value)
+}
+
+func TestBuildSNMPDrainedResultsToMetricBatch_MaxCounterRateInMetadataOnly(t *testing.T) {
+	observedAt := time.Date(2026, 6, 14, 12, 0, 0, 0, time.UTC)
+	statuses := map[string]snmpchecker.TargetStatus{
+		"router-a": {
+			HostIP: "192.0.2.20",
+			Target: &snmpchecker.Target{
+				OIDs: []snmpchecker.OIDConfig{
+					{
+						OID:      ".1.3.6.1.2.1.31.1.1.1.6.7",
+						Name:     "ifHCInOctets::ifindex:7",
+						DataType: snmpchecker.TypeCounter,
+						Scale:    1,
+					},
+					{
+						OID:      ".1.3.6.1.2.1.31.1.1.1.15.7",
+						Name:     "ifHighSpeed::ifindex:7",
+						DataType: snmpchecker.TypeGauge,
+						Scale:    1,
+					},
+				},
+			},
+		},
+	}
+
+	metrics := map[string][]snmpchecker.DataPoint{
+		"router-a|ifHCInOctets::ifindex:7": {
+			{
+				OIDName:                 "ifHCInOctets::ifindex:7",
+				Value:                   uint64(500_000),
+				RawValue:                uint64(500_000),
+				Timestamp:               observedAt,
+				DataType:                snmpchecker.TypeCounter,
+				Scale:                   1,
+				Kind:                    "sum",
+				Temporality:             "cumulative",
+				IsMonotonic:             true,
+				CounterWidth:            64,
+				MaxCounterRatePerSecond: 1_562_500_000,
+			},
+		},
+		"router-a|ifHighSpeed::ifindex:7": {
+			{
+				OIDName:   "ifHighSpeed::ifindex:7",
+				Value:     float64(10_000),
+				Timestamp: observedAt,
+				DataType:  snmpchecker.TypeGauge,
+				Scale:     1,
+			},
+		},
+		"router-a|" + snmpchecker.TargetAvailableMetric: {
+			{
+				OIDName:   snmpchecker.TargetAvailableMetric,
+				Value:     1.0,
+				RawValue:  true,
+				Timestamp: observedAt,
+				DataType:  snmpchecker.TypeBoolean,
+				Scale:     1,
+				Kind:      "gauge",
+			},
+		},
+	}
+
+	drained := (&PushLoop{}).buildSNMPDrainedResults(statuses, metrics, "")
+	batch, err := buildSNMPMetricBatch(drained, metricEnvelopeContext{
+		AgentID:   "agent-1",
+		GatewayID: "gateway-1",
+		Partition: defaultPartition,
+	})
+	require.NoError(t, err)
+
+	plainDecimal := regexp.MustCompile(`^[0-9]+(\.[0-9]+){0,1}$`)
+	byName := metricsByName(batch)
+
+	octets := byName["ifHCInOctets"]
+	require.NotNil(t, octets)
+	rate := entry(octets.Points[0].Metadata, "max_counter_rate_per_second")
+	require.Equal(t, "1562500000", rate)
+	require.Regexp(t, plainDecimal, rate)
+	require.Empty(t, entry(octets.Points[0].Attributes, "max_counter_rate_per_second"))
+	require.Empty(t, entry(octets.Tags, "max_counter_rate_per_second"))
+
+	highSpeed := byName["ifHighSpeed"]
+	require.NotNil(t, highSpeed)
+	require.Empty(t, entry(highSpeed.Points[0].Metadata, "max_counter_rate_per_second"))
+
+	avail := byName[snmpchecker.TargetAvailableMetric]
+	require.NotNil(t, avail)
+	require.Empty(t, entry(avail.Points[0].Metadata, "max_counter_rate_per_second"))
 }

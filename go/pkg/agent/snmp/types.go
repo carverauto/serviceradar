@@ -41,16 +41,24 @@ const (
 // SNMPCollector implements the Collector interface.
 // SNMPCollector implements the Collector interface for SNMP data collection.
 type SNMPCollector struct {
-	target     *Target
-	client     SNMPClient
-	sessions   sessionSlots
-	dataChan   chan DataPoint
-	done       chan struct{}
-	closeOnce  sync.Once
-	mu         sync.RWMutex
-	status     TargetStatus
-	bufferPool *sync.Pool
-	logger     logger.Logger
+	target              *Target
+	client              SNMPClient
+	sessions            sessionSlots
+	dataChan            chan DataPoint
+	done                chan struct{}
+	closeOnce           sync.Once
+	mu                  sync.RWMutex
+	status              TargetStatus
+	interfaceSpeeds     map[int]interfaceSpeedEntry
+	probeInterfaceSpeed bool
+	lastSpeedProbeAt    time.Time
+	bufferPool          *sync.Pool
+	logger              logger.Logger
+}
+
+type interfaceSpeedEntry struct {
+	highSpeedBps uint64
+	speedBps     uint64
 }
 
 // SNMPVersion represents supported SNMP versions.
@@ -109,18 +117,19 @@ func (d *Duration) UnmarshalJSON(b []byte) error {
 
 // DataPoint represents a single collected data point.
 type DataPoint struct {
-	OIDName      string      `json:"oid_name"`
-	OIDIndex     string      `json:"oid_index,omitempty"`
-	Value        interface{} `json:"value"`
-	RawValue     interface{} `json:"raw_value,omitempty"`
-	Timestamp    time.Time   `json:"timestamp"`
-	DataType     DataType    `json:"data_type"`
-	Scale        float64     `json:"scale"`
-	Delta        bool        `json:"delta"`
-	Kind         string      `json:"kind,omitempty"`
-	Temporality  string      `json:"temporality,omitempty"`
-	IsMonotonic  bool        `json:"is_monotonic,omitempty"`
-	CounterWidth int         `json:"counter_width,omitempty"`
+	OIDName                 string      `json:"oid_name"`
+	OIDIndex                string      `json:"oid_index,omitempty"`
+	Value                   interface{} `json:"value"`
+	RawValue                interface{} `json:"raw_value,omitempty"`
+	Timestamp               time.Time   `json:"timestamp"`
+	DataType                DataType    `json:"data_type"`
+	Scale                   float64     `json:"scale"`
+	Delta                   bool        `json:"delta"`
+	Kind                    string      `json:"kind,omitempty"`
+	Temporality             string      `json:"temporality,omitempty"`
+	IsMonotonic             bool        `json:"is_monotonic,omitempty"`
+	CounterWidth            int         `json:"counter_width,omitempty"`
+	MaxCounterRatePerSecond float64     `json:"max_counter_rate_per_second,omitempty"`
 	// Error is the poll failure a TargetAvailableMetric point reports, whole.
 	Error string `json:"error,omitempty"`
 }

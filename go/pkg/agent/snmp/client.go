@@ -57,6 +57,10 @@ func (e *SNMPError) Error() string {
 	return fmt.Sprintf("SNMP %s failed for target %s: %v", e.Op, e.Target, e.Wrapped)
 }
 
+func (e *SNMPError) Unwrap() error {
+	return e.Wrapped
+}
+
 func newSNMPClient(target *Target) (SNMPClient, error) {
 	if err := validateTarget(target); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidTargetConfig, err)
@@ -143,51 +147,183 @@ func (s *SNMPClientImpl) rememberEngine(session *gosnmp.GoSNMP) {
 	s.client.ContextEngineID = session.ContextEngineID
 }
 
+// rememberLatestEngine keeps the SNMPv3 context engine ID the latest open
+// session learned during engine discovery for the sessions after it.
+func (s *SNMPClientImpl) rememberLatestEngine() {
+	s.mu.RLock()
+	session := s.session
+	s.mu.RUnlock()
+
+	if session != nil {
+		s.rememberEngine(session)
+	}
+}
+
+const maxConsecutiveDeadHostLeafTimeouts = 2
+
 // Get implements SNMPClient interface.
 func (s *SNMPClientImpl) Get(oids []string) (map[string]interface{}, error) {
-	session, err := s.openSession()
-	if err != nil {
+	allResults := make(map[string]interface{})
+	if len(oids) == 0 {
+		return allResults, nil
+	}
+
+	if _, err := s.openSession(); err != nil {
 		return nil, err
 	}
-	defer s.rememberEngine(session)
+	defer s.rememberLatestEngine()
 
-	// Split OIDs into chunks of MaxOids size
-	var allResults = make(map[string]interface{})
+	var errs []error
+	consecutiveLeafTimeouts := 0
+	aborted := false
 
-	for i := 0; i < len(oids); i += gosnmp.MaxOids {
+	for i := 0; i < len(oids) && !aborted; i += gosnmp.MaxOids {
 		end := i + gosnmp.MaxOids
 		if end > len(oids) {
 			end = len(oids)
 		}
 
 		chunk := oids[i:end]
+		s.getChunkWithFallback(chunk, false, allResults, &errs, &consecutiveLeafTimeouts, &aborted)
+	}
 
-		result, err := session.Get(chunk)
-		if err != nil {
-			s.handleError(err)
-
-			return nil, &SNMPError{
-				Op:      "get",
-				Target:  s.target.Host,
-				Wrapped: err,
-			}
+	if len(errs) > 0 {
+		joined := errors.Join(errs...)
+		if len(allResults) == 0 {
+			return nil, joined
 		}
 
-		chunkResults, err := s.collectChunkResults(result.Variables)
-		if err != nil {
-			return nil, &SNMPError{
-				Op:      "convert",
-				Target:  s.target.Host,
-				Wrapped: err,
-			}
-		}
-
-		for name, value := range chunkResults {
-			allResults[name] = value
-		}
+		return allResults, joined
 	}
 
 	return allResults, nil
+}
+
+func (s *SNMPClientImpl) getChunkWithFallback(
+	chunk []string,
+	isFallback bool,
+	allResults map[string]interface{},
+	errs *[]error,
+	consecutiveLeafTimeouts *int,
+	aborted *bool,
+) {
+	if len(chunk) == 0 || *aborted {
+		return
+	}
+
+	session, err := s.openSession()
+	if err != nil {
+		*errs = append(*errs, err)
+		*aborted = true
+
+		return
+	}
+
+	if isFallback && s.target != nil {
+		session.Retries = 0
+	}
+
+	result, err := session.Get(chunk)
+
+	if isFallback && s.target != nil {
+		session.Retries = s.target.Retries
+	}
+
+	if err != nil {
+		s.handleError(err)
+
+		if len(chunk) > 1 {
+			s.splitAndFetchChunk(chunk, allResults, errs, consecutiveLeafTimeouts, aborted)
+
+			return
+		}
+
+		*errs = append(*errs, &SNMPError{
+			Op:      "get",
+			Target:  s.target.Host,
+			Wrapped: err,
+		})
+
+		if len(allResults) == 0 {
+			*consecutiveLeafTimeouts++
+			if *consecutiveLeafTimeouts >= maxConsecutiveDeadHostLeafTimeouts {
+				*aborted = true
+			}
+		}
+
+		return
+	}
+
+	// Host responded over UDP, so any prior transport timeout streak ends.
+	*consecutiveLeafTimeouts = 0
+
+	if result == nil {
+		if len(chunk) > 1 {
+			s.splitAndFetchChunk(chunk, allResults, errs, consecutiveLeafTimeouts, aborted)
+
+			return
+		}
+
+		*errs = append(*errs, &SNMPError{
+			Op:      "get",
+			Target:  s.target.Host,
+			Wrapped: fmt.Errorf("%w: empty SNMP response for %s", ErrSNMPGet, chunk[0]),
+		})
+
+		return
+	}
+
+	if result.Error != gosnmp.NoError {
+		// Received a valid SNMP response PDU; keep the session open and isolate bad OIDs.
+		if len(chunk) > 1 {
+			s.splitAndFetchChunk(chunk, allResults, errs, consecutiveLeafTimeouts, aborted)
+
+			return
+		}
+
+		*errs = append(*errs, &SNMPError{
+			Op:      "get",
+			Target:  s.target.Host,
+			Wrapped: fmt.Errorf("%w: %s (index %d) for %s", ErrSNMPGet, result.Error.String(), result.ErrorIndex, chunk[0]),
+		})
+
+		return
+	}
+
+	chunkResults, err := s.collectChunkResults(result.Variables)
+	if err != nil {
+		if len(chunk) > 1 {
+			s.splitAndFetchChunk(chunk, allResults, errs, consecutiveLeafTimeouts, aborted)
+
+			return
+		}
+
+		*errs = append(*errs, &SNMPError{
+			Op:      "convert",
+			Target:  s.target.Host,
+			Wrapped: err,
+		})
+
+		return
+	}
+
+	for name, value := range chunkResults {
+		allResults[name] = value
+	}
+}
+
+func (s *SNMPClientImpl) splitAndFetchChunk(
+	chunk []string,
+	allResults map[string]interface{},
+	errs *[]error,
+	consecutiveLeafTimeouts *int,
+	aborted *bool,
+) {
+	mid := len(chunk) / 2
+	s.getChunkWithFallback(chunk[:mid], true, allResults, errs, consecutiveLeafTimeouts, aborted)
+	if !*aborted {
+		s.getChunkWithFallback(chunk[mid:], true, allResults, errs, consecutiveLeafTimeouts, aborted)
+	}
 }
 
 func (s *SNMPClientImpl) collectChunkResults(variables []gosnmp.SnmpPDU) (map[string]interface{}, error) {
