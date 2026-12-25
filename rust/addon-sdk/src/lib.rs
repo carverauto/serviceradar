@@ -462,9 +462,12 @@ pub trait Addon: Send + Sync + 'static {
     /// degradation reason.
     async fn health(&self) -> anyhow::Result<Health>;
 
-    /// Called when the host asks the plugin process to terminate. Add-ons with
-    /// long-lived stream tasks should close/abort them here so tonic's graceful
-    /// shutdown is not held open by in-flight RPCs.
+    /// Called when the host asks the plugin process to terminate. Save here what
+    /// the add-on still holds, within about 5 seconds: the agent kills a process
+    /// that has not ended 8 seconds after the request, and closing the server
+    /// afterwards may take 2 seconds. Add-ons with long-lived stream tasks should
+    /// close/abort them here so tonic's graceful shutdown is not held open by
+    /// in-flight RPCs.
     async fn shutdown(&self) -> anyhow::Result<()> {
         Ok(())
     }

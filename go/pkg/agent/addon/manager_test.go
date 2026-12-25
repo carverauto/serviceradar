@@ -45,6 +45,10 @@ func TestMain(m *testing.M) {
 		serveHandshakeAddon(dir)
 		return
 	}
+	if dir := os.Getenv(stopAddonDirEnv); dir != "" {
+		serveStopAddon(dir)
+		return
+	}
 	if bin := resolveSampleAddonBin(); bin != "" {
 		_ = os.Setenv(sampleAddonBinEnv, bin)
 	}

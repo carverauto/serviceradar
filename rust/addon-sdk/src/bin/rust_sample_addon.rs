@@ -60,6 +60,15 @@ impl Addon for RustSampleAddon {
             details: Default::default(),
         })
     }
+
+    /// Leaves a file in the state directory. A real add-on saves what it still
+    /// holds here: the agent waits for the process to end before it kills it.
+    async fn shutdown(&self) -> anyhow::Result<()> {
+        if let Some(dir) = std::env::var_os("SERVICERADAR_ADDON_STATE_DIR") {
+            std::fs::write(std::path::Path::new(&dir).join("stopped"), b"")?;
+        }
+        Ok(())
+    }
 }
 
 #[tokio::main]
