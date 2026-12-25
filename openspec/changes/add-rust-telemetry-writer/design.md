@@ -10,7 +10,10 @@ its time goes; the short form is that the limits are structural:
 - one StarRocks load at a time per replica, for all datasets together;
 - one synchronous publish per acknowledgement;
 - a replica count baked into Helm, and no hand-back when a replica stops;
-- processors that read CNPG per row or per batch.
+- processors that read CNPG per row or per batch;
+- transient store failures no longer end a delivery in the Elixir EventWriter
+  (#7823 was fixed by #7833), but a message given up after repeated failures
+  is still ended without a copy, which the writer's dead-letter stream closes.
 
 The owner's direction of 2026-12-25:
 
@@ -19,7 +22,8 @@ The owner's direction of 2026-12-25:
 2. EventWriter moves out of Elixir into a standalone Rust service.
 3. Every dataset is in scope and they switch together, not one at a time.
 4. This change takes over the EventWriter half of
-   `scale-alert-evaluation-pipeline` (its tasks 6.3 to 6.5 and the router).
+   `scale-alert-evaluation-pipeline` (its tasks 6.3, 6.4, the dead-letter
+   copy of 6.5 and the router).
 5. Records are not redacted on the write path. Redaction and filtering are an
    optional policy at the API.
 6. Fixes that land in the Elixir EventWriter before the switch are carried
@@ -125,8 +129,9 @@ Alternatives considered:
 - **Tune Broadway in place.** Batch concurrency, a coalescer and pooled
   connections would lift a replica to roughly tens of thousands of rows per
   second. Arithmetic from the one measurement available (#7824, about 320 us
-  per log row): 1,000,000 log records/s is about 320 cores, about half that
-  without redaction. It does not reach the target and it spends the work on
+  per log row, measured before #7831 reduced the redaction part): 1,000,000
+  log records/s was about 320 cores, and about half that even with redaction
+  removed completely. It does not reach the target and it spends the work on
   code this change deletes.
 - **A Rust NIF inside core.** Keeps the single producer process, core's
   shared CPU limit and the replica coupling, and a NIF fault takes core down.
@@ -379,7 +384,7 @@ need, core publishes:
 |---|---|
 | Rule set (compiled by `rust/rule-index`) | 5 s TTL reads of event, metric and promotion rules |
 | Zen rule bundle | the NIF's per-call rule copy |
-| Device attribution (addresses, agents, interface indexes, plugin assignments); resolves a device by source address and network partition (overlapping address space, not a tenant) | per-batch reads in `Metrics`, `FalcoEvents`, `TrivyReports` |
+| Device attribution (addresses, agents, interface indexes, plugin assignments); resolves a device by confirmed source address and network partition (overlapping address space, not a tenant) | per-batch reads in `Metrics`, `FalcoEvents`, `TrivyReports` |
 | OUI table | one query per MAC per flow row |
 | Flow application rules | one Ash read per flow batch |
 | Provider, prefix-tag and geo tries | the trie NIF and its SQL fallback |
@@ -423,9 +428,10 @@ day's writes land on one to four tablets.
 
 ### D10: No redaction on the write path
 
-`Logs` redacts every stored string today. It is more than half of the cost
-of a log row, it changes what was received, and the web UI redacts again at
-display time.
+`Logs` redacts every stored string today. In the #7824 measurement (taken
+before #7831 added a precheck that reduced the redaction part) it was more
+than half of the cost of a log row; it still walks every log row, changes
+what was received, and the web UI redacts again at display time.
 
 - The writer stores records as received.
 - Redaction and filtering become an optional read-time policy at the API:
@@ -542,8 +548,12 @@ verdict.
 | A snapshot update is invalid | keeps the last good version and reports it |
 
 Durables the writer consumes have an unlimited delivery count with a
-back-off list. `scale-alert-evaluation-pipeline` task 6.5 specified that for
-alert-feeding durables; here it holds for all of them.
+back-off list, carrying the fix #7833 landed in the Elixir EventWriter for
+#7823 so that no transient store failure ends a delivery on any stream. What
+remained after #7833 is that a message given up after repeated failures is
+ended with only a log line and no copy kept; the writer's dead-letter stream
+closes that gap (delivering the dead-letter copy of
+`scale-alert-evaluation-pipeline` task 6.5).
 
 ### D14: One switch, proven first
 
@@ -565,9 +575,9 @@ to transform behavior cannot be left behind.
 **Carried fixes.** The oracle does not see runtime behavior: pulls, retries,
 acknowledgement, logging. `carried-fixes.md` lists every such fix made to the
 Elixir EventWriter since the baseline commit, with the design decision that
-carries it and the gate case that proves it. #7812 and #7825 are the first
-entries. Task 9.2 reconciles that list against the commit history of the
-EventWriter paths before the switch.
+carries it and the gate case that proves it. #7812, #7825, #7831 and #7833
+are the first entries. Task 9.2 reconciles that list against the commit
+history of the EventWriter paths before the switch.
 
 **The switch.** One release:
 

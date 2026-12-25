@@ -1,8 +1,12 @@
 # EventWriter hot-path audit
 
-Read from `staging` on 2026-12-25. Nothing here was load tested for this
-audit; the two timings quoted are from earlier work and are named where they
-appear. Paths are relative to the repository root, with these prefixes:
+Read from `staging` at commit `a933e56168` on 2026-12-25; file and line
+numbers below refer to `a933e56168` and are not re-indexed on later merges.
+Findings whose behavior changed on `staging` since `a933e56168` carry a
+"Changed since `a933e56168`" remark inline (K4, R3, R15). Nothing here was
+load tested for this audit; the two timings quoted are from earlier work and
+are named where they appear. Paths are relative to the repository root, with
+these prefixes:
 
 - `EW/` = `elixir/serviceradar_core/lib/serviceradar/event_writer/`
 - `SR/` = `elixir/serviceradar_core/lib/serviceradar/analytics/starrocks/`
@@ -47,7 +51,7 @@ tasks section 1).
 |---|---|---|---|
 | R1 | Flows: one CNPG query per non-empty MAC address, up to two per row, with no cache. | `EW/flow_enrichment.ex:147-148`, `EW/flow_enrichment.ex:662-674` | now, then writer |
 | R2 | Flows: each row with an AS path does its own upsert and one PubSub broadcast. Keys are minute buckets, locks are taken unsorted, and counters add, so a redelivered batch is counted twice. | `CORE/bgp/ingestor.ex:104`, `:177`, `:261` | now, then owner |
-| R3 | Logs: secret redaction runs three large regular expressions on every string, folds every map key (downcase plus a regex replace) up to twice, and repeats that for resource and scope attributes shared by every record of a scope and for the `serviceradar.ingest` map the writer builds itself. An earlier measurement put a log row at about 320 us on one laptop core, over half of it redaction (#7824). | `CORE/logging/secret_redaction.ex:75`, `:159-166`, `:252-274`, `EW/processors/logs.ex:563-590` | now (deleted, D10) |
+| R3 | Logs: secret redaction ran three large regular expressions on every string, folded every map key (downcase plus a regex replace) up to twice, and repeated that for resource and scope attributes shared by every record of a scope and for the `serviceradar.ingest` map the writer builds itself. An earlier measurement (taken before #7831) put a log row at about 320 us on one laptop core, over half of it redaction (#7824). Changed since `a933e56168`: #7831 added a precheck for text separators and sensitive key fragments before running the regexes and key-folding regex, reducing the redaction part; `Logs` still walks every row until task 1.4 deletes write-path redaction. | `CORE/logging/secret_redaction.ex:75`, `:159-166`, `:252-274`, `EW/processors/logs.ex:563-590` | now (deleted, D10) |
 | R4 | JSON logs go through decode, encode, the Zen NIF (parse, evaluate, serialize) and decode again. The NIF call copies every rule in, hashes it and takes a global mutex. There is no short cut for an empty rule list. | `CORE/observability/zen/normalizer.ex:35-50`, `elixir/serviceradar_core/native/zen_nif/src/lib.rs` | writer |
 | R5 | Flows: the protobuf becomes a string-keyed map, then a row plus a nested OCSF payload of which the store reads a handful of keys. The rest is built and dropped. | `EW/processors/flows.ex:362` | writer |
 | R6 | Flows: a plain flow is first decoded as an attributed flow, fails, and is decoded again. | `EW/processors/flows.ex:277-284` | writer |
@@ -59,7 +63,7 @@ tasks section 1).
 | R12 | Events: a telemetry handler is attached and detached around every batch, each a call into one node-wide process, and while attached it runs for every query on the node. | `EW/processors/events.ex:369` | writer |
 | R13 | Flows: the interface cache upsert runs for every batch on every replica, on the same rows, unchunked. | `CORE/observability/netflow_interface_cache_refresh_worker.ex:237` | owner |
 | R14 | Flows: the application classifier re-reads its rules per batch, scans them linearly per row and parses CIDRs each time. | `EW/flow_app_classifier.ex:91` | writer |
-| R15 | Traces: one Oban unique insert per span batch. | `EW/processors/otel_traces.ex:196`, `:204-213` | owner |
+| R15 | Traces: one Oban unique insert per span batch. Changed since `a933e56168`: #7825 replaced the trace-summary refresh's span-level `ROW_NUMBER()` sorts with disjoint intervals and single-pass root selection, reverted the background memory limit to 15% and 512 MiB, and removed chunk bisection; the per-batch Oban unique insert itself stays until the writer publishes coalesced refresh requests. | `EW/processors/otel_traces.ex:196`, `:204-213` | owner |
 
 ## 4. Work that grows faster than the batch
 
@@ -77,7 +81,7 @@ tasks section 1).
 | K1 | `EVENT_WRITER_WORKERS` is rendered from `core.replicas`. It sizes `max_ack_pending` and divides the load budget, so the real replica count (a scale-out, a pod that is down) is not what the limits follow. | `helm/serviceradar/templates/core.yaml:533-538`, `EW/config.ex:436-448` | writer |
 | K2 | Nothing hands back a stopping replica's fetched messages. The producer has no drain callback and only closes its connection, so those messages wait out `ack_wait` (120 s) before another replica sees them. | `EW/producer.ex:382-384`, `EW/pipeline.ex:100-110` | writer |
 | K3 | Streams whose processors need one writer are consumed by the coordinator only, so they do not scale and stall while the coordinator moves. | `EW/config.ex:146`, `:450-480` | owner (leases) |
-| K4 | A failure that is not classified transient is redelivered at once, and the fifth delivery is terminated with only a log line. A StarRocks failure whose message is outside the known transport strings, and CNPG errors, are not classified transient (#7823). | `EW/pipeline.ex:596-614`, `SR/stream_load.ex:251-300` | now, then writer |
+| K4 | A failure that was not classified transient was redelivered at once, and the fifth delivery was terminated with only a log line; StarRocks overload errors and CNPG errors were not classified transient (#7823). Changed since `a933e56168`: fixed in the Elixir EventWriter by #7833 (unlimited broker `max_deliver`, transient classification for store overload and CNPG errors, last-attempt batch bisection); what remains is that a message given up after repeated failures is ended without a copy, which the writer's dead-letter stream closes. | `EW/pipeline.ex:596-614`, `SR/stream_load.ex:251-300` | fixed (#7833); dead-letter in writer |
 | K5 | Rows that StarRocks filters out of a load that otherwise succeeds are logged and counted, then acknowledged. They are not stored anywhere. | `SR/destination.ex:250-252`, `:409-428` | writer (dead letter) |
 
 ## 6. Cost that moving the code does not remove

@@ -2,14 +2,14 @@
 - [x] 0.1 Record the owner's decisions of 2026-12-25 in design.md: the 2,000,000 records/s target, a standalone Rust writer, every dataset in one switch, taking over the EventWriter half of `scale-alert-evaluation-pipeline`, no write-path redaction, and carrying fixes that land before the switch.
 - [ ] 0.2 Obtain the owner's answers to design.md Open Questions 1 to 5 and record them as resolved.
 - [ ] 0.3 Archive `scale-event-writer-across-core-replicas` so that the requirements this change removes exist in `openspec/specs/event-writer-placement`.
-- [x] 0.4 Amend the pending changes this one overlaps: point `scale-alert-evaluation-pipeline` tasks 2.2, 2.3, 2.5 to 2.8 and 6.3 to 6.5 here; drop the redaction wording from the `accelerate-log-ingestion` log-ingestion delta, proposal and design; record that its task 4.1 comparison is decided.
+- [x] 0.4 Amend the pending changes this one overlaps: point `scale-alert-evaluation-pipeline` tasks 2.2, 2.3, 2.5 to 2.8, 6.3, 6.4 and the dead-letter copy of 6.5 here; drop the redaction wording from the `accelerate-log-ingestion` log-ingestion delta, proposal and design; record that its task 4.1 comparison is decided.
 - [ ] 0.5 Re-read the modules `streams.md` marks (re-check) and the ones its inventory read only in part (`BmpSessions.Projector`, the exposure helpers, the mapper, sweep, plugin, endpoint-inventory and bumblebee ingestors, `SyncIngestorQueue`), and correct the inventory before their family is moved.
 - [ ] 0.6 Write the owner protocol for edge records, for exposure delivery, for analytics lifecycle and for Trivy promotion: the invariants each keeps today, how the writer and core's owner keep them, and one fault-injection case per invariant. Review each before its code is written.
 - [ ] 0.7 Inventory every caller of the Elixir EventWriter modules and every writer of each table in `streams.md`, including raw Ecto and dynamic dispatch, before deleting or moving any of them.
 
 ## 1. Fix in the Elixir EventWriter now
 These are correctness fixes or deletions. No other Broadway rework is done.
-- [ ] 1.1 #7823: classify store overload and database availability errors as transient; give every durable whose records are stored an unlimited delivery count with a back-off list, applied to existing durables on upgrade; never end a delivery for a transient failure. Test with an outage longer than the whole back-off list.
+- [x] 1.1 #7823 (delivered by #7833): classify store overload and database availability errors as transient; give every durable whose records are stored an unlimited delivery count with a back-off list, applied to existing durables on upgrade; never end a delivery for a transient failure. Test with an outage longer than the whole back-off list. What the writer still adds (a message that is given up is first copied to the dead-letter stream) is task 4.4.
 - [ ] 1.2 Make the `bgp_routing_info` upsert idempotent across redelivery, so a redelivered flow batch is not counted twice; take its row locks in a fixed order.
 - [ ] 1.3 Replace the per-MAC OUI query in flow enrichment with an in-memory table loaded once and refreshed on change.
 - [ ] 1.4 Delete write-path redaction from the `Logs` processor (#7824 step 1). Keep `SecretRedaction` for ServiceRadar's own logs and for the web UI's display path.
@@ -40,7 +40,7 @@ Source and test files stay near 500 lines each, with tests in their own files.
 - [ ] 4.1 `rust/telemetry-writer`: one worker per core, each with its own runtime, connection, subscriptions, buffers and store connections; readiness; the termination sequence of design.md D11.
 - [ ] 4.2 Per-table coalescer and acknowledgement tracking across tables, candidates and state inputs (takes over `scale-alert-evaluation-pipeline` task 6.4).
 - [ ] 4.3 Per-dataset adaptive load admission within CNPG bounds.
-- [ ] 4.4 Failure handling: split a rejected load by source message, dead-letter copy before a delivery ends, independent units acknowledged independently (takes over `scale-alert-evaluation-pipeline` task 6.5).
+- [ ] 4.4 Failure handling: split a rejected load by source message, dead-letter copy before a delivery ends, independent units acknowledged independently (takes over the dead-letter copy of `scale-alert-evaluation-pipeline` task 6.5).
 - [ ] 4.5 Candidate publisher: group key, violation increment, recovery flag and seasonal disposition; the evaluation projection; a candidate above `candidate_inline_max_bytes` published with the stored-record reference and the rule-read fields that fit, only after its record is stored (the owner's completion from the stored record stays in `scale-alert-evaluation-pipeline` task 2.5); pipelined across keys and serial within a key; block-leased consumption of alert-feeding streams (takes over `scale-alert-evaluation-pipeline` tasks 2.5, 2.7 and 2.8).
 - [ ] 4.6 State-input publisher with per-worker seen-sets for the service catalog and interface cache; flush notifications.
 - [ ] 4.7 `TelemetryWriterSettings` in CNPG with code defaults, published by core and applied without restart (takes over `scale-alert-evaluation-pipeline` task 6.3).
@@ -49,7 +49,7 @@ Source and test files stay near 500 lines each, with tests in their own files.
 
 ## 5. Transforms, one family at a time
 Each family merges only when it passes W1 and W2.
-- [ ] 5.1 Logs: OTLP, normalized OTLP batches, JSON through Zen, stable ids, attribution, promotion, and the promotion-alert state input for a promotion rule whose alert setting is on (design D6); and `SNMP_TRAPS` (`streams.md`, streams defined by pending changes) once `add-snmp-trap-engine-and-mib-library` is approved.
+- [ ] 5.1 Logs: OTLP, normalized OTLP batches, JSON through Zen, stable ids, attribution, promotion, and the promotion-alert state input for a promotion rule whose alert setting is on (design D6); and `SNMP_TRAPS` (`streams.md`, per `add-snmp-trap-engine-and-mib-library`).
 - [ ] 5.2 Metrics: `MetricBatch`, series keys.
 - [ ] 5.3 OpenTelemetry metrics (attribute hash v2, both tables) and traces (trace write gate, refresh request).
 - [ ] 5.4 Flows, flow attribution observations and versioned attribution updates.

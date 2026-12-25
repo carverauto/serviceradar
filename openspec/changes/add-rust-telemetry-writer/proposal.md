@@ -5,9 +5,11 @@ Tracking issue: #7829.
 ## Why
 EventWriter is the only path from JetStream to stored telemetry, and it cannot
 reach the rates a large fleet produces. The target is 2,000,000 stored records
-per second. The one measurement available (#7824) puts a log row at about
-320 us of CPU, about 3,000 rows per second per core, so 1,000,000 log
-records per second would need about 320 cores of Broadway.
+per second. The one measurement available (#7824, taken before #7831) puts a
+log row at about 320 us of CPU, about 3,000 rows per second per core, so
+1,000,000 log records per second would need about 320 cores of Broadway.
+#7831 added a precheck that reduced the redaction part of that cost, but the
+remaining per-row and structural costs still sit far below the target.
 
 `hotpaths.md` lists the causes with file and line. They are structural:
 
@@ -19,8 +21,10 @@ records per second would need about 320 cores of Broadway.
 - The replica count is rendered by Helm into the limits, and a stopping
   replica's messages wait 120 s before another replica sees them.
 - Processors read CNPG per row or per batch.
-- A transient store failure ends a delivery on its fifth attempt, and the
-  record is gone (#7823).
+- Transient store failures no longer end a delivery in the Elixir EventWriter
+  (#7823 was fixed by #7833), but a message given up after repeated failures
+  is still ended with only a log line and no copy kept, which the writer's
+  dead-letter stream closes.
 
 Tuning Broadway would not reach the target and would be spent on code a
 rewrite deletes. The owner chose the rewrite, for every dataset at once.
@@ -49,18 +53,20 @@ rewrite deletes. The owner chose the rewrite, for every dataset at once.
   arrive as versioned snapshots that core publishes.
 - **Rule matching in Rust.** This change takes over the router and the
   EventWriter tasks of `scale-alert-evaluation-pipeline` (its 2.2, 2.3, 2.5
-  to 2.8 and 6.3 to 6.5). The two changes switch in the same release.
+  to 2.8, 6.3, 6.4 and the dead-letter copy of 6.5). The two changes switch in
+  the same release.
 - **Zen comes along.** The writer links `rust/zen-normalize`, which gains
   rule guards and native bundled mappings; the collectors get them too.
 - **BREAKING:** records are stored as received. Write-path secret redaction
   is deleted. An optional read-time policy in SRQL, off by default, covers
   the UI, the JSON API and MCP.
-- **No transient failure ends a delivery**, on any stream, and a rejected
-  record is isolated and kept in a dead-letter stream (#7823).
+- **No transient failure ends a delivery**, on any stream (carrying the fix
+  #7833 landed for #7823), and a rejected record is isolated and kept in a
+  dead-letter stream.
 - **Fixes land in Elixir now** where they are correctness or deletion
-  (#7823, a double-counted BGP upsert, a per-MAC query, redaction), and
-  `carried-fixes.md` records what the writer must carry, starting with
-  #7812 and #7825.
+  (a double-counted BGP upsert, a per-MAC query, redaction; #7823 already
+  landed in #7833), and `carried-fixes.md` records what the writer must carry,
+  starting with #7812, #7825, #7831 and #7833.
 - **Gates that can fail**: per-pull-request transform floors, parity and
   fault injection; in-cluster replica-set and fleet-scale runs at 1,000,000
   and 2,000,000 records per second before every release cut.

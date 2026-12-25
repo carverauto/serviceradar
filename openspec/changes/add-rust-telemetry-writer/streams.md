@@ -50,16 +50,18 @@ alert candidates of `scale-alert-evaluation-pipeline`.
 
 ## Streams defined by pending changes
 
-Each row depends on the named change being approved; none exists on
-`staging` yet.
+Each row is defined by a pending OpenSpec change on `staging` that has not
+yet shipped; the named change is the authority for its stream.
 
 | Stream | Defined by | Subjects | Payload | Stream limits | Writer | Core owner |
 |---|---|---|---|---|---|---|
-| `SNMP_TRAPS` | `add-snmp-trap-engine-and-mib-library` | `traps.snmp.v1.<partition>.b<block>`; the partition is taken from the subject, which NATS permissions enforce, never from a header or the record | zstd-compressed OTLP log batches with the `otlp-normalized-v1` schema header, already translated by trapd: no Zen, no JSON | refuses new messages when full; no age limit; no delivery limit | consumed as an ordered stream by block lease (design D4), keeping order per source address; rows to `logs`; `attributes.device_uid` resolved from source address and partition through the device attribution snapshot (design D8). Row ids derived from the message's `Nats-Msg-Id` header and the record's position in the batch, never from arrival, so the writer reads `Nats-Msg-Id` and a late or repeated batch is stored once. Peak to design for: 5,000,000 traps per minute | none |
+| `SNMP_TRAPS` | `add-snmp-trap-engine-and-mib-library` | `traps.snmp.v1.<partition>.b<block>`, where `<partition>` is one safe subject token encoding the partition name reversibly and `<block>` is hashed from the source address with the `scale-alert-evaluation-pipeline` layout; NATS permissions restrict each trap receiver and edge leaf to its own partition and deny `traps.snmp.v1.>` to wildcard identities. The writer takes the partition from the delivered subject, never from a header or the record, and ignores `Sr-Agent-Id` and `Sr-Partition` on this subject (no agent is claimed; the record may name the collector only as descriptive text) | zstd-compressed OTLP log batches (closed at 256 records, 256 KiB or 100 ms; writer limits the decompressed size) with the `otlp-normalized-v1` schema header, already translated by `trapd`: no Zen, no JSON; batches without a known schema header are refused and counted | Core creates and reconciles `SNMP_TRAPS` and its per-block consumers; the writer only binds. Finite size in every JetStream profile (`compact` included); refuses new messages when full (`DiscardNew`); no age limit; frees space when stored; consumers have no delivery limit and back off | consumed per block by block lease (design D4), with per-block consumer filters across partitions, keeping order per source address; bulk loads combining many batches into `logs` (either store: StarRocks or CNPG) bounded by rows, bytes and age (up to 45,000 rows, 96 MiB or 2 s on StarRocks) with its own share of concurrent loads and waiting memory, acknowledging only after rows are stored; row ids derived from the message's `Nats-Msg-Id` header and the record's position in the batch, never from arrival, so the writer reads `Nats-Msg-Id` and a late or repeated batch is stored once under its own timestamps; `attributes.device_uid` resolved from source address and subject partition against confirmed device addresses only through core's device attribution snapshot (design D8; omitted without a unique match; failed lookup never fails the batch); promoted events carry `device_uid` and route through the rule index; design peak: 5,000,000 traps/min (about 83,334/s) for 30 min (150 million traps) stored within 4 h of peak end, and 250,000/s 60 s burst queued by `trapd` | none for raw trap rows (promotion rules follow the `logs.>` promotion-alert state input, design D6) |
 
-That change drops its own Elixir trap batcher, so bulk loading is built once,
-in the writer. "Partition" here is the network partition for overlapping
-address space, not a tenant.
+`add-snmp-trap-engine-and-mib-library` is on `staging` and builds
+no Elixir trap batcher: until this writer ships, EventWriter stores
+`SNMP_TRAPS` through its existing `Logs` path, and bulk loading with its own
+load share is built once, in this writer. "Partition" here is the network
+partition for overlapping address space, not a tenant.
 
 ## Edge-record contracts
 
