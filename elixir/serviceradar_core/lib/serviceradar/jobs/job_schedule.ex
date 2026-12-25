@@ -28,6 +28,7 @@ defmodule ServiceRadar.Jobs.JobSchedule do
     authorizers: [Ash.Policy.Authorizer],
     extensions: [AshOban]
 
+  alias ServiceRadar.Inventory.Identity.DuplicateSweep
   alias ServiceRadar.Policies.Checks.ActorIsNil
 
   @identity_reconciliation_job_key "device_identity_reconciliation"
@@ -60,6 +61,8 @@ defmodule ServiceRadar.Jobs.JobSchedule do
         # Every AshOban trigger and scheduled action sets it for the same reason.
         scheduler_priority 0
         worker_priority 0
+        # Avoid immediate retry storms on a 5-minute schedule; the next cron tick retries.
+        max_attempts 1
         extra_args &ServiceRadar.Oban.AshObanQueueResolver.job_meta/1
         read_action :identity_reconciliation
         scheduler_cron @identity_reconciliation_cron
@@ -137,6 +140,9 @@ defmodule ServiceRadar.Jobs.JobSchedule do
     update :run_identity_reconciliation do
       description "Run scheduled device identity reconciliation (AshOban)"
       require_atomic? false
+      # Keep failed ReconciliationRun writes outside an Ash transaction so adding a changeset
+      # error does not roll them back.
+      transaction? false
 
       change fn changeset, _context ->
         require Logger
@@ -164,12 +170,28 @@ defmodule ServiceRadar.Jobs.JobSchedule do
         case ServiceRadar.Inventory.IdentityReconciler.reconcile_duplicates(reconcile_opts) do
           {:ok, stats} ->
             Logger.info("Identity reconciliation completed: #{inspect(stats)}")
+            Ash.Changeset.change_attribute(changeset, :last_enqueued_at, DateTime.utc_now())
 
           {:error, reason} ->
-            Logger.warning("Identity reconciliation failed: #{inspect(reason)}")
-        end
+            details = DuplicateSweep.classify_error(reason)
+            summary = DuplicateSweep.format_error_summary(reason)
 
-        Ash.Changeset.change_attribute(changeset, :last_enqueued_at, DateTime.utc_now())
+            Logger.warning(
+              "Identity reconciliation failed: #{summary}",
+              job_key: schedule.job_key,
+              job_schedule_id: schedule.id,
+              stage: details.stage,
+              scan: details.scan,
+              sqlstate: details.sqlstate,
+              error_class: details.error_class,
+              duration_ms: details.duration_ms
+            )
+
+            Ash.Changeset.add_error(
+              changeset,
+              message: "identity reconciliation failed: #{summary}"
+            )
+        end
       end
     end
   end
