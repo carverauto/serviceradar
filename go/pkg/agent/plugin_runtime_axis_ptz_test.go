@@ -173,7 +173,8 @@ func TestAxisCameraWasmPTZRunsOutsideTheSharedPluginLimit(t *testing.T) {
 
 // Prepared cameras open through the real cameraPTZManager and compiled AXIS
 // 0.7.0 Wasm plugin with zero camera requests, reuse the Digest challenge on
-// the first move, and refuse to log in to another camera that takes the address.
+// the first command and stop, and refuse to log in to another camera that
+// takes the address.
 func TestAxisCameraWasmPTZPrepareAndRealmGuard(t *testing.T) {
 	const (
 		user         = "invented-user"
