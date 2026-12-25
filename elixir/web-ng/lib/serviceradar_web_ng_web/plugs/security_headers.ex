@@ -104,7 +104,9 @@ defmodule ServiceRadarWebNGWeb.Plugs.SecurityHeaders do
     report_uri = Keyword.get(opts, :csp_report_uri)
 
     map_tile_origins =
-      if Keyword.get(opts, :map_tile_origins, false), do: MapTileOriginCache.origins(), else: []
+      if Keyword.get(opts, :map_tile_origins, false) and match?(%{user: %{}}, conn.assigns[:current_scope]),
+        do: MapTileOriginCache.origins(),
+        else: []
 
     case get_resp_header(conn, "content-security-policy") do
       [csp | _] ->

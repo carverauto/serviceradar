@@ -46,5 +46,16 @@ defmodule ServiceRadarWebNG.Dashboards.MapTileSourceTest do
 
     wildcard = %MapboxSettings{tile_url_light: "https://{s}.example.com/{z}/{x}/{y}.png"}
     assert MapTileSource.origins(wildcard) == []
+
+    for url <- ["https://{z}.example.com/{x}/{y}.png", "https://tiles.example.com:844{z}/{x}/{y}.png"] do
+      assert MapTileSource.origins(%MapboxSettings{tile_url_light: url}) == []
+    end
+
+    invalid_light = %MapboxSettings{
+      tile_url_light: "http://tiles.example.com/{z}/{x}/{y}.png",
+      tile_url_dark: "https://dark.example.com/{z}/{x}/{y}.png"
+    }
+
+    assert MapTileSource.origins(invalid_light) == []
   end
 end

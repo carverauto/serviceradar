@@ -13,7 +13,6 @@ import {MAPBOX_WHEEL_SURFACE, installWheelZoomGate} from "../utils/wheel_zoom_ga
 const DEFAULT_LIGHT_STYLE = "mapbox://styles/mapbox/light-v11"
 const DEFAULT_DARK_STYLE = "mapbox://styles/mapbox/dark-v11"
 const FALLBACK_STYLE_ID = "serviceradar-dashboard-fallback"
-const FALLBACK_TILE_SUBDOMAINS = ["a", "b", "c"]
 const WORLD_COUNTRIES = feature(countries110m, countries110m.objects.countries)
 // Matches MapPalette in mobile/android/core/src/map/MapPalette.kt.
 const FALLBACK_MAP_PALETTE = {
@@ -64,8 +63,13 @@ async function loadMapDependencies() {
 function isValidHttpsTileUrl(url) {
   if (typeof url !== "string" || !url.startsWith("https://")) return false
   try {
-    const parsed = new URL(url.replace(/\{[zxys]\}/g, "0"))
-    return parsed.protocol === "https:" && !parsed.username && !parsed.password
+    const parsed = new URL(url.replaceAll("{", "%7B").replaceAll("}", "%7D"))
+    return (
+      parsed.protocol === "https:" &&
+      !parsed.username &&
+      !parsed.password &&
+      /^(?:[A-Za-z0-9.-]+|\[[A-Fa-f0-9:.]+\])$/.test(parsed.hostname)
+    )
   } catch (_error) {
     return false
   }
@@ -77,12 +81,9 @@ function resolveFallbackTileSource(mapbox, dark) {
 
   const darkUrl = String(mapbox?.tile_url_dark || "").trim()
   const url = dark && isValidHttpsTileUrl(darkUrl) ? darkUrl : lightUrl
-  const tiles = url.includes("{s}")
-    ? FALLBACK_TILE_SUBDOMAINS.map((subdomain) => url.replaceAll("{s}", subdomain))
-    : [url]
   const attribution = String(mapbox?.tile_attribution || "").trim()
 
-  return {url, tiles, attribution}
+  return {url, tiles: [url], attribution}
 }
 
 function fallbackStyleId(dark, mapbox) {
@@ -2465,9 +2466,7 @@ const DashboardWasmHost = {
     const maxTileY = clamp(Math.floor((topLeft.y + height) / 256), 0, tileCount - 1)
     const tileUrl = (x, y) => {
       const wrappedX = ((x % tileCount) + tileCount) % tileCount
-      const subdomain = FALLBACK_TILE_SUBDOMAINS[Math.abs(x + y) % FALLBACK_TILE_SUBDOMAINS.length]
       return tileSource.url
-        .replaceAll("{s}", subdomain)
         .replaceAll("{z}", String(z))
         .replaceAll("{x}", String(wrappedX))
         .replaceAll("{y}", String(y))

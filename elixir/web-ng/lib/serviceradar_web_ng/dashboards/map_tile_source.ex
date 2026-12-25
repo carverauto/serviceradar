@@ -34,15 +34,16 @@ defmodule ServiceRadarWebNG.Dashboards.MapTileSource do
   Returns `[]` when no light tile URL is configured or when a URL is invalid.
   """
   @spec origins(MapboxSettings.t() | nil) :: [String.t()]
-  def origins(%MapboxSettings{tile_url_light: light, tile_url_dark: dark}) when is_binary(light) do
-    if String.trim(light) == "" do
-      []
-    else
-      [light, dark]
-      |> Enum.map(&origin/1)
-      |> Enum.reject(&is_nil/1)
-      |> Enum.uniq()
-      |> Enum.sort()
+  def origins(%MapboxSettings{tile_url_light: light, tile_url_dark: dark}) do
+    case origin(light) do
+      nil ->
+        []
+
+      light_origin ->
+        [light_origin, origin(dark)]
+        |> Enum.reject(&is_nil/1)
+        |> Enum.uniq()
+        |> Enum.sort()
     end
   end
 
@@ -51,7 +52,7 @@ defmodule ServiceRadarWebNG.Dashboards.MapTileSource do
   defp origin(url) when is_binary(url) do
     url = String.trim(url)
 
-    case url |> String.replace(["{z}", "{x}", "{y}"], "0") |> URI.new() do
+    case url |> String.replace("{", "%7B") |> String.replace("}", "%7D") |> URI.new() do
       {:ok, %URI{scheme: "https", userinfo: nil, host: host, port: port}}
       when is_binary(host) and port in 1..65_535 ->
         if host != "" and host =~ ~r/\A[A-Za-z0-9._:-]+\z/ do

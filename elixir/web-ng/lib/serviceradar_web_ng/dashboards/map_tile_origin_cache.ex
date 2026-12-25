@@ -50,16 +50,6 @@ defmodule ServiceRadarWebNG.Dashboards.MapTileOriginCache do
     :ok
   end
 
-  @doc "Drops the cached entry so the next request re-reads the database."
-  @spec invalidate() :: :ok
-  def invalidate do
-    if :ets.whereis(@table) != :undefined do
-      :ets.delete(@table, @key)
-    end
-
-    :ok
-  end
-
   @impl true
   def init(_opts) do
     :ets.new(@table, [:named_table, :public, :set, read_concurrency: true])

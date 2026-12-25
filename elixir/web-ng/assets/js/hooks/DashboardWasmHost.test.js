@@ -1827,7 +1827,6 @@ describe("DashboardWasmHost map fallback style and SVG outlines", () => {
   const SAMPLE_MAPBOX_TOKEN = "pk.test_payload.test_sig"
   const SAMPLE_LIGHT_TILES = "https://tiles.example.com/light/{z}/{x}/{y}.png"
   const SAMPLE_DARK_TILES = "https://tiles.example.com/dark/{z}/{x}/{y}.png"
-  const SAMPLE_SUBDOMAIN_TILES = "https://{s}.tiles.example.com/{z}/{x}/{y}.png"
 
   function mapHookContext(mapbox = {}, {dark = false} = {}) {
     return hookContext({
@@ -1922,15 +1921,13 @@ describe("DashboardWasmHost map fallback style and SVG outlines", () => {
     )
     expect(lightOnlyDarkHook.currentStyle().sources.customTiles.tiles).toEqual([SAMPLE_LIGHT_TILES])
 
-    const subdomainHook = mapHookContext(
-      {tile_url_light: SAMPLE_SUBDOMAIN_TILES, tile_attribution: "Example Subdomains"},
-      {dark: false},
-    )
-    expect(subdomainHook.currentStyle().sources.customTiles.tiles).toEqual([
-      "https://a.tiles.example.com/{z}/{x}/{y}.png",
-      "https://b.tiles.example.com/{z}/{x}/{y}.png",
-      "https://c.tiles.example.com/{z}/{x}/{y}.png",
-    ])
+    for (const url of [
+      "https://{z}.tiles.example.com/{x}/{y}.png",
+      "https://tiles.example.com:844{z}/{x}/{y}.png",
+    ]) {
+      const placeholderHostHook = mapHookContext({tile_url_light: url}, {dark: false})
+      expect(placeholderHostHook.currentStyle().sources.customTiles).toBeUndefined()
+    }
 
     // Insecure http:// tile URLs are ignored in favor of bundled country outlines.
     const insecureHook = mapHookContext(
