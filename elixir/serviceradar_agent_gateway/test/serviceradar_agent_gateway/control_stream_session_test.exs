@@ -67,7 +67,7 @@ defmodule ServiceRadarAgentGateway.ControlStreamSessionTest do
         ]
     end)
 
-    connected_at = registry_metadata("partition-a", agent_id, pid).connected_at
+    %DateTime{} = connected_at = registry_metadata("partition-a", agent_id, pid).connected_at
     next_fingerprint = String.duplicate("b", 64)
 
     ControlStreamSession.handle_message(

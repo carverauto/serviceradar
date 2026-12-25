@@ -1820,6 +1820,7 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
     sessions_by_agent =
       list_online_sessions()
       |> Enum.filter(&endpoint_inventory_cohort_session?(&1, partition))
+      |> Enum.uniq_by(& &1.agent_id)
       |> Map.new(fn session -> {session.agent_id, session} end)
 
     targets =
