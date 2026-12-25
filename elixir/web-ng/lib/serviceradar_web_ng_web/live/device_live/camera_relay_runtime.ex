@@ -130,6 +130,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.CameraRelayRuntime do
 
   def format_error(:invalid_uuid, _format_fallback), do: "Invalid camera relay request"
   def format_error(:camera_retired, _format_fallback), do: CameraLifecycleView.relay_refused_message()
+  def format_error({:camera_unavailable, status}, _format_fallback), do: CameraLifecycleView.unavailable_message(status)
   def format_error(reason, _format_fallback) when is_binary(reason), do: RelaySourceFailure.describe(reason) || reason
   def format_error(reason, format_fallback) when is_function(format_fallback, 1), do: format_fallback.(reason)
 

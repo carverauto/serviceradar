@@ -59,6 +59,9 @@ pub(super) fn build_grouped_stats_filter_clause(
             }
         }
         "is_available" => build_bool_clause("is_available", filter, &mut binds)?,
+        "is_managed" => build_bool_clause("is_managed", filter, &mut binds)?,
+        "is_compliant" => build_bool_clause("is_compliant", filter, &mut binds)?,
+        "is_trusted" => build_bool_clause("is_trusted", filter, &mut binds)?,
         "first_seen" | "first_seen_time" => build_first_seen_clause(filter, &mut binds)?,
         "is_active" => build_active_clause(filter, &mut binds)?,
         "include_inactive" => {

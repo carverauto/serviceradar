@@ -662,6 +662,9 @@ for issuance policy and alert handling.
 | `availability_policy` | | Negative-control agents: `violation` (an agent expected to be blocked reaches the device), `verified` (a block is verified), `inconclusive` (an expected block has no fresh result) |
 | `available_from_agent` / `unavailable_from_agent` | | The named agent's latest per-agent result is reachable / unreachable |
 | `is_active` | `active` | Lifecycle state (`true`/`false`) |
+| `is_managed` | | Managed-estate status (`true`/`false`). Equality only (`is_managed:true` / `!is_managed:true`); negation also matches `NULL`. |
+| `is_compliant` | | Compliance status (`true`/`false`). Equality only (`is_compliant:true` / `!is_compliant:true`); negation also matches `NULL`. |
+| `is_trusted` | | Network trust status (`true`/`false`). Equality only (`is_trusted:true` / `!is_trusted:true`); negation also matches `NULL`. |
 | `discovery_sources` | | Sources that discovered the device (array; list form) |
 | `first_seen` | `first_seen_time` | When the device was first added. Accepts the same window tokens as `time:` (`last_7d`, `last_30d`, `today`, `[start,end]`). This does **not** change `time:`, which still filters `last_seen_time`. |
 | `tags` | | Device tags (JSONB map). Bare `tags:<key>` tests whether the key exists; list form `tags:(a,b)` matches any of them. Sub-key form: `tags.<key>:<value>` |

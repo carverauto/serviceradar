@@ -22,7 +22,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"runtime"
 	"strings"
 	"sync"
@@ -44,12 +43,14 @@ const (
 	defaultUnresponsiveRestartThreshold = 12
 	defaultConfigureTimeout             = 10 * time.Second
 	defaultCommandTimeout               = 300 * time.Second
-	defaultHealthTimeout                = 5 * time.Second
-	defaultRestartBackoffInitial        = time.Second
-	defaultRestartBackoffMax            = time.Minute
-	defaultRestartLimitPerMinute        = 5
-	defaultCircuitBreakerCooldown       = time.Minute
-	restartLimitWindow                  = time.Minute
+	// defaultStopTimeout fits into the 10 seconds the agent itself has to stop.
+	defaultStopTimeout            = 8 * time.Second
+	defaultHealthTimeout          = 5 * time.Second
+	defaultRestartBackoffInitial  = time.Second
+	defaultRestartBackoffMax      = time.Minute
+	defaultRestartLimitPerMinute  = 5
+	defaultCircuitBreakerCooldown = time.Minute
+	restartLimitWindow            = time.Minute
 )
 
 // Config controls add-on manager paths and supervision timing.
@@ -65,14 +66,17 @@ type Config struct {
 	// supervision run so the add-on is killed and restarted.
 	UnresponsiveRestartThreshold int
 	ConfigureTimeout             time.Duration
-	RestartBackoffInitial        time.Duration
-	RestartBackoffMax            time.Duration
-	RestartLimitPerMinute        int
-	CircuitBreakerCooldown       time.Duration
-	ArtifactMaxBytes             int64
-	CredentialResolver           coreaddon.CredentialResolver
-	TelemetryHandler             func(addonID string, batch *coreaddon.TelemetryBatch)
-	ArtifactHandler              ArtifactHandler
+	// StopTimeout is how long an add-on that was asked to stop may take to
+	// finish its work before it is killed.
+	StopTimeout            time.Duration
+	RestartBackoffInitial  time.Duration
+	RestartBackoffMax      time.Duration
+	RestartLimitPerMinute  int
+	CircuitBreakerCooldown time.Duration
+	ArtifactMaxBytes       int64
+	CredentialResolver     coreaddon.CredentialResolver
+	TelemetryHandler       func(addonID string, batch *coreaddon.TelemetryBatch)
+	ArtifactHandler        ArtifactHandler
 	// OtlpRelayRunner, when set, is invoked on its own goroutine for every
 	// running add-on that advertises CapabilityOtlpRelayV1 and supports the
 	// client-side relay stream. It owns the acked OTLP relay pump for one
@@ -120,6 +124,9 @@ func applyDefaults(cfg Config) Config {
 	if cfg.ConfigureTimeout <= 0 {
 		cfg.ConfigureTimeout = defaultConfigureTimeout
 	}
+	if cfg.StopTimeout <= 0 {
+		cfg.StopTimeout = defaultStopTimeout
+	}
 	if cfg.RestartBackoffInitial <= 0 {
 		cfg.RestartBackoffInitial = defaultRestartBackoffInitial
 	}
@@ -147,6 +154,9 @@ type Manager struct {
 
 	mu      sync.Mutex
 	runners map[string]*runner
+	// retired holds, per add-on ID, the last runner taken out of runners until
+	// its process has ended: a successor must wait for it, and so must Stop.
+	retired map[string]*runner
 	closed  bool
 	// localOtlpEndpoint is the self-telemetry OTLP endpoint injected into
 	// spawned add-on environments, derived from the otel-collector add-on's
@@ -164,6 +174,7 @@ func NewManager(cfg Config) *Manager {
 	return &Manager{
 		cfg:       applyDefaults(cfg),
 		runners:   make(map[string]*runner),
+		retired:   make(map[string]*runner),
 		digestHub: newMediaDigestHub(),
 	}
 }
@@ -196,12 +207,13 @@ func (m *Manager) Apply(_ context.Context, specs []Spec) error {
 
 	// Cancel runners being torn down while holding the lock, so none keeps
 	// working once its replacement is visible, and wait for them to exit
-	// AFTER releasing it: shutdown blocks on the go-plugin client Kill
-	// (seconds), and Status()/Stop() take the same mutex.
+	// AFTER releasing it: an add-on may take up to StopTimeout to finish its
+	// work, and Status()/Stop() take the same mutex.
 	var toStop []*runner
 	retire := func(id string, r *runner) {
 		r.cancelRun()
 		delete(m.runners, id)
+		m.retired[id] = r
 		toStop = append(toStop, r)
 	}
 
@@ -246,6 +258,11 @@ func (m *Manager) Apply(_ context.Context, specs []Spec) error {
 
 	for _, r := range toStop {
 		<-r.done
+		m.mu.Lock()
+		if m.retired[r.id] == r {
+			delete(m.retired, r.id)
+		}
+		m.mu.Unlock()
 	}
 
 	return nil
@@ -266,9 +283,14 @@ func (m *Manager) SetCredentialResolver(resolver coreaddon.CredentialResolver) {
 	}
 }
 
-// startRunnerLocked creates and starts a supervisor for spec. The caller holds m.mu.
+// startRunnerLocked creates and starts a supervisor for spec, which waits for
+// the process of the retired runner of the same add-on, if any. The caller
+// holds m.mu.
 func (m *Manager) startRunnerLocked(spec Spec) {
 	r := newRunner(spec, m.cfg)
+	if replaced, ok := m.retired[spec.ID]; ok {
+		r.replacedDone = replaced.done
+	}
 	r.localOtlpEndpoint = m.currentLocalOtlpEndpoint
 	r.digestHub = m.digestHub
 	m.runners[spec.ID] = r
@@ -345,15 +367,19 @@ func (m *Manager) Stop(ctx context.Context) error {
 		return nil
 	}
 	m.closed = true
-	runners := make([]*runner, 0, len(m.runners))
+	runners := make([]*runner, 0, len(m.runners)+len(m.retired))
 	for _, r := range m.runners {
 		runners = append(runners, r)
 	}
+	for _, r := range m.retired {
+		runners = append(runners, r)
+	}
 	m.runners = make(map[string]*runner)
+	m.retired = make(map[string]*runner)
 	m.mu.Unlock()
 
 	for _, r := range runners {
-		r.cancel()
+		r.cancelRun()
 	}
 	for _, r := range runners {
 		select {
@@ -373,6 +399,9 @@ type runner struct {
 
 	cancel context.CancelFunc
 	done   chan struct{}
+	// replacedDone, when non-nil, is closed once the runner this one replaces
+	// has ended. Both processes would use the same state directory.
+	replacedDone <-chan struct{}
 
 	// localOtlpEndpoint, when non-nil, supplies the current self-telemetry
 	// OTLP endpoint at spawn time (nil in tests that build runners directly).
@@ -493,7 +522,7 @@ func equalStrings(a, b []string) bool {
 	return true
 }
 
-// shutdown cancels the runner and waits for its supervisor loop to exit.
+// cancelRun cancels the runner's supervisor context without waiting for it to exit.
 func (r *runner) cancelRun() {
 	if r.cancel != nil {
 		r.cancel()
@@ -509,6 +538,12 @@ func (r *runner) currentSpec() Spec {
 func (r *runner) run(ctx context.Context) {
 	defer close(r.done)
 	defer r.discardMediaDigestFeed()
+
+	// Not cut short by ctx: whoever waits for this runner must find the replaced
+	// process gone too, and StopTimeout bounds the wait.
+	if r.replacedDone != nil {
+		<-r.replacedDone
+	}
 
 	backoff := r.cfg.RestartBackoffInitial
 	for {
@@ -559,7 +594,8 @@ func (r *runner) runOnce(ctx context.Context) error {
 	spec := r.currentSpec()
 	r.setState(StateStarting, "")
 
-	cmd := exec.CommandContext(ctx, spec.BinaryPath, spec.Args...) //nolint:gosec // path comes from a verified, signed add-on artifact
+	process := newAddonProcess(ctx, spec, r.cfg.StopTimeout)
+	cmd := process.cmd
 
 	// Self-telemetry env convention (10.5): point the add-on at the local
 	// otel-collector when one is configured. addonProcessEnv handles the
@@ -600,7 +636,7 @@ func (r *runner) runOnce(ctx context.Context) error {
 		defer cleanup()
 	}
 
-	client := goplugin.NewClient(&goplugin.ClientConfig{
+	process.client = goplugin.NewClient(&goplugin.ClientConfig{
 		HandshakeConfig:  coreaddon.Handshake,
 		Plugins:          coreaddon.ClientPluginSet(),
 		Cmd:              cmd,
@@ -609,9 +645,10 @@ func (r *runner) runOnce(ctx context.Context) error {
 		Logger:           r.hclogger,
 		UnixSocketConfig: &goplugin.UnixSocketConfig{TempDir: r.cfg.RuntimeDir},
 	})
-	defer client.Kill()
+	client := process.client
+	defer process.stop()
 
-	rpcClient, err := client.Client()
+	rpcClient, err := process.connect(ctx)
 	if err != nil {
 		r.setExited(errString(err))
 		return fmt.Errorf("start addon %s: %w", r.id, err)
@@ -1002,8 +1039,8 @@ func (r *runner) supervise(ctx context.Context, client *goplugin.Client, ac core
 				// a SIGTERM that shut its gRPC server down, a deadlock, a wedged runtime.
 				// Waiting for Exited() left such an add-on unhealthy forever, and a
 				// version change could not replace it either. Ending the run hands it to
-				// runOnce's deferred client.Kill (graceful, then SIGKILL) and the normal
-				// restart path with its backoff and circuit breaker.
+				// addonProcess.stop (graceful, then SIGKILL) and the normal restart
+				// path with its backoff and circuit breaker.
 				if failures >= unresponsiveRestartThreshold(r.cfg) {
 					return fmt.Errorf("%w: %s: %d consecutive health probes failed: %w",
 						ErrAddonUnresponsive, r.id, failures, err)

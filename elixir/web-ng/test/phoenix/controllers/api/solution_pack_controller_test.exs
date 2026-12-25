@@ -6,6 +6,7 @@ defmodule ServiceRadarWebNGWeb.Api.SolutionPackControllerTest do
 
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNGWeb.Api.SolutionPackController, as: Controller
+  alias ServiceRadarWebNGWeb.Auth.ConfigCache
   alias ServiceRadarWebNGWeb.Router
 
   @moduletag :db_free
@@ -172,6 +173,43 @@ defmodule ServiceRadarWebNGWeb.Api.SolutionPackControllerTest do
                  "/api/v2/catalog/repositories/#{@repo_id}/gitops/pull",
                  "localhost"
                )
+    end
+
+    test "export routes accept application/octet-stream without returning 406" do
+      {:ok, _apps} = Application.ensure_all_started(:phoenix_pubsub)
+      previous_loader = Application.get_env(:serviceradar_web_ng, :auth_settings_loader)
+      Application.put_env(:serviceradar_web_ng, :auth_settings_loader, fn -> {:error, :not_configured} end)
+
+      on_exit(fn ->
+        if previous_loader do
+          Application.put_env(:serviceradar_web_ng, :auth_settings_loader, previous_loader)
+        else
+          Application.delete_env(:serviceradar_web_ng, :auth_settings_loader)
+        end
+      end)
+
+      case Process.whereis(ServiceRadar.PubSub) do
+        nil -> start_supervised!({Phoenix.PubSub, name: ServiceRadar.PubSub})
+        _pid -> :ok
+      end
+
+      case Process.whereis(ConfigCache) do
+        nil -> start_supervised!(ConfigCache)
+        _pid -> :ok
+      end
+
+      for {method, path} <- [
+            {:get, "/api/v2/catalog/packs/storage-and-nvr-health/export?format=srpack"},
+            {:post, "/api/v2/catalog/packs/export"}
+          ] do
+        conn =
+          build_conn()
+          |> Plug.Conn.put_req_header("accept", "application/octet-stream")
+          |> Plug.Conn.put_req_header("authorization", "Bearer synthetic-invalid-token")
+          |> Phoenix.ConnTest.dispatch(ServiceRadarWebNGWeb.Endpoint, method, path)
+
+        assert conn.status == 401, "expected 401 (auth gate, not 406) for #{method} #{path}, got #{conn.status}"
+      end
     end
   end
 

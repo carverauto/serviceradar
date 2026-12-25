@@ -40,7 +40,7 @@ py_binary(
     ]
 ]
 
-# Needs Xcode, so it is manual and built by the macOS workflow.
+# Needs Xcode, so it is manual.
 swift_library(
     name = "tokens_swift",
     srcs = ["DesignTokens.swift"],

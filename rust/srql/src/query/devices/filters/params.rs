@@ -101,7 +101,7 @@ pub(in crate::query::devices) fn collect_filter_params(
             let _ = merged_availability::summary_predicate(filter)?;
             Ok(())
         }
-        "is_available" => {
+        "is_available" | "is_managed" | "is_compliant" | "is_trusted" => {
             params.push(BindParam::Bool(parse_bool(filter.value.as_scalar()?)?));
             Ok(())
         }

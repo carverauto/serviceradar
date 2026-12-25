@@ -536,6 +536,32 @@ defmodule ServiceRadarWebNGWeb.SRQL.PageTest do
     assert params["q"] == filtered
   end
 
+  test "selecting is_managed in the devices query builder updates draft and runs the filter" do
+    socket =
+      %Socket{}
+      |> Page.init("devices", default_limit: 20)
+      |> Page.handle_event("srql_builder_toggle", %{}, [])
+      |> Page.handle_event(
+        "srql_builder_change",
+        %{
+          "builder" => %{
+            "filters" => %{"0" => %{"field" => "is_managed", "op" => "contains", "value" => ""}}
+          }
+        },
+        []
+      )
+
+    assert [%{"field" => "is_managed", "op" => "equals", "value" => "true"}] =
+             socket.assigns.srql.builder["filters"]
+
+    assert socket.assigns.srql.draft =~ "is_managed:true"
+
+    ran = Page.handle_event(socket, "srql_builder_run", %{}, fallback_path: "/devices")
+    {path, params} = redirected_query(ran)
+    assert path == "/devices"
+    assert params["q"] =~ "is_managed:true"
+  end
+
   defp redirected_query(%Socket{redirected: {:live, :patch, %{to: to}}}) do
     uri = URI.parse(to)
     {uri.path, URI.decode_query(uri.query || "")}

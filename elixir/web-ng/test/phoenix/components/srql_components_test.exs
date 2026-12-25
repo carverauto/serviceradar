@@ -749,6 +749,152 @@ defmodule ServiceRadarWebNGWeb.Components.SRQLComponentsTest do
     refute html =~ "-1.0e-5"
   end
 
+  test "device boolean filters render boolean controls in the query builder and translate through the SRQL NIF" do
+    for field <- ~w(is_managed is_compliant is_trusted) do
+      # Switching an empty default contains row immediately normalizes op/value and updates the draft.
+      switched =
+        %Socket{}
+        |> Page.init("devices", default_limit: 20)
+        |> Page.handle_event("srql_builder_toggle", %{}, [])
+        |> Page.handle_event(
+          "srql_builder_change",
+          %{
+            "builder" => %{
+              "filters" => %{"0" => %{"field" => field, "op" => "contains", "value" => ""}}
+            }
+          },
+          []
+        )
+
+      fragment =
+        (&SRQLComponents.srql_query_builder/1)
+        |> render_component(builder: switched.assigns.srql.builder, supported: true, sync: true)
+        |> LazyHTML.from_fragment()
+
+      op_options =
+        fragment
+        |> LazyHTML.query("select[name='builder[filters][0][op]'] option")
+        |> LazyHTML.attribute("value")
+
+      selected_op =
+        fragment
+        |> LazyHTML.query("select[name='builder[filters][0][op]'] option[selected]")
+        |> LazyHTML.attribute("value")
+
+      value_options =
+        fragment
+        |> LazyHTML.query("select[name='builder[filters][0][value]'] option")
+        |> LazyHTML.attribute("value")
+
+      selected_value =
+        fragment
+        |> LazyHTML.query("select[name='builder[filters][0][value]'] option[selected]")
+        |> LazyHTML.attribute("value")
+
+      assert op_options == ["equals", "not_equals"]
+      assert selected_op == ["equals"]
+      assert value_options == ["true", "false"]
+      assert selected_value == ["true"]
+      assert Enum.empty?(LazyHTML.query(fragment, "input[name='builder[filters][0][value]']"))
+
+      ran = Page.handle_event(switched, "srql_builder_run", %{}, fallback_path: "/devices")
+      assert {:live, :patch, %{to: to}} = ran.redirected
+      query = to |> URI.parse() |> Map.get(:query, "") |> URI.decode_query() |> Map.fetch!("q")
+      assert query =~ "#{field}:true"
+      assert Page.sanitize_query(query) == query
+
+      assert {:ok, json} = Native.translate(query, nil, nil, nil, "legacy")
+      translated = Jason.decode!(json)
+      assert String.downcase(translated["sql"]) =~ ~s("ocsf_devices"."#{field}" = $1)
+      assert [%{"t" => "bool", "v" => true} | _] = translated["params"]
+
+      # Switching a populated not_contains row replaces the non-boolean text with "true" and emits NULL-safe negation.
+      negated =
+        %Socket{}
+        |> Page.init("devices", default_limit: 20)
+        |> Page.handle_event("srql_builder_toggle", %{}, [])
+        |> Page.handle_event(
+          "srql_builder_change",
+          %{
+            "builder" => %{
+              "filters" => %{"0" => %{"field" => "hostname", "op" => "not_contains", "value" => "edge-01"}}
+            }
+          },
+          []
+        )
+        |> Page.handle_event(
+          "srql_builder_change",
+          %{
+            "builder" => %{
+              "filters" => %{"0" => %{"field" => field, "op" => "not_contains", "value" => "edge-01"}}
+            }
+          },
+          []
+        )
+
+      neg_ran = Page.handle_event(negated, "srql_builder_run", %{}, fallback_path: "/devices")
+      assert {:live, :patch, %{to: neg_to}} = neg_ran.redirected
+      neg_query = neg_to |> URI.parse() |> Map.get(:query, "") |> URI.decode_query() |> Map.fetch!("q")
+      assert neg_query =~ "!#{field}:true"
+
+      assert {:ok, neg_json} = Native.translate(neg_query, nil, nil, nil, "legacy")
+      neg_translated = Jason.decode!(neg_json)
+
+      assert String.downcase(neg_translated["sql"]) =~
+               ~s|("ocsf_devices"."#{field}" is null) or ("ocsf_devices"."#{field}" != $1)|
+
+      assert [%{"t" => "bool", "v" => true} | _] = neg_translated["params"]
+
+      # Switching between two boolean fields preserves an explicit "false" value, and invalid ops normalize.
+      toggled_false =
+        Page.handle_event(
+          switched,
+          "srql_builder_change",
+          %{
+            "builder" => %{
+              "filters" => %{"0" => %{"field" => field, "op" => "gt", "value" => "false"}}
+            }
+          },
+          []
+        )
+
+      assert [%{"field" => ^field, "op" => "equals", "value" => "false"}] =
+               toggled_false.assigns.srql.builder["filters"]
+
+      other_bool = if field == "is_trusted", do: "is_managed", else: "is_trusted"
+
+      switched_bool =
+        Page.handle_event(
+          toggled_false,
+          "srql_builder_change",
+          %{
+            "builder" => %{
+              "filters" => %{"0" => %{"field" => other_bool, "op" => "equals", "value" => "false"}}
+            }
+          },
+          []
+        )
+
+      assert [%{"field" => ^other_bool, "op" => "equals", "value" => "false"}] =
+               switched_bool.assigns.srql.builder["filters"]
+
+      assert {:ok, false_json} = Native.translate(switched_bool.assigns.srql.draft, nil, nil, nil, "legacy")
+      false_translated = Jason.decode!(false_json)
+      assert String.downcase(false_translated["sql"]) =~ ~s("ocsf_devices"."#{other_bool}" = $1)
+      assert [%{"t" => "bool", "v" => false} | _] = false_translated["params"]
+
+      # Adversarial: malformed operators/values (including the pre-fix `%true%` LIKE form) are rejected by the NIF.
+      for bad_query <- [
+            "in:devices #{field}:%true% limit:20",
+            "in:devices !#{field}:%true% limit:20",
+            "in:devices #{field}:>true limit:20",
+            "in:devices #{field}:maybe limit:20"
+          ] do
+        assert {:error, _} = Native.translate(bad_query, nil, nil, nil, "legacy")
+      end
+    end
+  end
+
   defp badge_variant_class(class_attr) do
     variants = ~w(
       sr-ui-badge-warning

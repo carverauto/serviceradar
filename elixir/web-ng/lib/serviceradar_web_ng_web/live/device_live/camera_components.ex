@@ -381,7 +381,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.CameraComponents do
   def camera_source_availability_reason(_source), do: nil
 
   defp camera_source_openable?(source) do
-    camera_source_availability_status(source) not in ["unavailable", "missing"]
+    camera_source_availability_status(source) not in ["offline", "unavailable", "disabled", "missing"]
   end
 
   defp camera_profile_supports_insecure_tls_override?(profile), do: profile.source_scheme == "rtsps"
@@ -390,6 +390,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.CameraComponents do
     case camera_source_availability_status(source) do
       "available" -> "Available"
       "degraded" -> "Degraded"
+      "offline" -> "Offline"
+      "disabled" -> "Disabled"
       "unavailable" -> "Unavailable"
       "missing" -> "Missing"
       _ -> "Unknown"
@@ -400,6 +402,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.CameraComponents do
     case camera_source_availability_status(source) do
       "available" -> "success"
       "degraded" -> "warning"
+      "offline" -> "error"
+      "disabled" -> "ghost"
       "unavailable" -> "error"
       "missing" -> "warning"
       _ -> "ghost"
