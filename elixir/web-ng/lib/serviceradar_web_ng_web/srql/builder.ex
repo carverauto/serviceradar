@@ -80,8 +80,45 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
     state
     |> Map.merge(stringify_map(params))
     |> reset_resource_sort(state)
+    |> default_boolean_filter_values(state)
     |> normalize_state_meta()
   end
+
+  defp default_boolean_filter_values(next, previous) do
+    entity = Map.get(next, "entity", "devices")
+    bool_fields = boolean_fields(entity)
+
+    if bool_fields == [] do
+      next
+    else
+      prev_filters = previous |> Map.get("filters", []) |> filters_list()
+
+      updated_filters =
+        next
+        |> Map.get("filters", [])
+        |> filters_list()
+        |> Enum.with_index()
+        |> Enum.map(fn {filter, idx} ->
+          normalize_switched_boolean_filter(filter, Enum.at(prev_filters, idx), bool_fields)
+        end)
+
+      Map.put(next, "filters", updated_filters)
+    end
+  end
+
+  defp normalize_switched_boolean_filter(filter, prev_filter, bool_fields) when is_map(filter) do
+    field = filter |> Map.get("field") |> safe_to_string() |> String.trim()
+    prev_field = if is_map(prev_filter), do: prev_filter |> Map.get("field") |> safe_to_string() |> String.trim()
+    value = filter |> Map.get("value") |> safe_to_string() |> String.trim()
+
+    if field in bool_fields and (value == "" or (prev_field != field and value not in ["true", "false"])) do
+      Map.put(filter, "value", "true")
+    else
+      filter
+    end
+  end
+
+  defp normalize_switched_boolean_filter(filter, _prev_filter, _bool_fields), do: filter
 
   defp reset_resource_sort(%{"context" => "resource", "entity" => entity} = next, %{"entity" => previous})
        when entity != previous do
@@ -1168,6 +1205,16 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
 
   defp normalize_filters(entity, %{} = filters_by_index) do
     filters_by_index
+    |> filters_list()
+    |> then(&normalize_filters(entity, &1))
+  end
+
+  defp normalize_filters(entity, _), do: normalize_filters(entity, [])
+
+  defp filters_list(filters) when is_list(filters), do: filters
+
+  defp filters_list(%{} = filters_by_index) do
+    filters_by_index
     |> Enum.sort_by(fn {k, _} ->
       case Integer.parse(to_string(k)) do
         {i, ""} -> i
@@ -1175,10 +1222,9 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
       end
     end)
     |> Enum.map(fn {_k, v} -> v end)
-    |> then(&normalize_filters(entity, &1))
   end
 
-  defp normalize_filters(entity, _), do: normalize_filters(entity, [])
+  defp filters_list(_), do: []
 
   defp build_normalized_filter(entity, field, op, value) do
     field = normalize_filter_field(entity, field)
@@ -1206,10 +1252,19 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
 
   defp normalize_filter_op(entity, field, op) do
     cond do
-      field in Catalog.exact_fields(entity) -> normalize_exact_filter_op(op)
-      op in @allowed_filter_ops -> op
-      true -> Catalog.default_filter_op(entity, field)
+      field in Catalog.exact_fields(entity) or field in boolean_fields(entity) ->
+        normalize_exact_filter_op(op)
+
+      op in @allowed_filter_ops ->
+        op
+
+      true ->
+        Catalog.default_filter_op(entity, field)
     end
+  end
+
+  defp boolean_fields(entity) do
+    entity |> Catalog.entity() |> Map.get(:boolean_fields, [])
   end
 
   defp normalize_exact_filter_op(op) when op in ["not_equals", "not_contains"], do: "not_equals"
