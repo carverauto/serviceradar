@@ -467,6 +467,8 @@ class _ScaleAlertsScreenState extends State<ScaleAlertsScreen> {
                         title: 'No open alerts',
                         message: 'Emergency, critical, warning, and acknowledged alerts appear here.',
                       )
+                    : open.isEmpty && _query.trim().isNotEmpty
+                    ? ScaleNoMatchesView(query: _query)
                     : ListView(
                         padding: EdgeInsets.only(
                           bottom:

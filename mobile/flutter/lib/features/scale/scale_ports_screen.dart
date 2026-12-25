@@ -79,6 +79,13 @@ class _ScalePortsScreenState extends State<ScalePortsScreen> {
     final blocks = detectPortDarkBlocks(widget.ports);
     final blockPortUids = <String>{for (final b in blocks) ...b.interfaceUids};
     final visiblePorts = _filteredPorts;
+    final visibleUids = <String>{
+      for (final p in visiblePorts) p.port.interfaceUid,
+    };
+    final detailBlock = blocks
+        .where((b) => b.interfaceUids.any(visibleUids.contains))
+        .firstOrNull;
+    final noMatches = visiblePorts.isEmpty && _query.trim().isNotEmpty;
 
     final anyMarkedImportant = widget.ports.any((p) => p.isExplicitlyImportant);
     final downPorts = visiblePorts.where((p) => p.isUnexpectedlyDown).toList();
@@ -145,17 +152,22 @@ class _ScalePortsScreenState extends State<ScalePortsScreen> {
             child: ListView(
               padding: const EdgeInsets.only(bottom: ShiftSpacing.large),
               children: <Widget>[
-                ScaleHeadline(
-                  headline: headline,
-                  detail: blocks.isNotEmpty
-                      ? '${formatScaleCount(blocks.first.count)} side by side on ${blocks.first.deviceName}'
-                      : null,
-                  unknownsNotes: unknowns,
-                  accentColor: importantDown.isNotEmpty
-                      ? palette.status.critical.foreground
-                      : null,
-                ),
-                if (!anyMarkedImportant && widget.ports.isNotEmpty)
+                if (noMatches)
+                  ScaleNoMatchesView(query: _query)
+                else
+                  ScaleHeadline(
+                    headline: headline,
+                    detail: detailBlock != null
+                        ? '${formatScaleCount(detailBlock.count)} side by side on ${detailBlock.deviceName}'
+                        : null,
+                    unknownsNotes: unknowns,
+                    accentColor: importantDown.isNotEmpty
+                        ? palette.status.critical.foreground
+                        : null,
+                  ),
+                if (!noMatches &&
+                    !anyMarkedImportant &&
+                    widget.ports.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.symmetric(
                       horizontal: ShiftSpacing.side,

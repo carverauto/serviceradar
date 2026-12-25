@@ -56,8 +56,10 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
   bool _loading = false;
   bool _starred = false;
   String? _error;
-  _DetailMetricTab _metricTab = _DetailMetricTab.traffic;
+  _DetailMetricTab? _metricTab;
   PortTimeRange _timeRange = PortTimeRange.last24h;
+  String? _measuresError;
+  PortTimeRange? _measuresFailedRange;
   int _detailGeneration = 0;
   int _measuresGeneration = 0;
 
@@ -114,10 +116,15 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
       );
       if (!mounted || generation != _detailGeneration) return;
       final current = _detail;
+      final measuresCurrent = measuresGeneration == _measuresGeneration;
       setState(() {
-        _detail = measuresGeneration == _measuresGeneration || current == null
+        _detail = measuresCurrent || current == null
             ? loaded
             : _withMeasures(loaded, current.measures);
+        if (measuresCurrent) {
+          _measuresError = null;
+          _measuresFailedRange = null;
+        }
         _loading = false;
       });
     } catch (err) {
@@ -129,27 +136,41 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
     }
   }
 
-  Future<void> _loadMeasures() async {
+  Future<void> _loadMeasures({required PortTimeRange previous}) async {
     final source = widget.dataSource;
     if (source == null) return;
     final generation = ++_measuresGeneration;
     final range = _timeRange;
-    List<DeviceMeasure> measures;
     try {
-      measures = await source.loadDeviceMeasures(
+      final measures = await source.loadDeviceMeasures(
         widget.device.uid,
         range: range,
       );
-    } catch (_) {
-      measures = const <DeviceMeasure>[];
+      if (!mounted || generation != _measuresGeneration) return;
+      setState(() {
+        _measuresError = null;
+        _measuresFailedRange = null;
+        _detail = _withMeasures(
+          _detail ?? DeviceDetailData(device: widget.device),
+          measures,
+        );
+      });
+    } catch (err) {
+      if (!mounted || generation != _measuresGeneration) return;
+      setState(() {
+        _timeRange = previous;
+        _measuresFailedRange = range;
+        _measuresError = sanitizeShiftErrorMessage(err.toString());
+      });
     }
-    if (!mounted || generation != _measuresGeneration) return;
-    setState(() {
-      _detail = _withMeasures(
-        _detail ?? DeviceDetailData(device: widget.device),
-        measures,
-      );
-    });
+  }
+
+  void _retryMeasures() {
+    final failed = _measuresFailedRange;
+    if (failed == null) return;
+    final previous = _timeRange;
+    setState(() => _timeRange = failed);
+    _loadMeasures(previous: previous);
   }
 
   void _openPorts(DeviceDetailData detail) {
@@ -172,9 +193,10 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
 
   void _cycleRange() {
     const ranges = PortTimeRange.values;
-    final nextIdx = (ranges.indexOf(_timeRange) + 1) % ranges.length;
+    final previous = _timeRange;
+    final nextIdx = (ranges.indexOf(previous) + 1) % ranges.length;
     setState(() => _timeRange = ranges[nextIdx]);
-    _loadMeasures();
+    _loadMeasures(previous: previous);
   }
 
   String _rangeLabel(PortTimeRange range) => switch (range) {
@@ -396,8 +418,17 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
                           onOpenPorts: () => _openPorts(detail),
                         ),
                         const SizedBox(height: 18),
+                        if (_measuresError != null)
+                          _DetailErrorBanner(
+                            key: const ValueKey<String>(
+                              'device_metrics_error_banner',
+                            ),
+                            message: _measuresError!,
+                            onRetry: _retryMeasures,
+                          ),
                         _MetricsSection(
-                          tab: _metricTab,
+                          tab:
+                              _metricTab ?? _defaultMetricTab(detail.measures),
                           onTabChanged: (t) => setState(() => _metricTab = t),
                           rangeLabel: _rangeLabel(_timeRange),
                           onCycleRange: _cycleRange,
@@ -1437,8 +1468,19 @@ DeviceDetailData _withMeasures(
   portNeighbors: detail.portNeighbors,
 );
 
+_DetailMetricTab _defaultMetricTab(List<DeviceMeasure> measures) {
+  for (final tab in _DetailMetricTab.values) {
+    if (_selectPrimaryMeasures(tab, measures).isNotEmpty) return tab;
+  }
+  return _DetailMetricTab.traffic;
+}
+
 class _DetailErrorBanner extends StatelessWidget {
-  const _DetailErrorBanner({required this.message, required this.onRetry});
+  const _DetailErrorBanner({
+    super.key,
+    required this.message,
+    required this.onRetry,
+  });
 
   final String message;
   final VoidCallback onRetry;
@@ -1447,7 +1489,9 @@ class _DetailErrorBanner extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = ShiftPalette.of(context);
     return Padding(
-      key: const ValueKey<String>('device_detail_error_banner'),
+      key: key == null
+          ? const ValueKey<String>('device_detail_error_banner')
+          : null,
       padding: const EdgeInsets.fromLTRB(
         ShiftSpacing.side,
         4,

@@ -542,6 +542,65 @@ void main() {
       expect(find.byType(PopupMenuButton<TrafficTimeRange>), findsOneWidget);
       expect(find.text('1 hour'), findsOneWidget);
     });
+
+    testWidgets('Traffic hides Compare when there is no yesterday total', (
+      tester,
+    ) async {
+      final breakdown = TrafficBreakdown(
+        split: TrafficSplit.talkers,
+        windowStart: _fixedNow.subtract(const Duration(hours: 1)),
+        windowEnd: _fixedNow,
+        totalBytes: BigInt.from(1000000),
+        items: <TrafficBarItem>[
+          TrafficBarItem(
+            id: 'a',
+            label: '192.0.2.1 → 198.51.100.1',
+            bytes: BigInt.from(1000000),
+          ),
+        ],
+      );
+
+      await tester.pumpWidget(
+        _wrap(TrafficScreen(initialBreakdown: breakdown, now: _fixedNow)),
+      );
+
+      expect(find.text('Compare'), findsNothing);
+    });
+
+    testWidgets('Traffic peak rate uses each bucket duration', (tester) async {
+      final start = _fixedNow.subtract(const Duration(hours: 1));
+      final breakdown = ExtendedTrafficBreakdown(
+        split: TrafficSplit.talkers,
+        dimension: TrafficBreakdownDimension.receiver,
+        windowStart: start,
+        windowEnd: _fixedNow,
+        totalBytes: BigInt.from(150000000),
+        items: <TrafficBarItem>[
+          TrafficBarItem(
+            id: 'a',
+            label: '192.0.2.1',
+            bytes: BigInt.from(150000000),
+          ),
+        ],
+        series: <TrafficTimePoint>[
+          TrafficTimePoint(
+            timestamp: start.add(const Duration(minutes: 10)),
+            totalBytes: BigInt.from(75000000),
+          ),
+          TrafficTimePoint(
+            timestamp: start.add(const Duration(minutes: 40)),
+            totalBytes: BigInt.from(75000000),
+          ),
+        ],
+      );
+
+      await tester.pumpWidget(
+        _wrap(TrafficScreen(initialBreakdown: breakdown, now: _fixedNow)),
+      );
+
+      // 75 MB in one 1-minute bucket is 75e6 * 8 / 60 = 10 Mbit/s.
+      expect(find.text('10 Mbit/s'), findsOneWidget);
+    });
   });
 
   group('Sentence questions', () {
@@ -630,6 +689,107 @@ void main() {
         expect(srqlField.controller?.text, contains('custom_field:alpha'));
       },
     );
+
+    testWidgets(
+      'builder star follows the edited draft and results star follows the store',
+      (tester) async {
+        final initial = SentenceQuestion(
+          kind: QuestionKind.logs,
+          conditions: const <String, QuestionCondition>{
+            'text': QuestionCondition(values: <String>['timeout']),
+          },
+          time: 'time:last_1h',
+          extra: const <String>['custom_field:alpha'],
+        );
+        final saved = SavedQuestionsController()
+          ..toggle(initial, now: _fixedNow);
+        final resultsStar = find.byKey(
+          const ValueKey<String>('question_star_button'),
+        );
+
+        await tester.pumpWidget(
+          _wrap(
+            QuestionResultsScreen(
+              initialQuestion: initial,
+              initialResults: const QuestionResultsData(totalCount: 7),
+              savedQuestions: saved,
+              now: _fixedNow,
+            ),
+          ),
+        );
+        expect(
+          find.descendant(
+            of: resultsStar,
+            matching: find.byIcon(Icons.star_rounded),
+          ),
+          findsOneWidget,
+        );
+
+        saved.toggle(initial, now: _fixedNow);
+        await tester.pump();
+        expect(
+          find.descendant(
+            of: resultsStar,
+            matching: find.byIcon(Icons.star_outline_rounded),
+          ),
+          findsOneWidget,
+        );
+
+        saved.toggle(initial, now: _fixedNow);
+        await tester.pump();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('question_change_button')),
+        );
+        await tester.pumpAndSettle();
+
+        final sheet = find.byType(QuestionBuilderSheet);
+        expect(
+          find.descendant(
+            of: sheet,
+            matching: find.byIcon(Icons.star_rounded),
+          ),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.text('1 extra filter'));
+        await tester.pump();
+        expect(
+          find.descendant(
+            of: sheet,
+            matching: find.byIcon(Icons.star_outline_rounded),
+          ),
+          findsOneWidget,
+        );
+
+        await tester.tap(
+          find.descendant(
+            of: sheet,
+            matching: find.byIcon(Icons.star_outline_rounded),
+          ),
+        );
+        await tester.pump();
+        expect(saved.items.length, 2);
+        expect(
+          find.descendant(
+            of: sheet,
+            matching: find.byIcon(Icons.star_rounded),
+          ),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets('Explore links Ports that matter and Open alerts', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(800, 4000));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(_wrap(ExploreScreen(now: _fixedNow)));
+
+      expect(find.text('Ports that matter'), findsOneWidget);
+      expect(find.text('Open alerts'), findsOneWidget);
+      expect(find.text('Path traces'), findsNothing);
+    });
 
     testWidgets(
       'builder drops a stale result count and stars the edited question',

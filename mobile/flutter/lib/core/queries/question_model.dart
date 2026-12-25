@@ -221,6 +221,7 @@ class SentenceQuestion {
     QuestionView view = const QuestionView.list();
     var sawStats = false;
     var hasSeverityMatchAny = false;
+    final severityTokens = <String>[];
     final limits = <String>[];
 
     for (final token in tokens) {
@@ -239,10 +240,14 @@ class SentenceQuestion {
       }
       if (token == 'severity_match:any') {
         hasSeverityMatchAny = true;
+        severityTokens.add(token);
         continue;
       }
       if (token.startsWith('severity_number:')) {
-        if (kind == QuestionKind.logs) continue;
+        if (kind == QuestionKind.logs) {
+          severityTokens.add(token);
+          continue;
+        }
         extra.add(token);
         continue;
       }
@@ -275,6 +280,9 @@ class SentenceQuestion {
     }
 
     if (kind == null) return null;
+    if (kind != QuestionKind.logs || !conditions.containsKey('level')) {
+      extra.addAll(severityTokens);
+    }
     if (!sawStats) extra.addAll(limits);
     if (kind == QuestionKind.logs &&
         conditions.containsKey('level') &&
@@ -342,17 +350,22 @@ class SentenceQuestion {
           buf.write(text.values.first);
         }
         final trace = conditions['trace'];
-        if (trace != null) buf.write(' of one trace');
+        if (trace != null) {
+          buf.write(trace.negated ? ' outside one trace' : ' of one trace');
+        }
       case QuestionKind.alerts:
         final sev = conditions['severity'];
-        if (sev != null && sev.values.isNotEmpty) {
+        if (sev != null && sev.values.isNotEmpty && !sev.negated) {
           buf.write('${_joinTitle(sev.values, ' or ')} alerts');
         } else {
           buf.write('Alerts');
         }
+        if (sev != null && sev.values.isNotEmpty && sev.negated) {
+          buf.write(' not ${sev.values.join(' or ')}');
+        }
         final state = conditions['state'];
         if (state != null && state.values.isNotEmpty) {
-          buf.write(' ${state.values.join(' or ')}');
+          buf.write(' ${_not(state)}${state.values.join(' or ')}');
         }
         _appendDevice(buf, 'about', names);
       case QuestionKind.ports:
@@ -368,7 +381,7 @@ class SentenceQuestion {
         buf.write('Devices');
         final state = conditions['state'];
         if (state != null && state.values.isNotEmpty) {
-          buf.write(' ${state.values.first}');
+          buf.write(' ${_not(state)}${state.values.first}');
         }
         final added = conditions['added'];
         if (added?.values.firstOrNull == 'week') {
@@ -376,11 +389,12 @@ class SentenceQuestion {
         }
         final site = conditions['site'];
         if (site != null && site.values.isNotEmpty) {
-          buf.write(' at ${site.values.join(' or ')}');
+          buf.write(' ${_not(site)}at ${site.values.join(' or ')}');
         }
         final text = conditions['text'];
         if (text != null && text.values.isNotEmpty) {
-          buf.write(' with ${text.values.first}');
+          buf.write(text.negated ? ' without ' : ' with ');
+          buf.write(text.values.first);
         }
       case QuestionKind.events:
         buf.write('Events');
@@ -399,10 +413,13 @@ class SentenceQuestion {
     return buf.toString();
   }
 
+  static String _not(QuestionCondition condition) =>
+      condition.negated ? 'not ' : '';
+
   void _appendDevice(StringBuffer buf, String prep, Map<String, String> names) {
     final device = conditions['device'];
     if (device == null || device.values.isEmpty) return;
-    buf.write(' $prep ');
+    buf.write(' ${_not(device)}$prep ');
     final resolved = device.values.map((id) => names[id]).whereType<String>();
     if (resolved.isEmpty) {
       buf.write(

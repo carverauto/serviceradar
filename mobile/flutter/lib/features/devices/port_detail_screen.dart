@@ -235,9 +235,27 @@ class _PortDetailScreenState extends State<PortDetailScreen> {
                       ? Center(child: ShiftSkeleton.block(height: 120))
                       : _error != null
                       ? Center(
-                          child: TextButton(
-                            onPressed: _loadSeries,
-                            child: const Text('Try again'),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              Text(
+                                _error!,
+                                key: const ValueKey<String>(
+                                  'port_series_error',
+                                ),
+                                textAlign: TextAlign.center,
+                                maxLines: 3,
+                                overflow: TextOverflow.ellipsis,
+                                style: ShiftTypography.detail.toTextStyle(
+                                  color: palette.colors.muted,
+                                  platform: palette.platform,
+                                ),
+                              ),
+                              TextButton(
+                                onPressed: _loadSeries,
+                                child: const Text('Try again'),
+                              ),
+                            ],
                           ),
                         )
                       : _series.isEmpty

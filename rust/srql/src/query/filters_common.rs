@@ -313,15 +313,24 @@ pub(crate) fn parse_timestamp_bound(
     raw: &str,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<chrono::DateTime<chrono::Utc>> {
-    if raw.trim().starts_with('[') {
-        return Err(ServiceError::InvalidRequest(format!(
-            "comparison operators require a single timestamp, not a range: '{raw}'"
-        )));
-    }
+    use crate::time::TimeFilterSpec;
+
     if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(raw.trim()) {
         return Ok(dt.with_timezone(&chrono::Utc));
     }
-    Ok(crate::time::parse_time_value(raw)?.resolve(now)?.start)
+    let spec = crate::time::parse_time_value(raw)?;
+    match spec {
+        TimeFilterSpec::RelativeMinutes(_)
+        | TimeFilterSpec::RelativeHours(_)
+        | TimeFilterSpec::RelativeDays(_)
+        | TimeFilterSpec::Today => Ok(spec.resolve(now)?.start),
+        TimeFilterSpec::Yesterday
+        | TimeFilterSpec::Absolute { .. }
+        | TimeFilterSpec::AbsoluteOpenEnd { .. }
+        | TimeFilterSpec::AbsoluteOpenStart { .. } => Err(ServiceError::InvalidRequest(format!(
+            "comparison operators require a single timestamp, not a range: '{raw}'"
+        ))),
+    }
 }
 
 #[cfg(test)]
@@ -368,12 +377,14 @@ mod timestamp_bound_tests {
     use chrono::{TimeZone, Utc};
 
     #[test]
-    fn rejects_bracketed_ranges() {
+    fn rejects_range_specs() {
         let now = Utc.with_ymd_and_hms(2026, 1, 2, 0, 0, 0).unwrap();
         for raw in [
             "[2026-01-01T00:00:00Z,2026-01-02T00:00:00Z]",
             "[2026-01-01T00:00:00Z,]",
             " [,2026-01-02T00:00:00Z]",
+            "\"[2026-01-01T00:00:00Z,2026-01-02T00:00:00Z]\"",
+            "yesterday",
         ] {
             assert!(
                 matches!(

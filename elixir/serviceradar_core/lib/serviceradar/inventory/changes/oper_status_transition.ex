@@ -89,6 +89,7 @@ defmodule ServiceRadar.Inventory.Changes.OperStatusTransition do
   defp last_up_at_expr do
     expr(
       if upsert_conflict(:if_oper_status) == 1 and
+           (is_nil(timestamp) or upsert_conflict(:timestamp) >= timestamp) and
            (is_nil(last_up_at) or
               fragment("(? AT TIME ZONE 'UTC')", upsert_conflict(:timestamp)) > last_up_at) do
         fragment("(? AT TIME ZONE 'UTC')", upsert_conflict(:timestamp))

@@ -71,7 +71,12 @@ class _ExploreScreenState extends State<ExploreScreen> {
   bool _trafficUnavailable = false;
   List<DashboardSummary> _dashboards = const <DashboardSummary>[];
 
-  bool get _starRocksRequired {
+  int _dashboardsGeneration = 0;
+  int _trafficGeneration = 0;
+
+  bool get _starRocksRequired => _starRocksRequiredFor(widget);
+
+  static bool _starRocksRequiredFor(ExploreScreen widget) {
     if (widget.flowsStarRocksAvailable != null) {
       return !widget.flowsStarRocksAvailable!;
     }
@@ -106,6 +111,17 @@ class _ExploreScreenState extends State<ExploreScreen> {
         oldWidget.auth != widget.auth) {
       _loadDashboards();
     }
+    final wasRequired = _starRocksRequiredFor(oldWidget);
+    final hadSource = oldWidget.trafficDataSource != null;
+    if (wasRequired != _starRocksRequired ||
+        hadSource != (widget.trafficDataSource != null)) {
+      _trafficGeneration++;
+      _trafficUnavailable = _starRocksRequired;
+      _trafficPreview = null;
+      if (!_starRocksRequired && widget.trafficDataSource != null) {
+        _loadTrafficPreview();
+      }
+    }
   }
 
   Future<void> _loadDashboards() async {
@@ -113,11 +129,12 @@ class _ExploreScreenState extends State<ExploreScreen> {
     final baseUri = widget.baseUri;
     final auth = widget.auth;
     if (api == null || baseUri == null || auth == null) return;
+    final generation = ++_dashboardsGeneration;
     try {
       final page = await auth.run(
         (token) => api.listDashboards(baseUri: baseUri, accessToken: token),
       );
-      if (!mounted) return;
+      if (!mounted || generation != _dashboardsGeneration) return;
       final seen = <String>{};
       final combined = <DashboardSummary>[];
       for (final item in <DashboardSummary>[
@@ -151,6 +168,8 @@ class _ExploreScreenState extends State<ExploreScreen> {
     final source = widget.trafficDataSource;
     if (source == null || _starRocksRequired) return;
     final now = widget.now ?? DateTime.now();
+    final generation = ++_trafficGeneration;
+    bool isCurrent() => mounted && generation == _trafficGeneration;
     try {
       final breakdown = source is SrqlTrafficDataSource
           ? await source.loadDimensionBreakdown(
@@ -163,10 +182,10 @@ class _ExploreScreenState extends State<ExploreScreen> {
               range: TrafficTimeRange.last1h,
               now: now,
             );
-      if (!mounted) return;
+      if (!isCurrent()) return;
       setState(() => _trafficPreview = breakdown);
     } on TrafficStarRocksRequiredException {
-      if (!mounted) return;
+      if (!isCurrent()) return;
       setState(() => _trafficUnavailable = true);
     } catch (_) {
       // Preview load is best-effort; tapping Traffic displays full recovery UI.
@@ -218,7 +237,7 @@ class _ExploreScreenState extends State<ExploreScreen> {
       context,
       initialQuestion: initial,
       now: widget.now,
-      isStarred: store?.containsSrql(initial.toSrql()) ?? false,
+      isStarred: store == null ? null : (q) => store.containsSrql(q.toSrql()),
       onToggleStar: store == null
           ? null
           : (q) => store.toggle(q, now: widget.now),
@@ -448,6 +467,13 @@ class _ExploreScreenState extends State<ExploreScreen> {
 
             const ShiftSectionHeader(title: 'Is it working'),
             _TopicRow(
+              topic: ExploreScaleTopic.openAlerts,
+              subtitle: 'Grouped by cause, device, site and age',
+              icon: Icons.notifications_active_outlined,
+              onTap: () => _openTopic(ExploreScaleTopic.openAlerts),
+            ),
+            const ShiftHairlineDivider(),
+            _TopicRow(
               topic: ExploreScaleTopic.services,
               titleOverride: 'Services and checks',
               subtitle: 'Checks and uptime',
@@ -472,10 +498,10 @@ class _ExploreScreenState extends State<ExploreScreen> {
             // Network section — intentionally NEVER includes "Ports of all devices".
             const ShiftSectionHeader(title: 'Network'),
             _TopicRow(
-              topic: ExploreScaleTopic.pathTraces,
-              subtitle: 'Where a path ends',
-              icon: Icons.alt_route_rounded,
-              onTap: () => _openTopic(ExploreScaleTopic.pathTraces),
+              topic: ExploreScaleTopic.portsThatMatter,
+              subtitle: 'Important ports down, errors and load',
+              icon: Icons.settings_ethernet_rounded,
+              onTap: () => _openTopic(ExploreScaleTopic.portsThatMatter),
             ),
             const ShiftHairlineDivider(),
             _TopicRow(

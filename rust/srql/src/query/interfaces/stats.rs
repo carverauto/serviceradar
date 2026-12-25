@@ -197,22 +197,19 @@ pub(super) fn build_stats_sql(plan: &QueryPlan, spec: &CountStatsSpec) -> Result
 fn build_grouped_order(plan: &QueryPlan, spec: &CountStatsSpec, outer_exprs: &[String]) -> String {
     let mut parts = Vec::new();
     for clause in &plan.order {
-        let expr = if clause.field.eq_ignore_ascii_case(&spec.alias) || clause.field == "count" {
-            "COUNT(*)".to_string()
+        let dir = match clause.direction {
+            OrderDirection::Asc => "ASC",
+            OrderDirection::Desc => "DESC",
+        };
+        if clause.field.eq_ignore_ascii_case(&spec.alias) || clause.field == "count" {
+            parts.push(format!("COUNT(*) {dir}"));
         } else if let Some(idx) = spec
             .group_fields
             .iter()
             .position(|field| field.matches_order_field(&clause.field))
         {
-            outer_exprs[idx].clone()
-        } else {
-            continue;
-        };
-        let dir = match clause.direction {
-            OrderDirection::Asc => "ASC",
-            OrderDirection::Desc => "DESC",
-        };
-        parts.push(format!("{expr} {dir}"));
+            parts.push(format!("{} {dir} NULLS LAST", outer_exprs[idx]));
+        }
     }
     if parts.is_empty() {
         parts.push("COUNT(*) DESC".to_string());

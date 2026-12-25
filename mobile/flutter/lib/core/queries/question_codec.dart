@@ -202,7 +202,13 @@ bool _consumeClause(
       out['_if_oper'] = QuestionCondition(values: values, negated: negated);
       return true;
     case (QuestionKind.devices, 'availability'):
-      final mapped = values.firstOrNull == 'unavailable' ? 'offline' : 'online';
+      if (values.length != 1) return false;
+      final mapped = switch (values.single) {
+        'available' => 'online',
+        'unavailable' => 'offline',
+        _ => null,
+      };
+      if (mapped == null) return false;
       out['state'] = QuestionCondition(values: [mapped], negated: negated);
       return true;
     case (QuestionKind.devices, 'first_seen'):

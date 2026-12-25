@@ -68,11 +68,13 @@ MobileHttpResponse _httpError(int statusCode, String message) {
 }
 
 class _ScriptedDevicesSource implements DevicesDataSource {
-  _ScriptedDevicesSource({this.detail, this.measures});
+  _ScriptedDevicesSource({this.detail, this.measures, this.portSeries});
 
   final Future<DeviceDetailData> Function(String uid, PortTimeRange range)?
   detail;
   final Future<List<DeviceMeasure>> Function(PortTimeRange range)? measures;
+  final Future<List<PortSeriesPoint>> Function(PortTimeRange range)?
+  portSeries;
   final List<PortTimeRange> measureRanges = <PortTimeRange>[];
 
   @override
@@ -105,7 +107,9 @@ class _ScriptedDevicesSource implements DevicesDataSource {
     String deviceUid,
     InterfaceRecord port, {
     required PortTimeRange range,
-  }) async => const <PortSeriesPoint>[];
+  }) => portSeries == null
+      ? Future<List<PortSeriesPoint>>.value(const <PortSeriesPoint>[])
+      : portSeries!(range);
 }
 
 void _usePhoneViewport(WidgetTester tester) {
@@ -1390,10 +1394,12 @@ void main() {
       );
       expect(offlineRows.length, 100);
       expect(
-        client.seenQueries.any(
-          (q) => q.contains('availability:unavailable sort:last_seen:desc'),
+        client.seenQueries,
+        contains(
+          'in:devices type:"Switch" availability:unavailable '
+          'availability_changed_at:>=2026-07-13T14:30:00Z '
+          'sort:last_seen:desc limit:100',
         ),
-        isTrue,
       );
       expect(
         client.seenQueries.last,
@@ -1571,6 +1577,271 @@ void main() {
   });
   group('Device detail metrics, errors and stars', () {
     const uid = 'sr:00000000-0000-4000-8000-0000000000d1';
+    const port = InterfaceRecord(
+      deviceId: uid,
+      interfaceUid: 'ifindex:7',
+      ifIndex: 7,
+      ifName: 'ge-0/0/7',
+      ifOperStatus: 2,
+    );
+
+    test('loadPortSeries returns no samples on HTTP 400 and rethrows other errors', () async {
+      var status = 400;
+      final client = _FakeHttpClient(
+        (_, _) => _httpError(status, 'unsupported series'),
+      );
+      final source = SrqlDevicesDataSource(
+        api: ServiceRadarApi(httpClient: client),
+        baseUri: _baseUri,
+        auth: const StaticApiAuth('synthetic-token'),
+      );
+
+      final points = await source.loadPortSeries(
+        uid,
+        port,
+        range: PortTimeRange.last1h,
+      );
+      expect(points, isEmpty);
+      expect(client.seenQueries, hasLength(1));
+
+      status = 503;
+      await expectLater(
+        source.loadPortSeries(uid, port, range: PortTimeRange.last1h),
+        throwsA(isA<MobileHttpException>()),
+      );
+    });
+
+    testWidgets('PortDetailScreen shows why the series failed above the retry', (tester) async {
+      _usePhoneViewport(tester);
+      var attempts = 0;
+      final source = _ScriptedDevicesSource(
+        portSeries: (_) async {
+          attempts++;
+          throw StateError('traffic series unavailable');
+        },
+      );
+
+      await tester.pumpWidget(
+        _wrap(
+          PortDetailScreen(
+            deviceUid: uid,
+            deviceName: 'host01.example.com',
+            classifiedPort: const ClassifiedPort(port: port),
+            dataSource: source,
+            now: _fixedNow,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final error = find.byKey(const ValueKey<String>('port_series_error'));
+      expect(error, findsOneWidget);
+      expect(
+        tester.widget<Text>(error).data,
+        contains('traffic series unavailable'),
+      );
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
+      expect(attempts, 2);
+    });
+
+    testWidgets('DeviceDetailScreen opens on System when only CPU and memory load', (tester) async {
+      _usePhoneViewport(tester);
+      await tester.pumpWidget(
+        _wrap(
+          DeviceDetailScreen(
+            device: const DeviceRecord(uid: uid),
+            initialDetail: const DeviceDetailData(
+              device: DeviceRecord(uid: uid, hostname: 'host01.example.com'),
+              measures: <DeviceMeasure>[
+                DeviceMeasure(
+                  label: 'CPU',
+                  value: '37',
+                  unit: '%',
+                  samples: <double>[20, 37],
+                ),
+              ],
+            ),
+            now: _fixedNow,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('CPU'), findsOneWidget);
+      expect(find.textContaining('No traffic samples'), findsNothing);
+    });
+
+    testWidgets('DeviceDetailScreen keeps shown metrics and reports a failed range change', (tester) async {
+      _usePhoneViewport(tester);
+      var fail = true;
+      final source = _ScriptedDevicesSource(
+        measures: (range) async {
+          if (fail) throw StateError('metrics backend busy');
+          return const <DeviceMeasure>[
+            DeviceMeasure(
+              label: 'CPU',
+              value: '64',
+              unit: '%',
+              samples: <double>[50, 64],
+            ),
+          ];
+        },
+      );
+
+      await tester.pumpWidget(
+        _wrap(
+          DeviceDetailScreen(
+            device: const DeviceRecord(uid: uid),
+            initialDetail: const DeviceDetailData(
+              device: DeviceRecord(uid: uid, hostname: 'host01.example.com'),
+              measures: <DeviceMeasure>[
+                DeviceMeasure(
+                  label: 'CPU',
+                  value: '37',
+                  unit: '%',
+                  samples: <double>[20, 37],
+                ),
+              ],
+            ),
+            dataSource: source,
+            now: _fixedNow,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('24 hours'));
+      await tester.pumpAndSettle();
+
+      final banner = find.byKey(
+        const ValueKey<String>('device_metrics_error_banner'),
+      );
+      expect(banner, findsOneWidget);
+      expect(find.text('37'), findsOneWidget);
+      expect(find.text('24 hours'), findsOneWidget);
+
+      fail = false;
+      await tester.tap(
+        find.descendant(of: banner, matching: find.text('Try again')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(source.measureRanges, <PortTimeRange>[
+        PortTimeRange.last7d,
+        PortTimeRange.last7d,
+      ]);
+      expect(banner, findsNothing);
+      expect(find.text('64'), findsOneWidget);
+      expect(find.text('7 days'), findsOneWidget);
+    });
+
+    test('loadFleet removes >30-day stale devices from each breakdown group', () async {
+      final client = _FakeHttpClient((query, _) {
+        if (query.contains('stats:"count() as devices by availability"')) {
+          return _srqlJson(<Map<String, Object?>>[
+            <String, Object?>{'availability': 'available', 'devices': 500},
+            <String, Object?>{'availability': 'unavailable', 'devices': 300},
+          ]);
+        }
+        if (query.contains('stats:"count() as devices by type,availability"')) {
+          return _srqlJson(<Map<String, Object?>>[
+            <String, Object?>{
+              'type': 'switch',
+              'availability': 'available',
+              'devices': 200,
+            },
+            <String, Object?>{
+              'type': 'switch',
+              'availability': 'unavailable',
+              'devices': 250,
+            },
+            <String, Object?>{
+              'type': 'printer',
+              'availability': 'available',
+              'devices': 300,
+            },
+            <String, Object?>{
+              'type': 'printer',
+              'availability': 'unavailable',
+              'devices': 50,
+            },
+          ]);
+        }
+        if (query ==
+            'in:devices availability:unavailable '
+                'availability_changed_at:<2026-07-13T14:30:00Z '
+                'stats:"count() as devices" limit:1') {
+          return _srqlJson(<Map<String, Object?>>[
+            <String, Object?>{'devices': 120},
+          ]);
+        }
+        if (query ==
+            'in:devices availability:unavailable '
+                'availability_changed_at:<2026-07-13T14:30:00Z '
+                'stats:"count() as devices by type" limit:500') {
+          return _srqlJson(<Map<String, Object?>>[
+            <String, Object?>{'type': 'switch', 'devices': 100},
+            <String, Object?>{'type': 'printer', 'devices': 20},
+          ]);
+        }
+        return _srqlJson(const <Map<String, Object?>>[]);
+      });
+      final source = SrqlDevicesDataSource(
+        api: ServiceRadarApi(httpClient: client),
+        baseUri: _baseUri,
+        auth: const StaticApiAuth('synthetic-token'),
+      );
+
+      final snapshot = await source.loadFleet(now: _fixedNow);
+
+      expect(snapshot.totalCount, 680);
+      expect(snapshot.offlineCount, 180);
+      final groups = {
+        for (final g in snapshot.serverGroups[DeviceGroupBy.type]!) g.label: g,
+      };
+      expect(groups['Switches']!.offlineCount, 150);
+      expect(groups['Switches']!.totalCount, 350);
+      expect(groups['Switches']!.notSeen30dCount, 100);
+      expect(groups['Printers']!.offlineCount, 30);
+      expect(groups['Printers']!.totalCount, 330);
+      expect(
+        groups.values.fold<int>(0, (sum, g) => sum + g.totalCount),
+        snapshot.totalCount,
+      );
+    });
+
+    test('loadGroupDevices offline drops the 30-day cutoff only when the server rejects it', () async {
+      final client = _FakeHttpClient((query, _) {
+        if (query.contains('availability_changed_at')) {
+          return _httpError(400, 'unknown field availability_changed_at');
+        }
+        return _srqlJson(<Map<String, Object?>>[
+          <String, Object?>{'uid': 'dev-off-1', 'availability': 'unavailable'},
+        ]);
+      });
+      final source = SrqlDevicesDataSource(
+        api: ServiceRadarApi(httpClient: client),
+        baseUri: _baseUri,
+        auth: const StaticApiAuth('synthetic-token'),
+      );
+
+      final rows = await source.loadGroupDevices(
+        groupBy: DeviceGroupBy.vendor,
+        groupKey: 'AcmeNet',
+        now: _fixedNow,
+        availability: 'unavailable',
+      );
+
+      expect(rows.single.uid, 'dev-off-1');
+      expect(client.seenQueries, <String>[
+        'in:devices vendor_name:"AcmeNet" availability:unavailable '
+            'availability_changed_at:>=2026-07-13T14:30:00Z '
+            'sort:last_seen:desc limit:100',
+        'in:devices vendor_name:"AcmeNet" availability:unavailable '
+            'sort:hostname:asc limit:100',
+      ]);
+    });
 
     test('loadDeviceMeasures sends the sysmon contract queries and orders samples oldest first', () async {
       final client = _FakeHttpClient((query, _) {

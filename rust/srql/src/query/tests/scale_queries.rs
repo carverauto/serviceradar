@@ -175,9 +175,9 @@ fn anomaly_episodes_support_count_and_distinct_device_stats() {
 fn trace_summaries_grouped_sort_matches_group_field_case_insensitively() {
     let query = r#"in:otel_trace_summaries time:last_1h stats:"count() as total by root_service_name" sort:ROOT_SERVICE_NAME:asc limit:10"#;
     let pg = translate_pg(query);
-    assert!(pg.sql.contains("ORDER BY root_service_name ASC"), "{}", pg.sql);
+    assert!(pg.sql.contains("ORDER BY root_service_name ASC NULLS LAST"), "{}", pg.sql);
     let sr = translate_sr(query);
-    assert!(sr.sql.contains("ORDER BY `root_service_name` ASC"), "{}", sr.sql);
+    assert!(sr.sql.contains("ORDER BY `root_service_name` ASC NULLS LAST"), "{}", sr.sql);
 }
 
 #[test]
@@ -257,6 +257,117 @@ fn events_grouped_count_by_device_compiles_on_starrocks() {
 }
 
 #[test]
+fn events_grouped_device_sort_and_default_order_match_cnpg() {
+    for sort in ["device", "device_uid", "DEVICE"] {
+        let query = format!(
+            r#"in:events time:last_24h stats:"count() as events by severity_id,device_uid" sort:{sort}:desc limit:500"#
+        );
+        let pg = translate_pg(&query);
+        assert!(
+            pg.sql.contains(
+                "ORDER BY COALESCE(NULLIF(src.device->>'uid', ''), NULLIF(src.metadata #>> '{service_radar,device_uid}', ''), 'Unknown') DESC NULLS LAST, src.severity_id ASC NULLS LAST"
+            ),
+            "{}",
+            pg.sql
+        );
+        let sr = translate_sr(&query);
+        assert!(
+            sr.sql
+                .contains("ORDER BY device DESC NULLS LAST, severity_id ASC NULLS LAST LIMIT"),
+            "{}",
+            sr.sql
+        );
+    }
+
+    let duplicate = translate_sr(
+        r#"in:events time:last_24h stats:"count() as events by DEVICE,device_uid" limit:500"#,
+    );
+    assert_eq!(
+        duplicate.sql.matches("AS device").count(),
+        1,
+        "{}",
+        duplicate.sql
+    );
+
+    let query = r#"in:events time:last_24h stats:"count() as events by severity_id,device" limit:500"#;
+    let sr = translate_sr(query);
+    assert!(
+        sr.sql.contains(
+            "ORDER BY events DESC, severity_id ASC NULLS LAST, device ASC NULLS LAST LIMIT"
+        ),
+        "{}",
+        sr.sql
+    );
+    let pg = translate_pg(query);
+    assert!(
+        pg.sql
+            .contains("ORDER BY COUNT(*) DESC, src.severity_id ASC NULLS LAST"),
+        "{}",
+        pg.sql
+    );
+}
+
+#[test]
+fn grouped_stats_sort_on_group_column_puts_nulls_last_on_both_backends() {
+    let pg = translate_pg(
+        r#"in:events time:last_24h stats:"count() as events by severity_id" sort:severity_id:desc"#,
+    );
+    assert!(
+        pg.sql.contains("ORDER BY src.severity_id DESC NULLS LAST"),
+        "{}",
+        pg.sql
+    );
+
+    let query = r#"in:otel_trace_summaries time:last_1h stats:"count() as total by root_service_name" sort:root_service_name:desc limit:10"#;
+    assert!(
+        translate_pg(query)
+            .sql
+            .contains("ORDER BY root_service_name DESC NULLS LAST"),
+    );
+    assert!(
+        translate_sr(query)
+            .sql
+            .contains("ORDER BY `root_service_name` DESC NULLS LAST"),
+    );
+
+    let by_count = translate_pg(
+        r#"in:events time:last_24h stats:"count() as events by severity_id" sort:events:desc"#,
+    );
+    assert!(
+        by_count
+            .sql
+            .contains("ORDER BY COUNT(*) DESC, src.severity_id ASC NULLS LAST"),
+        "{}",
+        by_count.sql
+    );
+}
+
+#[test]
+fn events_ungrouped_count_accepts_a_custom_alias_on_cnpg() {
+    for query in [
+        r#"in:events time:last_24h stats:"count() as events""#,
+        r#"in:events time:last_24h stats:"count(*) as Matching_Events""#,
+    ] {
+        let res = translate_pg(query);
+        assert!(
+            res.sql.to_ascii_lowercase().contains("count(*)"),
+            "{}",
+            res.sql
+        );
+    }
+    for query in [
+        r#"in:events time:last_24h stats:"count() as ""#,
+        r#"in:events time:last_24h stats:"count() as bad-alias""#,
+        r#"in:events time:last_24h stats:"sum(severity_id) as total""#,
+    ] {
+        assert!(
+            translate_request(&test_config(), request_for(query)).is_err(),
+            "{query}"
+        );
+    }
+}
+
+#[test]
 fn trace_summaries_support_group_by_percentiles_and_min_count_on_both_backends() {
     let query = r#"in:otel_trace_summaries time:last_1h min_count:5 stats:"count() as total, p95(duration_ms) as p95_ms, p99(duration_ms) as p99_ms by root_service_name,root_span_name" sort:p95_ms:desc limit:10"#;
     let pg = translate_pg(query);
@@ -332,7 +443,7 @@ fn grouped_stats_honor_explicit_sort_by_aggregate_or_group_key() {
     assert!(
         by_status
             .sql
-            .contains("ORDER BY status ASC, severity_id ASC NULLS LAST LIMIT"),
+            .contains("ORDER BY status ASC NULLS LAST, severity_id ASC NULLS LAST LIMIT"),
         "{}",
         by_status.sql
     );

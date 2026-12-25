@@ -384,6 +384,51 @@ void main() {
     });
   });
 
+  group('SentenceQuestion negation and unmapped clauses', () {
+    test('negated clauses read as their opposite meaning', () {
+      expect(
+        SentenceQuestion.parse('in:alerts !status:resolved')!.describe(),
+        'Alerts not resolved',
+      );
+      expect(
+        SentenceQuestion.parse(
+          'in:devices !availability:unavailable',
+        )!.describe(),
+        'Devices not offline',
+      );
+      expect(
+        SentenceQuestion.parse('in:devices !tags.site:lab-1')!.describe(),
+        'Devices not at lab-1',
+      );
+      expect(
+        SentenceQuestion.parse('in:events !device_uid:dev-1')!.describe(),
+        'Events not from one device',
+      );
+    });
+
+    test('severity_number survives on logs without a level clause', () {
+      final parsed = SentenceQuestion.parse(
+        'in:logs severity_number:>=13 time:last_1h',
+      )!;
+      expect(parsed.extra, contains('severity_number:>=13'));
+      expect(parsed.toSrql(), contains('severity_number:>=13'));
+    });
+
+    test('availability values other than available/unavailable stay raw', () {
+      final unknown = SentenceQuestion.parse(
+        'in:devices availability:unknown',
+      )!;
+      expect(unknown.conditions.containsKey('state'), isFalse);
+      expect(unknown.toSrql(), contains('availability:unknown'));
+      expect(unknown.toSrql(), isNot(contains('availability:available')));
+
+      final online = SentenceQuestion.parse(
+        'in:devices availability:available',
+      )!;
+      expect(online.describe(), 'Devices online');
+    });
+  });
+
   group('classifyDeviceKind', () {
     test('normalizes known types and preserves compound non-network ones', () {
       expect(classifyDeviceKind('Access Point').name, 'Access points');

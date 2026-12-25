@@ -191,6 +191,17 @@ final class SrqlQueryBuilder {
         'stats:"count() as devices" limit:1';
   }
 
+  /// Counts devices not seen for more than 30 days, grouped by [field].
+  static String devicesNotSeenOver30DaysBy(
+    String field, {
+    required DateTime now,
+  }) {
+    final cutoff = now.toUtc().subtract(const Duration(days: 30));
+    return 'in:devices availability:unavailable '
+        'availability_changed_at:<${srqlIsoTime(cutoff)} '
+        'stats:"count() as devices by $field" limit:500';
+  }
+
   /// Lists online devices filtered by optional [site] or CIDR [network].
   static String devicesOnlineScale({
     String? site,

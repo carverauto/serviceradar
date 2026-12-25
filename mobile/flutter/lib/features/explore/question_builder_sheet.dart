@@ -16,14 +16,14 @@ class QuestionBuilderSheet extends StatefulWidget {
     required this.initialQuestion,
     this.resultCount,
     this.now,
-    this.isStarred = false,
+    this.isStarred,
     this.onToggleStar,
   });
 
   final SentenceQuestion initialQuestion;
   final int? resultCount;
   final DateTime? now;
-  final bool isStarred;
+  final bool Function(SentenceQuestion question)? isStarred;
   final ValueChanged<SentenceQuestion>? onToggleStar;
 
   static Future<SentenceQuestion?> show(
@@ -31,7 +31,7 @@ class QuestionBuilderSheet extends StatefulWidget {
     required SentenceQuestion initialQuestion,
     int? resultCount,
     DateTime? now,
-    bool isStarred = false,
+    bool Function(SentenceQuestion question)? isStarred,
     ValueChanged<SentenceQuestion>? onToggleStar,
   }) {
     return showModalBottomSheet<SentenceQuestion>(
@@ -54,7 +54,6 @@ class QuestionBuilderSheet extends StatefulWidget {
 
 class _QuestionBuilderSheetState extends State<QuestionBuilderSheet> {
   late SentenceQuestion _draft;
-  late bool _starred;
   _BuilderSlot _activeSlot = _BuilderSlot.conditions;
   final TextEditingController _filterController = TextEditingController();
   String _filterQuery = '';
@@ -73,7 +72,6 @@ class _QuestionBuilderSheetState extends State<QuestionBuilderSheet> {
   void initState() {
     super.initState();
     _draft = widget.initialQuestion;
-    _starred = widget.isStarred;
   }
 
   @override
@@ -101,15 +99,11 @@ class _QuestionBuilderSheetState extends State<QuestionBuilderSheet> {
     });
   }
 
-  bool _isConditionSelected(String key, QuestionCondition cond) {
-    final existing = _draft.conditions[key];
-    if (existing == null) return false;
-    if (existing.values.length != cond.values.length) return false;
-    for (var i = 0; i < existing.values.length; i++) {
-      if (existing.values[i] != cond.values[i]) return false;
-    }
-    return true;
-  }
+  String _conditionText(QuestionCondition cond) =>
+      '${cond.negated ? 'not ' : ''}${cond.values.join(', ')}';
+
+  bool _isConditionSelected(String key, QuestionCondition cond) =>
+      _draft.conditions[key] == cond;
 
   void _toggleCondition(String key, QuestionCondition cond) {
     final next = Map<String, QuestionCondition>.of(_draft.conditions);
@@ -253,6 +247,7 @@ class _QuestionBuilderSheetState extends State<QuestionBuilderSheet> {
   @override
   Widget build(BuildContext context) {
     final palette = ShiftPalette.of(context);
+    final starred = widget.isStarred?.call(_draft) ?? false;
     final noun = nounForQuestionKind(_draft.kind);
     final resultCount = _draft.toSrql() == widget.initialQuestion.toSrql()
         ? widget.resultCount
@@ -320,7 +315,7 @@ class _QuestionBuilderSheetState extends State<QuestionBuilderSheet> {
                     for (final entry in _draft.conditions.entries) ...<Widget>[
                       _SentenceTokenPill(
                         key: ValueKey<String>('builder_chip_${entry.key}'),
-                        label: entry.value.values.join(', '),
+                        label: _conditionText(entry.value),
                         active: _activeSlot == _BuilderSlot.conditions,
                         onTap: () => _setSlot(_BuilderSlot.conditions),
                       ),
@@ -506,19 +501,19 @@ class _QuestionBuilderSheetState extends State<QuestionBuilderSheet> {
                     clipBehavior: Clip.antiAlias,
                     child: InkWell(
                       onTap: () {
-                        setState(() => _starred = !_starred);
                         widget.onToggleStar?.call(_draft);
+                        setState(() {});
                       },
                       customBorder: const CircleBorder(),
                       child: SizedBox(
                         width: 46,
                         height: 46,
                         child: Icon(
-                          _starred
+                          starred
                               ? Icons.star_rounded
                               : Icons.star_outline_rounded,
                           size: 22,
-                          color: _starred
+                          color: starred
                               ? palette.status.warning.foreground
                               : palette.colors.ink,
                         ),
@@ -626,7 +621,7 @@ class _QuestionBuilderSheetState extends State<QuestionBuilderSheet> {
       case _BuilderSlot.conditions:
         // Active condition entries not covered by preset facets.
         for (final entry in _draft.conditions.entries) {
-          final label = '${entry.key}: ${entry.value.values.join(', ')}';
+          final label = '${entry.key}: ${_conditionText(entry.value)}';
           final isPreset = _availableFacets().any(
             (f) => f.$1 == entry.key && _isConditionSelected(f.$1, f.$4),
           );

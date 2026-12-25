@@ -225,31 +225,39 @@ class _TrafficBand extends StatelessWidget {
                           ),
                         ],
                       ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
                   ],
                 ),
               ),
               if (traffic.topSenderLabel != null)
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: <Widget>[
-                    Text(
-                      'Top sender, last hour',
-                      style: ShiftTypography.caption.toTextStyle(
-                        color: palette.colors.muted,
-                        platform: palette.platform,
+                Flexible(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: <Widget>[
+                      Text(
+                        'Top sender, last hour',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: ShiftTypography.caption.toTextStyle(
+                          color: palette.colors.muted,
+                          platform: palette.platform,
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      traffic.topSenderLabel!,
-                      style: ShiftTypography.label.toTextStyle(
-                        color: palette.colors.ink,
-                        platform: palette.platform,
-                        weightOverride: FontWeight.w700,
+                      const SizedBox(height: 2),
+                      Text(
+                        traffic.topSenderLabel!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: ShiftTypography.label.toTextStyle(
+                          color: palette.colors.ink,
+                          platform: palette.platform,
+                          weightOverride: FontWeight.w700,
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
             ],
           ),
@@ -339,8 +347,9 @@ class _TrafficAreaPainter extends CustomPainter {
     }
 
     final maxVal = values.reduce(math.max);
-    final safeMax = maxVal <= 0 ? 1.0 : maxVal * 1.18;
-    final drawWidth = math.max(1.0, size.width - 8);
+    final headroom = maxVal * 1.18;
+    final safeMax = maxVal <= 0 ? 1.0 : (headroom.isFinite ? headroom : maxVal);
+    final drawWidth = math.max(1.0, size.width - OneDayLanes.nowRightInset);
     final step = drawWidth / (values.length - 1);
 
     final linePath = Path();
@@ -445,40 +454,44 @@ class _LaneBand extends StatelessWidget {
                   ),
                 ),
                 if (leadingNum != null)
-                  Text.rich(
-                    TextSpan(
-                      children: <InlineSpan>[
-                        TextSpan(
-                          text: leadingNum,
-                          style: ShiftTypography.label.toTextStyle(
-                            color: palette.colors.ink,
-                            platform: palette.platform,
-                            weightOverride: FontWeight.w700,
-                          ),
-                        ),
-                        if (restSummary.isNotEmpty) ...<InlineSpan>[
-                          const TextSpan(text: ' '),
+                  Flexible(
+                    child: Text.rich(
+                      TextSpan(
+                        children: <InlineSpan>[
                           TextSpan(
-                            text: restSummary,
-                            style: ShiftTypography.detail.toTextStyle(
-                              color: palette.colors.muted,
+                            text: leadingNum,
+                            style: ShiftTypography.label.toTextStyle(
+                              color: palette.colors.ink,
                               platform: palette.platform,
+                              weightOverride: FontWeight.w700,
                             ),
                           ),
+                          if (restSummary.isNotEmpty) ...<InlineSpan>[
+                            const TextSpan(text: ' '),
+                            TextSpan(
+                              text: restSummary,
+                              style: ShiftTypography.detail.toTextStyle(
+                                color: palette.colors.muted,
+                                platform: palette.platform,
+                              ),
+                            ),
+                          ],
                         ],
-                      ],
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
                   )
                 else
-                  Text(
-                    lane.summary,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: ShiftTypography.detail.toTextStyle(
-                      color: palette.colors.muted,
-                      platform: palette.platform,
+                  Flexible(
+                    child: Text(
+                      lane.summary,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: ShiftTypography.detail.toTextStyle(
+                        color: palette.colors.muted,
+                        platform: palette.platform,
+                      ),
                     ),
                   ),
               ],

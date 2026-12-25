@@ -742,7 +742,7 @@ class _TrafficScreenState extends State<TrafficScreen> {
             (acc, p) => math.max(
               acc,
               (p.totalBytes.toDouble() * 8.0) /
-                  math.max(1, windowSeconds / ext.series.length),
+                  math.max(1, ext.seriesBucket.inSeconds),
             ),
           )
         : avgBps * 1.25;
@@ -895,24 +895,25 @@ class _TrafficScreenState extends State<TrafficScreen> {
                     ],
                   ),
                 ),
-                TextButton(
-                  onPressed: () {
-                    setState(() => _compareExpanded = !_compareExpanded);
-                  },
-                  style: TextButton.styleFrom(
-                    minimumSize: const Size(0, 36),
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                if (breakdown.yesterdayBytes != null)
+                  TextButton(
+                    onPressed: () {
+                      setState(() => _compareExpanded = !_compareExpanded);
+                    },
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size(0, 36),
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                    ),
+                    child: Text(
+                      'Compare',
+                      style: ShiftTypography.label
+                          .toTextStyle(
+                            color: palette.colors.brand,
+                            platform: palette.platform,
+                          )
+                          .copyWith(fontWeight: FontWeight.w600),
+                    ),
                   ),
-                  child: Text(
-                    'Compare',
-                    style: ShiftTypography.label
-                        .toTextStyle(
-                          color: palette.colors.brand,
-                          platform: palette.platform,
-                        )
-                        .copyWith(fontWeight: FontWeight.w600),
-                  ),
-                ),
                 _buildRangePicker(palette),
               ],
             ),

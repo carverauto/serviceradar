@@ -673,16 +673,20 @@ fn build_stats_order_clause(order: &[OrderClause], stats: &TraceStatsQuery) -> R
     let mut clauses = Vec::new();
     for clause in order {
         let field = clause.field.as_str();
+        let dir = match clause.direction {
+            OrderDirection::Asc => "ASC",
+            OrderDirection::Desc => "DESC",
+        };
         let expr = if let Some(agg) = stats
             .exprs
             .iter()
             .find(|agg| agg.alias.eq_ignore_ascii_case(field))
         {
             match &agg.kind {
-                StatsExprKind::Count => "COUNT(*)".to_string(),
+                StatsExprKind::Count => format!("COUNT(*) {dir}"),
                 StatsExprKind::Percentile { percentile } => {
                     format!(
-                        "COALESCE(percentile_cont({percentile}) WITHIN GROUP (ORDER BY duration_ms), 0)"
+                        "COALESCE(percentile_cont({percentile}) WITHIN GROUP (ORDER BY duration_ms), 0) {dir}"
                     )
                 }
                 _ => {
@@ -696,17 +700,13 @@ fn build_stats_order_clause(order: &[OrderClause], stats: &TraceStatsQuery) -> R
             .iter()
             .find(|group| group.eq_ignore_ascii_case(field))
         {
-            (*group).to_string()
+            format!("{group} {dir} NULLS LAST")
         } else {
             return Err(ServiceError::InvalidRequest(format!(
                 "unsupported sort field for grouped otel_trace_summaries stats: '{field}'"
             )));
         };
-        let dir = match clause.direction {
-            OrderDirection::Asc => "ASC",
-            OrderDirection::Desc => "DESC",
-        };
-        clauses.push(format!("{expr} {dir}"));
+        clauses.push(expr);
     }
     if clauses.is_empty() {
         clauses.push("COUNT(*) DESC".to_string());

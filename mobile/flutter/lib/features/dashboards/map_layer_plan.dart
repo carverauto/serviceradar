@@ -157,10 +157,12 @@ class MapLayerPlan {
     var totalUnplaced = 0;
     var anyTruncated = false;
     var unreadableLayers = 0;
+    var missingLayers = 0;
 
     for (final spec in displayed) {
       final raw = payloads[spec.id];
       if (raw == null) {
+        if (payloads.isNotEmpty) missingLayers++;
         planned.add(
           PlannedMapLayer(
             spec: spec,
@@ -214,6 +216,13 @@ class MapLayerPlan {
         unreadableLayers == 1
             ? '1 map layer could not be read and is not shown.'
             : '$unreadableLayers map layers could not be read and are not shown.',
+      );
+    }
+    if (missingLayers > 0) {
+      notes.add(
+        missingLayers == 1
+            ? '1 map layer could not be loaded and is not shown.'
+            : '$missingLayers map layers could not be loaded and are not shown.',
       );
     }
     if (anyTruncated) {

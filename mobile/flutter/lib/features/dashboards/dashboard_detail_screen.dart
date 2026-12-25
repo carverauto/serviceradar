@@ -130,6 +130,11 @@ Future<_PanelLoadState> _fetchPanelState({
     final payloads = await Future.wait(<Future<RawMapLayerPayload?>>[
       for (final layer in data.displayedLayers) fetchLayer(layer.id),
     ]);
+    if (payloads.isNotEmpty && payloads.every((p) => p == null)) {
+      return const _PanelLoadState(
+        errorMessage: 'Could not load this map right now.',
+      );
+    }
     return _PanelLoadState(
       envelope: envelope,
       mapPayloads: <String, RawMapLayerPayload>{
@@ -200,6 +205,7 @@ class _DashboardDetailScreenState extends State<DashboardDetailScreen> {
   late bool _isFavorite;
   bool _togglingFavorite = false;
   int _panelGeneration = 0;
+  int _detailGeneration = 0;
 
   @override
   void initState() {
@@ -215,9 +221,19 @@ class _DashboardDetailScreenState extends State<DashboardDetailScreen> {
     if (oldWidget.isPinnedHome != widget.isPinnedHome) {
       _isPinnedHome = widget.isPinnedHome;
     }
+    if (oldWidget.dashboardId != widget.dashboardId ||
+        oldWidget.dashboardType != widget.dashboardType ||
+        oldWidget.folder != widget.folder ||
+        oldWidget.baseUri != widget.baseUri) {
+      _detail = null;
+      _panelStates.clear();
+      _panelGeneration++;
+      unawaited(_loadDetail());
+    }
   }
 
   Future<void> _loadDetail() async {
+    final generation = ++_detailGeneration;
     setState(() {
       _loadingDetail = true;
       _detailError = null;
@@ -231,7 +247,7 @@ class _DashboardDetailScreenState extends State<DashboardDetailScreen> {
         id: widget.dashboardId,
         folder: widget.folder,
       );
-      if (!mounted) return;
+      if (!mounted || generation != _detailGeneration) return;
       setState(() {
         _detail = detail;
         _isFavorite = detail.favorite;
@@ -240,7 +256,7 @@ class _DashboardDetailScreenState extends State<DashboardDetailScreen> {
       });
       await _loadAllPanels(detail);
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || generation != _detailGeneration) return;
       setState(() {
         _loadingDetail = false;
         _detailError = _detailErrorMessage(error);

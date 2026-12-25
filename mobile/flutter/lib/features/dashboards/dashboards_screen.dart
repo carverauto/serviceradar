@@ -22,7 +22,6 @@ class DashboardsScreen extends StatefulWidget {
     required this.baseUri,
     required this.auth,
     this.initialFolder,
-    this.pinnedHomeDashboardId,
     this.onPinHome,
     this.onUnpinHome,
     this.onOpenDashboard,
@@ -34,7 +33,6 @@ class DashboardsScreen extends StatefulWidget {
   final Uri baseUri;
   final ApiAuth auth;
   final String? initialFolder;
-  final String? pinnedHomeDashboardId;
   final ValueChanged<DashboardDetail>? onPinHome;
   final VoidCallback? onUnpinHome;
   final ValueChanged<DashboardSummary>? onOpenDashboard;
@@ -154,6 +152,7 @@ class _DashboardsScreenState extends State<DashboardsScreen> {
   }
 
   void _openFolder(String? folderId) {
+    _searchDebounce?.cancel();
     _searchController.clear();
     setState(() {
       _query = '';
@@ -232,7 +231,6 @@ class _DashboardsScreenState extends State<DashboardsScreen> {
             dashboardType: item.type,
             folder: item.folderId ?? _currentFolder,
             initialTitle: item.title,
-            isPinnedHome: widget.pinnedHomeDashboardId == item.id,
             onPinHome: widget.onPinHome,
             onUnpinHome: widget.onUnpinHome,
             onFeatureLink: widget.onFeatureLink,

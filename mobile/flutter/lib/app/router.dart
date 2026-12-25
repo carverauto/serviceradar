@@ -204,11 +204,42 @@ ShellTab _tabFromQuery(String? raw) => switch (raw) {
   _ => ShellTab.home,
 };
 
+void _openScalePort(BuildContext context, ScalePortRecord record) {
+  final port = record.port;
+  if (port.deviceId.isEmpty || port.interfaceUid.isEmpty) return;
+  context.push(
+    '/devices/${Uri.encodeComponent(port.deviceId)}'
+    '/ports/${Uri.encodeComponent(port.interfaceUid)}',
+    extra: PortDetailRouteArgs(
+      deviceName: record.displayDevice,
+      classifiedPort: ClassifiedPort(
+        port: InterfaceRecord(
+          deviceId: port.deviceId,
+          interfaceUid: port.interfaceUid,
+          ifIndex: record.ifIndex,
+          ifName: port.ifName,
+          ifAlias: port.ifAlias,
+          ifAdminStatus: port.ifAdminStatus,
+          ifOperStatus: port.ifOperStatus,
+          speedBps: port.speedBps,
+          inErrors: port.inErrors,
+          outErrors: port.outErrors,
+          favorited: port.favorited,
+        ),
+        neighborName: record.neighborName,
+        noticedAt: record.noticedAt,
+      ),
+      isStarred: port.favorited,
+    ),
+  );
+}
+
 String _routeForScaleTopic(ExploreScaleTopic topic) => switch (topic) {
   ExploreScaleTopic.requests ||
   ExploreScaleTopic.services ||
   ExploreScaleTopic.websites => AppRoutes.scaleRequests,
-  ExploreScaleTopic.pathTraces => AppRoutes.scalePorts,
+  ExploreScaleTopic.portsThatMatter => AppRoutes.scalePorts,
+  ExploreScaleTopic.openAlerts => AppRoutes.scaleAlerts,
   ExploreScaleTopic.bgpPeers => AppRoutes.scaleBgp,
   ExploreScaleTopic.events => AppRoutes.scaleEvents,
   ExploreScaleTopic.anomalies => AppRoutes.scaleAnomalies,
@@ -590,7 +621,11 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           fallbackQuery:
               'in:interfaces if_admin_status:1 if_oper_status:2 limit:100',
           parse: (rows) => rows.map(ScalePortRecord.fromSrqlRow).toList(),
-          builder: (_, ports, _) => ScalePortsScreen(ports: ports),
+          builder: (ctx, ports, _) => ScalePortsScreen(
+            ports: ports,
+            onPortTap: (p) => _openScalePort(ctx, p),
+            onStarPortsRequested: () => ctx.go('${AppRoutes.app}?tab=devices'),
+          ),
         ),
       ),
       GoRoute(
@@ -606,10 +641,12 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         builder: (context, state) => _ScaleRouteLoader<ScaleWeaknessSummary>(
           title: 'Weaknesses',
           load: _loadWeaknessSummary,
-          builder: (_, summary, _) => ScaleWeaknessesScreen(
-            summary: summary,
-            starRocksAvailable: !_flowsMissingStarRocks(
-              ref.read(bootstrapProvider).value,
+          builder: (_, summary, _) => Consumer(
+            builder: (_, r, _) => ScaleWeaknessesScreen(
+              summary: summary,
+              starRocksAvailable: !_flowsMissingStarRocks(
+                r.watch(bootstrapProvider).value,
+              ),
             ),
           ),
         ),
@@ -684,6 +721,15 @@ class _AppShellRouteState extends ConsumerState<_AppShellRoute> {
   void initState() {
     super.initState();
     _tab = widget.initialTab;
+  }
+
+  @override
+  void didUpdateWidget(covariant _AppShellRoute oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialTab != widget.initialTab) {
+      _tab = widget.initialTab;
+      _shellRevision++;
+    }
   }
 
   void _ensureInitialDataLoaded(ActiveApiSession session) {

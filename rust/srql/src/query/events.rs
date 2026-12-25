@@ -13,13 +13,13 @@ use super::{
     BindParam, QueryPlan, bind_sql_param, rewrite_placeholders,
     stats_common::{
         GroupedCountSpec, group_by_clause, grouped_order_clause, jsonb_payload_expr,
-        parse_grouped_count_spec,
+        parse_grouped_count_spec, sanitize_stats_alias,
     },
 };
 use crate::{
     error::{Result, ServiceError},
     models::EventRow,
-    parser::{Entity, split_stats_group_by},
+    parser::{Entity, OrderClause, split_stats_group_by},
     time::TimeRange,
 };
 use diesel::prelude::*;
@@ -78,14 +78,16 @@ pub(super) async fn execute(
             .collect());
     }
 
-    if has_count_stats(plan)? {
+    if let Some(alias) = count_stats_alias(plan)? {
         let total = build_count_query(plan)?
             .count()
             .get_result::<i64>(conn)
             .await
             .map_err(|err| ServiceError::Internal(err.into()))?;
 
-        return Ok(vec![serde_json::json!({"count": total, "total": total})]);
+        let mut row = serde_json::json!({"count": total, "total": total});
+        row[alias.as_str()] = serde_json::json!(total);
+        return Ok(vec![row]);
     }
 
     let query = build_query(plan)?;
@@ -120,7 +122,7 @@ pub(super) fn to_sql_and_params(plan: &QueryPlan) -> Result<(String, Vec<BindPar
         return Ok((sql, params));
     }
 
-    if has_count_stats(plan)? {
+    if count_stats_alias(plan)?.is_some() {
         let query = build_count_query(plan)?.count();
         let sql = super::diesel_sql(&query)?;
 
@@ -203,7 +205,16 @@ fn build_grouped_stats_sql(plan: &QueryPlan, spec: &GroupedCountSpec) -> Result<
     let inner = super::diesel_sql(&build_count_query(plan)?)?;
     let payload = jsonb_payload_expr(spec);
     let group_sql = group_by_clause(&spec.groups);
-    let order_sql = grouped_order_clause(&plan.order, spec);
+    let order = plan
+        .order
+        .iter()
+        .map(|clause| OrderClause {
+            field: resolve_event_group(&clause.field.to_ascii_lowercase())
+                .map_or_else(|| clause.field.clone(), |(key, _)| key.to_string()),
+            direction: clause.direction,
+        })
+        .collect::<Vec<_>>();
+    let order_sql = grouped_order_clause(&order, spec);
     let limit = plan.limit.max(1);
     let offset = plan.offset.max(0);
     Ok(format!(
@@ -211,28 +222,27 @@ fn build_grouped_stats_sql(plan: &QueryPlan, spec: &GroupedCountSpec) -> Result<
     ))
 }
 
-fn has_count_stats(plan: &QueryPlan) -> Result<bool> {
+fn count_stats_alias(plan: &QueryPlan) -> Result<Option<String>> {
     let stats = match plan.stats.as_ref() {
         Some(stats) => stats.as_raw().trim(),
-        None => return Ok(false),
+        None => return Ok(None),
     };
 
     if stats.is_empty() {
-        return Ok(false);
+        return Ok(None);
     }
 
     let normalized = stats.to_ascii_lowercase();
-    let supported = normalized == "count() as total"
-        || normalized == "count(*) as total"
-        || normalized == "count() as count"
-        || normalized == "count(*) as count";
+    let alias = ["count() as ", "count(*) as "]
+        .iter()
+        .find(|prefix| normalized.starts_with(*prefix))
+        .map(|prefix| &stats[prefix.len()..]);
 
-    if supported {
-        Ok(true)
-    } else {
-        Err(ServiceError::InvalidRequest(format!(
+    match alias {
+        Some(alias) => sanitize_stats_alias(alias, "events").map(Some),
+        None => Err(ServiceError::InvalidRequest(format!(
             "events stats only support count() as total, got: {stats}"
-        )))
+        ))),
     }
 }
 

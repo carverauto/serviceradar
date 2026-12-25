@@ -48,6 +48,7 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen> {
   bool _loading = false;
   bool _timedOut = false;
   String? _error;
+  int _loadGeneration = 0;
 
   @override
   void initState() {
@@ -65,9 +66,23 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen> {
     }
   }
 
+  @override
+  void didUpdateWidget(covariant TrafficDetailScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.filterClause != widget.filterClause ||
+        oldWidget.range != widget.range) {
+      _range = widget.range;
+      _windowStart = widget.windowStart;
+      _windowEnd = widget.windowEnd;
+      _loadFlows();
+    }
+  }
+
   Future<void> _loadFlows() async {
     final source = widget.dataSource;
     if (source == null) return;
+    final generation = ++_loadGeneration;
+    bool isCurrent() => mounted && generation == _loadGeneration;
     setState(() {
       _loading = true;
       _timedOut = false;
@@ -93,7 +108,7 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen> {
             .map((record) => DetailedFlowEntry(record: record))
             .toList(growable: false);
       }
-      if (!mounted) return;
+      if (!isCurrent()) return;
       final capped = loaded.take(maxExploreListRows).toList(growable: false);
       setState(() {
         _entries = capped;
@@ -101,13 +116,13 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen> {
         _loading = false;
       });
     } on TrafficTimeoutException {
-      if (!mounted) return;
+      if (!isCurrent()) return;
       setState(() {
         _loading = false;
         _timedOut = true;
       });
     } catch (err) {
-      if (!mounted) return;
+      if (!isCurrent()) return;
       setState(() {
         _loading = false;
         _error = sanitizeShiftErrorMessage(err.toString());

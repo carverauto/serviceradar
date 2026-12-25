@@ -14,10 +14,11 @@ const int maxExploreListRows = 100;
 /// Scale pages reachable from Explore topic sections without coupling Explore
 /// directly to `lib/features/scale/`.
 enum ExploreScaleTopic {
+  openAlerts('Open alerts'),
   services('Services'),
   requests('Requests'),
   websites('Websites'),
-  pathTraces('Path traces'),
+  portsThatMatter('Ports that matter'),
   bgpPeers('BGP peers'),
   logs('Logs'),
   events('Events'),

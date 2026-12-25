@@ -230,18 +230,22 @@ fn stats_sql(
             .iter()
             .find(|agg| agg.alias.eq_ignore_ascii_case(&clause.field))
         {
-            quoted(&agg.alias)
+            format!("{} {}", quoted(&agg.alias), pg_order_sql(clause.direction))
         } else if let Some((key, _)) = spec
             .groups
             .iter()
             .find(|(key, _)| key.eq_ignore_ascii_case(&clause.field))
         {
             ordered_groups.push(*key);
-            quoted(key)
+            let dir = match clause.direction {
+                OrderDirection::Asc => "ASC",
+                OrderDirection::Desc => "DESC",
+            };
+            format!("{} {dir} NULLS LAST", quoted(key))
         } else {
             continue;
         };
-        order_parts.push(format!("{col} {}", pg_order_sql(clause.direction)));
+        order_parts.push(col);
     }
     if order_parts.is_empty() {
         order_parts.push(format!(
@@ -503,11 +507,11 @@ mod tests {
         let pg =
             cnpg(query).unwrap_or_else(|err| panic!("{query} must compile for CNPG: {err}"));
         assert!(
-            sr.contains("ORDER BY `peer_ip` DESC NULLS FIRST, `router_ip` ASC NULLS LAST"),
+            sr.contains("ORDER BY `peer_ip` DESC NULLS LAST, `router_ip` ASC NULLS LAST"),
             "{sr}"
         );
         assert!(
-            pg.contains("ORDER BY src.peer_ip DESC, src.router_ip ASC NULLS LAST"),
+            pg.contains("ORDER BY src.peer_ip DESC NULLS LAST, src.router_ip ASC NULLS LAST"),
             "{pg}"
         );
         assert!(matches!(

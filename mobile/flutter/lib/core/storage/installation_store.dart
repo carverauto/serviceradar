@@ -482,7 +482,8 @@ class InstallationStore {
   Future<int?> loadLockTimeoutSeconds() async {
     final raw = await _store.read(_lockTimeoutKey);
     if (raw == null || raw.isEmpty) return null;
-    return int.tryParse(raw);
+    final seconds = int.tryParse(raw);
+    return (seconds == null || seconds < 0) ? 0 : seconds;
   }
 
   Future<void> saveLockTimeoutSeconds(int? seconds) async {

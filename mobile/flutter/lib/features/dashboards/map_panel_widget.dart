@@ -50,6 +50,7 @@ class _MapPanelWidgetState extends State<MapPanelWidget> {
   MapController? _controller;
   StyleController? _styleController;
   Brightness? _styledBrightness;
+  Future<void> _syncChain = Future<void>.value();
 
   @override
   void initState() {
@@ -60,6 +61,17 @@ class _MapPanelWidgetState extends State<MapPanelWidget> {
   @override
   void didUpdateWidget(covariant MapPanelWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.retryPolicy != widget.retryPolicy) {
+      _retryTimer?.cancel();
+      _retryPolicy = widget.retryPolicy ?? MapTileRetryPolicy();
+    }
+    if (mapLayerStyleSignature(oldWidget.data) !=
+            mapLayerStyleSignature(widget.data) ||
+        '${oldWidget.adminBasemap}' != '${widget.adminBasemap}') {
+      _forceOfflineFallback = false;
+      _reloadStyle();
+      return;
+    }
     if (oldWidget.payloads != widget.payloads ||
         oldWidget.data != widget.data) {
       unawaited(_syncStyleLayers());
@@ -118,6 +130,8 @@ class _MapPanelWidgetState extends State<MapPanelWidget> {
   }
 
   void _reloadStyle() {
+    _retryTimer?.cancel();
+    _controller = null;
     _styleController = null;
     _styledBrightness = null;
     _styleReloadGeneration++;
@@ -128,7 +142,16 @@ class _MapPanelWidgetState extends State<MapPanelWidget> {
     await _syncStyleLayers();
   }
 
-  Future<void> _syncStyleLayers() async {
+  Future<void> _syncStyleLayers() {
+    final next = _syncChain.then((_) => _syncStyleLayersNow());
+    _syncChain = next.catchError((Object _) {});
+    return next;
+  }
+
+  bool _styleIsCurrent(StyleController style) =>
+      mounted && identical(_styleController, style);
+
+  Future<void> _syncStyleLayersNow() async {
     final style = _styleController;
     if (style == null || !mounted) return;
     final palette = ShiftPalette.of(context);
@@ -136,7 +159,7 @@ class _MapPanelWidgetState extends State<MapPanelWidget> {
     _styledBrightness = palette.brightness;
 
     for (final planned in plan.layers) {
-      if (!identical(_styleController, style)) return;
+      if (!_styleIsCurrent(style)) return;
       final spec = planned.spec;
       final sourceId = 'sr-src-${spec.id}';
       final geoJsonData = GeoJsonData.text(planned.toFeatureCollectionJson());
@@ -145,6 +168,7 @@ class _MapPanelWidgetState extends State<MapPanelWidget> {
         await style.sources.updateGeoJsonData(sourceId, geoJsonData);
         continue;
       }
+      if (!_styleIsCurrent(style)) return;
 
       final cluster = spec.cluster != null && spec.type == 'scatterplot'
           ? GeoJsonCluster(
@@ -156,6 +180,7 @@ class _MapPanelWidgetState extends State<MapPanelWidget> {
       await style.sources.add(
         GeoJsonSource.data(id: sourceId, data: geoJsonData, cluster: cluster),
       );
+      if (!_styleIsCurrent(style)) return;
 
       switch (spec.type) {
         case 'scatterplot':
@@ -196,7 +221,7 @@ class _MapPanelWidgetState extends State<MapPanelWidget> {
         strokeColor: Expression.literal(palette.colors.surface),
         onClick: (event) {
           event.stopPropagation();
-          _openFeatureSheet(spec, event.feature.properties);
+          _openFeatureSheet(spec.id, event.feature.properties);
         },
       ),
     );
@@ -246,6 +271,7 @@ class _MapPanelWidgetState extends State<MapPanelWidget> {
       sourceId,
       clusterId.toInt(),
     );
+    if (!mounted || !identical(_controller, controller)) return;
     await controller.animateCamera(
       CameraUpdate.position(center: point, zoom: nextZoom),
     );
@@ -318,9 +344,13 @@ class _MapPanelWidgetState extends State<MapPanelWidget> {
     return Expression.raw(expr);
   }
 
-  void _openFeatureSheet(MapLayerSpec spec, Map<String, Object?> properties) {
-    final sheet = spec.sheet;
-    if (sheet == null) return;
+  void _openFeatureSheet(String layerId, Map<String, Object?> properties) {
+    if (!mounted) return;
+    final spec = widget.data.displayedLayers
+        .where((layer) => layer.id == layerId)
+        .firstOrNull;
+    final sheet = spec?.sheet;
+    if (spec == null || sheet == null) return;
     final titleField = sheet.titleField;
     final title = titleField != null
         ? cleanDisplayCell('${properties[titleField] ?? ''}')
@@ -452,6 +482,34 @@ class _MapPanelWidgetState extends State<MapPanelWidget> {
     );
   }
 }
+
+/// Identity of everything that shapes a map's style layers. Two panels with
+/// the same signature differ only in feature data, which can be updated in
+/// place; any other difference requires a fresh style.
+String mapLayerStyleSignature(MapPanelData data) => <String>[
+  for (final spec in data.displayedLayers)
+    <Object?>[
+      spec.id,
+      spec.type,
+      spec.fillColorField,
+      for (final entry in spec.fillColorMap.entries) ...<Object?>[
+        entry.key,
+        entry.value.token,
+        entry.value.light,
+        entry.value.dark,
+      ],
+      spec.defaultFillColor,
+      spec.color,
+      spec.radiusMin,
+      spec.minZoom,
+      spec.size,
+      spec.textField,
+      spec.width,
+      spec.cluster?.radiusPixels,
+      spec.cluster?.disableAtZoom,
+      spec.cluster?.fillColor,
+    ].join(','),
+].join('|');
 
 class _HeadlessMapPreview extends StatelessWidget {
   const _HeadlessMapPreview({required this.plan});

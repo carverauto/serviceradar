@@ -40,6 +40,7 @@ class _QuestionResultsScreenState extends State<QuestionResultsScreen> {
   QuestionResultsData? _results;
   bool _loading = false;
   String? _error;
+  int _queryGeneration = 0;
 
   DateTime get _now => widget.now ?? DateTime.now();
 
@@ -48,27 +49,55 @@ class _QuestionResultsScreenState extends State<QuestionResultsScreen> {
     super.initState();
     _question = widget.initialQuestion;
     _results = widget.initialResults;
+    widget.savedQuestions?.addListener(_onSavedQuestionsChanged);
     if (_results == null && widget.dataSource != null) {
       _runQuery();
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.savedQuestions?.removeListener(_onSavedQuestionsChanged);
+    super.dispose();
+  }
+
+  void _onSavedQuestionsChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void didUpdateWidget(covariant QuestionResultsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.savedQuestions, widget.savedQuestions)) {
+      oldWidget.savedQuestions?.removeListener(_onSavedQuestionsChanged);
+      widget.savedQuestions?.addListener(_onSavedQuestionsChanged);
+    }
+    if (oldWidget.initialQuestion.toSrql() != widget.initialQuestion.toSrql()) {
+      _question = widget.initialQuestion;
+      _results = widget.initialResults;
+      if (_results == null && widget.dataSource != null) {
+        _runQuery();
+      }
     }
   }
 
   Future<void> _runQuery() async {
     final source = widget.dataSource;
     if (source == null) return;
+    final generation = ++_queryGeneration;
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
       final data = await source.runQuestion(_question, now: _now);
-      if (!mounted) return;
+      if (!mounted || generation != _queryGeneration) return;
       setState(() {
         _results = data;
         _loading = false;
       });
     } catch (err) {
-      if (!mounted) return;
+      if (!mounted || generation != _queryGeneration) return;
       setState(() {
         _loading = false;
         _error = sanitizeShiftErrorMessage(err.toString());
@@ -82,8 +111,9 @@ class _QuestionResultsScreenState extends State<QuestionResultsScreen> {
       initialQuestion: _question,
       resultCount: _results?.totalCount,
       now: _now,
-      isStarred:
-          widget.savedQuestions?.containsSrql(_question.toSrql()) ?? false,
+      isStarred: widget.savedQuestions == null
+          ? null
+          : (q) => widget.savedQuestions!.containsSrql(q.toSrql()),
       onToggleStar: widget.savedQuestions == null
           ? null
           : (q) => widget.savedQuestions!.toggle(q, now: _now),
@@ -134,10 +164,7 @@ class _QuestionResultsScreenState extends State<QuestionResultsScreen> {
 
   void _toggleStar() {
     final store = widget.savedQuestions;
-    if (store == null) return;
-    setState(() {
-      store.toggle(_question, now: _now);
-    });
+    store?.toggle(_question, now: _now);
   }
 
   void _applyRelaxation(RelaxationOption option) {

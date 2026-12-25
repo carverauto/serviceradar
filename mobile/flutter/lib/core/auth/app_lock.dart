@@ -107,18 +107,17 @@ class AppLockController {
 
   /// Called when the app moves into the background.
   void onBackground([DateTime? at]) {
+    if (_isLocked) return;
     _backgroundedAt ??= (at ?? _clock.now()).toUtc();
   }
 
   /// Evaluates background duration on foregrounding and returns whether the app
   /// is now locked.
   bool onForeground([DateTime? at, Duration? explicitElapsed]) {
+    final backgroundedAt = _backgroundedAt;
+    if (explicitElapsed == null && backgroundedAt == null) return _isLocked;
     final now = (at ?? _clock.now()).toUtc();
-    final elapsed =
-        explicitElapsed ??
-        (_backgroundedAt == null
-            ? Duration.zero
-            : now.difference(_backgroundedAt!));
+    final elapsed = explicitElapsed ?? now.difference(backgroundedAt!);
     _backgroundedAt = null;
     if (shouldLockForBackground(elapsed)) {
       _isLocked = true;
@@ -173,6 +172,7 @@ class AppLockController {
 
   void _releaseWaiters() {
     _isLocked = false;
+    _backgroundedAt = null;
     final pending = List<Completer<void>>.of(_unlockWaiters);
     _unlockWaiters.clear();
     for (final waiter in pending) {

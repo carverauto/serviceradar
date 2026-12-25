@@ -455,8 +455,14 @@ class _ScaleEventsScreenState extends State<ScaleEventsScreen> {
     final worstId = _worstSeverityId(items);
     return ExpandableScaleGroup<ScaleEventRecord>(
       title: key,
-      subtitle: items.first.severityLabel,
+      subtitle: items
+          .firstWhere(
+            (e) => e.severityId == worstId,
+            orElse: () => items.first,
+          )
+          .severityLabel,
       totalCount: total,
+      countOf: (e) => e.count,
       fraction: maxGroupTotal <= 0 ? 0 : total / maxGroupTotal,
       barColor: _severityColor(palette, worstId),
       members: items

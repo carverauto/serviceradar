@@ -7,11 +7,16 @@ import '../../core/models/panel_data.dart';
 import '../../theme/shift_theme.dart';
 import 'panel_tables.dart';
 
+const double _chartValueLimit = double.maxFinite / 4;
+
+/// Clamps a plotted value into the range [paddedChartRange] can pad safely.
+double clampChartValue(double value) =>
+    value.clamp(-_chartValueLimit, _chartValueLimit);
+
 /// Returns a finite y-axis range around [minY]..[maxY] with 10% headroom.
 ({double minY, double maxY}) paddedChartRange(double minY, double maxY) {
-  const limit = double.maxFinite / 4;
-  final lo = minY.clamp(-limit, limit);
-  final hi = maxY.clamp(-limit, limit);
+  final lo = clampChartValue(minY);
+  final hi = clampChartValue(maxY);
   final span = hi - lo;
   final pad = span == 0 ? math.max(1.0, lo.abs() * 0.1) : span * 0.1;
   return (minY: lo - pad, maxY: hi + pad);
@@ -352,7 +357,7 @@ class SeriesPanelChart extends StatelessWidget {
           spots.add(FlSpot.nullSpot);
           continue;
         }
-        spots.add(FlSpot(i.toDouble(), v));
+        spots.add(FlSpot(i.toDouble(), clampChartValue(v)));
         minY = minY == null ? v : math.min(minY, v);
         maxY = maxY == null ? v : math.max(maxY, v);
       }
@@ -434,6 +439,8 @@ class SeriesPanelChart extends StatelessWidget {
                           padding: const EdgeInsets.only(right: 6),
                           child: Text(
                             formatPanelNumber(value),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                             textAlign: TextAlign.right,
                             style: ShiftTypography.caption.toTextStyle(
                               color: palette.colors.muted,
@@ -465,13 +472,17 @@ class SeriesPanelChart extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(width: 6),
-                      Text(
-                        unit != null
-                            ? '${data.series[i].name} ($unit)'
-                            : data.series[i].name,
-                        style: ShiftTypography.caption.toTextStyle(
-                          color: palette.colors.muted,
-                          platform: palette.platform,
+                      Flexible(
+                        child: Text(
+                          unit != null
+                              ? '${data.series[i].name} ($unit)'
+                              : data.series[i].name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: ShiftTypography.caption.toTextStyle(
+                            color: palette.colors.muted,
+                            platform: palette.platform,
+                          ),
                         ),
                       ),
                     ],
@@ -659,7 +670,7 @@ class _SparklineChart extends StatelessWidget {
         spots.add(FlSpot.nullSpot);
         continue;
       }
-      spots.add(FlSpot(i.toDouble(), v));
+      spots.add(FlSpot(i.toDouble(), clampChartValue(v)));
       minY = minY == null ? v : math.min(minY, v);
       maxY = maxY == null ? v : math.max(maxY, v);
     }

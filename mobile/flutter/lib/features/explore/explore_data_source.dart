@@ -52,11 +52,15 @@ class ExtendedTrafficBreakdown extends TrafficBreakdown {
     super.allOthersBytes,
     this.dimension,
     this.series = const <TrafficTimePoint>[],
+    this.seriesBucket = const Duration(minutes: 1),
     this.exporterCount,
   });
 
   final TrafficBreakdownDimension? dimension;
   final List<TrafficTimePoint> series;
+
+  /// Duration each [series] point covers.
+  final Duration seriesBucket;
   final int? exporterCount;
 }
 
@@ -318,6 +322,7 @@ class SrqlTrafficDataSource implements TrafficDataSource {
           : null,
       items: items,
       series: series,
+      seriesBucket: _seriesBucketFor(range),
       exporterCount: exporterCount,
     );
   }
@@ -445,7 +450,7 @@ class SrqlTrafficDataSource implements TrafficDataSource {
         '${asString(row['protocol_name']) ?? 'Port'} ${asInt(row['dst_endpoint_port']) ?? ''}'
             .trim(),
         asString(row['protocol_name']),
-        row['dst_endpoint_port'] != null
+        asInt(row['dst_endpoint_port']) != null
             ? allFilters(<String?>[
                 eqFilter('protocol_name'),
                 'dst_endpoint_port:${asInt(row['dst_endpoint_port'])}',
@@ -479,16 +484,18 @@ class SrqlTrafficDataSource implements TrafficDataSource {
     );
   }
 
+  static Duration _seriesBucketFor(TrafficTimeRange range) =>
+      range == TrafficTimeRange.last15m || range == TrafficTimeRange.last1h
+      ? const Duration(minutes: 1)
+      : const Duration(minutes: 5);
+
   Future<List<TrafficTimePoint>> _loadSeriesBestEffort(
     DateTime start,
     DateTime end,
     TrafficTimeRange range,
   ) async {
     try {
-      final bucket =
-          range == TrafficTimeRange.last15m || range == TrafficTimeRange.last1h
-          ? '1m'
-          : '5m';
+      final bucket = '${_seriesBucketFor(range).inMinutes}m';
       final res = await _srql(
         SrqlQueryBuilder.trafficOverTime(
           start: start,

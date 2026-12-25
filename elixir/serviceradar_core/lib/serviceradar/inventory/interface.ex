@@ -174,6 +174,7 @@ defmodule ServiceRadar.Inventory.Interface do
       upsert? true
       upsert_identity :unique_interface
       upsert_fields @mapper_upsert_fields
+      upsert_condition expr(is_nil(timestamp) or upsert_conflict(:timestamp) >= timestamp)
 
       change &Interface.canonicalize_ip_addresses/2
       change OperStatusTransition

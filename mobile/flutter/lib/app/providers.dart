@@ -245,6 +245,8 @@ class AuthTokenResolver {
   /// Signs out of [installation], revoking its token on the server when the
   /// OAuth endpoints can be discovered, and always wiping local session data.
   Future<void> signOut(InstallationRecord installation) async {
+    final wasActive =
+        _ref.read(activeInstallationProvider)?.id == installation.id;
     final baseUri = ServiceRadarApi.normalizeServerAddress(
       installation.serverAddress,
     );
@@ -265,7 +267,7 @@ class AuthTokenResolver {
           baseUri: baseUri,
           endpoints: endpoints,
         );
-    if (!_ref.mounted) return;
+    if (!_ref.mounted || !wasActive) return;
     _ref.read(sessionEndedNoticeProvider).take();
     _ref.read(signOutGenerationProvider.notifier).bump();
     _ref
@@ -1238,11 +1240,12 @@ class AlertsController extends Notifier<AlertsState> {
     }
     if (targetIds.isEmpty) return;
 
+    final installationId = ref.read(activeInstallationProvider)?.id;
     final outcome = await _sendBatch(
       alertIds: targetIds,
       action: AlertActionType.acknowledge,
     );
-    if (!ref.mounted) return;
+    if (!_isActive(installationId)) return;
     if (outcome == null) {
       state = state.copyWith(
         alerts: _revert(state.alerts, previousAlerts, targetIds),
@@ -1281,12 +1284,13 @@ class AlertsController extends Notifier<AlertsState> {
     Duration? snoozeDuration,
   }) async {
     if (alertIds.isEmpty) return null;
+    final installationId = ref.read(activeInstallationProvider)?.id;
     final outcome = await _sendBatch(
       alertIds: alertIds,
       action: action,
       snoozeDuration: snoozeDuration,
     );
-    if (!ref.mounted || outcome == null) return outcome;
+    if (!_isActive(installationId) || outcome == null) return null;
 
     final notice = outcome.notice;
     state = state.copyWith(
@@ -1385,7 +1389,7 @@ class AlertsController extends Notifier<AlertsState> {
           note: note,
         ),
       );
-      if (!ref.mounted) return null;
+      if (!_isActive(installation.id)) return null;
       switch (result) {
         case AlertActionApplied(:final alert):
           final updated = [
@@ -1410,11 +1414,16 @@ class AlertsController extends Notifier<AlertsState> {
       }
       return result;
     } on MobileHttpException catch (err) {
-      if (!ref.mounted) return null;
+      if (!_isActive(installation.id)) return null;
       state = state.copyWith(notice: err.userMessage);
       return null;
     }
   }
+
+  bool _isActive(String? installationId) =>
+      ref.mounted &&
+      installationId != null &&
+      ref.read(activeInstallationProvider)?.id == installationId;
 }
 
 final alertsControllerProvider =
@@ -1472,6 +1481,7 @@ class HomeDataState {
       now: now,
       lastUpdatedAt: lastUpdatedAt,
       isOffline: isOffline,
+      error: error,
       canViewDevices: canViewDevices,
       canViewAlerts: canViewAlerts,
     );

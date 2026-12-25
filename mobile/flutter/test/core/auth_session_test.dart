@@ -1079,6 +1079,36 @@ void main() {
       expect(container.read(appLockStateProvider).isLocked, isFalse);
     });
 
+    test('immediate lock does not relock on resume after unlock', () async {
+      final auth = _ToggleAuth()..allow = true;
+      final lock = AppLockController(
+        authProvider: auth,
+        clock: FakeClock(DateTime.utc(2026, 6, 12, 12)),
+        initialTimeoutSeconds: 0,
+      )..lock();
+
+      lock.onBackground();
+      expect(await lock.unlock(), isTrue);
+      expect(lock.onForeground(), isFalse);
+      expect(lock.isLocked, isFalse);
+
+      lock.onBackground();
+      expect(lock.onForeground(), isTrue);
+    });
+
+    test('a corrupted lock timeout fails closed', () async {
+      final kv = InMemoryKeyValueStore();
+      final store = InstallationStore(kv);
+      await kv.write('sr.lock_timeout_seconds', 'not-a-number');
+      expect(await store.loadLockTimeoutSeconds(), 0);
+      await kv.write('sr.lock_timeout_seconds', '-5');
+      expect(await store.loadLockTimeoutSeconds(), 0);
+      await kv.write('sr.lock_timeout_seconds', '300');
+      expect(await store.loadLockTimeoutSeconds(), 300);
+      await kv.delete('sr.lock_timeout_seconds');
+      expect(await store.loadLockTimeoutSeconds(), isNull);
+    });
+
     test('InstallationApiAuth hands out no token while locked', () async {
       final clock = FakeClock(DateTime.utc(2026, 6, 12, 12));
       final store = InstallationStore(InMemoryKeyValueStore());
@@ -1166,6 +1196,62 @@ void main() {
       expect(revokeCalls, 1);
       expect(await store.loadTokens(inst.id), isNull);
       expect(await container.read(bootstrapProvider.future), isNull);
+      expect(bootstrapCalls, 1);
+    });
+
+    test('removing an inactive server keeps the active session', () async {
+      final clock = FakeClock(DateTime.utc(2026, 6, 12, 12));
+      final store = InstallationStore(InMemoryKeyValueStore());
+      final active = await store.upsertInstallation(
+        serverAddress: 'host01.example.com',
+      );
+      final other = await store.upsertInstallation(
+        serverAddress: 'host02.example.com',
+      );
+      await store.setActiveInstallationId(active.id);
+      for (final inst in [active, other]) {
+        await store.saveTokens(
+          inst.id,
+          const StoredTokens(accessToken: 'tok', refreshToken: 'r1'),
+        );
+      }
+      var bootstrapCalls = 0;
+      final client = discoveryClient((req) async {
+        if (req.uri.path == '/oauth/revoke') {
+          return _jsonResponse(200, <String, Object?>{});
+        }
+        if (req.uri.path == '/api/mobile/v1/bootstrap') {
+          bootstrapCalls++;
+          return _jsonResponse(200, {
+            'api_level': 1,
+            'user': {
+              'id': 'user-synthetic-002',
+              'display_name': 'Example Operator',
+              'email': 'operator@example.com',
+              'role': 'viewer',
+            },
+            'permissions': <String>[],
+            'features': <Object?>[],
+          });
+        }
+        return _jsonResponse(404, {'error': 'not_found'});
+      });
+      final container = lockContainer(
+        clock: clock,
+        store: store,
+        client: client,
+      );
+      await container.read(installationsProvider.future);
+      await container.read(bootstrapProvider.future);
+      final generation = container.read(signOutGenerationProvider);
+
+      await container.read(authTokenResolverProvider).signOut(other);
+
+      expect(await store.loadTokens(other.id), isNull);
+      expect(await store.loadTokens(active.id), isNotNull);
+      expect(container.read(signOutGenerationProvider), generation);
+      final after = await container.read(bootstrapProvider.future);
+      expect(after?.user.displayName, 'Example Operator');
       expect(bootstrapCalls, 1);
     });
 

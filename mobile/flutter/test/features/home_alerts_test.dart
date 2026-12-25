@@ -365,6 +365,42 @@ void main() {
       expect(offline.fieldState, isNot(ShiftFieldState.calm));
     });
 
+    test('server error or cold load is never calm green', () {
+      const healthy = HomeCounts(devicesTotal: 12, devicesOnline: 12);
+      final failed = computeHomeState(
+        alerts: const [],
+        counts: healthy,
+        now: baseNow,
+        lastUpdatedAt: baseNow.subtract(const Duration(minutes: 2)),
+        error: 'The server returned an error (HTTP 503).',
+      );
+      expect(failed.kind, HomeVerdictKind.stale);
+      expect(failed.fieldState, isNot(ShiftFieldState.calm));
+      expect(failed.headline, isNot('All reachable'));
+
+      final coldLoad = computeHomeState(
+        alerts: const [],
+        counts: const HomeCounts(),
+        now: baseNow,
+      );
+      expect(coldLoad.kind, HomeVerdictKind.stale);
+      expect(coldLoad.fieldState, isNot(ShiftFieldState.calm));
+      expect(coldLoad.subtitle, isNot('No open alerts.'));
+
+      final critical = computeHomeState(
+        alerts: [
+          _syntheticAlert(
+            id: 'a-err-crit',
+            triggeredAt: baseNow.subtract(const Duration(minutes: 5)),
+          ),
+        ],
+        counts: healthy,
+        now: baseNow,
+        error: 'The server returned an error (HTTP 500).',
+      );
+      expect(critical.kind, HomeVerdictKind.critical);
+    });
+
     test('no devices or alerts permission produces Guard view', () {
       final verdict = computeHomeState(
         alerts: const [],

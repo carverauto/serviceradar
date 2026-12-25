@@ -46,12 +46,14 @@ class ExpandableScaleGroup<T> extends StatefulWidget {
     this.onOpenDrillIn,
     this.inlineLimit = kScaleInlineExpandLimit,
     this.searchHint = 'Filter items',
+    this.countOf,
   });
 
   final String title;
   final int totalCount;
   final List<ScaleGroupMember<T>> members;
   final Widget Function(BuildContext context, T item) memberBuilder;
+  final int Function(T item)? countOf;
   final String? subtitle;
   final Widget? leading;
   final String? countLabel;
@@ -107,6 +109,7 @@ class _ExpandableScaleGroupState<T> extends State<ExpandableScaleGroup<T>> {
             subGroupKeyOf: widget.subGroupKeyOf,
             searchHint: widget.searchHint,
             inlineLimit: widget.inlineLimit,
+            countOf: widget.countOf,
           ),
         ),
       );
@@ -264,12 +267,14 @@ class ScaleSubGroupPage<T> extends StatefulWidget {
     this.subGroupKeyOf,
     this.searchHint = 'Filter items',
     this.inlineLimit = kScaleInlineExpandLimit,
+    this.countOf,
   });
 
   final String title;
   final int totalCount;
   final List<ScaleGroupMember<T>> members;
   final Widget Function(BuildContext context, T item) memberBuilder;
+  final int Function(T item)? countOf;
   final String subGroupAxisLabel;
   final String Function(T item)? subGroupKeyOf;
   final String searchHint;
@@ -287,6 +292,12 @@ class _ScaleSubGroupPageState<T> extends State<ScaleSubGroupPage<T>> {
   void dispose() {
     _searchController.dispose();
     super.dispose();
+  }
+
+  int _countMembers(List<ScaleGroupMember<T>> members) {
+    final countOf = widget.countOf;
+    if (countOf == null) return members.length;
+    return members.fold<int>(0, (sum, m) => sum + countOf(m.item));
   }
 
   @override
@@ -308,8 +319,13 @@ class _ScaleSubGroupPageState<T> extends State<ScaleSubGroupPage<T>> {
         grouped.putIfAbsent(bucket, () => <ScaleGroupMember<T>>[]).add(member);
       }
     }
+    final groupTotals = <String, int>{
+      for (final entry in grouped.entries)
+        entry.key: _countMembers(entry.value),
+    };
     final sortedKeys = grouped.keys.toList()
-      ..sort((a, b) => grouped[b]!.length.compareTo(grouped[a]!.length));
+      ..sort((a, b) => groupTotals[b]!.compareTo(groupTotals[a]!));
+    final loadedCount = _countMembers(widget.members);
 
     return Scaffold(
       backgroundColor: palette.colors.canvas,
@@ -324,10 +340,10 @@ class _ScaleSubGroupPageState<T> extends State<ScaleSubGroupPage<T>> {
           ScaleHeadline(
             headline: normalized.isEmpty
                 ? '${formatScaleCount(widget.totalCount)} in ${widget.title}'
-                : '${formatScaleCount(filtered.length)} matching "${_query.trim()}"',
-            unknownsNotes: widget.members.length < widget.totalCount
+                : '${formatScaleCount(_countMembers(filtered))} matching "${_query.trim()}"',
+            unknownsNotes: loadedCount < widget.totalCount
                 ? <String>[
-                    'Showing ${formatScaleCount(widget.members.length)} loaded items of ${formatScaleCount(widget.totalCount)} total',
+                    'Showing ${formatScaleCount(loadedCount)} loaded items of ${formatScaleCount(widget.totalCount)} total',
                   ]
                 : const <String>[],
           ),
@@ -354,9 +370,10 @@ class _ScaleSubGroupPageState<T> extends State<ScaleSubGroupPage<T>> {
                                 color: palette.colors.surface,
                                 child: ExpandableScaleGroup<T>(
                                   title: key,
-                                  totalCount: grouped[key]!.length,
+                                  totalCount: groupTotals[key]!,
                                   members: grouped[key]!,
                                   memberBuilder: widget.memberBuilder,
+                                  countOf: widget.countOf,
                                   inlineLimit: widget.inlineLimit,
                                   searchHint: widget.searchHint,
                                 ),

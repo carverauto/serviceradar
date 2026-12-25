@@ -820,7 +820,9 @@ fn summary_stats_sql(
                 .find(|agg| agg.alias.eq_ignore_ascii_case(field))
             {
                 match &agg.kind {
-                    StatsExprKind::Count | StatsExprKind::Percentile { .. } => quoted(&agg.alias),
+                    StatsExprKind::Count | StatsExprKind::Percentile { .. } => {
+                        format!("{} {}", quoted(&agg.alias), pg_order_sql(clause.direction))
+                    }
                     _ => {
                         return Err(ServiceError::InvalidRequest(format!(
                             "cannot sort grouped otel_trace_summaries stats by '{field}'"
@@ -832,13 +834,17 @@ fn summary_stats_sql(
                 .iter()
                 .find(|group| group.eq_ignore_ascii_case(field))
             {
-                quoted(group)
+                let dir = match clause.direction {
+                    OrderDirection::Asc => "ASC",
+                    OrderDirection::Desc => "DESC",
+                };
+                format!("{} {dir} NULLS LAST", quoted(group))
             } else {
                 return Err(ServiceError::InvalidRequest(format!(
                     "unsupported sort field for grouped otel_trace_summaries stats: '{field}'"
                 )));
             };
-            order_parts.push(format!("{expr} {}", pg_order_sql(clause.direction)));
+            order_parts.push(expr);
         }
         if order_parts.is_empty() {
             order_parts.push(format!("COUNT(*) {}", pg_order_sql(OrderDirection::Desc)));

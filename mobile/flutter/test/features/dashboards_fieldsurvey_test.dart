@@ -712,6 +712,75 @@ void main() {
         find.textContaining(RegExp(r'layers · [1-9]\d* features$')),
         findsOneWidget,
       );
+      expect(
+        find.text('1 map layer could not be loaded and is not shown.'),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('a map whose layers all fail offers a retry', (tester) async {
+      final fake = _FakeHttpClient((req) async {
+        final path = req.uri.path;
+        if (path == '/api/mobile/v1/dashboards/authored/d-map') {
+          return _jsonResponse({
+            'id': 'd-map',
+            'title': 'Site map',
+            'favorite': false,
+            'template': false,
+            'variables': [],
+            'panels': [
+              {
+                'id': 'p-map',
+                'title': 'Sites',
+                'type': 'map',
+                'layout': {'x': 0, 'y': 0, 'w': 12, 'h': 6},
+                'refresh_seconds': 0,
+              },
+            ],
+          });
+        }
+        if (path.endsWith('/panels/p-map/data')) {
+          return _jsonResponse({
+            'panel_id': 'p-map',
+            'type': 'map',
+            'data': {
+              'kind': 'map',
+              'layers': [
+                {
+                  'id': 'sites',
+                  'type': 'scatterplot',
+                  'position': ['longitude', 'latitude'],
+                },
+              ],
+            },
+            'error': null,
+          });
+        }
+        return _jsonResponse({}, statusCode: 500);
+      });
+
+      await tester.pumpWidget(
+        _wrap(
+          Scaffold(
+            body: ListView(
+              children: <Widget>[
+                DashboardPanelsInline(
+                  api: ServiceRadarApi(httpClient: fake),
+                  baseUri: testBaseUri,
+                  auth: const StaticApiAuth(testToken),
+                  dashboardId: 'd-map',
+                  dashboardType: 'authored',
+                  headlessMap: true,
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Could not load this map right now.'), findsOneWidget);
+      expect(find.textContaining('features'), findsNothing);
     });
 
     testWidgets('pinned dashboard panels reload when the dashboard changes', (
@@ -961,6 +1030,61 @@ void main() {
       expect(
         plan.notes,
         contains('1 map layer could not be read and is not shown.'),
+      );
+    });
+
+    test('a layer that failed to load is called out on the map', () {
+      final bytes = File('${contractsDir.path}/layer_sites.arrow')
+          .readAsBytesSync();
+      const panel = MapPanelData(
+        layers: [
+          MapLayerSpec(
+            id: 'sites',
+            type: 'scatterplot',
+            position: ['longitude', 'latitude'],
+          ),
+          MapLayerSpec(
+            id: 'links',
+            type: 'line',
+            position: ['longitude', 'latitude'],
+          ),
+        ],
+      );
+
+      final plan = MapLayerPlan.build(
+        data: panel,
+        payloads: {
+          'sites': RawMapLayerPayload(layerId: 'sites', bytes: bytes),
+        },
+        brightness: Brightness.light,
+      );
+
+      expect(
+        plan.notes,
+        contains('1 map layer could not be loaded and is not shown.'),
+      );
+    });
+
+    test('map style signature ignores data but tracks layer styling', () {
+      const base = MapPanelData(
+        layers: [MapLayerSpec(id: 'sites', type: 'scatterplot', color: 'ok')],
+      );
+      const sameStyle = MapPanelData(
+        layers: [MapLayerSpec(id: 'sites', type: 'scatterplot', color: 'ok')],
+      );
+      const restyled = MapPanelData(
+        layers: [MapLayerSpec(id: 'sites', type: 'scatterplot', color: 'bad')],
+      );
+      const removed = MapPanelData(layers: []);
+
+      expect(mapLayerStyleSignature(sameStyle), mapLayerStyleSignature(base));
+      expect(
+        mapLayerStyleSignature(restyled),
+        isNot(mapLayerStyleSignature(base)),
+      );
+      expect(
+        mapLayerStyleSignature(removed),
+        isNot(mapLayerStyleSignature(base)),
       );
     });
 

@@ -210,27 +210,24 @@ pub(super) fn grouped_order_clause(order: &[OrderClause], spec: &GroupedCountSpe
     let mut parts = Vec::new();
     let mut ordered_groups: Vec<&str> = Vec::new();
     for clause in order {
-        let expr = if let Some(agg) = spec
+        let dir = match clause.direction {
+            OrderDirection::Asc => "ASC",
+            OrderDirection::Desc => "DESC",
+        };
+        if let Some(agg) = spec
             .aggs
             .iter()
             .find(|agg| agg.alias.eq_ignore_ascii_case(&clause.field))
         {
-            agg.sql_expr.as_str()
+            parts.push(format!("{} {dir}", agg.sql_expr));
         } else if let Some((_, expr)) = spec
             .groups
             .iter()
             .find(|(key, _)| key.eq_ignore_ascii_case(&clause.field))
         {
             ordered_groups.push(*expr);
-            *expr
-        } else {
-            continue;
-        };
-        let dir = match clause.direction {
-            OrderDirection::Asc => "ASC",
-            OrderDirection::Desc => "DESC",
-        };
-        parts.push(format!("{expr} {dir}"));
+            parts.push(format!("{expr} {dir} NULLS LAST"));
+        }
     }
     if parts.is_empty() {
         return default_order_clause(spec);

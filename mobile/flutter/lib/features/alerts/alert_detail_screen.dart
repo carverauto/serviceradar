@@ -52,6 +52,26 @@ class _AlertDetailScreenState extends ConsumerState<AlertDetailScreen> {
   bool _deleted = false;
   String? _presenceRequestedFor;
 
+  @override
+  void didUpdateWidget(covariant AlertDetailScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.alertId != widget.alertId) {
+      _latest = null;
+      _deleted = false;
+      _presenceRequestedFor = null;
+    }
+  }
+
+  Future<void> _resolvePresence(String deviceUid) async {
+    final controller = ref.read(alertsControllerProvider.notifier);
+    await controller.resolveDevicePresence(deviceUid);
+    if (!mounted || _presenceRequestedFor != deviceUid) return;
+    if (ref.read(alertsControllerProvider).devicePresenceFor(deviceUid) ==
+        DevicePresence.unknown) {
+      _presenceRequestedFor = null;
+    }
+  }
+
   Future<void> _perform({
     required String alertId,
     required AlertActionType action,
@@ -401,11 +421,7 @@ class _AlertDetailScreenState extends ConsumerState<AlertDetailScreen> {
       _presenceRequestedFor = presenceUid;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        unawaited(
-          ref
-              .read(alertsControllerProvider.notifier)
-              .resolveDevicePresence(presenceUid),
-        );
+        unawaited(_resolvePresence(presenceUid));
       });
     }
     final isSolidCrimson =

@@ -150,6 +150,8 @@ String formatShortTime(DateTime timestamp) {
 /// Computes the Home Variant A verdict following owner decision A7:
 /// - Critical/emergency alerts strictly older than 24 hours do NOT keep Home red.
 /// - Offline or stale (>10 minutes) state NEVER renders as green/calm.
+/// - Green/calm requires a successful fetch: a failed refresh ([error]) or a
+///   cold load with no [lastUpdatedAt] renders as stale instead.
 /// - Users without devices or alerts permission see the Guard view.
 HomeVerdict computeHomeState({
   required List<AlertRecord> alerts,
@@ -157,6 +159,7 @@ HomeVerdict computeHomeState({
   required DateTime now,
   DateTime? lastUpdatedAt,
   bool isOffline = false,
+  String? error,
   bool canViewDevices = true,
   bool canViewAlerts = true,
 }) {
@@ -305,6 +308,20 @@ HomeVerdict computeHomeState({
       primaryActionLabel: canViewAlerts ? 'Open' : 'Devices',
       secondaryActionLabel: 'Refresh',
       primaryAlert: warningAlerts.isNotEmpty ? warningAlerts.first : null,
+    );
+  }
+
+  if (error != null || lastUpdatedAt == null) {
+    return HomeVerdict(
+      kind: HomeVerdictKind.stale,
+      fieldState: ShiftFieldState.stale,
+      headline: error != null ? 'Could not refresh' : 'Checking status',
+      subtitle: error ?? 'Loading the latest status from the server.',
+      meta: lastUpdatedAt != null
+          ? 'as of ${formatShortTime(lastUpdatedAt)}'
+          : null,
+      primaryActionLabel: 'Try again',
+      secondaryActionLabel: canViewAlerts ? 'Alerts' : null,
     );
   }
 

@@ -76,8 +76,15 @@ defmodule ServiceRadarWebNGWeb.Api.QueryControllerTest do
           "Unknown column 'host01' in 'field list'",
           "Table 'host01.events' doesn't exist",
           %{detail: "host01 internal map"},
+          "dgraph url is not configured",
+          "rpc error: dgraph://host01:9080 unavailable",
+          "unknown trace layout \"host01\"",
           :connect_failed,
-          :provider_unavailable
+          :provider_unavailable,
+          :invalid_srql_translation,
+          :unsupported_read_model,
+          :empty_sql,
+          :non_read_only_sql
         ] do
       {conn, log} = with_log(fn -> answer(reason) end)
 

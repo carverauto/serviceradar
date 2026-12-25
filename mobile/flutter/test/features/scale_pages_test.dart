@@ -1466,4 +1466,125 @@ void main() {
       expect(find.text('No matches'), findsOneWidget);
     });
   });
+
+  group('Scale aggregated groups and zero-hit search', () {
+    testWidgets(
+      'event groups show their worst severity and sum bucket counts',
+      (tester) async {
+        await _useTallSurface(tester);
+        final events = <Map<String, Object?>>[
+          {
+            'severity_id': 1,
+            'log_name': 'link_fault',
+            'device': 'dev-a',
+            'events': 200,
+          },
+          {
+            'severity_id': 5,
+            'log_name': 'link_fault',
+            'device': 'dev-b',
+            'events': 100,
+          },
+        ].map(ScaleEventRecord.fromRow).toList();
+
+        await tester.pumpWidget(
+          _wrap(ScaleEventsScreen(events: events, now: _syntheticNow)),
+        );
+
+        final group = find.byType(ExpandableScaleGroup<ScaleEventRecord>);
+        expect(
+          find.descendant(of: group, matching: find.text('Critical')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: group, matching: find.text('Info')),
+          findsNothing,
+        );
+
+        await tester.tap(group);
+        await tester.pumpAndSettle();
+
+        final page = find.byType(ScaleSubGroupPage<ScaleEventRecord>);
+        expect(page, findsOneWidget);
+        expect(find.text('300 in link_fault'), findsOneWidget);
+        expect(find.textContaining('loaded items'), findsNothing);
+        expect(
+          find.descendant(of: page, matching: find.text('200')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: page, matching: find.text('100')),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets('alerts search with no hits shows no matches', (tester) async {
+      final alerts = <AlertRecord>[
+        AlertRecord(
+          id: 'a-1',
+          title: 'Disk space high',
+          severity: AlertSeverity.warning,
+          status: AlertStatus.pending,
+          deviceUid: 'dev-1',
+          metricName: 'disk',
+          triggeredAt: _syntheticNow.subtract(const Duration(minutes: 30)),
+        ),
+      ];
+
+      await tester.pumpWidget(
+        _wrap(ScaleAlertsScreen(alerts: alerts, now: _syntheticNow)),
+      );
+      expect(find.text('Open alert groups'), findsOneWidget);
+
+      await _searchScalePage(tester, 'no-such-alert');
+      expect(find.text('No matches'), findsOneWidget);
+      expect(find.text('Open alert groups'), findsNothing);
+    });
+
+    testWidgets('ports search scopes the dark-block note and reports no hits', (
+      tester,
+    ) async {
+      final reading = _syntheticNow.subtract(const Duration(minutes: 3));
+      final ports = <ScalePortRecord>[
+        ScalePortRecord(
+          port: const PortThatMatters(
+            deviceId: 'rtr-01',
+            interfaceUid: 'wan-1',
+            ifName: 'wan-1',
+            ifAdminStatus: 1,
+            ifOperStatus: 2,
+          ),
+          ifIndex: 1,
+          deviceName: 'edge-rtr-01',
+          classifications: const <String>['wan'],
+          noticedAt: reading,
+        ),
+        for (var i = 1; i <= 12; i++)
+          ScalePortRecord(
+            port: PortThatMatters(
+              deviceId: 'sw-01',
+              interfaceUid: 'sw01-p$i',
+              ifName: 'gi0/$i',
+              ifAdminStatus: 1,
+              ifOperStatus: 2,
+            ),
+            ifIndex: i,
+            deviceName: 'access-sw-01',
+            noticedAt: reading,
+          ),
+      ];
+
+      await tester.pumpWidget(_wrap(ScalePortsScreen(ports: ports)));
+      expect(find.text('12 side by side on access-sw-01'), findsOneWidget);
+
+      await _searchScalePage(tester, 'edge-rtr');
+      expect(find.text('12 side by side on access-sw-01'), findsNothing);
+      expect(find.text('No matches'), findsNothing);
+
+      await _searchScalePage(tester, 'no-such-port');
+      expect(find.text('No matches'), findsOneWidget);
+      expect(find.text('No important ports lost link'), findsNothing);
+    });
+  });
 }

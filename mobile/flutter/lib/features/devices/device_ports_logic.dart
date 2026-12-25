@@ -324,6 +324,16 @@ class SrqlDevicesDataSource implements DevicesDataSource {
       ),
       // 9: Optional true >30d stale count (older servers may return HTTP 400).
       _trySrql(SrqlQueryBuilder.devicesNotSeenOver30DaysCount(now: utcNow)),
+      // 10-13: Optional >30d stale counts per breakdown dimension.
+      for (final field in const <String>[
+        'type',
+        'vendor_name',
+        'tags.site',
+        'network',
+      ])
+        _trySrql(
+          SrqlQueryBuilder.devicesNotSeenOver30DaysBy(field, now: utcNow),
+        ),
     ]);
 
     final totalsRes = results[0];
@@ -336,6 +346,8 @@ class SrqlDevicesDataSource implements DevicesDataSource {
     final onlineRes = results[7];
     final staleRes = results[8];
     final staleCountRes = results[9];
+    List<Map<String, Object?>> staleRowsAt(int index) =>
+        results[index]?.results ?? const <Map<String, Object?>>[];
 
     final anySucceeded = results.any((r) => r != null);
     final fatalError = firstError;
@@ -365,7 +377,11 @@ class SrqlDevicesDataSource implements DevicesDataSource {
     _rawKeysByGroup.clear();
 
     if (typeRes != null) {
-      final parsed = _parseServerGroupRows(typeRes.results, DeviceGroupBy.type);
+      final parsed = _parseServerGroupRows(
+        typeRes.results,
+        DeviceGroupBy.type,
+        staleRows: staleRowsAt(10),
+      );
       if (parsed.groups.isNotEmpty) {
         serverGroups[DeviceGroupBy.type] = parsed.groups;
         _rawKeysByGroup[DeviceGroupBy.type] = parsed.rawKeys;
@@ -375,6 +391,7 @@ class SrqlDevicesDataSource implements DevicesDataSource {
       final parsed = _parseServerGroupRows(
         vendorRes.results,
         DeviceGroupBy.vendor,
+        staleRows: staleRowsAt(11),
       );
       if (parsed.groups.isNotEmpty) {
         serverGroups[DeviceGroupBy.vendor] = parsed.groups;
@@ -383,7 +400,11 @@ class SrqlDevicesDataSource implements DevicesDataSource {
     }
     var serverHasSiteTags = false;
     if (siteRes != null) {
-      final parsed = _parseServerGroupRows(siteRes.results, DeviceGroupBy.site);
+      final parsed = _parseServerGroupRows(
+        siteRes.results,
+        DeviceGroupBy.site,
+        staleRows: staleRowsAt(12),
+      );
       serverHasSiteTags = parsed.hasNonEmptySite;
       if (serverHasSiteTags && parsed.groups.isNotEmpty) {
         serverGroups[DeviceGroupBy.site] = parsed.groups;
@@ -394,6 +415,7 @@ class SrqlDevicesDataSource implements DevicesDataSource {
       final parsed = _parseServerGroupRows(
         networkRes.results,
         DeviceGroupBy.network,
+        staleRows: staleRowsAt(13),
       );
       if (parsed.groups.isNotEmpty) {
         serverGroups[DeviceGroupBy.network] = parsed.groups;
@@ -501,17 +523,28 @@ class SrqlDevicesDataSource implements DevicesDataSource {
       clauses.add('availability:unavailable');
     }
 
+    final cutoffClause = isUnavailable
+        ? 'availability_changed_at:>='
+              '${srqlIsoTime(now.toUtc().subtract(const Duration(days: 30)))}'
+        : null;
     final primarySort = isAvailable
         ? 'sort:hostname:asc'
         : isUnavailable
         ? 'sort:last_seen:desc'
         : 'sort:availability:desc,hostname:asc';
-    final primaryQuery = '${clauses.join(' ')} $primarySort limit:$clamped';
+    final primaryQuery = [
+      ...clauses,
+      ?cutoffClause,
+      primarySort,
+      'limit:$clamped',
+    ].join(' ');
     SrqlResult result;
+    var cutoffApplied = cutoffClause != null;
     try {
       result = await _srql(primaryQuery);
     } catch (err) {
       if (!_isHttp400(err)) rethrow;
+      cutoffApplied = false;
       final fallbackSort = isAvailable ? '' : ' sort:hostname:asc';
       result = await _srql('${clauses.join(' ')}$fallbackSort limit:$clamped');
     }
@@ -527,6 +560,7 @@ class SrqlDevicesDataSource implements DevicesDataSource {
         'type:${srqlQuote('%$singular%')}',
         if (isAvailable) 'availability:available',
         if (isUnavailable) 'availability:unavailable',
+        if (cutoffApplied) ?cutoffClause,
       ];
       final fallback = await _trySrql(
         '${fallbackClauses.join(' ')} sort:hostname:asc limit:$clamped',
@@ -650,13 +684,19 @@ class SrqlDevicesDataSource implements DevicesDataSource {
   }) async {
     final ifIndex = port.ifIndex;
     if (ifIndex == null) return const <PortSeriesPoint>[];
-    final result = await _srql(
-      SrqlQueryBuilder.interfaceTrafficSeries(
-        deviceUid,
-        ifIndex: ifIndex,
-        time: _timeToken(range),
-      ),
-    );
+    final SrqlResult result;
+    try {
+      result = await _srql(
+        SrqlQueryBuilder.interfaceTrafficSeries(
+          deviceUid,
+          ifIndex: ifIndex,
+          time: _timeToken(range),
+        ),
+      );
+    } catch (err) {
+      if (_isHttp400(err)) return const <PortSeriesPoint>[];
+      rethrow;
+    }
     return parseInterfaceTrafficSeries(result.results);
   }
 
@@ -840,12 +880,41 @@ String _availabilityBucket(Map<String, Object?> row) {
   return 'unknown';
 }
 
+({String label, String trimmed}) _serverGroupLabel(
+  Map<String, Object?> row,
+  DeviceGroupBy by,
+) {
+  final rawValue = switch (by) {
+    DeviceGroupBy.type => (row['type'] ?? row['device_type'])?.toString(),
+    DeviceGroupBy.vendor =>
+      (row['vendor_name'] ?? row['vendor'] ?? row['manufacturer'])?.toString(),
+    DeviceGroupBy.site => (row['tags.site'] ?? row['site'])?.toString(),
+    DeviceGroupBy.network =>
+      (row['network'] ?? row['subnet'] ?? row['cidr'])?.toString(),
+  };
+  final rawTrimmed = rawValue?.trim() ?? '';
+  final isMissing =
+      by != DeviceGroupBy.type && rawTrimmed == _serverMissingLabel;
+  final trimmed = isMissing ? '' : rawTrimmed;
+  final label = switch (by) {
+    DeviceGroupBy.type => classifyDeviceKind(trimmed).name,
+    DeviceGroupBy.vendor => trimmed.isEmpty ? _missingVendorLabel : trimmed,
+    DeviceGroupBy.site => trimmed.isEmpty ? _missingSiteLabel : trimmed,
+    DeviceGroupBy.network => trimmed.isEmpty ? _missingNetworkLabel : trimmed,
+  };
+  return (label: label, trimmed: trimmed);
+}
+
 ({
   List<DeviceGroupSummary> groups,
   Map<String, Set<String>> rawKeys,
   bool hasNonEmptySite,
 })
-_parseServerGroupRows(List<Map<String, Object?>> rows, DeviceGroupBy by) {
+_parseServerGroupRows(
+  List<Map<String, Object?>> rows,
+  DeviceGroupBy by, {
+  List<Map<String, Object?>> staleRows = const <Map<String, Object?>>[],
+}) {
   final accum = <String, ({int off, int on, int unk})>{};
   final rawKeys = <String, Set<String>>{};
   var hasNonEmptySite = false;
@@ -854,34 +923,16 @@ _parseServerGroupRows(List<Map<String, Object?>> rows, DeviceGroupBy by) {
     final count = asInt(row['devices']) ?? asInt(row['count']) ?? 0;
     if (count <= 0) continue;
 
-    final rawValue = switch (by) {
-      DeviceGroupBy.type => (row['type'] ?? row['device_type'])?.toString(),
-      DeviceGroupBy.vendor =>
-        (row['vendor_name'] ?? row['vendor'] ?? row['manufacturer'])
-            ?.toString(),
-      DeviceGroupBy.site => (row['tags.site'] ?? row['site'])?.toString(),
-      DeviceGroupBy.network =>
-        (row['network'] ?? row['subnet'] ?? row['cidr'])?.toString(),
-    };
-    final rawTrimmed = rawValue?.trim() ?? '';
-    final isMissing =
-        by != DeviceGroupBy.type && rawTrimmed == _serverMissingLabel;
-    final trimmed = isMissing ? '' : rawTrimmed;
+    final (:label, :trimmed) = _serverGroupLabel(row, by);
     if (by == DeviceGroupBy.site && trimmed.isNotEmpty) {
       hasNonEmptySite = true;
     }
-    final label = switch (by) {
-      DeviceGroupBy.type => classifyDeviceKind(trimmed).name,
-      DeviceGroupBy.vendor => trimmed.isEmpty ? _missingVendorLabel : trimmed,
-      DeviceGroupBy.site => trimmed.isEmpty ? _missingSiteLabel : trimmed,
-      DeviceGroupBy.network => trimmed.isEmpty ? _missingNetworkLabel : trimmed,
-    };
 
     if (trimmed.isNotEmpty) {
       (rawKeys[label] ??= <String>{}).add(trimmed);
     }
 
-    final prev = accum[label] ?? (off: 0, on: 0, unk: 0);
+  final prev = accum[label] ?? (off: 0, on: 0, unk: 0);
     final bucket = _availabilityBucket(row);
     accum[label] = switch (bucket) {
       'offline' => (off: prev.off + count, on: prev.on, unk: prev.unk),
@@ -889,6 +940,23 @@ _parseServerGroupRows(List<Map<String, Object?>> rows, DeviceGroupBy by) {
       _ => (off: prev.off, on: prev.on, unk: prev.unk + count),
     };
   }
+
+  final staleByLabel = <String, int>{};
+  for (final row in staleRows) {
+    final count = asInt(row['devices']) ?? asInt(row['count']) ?? 0;
+    if (count <= 0) continue;
+    final label = _serverGroupLabel(row, by).label;
+    staleByLabel[label] = (staleByLabel[label] ?? 0) + count;
+  }
+  final notSeenByLabel = <String, int>{};
+  staleByLabel.forEach((label, stale) {
+    final prev = accum[label];
+    if (prev == null) return;
+    final removed = stale.clamp(0, prev.off);
+    notSeenByLabel[label] = removed;
+    accum[label] = (off: prev.off - removed, on: prev.on, unk: prev.unk);
+  });
+  accum.removeWhere((_, v) => v.off + v.on + v.unk <= 0);
 
   final entries = accum.entries.toList(growable: false);
   entries.sort((a, b) {
@@ -920,7 +988,7 @@ _parseServerGroupRows(List<Map<String, Object?>> rows, DeviceGroupBy by) {
           totalCount: total,
           offlineCount: e.value.off,
           onlineCount: e.value.on,
-          notSeen30dCount: 0,
+          notSeen30dCount: notSeenByLabel[e.key] ?? 0,
           unknownCount: e.value.unk,
           fraction: (e.value.off > 0 ? e.value.off : total) / denom,
           rawKeys: rawKeys[e.key]?.toList(growable: false) ?? const <String>[],

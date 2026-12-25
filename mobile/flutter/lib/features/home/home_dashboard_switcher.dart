@@ -58,6 +58,8 @@ class _HomeDashboardSwitcherSheetState
   HomeDashboardChoice? _pinned;
   Timer? _searchDebounce;
   int _loadGeneration = 0;
+  bool _pinInFlight = false;
+  final Set<String> _favoriteInFlight = <String>{};
 
   @override
   void initState() {
@@ -174,6 +176,7 @@ class _HomeDashboardSwitcherSheetState
     if (baseUri == null) return;
     final api = ref.read(serviceRadarApiProvider);
     final key = _dashboardKey(summary.type, summary.id);
+    if (!_favoriteInFlight.add(key)) return;
     final wasFavorite = _favoriteKeys.contains(key);
     final nextFavorite = !wasFavorite;
     setState(() {
@@ -203,6 +206,8 @@ class _HomeDashboardSwitcherSheetState
           _favoriteKeys.remove(key);
         }
       });
+    } finally {
+      _favoriteInFlight.remove(key);
     }
   }
 
@@ -214,24 +219,36 @@ class _HomeDashboardSwitcherSheetState
       );
 
   Future<void> _pin(DashboardSummary summary) async {
+    if (_pinInFlight) return;
+    _pinInFlight = true;
     final choice = HomeDashboardChoice(
       id: summary.id,
       type: summary.type,
       title: summary.title,
     );
     setState(() => _pinned = choice);
-    await ref.read(installationsProvider.notifier).setHomeDashboard(choice);
-    await widget.onPinChanged?.call(choice);
-    if (mounted) Navigator.of(context).pop(choice);
+    try {
+      await ref.read(installationsProvider.notifier).setHomeDashboard(choice);
+      await widget.onPinChanged?.call(choice);
+      if (mounted) Navigator.of(context).pop(choice);
+    } finally {
+      _pinInFlight = false;
+    }
   }
 
   Future<void> _clearPin() async {
+    if (_pinInFlight) return;
+    _pinInFlight = true;
     setState(() => _pinned = null);
-    await ref
-        .read(installationsProvider.notifier)
-        .setHomeDashboard(overviewHomeDashboard);
-    await widget.onPinChanged?.call(null);
-    if (mounted) Navigator.of(context).pop();
+    try {
+      await ref
+          .read(installationsProvider.notifier)
+          .setHomeDashboard(overviewHomeDashboard);
+      await widget.onPinChanged?.call(null);
+      if (mounted) Navigator.of(context).pop();
+    } finally {
+      _pinInFlight = false;
+    }
   }
 
   String _subtitleFor(DashboardSummary dashboard) {
