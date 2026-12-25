@@ -277,9 +277,9 @@ defmodule ServiceRadarWebNGWeb.Admin.JobLiveShowDBTest do
       refute html =~ "No executions in the selected time period"
       refute html =~ "No runs yet"
       assert html =~ "Last 24h"
-      assert stat_value(html, "Total Runs") == "2"
-      assert stat_value(html, "Completed") == "2"
-      assert stat_value(html, "Failed") == "0"
+      assert stat_value(html, "admin-job-stat-total") == "2"
+      assert stat_value(html, "admin-job-stat-completed") == "2"
+      assert stat_value(html, "admin-job-stat-failed") == "0"
       assert html =~ "100.0%"
       assert html =~ "2.0s"
 
@@ -289,8 +289,8 @@ defmodule ServiceRadarWebNGWeb.Admin.JobLiveShowDBTest do
         |> render_change(%{"hours" => "6"})
 
       assert html_6h =~ "Last 6h"
-      assert stat_value(html_6h, "Total Runs") == "1"
-      assert stat_value(html_6h, "Completed") == "1"
+      assert stat_value(html_6h, "admin-job-stat-total") == "1"
+      assert stat_value(html_6h, "admin-job-stat-completed") == "1"
       assert html_6h =~ "1.5s"
 
       html_48h =
@@ -300,10 +300,10 @@ defmodule ServiceRadarWebNGWeb.Admin.JobLiveShowDBTest do
 
       assert html_48h =~ "Last 48h"
       assert has_element?(lv, "svg rect.fill-error")
-      assert stat_value(html_48h, "Total Runs") == "3"
-      assert stat_value(html_48h, "Completed") == "2"
-      assert stat_value(html_48h, "Failed") == "1"
-      assert stat_value(html_48h, "Retried") == "1"
+      assert stat_value(html_48h, "admin-job-stat-total") == "3"
+      assert stat_value(html_48h, "admin-job-stat-completed") == "2"
+      assert stat_value(html_48h, "admin-job-stat-failed") == "1"
+      assert stat_value(html_48h, "admin-job-stat-retried") == "1"
       assert html_48h =~ "66.7%"
       assert html_48h =~ "2.0s"
 
@@ -313,8 +313,8 @@ defmodule ServiceRadarWebNGWeb.Admin.JobLiveShowDBTest do
         |> render_click()
 
       assert refreshed_html =~ "Last 48h"
-      assert stat_value(refreshed_html, "Total Runs") == "3"
-      assert stat_value(refreshed_html, "Failed") == "1"
+      assert stat_value(refreshed_html, "admin-job-stat-total") == "3"
+      assert stat_value(refreshed_html, "admin-job-stat-failed") == "1"
     end
   end
 
@@ -339,19 +339,15 @@ defmodule ServiceRadarWebNGWeb.Admin.JobLiveShowDBTest do
     |> Repo.insert!(prefix: "platform")
   end
 
-  defp stat_value(html, label) do
-    html
-    |> LazyHTML.from_fragment()
-    |> LazyHTML.query("div.rounded-lg")
-    |> Enum.find_value(fn card ->
-      text = LazyHTML.text(card)
+  defp stat_value(html, stat_id) do
+    [value_node] =
+      html
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("##{stat_id} div.text-xl")
+      |> Enum.to_list()
 
-      if String.contains?(text, label) do
-        card
-        |> LazyHTML.query("div.text-xl")
-        |> LazyHTML.text()
-        |> String.trim()
-      end
-    end)
+    value_node
+    |> LazyHTML.text()
+    |> String.trim()
   end
 end

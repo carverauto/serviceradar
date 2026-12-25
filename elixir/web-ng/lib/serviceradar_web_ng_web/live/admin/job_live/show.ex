@@ -409,7 +409,10 @@ defmodule ServiceRadarWebNGWeb.Admin.JobLive.Show do
               </:header>
               <div class="space-y-4">
                 <div class="grid grid-cols-2 gap-3">
-                  <div class="rounded-lg border border-sr-line/60 bg-sr-subtle/30 p-3 text-center">
+                  <div
+                    id="admin-job-stat-total"
+                    class="rounded-lg border border-sr-line/60 bg-sr-subtle/30 p-3 text-center"
+                  >
                     <div class="text-[11px] uppercase tracking-wide text-sr-muted">
                       Total Runs
                     </div>
@@ -417,7 +420,10 @@ defmodule ServiceRadarWebNGWeb.Admin.JobLive.Show do
                       {@stats.total}
                     </div>
                   </div>
-                  <div class="rounded-lg border border-success/30 bg-success/10 p-3 text-center">
+                  <div
+                    id="admin-job-stat-completed"
+                    class="rounded-lg border border-success/30 bg-success/10 p-3 text-center"
+                  >
                     <div class="text-[11px] uppercase tracking-wide text-success/80">
                       Completed
                     </div>
@@ -425,7 +431,10 @@ defmodule ServiceRadarWebNGWeb.Admin.JobLive.Show do
                       {@stats.completed}
                     </div>
                   </div>
-                  <div class="rounded-lg border border-error/30 bg-error/10 p-3 text-center">
+                  <div
+                    id="admin-job-stat-failed"
+                    class="rounded-lg border border-error/30 bg-error/10 p-3 text-center"
+                  >
                     <div class="text-[11px] uppercase tracking-wide text-error/80">
                       Failed
                     </div>
@@ -433,7 +442,10 @@ defmodule ServiceRadarWebNGWeb.Admin.JobLive.Show do
                       {@stats.failed}
                     </div>
                   </div>
-                  <div class="rounded-lg border border-warning/30 bg-warning/10 p-3 text-center">
+                  <div
+                    id="admin-job-stat-retried"
+                    class="rounded-lg border border-warning/30 bg-warning/10 p-3 text-center"
+                  >
                     <div class="text-[11px] uppercase tracking-wide text-warning/80">
                       Retried
                     </div>
