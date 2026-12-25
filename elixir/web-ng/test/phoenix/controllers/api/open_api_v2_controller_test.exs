@@ -4,6 +4,8 @@ defmodule ServiceRadarWebNGWeb.Api.OpenApiV2ControllerTest do
   import Plug.Test
 
   alias Mix.Tasks.Serviceradar.Openapi.Dump
+  alias OpenApiSpex.Plug.SwaggerUI
+  alias Redoc.Plug.RedocUI
   alias ServiceRadarWebNGWeb.Api.OpenApiV2Controller
   alias ServiceRadarWebNGWeb.AshJsonApiRouter
 
@@ -181,6 +183,68 @@ defmodule ServiceRadarWebNGWeb.Api.OpenApiV2ControllerTest do
           "CatalogGitOpsPullRequest"
         ] do
       assert is_map(schemas[schema_name]), "expected schema #{schema_name} in components.schemas"
+    end
+  end
+
+  test "SwaggerUI emits nonce on inline scripts and RedocUI external assets fit CSP" do
+    nonce = "synthetic-test-nonce-123"
+
+    swagger_opts =
+      SwaggerUI.init(
+        path: "/api/v2/open_api",
+        default_model_expand_depth: 4,
+        with_credentials: true,
+        persist_authorization: true,
+        csp_nonce_assign_key: %{script: :csp_nonce}
+      )
+
+    swagger_conn =
+      :get
+      |> conn("/api/v2/swaggerui")
+      |> Plug.Conn.assign(:csp_nonce, nonce)
+      |> SwaggerUI.call(swagger_opts)
+
+    assert swagger_conn.status == 200
+
+    inline_scripts =
+      ~r/<script\b([^>]*)>/i
+      |> Regex.scan(swagger_conn.resp_body, capture: :all_but_first)
+      |> Enum.map(&hd/1)
+      |> Enum.reject(&Regex.match?(~r/\bsrc=/i, &1))
+
+    assert inline_scripts != []
+
+    for attrs <- inline_scripts do
+      assert attrs =~ ~s(nonce="#{nonce}"), "inline <script #{attrs}> missing CSP nonce"
+    end
+
+    # Ensure every external script src in SwaggerUI and RedocUI is allowed by
+    # the API docs CSP (no blocked CDN hosts or un-nonced inline scripts).
+    redoc_opts = RedocUI.init(spec_url: "/api/v2/open_api")
+
+    redoc_conn =
+      :get
+      |> conn("/api/v2/redoc")
+      |> RedocUI.call(redoc_opts)
+
+    assert redoc_conn.status == 200
+
+    redoc_inline_scripts =
+      ~r/<script\b([^>]*)>/i
+      |> Regex.scan(redoc_conn.resp_body, capture: :all_but_first)
+      |> Enum.map(&hd/1)
+      |> Enum.reject(&Regex.match?(~r/\bsrc=/i, &1))
+
+    assert redoc_inline_scripts == [],
+           "RedocUI emitted inline script(s) without CSP nonce support: #{inspect(redoc_inline_scripts)}"
+
+    allowed_hosts = ["cdnjs.cloudflare.com", "cdn.jsdelivr.net"]
+
+    for {name, html} <- [{"SwaggerUI", swagger_conn.resp_body}, {"RedocUI", redoc_conn.resp_body}] do
+      for [src] <- Regex.scan(~r/<script\b[^>]*\bsrc="([^"]+)"/i, html, capture: :all_but_first) do
+        host = URI.parse(src).host
+        assert is_nil(host) or host in allowed_hosts, "#{name} script src #{src} host #{host} not in CSP"
+      end
     end
   end
 end

@@ -148,7 +148,7 @@ defmodule ServiceRadarWebNGWeb.Router do
     plug(:fetch_live_flash)
     plug(:put_root_layout, html: {ServiceRadarWebNGWeb.Layouts, :root})
     plug(:protect_from_forgery)
-    plug(:put_secure_browser_headers, %{"content-security-policy" => @api_docs_csp})
+    plug(:put_api_docs_csp)
     plug(SecurityHeaders)
     plug(GatewayAuth)
     plug(:fetch_current_scope_for_user)
@@ -1175,9 +1175,7 @@ defmodule ServiceRadarWebNGWeb.Router do
     # Solution Packs Catalog, Signed Release Catalogs, and HTTPS GitOps REST API (`/api/v2/catalog/*`)
     get("/catalog/packs", SolutionPackController, :index)
     post("/catalog/packs/import", SolutionPackController, :import_pack)
-    post("/catalog/packs/export", SolutionPackController, :export_custom)
     get("/catalog/packs/:slug", SolutionPackController, :show)
-    get("/catalog/packs/:slug/export", SolutionPackController, :export)
     post("/catalog/packs/:slug/install", SolutionPackController, :install)
     get("/catalog/repositories", SolutionPackController, :list_repositories)
     post("/catalog/repositories", SolutionPackController, :create_repository)
@@ -1186,6 +1184,16 @@ defmodule ServiceRadarWebNGWeb.Router do
     post("/catalog/repositories/:id/sync", SolutionPackController, :sync_repository)
     post("/catalog/repositories/:id/gitops/push", SolutionPackController, :gitops_push)
     post("/catalog/repositories/:id/gitops/pull", SolutionPackController, :gitops_pull)
+  end
+
+  # Solution Pack exports return `.srpack` (`application/octet-stream`) by default
+  # as well as JSON; `:api_auth`'s `accepts(["json"])` rejects
+  # `Accept: application/octet-stream` with 406.
+  scope "/api/v2", ServiceRadarWebNGWeb.Api do
+    pipe_through([:api_auth_any_format, :rate_limit_api_user])
+
+    post("/catalog/packs/export", SolutionPackController, :export_custom)
+    get("/catalog/packs/:slug/export", SolutionPackController, :export)
   end
 
   # Interactive docs UIs — authenticated internal tools.
@@ -1207,7 +1215,8 @@ defmodule ServiceRadarWebNGWeb.Router do
       path: "/api/v2/open_api",
       default_model_expand_depth: 4,
       with_credentials: true,
-      persist_authorization: true
+      persist_authorization: true,
+      csp_nonce_assign_key: %{script: :csp_nonce}
     )
 
     forward("/redoc", Redoc.Plug.RedocUI, spec_url: "/api/v2/open_api")
@@ -1763,6 +1772,26 @@ defmodule ServiceRadarWebNGWeb.Router do
 
     # Legacy session routes (kept for logout handling)
     delete("/users/log-out", UserSessionController, :delete)
+  end
+
+  # Generate a per-request CSP nonce for the interactive API docs UIs so
+  # `OpenApiSpex.Plug.SwaggerUI`'s inline bootstrap script can execute without
+  # enabling `'unsafe-inline'` in `script-src`.
+  # sobelow_skip ["Config.CSP"]
+  defp put_api_docs_csp(conn, _opts) do
+    nonce = 16 |> :crypto.strong_rand_bytes() |> Base.encode64()
+
+    csp =
+      String.replace(
+        @api_docs_csp,
+        "script-src ",
+        "script-src 'nonce-#{nonce}' ",
+        global: false
+      )
+
+    conn
+    |> assign(:csp_nonce, nonce)
+    |> put_secure_browser_headers(%{"content-security-policy" => csp})
   end
 
   defp ensure_dev_routes_enabled(conn, _opts) do
