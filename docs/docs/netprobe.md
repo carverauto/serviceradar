@@ -365,6 +365,31 @@ Confirm:
 For protocol coverage, TCP and UDP attribution are expected first. ICMP requires
 protocol-specific tuple extraction because there are no TCP/UDP ports to correlate.
 
+### No process listeners on the device page
+
+The listener inventory is read once at startup from procfs and kept current from
+kernel events after that: a socket entering `LISTEN` adds a row, its close removes
+it, and a row is kept for as long as the process that opened it is running. Before
+netprobe 0.2.83 the listen event reached userspace without a process owner and was
+discarded, so the inventory stayed empty on every host.
+
+Check the inventory on the host first:
+
+```bash
+sudo journalctl -u serviceradar-netprobe | grep 'listener inventory seeded'
+curl -s http://127.0.0.1:9417/metrics | grep -E 'cache="socket_inventory"|stream="process_snapshot"'
+```
+
+- No `listener inventory seeded` line means the installed add-on predates 0.2.83.
+- A `socket_inventory` count of zero on a host that has listeners points at the
+  startup read; a non-zero count with no `process_snapshot` events emitted points at
+  snapshot delivery.
+- A `not served -- no collector_ip has been supplied` warning means the agent has not supplied the
+  collector address, so the snapshot cannot name the host it describes.
+
+Only TCP listeners in the host's own network namespace are seeded at startup.
+Listeners inside a container's network namespace appear when they are next opened.
+
 ### CPU is higher than expected
 
 Use `pidstat`, service metrics, and queue/drop counters together:

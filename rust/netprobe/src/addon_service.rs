@@ -33,10 +33,11 @@ use async_trait::async_trait;
 use prost::Message as _;
 use tokio::net::UnixListener;
 use tokio::sync::broadcast;
-use tokio_stream::wrappers::BroadcastStream;
+use tokio_stream::wrappers::{BroadcastStream, WatchStream};
 use tokio_stream::{Stream, StreamExt};
 
 use crate::addon_config_json::AddonConfigJson;
+use crate::attribution::ProcessSnapshotSender;
 use crate::banner_command;
 use crate::capabilities;
 use crate::capture_plan::CapturePlan;
@@ -96,7 +97,7 @@ pub struct StartupSnapshot {
 pub struct TelemetryChannels {
     pub census: broadcast::Sender<DeviceCensusSnapshot>,
     pub mdns: broadcast::Sender<MdnsSnapshot>,
-    pub process: broadcast::Sender<ProcessSnapshot>,
+    pub process: ProcessSnapshotSender,
     pub fingerprint: broadcast::Sender<FingerprintEvent>,
     pub dpi: broadcast::Sender<DpiEvent>,
 }
@@ -381,11 +382,14 @@ impl Addon for NetprobeAddon {
             return Box::pin(census.merge(mdns).merge(fingerprint).merge(dpi));
         }
 
-        let process = snapshot_stream(
-            self.channels.process.subscribe(),
-            PROCESS_SCHEMA,
-            move |snapshot: &ProcessSnapshot| {
-                (
+        // A watch stream yields the current listing first, then each change. The
+        // listing is only published when it changes, so a subscriber that had to
+        // wait for the next change would get nothing on a quiet host.
+        let process = WatchStream::new(self.channels.process.subscribe()).filter_map(
+            move |snapshot: Option<ProcessSnapshot>| {
+                let snapshot = snapshot?;
+                Some(Ok(batch_for(
+                    PROCESS_SCHEMA,
                     // Scope IS set here, unlike the event schemas: a process
                     // listing completely replaces the host's previous one, so it
                     // SHOULD supersede by watermark, and there is exactly one
@@ -394,13 +398,14 @@ impl Addon for NetprobeAddon {
                     snapshot.fingerprint.clone(),
                     snapshot.observed_at_unix_nano,
                     ProcessSnapshotBatch {
-                        snapshot: Some(snapshot.clone()),
                         // Carried IN the payload: a decoder is handed payload
                         // bytes and nothing else.
                         subject_ip: collector_ip.clone(),
+                        snapshot: Some(snapshot),
                     }
                     .encode_to_vec(),
-                )
+                    0,
+                )))
             },
         );
 
@@ -697,13 +702,13 @@ mod tests {
     /// Channels plus the senders a test needs to publish on.
     fn test_channels() -> (
         TelemetryChannels,
-        broadcast::Sender<ProcessSnapshot>,
+        ProcessSnapshotSender,
         broadcast::Sender<FingerprintEvent>,
         broadcast::Sender<DpiEvent>,
     ) {
         let (census, _) = broadcast::channel(8);
         let (mdns, _) = broadcast::channel(8);
-        let (process, _) = broadcast::channel(8);
+        let (process, _) = tokio::sync::watch::channel(None);
         let (fingerprint, _) = broadcast::channel(8);
         let (dpi, _) = broadcast::channel(8);
 
@@ -1073,7 +1078,7 @@ mod tests {
         collector_ip: &str,
     ) -> (
         NetprobeAddon,
-        broadcast::Sender<ProcessSnapshot>,
+        ProcessSnapshotSender,
         broadcast::Sender<FingerprintEvent>,
         broadcast::Sender<DpiEvent>,
     ) {
@@ -1099,15 +1104,15 @@ mod tests {
     #[tokio::test]
     async fn a_process_snapshot_carries_its_subject_and_supersedes_by_host() {
         let (addon, process, _fingerprint, _dpi) = addon_with_collector_ip("10.20.30.40");
-        let mut stream = addon.stream_telemetry();
 
-        process
-            .send(ProcessSnapshot {
-                fingerprint: "synthetic-1".to_owned(),
-                observed_at_unix_nano: 1_700_000_060_000_000_000,
-                ..Default::default()
-            })
-            .expect("send");
+        // Published before anyone subscribes, as at startup: the agent attaches
+        // seconds after the listing is first produced and must still receive it.
+        process.send_replace(Some(ProcessSnapshot {
+            fingerprint: "synthetic-1".to_owned(),
+            observed_at_unix_nano: 1_700_000_060_000_000_000,
+            ..Default::default()
+        }));
+        let mut stream = addon.stream_telemetry();
 
         let batch = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next())
             .await
@@ -1146,13 +1151,11 @@ mod tests {
         let (addon, process, _fingerprint, _dpi) = addon_with_collector_ip("");
         let mut stream = addon.stream_telemetry();
 
-        process
-            .send(ProcessSnapshot {
-                fingerprint: "synthetic-1".to_owned(),
-                observed_at_unix_nano: 1_700_000_060_000_000_000,
-                ..Default::default()
-            })
-            .ok();
+        process.send_replace(Some(ProcessSnapshot {
+            fingerprint: "synthetic-1".to_owned(),
+            observed_at_unix_nano: 1_700_000_060_000_000_000,
+            ..Default::default()
+        }));
 
         let yielded = tokio::time::timeout(std::time::Duration::from_millis(250), stream.next())
             .await

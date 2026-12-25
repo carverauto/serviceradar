@@ -310,6 +310,12 @@ impl AttributedFlow {
 
 #[cfg(all(test, target_os = "linux"))]
 mod listener_lifetime_tests;
+/// Publishes the current listener snapshot. A watch channel, not a broadcast: each
+/// snapshot replaces the one before it, and a subscriber that attaches after the
+/// last change must still receive it. The inventory only publishes when it changes,
+/// so on a quiet host a snapshot missed at subscribe time would never be sent again.
+pub type ProcessSnapshotSender = tokio::sync::watch::Sender<Option<ProcessSnapshot>>;
+
 #[cfg(target_os = "linux")]
 mod listener_liveness;
 
@@ -1792,7 +1798,7 @@ impl FlowAttributionRuntime {
     pub fn start(
         mut reader: AyaAttributionReader,
         tx: Option<EventSender<Arc<FlowAttributionEvent>>>,
-        process_snapshot_tx: tokio::sync::broadcast::Sender<ProcessSnapshot>,
+        process_snapshot_tx: ProcessSnapshotSender,
         external_flow_matcher: SharedExternalFlowMatcher,
         metrics: Metrics,
         runtime_config: FlowAttributionRuntimeConfig,
@@ -2822,7 +2828,7 @@ fn join_key_from_record(
 #[cfg(target_os = "linux")]
 fn emit_process_snapshot(
     reader: &mut AyaAttributionReader,
-    tx: &tokio::sync::broadcast::Sender<ProcessSnapshot>,
+    tx: &ProcessSnapshotSender,
     metrics: &Metrics,
 ) {
     let snapshot = reader.process_snapshot_if_dirty();
@@ -2832,9 +2838,7 @@ fn emit_process_snapshot(
     };
 
     metrics.inc_process_snapshot_events();
-    if tx.send(snapshot).is_err() {
-        metrics.inc_process_snapshot_events_dropped("no_receiver", 1);
-    }
+    tx.send_replace(Some(snapshot));
 }
 
 #[cfg(target_os = "linux")]

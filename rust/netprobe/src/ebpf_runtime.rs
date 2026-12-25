@@ -22,7 +22,10 @@ use std::{
 use crate::{
     af_xdp::{self, DEFAULT_REDIRECT_BUDGET},
     af_xdp_classifier::AfXdpClassifierRuntime,
-    attribution::{AyaAttributionReader, FlowAttributionRuntime, FlowAttributionRuntimeConfig},
+    attribution::{
+        AyaAttributionReader, FlowAttributionRuntime, FlowAttributionRuntimeConfig,
+        ProcessSnapshotSender,
+    },
     census::DeviceCensusRuntime,
     config::Config,
     ebpf_loader::load_netprobe_ebpf,
@@ -35,7 +38,6 @@ use crate::{
     metrics::Metrics,
     proto::netprobe::{
         DeviceCensusSnapshot, DpiEvent, FingerprintEvent, FlowAttributionEvent, MdnsSnapshot,
-        ProcessSnapshot,
     },
     runtime_config::{DpiEventGate, FingerprintEventGate},
 };
@@ -86,7 +88,7 @@ impl NetprobeEbpfRuntime {
         fingerprint_events: broadcast::Sender<FingerprintEvent>,
         dpi_events: broadcast::Sender<DpiEvent>,
         flow_attribution_events: Option<EventSender<Arc<FlowAttributionEvent>>>,
-        process_snapshots: broadcast::Sender<ProcessSnapshot>,
+        process_snapshots: ProcessSnapshotSender,
         census_snapshots: broadcast::Sender<DeviceCensusSnapshot>,
         mdns_snapshots: broadcast::Sender<MdnsSnapshot>,
         external_flow_matcher: SharedExternalFlowMatcher,
@@ -880,7 +882,6 @@ mod loaded_tcp_tests {
     use anyhow::{Context, Result, bail};
     use aya::{EbpfLoader, maps::HashMap as AyaHashMap};
     use prometheus::{Encoder, TextEncoder};
-    use tokio::sync::broadcast;
 
     use super::attach_attribution_probes;
     use crate::{
@@ -984,7 +985,7 @@ mod loaded_tcp_tests {
         let reader = AyaAttributionReader::from_ebpf(&mut ebpf)
             .context("drain_ring readiness: open production flow_events ring")?;
         let (event_tx, mut event_rx) = event_queue::bounded(1024);
-        let (process_snapshot_tx, mut process_snapshot_rx) = broadcast::channel(4);
+        let (process_snapshot_tx, process_snapshot_rx) = tokio::sync::watch::channel(None);
         let metrics = Metrics::new().context("userspace readiness: create metrics registry")?;
         let runtime = FlowAttributionRuntime::start(
             reader,
@@ -1005,7 +1006,7 @@ mod loaded_tcp_tests {
 
         // The startup snapshot is read from procfs. Take it before binding, so the
         // test listener can reach a later snapshot only through the listen event.
-        wait_for_snapshot(&mut process_snapshot_rx, "startup", |_| true)?;
+        wait_for_snapshot(&process_snapshot_rx, "startup", |_| true)?;
 
         let listener = bind_test_listener()?;
         let listener_addr = listener
@@ -1166,9 +1167,9 @@ mod loaded_tcp_tests {
                     && entry.tgid == expected_tgid
             })
         };
-        wait_for_snapshot(&mut process_snapshot_rx, "open listener", owned_listener)?;
+        wait_for_snapshot(&process_snapshot_rx, "open listener", owned_listener)?;
         drop(listener);
-        wait_for_snapshot(&mut process_snapshot_rx, "closed listener", |snapshot| {
+        wait_for_snapshot(&process_snapshot_rx, "closed listener", |snapshot| {
             snapshot
                 .entries
                 .iter()
@@ -1190,29 +1191,22 @@ mod loaded_tcp_tests {
         Ok(())
     }
 
-    /// Waits for a process snapshot that satisfies `accept`. Snapshots after the
-    /// first are spaced by the inventory's coalescing interval, hence the longer wait.
+    /// Waits for the current process snapshot to satisfy `accept`. Snapshots after
+    /// the first are spaced by the inventory's coalescing interval, hence the
+    /// longer wait.
     fn wait_for_snapshot(
-        snapshots: &mut broadcast::Receiver<ProcessSnapshot>,
+        snapshots: &tokio::sync::watch::Receiver<Option<ProcessSnapshot>>,
         what: &str,
         accept: impl Fn(&ProcessSnapshot) -> bool,
     ) -> Result<()> {
         let deadline = Instant::now() + SNAPSHOT_WAIT;
-        let mut last = None;
         while Instant::now() < deadline {
-            match snapshots.try_recv() {
-                Ok(snapshot) if accept(&snapshot) => return Ok(()),
-                Ok(snapshot) => last = Some(snapshot),
-                Err(broadcast::error::TryRecvError::Empty) => {
-                    thread::sleep(Duration::from_millis(50));
-                }
-                Err(broadcast::error::TryRecvError::Lagged(_)) => {}
-                Err(broadcast::error::TryRecvError::Closed) => {
-                    bail!("listener inventory: process snapshot channel closed")
-                }
+            if snapshots.borrow().as_ref().is_some_and(&accept) {
+                return Ok(());
             }
+            thread::sleep(Duration::from_millis(50));
         }
-        let seen = last.map(|snapshot| {
+        let seen = snapshots.borrow().as_ref().map(|snapshot| {
             snapshot
                 .entries
                 .iter()
@@ -1225,7 +1219,7 @@ mod loaded_tcp_tests {
                 .collect::<Vec<_>>()
         });
         bail!(
-            "listener inventory: no {what} snapshot within {SNAPSHOT_WAIT:?}; last snapshot: {seen:?}"
+            "listener inventory: no {what} snapshot within {SNAPSHOT_WAIT:?}; current snapshot: {seen:?}"
         )
     }
 

@@ -203,7 +203,7 @@ async fn main() -> Result<()> {
     // client can absorb bursty ring-buffer drains before its upstream push loop
     // batches them to the gateway.
     let (flow_attribution_event_tx, flow_attribution_event_rx) = event_queue::bounded(65_536);
-    let (process_snapshot_tx, _) = broadcast::channel(128);
+    let (process_snapshot_tx, _) = tokio::sync::watch::channel(None);
     // Census snapshots are whole-segment refreshes published every couple of
     // minutes, so a small buffer is plenty -- and a lagging receiver SHOULD drop
     // the older ones rather than replay them: each snapshot supersedes the last
