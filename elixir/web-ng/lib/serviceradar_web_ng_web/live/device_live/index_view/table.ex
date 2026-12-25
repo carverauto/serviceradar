@@ -9,6 +9,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.Table do
   import ServiceRadarWebNGWeb.DeviceLive.IndexView.Stats, only: [format_stat_number: 1]
   import ServiceRadarWebNGWeb.UIComponents
 
+  alias ServiceRadar.Inventory.Identity.Address
   alias ServiceRadarWebNGWeb.DeviceLive.IndexPath
 
   def render(assigns) do
@@ -105,7 +106,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.Table do
                         class="text-sr-brand hover:underline truncate text-sm"
                         title={"UID: #{device_uid}"}
                       >
-                        {Map.get(row, "hostname") || device_uid}
+                        {device_display_name(row, trim_non_empty(device_uid) || "—")}
                       </.link>
                       <.icon
                         :if={agent_device_row?(row, @agent_device_uids)}
@@ -114,7 +115,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.Table do
                         title="Agent device"
                       />
                       <span :if={not is_binary(device_uid)} class="truncate text-sm">
-                        {Map.get(row, "hostname") || "—"}
+                        {device_display_name(row, "—")}
                       </span>
                     </div>
                     <.ui_badge :if={deleted} size="xs" variant="ghost" class="shrink-0">
@@ -125,7 +126,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.Table do
                     </.ui_badge>
                   </div>
                   <div class="font-mono text-[0.7rem] text-sr-muted truncate mt-0.5">
-                    {Map.get(row, "ip") || "—"}
+                    {trim_non_empty(Map.get(row, "ip")) || "—"}
                   </div>
                 </td>
                 <td class="text-xs">
@@ -235,4 +236,31 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.Table do
   defp verdict_dot_class(:degraded), do: "bg-amber-500"
   defp verdict_dot_class(:down), do: "bg-rose-500"
   defp verdict_dot_class(_status), do: "bg-sr-muted"
+
+  defp device_display_name(row, fallback) when is_map(row) do
+    hostname = trim_non_empty(Map.get(row, "hostname"))
+    name = trim_non_empty(Map.get(row, "name"))
+    ip = trim_non_empty(Map.get(row, "ip"))
+
+    cond do
+      non_ip_label?(hostname) -> hostname
+      non_ip_label?(name) -> name
+      hostname != nil -> hostname
+      name != nil -> name
+      ip != nil -> ip
+      true -> fallback
+    end
+  end
+
+  defp trim_non_empty(value) when is_binary(value) do
+    case String.trim(value) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp trim_non_empty(_value), do: nil
+
+  defp non_ip_label?(value) when is_binary(value), do: Address.classify(value) == :invalid
+  defp non_ip_label?(_value), do: false
 end
