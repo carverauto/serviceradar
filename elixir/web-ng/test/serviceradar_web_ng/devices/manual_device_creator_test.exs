@@ -560,6 +560,41 @@ defmodule ServiceRadarWebNG.Devices.ManualDeviceCreatorTest do
     assert_hostname_decision_and_task(created.uid, tombstone.uid, hostname, submitted_ip)
   end
 
+  test "a merged-away tombstone carrying the hostname is not reviewed as a hostname candidate", %{scope: scope} do
+    hostname = "merged-tombstone-#{System.unique_integer([:positive])}.example.com"
+    submitted_ip = "198.51.100.72"
+
+    assert {:ok, merged} =
+             create_device(scope, %{
+               uid: "merged-tombstone-#{System.unique_integer([:positive])}",
+               hostname: hostname,
+               ip: nil,
+               type_id: 0,
+               is_managed: true,
+               is_active: true
+             })
+
+    assert {:ok, _deleted} =
+             merged
+             |> Ash.Changeset.for_update(:soft_delete, %{
+               deleted_by: "merge_engine",
+               deleted_reason: "merged"
+             })
+             |> Ash.update(scope: scope)
+
+    assert {:ok, created} =
+             ManualDeviceCreator.create(scope, %{
+               hostname: hostname,
+               ip: submitted_ip,
+               type: "server"
+             })
+
+    assert created.uid != merged.uid
+
+    {:ok, decisions} = IdentityDecision.for_device(created.uid, actor: SystemActor.system(:test))
+    refute Enum.any?(decisions, &(&1.reason == "hostname_agreement_not_identity"))
+  end
+
   test "CSV import matching only a tombstone by hostname leaves it deleted and records a decision", %{
     scope: scope
   } do

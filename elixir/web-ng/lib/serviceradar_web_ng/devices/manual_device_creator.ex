@@ -266,8 +266,8 @@ defmodule ServiceRadarWebNG.Devices.ManualDeviceCreator do
            SELECT
              COUNT(*) FILTER (WHERE deleted_at IS NULL) AS live_count,
              MIN(uid) FILTER (WHERE deleted_at IS NULL) AS live_uid,
-             COUNT(*) FILTER (WHERE deleted_at IS NOT NULL) AS deleted_count,
-             MIN(uid) FILTER (WHERE deleted_at IS NOT NULL) AS deleted_uid
+             COUNT(*) FILTER (WHERE deleted_at IS NOT NULL AND COALESCE(deleted_reason, '') <> 'merged') AS deleted_count,
+             MIN(uid) FILTER (WHERE deleted_at IS NOT NULL AND COALESCE(deleted_reason, '') <> 'merged') AS deleted_uid
            FROM platform.ocsf_devices
            WHERE partition = $1
              AND uid <> $2

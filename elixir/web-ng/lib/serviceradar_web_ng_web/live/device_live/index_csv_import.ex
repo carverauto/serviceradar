@@ -541,19 +541,19 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport do
       {:ok, :created, _device} ->
         {created + 1, updated, errors, warnings}
 
-      {:ok, :created, _device, notice} ->
+      {:ok, :created, _device, {:hostname_collision, _} = notice} ->
         {created + 1, updated, errors, [format_row_notice(device_data, notice) | warnings]}
 
       {:ok, :updated, _device} ->
         {created, updated + 1, errors, warnings}
 
-      {:ok, :updated, _device, notice} ->
+      {:ok, :updated, _device, {:hostname_collision, _} = notice} ->
         {created, updated + 1, errors, [format_row_notice(device_data, notice) | warnings]}
 
       {:ok, _device} ->
         {created + 1, updated, errors, warnings}
 
-      {:ok, _device, notice} ->
+      {:ok, _device, {:hostname_collision, _} = notice} ->
         {created + 1, updated, errors, [format_row_notice(device_data, notice) | warnings]}
 
       {:error, :already_exists} ->
@@ -574,7 +574,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport do
     "#{row_label(device_data)}: #{count} other live devices in partition '#{partition}' already share hostname '#{hostname}'; no de-duplication task was opened"
   end
 
-  defp format_row_notice(device_data, notice), do: "#{row_label(device_data)}: #{inspect(notice)}"
 
   defp row_label(%{source_line: line}) when is_integer(line), do: "Row #{line}"
   defp row_label(_device_data), do: "Row (unknown)"

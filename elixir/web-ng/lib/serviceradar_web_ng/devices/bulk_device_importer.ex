@@ -457,21 +457,21 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
       {:ok, :created, device} ->
         {created + 1, updated, errors, warnings, [{device_data, device} | persisted]}
 
-      {:ok, :created, device, notice} ->
+      {:ok, :created, device, {:hostname_collision, _} = notice} ->
         {created + 1, updated, errors, [format_row_notice(device_data, notice) | warnings],
          [{device_data, device} | persisted]}
 
       {:ok, :updated, device} ->
         {created, updated + 1, errors, warnings, [{device_data, device} | persisted]}
 
-      {:ok, :updated, device, notice} ->
+      {:ok, :updated, device, {:hostname_collision, _} = notice} ->
         {created, updated + 1, errors, [format_row_notice(device_data, notice) | warnings],
          [{device_data, device} | persisted]}
 
       {:ok, device} ->
         {created + 1, updated, errors, warnings, [{device_data, device} | persisted]}
 
-      {:ok, device, notice} ->
+      {:ok, device, {:hostname_collision, _} = notice} ->
         {created + 1, updated, errors, [format_row_notice(device_data, notice) | warnings],
          [{device_data, device} | persisted]}
 
@@ -489,7 +489,6 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
     "#{row_label(device_data)}: #{count} other live devices in partition '#{partition}' already share hostname '#{hostname}'; no de-duplication task was opened"
   end
 
-  defp format_row_notice(device_data, notice), do: "#{row_label(device_data)}: #{inspect(notice)}"
 
   defp enqueue_reconcile(reconcile_fn) do
     case reconcile_fn.() do

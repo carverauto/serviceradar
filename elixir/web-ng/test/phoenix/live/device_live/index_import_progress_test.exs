@@ -337,5 +337,18 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexImportProgressTest do
       assert socket.assigns.import_result.warnings == [warning]
       assert socket.assigns.import_result.failed == 0
     end
+
+    test "preserves hostname collision warnings when the batch also has row errors" do
+      warning =
+        "Row 2: 2 other live devices in partition 'default' already share hostname 'dup.example.com'; no de-duplication task was opened"
+
+      error = "Row 3: invalid IP address"
+      result = %{created: 1, updated: 0, errors: [error], warnings: [warning]}
+
+      {:noreply, socket} = Index.handle_async(:import_devices, {:ok, {:error, result}}, importing_socket())
+      assert socket.assigns.import_result.warnings == [warning]
+      assert socket.assigns.import_result.errors == [error]
+      assert socket.assigns.import_result.failed == 1
+    end
   end
 end

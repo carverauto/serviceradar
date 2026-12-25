@@ -333,8 +333,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
 
   def apply_import_result(socket, {:ok, {created, updated}}), do: finish_import(socket, created, updated, [], %{})
 
-  def apply_import_result(socket, {:error, %{created: created, updated: updated, errors: errors}}),
-    do: finish_import(socket, created, updated, errors, %{})
+  def apply_import_result(socket, {:error, %{created: created, updated: updated, errors: errors} = result}),
+    do: finish_import(socket, created, updated, errors, result)
 
   # An unrecognised shape is still a finished import: report it rather than
   # leaving the modal spinning forever.
