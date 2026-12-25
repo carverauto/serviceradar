@@ -47,6 +47,7 @@ defmodule ServiceRadar.Inventory.DeviceCleanupWorker do
   # device_identifiers rows, so that the deletion still applies after the purge
   # (change `keep-operator-deletions`, D2).
   @recognition_columns ["name", "hostname", "ip"]
+  @operator_deletion_keeps ["platform.device_identifiers", "platform.ocsf_agents"]
 
   # Audit/quarantine history keeps its full canonical record, unlike identity-only
   # retention which permits mutable inventory payloads to be scrubbed.
@@ -515,9 +516,7 @@ defmodule ServiceRadar.Inventory.DeviceCleanupWorker do
     {detached, followed} = Enum.split_with(followed, &(&1.delete_action in ["n", "d"]))
 
     deletes =
-      followed
-      |> collect_deletes("platform.ocsf_devices", "uid = ANY($1)", MapSet.new(), 0)
-      |> Enum.map(&keep_operator_deleted_identifiers/1)
+      collect_deletes(followed, "platform.ocsf_devices", "uid = ANY($1)", MapSet.new(), 0)
 
     retained =
       retained
@@ -543,15 +542,15 @@ defmodule ServiceRadar.Inventory.DeviceCleanupWorker do
     }
   end
 
-  # Internal service identities have no ordinal, so their rows are deleted, not scrubbed.
-  defp keep_operator_deleted_identifiers({"platform.device_identifiers" = table, predicate}) do
-    {table,
-     predicate <>
-       " AND device_id NOT IN (SELECT uid FROM platform.ocsf_devices " <>
-       "WHERE uid = ANY($1) AND uid NOT LIKE 'serviceradar:%' AND #{operator_deleted_sql()})"}
+  # What an operator's deletion leaves in place, with everything below it: the identifiers that
+  # recognize the device, and an agent on it, which stays connected. Internal service
+  # identities have no ordinal, so their rows are deleted, not scrubbed, and keep nothing.
+  defp purged_parents("platform.ocsf_devices", child, predicate)
+       when child in @operator_deletion_keeps do
+    predicate <> " AND (uid LIKE 'serviceradar:%' OR (#{operator_deleted_sql()}) IS NOT TRUE)"
   end
 
-  defp keep_operator_deleted_identifiers(delete), do: delete
+  defp purged_parents(_parent, _child, predicate), do: predicate
 
   defp operator_deleted_sql do
     reasons = Enum.map_join(Device.operator_delete_reasons(), ", ", &"'#{&1}'")
@@ -609,7 +608,7 @@ defmodule ServiceRadar.Inventory.DeviceCleanupWorker do
       # the innermost FROM: the parent table here.
       child_predicate =
         "#{edge.column} IN (SELECT #{alias_name}.#{edge.parent_column} " <>
-          "FROM #{parent} #{alias_name} WHERE #{predicate})"
+          "FROM #{parent} #{alias_name} WHERE #{purged_parents(parent, edge.child, predicate)})"
 
       collect_deletes(edges, edge.child, child_predicate, seen, depth + 1) ++
         [{edge.child, child_predicate}]

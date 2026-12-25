@@ -162,6 +162,11 @@ defmodule ServiceRadar.Inventory.AgentLinkRepairWorker do
           follow_canonical_repoint(agent, canonical_uid, actor, stats)
         end
 
+      # An operator deleted the agent's device. The link is right, and only an operator
+      # restores the device, so there is nothing to repair or report.
+      :operator_deleted ->
+        stats
+
       {:unrepairable, reason} ->
         Logger.warning(
           "AgentLinkRepairWorker: agent #{agent.uid} device link #{agent.device_uid} " <>
@@ -268,10 +273,13 @@ defmodule ServiceRadar.Inventory.AgentLinkRepairWorker do
       {:ok, %Device{deleted_at: nil}} ->
         {:live, device_uid}
 
-      {:ok, %Device{}} ->
+      {:ok, %Device{} = device} ->
         canonical = IdentityReconciler.follow_canonical_device_id(device_uid, actor)
 
         cond do
+          Device.operator_deleted?(device) ->
+            :operator_deleted
+
           canonical == device_uid ->
             {:unrepairable, :tombstoned_without_canonical}
 

@@ -58,6 +58,35 @@ defmodule ServiceRadar.Inventory.DeviceCleanupWorkerPurgeTest do
     assert row_count("checkers", "agent_uid", agent_uid) == 0
   end
 
+  test "purging a device an operator deleted keeps its agent and what the agent holds",
+       %{prefix: prefix} do
+    uid = insert_expired_device!("#{prefix}-a")
+    agent_uid = "#{prefix}-agent"
+
+    Repo.query!("UPDATE platform.ocsf_devices SET deleted_reason = 'ui_delete' WHERE uid = $1", [
+      uid
+    ])
+
+    Repo.query!("INSERT INTO platform.ocsf_agents (uid, device_uid) VALUES ($1, $2)", [
+      agent_uid,
+      uid
+    ])
+
+    Repo.query!(
+      "INSERT INTO platform.checkers (name, type, agent_uid) VALUES ('ping', 'icmp', $1)",
+      [agent_uid]
+    )
+
+    insert_source_observation!(uid)
+
+    assert {%{deleted: 1, errors: 0}, 1} = purge([uid])
+
+    assert_purged_identity!(uid)
+    assert row_count("ocsf_agents", "uid", agent_uid) == 1
+    assert row_count("checkers", "agent_uid", agent_uid) == 1
+    assert row_count("device_source_observations", "device_id", uid) == 0
+  end
+
   test "a new restricting foreign key to a device does not stall the purge", %{prefix: prefix} do
     uid = insert_expired_device!("#{prefix}-a")
     table = "purge_test_child_#{System.unique_integer([:positive])}"

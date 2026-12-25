@@ -114,6 +114,34 @@ defmodule ServiceRadar.Inventory.AgentLinkRepairWorkerTest do
     refute_received {:repaired, _}
   end
 
+  test "reports nothing for an agent whose device an operator deleted", %{actor: actor} do
+    parent = self()
+    handler_id = "unrepairable-#{System.unique_integer([:positive])}"
+
+    :telemetry.attach(
+      handler_id,
+      [:serviceradar, :agent_link_repair, :unrepairable],
+      fn _event, _measurements, metadata, _config -> send(parent, {:unrepairable, metadata}) end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(handler_id) end)
+
+    [deleted_agent, expired_agent] =
+      for reason <- ["ui_delete", "stale_ephemeral"] do
+        {:ok, device} = create_device(actor)
+        agent_uid = unique_agent_uid()
+        {:ok, _agent} = create_agent(actor, agent_uid, device.uid)
+        {:ok, _} = Device.soft_delete(device, reason, "repair-test", actor: actor)
+        agent_uid
+      end
+
+    AgentLinkRepairWorker.run_repair()
+
+    assert_received {:unrepairable, %{agent_uid: ^expired_agent}}
+    refute_received {:unrepairable, %{agent_uid: ^deleted_agent}}
+  end
+
   test "repoints an unavailable agent mislinked to a live device owned by another agent",
        %{actor: actor} do
     # dusk pathology: the agent's OWN host device carries its agent_id

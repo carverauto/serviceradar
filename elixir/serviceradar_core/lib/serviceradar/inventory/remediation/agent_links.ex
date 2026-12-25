@@ -159,6 +159,10 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
       is_nil(expected) ->
         %{base | skip_reason: :no_expected_hostname}
 
+      # The agent stays on the device an operator deleted; a new one would undo the deletion.
+      Device.operator_deleted?(device) ->
+        %{base | skip_reason: :operator_deleted}
+
       keeps_current_device?(agent, device, expected, sharing) ->
         finalize_plan(%{base | action: :keep, target_uid: device.uid}, actor)
 
