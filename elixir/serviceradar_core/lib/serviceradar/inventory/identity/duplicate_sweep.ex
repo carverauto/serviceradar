@@ -842,11 +842,11 @@ defmodule ServiceRadar.Inventory.Identity.DuplicateSweep do
   # device whose CURRENT MAC column still carries the same value. None of the
   # groupings above can see this pair:
   #
-  #   * `duplicate_identifier_groups/0` looks for one identifier value owned by
+  #   * `duplicate_identifier_groups/1` looks for one identifier value owned by
   #     more than one device, which `device_identifiers_unique_identifier_index`
   #     (UNIQUE on identifier_type, identifier_value, partition) makes
   #     impossible -- a second device can never register the same MAC.
-  #   * `hardware_mac_sibling_groups/0` pairs two *registered* MACs differing in
+  #   * `hardware_mac_sibling_groups/1` pairs two *registered* MACs differing in
   #     the IEEE local bit; here only one side is registered at all.
   #
   # So a device carrying a MAC it never registered stays split from the device
@@ -907,7 +907,7 @@ defmodule ServiceRadar.Inventory.Identity.DuplicateSweep do
   end
 
   @doc false
-  # Pure half of column_mac_groups/0, split out so the evidence bar is testable
+  # Pure half of column_mac_groups/1, split out so the evidence bar is testable
   # without a database. Locally-administered MACs are rejected here as well as
   # being unreachable through the join today -- a randomized phone MAC must
   # never merge two devices, and that guarantee should not depend on which rows
@@ -1053,7 +1053,7 @@ defmodule ServiceRadar.Inventory.Identity.DuplicateSweep do
   end
 
   @doc false
-  # Pure half of interface_mac_chassis_groups/0, so the evidence bar is testable
+  # Pure half of interface_mac_chassis_groups/1, so the evidence bar is testable
   # without a database. Locally-administered MACs are rejected here as well as by
   # the writer: tap/veth/dummy addresses are synthesised, not hardware, and that
   # guarantee must not depend on which rows the query happens to return.

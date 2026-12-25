@@ -61,6 +61,7 @@ defmodule ServiceRadar.Jobs.JobSchedule do
         # Every AshOban trigger and scheduled action sets it for the same reason.
         scheduler_priority 0
         worker_priority 0
+        # Avoid immediate retry storms on a 5-minute schedule; the next cron tick retries.
         max_attempts 1
         extra_args &ServiceRadar.Oban.AshObanQueueResolver.job_meta/1
         read_action :identity_reconciliation
@@ -139,6 +140,8 @@ defmodule ServiceRadar.Jobs.JobSchedule do
     update :run_identity_reconciliation do
       description "Run scheduled device identity reconciliation (AshOban)"
       require_atomic? false
+      # Keep failed ReconciliationRun writes outside an Ash transaction so adding a changeset
+      # error does not roll them back.
       transaction? false
 
       change fn changeset, _context ->
