@@ -4,7 +4,7 @@
 - [ ] 0.3 Archive `scale-event-writer-across-core-replicas` so that the requirements this change removes exist in `openspec/specs/event-writer-placement`.
 - [x] 0.4 Amend the pending changes this one overlaps: point `scale-alert-evaluation-pipeline` tasks 2.2, 2.3, 2.5 to 2.8 and 6.3 to 6.5 here; drop the redaction wording from the `accelerate-log-ingestion` log-ingestion delta, proposal and design; record that its task 4.1 comparison is decided.
 - [ ] 0.5 Re-read the modules `streams.md` marks (re-check) and the ones its inventory read only in part (`BmpSessions.Projector`, the exposure helpers, the mapper, sweep, plugin, endpoint-inventory and bumblebee ingestors, `SyncIngestorQueue`), and correct the inventory before their family is moved.
-- [ ] 0.6 Write the owner protocol for edge records, for exposure delivery and for analytics lifecycle: the invariants each keeps today, how the writer and core's owner keep them, and one fault-injection case per invariant. Review each before its code is written.
+- [ ] 0.6 Write the owner protocol for edge records, for exposure delivery, for analytics lifecycle and for Trivy promotion: the invariants each keeps today, how the writer and core's owner keep them, and one fault-injection case per invariant. Review each before its code is written.
 - [ ] 0.7 Inventory every caller of the Elixir EventWriter modules and every writer of each table in `streams.md`, including raw Ecto and dynamic dispatch, before deleting or moving any of them.
 
 ## 1. Fix in the Elixir EventWriter now
@@ -27,7 +27,7 @@ These are correctness fixes or deletions. No other Broadway rework is done.
 
 ## 3. Shared crates
 Source and test files stay near 500 lines each, with tests in their own files.
-- [ ] 3.1 Define the protobufs: `serviceradar.writer.v1.StateInput` and its per-family payloads, the flush notification, and writer settings. Take over `serviceradar.alerts.v1.Candidate` (`scale-alert-evaluation-pipeline` task 2.6).
+- [ ] 3.1 Define the protobufs: `serviceradar.writer.v1.StateInput` and its per-family payloads, the flush notification, and writer settings. Take over `serviceradar.alerts.v1.Candidate` (`scale-alert-evaluation-pipeline` task 2.6). The writer uses the frozen `v1` hash over 1,024 virtual partitions and the 128-block layout that `scale-alert-evaluation-pipeline` task 2.6 defines, unchanged; the control message protobufs stay there.
 - [ ] 3.2 `rust/jetstream-pull`: a pull consumer on `async-nats` that binds only, long-polls with expiry and heartbeats, sizes pulls by bytes and count, settles every pull, sends in-progress and negative acknowledgements, and batches acknowledgements.
 - [ ] 3.3 `rust/starrocks-load`: a Stream Load client with kept-alive connections, a streamed body, a label from the body digest, redirect handling that sends the body once, load-state resolution, and a classification of overload, transient and data errors.
 - [ ] 3.4 Measure JSON against CSV bodies, body compression, merge commit, resource-group placement of loads and conditional partial updates on the pinned StarRocks release, with the parity fixtures; select by measurement and record it.
@@ -41,7 +41,7 @@ Source and test files stay near 500 lines each, with tests in their own files.
 - [ ] 4.2 Per-table coalescer and acknowledgement tracking across tables, candidates and state inputs (takes over `scale-alert-evaluation-pipeline` task 6.4).
 - [ ] 4.3 Per-dataset adaptive load admission within CNPG bounds.
 - [ ] 4.4 Failure handling: split a rejected load by source message, dead-letter copy before a delivery ends, independent units acknowledged independently (takes over `scale-alert-evaluation-pipeline` task 6.5).
-- [ ] 4.5 Candidate publisher: group key, violation increment, recovery flag and seasonal disposition; pipelined across keys and serial within a key; block-leased consumption of alert-feeding streams (takes over `scale-alert-evaluation-pipeline` tasks 2.5, 2.7 and 2.8).
+- [ ] 4.5 Candidate publisher: group key, violation increment, recovery flag and seasonal disposition; the evaluation projection; a candidate above `candidate_inline_max_bytes` published with the stored-record reference and the rule-read fields that fit, only after its record is stored (the owner's completion from the stored record stays in `scale-alert-evaluation-pipeline` task 2.5); pipelined across keys and serial within a key; block-leased consumption of alert-feeding streams (takes over `scale-alert-evaluation-pipeline` tasks 2.5, 2.7 and 2.8).
 - [ ] 4.6 State-input publisher with per-worker seen-sets for the service catalog and interface cache; flush notifications.
 - [ ] 4.7 `TelemetryWriterSettings` in CNPG with code defaults, published by core and applied without restart (takes over `scale-alert-evaluation-pipeline` task 6.3).
 - [ ] 4.8 Health and metrics published through JetStream with bounded labels.
@@ -49,7 +49,7 @@ Source and test files stay near 500 lines each, with tests in their own files.
 
 ## 5. Transforms, one family at a time
 Each family merges only when it passes W1 and W2.
-- [ ] 5.1 Logs: OTLP, normalized OTLP batches, JSON through Zen, stable ids, attribution, promotion.
+- [ ] 5.1 Logs: OTLP, normalized OTLP batches, JSON through Zen, stable ids, attribution, promotion; and `SNMP_TRAPS` (`streams.md`, streams defined by pending changes) once `add-snmp-trap-engine-and-mib-library` is approved.
 - [ ] 5.2 Metrics: `MetricBatch`, series keys.
 - [ ] 5.3 OpenTelemetry metrics (attribute hash v2, both tables) and traces (trace write gate, refresh request).
 - [ ] 5.4 Flows, flow attribution observations and versioned attribution updates.

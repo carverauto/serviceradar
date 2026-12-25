@@ -171,11 +171,19 @@ The cost of D2 is one extra JetStream hop for state-bearing records. They
 are the low-rate families; the bulk families have no hop, and the edge-record
 bulk contracts lose a hop they have today (D12).
 
-Three families have protocols too intricate to restate here from a partial
+An event that a core owner emits (an analytics lifecycle event, a Trivy
+finding transition) goes through JetStream first: the owner publishes it on
+an `events.` subject after its own commit, and the writer stores and routes
+it like any other event.
+
+Four families have protocols too intricate to restate here from a partial
 reading: exposure delivery (bucket locks on a dedicated session, a delivery
 journal, replay of an unfinished batch), analytics lifecycle (episodes and
-transitions committed with their lifecycle event rows) and edge records
-(D12). Task 0.6 writes each owner protocol down, with its invariants and a
+transitions committed with their lifecycle event rows), Trivy promotion
+(core's owner keeps `trivy_reports`, `trivy_findings` and the last promoted
+digest, decides each finding transition, publishes its event, and records
+the new digest only after that event has a PubAck) and edge records (D12).
+Task 0.6 writes each owner protocol down, with its invariants and a
 fault-injection case per invariant, before any of that code is written.
 
 ### D3: One worker per core, sharing nothing
@@ -277,7 +285,11 @@ CNPG, when StarRocks is disabled:
   churn.
 - The writer's database role can write telemetry tables and nothing else.
 - Flows, flow attribution and exposure have no CNPG path. Without StarRocks
-  the writer acknowledges them without storing them, exactly as today.
+  the writer acknowledges flows and flow-attribution observations without
+  storing them, as today. It does not bind or consume the exposure streams
+  (`EXPOSURE_TRANSITIONS`, `EXPOSURE_DIMENSIONS`, `EXPOSURE_RECOVERY`), and
+  core's reconciler does not create their durables, exactly as
+  `EventWriter.Config.load_non_flow_streams/1` excludes them today.
 
 ### D6: Routing through the compiled rule index
 
@@ -344,7 +356,7 @@ need, core publishes:
 |---|---|
 | Rule set (compiled by `rust/rule-index`) | 5 s TTL reads of event, metric and promotion rules |
 | Zen rule bundle | the NIF's per-call rule copy |
-| Device attribution (addresses, agents, interface indexes, plugin assignments) | per-batch reads in `Metrics`, `FalcoEvents`, `TrivyReports` |
+| Device attribution (addresses, agents, interface indexes, plugin assignments); resolves a device by source address and network partition (overlapping address space, not a tenant) | per-batch reads in `Metrics`, `FalcoEvents`, `TrivyReports` |
 | OUI table | one query per MAC per flow row |
 | Flow application rules | one Ash read per flow batch |
 | Provider, prefix-tag and geo tries | the trie NIF and its SQL fallback |
@@ -432,8 +444,10 @@ the binary path preserves. This change amends that wording (task 0.4).
   `ack_wait` of D4. Block leases expire and move.
 - **Scaling.** Optional autoscaling on consumer lag. A disruption budget and
   topology spread come with the chart.
-- **Readiness.** Ready means: bound to its durables, snapshots valid, store
-  reachable. A replica that is not ready pulls nothing.
+- **Readiness.** Ready means: bound to the durables its enabled datasets
+  need, snapshots valid, store reachable. A durable that is not expected in
+  the active configuration (the exposure durables without StarRocks) is not
+  waited for. A replica that is not ready pulls nothing.
 - **Settings.** `TelemetryWriterSettings` in CNPG with code defaults: flush
   rows, bytes and age per dataset, load concurrency bounds, in-flight
   budget, bucket counts. Core publishes them; the writer applies a change
@@ -614,8 +628,8 @@ stated:
 - **Parity of thousands of lines of row building.** A field mapped
   differently is silent. Mitigation: the oracle compares every stored field,
   and fixtures are generated to cover every branch a processor has.
-- **Three intricate owner protocols** (edge records, exposure delivery,
-  analytics lifecycle). They dominate the schedule and the risk. Task 0.6
+- **Four intricate owner protocols** (edge records, exposure delivery,
+  analytics lifecycle, Trivy promotion). They dominate the schedule and the risk. Task 0.6
   gates their code on a written, reviewed protocol.
 - **Secrets at rest** (D10). Accepted by the owner; the read-time policy and
   collector rules are the controls.

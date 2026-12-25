@@ -14,7 +14,7 @@ A standalone service, `serviceradar-event-writer`, SHALL be the only consumer th
 - **THEN** it SHALL fail if any of them has no transform bound to it in the writer
 
 ### Requirement: Exactly one telemetry backend is written
-The writer SHALL write telemetry to StarRocks when StarRocks is enabled and to CNPG when it is not, and SHALL never write a record to both. Flow, flow-attribution and exposure datasets SHALL have no CNPG path: without StarRocks the writer SHALL acknowledge those messages without storing them and SHALL count them.
+The writer SHALL write telemetry to StarRocks when StarRocks is enabled and to CNPG when it is not, and SHALL never write a record to both. Flow, flow-attribution and exposure datasets SHALL have no CNPG path. Without StarRocks the writer SHALL acknowledge flow and flow-attribution observation messages without storing them and SHALL count them, and SHALL NOT bind or consume the exposure streams (`EXPOSURE_TRANSITIONS`, `EXPOSURE_DIMENSIONS`, `EXPOSURE_RECOVERY`), whose durables the coordinator does not create without StarRocks.
 
 #### Scenario: StarRocks is enabled
 - **WHEN** the writer stores a batch of logs with StarRocks enabled
@@ -29,6 +29,12 @@ The writer SHALL write telemetry to StarRocks when StarRocks is enabled and to C
 #### Scenario: Flows arrive without StarRocks
 - **WHEN** a flow batch arrives and StarRocks is disabled
 - **THEN** the writer SHALL acknowledge it without storing it and SHALL count the records as unstored
+
+#### Scenario: Exposure without StarRocks
+- **GIVEN** StarRocks is disabled
+- **WHEN** a writer replica starts
+- **THEN** it SHALL NOT bind or consume any exposure stream
+- **AND** it SHALL report ready without the exposure durables
 
 ### Requirement: Writer replicas are interchangeable
 The writer SHALL run as any number of identical replicas with no coordinator, no leader and no setting that states the replica count. Adding a replica SHALL add capacity without a configuration change, and no limit SHALL be derived from a replica count.
@@ -58,7 +64,7 @@ On a termination signal a writer replica SHALL stop pulling, flush its pending l
 - **THEN** those messages SHALL be redelivered to another replica after the acknowledgement timeout and stored once
 
 ### Requirement: The writer never changes JetStream topology
-The writer SHALL only bind to streams and durable consumers that already exist, and SHALL NOT create, update or delete one. Its NATS identity SHALL lack the permission to do so. A durable that is missing SHALL be retried with backoff, and the replica SHALL report not ready until it is bound. One coordinator-only reconciler in `serviceradar-core` SHALL remain the only component that creates and reconciles those streams and durables.
+The writer SHALL only bind to streams and durable consumers that already exist, and SHALL NOT create, update or delete one. Its NATS identity SHALL lack the permission to do so. A durable that is missing SHALL be retried with backoff, and the replica SHALL report not ready until it is bound. A durable that is not expected in the active configuration, such as an exposure durable without StarRocks, SHALL NOT be waited for. One coordinator-only reconciler in `serviceradar-core` SHALL remain the only component that creates and reconciles those streams and durables.
 
 #### Scenario: The writer starts before its durables exist
 - **GIVEN** a writer replica started before the coordinator has reconciled

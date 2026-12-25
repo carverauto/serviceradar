@@ -33,20 +33,33 @@ alert candidates of `scale-alert-evaluation-pipeline`.
 | `mtr.results.>` | `Mtr` | rows to `mtr_traces` and `mtr_hops` | Dgraph `MTR_PATH` edges |
 | `scans.results.>` | `AdhocScan` | decode and validate | `adhoc_scan_results` (CNPG in both modes) |
 | `telemetry.*` (generic) | `Telemetry` | rows to `timeseries_metrics` | none |
-| `vulnerability.assessment.transitions.>` | `ExposureTransitions` | rows to `exposure_facts`, `exposure_transitions_log`, `exposure_retired_ordinals` (StarRocks only) | delivery journal `exposure_delivery_batches`, bucket ownership (design D2, protocol task 0.6) |
-| `exposure.dimensions.*` | `ExposureDimensions` | rows to `exposure_cve_dim`, `exposure_package_dim` | none |
-| `exposure.>` (recovery) | `ExposureSnapshots` | rows for snapshot pages | `exposure_snapshot_generations`, `exposure_delivery_batches`, finalizer fence |
-| `trivy.report.>` | `TrivyReports` | decode, rows to `logs` and `events`; candidates | `trivy_reports`, `trivy_findings`, promoted digest, `Alert` |
+| `vulnerability.assessment.transitions.>` | `ExposureTransitions` | rows to `exposure_facts`, `exposure_transitions_log`, `exposure_retired_ordinals` (StarRocks only; not consumed without it) | delivery journal `exposure_delivery_batches`, bucket ownership (design D2, protocol task 0.6) |
+| `exposure.dimensions.*` | `ExposureDimensions` | rows to `exposure_cve_dim`, `exposure_package_dim` (StarRocks only; not consumed without it) | delivery lanes 16 and 17, per the delivery protocol (task 0.6) |
+| `exposure.>` (recovery) | `ExposureSnapshots` | rows for snapshot pages (StarRocks only; not consumed without it) | `exposure_snapshot_generations`, `exposure_delivery_batches`, finalizer fence, bucket delivery lanes, per the delivery protocol (task 0.6) |
+| `trivy.report.>` | `TrivyReports` | decode and validate, rows to `logs`; state input | service catalog; `trivy_reports`, `trivy_findings`, `last_promoted_digest`; decides each finding transition and publishes its event on an `events.` subject, recording the new digest only after that publish has a PubAck (protocol task 0.6) |
 | `inventory.k8s.nodes` | `K8sNodes` | decode and validate | `k8s_node_snapshots`, `k8s_nodes_current`, readiness events |
 | `inventory.k8s.public_endpoints` | `K8sPublicEndpoints` | decode and validate | `public_endpoints_current`, `k8s_public_endpoint_snapshots` |
 | `bmp.events.>`, `arancini.updates.>`, `arancini.peers.>`, `siem.events.>` | `AnalyticsSignals` | decode (JSON, Cap'n Proto), rows to `bmp_routing_events` and `events`; candidates | `bmp_peer_sessions`, causal transition decisions |
 | `signals.analytics.predictions.>` | `AnalyticsSignals` | decode, rows to `events` after the owner commits | `anomaly_episodes`, `anomaly_transitions`, lifecycle `ocsf_events` rows (protocol task 0.6) |
 | `signals.analytics.inventory.>` | `AnalyticsSignals` | decode, rows to `events` after the owner commits | lifecycle `ocsf_events` rows, finding version fence |
 | `arancini.routers.>` | `BmpRouterState` | decode and validate | `bmp_router_connections`, `bmp_peer_sessions` |
-| `telemetry.edge-record.v1.bulk.>`, `-audit.`, `-recovery.v1` | `EdgeRecord` | envelope checks, contract decode, bulk contracts stored in the same pass (design D12) | slots, ledger, recovery control, 14 state-bearing projectors |
+| `telemetry.edge-record.v1.bulk.>`, `-audit.`, `-recovery.v1` | `EdgeRecord` | envelope checks, contract decode, bulk contracts stored in the same pass (design D12) | slots, ledger, recovery control, 12 state-bearing projectors |
 | `telemetry.edge-record-security-quarantine.*` | `EdgeRecordQuarantine` | log and count | none |
 | `telemetry.edge-record-dlq.*` | `EdgeRecordDeadLetter` | none (depth reporting only) | none |
 | unmatched (`events.syslog*`, `events.snmp*`, `snmp.traps*`) | `Default` | acknowledge and count, as today | none |
+
+## Streams defined by pending changes
+
+Each row depends on the named change being approved; none exists on
+`staging` yet.
+
+| Stream | Defined by | Subjects | Payload | Stream limits | Writer | Core owner |
+|---|---|---|---|---|---|---|
+| `SNMP_TRAPS` | `add-snmp-trap-engine-and-mib-library` | `traps.snmp.v1.<partition>.b<block>`; the partition is taken from the subject, which NATS permissions enforce, never from a header or the record | zstd-compressed OTLP log batches with the `otlp-normalized-v1` schema header, already translated by trapd: no Zen, no JSON | refuses new messages when full; no age limit; no delivery limit | consumed as an ordered stream by block lease (design D4), keeping order per source address; rows to `logs`; `attributes.device_uid` resolved from source address and partition through the device attribution snapshot (design D8). Peak to design for: 5,000,000 traps per minute | none |
+
+That change drops its own Elixir trap batcher, so bulk loading is built once,
+in the writer. "Partition" here is the network partition for overlapping
+address space, not a tenant.
 
 ## Edge-record contracts
 
