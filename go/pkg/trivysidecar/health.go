@@ -53,7 +53,21 @@ func (s *HTTPServer) Close() {
 	}
 }
 
+type closeChecker interface {
+	IsClosed() bool
+}
+
 func (s *HTTPServer) healthz(w http.ResponseWriter, _ *http.Request) {
+	if s.service != nil && s.service.publisher != nil {
+		if checker, ok := s.service.publisher.(closeChecker); ok && checker.IsClosed() {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+				"status": "unhealthy",
+				"reason": "nats_connection_closed",
+			})
+			return
+		}
+	}
+
 	payload := map[string]any{
 		"status": "ok",
 	}

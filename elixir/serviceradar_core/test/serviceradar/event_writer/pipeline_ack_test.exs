@@ -1321,6 +1321,27 @@ defmodule ServiceRadar.EventWriter.PipelineAckTest do
       assert sized[:logs] == [batch_size: 128, batch_timeout: 2_000]
     end
 
+    test "event batches flush within 3 seconds whatever the load max age" do
+      batchers = [
+        events: [batch_size: 100, batch_timeout: 1_000],
+        axis_mqtt_events: [batch_size: 100, batch_timeout: 1_000],
+        metrics: [batch_size: 100, batch_timeout: 1_000]
+      ]
+
+      timeouts = fn max_age_ms ->
+        batchers
+        |> Pipeline.size_warehouse_batchers(%Config{streams: []}, %{
+          @sizing
+          | max_age_ms: max_age_ms
+        })
+        |> Enum.map(fn {name, opts} -> {name, opts[:batch_timeout]} end)
+      end
+
+      assert timeouts.(10_000) == [events: 3_000, axis_mqtt_events: 3_000, metrics: 10_000]
+      # A deployment that asks for fresher data still gets it.
+      assert timeouts.(2_000) == [events: 2_000, axis_mqtt_events: 2_000, metrics: 2_000]
+    end
+
     test "a configured batch size the consumer cannot deliver is capped" do
       sized = Pipeline.size_warehouse_batchers(@metrics_batchers, %Config{streams: []}, @sizing)
 
@@ -1350,6 +1371,37 @@ defmodule ServiceRadar.EventWriter.PipelineAckTest do
 
       assert sized[:metrics][:batch_size] == 1_024
       assert sized[:falco][:batch_size] == 128
+    end
+  end
+
+  describe "transient failure classification" do
+    alias ServiceRadar.EventWriter.Processors.EdgeRecord
+
+    test "exposure delivery contention reasons are wrapped as TransientMessageError" do
+      for reason <- [
+            :exposure_delivery_busy,
+            :exposure_delivery_ownership_lost,
+            {:exposure_delivery_session_unavailable, :closed}
+          ] do
+        assert %TransientMessageError{reason: ^reason} = Pipeline.transient_reason(reason)
+      end
+
+      assert :unexpected_error = Pipeline.transient_reason(:unexpected_error)
+    end
+
+    test "transient NATS publish failures on edge records are classified as retryable" do
+      for reason <- [
+            {:metrics_publish_failed, :no_responders},
+            {:metrics_publish_failed, :not_connected},
+            {:telemetry_metrics_publish_failed, :timeout},
+            {:flow_attribution_publish_failed, :no_responders},
+            {:otlp_relay_publish_failed, {:error, :disconnected}}
+          ] do
+        assert EdgeRecord.transient_publish_failure?(reason)
+      end
+
+      refute EdgeRecord.transient_publish_failure?({:metrics_publish_failed, :invalid_payload})
+      refute EdgeRecord.transient_publish_failure?(:unknown_reason)
     end
   end
 end

@@ -30,7 +30,7 @@ type Config struct {
 	TimeoutMS int `json:"timeout_ms"`
 
 	// EventMode selects camera event collection: pull_websocket (default),
-	// mqtt_push, or disabled.
+	// listen_websocket, mqtt_push, or disabled.
 	EventMode string `json:"event_mode"`
 
 	// Opt-in declarative VAPIX MQTT client provisioning (only active when
@@ -53,6 +53,9 @@ type Config struct {
 	// RuleBindings maps credential_rule_id -> per-rule config overlay in
 	// consolidated multi-rule serviceradar.plugin_inputs.v1 envelopes.
 	RuleBindings map[string]json.RawMessage `json:"rule_bindings,omitempty"`
+
+	// listeners is what the agent reports about its event connections.
+	listeners *axisListenerReport
 }
 
 type EndpointResult struct {
@@ -120,6 +123,7 @@ type ResultDetails struct {
 	Enrichment        map[string]any         `json:"device_enrichment,omitempty"`
 	Metadata          map[string]interface{} `json:"metadata,omitempty"`
 	PTZ               *CameraPTZ             `json:"-"`
+	ListenerWarning   string                 `json:"-"`
 }
 
 type metricPoint struct {
@@ -178,6 +182,7 @@ func run_check() {
 		if err != nil {
 			sdk.Log.Warn("failed to load config: " + err.Error())
 		}
+		cfg.listeners = parseAxisListenerReport(raw)
 		omitAddresses, err := sdk.ParseOmitCameraStreamAddresses(raw)
 		if err != nil {
 			// The host set the key with a value this plugin cannot read; it
@@ -198,7 +203,6 @@ func collectSingleCamera(ctx context.Context, cfg Config) (ResultDetails, []sdk.
 	if err != nil {
 		return ResultDetails{}, nil, nil, sdk.StatusUnknown, err
 	}
-	scheme, _ := cfg.NormalizedScheme()
 	eventMode := effectiveEventMode(cfg)
 
 	details := ResultDetails{
@@ -256,10 +260,8 @@ func collectSingleCamera(ctx context.Context, cfg Config) (ResultDetails, []sdk.
 			events, eventRes :=
 				collectAxisEvents(
 					eventCtx,
-					scheme,
-					axisHTTPBaseHost(cfg),
+					axisEventsURL(cfg),
 					authHeader,
-					cfg.EventSources,
 					axisWebSocketTopicFilters(cfg.EventTopicFilters, details.DeviceInfo),
 					client.Timeout(),
 					cfg.InsecureSkipVerify,
@@ -297,8 +299,8 @@ func collectSingleCamera(ctx context.Context, cfg Config) (ResultDetails, []sdk.
 				details.Metadata["mqtt_error"] = sanitizeAxisSecretText(mqttStatus.Error, cfg.Password, cfg.MQTTPassword)
 			}
 		}
-	case axisEventModeDisabled:
-		// Intentionally suppress event collection.
+	case axisEventModeListenWebSocket, axisEventModeDisabled:
+		// The agent keeps a connection of its own, or no events are wanted.
 	}
 
 	if len(details.DeviceInfo) > 0 {
@@ -312,6 +314,7 @@ func collectSingleCamera(ctx context.Context, cfg Config) (ResultDetails, []sdk.
 	details.Enrichment = buildEnrichment(details)
 	details.CameraDescriptors = buildCameraDescriptors(details)
 	attachMQTTDescriptorMetadata(details.CameraDescriptors, eventMode, cfg.CollectEvents, mqttStatus)
+	attachAxisListener(&details, cfg)
 	healthMetrics := buildHealthMetrics(details, len(resultEvents))
 	addMQTTHealthMetrics(healthMetrics, eventMode, mqttStatus)
 	details.Health = healthMetricSnapshot(healthMetrics)
@@ -343,8 +346,11 @@ func runSingleCameraCheck(ctx context.Context, cfg Config, omitAddresses bool) (
 		return nil, fmt.Errorf("marshal details: %w", err)
 	}
 
+	if details.ListenerWarning != "" {
+		summary += "; " + details.ListenerWarning
+	}
 	result := sdk.NewResult().
-		WithStatus(status).
+		WithStatus(details.statusWithListener(status)).
 		WithSummary(summary).
 		WithDetails(string(detailsJSON)).
 		WithLabel("camera_host", cfg.Host).
@@ -353,7 +359,7 @@ func runSingleCameraCheck(ctx context.Context, cfg Config, omitAddresses bool) (
 	if model := firstNonEmpty(details.DeviceInfo, "ProdNbr", "ProdFullName", "ProductFullName", "Brand"); model != "" {
 		result.WithLabel("camera_model", model)
 	}
-	emitAxisTelemetry(resultEvents, cfg.Host)
+	_ = emitAxisEvents(resultEvents, cfg.Host, axisCameraID(details.DeviceInfo, cfg.Host))
 	emitAxisMetricTelemetry(cfg.Host, healthMetrics)
 
 	return result, nil
@@ -689,21 +695,12 @@ func axisEventsWSPath(sources string) string {
 
 func collectAxisEvents(
 	ctx context.Context,
-	scheme,
-	host,
+	wsURL,
 	authHeader,
-	sources,
 	topicFiltersRaw string,
 	timeout time.Duration,
 	insecureSkipVerify bool,
 ) ([]sdk.OCSFEvent, EndpointResult) {
-	wsScheme := "ws"
-	if scheme == "https" {
-		wsScheme = "wss"
-	}
-
-	wsPath := axisEventsWSPath(sources)
-	wsURL := fmt.Sprintf("%s://%s%s", wsScheme, host, wsPath)
 	headers := axisEventHeaders(authHeader)
 
 	result := EndpointResult{Path: "/vapix/ws-data-stream"}
@@ -719,23 +716,12 @@ func collectAxisEvents(
 	}
 	defer func() { _ = conn.Close() }()
 
-	eventFilters := buildAxisEventFilterList(topicFiltersRaw)
-
-	configReq := map[string]interface{}{
-		"apiVersion": "1.0",
-		"method":     "events:configure",
-		"params": map[string]interface{}{
-			"eventFilterList": eventFilters,
-		},
-	}
-
-	reqBytes, _ := json.Marshal(configReq)
 	sendTimeout, ok := axisStepTimeout(ctx, timeout)
 	if !ok {
 		result.Error = "websocket configure skipped: " + axisFleetBudgetExhausted
 		return nil, result
 	}
-	if sendErr := conn.Send(reqBytes, sendTimeout); sendErr != nil {
+	if sendErr := conn.Send(axisConfigureRequest(topicFiltersRaw), sendTimeout); sendErr != nil {
 		result.Error = "websocket configure failed: " + sendErr.Error()
 		return nil, result
 	}
@@ -953,10 +939,7 @@ func buildCameraDescriptors(details ResultDetails) []CameraDescriptor {
 		deviceUID = strings.TrimSpace(details.CameraHost)
 	}
 
-	cameraID := firstNonEmpty(details.DeviceInfo, "S.Nbr", "SerialNumber", "Serial")
-	if cameraID == "" {
-		cameraID = strings.TrimSpace(details.CameraHost)
-	}
+	cameraID := axisCameraID(details.DeviceInfo, details.CameraHost)
 
 	if deviceUID == "" || cameraID == "" {
 		return nil

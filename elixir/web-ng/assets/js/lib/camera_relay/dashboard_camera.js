@@ -28,6 +28,7 @@ const RELEASE_REASON = "dashboard viewer closed"
 // Refusals of a relay request that asking again cannot change.
 const FINAL_REQUEST_STATUSES = [400, 404]
 const CAMERA_RETIRED = "camera_retired"
+const CAMERA_UNAVAILABLE = "camera_unavailable"
 
 export const CAMERA_API_ERRORS = Object.freeze({
   CAPABILITY_DENIED: "capability_denied",
@@ -271,7 +272,10 @@ export function createDashboardCameraApi({
             reason: body?.error || "relay_session_unavailable",
             message: body?.message || "camera relay session could not be opened",
           }
-          const final = FINAL_REQUEST_STATUSES.includes(response.status) || body?.error === CAMERA_RETIRED
+          const final =
+            FINAL_REQUEST_STATUSES.includes(response.status) ||
+            body?.error === CAMERA_RETIRED ||
+            body?.error === CAMERA_UNAVAILABLE
           if (final) fail(CAMERA_HANDLE_STATES.FAILED, refused)
           else requestFailed(refused)
           return

@@ -64,7 +64,7 @@ const (
 
 var (
 	errPluginGRPCFrameType = errors.New("grpc raw codec: unexpected message type")
-	errPluginGRPCTLSTrust  = errors.New("plugin gRPC TLS trust configuration unavailable")
+	errPluginTLSTrust      = errors.New("plugin TLS trust configuration unavailable")
 )
 
 // pluginGRPCReservedMetadataKey reports whether key is request metadata the
@@ -415,33 +415,41 @@ func grpcMetadataToResponse(md metadata.MD) map[string][]string {
 	return out
 }
 
-// grpcTransportCredentials builds h2c or TLS credentials. TLS verifies against
-// the same roots the host uses for plugin HTTPS, so an operator-configured CA
-// applies to both, and a trust configuration that failed to load fails closed
-// here as it does for HTTP.
+// grpcTransportCredentials builds h2c or TLS credentials.
 func (e *pluginExecution) grpcTransportCredentials(call grpcUnaryCall) (credentials.TransportCredentials, error) {
 	if call.transport == pluginGRPCTransportH2C {
 		return insecure.NewCredentials(), nil
 	}
 
-	roots, err := e.pluginGRPCTLSRoots()
-	if err != nil {
-		return nil, err
-	}
-
-	tlsConfig := tlsclient.Config(tlsclient.Policy{
-		Base:               &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots},
+	tlsConfig, err := e.pluginTLSConfig(tlsclient.Policy{
 		ServerName:         call.tlsServerName,
 		InsecureSkipVerify: call.tlsSkipVerify,
 		OptIn:              "grpc_unary.tls.insecure_skip_verify",
 		Target:             net.JoinHostPort(call.host, strconv.Itoa(call.port)),
-		Logger:             e.tlsSkipLogger(),
 	})
+	if err != nil {
+		return nil, err
+	}
 
 	return credentials.NewTLS(tlsConfig), nil
 }
 
-func (e *pluginExecution) pluginGRPCTLSRoots() (*x509.CertPool, error) {
+// pluginTLSConfig builds the TLS config of an outbound plugin connection. It
+// verifies against the same roots the host uses for plugin HTTPS, so an
+// operator-configured CA applies to every protocol, and a trust configuration
+// that failed to load fails closed as it does for HTTP, also when the
+// connection skips verification.
+func (e *pluginExecution) pluginTLSConfig(policy tlsclient.Policy) (*tls.Config, error) {
+	roots, err := e.pluginTLSRoots()
+	if err != nil {
+		return nil, err
+	}
+	policy.Base = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}
+	policy.Logger = e.tlsSkipLogger()
+	return tlsclient.Config(policy), nil
+}
+
+func (e *pluginExecution) pluginTLSRoots() (*x509.CertPool, error) {
 	if e == nil || e.manager == nil || e.manager.httpClient == nil {
 		return nil, nil
 	}
@@ -455,7 +463,7 @@ func (e *pluginExecution) pluginGRPCTLSRoots() (*x509.CertPool, error) {
 		if transport.err != nil {
 			return nil, transport.err
 		}
-		return nil, errPluginGRPCTLSTrust
+		return nil, errPluginTLSTrust
 	}
 
 	return nil, nil

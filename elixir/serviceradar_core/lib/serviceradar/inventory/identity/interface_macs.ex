@@ -137,7 +137,7 @@ defmodule ServiceRadar.Inventory.Identity.InterfaceMacs do
   # Without the Mac.reserved_mac_value?/1 call, an interface reporting an
   # all-zero ifPhysAddress was written to device_interface_macs and then joined
   # against another device's :mac identifier by the duplicate sweep's
-  # interface_mac_chassis_groups/0, producing an unattended two-device merge of
+  # interface_mac_chassis_groups/1, producing an unattended two-device merge of
   # entirely unrelated hardware.
   defp normalize(value) when is_binary(value) do
     normalized =

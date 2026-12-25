@@ -256,6 +256,8 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   # so its last picture, meanwhile.
   defp refused_tile(candidate, reason) when reason in @final_open_errors, do: failed_tile(candidate, format_error(reason))
 
+  defp refused_tile(candidate, {:camera_unavailable, _status} = reason), do: failed_tile(candidate, format_error(reason))
+
   defp refused_tile(candidate, reason) do
     session = Map.get(candidate, :session)
 
@@ -356,6 +358,7 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   def format_error({:agent_offline, _agent_id}), do: "Assigned agent is offline"
   def format_error(:forbidden), do: "Not authorized for camera relay access"
   def format_error(:camera_retired), do: CameraLifecycleView.relay_refused_message()
+  def format_error({:camera_unavailable, status}), do: CameraLifecycleView.unavailable_message(status)
   def format_error(:invalid_uuid), do: "Invalid camera relay request"
   def format_error(reason) when is_binary(reason), do: RelaySourceFailure.describe(reason) || reason
   def format_error(reason), do: inspect(reason)
@@ -701,8 +704,8 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
 
   @doc """
   Normalizes camera event-ingestion metadata (`event_mode`,
-  `mqtt_connection_status`, `mqtt_api_supported`, `mqtt_warning`) into a
-  compact display map for Vantage camera detail views, or `nil` when absent.
+  `mqtt_connection_status`, `mqtt_api_supported`, `mqtt_warning`,
+  `event_listener`, `event_listener_warning`) into a compact display map for Vantage camera detail views, or `nil` when absent.
   """
   @spec event_ingestion_summary(map() | nil) :: map() | nil
   def event_ingestion_summary(%{metadata: metadata}) when is_map(metadata) do
@@ -726,6 +729,9 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
           detail: "Collecting events via VAPIX WebSocket polling"
         }
 
+      "listen_websocket" ->
+        live_event_ingestion_summary(metadata)
+
       "disabled" ->
         %{
           mode: "disabled",
@@ -740,6 +746,27 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   end
 
   def event_ingestion_summary(_source), do: nil
+
+  defp live_event_ingestion_summary(metadata) do
+    {label, variant, detail} =
+      case metadata_string(metadata, "event_listener") do
+        "connected" ->
+          {"Live Events", "success", "The agent has an open event connection to this device"}
+
+        "disconnected" ->
+          {"Live Events Disconnected", "warning",
+           metadata_string(metadata, "event_listener_warning") ||
+             "The agent has no event connection to this device"}
+
+        "connecting" ->
+          {"Live Events Connecting", "info", "The agent is connecting to this device"}
+
+        _unknown ->
+          {"Live Events", "info", "The state of the event connection is not known"}
+      end
+
+    %{mode: "listen_websocket", label: label, variant: variant, detail: detail}
+  end
 
   defp mqtt_event_ingestion_summary(metadata) do
     status = metadata |> metadata_string("mqtt_connection_status") |> normalize_lower()

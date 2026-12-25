@@ -1,6 +1,6 @@
 id: axis-camera
 name: AXIS Camera
-version: 0.6.0
+version: 0.8.0
 description: Collects AXIS VAPIX camera health, inventory, stream metadata, and dual-mode events at fleet scale
 entrypoint: run_check
 runtime: wasi-preview1
@@ -267,3 +267,9 @@ integrations:
                 $source: secret_ref
               username:
                 $source: public_username
+  # Lets core match an event's axis:camera:<id> to the camera this plugin
+  # reported under that id.
+  inventory_sources:
+    - source: axis
+      label: AXIS
+      description: Cameras and radars read over VAPIX.

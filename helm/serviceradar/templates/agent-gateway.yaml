@@ -306,6 +306,7 @@ metadata:
     app.kubernetes.io/part-of: serviceradar
 spec:
   clusterIP: None
+  publishNotReadyAddresses: true
   selector:
     app: serviceradar-agent-gateway
   ports:

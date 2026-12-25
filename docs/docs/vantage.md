@@ -100,9 +100,13 @@ plays, it replaces the still and timestamp, and snapshot requests stop.
 If a relay ends or is refused for a passing reason (such as an offline agent or
 capacity limit), the tile keeps its last picture (or still) under a
 reconnecting status and retries automatically, and at once when the agent
-reconnects. Permanent failures (such as rejected credentials, a removed camera,
-or an unsupported setup) are not retried and show the error over the still when
-one is available.
+reconnects. Cameras reported as `offline`, `unavailable`, or `disabled` fail
+immediately with HTTP 409 (`camera_unavailable`) before a relay is reserved or
+an agent command is dispatched; `available`, `online`, `degraded`, and unknown
+cameras still attempt to open. Neither unavailable-camera refusals nor permanent
+failures (such as rejected credentials, a removed camera, or an unsupported
+setup) are retried, and both show the error over the still when one is
+available.
 Changing video quality on `/cameras` fetches the stills again.
 
 Select a camera's picture or name on `/cameras` to open its page with live
@@ -122,9 +126,9 @@ there.
 
 ## Camera events and event ingestion status
 
-Camera events from VAPIX WebSocket polling (`log_name:vapix_events`) and native
-NATS MQTT push (`log_name:mqtt_events`) are stored in the unified OCSF event
-stream without requiring operators to memorize SRQL syntax:
+Camera events from VAPIX WebSocket (`log_name:vapix_events`, sampled or live)
+and native NATS MQTT push (`log_name:mqtt_events`) are stored in the unified
+OCSF event stream without requiring operators to memorize SRQL syntax:
 
 - **Fleet-wide camera events:** Select **Camera Events** in the `/cameras`
   toolbar, or open `/observability/events` and use the **Camera Events**,
@@ -134,7 +138,8 @@ stream without requiring operators to memorize SRQL syntax:
   **Events** to open `/observability/events` filtered to that camera's
   `device_uid`. When the camera plugin reports event-ingestion metadata, a
   status badge next to the camera title shows its active mode (`MQTT Connected`,
-  `MQTT Disconnected`, `MQTT Unsupported`, `MQTT Push`, `VAPIX WebSocket`, or
+  `MQTT Disconnected`, `MQTT Unsupported`, `MQTT Push`, `VAPIX WebSocket`,
+  `Live Events`, `Live Events Connecting`, `Live Events Disconnected`, or
   `Events Disabled`).
 - **SRQL queries:** See the [SRQL Cookbook camera recipes](./srql-cookbook.md#camera-inventory-and-camera-events)
   for custom event filters and alert rules.
@@ -163,8 +168,13 @@ and Menu on a game controller goes home. The camera follows the joystick only
 while the page is in front.
 
 Your first move takes control. Others then see your name and wait until you
-choose **Release**, leave the page, or do nothing for 15 seconds. To see the
-camera's presets, choose **Take control to see presets**.
+choose **Release**, leave the page, or do nothing for 15 seconds.
+
+The camera's presets are listed a moment after the page opens. Choose one to take
+control and go there. A preset renamed on the camera shows its new name after
+about ten minutes, or when you open the page again later. If you see **Take
+control to see presets** instead, choose it; the agent is an older version or
+the camera has not answered yet.
 
 The camera also stops when the browser window loses focus, or about a second
 after your connection drops. **The camera may still be moving** means it has not

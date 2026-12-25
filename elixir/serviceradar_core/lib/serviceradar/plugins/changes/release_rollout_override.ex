@@ -14,7 +14,7 @@ defmodule ServiceRadar.Plugins.Changes.ReleaseRolloutOverride do
   that same update and, in the same transaction, cancels every Wasm rollout
   target still holding the assignment, with the reason code
   `assignment_retracted`. The target's `error` records the assignment's
-  `disabled_reason` when the update sets one (an owner retraction does). The
+  `disabled_reason` when the update sets one (a retraction does). The
   coordinator then treats the target as finished, like one whose assignment was
   deleted.
   """

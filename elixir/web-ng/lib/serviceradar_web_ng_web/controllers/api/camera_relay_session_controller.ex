@@ -41,6 +41,11 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelaySessionController do
         |> put_status(:conflict)
         |> json(%{error: "camera_retired", message: CameraLifecycleView.relay_refused_message()})
 
+      {:error, {:camera_unavailable, status}} ->
+        conn
+        |> put_status(:conflict)
+        |> json(%{error: "camera_unavailable", message: CameraLifecycleView.unavailable_message(status)})
+
       {:error, reason} when is_binary(reason) ->
         conn
         |> put_status(:unprocessable_entity)
@@ -246,7 +251,8 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelaySessionController do
   defp parse_boolean_param("0"), do: false
   defp parse_boolean_param(_value), do: nil
 
-  defp relay_session_json(session, conn) do
+  @doc "A relay session as clients get it."
+  def relay_session_json(session, conn) do
     playback_metadata = playback_metadata(session)
 
     Map.merge(playback_metadata, %{

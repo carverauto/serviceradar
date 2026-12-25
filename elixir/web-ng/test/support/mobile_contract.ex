@@ -8,6 +8,7 @@ defmodule ServiceRadarWebNGWeb.MobileContract do
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNGWeb.Api.MobileJSON
   alias ServiceRadarWebNGWeb.MobileAlertContract
+  alias ServiceRadarWebNGWeb.MobileCameraContract
   alias ServiceRadarWebNGWeb.MobileDashboardContract
   alias ServiceRadarWebNGWeb.MobileFeatures
   alias ServiceRadarWebNGWeb.MobilePackageContract
@@ -42,9 +43,14 @@ defmodule ServiceRadarWebNGWeb.MobileContract do
   def document(name) when name in ["dashboard_package.json", "panel_map.json"], do: MobilePackageContract.document(name)
 
   def document("alert_" <> _action = name), do: MobileAlertContract.document(name)
+  def document("camera_" <> _answer = name), do: MobileCameraContract.document(name)
   def document("query_" <> query), do: query |> Path.rootname() |> MobileQueryContract.document()
 
   def document(name), do: MobileDashboardContract.document(name)
+
+  @doc "The bytes of a `contracts/mobile/<name>` that is not JSON."
+  def file("camera_" <> _answer = name), do: MobileCameraContract.file(name)
+  def file(name), do: MobilePackageContract.file(name)
 
   defp bootstrap(home_dashboard) do
     user = %User{

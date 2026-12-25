@@ -173,6 +173,28 @@ JSON. If a visualization requires a field such as a numerator, denominator,
 label, timestamp, or metric value, the builder should offer compatible fields
 from the source query output.
 
+### Automatic refresh
+
+Set **Refresh interval seconds** in the panel editor to reload a panel by itself:
+5 to 86400 seconds, or 0 for no refresh. Panels saved earlier with 1 to 4
+seconds reload every 5 seconds.
+
+- The next interval starts when the last reload has finished, so a slow query is
+  never run twice at once.
+- The first reload comes a little early (by up to half the interval, at most 30
+  seconds), so that panels do not all reload together.
+- Nothing reloads while the browser tab is hidden. When you return, panels whose
+  time has passed reload one after another.
+- If a reload fails, the panel keeps its last rows and shows the error.
+- A panel does not reload while you edit it.
+
+Your access is checked at every reload. If you may no longer open the dashboard,
+you are taken off it; if you may no longer run a panel's query, its rows are
+cleared.
+
+A camera grid has no refresh interval, because it keeps itself up to date (see
+below).
+
 ### Camera grids
 
 A camera grid shows pages of live camera tiles, so a dashboard that has one is a

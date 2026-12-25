@@ -351,6 +351,9 @@ defmodule ServiceRadar.Camera.RecordingTimeline do
   - Forced source modes (`:local` or `:archive`) never include a fallback plan.
   - Archive reader credentials are wrapped in `%RedactedCredential{}` so secret
     material can never be logged or inspected (`spec.md:652-666`).
+  - `:within` (`%{from_us:, to_us:, stream_profile_id: nil | id}`) limits the read
+    to the blocks a playlist for that window can list. Any other block is
+    `{:error, :outside_window}`, also one that is another camera's or does not exist.
   """
   @spec resolve_read_plans(
           String.t(),
@@ -363,6 +366,7 @@ defmodule ServiceRadar.Camera.RecordingTimeline do
   def resolve_read_plans(camera_source_id, entry_id, selector, source_mode \\ :auto, opts \\ [])
       when is_binary(camera_source_id) and is_binary(entry_id) and is_list(opts) do
     loaders = Keyword.get(opts, :loaders, %{})
+    within = Keyword.get(opts, :within)
 
     with {:ok, camera_uuid} <- cast_uuid(camera_source_id, :invalid_camera_source_id),
          :ok <- authorize_optional_caller(opts, camera_uuid),
@@ -371,10 +375,14 @@ defmodule ServiceRadar.Camera.RecordingTimeline do
          {:ok, mode} <- parse_source_mode(source_mode),
          {:ok, entry} <- load_entry_for_read(entry_uuid, loaders),
          :ok <- verify_entry_belongs_to_camera(entry, camera_uuid),
+         :ok <- verify_entry_within(entry, within),
          :ok <- ensure_entry_not_quarantined(entry),
          {:ok, descriptor} <- extract_frozen_descriptor(entry, loaders),
          {:ok, slice} <- resolve_descriptor_slice(descriptor, selector) do
       build_candidate_plans(entry, selector, slice, mode, opts, loaders)
+    else
+      {:error, :catalog_entry_not_found} when not is_nil(within) -> {:error, :outside_window}
+      {:error, _reason} = error -> error
     end
   end
 
@@ -1097,6 +1105,18 @@ defmodule ServiceRadar.Camera.RecordingTimeline do
     else
       {:error, :catalog_entry_not_found}
     end
+  end
+
+  defp verify_entry_within(_entry, nil), do: :ok
+
+  defp verify_entry_within(entry, %{from_us: from_us, to_us: to_us, stream_profile_id: profile_id}) do
+    overlaps? =
+      fetch_val(entry, :timeline_start_us) < to_us and
+        fetch_val(entry, :timeline_end_us) > from_us
+
+    profile? = is_nil(profile_id) or to_string(fetch_val(entry, :stream_profile_id)) == profile_id
+
+    if overlaps? and profile?, do: :ok, else: {:error, :outside_window}
   end
 
   defp ensure_entry_not_quarantined(entry) do

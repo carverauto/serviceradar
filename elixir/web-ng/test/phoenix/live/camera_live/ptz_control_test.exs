@@ -294,6 +294,62 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControlTest do
     end
   end
 
+  describe "preparing" do
+    test "lists the presets before anyone takes control, and pressing one takes it" do
+      page = PtzControl.sync(page())
+      assert_received {:ptz, {:prepare, @camera_id}}
+      assert has?(html(page), "#camera-ptz-take")
+
+      page = prepared(page, [%{id: "preset-1", name: "Loading dock"}])
+      assert LazyHTML.text(html(page)) =~ "Loading dock"
+      refute has?(html(page), "#camera-ptz-take")
+      assert status(page) == "Nobody is moving this camera."
+      refute_received {:ptz, {:open, _id}}
+
+      page = event(page, "ptz_preset", %{"id" => "preset-1"})
+      assert_received {:ptz, {:open, @camera_id}}
+      assert status(page) == "Connecting to the camera..."
+      refute_received {:ptz, {:preset, _id}}
+
+      page = session(page, {:opened, opened([%{id: "preset-1", name: "Loading dock"}])})
+      assert_received {:ptz, {:preset, "preset-1"}}
+      assert status(page) == "You are in control."
+    end
+
+    test "a stop before the session has opened cancels the chosen preset" do
+      page = page() |> PtzControl.sync() |> prepared([%{id: "preset-1", name: "Loading dock"}])
+      page = page |> event("ptz_preset", %{"id" => "preset-1"}) |> event("ptz_stop", %{})
+
+      session(page, {:opened, opened([%{id: "preset-1", name: "Loading dock"}])})
+      refute_received {:ptz, {:preset, _id}}
+    end
+
+    test "is repeated for as long as the page shows the camera, also in control" do
+      page = PtzControl.sync(page())
+      assert_received {:ptz, {:prepare, @camera_id}}
+      page = PtzControl.sync(page)
+      assert_received {:ptz, {:prepare, @camera_id}}
+
+      page |> event("ptz_take", %{}) |> PtzControl.sync()
+      assert_received {:ptz, {:prepare, @camera_id}}
+    end
+
+    test "is not asked for a camera that cannot be moved now" do
+      [deps: %{find_agent: fn _agent -> {:error, :agent_offline} end}] |> page() |> PtzControl.sync()
+      refute_received {:ptz, {:prepare, _id}}
+    end
+
+    test "changes nothing when it is refused, and names no presets after access was lost" do
+      page = PtzControl.sync(page())
+      Session.answer(:prepare, {:error, :agent_upgrade_required})
+      assert PtzControl.sync(page).assigns.ptz == page.assigns.ptz
+
+      page = page |> with_access({:ok, false}) |> PtzControl.sync()
+      page = prepared(page, [%{id: "preset-1", name: "Loading dock"}])
+      refute LazyHTML.text(html(page)) =~ "Loading dock"
+    end
+  end
+
   describe "presets" do
     test "are listed once control is taken, and a removed one is reported" do
       page = page() |> PtzControl.sync() |> event("ptz_take", %{})
@@ -391,6 +447,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControlTest do
   defp opened(presets), do: %{presets: presets, capabilities: @all}
   defp event(page, name, params), do: PtzControl.handle_event(name, params, page)
   defp session(page, event), do: PtzControl.handle_info({:camera_ptz, @camera_id, event}, page)
+
+  defp prepared(page, presets), do: PtzControl.handle_info({:camera_ptz_prepared, @camera_id, opened(presets)}, page)
 
   defp handle_session_events(page) do
     receive do

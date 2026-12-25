@@ -778,10 +778,9 @@ the built-in 90-day default; the releases reject anything outside 7..365 at boot
 {{- end }}
 - name: SERVICERADAR_STARROCKS_ROLLUP_CACHE_TTL_SECONDS
   value: {{ $rollupCacheTtl | quote }}
-{{- /* Stream Load sizing: EventWriter flushes a warehouse batch after maxAgeMs,
-       splits it into loads of at most maxRows rows / maxBytes bytes, and runs at
-       most maxInFlight of them at once. Read from the analytics ConfigMap so a
-       change rolls core through its checksum. */}}
+{{- /* Stream Load sizing (see analytics.starrocks.streamLoad in values.yaml).
+       Read from the analytics ConfigMap so a change rolls core through its
+       checksum. */}}
 {{- range $key := list "maxRows" "maxBytes" "maxAgeMs" "maxInFlight" }}
 - name: SERVICERADAR_STARROCKS_STREAM_LOAD_{{ $key | snakecase | upper }}
   valueFrom:

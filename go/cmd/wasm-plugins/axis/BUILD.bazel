@@ -16,6 +16,7 @@ exports_files([
     "plugin.stream.yaml",
     "plugin.yaml",
     "schemas/ocsf_event_log_activity.schema.json",
+    "testdata/axis_event_states.json",
 ])
 
 filegroup(
@@ -61,7 +62,8 @@ go_test(
         ["*.go"],
         exclude = ["*_tinygo.go"],
     ),
-    args = ["-test.run=^Test(AxisPTZ|AxisSensorKind|AxisRadar|AxisStreamSize|AxisDefaultStreams|AxisInventoryReportsUnusableDeviceInfo|AxisReadableCameraReportsCompleteInventory|AxisMultiCameraInventoryPollsAllTargetsInOneAssignment|AxisMultiCameraPartialFailureStillPublishesHealthyCameras|AxisFleet|AxisSourceResolutionFindsCameraAcrossTargetPages|AxisEventMode|AxisMQTTPush|AxisCameraSourceResolution|AxisMultiCameraSourceResolution|AxisSnapshot|AxisTargetLookup)"],
+    args = ["-test.run=^Test(AxisPTZ|AxisListener|AxisEventState|AxisSensorKind|AxisRadar|AxisStreamSize|AxisDefaultStreams|AxisInventoryReportsUnusableDeviceInfo|AxisReadableCameraReportsCompleteInventory|AxisMultiCameraInventoryPollsAllTargetsInOneAssignment|AxisMultiCameraPartialFailureStillPublishesHealthyCameras|AxisFleet|AxisSourceResolutionFindsCameraAcrossTargetPages|AxisEventMode|AxisMQTTPush|AxisCameraSourceResolution|AxisMultiCameraSourceResolution|AxisSnapshot|AxisTargetLookup)"],
+    data = ["testdata/axis_event_states.json"],
     importpath = "github.com/carverauto/serviceradar/contrib/plugins/go/axis",
     deps = [
         ":inventory_axisref",

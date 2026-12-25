@@ -1,0 +1,34 @@
+{
+  "data": {
+    "expires_at": "2026-06-12T12:01:02Z",
+    "ice_credentials": "minted",
+    "ice_gathering_state": "gathering",
+    "ice_servers": [
+      {
+        "urls": [
+          "stun:stun.example.com:3478"
+        ]
+      },
+      {
+        "credential": "example-credential",
+        "urls": [
+          "turn:turn.example.com:3478?transport=udp"
+        ],
+        "username": "example-user"
+      }
+    ],
+    "offer_sdp": "v=0\r\no=- 1000000000000000001 0 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=sendonly\r\na=rtcp-mux\r\na=setup:actpass\r\na=ice-ufrag:exmp\r\na=ice-pwd:example-ice-password-000\r\na=rtpmap:96 H264/90000\r\na=fmtp:96 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f\r\n",
+    "relay_session_id": "00000000-0000-4000-8000-0000000000f1",
+    "remote_ice_candidates": [
+      {
+        "candidate": "candidate:1 1 UDP 2122252543 192.0.2.20 40000 typ host",
+        "sdpMLineIndex": 0,
+        "sdpMid": "0"
+      }
+    ],
+    "signaling_path": "/api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/webrtc/session",
+    "signaling_state": "offer_created",
+    "transport": "membrane_webrtc",
+    "viewer_session_id": "00000000-0000-4000-8000-0000000000f2"
+  }
+}

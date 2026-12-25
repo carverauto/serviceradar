@@ -115,11 +115,26 @@ cannot work there, and polling misses short alarms. So:
 connection per device from the agent, off by default.
 
 - It uses HTTPS, digest login, the topic filters and the JSON payload the plugin
-  already knows. `axis-camera-stream` is the precedent for a long-running plugin
-  entrypoint, so AXIS code stays in the plugin and the agent only keeps it alive.
+  already knows.
+- The agent holds the connections, and AXIS code stays in the plugin. The plugin
+  does not run for as long as a connection does. The agent calls its
+  `listen_camera_events` entrypoint for short runs: `plan` names the devices,
+  `connect` answers a login challenge and gives the subscription, `events` reads
+  a batch of messages. What the plugin has to remember about a device, such as the
+  last value of each state, it returns to the agent as an opaque note.
+- A long-running entrypoint per device, as `axis-camera-stream` has, was rejected.
+  A WebAssembly instance reserves megabytes, so a thousand devices would need
+  gigabytes on one agent. A held connection costs two goroutines, its buffers and
+  the note: an estimated 30 to 60 KB, not measured.
+- Listener runs take no shared plugin slot, so a slow poll does not hold up an
+  alarm and an unreachable device does not use up the time of another.
 - Events leave by the plugin event path in use today, so through JetStream first.
 - The first connection sends only states that are active. A reconnect sends only
-  states that changed, so replay adds no false alarms.
+  states that changed, so replay adds no false alarms. An event's id is made of the
+  camera and the message, so sending a state again does not store it again.
+- Core decides severity and active or cleared for MQTT and WebSocket events with
+  one rule. The plugin reads the same state keys; both are tested against one
+  file of cases.
 - It reconnects with growing delays and reports when it is not connected. The
   device keeps no backlog: alarms that start and end during a gap are lost.
 

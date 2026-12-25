@@ -669,6 +669,9 @@ for issuance policy and alert handling.
 | `availability_policy` | | Negative-control agents: `violation` (an agent expected to be blocked reaches the device), `verified` (a block is verified), `inconclusive` (an expected block has no fresh result) |
 | `available_from_agent` / `unavailable_from_agent` | | The named agent's latest per-agent result is reachable / unreachable |
 | `is_active` | `active` | Lifecycle state (`true`/`false`) |
+| `is_managed` | | Managed-estate status (`true`/`false`). Equality only (`is_managed:true` / `!is_managed:true`); negation also matches `NULL`. |
+| `is_compliant` | | Compliance status (`true`/`false`). Equality only (`is_compliant:true` / `!is_compliant:true`); negation also matches `NULL`. |
+| `is_trusted` | | Network trust status (`true`/`false`). Equality only (`is_trusted:true` / `!is_trusted:true`); negation also matches `NULL`. |
 | `discovery_sources` | | Sources that discovered the device (array; list form) |
 | `first_seen` | `first_seen_time` | When the device was first added. Accepts the same window tokens as `time:` (`last_7d`, `last_30d`, `today`, `[start,end]`). This does **not** change `time:`, which still filters `last_seen_time`. |
 | `last_seen` | `last_seen_time` | When the device was last seen. Accepts RFC 3339 timestamps, `time:` window tokens, and comparison operators (`>`, `>=`, `<`, `<=`) in row and grouped `stats:` queries |
@@ -741,7 +744,7 @@ an explicit `time:last_24h` or `time:last_7d` clause (or use the `1h` / `24h` /
 
 Camera events emitted by the AXIS Wasm plugin and the native NATS MQTT
 ingestion pipeline use `log_provider:axis-camera` with `log_name:vapix_events`
-(VAPIX WebSocket polling) or `log_name:mqtt_events` (NATS MQTT push):
+(VAPIX WebSocket, sampled or live) or `log_name:mqtt_events` (NATS MQTT push):
 
 ```srql
 in:events log_provider:axis-camera time:last_24h sort:time:desc

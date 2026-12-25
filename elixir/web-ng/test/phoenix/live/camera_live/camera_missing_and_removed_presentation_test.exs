@@ -41,6 +41,46 @@ defmodule ServiceRadarWebNGWeb.CameraLive.CameraMissingAndRemovedPresentationTes
       assert text =~ "Missing"
       assert text =~ "Its vendor no longer reports this camera"
     end
+
+    test "offline, disabled, and unavailable sources show status badges and offer no relay while openable statuses do" do
+      blocked = [
+        source_with_status("cam-offline", "Gate Offline", "offline"),
+        source_with_status("cam-offline-ws", "Gate Offline Whitespace", " OFFLINE "),
+        source_with_status("cam-disabled", "Gate Disabled", "disabled"),
+        source_with_status("cam-unavailable", "Gate Unavailable", "unavailable")
+      ]
+
+      openable = [
+        source_with_status("cam-available", "Lobby Available", "available"),
+        source_with_status("cam-degraded", "Lobby Degraded", "degraded"),
+        source_with_status("cam-unknown", "Lobby Unknown", "unknown"),
+        source_with_status("cam-nil", "Lobby Unset", nil)
+      ]
+
+      document =
+        (&CameraComponents.camera_streams_section/1)
+        |> render_component(camera_sources: blocked ++ openable)
+        |> LazyHTML.from_fragment()
+
+      relay_sources =
+        document
+        |> LazyHTML.query("[phx-click='open_camera_relay']")
+        |> LazyHTML.attribute("phx-value-camera_source_id")
+        |> Enum.sort()
+
+      assert relay_sources == ["cam-available", "cam-degraded", "cam-nil", "cam-unknown"]
+
+      text = LazyHTML.text(document)
+      assert text =~ "Offline"
+      assert text =~ "Disabled"
+      assert text =~ "Unavailable"
+      assert text =~ "Relay unavailable"
+
+      assert CameraComponents.camera_source_status_label(%{availability_status: "offline"}) == "Offline"
+      assert CameraComponents.camera_source_status_variant(%{availability_status: "offline"}) == "error"
+      assert CameraComponents.camera_source_status_label(%{availability_status: "disabled"}) == "Disabled"
+      assert CameraComponents.camera_source_status_variant(%{availability_status: "disabled"}) == "ghost"
+    end
   end
 
   describe "recording pickers" do
@@ -90,6 +130,10 @@ defmodule ServiceRadarWebNGWeb.CameraLive.CameraMissingAndRemovedPresentationTes
   end
 
   defp source(id, name, missing_since) do
+    source_with_status(id, name, "available", missing_since)
+  end
+
+  defp source_with_status(id, name, availability_status, missing_since \\ nil) do
     %{
       id: id,
       vendor: "acme",
@@ -98,7 +142,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.CameraMissingAndRemovedPresentationTes
       device_uid: "sr:device-#{id}",
       assigned_agent_id: "agent-01",
       assigned_gateway_id: nil,
-      availability_status: "available",
+      availability_status: availability_status,
       availability_reason: nil,
       retired_at: nil,
       missing_since: missing_since,

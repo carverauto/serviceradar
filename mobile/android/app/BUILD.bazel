@@ -130,7 +130,7 @@ android_binary(
     deps = [":ui_test_lib"],
 )
 
-# Needs an emulator, so it is manual and run by the Android workflow.
+# Needs an emulator, so it is manual.
 py_test(
     name = "ui_test",
     size = "enormous",

@@ -3436,6 +3436,7 @@ analytics:
     # produce up to one load per replica per maxAgeMs. Starting points for the #4516 benchmark, not
     # measured optima. Most streams are quiet: at 2s they flushed every 2-3s
     # with a handful of rows per load, so maxAgeMs is what sets the load rate.
+    # Events flush after at most 3 seconds, so alarms show while they happen.
     streamLoad:
       maxRows: 50000
       maxBytes: 33554432

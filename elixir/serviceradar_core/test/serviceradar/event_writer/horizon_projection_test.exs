@@ -1728,6 +1728,8 @@ defmodule ServiceRadar.EventWriter.HorizonProjectionTest do
   end
 
   defp ensure_pubsub! do
+    {:ok, _apps} = Application.ensure_all_started(:phoenix_pubsub)
+
     if Process.whereis(ServiceRadar.PubSub) == nil do
       start_supervised!({Phoenix.PubSub, name: ServiceRadar.PubSub})
     end

@@ -38,15 +38,9 @@ defmodule ServiceRadar.Analytics.StarRocks.Env do
   # a round-trip saving; 0 disables reuse and probes every query.
   @default_rollup_cache_ttl_seconds 60
 
-  # Stream Load sizing. Every warehouse load is a transaction and, in
-  # shared-data mode, object-store writes plus later compaction, so many small
-  # loads cost far more than a few large ones. EventWriter flushes a warehouse
-  # batch after `max_age_ms`, splits it into loads of at most `max_rows` rows
-  # and `max_bytes` encoded bytes. `max_in_flight` is the deployment-wide Stream
-  # Load budget; `LoadAdmission` gives each core replica its share. These match
-  # the Helm `analytics.starrocks.streamLoad`
-  # defaults; they are starting points for the #4516 benchmark, not measured
-  # optima.
+  # Defaults for `analytics.starrocks.streamLoad` (see `helm/serviceradar/values.yaml`,
+  # `EventWriter.Pipeline`, and `LoadAdmission`); starting points for the #4516
+  # benchmark, not measured optima.
   @default_stream_load [
     max_rows: 50_000,
     max_bytes: 33_554_432,

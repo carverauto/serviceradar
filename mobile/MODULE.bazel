@@ -6,16 +6,16 @@ server graph in the repository root does not use.
 
 module(name = "serviceradar_mobile")
 
-bazel_dep(name = "bazel_skylib", version = "1.9.0")
+bazel_dep(name = "bazel_skylib", version = "1.9.2")
 bazel_dep(name = "hermetic_android_toolchains", version = "0.6.0")
-bazel_dep(name = "platforms", version = "1.0.0")
+bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "rules_android", version = "0.8.3")
 bazel_dep(name = "rules_apple", version = "5.5.0")
-bazel_dep(name = "rules_cc", version = "0.2.29")
+bazel_dep(name = "rules_cc", version = "0.2.31")
 bazel_dep(name = "rules_java", version = "10.0.0")
 bazel_dep(name = "rules_jvm_external", version = "7.3")
 bazel_dep(name = "rules_kotlin", version = "2.5.0")
-bazel_dep(name = "rules_python", version = "1.7.0")
+bazel_dep(name = "rules_python", version = "2.5.2")
 bazel_dep(name = "rules_swift", version = "4.5.0")
 
 # The ubuntu24.04 toolchain matches the RBE image (//docker/Dockerfile.rbe in the root module).

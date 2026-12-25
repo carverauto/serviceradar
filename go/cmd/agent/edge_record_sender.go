@@ -20,7 +20,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
 	"time"
 
 	"github.com/carverauto/serviceradar/go/pkg/agent"
@@ -130,7 +129,7 @@ func runEdgeRecordSender(ctx context.Context, cfg *agent.ServerConfig, sp *agent
 			log.Info().Str("addr", addr).Str("spool_dir", spoolDir).Dur("interval", interval).
 				Msg("Edge record sender starting")
 			go pollLegacyHandoff(ctx, sp, interval, log)
-			go pollEdgeRecordSender(ctx, late, interval, log)
+			go pollEdgeRecordSender(ctx, late, edgeRecordPoll{interval: interval}, log)
 			pollEdgeRecordSenders(ctx, senders, interval, log)
 			return
 		}
@@ -431,37 +430,6 @@ func (g gatewayGrantRenewer) RenewDeliveryGrants(
 		}
 	}
 	return granted, nil
-}
-
-func pollEdgeRecordSenders(ctx context.Context, senders []*edgeLaneSender, interval time.Duration, log logger.Logger) {
-	var workers sync.WaitGroup
-	if len(senders) > 0 && senders[0].coordinator != nil {
-		workers.Add(1)
-		go func() { defer workers.Done(); pollEdgeRecovery(ctx, senders[0].coordinator, log) }()
-	}
-
-	for _, sender := range senders {
-		workers.Add(1)
-		go func(s *edgeLaneSender) {
-			defer workers.Done()
-			pollEdgeRecordSender(ctx, s, interval, log)
-		}(sender)
-	}
-	workers.Wait()
-}
-
-func pollEdgeRecordSender(ctx context.Context, s edgeRecordRunner, interval time.Duration, log logger.Logger) {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			runEdgeRecordSenderOnce(ctx, s, log)
-		}
-	}
 }
 
 func runEdgeRecordSenderOnce(ctx context.Context, s edgeRecordRunner, log logger.Logger) {

@@ -570,7 +570,7 @@ in:events log_provider:axis-camera time:last_24h sort:time:desc
 ```
 
 Returns normalized OCSF events (`class_uid: 1008`) from both VAPIX WebSocket
-polling and native NATS MQTT push.
+(sampled or live) and native NATS MQTT push.
 
 ### Native NATS MQTT camera events only
 
@@ -588,8 +588,8 @@ raw `unmapped.axis_mqtt_payload`.
 in:events log_provider:axis-camera log_name:vapix_events time:last_7d sort:time:desc
 ```
 
-Filters to events collected by the `axis-camera` Wasm plugin in
-`pull_websocket` mode.
+Filters to events collected by the `axis-camera` Wasm plugin over VAPIX
+WebSocket (`pull_websocket` or `listen_websocket` mode).
 
 ### Events for a single camera
 

@@ -5833,6 +5833,7 @@ type CameraPtzRequest struct {
 	//	*CameraPtzRequest_Stop
 	//	*CameraPtzRequest_Preset
 	//	*CameraPtzRequest_Close
+	//	*CameraPtzRequest_Prepare
 	Action        isCameraPtzRequest_Action `protobuf_oneof:"action"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -5943,6 +5944,15 @@ func (x *CameraPtzRequest) GetClose() *CameraPtzClose {
 	return nil
 }
 
+func (x *CameraPtzRequest) GetPrepare() *CameraPtzOpen {
+	if x != nil {
+		if x, ok := x.Action.(*CameraPtzRequest_Prepare); ok {
+			return x.Prepare
+		}
+	}
+	return nil
+}
+
 type isCameraPtzRequest_Action interface {
 	isCameraPtzRequest_Action()
 }
@@ -5971,6 +5981,13 @@ type CameraPtzRequest_Close struct {
 	Close *CameraPtzClose `protobuf:"bytes,8,opt,name=close,proto3,oneof"`
 }
 
+type CameraPtzRequest_Prepare struct {
+	// Reads what open would, for a later open of the same camera. It is no
+	// session: it takes no control, and session_id names only this request.
+	// Sent only to agents advertising camera_ptz_prepare.
+	Prepare *CameraPtzOpen `protobuf:"bytes,9,opt,name=prepare,proto3,oneof"`
+}
+
 func (*CameraPtzRequest_Open) isCameraPtzRequest_Action() {}
 
 func (*CameraPtzRequest_Move) isCameraPtzRequest_Action() {}
@@ -5982,6 +5999,8 @@ func (*CameraPtzRequest_Stop) isCameraPtzRequest_Action() {}
 func (*CameraPtzRequest_Preset) isCameraPtzRequest_Action() {}
 
 func (*CameraPtzRequest_Close) isCameraPtzRequest_Action() {}
+
+func (*CameraPtzRequest_Prepare) isCameraPtzRequest_Action() {}
 
 type CameraPtzOpen struct {
 	state              protoimpl.MessageState `protogen:"open.v1"`
@@ -6277,6 +6296,7 @@ type CameraPtzEvent struct {
 	//	*CameraPtzEvent_Applied
 	//	*CameraPtzEvent_Stopped
 	//	*CameraPtzEvent_Failed
+	//	*CameraPtzEvent_Prepared
 	Event         isCameraPtzEvent_Event `protobuf_oneof:"event"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -6369,6 +6389,15 @@ func (x *CameraPtzEvent) GetFailed() *CameraPtzFailed {
 	return nil
 }
 
+func (x *CameraPtzEvent) GetPrepared() *CameraPtzOpened {
+	if x != nil {
+		if x, ok := x.Event.(*CameraPtzEvent_Prepared); ok {
+			return x.Prepared
+		}
+	}
+	return nil
+}
+
 type isCameraPtzEvent_Event interface {
 	isCameraPtzEvent_Event()
 }
@@ -6389,6 +6418,10 @@ type CameraPtzEvent_Failed struct {
 	Failed *CameraPtzFailed `protobuf:"bytes,6,opt,name=failed,proto3,oneof"`
 }
 
+type CameraPtzEvent_Prepared struct {
+	Prepared *CameraPtzOpened `protobuf:"bytes,7,opt,name=prepared,proto3,oneof"` // Answers prepare
+}
+
 func (*CameraPtzEvent_Opened) isCameraPtzEvent_Event() {}
 
 func (*CameraPtzEvent_Applied) isCameraPtzEvent_Event() {}
@@ -6396,6 +6429,8 @@ func (*CameraPtzEvent_Applied) isCameraPtzEvent_Event() {}
 func (*CameraPtzEvent_Stopped) isCameraPtzEvent_Event() {}
 
 func (*CameraPtzEvent_Failed) isCameraPtzEvent_Event() {}
+
+func (*CameraPtzEvent_Prepared) isCameraPtzEvent_Event() {}
 
 type CameraPtzPreset struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -11713,7 +11748,7 @@ const file_monitoring_proto_rawDesc = "" +
 	"\fconfig_chunk\x18\x04 \x01(\v2\x1c.monitoring.AgentConfigChunkH\x00R\vconfigChunk\x12I\n" +
 	"\x11sweep_lease_chunk\x18\x05 \x01(\v2\x1b.monitoring.SweepLeaseChunkH\x00R\x0fsweepLeaseChunk\x12L\n" +
 	"\x12camera_ptz_request\x18\x06 \x01(\v2\x1c.monitoring.CameraPtzRequestH\x00R\x10cameraPtzRequestB\t\n" +
-	"\apayload\"\x80\x03\n" +
+	"\apayload\"\xb7\x03\n" +
 	"\x10CameraPtzRequest\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x10\n" +
@@ -11723,7 +11758,8 @@ const file_monitoring_proto_rawDesc = "" +
 	"\x04hold\x18\x05 \x01(\v2\x19.monitoring.CameraPtzHoldH\x00R\x04hold\x12/\n" +
 	"\x04stop\x18\x06 \x01(\v2\x19.monitoring.CameraPtzStopH\x00R\x04stop\x129\n" +
 	"\x06preset\x18\a \x01(\v2\x1f.monitoring.CameraPtzGotoPresetH\x00R\x06preset\x122\n" +
-	"\x05close\x18\b \x01(\v2\x1a.monitoring.CameraPtzCloseH\x00R\x05closeB\b\n" +
+	"\x05close\x18\b \x01(\v2\x1a.monitoring.CameraPtzCloseH\x00R\x05close\x125\n" +
+	"\aprepare\x18\t \x01(\v2\x19.monitoring.CameraPtzOpenH\x00R\aprepareB\b\n" +
 	"\x06action\"k\n" +
 	"\rCameraPtzOpen\x120\n" +
 	"\x14plugin_assignment_id\x18\x01 \x01(\tR\x12pluginAssignmentId\x12(\n" +
@@ -11738,7 +11774,7 @@ const file_monitoring_proto_rawDesc = "" +
 	"\rCameraPtzStop\"2\n" +
 	"\x13CameraPtzGotoPreset\x12\x1b\n" +
 	"\tpreset_id\x18\x01 \x01(\tR\bpresetId\"\x10\n" +
-	"\x0eCameraPtzClose\"\xac\x02\n" +
+	"\x0eCameraPtzClose\"\xe7\x02\n" +
 	"\x0eCameraPtzEvent\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x10\n" +
@@ -11746,7 +11782,8 @@ const file_monitoring_proto_rawDesc = "" +
 	"\x06opened\x18\x03 \x01(\v2\x1b.monitoring.CameraPtzOpenedH\x00R\x06opened\x128\n" +
 	"\aapplied\x18\x04 \x01(\v2\x1c.monitoring.CameraPtzAppliedH\x00R\aapplied\x128\n" +
 	"\astopped\x18\x05 \x01(\v2\x1c.monitoring.CameraPtzStoppedH\x00R\astopped\x125\n" +
-	"\x06failed\x18\x06 \x01(\v2\x1b.monitoring.CameraPtzFailedH\x00R\x06failedB\a\n" +
+	"\x06failed\x18\x06 \x01(\v2\x1b.monitoring.CameraPtzFailedH\x00R\x06failed\x129\n" +
+	"\bprepared\x18\a \x01(\v2\x1b.monitoring.CameraPtzOpenedH\x00R\bpreparedB\a\n" +
 	"\x05event\"5\n" +
 	"\x0fCameraPtzPreset\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
@@ -12562,103 +12599,105 @@ var file_monitoring_proto_depIdxs = []int32{
 	64,  // 72: monitoring.CameraPtzRequest.stop:type_name -> monitoring.CameraPtzStop
 	65,  // 73: monitoring.CameraPtzRequest.preset:type_name -> monitoring.CameraPtzGotoPreset
 	66,  // 74: monitoring.CameraPtzRequest.close:type_name -> monitoring.CameraPtzClose
-	69,  // 75: monitoring.CameraPtzEvent.opened:type_name -> monitoring.CameraPtzOpened
-	70,  // 76: monitoring.CameraPtzEvent.applied:type_name -> monitoring.CameraPtzApplied
-	71,  // 77: monitoring.CameraPtzEvent.stopped:type_name -> monitoring.CameraPtzStopped
-	72,  // 78: monitoring.CameraPtzEvent.failed:type_name -> monitoring.CameraPtzFailed
-	68,  // 79: monitoring.CameraPtzOpened.presets:type_name -> monitoring.CameraPtzPreset
-	3,   // 80: monitoring.SweepLeaseSlotRefusal.reason:type_name -> monitoring.SweepLeaseSlotRefusalReason
-	122, // 81: monitoring.CredentialBrokerResolveResponse.fields:type_name -> monitoring.CredentialBrokerResolveResponse.FieldsEntry
-	80,  // 82: monitoring.PluginConfig.assignments:type_name -> monitoring.PluginAssignmentConfig
-	79,  // 83: monitoring.PluginConfig.engine_limits:type_name -> monitoring.PluginEngineLimits
-	82,  // 84: monitoring.BumblebeeConfig.catalog:type_name -> monitoring.BumblebeeCatalogAssignment
-	85,  // 85: monitoring.EndpointInventoryReport.metadata:type_name -> monitoring.EndpointInventoryScanMetadata
-	89,  // 86: monitoring.EndpointInventoryReport.artifact:type_name -> monitoring.EndpointInventoryArtifactRef
-	90,  // 87: monitoring.EndpointInventoryReport.packages:type_name -> monitoring.EndpointInventoryPackageSummary
-	87,  // 88: monitoring.EndpointInventoryReport.cohort_coverage:type_name -> monitoring.EndpointInventoryCohortCoverage
-	88,  // 89: monitoring.EndpointInventoryScanMetadata.sources:type_name -> monitoring.EndpointInventorySourceSummary
-	123, // 90: monitoring.EndpointInventoryScanMetadata.redaction:type_name -> monitoring.EndpointInventoryScanMetadata.RedactionEntry
-	86,  // 91: monitoring.EndpointInventoryScanMetadata.freshness:type_name -> monitoring.EndpointInventoryFreshness
-	124, // 92: monitoring.EndpointInventoryArtifactRef.metadata:type_name -> monitoring.EndpointInventoryArtifactRef.MetadataEntry
-	125, // 93: monitoring.EndpointInventoryPackageSummary.evidence:type_name -> monitoring.EndpointInventoryPackageSummary.EvidenceEntry
-	93,  // 94: monitoring.EndpointInventoryQueryRequest.predicate:type_name -> monitoring.EndpointInventoryPackagePredicate
-	126, // 95: monitoring.EndpointInventoryQueryRequest.metadata:type_name -> monitoring.EndpointInventoryQueryRequest.MetadataEntry
-	91,  // 96: monitoring.EndpointInventoryForceFreshScanRequest.query:type_name -> monitoring.EndpointInventoryQueryRequest
-	127, // 97: monitoring.EndpointInventoryForceFreshScanRequest.metadata:type_name -> monitoring.EndpointInventoryForceFreshScanRequest.MetadataEntry
-	86,  // 98: monitoring.EndpointInventoryStandingQuestionResultCount.freshness:type_name -> monitoring.EndpointInventoryFreshness
-	128, // 99: monitoring.EndpointInventoryStandingQuestionResultCount.labels:type_name -> monitoring.EndpointInventoryStandingQuestionResultCount.LabelsEntry
-	129, // 100: monitoring.EndpointInventoryStandingQuestionResultCount.metadata:type_name -> monitoring.EndpointInventoryStandingQuestionResultCount.MetadataEntry
-	90,  // 101: monitoring.EndpointInventoryQueryResult.packages:type_name -> monitoring.EndpointInventoryPackageSummary
-	88,  // 102: monitoring.EndpointInventoryQueryResult.source_summaries:type_name -> monitoring.EndpointInventorySourceSummary
-	86,  // 103: monitoring.EndpointInventoryQueryResult.freshness:type_name -> monitoring.EndpointInventoryFreshness
-	87,  // 104: monitoring.EndpointInventoryQueryResult.cohort_coverage:type_name -> monitoring.EndpointInventoryCohortCoverage
-	130, // 105: monitoring.SysmonConfig.thresholds:type_name -> monitoring.SysmonConfig.ThresholdsEntry
-	131, // 106: monitoring.AgentCheckConfig.settings:type_name -> monitoring.AgentCheckConfig.SettingsEntry
-	105, // 107: monitoring.SNMPConfig.targets:type_name -> monitoring.SNMPTargetConfig
-	99,  // 108: monitoring.SNMPConfig.oid_sets:type_name -> monitoring.SNMPOIDSet
-	107, // 109: monitoring.SNMPOIDSet.oids:type_name -> monitoring.SNMPOIDConfig
-	101, // 110: monitoring.VisibilityConfig.binary_overrides:type_name -> monitoring.VisibilityBinaryOverrides
-	102, // 111: monitoring.VisibilityConfig.device_bindings:type_name -> monitoring.VisibilityDeviceBinding
-	104, // 112: monitoring.VisibilityConfig.dpi:type_name -> monitoring.VisibilityDpiConfig
-	103, // 113: monitoring.VisibilityDeviceBinding.fingerprint:type_name -> monitoring.VisibilityFingerprintConfig
-	104, // 114: monitoring.VisibilityDeviceBinding.dpi:type_name -> monitoring.VisibilityDpiConfig
-	4,   // 115: monitoring.SNMPTargetConfig.version:type_name -> monitoring.SNMPVersion
-	106, // 116: monitoring.SNMPTargetConfig.v3_auth:type_name -> monitoring.SNMPv3Auth
-	107, // 117: monitoring.SNMPTargetConfig.oids:type_name -> monitoring.SNMPOIDConfig
-	5,   // 118: monitoring.SNMPv3Auth.security_level:type_name -> monitoring.SNMPSecurityLevel
-	6,   // 119: monitoring.SNMPv3Auth.auth_protocol:type_name -> monitoring.SNMPAuthProtocol
-	7,   // 120: monitoring.SNMPv3Auth.priv_protocol:type_name -> monitoring.SNMPPrivProtocol
-	8,   // 121: monitoring.SNMPOIDConfig.data_type:type_name -> monitoring.SNMPDataType
-	109, // 122: monitoring.MtrHopResult.asn:type_name -> monitoring.MtrAsnInfo
-	108, // 123: monitoring.MtrHopResult.mpls_labels:type_name -> monitoring.MtrMplsLabel
-	110, // 124: monitoring.MtrTraceResult.hops:type_name -> monitoring.MtrHopResult
-	111, // 125: monitoring.MtrCheckResult.trace:type_name -> monitoring.MtrTraceResult
-	116, // 126: monitoring.EdgeDeliveryGrantRequest.records:type_name -> monitoring.EdgeDeliveryGrantRecord
-	118, // 127: monitoring.EdgeDeliveryGrantResponse.results:type_name -> monitoring.EdgeDeliveryGrantResult
-	135, // 128: monitoring.EdgeDeliveryGrantResult.delivery_capability:type_name -> serviceradar.edge.v1.EdgeSignedCapabilityV1
-	11,  // 129: monitoring.AgentService.GetStatus:input_type -> monitoring.StatusRequest
-	12,  // 130: monitoring.AgentService.GetResults:input_type -> monitoring.ResultsRequest
-	12,  // 131: monitoring.AgentService.StreamResults:input_type -> monitoring.ResultsRequest
-	27,  // 132: monitoring.AgentGatewayService.Hello:input_type -> monitoring.AgentHelloRequest
-	43,  // 133: monitoring.AgentGatewayService.GetConfig:input_type -> monitoring.AgentConfigRequest
-	43,  // 134: monitoring.AgentGatewayService.StreamConfig:input_type -> monitoring.AgentConfigRequest
-	21,  // 135: monitoring.AgentGatewayService.PushStatus:input_type -> monitoring.GatewayStatusRequest
-	24,  // 136: monitoring.AgentGatewayService.StreamStatus:input_type -> monitoring.GatewayStatusChunk
-	58,  // 137: monitoring.AgentGatewayService.ControlStream:input_type -> monitoring.ControlStreamRequest
-	76,  // 138: monitoring.AgentGatewayService.ResolveCredentialGrant:input_type -> monitoring.CredentialBrokerResolveRequest
-	139, // 139: monitoring.AgentGatewayService.ResolveAutomationLaunchEnvelope:input_type -> monitoring.AutomationLaunchEnvelopeResolveRequest
-	41,  // 140: monitoring.AgentGatewayService.RenewCertificate:input_type -> monitoring.CertificateRenewalRequest
-	113, // 141: monitoring.AgentGatewayService.GetCertificatePolicy:input_type -> monitoring.CertificatePolicyRequest
-	115, // 142: monitoring.AgentGatewayService.RenewEdgeDeliveryGrants:input_type -> monitoring.EdgeDeliveryGrantRequest
-	115, // 143: monitoring.AgentGatewayService.IssueEdgeLateAdmissionGrants:input_type -> monitoring.EdgeDeliveryGrantRequest
-	33,  // 144: monitoring.AgentGatewayService.RegisterEdgeRecovery:input_type -> monitoring.EdgeRecoveryRegistration
-	36,  // 145: monitoring.AgentGatewayService.AuthorizeEdgeRecovery:input_type -> monitoring.EdgeRecoveryAuthorizationRequest
-	38,  // 146: monitoring.AgentGatewayService.RenewEdgeRecoveryCopies:input_type -> monitoring.EdgeRecoveryCopyGrantRequest
-	35,  // 147: monitoring.AgentGatewayService.GetEdgeRecovery:input_type -> monitoring.EdgeRecoveryQuery
-	13,  // 148: monitoring.AgentService.GetStatus:output_type -> monitoring.StatusResponse
-	15,  // 149: monitoring.AgentService.GetResults:output_type -> monitoring.ResultsResponse
-	18,  // 150: monitoring.AgentService.StreamResults:output_type -> monitoring.ResultsChunk
-	32,  // 151: monitoring.AgentGatewayService.Hello:output_type -> monitoring.AgentHelloResponse
-	44,  // 152: monitoring.AgentGatewayService.GetConfig:output_type -> monitoring.AgentConfigResponse
-	48,  // 153: monitoring.AgentGatewayService.StreamConfig:output_type -> monitoring.AgentConfigChunk
-	22,  // 154: monitoring.AgentGatewayService.PushStatus:output_type -> monitoring.GatewayStatusResponse
-	22,  // 155: monitoring.AgentGatewayService.StreamStatus:output_type -> monitoring.GatewayStatusResponse
-	59,  // 156: monitoring.AgentGatewayService.ControlStream:output_type -> monitoring.ControlStreamResponse
-	77,  // 157: monitoring.AgentGatewayService.ResolveCredentialGrant:output_type -> monitoring.CredentialBrokerResolveResponse
-	140, // 158: monitoring.AgentGatewayService.ResolveAutomationLaunchEnvelope:output_type -> monitoring.AutomationLaunchEnvelopeResolveResponse
-	42,  // 159: monitoring.AgentGatewayService.RenewCertificate:output_type -> monitoring.CertificateRenewalResponse
-	114, // 160: monitoring.AgentGatewayService.GetCertificatePolicy:output_type -> monitoring.CertificatePolicyResponse
-	117, // 161: monitoring.AgentGatewayService.RenewEdgeDeliveryGrants:output_type -> monitoring.EdgeDeliveryGrantResponse
-	117, // 162: monitoring.AgentGatewayService.IssueEdgeLateAdmissionGrants:output_type -> monitoring.EdgeDeliveryGrantResponse
-	40,  // 163: monitoring.AgentGatewayService.RegisterEdgeRecovery:output_type -> monitoring.EdgeRecoveryStatus
-	37,  // 164: monitoring.AgentGatewayService.AuthorizeEdgeRecovery:output_type -> monitoring.EdgeRecoveryAuthorizationResponse
-	117, // 165: monitoring.AgentGatewayService.RenewEdgeRecoveryCopies:output_type -> monitoring.EdgeDeliveryGrantResponse
-	40,  // 166: monitoring.AgentGatewayService.GetEdgeRecovery:output_type -> monitoring.EdgeRecoveryStatus
-	148, // [148:167] is the sub-list for method output_type
-	129, // [129:148] is the sub-list for method input_type
-	129, // [129:129] is the sub-list for extension type_name
-	129, // [129:129] is the sub-list for extension extendee
-	0,   // [0:129] is the sub-list for field type_name
+	61,  // 75: monitoring.CameraPtzRequest.prepare:type_name -> monitoring.CameraPtzOpen
+	69,  // 76: monitoring.CameraPtzEvent.opened:type_name -> monitoring.CameraPtzOpened
+	70,  // 77: monitoring.CameraPtzEvent.applied:type_name -> monitoring.CameraPtzApplied
+	71,  // 78: monitoring.CameraPtzEvent.stopped:type_name -> monitoring.CameraPtzStopped
+	72,  // 79: monitoring.CameraPtzEvent.failed:type_name -> monitoring.CameraPtzFailed
+	69,  // 80: monitoring.CameraPtzEvent.prepared:type_name -> monitoring.CameraPtzOpened
+	68,  // 81: monitoring.CameraPtzOpened.presets:type_name -> monitoring.CameraPtzPreset
+	3,   // 82: monitoring.SweepLeaseSlotRefusal.reason:type_name -> monitoring.SweepLeaseSlotRefusalReason
+	122, // 83: monitoring.CredentialBrokerResolveResponse.fields:type_name -> monitoring.CredentialBrokerResolveResponse.FieldsEntry
+	80,  // 84: monitoring.PluginConfig.assignments:type_name -> monitoring.PluginAssignmentConfig
+	79,  // 85: monitoring.PluginConfig.engine_limits:type_name -> monitoring.PluginEngineLimits
+	82,  // 86: monitoring.BumblebeeConfig.catalog:type_name -> monitoring.BumblebeeCatalogAssignment
+	85,  // 87: monitoring.EndpointInventoryReport.metadata:type_name -> monitoring.EndpointInventoryScanMetadata
+	89,  // 88: monitoring.EndpointInventoryReport.artifact:type_name -> monitoring.EndpointInventoryArtifactRef
+	90,  // 89: monitoring.EndpointInventoryReport.packages:type_name -> monitoring.EndpointInventoryPackageSummary
+	87,  // 90: monitoring.EndpointInventoryReport.cohort_coverage:type_name -> monitoring.EndpointInventoryCohortCoverage
+	88,  // 91: monitoring.EndpointInventoryScanMetadata.sources:type_name -> monitoring.EndpointInventorySourceSummary
+	123, // 92: monitoring.EndpointInventoryScanMetadata.redaction:type_name -> monitoring.EndpointInventoryScanMetadata.RedactionEntry
+	86,  // 93: monitoring.EndpointInventoryScanMetadata.freshness:type_name -> monitoring.EndpointInventoryFreshness
+	124, // 94: monitoring.EndpointInventoryArtifactRef.metadata:type_name -> monitoring.EndpointInventoryArtifactRef.MetadataEntry
+	125, // 95: monitoring.EndpointInventoryPackageSummary.evidence:type_name -> monitoring.EndpointInventoryPackageSummary.EvidenceEntry
+	93,  // 96: monitoring.EndpointInventoryQueryRequest.predicate:type_name -> monitoring.EndpointInventoryPackagePredicate
+	126, // 97: monitoring.EndpointInventoryQueryRequest.metadata:type_name -> monitoring.EndpointInventoryQueryRequest.MetadataEntry
+	91,  // 98: monitoring.EndpointInventoryForceFreshScanRequest.query:type_name -> monitoring.EndpointInventoryQueryRequest
+	127, // 99: monitoring.EndpointInventoryForceFreshScanRequest.metadata:type_name -> monitoring.EndpointInventoryForceFreshScanRequest.MetadataEntry
+	86,  // 100: monitoring.EndpointInventoryStandingQuestionResultCount.freshness:type_name -> monitoring.EndpointInventoryFreshness
+	128, // 101: monitoring.EndpointInventoryStandingQuestionResultCount.labels:type_name -> monitoring.EndpointInventoryStandingQuestionResultCount.LabelsEntry
+	129, // 102: monitoring.EndpointInventoryStandingQuestionResultCount.metadata:type_name -> monitoring.EndpointInventoryStandingQuestionResultCount.MetadataEntry
+	90,  // 103: monitoring.EndpointInventoryQueryResult.packages:type_name -> monitoring.EndpointInventoryPackageSummary
+	88,  // 104: monitoring.EndpointInventoryQueryResult.source_summaries:type_name -> monitoring.EndpointInventorySourceSummary
+	86,  // 105: monitoring.EndpointInventoryQueryResult.freshness:type_name -> monitoring.EndpointInventoryFreshness
+	87,  // 106: monitoring.EndpointInventoryQueryResult.cohort_coverage:type_name -> monitoring.EndpointInventoryCohortCoverage
+	130, // 107: monitoring.SysmonConfig.thresholds:type_name -> monitoring.SysmonConfig.ThresholdsEntry
+	131, // 108: monitoring.AgentCheckConfig.settings:type_name -> monitoring.AgentCheckConfig.SettingsEntry
+	105, // 109: monitoring.SNMPConfig.targets:type_name -> monitoring.SNMPTargetConfig
+	99,  // 110: monitoring.SNMPConfig.oid_sets:type_name -> monitoring.SNMPOIDSet
+	107, // 111: monitoring.SNMPOIDSet.oids:type_name -> monitoring.SNMPOIDConfig
+	101, // 112: monitoring.VisibilityConfig.binary_overrides:type_name -> monitoring.VisibilityBinaryOverrides
+	102, // 113: monitoring.VisibilityConfig.device_bindings:type_name -> monitoring.VisibilityDeviceBinding
+	104, // 114: monitoring.VisibilityConfig.dpi:type_name -> monitoring.VisibilityDpiConfig
+	103, // 115: monitoring.VisibilityDeviceBinding.fingerprint:type_name -> monitoring.VisibilityFingerprintConfig
+	104, // 116: monitoring.VisibilityDeviceBinding.dpi:type_name -> monitoring.VisibilityDpiConfig
+	4,   // 117: monitoring.SNMPTargetConfig.version:type_name -> monitoring.SNMPVersion
+	106, // 118: monitoring.SNMPTargetConfig.v3_auth:type_name -> monitoring.SNMPv3Auth
+	107, // 119: monitoring.SNMPTargetConfig.oids:type_name -> monitoring.SNMPOIDConfig
+	5,   // 120: monitoring.SNMPv3Auth.security_level:type_name -> monitoring.SNMPSecurityLevel
+	6,   // 121: monitoring.SNMPv3Auth.auth_protocol:type_name -> monitoring.SNMPAuthProtocol
+	7,   // 122: monitoring.SNMPv3Auth.priv_protocol:type_name -> monitoring.SNMPPrivProtocol
+	8,   // 123: monitoring.SNMPOIDConfig.data_type:type_name -> monitoring.SNMPDataType
+	109, // 124: monitoring.MtrHopResult.asn:type_name -> monitoring.MtrAsnInfo
+	108, // 125: monitoring.MtrHopResult.mpls_labels:type_name -> monitoring.MtrMplsLabel
+	110, // 126: monitoring.MtrTraceResult.hops:type_name -> monitoring.MtrHopResult
+	111, // 127: monitoring.MtrCheckResult.trace:type_name -> monitoring.MtrTraceResult
+	116, // 128: monitoring.EdgeDeliveryGrantRequest.records:type_name -> monitoring.EdgeDeliveryGrantRecord
+	118, // 129: monitoring.EdgeDeliveryGrantResponse.results:type_name -> monitoring.EdgeDeliveryGrantResult
+	135, // 130: monitoring.EdgeDeliveryGrantResult.delivery_capability:type_name -> serviceradar.edge.v1.EdgeSignedCapabilityV1
+	11,  // 131: monitoring.AgentService.GetStatus:input_type -> monitoring.StatusRequest
+	12,  // 132: monitoring.AgentService.GetResults:input_type -> monitoring.ResultsRequest
+	12,  // 133: monitoring.AgentService.StreamResults:input_type -> monitoring.ResultsRequest
+	27,  // 134: monitoring.AgentGatewayService.Hello:input_type -> monitoring.AgentHelloRequest
+	43,  // 135: monitoring.AgentGatewayService.GetConfig:input_type -> monitoring.AgentConfigRequest
+	43,  // 136: monitoring.AgentGatewayService.StreamConfig:input_type -> monitoring.AgentConfigRequest
+	21,  // 137: monitoring.AgentGatewayService.PushStatus:input_type -> monitoring.GatewayStatusRequest
+	24,  // 138: monitoring.AgentGatewayService.StreamStatus:input_type -> monitoring.GatewayStatusChunk
+	58,  // 139: monitoring.AgentGatewayService.ControlStream:input_type -> monitoring.ControlStreamRequest
+	76,  // 140: monitoring.AgentGatewayService.ResolveCredentialGrant:input_type -> monitoring.CredentialBrokerResolveRequest
+	139, // 141: monitoring.AgentGatewayService.ResolveAutomationLaunchEnvelope:input_type -> monitoring.AutomationLaunchEnvelopeResolveRequest
+	41,  // 142: monitoring.AgentGatewayService.RenewCertificate:input_type -> monitoring.CertificateRenewalRequest
+	113, // 143: monitoring.AgentGatewayService.GetCertificatePolicy:input_type -> monitoring.CertificatePolicyRequest
+	115, // 144: monitoring.AgentGatewayService.RenewEdgeDeliveryGrants:input_type -> monitoring.EdgeDeliveryGrantRequest
+	115, // 145: monitoring.AgentGatewayService.IssueEdgeLateAdmissionGrants:input_type -> monitoring.EdgeDeliveryGrantRequest
+	33,  // 146: monitoring.AgentGatewayService.RegisterEdgeRecovery:input_type -> monitoring.EdgeRecoveryRegistration
+	36,  // 147: monitoring.AgentGatewayService.AuthorizeEdgeRecovery:input_type -> monitoring.EdgeRecoveryAuthorizationRequest
+	38,  // 148: monitoring.AgentGatewayService.RenewEdgeRecoveryCopies:input_type -> monitoring.EdgeRecoveryCopyGrantRequest
+	35,  // 149: monitoring.AgentGatewayService.GetEdgeRecovery:input_type -> monitoring.EdgeRecoveryQuery
+	13,  // 150: monitoring.AgentService.GetStatus:output_type -> monitoring.StatusResponse
+	15,  // 151: monitoring.AgentService.GetResults:output_type -> monitoring.ResultsResponse
+	18,  // 152: monitoring.AgentService.StreamResults:output_type -> monitoring.ResultsChunk
+	32,  // 153: monitoring.AgentGatewayService.Hello:output_type -> monitoring.AgentHelloResponse
+	44,  // 154: monitoring.AgentGatewayService.GetConfig:output_type -> monitoring.AgentConfigResponse
+	48,  // 155: monitoring.AgentGatewayService.StreamConfig:output_type -> monitoring.AgentConfigChunk
+	22,  // 156: monitoring.AgentGatewayService.PushStatus:output_type -> monitoring.GatewayStatusResponse
+	22,  // 157: monitoring.AgentGatewayService.StreamStatus:output_type -> monitoring.GatewayStatusResponse
+	59,  // 158: monitoring.AgentGatewayService.ControlStream:output_type -> monitoring.ControlStreamResponse
+	77,  // 159: monitoring.AgentGatewayService.ResolveCredentialGrant:output_type -> monitoring.CredentialBrokerResolveResponse
+	140, // 160: monitoring.AgentGatewayService.ResolveAutomationLaunchEnvelope:output_type -> monitoring.AutomationLaunchEnvelopeResolveResponse
+	42,  // 161: monitoring.AgentGatewayService.RenewCertificate:output_type -> monitoring.CertificateRenewalResponse
+	114, // 162: monitoring.AgentGatewayService.GetCertificatePolicy:output_type -> monitoring.CertificatePolicyResponse
+	117, // 163: monitoring.AgentGatewayService.RenewEdgeDeliveryGrants:output_type -> monitoring.EdgeDeliveryGrantResponse
+	117, // 164: monitoring.AgentGatewayService.IssueEdgeLateAdmissionGrants:output_type -> monitoring.EdgeDeliveryGrantResponse
+	40,  // 165: monitoring.AgentGatewayService.RegisterEdgeRecovery:output_type -> monitoring.EdgeRecoveryStatus
+	37,  // 166: monitoring.AgentGatewayService.AuthorizeEdgeRecovery:output_type -> monitoring.EdgeRecoveryAuthorizationResponse
+	117, // 167: monitoring.AgentGatewayService.RenewEdgeRecoveryCopies:output_type -> monitoring.EdgeDeliveryGrantResponse
+	40,  // 168: monitoring.AgentGatewayService.GetEdgeRecovery:output_type -> monitoring.EdgeRecoveryStatus
+	150, // [150:169] is the sub-list for method output_type
+	131, // [131:150] is the sub-list for method input_type
+	131, // [131:131] is the sub-list for extension type_name
+	131, // [131:131] is the sub-list for extension extendee
+	0,   // [0:131] is the sub-list for field type_name
 }
 
 func init() { file_monitoring_proto_init() }
@@ -12695,12 +12734,14 @@ func file_monitoring_proto_init() {
 		(*CameraPtzRequest_Stop)(nil),
 		(*CameraPtzRequest_Preset)(nil),
 		(*CameraPtzRequest_Close)(nil),
+		(*CameraPtzRequest_Prepare)(nil),
 	}
 	file_monitoring_proto_msgTypes[57].OneofWrappers = []any{
 		(*CameraPtzEvent_Opened)(nil),
 		(*CameraPtzEvent_Applied)(nil),
 		(*CameraPtzEvent_Stopped)(nil),
 		(*CameraPtzEvent_Failed)(nil),
+		(*CameraPtzEvent_Prepared)(nil),
 	}
 	file_monitoring_proto_msgTypes[108].OneofWrappers = []any{}
 	type x struct{}

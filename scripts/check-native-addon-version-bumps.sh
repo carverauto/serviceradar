@@ -180,6 +180,14 @@ bazel_version_constant() {
 path_belongs_to_addon() {
   local addon="$1" path="$2"
 
+  # rust/addon-sdk/BUILD.bazel excludes src/bin/** from :addon_sdk, the library
+  # the production add-ons link, so the SDK's sample programs there are not part
+  # of any of their shipped binaries. They stay payload of rust-sample alone.
+  case "${addon}:${path}" in
+    rust-sample:*) ;;
+    *:rust/addon-sdk/src/bin/*) return 1 ;;
+  esac
+
   case "${addon}" in
     sample)
       case "${path}" in

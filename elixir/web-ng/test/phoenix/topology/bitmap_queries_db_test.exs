@@ -558,16 +558,8 @@ defmodule ServiceRadarWebNG.Topology.BitmapQueriesDBTest do
     refute_push "membership:frame", _identical, 200
     assert stream_identity(socket).assignment == built_identity.assignment
 
-    {:ok, replacement} =
-      await(fn -> TopologyAtlas.new_ordinals(world, snapshot.dictionary_epoch) end, &match?({:ok, _}, &1))
-
-    {:ok, _} =
-      TopologyAtlas.apply_ordinals(world, replacement, [{included.uid, FleetIdentity.device_ordinal(included.uid)}])
-
-    {:ok, _} = TopologyAtlas.seal_ordinals(world, replacement)
-    :ok = WorldCache.install_ordinals(world, replacement)
-    send(socket.channel_pid, :tile_tick)
-    assert_push "membership:frame", {:binary, _replaced_frame}, 5_000
+    install = &(:ok = WorldCache.install_ordinals(world, seal_mapping(world, &1, snapshot.dictionary_epoch)))
+    replace_in_place(socket, params, fn -> install.([included]) end, fn -> install.([included, excluded]) end)
     replaced = assert_delivered_identity(socket, scope)
     assert replaced.assignment != built_identity.assignment
     assert replaced.authority == built_identity.authority
@@ -987,6 +979,44 @@ defmodule ServiceRadarWebNG.Topology.BitmapQueriesDBTest do
     end
   end
 
+  # Changes the assignment under an idle stream, so no rebuild of the previous
+  # one is taken for its replacement. A replacement that misses the build budget
+  # withdraws the frame instead; the viewer then watches again, and the same
+  # change is repeated from the previous assignment.
+  defp replace_in_place(socket, params, replace, restore, attempts \\ 5) do
+    suspend_idle(socket)
+    replace.()
+    :ok = :sys.resume(socket.channel_pid)
+
+    await(
+      fn ->
+        refresh(socket)
+        stream(socket)
+      end,
+      &(&1.awaiting || is_nil(&1.metadata))
+    )
+
+    assert_push "membership:frame", {:binary, <<"SRMO", 1, kind, _::binary>>}, 0
+
+    cond do
+      kind == 0 ->
+        :ok
+
+      attempts == 1 ->
+        flunk("the channel withdrew every frame instead of replacing it")
+
+      true ->
+        restore.()
+        ref = push(socket, "membership:watch", params)
+        assert_reply ref, :ok, %{view_digest: digest}, 5_000
+        assert_push "membership:frame", {:binary, frame}, 5_000
+        {sequence, _total, ^digest, _revision, _mask, _causal, _availability, _counts} = membership_rows(frame)
+        ref = push(socket, "membership:ack", %{"sequence" => Integer.to_string(sequence), "view_digest" => digest})
+        assert_reply ref, :ok, %{}, 5_000
+        replace_in_place(socket, params, replace, restore, attempts - 1)
+    end
+  end
+
   defp rejoin(socket, scope) do
     # Leaving a linked channel exits it with {:shutdown, :left}, which would
     # take the test down; only this intentional teardown is unlinked.
@@ -1222,7 +1252,8 @@ defmodule ServiceRadarWebNG.Topology.BitmapQueriesDBTest do
   end
 
   defp seal_mapping(world, devices, epoch) do
-    {:ok, mapping} = TopologyAtlas.new_ordinals(world, epoch)
+    # A retired mapping holds its slot until its last reader releases it.
+    {:ok, mapping} = await(fn -> TopologyAtlas.new_ordinals(world, epoch) end, &match?({:ok, _}, &1))
 
     {:ok, _} =
       TopologyAtlas.apply_ordinals(world, mapping, Enum.map(devices, &{&1.uid, FleetIdentity.device_ordinal(&1.uid)}))

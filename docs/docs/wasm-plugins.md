@@ -690,6 +690,10 @@ Choose `event_mode` for each inventory rule:
   authentication, connection setup, configuration and reads share each camera's
   event window. The plugin reserves part of the polling budget for PTZ discovery,
   so it may skip event collection if earlier requests use up that window.
+- `listen_websocket` also needs **Collect events**. Choose it in the rule as
+  **Event delivery: Live**. The agent then keeps one connection to
+  `/vapix/ws-data-stream` open per camera, outside the polling budget. See
+  [Live AXIS events](#live-axis-events).
 - `mqtt_push` skips WebSocket polling. Cameras publish directly to a hub or
   site leaf broker. Configure the [native NATS MQTT listener](./helm-configuration.md#native-nats-mqtt)
   and use a publish-only credential scoped to the site's
@@ -710,12 +714,44 @@ non-fatal warning and allow inventory discovery to continue.
 In the batch summary, compare `details.metadata.mqtt_active` with
 `mqtt_connected`. An active client can still be disconnected from its broker.
 Each camera descriptor also carries `metadata.event_mode` (and MQTT status when
-in `mqtt_push` mode) so `/cameras/:camera_source_id` displays the camera's
-event-ingestion badge. A `pull_websocket` camera with `collect_events: false`
-reports `disabled`, since no events are collected for it. View incoming VAPIX and MQTT events from **Camera Events**
+in `mqtt_push` mode, or `event_listener` in `listen_websocket` mode) so `/cameras/:camera_source_id` displays the camera's
+event-ingestion badge. A `pull_websocket` or
+`listen_websocket` camera with `collect_events: false` reports `disabled`, since no events are collected for it. View incoming VAPIX and MQTT events from **Camera Events**
 on `/cameras`, **Events** on `/cameras/:camera_source_id`, or the **Camera Events**,
 **Axis VAPIX**, and **Axis MQTT** quick filters on `/observability/events` (see
 [SRQL Cookbook: Camera inventory and camera events](./srql-cookbook.md#camera-inventory-and-camera-events)).
+
+However an AXIS event arrives, its message ends in `(active)` or `(cleared)`
+when the camera says which it is. MQTT events from earlier versions had no such
+ending: change an alert rule that compares the whole message text. An active motion, analytics or input event is
+stored as Low, and active tampering, video loss or hardware failure as High.
+Everything else, and every cleared event, is Informational. The camera stamps an
+event with the time its state last changed, so reading the same state twice
+stores one event.
+
+### Live AXIS events
+
+`listen_websocket` needs an agent that supports it and `axis-camera` 0.8.0 or
+later. With an older plugin the rule does not offer live delivery. With an older
+agent, no events are collected and every camera of the rule shows a warning.
+
+- On the first connection only active states are stored. After that every change
+  is stored. After a reconnect only states that changed in the meantime are
+  stored. The camera keeps no backlog, so an alarm that starts and ends while it
+  is disconnected is lost.
+- A lost connection is retried after 1 second, then with growing delays of up to
+  a minute. After a refused login the agent waits 5 minutes, so that it does not
+  lock the account.
+- A camera without a connection turns its check to `WARNING`, with the reason, and
+  shows **Live Events Disconnected** on `/cameras/:camera_source_id`. It does not
+  affect other cameras.
+- Connections count against the agent's limit of open plugin connections, and
+  leave free what the assigned plugins asked for. An agent without such a limit
+  keeps at most 2,048. A camera above the limit is reported as disconnected.
+- A connection costs the agent a socket and some tens of kilobytes. The plugin is
+  not kept running for it.
+- Changing the rule, its credential or the list of matched devices reconnects the
+  cameras of that rule. This repeats no events.
 
 ### AXIS radars
 
@@ -740,6 +776,8 @@ view, stills, walls and permissions of a camera, and matches
    - `pull_websocket` with `collect_events: true` needs no outgoing connection
      from the radar, but only takes a short sample on each poll. It can miss an
      alarm that starts and ends between two polls.
+   - `listen_websocket` with `collect_events: true` also needs no outgoing
+     connection from the radar, and receives every alarm while connected.
 
 | Event | WebSocket topic | Value |
 | --- | --- | --- |
@@ -751,14 +789,13 @@ MQTT topics can use the prefixes `axis:` and `onvif:` in place of `tnsaxis:` and
 `tns1:`. One alarm can arrive on all three alarm topics, and ServiceRadar stores
 each of them. Select the scenario topic to count an alarm once.
 
-With `event_topic_filters` empty, WebSocket polling asks a radar only for
+With `event_topic_filters` empty, both WebSocket modes ask a radar only for
 `tnsaxis:RadarSource//.` and the fault topic. A filter you set replaces that
 default. The default does not apply to `mqtt_push`, which publishes every topic
 unless you set a filter.
 
-Over MQTT, an active alarm is stored as Low and an active radar fault as High.
-Both are Informational when they clear. Events polled over WebSocket are always
-Informational.
+An active alarm is stored as Low and an active radar fault as High. Both are
+Informational when they clear.
 
 ### Host-proxied unary gRPC (`grpc_request`)
 
@@ -978,6 +1015,11 @@ attention** panel on the Plugins index, with the owner and its state, and can
 **Retract** one or **Retract all**. Each is disabled with the reason
 `orphaned_owner_cleanup`; a row whose owner covers it again by then is left
 unchanged.
+
+Revoking a plugin package disables all of its assignments in the same save, the
+ones a credential rule or target policy owns included, with the reason
+`package_revoked`. If one of them cannot be disabled, the package stays
+approved.
 
 ### First-party plugin import
 

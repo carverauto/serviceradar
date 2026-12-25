@@ -15,6 +15,7 @@ defmodule ServiceRadar.EventWriter.Processors.AxisMqttEvents do
 
   @behaviour ServiceRadar.EventWriter.Processor
 
+  alias ServiceRadar.EventWriter.AxisEventRule
   alias ServiceRadar.EventWriter.OCSF
   alias ServiceRadar.EventWriter.PluginDeviceAttribution
   alias ServiceRadar.EventWriter.Processors.Events
@@ -26,33 +27,6 @@ defmodule ServiceRadar.EventWriter.Processors.AxisMqttEvents do
   @log_provider "axis-camera"
   @log_name "mqtt_events"
   @log_version "1.0"
-
-  @high_severity_topic_patterns [
-    "tampering",
-    "sabotage",
-    "videoloss",
-    "video_loss",
-    "storagedisruption",
-    "storagefailure",
-    "hardwarefailure",
-    "fanfailure",
-    "temperatureabove",
-    "casingopen",
-    "shockdetected"
-  ]
-
-  @low_severity_topic_patterns [
-    "motion",
-    "vmd",
-    "objectanalytics",
-    "fenceguard",
-    "loiteringguard",
-    "crossline",
-    "audio",
-    "digitalinput",
-    "trigger",
-    "pir"
-  ]
 
   @impl true
   def table_name, do: "ocsf_events"
@@ -174,7 +148,7 @@ defmodule ServiceRadar.EventWriter.Processors.AxisMqttEvents do
   defp fetch_message(_payload), do: {:error, :invalid_message_envelope}
 
   defp build_ocsf_row(normalized, payload, event_time, subject, raw_data) do
-    {severity_id, severity} = classify_severity(normalized.topic, normalized.data)
+    {severity_id, severity} = AxisEventRule.severity(normalized.topic, normalized.data)
     event_id = deterministic_event_id(subject, normalized, event_time, raw_data)
     initial_uid = initial_device_uid(normalized)
 
@@ -191,6 +165,7 @@ defmodule ServiceRadar.EventWriter.Processors.AxisMqttEvents do
     service_radar =
       %{
         "source_type" => @log_provider,
+        "event_type" => "ip_camera",
         "ingest_transport" => "nats_mqtt",
         "camera_id" => normalized.camera_id
       }
@@ -200,6 +175,7 @@ defmodule ServiceRadar.EventWriter.Processors.AxisMqttEvents do
     event_metadata =
       %{
         "version" => OCSF.schema_version(),
+        "event_type" => "ip_camera",
         "product" => %{
           "vendor_name" => "AXIS",
           "name" => "AXIS OS MQTT"
@@ -236,7 +212,7 @@ defmodule ServiceRadar.EventWriter.Processors.AxisMqttEvents do
       activity_name: OCSF.log_activity_name(activity_id),
       severity_id: severity_id,
       severity: severity,
-      message: "AXIS event: " <> normalized.topic,
+      message: AxisEventRule.message(normalized.topic, normalized.data),
       status_id: OCSF.status_success(),
       status: OCSF.status_name(OCSF.status_success()),
       status_code: nil,
@@ -322,53 +298,6 @@ defmodule ServiceRadar.EventWriter.Processors.AxisMqttEvents do
       {:error, _reason} -> nil
     end
   end
-
-  defp classify_severity(topic, data) do
-    lower_topic = String.downcase(topic)
-    active? = event_active?(data)
-
-    severity_id =
-      cond do
-        not active? ->
-          OCSF.severity_informational()
-
-        Enum.any?(@high_severity_topic_patterns, &String.contains?(lower_topic, &1)) ->
-          OCSF.severity_high()
-
-        Enum.any?(@low_severity_topic_patterns, &String.contains?(lower_topic, &1)) ->
-          OCSF.severity_low()
-
-        true ->
-          OCSF.severity_informational()
-      end
-
-    {severity_id, OCSF.severity_name(severity_id)}
-  end
-
-  defp event_active?(data) when is_map(data) and map_size(data) > 0 do
-    key =
-      Enum.find(
-        [
-          "active",
-          "tampering",
-          "state",
-          "logical_state",
-          "triggered",
-          "alarm",
-          "detected",
-          "disruption"
-        ],
-        &(not is_nil(Map.get(data, &1)))
-      )
-
-    case key && Map.get(data, key) do
-      nil -> true
-      val when val in [false, 0, "0", "false", "False", "FALSE", "inactive", "clear"] -> false
-      _ -> true
-    end
-  end
-
-  defp event_active?(_data), do: true
 
   defp extract_serial(payload, source) do
     normalize_string(

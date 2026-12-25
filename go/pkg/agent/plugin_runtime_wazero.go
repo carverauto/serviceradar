@@ -45,6 +45,7 @@ func (m *PluginManager) executeWithWasm(ctx context.Context, assignment *pluginA
 	defer exec.closeAll()
 	exec.moduleContentHash = module.contentHash
 	exec.applyRunOverrides(time.Now())
+	exec.addCameraEventsStatus()
 
 	if err := exec.instantiateHostModule(ctx, runtime); err != nil {
 		return err

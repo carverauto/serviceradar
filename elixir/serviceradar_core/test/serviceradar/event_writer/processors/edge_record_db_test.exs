@@ -1310,7 +1310,7 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecordDbTest do
       frame = build_metrics_frame()
       refused = fn _subject, _body, _opts -> {:error, :timeout} end
 
-      assert_raise RuntimeError, ~r/edge record publish failed/, fn ->
+      assert_raise EdgeRecordTransientError, ~r/metrics_publish_failed/, fn ->
         EdgeRecord.ingest(frame.record_bytes, frame.headers, Repo, request: refused)
       end
 
@@ -1341,7 +1341,7 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecordDbTest do
       refused = fn _subject, _body, _opts -> {:error, :timeout} end
 
       error =
-        assert_raise RuntimeError, fn ->
+        assert_raise EdgeRecordTransientError, fn ->
           EdgeRecord.ingest(frame.record_bytes, frame.headers, Repo, request: refused)
         end
 
@@ -1597,7 +1597,7 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecordDbTest do
         {:error, :not_connected}
       end
 
-      assert_raise RuntimeError, ~r/telemetry_metrics_publish_failed/, fn ->
+      assert_raise EdgeRecordTransientError, ~r/telemetry_metrics_publish_failed/, fn ->
         EdgeRecord.ingest(frame.record_bytes, frame.headers, Repo, request: failing)
       end
 
@@ -2322,7 +2322,7 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecordDbTest do
         fn ->
           refused_request = fn _subject, _body, _opts -> {:error, :timeout} end
 
-          assert_raise RuntimeError, ~r/edge record publish failed/, fn ->
+          assert_raise EdgeRecordTransientError, ~r/flow_attribution_publish_failed/, fn ->
             EdgeRecord.ingest(frame.record_bytes, frame.headers, Repo,
               flow_attribution_publisher:
                 {FlowAttribution, :publish_observations, [[enabled: true]]},
@@ -2513,7 +2513,7 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecordDbTest do
         fn ->
           refused_request = fn _subject, _body, _opts -> {:error, :timeout} end
 
-          assert_raise RuntimeError, ~r/edge record publish failed/, fn ->
+          assert_raise EdgeRecordTransientError, ~r/otlp_relay_publish_failed/, fn ->
             EdgeRecord.ingest(frame.record_bytes, frame.headers, Repo, request: refused_request)
           end
 
@@ -2678,7 +2678,7 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecordDbTest do
       retry_frame = build_otlp_relay_frame()
       refused_request = fn _subject, _body, _opts -> {:error, :timeout} end
 
-      assert_raise RuntimeError, ~r/edge record publish failed/, fn ->
+      assert_raise EdgeRecordTransientError, ~r/otlp_relay_publish_failed/, fn ->
         EdgeRecord.ingest(retry_frame.record_bytes, retry_frame.headers, Repo,
           request: refused_request
         )

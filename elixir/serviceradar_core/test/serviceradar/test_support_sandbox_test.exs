@@ -534,9 +534,20 @@ defmodule ServiceRadar.TestSupportSandboxTest do
 
   defp ownership_timeout_outcome?(_other), do: false
 
+  # The pool starts before its only connection is up, and drops a checkout that queues
+  # too long. Wait for the connection, so no test depends on how fast the server accepts it.
   defp with_short_ownership_repo(fun) do
+    connected = make_ref()
+
     {:ok, repo} =
-      Repo.start_link(name: nil, pool_size: 1, ownership_timeout: @short_ownership_timeout_ms)
+      Repo.start_link(
+        name: nil,
+        pool_size: 1,
+        ownership_timeout: @short_ownership_timeout_ms,
+        connection_listeners: {[self()], connected}
+      )
+
+    assert_receive {:connected, _connection, ^connected}
 
     previous = Repo.put_dynamic_repo(repo)
 

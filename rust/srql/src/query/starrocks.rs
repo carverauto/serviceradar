@@ -889,15 +889,6 @@ const EVENT_FINDING_UID_PATHS: &[EventPath] = &[
     ("metadata", &["uid"]),
     ("metadata", &["event_id"]),
 ];
-const EVENT_SOURCE_PATHS: &[EventPath] = &[
-    ("metadata", &["service_radar", "source_type"]),
-    ("metadata", &["service_radar", "addon_id"]),
-    ("metadata", &["serviceradar", "source_type"]),
-    ("metadata", &["serviceradar", "addon_id"]),
-    ("metadata", &["source"]),
-    ("unmapped", &["source_type"]),
-    ("unmapped", &["addon_id"]),
-];
 const EVENT_CANONICAL_DEVICE_PATHS: &[EventPath] = &[
     ("metadata", &["service_radar", "device_uid"]),
     ("device", &["uid"]),
@@ -1019,24 +1010,65 @@ fn optional_event_exact_filter_sql(
     })
 }
 
-/// `source:` / `source_type:` / `addon_id:` name where an event came from, and
-/// an emitter may record that in the provider, the log name or any of the
-/// metadata spellings. The warehouse's flattened `source_type` column is the
-/// first two of those spellings, which is what lets a row written before the
-/// documents were stored still match.
+/// `source:` / `source_type:` / `addon_id:` name where an event came from.
+/// StarRocks Stream Load flattens `metadata.service_radar.{source_type,addon_id}`,
+/// `metadata.serviceradar.{source_type,addon_id}`, `metadata.source`, and
+/// `unmapped.{source_type,addon_id}` into the top-level `source_type` and `source`
+/// columns (`StarRocks.Rows`). Filtering only the flat scalar columns avoids
+/// reading and JSON-parsing the 1 MiB `metadata`/`unmapped` document columns on
+/// every row (cutting 7-day source-probe latency from ~1.2s to ~20-30ms).
+///
+/// Under negation, nullable columns are wrapped in `COALESCE(..., FALSE)` so a
+/// row whose `source` or `source_type` is NULL still evaluates to `TRUE` under
+/// `NOT (...)` rather than `NULL`.
 fn event_source_filter_sql(filter: &Filter) -> Result<String> {
     let (values, negate) = exact_values(filter, &filter.field)?;
     let clauses = values
         .into_iter()
         .map(|value| {
             let literal = sql_literal(value);
-            Ok(format!(
-                "log_provider = {literal} OR log_name = {literal} OR source_type = {literal} OR {}",
-                event_paths_equal(EVENT_SOURCE_PATHS, value)?
-            ))
+            if negate {
+                Ok(format!(
+                    "COALESCE(log_provider = {literal}, FALSE) OR COALESCE(log_name = {literal}, FALSE) OR COALESCE(source_type = {literal}, FALSE) OR COALESCE(source = {literal}, FALSE)"
+                ))
+            } else {
+                Ok(format!(
+                    "log_provider = {literal} OR log_name = {literal} OR source_type = {literal} OR source = {literal}"
+                ))
+            }
         })
         .collect::<Result<Vec<_>>>()?;
     Ok(any_of(clauses, negate))
+}
+
+/// Filters events by their generic category (`event_type`). For the generic
+/// `ip_camera` category, also matches historical vendor-tagged camera rows
+/// (`*-camera` providers/sources) using only flat scalar columns so every IP
+/// camera brand is included without scanning 1 MiB JSON documents.
+fn event_type_filter_sql(filter: &Filter) -> Result<String> {
+    use crate::parser::FilterOp;
+
+    match filter.op {
+        FilterOp::Eq | FilterOp::NotEq | FilterOp::In | FilterOp::NotIn => {
+            let (values, negate) = exact_values(filter, &filter.field)?;
+            if !values.iter().any(|v| v.eq_ignore_ascii_case("ip_camera")) {
+                return text_filter_sql("event_type", filter, true);
+            }
+            let clauses = values
+                .into_iter()
+                .map(|value| {
+                    let literal = sql_literal(value);
+                    if value.eq_ignore_ascii_case("ip_camera") {
+                        "COALESCE(event_type = 'ip_camera' OR log_provider = 'ip_camera' OR log_provider LIKE '%-camera' OR source_type = 'ip_camera' OR source_type LIKE '%-camera', FALSE)".to_string()
+                    } else {
+                        format!("COALESCE(event_type = {literal}, FALSE)")
+                    }
+                })
+                .collect::<Vec<_>>();
+            Ok(any_of(clauses, negate))
+        }
+        _ => text_filter_sql("event_type", filter, true),
+    }
 }
 
 /// `device_id:` / `device_uid:` / `uid:` / `source_device_uid:` on events uses an
@@ -1409,6 +1441,7 @@ fn dataset_filter_sql(dataset: Dataset, filter: &Filter) -> Result<Option<String
         }
         ("events", "finding_rollup") => event_finding_rollup_filter_sql(filter)?,
         ("events", "source" | "source_type" | "addon_id") => event_source_filter_sql(filter)?,
+        ("events", "event_type") => event_type_filter_sql(filter)?,
         ("events", "device_id" | "device_uid" | "uid" | "source_device_uid") => {
             event_device_identity_filter_sql(filter)?
         }
@@ -6980,9 +7013,30 @@ AND milliseconds_diff({home}, start_time) > 0)"
                 "{path}: {sql}"
             );
         }
-        // source_type is where the event came from, however the emitter spelled it.
+        // source_type filters on the flattened scalar columns without scanning
+        // the 1 MiB JSON document columns.
         assert!(
-            sql.contains("(log_provider = 'capacity_forecasting' OR log_name = 'capacity_forecasting' OR source_type = 'capacity_forecasting' OR get_json_string(metadata, '$.\"service_radar\".\"source_type\"') = 'capacity_forecasting'"),
+            sql.contains("(log_provider = 'capacity_forecasting' OR log_name = 'capacity_forecasting' OR source_type = 'capacity_forecasting' OR source = 'capacity_forecasting')"),
+            "{sql}"
+        );
+        assert!(
+            !sql.contains("get_json_string(metadata, '$.\"service_radar\".\"source_type\"')"),
+            "{sql}"
+        );
+    }
+
+    #[test]
+    fn negated_event_source_filter_coalesces_nullable_columns() {
+        let compiled = translate(
+            &plan("in:security_findings !source:trivy time:last_7d sort:time:desc limit:10"),
+            "serviceradar",
+            None,
+        )
+        .expect("negated source filter");
+        let sql = &compiled.sql;
+
+        assert!(
+            sql.contains("NOT ((COALESCE(log_provider = 'trivy', FALSE) OR COALESCE(log_name = 'trivy', FALSE) OR COALESCE(source_type = 'trivy', FALSE) OR COALESCE(source = 'trivy', FALSE)))"),
             "{sql}"
         );
     }
@@ -7431,6 +7485,28 @@ AND milliseconds_diff({home}, start_time) > 0)"
             "{}",
             compiled.sql
         );
+    }
+
+    #[test]
+    fn ip_camera_event_type_matches_generic_category_and_vendor_camera_providers() {
+        let compiled = translate(
+            &plan("in:events event_type:ip_camera time:last_24h sort:time:desc"),
+            "serviceradar",
+            None,
+        )
+        .expect("ip_camera query");
+        assert!(compiled.sql.contains("event_type = 'ip_camera'"), "{}", compiled.sql);
+        assert!(compiled.sql.contains("log_provider LIKE '%-camera'"), "{}", compiled.sql);
+        assert!(compiled.sql.contains("source_type LIKE '%-camera'"), "{}", compiled.sql);
+        assert!(!compiled.sql.contains("get_json_string"), "{}", compiled.sql);
+
+        let negated = translate(
+            &plan("in:events !event_type:ip_camera time:last_24h"),
+            "serviceradar",
+            None,
+        )
+        .expect("negated ip_camera query");
+        assert!(negated.sql.contains("NOT ((COALESCE(event_type = 'ip_camera'"), "{}", negated.sql);
     }
 
     fn refute_postgres(sql: &str) {

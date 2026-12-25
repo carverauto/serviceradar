@@ -77,13 +77,18 @@ defmodule ServiceRadar.EventWriter.Processors.AxisMqttEventsTest do
       assert row.severity == "Low"
       assert row.log_provider == "axis-camera"
       assert row.log_name == "mqtt_events"
-      assert row.message == "AXIS event: tnsaxis:CameraApplicationPlatform/VMD/Camera1Profile1"
+
+      assert row.message ==
+               "AXIS event: tnsaxis:CameraApplicationPlatform/VMD/Camera1Profile1 (active)"
+
       assert row.device["uid"] == @serial_uid
       assert row.device["serial"] == "02005E100001"
       assert row.device["mac"] == "02005E100001"
       assert row.device["ip"] == "192.0.2.50"
+      assert row.metadata["event_type"] == "ip_camera"
       assert row.metadata["site"] == "site-alpha"
       assert row.metadata["camera_id"] == "cam-001"
+      assert row.metadata["service_radar"]["event_type"] == "ip_camera"
       assert row.metadata["service_radar"]["ingest_transport"] == "nats_mqtt"
       assert row.unmapped["axis_mqtt_payload"] == payload
       assert row.unmapped["notification"]["source"] == payload["message"]["source"]

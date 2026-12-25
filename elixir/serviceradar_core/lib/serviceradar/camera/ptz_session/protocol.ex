@@ -32,6 +32,7 @@ defmodule ServiceRadar.Camera.PtzSession.Protocol do
 
   @type action ::
           {:open, map()}
+          | {:prepare, map()}
           | {:move, map()}
           | {:hold, String.t()}
           | {:preset, String.t()}
@@ -40,6 +41,7 @@ defmodule ServiceRadar.Camera.PtzSession.Protocol do
 
   @type event ::
           {:opened, %{presets: [map()], capabilities: map() | nil}}
+          | {:prepared, %{presets: [map()], capabilities: map() | nil}}
           | {:stopped, %{reason: atom(), confirmed: boolean()}}
           | {:failed, atom()}
           | :ignored
@@ -51,8 +53,9 @@ defmodule ServiceRadar.Camera.PtzSession.Protocol do
   # A failure class or stop reason this release does not know is reported as an
   # invalid response rather than passed on.
   @spec event(CameraPtzEvent.t()) :: event()
-  def event(%CameraPtzEvent{event: {:opened, %CameraPtzOpened{} = opened}}) do
-    {:opened,
+  def event(%CameraPtzEvent{event: {kind, %CameraPtzOpened{} = opened}})
+      when kind in [:opened, :prepared] do
+    {kind,
      %{
        presets: Enum.map(opened.presets, &%{id: &1.id, name: &1.name}),
        capabilities: capabilities(opened.capabilities_json)
@@ -72,8 +75,8 @@ defmodule ServiceRadar.Camera.PtzSession.Protocol do
 
   def event(%CameraPtzEvent{}), do: :ignored
 
-  defp encode({:open, target}) do
-    {:open,
+  defp encode({kind, target}) when kind in [:open, :prepare] do
+    {kind,
      %CameraPtzOpen{
        plugin_assignment_id: target.plugin_assignment_id,
        vendor_camera_id: target.vendor_camera_id

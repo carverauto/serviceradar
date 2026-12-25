@@ -44,7 +44,9 @@ use crate::{
     schema::ocsf_devices::dsl::{
         agent_id as col_agent_id, availability_source_agent_id as col_availability_source_agent_id,
         deleted_at as col_deleted_at, gateway_id as col_gateway_id, hostname as col_hostname,
-        is_available as col_is_available, model as col_model, name as col_name,
+        is_available as col_is_available, is_compliant as col_is_compliant,
+        is_managed as col_is_managed, is_trusted as col_is_trusted, model as col_model,
+        name as col_name,
         partition as col_partition, risk_level as col_risk_level, type_id as col_type_id,
         uid as col_uid, vendor_name as col_vendor_name, vlan_uid as col_vlan_uid,
     },
@@ -78,6 +80,20 @@ use diesel::sql_types::{Array, Bool, Text};
 pub(in crate::query::devices) const AWX_MANAGED_PREDICATE: &str = "(metadata -> 'awx' ->> 'host_id' IS NOT NULL \
      OR metadata -> 'awx' ->> 'controller_id' IS NOT NULL \
      OR COALESCE(discovery_sources, ARRAY[]::text[]) && ARRAY['awx', 'ansible']::text[])";
+
+macro_rules! apply_nullable_bool_filter {
+    ($query:expr, $filter:expr, $column:expr, $error:expr) => {{
+        let __value = parse_bool($filter.value.as_scalar()?)?;
+        let __next = match $filter.op {
+            FilterOp::Eq => $query.filter($column.eq(__value)),
+            FilterOp::NotEq => $query.filter($column.is_null().or($column.ne(__value))),
+            _ => {
+                return Err(ServiceError::InvalidRequest($error.into()));
+            }
+        };
+        Ok::<_, ServiceError>(__next)
+    }};
+}
 
 pub(super) fn apply_filter<'a>(
     mut query: DeviceQuery<'a>,
@@ -180,6 +196,30 @@ pub(super) fn apply_filter<'a>(
                 col_is_available,
                 parse_bool(filter.value.as_scalar()?)?,
                 "is_available only supports equality"
+            )?;
+        }
+        "is_managed" => {
+            query = apply_nullable_bool_filter!(
+                query,
+                filter,
+                col_is_managed,
+                "is_managed only supports equality"
+            )?;
+        }
+        "is_compliant" => {
+            query = apply_nullable_bool_filter!(
+                query,
+                filter,
+                col_is_compliant,
+                "is_compliant only supports equality"
+            )?;
+        }
+        "is_trusted" => {
+            query = apply_nullable_bool_filter!(
+                query,
+                filter,
+                col_is_trusted,
+                "is_trusted only supports equality"
             )?;
         }
         // Added-at window. `time:` still filters last_seen_time; this is the

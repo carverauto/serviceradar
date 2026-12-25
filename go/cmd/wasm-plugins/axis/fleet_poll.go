@@ -487,8 +487,8 @@ func (b *batchHTTPExecutor) pollPage(
 			}
 		case axisEventModeMQTTPush:
 			mqttCameras = append(mqttCameras, cam)
-		case axisEventModeDisabled:
-			// Intentionally no event collection.
+		case axisEventModeListenWebSocket, axisEventModeDisabled:
+			// The agent keeps a connection of its own, or no events are wanted.
 		}
 	}
 
@@ -500,15 +500,12 @@ func (b *batchHTTPExecutor) pollPage(
 				cam.eventsSkipped = true
 				continue
 			}
-			camScheme, _ := cam.cfg.NormalizedScheme()
 			wsPath := axisEventsWSPath(cam.cfg.EventSources)
 			authHeader := cam.client.BuildWebSocketAuthHeader(camCtx, wsPath)
 			evts, epRes := collectAxisEvents(
 				camCtx,
-				camScheme,
-				axisHTTPBaseHost(cam.cfg),
+				axisEventsURL(cam.cfg),
 				authHeader,
-				cam.cfg.EventSources,
 				axisWebSocketTopicFilters(cam.cfg.EventTopicFilters, cam.details.DeviceInfo),
 				camCfg.ParsedTimeout(cam.client.Timeout()),
 				cam.cfg.InsecureSkipVerify,
@@ -1680,6 +1677,8 @@ func runMultiCameraSweep(
 			cam.details.Enrichment = buildEnrichment(cam.details)
 			cam.details.CameraDescriptors = buildCameraDescriptors(cam.details)
 			attachMQTTDescriptorMetadata(cam.details.CameraDescriptors, cam.eventMode, cam.cfg.CollectEvents, cam.mqttStatus)
+			attachAxisListener(&cam.details, cam.cfg)
+			noteWarning(cam.target.Host, cam.details.ListenerWarning, cam.cfg)
 
 			healthMetrics := buildHealthMetrics(cam.details, len(cam.events))
 			addMQTTHealthMetrics(healthMetrics, cam.eventMode, cam.mqttStatus)
@@ -1726,7 +1725,7 @@ func runMultiCameraSweep(
 				}
 			}
 
-			switch camStatus {
+			switch cam.details.statusWithListener(camStatus) {
 			case sdk.StatusOK:
 				okCount++
 			case sdk.StatusWarning:
@@ -1753,7 +1752,7 @@ func runMultiCameraSweep(
 				noteWarning(cam.target.Host, "event collection skipped: "+axisFleetBudgetExhausted, cam.cfg)
 			}
 
-			emitAxisTelemetry(cam.events, cam.target.Host)
+			_ = emitAxisEvents(cam.events, cam.target.Host, axisCameraID(cam.details.DeviceInfo, cam.target.Host))
 			emitAxisMetricTelemetry(cam.target.Host, healthMetrics)
 		}
 
@@ -1925,7 +1924,8 @@ func runMultiCameraCheckLegacy(
 			continue
 		}
 
-		switch camStatus {
+		noteWarning(target.Host, camDetails.ListenerWarning, targetCfg)
+		switch camDetails.statusWithListener(camStatus) {
 		case sdk.StatusOK:
 			okCount++
 		case sdk.StatusWarning:
@@ -1950,7 +1950,7 @@ func runMultiCameraCheckLegacy(
 			}
 		}
 
-		emitAxisTelemetry(camEvents, target.Host)
+		_ = emitAxisEvents(camEvents, target.Host, axisCameraID(camDetails.DeviceInfo, target.Host))
 		emitAxisMetricTelemetry(target.Host, camMetrics)
 	}
 	flushPending()

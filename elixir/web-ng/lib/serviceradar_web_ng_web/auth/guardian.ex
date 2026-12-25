@@ -17,6 +17,8 @@ defmodule ServiceRadarWebNG.Auth.Guardian do
     subject, verified by `verify_rum_session_summary_token/1`
   - "docs_search" - Single-route docs-search tokens with an `oauth_client:<id>`
     subject, verified by `verify_docs_search_token/1`
+  - "camera_media" - Tickets for one window of a camera's recordings, issued and
+    verified by `ServiceRadarWebNGWeb.CameraMediaTicket`
 
   ## Token Revocation
 

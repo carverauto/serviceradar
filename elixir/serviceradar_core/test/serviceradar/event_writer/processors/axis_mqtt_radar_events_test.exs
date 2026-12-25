@@ -27,9 +27,9 @@ defmodule ServiceRadar.EventWriter.Processors.AxisMqttRadarEventsTest do
 
     assert [first, last] = AxisMqttEvents.build_rows([started, ended], loader: IdentityLoader)
 
-    for {row, value} <- [{first, "1"}, {last, "0"}] do
+    for {row, value, state} <- [{first, "1", "active"}, {last, "0", "cleared"}] do
       assert row.device["uid"] == @device_uid
-      assert row.message == "AXIS event: " <> @alarm_topic
+      assert row.message == "AXIS event: #{@alarm_topic} (#{state})"
       assert row.unmapped["notification"]["source"] == %{}
       assert row.unmapped["notification"]["data"] == %{"active" => value}
     end

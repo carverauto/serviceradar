@@ -45,6 +45,7 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
   @sweep_lease_send_timeout 30_000
   @sweep_lease_capability "sweep_lease_v1"
   @camera_ptz_capability "camera_ptz"
+  @camera_ptz_prepare_capability "camera_ptz_prepare"
   @sweep_dispatch_max_concurrency 8
   @sweep_cancel_command_type "sweep.cancel_group"
   @sweep_cancel_capability "sweep_cancel"
@@ -1346,6 +1347,26 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
     end
   end
 
+  @doc """
+  The control session of an agent that can prepare a camera for control.
+
+  Its gateway must know the frame too: one that does not would fail to encode it.
+  """
+  @spec camera_ptz_prepare_session(String.t()) ::
+          {:ok, pid()} | {:error, :agent_offline | :agent_upgrade_required}
+  def camera_ptz_prepare_session(agent_id) when is_binary(agent_id) do
+    case lookup_control_session(agent_id, nil, nil) do
+      {:ok, pid, metadata} ->
+        if Map.get(metadata, :forwards_camera_ptz_prepare) == true and
+             @camera_ptz_prepare_capability in capabilities_from_metadata(metadata),
+           do: {:ok, pid},
+           else: {:error, :agent_upgrade_required}
+
+      {:error, _reason} ->
+        {:error, :agent_offline}
+    end
+  end
+
   @doc "Sends one camera control frame to exactly the control session `pid`."
   @spec send_camera_ptz_request(pid(), Monitoring.CameraPtzRequest.t()) :: :ok | {:error, term()}
   def send_camera_ptz_request(pid, %Monitoring.CameraPtzRequest{} = request) when is_pid(pid),
@@ -1799,6 +1820,7 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
     sessions_by_agent =
       list_online_sessions()
       |> Enum.filter(&endpoint_inventory_cohort_session?(&1, partition))
+      |> Enum.uniq_by(& &1.agent_id)
       |> Map.new(fn session -> {session.agent_id, session} end)
 
     targets =
@@ -2306,13 +2328,25 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
   # An agent id is not an authority boundary. Legacy callers may use it only to
   # enumerate the live partitions; selection is then repeated through the exact
   # partition-scoped registry lookup. Multiple partitions fail closed.
-  defp lookup_control_session(agent_id, required_gateway_node, nil) do
+  defp lookup_control_session(
+         agent_id,
+         required_gateway_node,
+         partition_id,
+         preferred_gateway_node \\ nil
+       )
+
+  defp lookup_control_session(agent_id, required_gateway_node, nil, _preferred_gateway_node) do
     with {:ok, partition_id} <- unique_control_partition(agent_id) do
       lookup_control_session(agent_id, required_gateway_node, partition_id)
     end
   end
 
-  defp lookup_control_session(agent_id, required_gateway_node, partition_id)
+  defp lookup_control_session(
+         agent_id,
+         required_gateway_node,
+         partition_id,
+         preferred_gateway_node
+       )
        when is_binary(partition_id) do
     case normalize_optional_string(partition_id) do
       nil ->
@@ -2320,13 +2354,24 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
 
       partition_id ->
         with {:ok, entries} <- read_agent_control(partition_id, agent_id) do
-          pick_control_session(entries, partition_id, agent_id, required_gateway_node)
+          pick_control_session(
+            entries,
+            partition_id,
+            agent_id,
+            required_gateway_node,
+            preferred_gateway_node
+          )
         end
     end
   end
 
-  defp lookup_control_session(_agent_id, _required_gateway_node, _partition_id),
-    do: {:error, :authenticated_partition_required}
+  defp lookup_control_session(
+         _agent_id,
+         _required_gateway_node,
+         _partition_id,
+         _preferred_gateway_node
+       ),
+       do: {:error, :authenticated_partition_required}
 
   @doc false
   def lookup_control_session_entries(partition_id, agent_id) do
@@ -2492,25 +2537,14 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
   """
   def resolve_control_session_evidence(partition_id, agent_id, preferred_gateway_node)
       when is_binary(partition_id) and is_binary(agent_id) do
-    # The preferred node is a HINT (where the source was last relayed), not a
-    # hard requirement: if the agent's control session has since moved to a
-    # different gateway node (agent reconnect, gateway pod roll), return the
-    # CURRENT node so callers (e.g. RelaySessionManager) can re-pin and update
-    # the stored assignment. Treating the hint as a strict filter made every
-    # relay open fail {:agent_offline, ...} forever once the stored
-    # assigned_gateway_id went stale.
-    case lookup_control_session(agent_id, preferred_gateway_node, partition_id) do
-      {:ok, pid, metadata} ->
-        {:ok, control_session_evidence(pid, metadata)}
-
-      {:error, {:agent_offline, _}} when not is_nil(preferred_gateway_node) ->
-        case lookup_control_session(agent_id, nil, partition_id) do
-          {:ok, pid, metadata} -> {:ok, control_session_evidence(pid, metadata)}
-          {:error, reason} -> {:error, reason}
-        end
-
-      {:error, reason} ->
-        {:error, reason}
+    # The preferred node is a HINT (where the source was last relayed) that only
+    # decides between equally new sessions. If the agent has since reconnected to
+    # a different gateway node, return the CURRENT node so callers (e.g.
+    # RelaySessionManager) can re-pin and update the stored assignment, even while
+    # the abandoned session is still registered on the preferred node.
+    with {:ok, pid, metadata} <-
+           lookup_control_session(agent_id, nil, partition_id, preferred_gateway_node) do
+      {:ok, control_session_evidence(pid, metadata)}
     end
   end
 
@@ -2547,13 +2581,20 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
     }
   end
 
-  defp pick_control_session(entries, partition_id, agent_id, required_gateway_node) do
+  defp pick_control_session(
+         entries,
+         partition_id,
+         agent_id,
+         required_gateway_node,
+         preferred_gateway_node \\ nil
+       ) do
     entries
     |> Enum.uniq_by(fn {pid, metadata} -> {pid, gateway_node_from_metadata(metadata)} end)
     |> Enum.filter(&valid_control_session_entry?(&1, partition_id, agent_id))
     |> Enum.filter(&required_gateway_node_match?(&1, required_gateway_node))
     |> Enum.sort_by(fn {_pid, metadata} ->
-      control_session_preference(metadata, required_gateway_node)
+      {newest_connection_first(metadata),
+       gateway_node_from_metadata(metadata) != preferred_gateway_node}
     end)
     |> case do
       [{pid, metadata} | _] -> {:ok, pid, metadata}
@@ -2566,13 +2607,13 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
   defp required_gateway_node_match?({_pid, metadata}, required_gateway_node),
     do: gateway_node_from_metadata(metadata) == required_gateway_node
 
-  defp control_session_preference(metadata, required_gateway_node) do
-    cond do
-      is_nil(required_gateway_node) -> 1
-      gateway_node_from_metadata(metadata) == required_gateway_node -> 0
-      true -> 2
-    end
-  end
+  # A connection cut off without a close stays registered on its gateway after the
+  # agent has reconnected to another one. Only the newest reaches the agent, and
+  # commands sent to an older one would also keep it from timing out.
+  defp newest_connection_first(%{connected_at: %DateTime{} = connected_at}),
+    do: -DateTime.to_unix(connected_at, :microsecond)
+
+  defp newest_connection_first(_metadata), do: 0
 
   defp valid_control_session_entry?({pid, metadata}, partition_id, agent_id)
        when is_pid(pid) and is_map(metadata) do
@@ -2606,7 +2647,9 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
       {:ok,
        entries
        |> Enum.uniq_by(&control_session_registry_entry_identity/1)
-       |> Enum.map(&build_online_session/1)}
+       |> Enum.map(&build_online_session/1)
+       |> Enum.reject(&is_nil/1)
+       |> Enum.sort_by(&newest_connection_first(&1.metadata))}
     end
   end
 

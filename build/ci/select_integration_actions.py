@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Decide whether a BazelCI database or mobile action has any affected test on a pull request.
+"""Decide whether a BazelCI database action has any affected test on a pull request.
 
 The BazelCI database actions (core integration, web-ng DB) each own a set of test
 targets. On a pull request this script compares HEAD against its merge base with the
@@ -19,9 +19,6 @@ A docs-only change (build/ci/detect_docs_only.py) skips every action, and docs p
 are excluded before the rules above, as they are for the whole BazelCI docs-only skip.
 A changed file that no Bazel target references is not an input of any test, so it
 affects none.
-
-The mobile action is selected by path instead: its tests are in the nested module mobile/,
-which this module's graph does not contain.
 """
 
 from __future__ import annotations
@@ -61,19 +58,6 @@ ACTIONS = {
     "core": (CORE_TARGETS, "/tmp/serviceradar-skip-core-integration"),
     "web_ng": (WEB_NG_TARGETS, "/tmp/serviceradar-skip-web-ng-db"),
 }
-
-# The mobile action's inputs: the nested module, the contracts it shares with the server, and
-# the definition of the action itself.
-MOBILE_MARKER = "/tmp/serviceradar-skip-mobile"
-MOBILE_PATHS = (
-    "mobile/",
-    "contracts/mobile/",
-    "buildbuddy.yaml",
-    "build/ci/detect_docs_only.py",
-    "build/ci/select_integration_actions.py",
-)
-
-MARKERS = {**{action: marker for action, (_targets, marker) in ACTIONS.items()}, "mobile": MOBILE_MARKER}
 
 # Paths that can change the build graph, external dependencies, or the shared test
 # fixture of every target. Any of them runs every action.
@@ -195,9 +179,6 @@ def decide(action: str, changed_paths: Sequence[str], root: Path, query: QueryRu
     docs, code = classify_paths(changed_paths)
     if not code:
         return False, [f"docs-only change ({len(docs)} files)"]
-    if action == "mobile":
-        inputs = [f"affected: {path}" for path in code if path.startswith(MOBILE_PATHS)]
-        return bool(inputs), inputs or [f"none of the {len(code)} changed file(s) is a mobile input"]
 
     forced = [
         f"{path}: {reason}"
@@ -221,11 +202,12 @@ def decide(action: str, changed_paths: Sequence[str], root: Path, query: QueryRu
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--action", choices=sorted(MARKERS), required=True)
+    parser.add_argument("--action", choices=sorted(ACTIONS), required=True)
     parser.add_argument("--base-branch", default=os.environ.get("GIT_BASE_BRANCH"))
     args = parser.parse_args(argv)
 
-    marker = Path(os.environ.get("SERVICERADAR_SKIP_MARKER", MARKERS[args.action]))
+    _targets, default_marker = ACTIONS[args.action]
+    marker = Path(os.environ.get("SERVICERADAR_SKIP_MARKER", default_marker))
     marker.unlink(missing_ok=True)
     prefix = f"[select_integration_actions:{args.action}]"
 

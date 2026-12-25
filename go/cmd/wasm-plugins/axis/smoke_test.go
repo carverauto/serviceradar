@@ -190,10 +190,8 @@ func TestAxisEventCollectionUsesConfiguredTopicFilters(t *testing.T) {
 
 	events, endpoint := collectAxisEvents(
 		context.Background(),
-		"https",
-		"camera.local",
+		"wss://camera.local/vapix/ws-data-stream?sources=events",
 		"Basic cm9vdDpzZWNyZXQ=",
-		"events",
 		"tns1:VideoSource/Motion, tns1:Device/IO/VirtualInput",
 		5*time.Second,
 		true,

@@ -102,6 +102,126 @@ defmodule ServiceRadar.Edge.AgentCommandBusRPCRegistryTest do
              ])
   end
 
+  test "a web node over registry RPC picks the newest session across two distributed gateways" do
+    ensure_distribution!()
+
+    suffix = System.unique_integer([:positive])
+    abandoned_gw_name = String.to_atom("serviceradar_agent_gateway_old_#{suffix}")
+    current_gw_name = String.to_atom("serviceradar_agent_gateway_new_#{suffix}")
+    web_name = String.to_atom("serviceradar_web_ng_reconnect_#{suffix}")
+
+    {:ok, old_peer, old_node} = start_peer(abandoned_gw_name)
+    {:ok, new_peer, new_node} = start_peer(current_gw_name)
+    {:ok, web_peer, web_node} = start_peer(web_name)
+
+    on_exit(fn ->
+      stop_peer(web_peer)
+      stop_peer(new_peer)
+      stop_peer(old_peer)
+    end)
+
+    for peer_node <- [old_node, new_node, web_node], do: sync_code_paths(peer_node)
+    start_registry(old_node)
+    start_registry(new_node)
+
+    :ok =
+      :erpc.call(web_node, Application, :put_env, [
+        :serviceradar_core,
+        :core_node_basename,
+        Atom.to_string(abandoned_gw_name)
+      ])
+
+    :ok =
+      :erpc.call(web_node, Application, :put_env, [
+        :serviceradar_core,
+        :gateway_node_basename,
+        Atom.to_string(current_gw_name)
+      ])
+
+    assert true == :erpc.call(web_node, Node, :connect, [old_node])
+    assert true == :erpc.call(web_node, Node, :connect, [new_node])
+
+    assert eventually(fn ->
+             visible = :erpc.call(web_node, Node, :list, [:visible])
+             old_node in visible and new_node in visible
+           end)
+
+    old_gateway_str = Atom.to_string(old_node)
+    new_gateway_str = Atom.to_string(new_node)
+
+    for order <- [:abandoned_first, :current_first] do
+      agent_id = "rpc-reconnect-#{order}-#{suffix}"
+
+      sessions = [
+        {:abandoned, old_node, old_gateway_str, ~U[2026-01-01 00:00:00.000000Z]},
+        {:current, new_node, new_gateway_str, ~U[2026-01-01 00:04:00.000000Z]}
+      ]
+
+      ordered = if order == :abandoned_first, do: sessions, else: Enum.reverse(sessions)
+
+      pids =
+        for {role, target_node, gateway_str, connected_at} <- ordered, into: %{} do
+          metadata = %{
+            agent_id: agent_id,
+            partition_id: "default",
+            gateway_node: gateway_str,
+            capabilities: ["mapper", agent_id],
+            connected_at: connected_at
+          }
+
+          name = ProcessRegistry.via({:agent_control, "default", agent_id, target_node}, metadata)
+
+          assert {:ok, pid} =
+                   :erpc.call(target_node, Agent, :start, [Map, :new, [], [name: name]])
+
+          {role, pid}
+        end
+
+      current_pid = pids.current
+      abandoned_pid = pids.abandoned
+
+      assert eventually(fn ->
+               web_node
+               |> :erpc.call(AgentCommandBus, :list_online_agents, [])
+               |> Enum.filter(&(&1.agent_id == agent_id))
+               |> Enum.map(& &1.pid) == [current_pid, abandoned_pid]
+             end)
+
+      assert {:ok, ^new_gateway_str} =
+               :erpc.call(web_node, AgentCommandBus, :resolve_control_gateway_node, [
+                 agent_id,
+                 old_gateway_str
+               ])
+
+      assert {:ok, %{control_session_pid: ^current_pid, gateway_node: ^new_gateway_str}} =
+               :erpc.call(web_node, AgentCommandBus, :resolve_control_session_evidence, [
+                 "default",
+                 agent_id,
+                 old_gateway_str
+               ])
+
+      assert {:ok, ^agent_id, ^current_pid, %{gateway_node: ^new_gateway_str}} =
+               :erpc.call(web_node, AgentCommandBus, :lookup_online_agent, [
+                 "default",
+                 agent_id,
+                 "mapper"
+               ])
+
+      assert {:ok, ^agent_id, ^current_pid, %{gateway_node: ^new_gateway_str}} =
+               :erpc.call(web_node, AgentCommandBus, :pick_online_agent, [
+                 "default",
+                 agent_id,
+                 []
+               ])
+
+      assert [%{agent_id: ^agent_id, pid: ^current_pid}] =
+               :erpc.call(web_node, AgentCommandBus, :list_online_agents_for_assignment, [
+                 "default",
+                 agent_id
+               ])
+    end
+  end
+
   test "managed leaf issuance reaches the authenticated session when gateway metadata is text" do
     ensure_distribution!()
 

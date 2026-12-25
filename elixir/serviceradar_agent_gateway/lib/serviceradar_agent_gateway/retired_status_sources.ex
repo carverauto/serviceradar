@@ -60,8 +60,8 @@ defmodule ServiceRadarAgentGateway.RetiredStatusSources do
   @doc """
   The bounded family a status is refused under, or `nil` for an ephemeral summary the gateway
   still forwards: `oversized_summary` for a summary over its source limit (#{@max_agent_capability_status_bytes}
-  bytes for the `agent` capability status, #{@max_summary_bytes} bytes for other summaries), a known
-  retired source by name, `addon` or `plugin` for package telemetry, and `other` for anything
+  bytes for the `agent` capability status and `plugin_engine` telemetry, #{@max_summary_bytes} bytes for other
+  summaries), a known retired source by name, `addon` or `plugin` for package telemetry, and `other` for anything
   unrecognized, so an agent-chosen string never becomes a metric label.
   """
   @spec refusal_family(Monitoring.GatewayServiceStatus.t()) :: String.t() | nil
@@ -90,7 +90,11 @@ defmodule ServiceRadarAgentGateway.RetiredStatusSources do
   defp size_refusal(_status), do: nil
 
   defp max_status_bytes(%Monitoring.GatewayServiceStatus{source: source, service_name: service_name}) do
-    if normalize(source) == "status" and service_label(service_name) == "agent" do
+    normalized_source = normalize(source)
+    label = service_label(service_name)
+
+    if (normalized_source == "status" and label == "agent") or
+         (normalized_source == "plugin-telemetry" and label == "plugin_engine") do
       @max_agent_capability_status_bytes
     else
       @max_summary_bytes

@@ -65,28 +65,60 @@ defmodule ServiceRadar.ClusterSupervisor do
   end
 
   defp configure_discovery(spec) do
-    if spec[:strategy] == DNSPoll do
-      resolver = Keyword.get(spec[:config], :resolver, &lookup_ips/1)
-      put_in(spec, [:config, :resolver], fn query -> resolve_peers(query, resolver) end)
+    spec =
+      if spec[:strategy] == DNSPoll do
+        resolver = Keyword.get(spec[:config], :resolver, &lookup_ips/1)
+        put_in(spec, [:config, :resolver], fn query -> resolve_peers(query, resolver) end)
+      else
+        spec
+      end
+
+    if spec[:strategy] in [DNSPoll, Cluster.Strategy.Kubernetes, Cluster.Strategy.Kubernetes.DNS] do
+      Keyword.put_new(spec, :disconnect, {__MODULE__, :ignore_disconnect, []})
     else
       spec
     end
   end
 
+  @doc false
+  # Never actively disconnect a live BEAM peer solely because it disappeared from
+  # DNS (for example, while draining during a rolling deploy or a brief readiness
+  # blip). Asymmetric libcluster disconnects trigger Erlang `global`'s
+  # `prevent_overlapping_partitions` and cascade across healthy nodes; ERTS
+  # `net_ticktime` and socket teardown disconnect truly exited pods symmetrically.
+  @spec ignore_disconnect(node()) :: true
+  def ignore_disconnect(_node), do: true
+
   defp lookup_ips(query), do: query |> String.to_charlist() |> DNSPoll.lookup_all_ips()
 
   # DNSPoll runs each topology in its own process, so this cache is topology-local.
+  # Require two consecutive polls missing a peer IP before dropping it, whether the
+  # poll came back empty or merely omitted one pod during a transient readiness flap.
   defp resolve_peers(query, resolver) do
-    key = {__MODULE__, :last_dns_answer, query}
+    key = {__MODULE__, :peer_misses, query}
+    previous = Process.get(key, %{})
+    current = MapSet.new(resolver.(query))
 
-    case resolver.(query) do
-      [] ->
-        Process.delete(key) || []
+    updated =
+      previous
+      |> Enum.reduce(%{}, fn {ip, misses}, acc ->
+        cond do
+          MapSet.member?(current, ip) -> Map.put(acc, ip, 0)
+          misses == 0 -> Map.put(acc, ip, 1)
+          true -> acc
+        end
+      end)
+      |> then(fn retained ->
+        Enum.reduce(current, retained, &Map.put(&2, &1, 0))
+      end)
 
-      addresses ->
-        Process.put(key, addresses)
-        addresses
+    if map_size(updated) == 0 do
+      Process.delete(key)
+    else
+      Process.put(key, updated)
     end
+
+    Map.keys(updated)
   end
 
   @doc """

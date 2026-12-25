@@ -22,7 +22,9 @@ defmodule ServiceRadar.EventWriter.PluginDeviceAttribution do
   - `<source>` is one of the `integrations.inventory_sources[].source` values the
     assignment's approved plugin package declares, so a plugin cannot attach
     signals to devices another source discovered;
-  - an active device carries that `integration_id` in the attested partition.
+  - an active device of the attested partition carries that `integration_id` or,
+    for `<vendor>:camera:<id>`, is the device of that camera's inventory source
+    (`PluginCameraReference`).
 
   Anything else is left exactly as emitted. There is deliberately no fallback to
   the agent's own device: a signal about a device the plugin discovered is not a
@@ -48,6 +50,7 @@ defmodule ServiceRadar.EventWriter.PluginDeviceAttribution do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.EventWriter.DeviceCorrelationCache
+  alias ServiceRadar.EventWriter.PluginCameraReference
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceIdentifier
   alias ServiceRadar.Inventory.Identity.HardwareSerial
@@ -570,8 +573,9 @@ defmodule ServiceRadar.EventWriter.PluginDeviceAttribution do
 
   @doc false
   # Default loader: `%{{partition, device_ref} => canonical uid}` for the refs an
-  # active device carries as an `integration_id` in `partition`. A tombstoned
-  # device must not absorb live signals, so it does not count.
+  # active device carries as an `integration_id` in `partition`, or that name one of
+  # its cameras. A tombstoned device must not absorb live signals, so it does not
+  # count.
   @spec lookup_partition(String.t(), [String.t()], term()) :: map()
   def lookup_partition(partition, refs, actor) do
     refs
@@ -591,7 +595,12 @@ defmodule ServiceRadar.EventWriter.PluginDeviceAttribution do
         |> Enum.uniq()
         |> active_device_uids(actor)
 
-      Enum.reduce(identifiers, acc, fn identifier, acc ->
+      cameras =
+        for {ref, uid} <- PluginCameraReference.lookup(partition, chunk, actor),
+            into: acc,
+            do: {{partition, ref}, uid}
+
+      Enum.reduce(identifiers, cameras, fn identifier, acc ->
         if MapSet.member?(active, identifier.device_id) do
           Map.put(acc, {partition, identifier.identifier_value}, identifier.device_id)
         else

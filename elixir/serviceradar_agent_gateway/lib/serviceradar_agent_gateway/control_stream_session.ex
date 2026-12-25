@@ -45,6 +45,7 @@ defmodule ServiceRadarAgentGateway.ControlStreamSession do
           stream: GRPC.Server.Stream.t(),
           agent_id: String.t() | nil,
           partition_id: String.t() | nil,
+          connected_at: DateTime.t(),
           registered_identity: map() | nil,
           capabilities: [String.t()],
           config_version: String.t() | nil,
@@ -105,6 +106,7 @@ defmodule ServiceRadarAgentGateway.ControlStreamSession do
        stream: stream,
        agent_id: nil,
        partition_id: nil,
+       connected_at: DateTime.utc_now(),
        registered_identity: nil,
        capabilities: [],
        config_version: nil,
@@ -563,8 +565,9 @@ defmodule ServiceRadarAgentGateway.ControlStreamSession do
       config_version: state.config_version,
       pending_config_version: state.pending_config_version,
       reports_config_delivery: true,
+      forwards_camera_ptz_prepare: true,
       applied_plugin_assignments: state.applied_plugin_assignments,
-      connected_at: DateTime.utc_now(),
+      connected_at: state.connected_at,
       gateway_node: state.gateway_node
     }
   end

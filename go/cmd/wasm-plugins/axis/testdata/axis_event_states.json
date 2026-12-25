@@ -1,0 +1,25 @@
+{
+  "about": "How the data of an AXIS event tells whether something is active. Read by the plugin (axis_event_state_test.go) and by core (axis_event_rule_test.exs). A null state means the event does not say.",
+  "cases": [
+    {"data": {"active": "1"}, "state": "active"},
+    {"data": {"active": "0"}, "state": "cleared"},
+    {"data": {"active": true}, "state": "active"},
+    {"data": {"active": false}, "state": "cleared"},
+    {"data": {"active": 1}, "state": "active"},
+    {"data": {"active": 0}, "state": "cleared"},
+    {"data": {"disruption": "1", "reason": "Interference"}, "state": "active"},
+    {"data": {"disruption": "false", "reason": "Interference"}, "state": "cleared"},
+    {"data": {"is_moving": "1"}, "state": "active"},
+    {"data": {"is_moving": "0"}, "state": "cleared"},
+    {"data": {"tampering": "False"}, "state": "cleared"},
+    {"data": {"alarm": "FALSE"}, "state": "cleared"},
+    {"data": {"state": "inactive"}, "state": "cleared"},
+    {"data": {"logical_state": "clear"}, "state": "cleared"},
+    {"data": {"triggered": "yes"}, "state": "active"},
+    {"data": {"active": "0", "state": "1"}, "state": "cleared"},
+    {"data": {"active": null, "detected": "1"}, "state": "active"},
+    {"data": {"active": null}, "state": null},
+    {"data": {"temperature": "41"}, "state": null},
+    {"data": {}, "state": null}
+  ]
+}

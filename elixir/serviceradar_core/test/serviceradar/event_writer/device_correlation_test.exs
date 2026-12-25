@@ -49,6 +49,38 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelationTest do
     assert DeviceCorrelation.resolve(%{partition: partition, pod_uid: pod_uid}) == device.uid
   end
 
+  test "resolves hostname and non-canonical device_uid via keyset-paginated Device.read", %{
+    actor: actor,
+    unique: unique
+  } do
+    hostname = "pve-correlation-#{unique}.local"
+    now = DateTime.utc_now()
+
+    device =
+      Device
+      |> Ash.Changeset.for_create(
+        :create,
+        %{
+          uid: "sr:pve-correlation-#{unique}",
+          hostname: hostname,
+          type_id: 0,
+          is_available: true,
+          first_seen_time: now,
+          last_seen_time: now
+        },
+        actor: actor
+      )
+      |> Ash.create!(actor: actor)
+
+    DeviceCorrelationCache.clear()
+
+    assert DeviceCorrelation.resolve(%{hostname: hostname}) == device.uid
+
+    DeviceCorrelationCache.clear()
+
+    assert DeviceCorrelation.resolve(%{device_uid: hostname}) == device.uid
+  end
+
   test "resolves canonical device UID inline inside an active Repo.transaction without timing out",
        %{device: device, unique: unique} do
     DeviceCorrelationCache.clear()

@@ -23,41 +23,42 @@ import (
 	"github.com/tetratelabs/wazero"
 )
 
-// cameraPTZModules keeps the compiled plugin of each assignment that has a
-// camera control session. The shared compilation cache drops a module when its
-// last run ends, and the runs of a session rarely overlap, so without this every
-// move and stop would compile the whole plugin again. Each run still gets its
-// own instance. The zero value is ready to use.
-type cameraPTZModules struct {
+// heldPluginModules keeps the compiled plugin of each assignment that runs often
+// and briefly: one with a controlled or prepared camera, or one that listens for
+// camera events. The shared compilation cache drops a module when its last run
+// ends, and such runs rarely overlap, so without this every move, stop and batch
+// of events would compile the whole plugin again. Each run still gets its own
+// instance. The zero value is ready to use.
+type heldPluginModules struct {
 	mu   sync.Mutex
-	held map[string]cameraPTZModule // by assignment ID
+	held map[string]heldPluginModule // by assignment ID
 }
 
-type cameraPTZModule struct {
+type heldPluginModule struct {
 	contentHash string
 	compiled    wazero.CompiledModule
 }
 
-func (h *cameraPTZModules) holds(assignmentID, contentHash string) bool {
+func (h *heldPluginModules) holds(assignmentID, contentHash string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.held[assignmentID].contentHash == contentHash
 }
 
 // put takes over compiled and gives up what the assignment held before.
-func (h *cameraPTZModules) put(ctx context.Context, assignmentID string, module cameraPTZModule) {
+func (h *heldPluginModules) put(ctx context.Context, assignmentID string, module heldPluginModule) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if old, ok := h.held[assignmentID]; ok {
 		_ = old.compiled.Close(ctx)
 	}
 	if h.held == nil {
-		h.held = make(map[string]cameraPTZModule)
+		h.held = make(map[string]heldPluginModule)
 	}
 	h.held[assignmentID] = module
 }
 
-func (h *cameraPTZModules) release(assignmentID string) {
+func (h *heldPluginModules) release(assignmentID string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if old, ok := h.held[assignmentID]; ok {
@@ -66,10 +67,11 @@ func (h *cameraPTZModules) release(assignmentID string) {
 	}
 }
 
-// holdCameraPTZModule compiles module for the runs of a session, unless that is
-// already done. A module that does not compile is left for the run to report.
-func (m *PluginManager) holdCameraPTZModule(ctx context.Context, assignment *pluginAssignment, module pluginModule) {
-	if m.compilationCache == nil || m.cameraPTZModules.holds(assignment.AssignmentID, module.contentHash) {
+// holdPluginModule compiles module into held for the assignment's coming runs,
+// unless that is already done. A module that does not compile is left for the
+// run to report.
+func (m *PluginManager) holdPluginModule(ctx context.Context, held *heldPluginModules, assignment *pluginAssignment, module pluginModule) {
+	if m.compilationCache == nil || held.holds(assignment.AssignmentID, module.contentHash) {
 		return
 	}
 	// The compiled code belongs to the shared cache and outlives this runtime.
@@ -79,11 +81,22 @@ func (m *PluginManager) holdCameraPTZModule(ctx context.Context, assignment *plu
 	if err != nil {
 		return
 	}
-	m.cameraPTZModules.put(ctx, assignment.AssignmentID, cameraPTZModule{contentHash: module.contentHash, compiled: compiled})
+	held.put(ctx, assignment.AssignmentID, heldPluginModule{contentHash: module.contentHash, compiled: compiled})
+}
+
+// CameraPTZRevision changes with anything that what a PTZ run learned about an
+// assignment's camera depends on: its plugin, parameters, credential and
+// permissions. It is empty when the assignment does not run here.
+func (m *PluginManager) CameraPTZRevision(assignmentID string) string {
+	assignment, ok := m.lookupRunnerAssignment(assignmentID)
+	if !ok {
+		return ""
+	}
+	return assignment.generation
 }
 
 // ReleaseCameraPTZ frees what the PTZ runs of an assignment share, once no
-// camera of it is controlled.
+// camera of it is controlled or prepared.
 func (m *PluginManager) ReleaseCameraPTZ(assignmentID string) {
 	if m != nil {
 		m.cameraPTZModules.release(assignmentID)

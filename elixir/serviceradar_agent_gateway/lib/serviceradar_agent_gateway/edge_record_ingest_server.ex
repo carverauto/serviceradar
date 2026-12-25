@@ -616,7 +616,11 @@ defmodule ServiceRadarAgentGateway.EdgeRecordIngestServer do
   defp coverage_result!({:ok, %{applied_through: prefix, fenced: fenced} = coverage}, _contract)
        when is_integer(prefix) and prefix >= 0 and is_boolean(fenced), do: coverage
 
-  defp coverage_result!(_result, contract), do: recovery_hold!(contract, :recovery_coverage_unavailable)
+  defp coverage_result!(result, contract) do
+    Logger.warning("edge record recovery coverage lookup failed: result=#{inspect(result)} contract=#{inspect(contract)}")
+
+    recovery_hold!(contract, :recovery_coverage_unavailable)
+  end
 
   defp recovery_hold!(contract, reason) do
     Logger.warning("edge record source session withheld by recovery coverage: #{reason}")

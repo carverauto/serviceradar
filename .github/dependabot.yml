@@ -24,3 +24,11 @@ updates:
         update-types:
           - "minor"
           - "patch"
+
+  # Bazel modules from the Bazel Central Registry. Dependabot edits MODULE.bazel
+  # and regenerates MODULE.bazel.lock.
+  - package-ecosystem: "bazel"
+    open-pull-requests-limit: 10  # avoid spam, if no one reacts
+    directory: "/"
+    schedule:
+      interval: "weekly"

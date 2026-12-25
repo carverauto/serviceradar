@@ -25,6 +25,7 @@ defmodule ServiceRadarWebNGWeb.Router do
   alias ServiceRadarWebNGWeb.Plugs.RateLimit.Bodies
   alias ServiceRadarWebNGWeb.Plugs.RejectDocsSearchToken
   alias ServiceRadarWebNGWeb.Plugs.RejectRumSessionSummaryToken
+  alias ServiceRadarWebNGWeb.Plugs.RequireCameraMediaTicket
   alias ServiceRadarWebNGWeb.Plugs.RequireConfigurationScope
   alias ServiceRadarWebNGWeb.Plugs.RequireOauthScope
   alias ServiceRadarWebNGWeb.Plugs.RumSessionSummaryAuth
@@ -139,7 +140,8 @@ defmodule ServiceRadarWebNGWeb.Router do
   # `require_authenticated_user` redirects unauthenticated browsers to log in.
   # The SwaggerUI mounted on this pipeline is configured as an RBAC-backed API
   # console — see the `/api/v2/swaggerui` route below.
-  # The policy is the @api_docs_csp attribute, which the scanner cannot evaluate.
+  # The policy is built from @api_docs_csp by `put_api_docs_csp/2` with a
+  # per-request script nonce, which the scanner cannot evaluate statically.
   # sobelow_skip ["Config.CSP"]
   pipeline :api_docs_ui do
     plug(:accepts, ["html"])
@@ -147,7 +149,7 @@ defmodule ServiceRadarWebNGWeb.Router do
     plug(:fetch_live_flash)
     plug(:put_root_layout, html: {ServiceRadarWebNGWeb.Layouts, :root})
     plug(:protect_from_forgery)
-    plug(:put_secure_browser_headers, %{"content-security-policy" => @api_docs_csp})
+    plug(:put_api_docs_csp)
     plug(SecurityHeaders)
     plug(GatewayAuth)
     plug(:fetch_current_scope_for_user)
@@ -183,9 +185,10 @@ defmodule ServiceRadarWebNGWeb.Router do
   end
 
   # Signed-in API routes that answer in a format other than JSON: the Horizon
-  # proxy forwards client Accept headers (JSON, Arrow IPC, CSV, gzip) to
-  # horizon-server, and mobile map layers answer an Arrow file. Rejecting a
-  # non-JSON Accept header with 406 would break both.
+  # and dashboard proxies forward client Accept headers (JSON, Arrow IPC, CSV,
+  # gzip), mobile map layers answer an Arrow file, and Solution Pack exports
+  # answer `.srpack` (`application/octet-stream`) as well as JSON. Rejecting a
+  # non-JSON Accept header with 406 would break them.
   pipeline :api_auth_any_format do
     plug(SecurityHeaders)
     plug(:fetch_session)
@@ -216,6 +219,12 @@ defmodule ServiceRadarWebNGWeb.Router do
     plug(:fetch_current_scope_for_user)
     plug(:set_ash_actor)
     plug(:require_authenticated_user_api)
+  end
+
+  # Reads no session, API key or bearer token.
+  pipeline :camera_media_ticket do
+    plug(SecurityHeaders)
+    plug(RequireCameraMediaTicket)
   end
 
   # This download has a fixed HLS representation; it does not use MIME's
@@ -844,6 +853,16 @@ defmodule ServiceRadarWebNGWeb.Router do
     post("/alerts/:id/snooze", MobileAlertController, :snooze)
     post("/alerts/:id/unsnooze", MobileAlertController, :unsnooze)
     post("/alerts/:id/resolve", MobileAlertController, :resolve)
+    post("/cameras/:camera_source_id/playback", MobileCameraPlaybackController, :create)
+  end
+
+  # Fetched by a phone's video player, which has only the ticket in the address.
+  scope "/api/mobile/v1/media", ServiceRadarWebNGWeb.Api do
+    pipe_through([:camera_media_ticket, :rate_limit_api_user])
+
+    get("/cameras/:camera_source_id/playlist.m3u8", MobileCameraPlaybackController, :playlist)
+    get("/cameras/:camera_source_id/blocks/:entry_id/init", MobileCameraPlaybackController, :init_object)
+    get("/cameras/:camera_source_id/blocks/:entry_id/fragments/:index", MobileCameraPlaybackController, :fragment)
   end
 
   scope "/api/mobile/v1", ServiceRadarWebNGWeb.Api do
@@ -1158,9 +1177,7 @@ defmodule ServiceRadarWebNGWeb.Router do
     # Solution Packs Catalog, Signed Release Catalogs, and HTTPS GitOps REST API (`/api/v2/catalog/*`)
     get("/catalog/packs", SolutionPackController, :index)
     post("/catalog/packs/import", SolutionPackController, :import_pack)
-    post("/catalog/packs/export", SolutionPackController, :export_custom)
     get("/catalog/packs/:slug", SolutionPackController, :show)
-    get("/catalog/packs/:slug/export", SolutionPackController, :export)
     post("/catalog/packs/:slug/install", SolutionPackController, :install)
     get("/catalog/repositories", SolutionPackController, :list_repositories)
     post("/catalog/repositories", SolutionPackController, :create_repository)
@@ -1169,6 +1186,16 @@ defmodule ServiceRadarWebNGWeb.Router do
     post("/catalog/repositories/:id/sync", SolutionPackController, :sync_repository)
     post("/catalog/repositories/:id/gitops/push", SolutionPackController, :gitops_push)
     post("/catalog/repositories/:id/gitops/pull", SolutionPackController, :gitops_pull)
+  end
+
+  # Solution Pack exports return `.srpack` (`application/octet-stream`) by default
+  # as well as JSON; `:api_auth`'s `accepts(["json"])` rejects
+  # `Accept: application/octet-stream` with 406.
+  scope "/api/v2", ServiceRadarWebNGWeb.Api do
+    pipe_through([:api_auth_any_format, :rate_limit_api_user])
+
+    post("/catalog/packs/export", SolutionPackController, :export_custom)
+    get("/catalog/packs/:slug/export", SolutionPackController, :export)
   end
 
   # Interactive docs UIs — authenticated internal tools.
@@ -1190,7 +1217,8 @@ defmodule ServiceRadarWebNGWeb.Router do
       path: "/api/v2/open_api",
       default_model_expand_depth: 4,
       with_credentials: true,
-      persist_authorization: true
+      persist_authorization: true,
+      csp_nonce_assign_key: %{script: :csp_nonce}
     )
 
     forward("/redoc", Redoc.Plug.RedocUI, spec_url: "/api/v2/open_api")
@@ -1746,6 +1774,26 @@ defmodule ServiceRadarWebNGWeb.Router do
 
     # Legacy session routes (kept for logout handling)
     delete("/users/log-out", UserSessionController, :delete)
+  end
+
+  # Generate a per-request CSP nonce for the interactive API docs UIs so
+  # `OpenApiSpex.Plug.SwaggerUI`'s inline bootstrap script can execute without
+  # enabling `'unsafe-inline'` in `script-src`.
+  # sobelow_skip ["Config.CSP"]
+  defp put_api_docs_csp(conn, _opts) do
+    nonce = 16 |> :crypto.strong_rand_bytes() |> Base.encode64()
+
+    csp =
+      String.replace(
+        @api_docs_csp,
+        "script-src ",
+        "script-src 'nonce-#{nonce}' ",
+        global: false
+      )
+
+    conn
+    |> assign(:csp_nonce, nonce)
+    |> put_secure_browser_headers(%{"content-security-policy" => csp})
   end
 
   defp ensure_dev_routes_enabled(conn, _opts) do
