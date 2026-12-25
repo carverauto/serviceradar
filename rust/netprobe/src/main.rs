@@ -195,7 +195,7 @@ async fn main() -> Result<()> {
     // Broadcast, not mpsc: the AddonService subscribes once per StreamTelemetry
     // RPC, and a single mpsc receiver could be handed out once only -- an agent
     // pump reconnect would then never see another fingerprint until netprobe
-    // restarted. Same shape as census, mDNS and the process snapshots.
+    // restarted. Same shape as census and mDNS.
     let (fingerprint_event_tx, _) = broadcast::channel(4096);
     let (dpi_event_tx, _) = broadcast::channel(4096);
     // Flow attribution events can arrive in short bursts on busy worker nodes.
