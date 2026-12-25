@@ -6,7 +6,7 @@ defmodule ServiceRadar.Inventory.SyncIngestorMdnsEnrichmentTest do
   LookupsEnrichmentTest. This file asserts the WIRING: that SyncIngestor
   actually consults `SourcePolicy.sufficient_to_create?/1` before the writes,
   which is the part a passing predicate cannot prove. The gate sits in
-  `drop_unmatched_enrichment_updates/3`; delete that line and every unit test
+  `drop_unmatched_enrichment_updates/4`; delete that line and every unit test
   still passes while announcements and ARP probes start creating devices.
   """
 

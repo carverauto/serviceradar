@@ -73,6 +73,35 @@ defmodule ServiceRadar.Inventory.Sync.SourcePolicySelfReportTest do
     end
   end
 
+  describe "agent_host_statement?/1" do
+    # The listing arrives with the same `source` as fingerprints and DPI, so these
+    # use the full stamped shape rather than one channel.
+    test "the process listing is identified by its agent but still may not create" do
+      listing = update("passive-netprobe", %{"identity_source" => "netprobe_process"})
+
+      assert SourcePolicy.agent_host_statement?(listing)
+      assert SourcePolicy.include_agent_identifier?(listing, ids())
+      refute SourcePolicy.sufficient_to_create?(listing)
+    end
+
+    test "other passive netprobe observations keep the collector out of their identity" do
+      for metadata <- [
+            %{"identity_source" => "netprobe_fingerprint"},
+            %{"identity_source" => "netprobe_dpi"},
+            %{}
+          ] do
+        observed = update("passive-netprobe", metadata)
+
+        refute SourcePolicy.agent_host_statement?(observed)
+        refute SourcePolicy.include_agent_identifier?(observed, ids())
+      end
+    end
+
+    test "tolerates a non-map" do
+      refute SourcePolicy.agent_host_statement?(nil)
+    end
+  end
+
   describe "task 2.2 — no existing source changes classification" do
     test "sources that were observers stay observers" do
       for source <- [

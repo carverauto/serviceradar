@@ -5083,12 +5083,10 @@ func (x *DpiEventBatch) GetSubjectIps() []string {
 type ProcessSnapshotBatch struct {
 	state    protoimpl.MessageState `protogen:"open.v1"`
 	Snapshot *ProcessSnapshot       `protobuf:"bytes,1,opt,name=snapshot,proto3" json:"snapshot,omitempty"`
-	// The address of the host these processes are listening on -- the collector's
-	// own. It travels IN the payload because a decoder is handed payload bytes and
-	// nothing else, and because core has no attested collector address to fall
-	// back on. Empty means the observation cannot be placed and is dropped:
-	// attaching a host's process listing to the wrong device is worse than not
-	// attaching it.
+	// The collector address reported by the agent alongside the snapshot. Current
+	// core ignores this address and attaches the listing by the attested agent
+	// identity instead (an empty value is accepted); the field remains on the wire
+	// for older cores that still place the snapshot by address.
 	SubjectIp     string `protobuf:"bytes,2,opt,name=subject_ip,json=subjectIp,proto3" json:"subject_ip,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

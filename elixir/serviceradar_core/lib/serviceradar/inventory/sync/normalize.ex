@@ -381,7 +381,26 @@ defmodule ServiceRadar.Inventory.Sync.Normalize do
   end
 
   @alias_ip_key_prefixes ["ip_alias:", "interface_ip_alias:", "alt_ip:"]
+  @alias_sighting_keys ["_alias_last_seen_ip", "_alias_last_seen_at", "_alias_collector_ip"]
   @interface_ipv4_keys ["ipv4_address", :ipv4_address, "ip", :ip]
+
+  @doc """
+  Removes every claim a string-keyed update makes about its device's address: the
+  address itself, and the metadata keys the alias pipeline turns into alias rows.
+
+  For an update whose device is already named by something other than an address.
+  Removing only `"ip"` would still record the address as an alias of the device.
+  """
+  @spec drop_address_claims(map()) :: map()
+  def drop_address_claims(update) when is_map(update) do
+    update
+    |> Map.delete("ip")
+    |> Map.update("metadata", %{}, fn metadata ->
+      Map.reject(metadata, fn {key, _value} ->
+        key in @alias_sighting_keys or String.starts_with?(key, @alias_ip_key_prefixes)
+      end)
+    end)
+  end
 
   @doc """
   Drops IPv4 broadcast addresses from resolved `{update, device_id}` pairs before

@@ -392,7 +392,10 @@ curl -s http://127.0.0.1:9417/metrics | grep -E 'cache="socket_inventory"|stream
   startup read; a non-zero count with no `process_snapshot` events emitted points at
   snapshot delivery.
 - A `not served -- no collector_ip has been supplied` warning means the agent has not supplied the
-  collector address, so the snapshot cannot name the host it describes.
+  collector address, and netprobe does not serve a snapshot without one.
+- Snapshots that are emitted but never shown point at the device record. A snapshot is
+  attached to the device its agent is linked to, whatever address it was collected from,
+  and is dropped when that agent has no live device of its own.
 
 Only TCP listeners in the host's own network namespace are seeded at startup.
 Listeners inside a container's network namespace appear when they are next opened.

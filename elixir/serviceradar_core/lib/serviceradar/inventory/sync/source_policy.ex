@@ -17,8 +17,9 @@ defmodule ServiceRadar.Inventory.Sync.SourcePolicy do
 
   First-party by construction: the agent is the subject of the update, not an
   observer of some other host, so its `agent_id` is allowed to anchor the device.
-  Every other source that carries an `agent_id` is describing a host it merely
-  saw, which is why `observer_agent_source?/1` demotes them.
+  Observer sources that carry an `agent_id` are describing another host they saw,
+  which is why `observer_agent_source?/1` demotes them; `agent_host_statement?/1`
+  covers enrichment-only statements about the agent's own host.
   """
   @spec agent_self_report_source() :: String.t()
   def agent_self_report_source, do: @agent_self_report_source
@@ -40,6 +41,30 @@ defmodule ServiceRadar.Inventory.Sync.SourcePolicy do
   end
 
   def agent_self_report_source?(_update), do: false
+
+  @doc """
+  True when the update describes the reporting agent's OWN host.
+
+  netprobe's process listing is the one such source: it lists the sockets open on
+  the machine the agent runs on. Its attested `agent_id` therefore names the
+  device, unlike every other netprobe source, whose `agent_id` names whoever
+  overheard the device.
+
+  It is recognised by `identity_source` alone, because the listing shares
+  `source: "passive-netprobe"` with fingerprints and DPI, and those describe
+  other hosts. An update that lost its `identity_source` is treated as one of
+  them.
+
+  Unlike `agent_self_report_source?/1` it stays in `enrichment_only_source?/1`: a
+  listing adds detail to the agent's device and never creates one.
+  """
+  @spec agent_host_statement?(map() | term()) :: boolean()
+  def agent_host_statement?(update) when is_map(update) do
+    metadata = update.metadata || %{}
+    String.downcase(to_string(metadata["identity_source"] || "")) == "netprobe_process"
+  end
+
+  def agent_host_statement?(_update), do: false
 
   def valid_ip?(value) when is_binary(value), do: String.trim(value) != ""
   def valid_ip?(_value), do: false
@@ -124,7 +149,8 @@ defmodule ServiceRadar.Inventory.Sync.SourcePolicy do
   collector and host came back with one shared uid.
 
   Listing it here fixes both halves at once, because `observer_agent_source?/1`
-  has `enrichment_only_source?/1` as a disjunct: the collector's id stops
+  covers every enrichment-only source except a statement about the agent's own
+  host (`agent_host_statement?/1`): the collector's id stops
   identifying the host, AND a fingerprint can no longer mint a device. That
   second half matters as much as the first -- a fingerprint's only subject key
   is an IP, and an IP-keyed device with nothing anchoring it is the IP-squatting
@@ -300,14 +326,15 @@ defmodule ServiceRadar.Inventory.Sync.SourcePolicy do
   over-merge failure that `mapper` and `sweep` are excluded here to avoid.
 
   mDNS is the same collector overhearing the same wire, so it is covered here
-  too.
+  too. The process listing comes from that collector as well, but describes its
+  own host, so there the `agent_id` IS the device's (`agent_host_statement?/1`).
   """
   def observer_agent_source?(update) do
     source = String.downcase(to_string(update.source || ""))
 
     mapper_like_source?(update) or
       passive_census_source?(update) or
-      enrichment_only_source?(update) or
+      (enrichment_only_source?(update) and not agent_host_statement?(update)) or
       source in ["armis", "snmp", "snmp-metrics", "snmp_metrics"]
   end
 

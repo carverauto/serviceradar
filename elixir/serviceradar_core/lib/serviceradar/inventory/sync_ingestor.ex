@@ -518,7 +518,8 @@ defmodule ServiceRadar.Inventory.SyncIngestor do
       drop_unmatched_enrichment_updates(
         normalized_updates,
         existing_mappings,
-        existing_ip_to_device
+        existing_ip_to_device,
+        actor
       )
 
     updates_with_ids =
@@ -564,11 +565,20 @@ defmodule ServiceRadar.Inventory.SyncIngestor do
   #
   # See SourcePolicy.sufficient_to_create?/1: mDNS is enrichment-only, and an
   # addressless census ARP probe is the wrong kind of evidence to mint a row.
-  defp drop_unmatched_enrichment_updates(updates, existing_mappings, existing_ip_to_device) do
+  #
+  # An agent_id row whose device is deleted or bound to another agent does not
+  # count as a match: BatchResolver refuses it and would mint or revive a device.
+  defp drop_unmatched_enrichment_updates(updates, existing_mappings, existing_ip_to_device, actor) do
+    trusted_mappings =
+      updates
+      |> Enum.reject(&SourcePolicy.sufficient_to_create?/1)
+      |> Enum.map(&{&1, SourcePolicy.effective_identifiers(&1)})
+      |> BatchResolver.trusted_identifiers(existing_mappings, actor)
+
     {kept, dropped} =
       Enum.split_with(updates, fn update ->
         SourcePolicy.sufficient_to_create?(update) or
-          Lookups.matches_existing_device?(update, existing_mappings) or
+          Lookups.matches_existing_device?(update, trusted_mappings) or
           enrichment_ip_matches_existing_device?(update, existing_ip_to_device)
       end)
 
