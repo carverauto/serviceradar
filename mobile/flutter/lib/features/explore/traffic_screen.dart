@@ -74,12 +74,15 @@ String _headlineVerb(TrafficBreakdownDimension dimension) =>
 ///
 /// Renders 4 stacked layers separated by thin crisp canvas strokes:
 /// top item (`chart[0]`), 2nd (`chart[1]`), 3rd (`chart[2]`), and others
-/// (muted slate grey), with 3 aligned time labels beneath.
+/// (muted slate grey), optional vertical Y-axis bit-rate ticks with hairline
+/// horizontal gridlines, and 3 aligned time labels beneath the plot area.
 class TrafficStackedAreaChart extends StatelessWidget {
   const TrafficStackedAreaChart({
     super.key,
     required this.shares,
     this.series = const <TrafficTimePoint>[],
+    this.seriesBucket = const Duration(minutes: 1),
+    this.peakBitsPerSecond,
     this.height = 128,
     this.leftLabel,
     this.centerLabel,
@@ -91,6 +94,12 @@ class TrafficStackedAreaChart extends StatelessWidget {
   /// Proportional shares `[top1, top2, top3, others]` (values normalized).
   final List<double> shares;
   final List<TrafficTimePoint> series;
+
+  /// Duration each [series] point covers when deriving peak bit rate.
+  final Duration seriesBucket;
+
+  /// Optional explicit peak bit/s for the Y-axis top tick.
+  final double? peakBitsPerSecond;
   final double height;
   final String? leftLabel;
   final String? centerLabel;
@@ -98,12 +107,79 @@ class TrafficStackedAreaChart extends StatelessWidget {
   final String? yAxisLabel;
   final bool muted;
 
+  double? _resolvePeakBitsPerSecond() {
+    if (muted) return null;
+    final explicit = peakBitsPerSecond;
+    if (explicit != null && explicit.isFinite && explicit > 0) {
+      return explicit;
+    }
+    if (series.isEmpty) return null;
+    final bucketSeconds = math.max(1, seriesBucket.inSeconds);
+    final peak = series.fold<double>(
+      0.0,
+      (acc, p) =>
+          math.max(acc, (p.totalBytes.toDouble() * 8.0) / bucketSeconds),
+    );
+    return peak > 0 ? peak : null;
+  }
+
+  double _measureTextWidth(
+    BuildContext context,
+    String text,
+    TextStyle style,
+    TextDirection direction,
+  ) {
+    final painter = TextPainter(
+      text: TextSpan(text: text, style: style),
+      maxLines: 1,
+      textDirection: direction,
+      textScaler: MediaQuery.textScalerOf(context),
+    )..layout();
+    final width = painter.width;
+    painter.dispose();
+    return width;
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = ShiftPalette.of(context);
-    final hasAxis = yAxisLabel != null && yAxisLabel!.isNotEmpty;
+    final resolvedPeak = _resolvePeakBitsPerSecond();
+    final showYAxisTicks = resolvedPeak != null && resolvedPeak > 0;
+    final hasLegacyAxis =
+        !showYAxisTicks && yAxisLabel != null && yAxisLabel!.isNotEmpty;
     final hasTimeLabels =
         leftLabel != null || centerLabel != null || rightLabel != null;
+
+    final tickStyle = ShiftTypography.caption
+        .toTextStyle(color: palette.colors.muted, platform: palette.platform)
+        .copyWith(height: 1.0);
+
+    final topTickLabel = showYAxisTicks ? formatBitRate(resolvedPeak) : null;
+    final midTickLabel = showYAxisTicks
+        ? formatBitRate(resolvedPeak / 2.0)
+        : null;
+
+    const yAxisGap = 8.0;
+    double yAxisWidth = 0.0;
+    if (showYAxisTicks) {
+      final direction = Directionality.of(context);
+      final topW = _measureTextWidth(
+        context,
+        topTickLabel!,
+        tickStyle,
+        direction,
+      );
+      final midW = _measureTextWidth(
+        context,
+        midTickLabel!,
+        tickStyle,
+        direction,
+      );
+      final zeroW = _measureTextWidth(context, '0', tickStyle, direction);
+      yAxisWidth = math
+          .max(48.0, math.max(topW, math.max(midW, zeroW)))
+          .ceilToDouble();
+    }
 
     final layerColors = muted
         ? <Color>[
@@ -122,10 +198,27 @@ class TrafficStackedAreaChart extends StatelessWidget {
             ),
           ];
 
+    final painter = _StackedAreaPainter(
+      shares: shares,
+      series: series,
+      seriesBucket: seriesBucket,
+      peakBitsPerSecond: resolvedPeak,
+      showGridlines: showYAxisTicks,
+      layerColors: layerColors,
+      separatorColor: palette.colors.canvas,
+      gridlineColor: palette.colors.outline.withValues(alpha: 0.22),
+      baselineColor: palette.colors.outline.withValues(alpha: 0.45),
+      muted: muted,
+    );
+
+    final timeLabelLeftPadding = showYAxisTicks
+        ? ShiftSpacing.side + yAxisWidth + yAxisGap
+        : ShiftSpacing.side;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        if (hasAxis)
+        if (hasLegacyAxis)
           Padding(
             padding: const EdgeInsets.fromLTRB(
               ShiftSpacing.side,
@@ -141,24 +234,78 @@ class TrafficStackedAreaChart extends StatelessWidget {
               ),
             ),
           ),
-        SizedBox(
-          height: height,
-          width: double.infinity,
-          child: CustomPaint(
-            painter: _StackedAreaPainter(
-              shares: shares,
-              series: series,
-              layerColors: layerColors,
-              separatorColor: palette.colors.canvas,
-              baselineColor: palette.colors.outline.withValues(alpha: 0.45),
-              muted: muted,
+        if (showYAxisTicks)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: ShiftSpacing.side),
+            child: SizedBox(
+              height: height,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  SizedBox(
+                    width: yAxisWidth,
+                    child: Stack(
+                      clipBehavior: Clip.none,
+                      children: <Widget>[
+                        Positioned(
+                          top: 0,
+                          right: 0,
+                          child: Text(
+                            topTickLabel!,
+                            key: const ValueKey<String>(
+                              'traffic_chart_y_axis_top',
+                            ),
+                            maxLines: 1,
+                            softWrap: false,
+                            style: tickStyle,
+                          ),
+                        ),
+                        Center(
+                          child: Align(
+                            alignment: Alignment.centerRight,
+                            child: Text(
+                              midTickLabel!,
+                              key: const ValueKey<String>(
+                                'traffic_chart_y_axis_mid',
+                              ),
+                              maxLines: 1,
+                              softWrap: false,
+                              style: tickStyle,
+                            ),
+                          ),
+                        ),
+                        Positioned(
+                          bottom: 0,
+                          right: 0,
+                          child: Text(
+                            '0',
+                            key: const ValueKey<String>(
+                              'traffic_chart_y_axis_bottom',
+                            ),
+                            maxLines: 1,
+                            softWrap: false,
+                            style: tickStyle,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: yAxisGap),
+                  Expanded(child: CustomPaint(painter: painter)),
+                ],
+              ),
             ),
+          )
+        else
+          SizedBox(
+            height: height,
+            width: double.infinity,
+            child: CustomPaint(painter: painter),
           ),
-        ),
         if (hasTimeLabels)
           Padding(
-            padding: const EdgeInsets.fromLTRB(
-              ShiftSpacing.side,
+            padding: EdgeInsets.fromLTRB(
+              timeLabelLeftPadding,
               6,
               ShiftSpacing.side,
               0,
@@ -199,16 +346,24 @@ class _StackedAreaPainter extends CustomPainter {
   _StackedAreaPainter({
     required this.shares,
     required this.series,
+    required this.seriesBucket,
+    required this.peakBitsPerSecond,
+    required this.showGridlines,
     required this.layerColors,
     required this.separatorColor,
+    required this.gridlineColor,
     required this.baselineColor,
     required this.muted,
   });
 
   final List<double> shares;
   final List<TrafficTimePoint> series;
+  final Duration seriesBucket;
+  final double? peakBitsPerSecond;
+  final bool showGridlines;
   final List<Color> layerColors;
   final Color separatorColor;
+  final Color gridlineColor;
   final Color baselineColor;
   final bool muted;
 
@@ -217,6 +372,20 @@ class _StackedAreaPainter extends CustomPainter {
     final width = size.width;
     final height = size.height;
     if (width <= 0 || height <= 0) return;
+
+    final plotTop = showGridlines ? 6.0 : 4.0;
+    final plotBottom = showGridlines ? height - 6.0 : height - 0.5;
+    final plotHeight = math.max(1.0, plotBottom - plotTop);
+
+    // Draw subtle horizontal hairline gridlines behind the area fill.
+    if (showGridlines) {
+      final gridPaint = Paint()
+        ..color = gridlineColor
+        ..strokeWidth = 0.75;
+      final plotMid = (plotTop + plotBottom) / 2.0;
+      canvas.drawLine(Offset(0, plotTop), Offset(width, plotTop), gridPaint);
+      canvas.drawLine(Offset(0, plotMid), Offset(width, plotMid), gridPaint);
+    }
 
     // Normalize 4 layers: [top0, top1, top2, others].
     final raw = List<double>.generate(
@@ -231,12 +400,21 @@ class _StackedAreaPainter extends CustomPainter {
     // Build total envelope samples normalized to [0..1].
     final List<double> envelope;
     if (series.length >= 2) {
-      final maxVal = series.fold<double>(
-        1.0,
-        (acc, p) => math.max(acc, p.totalBytes.toDouble()),
-      );
+      final bucketSeconds = math.max(1, seriesBucket.inSeconds);
+      final peak = peakBitsPerSecond != null && peakBitsPerSecond! > 0
+          ? peakBitsPerSecond!
+          : series.fold<double>(
+              1.0,
+              (acc, p) => math.max(
+                acc,
+                (p.totalBytes.toDouble() * 8.0) / bucketSeconds,
+              ),
+            );
       envelope = series
-          .map((p) => (p.totalBytes.toDouble() / maxVal).clamp(0.18, 0.96))
+          .map(
+            (p) => (((p.totalBytes.toDouble() * 8.0) / bucketSeconds) / peak)
+                .clamp(0.0, 1.0),
+          )
           .toList(growable: false);
     } else if (muted) {
       envelope = List<double>.generate(28, (_) => 0.35);
@@ -263,7 +441,7 @@ class _StackedAreaPainter extends CustomPainter {
     );
     for (var i = 0; i < count; i++) {
       final t = count > 1 ? i / (count - 1) : 0.0;
-      final totalH = envelope[i] * (height - 4);
+      final totalH = envelope[i] * plotHeight;
       final w0 = normalized[0] * (1.0 + 0.07 * math.sin(t * 7.2));
       final w1 = normalized[1] * (1.0 + 0.09 * math.cos(t * 5.8 + 0.6));
       final w2 = normalized[2] * (1.0 + 0.06 * math.sin(t * 9.1 + 1.4));
@@ -293,26 +471,26 @@ class _StackedAreaPainter extends CustomPainter {
       final yTop = cumFractions[layer];
       final yBottom = layer < 3 ? cumFractions[layer + 1] : null;
       final fillPath = Path();
-      fillPath.moveTo(0, height - yTop[0]);
+      fillPath.moveTo(0, plotBottom - yTop[0]);
       for (var i = 1; i < count; i++) {
-        fillPath.lineTo(i * stepX, height - yTop[i]);
+        fillPath.lineTo(i * stepX, plotBottom - yTop[i]);
       }
       if (yBottom != null) {
         for (var i = count - 1; i >= 0; i--) {
-          fillPath.lineTo(i * stepX, height - yBottom[i]);
+          fillPath.lineTo(i * stepX, plotBottom - yBottom[i]);
         }
       } else {
-        fillPath.lineTo(width, height);
-        fillPath.lineTo(0, height);
+        fillPath.lineTo(width, plotBottom);
+        fillPath.lineTo(0, plotBottom);
       }
       fillPath.close();
 
       canvas.drawPath(fillPath, Paint()..color = layerColors[layer]);
 
       if (layer > 0) {
-        final linePath = Path()..moveTo(0, height - yTop[0]);
+        final linePath = Path()..moveTo(0, plotBottom - yTop[0]);
         for (var i = 1; i < count; i++) {
-          linePath.lineTo(i * stepX, height - yTop[i]);
+          linePath.lineTo(i * stepX, plotBottom - yTop[i]);
         }
         canvas.drawPath(linePath, separatorPaint);
       }
@@ -320,8 +498,8 @@ class _StackedAreaPainter extends CustomPainter {
 
     // Crisp bottom baseline.
     canvas.drawLine(
-      Offset(0, height - 0.5),
-      Offset(width, height - 0.5),
+      Offset(0, plotBottom),
+      Offset(width, plotBottom),
       Paint()
         ..color = baselineColor
         ..strokeWidth = 1,
@@ -332,8 +510,13 @@ class _StackedAreaPainter extends CustomPainter {
   bool shouldRepaint(covariant _StackedAreaPainter oldDelegate) =>
       oldDelegate.shares != shares ||
       oldDelegate.series != series ||
+      oldDelegate.seriesBucket != seriesBucket ||
+      oldDelegate.peakBitsPerSecond != peakBitsPerSecond ||
+      oldDelegate.showGridlines != showGridlines ||
       oldDelegate.muted != muted ||
-      oldDelegate.separatorColor != separatorColor;
+      oldDelegate.separatorColor != separatorColor ||
+      oldDelegate.gridlineColor != gridlineColor ||
+      oldDelegate.baselineColor != baselineColor;
 }
 
 /// StarRocks flow breakdown screen (`in:flows`).
@@ -395,7 +578,7 @@ class _TrafficScreenState extends State<TrafficScreen> {
     }
   }
 
-  Future<void> _loadBreakdown() async {
+  Future<void> _loadBreakdown({bool forceRefresh = false}) async {
     final source = widget.dataSource;
     if (source == null || _starRocksMissing) return;
     final generation = ++_loadGeneration;
@@ -411,6 +594,7 @@ class _TrafficScreenState extends State<TrafficScreen> {
           dimension: _dimension,
           range: _range,
           now: _now,
+          forceRefresh: forceRefresh,
         );
       } else {
         result = await source.loadBreakdown(
@@ -503,7 +687,7 @@ class _TrafficScreenState extends State<TrafficScreen> {
               title: const Text('Refresh traffic'),
               onTap: () {
                 Navigator.of(sheetContext).pop();
-                _loadBreakdown();
+                _loadBreakdown(forceRefresh: true);
               },
             ),
             ListTile(
@@ -674,7 +858,7 @@ class _TrafficScreenState extends State<TrafficScreen> {
                 children: <Widget>[
                   FilledButton(
                     key: const ValueKey<String>('traffic_try_again_button'),
-                    onPressed: _loadBreakdown,
+                    onPressed: () => _loadBreakdown(forceRefresh: true),
                     child: const Text('Try again'),
                   ),
                   if (_range.shorter != null)
@@ -693,7 +877,10 @@ class _TrafficScreenState extends State<TrafficScreen> {
       );
     }
     if (_error != null) {
-      return ShiftErrorView(message: _error!, onRetry: _loadBreakdown);
+      return ShiftErrorView(
+        message: _error!,
+        onRetry: () => _loadBreakdown(forceRefresh: true),
+      );
     }
 
     final breakdown = _breakdown;
@@ -736,17 +923,20 @@ class _TrafficScreenState extends State<TrafficScreen> {
     );
     final avgBps = (total.toDouble() * 8.0) / windowSeconds;
     final avgParts = formatBitRateParts(avgBps);
-    final peakBps = ext != null && ext.series.isNotEmpty
+    final seriesBucket = ext?.seriesBucket ?? Duration(seconds: windowSeconds);
+    final hasPositiveSeries =
+        ext != null && ext.series.any((p) => p.totalBytes > BigInt.zero);
+    final peakBps = hasPositiveSeries
         ? ext.series.fold<double>(
-            avgBps,
+            0.0,
             (acc, p) => math.max(
               acc,
               (p.totalBytes.toDouble() * 8.0) /
-                  math.max(1, ext.seriesBucket.inSeconds),
+                  math.max(1, seriesBucket.inSeconds),
             ),
           )
-        : avgBps * 1.25;
-    final yAxisLabel = formatBitRate(peakBps);
+        : (total > BigInt.zero ? avgBps : 0.0);
+    final yAxisLabel = peakBps > 0 ? formatBitRate(peakBps) : null;
 
     final topItem = bars.first;
     final topSharePct = total > BigInt.zero
@@ -784,7 +974,7 @@ class _TrafficScreenState extends State<TrafficScreen> {
     }
 
     return RefreshIndicator(
-      onRefresh: _loadBreakdown,
+      onRefresh: () => _loadBreakdown(forceRefresh: true),
       child: ListView(
         key: const ValueKey<String>('traffic_breakdown_list'),
         padding: const EdgeInsets.only(bottom: 96),
@@ -961,6 +1151,10 @@ class _TrafficScreenState extends State<TrafficScreen> {
           TrafficStackedAreaChart(
             shares: shares,
             series: ext?.series ?? const <TrafficTimePoint>[],
+            seriesBucket: seriesBucket,
+            peakBitsPerSecond: hasPositiveSeries
+                ? null
+                : (total > BigInt.zero ? avgBps : null),
             height: 128,
             yAxisLabel: yAxisLabel,
             leftLabel: formatClockLabel(breakdown.windowStart),

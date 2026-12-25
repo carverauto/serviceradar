@@ -1116,6 +1116,10 @@ class _AppShellRouteState extends ConsumerState<_AppShellRoute> {
 bool _isBadRequest(Object err) =>
     err is MobileHttpException && err.statusCode == 400;
 
+bool _isUnsupportedEntityError(Object err) =>
+    err is MobileHttpException &&
+    (err.statusCode == 400 || err.statusCode == 403);
+
 Future<Map<String, String>> _resolveDeviceHostnames(
   _ScaleSrqlRunner run,
   Iterable<String?> rawUids,
@@ -1226,11 +1230,57 @@ void _pushEventDetail(
 }
 
 Future<List<ScaleAnomalyItem>> _loadAnomalies(_ScaleSrqlRunner run) async {
-  final rows = await run(
-    SrqlQueryBuilder.largeInstallAnomaliesOpen(),
-    fallback: 'in:anomaly_episodes status:open limit:100',
-  );
-  final episodes = rows.map(AnomalyEpisode.fromJson).toList();
+  Future<(List<Map<String, Object?>>?, Object?, StackTrace?)> tryRun(
+    String query, {
+    String? fallback,
+  }) async {
+    try {
+      return (await run(query, fallback: fallback), null, null);
+    } catch (err, st) {
+      return (null, err, st);
+    }
+  }
+
+  final results = await Future.wait([
+    tryRun(
+      SrqlQueryBuilder.largeInstallAnomaliesOpen(),
+      fallback: 'in:anomaly_episodes status:open limit:100',
+    ),
+    tryRun(
+      'in:anomaly_episodes time:last_7d sort:last_seen_at:desc limit:100',
+      fallback: 'in:anomaly_episodes limit:100',
+    ),
+  ]);
+
+  final (openRows, openErr, openSt) = results[0];
+  final (recentRows, recentErr, recentSt) = results[1];
+
+  if (openErr != null && !_isBadRequest(openErr)) {
+    Error.throwWithStackTrace(openErr, openSt!);
+  }
+  if (recentErr != null && !_isBadRequest(recentErr)) {
+    Error.throwWithStackTrace(recentErr, recentSt!);
+  }
+  if (openRows == null && recentRows == null) {
+    Error.throwWithStackTrace(openErr!, openSt!);
+  }
+
+  final seenUids = <String>{};
+  final episodes = <AnomalyEpisode>[];
+  void addRows(List<Map<String, Object?>>? rows) {
+    if (rows == null) return;
+    for (final row in rows) {
+      final ep = AnomalyEpisode.fromJson(row);
+      final uid = ep.episodeUid.trim();
+      if (uid.isNotEmpty && !seenUids.add(uid)) continue;
+      episodes.add(ep);
+    }
+  }
+
+  // Keep open episodes first, then append unique recent episodes.
+  addRows(openRows);
+  addRows(recentRows);
+
   final names = await _resolveDeviceHostnames(
     run,
     episodes.map((e) => e.deviceUid),
@@ -1261,16 +1311,19 @@ Future<List<ScaleBgpPeer>> _loadBgpPeers(_ScaleSrqlRunner run) async {
   try {
     sessions = await run(SrqlQueryBuilder.largeInstallBgpPeers());
   } catch (err) {
-    if (!_isBadRequest(err)) rethrow;
+    if (!_isUnsupportedEntityError(err)) rethrow;
     return ScaleBgpPeer.fromEventRows(
-      await run(SrqlQueryBuilder.largeInstallBgpEventsFallback()),
+      await run(
+        SrqlQueryBuilder.largeInstallBgpEventsFallback(),
+        fallback: 'in:bmp_events time:last_7d sort:time:desc limit:500',
+      ),
     );
   }
   var flaps = const <Map<String, Object?>>[];
   try {
     flaps = await run(SrqlQueryBuilder.largeInstallBgpFlaps());
   } catch (err) {
-    if (!_isBadRequest(err)) rethrow;
+    if (!_isUnsupportedEntityError(err)) rethrow;
   }
   return ScaleBgpPeer.fromSessionRows(sessions, flaps);
 }

@@ -69,6 +69,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   Uri? _activePlaylistUri;
   bool _isRecordingMode = false;
   bool _ptzPanelOpen = false;
+  bool _ptzProbed = false;
   bool _renewingTicket = false;
   bool _pausedByLifecycle = false;
   bool _isFullscreenOpen = false;
@@ -95,6 +96,21 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     };
   }
 
+  bool get _effectiveSupportsPtz {
+    if (widget.camera.ptzCapabilities != null) {
+      return widget.camera.supportsPtz;
+    }
+    return _ptzController.isSupported;
+  }
+
+  void _maybeProbePtzCapabilities() {
+    if (_ptzProbed || widget.camera.ptzCapabilities != null) return;
+    if (_isRecordingMode || _isLiveDisabledByBootstrap) return;
+    if (_liveController.state.phase == CameraLivePhase.liveOff) return;
+    _ptzProbed = true;
+    unawaited(_ptzController.prepare(silent: true));
+  }
+
   @override
   void initState() {
     super.initState();
@@ -117,7 +133,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       api: widget.api,
       cameraSourceId: widget.camera.id,
       initialCapabilities: widget.camera.ptzCapabilities,
-    );
+    )..addListener(_onControllersChanged);
     _fullscreenListenable = Listenable.merge([
       _liveController,
       _recordingsController,
@@ -133,6 +149,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       ),
     );
     if (!_isLiveDisabledByBootstrap) {
+      _maybeProbePtzCapabilities();
       unawaited(_startLive());
     }
   }
@@ -161,7 +178,9 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     _recordingsController
       ..removeListener(_onControllersChanged)
       ..dispose();
-    _ptzController.dispose();
+    _ptzController
+      ..removeListener(_onControllersChanged)
+      ..dispose();
     _uiNotifier.dispose();
     super.dispose();
   }
@@ -179,6 +198,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     } else if (state == AppLifecycleState.resumed && _pausedByLifecycle) {
       _pausedByLifecycle = false;
       if (!_isRecordingMode && !_isLiveDisabledByBootstrap) {
+        _maybeProbePtzCapabilities();
         unawaited(_startLive());
       }
     }
@@ -323,6 +343,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     _activePlaylistUri = null;
     _notifyDetailChanged();
     if (!_isLiveDisabledByBootstrap) {
+      _maybeProbePtzCapabilities();
       await _startLive();
     }
   }
@@ -556,7 +577,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
                 _buildStatusRow(palette, liveState),
                 if (!_isRecordingMode &&
                     !liveDisabled &&
-                    widget.camera.supportsPtz &&
+                    _effectiveSupportsPtz &&
                     _ptzPanelOpen)
                   CameraPtzPanel(controller: _ptzController),
                 if (!recState.permissionDenied)
@@ -828,7 +849,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
               ),
             ),
           ],
-          if (!liveDisabled && widget.camera.supportsPtz) ...<Widget>[
+          if (!liveDisabled && _effectiveSupportsPtz) ...<Widget>[
             const SizedBox(width: ShiftSpacing.xsmall),
             Tooltip(
               message: _ptzPanelOpen ? 'Hide PTZ controls' : 'PTZ controls',

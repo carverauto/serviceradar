@@ -1628,6 +1628,84 @@ void main() {
       },
     );
 
+    test('CameraPtzController silent probe handles 404, ptz_unsupported, false, and true status', () async {
+      // 404 during silent probe: marks routeMissing with no error notice.
+      final missingHttp = _FakeHttpClient(
+        (_) async => _jsonResponse(404, {'error': 'not_found'}),
+      );
+      final missingPtz = CameraPtzController(
+        api: _makeApi(missingHttp),
+        cameraSourceId: _camId,
+      );
+      await missingPtz.prepare(silent: true);
+      expect(missingPtz.routeMissing, isTrue);
+      expect(missingPtz.isSupported, isFalse);
+      expect(missingPtz.notice, isNull);
+      missingPtz.dispose();
+
+      // ptz_unsupported during silent probe: marks unsupported with no notice.
+      final unsupportedHttp = _FakeHttpClient(
+        (_) async => _jsonResponse(400, {'error': 'ptz_unsupported'}),
+      );
+      final unsupportedPtz = CameraPtzController(
+        api: _makeApi(unsupportedHttp),
+        cameraSourceId: _camId,
+      );
+      await unsupportedPtz.prepare(silent: true);
+      expect(unsupportedPtz.unsupported, isTrue);
+      expect(unsupportedPtz.isSupported, isFalse);
+      expect(unsupportedPtz.notice, isNull);
+      unsupportedPtz.dispose();
+
+      // 200 OK with supported: false and empty capabilities/presets.
+      final falseHttp = _FakeHttpClient(
+        (_) async => _jsonResponse(200, {
+          'data': {
+            'supported': false,
+            'capabilities': {
+              'pan_tilt': false,
+              'zoom': false,
+              'presets': false,
+            },
+            'presets': <Object>[],
+          },
+        }),
+      );
+      final falsePtz = CameraPtzController(
+        api: _makeApi(falseHttp),
+        cameraSourceId: _camId,
+      );
+      await falsePtz.prepare(silent: true);
+      expect(falsePtz.status?.supported, isFalse);
+      expect(falsePtz.unsupported, isTrue);
+      expect(falsePtz.isSupported, isFalse);
+      expect(falsePtz.hasControlSurface, isFalse);
+      expect(falsePtz.notice, isNull);
+      falsePtz.dispose();
+
+      // 200 OK with supported: true exposes isSupported cleanly.
+      final trueHttp = _FakeHttpClient(
+        (_) async => _jsonResponse(200, {
+          'data': {
+            'supported': true,
+            'capabilities': {'pan_tilt': true, 'zoom': true, 'presets': false},
+            'presets': <Object>[],
+          },
+        }),
+      );
+      final truePtz = CameraPtzController(
+        api: _makeApi(trueHttp),
+        cameraSourceId: _camId,
+      );
+      await truePtz.prepare(silent: true);
+      expect(truePtz.status?.supported, isTrue);
+      expect(truePtz.unsupported, isFalse);
+      expect(truePtz.isSupported, isTrue);
+      expect(truePtz.hasControlSurface, isTrue);
+      expect(truePtz.notice, isNull);
+      truePtz.dispose();
+    });
+
     test('alignH264AnswerFmtp aligns iOS H.264 fmtp to offer for ExWebRTC strict matching', () {
       const offer =
           'v=0\r\n'

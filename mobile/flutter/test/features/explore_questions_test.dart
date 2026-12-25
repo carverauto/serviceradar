@@ -1,0 +1,469 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:serviceradar_mobile/core/models/srql_result.dart';
+import 'package:serviceradar_mobile/core/queries/question_model.dart';
+import 'package:serviceradar_mobile/features/explore/explore.dart';
+import 'package:serviceradar_mobile/theme/shift_theme.dart';
+
+final DateTime _fixedNow = DateTime.utc(2026, 6, 15, 14, 37, 42);
+
+Widget _wrap(Widget child) {
+  return MaterialApp(
+    theme: buildShiftTheme(Brightness.light, TargetPlatform.iOS),
+    home: child,
+  );
+}
+
+void main() {
+  group('SentenceQuestion.parseAny', () {
+    test('keeps SentenceQuestion.parse strict while parseAny supports catalog entities', () {
+      expect(SentenceQuestion.parse('in:flows'), isNull);
+      expect(SentenceQuestion.parse('in:camera_sources'), isNull);
+
+      final parsed = SentenceQuestion.parseAny(
+        'in:flows protocol_name:TCP dst_endpoint_port:443 time:last_1h sort:time:desc limit:50',
+      );
+      expect(parsed, isNotNull);
+      expect(parsed!.isCustomEntity, isTrue);
+      expect(parsed.sourceEntity, 'flows');
+      expect(parsed.time, 'time:last_1h');
+      expect(parsed.sort, 'sort:time:desc');
+      expect(parsed.extra, [
+        'protocol_name:TCP',
+        'dst_endpoint_port:443',
+        'limit:50',
+      ]);
+      expect(
+        parsed.toSrql(),
+        'in:flows protocol_name:TCP dst_endpoint_port:443 limit:50 time:last_1h sort:time:desc',
+      );
+      expect(SentenceQuestion.parseAny('in:logs in:flows'), isNull);
+      expect(SentenceQuestion.parseAny('no source here'), isNull);
+    });
+  });
+
+  group('Rich Logs View & LogDetailScreen', () {
+    testWidgets(
+      'renders severity pill, service, host, body, chips, and timestamp',
+      (tester) async {
+        final rows = <Map<String, Object?>>[
+          <String, Object?>{
+            'severity_text': 'ERROR',
+            'severity_number': 17,
+            'service_name': 'checkout-api',
+            'hostname': 'app-01.example.invalid',
+            'scope_name': 'http.server',
+            'timestamp': _fixedNow
+                .subtract(const Duration(minutes: 2))
+                .toIso8601String(),
+            'body':
+                'Upstream payment gateway returned HTTP 503 after 3 retries',
+            'trace_id': '0123456789abcdef0123456789abcdef',
+            'span_id': '0123456789abcdef',
+            'attributes': <String, Object?>{
+              'http.status': 503,
+              'route': '/v1/charge',
+            },
+            'resource_attributes': <String, Object?>{
+              'deployment.environment': 'synthetic',
+            },
+          },
+          <String, Object?>{
+            'severity_text': 'WARN',
+            'service_name': 'worker-02',
+            'observed_timestamp': _fixedNow
+                .subtract(const Duration(minutes: 10))
+                .toIso8601String(),
+            'body': '',
+            'attributes': <String, Object?>{'queue': 'email', 'depth': 412},
+          },
+        ];
+
+        await tester.pumpWidget(
+          _wrap(
+            QuestionResultsScreen(
+              initialQuestion: SentenceQuestion(
+                kind: QuestionKind.logs,
+                time: 'time:last_1h',
+              ),
+              initialResults: QuestionResultsData(
+                totalCount: rows.length,
+                rows: rows,
+              ),
+              now: _fixedNow,
+            ),
+          ),
+        );
+
+        expect(find.text('ERROR'), findsOneWidget);
+        expect(find.text('WARN'), findsOneWidget);
+        expect(
+          find.text('checkout-api · app-01.example.invalid'),
+          findsOneWidget,
+        );
+        expect(
+          find.text(
+            'Upstream payment gateway returned HTTP 503 after 3 retries',
+          ),
+          findsOneWidget,
+        );
+        expect(find.textContaining('2m ago'), findsOneWidget);
+        expect(find.text('http.status=503'), findsOneWidget);
+        expect(find.text('route=/v1/charge'), findsOneWidget);
+        // Empty body falls back to synthesized attribute preview, never blank.
+        expect(find.textContaining('queue=email depth=412'), findsOneWidget);
+
+        // Tap first log row to push LogDetailScreen.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('log_result_row_0')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey<String>('log_detail_screen')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('log_detail_body')),
+          findsOneWidget,
+        );
+        expect(find.text('checkout-api'), findsOneWidget);
+        expect(find.text('http.server'), findsOneWidget);
+        expect(find.text('0123456789abcdef0123456789abcdef'), findsOneWidget);
+
+        // Attributes & resource ExpansionTile starts collapsed.
+        expect(
+          find.text('"deployment.environment": "synthetic"'),
+          findsNothing,
+        );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('log_detail_attributes_tile')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('"deployment.environment": "synthetic"'),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets('generic non-log rows render metadata and open detail screen', (
+      tester,
+    ) async {
+      final rows = <Map<String, Object?>>[
+        <String, Object?>{
+          'hostname': 'edge-rtr-01.example.invalid',
+          'status': 'unavailable',
+          'ip': '192.0.2.10',
+          'last_seen': _fixedNow
+              .subtract(const Duration(minutes: 5))
+              .toIso8601String(),
+        },
+      ];
+
+      await tester.pumpWidget(
+        _wrap(
+          QuestionResultsScreen(
+            initialQuestion: SentenceQuestion(kind: QuestionKind.devices),
+            initialResults: QuestionResultsData(totalCount: 1, rows: rows),
+            now: _fixedNow,
+          ),
+        ),
+      );
+
+      expect(find.text('edge-rtr-01.example.invalid'), findsOneWidget);
+      expect(find.textContaining('192.0.2.10'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey<String>('result_row_0')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey<String>('result_row_detail_screen')),
+        findsOneWidget,
+      );
+      expect(find.text('192.0.2.10'), findsOneWidget);
+      await tester.tap(
+        find.byKey(const ValueKey<String>('result_detail_json_tile')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('"ip": "192.0.2.10"'), findsOneWidget);
+    });
+  });
+
+  group('Web-style QuestionBuilderSheet', () {
+    testWidgets(
+      '+ button adds, edits, and removes real SRQL filters and updates live bar',
+      (tester) async {
+        SentenceQuestion? returned;
+        final initial = SentenceQuestion(
+          kind: QuestionKind.logs,
+          time: 'time:last_1h',
+        );
+
+        await tester.pumpWidget(
+          _wrap(
+            Builder(
+              builder: (context) => Scaffold(
+                body: TextButton(
+                  onPressed: () async {
+                    returned = await QuestionBuilderSheet.show(
+                      context,
+                      initialQuestion: initial,
+                      now: _fixedNow,
+                    );
+                  },
+                  child: const Text('Open builder'),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.text('Open builder'));
+        await tester.pumpAndSettle();
+
+        // Tap + button to open the Add filter composer.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('builder_add_token_button')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey<String>('builder_filter_field_input')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('builder_filter_value_input')),
+          findsOneWidget,
+        );
+
+        // Tap known value quick chip "ERROR" for default field severity_text.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('builder_known_val_ERROR')),
+        );
+        await tester.pump();
+        final addBtn = find.byKey(
+          const ValueKey<String>('builder_add_filter_submit'),
+        );
+        await tester.ensureVisible(addBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(addBtn);
+        await tester.pumpAndSettle();
+
+        // Verify live SRQL bar and pill updated.
+        final srqlField = tester.widget<TextField>(
+          find.byKey(const ValueKey<String>('builder_srql_bar')),
+        );
+        expect(srqlField.controller?.text, contains('severity_text:ERROR'));
+        expect(
+          find.byKey(const ValueKey<String>('builder_filter_pill_0')),
+          findsOneWidget,
+        );
+
+        // Tap + again to add a second contains filter on service_name.
+        final plusBtn = find.byKey(
+          const ValueKey<String>('builder_add_token_button'),
+        );
+        await tester.ensureVisible(plusBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(plusBtn);
+        await tester.pumpAndSettle();
+        final serviceChip = find.byKey(
+          const ValueKey<String>('builder_field_chip_service_name'),
+        );
+        await tester.ensureVisible(serviceChip);
+        await tester.pumpAndSettle();
+        await tester.tap(serviceChip);
+        await tester.pump();
+        final containsChip = find.byKey(
+          const ValueKey<String>('builder_op_contains'),
+        );
+        await tester.ensureVisible(containsChip);
+        await tester.pumpAndSettle();
+        await tester.tap(containsChip);
+        await tester.pump();
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('builder_filter_value_input')),
+          'core',
+        );
+        await tester.pump();
+        final addBtn2 = find.byKey(
+          const ValueKey<String>('builder_add_filter_submit'),
+        );
+        await tester.ensureVisible(addBtn2);
+        await tester.pumpAndSettle();
+        await tester.tap(addBtn2);
+        await tester.pumpAndSettle();
+
+        expect(srqlField.controller?.text, contains('service_name:"%core%"'));
+
+        // Tap the first filter pill to edit it.
+        final firstPill = find.byKey(
+          const ValueKey<String>('builder_filter_pill_0'),
+        );
+        await tester.ensureVisible(firstPill);
+        await tester.pumpAndSettle();
+        await tester.tap(firstPill);
+        await tester.pumpAndSettle();
+        expect(find.text('Update filter'), findsOneWidget);
+        await tester.tap(
+          find.byKey(const ValueKey<String>('builder_known_val_WARN')),
+        );
+        await tester.pump();
+        final updateBtn = find.byKey(
+          const ValueKey<String>('builder_add_filter_submit'),
+        );
+        await tester.ensureVisible(updateBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(updateBtn);
+        await tester.pumpAndSettle();
+
+        expect(srqlField.controller?.text, contains('severity_text:WARN'));
+
+        // Apply via Show button.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('builder_show_button')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(returned, isNotNull);
+        expect(returned!.toSrql(), contains('severity_text:WARN'));
+        expect(returned!.toSrql(), contains('service_name:"%core%"'));
+      },
+    );
+
+    testWidgets(
+      'merges remote catalog, supports custom entities, sort, and limit',
+      (tester) async {
+        SentenceQuestion? returned;
+        const remoteCatalog = SrqlCatalog(
+          entities: <SrqlEntityCatalogEntry>[
+            SrqlEntityCatalogEntry(
+              name: 'custom_events',
+              label: 'Custom events',
+              defaultTime: 'time:last_6h',
+              defaultSortField: 'event_ts',
+              defaultSortDir: 'desc',
+              fields: <String>['tenant', 'code'],
+              knownValues: <String, List<String>>{
+                'code': <String>['E_TIMEOUT', 'E_AUTH'],
+              },
+            ),
+          ],
+        );
+
+        await tester.pumpWidget(
+          _wrap(
+            Builder(
+              builder: (context) => Scaffold(
+                body: TextButton(
+                  onPressed: () async {
+                    returned = await QuestionBuilderSheet.show(
+                      context,
+                      initialQuestion: SentenceQuestion(
+                        kind: QuestionKind.logs,
+                        time: 'time:last_1h',
+                      ),
+                      loadCatalog: () async => remoteCatalog,
+                      now: _fixedNow,
+                    );
+                  },
+                  child: const Text('Open builder'),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.text('Open builder'));
+        await tester.pumpAndSettle();
+
+        // Switch entity to Flows (built-in catalog entry outside QuestionKind).
+        await tester.tap(
+          find.byKey(const ValueKey<String>('builder_entity_pill')),
+        );
+        await tester.pumpAndSettle();
+        await tester.scrollUntilVisible(
+          find.byKey(const ValueKey<String>('builder_kind_flows')),
+          120,
+          scrollable: find.byType(Scrollable).last,
+        );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('builder_kind_flows')),
+        );
+        await tester.pumpAndSettle();
+
+        // Set Limit to 50.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('builder_limit_pill')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('builder_limit_50')),
+        );
+        await tester.pumpAndSettle();
+
+        // Set Sort to bytes_total desc.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('builder_sort_pill')),
+        );
+        await tester.pumpAndSettle();
+        final sortBytesRow = find.byKey(
+          const ValueKey<String>('builder_sort_field_bytes_total'),
+        );
+        await tester.scrollUntilVisible(
+          sortBytesRow,
+          120,
+          scrollable: find.byType(Scrollable).last,
+        );
+        await tester.ensureVisible(sortBytesRow);
+        await tester.pumpAndSettle();
+        await tester.tap(sortBytesRow);
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('builder_show_button')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(returned, isNotNull);
+        expect(returned!.isCustomEntity, isTrue);
+        expect(returned!.sourceEntity, 'flows');
+        expect(
+          returned!.toSrql(),
+          'in:flows limit:50 time:last_1h sort:bytes_total:desc',
+        );
+      },
+    );
+
+    testWidgets('live SRQL bar validates input and syncs back to draft', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        _wrap(
+          QuestionBuilderSheet(
+            initialQuestion: SentenceQuestion(
+              kind: QuestionKind.logs,
+              time: 'time:last_1h',
+            ),
+            now: _fixedNow,
+          ),
+        ),
+      );
+
+      final bar = find.byKey(const ValueKey<String>('builder_srql_bar'));
+      await tester.enterText(bar, 'bad query without source');
+      await tester.pump();
+      expect(find.text('Enter a single in:<entity> query'), findsOneWidget);
+
+      await tester.enterText(
+        bar,
+        'in:otel_traces status_code:ERROR time:last_30m',
+      );
+      await tester.pump();
+      expect(find.text('Enter a single in:<entity> query'), findsNothing);
+      expect(find.text('In: OTel traces'), findsOneWidget);
+      expect(find.text('status_code:ERROR'), findsOneWidget);
+    });
+  });
+}

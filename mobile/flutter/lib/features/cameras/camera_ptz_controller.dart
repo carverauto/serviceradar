@@ -28,9 +28,11 @@ class CameraPtzController extends ChangeNotifier {
   bool _busy = false;
   bool _moving = false;
   bool _routeMissing = false;
+  bool _unsupported = false;
   bool _isControlledByMe = false;
   bool _disposed = false;
 
+  CameraPtzStatus? _status;
   CameraPtzCapabilities? _capabilities;
   List<CameraPtzPreset> _presets = const [];
   String? _controllerName;
@@ -47,13 +49,21 @@ class CameraPtzController extends ChangeNotifier {
   bool get busy => _busy;
   bool get moving => _moving;
   bool get routeMissing => _routeMissing;
+  bool get unsupported => _unsupported;
   bool get isControlledByMe => _isControlledByMe;
+
+  CameraPtzStatus? get status => _status;
 
   CameraPtzCapabilities get capabilities =>
       _capabilities ?? initialCapabilities ?? const CameraPtzCapabilities();
 
+  bool get isSupported =>
+      !_routeMissing &&
+      !_unsupported &&
+      ((_status?.supported ?? false) || capabilities.isSupported);
+
   bool get hasControlSurface {
-    if (_routeMissing) return false;
+    if (_routeMissing || _unsupported) return false;
     return capabilities.isSupported || _presets.isNotEmpty;
   }
 
@@ -63,8 +73,12 @@ class CameraPtzController extends ChangeNotifier {
   String? get notice => _notice;
 
   /// Loads PTZ capabilities, presets, and active controller once.
-  Future<void> prepare({bool force = false}) async {
-    if (_disposed || _routeMissing) return;
+  ///
+  /// When [silent] is `true` (used for background capability probing), errors
+  /// such as HTTP 404 or `ptz_unsupported` update [routeMissing]/[unsupported]
+  /// without setting a user-facing [notice].
+  Future<void> prepare({bool force = false, bool silent = false}) async {
+    if (_disposed || _routeMissing || _unsupported) return;
     if (!force && (_prepared || _isLoading)) return;
 
     _isLoading = true;
@@ -76,23 +90,34 @@ class CameraPtzController extends ChangeNotifier {
       if (_disposed) return;
       _prepared = true;
       _routeMissing = false;
+      _status = status;
       if (status.capabilities.isSupported) {
         _capabilities = status.capabilities;
       }
       _presets = status.presets;
       _controllerName = status.controllerName;
       _isControlledByMe = status.isControlledByMe;
+      _unsupported =
+          !status.supported &&
+          !status.capabilities.isSupported &&
+          status.presets.isEmpty;
     } on CameraApiException catch (error) {
       if (_disposed) return;
       _prepared = true;
       if (error.code == 'ptz_route_missing' || error.statusCode == 404) {
         _routeMissing = true;
+      } else if (error.code == 'ptz_unsupported') {
+        _unsupported = true;
       }
-      _notice = error.userMessage;
+      if (!silent) {
+        _notice = error.userMessage;
+      }
     } on Object {
       if (_disposed) return;
       _prepared = true;
-      _notice = 'Could not load PTZ status.';
+      if (!silent) {
+        _notice = 'Could not load PTZ status.';
+      }
     } finally {
       _isLoading = false;
       _notify();
@@ -101,7 +126,7 @@ class CameraPtzController extends ChangeNotifier {
 
   /// Starts a continuous PTZ move and sends `ptzHold` every [holdInterval].
   Future<void> startMove({int pan = 0, int tilt = 0, int zoom = 0}) async {
-    if (_disposed || _routeMissing) return;
+    if (_disposed || _routeMissing || _unsupported) return;
     if (pan == 0 && tilt == 0 && zoom == 0) {
       await stopMove();
       return;

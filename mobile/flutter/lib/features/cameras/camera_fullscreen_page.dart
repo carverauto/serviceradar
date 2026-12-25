@@ -60,10 +60,17 @@ class _CameraFullscreenPageState extends State<CameraFullscreenPage> {
   bool _showHud = true;
   late bool _showPtz;
 
+  bool get _supportsPtz {
+    if (widget.camera.ptzCapabilities != null) {
+      return widget.camera.supportsPtz;
+    }
+    return widget.ptzController.isSupported;
+  }
+
   @override
   void initState() {
     super.initState();
-    _showPtz = widget.camera.supportsPtz && widget.initialPtzVisible;
+    _showPtz = _supportsPtz && widget.initialPtzVisible;
     unawaited(
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky),
     );
@@ -113,6 +120,7 @@ class _CameraFullscreenPageState extends State<CameraFullscreenPage> {
           final badge = widget.statusBadgeLabel();
           final liveActive = widget.isLiveActive();
           final hasProfiles = widget.camera.streamProfiles.isNotEmpty;
+          final supportsPtz = _supportsPtz;
 
           return Stack(
             fit: StackFit.expand,
@@ -224,8 +232,7 @@ class _CameraFullscreenPageState extends State<CameraFullscreenPage> {
                                 ),
                               ),
                             ],
-                            if (!recordingMode &&
-                                widget.camera.supportsPtz) ...<Widget>[
+                            if (!recordingMode && supportsPtz) ...<Widget>[
                               const SizedBox(width: 8),
                               _HudCircleButton(
                                 key: const ValueKey<String>(
@@ -245,10 +252,7 @@ class _CameraFullscreenPageState extends State<CameraFullscreenPage> {
                     ),
                   ),
                 ),
-              if (_showHud &&
-                  !recordingMode &&
-                  widget.camera.supportsPtz &&
-                  _showPtz)
+              if (_showHud && !recordingMode && supportsPtz && _showPtz)
                 Positioned(
                   right: 16,
                   bottom: 16,

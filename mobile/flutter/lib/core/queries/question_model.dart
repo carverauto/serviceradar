@@ -83,6 +83,7 @@ class SentenceQuestion {
     this.view = const QuestionView.list(),
     List<String> extra = const [],
     this.sort,
+    this.customSource,
   }) : conditions = Map.unmodifiable(conditions),
        extra = List.unmodifiable(extra);
 
@@ -95,6 +96,19 @@ class SentenceQuestion {
   final List<String> extra;
   final String? sort;
 
+  /// Optional `in:<entity>` source for entities outside [QuestionKind]
+  /// (for example `in:flows`, `in:otel_traces`, or `in:camera_sources`).
+  final String? customSource;
+
+  /// True when targeting an entity outside the 6 built-in [QuestionKind]s.
+  bool get isCustomEntity => customSource != null && customSource!.isNotEmpty;
+
+  /// Bare entity name without the `in:` prefix (e.g. `logs`, `flows`).
+  String get sourceEntity {
+    final source = isCustomEntity ? customSource! : kind.sourceClause;
+    return source.startsWith('in:') ? source.substring(3) : source;
+  }
+
   SentenceQuestion copyWith({
     QuestionKind? kind,
     Map<String, QuestionCondition>? conditions,
@@ -104,6 +118,8 @@ class SentenceQuestion {
     List<String>? extra,
     String? sort,
     bool clearSort = false,
+    String? customSource,
+    bool clearCustomSource = false,
   }) {
     return SentenceQuestion(
       kind: kind ?? this.kind,
@@ -112,11 +128,25 @@ class SentenceQuestion {
       view: view ?? this.view,
       extra: extra ?? this.extra,
       sort: clearSort ? null : (sort ?? this.sort),
+      customSource: clearCustomSource
+          ? null
+          : (customSource ?? this.customSource),
     );
   }
 
   /// Renders this question back into deterministic SRQL.
   String toSrql() {
+    if (isCustomEntity) {
+      final parts = <String>[customSource!];
+      parts.addAll(extra);
+      if (time != null && time!.isNotEmpty) {
+        parts.add(time!);
+      }
+      if (sort != null && sort!.isNotEmpty) {
+        parts.add(sort!);
+      }
+      return parts.join(' ');
+    }
     final parts = <String>[kind.sourceClause];
     if (kind == QuestionKind.ports) {
       parts.add('latest:true');
@@ -142,12 +172,14 @@ class SentenceQuestion {
 
   /// Renders the human-readable sentence without exposing SRQL syntax.
   String describe({Map<String, String> names = const {}, DateTime? now}) {
-    final buffer = StringBuffer(_subjectPhrase(names));
+    final buffer = StringBuffer(
+      isCustomEntity ? _customSubjectPhrase() : _subjectPhrase(names),
+    );
     final timeLabel = _describeTime(time, now);
     if (timeLabel != null) {
       buffer.write(', $timeLabel');
     }
-    if (view.mode == QuestionViewMode.group) {
+    if (!isCustomEntity && view.mode == QuestionViewMode.group) {
       buffer.write(', by ${view.value}');
     }
     if (extra.isNotEmpty) {
@@ -155,6 +187,12 @@ class SentenceQuestion {
       buffer.write(', $n more condition${n == 1 ? '' : 's'}');
     }
     return buffer.toString();
+  }
+
+  String _customSubjectPhrase() {
+    final entity = sourceEntity.replaceAll('_', ' ').trim();
+    if (entity.isEmpty) return 'Items';
+    return '${entity[0].toUpperCase()}${entity.substring(1)}';
   }
 
   /// Suggests one-tap relaxations when a question yields zero results.
@@ -329,6 +367,50 @@ class SentenceQuestion {
       view: view,
       extra: extra,
       sort: sawStats ? null : sort,
+    );
+  }
+
+  /// Parses either a built-in [QuestionKind] query (via [parse]) or an
+  /// arbitrary single-source catalog entity query (e.g. `in:flows ...`),
+  /// preserving filter, `stats:`, and `limit:` tokens in [extra].
+  static SentenceQuestion? parseAny(String srql) {
+    final direct = parse(srql);
+    if (direct != null) return direct;
+
+    final tokens = _tokenize(srql.trim());
+    if (tokens.isEmpty) return null;
+
+    String? source;
+    String? time;
+    String? sort;
+    final extra = <String>[];
+    final validSource = RegExp(r'^in:[a-z][a-z0-9_]*$');
+
+    for (final token in tokens) {
+      if (token.startsWith('in:')) {
+        if (source != null || !validSource.hasMatch(token)) return null;
+        source = token;
+        continue;
+      }
+      if (token.startsWith('time:')) {
+        time = token;
+        continue;
+      }
+      if (token.startsWith('sort:')) {
+        sort = token;
+        continue;
+      }
+      extra.add(token);
+    }
+
+    if (source == null) return null;
+    final knownKind = QuestionKind.fromSource(source);
+    return SentenceQuestion(
+      kind: knownKind ?? QuestionKind.events,
+      customSource: knownKind == null ? source : null,
+      time: time,
+      sort: sort,
+      extra: extra,
     );
   }
 

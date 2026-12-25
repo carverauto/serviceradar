@@ -596,6 +596,103 @@ void main() {
       expect(find.text('Now'), findsOneWidget);
       expect(find.text('Usual'), findsOneWidget);
     });
+
+    testWidgets(
+      'auto-switches to All recent when no open anomalies exist and opens detail',
+      (tester) async {
+        final center = DateTime.utc(2026, 12, 24, 9, 30);
+        final items = <ScaleAnomalyItem>[
+          ScaleAnomalyItem(
+            episode: AnomalyEpisode(
+              episodeUid: 'ep-cleared-1',
+              status: 'cleared',
+              deviceUid: 'dev-cleared',
+              metricName: 'cpu_busy_percent',
+              severityId: 4,
+              openedAt: center,
+              lastSeenAt: center,
+            ),
+            deviceName: 'node-alpha',
+            metricClass: 'compute',
+          ),
+          ScaleAnomalyItem(
+            episode: AnomalyEpisode(
+              episodeUid: 'ep-stale-2',
+              status: 'stale_closed',
+              deviceUid: 'dev-stale',
+              metricName: 'memory_used_percent',
+              severityId: 3,
+              openedAt: center,
+              lastSeenAt: center,
+            ),
+            deviceName: 'node-beta',
+            metricClass: 'compute',
+          ),
+        ];
+
+        await tester.pumpWidget(
+          _wrap(ScaleAnomaliesScreen(anomalies: items, now: _syntheticNow)),
+        );
+
+        expect(
+          find.text('0 open · 2 recent anomalies on 2 devices'),
+          findsOneWidget,
+        );
+        expect(find.text('Recent anomaly groups'), findsOneWidget);
+
+        await tester.tap(find.text('node-alpha'));
+        await tester.pumpAndSettle();
+        expect(find.text('Cleared'), findsOneWidget);
+
+        await tester.tap(find.text('node-beta'));
+        await tester.pumpAndSettle();
+        expect(find.text('Closed'), findsOneWidget);
+
+        // Tapping a non-open anomaly opens the detail screen.
+        await tester.tap(find.text('cpu_busy_percent'));
+        await tester.pumpAndSettle();
+        expect(find.byType(ScaleAnomalyDetailScreen), findsOneWidget);
+      },
+    );
+
+    testWidgets('switching status filter toggles Open and All recent views', (
+      tester,
+    ) async {
+      await _useTallSurface(tester);
+      final items = <ScaleAnomalyItem>[
+        ScaleAnomalyItem(
+          episode: AnomalyEpisode(
+            episodeUid: 'ep-open-1',
+            status: 'open',
+            deviceUid: 'dev-1',
+            metricName: 'disk_busy',
+            severityId: 5,
+            lastSeenAt: _syntheticNow,
+          ),
+          deviceName: 'srv-open',
+        ),
+        ScaleAnomalyItem(
+          episode: AnomalyEpisode(
+            episodeUid: 'ep-cleared-1',
+            status: 'cleared',
+            deviceUid: 'dev-2',
+            metricName: 'net_drops',
+            severityId: 3,
+            lastSeenAt: _syntheticNow,
+          ),
+          deviceName: 'srv-cleared',
+        ),
+      ];
+
+      await tester.pumpWidget(
+        _wrap(ScaleAnomaliesScreen(anomalies: items, now: _syntheticNow)),
+      );
+
+      expect(find.text('1 open anomaly on 1 device'), findsOneWidget);
+      await tester.tap(find.text('All recent'));
+      await tester.pump();
+      expect(find.text('2 anomalies (1 open) on 2 devices'), findsOneWidget);
+    });
   });
 
   group('ScaleEventsScreen', () {
@@ -1053,6 +1150,17 @@ void main() {
       final peers = ScaleBgpPeer.fromEventRows(const <Map<String, Object?>>[
         <String, Object?>{
           'router_ip': '198.51.100.1',
+          'peer_ip': '',
+          'event_type': 'initiation',
+          'time': '2026-12-24T07:00:00Z',
+        },
+        <String, Object?>{
+          'router_ip': '198.51.100.1',
+          'event_type': 'termination',
+          'time': '2026-12-24T07:30:00Z',
+        },
+        <String, Object?>{
+          'router_ip': '198.51.100.1',
           'peer_ip': '192.0.2.10',
           'event_type': 'peer_down',
           'time': '2026-12-24T08:00:00Z',
@@ -1065,6 +1173,7 @@ void main() {
         },
       ]);
       expect(peers, hasLength(1));
+      expect(peers.single.session.peerIp, '192.0.2.10');
       expect(peers.single.session.eventType, 'peer_up');
       expect(peers.single.flapCount, 1);
     });

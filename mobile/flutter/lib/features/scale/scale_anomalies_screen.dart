@@ -10,6 +10,15 @@ import 'scale_shared.dart';
 
 export 'scale_anomaly_detail.dart';
 
+/// Status filter for the scaled Anomalies overview.
+enum ScaleAnomalyStatusFilter {
+  open('Open'),
+  allRecent('All recent');
+
+  const ScaleAnomalyStatusFilter(this.label);
+  final String label;
+}
+
 /// Grouping axis for the scaled Anomalies overview.
 enum ScaleAnomalyGroupBy {
   severity('Severity'),
@@ -49,12 +58,36 @@ class ScaleAnomaliesScreen extends StatefulWidget {
 class _ScaleAnomaliesScreenState extends State<ScaleAnomaliesScreen> {
   final TextEditingController _searchController = TextEditingController();
   late ScaleAnomalyGroupBy _groupBy;
+  late ScaleAnomalyStatusFilter _statusFilter;
   String _query = '';
 
   @override
   void initState() {
     super.initState();
     _groupBy = widget.initialGroupBy;
+    _statusFilter = _initialStatusFilter(widget.anomalies);
+  }
+
+  static ScaleAnomalyStatusFilter _initialStatusFilter(
+    List<ScaleAnomalyItem> anomalies,
+  ) {
+    final hasOpen = anomalies.any((a) => a.episode.isOpen);
+    if (!hasOpen && anomalies.isNotEmpty) {
+      return ScaleAnomalyStatusFilter.allRecent;
+    }
+    return ScaleAnomalyStatusFilter.open;
+  }
+
+  static String _statusLabel(String rawStatus) {
+    return switch (rawStatus.trim().toLowerCase()) {
+      'open' => 'Open',
+      'cleared' => 'Cleared',
+      'stale_closed' => 'Closed',
+      'closed' => 'Closed',
+      '' => 'Unknown',
+      final other =>
+        other[0].toUpperCase() + other.substring(1).replaceAll('_', ' '),
+    };
   }
 
   @override
@@ -140,15 +173,22 @@ class _ScaleAnomaliesScreenState extends State<ScaleAnomaliesScreen> {
   Widget build(BuildContext context) {
     final palette = ShiftPalette.of(context);
     final q = _query.trim().toLowerCase();
-    final open =
+    final showingAllRecent =
+        _statusFilter == ScaleAnomalyStatusFilter.allRecent;
+    final allOpenCount = widget.anomalies.where((a) => a.episode.isOpen).length;
+    final endedCount = widget.anomalies.length - allOpenCount;
+    final visible =
         widget.anomalies.where((a) {
-          if (!a.episode.isOpen) return false;
+          if (!showingAllRecent && !a.episode.isOpen) return false;
           if (q.isEmpty) return true;
           final hay =
-              '${a.displayTitle} ${a.displayDevice} ${a.displayMetricClass} ${a.displaySeverity}'
+              '${a.displayTitle} ${a.displayDevice} ${a.displayMetricClass} ${a.displaySeverity} ${a.episode.status} ${_statusLabel(a.episode.status)}'
                   .toLowerCase();
           return hay.contains(q);
         }).toList()..sort((a, b) {
+          if (showingAllRecent && a.episode.isOpen != b.episode.isOpen) {
+            return a.episode.isOpen ? -1 : 1;
+          }
           final rankCmp = b.severityRank.compareTo(a.severityRank);
           if (rankCmp != 0) return rankCmp;
           final timeA =
@@ -157,12 +197,11 @@ class _ScaleAnomaliesScreenState extends State<ScaleAnomaliesScreen> {
               b.episode.lastSeenAt ?? DateTime.fromMillisecondsSinceEpoch(0);
           return timeB.compareTo(timeA);
         });
-    final endedCount = widget.anomalies.where((a) => !a.episode.isOpen).length;
-    final distinctDevices = _distinctDeviceCount(open);
-    final missingBaselineCount = open
+    final distinctDevices = _distinctDeviceCount(visible);
+    final missingBaselineCount = visible
         .where((a) => a.usualValue == null || a.currentValue == null)
         .length;
-    final missingDeviceCount = open
+    final missingDeviceCount = visible
         .where(
           (a) =>
               a.episode.deviceUid == null ||
@@ -171,7 +210,7 @@ class _ScaleAnomaliesScreenState extends State<ScaleAnomaliesScreen> {
         .length;
 
     final grouped = <String, List<ScaleAnomalyItem>>{};
-    for (final item in open) {
+    for (final item in visible) {
       grouped.putIfAbsent(_groupKey(item, _groupBy), () => []).add(item);
     }
     final sortedKeys = grouped.keys.toList()
@@ -185,14 +224,27 @@ class _ScaleAnomaliesScreenState extends State<ScaleAnomaliesScreen> {
 
     final unknowns = <String>[
       if (missingDeviceCount > 0)
-        '${formatScaleCount(missingDeviceCount)} open anomalies lack a device ID',
+        '${formatScaleCount(missingDeviceCount)} ${showingAllRecent ? 'anomalies' : 'open anomalies'} lack a device ID',
       if (missingBaselineCount > 0)
         '${formatScaleCount(missingBaselineCount)} lack usual-value evidence',
     ];
 
-    final hasComparisons = open.any(
+    final hasComparisons = visible.any(
       (a) => a.currentValue != null && a.usualValue != null,
     );
+
+    final String headline;
+    if (!showingAllRecent) {
+      headline =
+          '${formatScaleCount(visible.length)} open ${visible.length == 1 ? 'anomaly' : 'anomalies'} on ${formatScaleCount(distinctDevices)} ${distinctDevices == 1 ? 'device' : 'devices'}';
+    } else if (allOpenCount == 0) {
+      headline =
+          '0 open · ${formatScaleCount(visible.length)} recent ${visible.length == 1 ? 'anomaly' : 'anomalies'} on ${formatScaleCount(distinctDevices)} ${distinctDevices == 1 ? 'device' : 'devices'}';
+    } else {
+      final visibleOpenCount = visible.where((a) => a.episode.isOpen).length;
+      headline =
+          '${formatScaleCount(visible.length)} ${visible.length == 1 ? 'anomaly' : 'anomalies'} (${formatScaleCount(visibleOpenCount)} open) on ${formatScaleCount(distinctDevices)} ${distinctDevices == 1 ? 'device' : 'devices'}';
+    }
 
     return Scaffold(
       backgroundColor: palette.colors.canvas,
@@ -206,20 +258,45 @@ class _ScaleAnomaliesScreenState extends State<ScaleAnomaliesScreen> {
           if (widget.offline || widget.staleSince != null)
             ShiftStaleBanner(since: widget.staleSince, offline: widget.offline),
           Expanded(
-            child: open.isEmpty
+            child: visible.isEmpty
                 ? (q.isNotEmpty
                       ? ScaleNoMatchesView(query: _query)
-                      : const ShiftEmptyView(
-                          title: 'No open anomalies',
-                          message: 'Open anomaly episodes appear grouped here.',
-                        ))
+                      : (!showingAllRecent && widget.anomalies.isNotEmpty
+                            ? Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: <Widget>[
+                                  ScaleFilterBar<ScaleAnomalyStatusFilter>(
+                                    options: ScaleAnomalyStatusFilter.values,
+                                    selected: _statusFilter,
+                                    labelOf: (filter) => filter.label,
+                                    onSelected: (filter) =>
+                                        setState(() => _statusFilter = filter),
+                                  ),
+                                  const Expanded(
+                                    child: ShiftEmptyView(
+                                      title: 'No open anomalies',
+                                      message: 'Switch to All recent to see ended episodes.',
+                                    ),
+                                  ),
+                                ],
+                              )
+                            : const ShiftEmptyView(
+                                title: 'No open anomalies',
+                                message: 'Open anomaly episodes appear grouped here.',
+                              )))
                 : ListView(
                     padding: const EdgeInsets.only(bottom: ShiftSpacing.large),
                     children: <Widget>[
                       ScaleHeadline(
-                        headline:
-                            '${formatScaleCount(open.length)} open ${open.length == 1 ? 'anomaly' : 'anomalies'} on ${formatScaleCount(distinctDevices)} ${distinctDevices == 1 ? 'device' : 'devices'}',
+                        headline: headline,
                         unknownsNotes: unknowns,
+                      ),
+                      ScaleFilterBar<ScaleAnomalyStatusFilter>(
+                        options: ScaleAnomalyStatusFilter.values,
+                        selected: _statusFilter,
+                        labelOf: (filter) => filter.label,
+                        onSelected: (filter) =>
+                            setState(() => _statusFilter = filter),
                       ),
                       ScaleFilterBar<ScaleAnomalyGroupBy>(
                         options: ScaleAnomalyGroupBy.values,
@@ -228,7 +305,9 @@ class _ScaleAnomaliesScreenState extends State<ScaleAnomaliesScreen> {
                         onSelected: (axis) => setState(() => _groupBy = axis),
                       ),
                       ScaleSectionHeaderRow(
-                        title: 'Open anomaly groups',
+                        title: showingAllRecent
+                            ? 'Recent anomaly groups'
+                            : 'Open anomaly groups',
                         trailing: hasComparisons
                             ? const ScaleComparisonLegend(
                                 nowLabel: 'now',
@@ -253,7 +332,7 @@ class _ScaleAnomaliesScreenState extends State<ScaleAnomaliesScreen> {
                           ],
                         ],
                       ),
-                      if (endedCount > 0) ...<Widget>[
+                      if (!showingAllRecent && endedCount > 0) ...<Widget>[
                         const ShiftSectionHeader(title: 'History'),
                         ScaleSectionSurface(
                           children: <Widget>[
@@ -279,6 +358,7 @@ class _ScaleAnomaliesScreenState extends State<ScaleAnomaliesScreen> {
     int maxCount,
   ) {
     final groupDevices = _distinctDeviceCount(items);
+    final hasOpen = items.any((a) => a.episode.isOpen);
     final subtitle = _groupBy == ScaleAnomalyGroupBy.device
         ? '${items.first.displaySeverity} · ${items.length} ${items.length == 1 ? 'episode' : 'episodes'}'
         : '${formatScaleCount(groupDevices)} ${groupDevices == 1 ? 'device' : 'devices'}';
@@ -288,14 +368,16 @@ class _ScaleAnomaliesScreenState extends State<ScaleAnomaliesScreen> {
       subtitle: subtitle,
       totalCount: items.length,
       fraction: items.length / maxCount,
-      barColor: _severityColor(palette, _worstRank(items)),
+      barColor: hasOpen
+          ? _severityColor(palette, _worstRank(items))
+          : palette.status.unknown.fill,
       members: items
           .map(
             (a) => ScaleGroupMember<ScaleAnomalyItem>(
               id: a.episode.episodeUid,
               item: a,
               searchText:
-                  '${a.displayTitle} ${a.displayDevice} ${a.displayMetricClass} ${a.displaySeverity}',
+                  '${a.displayTitle} ${a.displayDevice} ${a.displayMetricClass} ${a.displaySeverity} ${a.episode.status} ${_statusLabel(a.episode.status)}',
             ),
           )
           .toList(),
@@ -309,6 +391,7 @@ class _ScaleAnomaliesScreenState extends State<ScaleAnomaliesScreen> {
   Widget _buildAnomalyRow(ShiftPalette palette, ScaleAnomalyItem item) {
     final age = formatScaleAge(item.effectiveAnomalyAt, _now);
     final title = item.displayTitle;
+    final isOpen = item.episode.isOpen;
     final subtitleParts = <String>[
       item.displaySeverity,
       item.displayDevice,
@@ -334,7 +417,9 @@ class _ScaleAnomaliesScreenState extends State<ScaleAnomaliesScreen> {
               height: 8,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: _severityColor(palette, item.severityRank),
+                color: isOpen
+                    ? _severityColor(palette, item.severityRank)
+                    : palette.status.unknown.fill,
               ),
             ),
             const SizedBox(width: ShiftSpacing.small),
@@ -342,14 +427,41 @@ class _ScaleAnomaliesScreenState extends State<ScaleAnomaliesScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  Text(
-                    title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: ShiftTypography.body.toTextStyle(
-                      color: palette.colors.ink,
-                      platform: palette.platform,
-                    ),
+                  Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: Text(
+                          title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: ShiftTypography.body.toTextStyle(
+                            color: palette.colors.ink,
+                            platform: palette.platform,
+                          ),
+                        ),
+                      ),
+                      if (!isOpen) ...<Widget>[
+                        const SizedBox(width: ShiftSpacing.xsmall),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: palette.colors.subtle,
+                            borderRadius: BorderRadius.circular(4),
+                            border: Border.all(color: palette.colors.outline),
+                          ),
+                          child: Text(
+                            _statusLabel(item.episode.status),
+                            style: ShiftTypography.caption.toTextStyle(
+                              color: palette.colors.muted,
+                              platform: palette.platform,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                   const SizedBox(height: 2),
                   Text(
