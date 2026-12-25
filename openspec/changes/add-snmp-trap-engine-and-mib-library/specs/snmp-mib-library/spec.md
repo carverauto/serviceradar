@@ -74,7 +74,11 @@ An authorised operator SHALL be able to upload single MIB files and archives in 
 - **THEN** it is refused with the limit that was exceeded, and core stays available
 
 ### Requirement: Catalog distribution
-Core SHALL publish the effective catalog as an immutable object named by its digest, and each trap daemon SHALL verify it completely before replacing the active one between batches. Each record SHALL carry the digest of the catalog that translated it.
+The shipped catalog SHALL be part of the trap daemon, core and web images and SHALL NOT be stored in NATS by default. Core SHALL publish only the operator layer, uploaded modules and severities, as an immutable object named by its digest, within a size limit per version, and the bucket SHALL keep the current and the previous version. Each trap daemon SHALL load the shipped hot file and the operator layer, SHALL look the operator layer up first, and SHALL verify a new file completely before replacing the active one between batches. Each record SHALL carry the digests of the files that translated it.
+
+#### Scenario: Operator layer too large
+- **WHEN** an upload would make the operator layer larger than its size limit
+- **THEN** the upload page refuses it and names the limit
 
 #### Scenario: Corrupt catalog
 - **WHEN** a downloaded catalog does not match its digest or cannot be read
@@ -85,15 +89,19 @@ Core SHALL publish the effective catalog as an immutable object named by its dig
 - **THEN** it uses the catalog it last activated if that file is still valid, and otherwise the one it was shipped with
 
 #### Scenario: Roll back
-- **WHEN** an operator selects an earlier catalog
+- **WHEN** an operator selects the previous operator layer
 - **THEN** every connected daemon activates it and reports its digest
 
 ### Requirement: Catalog updates from the public repository
-Core SHALL be able to update the shipped catalog between releases from a signed index published by `carverauto/serviceradar-mibs`, and SHALL accept the same signed files as an offline upload. Operator uploads and severities SHALL be kept across updates.
+Core SHALL be able to update the shipped catalog between releases from a signed index published by `carverauto/serviceradar-mibs`, and SHALL accept the same signed files as an offline upload. Core SHALL use an update at once. Trap daemons SHALL receive an update through NATS only in profiles that reserve room for it, `small` and larger; in `tenant-2g` and `compact` they SHALL receive it with the next image, and the update page SHALL say so. Operator uploads and severities SHALL be kept across updates.
 
 #### Scenario: Update available
 - **WHEN** a newer signed index is found
-- **THEN** core downloads the changed files, merges the operator layer and activates the result
+- **THEN** core downloads the changed files and uses them at once, with the operator layer still looked up first
+
+#### Scenario: Update in a small profile
+- **WHEN** an update is activated on a `tenant-2g` or `compact` installation
+- **THEN** trap daemons keep their shipped catalog, rows are translated further when read, and the update page says that trap daemons get it with the next image
 
 #### Scenario: Invalid signature
 - **WHEN** an index is unsigned, altered or older than the active one

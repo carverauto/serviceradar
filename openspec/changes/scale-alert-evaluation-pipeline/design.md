@@ -714,6 +714,13 @@ profile's render-time need is unchanged:
 
 With several candidate streams, the total is divided evenly. G4 replaces the
 2:1 ratio with the measured one.
+
+The SNMP trap stream and the MIB operator layer bucket of
+`add-snmp-trap-engine-and-mib-library` are separate from the telemetry
+streams. Where they come out of `events` (`tenant-2g` and `medium`), they are
+reserved first and the rest is divided as above, so the last column is
+smaller there by their size. `compact` stays exempt from this pipeline's
+derived defaults, but the trap stream still has a fixed size there.
 `SERVICERADAR_ALERT_EVALUATION_MODE` and its Helm rendering are removed.
 
 ### D12: Online block moves for split and merge, with health recommendations

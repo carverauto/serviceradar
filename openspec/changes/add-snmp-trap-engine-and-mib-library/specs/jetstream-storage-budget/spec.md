@@ -15,8 +15,12 @@ EventWriter SHALL be the only component that creates or reconciles the `SNMP_TRA
 - **THEN** the limit stays at 10 GiB and the difference is logged
 
 ### Requirement: Trap and catalog storage is budgeted in every profile
-The trap stream, the MIB catalog object bucket and its pointer bucket SHALL each have a finite size in every JetStream profile, and the documentation SHALL state how long the trap stream lasts at the full trap rate in each profile.
+The trap stream, the MIB operator layer object bucket and its pointer bucket SHALL each have a finite size in every JetStream profile, `compact` included. In `tenant-2g`, `compact` and `medium` these sizes SHALL be taken from the `events` reservation, and the documentation SHALL state that this shortens the `events` buffer there. The full shipped MIB catalog SHALL NOT be stored in NATS by default. A bucket for library updates between releases SHALL exist only in `small` and larger profiles, with its own budget entry. The documentation SHALL state how long the trap stream lasts at the full trap rate in each profile.
 
 #### Scenario: Profile without free space
-- **WHEN** the chart is rendered with a profile that has no unreserved JetStream storage
-- **THEN** the trap and catalog sizes are taken from the `events` reservation and the render check passes
+- **WHEN** the chart is rendered with `tenant-2g`, `compact` or `medium`
+- **THEN** the trap stream and operator layer sizes are taken from the `events` reservation and the render check passes
+
+#### Scenario: Smallest profiles
+- **WHEN** the chart is rendered with `tenant-2g` or `compact`
+- **THEN** no library update bucket is created

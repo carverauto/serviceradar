@@ -37,34 +37,26 @@ Each receive worker SHALL own its socket, receive buffers, open batches and per-
 - **THEN** linkDown is published before linkUp
 
 #### Scenario: Same logic on every backend
-- **WHEN** the same datagrams are fed to the socket backend, the io_uring backend and the scripted test source
+- **WHEN** the same datagrams are fed to the socket backend and the scripted test source
 - **THEN** the published records are identical except for the receive time
 
 #### Scenario: No allocation per trap
 - **WHEN** a worker has completed start-up and handles valid v1 and v2c traps
 - **THEN** a counting allocator observes no heap allocation per trap on the worker thread
 
-### Requirement: Explicit receive backend
-The trap engine SHALL use the batched socket backend when no backend is configured, SHALL offer io_uring as an explicit option, and SHALL report the backend in use. When a backend is named explicitly and is unavailable, the engine SHALL fail to start with the reason.
+### Requirement: Socket receive backend
+The trap engine SHALL receive through the batched socket backend behind the shared receive trait. It SHALL need no privileges beyond the default container profile.
 
 #### Scenario: Default installation
-- **WHEN** no backend is configured
-- **THEN** the engine uses the socket backend and needs no extra privileges
-
-#### Scenario: Automatic selection without io_uring permission
-- **WHEN** the backend is set to automatic and the container's seccomp profile refuses io_uring
-- **THEN** the engine starts on the socket backend and its status shows the backend and the reason
-
-#### Scenario: Forced io_uring is unavailable
-- **WHEN** io_uring is configured explicitly and the kernel refuses it
-- **THEN** the engine does not start and reports the refusal
+- **WHEN** the engine starts with a default container profile
+- **THEN** it receives traps through the socket backend
 
 #### Scenario: Empty datagram
-- **WHEN** an empty UDP datagram arrives on any backend
+- **WHEN** an empty UDP datagram arrives
 - **THEN** it is counted as malformed and reception continues
 
 ### Requirement: Lossless trap decoding
-The trap engine SHALL preserve the PDU type, SNMP version, trap identity, source address, receive time and every varbind with its type and exact bytes. SNMPv1 traps SHALL receive a trap OID by the RFC 3584 mapping and SHALL keep their original header fields.
+The trap engine SHALL preserve the PDU type, SNMP version, trap identity, source address, receive time and every decoded varbind with its type and exact bytes, except the bytes of `snmpTrapCommunity`. SNMPv1 traps SHALL receive a trap OID by the RFC 3584 mapping and SHALL keep their original header fields.
 
 #### Scenario: Generic SNMPv1 trap
 - **WHEN** an SNMPv1 trap with generic code 2 arrives
@@ -76,7 +68,8 @@ The trap engine SHALL preserve the PDU type, SNMP version, trap identity, source
 
 #### Scenario: Malformed varbind
 - **WHEN** the third of five varbinds cannot be decoded
-- **THEN** the record is stored with the readable varbinds and the undecoded bytes, and is marked as partly decoded
+- **THEN** the record is stored with the readable varbinds, the position of the varbind that failed and the number of bytes left, and is marked as partly decoded
+- **AND** the undecoded bytes are not stored
 
 #### Scenario: Largest datagram
 - **WHEN** a trap of 65,507 bytes arrives
@@ -96,7 +89,8 @@ The trap engine SHALL translate the trap OID and each varbind with the active MI
 
 #### Scenario: Translation does not fit the message limit
 - **WHEN** translating a very large trap would exceed the broker's message limit
-- **THEN** the complete raw trap is published and marked untranslated, so that it is translated when read
+- **THEN** the trap is published with its decoded fields and no translation, and is marked untranslated, so that it is translated when read
+- **AND** no raw packet bytes are published
 
 ### Requirement: Trap severity
 Every trap record SHALL carry a severity text and number. The source SHALL be, in order, the operator's value for that notification, the shipped value, and otherwise informational. The upgrade SHALL list enabled rules whose matches change because traps now have a severity.
@@ -110,7 +104,18 @@ Every trap record SHALL carry a severity text and number. The source SHALL be, i
 - **THEN** its severity is informational and the record states that it is the default
 
 ### Requirement: Reliable publishing
-The trap engine SHALL publish traps in batches with several batches in flight, retry a failed batch with the same bytes and message ID, and write batches to a bounded local spool when the broker refuses or does not acknowledge them. A publish failure SHALL NOT end the process.
+The trap engine SHALL publish traps in batches, keep at most one unacknowledged batch per partition and block, and publish different blocks in parallel. It SHALL retry a failed batch with the same bytes and message ID, and write batches to a bounded local spool when the broker refuses or does not acknowledge them. A block with spooled batches SHALL publish those first, oldest first, and new batches of that block SHALL join the end of its spool while other blocks continue. A publish failure SHALL NOT end the process.
+
+#### Scenario: Retried batch
+- **GIVEN** batch B1 with a linkDown and a later batch B2 with a linkUp, from one source and so on one block
+- **WHEN** the publish of B1 fails and is retried
+- **THEN** B2 is not published before B1 is acknowledged
+- **AND** batches of other blocks continue to be published
+
+#### Scenario: Spool drains after an outage
+- **GIVEN** a block has spooled batches when the broker returns
+- **WHEN** new traps for that block arrive while the spool drains
+- **THEN** the spooled batches are published oldest first and the new batches after them
 
 #### Scenario: Broker outage
 - **WHEN** the broker is unavailable for ten minutes at a rate the configured spool can hold, and then returns
@@ -129,11 +134,23 @@ The trap engine SHALL publish traps in batches with several batches in flight, r
 - **THEN** traps received meanwhile are spooled and are stored in core after it returns
 
 ### Requirement: Trusted trap subject
-EventWriter SHALL store a batch on the trap subject without running rules and SHALL refuse a batch without a known schema header. The broker SHALL allow only trap daemon identities, and the edge leaf that carries their batches, to publish on that subject. The agent and partition of a record SHALL come from the authenticated path.
+EventWriter SHALL store a batch on the trap subject `traps.snmp.v1.<partition>.b<block>` without running rules and SHALL refuse a batch without a known schema header. The partition SHALL be one safe subject token that encodes the partition name reversibly. The broker SHALL allow a trap receiver's credential, and an edge leaf's credential, to publish only on its own partition's trap subjects. EventWriter SHALL take a record's partition from the delivered subject, never from a header or the record, and SHALL ignore the `Sr-Agent-Id` and `Sr-Partition` headers on this subject. A record SHALL NOT claim an agent; it MAY name the collector as descriptive text only. Until the edge leaf's grant for trap subjects is narrowed to its own partition, edge traps SHALL NOT be accepted on this subject.
 
 #### Scenario: Another identity publishes
 - **WHEN** any other NATS identity publishes on the trap subject
 - **THEN** the broker refuses it
+
+#### Scenario: Another partition's subject
+- **WHEN** a trap receiver or an edge leaf publishes on the trap subject of a partition other than its own
+- **THEN** the broker refuses it
+
+#### Scenario: Header names another partition
+- **WHEN** a batch on partition A's trap subject carries `Sr-Partition` set to partition B
+- **THEN** its rows are stored with partition A
+
+#### Scenario: Partition name round trip
+- **WHEN** a partition name containing characters that are not allowed in a subject token is encoded
+- **THEN** it forms one subject token and decodes to the same name
 
 #### Scenario: Schema header is missing
 - **WHEN** a batch without a known schema header arrives on the trap subject
@@ -159,7 +176,7 @@ The trap engine SHALL answer a valid inform only after its batch is stored in th
 - **THEN** one row is stored and the sender receives a response
 
 ### Requirement: SNMP secrets are not stored
-The trap engine and core SHALL NOT store or display SNMP community strings, whether received in the message header or as a varbind. Core SHALL remove them from records published by older trap daemons, and readers SHALL hide them in rows stored earlier.
+The trap engine and core SHALL NOT store or display SNMP community strings, whether received in the message header or as a varbind. Raw packet bytes SHALL NOT be published, stored or logged. Core SHALL remove them from records published by older trap daemons, and readers SHALL hide them in rows stored earlier.
 
 #### Scenario: Trap with a community
 - **WHEN** a v2c trap is received
@@ -189,7 +206,7 @@ The trap engine SHALL report received, kernel-dropped, truncated, malformed, unr
 - **THEN** the drop counter still rises by the number of datagrams dropped
 
 ### Requirement: Traps are linked to devices
-Core SHALL link a stored trap to the inventory device whose confirmed address, in the same partition, is the trap's source address, and a promoted event SHALL carry that device. The default installation SHALL preserve the source address.
+Core SHALL link a stored trap to the inventory device whose confirmed address, in the partition taken from the trap subject, is the trap's source address, and a promoted event SHALL carry that device. The default installation SHALL preserve the source address.
 
 #### Scenario: Source is a managed device
 - **WHEN** a trap arrives from the confirmed management address of an inventory device

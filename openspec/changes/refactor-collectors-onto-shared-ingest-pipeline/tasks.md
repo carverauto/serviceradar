@@ -48,12 +48,12 @@ uses the receive and publish crates described here. No task remains in this sect
 
 ## 8. Receive crate
 
-- [ ] 8.1 Complete the receive crate from the backends `add-zero-copy-log-receivers` specifies. Its UDP part is built with the trap daemon as first user (tasks 6.2 and 9.1 of `add-snmp-trap-engine-and-mib-library`). Syslog adopts the portable backend next.
+- [ ] 8.1 Complete the receive crate from the backends `add-zero-copy-log-receivers` specifies. Its UDP part is built with the trap daemon as first user (task 6.2 of `add-snmp-trap-engine-and-mib-library`, socket backend only). Syslog adopts the portable backend next.
 - [ ] 8.2 The flow collector adopts the receive crate. It keeps its protobuf output and does not adopt the rules or publish crates.
 - [ ] 8.3 Accelerated backends stay off by default; each is measured where it is enabled.
 
 ## 9. Verification
 
 - [ ] 9.1 `openspec validate refactor-collectors-onto-shared-ingest-pipeline --strict` passes.
-- [ ] 9.2 After 3.3, 5.2 and task 11.1 of `add-snmp-trap-engine-and-mib-library`, the only subjects EventWriter evaluates Zen for are `logs.internal.*`.
+- [ ] 9.2 After 3.3, 5.2 and task 10.1 of `add-snmp-trap-engine-and-mib-library`, the only subjects EventWriter evaluates Zen for are `logs.internal.*`.
 - [ ] 9.3 Docs: collector configuration, edge onboarding and the rule editor pages describe the NATS rules bucket and the pass-through behaviour.

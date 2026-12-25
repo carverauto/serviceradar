@@ -11,7 +11,8 @@ Related changes:
 
 - `refactor-collectors-onto-shared-ingest-pipeline` defines the shared receive and
   publish crates. trapd uses both and runs no rules engine.
-- `add-zero-copy-log-receivers` defines how accelerated backends are selected.
+- `add-zero-copy-log-receivers` owns accelerated receive backends and how they
+  are selected.
 - `scale-alert-evaluation-pipeline` defines block subjects, load coalescing and
   redelivery rules for telemetry.
 
@@ -21,7 +22,8 @@ Goals: readable traps early, a large preloaded MIB set, uploads without a restar
 no silent loss, a 5 million traps per minute peak that is queued and then stored,
 and no allocation per trap in the receiver.
 
-Non-goals: AF_XDP, SNMP SET, SNMPv3 traps, and a general rule engine for traps.
+Non-goals: accelerated receive backends (io_uring, AF_XDP), SNMP SET, SNMPv3
+traps, and a general rule engine for traps.
 
 ## Decision 1: Readable names come first
 
@@ -115,8 +117,9 @@ declares the enterprise number, then other packs in manifest order, then the
 newest revision. Losing names are kept in the conflict report.
 
 **Layers.** Operator uploads and severities are a separate layer in CNPG that never
-edits the shipped files. Core compiles only the uploaded modules and merges the
-result with the compiled catalog. It never recompiles the whole collection.
+edits the shipped files. Core compiles only the uploaded modules into an operator
+layer file. It never recompiles the whole collection. Every reader loads two files,
+the shipped hot file and the operator layer, and looks the operator layer up first.
 
 **Who loads it.** Core imports the detail file into CNPG for search. Each core and
 web-ng node loads the hot file through a NIF with a supervised loader modelled on
@@ -130,17 +133,26 @@ it carries the shipped files too.
    and an offline bundle. Downloads use `ServiceRadar.HTTP.EgressClient`. The index
    is signed with an Ed25519 key used only for MIB releases. Its public key and an
    offline recovery key are compiled into core.
-2. **Core to trapd.** The merged hot file goes into a NATS object bucket under its
-   digest, then a small key-value pointer is written last. The bucket keeps the
-   last three catalogs and any pinned one.
-3. **Activation.** trapd verifies the digest, stores the file in its state
+2. **Shipped catalog.** The full shipped catalog is part of the trapd, core and
+   web-ng images. It is never stored in NATS by default.
+3. **Core to trapd.** Only the operator layer goes through a NATS object bucket,
+   under its digest, then a small key-value pointer is written last. Each version
+   has a size limit. The upload page refuses a larger one with a clear message.
+   The bucket keeps the current and the previous version.
+4. **Updates between releases.** Core uses a library update at once, so rows are
+   translated further when they are read. trapd receives it through NATS only in
+   profiles that reserve room for it (`small` and larger). In `tenant-2g` and
+   `compact`, trapd gets a newer shipped catalog with the next image, and the
+   update page says so.
+5. **Activation.** trapd verifies the digest, stores the file in its state
    directory, validates it and swaps it in between batches. A failure keeps the
-   current catalog. It records which catalog it activated, so a restart without a
-   broker returns to that one, also after a rollback.
+   current files. It records which files it activated, so a restart without a
+   broker returns to them, also after a rollback.
 
 Reading the hub's buckets through an edge leaf depends on tasks 2.1 to 2.3 of
 `refactor-collectors-onto-shared-ingest-pipeline`. Until then an edge trapd uses
-its shipped catalog, and rows are translated further when they are read.
+its shipped catalog without the operator layer, and rows are translated further
+when they are read.
 
 ## Decision 6: Translate in Rust, inside the receiver
 
@@ -158,7 +170,7 @@ its shipped catalog, and rows are translated further when they are read.
               one thread, own state, no locks, no async runtime      |
                                                         bounded channel, eventfd
                                                                      v
-          publisher thread: async-nats, several batches in flight, retry
+          publisher thread: async-nats, one batch in flight per block, retry
                                       | not acknowledged
                                       v
                                  disk spool
@@ -171,7 +183,7 @@ its shipped catalog, and rows are translated further when they are read.
   the callback is the buffer lease, so a slow broker cannot hold a receive buffer.
 - **What crosses threads.** Only sealed batches and their outcomes, through ordinary
   bounded channels.
-- **Zero-copy.** Both backends copy a datagram once, from the kernel into a receive
+- **Zero-copy.** The backend copies a datagram once, from the kernel into a receive
   buffer. After that the decoder borrows from the buffer and the translator writes
   the finished record once, into the batch.
 - **Decoder.** A small strict decoder replaces `snmp2`, whose varbind iterator stops
@@ -194,24 +206,22 @@ each trap could then have a linkDown and its linkUp published in the wrong order
 client, and extending it for UDP would widen its scope. We copy two small files (a
 seeded random generator and an allocation guard, Apache-2.0) and reuse ideas.
 
-## Decision 8: Receive backends
+## Decision 8: Receive backend
 
 The UDP part of the shared receive crate is built here, with trapd as its first
 user. Syslog and flows adopt it later.
 
-- **Sockets (default):** `recvmmsg` through `nix`. Allowed by the default container
-  profiles. This backend must meet the capacity target alone.
-- **io_uring:** the `io-uring` crate with a provided-buffer ring and multishot
-  receive, on Linux 6.1 or later. It needs a node-installed seccomp profile. It
-  ships as its own pull request.
-- **Selection:** `sockets`, `io_uring` or `auto`. `auto` must be chosen explicitly
-  and reports what it picked and why.
+This change builds one backend behind the receive trait: `recvmmsg` through `nix`.
+It is allowed by the default container profiles and must meet the capacity target
+alone.
 
-io_uring may gain little. Its multishot receive still calls the socket code once per
-datagram and makes the same copy. It mainly saves system calls. We have not measured
-either backend; task 9.2 decides.
+No io_uring backend and no backend selection are built here. io_uring is unmeasured
+and may gain little: its multishot receive still calls the socket code once per
+datagram and makes the same copy, and mainly saves system calls.
+`add-zero-copy-log-receivers` owns accelerated backends. trapd can use one through
+the receive trait if a measurement there shows a gain.
 
-Rules for both backends:
+Rules for the backend:
 
 - Buffers hold the largest UDP datagram, and a cut datagram is counted.
 - The drop total is read from the socket (`SO_MEMINFO`) about once per second and
@@ -221,31 +231,41 @@ Rules for both backends:
   setting that a pod cannot change, and the kernel default holds only a few
   milliseconds of traffic at the target rate. The engine requests 8 MiB, reports
   what it was granted, and warns when it is less.
-- The ring backend re-arms whenever a completion lacks the "more" flag. An empty UDP
-  datagram, which anyone can send, ends a multishot receive.
-
-`monoio` was rejected: it has no multishot receive and allocates on each receive.
+- An empty UDP datagram, which anyone can send, is counted as malformed and
+  reception continues.
 
 ## Decision 9: Stream, publishing and spool
 
-- **Stream `SNMP_TRAPS`**, subjects `traps.snmp.v1.b<block>`. The block is hashed
-  from the source address with the layout in `scale-alert-evaluation-pipeline`. A
-  batch holds one block, in arrival order.
+- **Stream `SNMP_TRAPS`**, subjects `traps.snmp.v1.<partition>.b<block>`. The
+  partition name is encoded reversibly into one safe subject token. The block is
+  hashed from the source address with the layout in
+  `scale-alert-evaluation-pipeline`. A batch holds one partition and block, in
+  arrival order. EventWriter's filters stay per block, across partitions.
 - **EventWriter owns the stream.** It has a finite size, refuses new messages when it
   is full, has no age limit, and frees space when a batch is stored. Its consumer
   has no delivery limit and backs off, so a store outage delays traps and never ends
   them.
 - **Trust.** EventWriter requires the `otlp-normalized-v1` schema header on this
-  subject, never reads JSON there and never runs Zen. Agent and partition come from
-  the authenticated path, not from the record. Only trapd and the edge leaf may
-  publish to it.
+  subject, never reads JSON there and never runs Zen. The NATS credential of a trap
+  receiver, and of an edge leaf, may publish only to its own partition's trap
+  subjects, so the broker enforces the partition. EventWriter reads the partition
+  from the delivered subject, never from a header or the record, and ignores
+  `Sr-Agent-Id` and `Sr-Partition` on this subject. No agent is claimed: the record
+  names the collector only as descriptive text, not as an identity. Today the leaf
+  may publish to `>`; until its grant for trap subjects is narrowed, edge traps are
+  not accepted on this subject.
+- **Order.** The publisher keeps at most one unacknowledged batch per partition and
+  block, and runs blocks in parallel. A block with spooled batches publishes those
+  first, oldest first, and new batches of that block join the end of its spool.
+  Other blocks continue.
 - **Batches** close at 256 records, 256 KiB or 100 ms and are compressed with zstd.
   EventWriter limits the decompressed size.
 - **Retry** reuses the bytes and the message ID. A long outage outlasts JetStream's
   duplicate window, so the stream may hold a batch twice. EventWriter derives row IDs
   from the message ID and record position, so each trap is stored once. The existing
   publisher gives up after 90 seconds and ends the process; trapd hands the batch to
-  the spool instead.
+  the spool instead. The shared publish crate makes no ordering promise today, so
+  the per-block order above is added to it as an option.
 - **Spool.** Written when a batch is refused or not acknowledged. It needs a
   persistent volume to survive a pod replacement, and the status page says whether
   it has one. On shutdown, open batches are published or spooled before exit.
@@ -292,18 +312,21 @@ fails:
 - Loads fail with the logs table: move traps to their own table with primary key
   `(timestamp, batch_id, batch_seq)`, and let log queries read both.
 - EventWriter's CPU is the limit: encode the load in a Rust NIF inside EventWriter,
-  which keeps the trusted agent and partition values.
+  which keeps the partition taken from the subject.
 
 Having trapd build finished StarRocks rows was rejected. It would let an edge sender
-claim another agent, need separate handling for CNPG, and risk broken rows from
+claim another partition, need separate handling for CNPG, and risk broken rows from
 arbitrary trap bytes.
 
 CNPG installs use the same path up to the insert. Their rate is measured separately.
 
 **Queue size.** 150 million traps take very roughly 20 to 50 GB compressed, which only
-the largest profile can hold. Medium and tenant-2g have no free JetStream space, so
-the trap stream and the catalog bucket take theirs from `events`. The documentation
-states how long each profile lasts at the full rate.
+the largest profile can hold. The trap stream and the operator layer bucket have a
+finite size in every profile, `compact` included. In `tenant-2g`, `compact` and
+`medium` they come out of `events`, which makes the `events` buffer shorter there.
+The exact sizes are set by task 6.5 with the render check, once the operator layer
+has been measured. The documentation states how long each profile lasts at the full
+rate.
 
 ## Decision 11: The stored record
 
@@ -312,12 +335,18 @@ states how long each profile lasts at the full rate.
   `linkDown from 192.0.2.10: ifName ethernet7, ifOperStatus down`.
 - `attributes.snmp.trap`: OID, name, module, and whether it was resolved.
 - `attributes.snmp.varbinds[]`: the existing `oid` and `value`, plus name, instance,
-  type, display value, and raw bytes where they differ.
+  type, display value, and raw bytes where they differ, except for
+  `snmpTrapCommunity`. After a varbind that cannot be decoded, its position and the
+  number of bytes left are recorded, not the bytes. Raw packet bytes are never
+  published, stored or logged. An oversized trap is published with its decoded
+  fields and no translation.
 - `attributes.snmp.vars`: object name to display value, for promotion rules. When a
   name repeats, its key includes the instance.
-- `attributes.snmp.catalog`: the digest of the catalog that translated it.
+- `attributes.snmp.catalog`: the digests of the shipped catalog and the operator
+  layer that translated it.
 - `attributes.device_uid`: added by core, because trapd has no inventory. Core matches
-  the source address and partition against confirmed device addresses. Without a
+  the source address and the partition from the subject against confirmed device
+  addresses. Without a
   unique match the field is left out.
 
 **Severity** comes from the notification's catalog entry: the operator's value, then
@@ -351,7 +380,7 @@ children on demand.
 
 ## Decision 13: Showing that reception works
 
-- trapd publishes its counters, backend, granted buffer size, spool level and catalog
+- trapd publishes its counters, granted buffer size, spool level and catalog
   digest on `metrics.trapd.<instance>`. Source addresses are never metric labels.
 - Core computes the last trap time per source from stored rows, so it survives
   restarts and covers all replicas. This part needs no new engine and ships early.

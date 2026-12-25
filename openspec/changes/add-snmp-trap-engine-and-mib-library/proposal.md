@@ -37,13 +37,15 @@ The trap daemon (`rust/trapd`) also has defects that no translation can repair:
   restart.
 - **Updates between releases.** Core syncs signed MIB releases from that
   repository. The same files can be uploaded by hand where there is no internet
-  access.
+  access. The shipped catalog is never stored in NATS by default; only the
+  operator layer is, and trap daemons in `tenant-2g` and `compact` get an update
+  with the next image.
 - **MIB browser and SNMP walker** in the web UI.
 - **No bare OIDs in the UI.** The listed pages show an object's name first.
 - **New trap engine in Rust.** Protocol code performs no I/O, each receive worker
   owns its socket and state, and handling a trap allocates no heap memory after
-  start-up. Ordinary batched sockets are the default backend; io_uring is a second
-  backend behind the same interface.
+  start-up. It receives through ordinary batched sockets behind the shared receive
+  interface; accelerated backends stay in `add-zero-copy-log-receivers`.
 - **Bulk writes.** `EventWriter` stores traps in large loads through a batcher of
   their own.
 - **BREAKING:** `attributes.snmp.community` is no longer stored.

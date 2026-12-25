@@ -2,7 +2,7 @@
 
 Each task is at least one pull request. Sections 2 to 5 give readable traps with
 today's daemon. Section 6 can run beside sections 4 and 5. Section 7 needs 6,
-section 8 needs 3 and 5, section 9 needs 6, and section 10 needs 4.
+section 8 needs 3 and 5, and section 9 needs 4.
 
 ## 1. Settle the unknowns
 
@@ -17,10 +17,10 @@ section 8 needs 3 and 5, section 9 needs 6, and section 10 needs 4.
 
 - [ ] 2.1 Stop trapd sending the community string. Remove it from the seeded rule, from core for older daemons, and from every reader. Treat `snmpTrapCommunity` varbinds as secret.
 - [ ] 2.2 Map SNMPv1 traps to a trap OID (RFC 3584) and keep their header fields.
-- [ ] 2.3 Keep exact bytes and the type for each varbind, and mark partly decoded traps.
+- [ ] 2.3 Keep exact bytes and the type for each varbind, except `snmpTrapCommunity`, and mark partly decoded traps. After a varbind that cannot be decoded, record its position and the number of bytes left, never the bytes. Never publish, store or log raw packet bytes.
 - [ ] 2.4 Do not exit on a publish error. Count received, malformed, published and failed traps.
 - [ ] 2.5 Confirm that #7823 (a store outage or overload never discards telemetry) is released before trap volume grows.
-- [ ] 2.6 In EventWriter, match each distinct trap source address in a batch to a device by address and partition, confirmed addresses only, and store `attributes.device_uid`. A failed lookup never fails the batch. Test a trap page, a promoted event, overlapping addresses in two partitions and an unknown source.
+- [ ] 2.6 In EventWriter, match each distinct trap source address in a batch to a device by address and partition, confirmed addresses only, taking the partition from the trap subject on the new subject and never from a header, and store `attributes.device_uid`. A failed lookup never fails the batch. Test a trap page, a promoted event, overlapping addresses in two partitions and an unknown source.
 - [ ] 2.7 Change the trap service default to `externalTrafficPolicy: Local`, with a chart test and an upgrade note.
 - [ ] 2.8 Add a trap sources page from stored rows: source, device, last trap time and count, with the address that devices must send to.
 - [ ] 2.9 Correct `docs/docs/snmp.md`: how to confirm delivery, what sets severity, and how to keep the source address on Compose and behind a gateway.
@@ -48,7 +48,7 @@ section 8 needs 3 and 5, section 9 needs 6, and section 10 needs 4.
 - [ ] 5.2 Check the Type and Mode dropdowns and the template search box in the SNMP editors, which look broken from the code, and fix them with LiveView tests.
 - [ ] 5.3 Add the MIB picker to those editors. It sets OID, name, type, retrieval mode and delta.
 - [ ] 5.4 Add the migration and resources for uploaded modules, the `settings.snmp_mibs.manage` permission and audit entries.
-- [ ] 5.5 Run the compiler for an upload and merge the result with the shipped catalog. Test archive paths, limits and a killed process.
+- [ ] 5.5 Run the compiler for an upload and write the operator layer, which readers look up before the shipped catalog. Refuse an operator layer over its size limit on the upload page with a clear message. Test archive paths, limits and a killed process.
 - [ ] 5.6 Add the settings page: upload, module list, report, activate, replace, remove and roll back.
 - [ ] 5.7 Set or reset a notification's severity in the browser, with permission and audit.
 
@@ -56,17 +56,18 @@ section 8 needs 3 and 5, section 9 needs 6, and section 10 needs 4.
 
 - [ ] 6.1 Create `rust/snmp-trap`: decoder, translator, batcher and inform tracker as state machines without I/O. Property-test the decoder against `snmp2`.
 - [ ] 6.2 Create the UDP part of the shared receive crate with the socket backend, granted buffer size and drop total. Set the default worker count from 1.3; more than one worker needs 1.4.
-- [ ] 6.3 Extract the publish crate from `rust/flowgger` (task 4.2 of `refactor-collectors-onto-shared-ingest-pipeline`) with a selectable retry limit, and add zstd batches.
-- [ ] 6.4 Add the disk spool with volume, size setting, sync, replay, shutdown flush and grace period. Test a lost acknowledgement followed by a ten-minute outage.
-- [ ] 6.5 Add stream `SNMP_TRAPS`, its consumer and a budget entry in every JetStream profile, the Compose presets and the packaged settings. Test that the subject never reaches EventWriter's default batcher.
-- [ ] 6.6 Grant the trap and metrics subjects. Chart: replace trapd's broad `$JS.API.>` grant. Compose: give trapd its own credential, because the shared one is denied trusted subjects. Edge: update all four permission and bundle generators. Test each identity against a real broker, including a refused publish.
+- [ ] 6.3 Extract the publish crate from `rust/flowgger` (task 4.2 of `refactor-collectors-onto-shared-ingest-pipeline`) with a selectable retry limit, and add zstd batches. If the crate has no such mode, add an option there that keeps at most one unacknowledged batch per partition and block and runs blocks in parallel.
+- [ ] 6.4 Add the disk spool with volume, size setting, sync, replay, shutdown flush and grace period. A block with spooled batches publishes those first, oldest first, and its new batches join the end of its spool. Test a lost acknowledgement followed by a ten-minute outage, a retried batch with a later batch of the same block, and a spool that drains while new traps for that block arrive.
+- [ ] 6.5 Add stream `SNMP_TRAPS` on `traps.snmp.v1.<partition>.b<block>`, its per-block consumers across partitions, and a budget entry in every JetStream profile, `compact` included, the Compose presets and the packaged settings. In `tenant-2g`, `compact` and `medium` take the trap stream and the operator layer bucket from `events`, and set the exact sizes with the render check once the operator layer has been measured. Encode partition names reversibly into one safe subject token. Test the encoding round trip, that EventWriter takes the partition from the subject and ignores `Sr-Agent-Id` and `Sr-Partition`, and that the subject never reaches EventWriter's default batcher.
+- [ ] 6.6 Grant the trap and metrics subjects, each trap receiver only for its own partition's trap subjects. Chart: replace trapd's broad `$JS.API.>` grant. Compose: give trapd its own credential, because the shared one is denied trusted subjects. Edge: update all four permission and bundle generators. Test each identity against a real broker, including a refused publish.
 - [ ] 6.7 Store the record in Decision 11. Test that StarRocks and CNPG rows match.
 - [ ] 6.8 Answer informs after durable storage, and store a retransmitted inform once.
 - [ ] 6.9 Add the allocation gate and a scripted, seeded test source that covers loss, duplicates, broker outage and restart.
 - [ ] 6.10 Publish trapd metrics. Show them, the queue backlog and its age on the collector page.
 - [ ] 6.11 Raise one event when all trap traffic stops for the configured period.
 - [ ] 6.12 Stop offering the trap subject in the rule editor, show the notice for custom trap rules, and list enabled rules affected by the new severity.
-- [ ] 6.13 Verify delivery from a real managed leaf through a ten-minute disconnection.
+- [ ] 6.13 After 6.14, verify delivery from a real managed leaf through a ten-minute disconnection.
+- [ ] 6.14 Narrow the edge leaf's grant for trap subjects, which today may publish to `>`, to its own partition's trap subjects. Test against a real broker that a leaf cannot publish another partition's traps. Until this lands, edge traps are not accepted on the new subject.
 
 ## 7. Bulk storage and the load test
 
@@ -78,28 +79,23 @@ section 8 needs 3 and 5, section 9 needs 6, and section 10 needs 4.
 
 ## 8. Catalog updates
 
-- [ ] 8.1 Add the catalog object bucket and pointer with budget entries, grants for core and trapd in the chart, Compose and edge generators, and removal of old catalogs.
+- [ ] 8.1 Add the operator layer object bucket and pointer with a size limit per version, budget entries, grants for core and trapd in the chart, Compose and edge generators, and keep only the current and the previous version.
 - [ ] 8.2 Give trapd a writable state directory in the chart, Compose and the systemd unit. Activate, verify, cache and roll back catalogs there.
 - [ ] 8.3 Add scheduled and on-demand sync from `serviceradar-mibs` in core, with the offline bundle upload. When the egress proxy refuses the host, the UI names it.
 - [ ] 8.4 Test an altered index, an older index, an interrupted download, and operator modules kept across an update.
 - [ ] 8.5 Extend distribution to edge sites after tasks 2.1 to 2.3 of `refactor-collectors-onto-shared-ingest-pipeline`.
+- [ ] 8.6 Core uses a library update at once. Distribute it to trapd through its own bucket, with a budget entry, only in `small` and larger profiles. In `tenant-2g` and `compact`, the update page says that trapd gets it with the next image. Test both.
 
-## 9. io_uring backend
+## 9. SNMP walker
 
-- [ ] 9.1 Add the io_uring backend to the shared receive crate and run the socket backend's contract tests on it, including an empty and a full-size datagram.
-- [ ] 9.2 Compare CPU per trap and burst loss with the socket backend on the same node. `auto` prefers io_uring only if it is measurably better. Publish the numbers either way.
-- [ ] 9.3 Document the seccomp profile and test the backend in a pod.
+- [ ] 9.1 Add the walk messages to the protocol and forward them in the agent gateway, with a capability flag for both.
+- [ ] 9.2 Add the agent walk loop. Test a complete subtree, SNMP errors, timeout, a non-increasing OID, a row larger than a page, SNMPv1 and cancel.
+- [ ] 9.3 Add the core session process and the `devices.snmp.walk` permission, checked on open and on every page. Test page close, agent loss and an older agent.
+- [ ] 9.4 Add the credential grant and the agent's own address check.
+- [ ] 9.5 Add the walker page and the device page action, with names and decoded values.
 
-## 10. SNMP walker
+## 10. Finish
 
-- [ ] 10.1 Add the walk messages to the protocol and forward them in the agent gateway, with a capability flag for both.
-- [ ] 10.2 Add the agent walk loop. Test a complete subtree, SNMP errors, timeout, a non-increasing OID, a row larger than a page, SNMPv1 and cancel.
-- [ ] 10.3 Add the core session process and the `devices.snmp.walk` permission, checked on open and on every page. Test page close, agent loss and an older agent.
-- [ ] 10.4 Add the credential grant and the agent's own address check.
-- [ ] 10.5 Add the walker page and the device page action, with names and decoded values.
-
-## 11. Finish
-
-- [ ] 11.1 One release after section 6 ships, stop evaluating Zen for `logs.snmp`. Remove `snmp_severity` and the trap passthrough rule and template, and stop seeding them. Test that JSON on `logs.snmp` is still stored.
-- [ ] 11.2 Update user documentation: sending traps, node settings, loading MIBs, browsing, walking, and the measured rates for each profile.
-- [ ] 11.3 Run `openspec validate add-snmp-trap-engine-and-mib-library --strict`.
+- [ ] 10.1 One release after section 6 ships, stop evaluating Zen for `logs.snmp`. Remove `snmp_severity` and the trap passthrough rule and template, and stop seeding them. Test that JSON on `logs.snmp` is still stored.
+- [ ] 10.2 Update user documentation: sending traps, node settings, loading MIBs, browsing, walking, and the measured rates for each profile.
+- [ ] 10.3 Run `openspec validate add-snmp-trap-engine-and-mib-library --strict`.
