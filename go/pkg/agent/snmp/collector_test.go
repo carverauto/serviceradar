@@ -1197,3 +1197,123 @@ func TestCollector_LoopbackUDP_PartialGetFailureIsolation(t *testing.T) {
 		require.Equal(t, int32(1), hungLeafAttempts.Load(), "hung leaf fallback must use Retries=0")
 	})
 }
+
+func TestCollector_LoopbackUDP_StopInterruptsBestEffortSpeedProbe(t *testing.T) {
+	t.Run("Stop during GET ifHighSpeed probe skips ifSpeed probe", func(t *testing.T) {
+		var highProbeCount atomic.Int32
+		var lowProbeCount atomic.Int32
+		var collectorPtr atomic.Pointer[SNMPCollector]
+
+		responder := startFakeUDPResponder(t, func(pkt *gosnmp.SnmpPacket) (*gosnmp.SnmpPacket, bool) {
+			vars := make([]gosnmp.SnmpPDU, len(pkt.Variables))
+			for i, v := range pkt.Variables {
+				switch v.Name {
+				case ".1.3.6.1.2.1.2.2.1.10.4":
+					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.Counter32, Value: uint(42)}
+				case ".1.3.6.1.2.1.31.1.1.1.15.4":
+					highProbeCount.Add(1)
+					if col := collectorPtr.Load(); col != nil {
+						_ = col.Stop()
+					}
+					return nil, true
+				case ".1.3.6.1.2.1.2.2.1.5.4":
+					lowProbeCount.Add(1)
+					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.Gauge32, Value: uint(100_000_000)}
+				default:
+					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.NoSuchInstance}
+				}
+			}
+			return buildTestResponsePacket(pkt, gosnmp.NoError, 0, vars), false
+		})
+
+		c, err := newCollector(&Target{
+			Name:      "stop-during-get-probe",
+			Host:      "127.0.0.1",
+			Port:      responder.port,
+			Community: "public",
+			Version:   Version2c,
+			Timeout:   Duration(100 * time.Millisecond),
+			Retries:   1,
+			OIDs: []OIDConfig{
+				{OID: ".1.3.6.1.2.1.2.2.1.10.4", Name: "ifInOctets::ifindex:4", DataType: TypeCounter, Scale: 1},
+			},
+		}, logger.NewTestLogger(), nil)
+		require.NoError(t, err)
+		collector := c.(*SNMPCollector)
+		collectorPtr.Store(collector)
+
+		_ = collector.pollTarget(context.Background())
+
+		require.Equal(t, int32(1), highProbeCount.Load())
+		require.Equal(t, int32(0), lowProbeCount.Load(), "Stop during ifHighSpeed probe must skip ifSpeed probe")
+
+		impl := collector.client.(*SNMPClientImpl)
+		impl.mu.RLock()
+		session := impl.session
+		impl.mu.RUnlock()
+		require.Nil(t, session)
+	})
+
+	t.Run("context cancel during WALK ifHighSpeed probe skips ifSpeed walk", func(t *testing.T) {
+		var highProbeCount atomic.Int32
+		var lowProbeCount atomic.Int32
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		responder := startFakeUDPResponder(t, func(pkt *gosnmp.SnmpPacket) (*gosnmp.SnmpPacket, bool) {
+			root := pkt.Variables[0].Name
+			switch root {
+			case ".1.3.6.1.2.1.2.2.1.10":
+				rows := []gosnmp.SnmpPDU{
+					{Name: ".1.3.6.1.2.1.2.2.1.10.4", Type: gosnmp.Counter32, Value: uint(42)},
+					{Name: ".1.3.6.1.2.1.99.0", Type: gosnmp.EndOfMibView},
+				}
+				return buildTestResponsePacket(pkt, gosnmp.NoError, 0, rows), false
+			case ".1.3.6.1.2.1.31.1.1.1.15":
+				highProbeCount.Add(1)
+				cancel()
+				rows := []gosnmp.SnmpPDU{
+					{Name: ".1.3.6.1.2.1.99.0", Type: gosnmp.EndOfMibView},
+				}
+				return buildTestResponsePacket(pkt, gosnmp.NoError, 0, rows), false
+			case ".1.3.6.1.2.1.2.2.1.5":
+				lowProbeCount.Add(1)
+				rows := []gosnmp.SnmpPDU{
+					{Name: ".1.3.6.1.2.1.2.2.1.5.4", Type: gosnmp.Gauge32, Value: uint(100_000_000)},
+					{Name: ".1.3.6.1.2.1.99.0", Type: gosnmp.EndOfMibView},
+				}
+				return buildTestResponsePacket(pkt, gosnmp.NoError, 0, rows), false
+			default:
+				return buildTestResponsePacket(pkt, gosnmp.NoError, 0, []gosnmp.SnmpPDU{
+					{Name: ".1.3.6.1.2.1.99.0", Type: gosnmp.EndOfMibView},
+				}), false
+			}
+		})
+
+		c, err := newCollector(&Target{
+			Name:      "cancel-during-walk-probe",
+			Host:      "127.0.0.1",
+			Port:      responder.port,
+			Community: "public",
+			Version:   Version2c,
+			Timeout:   Duration(100 * time.Millisecond),
+			Retries:   1,
+			OIDs: []OIDConfig{
+				{OID: ".1.3.6.1.2.1.2.2.1.10", Name: "ifInOctets", DataType: TypeCounter, Scale: 1, Mode: ModeWalk},
+			},
+		}, logger.NewTestLogger(), nil)
+		require.NoError(t, err)
+		collector := c.(*SNMPCollector)
+
+		_ = collector.pollTarget(ctx)
+
+		require.Equal(t, int32(1), highProbeCount.Load())
+		require.Equal(t, int32(0), lowProbeCount.Load(), "cancelled context during ifHighSpeed walk probe must skip ifSpeed walk")
+
+		impl := collector.client.(*SNMPClientImpl)
+		impl.mu.RLock()
+		session := impl.session
+		impl.mu.RUnlock()
+		require.Nil(t, session)
+	})
+}

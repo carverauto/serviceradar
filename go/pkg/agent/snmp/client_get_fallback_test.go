@@ -423,6 +423,57 @@ func TestSNMPClientImplGet_CloseDuringGetDoesNotReopenOrSplit(t *testing.T) {
 	require.Equal(t, 0, reconnects)
 }
 
+func TestSNMPClientImplGet_ConcurrentCloseDuringSplitLeavesNoReopenedSession(t *testing.T) {
+	oids := []string{
+		".1.3.6.1.2.1.31.1.1.1.6.1",
+		".1.3.6.1.2.1.31.1.1.1.6.2",
+		".1.3.6.1.2.1.31.1.1.1.6.3",
+		".1.3.6.1.2.1.31.1.1.1.6.4",
+	}
+
+	for iter := 0; iter < 15; iter++ {
+		firstPacketSeen := make(chan struct{})
+		var seenOnce sync.Once
+
+		responder := startFakeUDPResponder(t, func(pkt *gosnmp.SnmpPacket) (*gosnmp.SnmpPacket, bool) {
+			seenOnce.Do(func() { close(firstPacketSeen) })
+			// Return GenErr to push Get immediately into splitAndFetchChunk -> reopenSessionUnlessClosed.
+			return buildTestResponsePacket(pkt, gosnmp.GenErr, 1, pkt.Variables), false
+		})
+
+		client, err := newSNMPClient(&Target{
+			Host:      "127.0.0.1",
+			Port:      responder.port,
+			Community: "public",
+			Version:   Version2c,
+			Timeout:   Duration(100 * time.Millisecond),
+			Retries:   1,
+		})
+		require.NoError(t, err)
+		clientImpl, ok := client.(*SNMPClientImpl)
+		require.True(t, ok)
+
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_, _ = client.Get(oids)
+		}()
+		go func() {
+			defer wg.Done()
+			<-firstPacketSeen
+			_ = client.Close()
+		}()
+
+		wg.Wait()
+
+		clientImpl.mu.RLock()
+		session := clientImpl.session
+		clientImpl.mu.RUnlock()
+		require.Nil(t, session, "iteration %d: concurrent Close during split must not leave a reopened session", iter)
+	}
+}
+
 func TestSNMPClientImplGet_RememberLatestEngineUsesReplacedSession(t *testing.T) {
 	// Verify rememberLatestEngine reads the latest open s.session rather than
 	// an initial session that was replaced during Get error recovery.
