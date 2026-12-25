@@ -98,6 +98,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessDesktopTargetsLiveTest do
         "target_tls_server_name" => "win-finance-1.example.test",
         "target_tls_ca_bundle_pem" => test_ca_bundle_pem(),
         "nla_required" => "true",
+        "approval_required" => "false",
         "recording_mode" => "metadata_only",
         "kdc_proxy_url" => "tcp://kdc.finance.example.test:88",
         "kerberos_hostname" => "win-finance-1.example.test",
@@ -266,6 +267,98 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessDesktopTargetsLiveTest do
     assert get_target_by_name!(scope, target.name).enabled == false
   end
 
+  test "creates an RDP host with approval_required enabled", %{conn: conn, scope: scope} do
+    target_name = "Approval RDP #{System.unique_integer([:positive])}"
+    rdp_route_fixture("approval-create")
+
+    {:ok, lv, _html} = live(conn, ~p"/settings/networks/desktop-targets/new")
+
+    lv
+    |> form("form[phx-submit='save_target']",
+      desktop_target:
+        default_target_form_params(%{
+          "name" => target_name,
+          "device_uid" => "win-approval-create-1",
+          "target_host" => "win-approval-create-1.example.test",
+          "agent_id" => "agent-approval-create",
+          "gateway_id" => "gateway-approval-create",
+          "approval_required" => "true"
+        })
+    )
+    |> render_submit()
+
+    assert_patch(lv, ~p"/settings/networks/desktop-targets")
+    html = render(lv)
+    assert html =~ target_name
+    assert html =~ "Approval required"
+
+    target = get_target_by_name!(scope, target_name)
+    assert target.approval_required == true
+  end
+
+  test "preserves approval_required and extra policy keys on edit", %{
+    conn: conn,
+    scope: scope
+  } do
+    target =
+      desktop_target_fixture("approval-edit", %{
+        approval_required: true,
+        nla: %{"required" => true, "kerberos_only" => true},
+        redirection_policy: %{"clipboard" => "disabled", "drive_mapping" => false},
+        recording_policy: %{"mode" => "metadata_only", "retention_days" => 30}
+      })
+
+    {:ok, lv, _html} = live(conn, ~p"/settings/networks/desktop-targets/#{target.id}/edit")
+
+    assert has_element?(lv, "input[type='checkbox'][name='desktop_target[approval_required]'][checked]")
+
+    lv
+    |> form("form[phx-submit='save_target']",
+      desktop_target: %{
+        "description" => "Edited while preserving approval and extra policy keys",
+        "recording_mode" => "screen_content"
+      }
+    )
+    |> render_submit()
+
+    assert_patch(lv, ~p"/settings/networks/desktop-targets")
+    assert render(lv) =~ "Approval required"
+
+    updated = get_target_by_name!(scope, target.name)
+    assert updated.approval_required == true
+    assert updated.recording_policy == %{"mode" => "screen_content", "retention_days" => 30}
+    assert updated.nla == %{"required" => true, "kerberos_only" => true}
+    assert updated.redirection_policy == %{"clipboard" => "disabled", "drive_mapping" => false}
+  end
+
+  test "allows unchecking approval_required on edit while preserving extra recording policy", %{
+    conn: conn,
+    scope: scope
+  } do
+    target =
+      desktop_target_fixture("approval-uncheck", %{
+        approval_required: true,
+        recording_policy: %{"mode" => "screen_content", "retention_days" => 30}
+      })
+
+    {:ok, lv, _html} = live(conn, ~p"/settings/networks/desktop-targets/#{target.id}/edit")
+
+    lv
+    |> form("form[phx-submit='save_target']",
+      desktop_target: %{
+        "approval_required" => "false"
+      }
+    )
+    |> render_submit()
+
+    assert_patch(lv, ~p"/settings/networks/desktop-targets")
+    refute render(lv) =~ "Approval required"
+
+    unchecked = get_target_by_name!(scope, target.name)
+    assert unchecked.approval_required == false
+    assert unchecked.recording_policy == %{"mode" => "screen_content", "retention_days" => 30}
+  end
+
   test "rejects non-TCP KDC proxy URLs in the settings form", %{conn: conn} do
     target_name = "Invalid KDC #{System.unique_integer([:positive])}"
     rdp_route_fixture("invalid-kdc")
@@ -332,6 +425,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessDesktopTargetsLiveTest do
         "target_tls_server_name" => "win-invalid-ca-1.example.test",
         "target_tls_ca_bundle_pem" => test_ca_bundle_pem(),
         "nla_required" => "true",
+        "approval_required" => "false",
         "recording_mode" => "metadata_only",
         "kdc_proxy_url" => "",
         "kerberos_hostname" => "",
@@ -358,28 +452,31 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessDesktopTargetsLiveTest do
     %{conn: log_in_user(conn, user), user: user, scope: scope}
   end
 
-  defp desktop_target_fixture(label) do
+  defp desktop_target_fixture(label, overrides \\ %{}) do
     unique = System.unique_integer([:positive])
     route = rdp_route_fixture(label, unique: unique)
 
-    RemoteAccessDesktopTarget.create_target!(
-      %{
-        name: "RDP #{label} #{unique}",
-        description: "Initial target",
-        device_uid: route.device.uid,
-        target_host: "rdp-#{label}-#{unique}.example.test",
-        target_port: 3389,
-        agent_id: route.agent.uid,
-        gateway_id: route.gateway.id,
-        credential_custody_mode: :user_present,
-        target_tls: %{"mode" => "verify_ca"},
-        nla: %{"required" => true},
-        redirection_policy: %{"clipboard" => "disabled"},
-        recording_policy: %{"mode" => "metadata_only"},
-        metadata: %{"existing" => "kept"}
-      },
-      actor: system_actor()
-    )
+    attrs =
+      Map.merge(
+        %{
+          name: "RDP #{label} #{unique}",
+          description: "Initial target",
+          device_uid: route.device.uid,
+          target_host: "rdp-#{label}-#{unique}.example.test",
+          target_port: 3389,
+          agent_id: route.agent.uid,
+          gateway_id: route.gateway.id,
+          credential_custody_mode: :user_present,
+          target_tls: %{"mode" => "verify_ca"},
+          nla: %{"required" => true},
+          redirection_policy: %{"clipboard" => "disabled"},
+          recording_policy: %{"mode" => "metadata_only"},
+          metadata: %{"existing" => "kept"}
+        },
+        overrides
+      )
+
+    RemoteAccessDesktopTarget.create_target!(attrs, actor: system_actor())
   end
 
   defp rdp_route_fixture(label, opts \\ []) do
@@ -501,7 +598,8 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessDesktopTargetsLiveTest do
       "target_tls_server_name" => target.target_tls["server_name"] || "",
       "target_tls_ca_bundle_id" => target.target_tls["ca_bundle_id"] || "",
       "target_tls_ca_bundle_pem" => target.target_tls["ca_bundle_pem"] || "",
-      "nla_required" => "true",
+      "nla_required" => if(Map.get(target.nla || %{}, "required", true), do: "true", else: "false"),
+      "approval_required" => if(target.approval_required, do: "true", else: "false"),
       "recording_mode" => target.recording_policy["mode"],
       "kdc_proxy_url" => target.metadata["rdp.kdc_proxy_url"] || "",
       "kerberos_hostname" => target.metadata["rdp.kerberos_hostname"] || "",
@@ -533,6 +631,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessDesktopTargetsLiveTest do
         "target_tls_ca_bundle_id" => "",
         "target_tls_ca_bundle_pem" => "",
         "nla_required" => "true",
+        "approval_required" => "false",
         "recording_mode" => "metadata_only",
         "kdc_proxy_url" => "",
         "kerberos_hostname" => "",

@@ -213,6 +213,9 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessDesktopTargetsLive do
                     </td>
                     <td>
                       <div class="flex flex-wrap gap-1">
+                        <.ui_badge :if={target.approval_required} size="sm" variant="warning">
+                          Approval required
+                        </.ui_badge>
                         <.ui_badge size="sm" variant="outline">
                           TLS {policy_value(target.target_tls, "mode", "verify_ca")}
                         </.ui_badge>
@@ -431,6 +434,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessDesktopTargetsLive do
                   placeholder="Paste the issuing CA PEM when Target TLS is Verify CA"
                 />
                 <.input field={@form[:nla_required]} type="checkbox" label="Require NLA" />
+                <.input field={@form[:approval_required]} type="checkbox" label="Require Approval" />
                 <.input
                   field={@form[:recording_mode]}
                   type="select"
@@ -726,7 +730,10 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessDesktopTargetsLive do
   end
 
   defp save_target(%{assigns: %{form_mode: :edit, editing_target: %RemoteAccessDesktopTarget{} = target}} = socket, attrs) do
-    attrs = merge_existing_target_metadata(attrs, target)
+    attrs =
+      attrs
+      |> merge_existing_target_metadata(target)
+      |> merge_existing_target_policies(target)
 
     case RemoteAccessDesktopTargets.update_managed(socket.assigns.current_scope, target, attrs) do
       {:ok, _target} ->
@@ -796,7 +803,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessDesktopTargetsLive do
          gateway_id: blank_to_nil(params["gateway_id"]),
          credential_custody_mode: credential_mode,
          credential_rule_id: credential_rule_id,
-         approval_required: false,
+         approval_required: truthy?(params["approval_required"]),
          allowed_principals: split_principals(params["allowed_principals"]),
          target_tls: target_tls,
          nla: %{"required" => truthy?(params["nla_required"])},
@@ -823,6 +830,30 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessDesktopTargetsLive do
   end
 
   defp merge_existing_target_metadata(attrs, _target), do: attrs
+
+  defp merge_existing_target_policies(attrs, %RemoteAccessDesktopTarget{} = target) do
+    attrs
+    |> merge_existing_policy_map(:nla, target.nla)
+    |> merge_existing_policy_map(:redirection_policy, target.redirection_policy)
+    |> merge_existing_policy_map(:recording_policy, target.recording_policy)
+  end
+
+  defp merge_existing_policy_map(attrs, key, existing_value) do
+    case Map.fetch(attrs, key) do
+      {:ok, submitted} when is_map(submitted) ->
+        existing = normalize_string_key_map(existing_value)
+        Map.put(attrs, key, Map.merge(existing, submitted))
+
+      _ ->
+        attrs
+    end
+  end
+
+  defp normalize_string_key_map(map) when is_map(map) do
+    Map.new(map, fn {key, value} -> {to_string(key), value} end)
+  end
+
+  defp normalize_string_key_map(_value), do: %{}
 
   defp required_string(params, key) do
     case blank_to_nil(params[key]) do
@@ -996,6 +1027,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessDesktopTargetsLive do
         "target_tls_ca_bundle_id" => "",
         "target_tls_ca_bundle_pem" => "",
         "nla_required" => "true",
+        "approval_required" => "false",
         "recording_mode" => "metadata_only",
         "kdc_proxy_url" => "",
         "kerberos_hostname" => "",
@@ -1043,6 +1075,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessDesktopTargetsLive do
       "target_tls_ca_bundle_id" => policy_value(target.target_tls, "ca_bundle_id", ""),
       "target_tls_ca_bundle_pem" => policy_value(target.target_tls, "ca_bundle_pem", ""),
       "nla_required" => if(policy_value(target.nla, "required", true), do: "true", else: "false"),
+      "approval_required" => if(target.approval_required, do: "true", else: "false"),
       "recording_mode" => policy_value(target.recording_policy, "mode", "metadata_only"),
       "kdc_proxy_url" => policy_value(target.metadata, "rdp.kdc_proxy_url", ""),
       "kerberos_hostname" => policy_value(target.metadata, "rdp.kerberos_hostname", ""),
