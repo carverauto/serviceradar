@@ -59,15 +59,26 @@ defmodule ServiceRadar.EventWriter.ExposureDelivery do
   def run(messages, ingest) do
     with {:ok, buckets} <- positions(messages) do
       case DirectSession.run(fn session ->
-             {loaded, failure} =
-               Enum.reduce(buckets, {0, nil}, fn {bucket, entries}, {count, failure} ->
+             {loaded, failed_messages, first_failure} =
+               Enum.reduce(buckets, {0, [], nil}, fn {bucket, entries},
+                                                     {count, failed, first_err} ->
                  case deliver(session, bucket, entries, ingest) do
-                   {:ok, loaded} -> {count + loaded, failure}
-                   error -> {count, failure || error}
+                   {:ok, bucket_loaded} ->
+                     {count + bucket_loaded, failed, first_err}
+
+                   {:error, reason} = error ->
+                     bucket_failures =
+                       Enum.map(entries, fn {_seq, message} -> {message, reason} end)
+
+                     {count, failed ++ bucket_failures, first_err || error}
                  end
                end)
 
-             failure || {:ok, loaded}
+             cond do
+               failed_messages == [] -> {:ok, loaded}
+               loaded > 0 -> {:incomplete, loaded, failed_messages}
+               true -> first_failure
+             end
            end) do
         {:error, {:direct_session_unavailable, reason}} ->
           {:error, {:exposure_delivery_session_unavailable, reason}}

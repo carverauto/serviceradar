@@ -64,6 +64,10 @@ defmodule ServiceRadar.EventWriter.Producer do
   @long_poll_stale_slack_ms 5_000
   # no_wait pulls should return immediately; 5s covers a lost reply.
   @no_wait_stale_pull_timeout_ms 5_000
+  # JetStream no_wait pulls with 0 < delivered < batch terminate silently
+  # without a 404 status reply. Clear the leftover budget quietly once a
+  # partial no_wait pull has been idle past this settle window.
+  @no_wait_partial_settle_ms 200
 
   # Hard cap on the number of fully-formed Broadway events buffered in this
   # process while waiting for downstream demand. Sized off the configured
@@ -86,6 +90,7 @@ defmodule ServiceRadar.EventWriter.Producer do
     :pull_inflight,
     :pull_inflight_by_subject,
     :pull_inflight_started_at,
+    :pull_inflight_last_msg_at,
     :pull_rotation,
     :sid_to_pull_subject,
     :max_buffered,
@@ -134,6 +139,7 @@ defmodule ServiceRadar.EventWriter.Producer do
       pull_inflight: 0,
       pull_inflight_by_subject: %{},
       pull_inflight_started_at: %{},
+      pull_inflight_last_msg_at: %{},
       pull_rotation: 0,
       sid_to_pull_subject: %{},
       max_buffered: max_buffered,
@@ -316,6 +322,7 @@ defmodule ServiceRadar.EventWriter.Producer do
          pull_inflight: 0,
          pull_inflight_by_subject: %{},
          pull_inflight_started_at: %{},
+         pull_inflight_last_msg_at: %{},
          failed_streams: %{},
          setup_failures: setup_failures
      }}
@@ -1126,20 +1133,27 @@ defmodule ServiceRadar.EventWriter.Producer do
   defp decrement_pull_inflight(state, pull_subject) when is_binary(pull_subject) do
     remaining = Map.get(state.pull_inflight_by_subject, pull_subject, 0)
 
-    {by_subject, started_at} =
+    {by_subject, started_at, last_msg_at} =
       if remaining <= 1 do
         {Map.delete(state.pull_inflight_by_subject, pull_subject),
-         Map.delete(pull_inflight_started_at(state), pull_subject)}
+         Map.delete(pull_inflight_started_at(state), pull_subject),
+         Map.delete(pull_inflight_last_msg_at(state), pull_subject)}
       else
         {Map.put(state.pull_inflight_by_subject, pull_subject, remaining - 1),
-         pull_inflight_started_at(state)}
+         pull_inflight_started_at(state),
+         Map.put(
+           pull_inflight_last_msg_at(state),
+           pull_subject,
+           System.monotonic_time(:millisecond)
+         )}
       end
 
     %{
       state
       | pull_inflight: max(state.pull_inflight - 1, 0),
         pull_inflight_by_subject: by_subject,
-        pull_inflight_started_at: started_at
+        pull_inflight_started_at: started_at,
+        pull_inflight_last_msg_at: last_msg_at
     }
   end
 
@@ -1150,7 +1164,8 @@ defmodule ServiceRadar.EventWriter.Producer do
       state
       | pull_inflight: max(state.pull_inflight - cleared, 0),
         pull_inflight_by_subject: by_subject,
-        pull_inflight_started_at: Map.delete(pull_inflight_started_at(state), pull_subject)
+        pull_inflight_started_at: Map.delete(pull_inflight_started_at(state), pull_subject),
+        pull_inflight_last_msg_at: Map.delete(pull_inflight_last_msg_at(state), pull_subject)
     }
   end
 
@@ -1159,11 +1174,18 @@ defmodule ServiceRadar.EventWriter.Producer do
 
   defp pull_inflight_started_at(_state), do: %{}
 
+  defp pull_inflight_last_msg_at(%{pull_inflight_last_msg_at: last_msg}) when is_map(last_msg),
+    do: last_msg
+
+  defp pull_inflight_last_msg_at(_state), do: %{}
+
   # A JetStream stall or RAFT re-election leaves every consumer's pull
   # unanswered at once, so the pulls expired in one sweep share one warning
   # instead of logging a line per consumer at the same instant.
   defp expire_stale_pulls(state, now_ms) when is_integer(now_ms) do
     timeout_ms = stale_pull_timeout_ms(state.config)
+    long_poll? = long_poll_mode?(state)
+    last_msg_by_subject = pull_inflight_last_msg_at(state)
 
     {state, expired} =
       state
@@ -1171,12 +1193,21 @@ defmodule ServiceRadar.EventWriter.Producer do
       |> Enum.reduce({state, []}, fn {pull_subject, started_at}, {acc, expired} ->
         age_ms = now_ms - started_at
         remaining = Map.get(acc.pull_inflight_by_subject, pull_subject, 0)
+        last_msg_ms = Map.get(last_msg_by_subject, pull_subject)
 
-        if remaining > 0 and age_ms > timeout_ms do
-          EventWriterTelemetry.emit_stale_pull(remaining, age_ms, pull_subject)
-          {clear_pull_inflight(acc, pull_subject), [{pull_subject, remaining, age_ms} | expired]}
-        else
-          {acc, expired}
+        cond do
+          remaining > 0 and not long_poll? and is_integer(last_msg_ms) and
+              now_ms - last_msg_ms >= @no_wait_partial_settle_ms ->
+            {clear_pull_inflight(acc, pull_subject), expired}
+
+          remaining > 0 and age_ms > timeout_ms ->
+            EventWriterTelemetry.emit_stale_pull(remaining, age_ms, pull_subject)
+
+            {clear_pull_inflight(acc, pull_subject),
+             [{pull_subject, remaining, age_ms} | expired]}
+
+          true ->
+            {acc, expired}
         end
       end)
 
