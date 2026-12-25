@@ -354,9 +354,9 @@ Expire(u) ==
 \* (deleted_at IS NULL): a live match takes it (SweepRefresh), and an unrestored tombstone is left
 \* exactly as it was (SweepSkip). Availability and last_seen_time are not state here, so neither
 \* step changes a modeled variable, and the appended "sweep" discovery source changes no record's
-\* sweep-only flag. A sweep that finds the address down is not modeled: it restores only a
-\* tombstone an answering sweep restores too, never an expired one, and its hysteresis write
-\* lands on a live record only, so it reaches no state an answering sweep does not.
+\* sweep-only flag. A sweep that finds the address down is not modeled: it never restores a
+\* tombstone, and its hysteresis write lands on a live record only, so it changes no modeled
+\* variable.
 \* (The former event_writer/processors/sweep.ex carried a copy of this path but was
 \* unregistered and has been removed, so it never ran; the live sweep path is
 \* sweep_jobs/sweep_results_ingestor.ex.)

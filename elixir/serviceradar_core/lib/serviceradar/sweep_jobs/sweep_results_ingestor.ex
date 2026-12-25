@@ -2325,14 +2325,15 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
     |> Enum.map(& &1.uid)
   end
 
-  # An expired device (EphemeralDeviceExpiry) returns once its address answers, whatever its
-  # discovery sources (add-source-id-succession D12): expiry judged it gone, and the answer
-  # disproves that. A sweep that finds it down disproves nothing, so it stays deleted. Every
-  # other tombstone keeps restore_eligible?/1's rule.
-  defp sweep_restorable?(%{deleted_reason: "stale_ephemeral", uid: uid}, answered),
-    do: MapSet.member?(answered, uid)
-
-  defp sweep_restorable?(device, _answered), do: restore_eligible?(device)
+  # Only an answer restores a deleted device: a sweep that finds the address down is no
+  # evidence that the device is back, so it stays deleted. An expired device
+  # (EphemeralDeviceExpiry) then returns whatever its discovery sources
+  # (add-source-id-succession D12), because expiry judged it gone and the answer disproves
+  # that. Every other tombstone also has to meet restore_eligible?/1's rule.
+  defp sweep_restorable?(device, answered) do
+    MapSet.member?(answered, device.uid) and
+      (device.deleted_reason == "stale_ephemeral" or restore_eligible?(device))
+  end
 
   # A device merged into another is never restored by a sweep (#4617). The address lookup
   # falls back to a tombstone when no live device holds the address, so a sweep that
