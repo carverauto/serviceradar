@@ -111,17 +111,24 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelation do
   @spec resolve_uncached(candidate()) :: String.t() | nil
   def resolve_uncached(candidate) when is_map(candidate) do
     actor = SystemActor.system(:event_writer_device_correlation)
+    partition = candidate_value(candidate, :partition)
 
     with nil <- explicit_device_uid(candidate, actor),
          nil <- device_uid_for_agent(candidate[:agent_id], actor),
          nil <- device_uid_for_workload(candidate, actor),
-         nil <- device_uid_for_ip(candidate[:ip], candidate[:partition], actor),
-         nil <- device_uid_for_hostname(candidate[:hostname], actor),
-         nil <- device_uid_for_hostname(candidate[:name], actor) do
-      non_canonical_device_uid_as_hostname(
-        candidate[:device_uid] || candidate["device_uid"],
-        actor
-      )
+         nil <- device_uid_for_ip(candidate[:ip], partition, actor),
+         nil <- device_uid_for_hostname(candidate[:hostname], partition, actor),
+         nil <- device_uid_for_hostname(candidate[:name], partition, actor),
+         nil <-
+           non_canonical_device_uid_as_hostname(
+             candidate[:device_uid] || candidate["device_uid"],
+             partition,
+             actor
+           ) do
+      nil
+    else
+      :ambiguous -> nil
+      uid -> uid
     end
   rescue
     error ->
@@ -420,9 +427,9 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelation do
     end
   end
 
-  defp device_uid_for_hostname(nil, _actor), do: nil
+  defp device_uid_for_hostname(nil, _partition, _actor), do: nil
 
-  defp device_uid_for_hostname(hostname, actor) do
+  defp device_uid_for_hostname(hostname, partition, actor) do
     hostname = normalize(hostname)
 
     cond do
@@ -440,33 +447,60 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelation do
             uid
 
           _ ->
-            lookup_device_by_hostname(hostname, actor)
+            lookup_device_by_hostname(hostname, partition, actor)
         end
     end
   end
 
-  defp non_canonical_device_uid_as_hostname(uid, actor) do
+  defp non_canonical_device_uid_as_hostname(uid, partition, actor) do
     case normalize(uid) do
       nil -> nil
       "sr:" <> _ -> nil
-      hostname -> lookup_device_by_hostname(hostname, actor)
+      hostname -> lookup_device_by_hostname(hostname, partition, actor)
     end
   end
 
-  defp lookup_device_by_hostname(hostname, actor) do
+  defp lookup_device_by_hostname(hostname, partition, actor) do
     Device
     |> Ash.Query.for_read(:read, %{include_deleted: false})
     |> Ash.Query.filter(expr(hostname == ^hostname or name == ^hostname))
-    |> Ash.Query.sort(is_active: :desc, last_seen_time: :desc, modified_time: :desc, uid: :asc)
-    |> Ash.Query.limit(1)
+    |> maybe_filter_partition(partition)
+    |> Ash.Query.limit(2)
     |> then(fn query ->
       bounded_lookup(:lookup_device_by_hostname, fn -> Ash.read(query, actor: actor) end)
     end)
     |> case do
-      {:ok, [%Device{uid: uid} | _]} -> uid
-      {:ok, %{results: [%Device{uid: uid} | _]}} -> uid
-      _ -> nil
+      {:ok, [%Device{uid: uid}]} ->
+        uid
+
+      {:ok, %{results: [%Device{uid: uid}]}} ->
+        uid
+
+      {:ok, [_first, _second | _]} ->
+        emit_ambiguous_name()
+        :ambiguous
+
+      {:ok, %{results: [_first, _second | _]}} ->
+        emit_ambiguous_name()
+        :ambiguous
+
+      _ ->
+        nil
     end
+  end
+
+  defp maybe_filter_partition(query, partition) when is_binary(partition) do
+    Ash.Query.filter(query, expr(partition == ^partition))
+  end
+
+  defp maybe_filter_partition(query, _partition), do: query
+
+  defp emit_ambiguous_name do
+    :telemetry.execute(
+      [:serviceradar, :event_writer, :device_correlation, :cache],
+      %{count: 1},
+      %{result: :ambiguous_name}
+    )
   end
 
   defp resolve_cached(candidate, resolver) do

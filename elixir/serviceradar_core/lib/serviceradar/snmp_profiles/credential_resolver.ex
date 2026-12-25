@@ -884,31 +884,47 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
   end
 
   # Several devices can carry the same host: one as its address, another as a
-  # hostname or a name that spells that address. Without an order the database
-  # returns whichever matching row it reaches first, which can differ between
-  # two compiles of an unchanged inventory, so the target's credential and the
-  # agent's config version would flip with nothing changed. The device that
-  # holds the host as its address wins, then hostname, then name; the lowest
-  # uid breaks a tie within a field.
+  # hostname or a name that spells that address. The device that holds the host
+  # as its address wins (lowest uid breaks a tie on :ip). Name-based lookups
+  # (:hostname, :name) attach only on a single live match; an ambiguous name
+  # yields :device_not_found instead of picking an arbitrary device.
   @host_lookup_fields [:ip, :hostname, :name]
 
   defp lookup_device_uid_by_fields(host, actor) do
     Enum.reduce_while(@host_lookup_fields, {:error, :device_not_found}, fn field, not_found ->
-      case read_first_device_with(field, host, actor) do
+      case read_device_for_host_field(field, host, actor) do
         {:ok, %Device{} = device} -> {:halt, {:ok, device.uid}}
+        {:ok, :ambiguous} -> {:halt, not_found}
         {:ok, nil} -> {:cont, not_found}
         {:error, reason} -> {:halt, {:error, reason}}
       end
     end)
   end
 
-  defp read_first_device_with(field, host, actor) do
+  defp read_device_for_host_field(:ip, host, actor) do
     Device
     |> Ash.Query.for_read(:read, %{}, actor: actor)
-    |> Ash.Query.do_filter([{field, host}])
+    |> Ash.Query.do_filter([{:ip, host}])
     |> Ash.Query.sort(uid: :asc)
     |> Ash.Query.limit(1)
     |> Ash.read_one(actor: actor)
+  end
+
+  defp read_device_for_host_field(field, host, actor) when field in [:hostname, :name] do
+    Device
+    |> Ash.Query.for_read(:read, %{include_deleted: false}, actor: actor)
+    |> Ash.Query.do_filter([{field, host}])
+    |> Ash.Query.limit(2)
+    |> Ash.read(actor: actor)
+    |> case do
+      {:ok, [%Device{} = device]} -> {:ok, device}
+      {:ok, %{results: [%Device{} = device]}} -> {:ok, device}
+      {:ok, []} -> {:ok, nil}
+      {:ok, %{results: []}} -> {:ok, nil}
+      {:ok, [_first, _second | _]} -> {:ok, :ambiguous}
+      {:ok, %{results: [_first, _second | _]}} -> {:ok, :ambiguous}
+      {:error, reason} -> {:error, reason}
+    end
   end
 
   defp lookup_device_uid_by_ip_alias(host, actor) do

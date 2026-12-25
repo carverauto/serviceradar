@@ -1422,12 +1422,8 @@ defmodule ServiceRadar.EventWriter.Processors.TrivyReports do
   end
 
   defp trivy_agent_id(context) do
-    normalize_string(context["agent_id"]) || inferred_agent_id(context["node_name"])
+    normalize_string(context["agent_id"])
   end
-
-  defp inferred_agent_id(nil), do: nil
-  defp inferred_agent_id("agent-" <> _ = agent_id), do: agent_id
-  defp inferred_agent_id(hostname), do: "agent-#{hostname}"
 
   defp report_target(report_payload, context) do
     artifact = normalize_map(report_payload["artifact"])
