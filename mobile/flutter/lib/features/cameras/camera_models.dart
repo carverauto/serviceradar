@@ -128,6 +128,12 @@ class CameraPtzCapabilities {
 
   bool get isSupported => panTilt || zoom || presets;
 
+  Map<String, Object?> toCacheJson() => <String, Object?>{
+    'pan_tilt': panTilt,
+    'zoom': zoom,
+    'presets': presets,
+  };
+
   factory CameraPtzCapabilities.fromJson(Object? json) {
     final map = asJsonMap(json);
     if (map == null) return const CameraPtzCapabilities();
@@ -335,6 +341,8 @@ class CameraSource {
       'stream_profiles': [
         for (final profile in streamProfiles) profile.toCacheJson(),
       ],
+    if (ptzCapabilities != null)
+      'ptz_capabilities': ptzCapabilities!.toCacheJson(),
   };
 }
 

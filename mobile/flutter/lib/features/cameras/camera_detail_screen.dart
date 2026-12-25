@@ -554,7 +554,10 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
                   ),
                 ),
                 _buildStatusRow(palette, liveState),
-                if (!_isRecordingMode && !liveDisabled && _ptzPanelOpen)
+                if (!_isRecordingMode &&
+                    !liveDisabled &&
+                    widget.camera.supportsPtz &&
+                    _ptzPanelOpen)
                   CameraPtzPanel(controller: _ptzController),
                 if (!recState.permissionDenied)
                   Expanded(
@@ -825,7 +828,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
               ),
             ),
           ],
-          if (!liveDisabled) ...<Widget>[
+          if (!liveDisabled && widget.camera.supportsPtz) ...<Widget>[
             const SizedBox(width: ShiftSpacing.xsmall),
             Tooltip(
               message: _ptzPanelOpen ? 'Hide PTZ controls' : 'PTZ controls',

@@ -9,6 +9,72 @@ import 'camera_models.dart';
 
 const String liveOffMessage = 'Live view is turned off on this installation.';
 
+final RegExp _h264RtpmapPattern = RegExp(
+  r'^a=rtpmap:(\d+)\s+H264(?:/|$)',
+  caseSensitive: false,
+);
+final RegExp _fmtpPattern = RegExp(
+  r'^a=fmtp:(\d+)\s+(.+)$',
+  caseSensitive: false,
+);
+
+/// Aligns H.264 `a=fmtp:<pt>` lines in [answerSdp] with [offerSdp] for any
+/// H.264 payload type negotiated by both peers.
+///
+/// iOS VideoToolbox WebRTC answers often advertise a higher decoding level
+/// (e.g. `profile-level-id=42e034`) or extra flags (`sps-pps-idr-in-keyframe=1`)
+/// than the server's Constrained Baseline `42e01f` offer. `ExWebRTC` compares
+/// `sdp_fmtp_line` with exact struct equality during codec intersection, which
+/// otherwise produces `codecs: []` and crashes the server sink on first frame.
+String alignH264AnswerFmtp(String offerSdp, String answerSdp) {
+  if (offerSdp.isEmpty || answerSdp.isEmpty) return answerSdp;
+
+  final offerLines = offerSdp.split(RegExp(r'\r?\n'));
+  final offerH264Pts = <String>{};
+  for (final line in offerLines) {
+    final match = _h264RtpmapPattern.firstMatch(line);
+    if (match != null) offerH264Pts.add(match.group(1)!);
+  }
+  if (offerH264Pts.isEmpty) return answerSdp;
+
+  final offerFmtpByPt = <String, String>{};
+  for (final line in offerLines) {
+    final match = _fmtpPattern.firstMatch(line);
+    if (match != null && offerH264Pts.contains(match.group(1)!)) {
+      offerFmtpByPt[match.group(1)!] = line;
+    }
+  }
+  if (offerFmtpByPt.isEmpty) return answerSdp;
+
+  final lineBreak = answerSdp.contains('\r\n') ? '\r\n' : '\n';
+  final answerLines = answerSdp.split(RegExp(r'\r?\n'));
+  final answerH264Pts = <String>{};
+  for (final line in answerLines) {
+    final match = _h264RtpmapPattern.firstMatch(line);
+    if (match != null) answerH264Pts.add(match.group(1)!);
+  }
+
+  var changed = false;
+  final rewritten = <String>[
+    for (final line in answerLines)
+      (() {
+        final match = _fmtpPattern.firstMatch(line);
+        if (match != null) {
+          final pt = match.group(1)!;
+          final offerFmtp = offerFmtpByPt[pt];
+          if (offerFmtp != null &&
+              answerH264Pts.contains(pt) &&
+              line != offerFmtp) {
+            changed = true;
+            return offerFmtp;
+          }
+        }
+        return line;
+      })(),
+  ];
+  return changed ? rewritten.join(lineBreak) : answerSdp;
+}
+
 /// Process-wide cap on concurrent live WebRTC viewers.
 class CameraLiveSessionRegistry {
   CameraLiveSessionRegistry({this.maxLocalSessions = 4});
@@ -170,7 +236,7 @@ class _FlutterWebRtcPeer implements CameraWebRtcPeer {
     if (answerSdp == null || answerSdp.isEmpty) {
       throw StateError('WebRTC answer SDP was empty.');
     }
-    return answerSdp;
+    return alignH264AnswerFmtp(offerSdp, answerSdp);
   }
 
   @override
@@ -677,7 +743,7 @@ class CameraLiveController extends ChangeNotifier {
       answerResponse = await api.submitWebRtcAnswer(
         readyRelay.id,
         webrtcSession.viewerSessionId,
-        answerSdp,
+        alignH264AnswerFmtp(offerSdp, answerSdp),
       );
     } on CameraApiException catch (error) {
       if (!_isCurrent(gen)) return;

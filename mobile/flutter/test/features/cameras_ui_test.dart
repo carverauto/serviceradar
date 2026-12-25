@@ -946,7 +946,10 @@ void main() {
         await tester.pumpWidget(
           _host(
             CameraDetailScreen(
-              camera: makeCamera(),
+              camera: CameraSource.fromJson({
+                ..._camJson(_cam1Id, 'North entrance'),
+                'ptz_capabilities': {'pan_tilt': true, 'zoom': true},
+              }),
               api: api,
               snapshotQueue: queue,
               baseUri: _baseUri,
@@ -1172,6 +1175,100 @@ void main() {
           findsOneWidget,
         );
 
+        await tester.pumpWidget(_host(const SizedBox.shrink()));
+        await tester.pump();
+      },
+    );
+
+    testWidgets(
+      'CameraDetailScreen and fullscreen hide PTZ controls when camera lacks PTZ support',
+      (tester) async {
+        _usePhoneViewport(tester);
+        final fixedCam = CameraSource.fromJson(
+          _camJson(_cam1Id, 'Fixed corridor'),
+        );
+        expect(fixedCam.supportsPtz, isFalse);
+
+        final client = _FakeHttpClient((req) {
+          final path = req.uri.path;
+          if (path == '/api/cameras/$_cam1Id/snapshot') return _png(_fixedNow);
+          if (path == '/api/camera-live-budget') {
+            return _json(200, {'available': 4});
+          }
+          if (path == '/api/camera-relay-sessions' && req.method == 'POST') {
+            return _json(201, {
+              'data': {
+                'id': _relay1Id,
+                'camera_source_id': _cam1Id,
+                'status': 'active',
+                'playback_state': 'ready',
+                'webrtc_enabled': true,
+              },
+            });
+          }
+          if (path == '/api/camera-relay-sessions/$_relay1Id/webrtc/session') {
+            return _json(201, {
+              'data': {
+                'relay_session_id': _relay1Id,
+                'viewer_session_id': _viewer1Id,
+                'offer_sdp': 'v=0\r\ns=synthetic-offer\r\n',
+                'ice_gathering_state': 'complete',
+              },
+            });
+          }
+          if (path.endsWith('/answer') ||
+              path.endsWith('/close') ||
+              req.method == 'DELETE') {
+            return _json(200, {
+              'data': {'ice_gathering_state': 'complete'},
+            });
+          }
+          if (path == '/api/cameras/$_cam1Id/timeline') {
+            return _json(200, makeTimelineJson(empty: true));
+          }
+          return _json(404, {'error': 'not_found'});
+        });
+
+        final api = _makeApi(client);
+        final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
+        addTearDown(queue.dispose);
+
+        await tester.pumpWidget(
+          _host(
+            CameraDetailScreen(
+              camera: fixedCam,
+              api: api,
+              snapshotQueue: queue,
+              baseUri: _baseUri,
+              bootstrap: _bootstrap(),
+              liveRegistry: CameraLiveSessionRegistry(),
+              peerFactory: _FakeWebRtcPeerFactory(),
+              now: _fixedNow,
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        expect(
+          find.byKey(const ValueKey<String>('camera_ptz_toggle_button')),
+          findsNothing,
+        );
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_fullscreen_button')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey<String>('camera_fullscreen_ptz_toggle')),
+          findsNothing,
+        );
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_exit_fullscreen_button')),
+        );
+        await tester.pumpAndSettle();
         await tester.pumpWidget(_host(const SizedBox.shrink()));
         await tester.pump();
       },

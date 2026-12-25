@@ -1627,6 +1627,37 @@ void main() {
         ptz.dispose();
       },
     );
+
+    test('alignH264AnswerFmtp aligns iOS H.264 fmtp to offer for ExWebRTC strict matching', () {
+      const offer =
+          'v=0\r\n'
+          'm=video 9 UDP/TLS/RTP/SAVPF 96\r\n'
+          'a=rtpmap:96 H264/90000\r\n'
+          'a=fmtp:96 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f\r\n'
+          'm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n'
+          'a=rtpmap:111 opus/48000/2\r\n'
+          'a=fmtp:111 minptime=10;useinbandfec=1\r\n';
+      const iosAnswer =
+          'v=0\r\n'
+          'm=video 9 UDP/TLS/RTP/SAVPF 96\r\n'
+          'a=rtpmap:96 H264/90000\r\n'
+          'a=fmtp:96 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e034;sps-pps-idr-in-keyframe=1\r\n'
+          'm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n'
+          'a=rtpmap:111 opus/48000/2\r\n'
+          'a=fmtp:111 minptime=10;useinbandfec=1\r\n';
+
+      final aligned = alignH264AnswerFmtp(offer, iosAnswer);
+      expect(
+        aligned,
+        contains(
+          'a=fmtp:96 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f\r\n',
+        ),
+      );
+      expect(aligned, isNot(contains('42e034')));
+      expect(aligned, isNot(contains('sps-pps-idr-in-keyframe')));
+      // Non-H.264 fmtp lines remain untouched.
+      expect(aligned, contains('a=fmtp:111 minptime=10;useinbandfec=1\r\n'));
+    });
   });
 
   group('Large-fleet camera scale & starring', () {

@@ -63,7 +63,7 @@ class _CameraFullscreenPageState extends State<CameraFullscreenPage> {
   @override
   void initState() {
     super.initState();
-    _showPtz = widget.initialPtzVisible;
+    _showPtz = widget.camera.supportsPtz && widget.initialPtzVisible;
     unawaited(
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky),
     );
@@ -224,7 +224,8 @@ class _CameraFullscreenPageState extends State<CameraFullscreenPage> {
                                 ),
                               ),
                             ],
-                            if (!recordingMode) ...<Widget>[
+                            if (!recordingMode &&
+                                widget.camera.supportsPtz) ...<Widget>[
                               const SizedBox(width: 8),
                               _HudCircleButton(
                                 key: const ValueKey<String>(
@@ -244,7 +245,10 @@ class _CameraFullscreenPageState extends State<CameraFullscreenPage> {
                     ),
                   ),
                 ),
-              if (_showHud && !recordingMode && _showPtz)
+              if (_showHud &&
+                  !recordingMode &&
+                  widget.camera.supportsPtz &&
+                  _showPtz)
                 Positioned(
                   right: 16,
                   bottom: 16,
