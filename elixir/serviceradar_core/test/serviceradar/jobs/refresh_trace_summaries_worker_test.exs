@@ -397,4 +397,72 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerTest do
       end
     end
   end
+
+  describe "warehouse memory-limit recovery and catch-up bounds" do
+    test "detects StarRocks resource group memory-limit errors" do
+      oom =
+        {:starrocks_mysql,
+         "(5609) Memory of Group=sr_background, Query123 exceed limit. big_query_mem_limit"}
+
+      assert RefreshTraceSummariesWorker.warehouse_memory_limit_error?(oom)
+
+      refute RefreshTraceSummariesWorker.warehouse_memory_limit_error?(
+               {:starrocks_mysql, "syntax"}
+             )
+
+      refute RefreshTraceSummariesWorker.warehouse_memory_limit_error?(:timeout)
+    end
+
+    test "bisects warehouse chunks that exceed big_query_mem_limit until they succeed" do
+      start_at = ~U[2026-12-25 01:19:00Z]
+      end_at = ~U[2026-12-25 01:24:00Z]
+
+      oom =
+        {:starrocks_mysql,
+         "(5609) Memory of Group=sr_background exceed limit (big_query_mem_limit)"}
+
+      parent = self()
+
+      upsert_fn = fn from, to ->
+        span = DateTime.diff(to, from, :second)
+        send(parent, {:attempt, from, to, span})
+
+        if span > 150 do
+          {:error, oom}
+        else
+          {:ok, 7}
+        end
+      end
+
+      assert {:ok, 14} =
+               RefreshTraceSummariesWorker.upsert_warehouse_window(start_at, end_at, upsert_fn)
+
+      assert_received {:attempt, ^start_at, ^end_at, 300}
+      mid = ~U[2026-12-25 01:21:30.000000Z]
+      assert_received {:attempt, ^start_at, ^mid, 150}
+      assert_received {:attempt, ^mid, ^end_at, 150}
+    end
+
+    test "stops bisecting at the minimum chunk size and returns the error" do
+      start_at = ~U[2026-12-25 01:19:00Z]
+      end_at = ~U[2026-12-25 01:19:15Z]
+      oom = {:starrocks_mysql, "(5609) Memory of Group=sr_background exceed limit"}
+
+      assert {:error, ^oom} =
+               RefreshTraceSummariesWorker.upsert_warehouse_window(start_at, end_at, fn _, _ ->
+                 {:error, oom}
+               end)
+    end
+
+    test "clamps catch-up runs to at most one hour past the watermark" do
+      watermark = ~U[2026-12-25 00:46:00Z]
+      far_future = ~U[2026-12-25 15:46:00Z]
+      recent = ~U[2026-12-25 00:51:00Z]
+
+      assert RefreshTraceSummariesWorker.clamp_warehouse_run_end(watermark, far_future) ==
+               ~U[2026-12-25 01:46:00Z]
+
+      assert RefreshTraceSummariesWorker.clamp_warehouse_run_end(watermark, recent) == recent
+    end
+  end
 end

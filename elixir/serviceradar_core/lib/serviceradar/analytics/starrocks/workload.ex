@@ -64,9 +64,9 @@ defmodule ServiceRadar.Analytics.StarRocks.Workload do
       {"big_query_mem_limit", "1073741824"}
     ],
     background: [
-      {"mem_limit", "15%"},
+      {"mem_limit", "20%"},
       {"concurrency_limit", "8"},
-      {"big_query_mem_limit", "536870912"}
+      {"big_query_mem_limit", "1073741824"}
     ]
   }
 
