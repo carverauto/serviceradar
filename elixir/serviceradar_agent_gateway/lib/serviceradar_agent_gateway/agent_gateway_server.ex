@@ -870,7 +870,7 @@ defmodule ServiceRadarAgentGateway.AgentGatewayServer do
       response_time: normalize_response_time(service.response_time),
       agent_id: metadata.agent_id,
       gateway_id: metadata.gateway_id,
-      partition: normalize_partition(service.partition || metadata.partition),
+      partition: metadata.partition,
       source: source,
       source_ip: metadata.source_ip,
       kv_store_id: service.kv_store_id || metadata.kv_store_id,

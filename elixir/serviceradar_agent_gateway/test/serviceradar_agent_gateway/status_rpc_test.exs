@@ -140,6 +140,27 @@ defmodule ServiceRadarAgentGateway.StatusRpcTest do
     refute_receive {:forwarded, _service_name}, 200
   end
 
+  test "forwarded statuses carry the certificate partition, not a client-supplied one", context do
+    agent_id = "partition-#{System.unique_integer([:positive])}"
+    _handler = start_recording_status_handler(self(), :partition)
+    stream = cert_stream(issue_cert_der!(agent_id, context, "site-a"))
+
+    spoofed = %{summary("spoofed") | partition: "site-b"}
+    blank = %{summary("blank") | partition: ""}
+
+    assert %Monitoring.GatewayStatusResponse{received: true} =
+             AgentGatewayServer.push_status(push_request(agent_id, [spoofed, blank]), stream)
+
+    assert_receive {:forwarded, "site-a"}, 1_000
+    assert_receive {:forwarded, "site-a"}, 1_000
+
+    assert %Monitoring.GatewayStatusResponse{received: true} =
+             AgentGatewayServer.stream_status([status_chunk(agent_id, 0, 1, [spoofed], true)], stream)
+
+    assert_receive {:forwarded, "site-a"}, 1_000
+    refute_receive {:forwarded, _partition}, 200
+  end
+
   test "StreamStatus applies the same rule across chunks and keeps chunk order", context do
     agent_id = "stream-#{System.unique_integer([:positive])}"
     _handler = start_recording_status_handler(self())
@@ -495,11 +516,11 @@ defmodule ServiceRadarAgentGateway.StatusRpcTest do
     %GRPC.Server.Stream{adapter: PeerCertAdapter, payload: {:cert, cert_der}}
   end
 
-  defp issue_cert_der!(component_id, context) do
+  defp issue_cert_der!(component_id, context, partition_id \\ "default") do
     {:ok, bundle} =
       CertIssuer.issue_agent_bundle(
         component_id,
-        "default",
+        partition_id,
         :agent,
         ca_cert_file: context.ca_cert,
         ca_key_file: context.ca_key,
