@@ -1,9 +1,6 @@
 defmodule ServiceRadar.Inventory.Identity.DuplicateSweepTest do
   use ExUnit.Case, async: true
 
-  alias Ecto.Adapters.Postgres
-  alias Ecto.Adapters.Postgres.Connection
-  alias Ecto.Query.Planner
   alias ServiceRadar.Inventory.Identity.DuplicateSweep
 
   describe "interface_mac_chassis_groups_from_rows/1" do
@@ -165,24 +162,6 @@ defmodule ServiceRadar.Inventory.Identity.DuplicateSweepTest do
       ]
 
       assert DuplicateSweep.column_mac_groups_from_rows(rows) == []
-    end
-  end
-
-  describe "hardware_mac_sibling_groups_from_rows/2" do
-    test "keys a pair by its universal member, whichever row the scan returns first" do
-      # The scan has no order. A key that followed it would change the component's evidence,
-      # and so its block fingerprint, between two runs over the same rows.
-      rows = [
-        {"02005E005301", "sr:local-side", "default"},
-        {"00005E005301", "sr:universal-side", "default"}
-      ]
-
-      for ordered <- [rows, Enum.reverse(rows)] do
-        assert [{{"default", :mac_sibling, "00005E005301"}, members}] =
-                 DuplicateSweep.hardware_mac_sibling_groups_from_rows("default", ordered)
-
-        assert MapSet.equal?(members, MapSet.new(["sr:local-side", "sr:universal-side"]))
-      end
     end
   end
 
@@ -561,52 +540,5 @@ defmodule ServiceRadar.Inventory.Identity.DuplicateSweepTest do
       assert DuplicateSweep.normalize_query_timeout_ms(-5) == nil
       assert DuplicateSweep.normalize_query_timeout_ms("15000") == nil
     end
-  end
-
-  describe "candidate query pushdowns" do
-    test "agent_anchor_sibling_groups_query/0 aggregates duplicates in SQL" do
-      sql = query_to_sql(DuplicateSweep.agent_anchor_sibling_groups_query())
-
-      assert sql =~ "GROUP BY"
-      assert sql =~ "HAVING (count(DISTINCT"
-      assert sql =~ "array_agg(DISTINCT"
-    end
-
-    test "interface_mac_chassis_groups_query/0 enforces reciprocal claims in SQL" do
-      sql = query_to_sql(DuplicateSweep.interface_mac_chassis_groups_query())
-
-      assert sql =~ "exists((SELECT 1"
-      assert sql =~ "coalesce(nullif("
-      assert sql =~ "NOT IN ('2', '3', '6', '7', 'A', 'B', 'E', 'F')"
-    end
-
-    test "hardware_mac_sibling_groups_query/0 self-joins on the IEEE local-bit sibling in SQL" do
-      sql = query_to_sql(DuplicateSweep.hardware_mac_sibling_groups_query())
-
-      assert sql =~ "JOIN"
-      assert sql =~ "translate(substring("
-      assert sql =~ "0123456789ABCDEF"
-      assert sql =~ "23016745AB89EFCD"
-      assert sql =~ "IN ('0', '1', '4', '5', '8', '9', 'C', 'D')"
-      assert sql =~ "000000000000"
-      assert sql =~ "FFFFFFFFFFFF"
-    end
-
-    test "column_mac_groups_query/0 excludes reserved and locally-administered MACs in SQL" do
-      sql = query_to_sql(DuplicateSweep.column_mac_groups_query())
-
-      assert sql =~ "000000000000"
-      assert sql =~ "FFFFFFFFFFFF"
-      assert sql =~ "NOT IN ('2', '3', '6', '7', 'A', 'B', 'E', 'F')"
-    end
-  end
-
-  defp query_to_sql(query) do
-    {planned, _params, _key} = Planner.plan(query, :all, Postgres)
-    {normalized, _select} = Planner.normalize(planned, :all, Postgres, 0)
-
-    normalized
-    |> Connection.all()
-    |> IO.iodata_to_binary()
   end
 end

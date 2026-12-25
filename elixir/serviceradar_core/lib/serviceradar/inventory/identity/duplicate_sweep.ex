@@ -169,7 +169,7 @@ defmodule ServiceRadar.Inventory.Identity.DuplicateSweep do
 
           emit_stage_telemetry(
             stage,
-            details.scan,
+            nil,
             :error,
             System.monotonic_time(:millisecond) - started,
             context.trigger,
@@ -836,46 +836,6 @@ defmodule ServiceRadar.Inventory.Identity.DuplicateSweep do
           (is_nil(di.partition) and is_nil(sib.partition)),
       select: {di.partition, di.identifier_value, di.device_id, sib.device_id}
     )
-  end
-
-  @doc false
-  # Pure half of hardware_mac_sibling_groups/0, so the pairing is testable without a
-  # database. A pair is keyed by its universally administered member, the lower of the two
-  # values, not by whichever row the unordered scan returned first: the key is the
-  # component's evidence, which `BlockFingerprint` covers, and a key that followed row order
-  # would make a blocked pair look changed between runs.
-  @spec hardware_mac_sibling_groups_from_rows(String.t() | nil, [
-          {String.t(), String.t(), String.t() | nil}
-        ]) :: [{{String.t() | nil, :mac_sibling, String.t()}, MapSet.t()}]
-  def hardware_mac_sibling_groups_from_rows(partition, rows) when is_list(rows) do
-    by_mac = Map.new(rows, fn {mac, device_id, _partition} -> {mac, device_id} end)
-
-    rows
-    |> Enum.reduce({[], MapSet.new()}, fn {mac, device_id, _partition}, {groups, seen} ->
-      sibling = Mac.hardware_mac_sibling(mac)
-
-      cond do
-        sibling == nil ->
-          {groups, seen}
-
-        MapSet.member?(seen, {mac, sibling}) or MapSet.member?(seen, {sibling, mac}) ->
-          {groups, seen}
-
-        true ->
-          case Map.get(by_mac, sibling) do
-            other_id when is_binary(other_id) and other_id != device_id ->
-              group =
-                {{partition, :mac_sibling, Enum.min([mac, sibling])},
-                 MapSet.new([device_id, other_id])}
-
-              {[group | groups], MapSet.put(seen, {mac, sibling})}
-
-            _ ->
-              {groups, seen}
-          end
-      end
-    end)
-    |> elem(0)
   end
 
   # A MAC that lives on `ocsf_devices.mac` but is registered to a DIFFERENT
