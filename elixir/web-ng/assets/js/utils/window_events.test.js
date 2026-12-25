@@ -80,7 +80,7 @@ describe("phx:clipboard window event", () => {
     setClipboard({writeText})
     const execCommand = spyExecCommand(() => true)
 
-    window.dispatchEvent(new CustomEvent("phx:clipboard", {detail: {text: "synthetic-client-id"}}))
+    window.dispatchEvent(new window.CustomEvent("phx:clipboard", {detail: {text: "synthetic-client-id"}}))
     await flushMicrotasks()
 
     expect(writeText).toHaveBeenCalledOnce()
@@ -106,7 +106,7 @@ describe("phx:clipboard window event", () => {
 
     // Dispatch from the button (as Phoenix LiveView JS.dispatch does).
     button.dispatchEvent(
-      new CustomEvent("phx:clipboard", {
+      new window.CustomEvent("phx:clipboard", {
         bubbles: true,
         detail: {text: "synthetic-secret-value", dispatcher: button},
       }),
@@ -135,7 +135,7 @@ describe("phx:clipboard window event", () => {
     const lifecycle = spyTextareaLifecycle()
     const execCommand = spyExecCommand(() => true)
 
-    window.dispatchEvent(new CustomEvent("phx:clipboard", {detail: {text: "synthetic-top-id"}}))
+    window.dispatchEvent(new window.CustomEvent("phx:clipboard", {detail: {text: "synthetic-top-id"}}))
     await flushMicrotasks()
 
     expect(execCommand).toHaveBeenCalledOnce()
@@ -149,7 +149,7 @@ describe("phx:clipboard window event", () => {
     const lifecycle = spyTextareaLifecycle()
     const execCommand = spyExecCommand(() => true)
 
-    window.dispatchEvent(new CustomEvent("phx:clipboard", {detail: {text: "synthetic-body-id"}}))
+    window.dispatchEvent(new window.CustomEvent("phx:clipboard", {detail: {text: "synthetic-body-id"}}))
 
     expect(execCommand).toHaveBeenCalledOnce()
     expect(lifecycle.calls[0].parent).toBe(document.body)
@@ -171,7 +171,7 @@ describe("phx:clipboard window event", () => {
 
     expect(() => {
       button.dispatchEvent(
-        new CustomEvent("phx:clipboard", {
+        new window.CustomEvent("phx:clipboard", {
           bubbles: true,
           detail: {text: "synthetic-throw-id", dispatcher: button},
         }),
