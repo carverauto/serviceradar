@@ -49,6 +49,7 @@ class CameraApi {
   DateTime? cachedFleetAt;
   Future<CameraFleetSnapshot>? _inFlightFleet;
   int _cacheGeneration = 0;
+  bool _liveBudgetUnsupported = false;
   final ValueNotifier<CameraFleetSnapshot?> _fleetNotifier =
       ValueNotifier<CameraFleetSnapshot?>(null);
 
@@ -61,6 +62,7 @@ class CameraApi {
     cachedFleet = null;
     cachedFleetAt = null;
     _inFlightFleet = null;
+    _liveBudgetUnsupported = false;
     _fleetNotifier.value = null;
   }
 
@@ -647,6 +649,7 @@ class CameraApi {
 
   /// `GET /api/camera-live-budget` (returns `null` when the route returns 404).
   Future<CameraLiveBudget?> fetchLiveBudget() async {
+    if (_liveBudgetUnsupported) return null;
     final MobileHttpResponse response;
     try {
       response = await _sendAuthorized(
@@ -657,7 +660,10 @@ class CameraApi {
       throw _mapHttpException(error);
     }
 
-    if (response.statusCode == 404) return null;
+    if (response.statusCode == 404) {
+      _liveBudgetUnsupported = true;
+      return null;
+    }
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw _mapErrorResponse(response);
     }

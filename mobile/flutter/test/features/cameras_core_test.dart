@@ -2259,6 +2259,68 @@ void main() {
       });
       expect(byIds.single.id, _camId);
     });
+
+    test('CameraLiveController preserves live state when peer connects before answer HTTP returns', () async {
+      final peerFactory = _FakePeerFactory();
+      var budgetCalls = 0;
+      final http = _FakeHttpClient((request) async {
+        final path = request.uri.path;
+        if (request.method == 'GET' && path == '/api/camera-live-budget') {
+          budgetCalls++;
+          return _jsonResponse(404, {});
+        }
+        if (request.method == 'POST' && path == '/api/camera-relay-sessions') {
+          return _jsonResponse(201, {
+            'data': {
+              'id': _relayId,
+              'camera_source_id': _camId,
+              'status': 'active',
+              'playback_state': 'ready',
+              'webrtc_enabled': true,
+            },
+          });
+        }
+        if (request.method == 'POST' &&
+            path == '/api/camera-relay-sessions/$_relayId/webrtc/session') {
+          return _jsonResponse(201, {
+            'data': {
+              'relay_session_id': _relayId,
+              'viewer_session_id': _viewerId,
+              'offer_sdp': 'v=0\r\ns=synthetic-offer\r\n',
+              'ice_gathering_state': 'complete',
+            },
+          });
+        }
+        if (request.method == 'POST' && path.endsWith('/answer')) {
+          // Simulate fast ICE/DTLS completing while the answer HTTP response
+          // is still in flight.
+          peerFactory.created.last.onConnectionState?.call('connected');
+          return _jsonResponse(200, {
+            'data': {'ice_gathering_state': 'complete'},
+          });
+        }
+        return _jsonResponse(200, {'data': {}});
+      });
+
+      final api = _makeApi(http);
+      final controller = CameraLiveController(
+        api: api,
+        cameraSourceId: _camId,
+        peerFactory: peerFactory,
+        registry: CameraLiveSessionRegistry(),
+      );
+      addTearDown(controller.dispose);
+
+      await controller.start(tileWidth: 640, tileHeight: 360);
+      expect(controller.state.phase, CameraLivePhase.live);
+      expect(controller.state.statusLabel, 'Live');
+      expect(controller.state.peer, same(peerFactory.created.last));
+
+      // Second open reuses cached 404 for /api/camera-live-budget.
+      await controller.retry();
+      expect(budgetCalls, 1);
+      expect(controller.state.phase, CameraLivePhase.live);
+    });
   });
 }
 

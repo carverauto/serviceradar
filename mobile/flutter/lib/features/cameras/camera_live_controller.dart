@@ -738,6 +738,10 @@ class CameraLiveController extends ChangeNotifier {
     await _addNewRemoteCandidates(peer, webrtcSession.remoteIceCandidates);
     if (!_isCurrent(gen)) return;
 
+    // Expose the peer before submitting the answer so RTCVideoView is mounted
+    // before the first keyframe arrives.
+    _setState(_state.copyWith(peer: peer));
+
     CameraWebRtcSession answerResponse;
     try {
       answerResponse = await api.submitWebRtcAnswer(
@@ -757,17 +761,22 @@ class CameraLiveController extends ChangeNotifier {
     if (!_isCurrent(gen)) return;
 
     await _addNewRemoteCandidates(peer, answerResponse.remoteIceCandidates);
+    if (!_isCurrent(gen)) return;
     if (answerResponse.iceGatheringState == 'complete') {
       _iceGatheringComplete = true;
     }
 
-    _setState(
-      _state.copyWith(
-        phase: CameraLivePhase.connecting,
-        statusLabel: 'Connecting',
-        peer: peer,
-      ),
-    );
+    // Do not clobber a 'live' state if ICE/DTLS already connected while the
+    // answer HTTP request was still in flight.
+    if (_state.phase != CameraLivePhase.live && !_state.hasFirstFrame) {
+      _setState(
+        _state.copyWith(
+          phase: CameraLivePhase.connecting,
+          statusLabel: 'Connecting',
+          peer: peer,
+        ),
+      );
+    }
 
     unawaited(
       _pollRemoteCandidates(gen, readyRelay.id, webrtcSession.viewerSessionId),
@@ -778,7 +787,9 @@ class CameraLiveController extends ChangeNotifier {
     int gen,
     CameraRelaySession initial,
   ) async {
+    const fastPollInterval = Duration(milliseconds: 350);
     var current = initial;
+    var pollCount = 0;
     final deadline = _now().add(relayReadyTimeout);
 
     while (_isCurrent(gen)) {
@@ -795,7 +806,11 @@ class CameraLiveController extends ChangeNotifier {
         await _scheduleReconnect(gen, 'Timed out waiting for live video.');
         return null;
       }
-      await _wait(relayPollInterval);
+      final delay = pollCount < 6 && fastPollInterval < relayPollInterval
+          ? fastPollInterval
+          : relayPollInterval;
+      pollCount++;
+      await _wait(delay);
       if (!_isCurrent(gen)) return null;
 
       try {
