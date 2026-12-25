@@ -1,5 +1,10 @@
 # Change: Native iOS and Android apps: foundation, build and release
 
+**Status, 2026-12-24: stopped.** Work on the two native apps has ended. Their code stays
+under `mobile/`, but no CI check builds or tests it any more, so the CI requirements of this
+change do not apply to it. The app that replaces them brings its own checks. The server tests
+still check `contracts/mobile/`.
+
 ## Why
 
 ServiceRadar has no mobile client. Operators need dashboards, devices, alerts,

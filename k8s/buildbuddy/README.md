@@ -371,7 +371,7 @@ executors), so never upgrade it with `values-workflows.yaml`. A further release 
 | cluster | release | values | pool | replicas | volumes | runs |
 |---|---|---|---|---|---|---|
 | carverauto | `buildbuddy-workflows-lig` | `values-workflows-lig.yaml` | `workflows-lig` | 1, unscaled | `/cache`: `emptyDir` (`120Gi`); `/mnt/buildbuddy/bazel-caches-workflows-lig` | LargeIngestionGate only |
-| carverauto | `buildbuddy-workflows-pr` | `values-workflows-pr.yaml` | `workflows-pr` | 4 (one per node, not on `k8s-cp2-worker1` or `k8s-cp3-worker3`, preferably away from RBE and StarRocks) | `/cache`: `emptyDir` (`120Gi`); `/mnt/buildbuddy/bazel-caches-workflows-pr` | BazelCI, BazelCI Core Integration, BazelCI Web-NG DB, BazelCI Mobile |
+| carverauto | `buildbuddy-workflows-pr` | `values-workflows-pr.yaml` | `workflows-pr` | 4 (one per node, not on `k8s-cp2-worker1` or `k8s-cp3-worker3`, preferably away from RBE and StarRocks) | `/cache`: `emptyDir` (`120Gi`); `/mnt/buildbuddy/bazel-caches-workflows-pr` | BazelCI, BazelCI Core Integration, BazelCI Web-NG DB |
 
 Each `buildbuddy-workflows-pr` executor requests 32Gi/8 CPU with limits 40Gi/12 CPU and
 `max_runner_count: 1`, and otherwise uses the same oci, DNS, private-IP and Bazel-cache setup

@@ -811,7 +811,7 @@ lane derives its disposable database. Bazel has no cross-invocation finalizer: t
 exit trap runs `teardown_db` and `release_generation`, and the stale sweep plus generation
 cleanup are the backstop for a killed host.
 
-**Where the database lanes run.** A pull request runs four BazelCI actions in parallel on
+**Where the database lanes run.** A pull request runs three BazelCI actions in parallel on
 the `workflows-pr` executor pool, each with its own GitHub status; a failure in any of them
 fails the pull request. `BazelCI` runs the unit `//...` sweep, builds the manual compile-only
 targets, and runs benchmarks and Go race tests, with no database. `BazelCI Core Integration`
@@ -820,13 +820,12 @@ provisions every ordinary lane under its own run id and runs the core integratio
 own run id and runs the sharded `//elixir/web-ng:networks_live_db_test` and
 `//elixir/web-ng:topology_atlas_db_test` suites, `//elixir/web-ng:plugin_config_cli_db_test`
 and `//rust/dgraph-topology:schema_lifecycle_test` in one concurrent invocation; every web-ng
-target owns a different clone. `BazelCI Mobile` runs the Linux tests and parity check for the
-nested `mobile/` module, with no database. Each database action (and `BazelCI Mobile`, by
-path) first runs `build/ci/select_integration_actions.py`, which skips its work when no
-changed file affects it (a docs-, Go-, Rust- or Helm-only change usually skips both database
-actions and `BazelCI Mobile`). Any change to `MODULE.bazel`, `buildbuddy.yaml`, `build/`, a
-`BUILD`/`.bzl` file, a dependency lockfile, migrations or `rust/integration-db/`, a deleted
-file, or a failed query runs both database actions.
+target owns a different clone. Each database action first runs
+`build/ci/select_integration_actions.py`, which skips its work when no changed file affects it
+(a docs-, Go-, Rust- or Helm-only change usually skips both database actions). No CI check
+builds or tests the nested `mobile/` module. Any change to `MODULE.bazel`, `buildbuddy.yaml`,
+`build/`, a `BUILD`/`.bzl` file, a dependency lockfile, migrations or `rust/integration-db/`,
+a deleted file, or a failed query runs both database actions.
 The million-device `//rust/dgraph-topology:world_worker_test` runs in `WorldWorkerScale`:
 nightly on staging at 07:30 UTC, and on demand with `ExecuteWorkflow` and
 `action_names: ["WorldWorkerScale"]`. `LargeIngestionGate` runs on every staging push and

@@ -1,5 +1,5 @@
 # Executor pool `workflows-pr`: the pull-request BazelCI actions (BazelCI, BazelCI Core
-# Integration, BazelCI Web-NG DB, BazelCI Mobile). Deployed on the carverauto cluster (kube context
+# Integration, BazelCI Web-NG DB). Deployed on the carverauto cluster (kube context
 # `carverauto`, namespace `buildbuddy`) as its OWN helm release, `buildbuddy-workflows-pr`,
 # chart `buildbuddy/buildbuddy-executor` 0.0.461. This file is the live release's values as of
 # 2026-11-15 with the API key removed, plus the placement rules below. The rationale for the

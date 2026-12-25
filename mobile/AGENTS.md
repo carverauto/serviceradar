@@ -21,11 +21,11 @@ controls follow each platform.
   or `android-only`. Give the real reason, such as a crash in one platform's API. A merge commit needs
   the line only when somebody resolved a conflict in that code or changed it while merging.
 
-The checks are in `parity/`:
+No CI check builds or tests this folder. Run the checks in `parity/` by hand when you change it:
 
 - `bazel test --config=remote //parity/... //ios/appmodel/... //android/appmodel/...` compares the
   list with both apps and plays the scenarios.
-- BazelCI Mobile also runs `//parity:pull_request_check` on every pull request.
+- `//parity:pull_request_check` compares the commits of a branch with the rule for one app only.
 - `//parity:release_check` runs before a release. It refuses gaps, overdue reviews and approvals the
   product owner did not write.
 
