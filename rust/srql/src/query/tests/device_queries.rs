@@ -1874,13 +1874,78 @@ fn devices_boolean_attribute_filters_support_equality_negation_and_stats() {
 }
 
 #[test]
+fn devices_boolean_attribute_filters_combine_with_other_filters_and_negation() {
+    let query = "in:devices is_managed:true !is_compliant:true is_trusted:false limit:20";
+    let plan = plan_for(query);
+    let (sql, params) =
+        devices::to_sql_and_params(&plan).unwrap_or_else(|err| panic!("{query}: {err}"));
+    let lower = sql.to_lowercase();
+
+    assert!(
+        lower.contains("\"ocsf_devices\".\"is_managed\" = $1"),
+        "expected is_managed = $1, got: {sql}"
+    );
+    assert!(
+        lower.contains(
+            "(\"ocsf_devices\".\"is_compliant\" is null) or (\"ocsf_devices\".\"is_compliant\" != $2)"
+        ),
+        "expected NULL-safe negated is_compliant != $2, got: {sql}"
+    );
+    assert!(
+        lower.contains("\"ocsf_devices\".\"is_trusted\" = $3"),
+        "expected is_trusted = $3, got: {sql}"
+    );
+    assert!(
+        matches!(
+            params.as_slice(),
+            [
+                crate::query::BindParam::Bool(true),
+                crate::query::BindParam::Bool(true),
+                crate::query::BindParam::Bool(false),
+                ..
+            ]
+        ),
+        "expected [Bool(true), Bool(true), Bool(false), ...], got: {params:?}"
+    );
+
+    let grouped =
+        r#"in:devices hostname:%edge% !is_managed:true is_trusted:false stats:"count() as count by type""#;
+    let grouped_plan = plan_for(grouped);
+    let (grouped_sql, grouped_params) =
+        devices::to_sql_and_params(&grouped_plan).unwrap_or_else(|err| panic!("{grouped}: {err}"));
+    let grouped_lower = grouped_sql.to_lowercase();
+    assert!(
+        grouped_lower.contains("(is_managed is null or is_managed <> $2)"),
+        "expected placeholder $2 for negated is_managed in grouped stats, got: {grouped_sql}"
+    );
+    assert!(
+        grouped_lower.contains("is_trusted = $3"),
+        "expected placeholder $3 for is_trusted in grouped stats, got: {grouped_sql}"
+    );
+    assert!(
+        matches!(
+            grouped_params.as_slice(),
+            [
+                crate::query::BindParam::Text(host),
+                crate::query::BindParam::Bool(true),
+                crate::query::BindParam::Bool(false),
+            ] if host == "%edge%"
+        ),
+        "expected [Text(%edge%), Bool(true), Bool(false)], got: {grouped_params:?}"
+    );
+}
+
+#[test]
 fn devices_boolean_attribute_filters_reject_invalid_ops_and_values() {
     for field in ["is_managed", "is_compliant", "is_trusted"] {
         for query in [
             format!("in:devices {field}:(true,false)"),
             format!("in:devices {field}:>true"),
+            format!("in:devices {field}:%true%"),
+            format!("in:devices !{field}:%true%"),
             format!("in:devices {field}:maybe"),
             format!(r#"in:devices {field}:>true stats:"count() as count by type""#),
+            format!(r#"in:devices {field}:%true% stats:"count() as count by type""#),
             format!(r#"in:devices {field}:maybe stats:"count() as count by type""#),
         ] {
             let plan = plan_for(&query);
