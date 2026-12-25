@@ -1996,6 +1996,130 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
     end
   end
 
+  describe "mapper run diagnostics parsing" do
+    test "parse_run_status_message/1 decodes mapper_job_id and job_id variants and defaults omitted counts" do
+      ts = "2026-12-25T17:00:00Z"
+
+      assert {:ok,
+              %{
+                job_id: "11111111-1111-1111-1111-111111111111",
+                discovery_id: "disc-1",
+                trigger_source: "schedule",
+                status: :error,
+                error: "2/2 seeds failed",
+                interface_count: 0,
+                agent_id: "agent-site-a",
+                partition: "site-a",
+                completed_at: ~U[2026-12-25 17:00:00Z]
+              }} =
+               MapperResultsIngestor.parse_run_status_message(%{
+                 agent_id: "agent-site-a",
+                 partition: "site-a",
+                 message:
+                   Jason.encode!(%{
+                     "mapper_job_id" => "11111111-1111-1111-1111-111111111111",
+                     "discovery_id" => "disc-1",
+                     "trigger_source" => "schedule",
+                     "status" => "error",
+                     "error" => "2/2 seeds failed",
+                     "completed_at" => ts
+                   })
+               })
+
+      assert {:ok,
+              %{
+                job_id: "22222222-2222-2222-2222-222222222222",
+                status: :success,
+                interface_count: 42,
+                partition: "default"
+              }} =
+               MapperResultsIngestor.parse_run_status_message(%{
+                 message:
+                   Jason.encode!(%{
+                     "job_id" => "22222222-2222-2222-2222-222222222222",
+                     "status" => "success",
+                     "interface_count" => 42,
+                     "completed_at" => ts
+                   })
+               })
+
+      assert {:error, _} =
+               MapperResultsIngestor.parse_run_status_message(%{
+                 message: Jason.encode!(%{"status" => "error"})
+               })
+
+      assert {:error, _} =
+               MapperResultsIngestor.parse_run_status_message(%{
+                 message: Jason.encode!(%{"mapper_job_id" => "id-1", "status" => "unknown"})
+               })
+    end
+
+    test "extract_job_run_summaries/2 groups trigger sources, error metadata, counts, and newest timestamps" do
+      fallback_now = ~U[2026-12-25 17:10:00Z]
+      job_sweep = "11111111-1111-1111-1111-111111111111"
+      job_mixed = "22222222-2222-2222-2222-222222222222"
+
+      updates = [
+        %{
+          "timestamp" => "2026-12-25T17:01:00Z",
+          "metadata" => %{
+            "mapper_job_id" => job_sweep,
+            "trigger_source" => "sweep"
+          }
+        },
+        %{
+          "timestamp" => "2026-12-25T17:03:00Z",
+          "metadata" => %{
+            "mapper_job_id" => job_sweep,
+            "trigger_source" => "sweep"
+          }
+        },
+        %{
+          "timestamp" => "2026-12-25T17:02:00Z",
+          "metadata" => %{
+            "mapper_job_id" => job_mixed,
+            "trigger_source" => "sweep",
+            "mapper_run_error" => "1/2 seeds failed",
+            "mapper_run_interface_count" => "17"
+          }
+        },
+        %{
+          "metadata" => %{
+            "mapper_job_id" => job_mixed,
+            "trigger_source" => "schedule"
+          }
+        }
+      ]
+
+      summaries = MapperResultsIngestor.extract_job_run_summaries(updates, fallback_now)
+
+      assert summaries[job_sweep] == %{
+               count: 2,
+               sweep_only?: true,
+               run_error: nil,
+               run_interface_count: nil,
+               update_ts: ~U[2026-12-25 17:03:00Z]
+             }
+
+      assert summaries[job_mixed] == %{
+               count: 2,
+               sweep_only?: false,
+               run_error: "1/2 seeds failed",
+               run_interface_count: 17,
+               update_ts: ~U[2026-12-25 17:02:00Z]
+             }
+    end
+
+    test "stale_run?/2 detects strictly older candidate timestamps at second precision" do
+      base = ~U[2026-12-25 17:05:00Z]
+      assert MapperResultsIngestor.stale_run?(base, ~U[2026-12-25 17:04:59Z])
+      refute MapperResultsIngestor.stale_run?(base, ~U[2026-12-25 17:05:00Z])
+      refute MapperResultsIngestor.stale_run?(base, ~U[2026-12-25 17:05:01Z])
+      refute MapperResultsIngestor.stale_run?(nil, ~U[2026-12-25 17:04:59Z])
+      refute MapperResultsIngestor.stale_run?(base, nil)
+    end
+  end
+
   defp claimed_index(rows, base \\ nil) do
     index =
       if base,

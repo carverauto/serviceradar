@@ -26,6 +26,91 @@ defmodule ServiceRadar.Inventory.DeviceHostnameRdnsTest do
              settings,
              now
            )
+
+    assert DeviceHostnameRdns.candidate?(
+             %{
+               ip: "192.0.2.8",
+               hostname: "leaf-01.example.com",
+               name: "192.0.2.8",
+               metadata: %{}
+             },
+             settings,
+             now
+           )
+
+    refute DeviceHostnameRdns.candidate?(
+             %{
+               ip: "192.0.2.8",
+               hostname: "leaf-01.example.com",
+               name: "Leaf Switch 01",
+               metadata: %{}
+             },
+             settings,
+             now
+           )
+
+    refute DeviceHostnameRdns.candidate?(
+             %{
+               ip: "192.0.2.8",
+               hostname: "leaf-01.example.com",
+               name: "192.0.2.8",
+               attribute_provenance: %{"name" => %{"source" => "mapper", "strength" => 4}},
+               metadata: %{}
+             },
+             settings,
+             now
+           )
+  end
+
+  test "run preserves SRQL :name without masking a missing :hostname" do
+    settings = %{
+      srql_query: DeviceHostnameRdns.default_srql_query(),
+      batch_size: 10,
+      timeout_ms: 250,
+      overwrite_existing: false,
+      retry_after_minutes: 1_440
+    }
+
+    query_page = fn _query, _opts ->
+      {:ok,
+       %{
+         rows: [
+           %{
+             "uid" => "sr:split-name",
+             "ip" => "192.0.2.40",
+             "hostname" => "edge-40.example.com",
+             "name" => "192.0.2.40"
+           },
+           %{
+             "uid" => "sr:missing-host",
+             "ip" => "192.0.2.41",
+             "hostname" => nil,
+             "name" => "Core Router"
+           }
+         ]
+       }}
+    end
+
+    load_devices = fn candidates, _actor ->
+      assert Enum.map(candidates, &{&1.uid, &1.name, &1.hostname}) == [
+               {"sr:split-name", "192.0.2.40", "edge-40.example.com"},
+               {"sr:missing-host", "Core Router", nil}
+             ]
+
+      {:ok, candidates}
+    end
+
+    assert {:ok, %{cohort_rows: 2, candidates: 2, looked_up: 2, updated: 2}} =
+             DeviceHostnameRdns.run(settings,
+               eligible_uids: fn _settings, _now, _ignore ->
+                 {:ok, ["sr:split-name", "sr:missing-host"]}
+               end,
+               query_page: query_page,
+               load_devices: load_devices,
+               lookup: fn ip, _opts -> {"resolved-#{ip}.example.com", "ok", nil} end,
+               persist: fn _device, _hostname, _status, _error, _now, _actor -> :updated end,
+               cache?: false
+             )
   end
 
   test "candidate? honors overwrite_existing and retry window" do

@@ -121,9 +121,11 @@ func (e *DiscoveryEngine) queryUniFiAPI(
 	selectedAPIs := e.unifiAPIsForJob(job)
 
 	for _, apiConfig := range selectedAPIs {
+		e.recordControllerAttempt(job, "UniFi", apiConfig.Name, apiConfig.BaseURL)
 		if apiConfig.BaseURL == "" || apiConfig.APIKey == "" {
 			e.logger.Warn().Str("job_id", job.ID).Str("api_name", apiConfig.Name).
 				Msg("Skipping incomplete UniFi API config")
+			e.recordControllerFailure(job, "UniFi", apiConfig.Name, apiConfig.BaseURL, errIncompleteUniFiAPIConfig)
 
 			continue
 		}
@@ -132,6 +134,7 @@ func (e *DiscoveryEngine) queryUniFiAPI(
 		if err != nil {
 			e.logger.Error().Str("job_id", job.ID).Str("api_name", apiConfig.Name).Err(err).
 				Msg("Failed to fetch sites")
+			e.recordControllerFailure(job, "UniFi", apiConfig.Name, apiConfig.BaseURL, err)
 
 			continue
 		}
@@ -141,6 +144,7 @@ func (e *DiscoveryEngine) queryUniFiAPI(
 			if err != nil {
 				e.logger.Error().Str("job_id", job.ID).Str("api_name", apiConfig.Name).
 					Str("site_name", site.Name).Err(err).Msg("Failed to query UniFi API")
+				e.recordControllerFailure(job, "UniFi", apiConfig.Name, apiConfig.BaseURL, err)
 
 				continue
 			}

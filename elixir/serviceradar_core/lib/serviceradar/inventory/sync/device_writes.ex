@@ -450,14 +450,60 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
 
     Repo.query!(
       """
+      WITH candidates AS (
+        SELECT d.uid,
+               CASE
+                 WHEN NULLIF(btrim(d.hostname), '') IS NOT NULL
+                      AND NOT pg_input_is_valid(
+                        split_part(split_part(btrim(d.hostname), '%', 1), '/', 1),
+                        'inet'
+                      )
+                   THEN btrim(d.hostname)
+                 WHEN COALESCE(platform.sr_address_rank(d.ip), 0) >= 30
+                   THEN d.ip
+                 ELSE NULL
+               END AS target_name,
+               CASE
+                 WHEN NULLIF(btrim(d.hostname), '') IS NOT NULL
+                      AND NOT pg_input_is_valid(
+                        split_part(split_part(btrim(d.hostname), '%', 1), '/', 1),
+                        'inet'
+                      )
+                   THEN jsonb_set(
+                          COALESCE(d.attribute_provenance, '{}'::jsonb),
+                          '{name}',
+                          jsonb_build_object(
+                            'source',
+                            COALESCE(NULLIF(d.attribute_provenance -> 'name' ->> 'source', ''), 'observed'),
+                            'strength',
+                            2
+                          )
+                        )
+                 WHEN COALESCE(platform.sr_address_rank(d.ip), 0) < 30
+                   THEN COALESCE(d.attribute_provenance, '{}'::jsonb) - 'name'
+                 ELSE COALESCE(d.attribute_provenance, '{}'::jsonb)
+               END AS target_provenance
+        FROM platform.ocsf_devices AS d
+        WHERE d.uid = ANY($1::text[])
+          AND d.deleted_at IS NULL
+          AND (
+            d.attribute_provenance -> 'name' ->> 'strength' = '1'
+            OR jsonb_typeof(d.attribute_provenance -> 'name') IS DISTINCT FROM 'object'
+          )
+          AND (
+            NULLIF(btrim(d.name), '') IS NULL
+            OR pg_input_is_valid(split_part(split_part(btrim(d.name), '%', 1), '/', 1), 'inet')
+          )
+      )
       UPDATE platform.ocsf_devices AS d
-      SET name = CASE WHEN platform.sr_address_rank(d.ip) >= 30 THEN d.ip END,
-          attribute_provenance =
-            CASE WHEN platform.sr_address_rank(d.ip) >= 30 THEN d.attribute_provenance
-                 ELSE d.attribute_provenance - 'name' END
-      WHERE d.uid = ANY($1::text[])
-        AND d.attribute_provenance -> 'name' ->> 'strength' = '1'
-        AND d.name IS DISTINCT FROM d.ip
+      SET name = c.target_name,
+          attribute_provenance = c.target_provenance
+      FROM candidates AS c
+      WHERE d.uid = c.uid
+        AND (
+          d.name IS DISTINCT FROM c.target_name
+          OR d.attribute_provenance IS DISTINCT FROM c.target_provenance
+        )
       """,
       [uids]
     )

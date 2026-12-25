@@ -499,3 +499,236 @@ func TestTargetCredentialRefreshIsSafeDuringRuns(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+type recordingRunReportPublisher struct {
+	mu         sync.Mutex
+	devices    []*DiscoveredDevice
+	interfaces []*DiscoveredInterface
+	links      []*TopologyLink
+	reports    []*RunReport
+}
+
+func (p *recordingRunReportPublisher) PublishDevice(_ context.Context, d *DiscoveredDevice) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.devices = append(p.devices, d)
+	return nil
+}
+
+func (p *recordingRunReportPublisher) PublishInterface(_ context.Context, iface *DiscoveredInterface) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.interfaces = append(p.interfaces, iface)
+	return nil
+}
+
+func (p *recordingRunReportPublisher) PublishTopologyLink(_ context.Context, link *TopologyLink) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.links = append(p.links, link)
+	return nil
+}
+
+func (p *recordingRunReportPublisher) PublishRunReport(_ context.Context, report *RunReport) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.reports = append(p.reports, report)
+	return nil
+}
+
+func TestLifecycleRunReportEmittedOnceAcrossFailureAndRepeatedFinalize(t *testing.T) {
+	t.Parallel()
+
+	engine := exampleEngine()
+	publisher := &recordingRunReportPublisher{}
+	engine.publisher = publisher
+
+	id, err := engine.StartDiscovery(t.Context(), &DiscoveryParams{
+		Type:  DiscoveryTypeBasic,
+		Mode:  "api_only",
+		Seeds: []string{"192.0.2.242"},
+		Options: map[string]string{
+			"mapper_job_id":   "job-uuid-1",
+			"mapper_job_name": "core-discovery",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	job := engine.activeJobs[id]
+	job.Status.Status = DiscoveryStatusRunning
+	recordStageTransition(job, DiscoveryStageIdentity, DiscoveryStageStatusFailed, "identity stage boom")
+
+	engine.finalizeJobStatus(job)
+	// Repeated finalize calls must not emit duplicate run reports.
+	engine.finalizeJobStatus(job)
+
+	if len(publisher.reports) != 1 {
+		t.Fatalf("published %d run reports, want 1", len(publisher.reports))
+	}
+	report := publisher.reports[0]
+	if report.JobID != "job-uuid-1" || report.JobName != "core-discovery" || report.DiscoveryID != id {
+		t.Fatalf("unexpected run report identity: %+v", report)
+	}
+	if report.Status != "error" || report.Error != "identity stage boom" {
+		t.Fatalf("unexpected run report status/error: %+v", report)
+	}
+}
+
+func TestLifecycleRunReportEmptyTargetListEmitsErrorOnce(t *testing.T) {
+	t.Parallel()
+
+	engine := exampleEngine()
+	publisher := &recordingRunReportPublisher{}
+	engine.publisher = publisher
+
+	id, err := engine.StartDiscovery(t.Context(), &DiscoveryParams{
+		Type:  DiscoveryTypeBasic,
+		Mode:  "snmp_only",
+		Seeds: []string{"192.0.2.0/99"},
+		Options: map[string]string{
+			"mapper_job_id": "job-empty-targets",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	drainExample(t, engine)
+
+	if len(publisher.reports) != 1 {
+		t.Fatalf("published %d run reports, want 1", len(publisher.reports))
+	}
+	report := publisher.reports[0]
+	if report.DiscoveryID != id || report.JobID != "job-empty-targets" || report.Status != "error" {
+		t.Fatalf("unexpected run report: %+v", report)
+	}
+	if report.Error == "" {
+		t.Fatalf("expected non-empty error message on empty target list report: %+v", report)
+	}
+}
+
+func TestLifecycleRunReportSkippedOnCanceledJob(t *testing.T) {
+	t.Parallel()
+
+	engine, id := queuedExample(t)
+	publisher := &recordingRunReportPublisher{}
+	engine.publisher = publisher
+
+	job := engine.activeJobs[id]
+	job.Status.Status = DiscoverStatusCanceled
+	engine.finalizeJobStatus(job)
+
+	if len(publisher.reports) != 0 {
+		t.Fatalf("canceled job emitted %d run reports, want 0", len(publisher.reports))
+	}
+}
+
+func TestLifecycleRunScheduledJobWithOptionsClonesOptions(t *testing.T) {
+	t.Parallel()
+
+	engine := exampleEngine()
+	engine.jobChan = make(chan *DiscoveryJob, 4)
+	engine.config = &Config{
+		Workers:       1,
+		MaxActiveJobs: 4,
+		ScheduledJobs: []*ScheduledJob{
+			{
+				Name:          "sweep-target-job",
+				Interval:      "10m",
+				Enabled:       false,
+				Seeds:         []string{"192.0.2.1"},
+				Type:          "basic",
+				DiscoveryMode: "api",
+				Options: map[string]string{
+					"mapper_job_id": "job-clone-1",
+				},
+			},
+		},
+	}
+
+	firstID, err := engine.RunScheduledJobWithOptions(
+		t.Context(),
+		"sweep-target-job",
+		[]string{"192.0.2.50"},
+		map[string]string{"trigger_source": "sweep"},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondID, err := engine.RunScheduledJob(t.Context(), "sweep-target-job")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	firstJob := engine.activeJobs[firstID]
+	secondJob := engine.activeJobs[secondID]
+
+	if got := firstJob.Params.Options["trigger_source"]; got != "sweep" {
+		t.Fatalf("first run trigger_source = %q, want sweep", got)
+	}
+	if _, exists := secondJob.Params.Options["trigger_source"]; exists {
+		t.Fatalf("second run inherited mutated trigger_source: %+v", secondJob.Params.Options)
+	}
+	if _, exists := engine.config.ScheduledJobs[0].Options["trigger_source"]; exists {
+		t.Fatalf("scheduled job config options mutated: %+v", engine.config.ScheduledJobs[0].Options)
+	}
+}
+
+func TestLifecycleFinalizeStampsRunErrorAndCountOnPartialInterfaces(t *testing.T) {
+	t.Parallel()
+
+	engine := exampleEngine()
+	publisher := &recordingRunReportPublisher{}
+	engine.publisher = publisher
+
+	id, err := engine.StartDiscovery(t.Context(), &DiscoveryParams{
+		Type:  DiscoveryTypeInterfaces,
+		Mode:  "snmp",
+		Seeds: []string{"192.0.2.10", "192.0.2.11"},
+		Options: map[string]string{
+			"mapper_job_id":  "job-partial-1",
+			"trigger_source": "manual",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	job := engine.activeJobs[id]
+	job.Status.Status = DiscoveryStatusRunning
+	engine.recordSNMPTargetSysInfoSuccess(job, "192.0.2.10")
+	engine.recordSNMPTargetInterfaceSuccess(job, "192.0.2.10")
+	engine.recordSNMPTargetFailure(job, "192.0.2.11", snmpPollingModeIdentity, errors.New("timeout"))
+	job.Results.Devices = []*DiscoveredDevice{{DeviceID: "mac-001122334455", IP: "192.0.2.10"}}
+	job.Results.Interfaces = []*DiscoveredInterface{
+		{DeviceID: "mac-001122334455", DeviceIP: "192.0.2.10", IfIndex: 1, IfName: "eth0"},
+		{DeviceID: "mac-001122334455", DeviceIP: "192.0.2.10", IfIndex: 2, IfName: "eth1"},
+	}
+
+	engine.finalizeJobStatus(job)
+
+	if len(publisher.interfaces) != 2 {
+		t.Fatalf("published %d interfaces, want 2", len(publisher.interfaces))
+	}
+	for i, iface := range publisher.interfaces {
+		if got := iface.Metadata["mapper_run_interface_count"]; got != "2" {
+			t.Fatalf("iface %d mapper_run_interface_count = %q, want 2", i, got)
+		}
+		if got := iface.Metadata["mapper_run_error"]; got == "" {
+			t.Fatalf("iface %d missing mapper_run_error on partial failure", i)
+		}
+	}
+
+	if len(publisher.reports) != 1 {
+		t.Fatalf("published %d reports, want 1", len(publisher.reports))
+	}
+	report := publisher.reports[0]
+	if report.Status != "error" || report.InterfaceCount != 2 || report.TotalSeeds != 2 || report.FailedSeeds != 1 {
+		t.Fatalf("unexpected partial failure report: %+v", report)
+	}
+	if report.TriggerSource != "manual" {
+		t.Fatalf("trigger_source = %q, want manual", report.TriggerSource)
+	}
+}

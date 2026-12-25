@@ -526,3 +526,101 @@ func TestMapperCommandStartsBeforeTheNextStreamMessage(t *testing.T) {
 		}
 	}
 }
+
+func TestMapperResultPublisherRunReportPeekAndAck(t *testing.T) {
+	t.Parallel()
+
+	publisher := NewMapperResultPublisher()
+
+	// Reports with empty JobID must be ignored.
+	if err := publisher.PublishRunReport(t.Context(), &mapper.RunReport{
+		JobID:       "   ",
+		DiscoveryID: "disc-empty",
+		Status:      "error",
+	}); err != nil {
+		t.Fatalf("PublishRunReport(empty job_id) error = %v", err)
+	}
+	if reports := publisher.PeekRunReports(); len(reports) != 0 {
+		t.Fatalf("expected empty JobID report to be skipped, got %+v", reports)
+	}
+
+	if err := publisher.PublishRunReport(t.Context(), &mapper.RunReport{
+		JobID:       "job-1",
+		DiscoveryID: "disc-1",
+		Status:      "error",
+		Error:       "seed failed",
+	}); err != nil {
+		t.Fatalf("PublishRunReport(disc-1) error = %v", err)
+	}
+	if err := publisher.PublishRunReport(t.Context(), &mapper.RunReport{
+		JobID:       "job-2",
+		DiscoveryID: "disc-2",
+		Status:      "success",
+	}); err != nil {
+		t.Fatalf("PublishRunReport(disc-2) error = %v", err)
+	}
+
+	peeked := publisher.PeekRunReports()
+	if len(peeked) != 2 {
+		t.Fatalf("peeked %d reports, want 2", len(peeked))
+	}
+
+	// Simulate newer run completing for job-1 before ack for disc-1 arrives.
+	if err := publisher.PublishRunReport(t.Context(), &mapper.RunReport{
+		JobID:       "job-1",
+		DiscoveryID: "disc-1b",
+		Status:      "success",
+	}); err != nil {
+		t.Fatalf("PublishRunReport(disc-1b) error = %v", err)
+	}
+
+	publisher.AckRunReports([]RunReportAck{
+		{JobID: "job-1", DiscoveryID: "disc-1"},
+		{JobID: "job-2", DiscoveryID: "disc-2"},
+	})
+
+	remaining := publisher.PeekRunReports()
+	if len(remaining) != 1 || remaining[0].JobID != "job-1" || remaining[0].DiscoveryID != "disc-1b" {
+		t.Fatalf("unexpected remaining reports after ack: %+v", remaining)
+	}
+
+	publisher.AckRunReports([]RunReportAck{{JobID: "job-1", DiscoveryID: "disc-1b"}})
+	if remaining := publisher.PeekRunReports(); len(remaining) != 0 {
+		t.Fatalf("expected all reports acked, got %+v", remaining)
+	}
+}
+
+func TestMapperServiceRunScheduledJobWithTriggerForwardsTriggerSource(t *testing.T) {
+	t.Parallel()
+
+	raw := `{"mapper":{"workers":1,"config_hash":"h1","scheduled_jobs":[
+		{"name":"job-a","enabled":false,"interval":"1h","type":"basic","discovery_mode":"api","seeds":["192.0.2.10"],
+			"options":{"mapper_job_id":"uuid-a"}}
+	]}}`
+	parsed, err := parseGatewayMapperConfig([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := buildMapperEngineConfig(parsed, &ServerConfig{AgentID: "agent-example"}, logger.NewTestLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := NewMapperService(cfg, logger.NewTestLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	service.configHash = "h1"
+
+	if _, err := service.RunScheduledJobWithTrigger(t.Context(), "job-a", []string{"192.0.2.20"}, "h1", "sweep"); err != nil {
+		t.Fatalf("RunScheduledJobWithTrigger(sweep) error = %v", err)
+	}
+
+	// Subsequent run without trigger_source must not retain "sweep".
+	if _, err := service.RunScheduledJobWithTrigger(t.Context(), "job-a", nil, "h1", ""); err != nil {
+		t.Fatalf("RunScheduledJobWithTrigger(empty) error = %v", err)
+	}
+
+	if _, exists := service.config.ScheduledJobs[0].Options["trigger_source"]; exists {
+		t.Fatalf("scheduled job options mutated: %+v", service.config.ScheduledJobs[0].Options)
+	}
+}

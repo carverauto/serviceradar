@@ -499,6 +499,9 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
       |> Enum.reject(&(&1 == ""))
       |> Enum.uniq()
 
+    target_agent_id =
+      normalize_agent_id(Keyword.get(opts, :agent_id)) || normalize_agent_id(job.agent_id)
+
     payload =
       %{
         job_id: job.id,
@@ -517,7 +520,7 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
 
     dispatch_for_assignment(
       job.partition || "default",
-      job.agent_id,
+      target_agent_id,
       "mapper",
       "mapper.run_job",
       payload,

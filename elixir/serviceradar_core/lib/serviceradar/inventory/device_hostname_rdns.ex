@@ -20,6 +20,8 @@ defmodule ServiceRadar.Inventory.DeviceHostnameRdns do
   alias ServiceRadar.Ash.Page
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.Identity.Address
+  alias ServiceRadar.Inventory.Sync.AttributeStrength
+  alias ServiceRadar.Inventory.Sync.RankedAttributeWrite
   alias ServiceRadar.Observability.IpRdnsCache
   alias ServiceRadar.Observability.ReverseDns
   alias ServiceRadar.Observability.SRQLRunner
@@ -73,6 +75,19 @@ defmodule ServiceRadar.Inventory.DeviceHostnameRdns do
       OR d.hostname IS NULL
       OR d.hostname ~ '^\s*[0-9A-Fa-fxX.:]*(%[^/]*)?(/.*)?\s*$'
       OR lower(btrim(d.hostname)) = lower(btrim(split_part(btrim(d.ip), '/', 1)))
+      OR (
+        COALESCE((d.attribute_provenance -> 'name' ->> 'strength')::int, 0) < 3
+        AND (
+          pg_input_is_valid(split_part(split_part(btrim(d.name), '%', 1), '/', 1), 'inet')
+          OR (
+            NULLIF(btrim(d.name), '') IS NOT NULL
+            AND (
+              d.name ~ '^\s*[0-9A-Fa-fxX.:]+(%[^/]*)?(/.*)?\s*$'
+              OR lower(btrim(d.name)) = lower(btrim(split_part(btrim(d.ip), '/', 1)))
+            )
+          )
+        )
+      )
     )
     AND (
       $2::timestamptz IS NULL
@@ -147,7 +162,7 @@ defmodule ServiceRadar.Inventory.DeviceHostnameRdns do
              %{
                uid: row_uid(row),
                ip: row_ip(row),
-               hostname: row_hostname(row)
+               hostname: row_preview_hostname(row)
              }
            end)
        }}
@@ -178,7 +193,7 @@ defmodule ServiceRadar.Inventory.DeviceHostnameRdns do
       ip == "" ->
         false
 
-      not overwrite? and not ReverseDns.missing_or_ip_hostname?(device_hostname(device), ip) ->
+      not overwrite? and not hostname_or_name_due?(device, ip) ->
         false
 
       not ignore_retry? and recently_looked_up?(device, now, retry_after) ->
@@ -186,6 +201,29 @@ defmodule ServiceRadar.Inventory.DeviceHostnameRdns do
 
       true ->
         true
+    end
+  end
+
+  defp hostname_or_name_due?(device, ip) do
+    ReverseDns.missing_or_ip_hostname?(device_hostname(device), ip) or
+      (name_provenance_strength(device) < 3 and ip_literal_name?(device, ip))
+  end
+
+  defp ip_literal_name?(device, ip) do
+    case device_name(device) do
+      nil ->
+        false
+
+      name ->
+        Address.classify(name) != :invalid or
+          String.downcase(name) == String.downcase(ip)
+    end
+  end
+
+  defp name_provenance_strength(device) do
+    case device_attribute_provenance(device) do
+      %{"name" => %{"strength" => strength}} when is_integer(strength) -> strength
+      _ -> 0
     end
   end
 
@@ -674,7 +712,15 @@ defmodule ServiceRadar.Inventory.DeviceHostnameRdns do
       Device
       |> Ash.Query.for_read(:read, %{include_deleted: false}, actor: actor)
       |> Ash.Query.filter(expr(uid in ^uids))
-      |> Ash.Query.select([:uid, :ip, :name, :hostname, :metadata, :last_seen_time])
+      |> Ash.Query.select([
+        :uid,
+        :ip,
+        :name,
+        :hostname,
+        :metadata,
+        :attribute_provenance,
+        :last_seen_time
+      ])
       |> Ash.read(actor: actor, page: [limit: max(length(uids), 1)])
       |> case do
         {:error, reason} ->
@@ -706,20 +752,24 @@ defmodule ServiceRadar.Inventory.DeviceHostnameRdns do
     %{
       uid: row_uid(row),
       ip: row_ip(row),
+      name: row_name(row),
       hostname: row_hostname(row),
       metadata: row_metadata(row)
     }
   end
 
-  defp row_to_device(_row), do: %{uid: nil, ip: "", hostname: nil, metadata: %{}}
+  defp row_to_device(_row), do: %{uid: nil, ip: "", name: nil, hostname: nil, metadata: %{}}
 
   defp row_uid(row),
     do: stringify_id(first_present(row, ["uid", :uid, "id", :id, "device_uid", :device_uid]))
 
   defp row_ip(row), do: stringify_ip(first_present(row, ["ip", :ip]))
 
-  defp row_hostname(row),
-    do: stringify_hostname(first_present(row, ["hostname", :hostname, "name", :name]))
+  defp row_name(row), do: stringify_hostname(first_present(row, ["name", :name]))
+
+  defp row_hostname(row), do: stringify_hostname(first_present(row, ["hostname", :hostname]))
+
+  defp row_preview_hostname(row), do: row_hostname(row) || row_name(row)
 
   defp row_metadata(row) do
     case first_present(row, ["metadata", :metadata]) do
@@ -792,53 +842,65 @@ defmodule ServiceRadar.Inventory.DeviceHostnameRdns do
   defp persist_result(device, hostname, status, error, now, actor) do
     case result_attrs(device, hostname, status, error, now) do
       {:update, attrs} ->
-        case update_device(device, attrs, actor) do
-          :ok -> :updated
-          {:error, reason} -> {:error, reason}
-        end
+        apply_rdns_update(device, attrs, actor)
 
-      {:skip, attrs} ->
-        case update_device(device, attrs, actor) do
-          :ok -> :skipped
-          {:error, reason} -> {:error, reason}
+      {:skip, %{metadata_patch: patch}} ->
+        case merge_rdns_metadata(device, patch, actor) do
+          {:ok, _} ->
+            :skipped
+
+          {:error, reason} ->
+            log_update_error(device, reason)
+            {:error, reason}
         end
     end
   end
 
-  # Two writes on purpose. The metadata patch merges in the database so it cannot
-  # clobber another writer's keys; hostname is a scalar column this module owns,
-  # so writing it directly touches nothing else.
-  defp maybe_update_hostname(device, attrs, _actor) when map_size(attrs) == 0, do: {:ok, device}
+  defp apply_rdns_update(device, attrs, actor) do
+    {patch, ranked_attrs} = Map.pop(attrs, :metadata_patch)
+    provenance = %{"name" => AttributeStrength.tag("name", :observed, "rdns")}
 
-  defp maybe_update_hostname(device, attrs, actor) do
-    device
-    |> Ash.Changeset.for_update(:update, attrs)
-    |> Ash.update(actor: actor)
+    case RankedAttributeWrite.write_status(device_uid(device), ranked_attrs, provenance) do
+      {:ok, :applied} ->
+        updated_device = Map.merge(device, ranked_attrs)
+
+        case merge_rdns_metadata(updated_device, patch, actor) do
+          {:ok, _} ->
+            :updated
+
+          {:error, reason} ->
+            log_update_error(device, reason)
+            {:error, reason}
+        end
+
+      {:ok, :rejected} ->
+        case merge_rdns_metadata(device, patch, actor) do
+          {:ok, _} ->
+            :skipped
+
+          {:error, reason} ->
+            log_update_error(device, reason)
+            {:error, reason}
+        end
+
+      {:error, reason} ->
+        log_update_error(device, reason)
+        {:error, reason}
+    end
   end
 
-  defp update_device(device, attrs, actor) do
-    {patch, attrs} = Map.pop(attrs, :metadata_patch)
-
+  defp merge_rdns_metadata(device, patch, actor) do
     device
     |> Ash.Changeset.for_update(:merge_metadata, %{metadata_patch: patch || %{}})
     |> Ash.update(actor: actor)
-    |> case do
-      {:ok, updated} -> maybe_update_hostname(updated, attrs, actor)
-      error -> error
-    end
-    |> case do
-      {:ok, _} ->
-        :ok
+  end
 
-      {:error, reason} ->
-        Logger.warning("DeviceHostnameRdns: failed to update device",
-          device_id: device_uid(device),
-          ip: device_ip(device),
-          reason: inspect(reason)
-        )
-
-        {:error, reason}
-    end
+  defp log_update_error(device, reason) do
+    Logger.warning("DeviceHostnameRdns: failed to update device",
+      device_id: device_uid(device),
+      ip: device_ip(device),
+      reason: inspect(reason)
+    )
   end
 
   defp cache_rdns(ip, hostname, status, error, actor, now) do
@@ -948,9 +1010,17 @@ defmodule ServiceRadar.Inventory.DeviceHostnameRdns do
   defp device_ip(%{"ip" => ip}), do: stringify_ip(ip)
   defp device_ip(_), do: ""
 
+  defp device_name(%{name: name}), do: stringify_hostname(name)
+  defp device_name(%{"name" => name}), do: stringify_hostname(name)
+  defp device_name(_), do: nil
+
   defp device_hostname(%{hostname: hostname}), do: stringify_hostname(hostname)
   defp device_hostname(%{"hostname" => hostname}), do: stringify_hostname(hostname)
   defp device_hostname(_), do: nil
+
+  defp device_attribute_provenance(%{attribute_provenance: prov}) when is_map(prov), do: prov
+  defp device_attribute_provenance(%{"attribute_provenance" => prov}) when is_map(prov), do: prov
+  defp device_attribute_provenance(_), do: %{}
 
   defp device_uid(%{uid: uid}), do: stringify_id(uid)
   defp device_uid(%{"uid" => uid}), do: stringify_id(uid)

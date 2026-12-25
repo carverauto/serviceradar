@@ -45,6 +45,11 @@ defmodule ServiceRadar.Inventory.DeviceHostnameRdnsEligibleUidsDbTest do
           assert MapSet.member?(returned, fixture.uid),
                  "#{fixture.label} is due for #{variant} but the pre-filter dropped #{fixture.uid}"
         end
+
+        if fixture.label == :ip_literal_name_strong_provenance and variant != :overwrite do
+          refute MapSet.member?(returned, fixture.uid),
+                 "#{fixture.label} #{variant}: pre-filter must skip IP-literal name with strength >= 3"
+        end
       end
     end
   end
@@ -53,13 +58,15 @@ defmodule ServiceRadar.Inventory.DeviceHostnameRdnsEligibleUidsDbTest do
     Repo.query!(
       """
       INSERT INTO platform.ocsf_devices
-        (uid, ip, hostname, metadata, partition, type_id, first_seen_time, last_seen_time)
-      VALUES ($1, $2, $3, $4::jsonb, $5, 0, $6, $6)
+        (uid, ip, hostname, name, attribute_provenance, metadata, partition, type_id, first_seen_time, last_seen_time)
+      VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7, 0, $8, $8)
       """,
       [
         spec.uid,
         spec.ip,
         spec.hostname,
+        spec.name,
+        Jason.encode!(spec.attribute_provenance),
         Jason.encode!(spec.metadata),
         partition,
         ~N[2026-08-13 12:00:00]
@@ -69,6 +76,8 @@ defmodule ServiceRadar.Inventory.DeviceHostnameRdnsEligibleUidsDbTest do
     Map.put(spec, :device, %{
       ip: spec.ip,
       hostname: spec.hostname,
+      name: spec.name,
+      attribute_provenance: spec.attribute_provenance,
       metadata: spec.metadata
     })
   end
@@ -158,17 +167,47 @@ defmodule ServiceRadar.Inventory.DeviceHostnameRdnsEligibleUidsDbTest do
         ignore_retry: false
       ),
       spec(n, :recent_lookup, "192.0.2.25", nil, looked_up("2026-08-13T11:30:00Z"), retry_only),
+      spec(
+        n,
+        :ip_literal_name_real_hostname,
+        "192.0.2.26",
+        "router-a.example.com",
+        %{},
+        always,
+        name: "192.0.2.26"
+      ),
+      spec(
+        n,
+        :ip_literal_name_strong_provenance,
+        "192.0.2.27",
+        "router-b.example.com",
+        %{},
+        [plain: false, overwrite: true, ignore_retry: false],
+        name: "192.0.2.27",
+        attribute_provenance: %{"name" => %{"source" => "mapper", "strength" => 4}}
+      ),
+      spec(
+        n,
+        :nil_name_real_hostname,
+        "192.0.2.28",
+        "router-c.example.com",
+        %{},
+        [plain: false, overwrite: true, ignore_retry: false],
+        name: nil
+      ),
       spec(n, :no_ip, nil, nil, %{}, never),
       spec(n, :blank_ip, "   ", nil, %{}, never)
     ]
   end
 
-  defp spec(n, label, ip, hostname, metadata, due) do
+  defp spec(n, label, ip, hostname, metadata, due, opts \\ []) do
     %{
       uid: "sr:rdns-elig-#{n}-#{label}",
       label: label,
       ip: ip,
       hostname: hostname,
+      name: Keyword.get(opts, :name),
+      attribute_provenance: Keyword.get(opts, :attribute_provenance, %{}),
       metadata: metadata,
       due: Map.new(due)
     }

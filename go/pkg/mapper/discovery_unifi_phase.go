@@ -16,7 +16,10 @@
 
 package mapper
 
-import "context"
+import (
+	"context"
+	"errors"
+)
 
 func (e *DiscoveryEngine) triggerUniFiTopologyDiscovery(ctx context.Context, job *DiscoveryJob) {
 	if len(e.config.UniFiAPIs) == 0 {
@@ -28,7 +31,11 @@ func (e *DiscoveryEngine) triggerUniFiTopologyDiscovery(ctx context.Context, job
 	defer cancel()
 	links, err := e.queryUniFiAPI(apiCtx, job, "")
 	if err != nil {
-		e.logger.Warn().Str("job_id", job.ID).Err(err).Msg("UniFi topology query returned no links or failed")
+		if errors.Is(err, ErrNoUniFiNeighborsFound) {
+			e.logger.Debug().Str("job_id", job.ID).Msg("UniFi topology query returned no links")
+		} else {
+			e.logger.Warn().Str("job_id", job.ID).Err(err).Msg("UniFi topology query returned no links or failed")
+		}
 		return
 	}
 	e.logger.Info().Str("job_id", job.ID).Int("links", len(links)).Msg("UniFi topology links discovered")

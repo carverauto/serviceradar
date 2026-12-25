@@ -25,6 +25,9 @@ import (
 
 // handleEmptyTargetList updates job status when no valid targets are found
 func (e *DiscoveryEngine) handleEmptyTargetList(job *DiscoveryJob) {
+	var report *RunReport
+	var ctx context.Context
+
 	job.mu.Lock()
 	if job.Status.Status == DiscoverStatusCanceled {
 		job.mu.Unlock()
@@ -33,9 +36,12 @@ func (e *DiscoveryEngine) handleEmptyTargetList(job *DiscoveryJob) {
 	job.Status.Status = DiscoveryStatusFailed
 	job.Status.Error = "No valid targets to scan after processing seeds"
 	job.Status.Progress = 100
+	report = e.claimRunReportLocked(job)
+	ctx = job.ctx
 	job.mu.Unlock()
 
 	e.logger.Error().Str("job_id", job.ID).Msg("Failed - no valid targets to scan")
+	e.publishRunReport(ctx, report)
 }
 
 // determineConcurrency calculates the appropriate concurrency level.

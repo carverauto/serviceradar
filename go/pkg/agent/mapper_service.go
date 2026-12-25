@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -225,6 +226,14 @@ func (s *MapperService) RunScheduledJob(ctx context.Context, jobName string) (st
 func (s *MapperService) RunScheduledJobWithSeeds(
 	ctx context.Context, jobName string, seeds []string, configHash string,
 ) (string, error) {
+	return s.RunScheduledJobWithTrigger(ctx, jobName, seeds, configHash, "")
+}
+
+// RunScheduledJobWithTrigger starts a job with optional override seeds and
+// trigger_source metadata while holding the service lock until parameters are copied.
+func (s *MapperService) RunScheduledJobWithTrigger(
+	ctx context.Context, jobName string, seeds []string, configHash string, triggerSource string,
+) (string, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -236,14 +245,60 @@ func (s *MapperService) RunScheduledJobWithSeeds(
 		return "", errMapperConfigChanged
 	}
 
+	var optionsOverride map[string]string
+	if trimmed := strings.TrimSpace(triggerSource); trimmed != "" {
+		optionsOverride = map[string]string{"trigger_source": trimmed}
+	}
+
+	if runner, ok := s.engine.(interface {
+		RunScheduledJobWithOptions(context.Context, string, []string, map[string]string) (string, error)
+	}); ok {
+		return runner.RunScheduledJobWithOptions(ctx, jobName, seeds, optionsOverride)
+	}
+
+	if len(seeds) > 0 {
+		runner, ok := s.engine.(interface {
+			RunScheduledJobWithSeeds(context.Context, string, []string) (string, error)
+		})
+		if !ok {
+			return "", errMapperRunUnsupported
+		}
+
+		return runner.RunScheduledJobWithSeeds(ctx, jobName, seeds)
+	}
+
 	runner, ok := s.engine.(interface {
-		RunScheduledJobWithSeeds(context.Context, string, []string) (string, error)
+		RunScheduledJob(context.Context, string) (string, error)
 	})
 	if !ok {
 		return "", errMapperRunUnsupported
 	}
 
-	return runner.RunScheduledJobWithSeeds(ctx, jobName, seeds)
+	return runner.RunScheduledJob(ctx, jobName)
+}
+
+func (s *MapperService) PeekRunReports() []*mapper.RunReport {
+	s.mu.RLock()
+	publisher := s.publisher
+	s.mu.RUnlock()
+
+	if publisher == nil {
+		return nil
+	}
+
+	return publisher.PeekRunReports()
+}
+
+func (s *MapperService) AckRunReports(acked []RunReportAck) {
+	s.mu.RLock()
+	publisher := s.publisher
+	s.mu.RUnlock()
+
+	if publisher == nil {
+		return
+	}
+
+	publisher.AckRunReports(acked)
 }
 
 func (s *MapperService) DrainResults(max int) ([]map[string]interface{}, bool) {
@@ -282,20 +337,28 @@ func (s *MapperService) DrainTopology(max int) ([]map[string]interface{}, bool) 
 	return publisher.DrainTopology(max)
 }
 
+// RunReportAck identifies a specific mapper run report delivered to the gateway.
+type RunReportAck struct {
+	JobID       string
+	DiscoveryID string
+}
+
 // MapperResultPublisher buffers discovered devices for push-based ingestion.
 type MapperResultPublisher struct {
-	mu      sync.Mutex
-	results []map[string]interface{}
-	ifaces  []map[string]interface{}
-	links   []map[string]interface{}
-	seq     uint64
+	mu         sync.Mutex
+	results    []map[string]interface{}
+	ifaces     []map[string]interface{}
+	links      []map[string]interface{}
+	runReports map[string]*mapper.RunReport
+	seq        uint64
 }
 
 func NewMapperResultPublisher() *MapperResultPublisher {
 	return &MapperResultPublisher{
-		results: make([]map[string]interface{}, 0, 256),
-		ifaces:  make([]map[string]interface{}, 0, 256),
-		links:   make([]map[string]interface{}, 0, 256),
+		results:    make([]map[string]interface{}, 0, 256),
+		ifaces:     make([]map[string]interface{}, 0, 256),
+		links:      make([]map[string]interface{}, 0, 256),
+		runReports: make(map[string]*mapper.RunReport),
 	}
 }
 
@@ -398,6 +461,76 @@ func (p *MapperResultPublisher) PublishTopologyLink(_ context.Context, link *map
 	p.mu.Unlock()
 
 	return nil
+}
+
+// PublishRunReport stores the latest run report per mapper job ID until acknowledged.
+func (p *MapperResultPublisher) PublishRunReport(_ context.Context, report *mapper.RunReport) error {
+	if report == nil {
+		return nil
+	}
+
+	jobID := strings.TrimSpace(report.JobID)
+	if jobID == "" {
+		return nil
+	}
+
+	reportCopy := *report
+	reportCopy.JobID = jobID
+
+	p.mu.Lock()
+	if p.runReports == nil {
+		p.runReports = make(map[string]*mapper.RunReport)
+	}
+	p.runReports[jobID] = &reportCopy
+	p.seq++
+	p.mu.Unlock()
+
+	return nil
+}
+
+// PeekRunReports returns copies of pending run reports without removing them.
+func (p *MapperResultPublisher) PeekRunReports() []*mapper.RunReport {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if len(p.runReports) == 0 {
+		return nil
+	}
+
+	keys := make([]string, 0, len(p.runReports))
+	for jobID := range p.runReports {
+		keys = append(keys, jobID)
+	}
+	sort.Strings(keys)
+
+	out := make([]*mapper.RunReport, 0, len(keys))
+	for _, jobID := range keys {
+		report := p.runReports[jobID]
+		if report == nil {
+			continue
+		}
+		reportCopy := *report
+		out = append(out, &reportCopy)
+	}
+
+	return out
+}
+
+// AckRunReports deletes pending reports whose (JobID, DiscoveryID) match the acked entries.
+func (p *MapperResultPublisher) AckRunReports(acked []RunReportAck) {
+	if len(acked) == 0 {
+		return
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	for _, ack := range acked {
+		cur := p.runReports[ack.JobID]
+		if cur != nil && cur.DiscoveryID == ack.DiscoveryID {
+			delete(p.runReports, ack.JobID)
+		}
+	}
 }
 
 func buildNeighborIdentityPayload(identity *mapper.TopologyNeighborIdentity) map[string]interface{} {

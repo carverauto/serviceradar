@@ -18,10 +18,13 @@ package mapper
 
 import (
 	"context"
+	"errors"
 	"math"
 	"os"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gosnmp/gosnmp"
 	"github.com/stretchr/testify/assert"
@@ -1856,4 +1859,132 @@ func TestParseVLANIDFromOID(t *testing.T) {
 func TestBytesToHexString(t *testing.T) {
 	assert.Equal(t, "01FE", bytesToHexString([]byte{0x01, 0xFE}))
 	assert.Empty(t, bytesToHexString(nil))
+}
+
+func TestSNMPSeedFailureTrackingAndCIDREvaluation(t *testing.T) {
+	engine := &DiscoveryEngine{
+		config: &Config{Timeout: 50 * time.Millisecond, Retries: 0},
+		logger: logger.NewTestLogger(),
+	}
+
+	t.Run("cidr 0-hit failure", func(t *testing.T) {
+		job := &DiscoveryJob{
+			ID:     "job-cidr-fail",
+			Status: &DiscoveryStatus{Status: DiscoveryStatusRunning},
+			Params: &DiscoveryParams{
+				Type:  DiscoveryTypeFull,
+				Mode:  "snmp",
+				Seeds: []string{"192.0.2.0/29"},
+			},
+			Results: &DiscoveryResults{},
+		}
+		engine.recordSNMPTargetFailure(job, "192.0.2.1", snmpPollingModeIdentity, errors.New("timeout"))
+		engine.recordSNMPTargetFailure(job, "192.0.2.2", snmpPollingModeIdentity, errors.New("timeout"))
+
+		report := engine.buildRunReportLocked(job)
+		assert.Equal(t, "error", report.Status)
+		assert.Equal(t, 1, report.TotalSeeds)
+		assert.Equal(t, 1, report.FailedSeeds)
+		assert.Contains(t, report.Error, "192.0.2.0/29: 0 devices found")
+	})
+
+	t.Run("cidr partial hit succeeds and /32 checks interface enrichment", func(t *testing.T) {
+		job := &DiscoveryJob{
+			ID:     "job-cidr-ok",
+			Status: &DiscoveryStatus{Status: DiscoveryStatusRunning},
+			Params: &DiscoveryParams{
+				Type:  DiscoveryTypeFull,
+				Mode:  "snmp",
+				Seeds: []string{"192.0.2.0/29", "198.51.100.10/32"},
+			},
+			Results: &DiscoveryResults{
+				Devices: []*DiscoveredDevice{{DeviceID: "mac-001122334455", IP: "192.0.2.2"}},
+			},
+		}
+		engine.recordSNMPTargetFailure(job, "192.0.2.1", snmpPollingModeIdentity, errors.New("timeout"))
+		engine.recordSNMPTargetSysInfoSuccess(job, "192.0.2.2")
+		engine.recordSNMPTargetInterfaceSuccess(job, "192.0.2.2")
+
+		// /32 answered sysinfo but failed interface enrichment
+		engine.recordSNMPTargetSysInfoSuccess(job, "198.51.100.10")
+		engine.recordSNMPTargetInterfaceFailure(job, "198.51.100.10", errors.New("ifTable walk timeout"))
+
+		report := engine.buildRunReportLocked(job)
+		assert.Equal(t, "error", report.Status)
+		assert.Equal(t, 2, report.TotalSeeds)
+		assert.Equal(t, 1, report.FailedSeeds)
+		assert.Contains(t, report.Error, "198.51.100.10/32: ifTable walk timeout")
+	})
+
+	t.Run("api_only skips SNMP seed tracking", func(t *testing.T) {
+		job := &DiscoveryJob{
+			ID:     "job-api-only",
+			Status: &DiscoveryStatus{Status: DiscoveryStatusRunning},
+			Params: &DiscoveryParams{
+				Type:  DiscoveryTypeFull,
+				Mode:  "api_only",
+				Seeds: []string{"192.0.2.10"},
+			},
+			Results: &DiscoveryResults{
+				Devices: []*DiscoveredDevice{{DeviceID: "mac-aabbccddeeff", IP: "192.0.2.10"}},
+			},
+		}
+
+		report := engine.buildRunReportLocked(job)
+		assert.Equal(t, "success", report.Status)
+		assert.Equal(t, 0, report.TotalSeeds)
+		assert.Equal(t, 0, report.FailedSeeds)
+	})
+}
+
+func TestSNMPScanTargetRecordsClientSetupAndQueryFailures(t *testing.T) {
+	engine := &DiscoveryEngine{
+		config: &Config{Timeout: 50 * time.Millisecond, Retries: 0},
+		logger: logger.NewTestLogger(),
+	}
+
+	job := &DiscoveryJob{
+		ID:     "job-scan-fail",
+		ctx:    context.Background(),
+		Status: &DiscoveryStatus{Status: DiscoveryStatusRunning},
+		Params: &DiscoveryParams{
+			Type:        DiscoveryTypeInterfaces,
+			Mode:        "snmp",
+			Seeds:       []string{"192.0.2.44"},
+			Credentials: &SNMPCredentials{}, // Unsupported empty version -> setupSNMPClient fails
+		},
+		Results: &DiscoveryResults{},
+	}
+
+	engine.scanTargetForSNMP(context.Background(), job, "192.0.2.44", snmpPollingModeIdentity)
+
+	outcome := job.targetSNMPOutcomes["192.0.2.44"]
+	require.NotNil(t, outcome)
+	assert.False(t, outcome.sysInfoOK)
+	assert.Contains(t, outcome.lastErr, "unsupported SNMP version")
+
+	// Also verify handleInterfaceDiscoverySNMP records queryInterfaces failure.
+	job2 := &DiscoveryJob{
+		ID:      "job-iface-fail",
+		ctx:     context.Background(),
+		Status:  &DiscoveryStatus{Status: DiscoveryStatusRunning},
+		Params:  &DiscoveryParams{Type: DiscoveryTypeInterfaces, Mode: "snmp", Seeds: []string{"192.0.2.45"}},
+		Results: &DiscoveryResults{},
+	}
+	engine.recordSNMPTargetSysInfoSuccess(job2, "192.0.2.45")
+	engine.handleInterfaceDiscoverySNMP(job2, &gosnmp.GoSNMP{Target: "192.0.2.45"}, "192.0.2.45")
+
+	outcome2 := job2.targetSNMPOutcomes["192.0.2.45"]
+	require.NotNil(t, outcome2)
+	assert.True(t, outcome2.sysInfoOK)
+	assert.False(t, outcome2.interfacesOK)
+	assert.NotEmpty(t, outcome2.lastErr)
+}
+
+func TestTruncateUTF8BytesRespectsRuneBoundary(t *testing.T) {
+	input := strings.Repeat("é", 200) // 400 bytes, 200 runes
+	got := truncateUTF8Bytes(input, 256)
+	assert.LessOrEqual(t, len(got), 256)
+	assert.True(t, utf8.ValidString(got))
+	assert.True(t, strings.HasSuffix(got, "..."))
 }

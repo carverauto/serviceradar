@@ -53,3 +53,9 @@ type Publisher interface {
 	// PublishTopologyLink publishes a discovered topology link to the appropriate stream
 	PublishTopologyLink(ctx context.Context, link *TopologyLink) error
 }
+
+// RunReportPublisher is an optional Publisher extension for emitting a per-run
+// summary report once a discovery job finishes or fails.
+type RunReportPublisher interface {
+	PublishRunReport(ctx context.Context, report *RunReport) error
+}

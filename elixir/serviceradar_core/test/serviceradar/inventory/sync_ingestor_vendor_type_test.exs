@@ -9,9 +9,13 @@ defmodule ServiceRadar.Inventory.SyncIngestorVendorTypeTest do
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceCleanupWorker
   alias ServiceRadar.Inventory.DeviceEnrichmentRules
+  alias ServiceRadar.Inventory.DeviceHostnameRdns
   alias ServiceRadar.Inventory.IdentityDecision
   alias ServiceRadar.Inventory.Interface
   alias ServiceRadar.Inventory.Sync.AttributeStrength
+  alias ServiceRadar.Inventory.Sync.DeviceRecords
+  alias ServiceRadar.Inventory.Sync.DeviceWrites
+  alias ServiceRadar.Inventory.Sync.Normalize
   alias ServiceRadar.Inventory.SyncIngestor
   alias ServiceRadar.NetworkDiscovery.MapperResultsIngestor
   alias ServiceRadar.Plugins.PluginInputPayloadBuilder
@@ -1937,6 +1941,189 @@ defmodule ServiceRadar.Inventory.SyncIngestorVendorTypeTest do
     end
   end
 
+  describe "RDNS provenance and IP-literal name repair" do
+    test "RDNS stamps name provenance and survives subsequent fallback syncs", %{actor: actor} do
+      device = new_device!(actor)
+      ingest!(actor, [census_update(device)])
+      assert %{name: ip, hostname: nil} = stored(device)
+      assert ip == device.ip
+
+      {:ok, loaded} = Device.get_by_uid(device.uid, false, actor: actor)
+      now = ~U[2026-08-14 12:00:00Z]
+
+      assert {:ok, %{looked_up: 1, updated: 1, skipped: 0, errors: 0}} =
+               DeviceHostnameRdns.run(
+                 %{batch_size: 10, timeout_ms: 250, overwrite_existing: false},
+                 devices: [loaded],
+                 actor: actor,
+                 now: now,
+                 cache?: false,
+                 lookup: fn _ip, _opts -> {"rdns-edge.example.com", "ok", nil} end
+               )
+
+      assert %{name: "rdns-edge.example.com", hostname: "rdns-edge.example.com"} = stored(device)
+      assert name_provenance(device) == %{"source" => "rdns", "strength" => 2}
+
+      ingest!(actor, [source_update(device, "sweep"), census_update(device)])
+      assert %{name: "rdns-edge.example.com", hostname: "rdns-edge.example.com"} = stored(device)
+    end
+
+    test "RDNS returns :skipped when stronger or peer strength-2 provenance rejects overwrite", %{
+      actor: actor
+    } do
+      snmp_device = new_device!(actor)
+      observed_device = new_device!(actor)
+
+      ingest!(actor, [source_update(snmp_device, "mapper", hostname: "snmp-sw.example.com")])
+      ingest!(actor, [source_update(observed_device, "sweep", hostname: "sweep-sw.example.com")])
+
+      {:ok, loaded_snmp} = Device.get_by_uid(snmp_device.uid, false, actor: actor)
+      {:ok, loaded_observed} = Device.get_by_uid(observed_device.uid, false, actor: actor)
+      now = ~U[2026-08-14 12:30:00Z]
+
+      assert {:ok, %{looked_up: 2, updated: 0, skipped: 2, errors: 0}} =
+               DeviceHostnameRdns.run(
+                 %{batch_size: 10, timeout_ms: 250, overwrite_existing: true},
+                 devices: [loaded_snmp, loaded_observed],
+                 actor: actor,
+                 now: now,
+                 cache?: false,
+                 lookup: fn _ip, _opts -> {"rdns-override.example.com", "ok", nil} end
+               )
+
+      assert %{name: "snmp-sw.example.com", hostname: "snmp-sw.example.com"} = stored(snmp_device)
+
+      assert %{name: "sweep-sw.example.com", hostname: "sweep-sw.example.com"} =
+               stored(observed_device)
+
+      assert rdns_looked_up_at_meta(snmp_device) == DateTime.to_iso8601(now)
+      assert rdns_looked_up_at_meta(observed_device) == DateTime.to_iso8601(now)
+    end
+
+    test "follow_kept_address_names repairs split/untagged IP names and leaves tombstones and real names",
+         %{actor: actor} do
+      split_tagged = new_device!(actor)
+      split_untagged = new_device!(actor)
+      deleted_split = new_device!(actor)
+      pre_provenance_named = new_device!(actor)
+
+      Repo.query!(
+        """
+        UPDATE platform.ocsf_devices
+        SET name = ip, hostname = 'split-tagged.example.com',
+            attribute_provenance = '{"name":{"source":"sweep","strength":1}}'::jsonb
+        WHERE uid = $1
+        """,
+        [split_tagged.uid]
+      )
+
+      Repo.query!(
+        """
+        UPDATE platform.ocsf_devices
+        SET name = ip, hostname = 'split-untagged.example.com', attribute_provenance = '{}'::jsonb
+        WHERE uid = $1
+        """,
+        [split_untagged.uid]
+      )
+
+      deleted_ip = deleted_split.ip
+
+      Repo.query!(
+        """
+        UPDATE platform.ocsf_devices
+        SET name = ip, hostname = 'deleted-split.example.com',
+            attribute_provenance = '{}'::jsonb,
+            deleted_at = now(), deleted_reason = 'merged', deleted_by = 'test'
+        WHERE uid = $1
+        """,
+        [deleted_split.uid]
+      )
+
+      Repo.query!(
+        """
+        UPDATE platform.ocsf_devices
+        SET name = 'Custom Core', hostname = NULL, attribute_provenance = '{}'::jsonb
+        WHERE uid = $1
+        """,
+        [pre_provenance_named.uid]
+      )
+
+      ingest!(actor, [
+        census_update(split_tagged),
+        census_update(split_untagged),
+        census_update(pre_provenance_named)
+      ])
+
+      now = ~U[2026-08-14 12:00:00Z]
+
+      deleted_records =
+        DeviceRecords.build_device_upsert_records(
+          [
+            {Normalize.normalize_update(%{
+               "device_id" => deleted_split.uid,
+               "ip" => deleted_ip,
+               "source" => "sweep"
+             }), deleted_split.uid}
+          ],
+          now
+        )
+
+      assert {:ok, _} = DeviceWrites.bulk_upsert_devices(deleted_records)
+
+      assert %{name: "split-tagged.example.com", hostname: "split-tagged.example.com"} =
+               stored(split_tagged)
+
+      assert name_provenance(split_tagged) == %{"source" => "sweep", "strength" => 2}
+
+      ingest!(actor, [source_update(split_tagged, "sweep")])
+      assert %{name: "split-tagged.example.com"} = stored(split_tagged)
+
+      assert %{name: "split-untagged.example.com", hostname: "split-untagged.example.com"} =
+               stored(split_untagged)
+
+      assert name_provenance(split_untagged) == %{"source" => "observed", "strength" => 2}
+      assert %{name: ^deleted_ip, hostname: "deleted-split.example.com"} = stored(deleted_split)
+      assert %{name: "Custom Core", hostname: nil} = stored(pre_provenance_named)
+    end
+
+    test "follow_kept_address_names updates untagged IP-literal name on re-IP and clears link-local",
+         %{actor: actor} do
+      uniq = System.unique_integer([:positive, :monotonic])
+      old_v6 = "2001:db8:1::#{Integer.to_string(rem(uniq, 60_000) + 1, 16)}"
+      new_v4 = unique_ip()
+      link_local = "fe80::#{Integer.to_string(rem(uniq + 1, 60_000) + 1, 16)}"
+
+      reip_device = new_device!(actor)
+      link_local_device = new_device!(actor)
+
+      Repo.query!(
+        """
+        UPDATE platform.ocsf_devices
+        SET ip = $2, name = $2, hostname = NULL, attribute_provenance = '{}'::jsonb
+        WHERE uid = $1
+        """,
+        [reip_device.uid, old_v6]
+      )
+
+      Repo.query!(
+        """
+        UPDATE platform.ocsf_devices
+        SET ip = $2, name = '192.0.2.91', hostname = NULL, attribute_provenance = '{}'::jsonb
+        WHERE uid = $1
+        """,
+        [link_local_device.uid, link_local]
+      )
+
+      ingest!(actor, [census_update(%{reip_device | ip: new_v4})])
+      assert %{ip: ^new_v4, name: ^new_v4} = stored(reip_device)
+
+      ingest!(actor, [census_update(%{link_local_device | ip: link_local})])
+
+      assert %{ip: ^link_local, name: nil} = stored(link_local_device)
+      assert name_provenance(link_local_device) == nil
+    end
+  end
+
   describe "the attribute strength decision" do
     # platform.sr_attribute_write_accepted/4 decides in the upsert and the ranked
     # writes; AttributeStrength.accepted?/4 decides in-batch. They must agree.
@@ -2141,6 +2328,26 @@ defmodule ServiceRadar.Inventory.SyncIngestorVendorTypeTest do
     |> Kernel.++([:integration_type, :proxmox_node, :os_family])
     |> Enum.zip(row)
     |> Map.new()
+  end
+
+  defp name_provenance(device) do
+    %{rows: [[tag]]} =
+      Repo.query!(
+        "SELECT attribute_provenance->'name' FROM platform.ocsf_devices WHERE uid = $1",
+        [device.uid]
+      )
+
+    tag
+  end
+
+  defp rdns_looked_up_at_meta(device) do
+    %{rows: [[looked_up_at]]} =
+      Repo.query!(
+        "SELECT metadata#>>'{rdns,looked_up_at}' FROM platform.ocsf_devices WHERE uid = $1",
+        [device.uid]
+      )
+
+    looked_up_at
   end
 
   defp device_row(device) do

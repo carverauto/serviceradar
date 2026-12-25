@@ -144,6 +144,7 @@ func (e *DiscoveryEngine) scanTargetForSNMP(
 	// Setup SNMP client
 	client, err := e.setupSNMPClient(job, snmpTargetIP)
 	if err != nil {
+		e.recordSNMPTargetFailure(job, snmpTargetIP, mode, err)
 		e.logger.Error().
 			Str("job_id", job.ID).
 			Str("target_ip", snmpTargetIP).
@@ -156,6 +157,7 @@ func (e *DiscoveryEngine) scanTargetForSNMP(
 
 	// Connect to SNMP client
 	if err = e.connectSNMPClient(ctx, client, job, snmpTargetIP); err != nil {
+		e.recordSNMPTargetFailure(job, snmpTargetIP, mode, err)
 		return
 	}
 
@@ -171,9 +173,13 @@ func (e *DiscoveryEngine) scanTargetForSNMP(
 	// Query system information
 	deviceSNMP, err := e.querySysInfoWithTimeout(client, job, snmpTargetIP, 15*time.Second)
 	if ctx.Err() != nil {
+		if job.ctx == nil || job.ctx.Err() == nil {
+			e.recordSNMPTargetFailure(job, snmpTargetIP, mode, ctx.Err())
+		}
 		return
 	}
 	if err != nil {
+		e.recordSNMPTargetFailure(job, snmpTargetIP, mode, err)
 		e.reportSysInfoFailure(job, snmpTargetIP, hostname, err)
 
 		// For topology mode, continue with LLDP/CDP/L2 polling when the target
@@ -192,6 +198,7 @@ func (e *DiscoveryEngine) scanTargetForSNMP(
 		return
 	}
 
+	e.recordSNMPTargetSysInfoSuccess(job, snmpTargetIP)
 	e.reportSysInfoAnswered(job, snmpTargetIP, hostname)
 
 	// Lock the job while modifying results and device map

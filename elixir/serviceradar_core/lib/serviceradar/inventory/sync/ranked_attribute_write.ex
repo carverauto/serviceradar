@@ -21,6 +21,16 @@ defmodule ServiceRadar.Inventory.Sync.RankedAttributeWrite do
 
   alias ServiceRadar.Repo
 
+  @name_accepted_sql """
+  platform.sr_attribute_write_accepted(d.attribute_provenance, $2::jsonb, 'name',
+    NULLIF(btrim(d.name), '') IS NOT NULL OR NULLIF(btrim(d.hostname), '') IS NOT NULL)
+  """
+
+  @vendor_accepted_sql """
+  platform.sr_attribute_write_accepted(d.attribute_provenance, $2::jsonb, 'vendor',
+    NULLIF(btrim(d.vendor_name), '') IS NOT NULL OR NULLIF(btrim(d.model), '') IS NOT NULL)
+  """
+
   # Manual type ownership (the sync upsert's guard, with no incoming manual write)
   # keeps type, type_id and the role keys; otherwise the type group's rank decides.
   @type_accepted_sql """
@@ -31,23 +41,24 @@ defmodule ServiceRadar.Inventory.Sync.RankedAttributeWrite do
          NULLIF(btrim(d.type), '') IS NOT NULL OR NULLIF(btrim(d.metadata->>'device_role'), '') IS NOT NULL))
   """
 
+  @mgmt_accepted_sql """
+  platform.sr_attribute_write_accepted(d.attribute_provenance, $2::jsonb,
+    'management_device_id', d.management_device_id IS NOT NULL)
+  """
+
   @sql """
   UPDATE platform.ocsf_devices AS d
   SET name =
-        CASE WHEN platform.sr_attribute_write_accepted(d.attribute_provenance, $2::jsonb, 'name',
-                    NULLIF(btrim(d.name), '') IS NOT NULL OR NULLIF(btrim(d.hostname), '') IS NOT NULL)
+        CASE WHEN #{@name_accepted_sql}
           THEN COALESCE(NULLIF($3::text, ''), d.name) ELSE d.name END,
       hostname =
-        CASE WHEN platform.sr_attribute_write_accepted(d.attribute_provenance, $2::jsonb, 'name',
-                    NULLIF(btrim(d.name), '') IS NOT NULL OR NULLIF(btrim(d.hostname), '') IS NOT NULL)
+        CASE WHEN #{@name_accepted_sql}
           THEN COALESCE(NULLIF($4::text, ''), d.hostname) ELSE d.hostname END,
       vendor_name =
-        CASE WHEN platform.sr_attribute_write_accepted(d.attribute_provenance, $2::jsonb, 'vendor',
-                    NULLIF(btrim(d.vendor_name), '') IS NOT NULL OR NULLIF(btrim(d.model), '') IS NOT NULL)
+        CASE WHEN #{@vendor_accepted_sql}
           THEN COALESCE(NULLIF($5::text, ''), d.vendor_name) ELSE d.vendor_name END,
       model =
-        CASE WHEN platform.sr_attribute_write_accepted(d.attribute_provenance, $2::jsonb, 'vendor',
-                    NULLIF(btrim(d.vendor_name), '') IS NOT NULL OR NULLIF(btrim(d.model), '') IS NOT NULL)
+        CASE WHEN #{@vendor_accepted_sql}
           THEN COALESCE(NULLIF($6::text, ''), d.model) ELSE d.model END,
       type =
         CASE WHEN #{@type_accepted_sql}
@@ -60,35 +71,46 @@ defmodule ServiceRadar.Inventory.Sync.RankedAttributeWrite do
           THEN COALESCE(d.metadata, '{}'::jsonb) || COALESCE($9::jsonb, '{}'::jsonb)
           ELSE d.metadata END,
       management_device_id =
-        CASE WHEN platform.sr_attribute_write_accepted(d.attribute_provenance, $2::jsonb,
-                    'management_device_id', d.management_device_id IS NOT NULL)
+        CASE WHEN #{@mgmt_accepted_sql}
           THEN $10::text ELSE d.management_device_id END,
       attribute_provenance =
         COALESCE(d.attribute_provenance, '{}'::jsonb) || jsonb_strip_nulls(jsonb_build_object(
           'name',
-          CASE WHEN platform.sr_attribute_write_accepted(d.attribute_provenance, $2::jsonb, 'name',
-                      NULLIF(btrim(d.name), '') IS NOT NULL OR NULLIF(btrim(d.hostname), '') IS NOT NULL)
-            THEN $2::jsonb -> 'name' END,
+          CASE WHEN #{@name_accepted_sql} THEN $2::jsonb -> 'name' END,
           'vendor',
-          CASE WHEN platform.sr_attribute_write_accepted(d.attribute_provenance, $2::jsonb, 'vendor',
-                      NULLIF(btrim(d.vendor_name), '') IS NOT NULL OR NULLIF(btrim(d.model), '') IS NOT NULL)
-            THEN $2::jsonb -> 'vendor' END,
+          CASE WHEN #{@vendor_accepted_sql} THEN $2::jsonb -> 'vendor' END,
           'type',
           CASE WHEN #{@type_accepted_sql} THEN $2::jsonb -> 'type' END,
           'management_device_id',
-          CASE WHEN platform.sr_attribute_write_accepted(d.attribute_provenance, $2::jsonb,
-                      'management_device_id', d.management_device_id IS NOT NULL)
-            THEN $2::jsonb -> 'management_device_id' END
+          CASE WHEN #{@mgmt_accepted_sql} THEN $2::jsonb -> 'management_device_id' END
         )),
       modified_time = timezone('utc', now())
   WHERE d.uid = $1
+    AND (
+      #{@name_accepted_sql}
+      OR #{@vendor_accepted_sql}
+      OR #{@type_accepted_sql}
+      OR #{@mgmt_accepted_sql}
+    )
   """
 
   @doc "Applies a ranked write to device `uid`. Returns `:ok` or `{:error, reason}`."
   @spec write(String.t(), map(), map()) :: :ok | {:error, term()}
-  def write(_uid, _attrs, provenance) when provenance == %{}, do: :ok
+  def write(uid, attrs, provenance) do
+    case write_status(uid, attrs, provenance) do
+      {:ok, _status} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
 
-  def write(uid, attrs, provenance)
+  @doc """
+  Applies a ranked write to device `uid` and reports whether at least one
+  tagged group was accepted (`{:ok, :applied}` vs `{:ok, :rejected}`).
+  """
+  @spec write_status(String.t(), map(), map()) :: {:ok, :applied | :rejected} | {:error, term()}
+  def write_status(_uid, _attrs, provenance) when provenance == %{}, do: {:ok, :rejected}
+
+  def write_status(uid, attrs, provenance)
       when is_binary(uid) and is_map(attrs) and is_map(provenance) do
     params = [
       uid,
@@ -104,7 +126,8 @@ defmodule ServiceRadar.Inventory.Sync.RankedAttributeWrite do
     ]
 
     case Repo.query(@sql, params) do
-      {:ok, _result} -> :ok
+      {:ok, %{num_rows: count}} when count > 0 -> {:ok, :applied}
+      {:ok, _result} -> {:ok, :rejected}
       {:error, reason} -> {:error, reason}
     end
   end

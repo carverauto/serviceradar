@@ -18,6 +18,7 @@ package mapper
 
 import (
 	"context"
+	"maps"
 	"reflect"
 	"strings"
 	"time"
@@ -144,6 +145,15 @@ func (e *DiscoveryEngine) RunScheduledJob(ctx context.Context, name string) (str
 
 // RunScheduledJobWithSeeds triggers a named scheduled job immediately with an override seed set.
 func (e *DiscoveryEngine) RunScheduledJobWithSeeds(ctx context.Context, name string, seeds []string) (string, error) {
+	return e.RunScheduledJobWithOptions(ctx, name, seeds, nil)
+}
+
+// RunScheduledJobWithOptions triggers a named scheduled job immediately with an
+// optional override seed set and per-run option overrides without mutating the
+// stored scheduled job configuration.
+func (e *DiscoveryEngine) RunScheduledJobWithOptions(
+	ctx context.Context, name string, seeds []string, optionsOverride map[string]string,
+) (string, error) {
 	params, err := e.scheduledJobParams(name)
 	if err != nil {
 		return "", err
@@ -152,6 +162,19 @@ func (e *DiscoveryEngine) RunScheduledJobWithSeeds(ctx context.Context, name str
 	overrideSeeds := normalizeOverrideSeeds(seeds)
 	if len(overrideSeeds) > 0 {
 		params.Seeds = overrideSeeds
+	}
+
+	if len(optionsOverride) > 0 {
+		cloned := maps.Clone(params.Options)
+		if cloned == nil {
+			cloned = make(map[string]string, len(optionsOverride))
+		}
+		for k, v := range optionsOverride {
+			if strings.TrimSpace(v) != "" {
+				cloned[k] = v
+			}
+		}
+		params.Options = cloned
 	}
 
 	return e.startScheduledJob(ctx, name, params)
@@ -209,7 +232,7 @@ func (e *DiscoveryEngine) buildDiscoveryParamsForJob(jobConfig *ScheduledJob) (*
 		Type:        discoveryType,
 		Mode:        resolveDiscoveryMode(jobConfig),
 		Credentials: &(jobConfig.Credentials),
-		Options:     jobConfig.Options,
+		Options:     maps.Clone(jobConfig.Options),
 		Concurrency: jobConfig.Concurrency,
 		Timeout:     timeout,
 		Retries:     jobConfig.Retries,

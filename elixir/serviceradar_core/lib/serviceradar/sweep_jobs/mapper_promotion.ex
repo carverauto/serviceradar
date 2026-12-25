@@ -42,6 +42,7 @@ defmodule ServiceRadar.SweepJobs.MapperPromotion do
     now = Keyword.get(opts, :now, DateTime.truncate(DateTime.utc_now(), :second))
     cooldown_seconds = Keyword.get(opts, :cooldown_seconds, cooldown_seconds())
     partition = sweep_group_partition(sweep_group_id, actor)
+    sweep_agent_id = normalize_agent_id(sweep_agent_id)
 
     candidates = promotion_candidates(results, device_map)
 
@@ -63,7 +64,15 @@ defmodule ServiceRadar.SweepJobs.MapperPromotion do
       record_promotion_states(final_decisions, devices, now, cooldown_seconds)
 
       dispatched_decisions =
-        maybe_defer_promotions(promotable, dispatcher, actor, devices, now, cooldown_seconds)
+        maybe_defer_promotions(
+          promotable,
+          dispatcher,
+          actor,
+          devices,
+          now,
+          cooldown_seconds,
+          sweep_agent_id
+        )
 
       summarize(final_decisions ++ dispatched_decisions)
     end
@@ -114,12 +123,16 @@ defmodule ServiceRadar.SweepJobs.MapperPromotion do
     |> Map.new(&{&1.uid, &1})
   end
 
+  defp load_mapper_jobs(_partition, nil, _actor), do: []
+
   defp load_mapper_jobs(partition, sweep_agent_id, actor) do
     MapperJob
     |> Ash.Query.for_read(:for_agent_partition, %{agent_id: sweep_agent_id, partition: partition})
     |> Ash.read(actor: actor)
     |> Page.unwrap!()
-    |> Enum.filter(&mapper_job_eligible?/1)
+    |> Enum.filter(fn job ->
+      mapper_job_eligible?(job) and normalize_agent_id(job.agent_id) in [nil, sweep_agent_id]
+    end)
     |> Enum.sort_by(&job_rank(&1, sweep_agent_id))
   end
 
@@ -168,7 +181,7 @@ defmodule ServiceRadar.SweepJobs.MapperPromotion do
           cooldown_until: nil
         }
 
-      device.agent_id == sweep_agent_id ->
+      is_binary(sweep_agent_id) and device.agent_id == sweep_agent_id ->
         %{
           device_uid: candidate.device_uid,
           ip: candidate.ip,
@@ -291,9 +304,27 @@ defmodule ServiceRadar.SweepJobs.MapperPromotion do
     end
   end
 
-  defp maybe_defer_promotions([], _dispatcher, _actor, _devices, _now, _cooldown_seconds), do: []
+  defp maybe_defer_promotions(
+         [],
+         _dispatcher,
+         _actor,
+         _devices,
+         _now,
+         _cooldown_seconds,
+         _sweep_agent_id
+       ) do
+    []
+  end
 
-  defp maybe_defer_promotions(promotable, dispatcher, actor, devices, now, cooldown_seconds) do
+  defp maybe_defer_promotions(
+         promotable,
+         dispatcher,
+         actor,
+         devices,
+         now,
+         cooldown_seconds,
+         sweep_agent_id
+       ) do
     if NotificationQueue.queuing?() do
       pending_decisions = mark_promotions_dispatched(promotable, nil)
       record_promotion_states(pending_decisions, devices, now, cooldown_seconds)
@@ -306,7 +337,8 @@ defmodule ServiceRadar.SweepJobs.MapperPromotion do
             actor,
             devices,
             now,
-            cooldown_seconds
+            cooldown_seconds,
+            sweep_agent_id
           )
 
         :ok
@@ -320,7 +352,8 @@ defmodule ServiceRadar.SweepJobs.MapperPromotion do
         actor,
         devices,
         now,
-        cooldown_seconds
+        cooldown_seconds,
+        sweep_agent_id
       )
     end
   end
@@ -331,24 +364,34 @@ defmodule ServiceRadar.SweepJobs.MapperPromotion do
          actor,
          devices,
          now,
-         cooldown_seconds
+         cooldown_seconds,
+         sweep_agent_id
        ) do
-    dispatched_decisions = dispatch_promotions(promotable, dispatcher, actor, cooldown_seconds)
+    dispatched_decisions =
+      dispatch_promotions(promotable, dispatcher, actor, cooldown_seconds, sweep_agent_id)
+
     Enum.each(dispatched_decisions, &log_decision/1)
     record_promotion_states(dispatched_decisions, devices, now, cooldown_seconds)
     dispatched_decisions
   end
 
-  defp dispatch_promotions([], _dispatcher, _actor, _cooldown_seconds), do: []
+  defp dispatch_promotions([], _dispatcher, _actor, _cooldown_seconds, _sweep_agent_id), do: []
 
-  defp dispatch_promotions(promotable, dispatcher, actor, _cooldown_seconds) do
+  defp dispatch_promotions(promotable, dispatcher, actor, _cooldown_seconds, sweep_agent_id) do
     promotable
     |> Enum.group_by(& &1.job.id)
     |> Enum.flat_map(fn {_job_id, decisions} ->
       job = decisions |> List.first() |> Map.fetch!(:job)
       seeds = decisions |> Enum.map(& &1.ip) |> Enum.uniq()
+      target_agent_id = normalize_agent_id(job.agent_id) || sweep_agent_id
+      target_job = %{job | agent_id: target_agent_id}
 
-      case dispatcher.(job, actor: actor, seeds: seeds, trigger_source: "sweep") do
+      case dispatcher.(target_job,
+             actor: actor,
+             agent_id: target_agent_id,
+             seeds: seeds,
+             trigger_source: "sweep"
+           ) do
         {:ok, command_id} ->
           mark_promotions_dispatched(decisions, command_id)
 
@@ -571,6 +614,17 @@ defmodule ServiceRadar.SweepJobs.MapperPromotion do
         nil
     end
   end
+
+  defp normalize_agent_id(nil), do: nil
+
+  defp normalize_agent_id(value) when is_binary(value) do
+    case String.trim(value) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp normalize_agent_id(value), do: value |> to_string() |> normalize_agent_id()
 
   defp maybe_put(map, _key, nil), do: map
   defp maybe_put(map, _key, ""), do: map
