@@ -830,6 +830,298 @@ class CameraPlaybackWindow {
       'CameraPlaybackWindow(fromUs=$fromUs, toUs=$toUs, expiresAt=${expiresAt.toIso8601String()})';
 }
 
+/// Threshold separating small flat camera fleets from large grouped fleets.
+const int kSmallCameraFleetThreshold = 25;
+
+/// Maximum recent-motion cameras shown in the large-fleet overview strip.
+const int kMaxRecentMotionCameras = 12;
+
+/// Formats an integer count with thousands separators (e.g. `8,000`).
+String formatCameraCount(int value) {
+  final isNegative = value < 0;
+  final digits = value.abs().toString();
+  final buffer = StringBuffer();
+  for (var i = 0; i < digits.length; i++) {
+    if (i > 0 && (digits.length - i) % 3 == 0) {
+      buffer.write(',');
+    }
+    buffer.write(digits[i]);
+  }
+  return isNegative ? '-${buffer.toString()}' : buffer.toString();
+}
+
+/// Returns `true` when [status] represents an online/available camera.
+bool isCameraOnlineStatus(String? status) => const {
+  'available',
+  'online',
+  'active',
+  'healthy',
+}.contains(status?.trim().toLowerCase());
+
+/// Returns `true` when [status] represents an offline/unavailable/missing camera.
+bool isCameraOfflineStatus(String? status) => const {
+  'unavailable',
+  'offline',
+  'unreachable',
+  'down',
+  'error',
+  'missing',
+}.contains(status?.trim().toLowerCase());
+
+/// Grouping dimensions supported by SRQL `camera_sources` stats queries.
+enum CameraGroupBy {
+  region('Region', 'region', 'No region'),
+  vendor('Vendor', 'vendor', 'Unknown vendor'),
+  model('Model', 'model', 'Unknown model');
+
+  const CameraGroupBy(this.label, this.srqlField, this.emptyLabel);
+  final String label;
+  final String srqlField;
+  final String emptyLabel;
+}
+
+/// Aggregated camera group summary sorted worst-first (offline desc, total desc).
+class CameraGroupSummary {
+  const CameraGroupSummary({
+    required this.id,
+    required this.label,
+    required this.groupBy,
+    required this.totalCount,
+    required this.offlineCount,
+    required this.onlineCount,
+    required this.unknownCount,
+    required this.fraction,
+    this.rawKey,
+  });
+
+  final String id;
+  final String? rawKey;
+  final String label;
+  final CameraGroupBy groupBy;
+  final int totalCount;
+  final int offlineCount;
+  final int onlineCount;
+  final int unknownCount;
+  final double fraction;
+
+  /// Aggregates SRQL rows shaped as
+  /// `{ "<field>": ..., "availability_status": ..., "cameras": <int> }`
+  /// into worst-first sorted [CameraGroupSummary] items.
+  static List<CameraGroupSummary> fromStatsRows(
+    CameraGroupBy groupBy,
+    List<Map<String, Object?>> rows,
+  ) {
+    final buckets =
+        <String, ({String? rawKey, String label, int on, int off, int unk})>{};
+    for (final row in rows) {
+      final count = asInt(row['cameras']);
+      if (count == null || count <= 0) continue;
+      final raw = asString(row[groupBy.srqlField])?.trim();
+      final hasKey = raw != null && raw.isNotEmpty;
+      final id = hasKey ? raw : '__unassigned__';
+      final label = hasKey ? raw : groupBy.emptyLabel;
+      final status = asString(row['availability_status']);
+      final current =
+          buckets[id] ??
+          (rawKey: hasKey ? raw : null, label: label, on: 0, off: 0, unk: 0);
+      if (isCameraOnlineStatus(status)) {
+        buckets[id] = (
+          rawKey: current.rawKey,
+          label: current.label,
+          on: current.on + count,
+          off: current.off,
+          unk: current.unk,
+        );
+      } else if (isCameraOfflineStatus(status)) {
+        buckets[id] = (
+          rawKey: current.rawKey,
+          label: current.label,
+          on: current.on,
+          off: current.off + count,
+          unk: current.unk,
+        );
+      } else {
+        buckets[id] = (
+          rawKey: current.rawKey,
+          label: current.label,
+          on: current.on,
+          off: current.off,
+          unk: current.unk + count,
+        );
+      }
+    }
+
+    final unsorted = <CameraGroupSummary>[];
+    for (final entry in buckets.entries) {
+      final v = entry.value;
+      unsorted.add(
+        CameraGroupSummary(
+          id: entry.key,
+          rawKey: v.rawKey,
+          label: v.label,
+          groupBy: groupBy,
+          totalCount: v.on + v.off + v.unk,
+          offlineCount: v.off,
+          onlineCount: v.on,
+          unknownCount: v.unk,
+          fraction: 0,
+        ),
+      );
+    }
+    return sortWorstFirst(unsorted);
+  }
+
+  /// Sorts groups offline-first, then total count desc, then label asc, and
+  /// recomputes normalized bar [fraction] values in `[0, 1]`.
+  static List<CameraGroupSummary> sortWorstFirst(
+    List<CameraGroupSummary> groups,
+  ) {
+    if (groups.isEmpty) return const <CameraGroupSummary>[];
+    final sorted = List<CameraGroupSummary>.of(groups)
+      ..sort((a, b) {
+        final offCmp = b.offlineCount.compareTo(a.offlineCount);
+        if (offCmp != 0) return offCmp;
+        final totalCmp = b.totalCount.compareTo(a.totalCount);
+        if (totalCmp != 0) return totalCmp;
+        return a.label.toLowerCase().compareTo(b.label.toLowerCase());
+      });
+    final maxTotal = sorted.fold<int>(
+      1,
+      (acc, g) => g.totalCount > acc ? g.totalCount : acc,
+    );
+    return List<CameraGroupSummary>.unmodifiable([
+      for (final g in sorted)
+        CameraGroupSummary(
+          id: g.id,
+          rawKey: g.rawKey,
+          label: g.label,
+          groupBy: g.groupBy,
+          totalCount: g.totalCount,
+          offlineCount: g.offlineCount,
+          onlineCount: g.onlineCount,
+          unknownCount: g.unknownCount,
+          fraction: (g.totalCount / maxTotal).clamp(0.0, 1.0),
+        ),
+    ]);
+  }
+}
+
+/// Server-backed fleet snapshot for `CamerasScreen`.
+class CameraFleetSnapshot {
+  const CameraFleetSnapshot({
+    required this.totalCount,
+    required this.onlineCount,
+    required this.offlineCount,
+    required this.unknownCount,
+    required this.asOf,
+    this.groups = const <CameraGroupBy, List<CameraGroupSummary>>{},
+    this.recentMotion = const <CameraSource>[],
+    this.sampleCameras = const <CameraSource>[],
+  });
+
+  final int totalCount;
+  final int onlineCount;
+  final int offlineCount;
+  final int unknownCount;
+  final DateTime asOf;
+  final Map<CameraGroupBy, List<CameraGroupSummary>> groups;
+  final List<CameraSource> recentMotion;
+  final List<CameraSource> sampleCameras;
+
+  bool get isSmallFleet => totalCount <= kSmallCameraFleetThreshold;
+
+  String get primaryHeadline {
+    if (offlineCount > 0) {
+      return '${formatCameraCount(offlineCount)} offline';
+    }
+    if (totalCount > 0 && onlineCount == totalCount) {
+      return totalCount == 1
+          ? '1 camera is online'
+          : 'All ${formatCameraCount(totalCount)} cameras are online';
+    }
+    if (totalCount > 0) {
+      return '${formatCameraCount(totalCount)} cameras';
+    }
+    return 'No cameras configured';
+  }
+
+  String get subtitle {
+    if (totalCount == 0) return 'No cameras configured yet.';
+    final onlineText = formatCameraCount(onlineCount);
+    final totalText = formatCameraCount(totalCount);
+    if (unknownCount > 0) {
+      return '$onlineText of $totalText online · '
+          '${formatCameraCount(unknownCount)} unknown';
+    }
+    return '$onlineText of $totalText online';
+  }
+
+  /// Builds a [CameraFleetSnapshot] from a bounded list of camera rows (used
+  /// as fallback when the server rejects `stats:` queries with HTTP 400).
+  factory CameraFleetSnapshot.fromCameras(
+    List<CameraSource> cameras, {
+    required DateTime asOf,
+    List<CameraSource>? recentMotion,
+  }) {
+    var online = 0;
+    var offline = 0;
+    var unknown = 0;
+    final vendorBuckets = <String, ({int on, int off, int unk})>{};
+    for (final cam in cameras) {
+      if (cam.isRetired) continue;
+      final vendor = cam.vendor?.trim();
+      final key = (vendor != null && vendor.isNotEmpty)
+          ? vendor
+          : CameraGroupBy.vendor.emptyLabel;
+      final cur = vendorBuckets[key] ?? (on: 0, off: 0, unk: 0);
+      if (cam.isOnline) {
+        online++;
+        vendorBuckets[key] = (on: cur.on + 1, off: cur.off, unk: cur.unk);
+      } else if (cam.isOffline) {
+        offline++;
+        vendorBuckets[key] = (on: cur.on, off: cur.off + 1, unk: cur.unk);
+      } else {
+        unknown++;
+        vendorBuckets[key] = (on: cur.on, off: cur.off, unk: cur.unk + 1);
+      }
+    }
+    final vendorGroups = CameraGroupSummary.sortWorstFirst([
+      for (final entry in vendorBuckets.entries)
+        CameraGroupSummary(
+          id: entry.key == CameraGroupBy.vendor.emptyLabel
+              ? '__unassigned__'
+              : entry.key,
+          rawKey: entry.key == CameraGroupBy.vendor.emptyLabel
+              ? null
+              : entry.key,
+          label: entry.key,
+          groupBy: CameraGroupBy.vendor,
+          totalCount: entry.value.on + entry.value.off + entry.value.unk,
+          offlineCount: entry.value.off,
+          onlineCount: entry.value.on,
+          unknownCount: entry.value.unk,
+          fraction: 0,
+        ),
+    ]);
+    final motion =
+        recentMotion ??
+        cameras
+            .where((c) => c.lastEventType?.trim().toLowerCase() == 'motion')
+            .take(kMaxRecentMotionCameras)
+            .toList(growable: false);
+    return CameraFleetSnapshot(
+      totalCount: online + offline + unknown,
+      onlineCount: online,
+      offlineCount: offline,
+      unknownCount: unknown,
+      asOf: asOf,
+      groups: Map.unmodifiable({CameraGroupBy.vendor: vendorGroups}),
+      recentMotion: List.unmodifiable(motion.take(kMaxRecentMotionCameras)),
+      sampleCameras: List.unmodifiable(cameras),
+    );
+  }
+}
+
 /// Typed, sanitized error raised by [CameraApi].
 ///
 /// Never includes sensitive fields such as `media_token` or `playlist_path`.

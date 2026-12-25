@@ -471,6 +471,7 @@ void main() {
         final hlsFactory = _FakeHlsPlayerFactory();
         var closeRelayCalls = 0;
         var closeViewerCalls = 0;
+        final thumbnailPaths = <String>[];
 
         final client = _FakeHttpClient((req) {
           final path = req.uri.path;
@@ -540,6 +541,7 @@ void main() {
           if (path.startsWith(
             '/api/cameras/$_cam1Id/timeline/thumbnails/block/',
           )) {
+            thumbnailPaths.add(path);
             return _png(_fixedNow);
           }
           if (path == '/api/mobile/v1/cameras/$_cam1Id/playback') {
@@ -595,8 +597,20 @@ void main() {
         expect(find.text('Live'), findsOneWidget);
         expect(find.byKey(const ValueKey('fake_webrtc_video')), findsOneWidget);
 
-        // Recordings timeline shows gap + Jump to next.
+        // Recordings timeline shows gap + Jump to next and requests block
+        // thumbnails by catalog entry id / id (never recording_block_id).
         expect(find.text('Recordings'), findsOneWidget);
+        expect(
+          thumbnailPaths,
+          containsAll([
+            '/api/cameras/$_cam1Id/timeline/thumbnails/block/blk-1.jpg',
+            '/api/cameras/$_cam1Id/timeline/thumbnails/block/blk-2.jpg',
+          ]),
+        );
+        expect(
+          thumbnailPaths.any((p) => p.contains('rb-1') || p.contains('rb-2')),
+          isFalse,
+        );
         expect(find.text('Not recorded for 20 min'), findsOneWidget);
         expect(find.text('Recorder offline'), findsOneWidget);
         expect(find.text('Jump to next'), findsOneWidget);
@@ -968,6 +982,8 @@ void main() {
           find.byKey(const ValueKey<String>('camera_fullscreen_ptz_toggle')),
           findsOneWidget,
         );
+        // Only the fullscreen route mounts the video view while open.
+        expect(find.byKey(const ValueKey('fake_webrtc_video')), findsOneWidget);
         expect(relayOpens, 1);
         expect(relayCloses, 0);
 
@@ -979,6 +995,7 @@ void main() {
         expect(relayOpens, 1);
         expect(relayCloses, 0);
         expect(peerFactory.created.first.disposed, isFalse);
+        expect(find.byKey(const ValueKey('fake_webrtc_video')), findsOneWidget);
 
         await tester.pumpWidget(_host(const SizedBox.shrink()));
         await tester.pump();
@@ -1157,6 +1174,507 @@ void main() {
 
         await tester.pumpWidget(_host(const SizedBox.shrink()));
         await tester.pump();
+      },
+    );
+
+    testWidgets('CameraDetailScreen toggles star pin button', (tester) async {
+      _usePhoneViewport(tester);
+      final cam = CameraSource.fromJson(_camJson(_cam1Id, 'North entrance'));
+      final toggles = <bool>[];
+      final client = _FakeHttpClient((req) {
+        if (req.uri.path == '/api/cameras/$_cam1Id/snapshot') {
+          return _png(_fixedNow);
+        }
+        if (req.uri.path == '/api/cameras/$_cam1Id/timeline') {
+          return _json(200, makeTimelineJson(empty: true));
+        }
+        return _json(404, {'error': 'not_found'});
+      });
+      final api = _makeApi(client);
+      final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
+      addTearDown(queue.dispose);
+
+      await tester.pumpWidget(
+        _host(
+          CameraDetailScreen(
+            camera: cam,
+            api: api,
+            snapshotQueue: queue,
+            baseUri: _baseUri,
+            bootstrap: _bootstrap(liveAvailable: false),
+            now: _fixedNow,
+            isStarred: false,
+            onToggleStar: toggles.add,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final starBtn = find.byKey(
+        const ValueKey<String>('camera_detail_star_button'),
+      );
+      expect(starBtn, findsOneWidget);
+      expect(find.byIcon(Icons.star_border_rounded), findsOneWidget);
+
+      await tester.tap(starBtn);
+      await tester.pump();
+      expect(toggles, [true]);
+      expect(find.byIcon(Icons.star_rounded), findsOneWidget);
+
+      await tester.tap(starBtn);
+      await tester.pump();
+      expect(toggles, [true, false]);
+      expect(find.byIcon(Icons.star_border_rounded), findsOneWidget);
+
+      await tester.pumpWidget(_host(const SizedBox.shrink()));
+      await tester.pump();
+    });
+
+    testWidgets(
+      'AppLifecycleState.hidden keeps live stream active while paused stops it',
+      (tester) async {
+        _usePhoneViewport(tester);
+        final peerFactory = _FakeWebRtcPeerFactory();
+        var relayCloses = 0;
+        var viewerCloses = 0;
+
+        final client = _FakeHttpClient((req) {
+          final path = req.uri.path;
+          if (path == '/api/cameras/$_cam1Id/snapshot') return _png(_fixedNow);
+          if (path == '/api/camera-live-budget') {
+            return _json(200, {'limit': 4, 'in_use': 0, 'available': 4});
+          }
+          if (path == '/api/camera-relay-sessions' && req.method == 'POST') {
+            return _json(200, {
+              'data': {
+                'id': _relay1Id,
+                'camera_source_id': _cam1Id,
+                'status': 'active',
+                'playback_state': 'ready',
+                'webrtc_enabled': true,
+              },
+            });
+          }
+          if (path.endsWith('/webrtc/session') && req.method == 'POST') {
+            return _json(200, {
+              'data': {
+                'relay_session_id': _relay1Id,
+                'viewer_session_id': _viewer1Id,
+                'offer_sdp': 'v=0\r\ns=synthetic-offer\r\n',
+                'ice_gathering_state': 'complete',
+              },
+            });
+          }
+          if (path.endsWith('/answer')) {
+            return _json(200, {
+              'data': {'ice_gathering_state': 'complete'},
+            });
+          }
+          if (req.method == 'DELETE' && path.contains('/webrtc/session/')) {
+            viewerCloses++;
+            return _json(200, {'data': {}});
+          }
+          if (path.endsWith('/close')) {
+            relayCloses++;
+            return _json(200, {'data': {}});
+          }
+          if (path == '/api/cameras/$_cam1Id/timeline') {
+            return _json(200, makeTimelineJson(empty: true));
+          }
+          return _json(404, {'error': 'not_found'});
+        });
+
+        final api = _makeApi(client);
+        final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
+        addTearDown(queue.dispose);
+
+        await tester.pumpWidget(
+          _host(
+            CameraDetailScreen(
+              camera: makeCamera(),
+              api: api,
+              snapshotQueue: queue,
+              baseUri: _baseUri,
+              bootstrap: _bootstrap(),
+              liveRegistry: CameraLiveSessionRegistry(),
+              peerFactory: peerFactory,
+              now: _fixedNow,
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        final peer = peerFactory.created.single;
+        peer.onConnectionState?.call('connected');
+        peer.onFirstFrame?.call();
+        await tester.pump();
+
+        // Transient hidden state (e.g. Control Center / Face ID) keeps stream alive.
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        await tester.pump();
+        expect(peer.disposed, isFalse);
+        expect(viewerCloses, 0);
+        expect(relayCloses, 0);
+        expect(find.text('Live'), findsOneWidget);
+
+        // Actual background pause stops the stream cleanly.
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(peer.disposed, isTrue);
+        expect(viewerCloses, 1);
+        expect(relayCloses, 1);
+
+        await tester.pumpWidget(_host(const SizedBox.shrink()));
+        await tester.pump();
+      },
+    );
+
+    testWidgets(
+      'timeline prefers entry_id over id and never uses recording_block_id',
+      (tester) async {
+        _usePhoneViewport(tester);
+        final thumbnailPaths = <String>[];
+        final startUs = _fixedNow
+            .subtract(const Duration(minutes: 20))
+            .microsecondsSinceEpoch;
+        final endUs = _fixedNow
+            .subtract(const Duration(minutes: 10))
+            .microsecondsSinceEpoch;
+
+        final client = _FakeHttpClient((req) {
+          final path = req.uri.path;
+          if (path == '/api/cameras/$_cam1Id/snapshot') return _png(_fixedNow);
+          if (path == '/api/cameras/$_cam1Id/timeline') {
+            return _json(200, {
+              'data': {
+                'camera_source_id': _cam1Id,
+                'from_us': _fixedNow
+                    .subtract(const Duration(hours: 1))
+                    .microsecondsSinceEpoch,
+                'to_us': _fixedNow.microsecondsSinceEpoch,
+                'blocks': [
+                  {
+                    'id': 'row-id-1',
+                    'entry_id': 'entry-uuid-1',
+                    'recording_block_id': 'wrong-rb-id-1',
+                    'camera_source_id': _cam1Id,
+                    'timeline_start_us': startUs,
+                    'timeline_end_us': endUs,
+                    'playable?': true,
+                  },
+                ],
+                'gaps': [],
+                'buckets': [],
+              },
+            });
+          }
+          if (path.startsWith(
+            '/api/cameras/$_cam1Id/timeline/thumbnails/block/',
+          )) {
+            thumbnailPaths.add(path);
+            return _png(_fixedNow);
+          }
+          return _json(404, {'error': 'not_found'});
+        });
+
+        final api = _makeApi(client);
+        final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
+        addTearDown(queue.dispose);
+
+        await tester.pumpWidget(
+          _host(
+            CameraDetailScreen(
+              camera: makeCamera(),
+              api: api,
+              snapshotQueue: queue,
+              baseUri: _baseUri,
+              bootstrap: _bootstrap(liveAvailable: false),
+              now: _fixedNow,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(thumbnailPaths, [
+          '/api/cameras/$_cam1Id/timeline/thumbnails/block/entry-uuid-1.jpg',
+        ]);
+      },
+    );
+  });
+
+  group('CamerasScreen large-fleet scale, pinning & SWR', () {
+    _FakeHttpClient makeLargeFleetClient({
+      required List<String> queries,
+      int offlineCount = 120,
+      int onlineCount = 7880,
+    }) {
+      return _FakeHttpClient((req) {
+        if (req.uri.path == '/api/query') {
+          final body =
+              jsonDecode(utf8.decode(req.body!)) as Map<String, Object?>;
+          final q = body['query'] as String;
+          queries.add(q);
+          if (q.contains('by availability_status')) {
+            return _json(200, {
+              'results': [
+                {'availability_status': 'available', 'cameras': onlineCount},
+                {'availability_status': 'unavailable', 'cameras': offlineCount},
+              ],
+            });
+          }
+          if (q.contains('by region,availability_status')) {
+            return _json(200, {
+              'results': [
+                {
+                  'region': 'Region North',
+                  'availability_status': 'available',
+                  'cameras': 4000,
+                },
+                {
+                  'region': 'Region East',
+                  'availability_status': 'unavailable',
+                  'cameras': offlineCount,
+                },
+                {
+                  'region': 'Region East',
+                  'availability_status': 'available',
+                  'cameras': 3880,
+                },
+              ],
+            });
+          }
+          if (q.contains('by vendor,availability_status')) {
+            return _json(200, {
+              'results': [
+                {
+                  'vendor': 'Acme Optics',
+                  'availability_status': 'unavailable',
+                  'cameras': offlineCount,
+                },
+                {
+                  'vendor': 'Acme Optics',
+                  'availability_status': 'available',
+                  'cameras': onlineCount,
+                },
+              ],
+            });
+          }
+          if (q.contains('by model,availability_status')) {
+            return _json(200, {
+              'results': [
+                {
+                  'model': 'Dome-X4',
+                  'availability_status': 'available',
+                  'cameras': onlineCount + offlineCount,
+                },
+              ],
+            });
+          }
+          if (q.contains('last_event_type:"motion"')) {
+            return _json(200, {
+              'results': [
+                {
+                  ..._camJson(_cam2Id, 'West yard'),
+                  'last_event_type': 'motion',
+                  'last_event_at': _fixedNow
+                      .subtract(const Duration(minutes: 5))
+                      .toIso8601String(),
+                },
+              ],
+            });
+          }
+          if (q.contains('id:')) {
+            return _json(200, {
+              'results': [_camJson(_cam1Id, 'North entrance')],
+            });
+          }
+          if (q.contains('region:"Region East"')) {
+            return _json(200, {
+              'results': [
+                _camJson(_cam3Id, 'East dock 1', status: 'unavailable'),
+              ],
+              'pagination': <String, Object?>{},
+            });
+          }
+          return _json(200, {
+            'results': [_camJson(_cam1Id, 'North entrance')],
+            'pagination': <String, Object?>{},
+          });
+        }
+        if (req.uri.path.endsWith('/snapshot')) {
+          return _png(_fixedNow);
+        }
+        return _json(404, {'error': 'not_found'});
+      });
+    }
+
+    testWidgets(
+      'renders 8,000-camera headline, pinned strip, recent motion, worst-first groups, and drills into group grid',
+      (tester) async {
+        _usePhoneViewport(tester);
+        final queries = <String>[];
+        final client = makeLargeFleetClient(queries: queries);
+        final api = _makeApi(client);
+        final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
+        addTearDown(queue.dispose);
+
+        final starred = <String>{_cam1Id};
+
+        await tester.pumpWidget(
+          _host(
+            CamerasScreen(
+              api: api,
+              snapshotQueue: queue,
+              bootstrap: _bootstrap(),
+              now: _fixedNow,
+              initialStarredIds: Set.of(starred),
+              onToggleStar: (id) async {
+                if (!starred.remove(id)) starred.add(id);
+                return Set.of(starred);
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey<String>('cameras_headline')),
+          findsOneWidget,
+        );
+        expect(find.text('120 offline'), findsOneWidget);
+        expect(find.text('7,880 of 8,000 online'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('cameras_quick_offline')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('cameras_quick_online')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('cameras_pinned_strip')),
+          findsOneWidget,
+        );
+        expect(find.text('North entrance'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('cameras_recent_motion_strip')),
+          findsOneWidget,
+        );
+        expect(find.text('West yard'), findsOneWidget);
+        expect(find.text('5m ago'), findsOneWidget);
+
+        // Scroll down to the Groups section so Region rows are built.
+        await tester.scrollUntilVisible(
+          find.byKey(
+            const ValueKey<String>('camera_group_row_region_Region North'),
+          ),
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+
+        // Region East (with 120 offline) appears before Region North (0 offline).
+        final eastPos = tester.getTopLeft(
+          find.byKey(
+            const ValueKey<String>('camera_group_row_region_Region East'),
+          ),
+        );
+        final northPos = tester.getTopLeft(
+          find.byKey(
+            const ValueKey<String>('camera_group_row_region_Region North'),
+          ),
+        );
+        expect(eastPos.dy, lessThan(northPos.dy));
+
+        // Never lists all 8,000 cameras flat.
+        expect(find.text('Load more'), findsNothing);
+
+        // Switch to Vendor and Model dimensions.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('cameras_group_by_vendor')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Acme Optics · 120 offline'), findsOneWidget);
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('cameras_group_by_model')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Dome-X4'), findsOneWidget);
+
+        // Switch back to Region and drill into Region East grid.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('cameras_group_by_region')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(
+            const ValueKey<String>('camera_group_row_region_Region East'),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('East dock 1'), findsOneWidget);
+        expect(queries.any((q) => q.contains('region:"Region East"')), isTrue);
+      },
+    );
+
+    testWidgets(
+      'SWR cache renders instantly when fresh (<60s) and refreshes silently when stale',
+      (tester) async {
+        _usePhoneViewport(tester);
+        var currentNow = _fixedNow;
+        final queries = <String>[];
+        final client = makeLargeFleetClient(queries: queries);
+        final api = CameraApi(
+          api: ServiceRadarApi(httpClient: client, now: () => currentNow),
+          httpClient: client,
+          baseUri: _baseUri,
+          auth: _FakeAuth(),
+          now: () => currentNow,
+        );
+        final queue = CameraSnapshotQueue(api: api, now: () => currentNow);
+        addTearDown(queue.dispose);
+
+        // Populate SWR cache via first load.
+        await api.loadCameraFleetSummary();
+        final callsAfterSeed = queries.length;
+
+        // Re-entry at +30s (fresh) skips refetch completely.
+        currentNow = _fixedNow.add(const Duration(seconds: 30));
+        await tester.pumpWidget(
+          _host(
+            CamerasScreen(
+              api: api,
+              snapshotQueue: queue,
+              bootstrap: _bootstrap(),
+              now: currentNow,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('120 offline'), findsOneWidget);
+        expect(queries.length, callsAfterSeed);
+
+        // Unmount and re-enter at +120s (stale): renders cached headline
+        // immediately on frame 1 and triggers background refresh.
+        await tester.pumpWidget(_host(const SizedBox.shrink()));
+        currentNow = _fixedNow.add(const Duration(seconds: 120));
+        await tester.pumpWidget(
+          _host(
+            CamerasScreen(
+              api: api,
+              snapshotQueue: queue,
+              bootstrap: _bootstrap(),
+              now: currentNow,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(find.text('120 offline'), findsOneWidget);
+        await tester.pumpAndSettle();
+        expect(queries.length, greaterThan(callsAfterSeed));
       },
     );
   });

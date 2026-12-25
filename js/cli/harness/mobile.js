@@ -31,7 +31,12 @@ function draw() {
   screen.replaceChildren()
   if (!view) return
   screen.append(...variableInputs())
+  let currentSection = null
   for (const panel of view.panels) {
+    if (panel.section && panel.section !== currentSection) {
+      currentSection = panel.section
+      screen.append(element("h3", {class: "section-heading"}, currentSection))
+    }
     const card = element("section", {}, element("h2", {}, panel.title))
     screen.append(card)
     if (panel.visual_type === "map") drawMap(panel, card)

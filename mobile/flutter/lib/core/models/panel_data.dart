@@ -66,7 +66,7 @@ class PanelEnvelope {
   }
 }
 
-/// Sealed union covering all 10 mobile dashboard panel data kinds.
+/// Sealed union covering all 11 mobile dashboard panel data kinds.
 sealed class PanelData {
   const PanelData(this.kind);
   final String kind;
@@ -75,6 +75,7 @@ sealed class PanelData {
     final kind = asStringOrEmpty(json['kind']);
     return switch (kind) {
       'value' => ValuePanelData.fromJson(json),
+      'kpi_grid' => KpiGridPanelData.fromJson(json),
       'gauge' => GaugePanelData.fromJson(json),
       'availability' => AvailabilityPanelData.fromJson(json),
       'series' => SeriesPanelData.fromJson(json),
@@ -85,6 +86,50 @@ sealed class PanelData {
       'map' => MapPanelData.fromJson(json),
       _ => UnsupportedPanelData(kind: kind.isEmpty ? 'unsupported' : kind),
     };
+  }
+}
+
+class KpiGridItem {
+  const KpiGridItem({
+    required this.label,
+    this.value,
+    this.text,
+    this.unit,
+    this.severity,
+    this.caption,
+  });
+
+  final String label;
+  final double? value;
+  final String? text;
+  final String? unit;
+  final String? severity;
+  final String? caption;
+
+  factory KpiGridItem.fromJson(Map<String, Object?> json) {
+    return KpiGridItem(
+      label: asStringOrEmpty(json['label']),
+      value: asDouble(json['value']),
+      text: asString(json['text']),
+      unit: asString(json['unit']),
+      severity: asString(json['severity']),
+      caption: asString(json['caption']),
+    );
+  }
+}
+
+final class KpiGridPanelData extends PanelData {
+  const KpiGridPanelData({required this.items}) : super('kpi_grid');
+
+  final List<KpiGridItem> items;
+
+  factory KpiGridPanelData.fromJson(Map<String, Object?> json) {
+    return KpiGridPanelData(
+      items: List.unmodifiable([
+        for (final item in asJsonList(json['items']))
+          if (asJsonMap(item) case final map?) KpiGridItem.fromJson(map),
+      ]),
+    );
   }
 }
 
@@ -198,18 +243,38 @@ class PanelSeries {
   }
 }
 
+class PanelThreshold {
+  const PanelThreshold({required this.value, this.severity, this.label});
+
+  final double value;
+  final String? severity;
+  final String? label;
+
+  static PanelThreshold? tryFromJson(Map<String, Object?> json) {
+    final value = asDouble(json['value']);
+    if (value == null) return null;
+    return PanelThreshold(
+      value: value,
+      severity: asString(json['severity']),
+      label: asString(json['label']),
+    );
+  }
+}
+
 final class SeriesPanelData extends PanelData {
   const SeriesPanelData({
     required this.series,
     this.style = 'line',
     this.unit,
     this.truncated = false,
+    this.thresholds = const [],
   }) : super('series');
 
   final List<PanelSeries> series;
   final String style;
   final String? unit;
   final bool truncated;
+  final List<PanelThreshold> thresholds;
 
   factory SeriesPanelData.fromJson(Map<String, Object?> json) {
     return SeriesPanelData(
@@ -220,6 +285,10 @@ final class SeriesPanelData extends PanelData {
       style: asString(json['style']) ?? 'line',
       unit: asString(json['unit']),
       truncated: asBool(json['truncated']) ?? false,
+      thresholds: List.unmodifiable([
+        for (final item in asJsonList(json['thresholds']))
+          if (asJsonMap(item) case final map?) ?PanelThreshold.tryFromJson(map),
+      ]),
     );
   }
 }
@@ -316,11 +385,13 @@ class TableColumnDef {
     required this.key,
     required this.label,
     required this.type,
+    this.unit,
   });
 
   final String key;
   final String label;
   final String type;
+  final String? unit;
 
   factory TableColumnDef.fromJson(Map<String, Object?> json) {
     final key = asStringOrEmpty(json['key']);
@@ -328,6 +399,60 @@ class TableColumnDef {
       key: key,
       label: asString(json['label']) ?? key,
       type: asString(json['type']) ?? 'string',
+      unit: asString(json['unit']),
+    );
+  }
+}
+
+class TableRowDetailField {
+  const TableRowDetailField({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  factory TableRowDetailField.fromJson(Map<String, Object?> json) {
+    return TableRowDetailField(
+      label: asStringOrEmpty(json['label']),
+      value: asStringOrEmpty(json['value']),
+    );
+  }
+}
+
+class TableRowDetailLink {
+  const TableRowDetailLink({required this.type, required this.id});
+
+  final String type;
+  final String id;
+
+  factory TableRowDetailLink.fromJson(Map<String, Object?> json) {
+    return TableRowDetailLink(
+      type: asStringOrEmpty(json['type']),
+      id: asStringOrEmpty(json['id']),
+    );
+  }
+}
+
+class TableRowDetail {
+  const TableRowDetail({
+    required this.title,
+    this.fields = const [],
+    this.link,
+  });
+
+  final String title;
+  final List<TableRowDetailField> fields;
+  final TableRowDetailLink? link;
+
+  factory TableRowDetail.fromJson(Map<String, Object?> json) {
+    final linkJson = asJsonMap(json['link']);
+    return TableRowDetail(
+      title: asStringOrEmpty(json['title']),
+      fields: List.unmodifiable([
+        for (final item in asJsonList(json['fields']))
+          if (asJsonMap(item) case final map?)
+            TableRowDetailField.fromJson(map),
+      ]),
+      link: linkJson == null ? null : TableRowDetailLink.fromJson(linkJson),
     );
   }
 }
@@ -337,12 +462,16 @@ final class TablePanelData extends PanelData {
     required this.columns,
     required this.rows,
     this.truncated = false,
+    this.rowSeverities = const [],
+    this.rowDetails = const [],
   }) : super('table');
 
   /// Deduplicated by column key, keeping the first occurrence.
   final List<TableColumnDef> columns;
   final List<List<Object?>> rows;
   final bool truncated;
+  final List<List<String?>> rowSeverities;
+  final List<TableRowDetail> rowDetails;
 
   factory TablePanelData.fromJson(Map<String, Object?> json) {
     final rawCols = asJsonList(json['columns']);
@@ -367,10 +496,26 @@ final class TablePanelData extends PanelData {
         ]),
       );
     }
+    final rowSeverities = <List<String?>>[];
+    for (final rawSevRow in asJsonList(json['row_severities'])) {
+      final sevList = asJsonList(rawSevRow);
+      rowSeverities.add(
+        List.unmodifiable([
+          for (final idx in keptIndices)
+            idx < sevList.length ? asString(sevList[idx]) : null,
+        ]),
+      );
+    }
+    final rowDetails = <TableRowDetail>[
+      for (final rawDetail in asJsonList(json['row_details']))
+        if (asJsonMap(rawDetail) case final map?) TableRowDetail.fromJson(map),
+    ];
     return TablePanelData(
       columns: List.unmodifiable(columns),
       rows: List.unmodifiable(rows),
       truncated: asBool(json['truncated']) ?? false,
+      rowSeverities: List.unmodifiable(rowSeverities),
+      rowDetails: List.unmodifiable(rowDetails),
     );
   }
 }

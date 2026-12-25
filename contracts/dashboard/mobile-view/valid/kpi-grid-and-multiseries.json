@@ -1,0 +1,172 @@
+{
+  "name": "kpi-grid-and-multiseries",
+  "manifest": {
+    "schema_version": 1,
+    "id": "com.example.site-overview",
+    "name": "Site Overview",
+    "version": "1.0.0",
+    "vendor": "Example Corp",
+    "renderer": {
+      "kind": "browser_module",
+      "interface_version": "dashboard-browser-module-v1",
+      "artifact": "renderer.js",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "trust": "trusted"
+    },
+    "data_frames": [
+      {
+        "id": "sites",
+        "query": "in:wifi_sites",
+        "encoding": "arrow_ipc",
+        "limit": 2000,
+        "fields": [
+          "site_code",
+          "name",
+          "longitude",
+          "latitude",
+          "status",
+          "ap_count",
+          "down_count",
+          "device_uid"
+        ]
+      },
+      {
+        "id": "site_trend",
+        "query": "in:wifi_sites stats:\"sum(ap_count) as ap_count, sum(down_count) as down_count by time:1h\"",
+        "encoding": "json_rows",
+        "fields": [
+          "bucket",
+          "ap_count",
+          "down_count"
+        ]
+      }
+    ],
+    "capabilities": [
+      "srql.execute",
+      "map.deck.render"
+    ],
+    "settings_schema": {},
+    "mobile_view": {
+      "version": 1,
+      "default_time_range": "last_24h",
+      "variables": {
+        "region": {
+          "label": "Region",
+          "type": "string",
+          "options": [
+            "east",
+            "west"
+          ],
+          "default": ""
+        }
+      },
+      "panels": [
+        {
+          "title": "Fleet Summary",
+          "section": "Overview",
+          "visual_type": "kpi_grid",
+          "frame": "sites",
+          "where": {
+            "region": "$region"
+          },
+          "display_config": {
+            "kpi_items": [
+              {
+                "field": "ap_count",
+                "label": "Access Points",
+                "aggregate": "sum",
+                "unit": "APs"
+              },
+              {
+                "field": "down_count",
+                "label": "Down",
+                "aggregate": "sum",
+                "caption": "Current offline count",
+                "thresholds": {
+                  "direction": "lower_is_better",
+                  "warning": 1,
+                  "critical": 5
+                }
+              }
+            ]
+          }
+        },
+        {
+          "title": "Capacity vs Outages",
+          "section": "Overview",
+          "visual_type": "line",
+          "frame": "site_trend",
+          "data_binding": {
+            "time_field": "bucket",
+            "series_fields": [
+              {
+                "field": "ap_count",
+                "label": "Total APs"
+              },
+              {
+                "field": "down_count",
+                "label": "Down APs"
+              }
+            ]
+          },
+          "display_config": {
+            "unit": "APs",
+            "thresholds": [
+              {
+                "value": 1,
+                "tone": "warning",
+                "label": "Warning"
+              },
+              {
+                "value": 5,
+                "tone": "error",
+                "label": "Critical"
+              }
+            ]
+          }
+        },
+        {
+          "title": "Sites",
+          "section": "Inventory",
+          "visual_type": "table",
+          "frame": "sites",
+          "display_config": {
+            "table_columns": [
+              {
+                "field": "name",
+                "label": "Site"
+              },
+              {
+                "field": "ap_count",
+                "label": "APs",
+                "unit": "APs"
+              },
+              {
+                "field": "down_count",
+                "label": "Down",
+                "thresholds": {
+                  "direction": "lower_is_better",
+                  "warning": 1,
+                  "critical": 5
+                }
+              }
+            ]
+          },
+          "sheet": {
+            "title_field": "name",
+            "fields": [
+              "site_code",
+              "status",
+              "ap_count",
+              "down_count"
+            ],
+            "link": {
+              "type": "device",
+              "field": "device_uid"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

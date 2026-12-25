@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:serviceradar_mobile/core/network/api_auth.dart';
 import 'package:serviceradar_mobile/core/network/http_transport.dart';
 import 'package:serviceradar_mobile/core/network/serviceradar_api.dart';
+import 'package:serviceradar_mobile/core/storage/installation_store.dart';
 import 'package:serviceradar_mobile/features/cameras/camera_api.dart';
 import 'package:serviceradar_mobile/features/cameras/camera_live_controller.dart';
 import 'package:serviceradar_mobile/features/cameras/camera_models.dart';
@@ -545,6 +546,26 @@ void main() {
       final api = _makeApi(http);
       expect(await api.fetchLiveBudget(), isNull);
     });
+
+    test(
+      'fetchBlockThumbnail requests .jpg path with image/jpeg accept header',
+      () async {
+        final http = _FakeHttpClient(
+          (_) async => _bytesResponse(200, const [0xFF, 0xD8, 0xFF]),
+        );
+        final api = _makeApi(http);
+
+        final bytes = await api.fetchBlockThumbnail(_camId, _blockId1);
+
+        expect(bytes, isNotNull);
+        expect(bytes, Uint8List.fromList(const [0xFF, 0xD8, 0xFF]));
+        expect(
+          http.requests.single.uri.path,
+          '/api/cameras/$_camId/timeline/thumbnails/block/$_blockId1.jpg',
+        );
+        expect(http.requests.single.headers['accept'], 'image/jpeg');
+      },
+    );
   });
 
   group('CameraSnapshotQueue', () {
@@ -611,6 +632,32 @@ void main() {
       queue.clear();
       expect(queue.cacheSize, 0);
       queue.dispose();
+    });
+
+    test('requestBlockThumbnail retries after transient null, error, or empty bytes', () async {
+      var attempt = 0;
+      final http = _FakeHttpClient((_) async {
+        attempt++;
+        if (attempt == 1) return _jsonResponse(404, {'error': 'missing'});
+        if (attempt == 2) return _bytesResponse(200, const []);
+        if (attempt == 3) {
+          throw const MobileHttpException(kind: MobileHttpErrorKind.offline);
+        }
+        return _bytesResponse(200, const [0xFF, 0xD8, 0xFF]);
+      });
+
+      final queue = CameraSnapshotQueue(api: _makeApi(http));
+      addTearDown(queue.dispose);
+
+      expect(await queue.requestBlockThumbnail(_camId, _blockId1), isNull);
+      expect(await queue.requestBlockThumbnail(_camId, _blockId1), isNull);
+      expect(await queue.requestBlockThumbnail(_camId, _blockId1), isNull);
+      expect(queue.cachedBlockThumbnail(_camId, _blockId1), isNull);
+
+      final recovered = await queue.requestBlockThumbnail(_camId, _blockId1);
+      expect(recovered, Uint8List.fromList(const [0xFF, 0xD8, 0xFF]));
+      expect(queue.cachedBlockThumbnail(_camId, _blockId1), recovered);
+      expect(attempt, 4);
     });
   });
 
@@ -1018,6 +1065,178 @@ void main() {
       expect(closeCount, 1);
       controller.dispose();
     });
+
+    test(
+      'transient disconnected recovers within grace period without reconnect',
+      () async {
+        var relayOpens = 0;
+        var viewerCloses = 0;
+        var relayCloses = 0;
+        final peerFactory = _FakePeerFactory();
+
+        final http = _FakeHttpClient((request) async {
+          final path = request.uri.path;
+          if (request.method == 'GET' && path == '/api/camera-live-budget') {
+            return _jsonResponse(404, {});
+          }
+          if (request.method == 'POST' &&
+              path == '/api/camera-relay-sessions') {
+            relayOpens++;
+            return _jsonResponse(201, {
+              'data': {
+                'id': 'relay-$relayOpens',
+                'camera_source_id': _camId,
+                'status': 'active',
+                'playback_state': 'ready',
+                'webrtc_enabled': true,
+              },
+            });
+          }
+          if (request.method == 'POST' && path.endsWith('/webrtc/session')) {
+            return _jsonResponse(201, {
+              'data': {
+                'relay_session_id': 'relay-$relayOpens',
+                'viewer_session_id': 'viewer-$relayOpens',
+                'offer_sdp': 'v=0\r\ns=offer\r\n',
+                'ice_gathering_state': 'complete',
+              },
+            });
+          }
+          if (request.method == 'POST' && path.endsWith('/answer')) {
+            return _jsonResponse(200, {
+              'data': {'ice_gathering_state': 'complete'},
+            });
+          }
+          if (request.method == 'DELETE' && path.contains('/webrtc/session/')) {
+            viewerCloses++;
+            return _jsonResponse(200, {'data': {}});
+          }
+          if (request.method == 'POST' && path.endsWith('/close')) {
+            relayCloses++;
+            return _jsonResponse(200, {'data': {}});
+          }
+          return _jsonResponse(200, {'data': {}});
+        });
+
+        final controller = CameraLiveController(
+          api: _makeApi(http),
+          cameraSourceId: _camId,
+          peerFactory: peerFactory,
+          registry: CameraLiveSessionRegistry(),
+          disconnectGracePeriod: const Duration(milliseconds: 60),
+          reconnectDelays: const [Duration(milliseconds: 10)],
+        );
+
+        await controller.start(tileWidth: 640, tileHeight: 360);
+        final peer = peerFactory.created.single;
+        peer.onConnectionState?.call('connected');
+        peer.onFirstFrame?.call();
+        expect(controller.state.phase, CameraLivePhase.live);
+        expect(controller.state.statusLabel, 'Live');
+
+        // Transient disconnect keeps peer alive and shows soft status.
+        peer.onConnectionState?.call('disconnected');
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(controller.state.phase, CameraLivePhase.live);
+        expect(controller.state.peer, same(peer));
+        expect(controller.state.statusLabel, 'Reconnecting');
+        expect(peer.disposed, isFalse);
+        expect(viewerCloses, 0);
+        expect(relayCloses, 0);
+
+        // Recovering before grace expires cancels reconnect completely.
+        peer.onConnectionState?.call('connected');
+        await Future<void>.delayed(const Duration(milliseconds: 70));
+        expect(controller.state.phase, CameraLivePhase.live);
+        expect(controller.state.statusLabel, 'Live');
+        expect(controller.state.detailMessage, isNull);
+        expect(relayOpens, 1);
+        expect(viewerCloses, 0);
+        expect(relayCloses, 0);
+        expect(peer.disposed, isFalse);
+
+        controller.dispose();
+      },
+    );
+
+    test(
+      'sustained disconnected past grace period triggers reconnect',
+      () async {
+        var relayOpens = 0;
+        var viewerCloses = 0;
+        var relayCloses = 0;
+        final peerFactory = _FakePeerFactory();
+
+        final http = _FakeHttpClient((request) async {
+          final path = request.uri.path;
+          if (request.method == 'GET' && path == '/api/camera-live-budget') {
+            return _jsonResponse(404, {});
+          }
+          if (request.method == 'POST' &&
+              path == '/api/camera-relay-sessions') {
+            relayOpens++;
+            return _jsonResponse(201, {
+              'data': {
+                'id': 'relay-$relayOpens',
+                'camera_source_id': _camId,
+                'status': 'active',
+                'playback_state': 'ready',
+                'webrtc_enabled': true,
+              },
+            });
+          }
+          if (request.method == 'POST' && path.endsWith('/webrtc/session')) {
+            return _jsonResponse(201, {
+              'data': {
+                'relay_session_id': 'relay-$relayOpens',
+                'viewer_session_id': 'viewer-$relayOpens',
+                'offer_sdp': 'v=0\r\ns=offer\r\n',
+                'ice_gathering_state': 'complete',
+              },
+            });
+          }
+          if (request.method == 'POST' && path.endsWith('/answer')) {
+            return _jsonResponse(200, {
+              'data': {'ice_gathering_state': 'complete'},
+            });
+          }
+          if (request.method == 'DELETE' && path.contains('/webrtc/session/')) {
+            viewerCloses++;
+            return _jsonResponse(200, {'data': {}});
+          }
+          if (request.method == 'POST' && path.endsWith('/close')) {
+            relayCloses++;
+            return _jsonResponse(200, {'data': {}});
+          }
+          return _jsonResponse(200, {'data': {}});
+        });
+
+        final controller = CameraLiveController(
+          api: _makeApi(http),
+          cameraSourceId: _camId,
+          peerFactory: peerFactory,
+          registry: CameraLiveSessionRegistry(),
+          disconnectGracePeriod: const Duration(milliseconds: 30),
+          reconnectDelays: const [Duration(milliseconds: 10)],
+        );
+
+        await controller.start(tileWidth: 640, tileHeight: 360);
+        final firstPeer = peerFactory.created.single;
+        firstPeer.onConnectionState?.call('connected');
+        firstPeer.onFirstFrame?.call();
+
+        firstPeer.onConnectionState?.call('disconnected');
+        await Future<void>.delayed(const Duration(milliseconds: 80));
+
+        expect(relayOpens, 2);
+        expect(viewerCloses, 1);
+        expect(relayCloses, 1);
+        expect(firstPeer.disposed, isTrue);
+        expect(peerFactory.created.length, 2);
+
+        controller.dispose();
+      },
+    );
   });
 
   group('CameraRecordingsController', () {
@@ -1402,6 +1621,254 @@ void main() {
         ptz.dispose();
       },
     );
+  });
+
+  group('Large-fleet camera scale & starring', () {
+    test('InstallationStore persists starred cameras per installation and wipes on sign-out', () async {
+      final store = InstallationStore(InMemoryKeyValueStore());
+      const instA = '00000000-0000-4000-8000-00000000a001';
+      const instB = '00000000-0000-4000-8000-00000000b001';
+      const camA = '00000000-0000-4000-8000-000000001001';
+      const camB = '00000000-0000-4000-8000-000000001002';
+
+      expect(await store.loadStarredCameraIds(instA), isEmpty);
+
+      final afterSave = await store.saveStarredCameraIds(instA, {camA, camB});
+      expect(afterSave, {camA, camB});
+      expect(await store.loadStarredCameraIds(instA), {camA, camB});
+      expect(await store.loadStarredCameraIds(instB), isEmpty);
+
+      final afterToggleOff = await store.toggleStarredCameraId(instA, camA);
+      expect(afterToggleOff, {camB});
+
+      final afterToggleOn = await store.toggleStarredCameraId(instB, camA);
+      expect(afterToggleOn, {camA});
+
+      await store.wipeForSignOut(instA);
+      expect(await store.loadStarredCameraIds(instA), isEmpty);
+      expect(await store.loadStarredCameraIds(instB), {camA});
+    });
+
+    test('CameraGroupSummary sorts 8,000-camera stats worst-first and handles null keys', () {
+      final groups = CameraGroupSummary.fromStatsRows(CameraGroupBy.region, [
+        {
+          'region': 'Region North',
+          'availability_status': 'available',
+          'cameras': 4000,
+        },
+        {
+          'region': 'Region East',
+          'availability_status': 'available',
+          'cameras': 2880,
+        },
+        {
+          'region': 'Region East',
+          'availability_status': 'unavailable',
+          'cameras': 120,
+        },
+        {'region': null, 'availability_status': 'available', 'cameras': 1000},
+      ]);
+
+      expect(groups.length, 3);
+      expect(groups[0].label, 'Region East');
+      expect(groups[0].offlineCount, 120);
+      expect(groups[0].onlineCount, 2880);
+      expect(groups[0].totalCount, 3000);
+      expect(groups[0].fraction, closeTo(3000 / 4000, 0.0001));
+
+      expect(groups[1].label, 'Region North');
+      expect(groups[1].offlineCount, 0);
+      expect(groups[1].totalCount, 4000);
+      expect(groups[1].fraction, 1.0);
+
+      expect(groups[2].label, 'No region');
+      expect(groups[2].rawKey, isNull);
+      expect(groups[2].totalCount, 1000);
+    });
+
+    test('CameraApi.loadCameraFleetSummary aggregates 8,000 cameras and populates SWR cache', () async {
+      final queries = <String>[];
+      final fixedNow = DateTime.utc(2026, 6, 15, 14, 30, 0);
+      final http = _FakeHttpClient((request) async {
+        final body = jsonDecode(utf8.decode(request.body!)) as Map;
+        final query = body['query'] as String;
+        queries.add(query);
+        if (query.contains('by availability_status')) {
+          return _jsonResponse(200, {
+            'results': [
+              {'availability_status': 'available', 'cameras': 7880},
+              {'availability_status': 'unavailable', 'cameras': 120},
+            ],
+          });
+        }
+        if (query.contains('by region,availability_status')) {
+          return _jsonResponse(200, {
+            'results': [
+              {
+                'region': 'Region East',
+                'availability_status': 'unavailable',
+                'cameras': 80,
+              },
+              {
+                'region': 'Region East',
+                'availability_status': 'available',
+                'cameras': 3920,
+              },
+              {
+                'region': 'Region West',
+                'availability_status': 'unavailable',
+                'cameras': 40,
+              },
+              {
+                'region': 'Region West',
+                'availability_status': 'available',
+                'cameras': 3960,
+              },
+            ],
+          });
+        }
+        if (query.contains('by vendor,availability_status')) {
+          return _jsonResponse(200, {
+            'results': [
+              {
+                'vendor': 'Acme Optics',
+                'availability_status': 'available',
+                'cameras': 8000,
+              },
+            ],
+          });
+        }
+        if (query.contains('by model,availability_status')) {
+          return _jsonResponse(200, {
+            'results': [
+              {
+                'model': 'Dome-X4',
+                'availability_status': 'available',
+                'cameras': 8000,
+              },
+            ],
+          });
+        }
+        if (query.contains('last_event_type:"motion"')) {
+          return _jsonResponse(200, {
+            'results': List.generate(
+              15,
+              (i) => {
+                'id':
+                    '00000000-0000-4000-8000-${(i + 1).toString().padLeft(12, '0')}',
+                'display_name': 'Gate ${i + 1}',
+                'availability_status': 'available',
+                'last_event_type': 'motion',
+                'last_event_at': fixedNow
+                    .subtract(Duration(minutes: i + 1))
+                    .toIso8601String(),
+              },
+            ),
+          });
+        }
+        return _jsonResponse(200, {'results': <Object>[]});
+      });
+
+      final api = _makeApi(http, now: () => fixedNow);
+      final fleet = await api.loadCameraFleetSummary();
+
+      expect(fleet.totalCount, 8000);
+      expect(fleet.onlineCount, 7880);
+      expect(fleet.offlineCount, 120);
+      expect(fleet.isSmallFleet, isFalse);
+      expect(fleet.primaryHeadline, '120 offline');
+      expect(fleet.subtitle, '7,880 of 8,000 online');
+      expect(fleet.groups[CameraGroupBy.region]!.first.label, 'Region East');
+      expect(fleet.groups[CameraGroupBy.vendor]!.single.label, 'Acme Optics');
+      expect(fleet.groups[CameraGroupBy.model]!.single.label, 'Dome-X4');
+      expect(fleet.recentMotion.length, 12);
+      expect(api.cachedFleet, same(fleet));
+      expect(api.cachedFleetAt, fixedNow);
+      expect(queries.any((q) => q.contains('sort:display_name:asc')), isFalse);
+    });
+
+    test(
+      'CameraApi.loadCameraFleetSummary falls back to listCameras on HTTP 400',
+      () async {
+        final http = _FakeHttpClient((request) async {
+          final body = jsonDecode(utf8.decode(request.body!)) as Map;
+          final query = body['query'] as String;
+          if (query.contains('stats:')) {
+            return _jsonResponse(400, {'error': 'unsupported'});
+          }
+          return _jsonResponse(200, {
+            'results': [
+              {
+                'id': _camId,
+                'display_name': 'North entrance',
+                'availability_status': 'available',
+                'vendor': 'Acme Optics',
+              },
+            ],
+            'pagination': <String, Object?>{},
+          });
+        });
+
+        final api = _makeApi(http);
+        final fleet = await api.loadCameraFleetSummary();
+
+        expect(fleet.totalCount, 1);
+        expect(fleet.onlineCount, 1);
+        expect(fleet.isSmallFleet, isTrue);
+        expect(fleet.sampleCameras.single.effectiveName, 'North entrance');
+      },
+    );
+
+    test('CameraApi.listCamerasByGroup and fetchCamerasByIds build safe SRQL and fall back on 400', () async {
+      final queries = <String>[];
+      var force400 = false;
+      final http = _FakeHttpClient((request) async {
+        final body = jsonDecode(utf8.decode(request.body!)) as Map;
+        final query = body['query'] as String;
+        queries.add(query);
+        if (force400 && (query.contains('region:') || query.contains('id:('))) {
+          return _jsonResponse(400, {'error': 'bad_query'});
+        }
+        return _jsonResponse(200, {
+          'results': [
+            {
+              'id': _camId,
+              'display_name': 'West yard',
+              'availability_status': 'unavailable',
+            },
+          ],
+          'pagination': {'next_cursor': 'c-next'},
+        });
+      });
+
+      final api = _makeApi(http);
+      final page = await api.listCamerasByGroup(
+        CameraGroupBy.region,
+        'Region "East"',
+        availability: 'unavailable',
+        search: 'Yard',
+        limit: 25,
+      );
+      expect(queries.last, contains(r'region:"Region \"East\""'));
+      expect(queries.last, contains('availability_status:"unavailable"'));
+      expect(queries.last, contains('display_name:%Yard%'));
+      expect(page.nextCursor, 'c-next');
+
+      force400 = true;
+      final fallbackPage = await api.listCamerasByGroup(
+        CameraGroupBy.region,
+        'Region East',
+        availability: 'unavailable',
+        limit: 25,
+      );
+      expect(fallbackPage.cameras.single.effectiveName, 'West yard');
+
+      final byIds = await api.fetchCamerasByIds({
+        _camId,
+        '00000000-0000-4000-8000-000000000102',
+      });
+      expect(byIds.single.id, _camId);
+    });
   });
 }
 

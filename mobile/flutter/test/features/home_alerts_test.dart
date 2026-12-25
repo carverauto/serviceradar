@@ -1065,7 +1065,7 @@ void main() {
     );
 
     testWidgets(
-      'Last 12 hours events are all clickable with detail sheet actions',
+      'Last 12 hours events open full-page EventDetailScreen with actions',
       (tester) async {
         final openedDevices = <String>[];
         var openedAllEvents = 0;
@@ -1102,9 +1102,13 @@ void main() {
                       HomeEventItem(
                         id: 'ev-with-dev',
                         title: 'Link flap on core switch',
-                        source: 'core-sw-01.example.invalid',
+                        source: 'core-sw-01.example.com',
                         severity: AlertSeverity.warning,
-                        deviceUid: 'sr:dev-synthetic-42',
+                        deviceUid: 'sr:019a4f8b-1234-4abc-9def-0123456789ab',
+                        raw: const <String, Object?>{
+                          'log_name': 'snmp_trap',
+                          'unmapped': <String, Object?>{'if_index': 12},
+                        },
                         timestamp: baseNow.subtract(const Duration(hours: 2)),
                       ),
                     ],
@@ -1147,38 +1151,47 @@ void main() {
           findsOneWidget,
         );
 
-        // Tap event without deviceUid -> detail sheet + View all events only.
+        // Tap event without deviceUid -> full EventDetailScreen + View all events only.
         await tester.tap(noDevRow);
         await tester.pumpAndSettle();
         expect(
-          find.byKey(const ValueKey<String>('home_event_detail_sheet')),
+          find.byKey(const ValueKey<String>('event_detail_screen')),
           findsOneWidget,
         );
-        expect(find.text('Scheduled snapshot finished'), findsWidgets);
+        expect(find.text('Scheduled snapshot finished'), findsOneWidget);
         expect(
-          find.byKey(const ValueKey<String>('home_event_open_device_button')),
+          find.byKey(const ValueKey<String>('event_detail_device_card')),
           findsNothing,
         );
-        await tester.tap(
-          find.byKey(const ValueKey<String>('home_event_view_all_button')),
+        final viewAllBtn = find.byKey(
+          const ValueKey<String>('event_detail_view_all_button'),
         );
+        await tester.ensureVisible(viewAllBtn);
+        await tester.tap(viewAllBtn);
         await tester.pumpAndSettle();
         expect(openedAllEvents, 1);
         expect(openedDevices, isEmpty);
 
-        // Tap event with deviceUid -> shows Open device and fires callback.
+        // Tap event with deviceUid -> shows compact short ID (never raw UUID) and navigates.
         await tester.tap(withDevRow);
         await tester.pumpAndSettle();
         expect(
-          find.byKey(const ValueKey<String>('home_event_detail_sheet')),
+          find.byKey(const ValueKey<String>('event_detail_screen')),
           findsOneWidget,
         );
-        expect(find.text('sr:dev-synthetic-42'), findsOneWidget);
+        expect(find.text('sr·019a4f8b'), findsOneWidget);
+        expect(
+          find.text('sr:019a4f8b-1234-4abc-9def-0123456789ab'),
+          findsNothing,
+        );
+        expect(find.text('snmp_trap'), findsOneWidget);
         await tester.tap(
-          find.byKey(const ValueKey<String>('home_event_open_device_button')),
+          find.byKey(const ValueKey<String>('event_detail_device_card')),
         );
         await tester.pumpAndSettle();
-        expect(openedDevices, <String>['sr:dev-synthetic-42']);
+        expect(openedDevices, <String>[
+          'sr:019a4f8b-1234-4abc-9def-0123456789ab',
+        ]);
       },
     );
   });

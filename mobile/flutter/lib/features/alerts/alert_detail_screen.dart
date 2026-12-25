@@ -4,8 +4,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:serviceradar_mobile/app/providers.dart';
+import 'package:serviceradar_mobile/app/router.dart';
 import 'package:serviceradar_mobile/core/core.dart';
+import 'package:serviceradar_mobile/features/alerts/alert_anomaly_section.dart';
 import 'package:serviceradar_mobile/features/home/home_state_model.dart';
+import 'package:serviceradar_mobile/features/scale/scale_anomaly_detail.dart';
 import 'package:serviceradar_mobile/theme/shift_theme.dart';
 import 'package:serviceradar_mobile/widgets/device_icon_widget.dart';
 import 'package:serviceradar_mobile/widgets/shift_chrome.dart';
@@ -35,12 +38,20 @@ class AlertDetailScreen extends ConsumerStatefulWidget {
     this.initialAlert,
     this.devicePresenceOverride,
     this.onOpenDevice,
+    this.loadAnomalyChart,
+    this.resolveDeviceHostname,
   });
 
   final String alertId;
   final AlertRecord? initialAlert;
   final DevicePresence? devicePresenceOverride;
   final ValueChanged<String>? onOpenDevice;
+  final Future<ScaleAnomalyItem?> Function(
+    AlertRecord alert,
+    AlertAnomalyContext ctx,
+  )?
+  loadAnomalyChart;
+  final Future<String?> Function(String deviceUid)? resolveDeviceHostname;
 
   @override
   ConsumerState<AlertDetailScreen> createState() => _AlertDetailScreenState();
@@ -51,6 +62,12 @@ class _AlertDetailScreenState extends ConsumerState<AlertDetailScreen> {
   AlertRecord? _latest;
   bool _deleted = false;
   String? _presenceRequestedFor;
+  String? _hostnameRequestedFor;
+  String? _resolvedDeviceHostname;
+  String? _anomalyRequestedFor;
+  bool _anomalyLoading = false;
+  bool _anomalyFailed = false;
+  ScaleAnomalyItem? _anomalyItem;
 
   @override
   void didUpdateWidget(covariant AlertDetailScreen oldWidget) {
@@ -59,6 +76,101 @@ class _AlertDetailScreenState extends ConsumerState<AlertDetailScreen> {
       _latest = null;
       _deleted = false;
       _presenceRequestedFor = null;
+      _hostnameRequestedFor = null;
+      _resolvedDeviceHostname = null;
+      _anomalyRequestedFor = null;
+      _anomalyLoading = false;
+      _anomalyFailed = false;
+      _anomalyItem = null;
+    }
+  }
+
+  Future<List<Map<String, Object?>>> _runSessionSrql(String query) async {
+    final session = ref.read(activeApiSessionProvider).value;
+    if (session == null) return const <Map<String, Object?>>[];
+    final api = ref.read(serviceRadarApiProvider);
+    final res = await session.auth.run(
+      (token) => api.runSrqlQuery(
+        baseUri: session.baseUri,
+        accessToken: token,
+        query: query,
+      ),
+    );
+    return res.results;
+  }
+
+  Future<void> _resolveHostname(String deviceUid) async {
+    String? resolved;
+    try {
+      final override = widget.resolveDeviceHostname;
+      if (override != null) {
+        resolved = await override(deviceUid);
+      } else if (isRawSrDeviceId(deviceUid) || deviceUid.startsWith('sr:')) {
+        final rows = await _runSessionSrql(
+          SrqlQueryBuilder.deviceNames(<String>[deviceUid], limit: 2),
+        );
+        if (rows.isNotEmpty) {
+          final label = formatDisplayDeviceLabel(
+            hostname: asString(rows.first['hostname']),
+            displayName:
+                asString(rows.first['name']) ??
+                asString(rows.first['display_name']),
+            ip: asString(rows.first['ip']),
+            fallback: '',
+          );
+          if (label.isNotEmpty) resolved = label;
+        }
+      }
+    } catch (_) {
+      resolved = null;
+    }
+    if (!mounted || _hostnameRequestedFor != deviceUid) return;
+    if (resolved != null && resolved.trim().isNotEmpty) {
+      setState(() => _resolvedDeviceHostname = resolved!.trim());
+    }
+  }
+
+  Future<void> _loadAnomaly(AlertRecord alert, AlertAnomalyContext ctx) async {
+    final key = alert.id;
+    final override = widget.loadAnomalyChart;
+    final hasSession = ref.read(activeApiSessionProvider).value != null;
+    if (override == null && !hasSession) {
+      if (mounted && _anomalyRequestedFor == key) {
+        setState(() {
+          _anomalyLoading = false;
+          _anomalyFailed = false;
+          _anomalyItem = ctx.toScaleAnomalyItem();
+        });
+      }
+      return;
+    }
+    setState(() {
+      _anomalyLoading = true;
+      _anomalyFailed = false;
+    });
+    try {
+      final loaded = override != null
+          ? await override(alert, ctx)
+          : await loadAlertAnomalyChart(alert, ctx, runQuery: _runSessionSrql);
+      if (!mounted || _anomalyRequestedFor != key) return;
+      setState(() {
+        _anomalyItem = loaded;
+        _anomalyLoading = false;
+        _anomalyFailed = false;
+        final loadedName = loaded?.deviceName?.trim();
+        if (_resolvedDeviceHostname == null &&
+            loadedName != null &&
+            loadedName.isNotEmpty &&
+            !isRawSrDeviceId(loadedName)) {
+          _resolvedDeviceHostname = loadedName;
+        }
+      });
+    } catch (_) {
+      if (!mounted || _anomalyRequestedFor != key) return;
+      setState(() {
+        _anomalyLoading = false;
+        _anomalyFailed = true;
+      });
     }
   }
 
@@ -344,6 +456,25 @@ class _AlertDetailScreenState extends ConsumerState<AlertDetailScreen> {
     return parts.join(' ');
   }
 
+  String _buildDeviceSubtitle({
+    required DevicePresence devicePresence,
+    required String deviceUid,
+    String? resolvedHostname,
+  }) {
+    final presenceLabel = switch (devicePresence) {
+      DevicePresence.offline => 'Offline',
+      DevicePresence.online => 'Online',
+      DevicePresence.notSeenOver30Days => 'Not seen in 30 days',
+      DevicePresence.unknown => 'Affected device',
+    };
+    if (resolvedHostname != null &&
+        resolvedHostname.trim().isNotEmpty &&
+        isRawSrDeviceId(deviceUid)) {
+      return '$presenceLabel · ${formatShortDeviceId(deviceUid)}';
+    }
+    return presenceLabel;
+  }
+
   String _inferDeviceKind(String deviceUid) {
     final lower = deviceUid.toLowerCase();
     if (lower.contains('sw')) return 'switch';
@@ -422,6 +553,29 @@ class _AlertDetailScreenState extends ConsumerState<AlertDetailScreen> {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         unawaited(_resolvePresence(presenceUid));
+      });
+    }
+    if (presenceUid != null &&
+        presenceUid.isNotEmpty &&
+        _hostnameRequestedFor != presenceUid &&
+        (widget.resolveDeviceHostname != null ||
+            isRawSrDeviceId(presenceUid) ||
+            presenceUid.startsWith('sr:'))) {
+      _hostnameRequestedFor = presenceUid;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        unawaited(_resolveHostname(presenceUid));
+      });
+    }
+    final anomalyCtx = extractAlertAnomalyContext(alert);
+    if (anomalyCtx != null && _anomalyRequestedFor != alert.id) {
+      _anomalyRequestedFor = alert.id;
+      _anomalyLoading =
+          widget.loadAnomalyChart != null ||
+          ref.read(activeApiSessionProvider).value != null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        unawaited(_loadAnomaly(alert, anomalyCtx));
       });
     }
     final isSolidCrimson =
@@ -524,7 +678,16 @@ class _AlertDetailScreenState extends ConsumerState<AlertDetailScreen> {
                       ),
                     ),
                   ),
-                if (hasTimeline)
+                if (anomalyCtx != null)
+                  AlertAnomalySection(
+                    alert: alert,
+                    anomaly: anomalyCtx,
+                    item: _anomalyItem,
+                    loading: _anomalyLoading,
+                    failed: _anomalyFailed,
+                    now: now,
+                  )
+                else if (hasTimeline)
                   _AlertDiagnosticTimeline(
                     alert: alert,
                     now: now,
@@ -542,15 +705,19 @@ class _AlertDetailScreenState extends ConsumerState<AlertDetailScreen> {
                   const ShiftHairlineDivider(indent: 0),
                   ShiftRow(
                     key: const ValueKey<String>('alert_detail_device_row'),
-                    title: alert.deviceUid!,
-                    subtitle: switch (devicePresence) {
-                      DevicePresence.offline => 'Offline',
-                      DevicePresence.online => 'Online',
-                      DevicePresence.notSeenOver30Days => 'Not seen in 30 days',
-                      DevicePresence.unknown => 'Affected device',
-                    },
+                    title: formatDisplayDeviceLabel(
+                      hostname: _resolvedDeviceHostname,
+                      deviceUid: alert.deviceUid,
+                    ),
+                    subtitle: _buildDeviceSubtitle(
+                      devicePresence: devicePresence,
+                      deviceUid: alert.deviceUid!,
+                      resolvedHostname: _resolvedDeviceHostname,
+                    ),
                     leading: DeviceIconWidget(
-                      kind: _inferDeviceKind(alert.deviceUid!),
+                      kind: _inferDeviceKind(
+                        _resolvedDeviceHostname ?? alert.deviceUid!,
+                      ),
                       size: 26,
                       color: devicePresence == DevicePresence.offline
                           ? palette.status.critical.fill

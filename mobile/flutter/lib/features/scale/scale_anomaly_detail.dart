@@ -3,389 +3,14 @@ import 'dart:math' as math;
 import 'package:fl_chart/fl_chart.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../core/models/json_helpers.dart';
-import '../../core/models/scale_models.dart';
-import '../../core/queries/query_builder.dart';
 import '../../theme/shift_theme.dart';
 import '../../widgets/shift_rows.dart';
+import 'scale_anomaly_queries.dart';
 import 'scale_shared.dart';
 
-/// A single timestamped evidence sample for an anomaly chart.
-class AnomalyEvidencePoint {
-  const AnomalyEvidencePoint({required this.timestamp, required this.value});
+export 'scale_anomaly_queries.dart';
 
-  final DateTime timestamp;
-  final double value;
-}
-
-/// Enriched view model for an anomaly episode with evidence series centered on
-/// [anomalyAt].
-class ScaleAnomalyItem {
-  const ScaleAnomalyItem({
-    required this.episode,
-    this.metricClass,
-    this.deviceName,
-    this.currentValue,
-    this.usualValue,
-    this.unit = '',
-    this.anomalyAt,
-    this.series = const <AnomalyEvidencePoint>[],
-    this.windowHalfSpan = const Duration(minutes: 30),
-  });
-
-  final AnomalyEpisode episode;
-  final String? metricClass;
-  final String? deviceName;
-  final double? currentValue;
-  final double? usualValue;
-  final String unit;
-  final DateTime? anomalyAt;
-  final List<AnomalyEvidencePoint> series;
-  final Duration windowHalfSpan;
-
-  String get displayDevice => (deviceName?.trim().isNotEmpty == true)
-      ? deviceName!.trim()
-      : (episode.deviceUid?.trim().isNotEmpty == true
-            ? episode.deviceUid!.trim()
-            : 'Unknown device');
-
-  String get displayMetricClass {
-    for (final candidate in <String?>[
-      metricClass,
-      episode.metricClass,
-      episode.metricName,
-    ]) {
-      final trimmed = candidate?.trim();
-      if (trimmed != null && trimmed.isNotEmpty) return trimmed;
-    }
-    return 'Other metric';
-  }
-
-  String get displayTitle {
-    final name = episode.metricName?.trim();
-    return name != null && name.isNotEmpty ? name : displayMetricClass;
-  }
-
-  String get displaySeverity {
-    final raw = episode.severity?.trim().toLowerCase() ?? '';
-    return raw.isEmpty ? 'unknown' : raw;
-  }
-
-  int get severityRank => switch (displaySeverity) {
-    'emergency' => 4,
-    'critical' => 3,
-    'high' => 3,
-    'warning' || 'medium' => 2,
-    'low' || 'info' => 1,
-    _ => 0,
-  };
-
-  DateTime? get effectiveAnomalyAt =>
-      anomalyAt ?? episode.openedAt ?? episode.lastSeenAt;
-
-  ScaleAnomalyItem withTransitions(List<AnomalyTransition> transitions) {
-    final samples =
-        transitions
-            .where((t) => t.observedAt != null && t.sampleValue != null)
-            .toList()
-          ..sort((a, b) => a.observedAt!.compareTo(b.observedAt!));
-    double? latestTarget;
-    for (final t in samples.reversed) {
-      if (t.driftTarget != null) {
-        latestTarget = t.driftTarget;
-        break;
-      }
-    }
-    return ScaleAnomalyItem(
-      episode: episode,
-      metricClass: metricClass,
-      deviceName: deviceName,
-      currentValue: samples.isEmpty ? currentValue : samples.last.sampleValue,
-      usualValue: latestTarget ?? usualValue,
-      unit: unit,
-      anomalyAt: anomalyAt,
-      series: samples
-          .map(
-            (t) => AnomalyEvidencePoint(
-              timestamp: t.observedAt!,
-              value: t.sampleValue!,
-            ),
-          )
-          .toList(),
-      windowHalfSpan: windowHalfSpan,
-    );
-  }
-
-  ScaleAnomalyItem copyWith({
-    double? currentValue,
-    double? usualValue,
-    String? unit,
-    List<AnomalyEvidencePoint>? series,
-    Duration? windowHalfSpan,
-  }) {
-    return ScaleAnomalyItem(
-      episode: episode,
-      metricClass: metricClass,
-      deviceName: deviceName,
-      currentValue: currentValue ?? this.currentValue,
-      usualValue: usualValue ?? this.usualValue,
-      unit: unit ?? this.unit,
-      anomalyAt: anomalyAt,
-      series: series ?? this.series,
-      windowHalfSpan: windowHalfSpan ?? this.windowHalfSpan,
-    );
-  }
-}
-
-/// Builds prioritized SRQL candidate queries for an anomaly's underlying
-/// metric time-series over `[start, end]`.
-List<String> buildAnomalyMetricQueries({
-  required String deviceUid,
-  required String metricClass,
-  String? metricName,
-  required DateTime start,
-  required DateTime end,
-}) {
-  final uid = deviceUid.trim();
-  if (uid.isEmpty) return const <String>[];
-
-  final range = srqlTimeRange(start, end);
-  final quotedUid = srqlQuote(uid);
-  final normalizedClass = metricClass.trim().toLowerCase();
-  final trimmedMetric = metricName?.trim() ?? '';
-  final queries = <String>[];
-  final seen = <String>{};
-
-  void addQuery(String query) {
-    if (seen.add(query)) queries.add(query);
-  }
-
-  final sysmonSpec = switch (normalizedClass) {
-    'cpu' => ('sysmon.cpu', 'cpu.usage_percent'),
-    'memory' => ('sysmon.memory', 'memory.used_percent'),
-    'disk' => ('sysmon.disk', 'disk.used_percent'),
-    _ => null,
-  };
-
-  if (sysmonSpec != null) {
-    final (metricType, sysmonMetricName) = sysmonSpec;
-    final base =
-        'in:timeseries_metrics metric_type:${srqlQuote(metricType)} '
-        'metric_name:${srqlQuote(sysmonMetricName)} '
-        'device_id:$quotedUid $range';
-    addQuery('$base bucket:5m agg:avg series:uid sort:timestamp:asc limit:500');
-    addQuery('$base sort:timestamp:asc limit:500');
-  }
-
-  if (trimmedMetric.isNotEmpty &&
-      (sysmonSpec == null || trimmedMetric != sysmonSpec.$2)) {
-    final quotedMetric = srqlQuote(trimmedMetric);
-    addQuery(
-      'in:timeseries_metrics device_id:$quotedUid metric_name:$quotedMetric '
-      '$range sort:timestamp:asc limit:500',
-    );
-    addQuery(
-      'in:timeseries_metrics device_uid:$quotedUid metric_name:$quotedMetric '
-      '$range sort:timestamp:asc limit:500',
-    );
-  }
-
-  addQuery(
-    'in:timeseries_metrics device_id:$quotedUid $range '
-    'sort:timestamp:asc limit:500',
-  );
-  return queries;
-}
-
-/// Parses metric time-series rows flexibly into ascending evidence points.
-List<AnomalyEvidencePoint> parseAnomalyMetricSeries(
-  List<Map<String, Object?>> rows,
-) {
-  final byTimestamp = <DateTime, double>{};
-  for (final row in rows) {
-    final timestamp =
-        (asDateTime(row['timestamp']) ??
-                asDateTime(row['bucket']) ??
-                asDateTime(row['observed_at']))
-            ?.toUtc();
-    final value =
-        asDouble(row['value']) ??
-        asDouble(row['avg_value']) ??
-        asDouble(row['sample_value']) ??
-        asDouble(row['metric_value']);
-    if (timestamp == null || value == null || !value.isFinite) continue;
-    byTimestamp[timestamp] = value;
-  }
-  final timestamps = byTimestamp.keys.toList()..sort();
-  return <AnomalyEvidencePoint>[
-    for (final ts in timestamps)
-      AnomalyEvidencePoint(timestamp: ts, value: byTimestamp[ts]!),
-  ];
-}
-
-/// Infers a concise display unit from metric metadata when none is provided.
-String inferAnomalyUnit({
-  String? metricName,
-  String? metricClass,
-  String existingUnit = '',
-}) {
-  if (existingUnit.trim().isNotEmpty) return existingUnit.trim();
-  final combined = '${metricName ?? ''} ${metricClass ?? ''}'.toLowerCase();
-  if (combined.contains('percent') ||
-      combined.contains('pct') ||
-      combined.contains('cpu') ||
-      combined.contains('memory') ||
-      combined.contains('disk') ||
-      combined.contains('usage')) {
-    return '%';
-  }
-  if (combined.contains('latency') ||
-      combined.contains('rtt') ||
-      combined.contains('duration') ||
-      combined.contains('_ms')) {
-    return 'ms';
-  }
-  if (combined.contains('bps') || combined.contains('throughput')) {
-    return 'bps';
-  }
-  if (combined.contains('bytes')) {
-    return 'B';
-  }
-  return '';
-}
-
-double? _medianValue(List<double> values) {
-  if (values.isEmpty) return null;
-  final sorted = List<double>.of(values)..sort();
-  final mid = sorted.length ~/ 2;
-  if (sorted.length.isOdd) return sorted[mid];
-  return (sorted[mid - 1] + sorted[mid]) / 2.0;
-}
-
-double? _pointClosestTo(List<AnomalyEvidencePoint> points, DateTime center) {
-  if (points.isEmpty) return null;
-  final centerMs = center.toUtc().millisecondsSinceEpoch;
-  AnomalyEvidencePoint best = points.first;
-  var bestDiff = (best.timestamp.toUtc().millisecondsSinceEpoch - centerMs)
-      .abs();
-  for (var i = 1; i < points.length; i++) {
-    final point = points[i];
-    final diff = (point.timestamp.toUtc().millisecondsSinceEpoch - centerMs)
-        .abs();
-    if (diff <= bestDiff) {
-      best = point;
-      bestDiff = diff;
-    }
-  }
-  return best.value;
-}
-
-/// Loads anomaly transition context (best-effort) plus full metric
-/// time-series evidence centered on [ScaleAnomalyItem.effectiveAnomalyAt].
-///
-/// Widens once from the initial window (default ±30m) to ±3h if fewer than 3
-/// metric samples are returned.
-Future<ScaleAnomalyItem> loadAnomalyEvidenceWithRunner(
-  ScaleAnomalyItem item, {
-  required Future<List<Map<String, Object?>>> Function(String query) runQuery,
-}) async {
-  final center = item.effectiveAnomalyAt?.toUtc();
-  if (center == null) return item;
-
-  final unit = inferAnomalyUnit(
-    metricName: item.episode.metricName,
-    metricClass: item.displayMetricClass,
-    existingUnit: item.unit,
-  );
-
-  // 1. Best-effort transition query for driftTarget ("Usual") and fallback.
-  var transitions = const <AnomalyTransition>[];
-  double? driftTarget;
-  if (item.episode.episodeUid.trim().isNotEmpty) {
-    try {
-      final rows = await runQuery(
-        SrqlQueryBuilder.anomalyEvidence(
-          item.episode.episodeUid,
-          start: center.subtract(item.windowHalfSpan),
-          end: center.add(item.windowHalfSpan),
-        ),
-      );
-      transitions = rows.map(AnomalyTransition.fromJson).toList()
-        ..sort((a, b) {
-          final ta = a.observedAt;
-          final tb = b.observedAt;
-          if (ta == null && tb == null) return 0;
-          if (ta == null) return -1;
-          if (tb == null) return 1;
-          return ta.compareTo(tb);
-        });
-      for (final t in transitions.reversed) {
-        if (t.driftTarget != null && t.driftTarget!.isFinite) {
-          driftTarget = t.driftTarget;
-          break;
-        }
-      }
-    } catch (_) {
-      // Transition query failure must not block the metric chart.
-    }
-  }
-
-  // 2. Query underlying metric time-series with prioritized fallbacks.
-  Future<List<AnomalyEvidencePoint>> queryWindow(Duration halfSpan) async {
-    final uid = item.episode.deviceUid?.trim() ?? '';
-    if (uid.isEmpty) return const <AnomalyEvidencePoint>[];
-    final queries = buildAnomalyMetricQueries(
-      deviceUid: uid,
-      metricClass: item.displayMetricClass,
-      metricName: item.episode.metricName,
-      start: center.subtract(halfSpan),
-      end: center.add(halfSpan),
-    );
-    for (final query in queries) {
-      try {
-        final rows = await runQuery(query);
-        final points = parseAnomalyMetricSeries(rows);
-        if (points.isNotEmpty) return points;
-      } catch (_) {
-        // Try next candidate query on empty or unsupported filter/400.
-      }
-    }
-    return const <AnomalyEvidencePoint>[];
-  }
-
-  var effectiveHalfSpan = item.windowHalfSpan;
-  var series = await queryWindow(effectiveHalfSpan);
-  const widenedSpan = Duration(hours: 3);
-  if (series.length < 3 && effectiveHalfSpan < widenedSpan) {
-    final widenedSeries = await queryWindow(widenedSpan);
-    if (widenedSeries.length > series.length || widenedSeries.length >= 3) {
-      series = widenedSeries;
-      effectiveHalfSpan = widenedSpan;
-    }
-  }
-
-  if (series.isEmpty) {
-    if (transitions.isNotEmpty) {
-      return item.withTransitions(transitions).copyWith(unit: unit);
-    }
-    return item.copyWith(unit: unit);
-  }
-
-  final preSamples = <double>[
-    for (final point in series)
-      if (point.timestamp.toUtc().isBefore(center)) point.value,
-  ];
-  final usualValue = driftTarget ?? _medianValue(preSamples) ?? item.usualValue;
-  final currentValue = _pointClosestTo(series, center) ?? series.last.value;
-
-  return item.copyWith(
-    series: series,
-    windowHalfSpan: effectiveHalfSpan,
-    unit: unit,
-    currentValue: currentValue,
-    usualValue: usualValue,
-  );
-}
+const double _yAxisReservedWidth = 54.0;
 
 /// Loads evidence for [item] and renders [ScaleAnomalyDetailScreen], showing
 /// the episode immediately while evidence samples are fetched.
@@ -395,11 +20,13 @@ class ScaleAnomalyDetailLoader extends StatefulWidget {
     required this.item,
     required this.loadEvidence,
     this.now,
+    this.onOpenDevice,
   });
 
   final ScaleAnomalyItem item;
   final Future<ScaleAnomalyItem> Function(ScaleAnomalyItem item) loadEvidence;
   final DateTime? now;
+  final ValueChanged<String>? onOpenDevice;
 
   @override
   State<ScaleAnomalyDetailLoader> createState() =>
@@ -420,13 +47,11 @@ class _ScaleAnomalyDetailLoaderState extends State<ScaleAnomalyDetailLoader> {
         now: widget.now,
         evidenceLoading: snapshot.connectionState != ConnectionState.done,
         evidenceFailed: snapshot.hasError,
+        onOpenDevice: widget.onOpenDevice,
       ),
     );
   }
 }
-
-String formatAnomalyValue(double v) =>
-    v.abs() >= 100 ? v.toStringAsFixed(0) : v.toStringAsFixed(1);
 
 /// Anomaly detail page placing the anomaly timestamp in the exact center of
 /// the evidence chart and comparing "Now" vs "Usual" on a shared scale.
@@ -437,12 +62,14 @@ class ScaleAnomalyDetailScreen extends StatelessWidget {
     this.now,
     this.evidenceLoading = false,
     this.evidenceFailed = false,
+    this.onOpenDevice,
   });
 
   final ScaleAnomalyItem item;
   final DateTime? now;
   final bool evidenceLoading;
   final bool evidenceFailed;
+  final ValueChanged<String>? onOpenDevice;
 
   @override
   Widget build(BuildContext context) {
@@ -450,6 +77,13 @@ class ScaleAnomalyDetailScreen extends StatelessWidget {
     final centerTime =
         item.effectiveAnomalyAt ?? (now ?? DateTime.now()).toUtc();
     final title = item.displayTitle;
+    final deviceUid = item.episode.deviceUid?.trim();
+    final canOpenDevice =
+        onOpenDevice != null && deviceUid != null && deviceUid.isNotEmpty;
+    final rawMetric = item.episode.metricName?.trim();
+    final showRawMetric =
+        rawMetric != null && rawMetric.isNotEmpty && rawMetric != title;
+    final ifIndex = item.episode.ifIndex;
 
     return Scaffold(
       backgroundColor: palette.colors.canvas,
@@ -492,7 +126,7 @@ class ScaleAnomalyDetailScreen extends StatelessWidget {
                   child: Padding(
                     padding: const EdgeInsets.only(
                       top: ShiftSpacing.medium,
-                      bottom: ShiftSpacing.small,
+                      bottom: ShiftSpacing.medium,
                     ),
                     child: ScaleAnomalyCenteredChart(
                       anomalyAt: centerTime,
@@ -506,7 +140,29 @@ class ScaleAnomalyDetailScreen extends StatelessWidget {
                 const ShiftSectionHeader(title: 'Details'),
                 ScaleSectionSurface(
                   children: <Widget>[
-                    ScaleSummaryRow(title: 'Device', value: item.displayDevice),
+                    ShiftRow(
+                      key: const ValueKey<String>('anomaly_detail_device_row'),
+                      title: 'Device',
+                      subtitle: item.secondaryDeviceId,
+                      value: item.displayDevice,
+                      trailing: canOpenDevice
+                          ? ShiftTrailing.chevron
+                          : ShiftTrailing.none,
+                      onTap: canOpenDevice
+                          ? () => onOpenDevice!(deviceUid)
+                          : null,
+                    ),
+                    if (showRawMetric) ...<Widget>[
+                      const ShiftHairlineDivider(),
+                      ScaleSummaryRow(title: 'Metric', value: rawMetric),
+                    ],
+                    if (ifIndex != null && ifIndex > 0) ...<Widget>[
+                      const ShiftHairlineDivider(),
+                      ScaleSummaryRow(
+                        title: 'Interface',
+                        value: 'ifIndex $ifIndex',
+                      ),
+                    ],
                     const ShiftHairlineDivider(),
                     ScaleSummaryRow(
                       title: 'Metric class',
@@ -546,7 +202,6 @@ class _ComparisonBars extends StatelessWidget {
       math.max(currentValue.abs(), usualValue.abs()),
       1.0,
     );
-    final suffix = unit.isEmpty ? '' : ' $unit';
 
     return Column(
       children: <Widget>[
@@ -554,7 +209,8 @@ class _ComparisonBars extends StatelessWidget {
           label: 'Now',
           value: currentValue.abs(),
           maxValue: maxVal,
-          formattedValue: '${formatAnomalyValue(currentValue)}$suffix',
+          formattedValue: formatAnomalyValue(currentValue, unit: unit),
+          valueWidth: 92,
           barColor: palette.status.critical.fill,
         ),
         const ShiftHairlineDivider(),
@@ -562,7 +218,8 @@ class _ComparisonBars extends StatelessWidget {
           label: 'Usual',
           value: usualValue.abs(),
           maxValue: maxVal,
-          formattedValue: '${formatAnomalyValue(usualValue)}$suffix',
+          formattedValue: formatAnomalyValue(usualValue, unit: unit),
+          valueWidth: 92,
           barColor: palette.status.unknown.fill,
         ),
       ],
@@ -580,7 +237,7 @@ class ScaleAnomalyCenteredChart extends StatelessWidget {
     required this.series,
     this.usualValue,
     this.unit = '',
-    this.height = 180,
+    this.height = 190,
   });
 
   final DateTime anomalyAt;
@@ -589,6 +246,9 @@ class ScaleAnomalyCenteredChart extends StatelessWidget {
   final double? usualValue;
   final String unit;
   final double height;
+
+  /// Left gutter reserved for Y-axis tick labels.
+  static const double yAxisReservedWidth = _yAxisReservedWidth;
 
   /// Normalizes [timestamp] into `[-1.0, 1.0]` with [anomalyAt] at `0.0`.
   static double normalizedX({
@@ -604,12 +264,19 @@ class ScaleAnomalyCenteredChart extends StatelessWidget {
     return deltaMs / halfMs;
   }
 
+  String _formatAxisTick(double value) {
+    final formatted = formatAnomalyValue(value, unit: unit);
+    // Keep axis ticks crisp so they fit comfortably inside reservedSize: 54.
+    return formatted.replaceAll(' pkt/s', 'p/s').replaceAll(' ms', 'ms');
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = ShiftPalette.of(context);
     final centerUtc = anomalyAt.toUtc();
     final startUtc = centerUtc.subtract(windowHalfSpan);
     final endUtc = centerUtc.add(windowHalfSpan);
+    final halfMs = math.max(windowHalfSpan.inMilliseconds, 1);
 
     final spots = <FlSpot>[];
     var minY = double.infinity;
@@ -647,6 +314,25 @@ class ScaleAnomalyCenteredChart extends StatelessWidget {
       maxY += pad;
     }
 
+    final yRange = math.max(maxY - minY, 1e-6);
+    final yInterval = yRange / 3.0;
+
+    // Identify the spot closest to x == 0.0 (within a small tolerance) for the
+    // critical anomaly marker dot.
+    double? anomalySpotX;
+    var bestAbsX = double.infinity;
+    for (final spot in spots) {
+      final absX = spot.x.abs();
+      if (absX < bestAbsX && absX <= 0.12) {
+        bestAbsX = absX;
+        anomalySpotX = spot.x;
+      }
+    }
+
+    final tickStyle = ShiftTypography.caption
+        .toTextStyle(color: palette.colors.muted, platform: palette.platform)
+        .copyWith(fontSize: 10);
+
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
@@ -658,6 +344,10 @@ class ScaleAnomalyCenteredChart extends StatelessWidget {
             width: double.infinity,
             child: LayoutBuilder(
               builder: (context, constraints) {
+                final plotWidth = math.max(
+                  0.0,
+                  constraints.maxWidth - _yAxisReservedWidth,
+                );
                 return Stack(
                   clipBehavior: Clip.none,
                   children: <Widget>[
@@ -667,15 +357,109 @@ class ScaleAnomalyCenteredChart extends StatelessWidget {
                         maxX: 1.0,
                         minY: minY,
                         maxY: maxY,
+                        lineTouchData: LineTouchData(
+                          enabled: true,
+                          handleBuiltInTouches: true,
+                          getTouchedSpotIndicator: (barData, spotIndexes) =>
+                              spotIndexes
+                                  .map(
+                                    (_) => TouchedSpotIndicatorData(
+                                      FlLine(
+                                        color: palette.colors.ink.withValues(
+                                          alpha: 0.35,
+                                        ),
+                                        strokeWidth: 1,
+                                        dashArray: const <int>[3, 3],
+                                      ),
+                                      FlDotData(
+                                        show: true,
+                                        getDotPainter: (_, _, _, _) =>
+                                            FlDotCirclePainter(
+                                              radius: 4.5,
+                                              color: palette.chart[0],
+                                              strokeWidth: 2,
+                                              strokeColor:
+                                                  palette.colors.surface,
+                                            ),
+                                      ),
+                                    ),
+                                  )
+                                  .toList(),
+                          touchTooltipData: LineTouchTooltipData(
+                            fitInsideHorizontally: true,
+                            fitInsideVertically: true,
+                            getTooltipColor: (_) => palette.colors.ink,
+                            tooltipPadding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 6,
+                            ),
+                            getTooltipItems: (touchedSpots) => touchedSpots.map((
+                              spot,
+                            ) {
+                              final deltaMs = (spot.x * halfMs).round();
+                              final sampleTime = centerUtc
+                                  .add(Duration(milliseconds: deltaMs))
+                                  .toLocal();
+                              final valText = formatAnomalyValue(
+                                spot.y,
+                                unit: unit,
+                              );
+                              return LineTooltipItem(
+                                '$valText\n${formatScaleHourMinute(sampleTime)}',
+                                ShiftTypography.caption.toTextStyle(
+                                  color: palette.colors.surface,
+                                  platform: palette.platform,
+                                  weightOverride: FontWeight.w600,
+                                ),
+                              );
+                            }).toList(),
+                          ),
+                        ),
                         gridData: FlGridData(
                           show: true,
                           drawVerticalLine: false,
+                          horizontalInterval: yInterval,
                           getDrawingHorizontalLine: (_) => FlLine(
                             color: palette.colors.line,
                             strokeWidth: 1,
                           ),
                         ),
-                        titlesData: const FlTitlesData(show: false),
+                        titlesData: FlTitlesData(
+                          topTitles: const AxisTitles(
+                            sideTitles: SideTitles(showTitles: false),
+                          ),
+                          rightTitles: const AxisTitles(
+                            sideTitles: SideTitles(showTitles: false),
+                          ),
+                          bottomTitles: const AxisTitles(
+                            sideTitles: SideTitles(showTitles: false),
+                          ),
+                          leftTitles: AxisTitles(
+                            sideTitles: SideTitles(
+                              showTitles: true,
+                              reservedSize: _yAxisReservedWidth,
+                              interval: yInterval,
+                              getTitlesWidget: (value, meta) {
+                                // Keep ticks cleanly spaced at min, thirds, max.
+                                if (value < meta.min - 1e-6 ||
+                                    value > meta.max + 1e-6) {
+                                  return const SizedBox.shrink();
+                                }
+                                return SideTitleWidget(
+                                  meta: meta,
+                                  space: 6,
+                                  child: Text(
+                                    _formatAxisTick(value),
+                                    maxLines: 1,
+                                    softWrap: false,
+                                    overflow: TextOverflow.clip,
+                                    style: tickStyle,
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
+                        ),
                         borderData: FlBorderData(show: false),
                         extraLinesData: ExtraLinesData(
                           horizontalLines: <HorizontalLine>[
@@ -716,34 +500,49 @@ class ScaleAnomalyCenteredChart extends StatelessWidget {
                             LineChartBarData(
                               spots: spots,
                               color: palette.chart[0],
-                              barWidth: 2.5,
-                              isCurved: spots.length > 1,
+                              barWidth: 2.25,
+                              isCurved: spots.length > 2,
+                              curveSmoothness: 0.2,
                               preventCurveOverShooting: true,
                               dotData: FlDotData(
                                 show: true,
                                 checkToShowDot: (spot, _) =>
-                                    spots.length == 1 || spot.x.abs() < 0.08,
-                                getDotPainter: (spot, _, _, _) =>
-                                    FlDotCirclePainter(
-                                      radius: 4.5,
-                                      color: spot.x.abs() < 0.08
-                                          ? palette.status.critical.fill
-                                          : palette.chart[0],
-                                      strokeWidth: 1.5,
-                                      strokeColor: palette.colors.surface,
-                                    ),
+                                    spots.length == 1 ||
+                                    (anomalySpotX != null &&
+                                        spot.x == anomalySpotX),
+                                getDotPainter: (spot, _, _, _) {
+                                  final isAnomaly =
+                                      anomalySpotX != null &&
+                                      spot.x == anomalySpotX;
+                                  return FlDotCirclePainter(
+                                    radius: isAnomaly ? 5.0 : 4.5,
+                                    color: isAnomaly
+                                        ? palette.status.critical.fill
+                                        : palette.chart[0],
+                                    strokeWidth: 1.75,
+                                    strokeColor: palette.colors.surface,
+                                  );
+                                },
                               ),
                               belowBarData: BarAreaData(
                                 show: spots.length > 1,
-                                color: palette.chart[0].withValues(alpha: 0.12),
+                                gradient: LinearGradient(
+                                  begin: Alignment.topCenter,
+                                  end: Alignment.bottomCenter,
+                                  colors: <Color>[
+                                    palette.chart[0].withValues(alpha: 0.18),
+                                    palette.chart[0].withValues(alpha: 0.02),
+                                  ],
+                                ),
                               ),
                             ),
                         ],
                       ),
                     ),
-                    // Explicit center marker key anchored strictly at width/2.
+                    // Explicit center marker key anchored strictly at the
+                    // horizontal center of the plot area (past Y-axis gutter).
                     Positioned(
-                      left: (constraints.maxWidth / 2) - 1,
+                      left: _yAxisReservedWidth + (plotWidth / 2) - 1,
                       top: 0,
                       bottom: 0,
                       child: const IgnorePointer(
@@ -760,25 +559,15 @@ class ScaleAnomalyCenteredChart extends StatelessWidget {
             ),
           ),
         ),
-        AlignedTimelineAxis(
-          startLabel: formatScaleHourMinute(startUtc.toLocal()),
-          middleLabel:
-              'anomaly · ${formatScaleHourMinute(centerUtc.toLocal())}',
-          endLabel: 'now',
-          showTrack: true,
-        ),
-        const SizedBox(height: 2),
+        const SizedBox(height: 6),
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: ShiftSpacing.side),
-          child: Align(
-            alignment: Alignment.centerRight,
-            child: Text(
-              'window ends ${formatScaleHourMinute(endUtc.toLocal())}',
-              style: ShiftTypography.caption.toTextStyle(
-                color: palette.colors.muted,
-                platform: palette.platform,
-              ),
-            ),
+          padding: const EdgeInsets.only(left: _yAxisReservedWidth),
+          child: AlignedTimelineAxis(
+            startLabel: formatScaleHourMinute(startUtc.toLocal()),
+            middleLabel:
+                'anomaly · ${formatScaleHourMinute(centerUtc.toLocal())}',
+            endLabel: formatScaleHourMinute(endUtc.toLocal()),
+            showTrack: true,
           ),
         ),
       ],

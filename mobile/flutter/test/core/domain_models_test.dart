@@ -149,5 +149,121 @@ void main() {
         expect(recent.presenceAt(now), DevicePresence.offline);
       },
     );
+
+    test('parses DashboardPanelDef section and trims empty values', () {
+      final tagged = DashboardPanelDef.fromJson({
+        'id': 'p1',
+        'title': 'Core Web Vitals',
+        'type': 'kpi_grid',
+        'section': '  Overview  ',
+      });
+      final blank = DashboardPanelDef.fromJson({
+        'id': 'p2',
+        'title': 'Legacy panel',
+        'type': 'stat',
+        'section': '   ',
+      });
+      final absent = DashboardPanelDef.fromJson({
+        'id': 'p3',
+        'title': 'Default panel',
+        'type': 'stat',
+      });
+      expect(tagged.section, 'Overview');
+      expect(blank.section, isNull);
+      expect(absent.section, isNull);
+    });
+
+    test('parses kpi_grid, series thresholds, and table v1.1 fields', () {
+      final kpi = PanelData.fromJson({
+        'kind': 'kpi_grid',
+        'items': [
+          {
+            'label': 'LCP p75',
+            'value': 2180,
+            'text': '2,180',
+            'unit': 'ms',
+            'severity': 'ok',
+            'caption': 'Target <= 2.5s',
+          },
+          {'label': 'INP p75', 'value': null, 'unit': 'ms'},
+        ],
+      });
+      expect(kpi, isA<KpiGridPanelData>());
+      final kpiData = kpi as KpiGridPanelData;
+      expect(kpiData.items.length, 2);
+      expect(kpiData.items[0].label, 'LCP p75');
+      expect(kpiData.items[0].value, 2180);
+      expect(kpiData.items[0].text, '2,180');
+      expect(kpiData.items[0].unit, 'ms');
+      expect(kpiData.items[0].severity, 'ok');
+      expect(kpiData.items[0].caption, 'Target <= 2.5s');
+      expect(kpiData.items[1].value, isNull);
+      expect(kpiData.items[1].severity, isNull);
+
+      final series = PanelData.fromJson({
+        'kind': 'series',
+        'style': 'line',
+        'unit': 'ms',
+        'thresholds': [
+          {'value': 2500, 'severity': 'warning', 'label': 'Needs work'},
+          {'value': 4000, 'severity': 'critical', 'label': 'Poor'},
+          {'value': 'not-a-number', 'severity': 'warning', 'label': 'Skip'},
+        ],
+        'series': [
+          {
+            'name': 'LCP p75',
+            'points': [
+              ['2026-06-12T10:00:00Z', 1900],
+              ['2026-06-12T11:00:00Z', 2180],
+            ],
+          },
+        ],
+      });
+      expect(series, isA<SeriesPanelData>());
+      final seriesData = series as SeriesPanelData;
+      expect(seriesData.thresholds.length, 2);
+      expect(seriesData.thresholds[0].value, 2500);
+      expect(seriesData.thresholds[0].severity, 'warning');
+      expect(seriesData.thresholds[0].label, 'Needs work');
+      expect(seriesData.thresholds[1].value, 4000);
+
+      final table = PanelData.fromJson({
+        'kind': 'table',
+        'columns': [
+          {'key': 'route', 'label': 'Route', 'type': 'string'},
+          {'key': 'route', 'label': 'Dup Route', 'type': 'string'},
+          {'key': 'lcp', 'label': 'LCP', 'type': 'number', 'unit': 'ms'},
+        ],
+        'rows': [
+          ['/checkout', 'ignored', 2180],
+        ],
+        'row_severities': [
+          [null, 'critical', 'warning'],
+        ],
+        'row_details': [
+          {
+            'title': 'Route /checkout',
+            'fields': [
+              {'label': 'Host', 'value': 'web01.example.com'},
+              {'label': 'LCP p75', 'value': '2,180 ms'},
+            ],
+            'link': {'type': 'device', 'id': 'dev-001'},
+          },
+        ],
+      });
+      expect(table, isA<TablePanelData>());
+      final tableData = table as TablePanelData;
+      expect(tableData.columns.length, 2);
+      expect(tableData.columns[1].unit, 'ms');
+      // Deduplicated column stays aligned with rowSeverities.
+      expect(tableData.rowSeverities, [
+        [null, 'warning'],
+      ]);
+      expect(tableData.rowDetails.length, 1);
+      expect(tableData.rowDetails[0].title, 'Route /checkout');
+      expect(tableData.rowDetails[0].fields.length, 2);
+      expect(tableData.rowDetails[0].link?.type, 'device');
+      expect(tableData.rowDetails[0].link?.id, 'dev-001');
+    });
   });
 }

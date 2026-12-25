@@ -35,6 +35,8 @@ class CameraDetailScreen extends StatefulWidget {
     this.hlsPlayerFactory,
     this.isMetered = false,
     this.now,
+    this.isStarred = false,
+    this.onToggleStar,
   });
 
   final CameraSource camera;
@@ -47,6 +49,8 @@ class CameraDetailScreen extends StatefulWidget {
   final CameraHlsPlayerFactory? hlsPlayerFactory;
   final bool isMetered;
   final DateTime? now;
+  final bool isStarred;
+  final ValueChanged<bool>? onToggleStar;
 
   @override
   State<CameraDetailScreen> createState() => _CameraDetailScreenState();
@@ -67,6 +71,8 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   bool _ptzPanelOpen = false;
   bool _renewingTicket = false;
   bool _pausedByLifecycle = false;
+  bool _isFullscreenOpen = false;
+  bool _isStarred = false;
   String? _selectedStreamProfileId;
   Uint8List? _posterBytes;
 
@@ -93,6 +99,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _isStarred = widget.isStarred;
     _hlsFactory = widget.hlsPlayerFactory ?? const VideoPlayerHlsFactory();
     _liveController = CameraLiveController(
       api: widget.api,
@@ -131,6 +138,20 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   }
 
   @override
+  void didUpdateWidget(covariant CameraDetailScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.isStarred != widget.isStarred) {
+      _isStarred = widget.isStarred;
+    }
+  }
+
+  void _toggleStar() {
+    final next = !_isStarred;
+    setState(() => _isStarred = next);
+    widget.onToggleStar?.call(next);
+  }
+
+  @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _disposeHlsPlayer();
@@ -147,8 +168,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.hidden) {
+    if (state == AppLifecycleState.paused) {
       _pausedByLifecycle = true;
       unawaited(_ptzController.release());
       unawaited(_liveController.onBackground(pipActive: false));
@@ -226,42 +246,48 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   }
 
   Future<void> _openFullscreen() async {
-    await Navigator.of(context).push<void>(
-      MaterialPageRoute<void>(
-        fullscreenDialog: true,
-        builder: (routeContext) => CameraFullscreenPage(
-          camera: widget.camera,
-          listenable: _fullscreenListenable,
-          ptzController: _ptzController,
-          buildVideoStage: (ctx) =>
-              _buildVideoStage(ShiftPalette.of(ctx), _liveController.state),
-          isRecordingMode: () => _isRecordingMode,
-          statusBadgeLabel: () => _isRecordingMode
-              ? _formatRecordedTimestamp()
-              : (_isLiveDisabledByBootstrap ||
-                    _liveController.state.phase == CameraLivePhase.liveOff)
-              ? 'Live off'
-              : _liveController.state.statusLabel,
-          isLiveActive: () =>
-              !_isLiveDisabledByBootstrap &&
-              _liveController.state.phase == CameraLivePhase.live,
-          qualityLabel: () => _qualityLabel,
-          selectedProfileId: () => _selectedStreamProfileId,
-          onSelectProfile: (id) => unawaited(_selectStreamProfile(id)),
-          isPlayingRecording: () => _hlsPlayer?.isPlaying ?? false,
-          onPreviousBlock: () => unawaited(_stepPrevious()),
-          onBack10: () =>
-              unawaited(_seekRelative(const Duration(seconds: -10))),
-          onTogglePlay: () => unawaited(_togglePlayPause()),
-          onForward10: () =>
-              unawaited(_seekRelative(const Duration(seconds: 10))),
-          onNextBlock: () => unawaited(_stepNext()),
-          onBackToLive: () => unawaited(_backToLive()),
-          initialPtzVisible: _ptzPanelOpen,
+    _isFullscreenOpen = true;
+    _notifyDetailChanged();
+    try {
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute<void>(
+          fullscreenDialog: true,
+          builder: (routeContext) => CameraFullscreenPage(
+            camera: widget.camera,
+            listenable: _fullscreenListenable,
+            ptzController: _ptzController,
+            buildVideoStage: (ctx) =>
+                _buildVideoStage(ShiftPalette.of(ctx), _liveController.state),
+            isRecordingMode: () => _isRecordingMode,
+            statusBadgeLabel: () => _isRecordingMode
+                ? _formatRecordedTimestamp()
+                : (_isLiveDisabledByBootstrap ||
+                      _liveController.state.phase == CameraLivePhase.liveOff)
+                ? 'Live off'
+                : _liveController.state.statusLabel,
+            isLiveActive: () =>
+                !_isLiveDisabledByBootstrap &&
+                _liveController.state.phase == CameraLivePhase.live,
+            qualityLabel: () => _qualityLabel,
+            selectedProfileId: () => _selectedStreamProfileId,
+            onSelectProfile: (id) => unawaited(_selectStreamProfile(id)),
+            isPlayingRecording: () => _hlsPlayer?.isPlaying ?? false,
+            onPreviousBlock: () => unawaited(_stepPrevious()),
+            onBack10: () =>
+                unawaited(_seekRelative(const Duration(seconds: -10))),
+            onTogglePlay: () => unawaited(_togglePlayPause()),
+            onForward10: () =>
+                unawaited(_seekRelative(const Duration(seconds: 10))),
+            onNextBlock: () => unawaited(_stepNext()),
+            onBackToLive: () => unawaited(_backToLive()),
+            initialPtzVisible: _ptzPanelOpen,
+          ),
         ),
-      ),
-    );
-    if (mounted) _notifyDetailChanged();
+      );
+    } finally {
+      _isFullscreenOpen = false;
+      if (mounted) _notifyDetailChanged();
+    }
   }
 
   Future<void> _startLive() async {
@@ -488,6 +514,19 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
                           ],
                         ),
                       ),
+                      if (widget.onToggleStar != null) ...<Widget>[
+                        const SizedBox(width: ShiftSpacing.small),
+                        ShiftCircleButton(
+                          key: const ValueKey<String>(
+                            'camera_detail_star_button',
+                          ),
+                          icon: _isStarred
+                              ? Icons.star_rounded
+                              : Icons.star_border_rounded,
+                          tooltip: _isStarred ? 'Unpin camera' : 'Pin camera',
+                          onPressed: _toggleStar,
+                        ),
+                      ],
                       const SizedBox(width: ShiftSpacing.small),
                       ShiftCircleButton(
                         key: const ValueKey<String>('camera_fullscreen_button'),
@@ -507,7 +546,9 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
                     child: Center(
                       child: AspectRatio(
                         aspectRatio: 16 / 9,
-                        child: _buildVideoStage(palette, liveState),
+                        child: _isFullscreenOpen
+                            ? const ColoredBox(color: Color(0xFF0A1114))
+                            : _buildVideoStage(palette, liveState),
                       ),
                     ),
                   ),
@@ -865,6 +906,8 @@ class CameraDetailRouteLoader extends StatefulWidget {
     this.liveRegistry,
     this.peerFactory,
     this.hlsPlayerFactory,
+    this.isStarred = false,
+    this.onToggleStar,
   });
 
   final String cameraId;
@@ -875,6 +918,8 @@ class CameraDetailRouteLoader extends StatefulWidget {
   final CameraLiveSessionRegistry? liveRegistry;
   final CameraWebRtcPeerFactory? peerFactory;
   final CameraHlsPlayerFactory? hlsPlayerFactory;
+  final bool isStarred;
+  final ValueChanged<bool>? onToggleStar;
 
   @override
   State<CameraDetailRouteLoader> createState() =>
@@ -990,6 +1035,8 @@ class _CameraDetailRouteLoaderState extends State<CameraDetailRouteLoader> {
           liveRegistry: widget.liveRegistry,
           peerFactory: widget.peerFactory,
           hlsPlayerFactory: widget.hlsPlayerFactory,
+          isStarred: widget.isStarred,
+          onToggleStar: widget.onToggleStar,
         );
       },
     );

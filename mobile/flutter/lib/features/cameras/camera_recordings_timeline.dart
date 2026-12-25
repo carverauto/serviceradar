@@ -426,9 +426,9 @@ class _RecordedBlockRow extends StatelessWidget {
     final palette = ShiftPalette.of(context);
     final localTime = DateFormat('HH:mm').format(block.startAt.toLocal());
     final durationLabel = formatRecordingDuration(block.duration);
-    final thumbId = (block.recordingBlockId?.isNotEmpty == true)
-        ? block.recordingBlockId!
-        : block.id;
+    final thumbId = (block.entryId?.trim().isNotEmpty == true)
+        ? block.entryId!.trim()
+        : block.id.trim();
 
     return Semantics(
       button: onTap != null,
@@ -582,6 +582,11 @@ class _BlockThumbnailState extends State<_BlockThumbnail> {
   }
 
   void _load() {
+    if (widget.blockId.isEmpty) {
+      _bytes = null;
+      _loaded = true;
+      return;
+    }
     final cached = widget.snapshotQueue.cachedBlockThumbnail(
       widget.cameraId,
       widget.blockId,

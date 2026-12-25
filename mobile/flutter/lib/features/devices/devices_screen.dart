@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/models/device.dart';
@@ -45,7 +46,9 @@ class _DevicesScreenState extends State<DevicesScreen> {
   Timer? _debounce;
 
   DeviceFleetSnapshot? _snapshot;
+  ValueListenable<DeviceFleetSnapshot?>? _fleetListenable;
   DeviceGroupBy _groupBy = DeviceGroupBy.type;
+  bool _hydrating = false;
   bool _loading = false;
   bool _refreshing = false;
   String? _error;
@@ -65,27 +68,87 @@ class _DevicesScreenState extends State<DevicesScreen> {
     super.initState();
     final source = widget.dataSource;
     _snapshot = widget.initialSnapshot ?? source?.cachedFleet;
+    _attachFleetListenable(source);
     if (widget.initialSnapshot == null && source != null) {
-      final cachedAt = source.cachedFleetAt;
-      final age = cachedAt == null
-          ? null
-          : _now.toUtc().difference(cachedAt.toUtc());
-      final cacheIsFresh =
-          _snapshot != null &&
-          age != null &&
-          !age.isNegative &&
-          age < _fleetCacheTtl;
-      if (_snapshot == null) {
-        _loadFleet();
-      } else if (!cacheIsFresh) {
-        _loadFleet(silent: true);
+      if (_snapshot == null &&
+          source is SrqlDevicesDataSource &&
+          source.loadDiskCache != null) {
+        _hydrateAndLoad(source);
+      } else {
+        _refreshIfNeeded(source);
       }
     }
+  }
+
+  void _attachFleetListenable(DevicesDataSource? source) {
+    final next = source?.fleetListenable;
+    if (identical(_fleetListenable, next)) return;
+    _fleetListenable?.removeListener(_onFleetListenableChanged);
+    _fleetListenable = next;
+    _fleetListenable?.addListener(_onFleetListenableChanged);
+  }
+
+  void _onFleetListenableChanged() {
+    if (!mounted) return;
+    final next = _fleetListenable?.value;
+    if (next == null || identical(next, _snapshot)) return;
+    setState(() {
+      _snapshot = next;
+      _hydrating = false;
+      _loading = false;
+      _error = null;
+      if (!next.hasSiteTags && _groupBy == DeviceGroupBy.site) {
+        _groupBy = DeviceGroupBy.type;
+      }
+    });
+  }
+
+  void _refreshIfNeeded(DevicesDataSource source) {
+    final cachedAt = source.cachedFleetAt;
+    final age = cachedAt == null
+        ? null
+        : _now.toUtc().difference(cachedAt.toUtc());
+    final cacheIsFresh =
+        _snapshot != null &&
+        age != null &&
+        !age.isNegative &&
+        age < _fleetCacheTtl;
+    if (_snapshot == null) {
+      _loadFleet();
+    } else if (!cacheIsFresh) {
+      _loadFleet(silent: true);
+    }
+  }
+
+  Future<void> _hydrateAndLoad(SrqlDevicesDataSource source) async {
+    _hydrating = true;
+    await source.hydrateFromDisk();
+    if (!mounted) return;
+    final hydrated = source.cachedFleet;
+    setState(() {
+      _hydrating = false;
+      if (_snapshot == null && hydrated != null) {
+        _snapshot = hydrated;
+        _loading = false;
+        _error = null;
+        if (!hydrated.hasSiteTags && _groupBy == DeviceGroupBy.site) {
+          _groupBy = DeviceGroupBy.type;
+        }
+      }
+    });
+    _refreshIfNeeded(source);
   }
 
   @override
   void didUpdateWidget(covariant DevicesScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.dataSource != oldWidget.dataSource) {
+      _attachFleetListenable(widget.dataSource);
+      if (widget.initialSnapshot == null && _snapshot == null) {
+        final cached = widget.dataSource?.cachedFleet;
+        if (cached != null) _snapshot = cached;
+      }
+    }
     if (widget.initialSnapshot != oldWidget.initialSnapshot &&
         widget.initialSnapshot != null) {
       _snapshot = widget.initialSnapshot;
@@ -94,6 +157,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
 
   @override
   void dispose() {
+    _fleetListenable?.removeListener(_onFleetListenableChanged);
     _debounce?.cancel();
     _searchController.dispose();
     super.dispose();
@@ -396,6 +460,9 @@ class _DevicesScreenState extends State<DevicesScreen> {
   }
 
   Widget _buildMainBody(ShiftPalette palette, DeviceFleetSnapshot? snapshot) {
+    if (_hydrating && snapshot == null) {
+      return const SizedBox.shrink();
+    }
     if (_loading && snapshot == null) {
       return const _DevicesSkeleton();
     }

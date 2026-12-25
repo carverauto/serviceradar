@@ -1,3 +1,7 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+
 import '../../core/models/alert.dart';
 import '../../core/models/device.dart';
 import '../../core/models/json_helpers.dart';
@@ -157,6 +161,10 @@ abstract class DevicesDataSource {
   /// Timestamp when [cachedFleet] was last fetched.
   DateTime? get cachedFleetAt => null;
 
+  /// Notifies listeners when the cached fleet snapshot updates (for example
+  /// after disk hydration or a background startup prefetch).
+  ValueListenable<DeviceFleetSnapshot?>? get fleetListenable => null;
+
   Future<DeviceFleetSnapshot> loadFleet({required DateTime now});
   Future<List<DeviceRecord>> searchDevices(
     String query, {
@@ -187,11 +195,18 @@ class SrqlDevicesDataSource implements DevicesDataSource {
     required this.api,
     required this.baseUri,
     required this.auth,
+    this.loadDiskCache,
+    this.saveDiskCache,
   });
 
   final ServiceRadarApi api;
   final Uri baseUri;
   final ApiAuth auth;
+  final Future<({Map<String, Object?> snapshot, DateTime cachedAt})?>
+  Function()?
+  loadDiskCache;
+  final Future<void> Function(Map<String, Object?> snapshot, DateTime cachedAt)?
+  saveDiskCache;
 
   Future<SrqlResult> _srql(String query) => auth.run(
     (token) =>
@@ -202,12 +217,97 @@ class SrqlDevicesDataSource implements DevicesDataSource {
 
   DeviceFleetSnapshot? _cachedFleet;
   DateTime? _cachedFleetAt;
+  Future<DeviceFleetSnapshot>? _inFlightFleet;
+  int _cacheGeneration = 0;
+  final ValueNotifier<DeviceFleetSnapshot?> _fleetNotifier =
+      ValueNotifier<DeviceFleetSnapshot?>(null);
 
   @override
   DeviceFleetSnapshot? get cachedFleet => _cachedFleet;
 
   @override
   DateTime? get cachedFleetAt => _cachedFleetAt;
+
+  @override
+  ValueListenable<DeviceFleetSnapshot?> get fleetListenable => _fleetNotifier;
+
+  /// Clears all in-memory fleet, group-key, and segment caches.
+  void clearCache() {
+    _cacheGeneration++;
+    _cachedFleet = null;
+    _cachedFleetAt = null;
+    _inFlightFleet = null;
+    _rawKeysByGroup.clear();
+    _segmentCache.clear();
+    _fleetNotifier.value = null;
+  }
+
+  /// Populates the in-memory cache from [loadDiskCache] when empty.
+  Future<void> hydrateFromDisk() async {
+    final loader = loadDiskCache;
+    if (_cachedFleet != null || loader == null) return;
+    final gen = _cacheGeneration;
+    ({Map<String, Object?> snapshot, DateTime cachedAt})? entry;
+    try {
+      entry = await loader();
+    } catch (_) {
+      return;
+    }
+    if (entry == null || gen != _cacheGeneration || _cachedFleet != null) {
+      return;
+    }
+    final snapshot = DeviceFleetSnapshot.fromCacheJson(entry.snapshot);
+    if (snapshot == null) return;
+    _cachedFleet = snapshot;
+    _cachedFleetAt = entry.cachedAt.toUtc();
+    _rawKeysByGroup.clear();
+    for (final groupEntry in snapshot.serverGroups.entries) {
+      final map = <String, Set<String>>{};
+      for (final group in groupEntry.value) {
+        if (group.rawKeys.isNotEmpty) {
+          map[group.id] = group.rawKeys.toSet();
+        }
+      }
+      if (map.isNotEmpty) {
+        _rawKeysByGroup[groupEntry.key] = map;
+      }
+    }
+    _fleetNotifier.value = snapshot;
+  }
+
+  /// Hydrates cached fleet data from disk and quietly refreshes when missing
+  /// or older than [_cacheTtl]. Never throws uncaught errors.
+  Future<void> warmCache({required DateTime now}) async {
+    await hydrateFromDisk();
+    final cachedAt = _cachedFleetAt;
+    final age = cachedAt == null
+        ? null
+        : now.toUtc().difference(cachedAt.toUtc());
+    final isFresh =
+        _cachedFleet != null &&
+        age != null &&
+        !age.isNegative &&
+        age < _cacheTtl;
+    if (isFresh) return;
+    try {
+      await loadFleet(now: now);
+    } catch (_) {
+      // Best-effort startup prefetch: swallow errors quietly.
+    }
+  }
+
+  Future<void> _persistFleet(
+    DeviceFleetSnapshot snapshot,
+    DateTime cachedAt,
+  ) async {
+    final saver = saveDiskCache;
+    if (saver == null) return;
+    try {
+      await saver(snapshot.toCacheJson(), cachedAt);
+    } catch (_) {
+      // Best-effort persistence: ignore cache write failures.
+    }
+  }
 
   /// Raw server keys behind normalized group labels so [loadGroupDevices]
   /// sends exact SRQL filters for merged device types (e.g. `ap` + `access_point`).
@@ -308,7 +408,21 @@ class SrqlDevicesDataSource implements DevicesDataSource {
   }
 
   @override
-  Future<DeviceFleetSnapshot> loadFleet({required DateTime now}) async {
+  Future<DeviceFleetSnapshot> loadFleet({required DateTime now}) {
+    final existing = _inFlightFleet;
+    if (existing != null) return existing;
+    late final Future<DeviceFleetSnapshot> future;
+    future = _fetchFleet(now: now).whenComplete(() {
+      if (identical(_inFlightFleet, future)) {
+        _inFlightFleet = null;
+      }
+    });
+    _inFlightFleet = future;
+    return future;
+  }
+
+  Future<DeviceFleetSnapshot> _fetchFleet({required DateTime now}) async {
+    final gen = _cacheGeneration;
     final utcNow = now.toUtc();
     Object? firstError;
     void recordError(Object error) => firstError ??= error;
@@ -440,7 +554,7 @@ class SrqlDevicesDataSource implements DevicesDataSource {
         ? _parseAvailabilityTotals(totalsRes.results)
         : null;
     final serverGroups = <DeviceGroupBy, List<DeviceGroupSummary>>{};
-    _rawKeysByGroup.clear();
+    final nextRawKeys = <DeviceGroupBy, Map<String, Set<String>>>{};
 
     if (typeRes != null) {
       final parsed = _parseServerGroupRows(
@@ -450,7 +564,7 @@ class SrqlDevicesDataSource implements DevicesDataSource {
       );
       if (parsed.groups.isNotEmpty) {
         serverGroups[DeviceGroupBy.type] = parsed.groups;
-        _rawKeysByGroup[DeviceGroupBy.type] = parsed.rawKeys;
+        nextRawKeys[DeviceGroupBy.type] = parsed.rawKeys;
       }
     }
     if (vendorRes != null) {
@@ -461,7 +575,7 @@ class SrqlDevicesDataSource implements DevicesDataSource {
       );
       if (parsed.groups.isNotEmpty) {
         serverGroups[DeviceGroupBy.vendor] = parsed.groups;
-        _rawKeysByGroup[DeviceGroupBy.vendor] = parsed.rawKeys;
+        nextRawKeys[DeviceGroupBy.vendor] = parsed.rawKeys;
       }
     }
     var serverHasSiteTags = false;
@@ -474,7 +588,7 @@ class SrqlDevicesDataSource implements DevicesDataSource {
       serverHasSiteTags = parsed.hasNonEmptySite;
       if (serverHasSiteTags && parsed.groups.isNotEmpty) {
         serverGroups[DeviceGroupBy.site] = parsed.groups;
-        _rawKeysByGroup[DeviceGroupBy.site] = parsed.rawKeys;
+        nextRawKeys[DeviceGroupBy.site] = parsed.rawKeys;
       }
     }
     if (networkRes != null) {
@@ -485,7 +599,7 @@ class SrqlDevicesDataSource implements DevicesDataSource {
       );
       if (parsed.groups.isNotEmpty) {
         serverGroups[DeviceGroupBy.network] = parsed.groups;
-        _rawKeysByGroup[DeviceGroupBy.network] = parsed.rawKeys;
+        nextRawKeys[DeviceGroupBy.network] = parsed.rawKeys;
       }
     }
 
@@ -523,8 +637,15 @@ class SrqlDevicesDataSource implements DevicesDataSource {
         serverGroups,
       ),
     );
-    _cachedFleet = snapshot;
-    _cachedFleetAt = utcNow;
+    if (gen == _cacheGeneration) {
+      _rawKeysByGroup
+        ..clear()
+        ..addAll(nextRawKeys);
+      _cachedFleet = snapshot;
+      _cachedFleetAt = utcNow;
+      _fleetNotifier.value = snapshot;
+      unawaited(_persistFleet(snapshot, utcNow));
+    }
     return snapshot;
   }
 

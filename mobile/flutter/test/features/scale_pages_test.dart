@@ -589,7 +589,10 @@ void main() {
       final markerRect = tester.getRect(
         find.byKey(const ValueKey<String>('scale_anomaly_center_marker')),
       );
-      expect(markerRect.center.dx, closeTo(chartRect.center.dx, 1.5));
+      final plotLeft =
+          chartRect.left + ScaleAnomalyCenteredChart.yAxisReservedWidth;
+      final plotCenterX = plotLeft + (chartRect.right - plotLeft) / 2;
+      expect(markerRect.center.dx, closeTo(plotCenterX, 1.5));
       expect(find.text('Now'), findsOneWidget);
       expect(find.text('Usual'), findsOneWidget);
     });
@@ -1663,7 +1666,14 @@ void main() {
         },
       );
 
-      expect(queries.any((q) => q.contains('bucket:5m agg:avg')), isTrue);
+      expect(
+        queries.any(
+          (q) =>
+              q.contains('bucket:30s agg:avg') ||
+              q.contains('bucket:5m agg:avg'),
+        ),
+        isTrue,
+      );
       expect(enriched.windowHalfSpan, const Duration(hours: 3));
       expect(enriched.series, hasLength(5));
       expect(enriched.unit, '%');

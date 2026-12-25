@@ -79,6 +79,7 @@ class _FlutterWebRtcPeer implements CameraWebRtcPeer {
 
   final RTCVideoRenderer _renderer;
   RTCPeerConnection? _pc;
+  MediaStream? _fallbackRemoteStream;
   bool _disposed = false;
   bool _firstFrameFired = false;
 
@@ -128,6 +129,23 @@ class _FlutterWebRtcPeer implements CameraWebRtcPeer {
       onConnectionState(_connectionStateName(state));
     };
 
+    pc.onIceConnectionState = (state) {
+      if (_disposed) return;
+      switch (state) {
+        case RTCIceConnectionState.RTCIceConnectionStateConnected:
+        case RTCIceConnectionState.RTCIceConnectionStateCompleted:
+          onConnectionState('connected');
+        case RTCIceConnectionState.RTCIceConnectionStateFailed:
+          onConnectionState('failed');
+        case RTCIceConnectionState.RTCIceConnectionStateNew:
+        case RTCIceConnectionState.RTCIceConnectionStateChecking:
+        case RTCIceConnectionState.RTCIceConnectionStateDisconnected:
+        case RTCIceConnectionState.RTCIceConnectionStateClosed:
+        case RTCIceConnectionState.RTCIceConnectionStateCount:
+          break;
+      }
+    };
+
     pc.onTrack = (event) {
       if (_disposed) return;
       // Mute all incoming audio tracks; live tiles are video-only.
@@ -140,6 +158,8 @@ class _FlutterWebRtcPeer implements CameraWebRtcPeer {
           audioTrack.enabled = false;
         }
         _renderer.srcObject = stream;
+      } else if (event.track.kind == 'video') {
+        unawaited(_attachFallbackVideoTrack(event.track));
       }
     };
 
@@ -180,8 +200,17 @@ class _FlutterWebRtcPeer implements CameraWebRtcPeer {
     _disposed = true;
     _renderer.onFirstFrameRendered = null;
     _renderer.srcObject = null;
+    final fallbackStream = _fallbackRemoteStream;
+    _fallbackRemoteStream = null;
     final pc = _pc;
     _pc = null;
+    if (fallbackStream != null) {
+      try {
+        await fallbackStream.dispose();
+      } on Object {
+        // Ignore teardown errors.
+      }
+    }
     if (pc != null) {
       try {
         await pc.close();
@@ -198,6 +227,37 @@ class _FlutterWebRtcPeer implements CameraWebRtcPeer {
       await _renderer.dispose();
     } on Object {
       // Ignore teardown errors.
+    }
+  }
+
+  Future<void> _attachFallbackVideoTrack(MediaStreamTrack track) async {
+    final stream = await createLocalMediaStream('remote');
+    if (_disposed) {
+      try {
+        await stream.dispose();
+      } on Object {
+        // Ignore teardown errors.
+      }
+      return;
+    }
+    await stream.addTrack(track);
+    if (_disposed) {
+      try {
+        await stream.dispose();
+      } on Object {
+        // Ignore teardown errors.
+      }
+      return;
+    }
+    final previous = _fallbackRemoteStream;
+    _fallbackRemoteStream = stream;
+    _renderer.srcObject = stream;
+    if (previous != null) {
+      try {
+        await previous.dispose();
+      } on Object {
+        // Ignore teardown errors.
+      }
     }
   }
 
@@ -278,10 +338,12 @@ class CameraLiveController extends ChangeNotifier {
     this.maxActivatingRetries = 10,
     this.candidatePollInterval = const Duration(seconds: 1),
     this.candidateFlushDelay = const Duration(milliseconds: 120),
+    this.disconnectGracePeriod = const Duration(seconds: 4),
     this.reconnectDelays = const [
       Duration(seconds: 1),
       Duration(seconds: 2),
       Duration(seconds: 4),
+      Duration(seconds: 8),
     ],
     this.liveResetDuration = const Duration(seconds: 30),
     DateTime Function()? now,
@@ -299,6 +361,7 @@ class CameraLiveController extends ChangeNotifier {
   final int maxActivatingRetries;
   final Duration candidatePollInterval;
   final Duration candidateFlushDelay;
+  final Duration disconnectGracePeriod;
   final List<Duration> reconnectDelays;
   final Duration liveResetDuration;
   final DateTime Function() _now;
@@ -329,6 +392,7 @@ class CameraLiveController extends ChangeNotifier {
   final Set<Completer<void>> _activeWaits = {};
   final Set<Timer> _activeTimers = {};
   Timer? _candidateFlushTimer;
+  Timer? _disconnectGraceTimer;
   Timer? _liveResetTimer;
 
   /// Starts live playback for this camera.
@@ -761,10 +825,16 @@ class CameraLiveController extends ChangeNotifier {
     String relayId,
     String viewerId,
   ) async {
+    const fastPollInterval = Duration(milliseconds: 350);
+    var pollCount = 0;
     while (_isCurrent(gen) &&
         !_iceGatheringComplete &&
         _state.phase != CameraLivePhase.live) {
-      await _wait(candidatePollInterval);
+      final delay = pollCount < 6 && fastPollInterval < candidatePollInterval
+          ? fastPollInterval
+          : candidatePollInterval;
+      pollCount++;
+      await _wait(delay);
       if (!_isCurrent(gen) ||
           _iceGatheringComplete ||
           _state.phase == CameraLivePhase.live) {
@@ -803,23 +873,48 @@ class CameraLiveController extends ChangeNotifier {
 
   void _handlePeerConnectionState(int gen, String connectionState) {
     if (!_isCurrent(gen)) return;
-    if (connectionState == 'connected') {
+    if (connectionState == 'connected' || connectionState == 'completed') {
+      _cancelDisconnectGraceTimer();
       _markLive(gen, firstFrame: false);
-    } else if (connectionState == 'failed' ||
-        connectionState == 'disconnected') {
+    } else if (connectionState == 'disconnected') {
+      if (_disconnectGraceTimer != null) return;
+      _setState(
+        _state.copyWith(
+          statusLabel: 'Reconnecting',
+          detailMessage: 'Connection unstable. Trying to recover...',
+          peer: _activePeer,
+        ),
+      );
+      _disconnectGraceTimer = _startTimer(disconnectGracePeriod, () {
+        _disconnectGraceTimer = null;
+        if (!_isCurrent(gen)) return;
+        unawaited(_scheduleReconnect(gen, 'Live video disconnected.'));
+      });
+    } else if (connectionState == 'failed' || connectionState == 'closed') {
+      _cancelDisconnectGraceTimer();
       unawaited(
         _scheduleReconnect(
           gen,
           connectionState == 'failed'
               ? 'Live video connection failed.'
-              : 'Live video disconnected.',
+              : 'Live video connection closed.',
         ),
       );
     }
   }
 
+  void _cancelDisconnectGraceTimer() {
+    final timer = _disconnectGraceTimer;
+    _disconnectGraceTimer = null;
+    if (timer != null) {
+      timer.cancel();
+      _activeTimers.remove(timer);
+    }
+  }
+
   void _markLive(int gen, {required bool firstFrame}) {
     if (!_isCurrent(gen)) return;
+    _cancelDisconnectGraceTimer();
     _setState(
       _state.copyWith(
         phase: CameraLivePhase.live,
@@ -964,6 +1059,8 @@ class CameraLiveController extends ChangeNotifier {
   void _cancelTimers() {
     _candidateFlushTimer?.cancel();
     _candidateFlushTimer = null;
+    _disconnectGraceTimer?.cancel();
+    _disconnectGraceTimer = null;
     _liveResetTimer?.cancel();
     _liveResetTimer = null;
     for (final timer in _activeTimers.toList()) {

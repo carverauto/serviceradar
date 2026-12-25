@@ -6,13 +6,15 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/models/bootstrap.dart';
 import '../../theme/shift_theme.dart';
 import '../../widgets/shift_chrome.dart';
+import '../../widgets/shift_rows.dart';
 import '../../widgets/shift_states.dart';
 import 'camera_api.dart';
 import 'camera_models.dart';
 import 'camera_snapshot_queue.dart';
 
-/// Shift Cameras inventory screen matching the approved `cameras-light.png`
-/// composition (no Material AppBar).
+/// Shift Cameras inventory screen supporting both small fleets (`<= 25` hero +
+/// photo grid) and large fleets (`> 25` Shift scale overview with true server
+/// counts, pinned cameras, recent motion, and worst-first grouped drill-in).
 class CamerasScreen extends StatefulWidget {
   const CamerasScreen({
     super.key,
@@ -21,7 +23,12 @@ class CamerasScreen extends StatefulWidget {
     this.bootstrap,
     this.onOpenCamera,
     this.initialCameras,
+    this.initialFleet,
+    this.initialStarredIds,
+    this.loadStarredIds,
+    this.onToggleStar,
     this.pageSize = 50,
+    this.now,
   });
 
   final CameraApi api;
@@ -29,27 +36,49 @@ class CamerasScreen extends StatefulWidget {
   final BootstrapInfo? bootstrap;
   final ValueChanged<CameraSource>? onOpenCamera;
   final List<CameraSource>? initialCameras;
+  final CameraFleetSnapshot? initialFleet;
+  final Set<String>? initialStarredIds;
+  final Future<Set<String>> Function()? loadStarredIds;
+  final Future<Set<String>> Function(String cameraId)? onToggleStar;
   final int pageSize;
+  final DateTime? now;
 
   @override
   State<CamerasScreen> createState() => _CamerasScreenState();
 }
 
 class _CamerasScreenState extends State<CamerasScreen> {
+  static const Duration _fleetCacheTtl = Duration(seconds: 60);
+
   final TextEditingController _searchController = TextEditingController();
   Timer? _debounce;
 
+  CameraFleetSnapshot? _fleet;
+  CameraGroupBy _groupBy = CameraGroupBy.region;
+  bool _loadingFleet = false;
+  bool _refreshingFleet = false;
+  String? _fleetError;
+  String? _staleError;
+
+  // Small-fleet & active-search/filter state.
   List<CameraSource> _cameras = const [];
   String? _nextCursor;
   bool _loading = false;
   bool _loadingMore = false;
   String? _error;
 
+  // Pinned/starred cameras.
+  Set<String> _starredIds = const <String>{};
+  final Map<String, CameraSource> _knownCameras = <String, CameraSource>{};
+  bool _loadingStarred = false;
+
   bool _isSingleColumn = false;
   String _search = '';
   String? _availabilityFilter; // null (all), 'available', 'unavailable'
   String? _vendorFilter;
   int _loadGeneration = 0;
+
+  DateTime get _now => widget.now ?? DateTime.now();
 
   bool get _isCamerasFeatureBlocked {
     final bootstrap = widget.bootstrap;
@@ -71,6 +100,16 @@ class _CamerasScreenState extends State<CamerasScreen> {
   bool get _hasActiveFilters =>
       _availabilityFilter != null || _vendorFilter != null;
 
+  bool get _isLargeFleetMode =>
+      widget.initialCameras == null &&
+      _fleet != null &&
+      !_fleet!.isSmallFleet &&
+      _search.isEmpty &&
+      !_hasActiveFilters;
+
+  bool get _canStar =>
+      widget.onToggleStar != null || widget.initialStarredIds != null;
+
   List<String> get _knownVendors {
     final vendors = <String>{};
     for (final cam in _cameras) {
@@ -89,28 +128,71 @@ class _CamerasScreenState extends State<CamerasScreen> {
   @override
   void initState() {
     super.initState();
+    if (widget.initialStarredIds != null) {
+      _starredIds = Set<String>.of(widget.initialStarredIds!);
+    }
     if (widget.initialCameras != null) {
-      _cameras = _sortCameras(widget.initialCameras!);
+      final sorted = _sortCameras(widget.initialCameras!);
+      _cameras = sorted;
+      _indexCameras(sorted);
+      _fleet = CameraFleetSnapshot.fromCameras(sorted, asOf: _now);
+    } else if (widget.initialFleet != null) {
+      _applyFleet(widget.initialFleet!);
     } else if (!_isCamerasFeatureBlocked) {
-      unawaited(_fetchFirstPage());
+      final cached = widget.api.cachedFleet;
+      final cachedAt = widget.api.cachedFleetAt;
+      if (cached != null) {
+        _applyFleet(cached);
+        final age = cachedAt == null
+            ? null
+            : _now.toUtc().difference(cachedAt.toUtc());
+        final isFresh = age != null && !age.isNegative && age < _fleetCacheTtl;
+        if (!isFresh) {
+          unawaited(_loadFleet(silent: true));
+        }
+      } else {
+        unawaited(_loadFleet());
+      }
+    }
+
+    if (widget.loadStarredIds != null && widget.initialStarredIds == null) {
+      unawaited(_refreshStarredIds());
+    } else if (_starredIds.isNotEmpty) {
+      unawaited(_resolveMissingStarredCameras());
     }
   }
 
   @override
   void didUpdateWidget(covariant CamerasScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.initialStarredIds != null &&
+        widget.initialStarredIds != oldWidget.initialStarredIds) {
+      setState(() => _starredIds = Set<String>.of(widget.initialStarredIds!));
+      unawaited(_resolveMissingStarredCameras());
+    }
     if (oldWidget.api != widget.api ||
         oldWidget.bootstrap != widget.bootstrap) {
       if (_isCamerasFeatureBlocked) {
         _loadGeneration++;
         setState(() {
+          _fleet = null;
           _cameras = const [];
           _nextCursor = null;
           _loading = false;
+          _loadingFleet = false;
+          _refreshingFleet = false;
           _error = null;
+          _fleetError = null;
+          _staleError = null;
         });
       } else if (oldWidget.api != widget.api) {
-        unawaited(_fetchFirstPage());
+        final cached = widget.api.cachedFleet;
+        if (cached != null) {
+          setState(() => _applyFleet(cached));
+          unawaited(_loadFleet(silent: true));
+        } else {
+          unawaited(_loadFleet());
+        }
       }
     }
   }
@@ -122,15 +204,144 @@ class _CamerasScreenState extends State<CamerasScreen> {
     super.dispose();
   }
 
+  void _indexCameras(Iterable<CameraSource> items) {
+    for (final cam in items) {
+      if (cam.id.isNotEmpty) _knownCameras[cam.id] = cam;
+    }
+  }
+
+  void _applyFleet(CameraFleetSnapshot snapshot) {
+    _fleet = snapshot;
+    _indexCameras(snapshot.recentMotion);
+    _indexCameras(snapshot.sampleCameras);
+    if (snapshot.isSmallFleet) {
+      _cameras = _sortCameras(snapshot.sampleCameras);
+    }
+  }
+
+  Future<void> _refreshStarredIds() async {
+    final loader = widget.loadStarredIds;
+    if (loader == null) return;
+    try {
+      final loaded = await loader();
+      if (!mounted) return;
+      setState(() => _starredIds = Set<String>.of(loaded));
+      await _resolveMissingStarredCameras();
+    } on Object {
+      // Non-fatal: pinned strip stays empty if storage cannot be read.
+    }
+  }
+
+  Future<void> _resolveMissingStarredCameras() async {
+    if (_starredIds.isEmpty || _isCamerasFeatureBlocked) return;
+    final missing = _starredIds
+        .where((id) => !_knownCameras.containsKey(id))
+        .toSet();
+    if (missing.isEmpty || _loadingStarred) return;
+    _loadingStarred = true;
+    try {
+      final fetched = await widget.api.fetchCamerasByIds(missing);
+      if (!mounted) return;
+      if (fetched.isNotEmpty) {
+        setState(() => _indexCameras(fetched));
+      }
+    } on Object {
+      // Best-effort hydration for pinned cameras strip.
+    } finally {
+      _loadingStarred = false;
+    }
+  }
+
+  Future<void> _toggleStar(CameraSource camera) async {
+    final previous = Set<String>.of(_starredIds);
+    final next = Set<String>.of(_starredIds);
+    if (!next.remove(camera.id)) {
+      next.add(camera.id);
+    }
+    _knownCameras[camera.id] = camera;
+    setState(() => _starredIds = next);
+    final callback = widget.onToggleStar;
+    if (callback == null) return;
+    try {
+      final persisted = await callback(camera.id);
+      if (!mounted) return;
+      setState(() => _starredIds = Set<String>.of(persisted));
+    } on Object {
+      if (!mounted) return;
+      setState(() => _starredIds = previous);
+    }
+  }
+
+  Future<void> _loadFleet({bool silent = false, bool isRefresh = false}) async {
+    if (_isCamerasFeatureBlocked) return;
+    final gen = ++_loadGeneration;
+    final hasCached = silent && _fleet != null;
+    setState(() {
+      if (hasCached) {
+        _refreshingFleet = true;
+        _staleError = null;
+      } else {
+        _loadingFleet = true;
+        _loading = true;
+        _fleetError = null;
+        _error = null;
+        _staleError = null;
+      }
+    });
+    if (isRefresh) {
+      widget.snapshotQueue.clear();
+    }
+    try {
+      final snapshot = await widget.api.loadCameraFleetSummary();
+      if (!mounted || gen != _loadGeneration) return;
+      setState(() {
+        _applyFleet(snapshot);
+        _loadingFleet = false;
+        _refreshingFleet = false;
+        _loading = false;
+        _fleetError = null;
+        _error = null;
+        _staleError = null;
+        _nextCursor = null;
+      });
+      unawaited(_resolveMissingStarredCameras());
+    } on CameraApiException catch (error) {
+      if (!mounted || gen != _loadGeneration) return;
+      setState(() {
+        _loadingFleet = false;
+        _refreshingFleet = false;
+        _loading = false;
+        if (hasCached) {
+          _staleError = error.userMessage;
+        } else {
+          _fleetError = error.userMessage;
+          _error = error.userMessage;
+        }
+      });
+    } on Object {
+      if (!mounted || gen != _loadGeneration) return;
+      const msg = 'Could not load cameras right now.';
+      setState(() {
+        _loadingFleet = false;
+        _refreshingFleet = false;
+        _loading = false;
+        if (hasCached) {
+          _staleError = msg;
+        } else {
+          _fleetError = msg;
+          _error = msg;
+        }
+      });
+    }
+  }
+
   Future<void> _fetchFirstPage({bool isRefresh = false}) async {
     if (_isCamerasFeatureBlocked) return;
     final gen = ++_loadGeneration;
     setState(() {
       _loading = true;
       _error = null;
-      if (isRefresh) {
-        _nextCursor = null;
-      }
+      if (isRefresh) _nextCursor = null;
     });
     if (isRefresh) {
       widget.snapshotQueue.clear();
@@ -143,6 +354,7 @@ class _CamerasScreenState extends State<CamerasScreen> {
         limit: widget.pageSize,
       );
       if (!mounted || gen != _loadGeneration) return;
+      _indexCameras(page.cameras);
       setState(() {
         _cameras = _sortCameras(page.cameras);
         _nextCursor = page.nextCursor;
@@ -178,6 +390,7 @@ class _CamerasScreenState extends State<CamerasScreen> {
         limit: widget.pageSize,
       );
       if (!mounted || gen != _loadGeneration) return;
+      _indexCameras(page.cameras);
       final existingIds = {for (final c in _cameras) c.id};
       final merged = <CameraSource>[
         ..._cameras,
@@ -198,7 +411,6 @@ class _CamerasScreenState extends State<CamerasScreen> {
   List<CameraSource> _sortCameras(List<CameraSource> items) {
     final copy = List<CameraSource>.from(items);
     copy.sort((a, b) {
-      // Motion cameras first, then online cameras, then alphabetical.
       final aMotion = a.lastEventType?.trim().toLowerCase() == 'motion' ? 0 : 1;
       final bMotion = b.lastEventType?.trim().toLowerCase() == 'motion' ? 0 : 1;
       if (aMotion != bMotion) return aMotion.compareTo(bMotion);
@@ -218,7 +430,13 @@ class _CamerasScreenState extends State<CamerasScreen> {
     if (trimmed == _search) return;
     _debounce = Timer(const Duration(milliseconds: 250), () {
       if (!mounted) return;
-      _search = trimmed;
+      setState(() => _search = trimmed);
+      if (trimmed.isEmpty && _fleet != null && !_hasActiveFilters) {
+        if (_fleet!.isSmallFleet) {
+          setState(() => _cameras = _sortCameras(_fleet!.sampleCameras));
+        }
+        return;
+      }
       unawaited(_fetchFirstPage());
     });
   }
@@ -227,7 +445,26 @@ class _CamerasScreenState extends State<CamerasScreen> {
     _debounce?.cancel();
     final trimmed = raw.trim();
     if (trimmed == _search) return;
-    _search = trimmed;
+    setState(() => _search = trimmed);
+    if (trimmed.isEmpty && _fleet != null && !_hasActiveFilters) {
+      if (_fleet!.isSmallFleet) {
+        setState(() => _cameras = _sortCameras(_fleet!.sampleCameras));
+      }
+      return;
+    }
+    unawaited(_fetchFirstPage());
+  }
+
+  void _clearSearch() {
+    _debounce?.cancel();
+    _searchController.clear();
+    setState(() => _search = '');
+    if (_fleet != null && !_hasActiveFilters) {
+      if (_fleet!.isSmallFleet) {
+        setState(() => _cameras = _sortCameras(_fleet!.sampleCameras));
+      }
+      return;
+    }
     unawaited(_fetchFirstPage());
   }
 
@@ -260,8 +497,38 @@ class _CamerasScreenState extends State<CamerasScreen> {
     unawaited(_fetchFirstPage());
   }
 
+  void _openGroupGrid({
+    required String title,
+    CameraGroupBy? groupBy,
+    String? rawKey,
+    int? onlineCount,
+    int? offlineCount,
+    String initialAvailability = 'available',
+  }) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => _CameraGroupGridScreen(
+          title: title,
+          api: widget.api,
+          snapshotQueue: widget.snapshotQueue,
+          groupBy: groupBy,
+          rawKey: rawKey,
+          onlineCount: onlineCount,
+          offlineCount: offlineCount,
+          initialAvailability: initialAvailability,
+          starredIds: _starredIds,
+          onToggleStar: _canStar ? _toggleStar : null,
+          onOpenCamera: widget.onOpenCamera,
+          pageSize: widget.pageSize,
+        ),
+      ),
+    );
+  }
+
   String _summarySubtitle() {
-    if (_loading && _cameras.isEmpty) return 'Checking cameras...';
+    if ((_loading || _loadingFleet) && _cameras.isEmpty) {
+      return 'Checking cameras...';
+    }
     final total = _cameras.length;
     if (total == 0) {
       return _search.isNotEmpty || _hasActiveFilters
@@ -275,6 +542,20 @@ class _CamerasScreenState extends State<CamerasScreen> {
           : 'All $total cameras are online.';
     }
     return '$online of $total are online.';
+  }
+
+  List<CameraSource> get _pinnedCameras {
+    final items = <CameraSource>[];
+    for (final id in _starredIds) {
+      final cam = _knownCameras[id];
+      if (cam != null) items.add(cam);
+    }
+    items.sort(
+      (a, b) => a.effectiveName.toLowerCase().compareTo(
+        b.effectiveName.toLowerCase(),
+      ),
+    );
+    return items;
   }
 
   @override
@@ -304,12 +585,16 @@ class _CamerasScreenState extends State<CamerasScreen> {
       );
     }
 
+    final showSmallControls = !_isLargeFleetMode;
+
     return Scaffold(
       backgroundColor: palette.colors.canvas,
       body: SafeArea(
         bottom: false,
         child: RefreshIndicator(
-          onRefresh: () => _fetchFirstPage(isRefresh: true),
+          onRefresh: () => _isLargeFleetMode || _search.isEmpty
+              ? _loadFleet(silent: _fleet != null, isRefresh: true)
+              : _fetchFirstPage(isRefresh: true),
           child: CustomScrollView(
             physics: const AlwaysScrollableScrollPhysics(),
             slivers: <Widget>[
@@ -322,66 +607,74 @@ class _CamerasScreenState extends State<CamerasScreen> {
                     ShiftSpacing.side,
                     ShiftSpacing.xsmall,
                   ),
-                  trailing: <Widget>[
-                    ShiftCircleButton(
-                      key: const ValueKey<String>('cameras_density_toggle'),
-                      icon: _isSingleColumn
-                          ? Icons.grid_view_rounded
-                          : Icons.view_agenda_outlined,
-                      tooltip: _isSingleColumn
-                          ? 'Show two columns'
-                          : 'Show one column',
-                      onPressed: () =>
-                          setState(() => _isSingleColumn = !_isSingleColumn),
-                    ),
-                    Stack(
-                      clipBehavior: Clip.none,
-                      children: <Widget>[
-                        ShiftCircleButton(
-                          key: const ValueKey<String>('cameras_filter_button'),
-                          icon: Icons.tune_rounded,
-                          tooltip: 'Filter cameras',
-                          onPressed: _openFilterSheet,
-                        ),
-                        if (_hasActiveFilters)
-                          Positioned(
-                            right: 6,
-                            top: 6,
-                            child: Container(
-                              width: 9,
-                              height: 9,
-                              decoration: BoxDecoration(
-                                color: palette.colors.brandFill,
-                                shape: BoxShape.circle,
-                                border: Border.all(
-                                  color: palette.colors.canvas,
-                                  width: 1.5,
-                                ),
-                              ),
+                  trailing: showSmallControls
+                      ? <Widget>[
+                          ShiftCircleButton(
+                            key: const ValueKey<String>(
+                              'cameras_density_toggle',
+                            ),
+                            icon: _isSingleColumn
+                                ? Icons.grid_view_rounded
+                                : Icons.view_agenda_outlined,
+                            tooltip: _isSingleColumn
+                                ? 'Show two columns'
+                                : 'Show one column',
+                            onPressed: () => setState(
+                              () => _isSingleColumn = !_isSingleColumn,
                             ),
                           ),
-                      ],
-                    ),
-                  ],
+                          Stack(
+                            clipBehavior: Clip.none,
+                            children: <Widget>[
+                              ShiftCircleButton(
+                                key: const ValueKey<String>(
+                                  'cameras_filter_button',
+                                ),
+                                icon: Icons.tune_rounded,
+                                tooltip: 'Filter cameras',
+                                onPressed: _openFilterSheet,
+                              ),
+                              if (_hasActiveFilters)
+                                Positioned(
+                                  right: 6,
+                                  top: 6,
+                                  child: Container(
+                                    width: 9,
+                                    height: 9,
+                                    decoration: BoxDecoration(
+                                      color: palette.colors.brandFill,
+                                      shape: BoxShape.circle,
+                                      border: Border.all(
+                                        color: palette.colors.canvas,
+                                        width: 1.5,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ]
+                      : const <Widget>[],
                 ),
               ),
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(
-                    ShiftSpacing.side,
-                    0,
-                    ShiftSpacing.side,
-                    ShiftSpacing.small,
-                  ),
-                  child: Text(
-                    _summarySubtitle(),
-                    style: ShiftTypography.detail.toTextStyle(
-                      color: palette.colors.muted,
-                      platform: palette.platform,
+              if (showSmallControls)
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(
+                      ShiftSpacing.side,
+                      0,
+                      ShiftSpacing.side,
+                      ShiftSpacing.small,
+                    ),
+                    child: Text(
+                      _summarySubtitle(),
+                      style: ShiftTypography.detail.toTextStyle(
+                        color: palette.colors.muted,
+                        platform: palette.platform,
+                      ),
                     ),
                   ),
                 ),
-              ),
               SliverToBoxAdapter(
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(
@@ -396,15 +689,40 @@ class _CamerasScreenState extends State<CamerasScreen> {
                     hintText: 'Search cameras',
                     onChanged: _onSearchChanged,
                     onSubmitted: _onSearchSubmitted,
-                    onClear: () {
-                      _debounce?.cancel();
-                      _search = '';
-                      unawaited(_fetchFirstPage());
-                    },
+                    onClear: _clearSearch,
                   ),
                 ),
               ),
-              ..._buildContentSlivers(palette),
+              if (_refreshingFleet)
+                SliverToBoxAdapter(
+                  child: LinearProgressIndicator(
+                    key: const ValueKey<String>('cameras_refreshing_indicator'),
+                    minHeight: 2,
+                    backgroundColor: palette.colors.line,
+                    color: palette.colors.brand,
+                  ),
+                ),
+              if (_staleError != null && _fleet != null && _search.isEmpty)
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(
+                      ShiftSpacing.side,
+                      0,
+                      ShiftSpacing.side,
+                      ShiftSpacing.small,
+                    ),
+                    child: Text(
+                      'Showing cached data · $_staleError',
+                      style: ShiftTypography.caption.toTextStyle(
+                        color: palette.colors.muted,
+                        platform: palette.platform,
+                      ),
+                    ),
+                  ),
+                ),
+              ...(_isLargeFleetMode
+                  ? _buildLargeFleetSlivers(palette, _fleet!)
+                  : _buildGridContentSlivers(palette)),
               SliverToBoxAdapter(child: SizedBox(height: bottomPad)),
             ],
           ),
@@ -413,8 +731,286 @@ class _CamerasScreenState extends State<CamerasScreen> {
     );
   }
 
-  List<Widget> _buildContentSlivers(ShiftPalette palette) {
-    if (_loading && _cameras.isEmpty) {
+  List<Widget> _buildLargeFleetSlivers(
+    ShiftPalette palette,
+    CameraFleetSnapshot fleet,
+  ) {
+    final pinned = _pinnedCameras;
+    final motion = fleet.recentMotion.take(kMaxRecentMotionCameras).toList();
+    final groups = fleet.groups[_groupBy] ?? const <CameraGroupSummary>[];
+
+    return <Widget>[
+      SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(
+            ShiftSpacing.side,
+            ShiftSpacing.xsmall,
+            ShiftSpacing.side,
+            ShiftSpacing.small,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text(
+                fleet.primaryHeadline,
+                key: const ValueKey<String>('cameras_headline'),
+                style: ShiftTypography.narrow.verdict
+                    .toTextStyle(
+                      color: palette.colors.ink,
+                      platform: palette.platform,
+                    )
+                    .copyWith(fontSize: 36, height: 1.05),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                fleet.subtitle,
+                style: ShiftTypography.detail.toTextStyle(
+                  color: palette.colors.muted,
+                  platform: palette.platform,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+      if (fleet.offlineCount > 0) ...<Widget>[
+        SliverToBoxAdapter(
+          child: ShiftRow(
+            key: const ValueKey<String>('cameras_quick_offline'),
+            title: 'Offline',
+            value: formatCameraCount(fleet.offlineCount),
+            leading: _LiveStatusDot(
+              color: palette.status.critical.fill,
+              ring: false,
+            ),
+            trailing: ShiftTrailing.chevron,
+            onTap: () => _openGroupGrid(
+              title: 'Offline cameras',
+              offlineCount: fleet.offlineCount,
+              onlineCount: fleet.onlineCount,
+              initialAvailability: 'unavailable',
+            ),
+          ),
+        ),
+        const SliverToBoxAdapter(child: ShiftHairlineDivider(indent: 40)),
+      ],
+      if (fleet.onlineCount > 0) ...<Widget>[
+        SliverToBoxAdapter(
+          child: ShiftRow(
+            key: const ValueKey<String>('cameras_quick_online'),
+            title: 'Online',
+            value: formatCameraCount(fleet.onlineCount),
+            leading: Icon(
+              Icons.check_circle_outline_rounded,
+              size: 18,
+              color: palette.colors.muted,
+            ),
+            trailing: ShiftTrailing.chevron,
+            onTap: () => _openGroupGrid(
+              title: 'Online cameras',
+              offlineCount: fleet.offlineCount,
+              onlineCount: fleet.onlineCount,
+              initialAvailability: 'available',
+            ),
+          ),
+        ),
+        const SliverToBoxAdapter(child: ShiftHairlineDivider(indent: 40)),
+      ],
+      if (pinned.isNotEmpty) ...<Widget>[
+        SliverToBoxAdapter(
+          child: ShiftSectionHeader(
+            title: 'Pinned',
+            trailing: Text(
+              '${pinned.length}',
+              style: ShiftTypography.narrow.rowFigure.toTextStyle(
+                color: palette.colors.muted,
+                platform: palette.platform,
+              ),
+            ),
+          ),
+        ),
+        SliverToBoxAdapter(
+          key: const ValueKey<String>('cameras_pinned_strip'),
+          child: SizedBox(
+            height: 158,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(
+                horizontal: ShiftSpacing.side,
+              ),
+              itemCount: pinned.length,
+              separatorBuilder: (_, _) =>
+                  const SizedBox(width: ShiftSpacing.small),
+              itemBuilder: (context, index) {
+                final camera = pinned[index];
+                return _CameraStripTile(
+                  key: ValueKey<String>('pinned_camera_tile_${camera.id}'),
+                  camera: camera,
+                  snapshotQueue: widget.snapshotQueue,
+                  isStarred: true,
+                  onToggleStar: _canStar ? () => _toggleStar(camera) : null,
+                  onTap: () => widget.onOpenCamera?.call(camera),
+                );
+              },
+            ),
+          ),
+        ),
+      ],
+      if (motion.isNotEmpty) ...<Widget>[
+        SliverToBoxAdapter(
+          child: ShiftSectionHeader(
+            title: 'Recent motion',
+            trailing: Text(
+              '${motion.length}',
+              style: ShiftTypography.narrow.rowFigure.toTextStyle(
+                color: palette.colors.muted,
+                platform: palette.platform,
+              ),
+            ),
+          ),
+        ),
+        SliverToBoxAdapter(
+          key: const ValueKey<String>('cameras_recent_motion_strip'),
+          child: SizedBox(
+            height: 158,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(
+                horizontal: ShiftSpacing.side,
+              ),
+              itemCount: motion.length,
+              separatorBuilder: (_, _) =>
+                  const SizedBox(width: ShiftSpacing.small),
+              itemBuilder: (context, index) {
+                final camera = motion[index];
+                return _CameraStripTile(
+                  key: ValueKey<String>('motion_camera_tile_${camera.id}'),
+                  camera: camera,
+                  snapshotQueue: widget.snapshotQueue,
+                  subtitleOverride: _relativeMotionLabel(
+                    camera.lastEventAt,
+                    _now,
+                  ),
+                  isStarred: _starredIds.contains(camera.id),
+                  onToggleStar: _canStar ? () => _toggleStar(camera) : null,
+                  onTap: () => widget.onOpenCamera?.call(camera),
+                );
+              },
+            ),
+          ),
+        ),
+      ],
+      SliverToBoxAdapter(
+        key: const ValueKey<String>('cameras_group_section'),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            const ShiftSectionHeader(title: 'Groups'),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                ShiftSpacing.side,
+                0,
+                ShiftSpacing.side,
+                ShiftSpacing.small,
+              ),
+              child: Stack(
+                fit: StackFit.passthrough,
+                children: <Widget>[
+                  ShiftPillSegmentedControl<CameraGroupBy>(
+                    options: <ShiftSegmentOption<CameraGroupBy>>[
+                      for (final by in CameraGroupBy.values)
+                        ShiftSegmentOption<CameraGroupBy>(
+                          value: by,
+                          label: by.label,
+                        ),
+                    ],
+                    selected: _groupBy,
+                    onChanged: (next) => setState(() => _groupBy = next),
+                  ),
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: ExcludeSemantics(
+                        child: Padding(
+                          padding: const EdgeInsets.all(4),
+                          child: Row(
+                            children: <Widget>[
+                              for (final by in CameraGroupBy.values)
+                                Expanded(
+                                  child: SizedBox.expand(
+                                    key: ValueKey<String>(
+                                      'cameras_group_by_${by.name}',
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+      if (groups.isEmpty)
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: ShiftSpacing.side,
+              vertical: ShiftSpacing.medium,
+            ),
+            child: Text(
+              'No ${_groupBy.label.toLowerCase()} tags reported.',
+              style: ShiftTypography.detail.toTextStyle(
+                color: palette.colors.muted,
+                platform: palette.platform,
+              ),
+            ),
+          ),
+        )
+      else
+        SliverList.separated(
+          itemCount: groups.length,
+          separatorBuilder: (_, _) => const ShiftHairlineDivider(
+            indent: ShiftSpacing.side,
+            endIndent: ShiftSpacing.side,
+          ),
+          itemBuilder: (context, index) {
+            final group = groups[index];
+            final rowLabel = group.offlineCount > 0
+                ? '${group.label} · ${formatCameraCount(group.offlineCount)} offline'
+                : group.label;
+            return ShiftGroupRow(
+              key: ValueKey<String>(
+                'camera_group_row_${group.groupBy.name}_${group.id}',
+              ),
+              label: rowLabel,
+              count: group.totalCount,
+              fraction: group.fraction,
+              barColor: group.offlineCount > 0
+                  ? palette.status.critical.fill
+                  : palette.colors.muted.withValues(alpha: 0.45),
+              trailing: ShiftTrailing.chevron,
+              onTap: () => _openGroupGrid(
+                title: group.label,
+                groupBy: group.groupBy,
+                rawKey: group.rawKey,
+                onlineCount: group.onlineCount,
+                offlineCount: group.offlineCount,
+                initialAvailability: group.offlineCount > 0
+                    ? 'unavailable'
+                    : 'available',
+              ),
+            );
+          },
+        ),
+    ];
+  }
+
+  List<Widget> _buildGridContentSlivers(ShiftPalette palette) {
+    if ((_loading || _loadingFleet) && _cameras.isEmpty) {
       return <Widget>[
         SliverToBoxAdapter(
           child: Column(
@@ -456,14 +1052,17 @@ class _CamerasScreenState extends State<CamerasScreen> {
       ];
     }
 
-    if (_error != null && _cameras.isEmpty) {
+    final activeError = _error ?? _fleetError;
+    if (activeError != null && _cameras.isEmpty) {
       return <Widget>[
         SliverFillRemaining(
           hasScrollBody: false,
           child: ShiftErrorView(
             title: 'Could not load cameras',
-            message: _error!,
-            onRetry: _fetchFirstPage,
+            message: activeError,
+            onRetry: _search.isNotEmpty || _hasActiveFilters
+                ? _fetchFirstPage
+                : _loadFleet,
           ),
         ),
       ];
@@ -492,6 +1091,9 @@ class _CamerasScreenState extends State<CamerasScreen> {
                       _availabilityFilter = null;
                       _vendorFilter = null;
                     });
+                    if (_fleet != null && !_fleet!.isSmallFleet) {
+                      return;
+                    }
                     unawaited(_fetchFirstPage());
                   }
                 : null,
@@ -500,16 +1102,70 @@ class _CamerasScreenState extends State<CamerasScreen> {
       ];
     }
 
+    final pinned = (_search.isEmpty && !_hasActiveFilters)
+        ? _pinnedCameras
+        : const <CameraSource>[];
     final hero = _cameras.first;
     final rest = _cameras.sublist(1);
 
     final slivers = <Widget>[
+      if (pinned.isNotEmpty) ...<Widget>[
+        SliverToBoxAdapter(
+          child: ShiftSectionHeader(
+            title: 'Pinned',
+            padding: const EdgeInsets.fromLTRB(
+              ShiftSpacing.side,
+              0,
+              ShiftSpacing.side,
+              ShiftSpacing.small,
+            ),
+            trailing: Text(
+              '${pinned.length}',
+              style: ShiftTypography.narrow.rowFigure.toTextStyle(
+                color: palette.colors.muted,
+                platform: palette.platform,
+              ),
+            ),
+          ),
+        ),
+        SliverToBoxAdapter(
+          key: const ValueKey<String>('cameras_pinned_strip'),
+          child: Padding(
+            padding: const EdgeInsets.only(bottom: ShiftSpacing.medium),
+            child: SizedBox(
+              height: 158,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: ShiftSpacing.side,
+                ),
+                itemCount: pinned.length,
+                separatorBuilder: (_, _) =>
+                    const SizedBox(width: ShiftSpacing.small),
+                itemBuilder: (context, index) {
+                  final camera = pinned[index];
+                  return _CameraStripTile(
+                    key: ValueKey<String>('pinned_camera_tile_${camera.id}'),
+                    camera: camera,
+                    snapshotQueue: widget.snapshotQueue,
+                    isStarred: true,
+                    onToggleStar: _canStar ? () => _toggleStar(camera) : null,
+                    onTap: () => widget.onOpenCamera?.call(camera),
+                  );
+                },
+              ),
+            ),
+          ),
+        ),
+      ],
       SliverToBoxAdapter(
         child: _CameraTile(
           key: ValueKey<String>('camera_tile_${hero.id}'),
           camera: hero,
           snapshotQueue: widget.snapshotQueue,
           isHero: true,
+          isStarred: _starredIds.contains(hero.id),
+          onToggleStar: _canStar ? () => _toggleStar(hero) : null,
           onTap: () => widget.onOpenCamera?.call(hero),
         ),
       ),
@@ -531,6 +1187,8 @@ class _CamerasScreenState extends State<CamerasScreen> {
                   camera: camera,
                   snapshotQueue: widget.snapshotQueue,
                   isHero: true,
+                  isStarred: _starredIds.contains(camera.id),
+                  onToggleStar: _canStar ? () => _toggleStar(camera) : null,
                   onTap: () => widget.onOpenCamera?.call(camera),
                 );
               },
@@ -556,6 +1214,8 @@ class _CamerasScreenState extends State<CamerasScreen> {
                   camera: camera,
                   snapshotQueue: widget.snapshotQueue,
                   isHero: false,
+                  isStarred: _starredIds.contains(camera.id),
+                  onToggleStar: _canStar ? () => _toggleStar(camera) : null,
                   onTap: () => widget.onOpenCamera?.call(camera),
                 );
               },
@@ -591,6 +1251,414 @@ class _CamerasScreenState extends State<CamerasScreen> {
   }
 }
 
+String _relativeMotionLabel(DateTime? eventAt, DateTime now) {
+  if (eventAt == null) return 'Motion';
+  final diff = now.toUtc().difference(eventAt.toUtc());
+  if (diff.isNegative || diff.inMinutes < 1) return 'Just now';
+  if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
+  if (diff.inHours < 24) return '${diff.inHours}h ago';
+  if (diff.inDays < 7) return '${diff.inDays}d ago';
+  return DateFormat('MMM d').format(eventAt.toLocal());
+}
+
+class _CameraGroupGridScreen extends StatefulWidget {
+  const _CameraGroupGridScreen({
+    required this.title,
+    required this.api,
+    required this.snapshotQueue,
+    this.groupBy,
+    this.rawKey,
+    this.onlineCount,
+    this.offlineCount,
+    this.initialAvailability = 'available',
+    this.starredIds = const <String>{},
+    this.onToggleStar,
+    this.onOpenCamera,
+    this.pageSize = 50,
+  });
+
+  final String title;
+  final CameraApi api;
+  final CameraSnapshotQueue snapshotQueue;
+  final CameraGroupBy? groupBy;
+  final String? rawKey;
+  final int? onlineCount;
+  final int? offlineCount;
+  final String initialAvailability;
+  final Set<String> starredIds;
+  final Future<void> Function(CameraSource camera)? onToggleStar;
+  final ValueChanged<CameraSource>? onOpenCamera;
+  final int pageSize;
+
+  @override
+  State<_CameraGroupGridScreen> createState() => _CameraGroupGridScreenState();
+}
+
+class _CameraGroupGridScreenState extends State<_CameraGroupGridScreen> {
+  final TextEditingController _searchController = TextEditingController();
+  Timer? _debounce;
+
+  late String _availability;
+  late Set<String> _starredIds;
+  String _search = '';
+  List<CameraSource> _cameras = const [];
+  String? _nextCursor;
+  bool _loading = false;
+  bool _loadingMore = false;
+  String? _error;
+  int _gen = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _availability = widget.initialAvailability;
+    _starredIds = Set<String>.of(widget.starredIds);
+    unawaited(_fetch());
+  }
+
+  @override
+  void dispose() {
+    _debounce?.cancel();
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _fetch({bool isRefresh = false}) async {
+    final gen = ++_gen;
+    setState(() {
+      _loading = true;
+      _error = null;
+      if (isRefresh) _nextCursor = null;
+    });
+    try {
+      final page = await widget.api.listCamerasByGroup(
+        widget.groupBy,
+        widget.rawKey,
+        availability: _availability,
+        search: _search.isEmpty ? null : _search,
+        limit: widget.pageSize,
+      );
+      if (!mounted || gen != _gen) return;
+      setState(() {
+        _cameras = page.cameras;
+        _nextCursor = page.nextCursor;
+        _loading = false;
+      });
+    } on CameraApiException catch (error) {
+      if (!mounted || gen != _gen) return;
+      setState(() {
+        _loading = false;
+        _error = error.userMessage;
+      });
+    } on Object {
+      if (!mounted || gen != _gen) return;
+      setState(() {
+        _loading = false;
+        _error = 'Could not load cameras right now.';
+      });
+    }
+  }
+
+  Future<void> _loadMore() async {
+    final cursor = _nextCursor;
+    if (cursor == null || cursor.isEmpty || _loadingMore || _loading) return;
+    final gen = _gen;
+    setState(() => _loadingMore = true);
+    try {
+      final page = await widget.api.listCamerasByGroup(
+        widget.groupBy,
+        widget.rawKey,
+        availability: _availability,
+        search: _search.isEmpty ? null : _search,
+        cursor: cursor,
+        limit: widget.pageSize,
+      );
+      if (!mounted || gen != _gen) return;
+      final seen = {for (final c in _cameras) c.id};
+      setState(() {
+        _cameras = <CameraSource>[
+          ..._cameras,
+          for (final c in page.cameras)
+            if (seen.add(c.id)) c,
+        ];
+        _nextCursor = page.nextCursor;
+        _loadingMore = false;
+      });
+    } on Object {
+      if (!mounted || gen != _gen) return;
+      setState(() => _loadingMore = false);
+    }
+  }
+
+  void _onSearchChanged(String raw) {
+    _debounce?.cancel();
+    final trimmed = raw.trim();
+    if (trimmed == _search) return;
+    _debounce = Timer(const Duration(milliseconds: 250), () {
+      if (!mounted) return;
+      _search = trimmed;
+      unawaited(_fetch());
+    });
+  }
+
+  Future<void> _handleToggleStar(CameraSource camera) async {
+    final toggle = widget.onToggleStar;
+    if (toggle == null) return;
+    setState(() {
+      if (!_starredIds.remove(camera.id)) {
+        _starredIds.add(camera.id);
+      }
+    });
+    await toggle(camera);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = ShiftPalette.of(context);
+    final bottomPad = MediaQuery.paddingOf(context).bottom + 24;
+    final countParts = <String>[
+      if (widget.offlineCount != null && widget.offlineCount! > 0)
+        '${formatCameraCount(widget.offlineCount!)} offline',
+      if (widget.onlineCount != null && widget.onlineCount! > 0)
+        '${formatCameraCount(widget.onlineCount!)} online',
+    ];
+
+    return Scaffold(
+      backgroundColor: palette.colors.canvas,
+      body: SafeArea(
+        bottom: false,
+        child: RefreshIndicator(
+          onRefresh: () => _fetch(isRefresh: true),
+          child: CustomScrollView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            slivers: <Widget>[
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    ShiftSpacing.side,
+                    ShiftSpacing.small,
+                    ShiftSpacing.side,
+                    ShiftSpacing.small,
+                  ),
+                  child: Row(
+                    children: <Widget>[
+                      ShiftCircleButton(
+                        icon: Icons.chevron_left_rounded,
+                        tooltip: 'Back',
+                        onPressed: () => Navigator.of(context).maybePop(),
+                      ),
+                      const SizedBox(width: ShiftSpacing.small),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(
+                              widget.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: ShiftTypography.title.toTextStyle(
+                                color: palette.colors.ink,
+                                platform: palette.platform,
+                              ),
+                            ),
+                            if (countParts.isNotEmpty)
+                              Text(
+                                countParts.join(' · '),
+                                style: ShiftTypography.caption.toTextStyle(
+                                  color: palette.colors.muted,
+                                  platform: palette.platform,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    ShiftSpacing.side,
+                    0,
+                    ShiftSpacing.side,
+                    ShiftSpacing.small,
+                  ),
+                  child: ShiftPillSegmentedControl<String>(
+                    options: const <ShiftSegmentOption<String>>[
+                      ShiftSegmentOption<String>(
+                        value: 'unavailable',
+                        label: 'Offline',
+                      ),
+                      ShiftSegmentOption<String>(
+                        value: 'available',
+                        label: 'Online',
+                      ),
+                    ],
+                    selected: _availability,
+                    onChanged: (next) {
+                      if (next == _availability) return;
+                      setState(() => _availability = next);
+                      unawaited(_fetch());
+                    },
+                  ),
+                ),
+              ),
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    ShiftSpacing.side,
+                    0,
+                    ShiftSpacing.side,
+                    ShiftSpacing.medium,
+                  ),
+                  child: ShiftPillSearchField(
+                    key: const ValueKey<String>('group_cameras_search_field'),
+                    controller: _searchController,
+                    hintText: 'Search in ${widget.title}',
+                    onChanged: _onSearchChanged,
+                    onSubmitted: (raw) {
+                      _debounce?.cancel();
+                      _search = raw.trim();
+                      unawaited(_fetch());
+                    },
+                    onClear: () {
+                      _debounce?.cancel();
+                      _searchController.clear();
+                      _search = '';
+                      unawaited(_fetch());
+                    },
+                  ),
+                ),
+              ),
+              if (_loading && _cameras.isEmpty)
+                SliverPadding(
+                  padding: const EdgeInsets.symmetric(horizontal: 2),
+                  sliver: SliverGrid.builder(
+                    gridDelegate:
+                        const SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: 2,
+                          crossAxisSpacing: 2,
+                          mainAxisSpacing: 16,
+                          childAspectRatio: 16 / 13.5,
+                        ),
+                    itemCount: 6,
+                    itemBuilder: (_, _) =>
+                        ShiftSkeleton.block(height: 120, borderRadius: 0),
+                  ),
+                )
+              else if (_error != null && _cameras.isEmpty)
+                SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: ShiftErrorView(
+                    title: 'Could not load cameras',
+                    message: _error!,
+                    onRetry: _fetch,
+                  ),
+                )
+              else if (_cameras.isEmpty)
+                SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: ShiftEmptyView(
+                    icon: Icons.videocam_outlined,
+                    title: _search.isNotEmpty
+                        ? 'No matching cameras'
+                        : 'No ${_availability == 'unavailable' ? 'offline' : 'online'} cameras',
+                    message: _search.isNotEmpty
+                        ? 'Try a different search term.'
+                        : 'Nothing to show in this group right now.',
+                  ),
+                )
+              else ...<Widget>[
+                SliverGrid.builder(
+                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: 2,
+                    crossAxisSpacing: 2,
+                    mainAxisSpacing: 16,
+                    childAspectRatio: 16 / 13.5,
+                  ),
+                  itemCount: _cameras.length,
+                  itemBuilder: (context, index) {
+                    final camera = _cameras[index];
+                    return _CameraTile(
+                      key: ValueKey<String>('group_camera_tile_${camera.id}'),
+                      camera: camera,
+                      snapshotQueue: widget.snapshotQueue,
+                      isHero: false,
+                      isStarred: _starredIds.contains(camera.id),
+                      onToggleStar: widget.onToggleStar != null
+                          ? () => _handleToggleStar(camera)
+                          : null,
+                      onTap: () => widget.onOpenCamera?.call(camera),
+                    );
+                  },
+                ),
+                if (_nextCursor != null && _nextCursor!.isNotEmpty)
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.all(ShiftSpacing.side),
+                      child: Center(
+                        child: OutlinedButton(
+                          onPressed: _loadingMore ? null : _loadMore,
+                          child: _loadingMore
+                              ? const SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Text('Load more'),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+              SliverToBoxAdapter(child: SizedBox(height: bottomPad)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CameraStripTile extends StatelessWidget {
+  const _CameraStripTile({
+    super.key,
+    required this.camera,
+    required this.snapshotQueue,
+    required this.onTap,
+    this.subtitleOverride,
+    this.isStarred = false,
+    this.onToggleStar,
+  });
+
+  final CameraSource camera;
+  final CameraSnapshotQueue snapshotQueue;
+  final VoidCallback onTap;
+  final String? subtitleOverride;
+  final bool isStarred;
+  final VoidCallback? onToggleStar;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 196,
+      child: _CameraTile(
+        camera: camera,
+        snapshotQueue: snapshotQueue,
+        isHero: false,
+        isCompactStrip: true,
+        subtitleOverride: subtitleOverride,
+        isStarred: isStarred,
+        onToggleStar: onToggleStar,
+        onTap: onTap,
+      ),
+    );
+  }
+}
+
 class _CameraTile extends StatefulWidget {
   const _CameraTile({
     super.key,
@@ -598,11 +1666,19 @@ class _CameraTile extends StatefulWidget {
     required this.snapshotQueue,
     required this.isHero,
     required this.onTap,
+    this.isCompactStrip = false,
+    this.subtitleOverride,
+    this.isStarred = false,
+    this.onToggleStar,
   });
 
   final CameraSource camera;
   final CameraSnapshotQueue snapshotQueue;
   final bool isHero;
+  final bool isCompactStrip;
+  final String? subtitleOverride;
+  final bool isStarred;
+  final VoidCallback? onToggleStar;
   final VoidCallback onTap;
 
   @override
@@ -691,6 +1767,13 @@ class _CameraTileState extends State<_CameraTile> {
         ? (_result! as CameraSnapshotImage).capturedAt
         : null;
     final captureLabel = _captureTimeLabel(capturedAt);
+    final subtitleText =
+        widget.subtitleOverride ??
+        [
+          stateLabel,
+          if (siteOrVendor.isNotEmpty) siteOrVendor,
+          if (!camera.isOnline && captureLabel.isNotEmpty) captureLabel,
+        ].join(' ');
     final semantics = [
       camera.effectiveName,
       stateLabel,
@@ -699,7 +1782,28 @@ class _CameraTileState extends State<_CameraTile> {
       if (hasMotion) 'motion detected',
     ].join(', ');
 
-    final horizontalPad = widget.isHero ? ShiftSpacing.side : 12.0;
+    final horizontalPad = widget.isCompactStrip
+        ? 4.0
+        : (widget.isHero ? ShiftSpacing.side : 12.0);
+    final imageChild = AspectRatio(
+      aspectRatio: 16 / 9,
+      child: Stack(
+        fit: StackFit.expand,
+        children: <Widget>[
+          _buildImageArea(palette, captureLabel),
+          if (widget.onToggleStar != null)
+            Positioned(
+              top: 6,
+              right: 6,
+              child: _StarOverlayButton(
+                key: ValueKey<String>('camera_star_${camera.id}'),
+                isStarred: widget.isStarred,
+                onTap: widget.onToggleStar!,
+              ),
+            ),
+        ],
+      ),
+    );
 
     return Semantics(
       button: true,
@@ -710,10 +1814,12 @@ class _CameraTileState extends State<_CameraTile> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            AspectRatio(
-              aspectRatio: 16 / 9,
-              child: _buildImageArea(palette, captureLabel),
-            ),
+            widget.isCompactStrip
+                ? ClipRRect(
+                    borderRadius: BorderRadius.circular(ShiftRadii.small),
+                    child: imageChild,
+                  )
+                : imageChild,
             Padding(
               padding: EdgeInsets.fromLTRB(
                 horizontalPad,
@@ -753,13 +1859,7 @@ class _CameraTileState extends State<_CameraTile> {
                             const SizedBox(width: 5),
                             Flexible(
                               child: Text(
-                                [
-                                  stateLabel,
-                                  if (siteOrVendor.isNotEmpty) siteOrVendor,
-                                  if (!camera.isOnline &&
-                                      captureLabel.isNotEmpty)
-                                    captureLabel,
-                                ].join(' '),
+                                subtitleText,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: ShiftTypography.caption.toTextStyle(
@@ -900,6 +2000,42 @@ class _CameraTileState extends State<_CameraTile> {
                 ),
               ),
             ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _StarOverlayButton extends StatelessWidget {
+  const _StarOverlayButton({
+    super.key,
+    required this.isStarred,
+    required this.onTap,
+  });
+
+  final bool isStarred;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: isStarred ? 'Unpin camera' : 'Pin camera',
+      child: Material(
+        color: Colors.black.withValues(alpha: 0.48),
+        shape: const CircleBorder(),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: SizedBox(
+            width: 30,
+            height: 30,
+            child: Icon(
+              isStarred ? Icons.star_rounded : Icons.star_border_rounded,
+              size: 18,
+              color: isStarred ? const Color(0xFFFFD54F) : Colors.white,
+            ),
           ),
         ),
       ),

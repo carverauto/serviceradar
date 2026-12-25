@@ -2071,6 +2071,13 @@ class HomeDataController extends Notifier<HomeDataState> {
     if (events12hRes.ok) {
       final parsed = <HomeEventItem>[];
       for (final row in events12hRes.result!.results) {
+        final deviceMap = asJsonMap(row['device']);
+        final deviceHostname =
+            asString(row['device_hostname']) ??
+            asString(row['hostname']) ??
+            asString(deviceMap?['hostname']);
+        final deviceUid =
+            asString(row['device_uid']) ?? asString(deviceMap?['uid']);
         parsed.add(
           HomeEventItem(
             id: asStringOrEmpty(row['id']),
@@ -2081,7 +2088,9 @@ class HomeDataController extends Notifier<HomeDataState> {
             timestamp: asDateTime(row['time']) ?? clock.now(),
             source: asString(row['host']) ?? asString(row['source']),
             severity: AlertSeverity.fromWire(asString(row['severity'])),
-            deviceUid: asString(row['device_uid']),
+            deviceUid: deviceUid,
+            deviceHostname: deviceHostname,
+            raw: Map<String, Object?>.unmodifiable(row),
           ),
         );
       }

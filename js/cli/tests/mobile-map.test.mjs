@@ -199,3 +199,41 @@ test("dotted fields reach into nested rows, and a literal key with a dot wins", 
   assert.deepEqual(sheetFor(layer, prepared[0].items[1]).fields, [{label: "Metadata site", text: "north"}])
   assert.equal(panelContent({visual_type: "stat", data_binding: {value_field: "metadata.aps"}}, nested).text, "13")
 })
+
+test("kpi_grid and multi-series line panels render from rows", () => {
+  const rows = [
+    {bucket: "2026-06-12T10:00:00Z", a: 10, b: 4},
+    {bucket: "2026-06-12T11:00:00Z", a: 20, b: 8},
+  ]
+
+  const kpi = panelContent({
+    visual_type: "kpi_grid",
+    display_config: {
+      kpi_items: [
+        {field: "a", label: "Metric A", unit: "ms", aggregate: "avg", caption: "Average"},
+        {field: "b", label: "Metric B", aggregate: "max"},
+      ],
+    },
+  }, rows)
+  assert.deepEqual(kpi, {
+    kind: "kpi_grid",
+    items: [
+      {label: "Metric A", text: "15 ms", caption: "Average"},
+      {label: "Metric B", text: "8", caption: null},
+    ],
+  })
+
+  const multi = panelContent({
+    visual_type: "line",
+    data_binding: {series_fields: [{field: "a", label: "A"}, {field: "b"}]},
+    display_config: {unit: "ms"},
+  }, rows)
+  assert.deepEqual(multi, {
+    kind: "line",
+    unit: "ms",
+    series: [
+      {name: "A", points: [10, 20]},
+      {name: "B", points: [4, 8]},
+    ],
+  })
+})

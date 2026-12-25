@@ -31,6 +31,7 @@ class ScaleAnomaliesScreen extends StatefulWidget {
     this.staleSince,
     this.offline = false,
     this.loadEvidence,
+    this.onOpenDevice,
   });
 
   final List<ScaleAnomalyItem> anomalies;
@@ -39,6 +40,7 @@ class ScaleAnomaliesScreen extends StatefulWidget {
   final DateTime? staleSince;
   final bool offline;
   final Future<ScaleAnomalyItem> Function(ScaleAnomalyItem item)? loadEvidence;
+  final ValueChanged<String>? onOpenDevice;
 
   @override
   State<ScaleAnomaliesScreen> createState() => _ScaleAnomaliesScreenState();
@@ -117,12 +119,17 @@ class _ScaleAnomaliesScreenState extends State<ScaleAnomaliesScreen> {
         builder: (_) {
           final load = widget.loadEvidence;
           if (load == null) {
-            return ScaleAnomalyDetailScreen(item: item, now: _now);
+            return ScaleAnomalyDetailScreen(
+              item: item,
+              now: _now,
+              onOpenDevice: widget.onOpenDevice,
+            );
           }
           return ScaleAnomalyDetailLoader(
             item: item,
             loadEvidence: load,
             now: _now,
+            onOpenDevice: widget.onOpenDevice,
           );
         },
       ),
@@ -309,7 +316,7 @@ class _ScaleAnomaliesScreenState extends State<ScaleAnomaliesScreen> {
     ];
     final hasEvidence = item.currentValue != null && item.usualValue != null;
     final evidenceText = hasEvidence
-        ? '${formatAnomalyValue(item.currentValue!)} vs ${formatAnomalyValue(item.usualValue!)}${item.unit.isNotEmpty ? ' ${item.unit}' : ''}'
+        ? '${formatAnomalyValue(item.currentValue!, unit: item.unit)} vs ${formatAnomalyValue(item.usualValue!, unit: item.unit)}'
         : null;
     return InkWell(
       onTap: () => _openDetail(item),

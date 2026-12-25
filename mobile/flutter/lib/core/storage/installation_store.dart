@@ -240,6 +240,10 @@ class InstallationStore {
       'sr.saved_queries.$installationId.$userId';
   static String _starredDevicesKey(String installationId) =>
       'sr.starred_devices.$installationId';
+  static String _starredCamerasKey(String installationId) =>
+      'sr.starred_cameras.$installationId';
+  static String _deviceFleetCacheKey(String installationId) =>
+      'sr.device_fleet_cache.$installationId';
 
   Future<List<InstallationRecord>> loadInstallations() async {
     final raw = await _store.read(_installationsKey);
@@ -341,11 +345,14 @@ class InstallationStore {
   Future<void> clearTokensOnly(String installationId) =>
       _store.delete(_tokensKey(installationId));
 
-  /// Always wipes tokens, starred devices and saved queries for
-  /// [installationId], even if stored values are unreadable/corrupted.
+  /// Always wipes tokens, starred devices, starred cameras, cached device
+  /// fleet, and saved queries for [installationId], even if stored values are
+  /// unreadable/corrupted.
   Future<void> wipeForSignOut(String installationId) async {
     await _store.delete(_tokensKey(installationId));
     await _store.delete(_starredDevicesKey(installationId));
+    await _store.delete(_starredCamerasKey(installationId));
+    await _store.delete(_deviceFleetCacheKey(installationId));
     final Iterable<String> keys;
     try {
       keys = (await _store.readAll()).keys;
@@ -478,6 +485,75 @@ class InstallationStore {
     }
     return Set<String>.unmodifiable(next);
   }
+
+  Future<Set<String>> loadStarredCameraIds(String installationId) async {
+    final raw = await _store.read(_starredCamerasKey(installationId));
+    if (raw == null || raw.isEmpty) return const <String>{};
+    try {
+      return Set<String>.unmodifiable(<String>{
+        for (final entry in asJsonList(jsonDecode(raw)))
+          if (entry is String && entry.isNotEmpty) entry,
+      });
+    } on FormatException {
+      return const <String>{};
+    }
+  }
+
+  Future<Set<String>> saveStarredCameraIds(
+    String installationId,
+    Set<String> cameraIds,
+  ) async {
+    final cleaned = <String>{
+      for (final id in cameraIds)
+        if (id.isNotEmpty) id,
+    };
+    if (cleaned.isEmpty) {
+      await _store.delete(_starredCamerasKey(installationId));
+      return const <String>{};
+    }
+    final sorted = cleaned.toList()..sort();
+    await _store.write(_starredCamerasKey(installationId), jsonEncode(sorted));
+    return Set<String>.unmodifiable(cleaned);
+  }
+
+  Future<Set<String>> toggleStarredCameraId(
+    String installationId,
+    String cameraId,
+  ) async {
+    final next = <String>{...await loadStarredCameraIds(installationId)};
+    if (!next.remove(cameraId) && cameraId.isNotEmpty) {
+      next.add(cameraId);
+    }
+    return saveStarredCameraIds(installationId, next);
+  }
+
+  Future<({Map<String, Object?> snapshot, DateTime cachedAt})?>
+  loadCachedDeviceFleet(String installationId) async {
+    final raw = await _store.read(_deviceFleetCacheKey(installationId));
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final decoded = asJsonMap(jsonDecode(raw));
+      if (decoded == null) return null;
+      final cachedAt = asDateTime(decoded['cached_at']);
+      final snapshot = asJsonMap(decoded['snapshot']);
+      if (cachedAt == null || snapshot == null) return null;
+      return (snapshot: snapshot, cachedAt: cachedAt);
+    } on FormatException {
+      return null;
+    }
+  }
+
+  Future<void> saveCachedDeviceFleet(
+    String installationId,
+    Map<String, Object?> snapshot, {
+    required DateTime cachedAt,
+  }) => _store.write(
+    _deviceFleetCacheKey(installationId),
+    jsonEncode(<String, Object?>{
+      'cached_at': cachedAt.toUtc().toIso8601String(),
+      'snapshot': snapshot,
+    }),
+  );
 
   Future<int?> loadLockTimeoutSeconds() async {
     final raw = await _store.read(_lockTimeoutKey);

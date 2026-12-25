@@ -22,6 +22,18 @@ export function panelContent(panel, rows) {
     case "gauge":
     case "availability":
       return {kind: "value", text: withUnit(aggregate(panel, rows, valueField))}
+    case "kpi_grid":
+      return {
+        kind: "kpi_grid",
+        items: (panel.display_config?.kpi_items || []).map((item) => {
+          const val = aggregateField(rows, item.field, item.aggregate || "sum")
+          return {
+            label: item.label || readableName(item.field),
+            text: [readableValue(val), item.unit].filter(Boolean).join(" "),
+            caption: item.caption || null,
+          }
+        }),
+      }
     case "bar":
     case "category":
       return {
@@ -34,6 +46,16 @@ export function panelContent(panel, rows) {
       }
     case "line":
     case "area": {
+      const seriesFields = Array.isArray(binding.series_fields) ? binding.series_fields : []
+      if (seriesFields.length > 0) {
+        const series = seriesFields
+          .map((entry) => ({
+            name: entry.label || readableName(entry.field),
+            points: rows.map((row) => toNumber(fieldValue(row, entry.field))).filter((value) => value !== null),
+          }))
+          .filter((entry) => entry.points.length > 0)
+        return series.length > 0 ? {kind: "line", unit, series} : {kind: "empty"}
+      }
       const points = rows.map((row) => toNumber(fieldValue(row, valueField))).filter((value) => value !== null)
       return points.length > 0 ? {kind: "line", unit, points} : {kind: "empty"}
     }
@@ -59,6 +81,10 @@ export function panelContent(panel, rows) {
 
 function aggregate(panel, rows, field) {
   const how = panel.data_binding?.aggregate || (panel.visual_type === "count" ? "count" : "sum")
+  return aggregateField(rows, field, how)
+}
+
+function aggregateField(rows, field, how) {
   if (how === "count") return rows.length
   const values = rows.map((row) => toNumber(fieldValue(row, field))).filter((value) => value !== null)
   if (values.length === 0) return null
@@ -74,6 +100,12 @@ function aggregate(panel, rows, field) {
 export function drawContent(content) {
   switch (content.kind) {
     case "value": return element("p", {class: "value"}, content.text)
+    case "kpi_grid":
+      return element("div", {class: "kpi-grid"}, ...content.items.map(({label, text, caption}) =>
+        element("div", {class: "kpi-card"},
+          element("span", {class: "kpi-label"}, label),
+          element("strong", {class: "kpi-value"}, text),
+          ...(caption ? [element("span", {class: "note"}, caption)] : []))))
     case "bars": return drawBars(content)
     case "line": return drawLine(content)
     case "list":
@@ -96,20 +128,33 @@ function drawBars({items}) {
   }))
 }
 
-function drawLine({points, unit}) {
-  const low = Math.min(...points, 0)
-  const high = Math.max(...points, low + 1e-9)
-  const path = points
-    .map((value, index) => `${(index / Math.max(points.length - 1, 1)) * 100},${40 - ((value - low) / (high - low)) * 40}`)
-    .join(" ")
+const SERIES_COLORS = ["var(--brand)", "#0ea5e9", "#f59e0b", "#ef4444", "#8b5cf6", "#10b981"]
+
+function drawLine({points, series, unit}) {
+  const lines = Array.isArray(series) && series.length > 0 ? series : [{name: null, points: points || []}]
+  const allPoints = lines.flatMap((entry) => entry.points)
+  const low = Math.min(...allPoints, 0)
+  const high = Math.max(...allPoints, low + 1e-9)
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg")
   svg.setAttribute("viewBox", "0 0 100 40")
   svg.setAttribute("preserveAspectRatio", "none")
-  const line = document.createElementNS(svg.namespaceURI, "polyline")
-  line.setAttribute("points", path)
-  svg.append(line)
+  lines.forEach((entry, lineIndex) => {
+    const path = entry.points
+      .map((value, index) => `${(index / Math.max(entry.points.length - 1, 1)) * 100},${40 - ((value - low) / (high - low)) * 40}`)
+      .join(" ")
+    const line = document.createElementNS(svg.namespaceURI, "polyline")
+    line.setAttribute("points", path)
+    line.setAttribute("style", `stroke: ${SERIES_COLORS[lineIndex % SERIES_COLORS.length]}`)
+    svg.append(line)
+  })
   const range = [low, high].map(readableValue).join(" to ")
-  return element("div", {class: "line"}, svg, element("p", {class: "note"}, [range, unit].filter(Boolean).join(" ")))
+  const legend = lines.length > 1
+    ? [element("ul", {class: "legend"}, ...lines.map((entry, index) =>
+      element("li", {},
+        element("i", {style: `background: ${SERIES_COLORS[index % SERIES_COLORS.length]}`}),
+        entry.name)))]
+    : []
+  return element("div", {class: "line"}, svg, ...legend, element("p", {class: "note"}, [range, unit].filter(Boolean).join(" ")))
 }
 
 export function element(tag, attributes = {}, ...children) {

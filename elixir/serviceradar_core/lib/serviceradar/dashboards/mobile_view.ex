@@ -24,7 +24,9 @@ defmodule ServiceRadar.Dashboards.MobileView do
 
   # The panel types the phone apps draw. A new type of authored dashboards is not one of them
   # until the apps and the package routes can show it.
-  @visual_types ~w(table stat count gauge availability line area bar category status_list pivot map)
+  @visual_types ~w(table stat count gauge availability line area bar category status_list pivot kpi_grid map)
+  @kpi_item_keys ~w(field label unit aggregate caption thresholds)
+  @kpi_aggregates ~w(sum avg min max count)
 
   @doc """
   Checks a mobile view against the rest of its manifest and returns the problems found.
@@ -163,10 +165,26 @@ defmodule ServiceRadar.Dashboards.MobileView do
   end
 
   defp panel(panel, path, context) when is_map(panel) do
-    text(panel, "title", path) ++ layout(panel["layout"], path) ++ content(panel, path, context)
+    text(panel, "title", path) ++
+      section(panel, path) ++ layout(panel["layout"], path) ++ content(panel, path, context)
   end
 
   defp panel(_panel, path, _context), do: ["#{path} must be an object"]
+
+  defp section(panel, path) do
+    case Map.fetch(panel, "section") do
+      :error ->
+        []
+
+      {:ok, value} when is_binary(value) ->
+        if String.length(value) in 1..40,
+          do: [],
+          else: ["#{path}.section must be 1 to 40 characters"]
+
+      {:ok, _value} ->
+        ["#{path}.section must be a string"]
+    end
+  end
 
   defp layout(layout, path) do
     config_errors(PanelConfig.validate_layout(layout), "#{path}.layout")
@@ -181,7 +199,10 @@ defmodule ServiceRadar.Dashboards.MobileView do
 
     visual_type(panel["visual_type"], path) ++
       source_errors ++
-      configs(panel, path, frame) ++ binding(object(panel, "data_binding"), path, frame)
+      configs(panel, path, frame) ++
+      kpi_items(panel, path, frame) ++
+      binding(object(panel, "data_binding"), path, frame) ++
+      MapPanel.validate_sheet(panel, path, frame)
   end
 
   defp visual_type(type, path) do
@@ -211,15 +232,86 @@ defmodule ServiceRadar.Dashboards.MobileView do
 
   defp configs(panel, path, frame) do
     fields = if frame["fields"], do: Enum.map(frame["fields"], &%{name: &1}), else: :any
+    display = object(panel, "display_config")
+    # `kpi_items` is checked by `kpi_items/3` with per-item paths to match the CLI.
+    display = if is_map(display), do: Map.delete(display, "kpi_items"), else: display
 
     config_errors(
-      PanelConfig.validate_display_config(object(panel, "display_config"), fields),
+      PanelConfig.validate_display_config(display, fields),
       "#{path}.display_config"
     ) ++
       config_errors(
         PanelConfig.validate_visual_config(object(panel, "visual_config"), fields),
         "#{path}.visual_config"
       )
+  end
+
+  defp kpi_items(%{"display_config" => display} = panel, path, frame) when is_map(display) do
+    case Map.fetch(display, "kpi_items") do
+      :error ->
+        if panel["visual_type"] == "kpi_grid",
+          do: ["#{path}.display_config.kpi_items is required for kpi_grid panels"],
+          else: []
+
+      {:ok, nil} ->
+        if panel["visual_type"] == "kpi_grid",
+          do: ["#{path}.display_config.kpi_items is required for kpi_grid panels"],
+          else: []
+
+      {:ok, items} when is_list(items) ->
+        sized(items, 1..12, "#{path}.display_config.kpi_items", fn list ->
+          each(list, "#{path}.display_config.kpi_items", &kpi_item(&1, &2, frame))
+        end)
+
+      {:ok, _other} ->
+        ["#{path}.display_config.kpi_items must be a list"]
+    end
+  end
+
+  defp kpi_items(%{"visual_type" => "kpi_grid"} = panel, path, _frame) do
+    if is_nil(panel["display_config"]),
+      do: ["#{path}.display_config.kpi_items is required for kpi_grid panels"],
+      else: []
+  end
+
+  defp kpi_items(_panel, _path, _frame), do: []
+
+  defp kpi_item(item, path, frame) when is_map(item) do
+    allowed_keys(item, @kpi_item_keys, path) ++
+      field(item, "field", path, frame) ++
+      optional_text(item, "label", path) ++
+      optional_text(item, "unit", path) ++
+      optional_text(item, "caption", path) ++
+      kpi_aggregate(item, path) ++
+      kpi_thresholds(item, path)
+  end
+
+  defp kpi_item(_item, path, _frame), do: ["#{path} must be an object"]
+
+  defp optional_text(map, key, path) do
+    case Map.fetch(map, key) do
+      :error -> []
+      {:ok, value} when is_binary(value) -> []
+      {:ok, _value} -> ["#{path}.#{key} must be a string"]
+    end
+  end
+
+  defp kpi_aggregate(item, path) do
+    case Map.fetch(item, "aggregate") do
+      :error -> []
+      {:ok, value} when value in @kpi_aggregates -> []
+      {:ok, _value} -> ["#{path}.aggregate must be one of: #{Enum.join(@kpi_aggregates, ", ")}"]
+    end
+  end
+
+  defp kpi_thresholds(item, path) do
+    case Map.fetch(item, "thresholds") do
+      :error ->
+        []
+
+      {:ok, band} ->
+        config_errors(PanelConfig.validate_threshold_band(band), "#{path}.thresholds")
+    end
   end
 
   # Exports write null for a part that is not set.
@@ -233,10 +325,19 @@ defmodule ServiceRadar.Dashboards.MobileView do
 
     case PanelConfig.validate_data_binding(binding) do
       :ok ->
-        for {key, field} <- binding,
-            String.ends_with?(key, "_field") and field not in [nil, ""],
-            error <- known_fields([field], "#{path}.#{key}", frame),
-            do: error
+        field_errors =
+          for {key, field} <- binding,
+              String.ends_with?(key, "_field") and field not in [nil, ""],
+              error <- known_fields([field], "#{path}.#{key}", frame),
+              do: error
+
+        series_errors =
+          for {item, index} <- Enum.with_index(List.wrap(binding["series_fields"])),
+              error <-
+                known_fields([item["field"]], "#{path}.series_fields[#{index}].field", frame),
+              do: error
+
+        field_errors ++ series_errors
 
       error ->
         config_errors(error, path)

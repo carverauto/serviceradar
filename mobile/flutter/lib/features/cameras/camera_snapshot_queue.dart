@@ -146,7 +146,7 @@ class CameraSnapshotQueue {
 
   /// Requests a JPEG thumbnail for a recorded timeline block.
   Future<Uint8List?> requestBlockThumbnail(String cameraId, String blockId) {
-    if (_disposed) return Future.value(null);
+    if (_disposed || blockId.isEmpty) return Future.value(null);
 
     final key = _thumbnailKey(cameraId, blockId);
     final cached = _touch(key)?.thumbnail;
@@ -167,10 +167,13 @@ class CameraSnapshotQueue {
         run: () async {
           try {
             final bytes = await api.fetchBlockThumbnail(cameraId, blockId);
-            if (_generation == gen && !_disposed && bytes != null) {
-              _put(key, _CacheEntry.thumbnail(bytes));
+            final validBytes = (bytes != null && bytes.isNotEmpty)
+                ? bytes
+                : null;
+            if (_generation == gen && !_disposed && validBytes != null) {
+              _put(key, _CacheEntry.thumbnail(validBytes));
             }
-            if (!completer.isCompleted) completer.complete(bytes);
+            if (!completer.isCompleted) completer.complete(validBytes);
           } on Object {
             if (!completer.isCompleted) completer.complete(null);
           } finally {

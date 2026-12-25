@@ -7,6 +7,7 @@ import '../../core/models/scale_models.dart';
 import '../../theme/shift_theme.dart';
 import '../../widgets/shift_rows.dart';
 import '../../widgets/shift_states.dart';
+import 'event_detail_screen.dart';
 import 'scale_shared.dart';
 
 /// Selectable time window for the scaled Events overview.
@@ -40,6 +41,7 @@ class ScaleEventRecord {
     this.count = 1,
     this.baselineCount,
     this.aggregated = false,
+    this.raw = const <String, Object?>{},
   });
 
   /// Parses either a grouped `in:events` stats row (`events` count by
@@ -49,9 +51,33 @@ class ScaleEventRecord {
     final severityId = asInt(row['severity_id']) ?? 0;
     final count = asInt(row['events']);
     if (count == null) {
+      final parsed = NetworkEvent.fromJson(row);
+      final topHost =
+          asString(row['device_hostname']) ??
+          asString(row['hostname']) ??
+          asString(row['host']);
+      final event =
+          (parsed.deviceHostname?.trim().isNotEmpty == true ||
+              topHost == null ||
+              topHost.trim().isEmpty ||
+              isRawSrDeviceId(topHost))
+          ? parsed
+          : NetworkEvent(
+              id: parsed.id,
+              message: parsed.message,
+              severity: parsed.severity,
+              status: parsed.status,
+              activityName: parsed.activityName,
+              logName: parsed.logName,
+              deviceUid: parsed.deviceUid,
+              deviceHostname: topHost.trim(),
+              traceId: parsed.traceId,
+              time: parsed.time,
+            );
       return ScaleEventRecord(
-        event: NetworkEvent.fromJson(row),
+        event: event,
         severityId: severityId,
+        raw: Map<String, Object?>.unmodifiable(row),
       );
     }
     final logName = asString(row['log_name']);
@@ -79,6 +105,31 @@ class ScaleEventRecord {
   final int count;
   final int? baselineCount;
   final bool aggregated;
+  final Map<String, Object?> raw;
+
+  ScaleEventRecord withDeviceHostname(String hostname) {
+    final trimmed = hostname.trim();
+    if (trimmed.isEmpty || isRawSrDeviceId(trimmed)) return this;
+    return ScaleEventRecord(
+      event: NetworkEvent(
+        id: event.id,
+        message: event.message,
+        severity: event.severity,
+        status: event.status,
+        activityName: event.activityName,
+        logName: event.logName,
+        deviceUid: event.deviceUid,
+        deviceHostname: trimmed,
+        traceId: event.traceId,
+        time: event.time,
+      ),
+      severityId: severityId,
+      count: count,
+      baselineCount: baselineCount,
+      aggregated: aggregated,
+      raw: raw,
+    );
+  }
 
   String get severityLabel => switch (severityId) {
     >= 5 => 'Critical',
@@ -95,11 +146,10 @@ class ScaleEventRecord {
             ? event.activityName!.trim()
             : 'General event');
 
-  String get displayDevice => (event.deviceHostname?.trim().isNotEmpty == true)
-      ? event.deviceHostname!.trim()
-      : (event.deviceUid?.trim().isNotEmpty == true
-            ? event.deviceUid!.trim()
-            : 'Unknown device');
+  String get displayDevice => formatDisplayDeviceLabel(
+    hostname: event.deviceHostname,
+    deviceUid: event.deviceUid,
+  );
 
   bool get isUnusual {
     final base = baselineCount;
@@ -121,6 +171,7 @@ class ScaleEventsScreen extends StatefulWidget {
     this.staleSince,
     this.offline = false,
     this.onRangeChanged,
+    this.onEventTap,
   });
 
   final List<ScaleEventRecord> events;
@@ -130,6 +181,7 @@ class ScaleEventsScreen extends StatefulWidget {
   final DateTime? staleSince;
   final bool offline;
   final ValueChanged<ScaleEventTimeRange>? onRangeChanged;
+  final ValueChanged<ScaleEventRecord>? onEventTap;
 
   @override
   State<ScaleEventsScreen> createState() => _ScaleEventsScreenState();
@@ -549,6 +601,33 @@ class _ScaleEventsScreenState extends State<ScaleEventsScreen> {
     );
   }
 
+  void _openEvent(ScaleEventRecord record) {
+    if (record.aggregated) return;
+    if (widget.onEventTap != null) {
+      widget.onEventTap!(record);
+      return;
+    }
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => EventDetailScreen(
+          id: record.event.id,
+          title: record.event.message?.trim().isNotEmpty == true
+              ? record.event.message!.trim()
+              : record.displayLogName,
+          severity: record.event.severity ?? record.severityLabel,
+          severityId: record.severityId,
+          timestamp: record.event.time ?? _now,
+          source:
+              asString(record.raw['host']) ?? asString(record.raw['source']),
+          deviceUid: record.event.deviceUid,
+          deviceHostname: record.event.deviceHostname,
+          raw: record.raw,
+          now: _now,
+        ),
+      ),
+    );
+  }
+
   Widget _buildEventRow(ShiftPalette palette, ScaleEventRecord record) {
     final title = record.event.message?.trim().isNotEmpty == true
         ? record.event.message!.trim()
@@ -574,7 +653,8 @@ class _ScaleEventsScreenState extends State<ScaleEventsScreen> {
           color: _severityColor(palette, record.severityId),
         ),
       ),
-      trailing: ShiftTrailing.none,
+      trailing: record.aggregated ? ShiftTrailing.none : ShiftTrailing.chevron,
+      onTap: record.aggregated ? null : () => _openEvent(record),
     );
   }
 }
