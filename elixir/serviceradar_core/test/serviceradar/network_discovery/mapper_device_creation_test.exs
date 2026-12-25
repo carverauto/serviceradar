@@ -901,7 +901,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperDeviceCreationTest do
       assert :ok = MapperResultsIngestor.ingest_interfaces(address_payload(ip), %{})
 
       assert %{rows: [[^live_count]]} =
-               ServiceRadar.Repo.query!(
+               Repo.query!(
                  "SELECT count(*) FROM platform.ocsf_devices WHERE ip = $1 AND deleted_at IS NULL",
                  [ip]
                )
