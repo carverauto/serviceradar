@@ -110,11 +110,10 @@ func newGoSNMP(target *Target) (*gosnmp.GoSNMP, error) {
 // reopenSessionUnlessClosed returns the open session, reopening one only if
 // Close has not been called since the caller observed closes.
 func (s *SNMPClientImpl) reopenSessionUnlessClosed(closes int) (*gosnmp.GoSNMP, error) {
-	s.mu.RLock()
-	closed := s.closes != closes
-	s.mu.RUnlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
-	if closed {
+	if s.closes != closes {
 		return nil, &SNMPError{
 			Op:      "get",
 			Target:  s.target.Host,
@@ -122,7 +121,7 @@ func (s *SNMPClientImpl) reopenSessionUnlessClosed(closes int) (*gosnmp.GoSNMP, 
 		}
 	}
 
-	return s.openSession()
+	return s.openSessionLocked()
 }
 
 // openSession returns the open session, opening one (a UDP socket) if none is.
@@ -130,6 +129,11 @@ func (s *SNMPClientImpl) openSession() (*gosnmp.GoSNMP, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	return s.openSessionLocked()
+}
+
+// openSessionLocked is openSession for a caller that holds s.mu.
+func (s *SNMPClientImpl) openSessionLocked() (*gosnmp.GoSNMP, error) {
 	if s.session != nil {
 		return s.session, nil
 	}
@@ -187,14 +191,15 @@ func (s *SNMPClientImpl) Get(oids []string) (map[string]interface{}, error) {
 		return allResults, nil
 	}
 
-	if _, err := s.openSession(); err != nil {
+	s.mu.Lock()
+	closes := s.closes
+	_, err := s.openSessionLocked()
+	s.mu.Unlock()
+
+	if err != nil {
 		return nil, err
 	}
 	defer s.rememberLatestEngine()
-
-	s.mu.RLock()
-	closes := s.closes
-	s.mu.RUnlock()
 
 	var errs []error
 	consecutiveLeafTimeouts := 0
