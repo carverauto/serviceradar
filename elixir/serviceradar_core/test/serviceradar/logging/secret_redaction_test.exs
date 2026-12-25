@@ -147,6 +147,14 @@ defmodule ServiceRadar.Logging.SecretRedactionTest do
     end
   end
 
+  test "redact_value/1 replaces the value of every sensitive key of a decoded map" do
+    for name <- SecretRedaction.sensitive_keys(),
+        key <- [name, String.upcase(name), "x-" <> name, String.replace(name, "_", "-")] do
+      assert %{^key => "[REDACTED]", "host" => "kept"} =
+               SecretRedaction.redact_value(%{key => "synthetic-value", "host" => "kept"})
+    end
+  end
+
   describe "redact_text/1" do
     test "removes credentials from every rendering of a credential-holding term" do
       term = {:badmatch, {:ok, turn_client()}}
@@ -186,6 +194,26 @@ defmodule ServiceRadar.Logging.SecretRedactionTest do
             ~s(password =[REDACTED]] <<"#{@password}">>)
           ] do
         assert SecretRedaction.redact_text(mangled) == "password =[REDACTED]"
+      end
+    end
+
+    # Text is first checked for a separator and a key name, and only then searched.
+    test "finds every sensitive key, whatever its case and the way it is written" do
+      for name <- SecretRedaction.sensitive_keys(),
+          key <- [name, String.upcase(name), String.capitalize(name), "client_" <> name],
+          {before, rest} <- [
+            {key <> "=", ""},
+            {key <> ": ", ""},
+            {~s("#{key}":"), ~s(")},
+            {key <> " => <<\"", "\">>"},
+            {"{" <> key <> ",\"", "\"}"}
+          ] do
+        text = "synthetic event " <> before <> "synthetic-value" <> rest
+        refute SecretRedaction.redact_text(text) =~ "synthetic-value", text
+      end
+
+      for name <- ["key", "KEY"] do
+        refute SecretRedaction.redact_text("#{name}: <<241, 159, 7>>") =~ "241", name
       end
     end
 
