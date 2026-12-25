@@ -53,9 +53,10 @@ Every durable agent data family travels only as edge records: the agent spools
 each record to disk, `agent-gateway` verifies it and stores it in JetStream (or
 rejects it permanently, and the agent quarantines it locally), and EventWriter
 projects each primary-stream record once. The agent status RPCs (`PushStatus`,
-`StreamStatus`) carry only ephemeral status summaries, the agent capability
-status and plugin-engine counters, and the gateway refuses and counts any
-durable data an older agent still sends there. A producer emits records only
+`StreamStatus`) carry only ephemeral status summaries (see
+[What stays on the status RPCs](./durable-edge-records.md#what-stays-on-the-status-rpcs)),
+and the gateway refuses and counts any durable data an older agent still sends
+there. A producer emits records only
 under the standing grant core issues for its contract, and holds its data
 rather than falling back when it has none. The guarantee, grants, hold rules,
 dead-lettering, readiness conditions and troubleshooting are described in

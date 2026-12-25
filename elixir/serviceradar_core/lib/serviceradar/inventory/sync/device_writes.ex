@@ -437,12 +437,12 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
   end
 
   # An address-fallback name (AttributeStrength tier 1: the write had no
-  # hostname) names the device by the address it KEEPS, which only the upsert's
-  # address guard decides -- a fallback built from an address the guard refused
-  # would otherwise rename the device to it. So after the upsert, a recorded
-  # fallback name that differs from the kept primary takes it, unless the kept
-  # primary is link-local or absent (rank below a ULA's 30), in which case the
-  # fallback is unset: a link-local never names a device.
+  # hostname) or an unrecorded blank/IP-literal name follows the kept row state
+  # after the upsert's address guard runs, skipping tombstoned rows and
+  # pre-provenance real names: a non-IP `hostname` is promoted into `name` at
+  # strength 2; otherwise a kept primary of at least ULA rank (30) names the
+  # device, and a link-local or absent primary clears `name` and its provenance
+  # so a link-local never names a device.
   defp follow_kept_address_names([]), do: :ok
 
   defp follow_kept_address_names(records) do

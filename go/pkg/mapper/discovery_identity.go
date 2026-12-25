@@ -26,7 +26,11 @@ import (
 	"unicode/utf8"
 )
 
-const maxRunReportErrorBytes = 256
+const (
+	maxRunReportErrorBytes = 256
+	runReportStatusSuccess = "success"
+	runReportStatusError   = "error"
+)
 
 func (e *DiscoveryEngine) reconcileIdentity(job *DiscoveryJob) {
 	if job == nil {
@@ -312,7 +316,7 @@ func stampRunReportMetadataOnInterfacesLocked(interfaces []*DiscoveredInterface,
 			iface.Metadata = make(map[string]string)
 		}
 		iface.Metadata["mapper_run_interface_count"] = countStr
-		if report.Status == "error" && report.Error != "" {
+		if report.Status == runReportStatusError && report.Error != "" {
 			iface.Metadata["mapper_run_error"] = report.Error
 		} else {
 			delete(iface.Metadata, "mapper_run_error")
@@ -347,10 +351,10 @@ func (e *DiscoveryEngine) buildRunReportLocked(job *DiscoveryJob) *RunReport {
 		(deviceCount == 0 && ifaceCount == 0 && linkCount == 0) ||
 		statusFailed
 
-	status := "success"
+	status := runReportStatusSuccess
 	var errSummary string
 	if isError {
-		status = "error"
+		status = runReportStatusError
 		var parts []string
 		if failedSeeds > 0 {
 			parts = append(parts, fmt.Sprintf("%d/%d seeds failed (%s)", failedSeeds, totalSeeds, formatLimitedDetails(seedErrors, 3)))

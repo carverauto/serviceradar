@@ -13,6 +13,8 @@ import (
 	proto "github.com/carverauto/serviceradar/proto/discovery"
 )
 
+var errTestLifecycleTimeout = errors.New("timeout")
+
 // Exercise the real queue without opening a socket, starting a scheduler or
 // relying on a wall-clock sleep to win a race against a worker.
 func exampleEngine() *DiscoveryEngine {
@@ -571,7 +573,7 @@ func TestLifecycleRunReportEmittedOnceAcrossFailureAndRepeatedFinalize(t *testin
 	if report.JobID != "job-uuid-1" || report.JobName != "core-discovery" || report.DiscoveryID != id {
 		t.Fatalf("unexpected run report identity: %+v", report)
 	}
-	if report.Status != "error" || report.Error != "identity stage boom" {
+	if report.Status != runReportStatusError || report.Error != "identity stage boom" {
 		t.Fatalf("unexpected run report status/error: %+v", report)
 	}
 }
@@ -601,7 +603,7 @@ func TestLifecycleRunReportEmptyTargetListEmitsErrorOnce(t *testing.T) {
 		t.Fatalf("published %d run reports, want 1", len(publisher.reports))
 	}
 	report := publisher.reports[0]
-	if report.DiscoveryID != id || report.JobID != "job-empty-targets" || report.Status != "error" {
+	if report.DiscoveryID != id || report.JobID != "job-empty-targets" || report.Status != runReportStatusError {
 		t.Fatalf("unexpected run report: %+v", report)
 	}
 	if report.Error == "" {
@@ -700,7 +702,7 @@ func TestLifecycleFinalizeStampsRunErrorAndCountOnPartialInterfaces(t *testing.T
 	job.Status.Status = DiscoveryStatusRunning
 	engine.recordSNMPTargetSysInfoSuccess(job, "192.0.2.10")
 	engine.recordSNMPTargetInterfaceSuccess(job, "192.0.2.10")
-	engine.recordSNMPTargetFailure(job, "192.0.2.11", snmpPollingModeIdentity, errors.New("timeout"))
+	engine.recordSNMPTargetFailure(job, "192.0.2.11", snmpPollingModeIdentity, errTestLifecycleTimeout)
 	job.Results.Devices = []*DiscoveredDevice{{DeviceID: "mac-001122334455", IP: "192.0.2.10"}}
 	job.Results.Interfaces = []*DiscoveredInterface{
 		{DeviceID: "mac-001122334455", DeviceIP: "192.0.2.10", IfIndex: 1, IfName: "eth0"},
@@ -725,7 +727,7 @@ func TestLifecycleFinalizeStampsRunErrorAndCountOnPartialInterfaces(t *testing.T
 		t.Fatalf("published %d reports, want 1", len(publisher.reports))
 	}
 	report := publisher.reports[0]
-	if report.Status != "error" || report.InterfaceCount != 2 || report.TotalSeeds != 2 || report.FailedSeeds != 1 {
+	if report.Status != runReportStatusError || report.InterfaceCount != 2 || report.TotalSeeds != 2 || report.FailedSeeds != 1 {
 		t.Fatalf("unexpected partial failure report: %+v", report)
 	}
 	if report.TriggerSource != "manual" {

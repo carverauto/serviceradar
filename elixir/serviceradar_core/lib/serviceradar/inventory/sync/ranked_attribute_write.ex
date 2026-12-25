@@ -2,16 +2,18 @@ defmodule ServiceRadar.Inventory.Sync.RankedAttributeWrite do
   @moduledoc """
   The ranked write for a writer that updates one existing device directly rather
   than through the sync upsert (the camera inventory, the mapper's role
-  heuristic).
+  heuristic, reverse-DNS hostname enrichment).
 
   It applies the same decision as the sync upsert's ON CONFLICT update
   (`platform.sr_attribute_write_accepted/4`, see `AttributeStrength`), in one
   UPDATE so a concurrent writer cannot race a read-then-write: each group the
   write tags is accepted or rejected as a whole against the stored row's recorded
   strength, an accepted group keeps the stored value of a field the write does
-  not carry, and the accepted tags are recorded. `management_device_id` is
-  written exactly, so a tagged `nil` is a recorded clear. Manual type ownership
-  keeps type, type_id and the role keys.
+  not carry, and the accepted tags are recorded. Soft-deleted rows
+  (`deleted_at IS NOT NULL`) and writes where no tagged group is accepted are
+  left untouched. `management_device_id` is written exactly, so a tagged `nil`
+  is a recorded clear. Manual type ownership keeps type, type_id and the role
+  keys.
 
   `attrs` may carry `:name`, `:hostname`, `:vendor_name`, `:model`, `:type`,
   `:type_id`, `:type_metadata` (role keys merged into metadata with the type

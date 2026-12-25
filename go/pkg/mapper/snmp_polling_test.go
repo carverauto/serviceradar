@@ -38,6 +38,12 @@ const (
 	originalValue  = "original"
 )
 
+var (
+	errTestSNMPTimeout        = errors.New("timeout")
+	errTestIfTableWalkTimeout = errors.New("ifTable walk timeout")
+	errTestIfXTableTimeout    = errors.New("ifXTable walk timeout")
+)
+
 func TestSetupSNMPClientDoesNotConnect(t *testing.T) {
 	engine := &DiscoveryEngine{
 		config: &Config{Timeout: 100 * time.Millisecond, Retries: 1},
@@ -1878,8 +1884,8 @@ func TestSNMPSeedFailureTrackingAndCIDREvaluation(t *testing.T) {
 			},
 			Results: &DiscoveryResults{},
 		}
-		engine.recordSNMPTargetFailure(job, "192.0.2.1", snmpPollingModeIdentity, errors.New("timeout"))
-		engine.recordSNMPTargetFailure(job, "192.0.2.2", snmpPollingModeIdentity, errors.New("timeout"))
+		engine.recordSNMPTargetFailure(job, "192.0.2.1", snmpPollingModeIdentity, errTestSNMPTimeout)
+		engine.recordSNMPTargetFailure(job, "192.0.2.2", snmpPollingModeIdentity, errTestSNMPTimeout)
 
 		report := engine.buildRunReportLocked(job)
 		assert.Equal(t, "error", report.Status)
@@ -1901,13 +1907,13 @@ func TestSNMPSeedFailureTrackingAndCIDREvaluation(t *testing.T) {
 				Devices: []*DiscoveredDevice{{DeviceID: "mac-001122334455", IP: "192.0.2.2"}},
 			},
 		}
-		engine.recordSNMPTargetFailure(job, "192.0.2.1", snmpPollingModeIdentity, errors.New("timeout"))
+		engine.recordSNMPTargetFailure(job, "192.0.2.1", snmpPollingModeIdentity, errTestSNMPTimeout)
 		engine.recordSNMPTargetSysInfoSuccess(job, "192.0.2.2")
 		engine.recordSNMPTargetInterfaceSuccess(job, "192.0.2.2")
 
 		// /32 answered sysinfo but failed interface enrichment
 		engine.recordSNMPTargetSysInfoSuccess(job, "198.51.100.10")
-		engine.recordSNMPTargetInterfaceFailure(job, "198.51.100.10", errors.New("ifTable walk timeout"))
+		engine.recordSNMPTargetInterfaceFailure(job, "198.51.100.10", errTestIfTableWalkTimeout)
 
 		report := engine.buildRunReportLocked(job)
 		assert.Equal(t, "error", report.Status)
@@ -1928,7 +1934,7 @@ func TestSNMPSeedFailureTrackingAndCIDREvaluation(t *testing.T) {
 			Results: &DiscoveryResults{},
 		}
 		engine.recordSNMPTargetSysInfoSuccess(job, "198.51.100.20")
-		engine.recordSNMPTargetInterfaceFailure(job, "198.51.100.20", errors.New("ifXTable walk timeout"))
+		engine.recordSNMPTargetInterfaceFailure(job, "198.51.100.20", errTestIfXTableTimeout)
 		engine.recordSNMPTargetSysInfoSuccess(job, "198.51.100.20")
 
 		report := engine.buildRunReportLocked(job)

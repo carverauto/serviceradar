@@ -5,8 +5,8 @@ defmodule ServiceRadar.Inventory.DeviceHostnameRdns do
   The AshOban trigger on `DeviceHostnameRdnsSettings` calls `run/2`. Each run
   processes every eligible device in the operator's SRQL cohort. One database
   query pre-filters the fleet to devices that can be due (an IP, a missing or
-  IP-shaped hostname unless overwriting, and outside the retry window), most
-  recently seen first. The default all-devices query, any scope larger than
+  IP-shaped hostname or an IP-literal name with provenance strength below 3
+  unless overwriting, and outside the retry window), most recently seen first. The default all-devices query, any scope larger than
   that pre-filter, and a scope walk that ends on a full page without a cursor,
   are applied to those uids in chunks. A smaller scope is read in uid order,
   with the operator's sort removed, and intersected with the pre-filter, then
@@ -48,9 +48,10 @@ defmodule ServiceRadar.Inventory.DeviceHostnameRdns do
   # seen first. It is a superset of `candidate?/4`, which still decides on the
   # SRQL rows, so every clause errs toward keeping a device:
   #
-  # * the hostname clause keeps every hostname that could parse as an IP
-  #   (`ReverseDns.missing_or_ip_hostname?/2`), and is skipped by `$1`
-  #   (overwrite_existing);
+  # * the hostname/name clause keeps every device with a missing or IP-shaped
+  #   hostname (`ReverseDns.missing_or_ip_hostname?/2`), or an IP-literal
+  #   `name` with `attribute_provenance.name.strength < 3`, and is skipped by
+  #   `$1` (overwrite_existing);
   # * the retry clause excludes a device only when `rdns.looked_up_at` is a
   #   strict ISO 8601 timestamp after the cutoff `$2`; a missing or malformed
   #   value is kept, as `recently_looked_up?/3` treats it as never looked up.
