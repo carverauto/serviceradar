@@ -49,11 +49,17 @@ defmodule ServiceRadar.Observability.ReverseDns do
   def lookup_status(_ip, _opts), do: {nil, "error", "invalid_ip"}
 
   @doc """
-  Parse an IPv4/IPv6 address, ignoring an optional CIDR suffix.
+  Parse an IPv4/IPv6 address, ignoring optional CIDR and IPv6 zone-ID suffixes.
   """
   @spec parse_ip(String.t()) :: {:ok, :inet.ip_address()} | {:error, String.t()}
   def parse_ip(ip) when is_binary(ip) do
-    ip = ip |> String.trim() |> String.split("/", parts: 2) |> List.first()
+    ip =
+      ip
+      |> String.trim()
+      |> String.split("/", parts: 2)
+      |> List.first()
+      |> String.split("%", parts: 2)
+      |> List.first()
 
     case :inet.parse_address(String.to_charlist(ip)) do
       {:ok, tuple} -> {:ok, tuple}

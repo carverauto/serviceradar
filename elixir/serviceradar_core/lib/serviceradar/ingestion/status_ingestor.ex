@@ -6,6 +6,7 @@ defmodule ServiceRadar.Ingestion.StatusIngestor do
   alias ServiceRadar.EventWriter.OCSF
   alias ServiceRadar.Inventory.DiscoveryIngestor
   alias ServiceRadar.NATS.Connection
+  alias ServiceRadar.NetworkDiscovery.MapperResultsIngestor
   alias ServiceRadar.Observability.AnomalyDetection.SeriesKey
   alias ServiceRadar.Observability.CausalPredictionSubject
 
@@ -46,6 +47,10 @@ defmodule ServiceRadar.Ingestion.StatusIngestor do
 
   defp process(%{source: @plugin_source_prefix <> plugin_id} = status, opts) do
     handle_package_telemetry(status, :plugin, plugin_id, opts)
+  end
+
+  defp process(%{service_type: "mapper_run_status"} = status, _opts) do
+    MapperResultsIngestor.record_job_run_status(status)
   end
 
   defp process(%{service_name: service_name} = status, _opts)

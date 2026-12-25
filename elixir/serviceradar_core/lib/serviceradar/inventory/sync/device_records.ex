@@ -311,15 +311,17 @@ defmodule ServiceRadar.Inventory.Sync.DeviceRecords do
     provenance = Map.get(record, :attribute_provenance) || %{}
 
     case Map.get(provenance, "name") do
-      %{"strength" => strength, "source" => source} = tag
+      %{"strength" => strength, "source" => source}
       when strength == @address_fallback_strength ->
-        {name, _hostname, new_tag} =
+        {name, hostname, new_tag} =
           AttributeStrength.name_write(%{hostname: nil, ip: primary_ip, source: source})
 
         provenance =
-          if new_tag, do: Map.put(provenance, "name", tag), else: Map.delete(provenance, "name")
+          if new_tag,
+            do: Map.put(provenance, "name", new_tag),
+            else: Map.delete(provenance, "name")
 
-        %{record | name: name, attribute_provenance: provenance}
+        %{record | name: name, hostname: hostname, attribute_provenance: provenance}
 
       _ ->
         record

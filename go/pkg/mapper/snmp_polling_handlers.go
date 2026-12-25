@@ -26,11 +26,14 @@ func (e *DiscoveryEngine) handleInterfaceDiscoverySNMP(
 ) {
 	interfaces, err := e.queryInterfaces(job, client, target, job.ID)
 	if err != nil {
+		e.recordSNMPTargetInterfaceFailure(job, target, err)
 		e.logger.Error().Str("job_id", job.ID).Str("target", target).Err(err).
 			Msg("Failed to query interfaces")
 
 		return
 	}
+
+	e.recordSNMPTargetInterfaceSuccess(job, target)
 
 	if len(interfaces) == 0 {
 		return

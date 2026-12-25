@@ -90,7 +90,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
         record_job_runs(updates,
           status: :error,
-          include_interface_counts: true,
+          source_kind: :interfaces,
+          override_interface_count: 0,
           error: "no interfaces discovered"
         )
 
@@ -100,7 +101,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
           # Per-record isolation: partial rejections are logged by
           # handle_bulk_result/3 but must not stop the surviving interface
           # evidence from reaching the graph projection.
-          {:ok, _summary} ->
+          {:ok, %{accepted: accepted}} ->
             device_ids =
               classified_records
               |> Enum.map(& &1.device_id)
@@ -110,13 +111,20 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
             _ = BmpSessionJoiner.reconcile_for_devices(device_ids)
 
             TopologyProjectionWorker.enqueue(:interfaces, classified_records)
-            record_job_runs(updates, status: :success, include_interface_counts: true)
+
+            record_job_runs(updates,
+              status: :success,
+              source_kind: :interfaces,
+              accepted_counts: extract_job_counts(accepted)
+            )
+
             :ok
 
           {:error, reason} ->
             record_job_runs(updates,
               status: :error,
-              include_interface_counts: true,
+              source_kind: :interfaces,
+              override_interface_count: 0,
               error: reason
             )
 
@@ -178,10 +186,10 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
         |> enrich_resolved_topology_records()
 
       records_with_wireguard = add_deterministic_wireguard_links(final_records)
-      record_job_runs(updates, status: :success)
 
       if records_with_wireguard == [] do
         Logger.debug("No topology links to ingest after device ID resolution")
+        record_job_runs(updates, status: :success, source_kind: :topology)
         :ok
       else
         case insert_bulk(records_with_wireguard, TopologyLink, actor, "topology") do
@@ -193,9 +201,11 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
             surviving = reject_rejected_topology_records(records_with_wireguard, rejected)
             TopologyProjectionWorker.enqueue(:links, surviving)
             maybe_bootstrap_topology_interface_metrics(surviving, actor)
+            record_job_runs(updates, status: :success, source_kind: :topology)
             :ok
 
           {:error, reason} ->
+            record_job_runs(updates, status: :error, source_kind: :topology, error: reason)
             {:error, reason}
         end
       end
@@ -1013,7 +1023,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   def record_runs_from_payload(message) do
     case decode_payload(message) do
       {:ok, updates} ->
-        record_job_runs(updates, status: :success)
+        record_job_runs(updates, status: :success, source_kind: :devices)
 
       {:error, reason} ->
         Logger.debug("Mapper job run decode failed: #{inspect(reason)}")
@@ -6306,25 +6316,187 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     end
   end
 
-  defp record_job_runs(updates, opts) do
-    job_counts = extract_job_counts(updates)
+  @spec record_job_run_status(map()) :: :ok
+  def record_job_run_status(status) when is_map(status) do
+    actor = SystemActor.system(:mapper_job_status)
 
-    case map_size(job_counts) do
+    with {:ok, report} <- parse_run_status_message(status),
+         {:ok, uuid} <- Ecto.UUID.cast(report.job_id),
+         {:ok, job} <- Ash.get(MapperJob, uuid, actor: actor),
+         true <- authorized_run_status_job?(job, report) do
+      apply_job_run_status(job, report, actor)
+    else
+      _ -> :ok
+    end
+  end
+
+  def record_job_run_status(_status), do: :ok
+
+  @doc false
+  def parse_run_status_message(status) when is_map(status) do
+    with {:ok, payload} <- decode_status_message(get_value(status, [:message, "message"])),
+         job_id when is_binary(job_id) <-
+           get_string(payload, ["mapper_job_id", :mapper_job_id]),
+         trigger_source =
+           payload
+           |> get_string(["trigger_source", :trigger_source])
+           |> normalize_trigger_source(),
+         {:ok, run_status} <-
+           validate_run_status(parse_run_status(get_value(payload, ["status", :status]))) do
+      completed_at =
+        parse_optional_timestamp(get_value(payload, ["completed_at", :completed_at])) ||
+          parse_optional_timestamp(get_value(status, [:timestamp, "timestamp"])) ||
+          DateTime.truncate(DateTime.utc_now(), :second)
+
+      interface_count =
+        case get_integer(payload, ["interface_count", :interface_count]) do
+          count when is_integer(count) and count >= 0 -> count
+          _ -> 0
+        end
+
+      {:ok,
+       %{
+         job_id: job_id,
+         discovery_id: get_string(payload, ["discovery_id", :discovery_id]),
+         trigger_source: trigger_source,
+         status: run_status,
+         error: get_string(payload, ["error", :error]),
+         interface_count: interface_count,
+         completed_at: completed_at,
+         agent_id: get_string(status, [:agent_id, "agent_id"]),
+         partition: get_string(status, [:partition, "partition"]) || "default"
+       }}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :invalid_run_status_message}
+    end
+  end
+
+  def parse_run_status_message(_), do: {:error, :invalid_run_status_message}
+
+  defp validate_run_status(nil), do: {:error, :invalid_run_status}
+  defp validate_run_status(run_status), do: {:ok, run_status}
+
+  @doc false
+  def extract_job_run_summaries(updates, fallback_now \\ nil) when is_list(updates) do
+    now = fallback_now || DateTime.truncate(DateTime.utc_now(), :second)
+
+    updates
+    |> Enum.reduce(%{}, fn update, acc ->
+      meta = get_map(update, ["metadata", :metadata])
+
+      case get_string(meta, ["mapper_job_id", :mapper_job_id]) do
+        nil ->
+          acc
+
+        job_id ->
+          trigger_source =
+            meta
+            |> get_string(["trigger_source", :trigger_source])
+            |> normalize_trigger_source()
+
+          sweep? = trigger_source == "sweep"
+
+          run_error =
+            if sweep?, do: nil, else: get_string(meta, ["mapper_run_error", :mapper_run_error])
+
+          run_interface_count =
+            case get_integer(meta, ["mapper_run_interface_count", :mapper_run_interface_count]) do
+              count when not sweep? and is_integer(count) and count >= 0 -> count
+              _ -> nil
+            end
+
+          update_ts = parse_optional_timestamp(get_value(update, ["timestamp", :timestamp]))
+
+          Map.update(
+            acc,
+            job_id,
+            %{
+              count: 1,
+              sweep_only?: sweep?,
+              run_error: run_error,
+              run_interface_count: run_interface_count,
+              update_ts: update_ts
+            },
+            fn existing ->
+              %{
+                count: existing.count + 1,
+                sweep_only?: existing.sweep_only? and sweep?,
+                run_error: existing.run_error || run_error,
+                run_interface_count: existing.run_interface_count || run_interface_count,
+                update_ts: newest_optional_timestamp(existing.update_ts, update_ts)
+              }
+            end
+          )
+      end
+    end)
+    |> Map.new(fn {job_id, summary} ->
+      {job_id, %{summary | update_ts: summary.update_ts || now}}
+    end)
+  end
+
+  @doc false
+  def stale_run?(nil, _candidate_ts), do: false
+  def stale_run?(_last_run_at, nil), do: false
+
+  def stale_run?(%DateTime{} = last_run_at, %DateTime{} = candidate_ts) do
+    DateTime.before?(
+      DateTime.truncate(candidate_ts, :second),
+      DateTime.truncate(last_run_at, :second)
+    )
+  end
+
+  defp decode_status_message(message) when is_binary(message) do
+    case Jason.decode(message) do
+      {:ok, decoded} when is_map(decoded) -> {:ok, decoded}
+      _ -> {:error, :invalid_json}
+    end
+  end
+
+  defp decode_status_message(message) when is_map(message), do: {:ok, message}
+  defp decode_status_message(_), do: {:error, :invalid_message}
+
+  defp authorized_run_status_job?(%MapperJob{} = job, report) do
+    job_partition = normalize_optional_string(job.partition) || "default"
+    status_partition = normalize_optional_string(report.partition) || "default"
+    job_agent_id = normalize_optional_string(job.agent_id)
+    status_agent_id = normalize_optional_string(report.agent_id)
+
+    job_partition == status_partition and job_agent_id in [nil, status_agent_id]
+  end
+
+  defp apply_job_run_status(%MapperJob{} = job, report, actor) do
+    do_apply_job_run_status(stale_run?(job.last_run_at, report.completed_at), job, report, actor)
+  end
+
+  defp do_apply_job_run_status(true, _job, _report, _actor), do: :ok
+
+  defp do_apply_job_run_status(false, job, %{trigger_source: "sweep"} = report, actor) do
+    update_job_record_run(job, %{last_run_at: report.completed_at}, actor)
+  end
+
+  defp do_apply_job_run_status(false, job, report, actor) do
+    attrs = %{
+      last_run_at: report.completed_at,
+      last_run_status: report.status,
+      last_run_interface_count: report.interface_count,
+      last_run_error: if(report.status == :error, do: format_run_error(report.error))
+    }
+
+    update_job_record_run(job, attrs, actor)
+  end
+
+  defp record_job_runs(updates, opts) do
+    run_context = build_run_context(opts)
+    summaries = extract_job_run_summaries(updates, run_context.now)
+
+    case map_size(summaries) do
       0 ->
         :ok
 
       _ ->
-        run_context = build_run_context(opts)
-
-        Enum.each(job_counts, fn {job_id, count} ->
-          record_job_run(
-            job_id,
-            run_context.now,
-            run_context.status,
-            interface_count(count, run_context.include_counts),
-            run_context.error,
-            run_context.actor
-          )
+        Enum.each(summaries, fn {job_id, summary} ->
+          record_job_run(job_id, summary, run_context)
         end)
     end
   rescue
@@ -6333,59 +6505,163 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       :ok
   end
 
-  defp record_job_run(job_id, now, status, interface_count, error, actor) do
-    case Ash.get(MapperJob, job_id, actor: actor) do
-      {:ok, job} ->
-        attrs = %{
-          last_run_at: now,
-          last_run_status: status
-        }
+  defp record_job_run(job_id, summary, run_context) do
+    with {:ok, uuid} <- Ecto.UUID.cast(job_id),
+         {:ok, job} <- Ash.get(MapperJob, uuid, actor: run_context.actor),
+         false <- stale_run?(job.last_run_at, summary.update_ts) do
+      attrs = build_job_run_attrs(job, job_id, summary, run_context)
+      update_job_record_run(job, attrs, run_context.actor)
+    else
+      true ->
+        :ok
 
-        attrs =
-          case interface_count do
-            :skip -> attrs
-            value -> Map.put(attrs, :last_run_interface_count, value)
-          end
-
-        attrs =
-          if status == :error do
-            Map.put(attrs, :last_run_error, format_run_error(error))
-          else
-            Map.put(attrs, :last_run_error, nil)
-          end
-
-        job
-        |> Ash.Changeset.for_update(:record_run, attrs)
-        |> Ash.update(actor: actor)
-        |> case do
-          {:ok, _} ->
-            :ok
-
-          {:error, reason} ->
-            Logger.warning("Failed to record mapper run: #{inspect(reason)}")
-        end
+      :error ->
+        Logger.debug("Mapper job id is not a valid UUID for run update: #{inspect(job_id)}")
 
       {:error, reason} ->
         Logger.debug("Mapper job not found for run update: #{inspect(reason)}")
     end
   end
 
+  @doc false
+  def build_job_run_attrs(_job, _job_id, %{sweep_only?: true} = summary, _run_context) do
+    %{last_run_at: summary.update_ts}
+  end
+
+  @doc false
+  def build_job_run_attrs(job, job_id, summary, run_context) do
+    {effective_status, effective_error} =
+      cond do
+        summary.run_error != nil ->
+          {:error, summary.run_error}
+
+        run_context.status == :error ->
+          {:error, format_run_error(run_context.error)}
+
+        true ->
+          {:success, nil}
+      end
+
+    case run_context.source_kind do
+      :interfaces ->
+        count =
+          cond do
+            run_context.override_interface_count != nil ->
+              run_context.override_interface_count
+
+            summary.run_interface_count != nil ->
+              summary.run_interface_count
+
+            true ->
+              Map.get(run_context.accepted_counts, job_id, 0)
+          end
+
+        %{
+          last_run_at: summary.update_ts,
+          last_run_status: effective_status,
+          last_run_interface_count: count,
+          last_run_error: if(effective_status == :error, do: effective_error)
+        }
+
+      kind when kind in [:devices, :topology] ->
+        cond do
+          effective_status == :error ->
+            %{
+              last_run_at: summary.update_ts,
+              last_run_status: :error,
+              last_run_error: effective_error
+            }
+
+          is_nil(job.last_run_status) and job.discovery_type in [:basic, :topology] ->
+            %{
+              last_run_at: summary.update_ts,
+              last_run_status: :success,
+              last_run_error: nil
+            }
+
+          true ->
+            %{last_run_at: summary.update_ts}
+        end
+    end
+  end
+
+  defp update_job_record_run(job, attrs, actor) do
+    job
+    |> Ash.Changeset.for_update(:record_run, attrs)
+    |> Ash.update(actor: actor)
+    |> case do
+      {:ok, _} ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning("Failed to record mapper run: #{inspect(reason)}")
+    end
+  end
+
   defp format_run_error(nil), do: nil
-  defp format_run_error(value) when is_binary(value), do: value
+  defp format_run_error(value) when is_binary(value), do: normalize_optional_string(value)
   defp format_run_error(value), do: inspect(value)
 
-  defp build_run_context(opts) do
+  @doc false
+  def build_run_context(opts) do
     %{
-      now: DateTime.truncate(DateTime.utc_now(), :microsecond),
+      now: DateTime.truncate(DateTime.utc_now(), :second),
       actor: SystemActor.system(:mapper_job_status),
       status: Keyword.get(opts, :status, :success),
+      source_kind: Keyword.get(opts, :source_kind, :interfaces),
       error: Keyword.get(opts, :error),
-      include_counts: Keyword.get(opts, :include_interface_counts, false)
+      accepted_counts: Keyword.get(opts, :accepted_counts, %{}),
+      override_interface_count: Keyword.get(opts, :override_interface_count)
     }
   end
 
-  defp interface_count(count, true), do: count
-  defp interface_count(_count, false), do: :skip
+  defp normalize_trigger_source(nil), do: nil
+
+  defp normalize_trigger_source(value) when is_binary(value) do
+    case normalize_optional_string(value) do
+      nil -> nil
+      trimmed -> String.downcase(trimmed)
+    end
+  end
+
+  defp normalize_trigger_source(value) when is_atom(value) do
+    value |> Atom.to_string() |> normalize_trigger_source()
+  end
+
+  defp normalize_trigger_source(_), do: nil
+
+  defp parse_run_status(:success), do: :success
+  defp parse_run_status(:error), do: :error
+
+  defp parse_run_status(value) when is_binary(value) do
+    case value |> String.trim() |> String.downcase() do
+      "success" -> :success
+      "error" -> :error
+      _ -> nil
+    end
+  end
+
+  defp parse_run_status(_), do: nil
+
+  defp parse_optional_timestamp(%DateTime{} = timestamp) do
+    DateTime.truncate(timestamp, :second)
+  end
+
+  defp parse_optional_timestamp(value) when is_binary(value) do
+    case DateTime.from_iso8601(String.trim(value)) do
+      {:ok, dt, _offset} -> DateTime.truncate(dt, :second)
+      _ -> nil
+    end
+  end
+
+  defp parse_optional_timestamp(_), do: nil
+
+  defp newest_optional_timestamp(nil, ts), do: ts
+  defp newest_optional_timestamp(ts, nil), do: ts
+
+  defp newest_optional_timestamp(ts1, ts2) do
+    if DateTime.before?(ts1, ts2), do: ts2, else: ts1
+  end
 
   defp extract_job_counts(updates) do
     Enum.reduce(updates, %{}, fn update, acc ->
@@ -6427,6 +6703,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       trimmed
     end
   end
+
+  defp normalize_optional_string(_), do: nil
 
   defp get_integer(update, keys) do
     case get_value(update, keys) do

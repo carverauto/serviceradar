@@ -104,9 +104,11 @@ func (e *DiscoveryEngine) queryMikroTikDevices(
 	errorsEncountered := 0
 
 	for _, apiConfig := range selectedAPIs {
+		e.recordControllerAttempt(job, "MikroTik", apiConfig.Name, apiConfig.BaseURL)
 		device, interfaces, links, err := e.fetchMikroTikInventory(ctx, apiConfig)
 		if err != nil {
 			errorsEncountered++
+			e.recordControllerFailure(job, "MikroTik", apiConfig.Name, apiConfig.BaseURL, err)
 			e.logger.Warn().
 				Str("job_id", job.ID).
 				Str("api_name", apiConfig.Name).

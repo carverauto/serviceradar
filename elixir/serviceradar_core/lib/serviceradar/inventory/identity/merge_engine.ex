@@ -941,8 +941,82 @@ defmodule ServiceRadar.Inventory.Identity.MergeEngine do
                -- one rather than poisoning the result.
                first_seen_time = LEAST(survivor.first_seen_time, source.first_seen_time),
                mac = COALESCE(NULLIF(btrim(survivor.mac), ''), NULLIF(btrim(source.mac), '')),
-               hostname = COALESCE(NULLIF(btrim(survivor.hostname), ''), NULLIF(btrim(source.hostname), '')),
-               name = COALESCE(NULLIF(btrim(survivor.name), ''), NULLIF(btrim(source.name), '')),
+               hostname = CASE
+                 WHEN NULLIF(btrim(survivor.hostname), '') IS NOT NULL
+                      AND NOT pg_input_is_valid(
+                        split_part(split_part(btrim(survivor.hostname), '%', 1), '/', 1),
+                        'inet'
+                      )
+                   THEN btrim(survivor.hostname)
+                 WHEN NULLIF(btrim(source.hostname), '') IS NOT NULL
+                      AND NOT pg_input_is_valid(
+                        split_part(split_part(btrim(source.hostname), '%', 1), '/', 1),
+                        'inet'
+                      )
+                   THEN btrim(source.hostname)
+                 ELSE COALESCE(NULLIF(btrim(survivor.hostname), ''), NULLIF(btrim(source.hostname), ''))
+               END,
+               name = CASE
+                 WHEN NULLIF(btrim(survivor.name), '') IS NOT NULL
+                      AND NOT pg_input_is_valid(
+                        split_part(split_part(btrim(survivor.name), '%', 1), '/', 1),
+                        'inet'
+                      )
+                   THEN btrim(survivor.name)
+                 WHEN NULLIF(btrim(source.name), '') IS NOT NULL
+                      AND NOT pg_input_is_valid(
+                        split_part(split_part(btrim(source.name), '%', 1), '/', 1),
+                        'inet'
+                      )
+                   THEN btrim(source.name)
+                 WHEN NULLIF(btrim(survivor.hostname), '') IS NOT NULL
+                      AND NOT pg_input_is_valid(
+                        split_part(split_part(btrim(survivor.hostname), '%', 1), '/', 1),
+                        'inet'
+                      )
+                   THEN btrim(survivor.hostname)
+                 WHEN NULLIF(btrim(source.hostname), '') IS NOT NULL
+                      AND NOT pg_input_is_valid(
+                        split_part(split_part(btrim(source.hostname), '%', 1), '/', 1),
+                        'inet'
+                      )
+                   THEN btrim(source.hostname)
+                 ELSE COALESCE(NULLIF(btrim(survivor.name), ''), NULLIF(btrim(source.name), ''))
+               END,
+               attribute_provenance = CASE
+                 WHEN (
+                   NULLIF(btrim(survivor.name), '') IS NULL
+                   OR pg_input_is_valid(split_part(split_part(btrim(survivor.name), '%', 1), '/', 1), 'inet')
+                 ) AND (
+                   (NULLIF(btrim(source.name), '') IS NOT NULL
+                    AND NOT pg_input_is_valid(split_part(split_part(btrim(source.name), '%', 1), '/', 1), 'inet'))
+                   OR (NULLIF(btrim(source.hostname), '') IS NOT NULL
+                    AND NOT pg_input_is_valid(split_part(split_part(btrim(source.hostname), '%', 1), '/', 1), 'inet'))
+                   OR (NULLIF(btrim(survivor.hostname), '') IS NOT NULL
+                    AND NOT pg_input_is_valid(split_part(split_part(btrim(survivor.hostname), '%', 1), '/', 1), 'inet'))
+                 ) THEN jsonb_set(
+                   COALESCE(survivor.attribute_provenance, '{}'::jsonb),
+                   '{name}',
+                   CASE
+                     WHEN (
+                       (NULLIF(btrim(source.name), '') IS NOT NULL
+                        AND NOT pg_input_is_valid(split_part(split_part(btrim(source.name), '%', 1), '/', 1), 'inet'))
+                       OR (
+                         NOT (NULLIF(btrim(survivor.hostname), '') IS NOT NULL
+                          AND NOT pg_input_is_valid(split_part(split_part(btrim(survivor.hostname), '%', 1), '/', 1), 'inet'))
+                       )
+                     ) THEN CASE
+                       WHEN COALESCE((source.attribute_provenance -> 'name' ->> 'strength')::int, 0) > 1
+                         THEN source.attribute_provenance -> 'name'
+                       ELSE '{"source": "observed", "strength": 2}'::jsonb
+                     END
+                     WHEN COALESCE((survivor.attribute_provenance -> 'name' ->> 'strength')::int, 0) > 1
+                       THEN survivor.attribute_provenance -> 'name'
+                     ELSE '{"source": "observed", "strength": 2}'::jsonb
+                   END
+                 )
+                 ELSE COALESCE(survivor.attribute_provenance, '{}'::jsonb)
+               END,
                modified_time = timezone('UTC', now())
            FROM platform.ocsf_devices AS source
            WHERE source.uid = $1 AND survivor.uid = $2

@@ -690,13 +690,14 @@ func (p *PushLoop) pushStatus(ctx context.Context) {
 
 	// Status summaries go out on the status push; every durable data family
 	// is appended to the edge spool by its producer below.
-	statuses := p.collectAllStatuses(ctx)
+	statuses, mapperReportAcks := p.collectAllStatusesWithMapperAcks(ctx)
 	if len(statuses) > 0 {
 		now := time.Now()
 		decision := p.evaluateStatusPush(statuses, now)
 		if decision.shouldPush {
 			if p.pushRegularStatuses(ctx, statuses, decision.reason) {
 				p.recordStatusPush(decision.signature, now)
+				p.ackMapperRunReports(mapperReportAcks)
 			}
 		} else {
 			p.logger.Debug().Msg("Status unchanged; skipping status push")

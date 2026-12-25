@@ -157,7 +157,43 @@ type DiscoveryJob struct {
 	observedJoinContexts     map[string]*observedJoinContext // Key: targetIP; inputs for the end-of-stage join reconcile
 	identityReconciled       bool
 	interfacesPublished      bool
-	sysInfoSkipped           map[string]struct{} // targets whose repeated sysinfo failure ends polling for this run
+	runReportPublished       bool
+	sysInfoSkipped           map[string]struct{}           // targets whose repeated sysinfo failure ends polling for this run
+	targetSNMPOutcomes       map[string]*targetSNMPOutcome // Key: target IP
+	controllerOutcomeOrder   []string                      // Insertion-ordered controller keys
+	controllerOutcomes       map[string]*controllerOutcome // Key: kind|name|url
+}
+
+type targetSNMPOutcome struct {
+	sysInfoOK     bool
+	interfacesOK  bool
+	sysInfoErr    string
+	interfacesErr string
+}
+
+type controllerOutcome struct {
+	kind    string
+	label   string
+	failed  bool
+	lastErr string
+}
+
+// RunReport summarizes the final outcome and counts of one discovery run.
+type RunReport struct {
+	JobID             string `json:"mapper_job_id"`
+	JobName           string `json:"mapper_job_name,omitempty"`
+	DiscoveryID       string `json:"discovery_id"`
+	TriggerSource     string `json:"trigger_source,omitempty"`
+	Status            string `json:"status"`
+	Error             string `json:"error,omitempty"`
+	InterfaceCount    int    `json:"interface_count"`
+	DeviceCount       int    `json:"device_count"`
+	TopologyLinkCount int    `json:"topology_link_count"`
+	TotalSeeds        int    `json:"total_seeds"`
+	FailedSeeds       int    `json:"failed_seeds"`
+	TotalControllers  int    `json:"total_controllers"`
+	FailedControllers int    `json:"failed_controllers"`
+	CompletedAt       string `json:"completed_at"`
 }
 
 // DiscoveryResults contains the results of a discovery operation.

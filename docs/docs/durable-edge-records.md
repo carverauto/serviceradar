@@ -428,6 +428,8 @@ described in [Data Pipeline](./data-pipeline.md).
 
 - service status summaries (health heartbeats), including the agent
   capability status core reads add-on state from;
+- mapper job run status summaries (`mapper_run_status`, latest-wins per job
+  and trigger kind, acknowledged once `PushStatus` returns `received: true`);
 - plugin-engine counters.
 
 Control traffic (hello, config, the control stream, sweep lease delivery and

@@ -12,6 +12,7 @@ defmodule ServiceRadar.Inventory.SyncIngestorAliasMergeTest do
   alias ServiceRadar.Inventory.DeviceIdentifier
   alias ServiceRadar.Inventory.Identity.AliasGuard
   alias ServiceRadar.Inventory.Identity.InterfaceMacs
+  alias ServiceRadar.Inventory.Identity.MergeEngine
   alias ServiceRadar.Inventory.Identity.Resolver
   alias ServiceRadar.Inventory.IdentityReconciler
   alias ServiceRadar.Inventory.MergeAudit
@@ -719,6 +720,163 @@ defmodule ServiceRadar.Inventory.SyncIngestorAliasMergeTest do
 
       assert InterfaceMacs.register(device.uid, ["not-a-mac", "0011"], nil, actor) == 0
       assert InterfaceMacs.registered_values(device.uid, actor) == MapSet.new()
+    end
+  end
+
+  describe "MergeEngine.preserve_survivor_attributes/2" do
+    test "promotes real hostname over IP-literal survivor name and upgrades provenance", %{
+      actor: actor
+    } do
+      survivor_ip = unique_test_ip(90)
+      source_ip = unique_test_ip(91)
+
+      {:ok, survivor} = create_device_at(actor, nil, survivor_ip)
+      {:ok, source} = create_device_at(actor, "promoted-edge.example.test", source_ip)
+
+      Repo.query!(
+        """
+        UPDATE platform.ocsf_devices
+        SET name = $2, hostname = NULL,
+            attribute_provenance = '{"name":{"source":"netprobe-census","strength":1}}'::jsonb
+        WHERE uid = $1
+        """,
+        [survivor.uid, survivor_ip]
+      )
+
+      Repo.query!(
+        """
+        UPDATE platform.ocsf_devices
+        SET name = 'promoted-edge.example.test',
+            hostname = 'promoted-edge.example.test',
+            attribute_provenance = '{"name":{"source":"mapper","strength":4}}'::jsonb
+        WHERE uid = $1
+        """,
+        [source.uid]
+      )
+
+      assert :ok =
+               MergeEngine.merge_devices(source.uid, survivor.uid,
+                 actor: actor,
+                 reason: "manual_merge"
+               )
+
+      assert {:ok,
+              %Device{name: "promoted-edge.example.test", hostname: "promoted-edge.example.test"} =
+                merged} =
+               Device.get_by_uid(survivor.uid, false, actor: actor)
+
+      assert merged.attribute_provenance["name"] == %{"source" => "mapper", "strength" => 4}
+
+      assert :ok =
+               SyncIngestor.ingest_updates(
+                 [
+                   %{
+                     "device_id" => survivor.uid,
+                     "ip" => survivor_ip,
+                     "source" => "netprobe-census"
+                   }
+                 ],
+                 actor: actor
+               )
+
+      assert {:ok,
+              %Device{name: "promoted-edge.example.test", hostname: "promoted-edge.example.test"}} =
+               Device.get_by_uid(survivor.uid, false, actor: actor)
+    end
+
+    test "upgrades pre-provenance survivor when survivor hostname promotes over IP-literal name",
+         %{actor: actor} do
+      survivor_ip = unique_test_ip(92)
+      source_ip = unique_test_ip(93)
+
+      {:ok, survivor} = create_device_at(actor, "core-gw.example.test", survivor_ip)
+      {:ok, source} = create_device_at(actor, nil, source_ip)
+
+      Repo.query!(
+        """
+        UPDATE platform.ocsf_devices
+        SET name = $2, hostname = 'core-gw.example.test', attribute_provenance = '{}'::jsonb
+        WHERE uid = $1
+        """,
+        [survivor.uid, survivor_ip]
+      )
+
+      Repo.query!(
+        """
+        UPDATE platform.ocsf_devices
+        SET name = NULL, hostname = NULL, attribute_provenance = '{}'::jsonb
+        WHERE uid = $1
+        """,
+        [source.uid]
+      )
+
+      assert :ok =
+               MergeEngine.merge_devices(source.uid, survivor.uid,
+                 actor: actor,
+                 reason: "manual_merge"
+               )
+
+      assert {:ok,
+              %Device{name: "core-gw.example.test", hostname: "core-gw.example.test"} = merged} =
+               Device.get_by_uid(survivor.uid, false, actor: actor)
+
+      assert merged.attribute_provenance["name"] == %{"source" => "observed", "strength" => 2}
+
+      assert :ok =
+               SyncIngestor.ingest_updates(
+                 [
+                   %{
+                     "device_id" => survivor.uid,
+                     "ip" => survivor_ip,
+                     "source" => "sweep"
+                   }
+                 ],
+                 actor: actor
+               )
+
+      assert {:ok, %Device{name: "core-gw.example.test"}} =
+               Device.get_by_uid(survivor.uid, false, actor: actor)
+    end
+
+    test "prefers survivor hostname over source hostname and keeps survivor provenance for name",
+         %{actor: actor} do
+      survivor_ip = unique_test_ip(94)
+      source_ip = unique_test_ip(95)
+
+      {:ok, survivor} = create_device_at(actor, "router-a.example.test", survivor_ip)
+      {:ok, source} = create_device_at(actor, "router-b.example.test", source_ip)
+
+      Repo.query!(
+        """
+        UPDATE platform.ocsf_devices
+        SET name = $2, hostname = 'router-a.example.test',
+            attribute_provenance = '{"name":{"source":"netprobe-census","strength":1}}'::jsonb
+        WHERE uid = $1
+        """,
+        [survivor.uid, survivor_ip]
+      )
+
+      Repo.query!(
+        """
+        UPDATE platform.ocsf_devices
+        SET name = $2, hostname = 'router-b.example.test',
+            attribute_provenance = '{"name":{"source":"mapper","strength":4}}'::jsonb
+        WHERE uid = $1
+        """,
+        [source.uid, source_ip]
+      )
+
+      assert :ok =
+               MergeEngine.merge_devices(source.uid, survivor.uid,
+                 actor: actor,
+                 reason: "manual_merge"
+               )
+
+      assert {:ok,
+              %Device{name: "router-a.example.test", hostname: "router-a.example.test"} = merged} =
+               Device.get_by_uid(survivor.uid, false, actor: actor)
+
+      assert merged.attribute_provenance["name"] == %{"source" => "observed", "strength" => 2}
     end
   end
 

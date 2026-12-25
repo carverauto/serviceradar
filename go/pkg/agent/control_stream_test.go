@@ -1568,3 +1568,80 @@ func TestHandleManagedCertificateCommandsRejectUnsafePayloads(t *testing.T) {
 		})
 	}
 }
+
+func TestHandleMapperRunForwardsTriggerSource(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		payload string
+		want    string
+	}{
+		{
+			name:    "sweep promotion with override seeds",
+			payload: `{"job_id":"uuid-1","job_name":"query","seeds":["192.0.2.99"],"config_hash":"cfg-1","trigger_source":"sweep"}`,
+			want:    "sweep",
+		},
+		{
+			name:    "manual run without override seeds",
+			payload: `{"job_id":"uuid-2","job_name":"manual","config_hash":"cfg-1","trigger_source":"manual"}`,
+			want:    "manual",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			stream := &fakeControlStreamClient{}
+			sender := newControlStreamSender(stream)
+			loop := &PushLoop{
+				logger: logger.NewTestLogger(),
+				server: &Server{config: &ServerConfig{AgentID: "agent-example"}},
+			}
+			t.Cleanup(func() {
+				if loop.server.mapperService != nil {
+					_ = loop.server.mapperService.Stop(context.Background())
+				}
+			})
+
+			loop.applyMapperConfig([]byte(`{"mapper":{"workers":1,"config_hash":"cfg-1","scheduled_jobs":[
+				{"name":"query","enabled":false,"interval":"1h","type":"basic","discovery_mode":"api","seeds":[],"options":{"mapper_job_id":"uuid-1"}},
+				{"name":"manual","enabled":false,"interval":"1h","type":"basic","discovery_mode":"api","seeds":["192.0.2.10"],"options":{"mapper_job_id":"uuid-2"}}
+			]}}`))
+
+			loop.handleCommand(t.Context(), &proto.CommandRequest{
+				CommandId:   "cmd-trigger-" + tc.want,
+				CommandType: commandTypeMapperRun,
+				PayloadJson: []byte(tc.payload),
+			}, sender)
+
+			result := waitForCommandResult(t, stream, "cmd-trigger-"+tc.want)
+			if !result.GetSuccess() {
+				t.Fatalf("mapper command failed: %s", result.GetMessage())
+			}
+
+			var resultMap map[string]any
+			if err := json.Unmarshal(result.GetPayloadJson(), &resultMap); err != nil {
+				t.Fatalf("decode command result payload: %v", err)
+			}
+			discoveryID, _ := resultMap["discovery_id"].(string)
+			if discoveryID == "" {
+				t.Fatalf("missing discovery_id in result: %v", resultMap)
+			}
+
+			deadline := time.Now().Add(5 * time.Second)
+			for time.Now().Before(deadline) {
+				reports := loop.server.mapperService.PeekRunReports()
+				for _, report := range reports {
+					if report.DiscoveryID == discoveryID {
+						if report.TriggerSource != tc.want {
+							t.Fatalf("report.TriggerSource = %q, want %q", report.TriggerSource, tc.want)
+						}
+						return
+					}
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			t.Fatalf("timed out waiting for run report for discovery_id=%s", discoveryID)
+		})
+	}
+}

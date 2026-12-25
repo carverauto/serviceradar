@@ -18,11 +18,14 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"runtime"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	"github.com/carverauto/serviceradar/go/pkg/mapper"
 	"github.com/carverauto/serviceradar/go/pkg/sysmon"
 	"github.com/carverauto/serviceradar/proto"
 	edgev1 "github.com/carverauto/serviceradar/proto/edge/v1"
@@ -31,7 +34,10 @@ import (
 const (
 	// maxPluginResultsPerDrain bounds the plugin results one push takes from the
 	// plugin manager; the rest wait in its bounded queue for the next push.
-	maxPluginResultsPerDrain = 10
+	maxPluginResultsPerDrain       = 10
+	mapperRunStatusType            = "mapper_run_status"
+	mapperRunStatusMaxErrorBytes   = 256
+	mapperRunStatusMaxMessageBytes = 1024
 )
 
 func (p *PushLoop) buildStatusRequest(statuses []*proto.GatewayServiceStatus) *proto.GatewayStatusRequest {
@@ -399,6 +405,11 @@ func (p *PushLoop) forwardStatusAddonTelemetry(svc Service, status *proto.Status
 // bumblebee, k8s public endpoints, and the sweep summary metric sample) are
 // carried on the edge-record path instead and add no status.
 func (p *PushLoop) collectAllStatuses(ctx context.Context) []*proto.GatewayServiceStatus {
+	statuses, _ := p.collectAllStatusesWithMapperAcks(ctx)
+	return statuses
+}
+
+func (p *PushLoop) collectAllStatusesWithMapperAcks(ctx context.Context) ([]*proto.GatewayServiceStatus, []RunReportAck) {
 	var statuses []*proto.GatewayServiceStatus
 
 	p.server.mu.RLock()
@@ -406,6 +417,7 @@ func (p *PushLoop) collectAllStatuses(ctx context.Context) []*proto.GatewayServi
 	cfg := p.server.config
 	sidecarStatus := p.server.sidecarStatus
 	addonManager := p.server.addonManager
+	mapperSvc := p.server.mapperService
 	p.server.mu.RUnlock()
 
 	if status := p.buildAgentCapabilityGatewayStatus(cfg, sidecarStatus, addonManager); status != nil {
@@ -434,7 +446,144 @@ func (p *PushLoop) collectAllStatuses(ctx context.Context) []*proto.GatewayServi
 		p.logger.Warn().Err(err).Msg("Failed to get SNMP status")
 	}
 
-	return statuses
+	mapperStatuses, acks := p.collectMapperRunReportStatuses(mapperSvc, cfg)
+	if len(mapperStatuses) > 0 {
+		statuses = append(statuses, mapperStatuses...)
+	}
+
+	return statuses, acks
+}
+
+func (p *PushLoop) collectMapperRunReportStatuses(
+	mapperSvc *MapperService,
+	cfg *ServerConfig,
+) ([]*proto.GatewayServiceStatus, []RunReportAck) {
+	if mapperSvc == nil {
+		return nil, nil
+	}
+
+	reports := mapperSvc.PeekRunReports()
+	if len(reports) == 0 {
+		return nil, nil
+	}
+
+	var agentID, partition, kvStoreID string
+	if cfg != nil {
+		agentID = cfg.AgentID
+		partition = cfg.Partition
+		kvStoreID = cfg.KVAddress
+	}
+	gatewayID := gatewayIDFromClient(p.gateway)
+
+	statuses := make([]*proto.GatewayServiceStatus, 0, len(reports))
+	acks := make([]RunReportAck, 0, len(reports))
+	for _, report := range reports {
+		if report == nil {
+			continue
+		}
+		jobID := strings.TrimSpace(report.JobID)
+		if jobID == "" {
+			continue
+		}
+
+		msgBytes, err := marshalCompactMapperRunReport(report)
+		if err != nil {
+			p.logger.Warn().Err(err).Str("mapper_job_id", jobID).Msg("Failed to marshal mapper run report")
+			continue
+		}
+
+		statuses = append(statuses, &proto.GatewayServiceStatus{
+			ServiceName: "mapper_job:" + jobID,
+			Available:   report.Status == "success",
+			Message:     msgBytes,
+			ServiceType: mapperRunStatusType,
+			AgentId:     agentID,
+			GatewayId:   gatewayID,
+			Partition:   partition,
+			Source:      "status",
+			KvStoreId:   kvStoreID,
+		})
+		acks = append(acks, RunReportAck{
+			JobID:       jobID,
+			DiscoveryID: report.DiscoveryID,
+		})
+	}
+
+	return statuses, acks
+}
+
+func (p *PushLoop) ackMapperRunReports(acks []RunReportAck) {
+	if len(acks) == 0 || p == nil || p.server == nil {
+		return
+	}
+
+	p.server.mu.RLock()
+	mapperSvc := p.server.mapperService
+	p.server.mu.RUnlock()
+
+	if mapperSvc != nil {
+		mapperSvc.AckRunReports(acks)
+	}
+}
+
+func marshalCompactMapperRunReport(report *mapper.RunReport) ([]byte, error) {
+	if report == nil {
+		return nil, nil
+	}
+
+	trimmed := *report
+	trimmed.JobID = strings.TrimSpace(trimmed.JobID)
+	trimmed.Error = truncateUTF8StringBytes(trimmed.Error, mapperRunStatusMaxErrorBytes)
+
+	data, err := json.Marshal(trimmed)
+	if err != nil || len(data) <= mapperRunStatusMaxMessageBytes {
+		return data, err
+	}
+
+	if len(trimmed.JobName) > 64 {
+		trimmed.JobName = truncateUTF8StringBytes(trimmed.JobName, 64)
+		data, err = json.Marshal(trimmed)
+		if err != nil || len(data) <= mapperRunStatusMaxMessageBytes {
+			return data, err
+		}
+	}
+
+	if len(trimmed.Error) > 0 {
+		overflow := len(data) - mapperRunStatusMaxMessageBytes
+		budget := len(trimmed.Error) - overflow
+		if budget < 0 {
+			budget = 0
+		}
+		trimmed.Error = truncateUTF8StringBytes(trimmed.Error, budget)
+		return json.Marshal(trimmed)
+	}
+
+	return data, nil
+}
+
+func truncateUTF8StringBytes(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	s = strings.ToValidUTF8(s, "")
+	if len(s) <= maxBytes {
+		return s
+	}
+
+	const ellipsis = "..."
+	if maxBytes <= len(ellipsis) {
+		cut := maxBytes
+		for cut > 0 && !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+		return s[:cut]
+	}
+
+	limit := maxBytes - len(ellipsis)
+	for limit > 0 && !utf8.RuneStart(s[limit]) {
+		limit--
+	}
+	return s[:limit] + ellipsis
 }
 
 // collectServiceStatus polls one service and returns its status summary for the

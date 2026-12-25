@@ -6,17 +6,25 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	agentnetprobe "github.com/carverauto/serviceradar/go/pkg/agent/netprobe"
 	"github.com/carverauto/serviceradar/go/pkg/agent/sidecar"
+	"github.com/carverauto/serviceradar/go/pkg/agentgateway"
 	"github.com/carverauto/serviceradar/go/pkg/bumblebee"
 	"github.com/carverauto/serviceradar/go/pkg/logger"
+	"github.com/carverauto/serviceradar/go/pkg/mapper"
 	"github.com/carverauto/serviceradar/proto"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 const (
@@ -591,5 +599,196 @@ func TestApplyConfigResponse_SkipsRedundantReapplyOnUnchangedVersion(t *testing.
 	}
 	if got := pl.getConfigVersion(); got != "cfg-v1" {
 		t.Fatalf("getConfigVersion() = %q, want unchanged %q", got, "cfg-v1")
+	}
+}
+
+func TestCollectAllStatusesMapperRunReportTruncationAndEmptyJobIDSkip(t *testing.T) {
+	t.Parallel()
+
+	mapperSvc, err := NewMapperService(&mapper.Config{Workers: 1, MaxActiveJobs: 1}, logger.NewTestLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := mapperSvc.publisher.PublishRunReport(t.Context(), &mapper.RunReport{
+		JobID:       "",
+		DiscoveryID: "disc-ignored",
+		Status:      "error",
+		Error:       "should be skipped",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	longUTF8Err := strings.Repeat("é", 200) // 400 bytes
+	if err := mapperSvc.publisher.PublishRunReport(t.Context(), &mapper.RunReport{
+		JobID:          "job-uuid-42",
+		JobName:        "core-switches",
+		DiscoveryID:    "disc-42",
+		TriggerSource:  "manual",
+		Status:         "error",
+		Error:          longUTF8Err,
+		InterfaceCount: 0,
+		TotalSeeds:     2,
+		FailedSeeds:    2,
+		CompletedAt:    "2026-12-25T17:00:00Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	pl := newTestPushLoop(t, &Server{
+		config:        &ServerConfig{AgentID: "agent-1", Partition: "default"},
+		mapperService: mapperSvc,
+	}, nil, 30*time.Second, logger.NewTestLogger())
+
+	statuses := pl.collectAllStatuses(t.Context())
+	var found *proto.GatewayServiceStatus
+	for _, st := range statuses {
+		if st.GetServiceType() == mapperRunStatusType {
+			if found != nil {
+				t.Fatalf("expected exactly one mapper_run_status entry, got multiple")
+			}
+			found = st
+		}
+	}
+	if found == nil {
+		t.Fatal("expected mapper_run_status entry in collectAllStatuses")
+	}
+	if found.GetServiceName() != "mapper_job:job-uuid-42" || found.GetAvailable() || found.GetSource() != "status" {
+		t.Fatalf("unexpected status metadata: %+v", found)
+	}
+	if len(found.GetMessage()) >= 4096 {
+		t.Fatalf("summary message exceeded 4096 bytes: %d", len(found.GetMessage()))
+	}
+
+	var decoded mapper.RunReport
+	if err := json.Unmarshal(found.GetMessage(), &decoded); err != nil {
+		t.Fatalf("expected valid JSON payload after UTF-8 truncation, got err=%v raw=%s", err, found.GetMessage())
+	}
+	if len(decoded.Error) > 256 || !utf8.ValidString(decoded.Error) {
+		t.Fatalf("decoded error invalid or >256 bytes: len=%d valid=%v", len(decoded.Error), utf8.ValidString(decoded.Error))
+	}
+}
+
+type mapperRunReportTestGateway struct {
+	proto.UnimplementedAgentGatewayServiceServer
+
+	mu         sync.Mutex
+	failNext   bool
+	unacked    bool
+	onPush     func(*proto.GatewayStatusRequest)
+	pushedReqs []*proto.GatewayStatusRequest
+}
+
+func (g *mapperRunReportTestGateway) PushStatus(
+	_ context.Context,
+	req *proto.GatewayStatusRequest,
+) (*proto.GatewayStatusResponse, error) {
+	g.mu.Lock()
+	fail := g.failNext
+	unacked := g.unacked
+	onPush := g.onPush
+	g.pushedReqs = append(g.pushedReqs, req)
+	g.mu.Unlock()
+
+	if onPush != nil {
+		onPush(req)
+	}
+	if fail {
+		return nil, status.Error(codes.Unavailable, "gateway unavailable")
+	}
+	if unacked {
+		return &proto.GatewayStatusResponse{Received: false}, nil
+	}
+	return &proto.GatewayStatusResponse{Received: true}, nil
+}
+
+func TestPushStatusAcksMapperRunReportsOnlyAfterConfirmedDelivery(t *testing.T) {
+	t.Setenv("SR_ALLOW_INSECURE", "true")
+
+	gw := &mapperRunReportTestGateway{failNext: true}
+	lis, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	grpcServer := grpc.NewServer()
+	proto.RegisterAgentGatewayServiceServer(grpcServer, gw)
+	go func() { _ = grpcServer.Serve(lis) }()
+	t.Cleanup(func() {
+		grpcServer.Stop()
+		_ = lis.Close()
+	})
+
+	client := agentgateway.NewGatewayClient(lis.Addr().String(), nil, logger.NewTestLogger())
+	if err := client.Connect(t.Context()); err != nil {
+		t.Fatalf("connect gateway client: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Disconnect() })
+
+	mapperSvc, err := NewMapperService(&mapper.Config{Workers: 1, MaxActiveJobs: 1}, logger.NewTestLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mapperSvc.publisher.PublishRunReport(t.Context(), &mapper.RunReport{
+		JobID:       "job-ack-1",
+		DiscoveryID: "disc-ack-1",
+		Status:      "error",
+		Error:       "all seeds failed",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	pl := newTestPushLoop(t, &Server{
+		config:        &ServerConfig{AgentID: "agent-1", Partition: "default", HostIP: "192.0.2.10"},
+		mapperService: mapperSvc,
+	}, client, 30*time.Second, logger.NewTestLogger())
+	pl.setEnrolled(true)
+
+	// Cycle 1: PushStatus fails -> report must stay unacked.
+	pl.pushStatus(t.Context())
+	if pending := mapperSvc.PeekRunReports(); len(pending) != 1 || pending[0].DiscoveryID != "disc-ack-1" {
+		t.Fatalf("report lost after failed PushStatus: %+v", pending)
+	}
+
+	// Cycle 2: PushStatus returns Received: false -> report must stay unacked.
+	if err := client.Connect(t.Context()); err != nil {
+		t.Fatalf("reconnect: %v", err)
+	}
+	gw.mu.Lock()
+	gw.failNext = false
+	gw.unacked = true
+	gw.mu.Unlock()
+
+	pl.pushStatus(t.Context())
+	if pending := mapperSvc.PeekRunReports(); len(pending) != 1 || pending[0].DiscoveryID != "disc-ack-1" {
+		t.Fatalf("report lost after unacked PushStatus: %+v", pending)
+	}
+
+	// Cycle 3: While PushStatus is in flight for disc-ack-1, a newer run disc-ack-2 is published.
+	// Acking disc-ack-1 must preserve disc-ack-2.
+	gw.mu.Lock()
+	gw.unacked = false
+	gw.onPush = func(_ *proto.GatewayStatusRequest) {
+		_ = mapperSvc.publisher.PublishRunReport(context.Background(), &mapper.RunReport{
+			JobID:       "job-ack-1",
+			DiscoveryID: "disc-ack-2",
+			Status:      "success",
+		})
+	}
+	gw.mu.Unlock()
+
+	pl.pushStatus(t.Context())
+	pending := mapperSvc.PeekRunReports()
+	if len(pending) != 1 || pending[0].DiscoveryID != "disc-ack-2" {
+		t.Fatalf("expected newer disc-ack-2 to survive ack of disc-ack-1, got %+v", pending)
+	}
+
+	// Cycle 4: PushStatus delivers disc-ack-2 and acks it.
+	gw.mu.Lock()
+	gw.onPush = nil
+	gw.mu.Unlock()
+
+	pl.pushStatus(t.Context())
+	if pending := mapperSvc.PeekRunReports(); len(pending) != 0 {
+		t.Fatalf("expected all reports acked after cycle 4, got %+v", pending)
 	}
 }

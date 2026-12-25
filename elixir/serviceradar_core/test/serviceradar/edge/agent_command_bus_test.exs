@@ -859,6 +859,88 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
            ]
   end
 
+  test "run_mapper_job honors opts[:agent_id] over nil job.agent_id and fails closed when unavailable",
+       %{actor: actor} do
+    suffix = Ash.UUID.generate()
+    partition = "example-#{suffix}"
+    # Alphabetically earlier agent to verify pick_online_agent is never used as fallback.
+    other_agent = "agent-00-other-#{suffix}"
+    target_agent = "agent-99-target-#{suffix}"
+
+    start_control_session(
+      other_agent,
+      self(),
+      %{partition_id: partition, capabilities: ["mapper"]},
+      marker: :other
+    )
+
+    {target_pid, _} =
+      start_control_session(
+        target_agent,
+        self(),
+        %{partition_id: partition, capabilities: ["mapper"]},
+        marker: :target
+      )
+
+    job = %{
+      id: Ash.UUID.generate(),
+      name: "Partition-wide discovery #{suffix}",
+      partition: partition,
+      agent_id: nil
+    }
+
+    assert {:ok, _command_id} =
+             AgentCommandBus.run_mapper_job(job,
+               agent_id: target_agent,
+               seeds: ["192.0.2.50"],
+               trigger_source: "sweep"
+             )
+
+    assert_receive {:send_command, :target, command, _context}, 1_000
+    refute_received {:send_command, :other, _, _}
+    payload = Jason.decode!(command.payload_json)
+    assert payload["trigger_source"] == "sweep"
+    assert payload["seeds"] == ["192.0.2.50"]
+
+    # If target_agent lacks mapper capability, fail closed rather than falling back to other_agent.
+    stop_control_session(partition, target_agent, target_pid)
+
+    start_control_session(
+      target_agent,
+      self(),
+      %{partition_id: partition, capabilities: ["sweep"]},
+      marker: :no_mapper
+    )
+
+    assert {:error, {:agent_capability_missing, ^target_agent, "mapper"}} =
+             AgentCommandBus.run_mapper_job(job,
+               agent_id: target_agent,
+               seeds: ["192.0.2.51"],
+               trigger_source: "sweep"
+             )
+
+    refute_received {:send_command, :other, _, _}
+
+    # If target_agent is offline, fail closed with {:agent_offline, target_agent}.
+    offline_agent = "agent-offline-#{suffix}"
+
+    assert {:error, {:agent_offline, ^offline_agent}} =
+             AgentCommandBus.run_mapper_job(job,
+               agent_id: offline_agent,
+               seeds: ["192.0.2.52"],
+               trigger_source: "sweep"
+             )
+
+    refute_received {:send_command, :other, _, _}
+
+    failed_commands =
+      AgentCommand
+      |> Ash.Query.filter(agent_id == ^other_agent)
+      |> Ash.read!(actor: actor)
+
+    assert failed_commands == []
+  end
+
   describe "online command agents" do
     test "lists only active control-stream sessions", %{agent_id: agent_id} do
       {_pid, _metadata} =

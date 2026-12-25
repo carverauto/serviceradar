@@ -128,10 +128,11 @@ var (
 )
 
 type mapperRunPayload struct {
-	JobID      string   `json:"job_id"`
-	JobName    string   `json:"job_name"`
-	Seeds      []string `json:"seeds,omitempty"`
-	ConfigHash string   `json:"config_hash,omitempty"`
+	JobID         string   `json:"job_id"`
+	JobName       string   `json:"job_name"`
+	Seeds         []string `json:"seeds,omitempty"`
+	ConfigHash    string   `json:"config_hash,omitempty"`
+	TriggerSource string   `json:"trigger_source,omitempty"`
 }
 
 type sweepRunPayload struct {
@@ -1421,14 +1422,13 @@ func (p *PushLoop) handleMapperRun(ctx context.Context, cmd *proto.CommandReques
 		p.restoreCommittedMapper(payload.ConfigHash)
 	}
 
-	var discoveryID string
-
-	var err error
-	if len(payload.Seeds) > 0 {
-		discoveryID, err = mapperSvc.RunScheduledJobWithSeeds(ctx, payload.JobName, payload.Seeds, payload.ConfigHash)
-	} else {
-		discoveryID, err = mapperSvc.RunScheduledJob(ctx, payload.JobName)
-	}
+	discoveryID, err := mapperSvc.RunScheduledJobWithTrigger(
+		ctx,
+		payload.JobName,
+		payload.Seeds,
+		payload.ConfigHash,
+		payload.TriggerSource,
+	)
 	if err != nil {
 		_ = sender.Send(commandResult(cmd, false, err.Error(), nil))
 		return

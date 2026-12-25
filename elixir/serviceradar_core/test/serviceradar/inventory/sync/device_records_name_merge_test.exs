@@ -49,6 +49,51 @@ defmodule ServiceRadar.Inventory.Sync.DeviceRecordsNameMergeTest do
     end
   end
 
+  test "merge_records_by_uid updates provenance tag and clears hostname on fallback_to_primary" do
+    [fallback] =
+      DeviceRecords.build_device_upsert_records(
+        [
+          {Normalize.normalize_update(%{"ip" => "192.0.2.23", "source" => "netprobe-census"}),
+           "sr:fb"}
+        ],
+        @timestamp
+      )
+
+    # Simulate an existing fallback record whose primary moves to link-local (or carries stale hostname).
+    [link_local] =
+      DeviceRecords.build_device_upsert_records(
+        [
+          {Normalize.normalize_update(%{"ip" => "fe80::1", "source" => "netprobe-census"}),
+           "sr:fb"}
+        ],
+        @timestamp
+      )
+
+    unaddressed_fallback = %{fallback | ip: nil, hostname: "stale-host"}
+
+    [merged_link_local] = DeviceRecords.merge_records_by_uid([unaddressed_fallback, link_local])
+    assert merged_link_local.name == nil
+    assert merged_link_local.hostname == nil
+    refute Map.has_key?(merged_link_local.attribute_provenance, "name")
+
+    [routable] =
+      DeviceRecords.build_device_upsert_records(
+        [{Normalize.normalize_update(%{"ip" => "198.51.100.23", "source" => "sweep"}), "sr:fb"}],
+        @timestamp
+      )
+
+    [merged_routable] =
+      DeviceRecords.merge_records_by_uid([%{fallback | hostname: "stale-host"}, routable])
+
+    assert merged_routable.name == "192.0.2.23"
+    assert merged_routable.hostname == nil
+
+    assert merged_routable.attribute_provenance["name"] == %{
+             "source" => "netprobe-census",
+             "strength" => 1
+           }
+  end
+
   # :one_build is a census snapshot: every binding for one device in one
   # build_device_upsert_records call. :merge_by_uid builds each update alone
   # and folds the records afterwards, as a later uid remap does.

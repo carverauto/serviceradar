@@ -26,6 +26,143 @@ defmodule ServiceRadar.Inventory.DeviceHostnameRdnsTest do
              settings,
              now
            )
+
+    assert DeviceHostnameRdns.candidate?(
+             %{
+               ip: "192.0.2.8",
+               hostname: "leaf-01.example.com",
+               name: "192.0.2.8",
+               metadata: %{}
+             },
+             settings,
+             now
+           )
+
+    assert DeviceHostnameRdns.candidate?(
+             %{ip: "fe80::1%eth0", hostname: "fe80::1%eth0", metadata: %{}},
+             settings,
+             now
+           )
+
+    assert DeviceHostnameRdns.candidate?(
+             %{ip: "2001:db8::1%eth0/64", hostname: "2001:db8::1", metadata: %{}},
+             settings,
+             now
+           )
+
+    assert DeviceHostnameRdns.candidate?(
+             %{
+               ip: "192.0.2.1/24",
+               hostname: "leaf-01.example.com",
+               name: "2001:db8::1%eth0/64",
+               metadata: %{}
+             },
+             settings,
+             now
+           )
+
+    refute DeviceHostnameRdns.candidate?(
+             %{
+               ip: "192.0.2.8",
+               hostname: "leaf-01.example.com",
+               name: "Leaf Switch 01",
+               metadata: %{}
+             },
+             settings,
+             now
+           )
+
+    refute DeviceHostnameRdns.candidate?(
+             %{
+               ip: "192.0.2.8",
+               hostname: "leaf-01.example.com",
+               name: "192.0.2.8",
+               attribute_provenance: %{"name" => %{"source" => "mapper", "strength" => 4}},
+               metadata: %{}
+             },
+             settings,
+             now
+           )
+  end
+
+  test "run normalizes CIDR and IPv6 zone-IDs before passing IP to lookup" do
+    devices = [
+      %{uid: "sr:cidr-v4", ip: "192.0.2.1/24", hostname: nil, metadata: %{}},
+      %{uid: "sr:cidr-v6", ip: "2001:db8::1/64", hostname: nil, metadata: %{}},
+      %{uid: "sr:zone-v6", ip: "fe80::1%eth0", hostname: nil, metadata: %{}},
+      %{uid: "sr:zone-cidr-v6", ip: "2001:db8::2%eth0/64", hostname: nil, metadata: %{}}
+    ]
+
+    lookup = fn ip, _opts ->
+      send(self(), {:lookup_ip, ip})
+      {"host.example.com", "ok", nil}
+    end
+
+    assert {:ok, %{looked_up: 4, updated: 4, skipped: 0, errors: 0}} =
+             DeviceHostnameRdns.run(
+               %{batch_size: 10, timeout_ms: 250, overwrite_existing: false},
+               devices: devices,
+               lookup: lookup,
+               persist: fn _device, _hostname, _status, _error, _now, _actor -> :updated end,
+               cache?: false
+             )
+
+    assert_received {:lookup_ip, "192.0.2.1"}
+    assert_received {:lookup_ip, "2001:db8::1"}
+    assert_received {:lookup_ip, "fe80::1"}
+    assert_received {:lookup_ip, "2001:db8::2"}
+    refute_received {:lookup_ip, _}
+  end
+
+  test "run preserves SRQL :name without masking a missing :hostname" do
+    settings = %{
+      srql_query: DeviceHostnameRdns.default_srql_query(),
+      batch_size: 10,
+      timeout_ms: 250,
+      overwrite_existing: false,
+      retry_after_minutes: 1_440
+    }
+
+    query_page = fn _query, _opts ->
+      {:ok,
+       %{
+         rows: [
+           %{
+             "uid" => "sr:split-name",
+             "ip" => "192.0.2.40",
+             "hostname" => "edge-40.example.com",
+             "name" => "192.0.2.40"
+           },
+           %{
+             "uid" => "sr:missing-host",
+             "ip" => "192.0.2.41",
+             "hostname" => nil,
+             "name" => "Core Router"
+           }
+         ]
+       }}
+    end
+
+    load_devices = fn candidates, _actor ->
+      assert Enum.map(candidates, &{&1.uid, &1.name, &1.hostname}) == [
+               {"sr:split-name", "192.0.2.40", "edge-40.example.com"},
+               {"sr:missing-host", "Core Router", nil}
+             ]
+
+      {:ok, candidates}
+    end
+
+    assert {:ok, %{cohort_rows: 2, candidates: 2, looked_up: 2, updated: 2}} =
+             DeviceHostnameRdns.run(settings,
+               eligible_uids: fn _settings, _now, _ignore ->
+                 {:ok, ["sr:split-name", "sr:missing-host"]}
+               end,
+               query_page: query_page,
+               load_devices: load_devices,
+               lookup: fn ip, _opts -> {"resolved-#{ip}.example.com", "ok", nil} end,
+               persist: fn _device, _hostname, _status, _error, _now, _actor -> :updated end,
+               cache?: false
+             )
   end
 
   test "candidate? honors overwrite_existing and retry window" do

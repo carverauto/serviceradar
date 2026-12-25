@@ -5,7 +5,10 @@ defmodule ServiceRadar.NetworkDiscovery.MapperJobRunNowTest do
   alias Ash.Error.Invalid
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Infrastructure.Agent
+  alias ServiceRadar.Ingestion.StatusIngestor
+  alias ServiceRadar.Inventory.Device
   alias ServiceRadar.NetworkDiscovery.MapperJob
+  alias ServiceRadar.NetworkDiscovery.MapperResultsIngestor
   alias ServiceRadar.NetworkDiscovery.MapperScheduleWorker
   alias ServiceRadar.NetworkDiscovery.MapperSeed
   alias ServiceRadar.TestSupport
@@ -210,6 +213,410 @@ defmodule ServiceRadar.NetworkDiscovery.MapperJobRunNowTest do
     assert Enum.any?(errors, &(&1.message =~ "size limit"))
     assert_next_run(due_timer(job, 0), 900)
     assert Ash.get!(MapperJob, job.id, actor: actor).last_run_error =~ "size limit"
+  end
+
+  describe "mapper run diagnostics ingestion" do
+    test "StatusIngestor records total failure run status with 0 interfaces and enforces ownership" do
+      actor = SystemActor.system(:mapper_job_run_now_test)
+      unique = System.unique_integer([:positive])
+      t1 = DateTime.truncate(DateTime.utc_now(), :second)
+      t2 = DateTime.shift(t1, second: 10)
+      t0 = DateTime.shift(t1, second: -10)
+      t3 = DateTime.shift(t2, second: 10)
+
+      Agent
+      |> Ash.Changeset.for_create(
+        :register,
+        %{uid: "agent-a-#{unique}", metadata: %{"partition_id" => "site-a-#{unique}"}},
+        actor: actor
+      )
+      |> Ash.create!()
+
+      job =
+        MapperJob
+        |> Ash.create!(
+          %{
+            name: "Run status job #{unique}",
+            partition: "site-a-#{unique}",
+            agent_id: "agent-a-#{unique}",
+            discovery_mode: :snmp,
+            discovery_type: :full
+          },
+          action: :create,
+          actor: actor
+        )
+        |> Ash.update!(
+          %{
+            last_run_at: t1,
+            last_run_status: :success,
+            last_run_interface_count: 307,
+            last_run_error: nil
+          },
+          action: :record_run,
+          actor: actor
+        )
+
+      # Cross-agent, cross-partition, and stale reports must be ignored.
+      for {agent_id, partition, ts, err} <- [
+            {"agent-b-#{unique}", "site-a-#{unique}", t2, "spoofed"},
+            {"agent-a-#{unique}", "site-b-#{unique}", t2, "wrong partition"},
+            {"agent-a-#{unique}", "site-a-#{unique}", t0, "stale error"}
+          ] do
+        :ok =
+          StatusIngestor.ingest(%{
+            service_type: "mapper_run_status",
+            agent_id: agent_id,
+            partition: partition,
+            message:
+              Jason.encode!(%{
+                "mapper_job_id" => job.id,
+                "status" => "error",
+                "error" => err,
+                "interface_count" => 0,
+                "completed_at" => DateTime.to_iso8601(ts)
+              })
+          })
+      end
+
+      assert Ash.get!(MapperJob, job.id, actor: actor).last_run_status == :success
+
+      # Valid total failure updates status to :error, clears stale count to 0, records error.
+      :ok =
+        StatusIngestor.ingest(%{
+          service_type: "mapper_run_status",
+          agent_id: "agent-a-#{unique}",
+          partition: "site-a-#{unique}",
+          message:
+            Jason.encode!(%{
+              "mapper_job_id" => job.id,
+              "discovery_id" => "disc-#{unique}",
+              "status" => "error",
+              "error" => "2/2 seeds failed (192.0.2.10: timeout)",
+              "interface_count" => 0,
+              "completed_at" => DateTime.to_iso8601(t2)
+            })
+        })
+
+      assert %{
+               last_run_status: :error,
+               last_run_interface_count: 0,
+               last_run_error: "2/2 seeds failed (192.0.2.10: timeout)",
+               last_run_at: ^t2
+             } = Ash.get!(MapperJob, job.id, actor: actor)
+
+      # Sweep-triggered run status advances last_run_at only without clearing :error or count.
+      :ok =
+        StatusIngestor.ingest(%{
+          service_type: "mapper_run_status",
+          agent_id: "agent-a-#{unique}",
+          partition: "site-a-#{unique}",
+          message:
+            Jason.encode!(%{
+              "mapper_job_id" => job.id,
+              "trigger_source" => "sweep",
+              "status" => "success",
+              "interface_count" => 12,
+              "completed_at" => DateTime.to_iso8601(t3)
+            })
+        })
+
+      assert %{
+               last_run_at: ^t3,
+               last_run_status: :error,
+               last_run_interface_count: 0,
+               last_run_error: "2/2 seeds failed (192.0.2.10: timeout)"
+             } = Ash.get!(MapperJob, job.id, actor: actor)
+    end
+
+    test "StatusIngestor records run status for a partition-wide job without an agent_id" do
+      actor = SystemActor.system(:mapper_job_run_now_test)
+      unique = System.unique_integer([:positive])
+      completed_at = DateTime.truncate(DateTime.utc_now(), :second)
+
+      job =
+        Ash.create!(
+          MapperJob,
+          %{
+            name: "Partition-wide run status job #{unique}",
+            partition: "site-c-#{unique}",
+            discovery_mode: :snmp,
+            discovery_type: :full
+          },
+          action: :create,
+          actor: actor
+        )
+
+      assert is_nil(job.agent_id)
+
+      :ok =
+        StatusIngestor.ingest(%{
+          service_type: "mapper_run_status",
+          agent_id: "agent-c-#{unique}",
+          partition: "site-c-#{unique}",
+          message:
+            Jason.encode!(%{
+              "mapper_job_id" => job.id,
+              "status" => "error",
+              "error" => "1/1 seeds failed (192.0.2.20: timeout)",
+              "interface_count" => 0,
+              "completed_at" => DateTime.to_iso8601(completed_at)
+            })
+        })
+
+      assert %{
+               last_run_status: :error,
+               last_run_interface_count: 0,
+               last_run_error: "1/1 seeds failed (192.0.2.20: timeout)",
+               last_run_at: ^completed_at
+             } = Ash.get!(MapperJob, job.id, actor: actor)
+    end
+
+    test "ingest_interfaces honors sweep trigger, partial errors, empty resolved records, and stale timestamps" do
+      actor = SystemActor.system(:mapper_job_run_now_test)
+      unique = System.unique_integer([:positive])
+      partition = "diag-#{unique}"
+      t1 = DateTime.truncate(DateTime.utc_now(), :second)
+      t2 = DateTime.shift(t1, second: 10)
+      t3 = DateTime.shift(t2, second: 10)
+      t4 = DateTime.shift(t3, second: 10)
+
+      device =
+        Ash.create!(
+          Device,
+          %{
+            uid: "sr:diag-#{unique}",
+            partition: partition,
+            ip: "192.0.2.77",
+            hostname: "diag-#{unique}.example.com",
+            created_time: t1,
+            modified_time: t1
+          },
+          action: :create,
+          actor: actor
+        )
+
+      job =
+        MapperJob
+        |> Ash.create!(
+          %{
+            name: "Interface diag #{unique}",
+            partition: partition,
+            discovery_mode: :snmp,
+            discovery_type: :full
+          },
+          action: :create,
+          actor: actor
+        )
+        |> Ash.update!(
+          %{
+            last_run_at: t1,
+            last_run_status: :error,
+            last_run_interface_count: 3,
+            last_run_error: "prior seed failure"
+          },
+          action: :record_run,
+          actor: actor
+        )
+
+      # Sweep-triggered interfaces advance last_run_at without clearing prior :error.
+      :ok =
+        MapperResultsIngestor.ingest_interfaces(
+          Jason.encode!([
+            %{
+              "device_id" => device.uid,
+              "device_ip" => device.ip,
+              "partition" => partition,
+              "if_index" => 1,
+              "if_name" => "eth0",
+              "timestamp" => DateTime.to_iso8601(t2),
+              "metadata" => %{"mapper_job_id" => job.id, "trigger_source" => "sweep"}
+            }
+          ]),
+          %{}
+        )
+
+      assert %{
+               last_run_at: ^t2,
+               last_run_status: :error,
+               last_run_interface_count: 3,
+               last_run_error: "prior seed failure"
+             } = Ash.get!(MapperJob, job.id, actor: actor)
+
+      # Partial failure records :error and full multi-batch interface count.
+      :ok =
+        MapperResultsIngestor.ingest_interfaces(
+          Jason.encode!([
+            %{
+              "device_id" => device.uid,
+              "device_ip" => device.ip,
+              "partition" => partition,
+              "if_index" => 2,
+              "if_name" => "eth1",
+              "timestamp" => DateTime.to_iso8601(t3),
+              "metadata" => %{
+                "mapper_job_id" => job.id,
+                "mapper_run_error" => "1/2 seeds failed (192.0.2.78: timeout)",
+                "mapper_run_interface_count" => "5"
+              }
+            }
+          ]),
+          %{}
+        )
+
+      assert %{
+               last_run_at: ^t3,
+               last_run_status: :error,
+               last_run_interface_count: 5,
+               last_run_error: "1/2 seeds failed (192.0.2.78: timeout)"
+             } = Ash.get!(MapperJob, job.id, actor: actor)
+
+      # Stale out-of-order success batch (t2 < t3) must not overwrite :error.
+      :ok =
+        MapperResultsIngestor.ingest_interfaces(
+          Jason.encode!([
+            %{
+              "device_id" => device.uid,
+              "device_ip" => device.ip,
+              "partition" => partition,
+              "if_index" => 3,
+              "if_name" => "eth2",
+              "timestamp" => DateTime.to_iso8601(t2),
+              "metadata" => %{"mapper_job_id" => job.id}
+            }
+          ]),
+          %{}
+        )
+
+      assert %{
+               last_run_status: :error,
+               last_run_error: "1/2 seeds failed (192.0.2.78: timeout)",
+               last_run_at: ^t3
+             } = Ash.get!(MapperJob, job.id, actor: actor)
+
+      # Empty classified_records sets count 0 and :error.
+      :ok =
+        MapperResultsIngestor.ingest_interfaces(
+          Jason.encode!([
+            %{
+              "device_id" => nil,
+              "device_ip" => nil,
+              "partition" => partition,
+              "if_index" => nil,
+              "if_name" => nil,
+              "timestamp" => DateTime.to_iso8601(t4),
+              "metadata" => %{"mapper_job_id" => job.id}
+            }
+          ]),
+          %{}
+        )
+
+      assert %{
+               last_run_at: ^t4,
+               last_run_status: :error,
+               last_run_interface_count: 0,
+               last_run_error: "no interfaces discovered"
+             } = Ash.get!(MapperJob, job.id, actor: actor)
+    end
+
+    test "record_runs_from_payload and ingest_topology never clear :error or overwrite interface counts" do
+      actor = SystemActor.system(:mapper_job_run_now_test)
+      unique = System.unique_integer([:positive])
+      partition = "topo-diag-#{unique}"
+      t1 = DateTime.truncate(DateTime.utc_now(), :second)
+      t2 = DateTime.shift(t1, second: 10)
+      t3 = DateTime.shift(t2, second: 10)
+
+      full_job =
+        MapperJob
+        |> Ash.create!(
+          %{
+            name: "Full job #{unique}",
+            partition: partition,
+            discovery_mode: :snmp,
+            discovery_type: :full
+          },
+          action: :create,
+          actor: actor
+        )
+        |> Ash.update!(
+          %{
+            last_run_at: t1,
+            last_run_status: :error,
+            last_run_interface_count: 14,
+            last_run_error: "snmp auth failed"
+          },
+          action: :record_run,
+          actor: actor
+        )
+
+      basic_job =
+        Ash.create!(
+          MapperJob,
+          %{
+            name: "Basic job #{unique}",
+            partition: partition,
+            discovery_mode: :snmp,
+            discovery_type: :basic
+          },
+          action: :create,
+          actor: actor
+        )
+
+      :ok =
+        MapperResultsIngestor.record_runs_from_payload(
+          Jason.encode!([
+            %{
+              "device_id" => "sr:dev-1-#{unique}",
+              "ip" => "192.0.2.90",
+              "partition" => partition,
+              "timestamp" => DateTime.to_iso8601(t2),
+              "metadata" => %{"mapper_job_id" => full_job.id}
+            },
+            %{
+              "device_id" => "sr:dev-2-#{unique}",
+              "ip" => "192.0.2.91",
+              "partition" => partition,
+              "timestamp" => DateTime.to_iso8601(t2),
+              "metadata" => %{"mapper_job_id" => basic_job.id}
+            }
+          ])
+        )
+
+      assert %{
+               last_run_at: ^t2,
+               last_run_status: :error,
+               last_run_error: "snmp auth failed",
+               last_run_interface_count: 14
+             } = Ash.get!(MapperJob, full_job.id, actor: actor)
+
+      assert %{
+               last_run_at: ^t2,
+               last_run_status: :success,
+               last_run_interface_count: nil
+             } = Ash.get!(MapperJob, basic_job.id, actor: actor)
+
+      :ok =
+        MapperResultsIngestor.ingest_topology(
+          Jason.encode!([
+            %{
+              "protocol" => "LLDP",
+              "local_device_ip" => "192.0.2.90",
+              "local_device_id" => "sr:dev-1-#{unique}",
+              "neighbor_mgmt_addr" => "192.0.2.91",
+              "timestamp" => DateTime.to_iso8601(t3),
+              "metadata" => %{"mapper_job_id" => full_job.id}
+            }
+          ]),
+          %{}
+        )
+
+      assert %{
+               last_run_at: ^t3,
+               last_run_status: :error,
+               last_run_error: "snmp auth failed",
+               last_run_interface_count: 14
+             } = Ash.get!(MapperJob, full_job.id, actor: actor)
+    end
   end
 
   defp assert_invalid_assignment(job, actor, expected_message) do

@@ -125,9 +125,11 @@ func (e *DiscoveryEngine) queryProxmoxDevices(
 	errorsEncountered := 0
 
 	for _, apiConfig := range selectedAPIs {
+		e.recordControllerAttempt(job, "Proxmox", apiConfig.Name, apiConfig.BaseURL)
 		devices, links, err := e.fetchProxmoxInventory(ctx, apiConfig)
 		if err != nil {
 			errorsEncountered++
+			e.recordControllerFailure(job, "Proxmox", apiConfig.Name, apiConfig.BaseURL, err)
 			e.logger.Warn().
 				Str("job_id", job.ID).
 				Str("api_name", apiConfig.Name).

@@ -40,6 +40,8 @@ import (
 	"github.com/carverauto/serviceradar/go/pkg/logger"
 )
 
+const uniFiSitesPath = "/sites"
+
 func TestCreateUniFiClient(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -138,7 +140,7 @@ func TestFetchUniFiSites(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				// Check request method and path
 				assert.Equal(t, http.MethodGet, r.Method)
-				assert.Equal(t, "/sites", r.URL.Path)
+				assert.Equal(t, uniFiSitesPath, r.URL.Path)
 
 				// Check headers
 				assert.Equal(t, "test-api-key", r.Header.Get("X-API-Key"))
@@ -2111,7 +2113,7 @@ func TestUniFiDiscoveryJobPublishesInventoryEvidence(t *testing.T) {
 	var inventories, detailFailures atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/sites":
+		case uniFiSitesPath:
 			if _, err := fmt.Fprint(w, `{"data":[{"id":"branch"}]}`); err != nil {
 				t.Errorf("write UniFi fixture response: %v", err)
 			}
@@ -2508,4 +2510,216 @@ func TestDiscoveryJobClearsPortNameAfterRecursiveConflict(t *testing.T) {
 		require.Equal(t, recursive, observation.TargetEndpoint.IP)
 	}
 	t.Logf("Seed port 5 initially published as %q. The completed job cleared the conflicting label in the link, typed observation, and JSON while retaining neighbor %s.", publisher.topologyLinks[0].LocalIfName, recursive)
+}
+
+func TestUniFiControllerFailureTrackingAndNoNeighborsExclusion(t *testing.T) {
+	t.Run("incomplete and failing controllers are tracked even when another succeeds", func(t *testing.T) {
+		okServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case uniFiSitesPath:
+				_, _ = fmt.Fprint(w, `{"data":[{"id":"s1","name":"default"}]}`)
+			case "/sites/s1/devices":
+				_, _ = fmt.Fprint(w, `{"data":[{"id":"d1","name":"gw","ipAddress":"192.0.2.10","macAddress":"02:00:00:00:00:10"}]}`)
+			case "/sites/s1/clients":
+				_, _ = fmt.Fprint(w, `{"data":[]}`)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer okServer.Close()
+
+		failServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusUnauthorized)
+		}))
+		defer failServer.Close()
+
+		publisher := &recordingRunReportPublisher{}
+		engine, err := NewDiscoveryEngine(&Config{
+			Workers:       1,
+			MaxActiveJobs: 1,
+			Timeout:       time.Second,
+			UniFiAPIs: []UniFiAPIConfig{
+				{Name: "incomplete", BaseURL: "", APIKey: ""},
+				{Name: "unauthorized", BaseURL: failServer.URL, APIKey: "bad"},
+				{Name: "healthy", BaseURL: okServer.URL, APIKey: "good"},
+			},
+		}, publisher, logger.NewTestLogger())
+		require.NoError(t, err)
+
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		require.NoError(t, engine.Start(ctx))
+		defer func() { _ = engine.Stop(context.Background()) }()
+
+		id, err := engine.StartDiscovery(ctx, &DiscoveryParams{
+			Type:  DiscoveryTypeFull,
+			Mode:  "api_only",
+			Seeds: []string{"192.0.2.10"},
+			Options: map[string]string{
+				"mapper_job_id": "job-unifi-partial",
+			},
+		})
+		require.NoError(t, err)
+
+		require.Eventually(t, func() bool {
+			_, err := engine.GetDiscoveryResults(ctx, id, false)
+			return err == nil
+		}, 4*time.Second, 20*time.Millisecond)
+
+		publisher.mu.Lock()
+		reports := append([]*RunReport(nil), publisher.reports...)
+		publisher.mu.Unlock()
+		require.Len(t, reports, 1)
+
+		report := reports[0]
+		assert.Equal(t, "error", report.Status)
+		assert.Equal(t, 3, report.TotalControllers)
+		assert.Equal(t, 2, report.FailedControllers)
+		assert.Contains(t, report.Error, "UniFi 'incomplete' failed")
+		assert.Contains(t, report.Error, "UniFi 'unauthorized' failed")
+	})
+
+	t.Run("ErrNoUniFiNeighborsFound does not count as controller failure", func(t *testing.T) {
+		okServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case uniFiSitesPath:
+				_, _ = fmt.Fprint(w, `{"data":[{"id":"s1","name":"default"}]}`)
+			case "/sites/s1/devices":
+				_, _ = fmt.Fprint(w, `{"data":[{"id":"d1","name":"gw","ipAddress":"192.0.2.10","macAddress":"02:00:00:00:00:10"}]}`)
+			case "/sites/s1/clients":
+				_, _ = fmt.Fprint(w, `{"data":[]}`)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer okServer.Close()
+
+		publisher := &recordingRunReportPublisher{}
+		engine, err := NewDiscoveryEngine(&Config{
+			Workers:       1,
+			MaxActiveJobs: 1,
+			Timeout:       time.Second,
+			UniFiAPIs: []UniFiAPIConfig{
+				{Name: "healthy", BaseURL: okServer.URL, APIKey: "good"},
+			},
+		}, publisher, logger.NewTestLogger())
+		require.NoError(t, err)
+
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		require.NoError(t, engine.Start(ctx))
+		defer func() { _ = engine.Stop(context.Background()) }()
+
+		id, err := engine.StartDiscovery(ctx, &DiscoveryParams{
+			Type:  DiscoveryTypeFull,
+			Mode:  "api_only",
+			Seeds: []string{"192.0.2.10"},
+			Options: map[string]string{
+				"mapper_job_id": "job-unifi-no-links",
+			},
+		})
+		require.NoError(t, err)
+
+		require.Eventually(t, func() bool {
+			_, err := engine.GetDiscoveryResults(ctx, id, false)
+			return err == nil
+		}, 4*time.Second, 20*time.Millisecond)
+
+		publisher.mu.Lock()
+		reports := append([]*RunReport(nil), publisher.reports...)
+		publisher.mu.Unlock()
+		require.Len(t, reports, 1)
+
+		report := reports[0]
+		assert.Equal(t, "success", report.Status)
+		assert.Equal(t, 1, report.TotalControllers)
+		assert.Equal(t, 0, report.FailedControllers)
+		assert.Empty(t, report.Error)
+	})
+}
+
+func TestMikroTikAndProxmoxPerControllerFailureTracking(t *testing.T) {
+	mtOK := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/system/identity":
+			_, _ = fmt.Fprint(w, `{"name":"mt-ok"}`)
+		case "/system/resource":
+			_, _ = fmt.Fprint(w, `{"version":"7.14","board-name":"RB5009","uptime":"1d"}`)
+		case "/interface":
+			_, _ = fmt.Fprint(w, `[{"name":"ether1","mac-address":"02:00:00:00:00:21","running":"true"}]`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer mtOK.Close()
+
+	mtFail := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer mtFail.Close()
+
+	pveOK := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api2/json/nodes":
+			_, _ = fmt.Fprint(w, `{"data":[{"node":"pve-1"}]}`)
+		case "/api2/json/cluster/resources":
+			_, _ = fmt.Fprint(w, `{"data":[]}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer pveOK.Close()
+
+	pveFail := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer pveFail.Close()
+
+	publisher := &recordingRunReportPublisher{}
+	engine, err := NewDiscoveryEngine(&Config{
+		Workers:       1,
+		MaxActiveJobs: 1,
+		Timeout:       time.Second,
+		MikroTikAPIs: []MikroTikAPIConfig{
+			{Name: "mt-bad", BaseURL: mtFail.URL, Username: "admin", Password: "pw"},
+			{Name: "mt-good", BaseURL: mtOK.URL, Username: "admin", Password: "pw"},
+		},
+		ProxmoxAPIs: []ProxmoxAPIConfig{
+			{Name: "pve-bad", BaseURL: pveFail.URL, TokenID: "id", TokenSecret: "sec"},
+			{Name: "pve-good", BaseURL: pveOK.URL, TokenID: "id", TokenSecret: "sec"},
+		},
+	}, publisher, logger.NewTestLogger())
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	require.NoError(t, engine.Start(ctx))
+	defer func() { _ = engine.Stop(context.Background()) }()
+
+	id, err := engine.StartDiscovery(ctx, &DiscoveryParams{
+		Type:  DiscoveryTypeBasic,
+		Mode:  "api_only",
+		Seeds: []string{"192.0.2.20"},
+		Options: map[string]string{
+			"mapper_job_id": "job-mt-pve-partial",
+		},
+	})
+	require.NoError(t, err)
+
+	require.Eventually(t, func() bool {
+		_, err := engine.GetDiscoveryResults(ctx, id, false)
+		return err == nil
+	}, 4*time.Second, 20*time.Millisecond)
+
+	publisher.mu.Lock()
+	reports := append([]*RunReport(nil), publisher.reports...)
+	publisher.mu.Unlock()
+	require.Len(t, reports, 1)
+
+	report := reports[0]
+	assert.Equal(t, "error", report.Status)
+	assert.Equal(t, 4, report.TotalControllers)
+	assert.Equal(t, 2, report.FailedControllers)
+	assert.Contains(t, report.Error, "MikroTik 'mt-bad' failed")
+	assert.Contains(t, report.Error, "Proxmox 'pve-bad' failed")
 }
