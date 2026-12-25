@@ -17,6 +17,7 @@
 package snmp
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"sync"
@@ -49,7 +50,7 @@ func startFakeUDPResponder(
 ) *fakeUDPResponder {
 	t.Helper()
 
-	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	conn, err := new(net.ListenConfig).ListenPacket(t.Context(), "udp", "127.0.0.1:0")
 	require.NoError(t, err)
 
 	udpAddr, ok := conn.LocalAddr().(*net.UDPAddr)
@@ -90,7 +91,8 @@ func (r *fakeUDPResponder) serve() {
 			case <-r.done:
 				return
 			default:
-				if ne, ok := err.(net.Error); ok && ne.Timeout() {
+				var netErr net.Error
+				if errors.As(err, &netErr) && netErr.Timeout() {
 					continue
 				}
 				return

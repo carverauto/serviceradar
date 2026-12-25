@@ -83,33 +83,37 @@ const (
 	interfaceCounterPackets
 )
 
-var ifMIBOctetCounterColumns = []string{
-	"1.3.6.1.2.1.2.2.1.10",    // ifInOctets
-	"1.3.6.1.2.1.2.2.1.16",    // ifOutOctets
-	"1.3.6.1.2.1.31.1.1.1.6",  // ifHCInOctets
-	"1.3.6.1.2.1.31.1.1.1.10", // ifHCOutOctets
+func ifMIBOctetCounterColumns() [4]string {
+	return [4]string{
+		"1.3.6.1.2.1.2.2.1.10",    // ifInOctets
+		"1.3.6.1.2.1.2.2.1.16",    // ifOutOctets
+		"1.3.6.1.2.1.31.1.1.1.6",  // ifHCInOctets
+		"1.3.6.1.2.1.31.1.1.1.10", // ifHCOutOctets
+	}
 }
 
-var ifMIBPacketCounterColumns = []string{
-	"1.3.6.1.2.1.2.2.1.11",    // ifInUcastPkts
-	"1.3.6.1.2.1.2.2.1.12",    // ifInNUcastPkts
-	"1.3.6.1.2.1.2.2.1.13",    // ifInDiscards
-	"1.3.6.1.2.1.2.2.1.14",    // ifInErrors
-	"1.3.6.1.2.1.2.2.1.15",    // ifInUnknownProtos
-	"1.3.6.1.2.1.2.2.1.17",    // ifOutUcastPkts
-	"1.3.6.1.2.1.2.2.1.18",    // ifOutNUcastPkts
-	"1.3.6.1.2.1.2.2.1.19",    // ifOutDiscards
-	"1.3.6.1.2.1.2.2.1.20",    // ifOutErrors
-	"1.3.6.1.2.1.31.1.1.1.2",  // ifInMulticastPkts
-	"1.3.6.1.2.1.31.1.1.1.3",  // ifInBroadcastPkts
-	"1.3.6.1.2.1.31.1.1.1.4",  // ifOutMulticastPkts
-	"1.3.6.1.2.1.31.1.1.1.5",  // ifOutBroadcastPkts
-	"1.3.6.1.2.1.31.1.1.1.7",  // ifHCInUcastPkts
-	"1.3.6.1.2.1.31.1.1.1.8",  // ifHCInMulticastPkts
-	"1.3.6.1.2.1.31.1.1.1.9",  // ifHCInBroadcastPkts
-	"1.3.6.1.2.1.31.1.1.1.11", // ifHCOutUcastPkts
-	"1.3.6.1.2.1.31.1.1.1.12", // ifHCOutMulticastPkts
-	"1.3.6.1.2.1.31.1.1.1.13", // ifHCOutBroadcastPkts
+func ifMIBPacketCounterColumns() [19]string {
+	return [19]string{
+		"1.3.6.1.2.1.2.2.1.11",    // ifInUcastPkts
+		"1.3.6.1.2.1.2.2.1.12",    // ifInNUcastPkts
+		"1.3.6.1.2.1.2.2.1.13",    // ifInDiscards
+		"1.3.6.1.2.1.2.2.1.14",    // ifInErrors
+		"1.3.6.1.2.1.2.2.1.15",    // ifInUnknownProtos
+		"1.3.6.1.2.1.2.2.1.17",    // ifOutUcastPkts
+		"1.3.6.1.2.1.2.2.1.18",    // ifOutNUcastPkts
+		"1.3.6.1.2.1.2.2.1.19",    // ifOutDiscards
+		"1.3.6.1.2.1.2.2.1.20",    // ifOutErrors
+		"1.3.6.1.2.1.31.1.1.1.2",  // ifInMulticastPkts
+		"1.3.6.1.2.1.31.1.1.1.3",  // ifInBroadcastPkts
+		"1.3.6.1.2.1.31.1.1.1.4",  // ifOutMulticastPkts
+		"1.3.6.1.2.1.31.1.1.1.5",  // ifOutBroadcastPkts
+		"1.3.6.1.2.1.31.1.1.1.7",  // ifHCInUcastPkts
+		"1.3.6.1.2.1.31.1.1.1.8",  // ifHCInMulticastPkts
+		"1.3.6.1.2.1.31.1.1.1.9",  // ifHCInBroadcastPkts
+		"1.3.6.1.2.1.31.1.1.1.11", // ifHCOutUcastPkts
+		"1.3.6.1.2.1.31.1.1.1.12", // ifHCOutMulticastPkts
+		"1.3.6.1.2.1.31.1.1.1.13", // ifHCOutBroadcastPkts
+	}
 }
 
 // sessionSlots bounds the SNMP sessions open at once across the collectors that
@@ -271,25 +275,25 @@ func (c *SNMPCollector) pollTarget(ctx context.Context) error {
 	walkHighSpeed, walkLowSpeed, walkOther := partitionWalkSpeedOIDs(walkOIDs)
 
 	for _, oidConfig := range walkHighSpeed {
-		if err := c.pollWalkOIDWithTracker(ctx, oidConfig, tracker); err != nil {
+		if err := c.pollWalkOID(ctx, oidConfig, tracker); err != nil {
 			errs = append(errs, err)
 		}
 	}
 
 	for _, oidConfig := range walkLowSpeed {
-		if err := c.pollWalkOIDWithTracker(ctx, oidConfig, tracker); err != nil {
+		if err := c.pollWalkOID(ctx, oidConfig, tracker); err != nil {
 			errs = append(errs, err)
 		}
 	}
 
 	if len(getOIDs) > 0 {
-		if err := c.pollGetOIDsWithTracker(ctx, getOIDs, tracker); err != nil {
+		if err := c.pollGetOIDs(ctx, getOIDs, tracker); err != nil {
 			errs = append(errs, err)
 		}
 	}
 
 	for _, oidConfig := range walkOther {
-		if err := c.pollWalkOIDWithTracker(ctx, oidConfig, tracker); err != nil {
+		if err := c.pollWalkOID(ctx, oidConfig, tracker); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -359,11 +363,7 @@ func (c *SNMPCollector) partitionOIDs() (getOIDs, walkOIDs []*OIDConfig) {
 }
 
 // pollGetOIDs retrieves every GET-mode OID for the target.
-func (c *SNMPCollector) pollGetOIDs(ctx context.Context, oidConfigs []*OIDConfig) error {
-	return c.pollGetOIDsWithTracker(ctx, oidConfigs, nil)
-}
-
-func (c *SNMPCollector) pollGetOIDsWithTracker(
+func (c *SNMPCollector) pollGetOIDs(
 	ctx context.Context,
 	oidConfigs []*OIDConfig,
 	tracker *pollCounterTracker,
@@ -414,6 +414,8 @@ func (c *SNMPCollector) orderGetResultOIDs(results map[string]interface{}) []str
 				priority = 0
 			case speedKindLow:
 				priority = 1
+			case speedKindNone:
+				priority = 2
 			}
 		}
 		items = append(items, orderedOID{oid: oid, priority: priority})
@@ -434,11 +436,7 @@ func (c *SNMPCollector) orderGetResultOIDs(results map[string]interface{}) []str
 }
 
 // pollWalkOID walks one OID subtree and emits a data point per discovered row.
-func (c *SNMPCollector) pollWalkOID(ctx context.Context, oidConfig *OIDConfig) error {
-	return c.pollWalkOIDWithTracker(ctx, oidConfig, nil)
-}
-
-func (c *SNMPCollector) pollWalkOIDWithTracker(
+func (c *SNMPCollector) pollWalkOID(
 	ctx context.Context,
 	oidConfig *OIDConfig,
 	tracker *pollCounterTracker,
@@ -494,7 +492,7 @@ func (c *SNMPCollector) processResultWithTracker(
 		return fmt.Errorf("%w %s", ErrNoOIDConfig, oid)
 	}
 
-	return c.processValueWithTracker(ctx, oidConfig, oidConfig.Name, "", value, tracker)
+	return c.processValue(ctx, oidConfig, oidConfig.Name, "", value, tracker)
 }
 
 // processWalkResult handles a single row discovered by a walk. Each row becomes
@@ -511,7 +509,7 @@ func (c *SNMPCollector) processWalkResultWithTracker(
 	row *WalkResult,
 	tracker *pollCounterTracker,
 ) error {
-	return c.processValueWithTracker(ctx, oidConfig, walkPointName(oidConfig.Name, row.Index), row.Index, row.Value, tracker)
+	return c.processValue(ctx, oidConfig, walkPointName(oidConfig.Name, row.Index), row.Index, row.Value, tracker)
 }
 
 // walkPointName names a walked row's series after the configured OID name plus
@@ -528,11 +526,6 @@ func walkPointName(name, index string) string {
 // is the series name to publish under: the OID name for a GET, or the OID name
 // plus the row index for a walked row.
 func (c *SNMPCollector) processValue(
-	ctx context.Context, oidConfig *OIDConfig, name, index string, value interface{}) error {
-	return c.processValueWithTracker(ctx, oidConfig, name, index, value, nil)
-}
-
-func (c *SNMPCollector) processValueWithTracker(
 	ctx context.Context,
 	oidConfig *OIDConfig,
 	name, index string,
@@ -964,7 +957,7 @@ func partitionWalkSpeedOIDs(walkOIDs []*OIDConfig) (highSpeed, lowSpeed, other [
 			highSpeed = append(highSpeed, oidConfig)
 		case speedKindLow:
 			lowSpeed = append(lowSpeed, oidConfig)
-		default:
+		case speedKindNone:
 			other = append(other, oidConfig)
 		}
 	}
@@ -1021,7 +1014,7 @@ func classifyInterfaceCounter(oidConfig *OIDConfig, index string) (interfaceCoun
 		return interfaceCounterNone, 0
 	}
 
-	for _, col := range ifMIBOctetCounterColumns {
+	for _, col := range ifMIBOctetCounterColumns() {
 		if oidMatchesColumn(oidConfig.OID, col) {
 			if index != "" {
 				return interfaceCounterOctets, parsePositiveIntToken(index)
@@ -1030,7 +1023,7 @@ func classifyInterfaceCounter(oidConfig *OIDConfig, index string) (interfaceCoun
 		}
 	}
 
-	for _, col := range ifMIBPacketCounterColumns {
+	for _, col := range ifMIBPacketCounterColumns() {
 		if oidMatchesColumn(oidConfig.OID, col) {
 			if index != "" {
 				return interfaceCounterPackets, parsePositiveIntToken(index)
@@ -1053,7 +1046,7 @@ func computeMaxCounterRatePerSecond(class interfaceCounterClass, speedBps uint64
 		rate = (float64(speedBps) / bitsPerByte) * rateHeadroomMultiplier
 	case interfaceCounterPackets:
 		rate = (float64(speedBps) / minPacketBits) * rateHeadroomMultiplier
-	default:
+	case interfaceCounterNone:
 		return 0
 	}
 
@@ -1094,6 +1087,8 @@ func (c *SNMPCollector) recordInterfaceSpeed(ifIndex int, kind speedKind, rawVal
 			return
 		}
 		entry.speedBps = rawVal
+	case speedKindNone:
+		return
 	}
 
 	c.interfaceSpeeds[ifIndex] = entry

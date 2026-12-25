@@ -20,6 +20,8 @@ package snmp
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,6 +31,13 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 )
+
+const (
+	testIfHCInOctetsIfIndex7 = "ifHCInOctets::ifindex:7"
+	testIfHCInOctetsIndex7   = "ifHCInOctets::index:7"
+)
+
+var errTestOIDFailed = errors.New("oid 2 failed")
 
 func TestCollector_WithMocks(t *testing.T) {
 	ctrl := gomock.NewController(t)
@@ -424,7 +433,7 @@ func TestCollector_MixedGetWalkOrderingAndSpeedPersistence(t *testing.T) {
 
 	var found DataPoint
 	for _, pt := range drainDataPoints(collector) {
-		if pt.OIDName == "ifHCInOctets::ifindex:7" {
+		if pt.OIDName == testIfHCInOctetsIfIndex7 {
 			found = pt
 		}
 	}
@@ -446,7 +455,7 @@ func TestCollector_MixedGetWalkOrderingAndSpeedPersistence(t *testing.T) {
 
 	require.NoError(t, collector.pollTarget(context.Background()))
 	for _, pt := range drainDataPoints(collector) {
-		if pt.OIDName == "ifHCInOctets::ifindex:7" {
+		if pt.OIDName == testIfHCInOctetsIfIndex7 {
 			found = pt
 		}
 	}
@@ -483,7 +492,7 @@ func TestCollector_WalkAndMixedGetSpeedWalkCounterOrdering(t *testing.T) {
 
 		var found DataPoint
 		for _, pt := range drainDataPoints(collector) {
-			if pt.OIDName == "ifHCInOctets::index:7" {
+			if pt.OIDName == testIfHCInOctetsIndex7 {
 				found = pt
 			}
 		}
@@ -515,7 +524,7 @@ func TestCollector_WalkAndMixedGetSpeedWalkCounterOrdering(t *testing.T) {
 
 		var found DataPoint
 		for _, pt := range drainDataPoints(collector) {
-			if pt.OIDName == "ifHCInOctets::index:7" {
+			if pt.OIDName == testIfHCInOctetsIndex7 {
 				found = pt
 			}
 		}
@@ -560,7 +569,7 @@ func TestCollector_BestEffortSpeedProbe_WalkAndTTLAndV1(t *testing.T) {
 		require.NoError(t, collector.pollTarget(context.Background()))
 		var found DataPoint
 		for _, pt := range drainDataPoints(collector) {
-			if pt.OIDName == "ifHCInOctets::index:7" {
+			if pt.OIDName == testIfHCInOctetsIndex7 {
 				found = pt
 			}
 		}
@@ -757,7 +766,7 @@ func TestCollectorPollGetOIDs_PartialResults(t *testing.T) {
 			Get([]string{".1.3.6.1.2.1.31.1.1.1.6.1", ".1.3.6.1.2.1.31.1.1.1.6.2"}).
 			Return(map[string]interface{}{
 				".1.3.6.1.2.1.31.1.1.1.6.1": CounterValue{Value: 555, Width: 64},
-			}, errors.New("oid 2 failed"))
+			}, errTestOIDFailed)
 		client.EXPECT().Close().Return(nil)
 
 		collector := newTestCollector(client, oids)
@@ -805,5 +814,386 @@ func TestCollectorPollGetOIDs_PartialResults(t *testing.T) {
 		// (fallback Retries=0) = 4 UDP packets total.
 		require.Len(t, responder.getRequests(), 4)
 	})
+}
 
+func TestCollector_LoopbackUDP_RateCeilingOrderingAndBoundaries(t *testing.T) {
+	walkRows := map[string][]gosnmp.SnmpPDU{
+		".1.3.6.1.2.1.31.1.1.1.15": {
+			{Name: ".1.3.6.1.2.1.31.1.1.1.15.7", Type: gosnmp.Gauge32, Value: uint(10_000)}, // 10 Gbps in Mbps
+		},
+		".1.3.6.1.2.1.2.2.1.10": {
+			{Name: ".1.3.6.1.2.1.2.2.1.10.3", Type: gosnmp.Counter32, Value: uint(4200)},
+		},
+	}
+	getValues := map[string]gosnmp.SnmpPDU{
+		".1.3.6.1.2.1.31.1.1.1.6.7":   {Name: ".1.3.6.1.2.1.31.1.1.1.6.7", Type: gosnmp.Counter64, Value: uint64(900_000)},
+		".1.3.6.1.2.1.2.2.1.5.7":      {Name: ".1.3.6.1.2.1.2.2.1.5.7", Type: gosnmp.Gauge32, Value: uint(100_000_000)}, // overridden by ifHighSpeed
+		".1.3.6.1.2.1.2.2.1.5.3":      {Name: ".1.3.6.1.2.1.2.2.1.5.3", Type: gosnmp.Gauge32, Value: uint(1_000_000_000)},
+		".1.3.6.1.2.1.2.2.1.11.3":     {Name: ".1.3.6.1.2.1.2.2.1.11.3", Type: gosnmp.Counter32, Value: uint(100)},
+		".1.3.6.1.2.1.2.2.1.13.3":     {Name: ".1.3.6.1.2.1.2.2.1.13.3", Type: gosnmp.Counter32, Value: uint(2)},
+		".1.3.6.1.2.1.2.2.1.14.3":     {Name: ".1.3.6.1.2.1.2.2.1.14.3", Type: gosnmp.Counter32, Value: uint(1)},
+		".1.3.6.1.2.1.2.2.1.5.9":      {Name: ".1.3.6.1.2.1.2.2.1.5.9", Type: gosnmp.Gauge32, Value: uint(0xFFFFFFFF)}, // sentinel alone -> ignored
+		".1.3.6.1.2.1.2.2.1.10.9":     {Name: ".1.3.6.1.2.1.2.2.1.10.9", Type: gosnmp.Counter32, Value: uint(77)},
+		".1.3.6.1.4.1.99999.1.15.7":   {Name: ".1.3.6.1.4.1.99999.1.15.7", Type: gosnmp.Gauge32, Value: uint(999_999)}, // spoofed name must not overwrite ifHighSpeed
+		".1.3.6.1.2.1.2.2.1.50.7":     {Name: ".1.3.6.1.2.1.2.2.1.50.7", Type: gosnmp.Gauge32, Value: uint(50_000_000)},
+		".1.3.6.1.2.1.31.1.1.1.150.7": {Name: ".1.3.6.1.2.1.31.1.1.1.150.7", Type: gosnmp.Gauge32, Value: uint(50_000)},
+		".1.3.6.1.2.1.2.2.1.1.7":      {Name: ".1.3.6.1.2.1.2.2.1.1.7", Type: gosnmp.Counter32, Value: uint(7)},
+		".1.3.6.1.2.1.4.3.0":          {Name: ".1.3.6.1.2.1.4.3.0", Type: gosnmp.Counter32, Value: uint(500)},
+		".1.3.6.1.2.1.1.5.0":          {Name: ".1.3.6.1.2.1.1.5.0", Type: gosnmp.OctetString, Value: []byte("lab-edge-01")},
+	}
+
+	responder := startFakeUDPResponder(t, func(pkt *gosnmp.SnmpPacket) (*gosnmp.SnmpPacket, bool) {
+		if pkt.PDUType == gosnmp.GetBulkRequest || pkt.PDUType == gosnmp.GetNextRequest {
+			root := pkt.Variables[0].Name
+			rows := append([]gosnmp.SnmpPDU{}, walkRows[root]...)
+			rows = append(rows, gosnmp.SnmpPDU{Name: ".1.3.6.1.2.1.99.0", Type: gosnmp.EndOfMibView})
+			return buildTestResponsePacket(pkt, gosnmp.NoError, 0, rows), false
+		}
+
+		vars := make([]gosnmp.SnmpPDU, len(pkt.Variables))
+		for i, v := range pkt.Variables {
+			if pdu, ok := getValues[v.Name]; ok {
+				vars[i] = pdu
+			} else {
+				vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.NoSuchInstance}
+			}
+		}
+		return buildTestResponsePacket(pkt, gosnmp.NoError, 0, vars), false
+	})
+
+	// Deliberately place counters before speeds and include spoofed/sibling OIDs.
+	target := &Target{
+		Name:      "lab-edge-01",
+		Host:      "127.0.0.1",
+		Port:      responder.port,
+		Community: "public",
+		Version:   Version2c,
+		Timeout:   Duration(200 * time.Millisecond),
+		Retries:   1,
+		OIDs: []OIDConfig{
+			{OID: ".1.3.6.1.2.1.31.1.1.1.6.7", Name: "ifHCInOctets::ifindex:7", DataType: TypeCounter, Scale: 1},
+			{OID: ".1.3.6.1.2.1.2.2.1.10", Name: "ifInOctets", DataType: TypeCounter, Scale: 1, Mode: ModeWalk},
+			{OID: ".1.3.6.1.2.1.2.2.1.11.3", Name: "ifInUcastPkts::ifindex:3", DataType: TypeCounter, Scale: 1},
+			{OID: ".1.3.6.1.2.1.2.2.1.13.3", Name: "ifInDiscards::ifindex:3", DataType: TypeCounter, Scale: 1},
+			{OID: ".1.3.6.1.2.1.2.2.1.14.3", Name: "ifInErrors::ifindex:3", DataType: TypeCounter, Scale: 1},
+			{OID: ".1.3.6.1.2.1.2.2.1.10.9", Name: "ifInOctets::ifindex:9", DataType: TypeCounter, Scale: 1},
+			{OID: ".1.3.6.1.2.1.2.2.1.5.9", Name: "ifSpeed::ifindex:9", DataType: TypeGauge, Scale: 1},
+			{OID: ".1.3.6.1.2.1.2.2.1.5.7", Name: "ifSpeed::ifindex:7", DataType: TypeGauge, Scale: 1},
+			{OID: ".1.3.6.1.2.1.2.2.1.5.3", Name: "ifSpeed::ifindex:3", DataType: TypeGauge, Scale: 1},
+			{OID: ".1.3.6.1.4.1.99999.1.15.7", Name: "ifHighSpeed::ifindex:7", DataType: TypeGauge, Scale: 1},
+			{OID: ".1.3.6.1.2.1.2.2.1.50.7", Name: "siblingSpeedLow::ifindex:7", DataType: TypeGauge, Scale: 1},
+			{OID: ".1.3.6.1.2.1.31.1.1.1.150.7", Name: "siblingSpeedHigh::ifindex:7", DataType: TypeGauge, Scale: 1},
+			{OID: ".1.3.6.1.2.1.2.2.1.1.7", Name: "ifIndex::ifindex:7", DataType: TypeCounter, Scale: 1},
+			{OID: ".1.3.6.1.2.1.4.3.0", Name: "ipInReceives", DataType: TypeCounter, Scale: 1},
+			{OID: ".1.3.6.1.2.1.1.5.0", Name: "sysName", DataType: TypeString, Scale: 1},
+			{OID: ".1.3.6.1.2.1.31.1.1.1.15", Name: "ifHighSpeed", DataType: TypeGauge, Scale: 1_000_000, Mode: ModeWalk},
+		},
+	}
+
+	c, err := newCollector(target, logger.NewTestLogger(), nil)
+	require.NoError(t, err)
+	collector := c.(*SNMPCollector)
+	collector.lastSpeedProbeAt = time.Now() // isolate explicit poll ordering without post-counter probe for sentinel idx 9
+
+	require.NoError(t, collector.pollTarget(context.Background()))
+
+	got := make(map[string]DataPoint)
+	for _, pt := range drainDataPoints(collector) {
+		got[pt.OIDName] = pt
+	}
+
+	// Verify walk ifHighSpeed (raw 10_000 Mbps despite Scale=1_000_000) ran before GET counters and was not spoofed.
+	require.InDelta(t, 1_562_500_000.0, got["ifHCInOctets::ifindex:7"].MaxCounterRatePerSecond, 1e-6)
+	// Verify GET ifSpeed (1 Gbps) ran before WALK ifInOctets and populated GET packet/error/discard counters.
+	require.InDelta(t, 156_250_000.0, got["ifInOctets::index:3"].MaxCounterRatePerSecond, 1e-6)
+	require.InDelta(t, 2_441_406.25, got["ifInUcastPkts::ifindex:3"].MaxCounterRatePerSecond, 1e-6)
+	require.InDelta(t, 2_441_406.25, got["ifInDiscards::ifindex:3"].MaxCounterRatePerSecond, 1e-6)
+	require.InDelta(t, 2_441_406.25, got["ifInErrors::ifindex:3"].MaxCounterRatePerSecond, 1e-6)
+	// Verify sentinel ifSpeed=0xFFFFFFFF, non-counter/sibling/non-IF-MIB/string/availability emit 0.
+	require.Zero(t, got["ifInOctets::ifindex:9"].MaxCounterRatePerSecond)
+	require.Zero(t, got["ifIndex::ifindex:7"].MaxCounterRatePerSecond)
+	require.Zero(t, got["ipInReceives"].MaxCounterRatePerSecond)
+	require.Zero(t, got["sysName"].MaxCounterRatePerSecond)
+	require.InDelta(t, 1.0, got[TargetAvailableMetric].Value, 0)
+	require.Zero(t, got[TargetAvailableMetric].MaxCounterRatePerSecond)
+}
+
+func TestCollector_LoopbackUDP_BestEffortSpeedProbeAndTTL(t *testing.T) {
+	t.Run("v2c GET counter triggers best-effort ifHighSpeed probe and populates poll 2", func(t *testing.T) {
+		var highSpeedProbeCount atomic.Int32
+		var lowSpeedProbeCount atomic.Int32
+
+		responder := startFakeUDPResponder(t, func(pkt *gosnmp.SnmpPacket) (*gosnmp.SnmpPacket, bool) {
+			vars := make([]gosnmp.SnmpPDU, len(pkt.Variables))
+			for i, v := range pkt.Variables {
+				switch v.Name {
+				case ".1.3.6.1.2.1.31.1.1.1.6.7":
+					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.Counter64, Value: uint64(500)}
+				case ".1.3.6.1.2.1.31.1.1.1.15.7":
+					highSpeedProbeCount.Add(1)
+					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.Gauge32, Value: uint(10_000)}
+				case ".1.3.6.1.2.1.2.2.1.5.7":
+					lowSpeedProbeCount.Add(1)
+					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.Gauge32, Value: uint(1_000_000_000)}
+				default:
+					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.NoSuchInstance}
+				}
+			}
+			return buildTestResponsePacket(pkt, gosnmp.NoError, 0, vars), false
+		})
+
+		c, err := newCollector(&Target{
+			Name:      "probe-v2c",
+			Host:      "127.0.0.1",
+			Port:      responder.port,
+			Community: "public",
+			Version:   Version2c,
+			Timeout:   Duration(200 * time.Millisecond),
+			Retries:   1,
+			OIDs: []OIDConfig{
+				{OID: ".1.3.6.1.2.1.31.1.1.1.6.7", Name: "ifHCInOctets::ifindex:7", DataType: TypeCounter, Scale: 1},
+			},
+		}, logger.NewTestLogger(), nil)
+		require.NoError(t, err)
+		collector := c.(*SNMPCollector)
+
+		// Poll 1: counter succeeds, post-counter UDP probe fetches ifHighSpeed and skips ifSpeed.
+		require.NoError(t, collector.pollTarget(context.Background()))
+		_ = drainDataPoints(collector)
+		require.Equal(t, int32(1), highSpeedProbeCount.Load())
+		require.Equal(t, int32(0), lowSpeedProbeCount.Load())
+
+		// Poll 2: cached speed populates rate ceiling without any additional UDP speed probe.
+		require.NoError(t, collector.pollTarget(context.Background()))
+		var found DataPoint
+		for _, pt := range drainDataPoints(collector) {
+			if pt.OIDName == testIfHCInOctetsIfIndex7 {
+				found = pt
+			}
+		}
+		require.InDelta(t, 1_562_500_000.0, found.MaxCounterRatePerSecond, 1e-6)
+		require.Equal(t, int32(1), highSpeedProbeCount.Load())
+		require.Equal(t, int32(0), lowSpeedProbeCount.Load())
+	})
+
+	t.Run("failed probe keeps availability=1, backs off for 15m TTL, then v1 probes ifSpeed only", func(t *testing.T) {
+		var allowSpeed atomic.Bool
+		var highSpeedProbeCount atomic.Int32
+		var lowSpeedProbeCount atomic.Int32
+
+		responder := startFakeUDPResponder(t, func(pkt *gosnmp.SnmpPacket) (*gosnmp.SnmpPacket, bool) {
+			vars := make([]gosnmp.SnmpPDU, len(pkt.Variables))
+			for i, v := range pkt.Variables {
+				switch v.Name {
+				case ".1.3.6.1.2.1.2.2.1.10.4":
+					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.Counter32, Value: uint(1234)}
+				case ".1.3.6.1.2.1.31.1.1.1.15.4":
+					highSpeedProbeCount.Add(1)
+					return buildTestResponsePacket(pkt, gosnmp.GenErr, 1, pkt.Variables), false
+				case ".1.3.6.1.2.1.2.2.1.5.4":
+					lowSpeedProbeCount.Add(1)
+					if !allowSpeed.Load() {
+						return buildTestResponsePacket(pkt, gosnmp.GenErr, 1, pkt.Variables), false
+					}
+					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.Gauge32, Value: uint(100_000_000)}
+				default:
+					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.NoSuchInstance}
+				}
+			}
+			return buildTestResponsePacket(pkt, gosnmp.NoError, 0, vars), false
+		})
+
+		c, err := newCollector(&Target{
+			Name:      "probe-ttl-v1",
+			Host:      "127.0.0.1",
+			Port:      responder.port,
+			Community: "public",
+			Version:   Version2c,
+			Timeout:   Duration(200 * time.Millisecond),
+			Retries:   1,
+			OIDs: []OIDConfig{
+				{OID: ".1.3.6.1.2.1.2.2.1.10.4", Name: "ifInOctets::ifindex:4", DataType: TypeCounter, Scale: 1},
+			},
+		}, logger.NewTestLogger(), nil)
+		require.NoError(t, err)
+		collector := c.(*SNMPCollector)
+
+		// Poll 1: probes fail with GenErr, but pollTarget still succeeds with TargetAvailableMetric=1.0.
+		require.NoError(t, collector.pollTarget(context.Background()))
+		var avail DataPoint
+		for _, pt := range drainDataPoints(collector) {
+			if pt.OIDName == TargetAvailableMetric {
+				avail = pt
+			}
+		}
+		require.InDelta(t, 1.0, avail.Value, 0)
+		require.Equal(t, int32(1), highSpeedProbeCount.Load())
+		require.Equal(t, int32(1), lowSpeedProbeCount.Load())
+
+		// Poll 2 within 15m TTL: zero additional speed probe requests.
+		require.NoError(t, collector.pollTarget(context.Background()))
+		_ = drainDataPoints(collector)
+		require.Equal(t, int32(1), highSpeedProbeCount.Load())
+		require.Equal(t, int32(1), lowSpeedProbeCount.Load())
+
+		// Expire TTL on SNMPv1 -> skips ifHighSpeed, probes ifSpeed only, then poll 4 emits ceiling.
+		allowSpeed.Store(true)
+		collector.mu.Lock()
+		collector.lastSpeedProbeAt = time.Now().Add(-16 * time.Minute)
+		collector.mu.Unlock()
+		collector.target.Version = Version1
+
+		require.NoError(t, collector.pollTarget(context.Background()))
+		_ = drainDataPoints(collector)
+		require.Equal(t, int32(1), highSpeedProbeCount.Load(), "SNMPv1 must not probe ifHighSpeed")
+		require.Equal(t, int32(2), lowSpeedProbeCount.Load())
+
+		require.NoError(t, collector.pollTarget(context.Background()))
+		var found DataPoint
+		for _, pt := range drainDataPoints(collector) {
+			if pt.OIDName == "ifInOctets::ifindex:4" {
+				found = pt
+			}
+		}
+		require.InDelta(t, 15_625_000.0, found.MaxCounterRatePerSecond, 1e-6)
+	})
+}
+
+func TestCollector_LoopbackUDP_PartialGetFailureIsolation(t *testing.T) {
+	t.Run("multi-chunk GenErr preserves 64 surviving points and rate ceiling with TargetAvailableMetric=0", func(t *testing.T) {
+		const totalOIDs = gosnmp.MaxOids + 5
+		badOID := fmt.Sprintf(".1.3.6.1.2.1.2.2.1.10.%d", gosnmp.MaxOids+3)
+
+		oids := make([]OIDConfig, 0, totalOIDs)
+		oids = append(oids,
+			OIDConfig{OID: ".1.3.6.1.2.1.31.1.1.1.6.1", Name: "ifHCInOctets::ifindex:1", DataType: TypeCounter, Scale: 1},
+			OIDConfig{OID: ".1.3.6.1.2.1.31.1.1.1.15.1", Name: "ifHighSpeed::ifindex:1", DataType: TypeGauge, Scale: 1},
+		)
+		for i := 3; i <= totalOIDs; i++ {
+			oids = append(oids, OIDConfig{
+				OID:      fmt.Sprintf(".1.3.6.1.2.1.2.2.1.10.%d", i),
+				Name:     fmt.Sprintf("ifInOctets::ifindex:%d", i),
+				DataType: TypeCounter,
+				Scale:    1,
+			})
+		}
+
+		responder := startFakeUDPResponder(t, func(pkt *gosnmp.SnmpPacket) (*gosnmp.SnmpPacket, bool) {
+			for idx, v := range pkt.Variables {
+				if v.Name == badOID {
+					return buildTestResponsePacket(pkt, gosnmp.GenErr, uint8(idx+1), pkt.Variables), false
+				}
+			}
+
+			vars := make([]gosnmp.SnmpPDU, len(pkt.Variables))
+			for i, v := range pkt.Variables {
+				switch v.Name {
+				case ".1.3.6.1.2.1.31.1.1.1.15.1":
+					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.Gauge32, Value: uint(10_000)}
+				case ".1.3.6.1.2.1.31.1.1.1.6.1":
+					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.Counter64, Value: uint64(88_000)}
+				default:
+					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.Counter32, Value: uint(100 + i)}
+				}
+			}
+			return buildTestResponsePacket(pkt, gosnmp.NoError, 0, vars), false
+		})
+
+		c, err := newCollector(&Target{
+			Name:      "multi-chunk-partial",
+			Host:      "127.0.0.1",
+			Port:      responder.port,
+			Community: "public",
+			Version:   Version2c,
+			Timeout:   Duration(200 * time.Millisecond),
+			Retries:   1,
+			OIDs:      oids,
+		}, logger.NewTestLogger(), nil)
+		require.NoError(t, err)
+		collector := c.(*SNMPCollector)
+		collector.lastSpeedProbeAt = time.Now()
+
+		pollErr := collector.pollTarget(context.Background())
+		require.ErrorIs(t, pollErr, ErrSNMPGet)
+
+		points := drainDataPoints(collector)
+		byName := make(map[string]DataPoint, len(points))
+		for _, pt := range points {
+			byName[pt.OIDName] = pt
+		}
+
+		require.Len(t, byName, totalOIDs, "64 surviving OIDs + 1 availability metric")
+		require.NotContains(t, byName, fmt.Sprintf("ifInOctets::ifindex:%d", gosnmp.MaxOids+3))
+		require.InDelta(t, 1_562_500_000.0, byName["ifHCInOctets::ifindex:1"].MaxCounterRatePerSecond, 1e-6)
+		require.InDelta(t, 0.0, byName[TargetAvailableMetric].Value, 0)
+		require.Contains(t, byName[TargetAvailableMetric].Error, "GenErr")
+
+		// Verify all requests reused the same UDP session without reconnecting.
+		reqs := responder.getRequests()
+		require.NotEmpty(t, reqs)
+		firstSrc := reqs[0].srcAddr
+		for _, req := range reqs {
+			require.Equal(t, firstSrc, req.srcAddr)
+		}
+		impl := collector.client.(*SNMPClientImpl)
+		impl.mu.RLock()
+		reconnects := impl.reconnects
+		impl.mu.RUnlock()
+		require.Equal(t, 0, reconnects)
+	})
+
+	t.Run("single-OID timeout emits surviving points with Retries=0 on hung leaf and TargetAvailableMetric=0", func(t *testing.T) {
+		hungOID := ".1.3.6.1.2.1.31.1.1.1.6.2"
+		var hungLeafAttempts atomic.Int32
+
+		responder := startFakeUDPResponder(t, func(pkt *gosnmp.SnmpPacket) (*gosnmp.SnmpPacket, bool) {
+			for _, v := range pkt.Variables {
+				if v.Name == hungOID {
+					if len(pkt.Variables) == 1 {
+						hungLeafAttempts.Add(1)
+					}
+					return nil, true
+				}
+			}
+
+			vars := make([]gosnmp.SnmpPDU, len(pkt.Variables))
+			for i, v := range pkt.Variables {
+				vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.Counter64, Value: uint64(500 + i)}
+			}
+			return buildTestResponsePacket(pkt, gosnmp.NoError, 0, vars), false
+		})
+
+		c, err := newCollector(&Target{
+			Name:      "single-timeout-partial",
+			Host:      "127.0.0.1",
+			Port:      responder.port,
+			Community: "public",
+			Version:   Version2c,
+			Timeout:   Duration(60 * time.Millisecond),
+			Retries:   2,
+			OIDs: []OIDConfig{
+				{OID: ".1.3.6.1.2.1.31.1.1.1.6.1", Name: "c1", DataType: TypeCounter, Scale: 1},
+				{OID: hungOID, Name: "c2", DataType: TypeCounter, Scale: 1},
+				{OID: ".1.3.6.1.2.1.31.1.1.1.6.3", Name: "c3", DataType: TypeCounter, Scale: 1},
+				{OID: ".1.3.6.1.2.1.31.1.1.1.6.4", Name: "c4", DataType: TypeCounter, Scale: 1},
+			},
+		}, logger.NewTestLogger(), nil)
+		require.NoError(t, err)
+		collector := c.(*SNMPCollector)
+		collector.lastSpeedProbeAt = time.Now()
+
+		pollErr := collector.pollTarget(context.Background())
+		require.ErrorIs(t, pollErr, ErrSNMPGet)
+
+		byName := make(map[string]DataPoint)
+		for _, pt := range drainDataPoints(collector) {
+			byName[pt.OIDName] = pt
+		}
+		require.Contains(t, byName, "c1")
+		require.NotContains(t, byName, "c2")
+		require.Contains(t, byName, "c3")
+		require.Contains(t, byName, "c4")
+		require.InDelta(t, 0.0, byName[TargetAvailableMetric].Value, 0)
+		require.Equal(t, int32(1), hungLeafAttempts.Load(), "hung leaf fallback must use Retries=0")
+	})
 }

@@ -17,12 +17,21 @@
 package agent
 
 import (
+	"context"
+	"errors"
+	"net"
+	"path/filepath"
 	"regexp"
+	"sync"
 	"testing"
 	"time"
 
 	snmpchecker "github.com/carverauto/serviceradar/go/pkg/agent/snmp"
+	"github.com/carverauto/serviceradar/go/pkg/logger"
+	metricpb "github.com/carverauto/serviceradar/proto/metric/v1"
+	"github.com/gosnmp/gosnmp"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestBuildSNMPDrainedResultsPreservesCounterSemantics(t *testing.T) {
@@ -326,4 +335,311 @@ func TestBuildSNMPDrainedResultsToMetricBatch_MaxCounterRateInMetadataOnly(t *te
 	avail := byName[snmpchecker.TargetAvailableMetric]
 	require.NotNil(t, avail)
 	require.Empty(t, entry(avail.Points[0].Metadata, "max_counter_rate_per_second"))
+}
+
+func startLoopbackSNMPResponder(
+	t *testing.T,
+	handler func(pkt *gosnmp.SnmpPacket) *gosnmp.SnmpPacket,
+) uint16 {
+	t.Helper()
+
+	conn, err := new(net.ListenConfig).ListenPacket(t.Context(), "udp", "127.0.0.1:0")
+	require.NoError(t, err)
+
+	udpAddr, ok := conn.LocalAddr().(*net.UDPAddr)
+	require.True(t, ok)
+
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		decoder := &gosnmp.GoSNMP{MaxOids: gosnmp.MaxOids}
+		buf := make([]byte, 64*1024)
+		for {
+			_ = conn.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
+			n, addr, readErr := conn.ReadFrom(buf)
+			if readErr != nil {
+				select {
+				case <-done:
+					return
+				default:
+					var netErr net.Error
+					if errors.As(readErr, &netErr) && netErr.Timeout() {
+						continue
+					}
+					return
+				}
+			}
+
+			pktCopy := make([]byte, n)
+			copy(pktCopy, buf[:n])
+			pkt, decErr := decoder.SnmpDecodePacket(pktCopy)
+			if decErr != nil {
+				continue
+			}
+
+			reply := handler(pkt)
+			if reply == nil {
+				continue
+			}
+
+			raw, encErr := reply.MarshalMsg()
+			if encErr != nil {
+				continue
+			}
+			_, _ = conn.WriteTo(raw, addr)
+		}
+	}()
+
+	t.Cleanup(func() {
+		close(done)
+		_ = conn.Close()
+		wg.Wait()
+	})
+
+	return uint16(udpAddr.Port)
+}
+
+// TestSNMPServiceLoopbackUDP_EndToEndMetricBatch drives the real SNMPService,
+// SNMPCollector, SNMPClientImpl, SNMPAggregator, PushLoop.buildSNMPDrainedResults,
+// and buildSNMPMetricBatch protobuf serialization over loopback UDP.
+func TestSNMPServiceLoopbackUDP_EndToEndMetricBatch(t *testing.T) {
+	walkRows := map[string][]gosnmp.SnmpPDU{
+		".1.3.6.1.2.1.31.1.1.1.15": {
+			{Name: ".1.3.6.1.2.1.31.1.1.1.15.7", Type: gosnmp.Gauge32, Value: uint(10_000)}, // 10 Gbps in Mbps
+		},
+		".1.3.6.1.2.1.31.1.1.1.6": {
+			{Name: ".1.3.6.1.2.1.31.1.1.1.6.7", Type: gosnmp.Counter64, Value: uint64(420_000)},
+		},
+	}
+
+	healthyGet := map[string]gosnmp.SnmpPDU{
+		".1.3.6.1.2.1.2.2.1.5.3":    {Name: ".1.3.6.1.2.1.2.2.1.5.3", Type: gosnmp.Gauge32, Value: uint(1_000_000_000)},
+		".1.3.6.1.2.1.2.2.1.11.3":   {Name: ".1.3.6.1.2.1.2.2.1.11.3", Type: gosnmp.Counter32, Value: uint(55)},
+		".1.3.6.1.2.1.2.2.1.13.3":   {Name: ".1.3.6.1.2.1.2.2.1.13.3", Type: gosnmp.Counter32, Value: uint(3)},
+		".1.3.6.1.2.1.2.2.1.14.3":   {Name: ".1.3.6.1.2.1.2.2.1.14.3", Type: gosnmp.Counter32, Value: uint(1)},
+		".1.3.6.1.4.1.99999.1.15.7": {Name: ".1.3.6.1.4.1.99999.1.15.7", Type: gosnmp.Gauge32, Value: uint(999_999)},
+		".1.3.6.1.2.1.4.3.0":        {Name: ".1.3.6.1.2.1.4.3.0", Type: gosnmp.Counter32, Value: uint(888)},
+		".1.3.6.1.2.1.1.5.0":        {Name: ".1.3.6.1.2.1.1.5.0", Type: gosnmp.OctetString, Value: []byte("router-healthy")},
+	}
+
+	partialBadOID := ".1.3.6.1.2.1.2.2.1.10.99"
+	partialGet := map[string]gosnmp.SnmpPDU{
+		".1.3.6.1.2.1.31.1.1.1.15.7": {Name: ".1.3.6.1.2.1.31.1.1.1.15.7", Type: gosnmp.Gauge32, Value: uint(10_000)},
+		".1.3.6.1.2.1.31.1.1.1.6.7":  {Name: ".1.3.6.1.2.1.31.1.1.1.6.7", Type: gosnmp.Counter64, Value: uint64(777_000)},
+		".1.3.6.1.2.1.4.3.0":         {Name: ".1.3.6.1.2.1.4.3.0", Type: gosnmp.Counter32, Value: uint(321)},
+	}
+
+	port := startLoopbackSNMPResponder(t, func(pkt *gosnmp.SnmpPacket) *gosnmp.SnmpPacket {
+		if pkt.PDUType == gosnmp.GetBulkRequest || pkt.PDUType == gosnmp.GetNextRequest {
+			root := pkt.Variables[0].Name
+			rows := append([]gosnmp.SnmpPDU{}, walkRows[root]...)
+			rows = append(rows, gosnmp.SnmpPDU{Name: ".1.3.6.1.2.1.99.0", Type: gosnmp.EndOfMibView})
+			return &gosnmp.SnmpPacket{
+				Version:   pkt.Version,
+				Community: pkt.Community,
+				PDUType:   gosnmp.GetResponse,
+				RequestID: pkt.RequestID,
+				Variables: rows,
+			}
+		}
+
+		if pkt.Community == "partial" {
+			for idx, v := range pkt.Variables {
+				if v.Name == partialBadOID {
+					return &gosnmp.SnmpPacket{
+						Version:    pkt.Version,
+						Community:  pkt.Community,
+						PDUType:    gosnmp.GetResponse,
+						RequestID:  pkt.RequestID,
+						Error:      gosnmp.GenErr,
+						ErrorIndex: uint8(idx + 1),
+						Variables:  pkt.Variables,
+					}
+				}
+			}
+			vars := make([]gosnmp.SnmpPDU, len(pkt.Variables))
+			for i, v := range pkt.Variables {
+				if pdu, ok := partialGet[v.Name]; ok {
+					vars[i] = pdu
+				} else {
+					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.NoSuchInstance}
+				}
+			}
+			return &gosnmp.SnmpPacket{
+				Version:   pkt.Version,
+				Community: pkt.Community,
+				PDUType:   gosnmp.GetResponse,
+				RequestID: pkt.RequestID,
+				Variables: vars,
+			}
+		}
+
+		vars := make([]gosnmp.SnmpPDU, len(pkt.Variables))
+		for i, v := range pkt.Variables {
+			if pdu, ok := healthyGet[v.Name]; ok {
+				vars[i] = pdu
+			} else {
+				vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.NoSuchInstance}
+			}
+		}
+		return &gosnmp.SnmpPacket{
+			Version:   pkt.Version,
+			Community: pkt.Community,
+			PDUType:   gosnmp.GetResponse,
+			RequestID: pkt.RequestID,
+			Variables: vars,
+		}
+	})
+
+	cfg := &snmpchecker.SNMPConfig{
+		Enabled:   true,
+		ProfileID: "profile-3508",
+		Targets: []snmpchecker.Target{
+			{
+				Name:      "router-healthy",
+				Host:      "127.0.0.1",
+				Port:      port,
+				Community: "healthy",
+				Version:   snmpchecker.Version2c,
+				Interval:  snmpchecker.Duration(5 * time.Second),
+				Timeout:   snmpchecker.Duration(250 * time.Millisecond),
+				Retries:   1,
+				OIDs: []snmpchecker.OIDConfig{
+					{OID: ".1.3.6.1.2.1.31.1.1.1.6", Name: "ifHCInOctets", DataType: snmpchecker.TypeCounter, Scale: 1, Mode: snmpchecker.ModeWalk},
+					{OID: ".1.3.6.1.2.1.2.2.1.11.3", Name: "ifInUcastPkts::ifindex:3", DataType: snmpchecker.TypeCounter, Scale: 1},
+					{OID: ".1.3.6.1.2.1.2.2.1.13.3", Name: "ifInDiscards::ifindex:3", DataType: snmpchecker.TypeCounter, Scale: 1},
+					{OID: ".1.3.6.1.2.1.2.2.1.14.3", Name: "ifInErrors::ifindex:3", DataType: snmpchecker.TypeCounter, Scale: 1},
+					{OID: ".1.3.6.1.2.1.2.2.1.5.3", Name: "ifSpeed::ifindex:3", DataType: snmpchecker.TypeGauge, Scale: 1},
+					{OID: ".1.3.6.1.4.1.99999.1.15.7", Name: "ifHighSpeed::ifindex:7", DataType: snmpchecker.TypeGauge, Scale: 1},
+					{OID: ".1.3.6.1.2.1.4.3.0", Name: "ipInReceives", DataType: snmpchecker.TypeCounter, Scale: 1},
+					{OID: ".1.3.6.1.2.1.1.5.0", Name: "sysName", DataType: snmpchecker.TypeString, Scale: 1},
+					{OID: ".1.3.6.1.2.1.31.1.1.1.15", Name: "ifHighSpeed", DataType: snmpchecker.TypeGauge, Scale: 1_000_000, Mode: snmpchecker.ModeWalk},
+				},
+			},
+			{
+				Name:      "router-partial",
+				Host:      "127.0.0.1",
+				Port:      port,
+				Community: "partial",
+				Version:   snmpchecker.Version2c,
+				Interval:  snmpchecker.Duration(5 * time.Second),
+				Timeout:   snmpchecker.Duration(250 * time.Millisecond),
+				Retries:   1,
+				OIDs: []snmpchecker.OIDConfig{
+					{OID: ".1.3.6.1.2.1.31.1.1.1.6.7", Name: "ifHCInOctets::ifindex:7", DataType: snmpchecker.TypeCounter, Scale: 1},
+					{OID: ".1.3.6.1.2.1.31.1.1.1.15.7", Name: "ifHighSpeed::ifindex:7", DataType: snmpchecker.TypeGauge, Scale: 1},
+					{OID: ".1.3.6.1.2.1.4.3.0", Name: "ipInReceives", DataType: snmpchecker.TypeCounter, Scale: 1},
+					{OID: partialBadOID, Name: "ifInOctets::ifindex:99", DataType: snmpchecker.TypeCounter, Scale: 1},
+				},
+			},
+		},
+	}
+
+	svc, err := NewSNMPAgentService(SNMPAgentServiceConfig{
+		AgentID:    "agent-live-test",
+		Partition:  defaultPartition,
+		CachePath:  filepath.Join(t.TempDir(), "snmp-cache.json"),
+		Logger:     logger.NewTestLogger(),
+		TestConfig: cfg,
+	})
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	require.NoError(t, svc.Start(ctx))
+	defer func() { _ = svc.Stop(context.Background()) }()
+
+	accumulated := make(map[string][]snmpchecker.DataPoint)
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		drained, drainErr := svc.DrainMetrics(ctx)
+		require.NoError(t, drainErr)
+		for k, pts := range drained {
+			accumulated[k] = append(accumulated[k], pts...)
+		}
+		if len(accumulated["router-healthy|"+snmpchecker.TargetAvailableMetric]) > 0 &&
+			len(accumulated["router-partial|"+snmpchecker.TargetAvailableMetric]) > 0 {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	require.NotEmpty(t, accumulated["router-healthy|"+snmpchecker.TargetAvailableMetric], "timed out waiting for healthy target poll")
+	require.NotEmpty(t, accumulated["router-partial|"+snmpchecker.TargetAvailableMetric], "timed out waiting for partial target poll")
+
+	statuses, err := svc.GetTargetStatuses(ctx)
+	require.NoError(t, err)
+
+	results := (&PushLoop{}).buildSNMPDrainedResults(statuses, accumulated, svc.GetProfileID())
+	batch, err := buildSNMPMetricBatch(results, metricEnvelopeContext{
+		AgentID:   "agent-live-test",
+		GatewayID: "gateway-live-test",
+		Partition: defaultPartition,
+	})
+	require.NoError(t, err)
+
+	wireBytes, err := proto.Marshal(batch)
+	require.NoError(t, err)
+
+	var decoded metricpb.MetricBatch
+	require.NoError(t, proto.Unmarshal(wireBytes, &decoded))
+
+	plainDecimal := regexp.MustCompile(`^[0-9]+(\.[0-9]+){0,1}$`)
+	byTargetMetric := make(map[string]*metricpb.Metric)
+	for _, m := range decoded.Metrics {
+		target := entry(m.Tags, "target")
+		key := target + "|" + m.Name
+		// Prefer IF-MIB metric over enterprise spoof if names match; disambiguate by OID when needed.
+		if _, ok := byTargetMetric[key]; ok {
+			t.Logf("additional metric %s oid=%s meta_rate=%q", key, entry(m.Points[0].Metadata, "oid"), entry(m.Points[0].Metadata, "max_counter_rate_per_second"))
+			continue
+		}
+		byTargetMetric[key] = m
+	}
+
+	assertCeiling := func(key, wantRate string) {
+		t.Helper()
+		m, ok := byTargetMetric[key]
+		require.True(t, ok, "missing metric %s", key)
+		pt := m.Points[0]
+		rate := entry(pt.Metadata, "max_counter_rate_per_second")
+		require.Equal(t, wantRate, rate, "metric %s", key)
+		require.Regexp(t, plainDecimal, rate)
+		require.Empty(t, entry(pt.Attributes, "max_counter_rate_per_second"))
+		require.Empty(t, entry(m.Tags, "max_counter_rate_per_second"))
+		t.Logf("LIVE METRIC %s oid=%s value=%.0f metadata.max_counter_rate_per_second=%s",
+			key, entry(pt.Metadata, "oid"), pt.Value, rate)
+	}
+
+	// Healthy target assertions (walk + get mixed mode)
+	assertCeiling("router-healthy|ifHCInOctets", "1562500000")
+	assertCeiling("router-healthy|ifInUcastPkts", "2441406.25")
+	assertCeiling("router-healthy|ifInDiscards", "2441406.25")
+	assertCeiling("router-healthy|ifInErrors", "2441406.25")
+
+	for _, noCeilingKey := range []string{
+		"router-healthy|ipInReceives",
+		"router-healthy|sysName",
+		"router-healthy|ifSpeed",
+		"router-healthy|" + snmpchecker.TargetAvailableMetric,
+	} {
+		m, ok := byTargetMetric[noCeilingKey]
+		require.True(t, ok, "missing metric %s", noCeilingKey)
+		require.Empty(t, entry(m.Points[0].Metadata, "max_counter_rate_per_second"), "unexpected ceiling on %s", noCeilingKey)
+	}
+	healthyAvail := byTargetMetric["router-healthy|"+snmpchecker.TargetAvailableMetric]
+	require.InDelta(t, 1.0, healthyAvail.Points[0].Value, 0)
+	require.Empty(t, entry(healthyAvail.Points[0].Metadata, "error"))
+
+	// Partial GET failure target assertions
+	assertCeiling("router-partial|ifHCInOctets", "1562500000")
+	require.Contains(t, byTargetMetric, "router-partial|ipInReceives")
+	require.NotContains(t, byTargetMetric, "router-partial|ifInOctets")
+	partialAvail := byTargetMetric["router-partial|"+snmpchecker.TargetAvailableMetric]
+	require.NotNil(t, partialAvail)
+	require.InDelta(t, 0.0, partialAvail.Points[0].Value, 0)
+	require.Contains(t, entry(partialAvail.Points[0].Metadata, "error"), "GenErr")
+	t.Logf("LIVE PARTIAL AVAILABILITY router-partial value=%.0f metadata.error=%q",
+		partialAvail.Points[0].Value, entry(partialAvail.Points[0].Metadata, "error"))
 }
