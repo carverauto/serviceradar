@@ -46,7 +46,12 @@ The trap daemon (`rust/trapd`) also has defects that no translation can repair:
   owns its socket and state, and handling a trap allocates no heap memory after
   start-up. It receives through ordinary batched sockets behind the shared receive
   interface; accelerated backends stay in `add-zero-copy-log-receivers`.
-- **Bulk writes.** The Rust writer of `add-rust-telemetry-writer` stores traps in
+- **One switch.** Replacing the edge leaf's `>` publish grant with a complete list
+  of forwarded subjects is a separate security change and the first prerequisite.
+  After it, one release switches hub and edge trap daemons to the new subject and
+  format together. Until then every trap daemon publishes as today on `logs.snmp`,
+  and names still appear because rows are translated when they are read.
+- **Bulk writes.** The `serviceradar-telemetry-writer` service of `add-rust-telemetry-writer` stores traps in
   large loads with their own load share. Until it is released, `EventWriter`
   stores the trap stream through its existing Logs path. Trap rows need no
   write-path redaction.

@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: The trap stream never evicts accepted traps
-The component that stores traps SHALL be the only component that creates or reconciles the `SNMP_TRAPS` stream. The stream SHALL have a finite `max_bytes`, SHALL refuse new messages when full, SHALL have no age limit, and SHALL free space when a message is stored. A rule that evicts the oldest messages of a stream that component creates SHALL NOT apply to it. When the configured size is below the bytes stored, it SHALL leave the size unchanged and log both values.
+Core SHALL be the only component that creates or reconciles the `SNMP_TRAPS` stream and its per-block consumers. The component that stores traps SHALL only bind to them and SHALL NOT create or change them. The stream SHALL have a finite `max_bytes`, SHALL refuse new messages when full, SHALL have no age limit, and SHALL free space when a message is stored. No rule that evicts the oldest messages SHALL apply to it. When the configured size is below the bytes stored, core SHALL leave the size unchanged and log both values.
 
 #### Scenario: Full trap stream
 - **GIVEN** the trap stream is at its size limit
@@ -11,7 +11,7 @@ The component that stores traps SHALL be the only component that creates or reco
 
 #### Scenario: Smaller size configured
 - **GIVEN** the trap stream stores 6 GiB with a limit of 10 GiB
-- **WHEN** the component that stores traps starts with a configured size of 4 GiB
+- **WHEN** core starts with a configured size of 4 GiB
 - **THEN** the limit stays at 10 GiB and the difference is logged
 
 ### Requirement: Trap and catalog storage is budgeted in every profile

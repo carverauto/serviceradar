@@ -16,7 +16,8 @@ Related changes:
 - `scale-alert-evaluation-pipeline` defines block subjects, load coalescing and
   redelivery rules for telemetry.
 - `add-rust-telemetry-writer` (proposed, issue #7829) replaces the Elixir
-  EventWriter with a Rust writer, coalesces loads there, and stops redacting
+  EventWriter with a Rust writer, the `serviceradar-telemetry-writer` service,
+  coalesces loads there, and stops redacting
   stored records on the write path.
 
 In this document "the writer" is the component that stores traps: EventWriter
@@ -247,7 +248,9 @@ Rules for the backend:
   hashed from the source address with the layout in
   `scale-alert-evaluation-pipeline`. A batch holds one partition and block, in
   arrival order. The writer's filters stay per block, across partitions.
-- **The writer owns the stream.** It has a finite size, refuses new messages when it
+- **Core owns the stream.** Core is the only component that creates or reconciles
+  `SNMP_TRAPS` and its per-block consumers. The writer only binds to them and
+  never creates or changes them. The stream has a finite size, refuses new messages when it
   is full, has no age limit, and frees space when a batch is stored. Its consumer
   has no delivery limit and backs off, so a store outage delays traps and never ends
   them.
@@ -262,9 +265,13 @@ Rules for the backend:
   may publish to `>`. The broker lets any matching deny win, so a leaf that keeps
   `>` cannot be limited to its own partition's trap subjects. Replacing `>` with a
   complete list of the subjects a leaf forwards is a separate security change with
-  its own proposal, because it touches every edge collector. Until it lands, the
-  leaf is denied `traps.snmp.v1.>`, edge receivers keep `logs.snmp`, and edge traps
-  are not accepted on this subject.
+  its own proposal, because it touches every edge collector. That leaf permission
+  change is therefore the first prerequisite of the switch. Tasks 6.1 to 6.12 land
+  without changing what a deployed trapd publishes. Task 6.14 then switches hub and
+  edge receivers together, in one release, and no binary has two output formats.
+  Until then every trapd keeps today's behaviour on `logs.snmp`, the leaf is denied
+  `traps.snmp.v1.>`, and names still appear because rows are translated when they
+  are read.
 - **Order.** The publisher keeps at most one unacknowledged batch per partition and
   block, and runs blocks in parallel. A block with spooled batches publishes those
   first, oldest first, and new batches of that block join the end of its spool.
@@ -273,7 +280,8 @@ Rules for the backend:
   The writer limits the decompressed size.
 - **Retry** reuses the bytes and the message ID. A long outage outlasts JetStream's
   duplicate window, so the stream may hold a batch twice. The writer derives row IDs
-  from the message ID and record position, so each trap is stored once. The existing
+  from the message ID and the position in the batch, never from arrival, so a late
+  or repeated batch after a reconnect is stored once under its own timestamps. The existing
   publisher gives up after 90 seconds and ends the process; trapd hands the batch to
   the spool instead. The shared publish crate makes no ordering promise today, so
   the per-block order above is added to it as an option.
@@ -307,7 +315,7 @@ table, not the row rate, and EventWriter is the first limit.
 already leaves out the community. This change does not depend on redaction.
 
 **Where loads are built.** The bulk loads, their limits and their load share are
-built once, in the Rust writer of `add-rust-telemetry-writer`, which consumes the
+built once, in `serviceradar-telemetry-writer` (`add-rust-telemetry-writer`), which consumes the
 trap stream. No second batcher is built in Elixir. Until that writer is released,
 EventWriter stores the trap stream with its existing Logs path. That is correct, but
 it does not claim the target rate.
@@ -427,9 +435,10 @@ children on demand.
 ## Migration
 
 1. Community strings are removed from trapd, core and the seeded rule first.
-2. The new engine publishes to its own subject. Core keeps reading `logs.snmp`, so a
+2. After the leaf permission change, one release switches hub and edge trap
+   daemons to their own subject (task 6.14). Core keeps reading `logs.snmp`, so a
    trap daemon that has not been upgraded still delivers.
-3. In the release that ships the engine, the rule editor stops offering `logs.snmp` and
+3. In that release, the rule editor stops offering `logs.snmp` and
    shows a notice for each custom trap rule.
 4. One release later, core stops evaluating Zen for `logs.snmp` and stores older JSON
    with the built-in mapping. The seeded `snmp_severity` rule and the trap passthrough
