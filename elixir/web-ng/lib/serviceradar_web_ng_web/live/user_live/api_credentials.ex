@@ -142,9 +142,11 @@ defmodule ServiceRadarWebNGWeb.UserLive.ApiCredentials do
                             {client.id |> to_string() |> String.slice(0..7)}...
                           </code>
                           <.ui_button
+                            id={"copy-client-id-#{client.id}"}
                             type="button"
-                            phx-click="copy_client_id"
-                            phx-value-id={client.id}
+                            phx-click={
+                              JS.dispatch("phx:clipboard", detail: %{text: to_string(client.id)})
+                            }
                             title="Copy full Client ID"
                             size="xs"
                             variant="ghost"
@@ -299,8 +301,11 @@ defmodule ServiceRadarWebNGWeb.UserLive.ApiCredentials do
                         type="button"
                         variant="ghost"
                         size="xs"
-                        phx-click="copy_value"
-                        phx-value-text={to_string(@revealed_docs_search_client.client.id)}
+                        phx-click={
+                          JS.dispatch("phx:clipboard",
+                            detail: %{text: to_string(@revealed_docs_search_client.client.id)}
+                          )
+                        }
                       >
                         Copy
                       </.ui_button>
@@ -372,8 +377,9 @@ defmodule ServiceRadarWebNGWeb.UserLive.ApiCredentials do
                             <.ui_button
                               id={"copy-docs-search-client-id-#{client.id}"}
                               type="button"
-                              phx-click="copy_client_id"
-                              phx-value-id={client.id}
+                              phx-click={
+                                JS.dispatch("phx:clipboard", detail: %{text: to_string(client.id)})
+                              }
                               title="Copy full Client ID"
                               size="xs"
                               variant="ghost"
@@ -644,8 +650,8 @@ defmodule ServiceRadarWebNGWeb.UserLive.ApiCredentials do
             />
             <.ui_button
               type="button"
-              phx-click="copy_value"
-              phx-value-text={@client.id}
+              id="copy-api-client-id-button"
+              phx-click={JS.dispatch("phx:clipboard", detail: %{text: to_string(@client.id)})}
               size="sm"
               variant="outline"
             >
@@ -805,15 +811,6 @@ defmodule ServiceRadarWebNGWeb.UserLive.ApiCredentials do
      |> assign(:show_secret_modal, false)
      |> assign(:new_client, nil)
      |> assign(:new_secret, nil)}
-  end
-
-  def handle_event("copy_client_id", %{"id" => id}, socket) do
-    {:noreply, push_event(socket, "clipboard", %{text: id})}
-  end
-
-  # Not `value`: the browser overwrites that key with the button's own (empty) value.
-  def handle_event("copy_value", %{"text" => value}, socket) do
-    {:noreply, push_event(socket, "clipboard", %{text: value})}
   end
 
   def handle_event("open_revoke_modal", %{"id" => id}, socket) do

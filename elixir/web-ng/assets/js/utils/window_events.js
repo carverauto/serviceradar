@@ -1,29 +1,56 @@
-const fallbackCopy = (text) => {
+const resolveCopyContainer = (source) => {
+  const sourceDialog = source?.closest?.("dialog[open]")
+  if (sourceDialog) return sourceDialog
+
+  const activeDialog = document.activeElement?.closest?.("dialog[open]")
+  if (activeDialog) return activeDialog
+
+  const openDialogs = document.querySelectorAll("dialog[open]")
+  return openDialogs.length > 0 ? openDialogs[openDialogs.length - 1] : document.body
+}
+
+const fallbackCopy = (text, source) => {
+  // Native <dialog> modals live in the browser top layer; a textarea appended
+  // to document.body outside the open dialog cannot receive focus or selection.
+  const container = resolveCopyContainer(source)
+  const previousActive = document.activeElement
   const textarea = document.createElement("textarea")
   textarea.value = text
   textarea.setAttribute("readonly", "")
   textarea.style.position = "fixed"
   textarea.style.top = "-1000px"
   textarea.style.opacity = "0"
-  document.body.appendChild(textarea)
-  textarea.select()
-  document.execCommand("copy")
-  document.body.removeChild(textarea)
+  container.appendChild(textarea)
+
+  try {
+    textarea.focus?.({preventScroll: true})
+    textarea.select()
+    textarea.setSelectionRange?.(0, textarea.value.length)
+    return Boolean(document.execCommand?.("copy"))
+  } catch (_err) {
+    return false
+  } finally {
+    textarea.remove()
+    if (previousActive && previousActive !== textarea && previousActive.isConnected !== false) {
+      previousActive.focus?.({preventScroll: true})
+    }
+  }
 }
 
 export function registerGlobalWindowEvents() {
   window.addEventListener("phx:clipboard", async (event) => {
     const text = event.detail?.text
     if (!text) return
+    const source = event.detail?.dispatcher || event.target
 
     try {
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(text)
       } else {
-        fallbackCopy(text)
+        fallbackCopy(text, source)
       }
     } catch (_err) {
-      fallbackCopy(text)
+      fallbackCopy(text, source)
     }
   })
 
