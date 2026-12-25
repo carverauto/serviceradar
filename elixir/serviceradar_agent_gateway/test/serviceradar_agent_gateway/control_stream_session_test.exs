@@ -67,6 +67,7 @@ defmodule ServiceRadarAgentGateway.ControlStreamSessionTest do
         ]
     end)
 
+    connected_at = registry_metadata("partition-a", agent_id, pid).connected_at
     next_fingerprint = String.duplicate("b", 64)
 
     ControlStreamSession.handle_message(
@@ -91,7 +92,7 @@ defmodule ServiceRadarAgentGateway.ControlStreamSessionTest do
             assignment_policy_version: 8,
             assignment_policy_fingerprint: next_fingerprint
           }
-        ]
+        ] and metadata.connected_at == connected_at
     end)
   end
 
