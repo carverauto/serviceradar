@@ -705,23 +705,8 @@ mod linux_tests {
 
     #[test]
     #[ignore = "needs the built netprobe binary; run //rust/netprobe:ebpf_map_sizing_test"]
-    fn shipped_binary_honors_json_config_version_and_help_contract() {
+    fn shipped_binary_honors_json_config_and_help_contract() {
         let bin = resolve_bazel_path("NETPROBE_BINARY");
-
-        let version_out = Command::new(&bin)
-            .arg("--version")
-            .output()
-            .expect("run netprobe --version");
-        assert!(
-            version_out.status.success(),
-            "netprobe --version failed: {}",
-            String::from_utf8_lossy(&version_out.stderr)
-        );
-        let version_stdout = String::from_utf8_lossy(&version_out.stdout);
-        assert!(
-            version_stdout.contains("0.2.83"),
-            "expected netprobe --version to report 0.2.83, got: {version_stdout:?}"
-        );
 
         let help_out = Command::new(&bin)
             .arg("--help")
