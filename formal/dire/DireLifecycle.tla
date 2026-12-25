@@ -343,9 +343,9 @@ Expire(u) ==
 
 \* SweepResultsIngestor.ingest_results/3 for an address p that answered. DeviceLookup
 \* (include_deleted: true) prefers the live holder of p and otherwise falls back to a tombstone;
-\* which tombstone wins is left nondeterministic. restore_deleted_devices/3 then restores the
+\* which tombstone wins is left nondeterministic. restore_deleted_devices/2 then restores the
 \* match through :restore (which bumps) when the code allows it:
-\*  - a merged-away tombstone never: eligible_restore_uids/2 skips it and records the skip;
+\*  - a merged-away tombstone never: eligible_restore_uids/1 skips it and records the skip;
 \*  - a source_retired or seed_released tombstone never (D5);
 \*  - an expired tombstone always, whatever its sources (D12);
 \*  - any other tombstone only when restore_eligible?/1 finds a discovery source other than
