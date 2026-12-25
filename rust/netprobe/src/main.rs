@@ -150,6 +150,12 @@ struct Args {
         env = "SERVICERADAR_NETPROBE_ALLOW_ROOT"
     )]
     allow_root: bool,
+
+    #[arg(long, env = "SERVICERADAR_NETPROBE_FLOW_TO_PID_MAX_ENTRIES")]
+    flow_to_pid_max_entries: Option<u32>,
+
+    #[arg(long, env = "SERVICERADAR_NETPROBE_SOCKET_TO_PID_MAX_ENTRIES")]
+    socket_to_pid_max_entries: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -176,7 +182,9 @@ async fn main() -> Result<()> {
     let args = Args::parse();
     init_logging(args.log_format);
 
-    let config = load_config(args.config.as_ref())?;
+    let mut config = load_config(args.config.as_ref())?;
+    apply_args_overrides(&mut config, &args);
+    config.clamp_pid_map_max_entries();
     if !config.enabled {
         log::info!("netprobe config is disabled; lifecycle IPC remains available");
     }
@@ -427,6 +435,15 @@ fn current_unix_nano() -> i128 {
     i128::from(duration.as_secs()) * 1_000_000_000 + i128::from(duration.subsec_nanos())
 }
 
+fn apply_args_overrides(config: &mut Config, args: &Args) {
+    if let Some(max_entries) = args.flow_to_pid_max_entries {
+        config.flow_to_pid_max_entries = max_entries;
+    }
+    if let Some(max_entries) = args.socket_to_pid_max_entries {
+        config.socket_to_pid_max_entries = max_entries;
+    }
+}
+
 fn load_config(path: Option<&PathBuf>) -> Result<Config> {
     let Some(path) = path else {
         return Ok(Config::default());
@@ -474,8 +491,14 @@ async fn wait_for_shutdown() {
 
 #[cfg(test)]
 mod tests {
-    use super::{VisibilityStartupMode, default_addon_socket_path, select_visibility_startup};
-    use crate::config::Config;
+    use super::{
+        Args, VisibilityStartupMode, apply_args_overrides, default_addon_socket_path,
+        select_visibility_startup,
+    };
+    use crate::config::{
+        Config, DEFAULT_FLOW_TO_PID_MAX_ENTRIES, DEFAULT_SOCKET_TO_PID_MAX_ENTRIES,
+    };
+    use clap::Parser;
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -532,6 +555,82 @@ mod tests {
         assert!(
             err.to_string()
                 .contains("netprobe continuous capture requires --ebpf-object")
+        );
+    }
+
+    #[test]
+    fn cli_pid_map_max_entries_flags_default_to_none() {
+        let args = Args::try_parse_from(["netprobe", "--socket", "/tmp/ipc.sock"])
+            .expect("parse required args");
+
+        assert_eq!(args.flow_to_pid_max_entries, None);
+        assert_eq!(args.socket_to_pid_max_entries, None);
+    }
+
+    #[test]
+    fn cli_pid_map_max_entries_flags_override_json_config() {
+        let args = Args::try_parse_from([
+            "netprobe",
+            "--socket",
+            "/tmp/ipc.sock",
+            "--flow-to-pid-max-entries",
+            "131072",
+            "--socket-to-pid-max-entries",
+            "32768",
+        ])
+        .expect("parse pid map flags");
+
+        assert_eq!(args.flow_to_pid_max_entries, Some(131_072));
+        assert_eq!(args.socket_to_pid_max_entries, Some(32_768));
+
+        let mut config = Config {
+            flow_to_pid_max_entries: 90_000,
+            socket_to_pid_max_entries: 90_000,
+            ..Config::default()
+        };
+        apply_args_overrides(&mut config, &args);
+
+        assert_eq!(config.flow_to_pid_max_entries, 131_072);
+        assert_eq!(config.socket_to_pid_max_entries, 32_768);
+    }
+
+    #[test]
+    fn cli_zero_override_selects_default_pid_map_capacity() {
+        let args = Args::try_parse_from([
+            "netprobe",
+            "--socket",
+            "/tmp/ipc.sock",
+            "--flow-to-pid-max-entries",
+            "0",
+        ])
+        .expect("parse zero override");
+
+        let mut config = Config {
+            flow_to_pid_max_entries: 200_000,
+            socket_to_pid_max_entries: 40_000,
+            ..Config::default()
+        };
+        apply_args_overrides(&mut config, &args);
+
+        assert_eq!(config.flow_to_pid_max_entries, 0);
+        assert_eq!(
+            config.effective_flow_to_pid_max_entries(),
+            DEFAULT_FLOW_TO_PID_MAX_ENTRIES
+        );
+        assert_eq!(config.socket_to_pid_max_entries, 40_000);
+        assert_eq!(config.effective_socket_to_pid_max_entries(), 40_000);
+
+        let unset = Args::try_parse_from(["netprobe", "--socket", "/tmp/ipc.sock"])
+            .expect("parse without overrides");
+        let mut preserved = Config::default();
+        apply_args_overrides(&mut preserved, &unset);
+        assert_eq!(
+            preserved.effective_flow_to_pid_max_entries(),
+            DEFAULT_FLOW_TO_PID_MAX_ENTRIES
+        );
+        assert_eq!(
+            preserved.effective_socket_to_pid_max_entries(),
+            DEFAULT_SOCKET_TO_PID_MAX_ENTRIES
         );
     }
 }
