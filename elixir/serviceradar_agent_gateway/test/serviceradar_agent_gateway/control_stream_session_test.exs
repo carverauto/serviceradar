@@ -2,6 +2,7 @@ defmodule ServiceRadarAgentGateway.ControlStreamSessionTest do
   use ExUnit.Case, async: false
 
   alias ServiceRadar.AgentCommands.PubSub, as: AgentCommandPubSub
+  alias ServiceRadar.Edge.AgentCommandBus
   alias ServiceRadar.Edge.ProxmoxConsolePubSub
   alias ServiceRadar.Edge.RemoteAccessFileTransfers
   alias ServiceRadar.Edge.RemoteAccessPubSub
@@ -94,6 +95,126 @@ defmodule ServiceRadarAgentGateway.ControlStreamSessionTest do
           }
         ] and metadata.connected_at == connected_at
     end)
+  end
+
+  test "refreshing an abandoned ControlStreamSession via config ack or hello does not overtake a newer session" do
+    ensure_process_registry!()
+
+    agent_id = "agent-e2e-reconnect-#{System.unique_integer([:positive])}"
+    identity = identity_context(agent_id, "partition-a")
+    test_pid = self()
+
+    Application.put_env(:serviceradar_agent_gateway, :control_stream_reply, fn stream, response ->
+      send(test_pid, {:abandoned_stream_reply, response})
+      stream
+    end)
+
+    Application.put_env(:serviceradar_agent_gateway, :config_sync_rpc, fn _function, _args ->
+      :ok
+    end)
+
+    on_exit(fn ->
+      Application.delete_env(:serviceradar_agent_gateway, :control_stream_reply)
+      Application.delete_env(:serviceradar_agent_gateway, :config_sync_rpc)
+    end)
+
+    abandoned_pid = start_supervised!({ControlStreamSession, stream: nil}, id: :abandoned_real_session)
+
+    assert :ok =
+             ControlStreamSession.register(
+               abandoned_pid,
+               agent_id,
+               "partition-a",
+               ["camera_ptz"],
+               identity,
+               %Monitoring.ControlStreamHello{
+                 agent_id: agent_id,
+                 config_version: "config-v1",
+                 capabilities: ["camera_ptz"]
+               }
+             )
+
+    assert_registry_evidence("partition-a", agent_id, abandoned_pid, fn metadata ->
+      metadata.config_version == "config-v1"
+    end)
+
+    abandoned_meta = registry_metadata("partition-a", agent_id, abandoned_pid)
+    %DateTime{} = abandoned_connected_at = abandoned_meta.connected_at
+    abandoned_gateway = abandoned_meta.gateway_node
+
+    # Ensure real wall-clock ordering: abandoned_connected_at < newer_connected_at < refresh_time.
+    # On the buggy code where refreshes rewrote connected_at to DateTime.utc_now(), the
+    # refresh below would make abandoned_pid look newer than current_pid.
+    Process.sleep(10)
+    newer_connected_at = DateTime.utc_now()
+    assert DateTime.before?(abandoned_connected_at, newer_connected_at)
+
+    current_gateway = "gateway@reconnected-#{System.unique_integer([:positive])}"
+
+    current_name =
+      ProcessRegistry.via({:agent_control, "partition-a", agent_id, current_gateway}, %{
+        agent_id: agent_id,
+        partition_id: "partition-a",
+        gateway_node: current_gateway,
+        capabilities: ["camera_ptz"],
+        connected_at: newer_connected_at
+      })
+
+    current_pid =
+      start_supervised!(%{
+        id: :current_reconnected_session,
+        start:
+          {Agent, :start_link,
+           [
+             fn -> nil end,
+             [name: current_name]
+           ]}
+      })
+
+    _ = :sys.get_state(ProcessRegistry.registry_name())
+
+    # Simulate the abandoned gateway session refreshing its registration strictly
+    # after the agent has already reconnected to current_gateway.
+    Process.sleep(10)
+    assert DateTime.before?(newer_connected_at, DateTime.utc_now())
+
+    ControlStreamSession.handle_message(
+      abandoned_pid,
+      %Monitoring.ControlStreamRequest{
+        payload: {:config_ack, %Monitoring.ConfigAck{config_version: "config-v2"}}
+      },
+      identity
+    )
+
+    assert_registry_evidence("partition-a", agent_id, abandoned_pid, fn metadata ->
+      metadata.config_version == "config-v2" and metadata.connected_at == abandoned_connected_at
+    end)
+
+    ControlStreamSession.handle_message(
+      abandoned_pid,
+      %Monitoring.ControlStreamRequest{
+        payload:
+          {:hello,
+           %Monitoring.ControlStreamHello{
+             agent_id: agent_id,
+             config_version: "config-v3",
+             capabilities: ["camera_ptz"]
+           }}
+      },
+      identity
+    )
+
+    assert_registry_evidence("partition-a", agent_id, abandoned_pid, fn metadata ->
+      metadata.config_version == "config-v3" and metadata.connected_at == abandoned_connected_at
+    end)
+
+    # Core still resolves to the newer gateway and session even when the
+    # abandoned gateway is passed as the preferred hint.
+    assert {:ok, ^current_gateway} =
+             AgentCommandBus.resolve_control_gateway_node(agent_id, abandoned_gateway)
+
+    assert {:ok, ^current_pid} = AgentCommandBus.camera_ptz_control_session(agent_id)
+    refute_receive {:abandoned_stream_reply, %Monitoring.ControlStreamResponse{payload: {:camera_ptz_request, _}}}, 50
   end
 
   test "same agent and gateway register independently in two partitions while duplicate principal fails closed" do
