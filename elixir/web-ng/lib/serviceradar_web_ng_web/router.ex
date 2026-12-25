@@ -140,7 +140,8 @@ defmodule ServiceRadarWebNGWeb.Router do
   # `require_authenticated_user` redirects unauthenticated browsers to log in.
   # The SwaggerUI mounted on this pipeline is configured as an RBAC-backed API
   # console — see the `/api/v2/swaggerui` route below.
-  # The policy is the @api_docs_csp attribute, which the scanner cannot evaluate.
+  # The policy is built from @api_docs_csp by `put_api_docs_csp/2` with a
+  # per-request script nonce, which the scanner cannot evaluate statically.
   # sobelow_skip ["Config.CSP"]
   pipeline :api_docs_ui do
     plug(:accepts, ["html"])
@@ -184,9 +185,10 @@ defmodule ServiceRadarWebNGWeb.Router do
   end
 
   # Signed-in API routes that answer in a format other than JSON: the Horizon
-  # proxy forwards client Accept headers (JSON, Arrow IPC, CSV, gzip) to
-  # horizon-server, and mobile map layers answer an Arrow file. Rejecting a
-  # non-JSON Accept header with 406 would break both.
+  # and dashboard proxies forward client Accept headers (JSON, Arrow IPC, CSV,
+  # gzip), mobile map layers answer an Arrow file, and Solution Pack exports
+  # answer `.srpack` (`application/octet-stream`) as well as JSON. Rejecting a
+  # non-JSON Accept header with 406 would break them.
   pipeline :api_auth_any_format do
     plug(SecurityHeaders)
     plug(:fetch_session)

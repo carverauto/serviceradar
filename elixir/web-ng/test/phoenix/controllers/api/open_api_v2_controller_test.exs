@@ -190,6 +190,7 @@ defmodule ServiceRadarWebNGWeb.Api.OpenApiV2ControllerTest do
     setup do
       {:ok, _apps} = Application.ensure_all_started(:phoenix_pubsub)
       previous_loader = Application.get_env(:serviceradar_web_ng, :auth_settings_loader)
+
       Application.put_env(:serviceradar_web_ng, :auth_settings_loader, fn ->
         {:error, :not_configured}
       end)
