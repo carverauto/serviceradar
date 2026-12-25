@@ -110,8 +110,9 @@ This keeps BPF/network privileges and CPU accounting isolated from the base agen
 
 ### Privileges after startup
 
-netprobe starts as root only long enough to load its eBPF programs, then drops to the
-`serviceradar` account. After the drop it keeps exactly one capability,
+netprobe starts as root only long enough to load its eBPF programs and seed the
+initial listener inventory, then drops to the `serviceradar` account. After the drop
+it keeps exactly one capability,
 `CAP_SYS_PTRACE`, in its permitted and effective sets. The inheritable and ambient sets
 stay empty, so nothing netprobe starts inherits it. The service unit lists
 `CAP_SYS_PTRACE` in `CapabilityBoundingSet` and not in `AmbientCapabilities`.
@@ -134,6 +135,12 @@ to a level above 2. On a Proxmox kernel at level 4 the kernel refuses
 `perf_event_open()` without `CAP_SYS_ADMIN`, and `CAP_PERFMON` does not substitute.
 Attaching the process attribution probes makes that call. The drop described above
 removes `CAP_SYS_ADMIN` from the running process.
+
+`CAP_DAC_READ_SEARCH` is in the bounding set for the same startup phase. Before the
+drop, netprobe reads `/proc/net/tcp`, `/proc/net/tcp6` and each process's
+`/proc/<pid>/fd` once, to inventory the TCP listeners that were already open when it
+started. Another user's `/proc/<pid>/fd` cannot be opened with `CAP_SYS_PTRACE`
+alone. The drop removes `CAP_DAC_READ_SEARCH` along with `CAP_SYS_ADMIN`.
 
 List host interfaces before enabling capture:
 
@@ -364,6 +371,31 @@ Confirm:
 
 For protocol coverage, TCP and UDP attribution are expected first. ICMP requires
 protocol-specific tuple extraction because there are no TCP/UDP ports to correlate.
+
+### No process listeners on the device page
+
+The listener inventory is read once at startup from procfs and kept current from
+kernel events after that: a socket entering `LISTEN` adds a row, its close removes
+it, and a row is kept for as long as the process that opened it is running. Before
+netprobe 0.2.83 the listen event reached userspace without a process owner and was
+discarded, so the inventory stayed empty on every host.
+
+Check the inventory on the host first:
+
+```bash
+sudo journalctl -u serviceradar-netprobe | grep 'listener inventory seeded'
+curl -s http://127.0.0.1:9417/metrics | grep -E 'cache="socket_inventory"|stream="process_snapshot"'
+```
+
+- No `listener inventory seeded` line means the installed add-on predates 0.2.83.
+- A `socket_inventory` count of zero on a host that has listeners points at the
+  startup read; a non-zero count with no `process_snapshot` events emitted points at
+  snapshot delivery.
+- A `not served -- no collector_ip has been supplied` warning means the agent has not supplied the
+  collector address, so the snapshot cannot name the host it describes.
+
+Only TCP listeners in the host's own network namespace are seeded at startup.
+Listeners inside a container's network namespace appear when they are next opened.
 
 ### CPU is higher than expected
 

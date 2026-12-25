@@ -15,6 +15,9 @@ Programs:
   behavior for reverse-direction traffic.
 - `tcp_connect`: kprobe for outbound TCP connect attempts.
 - `inet_csk_accept`: kretprobe for accepted inbound TCP sockets.
+- `inet_csk_listen_start`: kprobe that records the process opening a TCP
+  listener. It is the only owner source for a socket that never connects or
+  accepts, so the listener inventory depends on it.
 - `tcp_close`: kprobe for TCP socket close.
 - `udp_sendmsg`: kprobe for outbound UDP sends.
 - `udp_recvmsg`: kprobe for inbound UDP receives.

@@ -22,7 +22,10 @@ use std::{
 use crate::{
     af_xdp::{self, DEFAULT_REDIRECT_BUDGET},
     af_xdp_classifier::AfXdpClassifierRuntime,
-    attribution::{AyaAttributionReader, FlowAttributionRuntime, FlowAttributionRuntimeConfig},
+    attribution::{
+        AyaAttributionReader, FlowAttributionRuntime, FlowAttributionRuntimeConfig,
+        ProcessSnapshotSender,
+    },
     census::DeviceCensusRuntime,
     config::Config,
     ebpf_loader::load_netprobe_ebpf,
@@ -35,7 +38,6 @@ use crate::{
     metrics::Metrics,
     proto::netprobe::{
         DeviceCensusSnapshot, DpiEvent, FingerprintEvent, FlowAttributionEvent, MdnsSnapshot,
-        ProcessSnapshot,
     },
     runtime_config::{DpiEventGate, FingerprintEventGate},
 };
@@ -86,7 +88,7 @@ impl NetprobeEbpfRuntime {
         fingerprint_events: broadcast::Sender<FingerprintEvent>,
         dpi_events: broadcast::Sender<DpiEvent>,
         flow_attribution_events: Option<EventSender<Arc<FlowAttributionEvent>>>,
-        process_snapshots: broadcast::Sender<ProcessSnapshot>,
+        process_snapshots: ProcessSnapshotSender,
         census_snapshots: broadcast::Sender<DeviceCensusSnapshot>,
         mdns_snapshots: broadcast::Sender<MdnsSnapshot>,
         external_flow_matcher: SharedExternalFlowMatcher,
@@ -770,12 +772,16 @@ fn attach_xdp_program(ebpf: &mut Ebpf, interfaces: &[String]) -> Result<()> {
 // alive inside the owned `Ebpf`, so attribution persists for the runtime's life.
 fn attach_attribution_probes(ebpf: &mut Ebpf) -> Result<InetSockSetStateLayout> {
     crate::kernel_layout::ensure_supported_sock_common_layout()?;
-    // tcp_connect/tcp_close/udp_sendmsg/udp_recvmsg are kprobes; inet_csk_accept
-    // is a kretprobe. aya represents both as KProbe and attaches by the program's
-    // section kind, so the same load/attach call works for all of them.
+    // tcp_connect/inet_csk_listen_start/tcp_close/udp_sendmsg/udp_recvmsg are
+    // kprobes; inet_csk_accept is a kretprobe. aya represents both as KProbe
+    // and attaches by the program's section kind, so the same load/attach call
+    // works for all of them.
     for name in [
         "tcp_connect",
         "inet_csk_accept",
+        // Mandatory: it is the only source of a listening socket's owner, and
+        // the listener inventory is empty without it.
+        "inet_csk_listen_start",
         "tcp_close",
         "udp_sendmsg",
         "udp_recvmsg",
@@ -867,7 +873,7 @@ fn attach_optional_probe(ebpf: &mut Ebpf, name: &str) -> Result<()> {
 mod loaded_tcp_tests {
     use std::{
         fs,
-        net::{IpAddr, Ipv4Addr, SocketAddrV4, TcpListener, TcpStream},
+        net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream},
         path::{Path, PathBuf},
         sync::{Arc, mpsc},
         thread,
@@ -877,7 +883,6 @@ mod loaded_tcp_tests {
     use anyhow::{Context, Result, bail};
     use aya::{EbpfLoader, maps::HashMap as AyaHashMap};
     use prometheus::{Encoder, TextEncoder};
-    use tokio::sync::broadcast;
 
     use super::attach_attribution_probes;
     use crate::{
@@ -889,7 +894,7 @@ mod loaded_tcp_tests {
         event_queue,
         external_flow::SharedExternalFlowMatcher,
         metrics::Metrics,
-        proto::netprobe::FlowAttributionEvent,
+        proto::netprobe::{FlowAttributionEvent, ProcessSnapshot},
     };
 
     const CAP_NET_ADMIN: u32 = 12;
@@ -897,6 +902,7 @@ mod loaded_tcp_tests {
     const CAP_BPF: u32 = 39;
     const TCP_ACCEPT_EVENT: u32 = 2;
     const EVENT_WAIT: Duration = Duration::from_secs(10);
+    const SNAPSHOT_WAIT: Duration = Duration::from_secs(30);
     const SERVICE_TEST_PORT_START: u16 = 20_000;
     const SERVICE_TEST_PORT_END: u16 = 20_100;
     const TEST_PORT_START: u16 = 40_000;
@@ -980,7 +986,7 @@ mod loaded_tcp_tests {
         let reader = AyaAttributionReader::from_ebpf(&mut ebpf)
             .context("drain_ring readiness: open production flow_events ring")?;
         let (event_tx, mut event_rx) = event_queue::bounded(1024);
-        let (process_snapshot_tx, _) = broadcast::channel(4);
+        let (process_snapshot_tx, process_snapshot_rx) = tokio::sync::watch::channel(None);
         let metrics = Metrics::new().context("userspace readiness: create metrics registry")?;
         let runtime = FlowAttributionRuntime::start(
             reader,
@@ -999,6 +1005,10 @@ mod loaded_tcp_tests {
         // readiness interval before generating the controlled stimulus.
         thread::sleep(Duration::from_millis(100));
 
+        // The startup snapshot is read from procfs. Take it before binding, so the
+        // test listener can reach a later snapshot only through the listen event.
+        wait_for_snapshot(&process_snapshot_rx, "startup", |_| true)?;
+
         let listener = bind_test_listener()?;
         let listener_addr = listener
             .local_addr()
@@ -1008,8 +1018,10 @@ mod loaded_tcp_tests {
             let accept_tid = linux_tid()?;
             let accept_comm = task_comm(accept_tid)?;
             let (stream, _) = listener.accept().context("stimulus: accept loopback TCP")?;
+            // The listener goes back to the test: it has to stay open until the
+            // inventory has reported it.
             accepted_tx
-                .send((stream, accept_tid, accept_comm))
+                .send((stream, accept_tid, accept_comm, listener))
                 .map_err(|_| anyhow::anyhow!("stimulus: accepted-stream receiver dropped"))?;
             Ok(())
         });
@@ -1027,7 +1039,7 @@ mod loaded_tcp_tests {
                 client_addr.port()
             );
         }
-        let (accepted, accept_tid, accept_comm) = accepted_rx
+        let (accepted, accept_tid, accept_comm, listener) = accepted_rx
             .recv_timeout(EVENT_WAIT)
             .context("stimulus: wait for accepted loopback socket")?;
         server
@@ -1060,17 +1072,19 @@ mod loaded_tcp_tests {
                     {
                         client_event = Some(Arc::clone(&event));
                     }
-                    if owner_resolved(
-                        &event,
-                        accept_tid,
-                        expected_tgid,
-                        expected_uid,
-                        &accept_comm,
-                    ) && event.event_kind == TCP_ACCEPT_EVENT
+                    // The listen event put this socket in the listener inventory
+                    // before the accept arrived, so the accept is reported for the
+                    // service: its peer is coalesced away, not carried per connection.
+                    if event.event_kind == TCP_ACCEPT_EVENT
+                        && event.transport_protocol == "tcp"
+                        && event.pid == accept_tid
+                        && event.tgid == expected_tgid
+                        && event.uid == expected_uid
+                        && (event.comm == accept_comm
+                            || process_comm().is_some_and(|comm| event.comm == comm))
                         && event.local_ip == Ipv4Addr::LOCALHOST.to_string()
-                        && event.remote_ip == Ipv4Addr::LOCALHOST.to_string()
                         && event.local_port == u32::from(listener_addr.port())
-                        && event.remote_port == u32::from(client_addr.port())
+                        && event.remote_port == 0
                     {
                         server_event = Some(event);
                     }
@@ -1093,12 +1107,13 @@ mod loaded_tcp_tests {
         };
         let Some(server_event) = server_event else {
             bail!(
-                "kernel-to-ring/tuple/owner/event boundary: no owner-resolved accepted TCP event for 127.0.0.1:{} <- 127.0.0.1:{}; observed TCP events: {observed:?}",
-                listener_addr.port(),
-                client_addr.port()
+                "kernel-to-ring/tuple/owner/event boundary: no owner-resolved, service-coalesced accepted TCP event for listener 127.0.0.1:{}; observed TCP events: {observed:?}",
+                listener_addr.port()
             );
         };
-        let server_gate_key = attribution_gate_key(&server_event)?;
+        // The kernel gates on the connection's own tuple, whatever userspace
+        // coalesced the event to.
+        let server_gate_key = attribution_gate_key_for_tuple(listener_addr, client_addr)?;
         let server_socket_address = server_event.socket_address;
         assert_map_owner(
             &flow_to_pid,
@@ -1141,6 +1156,27 @@ mod loaded_tcp_tests {
 
         prove_service_gate_eviction_and_reuse(&flow_to_pid, expected_tgid, &mut event_rx)?;
 
+        // Listener inventory. Nothing but the listen-time owner hook can name the
+        // process behind a socket that never connected or accepted, so an
+        // owner-resolved row here proves that hook, the state tracepoint and the
+        // inventory together; its removal proves the close path.
+        let listener_port = u32::from(listener_addr.port());
+        let owned_listener = |snapshot: &ProcessSnapshot| {
+            snapshot.entries.iter().any(|entry| {
+                entry.local_port == listener_port
+                    && entry.transport_protocol == "tcp"
+                    && entry.tgid == expected_tgid
+            })
+        };
+        wait_for_snapshot(&process_snapshot_rx, "open listener", owned_listener)?;
+        drop(listener);
+        wait_for_snapshot(&process_snapshot_rx, "closed listener", |snapshot| {
+            snapshot
+                .entries
+                .iter()
+                .all(|entry| entry.local_port != listener_port)
+        })?;
+
         drop(runtime);
         drop(flow_to_pid);
         drop(socket_to_pid);
@@ -1156,6 +1192,38 @@ mod loaded_tcp_tests {
         Ok(())
     }
 
+    /// Waits for the current process snapshot to satisfy `accept`. Snapshots after
+    /// the first are spaced by the inventory's coalescing interval, hence the
+    /// longer wait.
+    fn wait_for_snapshot(
+        snapshots: &tokio::sync::watch::Receiver<Option<ProcessSnapshot>>,
+        what: &str,
+        accept: impl Fn(&ProcessSnapshot) -> bool,
+    ) -> Result<()> {
+        let deadline = Instant::now() + SNAPSHOT_WAIT;
+        while Instant::now() < deadline {
+            if snapshots.borrow().as_ref().is_some_and(&accept) {
+                return Ok(());
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        let seen = snapshots.borrow().as_ref().map(|snapshot| {
+            snapshot
+                .entries
+                .iter()
+                .map(|entry| {
+                    format!(
+                        "{}:{} tgid={}",
+                        entry.local_ip, entry.local_port, entry.tgid
+                    )
+                })
+                .collect::<Vec<_>>()
+        });
+        bail!(
+            "listener inventory: no {what} snapshot within {SNAPSHOT_WAIT:?}; current snapshot: {seen:?}"
+        )
+    }
+
     fn owner_resolved(
         event: &FlowAttributionEvent,
         expected_tid: u32,
@@ -1169,7 +1237,18 @@ mod loaded_tcp_tests {
             && event.pid == expected_tid
             && event.tgid == expected_tgid
             && event.uid == expected_uid
-            && event.comm == expected_comm
+            && (event.comm == expected_comm
+                || process_comm().is_some_and(|comm| event.comm == comm))
+    }
+
+    /// The process's own name. An event carries the calling thread's name until
+    /// the process details are read from procfs, and the process's name after;
+    /// which one a given event has depends on whether an earlier event for this
+    /// process (the listen, here) already triggered that read.
+    fn process_comm() -> Option<String> {
+        fs::read_to_string("/proc/self/comm")
+            .ok()
+            .map(|comm| comm.trim_end().to_string())
     }
 
     fn event_summary(event: &FlowAttributionEvent) -> String {
@@ -1409,21 +1488,6 @@ mod loaded_tcp_tests {
         // bounded receiver full while waiting for close cleanup.
         while event_rx.try_recv().is_ok() {}
         Ok(())
-    }
-
-    fn attribution_gate_key(event: &FlowAttributionEvent) -> Result<FlowKey> {
-        let local_ip: IpAddr = event.local_ip.parse().context("close handling: local IP")?;
-        let remote_ip: IpAddr = event
-            .remote_ip
-            .parse()
-            .context("close handling: remote IP")?;
-        let local_port = u16::try_from(event.local_port).context("close handling: local port")?;
-        let remote_port =
-            u16::try_from(event.remote_port).context("close handling: remote port")?;
-        attribution_gate_key_for_tuple(
-            (local_ip, local_port).into(),
-            (remote_ip, remote_port).into(),
-        )
     }
 
     fn attribution_gate_key_for_tuple(
