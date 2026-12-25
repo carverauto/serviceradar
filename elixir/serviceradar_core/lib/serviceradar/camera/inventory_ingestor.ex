@@ -799,26 +799,30 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
 
   defp update_camera_device_attrs_in_tx(%Device{} = device, attrs, actor) do
     NotificationQueue.transact([Device, DeviceAliasState], fn ->
-      with {:ok, locked} <- lock_camera_device(device.uid, actor),
-           held = held_device_address(locked),
-           # The descriptor's availability goes to the compatibility table, not the
-           # device row (merged availability, LegacyWrites).
-           update_attrs =
-             locked
-             |> camera_device_update_attrs(attrs)
-             |> LegacyWrites.route_attrs(locked.uid),
-           {:ok, updated} <-
-             locked
-             |> Ash.Changeset.for_update(:update, update_attrs, actor: actor)
-             |> Ash.update(),
-           :ok <- write_ranked_camera_attrs(locked, attrs),
-           :ok <-
-             held
-             |> Aliases.replaced_addresses(%{})
-             |> Aliases.retain_replaced_addresses(actor) do
-        {:ok, updated}
-      end
+      write_camera_device_attrs(device, attrs, actor)
     end)
+  end
+
+  defp write_camera_device_attrs(%Device{} = device, attrs, actor) do
+    with {:ok, locked} <- lock_camera_device(device.uid, actor),
+         held = held_device_address(locked),
+         # The descriptor's availability goes to the compatibility table, not the
+         # device row (merged availability, LegacyWrites).
+         update_attrs =
+           locked
+           |> camera_device_update_attrs(attrs)
+           |> LegacyWrites.route_attrs(locked.uid),
+         {:ok, updated} <-
+           locked
+           |> Ash.Changeset.for_update(:update, update_attrs, actor: actor)
+           |> Ash.update(),
+         :ok <- write_ranked_camera_attrs(locked, attrs),
+         :ok <-
+           held
+           |> Aliases.replaced_addresses(%{})
+           |> Aliases.retain_replaced_addresses(actor) do
+      updated
+    end
   end
 
   defp lock_camera_device(uid, actor) do
@@ -958,13 +962,13 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
   defp prepare_camera_ip_claim(_device_uid, attrs, _actor), do: {attrs, nil}
 
   defp finalize_camera_ip_claim(_device_uid, _attrs, nil, %Device{} = created, _actor),
-    do: {:ok, created}
+    do: created
 
   defp finalize_camera_ip_claim(device_uid, attrs, %Device{} = conflict, _created, actor)
        when is_binary(device_uid) and is_map(attrs) do
     with :ok <- claim_conflicting_device_ip(conflict, device_uid, attrs, actor),
          {:ok, %Device{} = device} <- Device.get_by_uid(device_uid, false, actor: actor) do
-      update_camera_device_attrs_in_tx(device, attrs, actor)
+      write_camera_device_attrs(device, attrs, actor)
     end
   end
 
