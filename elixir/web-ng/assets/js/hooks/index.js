@@ -52,6 +52,7 @@ const DashboardWasmHost = lazyHook(() => import("./DashboardWasmHost"), {
     import("mapbox-gl"),
     import("@deck.gl/core"),
     import("@deck.gl/layers"),
+    import("@deck.gl/geo-layers"),
     import("@deck.gl/mapbox"),
     import("apache-arrow"),
   ],

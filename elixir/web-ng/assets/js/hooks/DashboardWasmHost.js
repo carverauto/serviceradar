@@ -19,8 +19,14 @@ const FALLBACK_MAP_PALETTE = {
   light: {sea: "#eff4f1", land: "#fcfdfd", border: "#74877e"},
   dark: {sea: "#17252a", land: "#10191d", border: "#6d8077"},
 }
-// Dashboard packages build maps with the host's Mapbox GL and plan views with the
-// host's Deck, which gives the canvas it creates this id.
+// Device-neutral luma.gl v9 parameters so flat fallback basemap layers composite
+// strictly in layer order without depth-buffer z-fighting against markers.
+const FALLBACK_NO_DEPTH = Object.freeze({
+  depthWriteEnabled: false,
+  depthCompare: "always",
+})
+// Dashboard packages build maps with the host's Mapbox GL / Deck fallback and
+// plan views with the host's Deck, which gives the canvas it creates this id.
 const WHEEL_SURFACES = `${MAPBOX_WHEEL_SURFACE}, #deckgl-overlay`
 const MAX_INLINE_LAYER_ROWS = 10000
 const DEFAULT_RENDERER_BOOT_TIMEOUT_MS = 10000
@@ -39,25 +45,46 @@ async function loadMapDependencies() {
     import("mapbox-gl"),
     import("@deck.gl/core"),
     import("@deck.gl/layers"),
+    import("@deck.gl/geo-layers"),
     import("@deck.gl/mapbox"),
-  ]).then(([mapboxModule, coreModule, layerModule, mapboxDeckModule]) => ({
+  ]).then(([mapboxModule, coreModule, layerModule, geoLayerModule, mapboxDeckModule]) => ({
     mapboxgl: mapboxModule.default || mapboxModule,
     // Deck + OrthographicView back the SDK's plan-view canvas (floorplans and
-    // schematics with no basemap).
+    // schematics with no basemap). MapView + WebMercatorViewport back the
+    // token-free interactive WebGL fallback map.
     Deck: coreModule.Deck,
+    MapView: coreModule.MapView,
     OrthographicView: coreModule.OrthographicView,
+    WebMercatorViewport: coreModule.WebMercatorViewport,
     ArcLayer: layerModule.ArcLayer,
     BitmapLayer: layerModule.BitmapLayer,
+    GeoJsonLayer: layerModule.GeoJsonLayer,
     IconLayer: layerModule.IconLayer,
     LineLayer: layerModule.LineLayer,
     PathLayer: layerModule.PathLayer,
     PolygonLayer: layerModule.PolygonLayer,
     ScatterplotLayer: layerModule.ScatterplotLayer,
     TextLayer: layerModule.TextLayer,
+    TileLayer: geoLayerModule.TileLayer,
     MapboxOverlay: mapboxDeckModule.MapboxOverlay,
   }))
 
   return mapDependenciesPromise
+}
+
+function hexToRgba(hex, alpha = 255) {
+  const clean = String(hex || "").replace(/^#/, "")
+  if (clean.length !== 6) return [0, 0, 0, alpha]
+  return [
+    Number.parseInt(clean.slice(0, 2), 16),
+    Number.parseInt(clean.slice(2, 4), 16),
+    Number.parseInt(clean.slice(4, 6), 16),
+    alpha,
+  ]
+}
+
+function fallbackPalette(dark) {
+  return dark ? FALLBACK_MAP_PALETTE.dark : FALLBACK_MAP_PALETTE.light
 }
 
 function isValidHttpsTileUrl(url) {
@@ -83,7 +110,7 @@ function resolveFallbackTileSource(mapbox, dark) {
   const url = dark && isValidHttpsTileUrl(darkUrl) ? darkUrl : lightUrl
   const attribution = String(mapbox?.tile_attribution || "").trim()
 
-  return {url, tiles: [url], attribution}
+  return {url, attribution}
 }
 
 function fallbackStyleId(dark, mapbox) {
@@ -92,42 +119,61 @@ function fallbackStyleId(dark, mapbox) {
   return tileSource ? `${FALLBACK_STYLE_ID}-${mode}-${tileSource.url}` : `${FALLBACK_STYLE_ID}-${mode}-outline`
 }
 
-function fallbackStyle(dark, mapbox) {
-  const palette = dark ? FALLBACK_MAP_PALETTE.dark : FALLBACK_MAP_PALETTE.light
-  const tileSource = resolveFallbackTileSource(mapbox, dark)
-  const sources = {
-    countries: {
-      type: "geojson",
-      data: WORLD_COUNTRIES,
-    },
-  }
-  const layers = [
-    {id: "sr-fallback-sea", type: "background", paint: {"background-color": palette.sea}},
-    {id: "sr-fallback-land", type: "fill", source: "countries", paint: {"fill-color": palette.land}},
-    {
-      id: "sr-fallback-borders",
-      type: "line",
-      source: "countries",
-      paint: {"line-color": palette.border, "line-width": 0.5},
-    },
-  ]
+function fallbackTileUrl(template, index) {
+  const z = Math.max(0, Math.round(Number(index?.z) || 0))
+  const tileCount = 2 ** z
+  const y = Math.round(Number(index?.y) || 0)
+  if (y < 0 || y >= tileCount) return null
+  const rawX = Math.round(Number(index?.x) || 0)
+  const wrappedX = ((rawX % tileCount) + tileCount) % tileCount
+  return template
+    .replaceAll("{z}", String(z))
+    .replaceAll("{x}", String(wrappedX))
+    .replaceAll("{y}", String(y))
+}
 
-  if (tileSource) {
-    sources.customTiles = {
-      type: "raster",
-      tiles: tileSource.tiles,
-      tileSize: 256,
-      attribution: tileSource.attribution,
+function createAbortError() {
+  if (typeof DOMException === "function") return new DOMException("Aborted", "AbortError")
+  const error = new Error("Aborted")
+  error.name = "AbortError"
+  return error
+}
+
+function loadTileImage(url, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(createAbortError())
+      return
     }
-    layers.push({id: "sr-fallback-tiles", type: "raster", source: "customTiles"})
-  }
 
-  return {
-    version: 8,
-    metadata: {sr_style_url: fallbackStyleId(dark, mapbox)},
-    sources,
-    layers,
-  }
+    const image = new Image()
+    image.crossOrigin = "anonymous"
+
+    const cleanup = () => {
+      image.onload = null
+      image.onerror = null
+      signal?.removeEventListener?.("abort", onAbort)
+    }
+
+    const onAbort = () => {
+      cleanup()
+      image.src = ""
+      reject(createAbortError())
+    }
+
+    image.onload = () => {
+      cleanup()
+      resolve(image)
+    }
+
+    image.onerror = () => {
+      cleanup()
+      reject(new Error(`failed to load tile: ${url}`))
+    }
+
+    signal?.addEventListener?.("abort", onAbort, {once: true})
+    image.src = url
+  })
 }
 
 function worldCountryRingPath(ring, project, lngOffset) {
@@ -1749,21 +1795,30 @@ const DashboardWasmHost = {
   async createMap(bootGen = this._bootGen ?? 0) {
     const mapbox = this._host?.mapbox || {}
     const useMapbox = shouldUseMapbox(mapbox)
-    const style = this.currentStyle(useMapbox)
     const initialViewState = this.initialViewState()
     const libraries = await loadMapDependencies()
     if (this._destroyed || (this._bootGen ?? 0) !== bootGen) return
 
     this._mapboxgl = libraries.mapboxgl
     this._MapboxOverlay = libraries.MapboxOverlay
+    this._Deck = libraries.Deck
+    this._MapView = libraries.MapView
+    this._WebMercatorViewport = libraries.WebMercatorViewport
     this._ArcLayer = libraries.ArcLayer
+    this._BitmapLayer = libraries.BitmapLayer
+    this._GeoJsonLayer = libraries.GeoJsonLayer
     this._LineLayer = libraries.LineLayer
     this._ScatterplotLayer = libraries.ScatterplotLayer
     this._TextLayer = libraries.TextLayer
+    this._TileLayer = libraries.TileLayer
 
-    if (useMapbox) {
-      this._mapboxgl.accessToken = mapbox.access_token
+    if (!useMapbox) {
+      this.createFallbackDeckMap(initialViewState)
+      return
     }
+
+    const style = this.currentStyle(true)
+    this._mapboxgl.accessToken = mapbox.access_token
 
     try {
       this._map = new this._mapboxgl.Map({
@@ -1783,15 +1838,11 @@ const DashboardWasmHost = {
     }
 
     this._map.addControl(new this._mapboxgl.NavigationControl({showCompass: true}), "top-right")
-    const fallbackTileSource = !useMapbox ? resolveFallbackTileSource(mapbox, this.isDarkMode()) : null
-    if (fallbackTileSource?.attribution && typeof this._mapboxgl.AttributionControl === "function") {
-      this._map.addControl(new this._mapboxgl.AttributionControl({compact: true}), "bottom-right")
-    }
     this._map.once("webglcontextlost", () => this.handleRenderingUnavailable())
     this._map.getCanvas?.()?.addEventListener?.("webglcontextlost", () => this.handleRenderingUnavailable(), {once: true})
 
     this._map.on("load", () => {
-      this.stampStyleUrl(this.currentStyleId(useMapbox))
+      this.stampStyleUrl(this.currentStyleId(true))
       this.createDeckOverlay()
       this.fitToLayerData()
       this.resizeMap()
@@ -1805,6 +1856,180 @@ const DashboardWasmHost = {
         this.handleRenderingUnavailable()
       }
     })
+  },
+
+  createFallbackDeckMap(initialViewState) {
+    if (!this._Deck || !this._MapView || !this._GeoJsonLayer) {
+      this.handleRenderingUnavailable()
+      return
+    }
+
+    const interactive = this._renderModel?.interactive !== false
+    this._fallbackStyleId = this.currentStyleId(false)
+    this.applyFallbackContainerTheme()
+    this.updateFallbackAttribution()
+
+    this.setViewState(this.computedFitViewState() || initialViewState, false)
+
+    try {
+      this._deck = new this._Deck({
+        id: interactive ? "deckgl-overlay" : "deckgl-static",
+        parent: this._mapContainer,
+        width: "100%",
+        height: "100%",
+        views: new this._MapView({id: "main", repeat: true}),
+        viewState: this._viewState,
+        controller: interactive,
+        layers: this.fallbackLayers(),
+        getCursor: ({isDragging, isHovering}) =>
+          isHovering ? "pointer" : isDragging ? "grabbing" : interactive ? "grab" : "default",
+        onViewStateChange: ({viewState}) => {
+          this.setViewState(viewState, true)
+        },
+        onInteractionStateChange: (state) => {
+          if (!state?.isDragging && !state?.isZooming && !state?.isPanning) {
+            this.refreshDeckLayers()
+          }
+        },
+        onClick: (info) => this.handleLayerClick(info),
+        onError: (error, layer) => {
+          if (layer?.id?.startsWith("sr-fallback-tiles")) {
+            if (error?.name !== "AbortError") {
+              console.warn("[DashboardWasmHost] fallback tile error:", error?.message || error)
+            }
+            return true
+          }
+          console.warn("[DashboardWasmHost] deck error:", error?.message || error)
+          this.handleRenderingUnavailable()
+          return true
+        },
+      })
+    } catch (error) {
+      console.warn("[DashboardWasmHost] fallback deck initialization failed:", error?.message || error)
+      this.handleRenderingUnavailable()
+      return
+    }
+
+    const canvas = this._deck.getCanvas?.() || this._mapContainer?.querySelector?.("canvas")
+    canvas?.addEventListener?.("webglcontextlost", () => this.handleRenderingUnavailable(), {once: true})
+
+    if (typeof ResizeObserver === "function" && this._mapContainer) {
+      this._deckResizeObserver = new ResizeObserver(() => this.resizeMap())
+      this._deckResizeObserver.observe(this._mapContainer)
+    }
+  },
+
+  applyFallbackContainerTheme() {
+    if (!this._mapContainer) return
+    const palette = fallbackPalette(this.isDarkMode())
+    this._mapContainer.style.backgroundColor = palette.sea
+  },
+
+  updateFallbackAttribution() {
+    if (!this._mapContainer) return
+    const tileSource = this.fallbackTileSource()
+    const attribution = tileSource?.attribution || ""
+
+    if (!attribution) {
+      try {
+        this._attributionControl?.remove()
+      } catch (_error) {}
+      this._attributionControl = null
+      return
+    }
+
+    if (!this._attributionControl) {
+      const node = document.createElement("div")
+      node.className =
+        "sr-dashboard-map-attribution absolute right-3 bottom-3 z-10 rounded-sr-control border border-sr-line bg-sr-surface/95 px-2.5 py-1 text-[0.65rem] text-sr-ink shadow"
+      node.setAttribute("role", "contentinfo")
+      this._mapContainer.appendChild(node)
+      this._attributionControl = node
+    }
+
+    this._attributionControl.textContent = attribution
+  },
+
+  fallbackTileSource(dark = this.isDarkMode()) {
+    return resolveFallbackTileSource(this._host?.mapbox, dark)
+  },
+
+  fallbackBasemapLayers() {
+    const dark = this.isDarkMode()
+    const palette = fallbackPalette(dark)
+    const layers = []
+
+    if (this._GeoJsonLayer) {
+      layers.push(
+        new this._GeoJsonLayer({
+          id: "sr-fallback-countries",
+          data: WORLD_COUNTRIES,
+          pickable: false,
+          filled: true,
+          stroked: true,
+          wrapLongitude: true,
+          lineWidthUnits: "pixels",
+          getLineWidth: 1,
+          lineWidthMinPixels: 0.75,
+          getFillColor: hexToRgba(palette.land),
+          getLineColor: hexToRgba(palette.border),
+          parameters: FALLBACK_NO_DEPTH,
+          updateTriggers: {
+            getFillColor: [palette.land],
+            getLineColor: [palette.border],
+          },
+        }),
+      )
+    }
+
+    const tileSource = this.fallbackTileSource(dark)
+    if (tileSource && this._TileLayer && this._BitmapLayer) {
+      layers.push(
+        new this._TileLayer({
+          id: `sr-fallback-tiles-${tileSource.url}`,
+          data: tileSource.url,
+          minZoom: 0,
+          maxZoom: 19,
+          tileSize: 256,
+          pickable: false,
+          getTileData: ({index, signal}) => {
+            const resolvedUrl = fallbackTileUrl(tileSource.url, index)
+            if (!resolvedUrl) return null
+            return loadTileImage(resolvedUrl, signal)
+          },
+          renderSubLayers: (subLayerProps) => {
+            if (!subLayerProps.data) return null
+            const bbox = subLayerProps.tile?.bbox
+            const bounds =
+              bbox && "west" in bbox
+                ? [bbox.west, bbox.south, bbox.east, bbox.north]
+                : [
+                    subLayerProps.tile.boundingBox[0][0],
+                    subLayerProps.tile.boundingBox[0][1],
+                    subLayerProps.tile.boundingBox[1][0],
+                    subLayerProps.tile.boundingBox[1][1],
+                  ]
+            return new this._BitmapLayer(subLayerProps, {
+              data: undefined,
+              image: subLayerProps.data,
+              bounds,
+              parameters: FALLBACK_NO_DEPTH,
+            })
+          },
+          onTileError: (error) => {
+            if (error?.name !== "AbortError") {
+              console.warn("[DashboardWasmHost] fallback tile error:", error?.message || error)
+            }
+          },
+        }),
+      )
+    }
+
+    return layers
+  },
+
+  fallbackLayers() {
+    return [...this.fallbackBasemapLayers(), ...this.deckLayers()]
   },
 
   createDeckOverlay() {
@@ -1834,7 +2059,11 @@ const DashboardWasmHost = {
 
   refreshDeckLayers() {
     try {
-      this._overlay?.setProps({layers: this.deckLayers()})
+      if (this._overlay) {
+        this._overlay.setProps({layers: this.deckLayers()})
+      } else if (this._deck) {
+        this._deck.setProps({layers: this.fallbackLayers()})
+      }
     } catch (error) {
       console.warn("[DashboardWasmHost] deck refresh failed:", error?.message || error)
     }
@@ -2084,7 +2313,15 @@ const DashboardWasmHost = {
   handleLayerClick(info) {
     const layerModel = this.layerModelFor(info?.layer?.id)
     const row = info?.object
-    if (!row || !layerModel || !this._map) return
+    if (!row || !layerModel || (!this._map && !this._deck)) {
+      if (!row && this._deck) {
+        try {
+          this._popup?.remove()
+        } catch (_error) {}
+        this._popup = null
+      }
+      return
+    }
 
     if (row.__cluster) {
       const position = info.coordinate || positionAccessor(layerModel.position)(row)
@@ -2092,7 +2329,20 @@ const DashboardWasmHost = {
 
       const disableAtZoom = numberOr(layerModel?.cluster?.disable_at_zoom, 7)
       const nextZoom = Math.min(Math.max(currentLayerZoom(this._map, this._viewState) + 2, disableAtZoom), 14)
-      this._map.easeTo({center: position, zoom: nextZoom, duration: 350})
+      if (this._map) {
+        this._map.easeTo({center: position, zoom: nextZoom, duration: 350})
+      } else {
+        this.setViewState(
+          {
+            ...(this._viewState || this.initialViewState()),
+            longitude: position[0],
+            latitude: position[1],
+            zoom: nextZoom,
+          },
+          true,
+        )
+        this.refreshDeckLayers()
+      }
       return
     }
 
@@ -2104,11 +2354,49 @@ const DashboardWasmHost = {
         this._popup?.remove()
       } catch (_error) {}
 
-      this._popup = new this._mapboxgl.Popup({offset: 18, closeButton: true})
-        .setLngLat(position)
-        .setHTML(this.popupHtml(row, layerModel.popup || {}))
-        .addTo(this._map)
+      if (this._map) {
+        this._popup = new this._mapboxgl.Popup({offset: 18, closeButton: true})
+          .setLngLat(position)
+          .setHTML(this.popupHtml(row, layerModel.popup || {}))
+          .addTo(this._map)
+      } else {
+        this.showDeckFallbackPopup(info, row, layerModel.popup || {})
+      }
     }
+  },
+
+  showDeckFallbackPopup(info, row, popupConfig) {
+    if (!this.el) return
+
+    const popup = document.createElement("div")
+    popup.className =
+      "sr-dashboard-deck-popup absolute z-20 max-w-80 rounded-box border border-base-300 bg-base-100 p-3 text-base-content shadow-xl"
+    popup.setAttribute("role", "dialog")
+
+    const closeButton = document.createElement("button")
+    closeButton.type = "button"
+    closeButton.className = "absolute top-2 right-2 text-xs text-base-content/60 hover:text-base-content"
+    closeButton.setAttribute("aria-label", "Close popup")
+    closeButton.textContent = "×"
+    closeButton.addEventListener("click", () => {
+      try {
+        popup.remove()
+      } catch (_error) {}
+      if (this._popup === popup) this._popup = null
+    })
+
+    const content = document.createElement("div")
+    content.innerHTML = this.popupHtml(row, popupConfig || {})
+    popup.appendChild(closeButton)
+    popup.appendChild(content)
+
+    const hostRect = this.el.getBoundingClientRect?.() || {width: 800, height: 600}
+    const x = numberOr(info?.x, 16)
+    const y = numberOr(info?.y, 16)
+    popup.style.left = `${clamp(x + 14, 12, Math.max(12, hostRect.width - 340))}px`
+    popup.style.top = `${clamp(y - 24, 12, Math.max(12, hostRect.height - 220))}px`
+    this.el.appendChild(popup)
+    this._popup = popup
   },
 
   layerModelFor(id) {
@@ -2154,9 +2442,9 @@ const DashboardWasmHost = {
     this._viewState = {
       longitude: numberOr(viewState.longitude, -98),
       latitude: numberOr(viewState.latitude, 39),
-      zoom: numberOr(viewState.zoom, 2.8),
+      zoom: clamp(numberOr(viewState.zoom, 2.8), 0, 20),
       bearing: numberOr(viewState.bearing, 0),
-      pitch: numberOr(viewState.pitch, 0),
+      pitch: clamp(numberOr(viewState.pitch, 0), 0, 60),
     }
 
     if (syncMap && this._map) {
@@ -2166,12 +2454,12 @@ const DashboardWasmHost = {
         bearing: this._viewState.bearing,
         pitch: this._viewState.pitch,
       })
+    } else if (syncMap && this._deck) {
+      this._deck.setProps({viewState: this._viewState})
     }
   },
 
-  fitToLayerData() {
-    if (this._renderModel?.fit_bounds === false || !this._map) return
-
+  layerPositions() {
     const positions = []
 
     for (const layer of this._renderModel?.layers || []) {
@@ -2183,6 +2471,87 @@ const DashboardWasmHost = {
       }
     }
 
+    return positions
+  },
+
+  computedFitViewState() {
+    if (this._renderModel?.fit_bounds === false) return null
+    const positions = this.layerPositions()
+    if (positions.length === 0) return null
+
+    const maxZoom = numberOr(this._renderModel?.max_fit_zoom, 8)
+    if (positions.length === 1) {
+      const [longitude, latitude] = positions[0]
+      return {longitude, latitude, zoom: Math.min(6, maxZoom), bearing: 0, pitch: 0}
+    }
+
+    const bounds = positions.reduce(
+      (acc, [lng, lat]) => ({
+        minLng: Math.min(acc.minLng, lng),
+        maxLng: Math.max(acc.maxLng, lng),
+        minLat: Math.min(acc.minLat, lat),
+        maxLat: Math.max(acc.maxLat, lat),
+      }),
+      {minLng: Infinity, maxLng: -Infinity, minLat: Infinity, maxLat: -Infinity},
+    )
+
+    if (Math.abs(bounds.maxLng - bounds.minLng) < 1e-6 && Math.abs(bounds.maxLat - bounds.minLat) < 1e-6) {
+      return {longitude: bounds.minLng, latitude: bounds.minLat, zoom: Math.min(6, maxZoom), bearing: 0, pitch: 0}
+    }
+
+    const width = Math.max(this._mapContainer?.clientWidth || this.el?.clientWidth || 1000, 1)
+    const height = Math.max(this._mapContainer?.clientHeight || this.el?.clientHeight || 620, 1)
+    const padding = Math.min(72, Math.floor(Math.min(width, height) / 4))
+
+    if (typeof this._WebMercatorViewport === "function") {
+      try {
+        const viewport = new this._WebMercatorViewport({width, height})
+        const fitted = viewport.fitBounds(
+          [
+            [bounds.minLng, bounds.minLat],
+            [bounds.maxLng, bounds.maxLat],
+          ],
+          {padding},
+        )
+        return {
+          longitude: fitted.longitude,
+          latitude: fitted.latitude,
+          zoom: clamp(fitted.zoom, 0.5, maxZoom),
+          bearing: 0,
+          pitch: 0,
+        }
+      } catch (_error) {}
+    }
+
+    const worldBounds = [
+      lngLatToWorld(bounds.minLng, bounds.maxLat, 0),
+      lngLatToWorld(bounds.maxLng, bounds.minLat, 0),
+    ]
+    const spanX = Math.max(Math.abs(worldBounds[1].x - worldBounds[0].x), 1)
+    const spanY = Math.max(Math.abs(worldBounds[1].y - worldBounds[0].y), 1)
+    const fitZoom = Math.log2(Math.min((width - padding * 2) / spanX, (height - padding * 2) / spanY))
+    return {
+      longitude: (bounds.minLng + bounds.maxLng) / 2,
+      latitude: (bounds.minLat + bounds.maxLat) / 2,
+      zoom: clamp(fitZoom, 0.5, maxZoom),
+      bearing: 0,
+      pitch: 0,
+    }
+  },
+
+  fitToLayerData() {
+    if (this._renderModel?.fit_bounds === false || (!this._map && !this._deck)) return
+
+    if (this._deck) {
+      const fitted = this.computedFitViewState()
+      if (fitted) {
+        this.setViewState(fitted, true)
+        this.refreshDeckLayers()
+      }
+      return
+    }
+
+    const positions = this.layerPositions()
     if (positions.length === 0) return
 
     if (positions.length === 1) {
@@ -2208,7 +2577,7 @@ const DashboardWasmHost = {
   currentStyle(useMapbox = null) {
     const mapbox = this._host?.mapbox || {}
     const enabled = useMapbox === null ? shouldUseMapbox(mapbox) : useMapbox
-    if (!enabled) return fallbackStyle(this.isDarkMode(), mapbox)
+    if (!enabled) return null
     return this.isDarkMode() ? mapbox.style_dark || DEFAULT_DARK_STYLE : mapbox.style_light || DEFAULT_LIGHT_STYLE
   },
 
@@ -2255,12 +2624,22 @@ const DashboardWasmHost = {
   },
 
   applyThemeStyle() {
+    if (this._deck) {
+      const desiredId = this.currentStyleId(false)
+      if (this._fallbackStyleId === desiredId) return
+      this._fallbackStyleId = desiredId
+      this.applyFallbackContainerTheme()
+      this.updateFallbackAttribution()
+      this.refreshDeckLayers()
+      return
+    }
+
     if (!this._map) return
 
-    const desiredId = this.currentStyleId()
+    const desiredId = this.currentStyleId(true)
     if (this.styleUrlFromMeta() === desiredId) return
 
-    this._map.setStyle(this.currentStyle(), {diff: true})
+    this._map.setStyle(this.currentStyle(true), {diff: true})
     this._map.once("style.load", () => {
       this.stampStyleUrl(desiredId)
       this._overlay?.setProps({layers: this.deckLayers()})
@@ -2288,13 +2667,25 @@ const DashboardWasmHost = {
     } catch (_error) {}
 
     try {
-      this._overlay?.setProps({layers: this.deckLayers()})
+      if (this._overlay) {
+        this._overlay.setProps({layers: this.deckLayers()})
+      } else if (this._deck) {
+        this._deck.setProps({layers: this.fallbackLayers()})
+      }
     } catch (_error) {}
   },
 
   teardownMap() {
     try {
       this._popup?.remove()
+    } catch (_error) {}
+
+    try {
+      this._attributionControl?.remove()
+    } catch (_error) {}
+
+    try {
+      this._deckResizeObserver?.disconnect()
     } catch (_error) {}
 
     try {
@@ -2306,11 +2697,19 @@ const DashboardWasmHost = {
     } catch (_error) {}
 
     try {
+      this._deck?.finalize?.()
+    } catch (_error) {}
+
+    try {
       this._map?.remove()
     } catch (_error) {}
 
     this._popup = null
+    this._attributionControl = null
+    this._deckResizeObserver = null
     this._overlay = null
+    this._deck = null
+    this._fallbackStyleId = null
     this._map = null
     this._mapContainer = null
     this._moduleDestroy = null
