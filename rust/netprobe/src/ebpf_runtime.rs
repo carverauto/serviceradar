@@ -870,7 +870,7 @@ fn attach_optional_probe(ebpf: &mut Ebpf, name: &str) -> Result<()> {
 mod loaded_tcp_tests {
     use std::{
         fs,
-        net::{IpAddr, Ipv4Addr, SocketAddrV4, TcpListener, TcpStream},
+        net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream},
         path::{Path, PathBuf},
         sync::{Arc, mpsc},
         thread,
@@ -1070,17 +1070,19 @@ mod loaded_tcp_tests {
                     {
                         client_event = Some(Arc::clone(&event));
                     }
-                    if owner_resolved(
-                        &event,
-                        accept_tid,
-                        expected_tgid,
-                        expected_uid,
-                        &accept_comm,
-                    ) && event.event_kind == TCP_ACCEPT_EVENT
+                    // The listen event put this socket in the listener inventory
+                    // before the accept arrived, so the accept is reported for the
+                    // service: its peer is coalesced away, not carried per connection.
+                    if event.event_kind == TCP_ACCEPT_EVENT
+                        && event.transport_protocol == "tcp"
+                        && event.pid == accept_tid
+                        && event.tgid == expected_tgid
+                        && event.uid == expected_uid
+                        && (event.comm == accept_comm
+                            || process_comm().is_some_and(|comm| event.comm == comm))
                         && event.local_ip == Ipv4Addr::LOCALHOST.to_string()
-                        && event.remote_ip == Ipv4Addr::LOCALHOST.to_string()
                         && event.local_port == u32::from(listener_addr.port())
-                        && event.remote_port == u32::from(client_addr.port())
+                        && event.remote_port == 0
                     {
                         server_event = Some(event);
                     }
@@ -1103,12 +1105,13 @@ mod loaded_tcp_tests {
         };
         let Some(server_event) = server_event else {
             bail!(
-                "kernel-to-ring/tuple/owner/event boundary: no owner-resolved accepted TCP event for 127.0.0.1:{} <- 127.0.0.1:{}; observed TCP events: {observed:?}",
-                listener_addr.port(),
-                client_addr.port()
+                "kernel-to-ring/tuple/owner/event boundary: no owner-resolved, service-coalesced accepted TCP event for listener 127.0.0.1:{}; observed TCP events: {observed:?}",
+                listener_addr.port()
             );
         };
-        let server_gate_key = attribution_gate_key(&server_event)?;
+        // The kernel gates on the connection's own tuple, whatever userspace
+        // coalesced the event to.
+        let server_gate_key = attribution_gate_key_for_tuple(listener_addr, client_addr)?;
         let server_socket_address = server_event.socket_address;
         assert_map_owner(
             &flow_to_pid,
@@ -1239,7 +1242,18 @@ mod loaded_tcp_tests {
             && event.pid == expected_tid
             && event.tgid == expected_tgid
             && event.uid == expected_uid
-            && event.comm == expected_comm
+            && (event.comm == expected_comm
+                || process_comm().is_some_and(|comm| event.comm == comm))
+    }
+
+    /// The process's own name. An event carries the calling thread's name until
+    /// the process details are read from procfs, and the process's name after;
+    /// which one a given event has depends on whether an earlier event for this
+    /// process (the listen, here) already triggered that read.
+    fn process_comm() -> Option<String> {
+        fs::read_to_string("/proc/self/comm")
+            .ok()
+            .map(|comm| comm.trim_end().to_string())
     }
 
     fn event_summary(event: &FlowAttributionEvent) -> String {
@@ -1479,21 +1493,6 @@ mod loaded_tcp_tests {
         // bounded receiver full while waiting for close cleanup.
         while event_rx.try_recv().is_ok() {}
         Ok(())
-    }
-
-    fn attribution_gate_key(event: &FlowAttributionEvent) -> Result<FlowKey> {
-        let local_ip: IpAddr = event.local_ip.parse().context("close handling: local IP")?;
-        let remote_ip: IpAddr = event
-            .remote_ip
-            .parse()
-            .context("close handling: remote IP")?;
-        let local_port = u16::try_from(event.local_port).context("close handling: local port")?;
-        let remote_port =
-            u16::try_from(event.remote_port).context("close handling: remote port")?;
-        attribution_gate_key_for_tuple(
-            (local_ip, local_port).into(),
-            (remote_ip, remote_port).into(),
-        )
     }
 
     fn attribution_gate_key_for_tuple(
