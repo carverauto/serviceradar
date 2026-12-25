@@ -1854,14 +1854,23 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   # (`polled_device_state/2`): live and restorable rows are reused, identity-purged
   # rows are rehydrated or succeeded through the guarded identity work, and protected
   # tombstones stay deleted. Only an unknown uid reaches the caller's own create.
+  # Address-only evidence for a record that is not live is decided by the address's latest
+  # holder: an operator's deletion there blocks it, and a later holder decides in place of an
+  # older operator deletion the resolver fell back to.
   defp retained_mapper_uid(entry, parent_ips, context, actor) do
     device = Map.get(devices_by_uid([entry.uid], actor), entry.uid)
+    holder = latest_address_holder(entry, device)
 
-    if deleted_holder = operator_deleted_address_holder(entry, device) do
-      leave_deleted(deleted_holder)
-      {:error, :retained_tombstone}
-    else
-      retained_mapper_state(device, entry, parent_ips, context, actor)
+    cond do
+      Device.operator_deleted?(holder) ->
+        leave_deleted(holder)
+        {:error, :retained_tombstone}
+
+      holder && Device.operator_deleted?(device) ->
+        retained_mapper_state(holder, %{entry | uid: holder.uid}, parent_ips, context, actor)
+
+      true ->
+        retained_mapper_state(device, entry, parent_ips, context, actor)
     end
   end
 
@@ -1899,24 +1908,21 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
   # A sighting of an address alone cannot tell a device an operator deleted from another one,
   # so it adds no record there while that deletion is the address's latest holder.
-  defp operator_deleted_address_holder(_entry, %Device{deleted_at: nil}), do: nil
+  defp latest_address_holder(_entry, %Device{deleted_at: nil}), do: nil
 
-  defp operator_deleted_address_holder(%{macs: [], device_ip: ip, partition: partition}, _device) do
+  defp latest_address_holder(%{macs: [], device_ip: ip, partition: partition}, _device) do
     partition = normalize_partition(partition)
 
-    holder =
-      Repo.one(
-        from(d in Device,
-          where: d.ip == ^ip and d.partition == ^partition,
-          order_by: ^Device.address_holder_order(),
-          limit: 1
-        )
+    Repo.one(
+      from(d in Device,
+        where: d.ip == ^ip and d.partition == ^partition,
+        order_by: ^Device.address_holder_order(),
+        limit: 1
       )
-
-    if Device.operator_deleted?(holder), do: holder
+    )
   end
 
-  defp operator_deleted_address_holder(_entry, _device), do: nil
+  defp latest_address_holder(_entry, _device), do: nil
 
   defp commit_retained_identity(items, parent_ips, context, actor) do
     case commit_identity_work(items, parent_ips, context, DateTime.utc_now(), actor) do

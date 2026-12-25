@@ -516,7 +516,14 @@ defmodule ServiceRadar.Inventory.DeviceCleanupWorker do
     {detached, followed} = Enum.split_with(followed, &(&1.delete_action in ["n", "d"]))
 
     deletes =
-      collect_deletes(followed, "platform.ocsf_devices", "uid = ANY($1)", MapSet.new(), 0)
+      collect_deletes(
+        followed,
+        kept_rows(followed),
+        "platform.ocsf_devices",
+        "uid = ANY($1)",
+        MapSet.new(),
+        0
+      )
 
     retained =
       retained
@@ -543,14 +550,49 @@ defmodule ServiceRadar.Inventory.DeviceCleanupWorker do
   end
 
   # What an operator's deletion leaves in place, with everything below it: the identifiers that
-  # recognize the device, and an agent on it, which stays connected. Internal service
-  # identities have no ordinal, so their rows are deleted, not scrubbed, and keep nothing.
-  defp purged_parents("platform.ocsf_devices", child, predicate)
-       when child in @operator_deletion_keeps do
-    predicate <> " AND (uid LIKE 'serviceradar:%' OR (#{operator_deleted_sql()}) IS NOT TRUE)"
+  # recognize the device, and an agent on it, which stays connected. Maps each table to a
+  # predicate on its rows that reference a kept row through any foreign key, so a row reached
+  # both from the device and from a kept agent stays. Internal service identities have no
+  # ordinal, so their rows are deleted, not scrubbed, and keep nothing.
+  defp kept_rows(edges) do
+    roots =
+      edges
+      |> Enum.filter(
+        &(&1.parent == "platform.ocsf_devices" and &1.child_unquoted in @operator_deletion_keeps)
+      )
+      |> Enum.map(
+        &{&1.child,
+         "#{&1.column} IN (SELECT #{&1.parent_column} FROM platform.ocsf_devices " <>
+           "WHERE uid = ANY($1) AND uid NOT LIKE 'serviceradar:%' AND #{operator_deleted_sql()})"}
+      )
+
+    expand_kept_rows(edges, roots, %{}, 0)
   end
 
-  defp purged_parents(_parent, _child, predicate), do: predicate
+  defp expand_kept_rows(_edges, [], kept, _depth), do: kept
+  defp expand_kept_rows(_edges, _frontier, kept, depth) when depth >= @max_fk_depth, do: kept
+
+  defp expand_kept_rows(edges, frontier, kept, depth) do
+    kept =
+      Enum.reduce(frontier, kept, fn {table, predicate}, acc ->
+        Map.update(acc, table, "(#{predicate})", &"#{&1} OR (#{predicate})")
+      end)
+
+    next =
+      for {table, predicate} <- frontier, edge <- edges, edge.parent == table do
+        {edge.child,
+         "#{edge.column} IN (SELECT #{edge.parent_column} FROM #{table} WHERE #{predicate})"}
+      end
+
+    expand_kept_rows(edges, next, kept, depth + 1)
+  end
+
+  defp not_kept(kept, table) do
+    case Map.fetch(kept, table) do
+      {:ok, predicate} -> " AND (#{predicate}) IS NOT TRUE"
+      :error -> ""
+    end
+  end
 
   defp operator_deleted_sql do
     reasons = Enum.map_join(Device.operator_delete_reasons(), ", ", &"'#{&1}'")
@@ -593,10 +635,10 @@ defmodule ServiceRadar.Inventory.DeviceCleanupWorker do
   end
 
   # Post-order walk from `parent`: a child's own blockers are deleted before it.
-  defp collect_deletes(_edges, _parent, _predicate, _seen, depth) when depth >= @max_fk_depth,
-    do: []
+  defp collect_deletes(_edges, _kept, _parent, _predicate, _seen, depth)
+       when depth >= @max_fk_depth, do: []
 
-  defp collect_deletes(edges, parent, predicate, seen, depth) do
+  defp collect_deletes(edges, kept, parent, predicate, seen, depth) do
     seen = MapSet.put(seen, parent)
 
     edges
@@ -608,9 +650,9 @@ defmodule ServiceRadar.Inventory.DeviceCleanupWorker do
       # the innermost FROM: the parent table here.
       child_predicate =
         "#{edge.column} IN (SELECT #{alias_name}.#{edge.parent_column} " <>
-          "FROM #{parent} #{alias_name} WHERE #{purged_parents(parent, edge.child, predicate)})"
+          "FROM #{parent} #{alias_name} WHERE #{predicate})" <> not_kept(kept, edge.child)
 
-      collect_deletes(edges, edge.child, child_predicate, seen, depth + 1) ++
+      collect_deletes(edges, kept, edge.child, child_predicate, seen, depth + 1) ++
         [{edge.child, child_predicate}]
     end)
   end

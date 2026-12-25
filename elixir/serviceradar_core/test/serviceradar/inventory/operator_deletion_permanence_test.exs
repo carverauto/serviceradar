@@ -208,6 +208,20 @@ defmodule ServiceRadar.Inventory.OperatorDeletionPermanenceTest do
     assert row(deleted.uid) == before
   end
 
+  test "an address-only poll after an operator deletion and a later expiry brings the expired device back",
+       ctx do
+    deleted = address_seed!(ctx)
+    delete!(ctx, deleted, "ui_delete", :deleted)
+    expired = sync_device!(ctx)
+    expire!(ctx, expired)
+    before = row(deleted.uid)
+
+    assert :ok = MapperResultsIngestor.ingest_interfaces(address_payload(ctx.ip), %{})
+
+    assert live_uids(ctx) == [expired.uid]
+    assert row(deleted.uid) == before
+  end
+
   test "a live device sharing a purged operator deletion's address keeps its address-only syncs",
        ctx do
     deleted = sync_device!(ctx)
