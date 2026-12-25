@@ -15,9 +15,13 @@ defmodule ServiceRadar.Inventory.DiscoveryIngestorTest do
   alias Serviceradar.Agent.Netprobe.V1.DeviceCensusSnapshot
   alias Serviceradar.Agent.Netprobe.V1.ProcessSnapshot
   alias Serviceradar.Agent.Netprobe.V1.ProcessSnapshotBatch
+  alias Serviceradar.Agent.Netprobe.V1.ProcessSnapshotEntry
   alias ServiceRadar.Ingestion.WorkerBudget
   alias ServiceRadar.Inventory.Discovery.Buffer
   alias ServiceRadar.Inventory.DiscoveryIngestor
+  alias ServiceRadar.Inventory.Sync.Lookups
+  alias ServiceRadar.Inventory.Sync.Normalize
+  alias ServiceRadar.Inventory.Sync.SourcePolicy
   alias ServiceRadar.Inventory.SyncIngestorQueue
 
   @census_schema "serviceradar.netprobe.census.v1"
@@ -233,6 +237,95 @@ defmodule ServiceRadar.Inventory.DiscoveryIngestorTest do
         assert_received {:outcome, :unattested_agent_subject}
         refute_received {:outcome, _}
       end
+    end
+
+    test "strips address claims and routes by attested agent_id only" do
+      collector_ip = "198.51.100.201"
+
+      listing =
+        envelope(
+          schema: "serviceradar.netprobe.process.v1",
+          observation_scope: "host",
+          payload:
+            ProcessSnapshotBatch.encode(%ProcessSnapshotBatch{
+              subject_ip: collector_ip,
+              snapshot: %ProcessSnapshot{
+                fingerprint: "synthetic-listing-1",
+                observed_at_unix_nano: @last_seen,
+                entries: [
+                  %ProcessSnapshotEntry{
+                    local_ip: "0.0.0.0",
+                    local_port: 8080,
+                    transport_protocol: "tcp",
+                    pid: 101,
+                    comm: "synthetic-a"
+                  },
+                  %ProcessSnapshotEntry{
+                    local_ip: "0.0.0.0",
+                    local_port: 53,
+                    transport_protocol: "udp",
+                    pid: 102,
+                    comm: "synthetic-b"
+                  }
+                ]
+              }
+            })
+        )
+
+      assert :ok = DiscoveryIngestor.ingest(listing, attested())
+
+      assert [update] = enqueued!()
+      refute Map.has_key?(update, "ip")
+      refute Map.has_key?(update["metadata"], "_alias_last_seen_at")
+      assert update["agent_id"] == "attested-agent"
+      assert update["partition"] == "attested-partition"
+      assert update["source"] == "passive-netprobe"
+      assert update["metadata"]["identity_source"] == "netprobe_process"
+      assert update["metadata"]["local_processes.entry_count"] == "2"
+      assert update["metadata"]["local_processes.protocols"] == "tcp,udp"
+      refute Jason.encode!(update) =~ collector_ip
+
+      normalized = Normalize.normalize_update(update)
+      assert is_nil(normalized.ip)
+
+      assert Lookups.update_identifiers(normalized) == [
+               {:agent_id, "attested-agent", "attested-partition"}
+             ]
+
+      refute SourcePolicy.sufficient_to_create?(normalized)
+    end
+
+    test "still decodes and enqueues when subject_ip is empty" do
+      listing =
+        envelope(
+          schema: "serviceradar.netprobe.process.v1",
+          observation_scope: "host",
+          payload:
+            ProcessSnapshotBatch.encode(%ProcessSnapshotBatch{
+              subject_ip: "",
+              snapshot: %ProcessSnapshot{
+                fingerprint: "synthetic-listing-no-ip",
+                observed_at_unix_nano: @last_seen,
+                entries: [
+                  %ProcessSnapshotEntry{
+                    local_ip: "0.0.0.0",
+                    local_port: 443,
+                    transport_protocol: "tcp",
+                    pid: 201,
+                    comm: "synthetic-c"
+                  }
+                ]
+              }
+            })
+        )
+
+      assert :ok = DiscoveryIngestor.ingest(listing, attested())
+
+      assert [update] = enqueued!()
+      refute Map.has_key?(update, "ip")
+      assert update["agent_id"] == "attested-agent"
+      assert update["metadata"]["local_processes.entry_count"] == "1"
+      assert update["metadata"]["local_processes.fingerprint"] == "synthetic-listing-no-ip"
     end
   end
 

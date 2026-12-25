@@ -17,8 +17,9 @@ defmodule ServiceRadar.Inventory.Sync.SourcePolicy do
 
   First-party by construction: the agent is the subject of the update, not an
   observer of some other host, so its `agent_id` is allowed to anchor the device.
-  Every other source that carries an `agent_id` is describing a host it merely
-  saw, which is why `observer_agent_source?/1` demotes them.
+  Observer sources that carry an `agent_id` are describing another host they saw,
+  which is why `observer_agent_source?/1` demotes them; `agent_host_statement?/1`
+  covers enrichment-only statements about the agent's own host.
   """
   @spec agent_self_report_source() :: String.t()
   def agent_self_report_source, do: @agent_self_report_source
