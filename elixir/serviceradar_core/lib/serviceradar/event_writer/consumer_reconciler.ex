@@ -438,7 +438,6 @@ defmodule ServiceRadar.EventWriter.ConsumerReconciler do
   def ensure_opts(%Config{} = config, stream) do
     flow? = Config.flows_stream_consumer?(stream)
     ack_wait_ns = config.ack_wait_ns || Config.default_ack_wait_ns()
-    max_deliver = config.max_deliver || Config.default_max_deliver()
 
     per_worker_max_ack_pending =
       Map.get(stream, :consumer_max_ack_pending) || config.max_ack_pending ||
@@ -454,7 +453,9 @@ defmodule ServiceRadar.EventWriter.ConsumerReconciler do
       deliver_policy: Map.get(stream, :consumer_deliver_policy),
       deliver_policy_if_absent: Map.get(stream, :consumer_deliver_policy_if_absent),
       max_ack_pending: per_worker_max_ack_pending * Config.consumers_per_durable(config, stream),
-      max_deliver: Map.get(stream, :consumer_max_deliver, max_deliver),
+      # Unlimited: the broker counts deliveries, not failures, so its limit also ends a
+      # message that only waited out a store outage. `Pipeline` applies the stream's limit.
+      max_deliver: -1,
       inactive_threshold: Map.get(stream, :consumer_inactive_threshold),
       stream_retention: Map.get(stream, :stream_retention),
       stream_storage: Map.get(stream, :stream_storage),

@@ -40,13 +40,12 @@ defmodule ServiceRadar.EventWriter.Pipeline do
 
   alias Broadway.Message
   alias ServiceRadar.Analytics.StarRocks.Destination
-  alias ServiceRadar.Analytics.StarRocks.StreamLoad
+  alias ServiceRadar.EventWriter.BatchRun
   alias ServiceRadar.EventWriter.Config
   alias ServiceRadar.EventWriter.EdgeRecordDeadLetter
   alias ServiceRadar.EventWriter.EdgeRecordDeferredError
   alias ServiceRadar.EventWriter.EdgeRecordRefusedError
   alias ServiceRadar.EventWriter.EdgeRecordTransientError
-  alias ServiceRadar.EventWriter.JetStreamAck
   alias ServiceRadar.EventWriter.LogRateLimit
   alias ServiceRadar.EventWriter.Processors.AnalyticsSignals
   alias ServiceRadar.EventWriter.Processors.AxisMqttEvents
@@ -58,6 +57,7 @@ defmodule ServiceRadar.EventWriter.Pipeline do
   alias ServiceRadar.EventWriter.Processors.Metrics
   alias ServiceRadar.EventWriter.Processors.PowerDNS
   alias ServiceRadar.EventWriter.Processors.Telemetry
+  alias ServiceRadar.EventWriter.RetryLimit
   alias ServiceRadar.EventWriter.Telemetry, as: EventWriterTelemetry
   alias ServiceRadar.EventWriter.TerminalMessageError
   alias ServiceRadar.EventWriter.TransientMessageError
@@ -197,13 +197,14 @@ defmodule ServiceRadar.EventWriter.Pipeline do
       EdgeRecordDeadLetter.forget(message)
     end)
 
-    # Retry failed messages until their final JetStream delivery, then terminally
-    # ack and emit a dead-letter signal so operators see poison messages before
-    # the server discards them at max_deliver. A message its processor marked
-    # terminal (TerminalMessageError) is handled so on the delivery that failed, and
-    # one it marked transient (TransientMessageError) is retried with backoff. An
-    # edge record is instead copied to its dead-letter stream at its threshold, and
-    # acknowledged only once the copy is stored (EdgeRecordDeadLetter).
+    # The broker never ends a delivery (`ConsumerReconciler.ensure_opts/2`), so every
+    # message is decided here. A transient failure (TransientMessageError) is retried
+    # with backoff for as long as the stream holds the message. Any other failure is
+    # retried with backoff until the message has failed `max_deliver` times, then
+    # terminated with a dead-letter signal. A message its processor marked terminal
+    # (TerminalMessageError) is terminated on the delivery that failed. An edge record
+    # is instead copied to its dead-letter stream at its threshold, and acknowledged
+    # only once the copy is stored (EdgeRecordDeadLetter).
     Enum.each(failed, &ack_failed_message/1)
 
     :ok
@@ -388,7 +389,7 @@ defmodule ServiceRadar.EventWriter.Pipeline do
     processor = get_processor(batcher)
     start_time = System.monotonic_time()
 
-    result = messages |> processor.process_batch() |> mark_transient()
+    result = BatchRun.run(processor, messages, &RetryLimit.last_attempt?/1)
 
     duration = System.monotonic_time() - start_time
     duration_ms = System.convert_time_unit(duration, :native, :millisecond)
@@ -455,40 +456,6 @@ defmodule ServiceRadar.EventWriter.Pipeline do
     end
   end
 
-  # A warehouse load that failed because StarRocks was unreachable, restarting or saturated
-  # (`StreamLoad.transient?/1`), or because the trace write gate paused loads for an online
-  # migration cutover (`:trace_migration_paused`), is not its records' fault. It is marked
-  # transient, so it is redelivered with backoff and logged as a rate-limited warning until
-  # the final delivery dead-letters it. A load the warehouse rejected for its data or schema
-  # stays an error.
-  defp mark_transient({:error, reason}), do: {:error, transient_reason(reason)}
-
-  defp mark_transient({:incomplete, count, failures}),
-    do:
-      {:incomplete, count,
-       Enum.map(failures, fn {message, reason} -> {message, transient_reason(reason)} end)}
-
-  defp mark_transient(result), do: result
-
-  @doc false
-  def transient_reason({:warehouse_load, _dataset, load_reason} = reason) do
-    if StreamLoad.transient?(load_reason),
-      do: %TransientMessageError{reason: reason},
-      else: reason
-  end
-
-  def transient_reason(:trace_migration_paused = reason),
-    do: %TransientMessageError{reason: reason}
-
-  def transient_reason(reason)
-      when reason in [:exposure_delivery_busy, :exposure_delivery_ownership_lost],
-      do: %TransientMessageError{reason: reason}
-
-  def transient_reason({:exposure_delivery_session_unavailable, _} = reason),
-    do: %TransientMessageError{reason: reason}
-
-  def transient_reason(reason), do: reason
-
   # Returns the level it logged at. A denied republish is logged once per subject by the broker
   # error filter, and a refused edge record once by its dead-letter; both are dead-lettered
   # (`EdgeRecordDeadLetter.terminal?/1`), so they are not logged again for every batch.
@@ -496,7 +463,7 @@ defmodule ServiceRadar.EventWriter.Pipeline do
   # `ServiceRadar.EventWriter.AlertAdmissionBacklog` and succeed.
   #
   # A transient failure (a Dgraph leader election, a timeout) is redelivered with backoff and
-  # dead-lettered, as an error, only at the stream's threshold. Until then it is a warning, at
+  # dead-lettered, as an error, only at an edge-record stream's threshold. It is a warning, at
   # most one per batcher per minute, counting the batches held back.
   defp log_batch_failure(batcher, reason, message_count) do
     {level, text, metadata} =
@@ -601,16 +568,24 @@ defmodule ServiceRadar.EventWriter.Pipeline do
       EdgeRecordDeadLetter.applies?(message) ->
         ack_failed_edge_record(message)
 
-      terminal_failure?(message) or JetStreamAck.final_delivery?(message) ->
-        emit_dead_letter(message)
-        ack_message(message, :term)
+      terminal_failure?(message) ->
+        give_up(message)
 
       edge_record_message?(message) or transient_failure?(message) ->
         ack_message(message, {:nack, backoff_ms(message)})
 
+      RetryLimit.reached_by_failure?(message) ->
+        give_up(message)
+
       true ->
-        ack_message(message, :nack)
+        ack_message(message, {:nack, backoff_ms(message)})
     end
+  end
+
+  defp give_up(message) do
+    emit_dead_letter(message)
+    ack_message(message, :term)
+    RetryLimit.forget(message)
   end
 
   defp deferred?(%{status: {:failed, %EdgeRecordDeferredError{}}}), do: true
@@ -661,9 +636,10 @@ defmodule ServiceRadar.EventWriter.Pipeline do
       reason_class: EventWriterTelemetry.failure_class(status)
     })
 
-    Logger.error("EventWriter message reached terminal JetStream delivery",
+    Logger.error("EventWriter gave up on a message it could not store",
       subject: metadata[:subject],
       stream: ack[:stream],
+      stream_sequence: ack[:stream_sequence],
       consumer: ack[:consumer],
       delivery_count: ack[:delivery_count],
       max_deliver: metadata[:max_deliver],

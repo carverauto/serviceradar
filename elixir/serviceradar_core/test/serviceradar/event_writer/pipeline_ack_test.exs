@@ -54,7 +54,7 @@ defmodule ServiceRadar.EventWriter.PipelineAckTest do
                send(parent, :acked)
                :ok
 
-             :nack ->
+             {:nack, _delay_ms} ->
                send(parent, :nacked)
                :ok
            end
@@ -117,105 +117,6 @@ defmodule ServiceRadar.EventWriter.PipelineAckTest do
     end
   end
 
-  test "ack/3 terminally acknowledges final failed JetStream delivery" do
-    parent = self()
-    handler_id = "pipeline-dead-letter-test-#{System.unique_integer([:positive])}"
-
-    :telemetry.attach(
-      handler_id,
-      [:serviceradar, :event_writer, :dead_letter],
-      fn event, measurements, metadata, _config ->
-        send(parent, {:dead_letter_telemetry, event, measurements, metadata})
-      end,
-      nil
-    )
-
-    on_exit(fn -> :telemetry.detach(handler_id) end)
-
-    failed_message =
-      Message.failed(
-        %Message{
-          data: "",
-          status: {:failed, :db_unavailable},
-          metadata: %{
-            subject: "signals.analytics.predictions.test",
-            reply_to: "$JS.ACK.events.consumer.5.9.8.0.0",
-            jetstream_ack: %{stream: "events", consumer: "consumer", delivery_count: 5},
-            max_deliver: 5,
-            received_monotonic: System.monotonic_time()
-          },
-          acknowledger:
-            {Pipeline, :ack_ref,
-             %{
-               ack_fun: fn
-                 :term ->
-                   send(parent, :termed)
-                   :ok
-
-                 :nack ->
-                   send(parent, :nacked)
-                   :ok
-               end
-             }}
-        },
-        :db_unavailable
-      )
-
-    assert :ok == Pipeline.ack(:ack_ref, [], [failed_message])
-
-    assert_receive :termed
-    refute_receive :nacked, 50
-
-    assert_receive {:dead_letter_telemetry, [:serviceradar, :event_writer, :dead_letter],
-                    %{count: 1, delivery_count: 5, max_deliver: 5},
-                    %{
-                      subject_class: "analytics",
-                      stream: "events",
-                      consumer: "consumer",
-                      reason_class: "db_unavailable"
-                    }}
-
-    assert_receive {:telemetry, [:serviceradar, :event_writer, :ack], %{count: 1},
-                    %{action: :term, result: :ok, subject_class: "analytics"}}
-  end
-
-  test "ack/3 nacks failed messages before max_deliver" do
-    parent = self()
-
-    failed_message =
-      Message.failed(
-        %Message{
-          data: "",
-          status: {:failed, :transient},
-          metadata: %{
-            subject: "signals.analytics.predictions.test",
-            reply_to: "$JS.ACK.events.consumer.4.9.8.0.0",
-            jetstream_ack: %{stream: "events", consumer: "consumer", delivery_count: 4},
-            max_deliver: 5
-          },
-          acknowledger:
-            {Pipeline, :ack_ref,
-             %{
-               ack_fun: fn
-                 :term ->
-                   send(parent, :termed)
-                   :ok
-
-                 :nack ->
-                   send(parent, :nacked)
-                   :ok
-               end
-             }}
-        },
-        :transient
-      )
-
-    assert :ok == Pipeline.ack(:ack_ref, [], [failed_message])
-
-    assert_receive :nacked
-    refute_receive :termed, 50
-  end
-
   test "a failure the processor marked terminal is terminated as a dead letter on its first delivery" do
     parent = self()
     handler_id = "pipeline-terminal-failure-#{System.unique_integer([:positive])}"
@@ -245,18 +146,6 @@ defmodule ServiceRadar.EventWriter.PipelineAckTest do
 
     assert_receive {:dead_letter, %{delivery_count: 1, max_deliver: 10},
                     %{reason_class: "descriptor_sha256_mismatch"}}
-  end
-
-  test "a failure the processor marked transient is NAKed with backoff" do
-    parent = self()
-
-    message =
-      failed_result_message(%TransientMessageError{reason: :db_unavailable}, 2, parent)
-
-    assert :ok == Pipeline.ack(:ack_ref, [], [message])
-
-    assert_receive {:ack_action, {:nack, 20_000}}
-    refute_receive {:ack_action, _}, 50
   end
 
   defp failed_result_message(reason, delivery_count, parent) do
@@ -537,7 +426,7 @@ defmodule ServiceRadar.EventWriter.PipelineAckTest do
   end
 
   test "a full first-failure log evicts the earliest entry only to record a new delivery" do
-    alias ServiceRadar.EventWriter.EdgeRecordDeadLetter.FailureLog
+    alias ServiceRadar.EventWriter.FailureLog
 
     start_supervised!(FailureLog)
     now = 1_800_000_000_000
@@ -1070,10 +959,10 @@ defmodule ServiceRadar.EventWriter.PipelineAckTest do
     assert {:ok, %{loaded: 1}} = Task.await(next)
   end
 
-  # A warehouse restart answers every load with a transport failure. Until the stream's final
-  # delivery dead-letters it, that batch is redelivered with backoff and logged as a rate-limited
-  # warning; a load the warehouse rejected for its rows stays an error.
-  test "a load failed by a restarting warehouse is transient; a rejected load is an error" do
+  # A restarting warehouse answers every load with a transport failure, an overloaded one with
+  # its limit. That batch is redelivered with backoff and logged as a rate-limited warning; a load
+  # the warehouse rejected for its rows stays an error.
+  test "a load failed by a restarting or overloaded warehouse is transient; a rejected load is an error" do
     starrocks = StarRocks
     previous = Application.get_env(:serviceradar_core, starrocks, [])
     on_exit(fn -> Application.put_env(:serviceradar_core, starrocks, previous) end)
@@ -1082,7 +971,11 @@ defmodule ServiceRadar.EventWriter.PipelineAckTest do
     restarting = [
       "Couldn't open transport for 192.0.2.10:9020 (Connection refused)",
       "FE RPC failure, address=TNetworkAddress(hostname:192.0.2.11, port:9020), reason: No more data to read.",
-      "Service is shutting down"
+      "Service is shutting down",
+      "Failed to load data into tablet 1, because of too many versions, current/limit: 1001/1000. You can reduce the loading job concurrency",
+      "Memory of process exceed limit. try consume:1 Used: 2, Limit: 1. Mem usage has exceed the limit of BE",
+      "memory limit exceeded, please reduce load frequency",
+      "current running txns on db 1 is 1000, larger than limit 1000"
     ]
 
     for message <- restarting do
@@ -1104,6 +997,43 @@ defmodule ServiceRadar.EventWriter.PipelineAckTest do
 
     assert log =~ "[error]"
     assert log =~ "Batch processing failed"
+  end
+
+  test "a batch on its last attempt is stored without the message the warehouse rejects" do
+    starrocks = StarRocks
+    previous = Application.get_env(:serviceradar_core, starrocks, [])
+    on_exit(fn -> Application.put_env(:serviceradar_core, starrocks, previous) end)
+    start_supervised!(LoadSupervisor)
+
+    messages =
+      for {name, index} <- [{"first", 1}, {"rejected", 2}, {"last", 3}] do
+        message = span_message(name, index)
+
+        ack = %{
+          stream: "events",
+          consumer: "synthetic",
+          delivery_count: 1,
+          stream_sequence: index
+        }
+
+        %{message | metadata: Map.merge(message.metadata, %{jetstream_ack: ack, max_deliver: 1})}
+      end
+
+    answer = fn rows ->
+      if rows =~ "rejected",
+        do: %{"Status" => "Fail", "Message" => "too many filtered rows"},
+        else: %{
+          "Status" => "Success",
+          "NumberLoadedRows" => length(String.split(rows, "span_id")) - 1,
+          "NumberFilteredRows" => 0
+        }
+    end
+
+    {[first, rejected, last], _log} = run_loads(messages, answer)
+
+    assert first.status == :ok
+    assert {:failed, {:warehouse_load, _, _}} = rejected.status
+    assert last.status == :ok
   end
 
   test "a trace batch rejected while trace migration is paused is transient and NAKed with backoff" do
@@ -1168,35 +1098,42 @@ defmodule ServiceRadar.EventWriter.PipelineAckTest do
   # Runs one span batch through the traces batcher against a warehouse whose every load fails
   # with `message`.
   defp run_failing_load(message) do
+    failure = %{"Status" => "Fail", "Message" => message}
+    run_loads([span_message("synthetic", 1)], fn _rows -> failure end)
+  end
+
+  defp span_message(name, index) do
+    span =
+      Jason.encode!(%{
+        "timestamp" => "2000-01-01T00:00:00Z",
+        "trace_id" => "00000000000000000000000000000002",
+        "span_id" => "000000000000000#{index}",
+        "name" => name
+      })
+
+    %Message{
+      data: span,
+      metadata: %{subject: "otel.traces.synthetic"},
+      acknowledger: {Broadway.NoopAcknowledger, nil, nil}
+    }
+  end
+
+  # Runs one batch against a Stream Load endpoint that answers each load with `answer.(rows)`.
+  defp run_loads(messages, answer) do
     {:ok, listener} =
       :gen_tcp.listen(0, [:binary, packet: :line, active: false, ip: {127, 0, 0, 1}])
 
     {:ok, {_, port}} = :inet.sockname(listener)
-    body = Jason.encode!(%{"Status" => "Fail", "Message" => message})
-    server = Task.async(fn -> serve_failed_loads(listener, body) end)
+    server = Task.async(fn -> answer_loads(listener, answer) end)
 
     Application.put_env(:serviceradar_core, StarRocks,
       enabled: true,
       fe_http: "http://127.0.0.1:#{port}"
     )
 
-    span =
-      Jason.encode!(%{
-        "timestamp" => "2000-01-01T00:00:00Z",
-        "trace_id" => "00000000000000000000000000000002",
-        "span_id" => "0000000000000001",
-        "name" => "synthetic"
-      })
-
-    message = %Message{
-      data: span,
-      metadata: %{subject: "otel.traces.synthetic"},
-      acknowledger: {Broadway.NoopAcknowledger, nil, nil}
-    }
-
     try do
       with_log(fn ->
-        Pipeline.handle_batch(:otel_traces, [message], %{batch_key: :default}, %{})
+        Pipeline.handle_batch(:otel_traces, messages, %{batch_key: :default}, %{})
       end)
     after
       :gen_tcp.close(listener)
@@ -1204,13 +1141,14 @@ defmodule ServiceRadar.EventWriter.PipelineAckTest do
     end
   end
 
-  defp serve_failed_loads(listener, body) do
+  defp answer_loads(listener, answer) do
     with {:ok, socket} <- :gen_tcp.accept(listener) do
       {:ok, _request_line} = :gen_tcp.recv(socket, 0, 5_000)
       bytes = load_headers(socket, 0)
       :ok = :gen_tcp.send(socket, "HTTP/1.1 100 Continue\r\n\r\n")
       :ok = :inet.setopts(socket, packet: :raw)
-      {:ok, _rows} = :gen_tcp.recv(socket, bytes, 5_000)
+      {:ok, rows} = :gen_tcp.recv(socket, bytes, 5_000)
+      body = Jason.encode!(answer.(rows))
 
       :ok =
         :gen_tcp.send(socket, [
@@ -1221,7 +1159,7 @@ defmodule ServiceRadar.EventWriter.PipelineAckTest do
         ])
 
       :gen_tcp.close(socket)
-      serve_failed_loads(listener, body)
+      answer_loads(listener, answer)
     end
   end
 
@@ -1376,18 +1314,6 @@ defmodule ServiceRadar.EventWriter.PipelineAckTest do
 
   describe "transient failure classification" do
     alias ServiceRadar.EventWriter.Processors.EdgeRecord
-
-    test "exposure delivery contention reasons are wrapped as TransientMessageError" do
-      for reason <- [
-            :exposure_delivery_busy,
-            :exposure_delivery_ownership_lost,
-            {:exposure_delivery_session_unavailable, :closed}
-          ] do
-        assert %TransientMessageError{reason: ^reason} = Pipeline.transient_reason(reason)
-      end
-
-      assert :unexpected_error = Pipeline.transient_reason(:unexpected_error)
-    end
 
     test "transient NATS publish failures on edge records are classified as retryable" do
       for reason <- [

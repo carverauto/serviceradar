@@ -17,6 +17,7 @@ defmodule ServiceRadar.EventWriter.SharedDurableNatsTest do
   alias ServiceRadar.EventWriter.ConsumerReconciler
   alias ServiceRadar.EventWriter.ConsumerSetup
   alias ServiceRadar.EventWriter.Producer
+  alias ServiceRadar.NATS.JetstreamConsumer
 
   @moduletag timeout: 120_000
 
@@ -154,6 +155,31 @@ defmodule ServiceRadar.EventWriter.SharedDurableNatsTest do
       durable = ConsumerSetup.durable_name(config, stream)
       consumer = js(admin, "$JS.API.CONSUMER.INFO.#{stream_name}.#{durable}", "")
       assert %{"name" => ^durable, "num_pending" => 1} = consumer
+
+      Gnat.stop(admin)
+    end)
+  end
+
+  # Releases before this one gave the durable a delivery limit, at which the broker drops a
+  # message whatever EventWriter answers. An upgrade must lift it on the existing durable.
+  @tag :tmp_dir
+  test "ensure lifts the delivery limit of a durable an earlier release created",
+       %{tmp_dir: dir} do
+    {:ok, _} = Application.ensure_all_started(:gnat)
+
+    [executable] =
+      Path.wildcard(Path.join(System.fetch_env!("TEST_TMPDIR"), "external/*/nats-server"))
+
+    with_broker(executable, dir, fn port ->
+      config = config(port)
+      [stream] = config.streams
+      {:ok, admin, _monitor} = ConsumerSetup.open(config.nats)
+      opts = Keyword.put(ConsumerReconciler.ensure_opts(config, stream), :max_deliver, 5)
+      assert {:ok, _} = JetstreamConsumer.ensure_durable(admin, opts)
+      assert %{"config" => %{"max_deliver" => 5}} = consumer_info(admin, config)
+
+      assert :ok = ConsumerReconciler.ensure_stream(admin, config, stream)
+      assert %{"config" => %{"max_deliver" => -1}} = consumer_info(admin, config)
 
       Gnat.stop(admin)
     end)
