@@ -1735,6 +1735,13 @@ const DashboardWasmHost = {
 
     this._mapContainer = document.createElement("div")
     this._mapContainer.className = "absolute inset-0"
+    // Unlayered mapbox-gl.css sets `.mapboxgl-map { position: relative }`, which
+    // overrides Tailwind v4 `@layer utilities` `.absolute` and collapses the container.
+    this._mapContainer.style.position = "absolute"
+    this._mapContainer.style.top = "0"
+    this._mapContainer.style.right = "0"
+    this._mapContainer.style.bottom = "0"
+    this._mapContainer.style.left = "0"
 
     this.el.appendChild(this._mapContainer)
   },

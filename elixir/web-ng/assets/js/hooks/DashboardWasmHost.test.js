@@ -1971,4 +1971,46 @@ describe("DashboardWasmHost map fallback style and SVG outlines", () => {
     expect(lightHook.currentStyle()).toBe("mapbox://styles/mapbox/light-v11")
     expect(darkHook.currentStyle()).toBe("mapbox://styles/mapbox/dark-v11")
   })
+
+  test("keeps map container absolutely positioned when unlayered mapbox-gl.css overrides Tailwind utilities", () => {
+    const win = new Window({url: "https://dashboard.serviceradar.test/"})
+    const prevWindow = globalThis.window
+    const prevDocument = globalThis.document
+
+    globalThis.window = win
+    globalThis.document = win.document
+
+    try {
+      const style = win.document.createElement("style")
+      style.textContent = `
+        @layer utilities {
+          .absolute { position: absolute; }
+          .inset-0 { inset: 0px; }
+        }
+        .mapboxgl-map { position: relative; overflow: hidden; }
+      `
+      win.document.head.appendChild(style)
+
+      const hostEl = win.document.createElement("div")
+      hostEl.style.position = "relative"
+      hostEl.style.minHeight = "600px"
+      win.document.body.appendChild(hostEl)
+
+      const hook = hookContext({el: hostEl})
+      hook.ensureMapContainers()
+      // Mapbox GL adds `.mapboxgl-map` to the container element on initialization.
+      hook._mapContainer.classList.add("mapboxgl-map")
+
+      const computed = win.getComputedStyle(hook._mapContainer)
+      expect(computed.position).toBe("absolute")
+      expect(computed.top).toBe("0px")
+      expect(computed.right).toBe("0px")
+      expect(computed.bottom).toBe("0px")
+      expect(computed.left).toBe("0px")
+    } finally {
+      globalThis.window = prevWindow
+      globalThis.document = prevDocument
+      win.close()
+    }
+  })
 })
