@@ -6,6 +6,10 @@ use serde::{Deserialize, Deserializer};
 use thiserror::Error;
 
 pub const FLOW_TABLE_ENTRIES_PER_INTERFACE: u32 = 65_536;
+pub const DEFAULT_FLOW_TO_PID_MAX_ENTRIES: u32 = 65_536;
+pub const DEFAULT_SOCKET_TO_PID_MAX_ENTRIES: u32 = 65_536;
+pub const MAX_FLOW_TO_PID_MAX_ENTRIES: u32 = 1_048_576;
+pub const MAX_SOCKET_TO_PID_MAX_ENTRIES: u32 = 1_048_576;
 pub const DEFAULT_PROCESS_SNAPSHOT_INTERVAL_S: u64 = 0;
 pub const DEFAULT_FLOW_ATTRIBUTION_RESEND_INTERVAL_S: u64 = 0;
 pub const DEFAULT_EMIT_RAW_FLOW_ATTRIBUTION_EVENTS: bool = true;
@@ -19,6 +23,10 @@ pub struct Config {
     pub capture_interfaces: Vec<String>,
     #[serde(default)]
     pub flow_table_max_entries: u32,
+    #[serde(default)]
+    pub flow_to_pid_max_entries: u32,
+    #[serde(default)]
+    pub socket_to_pid_max_entries: u32,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     #[serde(default = "default_process_snapshot_interval_s")]
     pub process_snapshot_interval_s: u64,
@@ -63,6 +71,8 @@ impl Default for Config {
             enabled: true,
             capture_interfaces: Vec::new(),
             flow_table_max_entries: 0,
+            flow_to_pid_max_entries: 0,
+            socket_to_pid_max_entries: 0,
             process_snapshot_interval_s: DEFAULT_PROCESS_SNAPSHOT_INTERVAL_S,
             flow_attribution_resend_interval_s: DEFAULT_FLOW_ATTRIBUTION_RESEND_INTERVAL_S,
             emit_raw_flow_attribution_events: DEFAULT_EMIT_RAW_FLOW_ATTRIBUTION_EVENTS,
@@ -86,6 +96,16 @@ impl Config {
     pub fn effective_flow_table_max_entries(&self) -> u32 {
         effective_flow_table_max_entries(self.flow_table_max_entries, self.capture_interfaces.len())
     }
+
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn effective_flow_to_pid_max_entries(&self) -> u32 {
+        effective_flow_to_pid_max_entries(self.flow_to_pid_max_entries)
+    }
+
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn effective_socket_to_pid_max_entries(&self) -> u32 {
+        effective_socket_to_pid_max_entries(self.socket_to_pid_max_entries)
+    }
 }
 
 pub fn effective_flow_table_max_entries(configured: u32, interface_count: usize) -> u32 {
@@ -95,6 +115,24 @@ pub fn effective_flow_table_max_entries(configured: u32, interface_count: usize)
 
     let interface_slots = u32::try_from(interface_count.max(1)).unwrap_or(u32::MAX);
     FLOW_TABLE_ENTRIES_PER_INTERFACE.saturating_mul(interface_slots)
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn effective_flow_to_pid_max_entries(configured: u32) -> u32 {
+    match configured {
+        0 => DEFAULT_FLOW_TO_PID_MAX_ENTRIES,
+        1..=MAX_FLOW_TO_PID_MAX_ENTRIES => configured,
+        _ => MAX_FLOW_TO_PID_MAX_ENTRIES,
+    }
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn effective_socket_to_pid_max_entries(configured: u32) -> u32 {
+    match configured {
+        0 => DEFAULT_SOCKET_TO_PID_MAX_ENTRIES,
+        1..=MAX_SOCKET_TO_PID_MAX_ENTRIES => configured,
+        _ => MAX_SOCKET_TO_PID_MAX_ENTRIES,
+    }
 }
 
 pub fn validate_capture_interfaces(interfaces: &[String]) -> Result<(), AllowlistError> {
@@ -169,8 +207,11 @@ mod tests {
     use super::{
         AllowlistError, Config, DEFAULT_EMIT_RAW_FLOW_ATTRIBUTION_EVENTS,
         DEFAULT_FLOW_ATTRIBUTION_IPC_BATCH, DEFAULT_FLOW_ATTRIBUTION_RESEND_INTERVAL_S,
-        DEFAULT_PROCESS_SNAPSHOT_INTERVAL_S, FLOW_TABLE_ENTRIES_PER_INTERFACE,
-        effective_flow_table_max_entries, validate_capture_interfaces, validate_interface,
+        DEFAULT_FLOW_TO_PID_MAX_ENTRIES, DEFAULT_PROCESS_SNAPSHOT_INTERVAL_S,
+        DEFAULT_SOCKET_TO_PID_MAX_ENTRIES, FLOW_TABLE_ENTRIES_PER_INTERFACE,
+        MAX_FLOW_TO_PID_MAX_ENTRIES, MAX_SOCKET_TO_PID_MAX_ENTRIES,
+        effective_flow_table_max_entries, effective_flow_to_pid_max_entries,
+        effective_socket_to_pid_max_entries, validate_capture_interfaces, validate_interface,
     };
 
     #[test]
@@ -326,5 +367,63 @@ mod tests {
             serde_json::from_str(r#"{"flow_attribution_ipc_batch":false}"#).unwrap();
 
         assert!(!config.flow_attribution_ipc_batch);
+    }
+
+    #[test]
+    fn defaults_pid_map_capacities_when_omitted_from_json() {
+        let config: Config =
+            serde_json::from_str(r#"{"capture_interfaces":["eth0","eth1"]}"#).unwrap();
+
+        assert_eq!(config.flow_to_pid_max_entries, 0);
+        assert_eq!(config.socket_to_pid_max_entries, 0);
+        assert_eq!(
+            config.effective_flow_to_pid_max_entries(),
+            DEFAULT_FLOW_TO_PID_MAX_ENTRIES
+        );
+        assert_eq!(
+            config.effective_socket_to_pid_max_entries(),
+            DEFAULT_SOCKET_TO_PID_MAX_ENTRIES
+        );
+    }
+
+    #[test]
+    fn sizes_and_clamps_pid_map_capacities() {
+        assert_eq!(
+            effective_flow_to_pid_max_entries(0),
+            DEFAULT_FLOW_TO_PID_MAX_ENTRIES
+        );
+        assert_eq!(effective_flow_to_pid_max_entries(1), 1);
+        assert_eq!(effective_flow_to_pid_max_entries(32_768), 32_768);
+        assert_eq!(
+            effective_flow_to_pid_max_entries(MAX_FLOW_TO_PID_MAX_ENTRIES),
+            MAX_FLOW_TO_PID_MAX_ENTRIES
+        );
+        assert_eq!(
+            effective_flow_to_pid_max_entries(MAX_FLOW_TO_PID_MAX_ENTRIES + 1),
+            MAX_FLOW_TO_PID_MAX_ENTRIES
+        );
+        assert_eq!(
+            effective_flow_to_pid_max_entries(u32::MAX),
+            MAX_FLOW_TO_PID_MAX_ENTRIES
+        );
+
+        assert_eq!(
+            effective_socket_to_pid_max_entries(0),
+            DEFAULT_SOCKET_TO_PID_MAX_ENTRIES
+        );
+        assert_eq!(effective_socket_to_pid_max_entries(1), 1);
+        assert_eq!(effective_socket_to_pid_max_entries(32_768), 32_768);
+        assert_eq!(
+            effective_socket_to_pid_max_entries(MAX_SOCKET_TO_PID_MAX_ENTRIES),
+            MAX_SOCKET_TO_PID_MAX_ENTRIES
+        );
+        assert_eq!(
+            effective_socket_to_pid_max_entries(MAX_SOCKET_TO_PID_MAX_ENTRIES + 1),
+            MAX_SOCKET_TO_PID_MAX_ENTRIES
+        );
+        assert_eq!(
+            effective_socket_to_pid_max_entries(u32::MAX),
+            MAX_SOCKET_TO_PID_MAX_ENTRIES
+        );
     }
 }
