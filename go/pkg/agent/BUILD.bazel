@@ -56,6 +56,7 @@ go_test(
     name = "axis_camera_fleet_scale_test",
     size = "medium",
     srcs = [
+        "plugin_runtime_axis_events_test.go",
         "plugin_runtime_axis_fleet_test.go",
         "plugin_runtime_axis_ptz_test.go",
         "plugin_runtime_race_off_test.go",
@@ -74,6 +75,7 @@ go_test(
     deps = [
         "//go/pkg/logger",
         "//proto",
+        "@com_github_gorilla_websocket//:websocket",
         "@com_github_stretchr_testify//assert",
         "@com_github_stretchr_testify//require",
         "@io_bazel_rules_go//go/runfiles",

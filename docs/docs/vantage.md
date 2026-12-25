@@ -122,9 +122,9 @@ there.
 
 ## Camera events and event ingestion status
 
-Camera events from VAPIX WebSocket polling (`log_name:vapix_events`) and native
-NATS MQTT push (`log_name:mqtt_events`) are stored in the unified OCSF event
-stream without requiring operators to memorize SRQL syntax:
+Camera events from VAPIX WebSocket (`log_name:vapix_events`, sampled or live)
+and native NATS MQTT push (`log_name:mqtt_events`) are stored in the unified
+OCSF event stream without requiring operators to memorize SRQL syntax:
 
 - **Fleet-wide camera events:** Select **Camera Events** in the `/cameras`
   toolbar, or open `/observability/events` and use the **Camera Events**,
@@ -134,7 +134,8 @@ stream without requiring operators to memorize SRQL syntax:
   **Events** to open `/observability/events` filtered to that camera's
   `device_uid`. When the camera plugin reports event-ingestion metadata, a
   status badge next to the camera title shows its active mode (`MQTT Connected`,
-  `MQTT Disconnected`, `MQTT Unsupported`, `MQTT Push`, `VAPIX WebSocket`, or
+  `MQTT Disconnected`, `MQTT Unsupported`, `MQTT Push`, `VAPIX WebSocket`,
+  `Live Events`, `Live Events Connecting`, `Live Events Disconnected`, or
   `Events Disabled`).
 - **SRQL queries:** See the [SRQL Cookbook camera recipes](./srql-cookbook.md#camera-inventory-and-camera-events)
   for custom event filters and alert rules.

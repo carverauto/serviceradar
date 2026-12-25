@@ -542,6 +542,27 @@ defmodule ServiceRadarWebNGWeb.CameraMultiviewTest do
       assert %{mode: "pull_websocket", label: "VAPIX WebSocket", variant: "info"} =
                CameraMultiview.event_ingestion_summary(%{metadata: %{"event_mode" => "pull_websocket"}})
 
+      for {listener, label, variant} <- [
+            {"connected", "Live Events", "success"},
+            {"connecting", "Live Events Connecting", "info"},
+            {"disconnected", "Live Events Disconnected", "warning"},
+            {"unknown", "Live Events", "info"}
+          ] do
+        assert %{mode: "listen_websocket", label: ^label, variant: ^variant} =
+                 CameraMultiview.event_ingestion_summary(%{
+                   metadata: %{"event_mode" => "listen_websocket", "event_listener" => listener}
+                 })
+      end
+
+      assert %{detail: "invented reason"} =
+               CameraMultiview.event_ingestion_summary(%{
+                 metadata: %{
+                   "event_mode" => "listen_websocket",
+                   "event_listener" => "disconnected",
+                   "event_listener_warning" => "invented reason"
+                 }
+               })
+
       assert %{mode: "disabled", label: "Events Disabled", variant: "ghost"} =
                CameraMultiview.event_ingestion_summary(%{metadata: %{"event_mode" => "disabled"}})
 

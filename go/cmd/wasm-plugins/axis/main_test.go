@@ -136,10 +136,8 @@ func TestCollectAxisEventsUsesCredentialFreeWebSocketURL(t *testing.T) {
 
 	events, result := collectAxisEvents(
 		context.Background(),
-		"https",
-		"camera.local",
+		"wss://camera.local/vapix/ws-data-stream?sources=events",
 		"Basic cm9vdDpzZWNyZXQ=",
-		"events",
 		"",
 		2*time.Second,
 		true,
@@ -319,7 +317,7 @@ func TestCollectAxisEventsReportsRejectedSubscription(t *testing.T) {
 		}}, nil
 	}
 
-	events, result := collectAxisEvents(context.Background(), "https", "camera.local", "", "events", "tns1:Invented", time.Second, false)
+	events, result := collectAxisEvents(context.Background(), "wss://camera.local/vapix/ws-data-stream?sources=events", "", "tns1:Invented", time.Second, false)
 	if len(events) != 0 || result.Error == "" || result.Status == 200 {
 		t.Fatalf("rejected subscription reported as %+v with %d events", result, len(events))
 	}
