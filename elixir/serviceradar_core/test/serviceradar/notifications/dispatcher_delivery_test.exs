@@ -680,6 +680,42 @@ defmodule ServiceRadar.Notifications.DispatcherDeliveryTest do
       assert description =~ "**Rule:** #{rule_name}"
       assert request.metadata["template_context"]["device"]["name"] == "router-beta.example.test"
       assert request.metadata["template_context"]["alert"]["rule_name"] == rule_name
+      assert request.alert_snapshot["rule_name"] == rule_name
+    end
+
+    test "fills rule name from snapshot metadata when a pre-existing delivery's alert is gone",
+         %{actor: actor} do
+      seed_discord_template!(actor)
+
+      %{id: id, now: now} =
+        planned_for_discord!(actor,
+          metadata: %{
+            "alert_class" => "device_down",
+            "incident_diagnostics" => %{"rule_name" => "link-errors-alert"}
+          }
+        )
+
+      delivery = reload!(id, actor)
+      legacy_snapshot = Map.delete(delivery.alert_snapshot, "rule_name")
+
+      {1, nil} =
+        Repo.update_all(
+          from(d in NotificationDelivery, where: d.id == ^id),
+          set: [alert_snapshot: legacy_snapshot]
+        )
+
+      assert {:ok, :sent} =
+               Dispatcher.deliver(id,
+                 actor: actor,
+                 now: now,
+                 transport: StubTransport,
+                 load_delivery_alert: fn _delivery, _actor -> {:ok, nil} end
+               )
+
+      assert [request] = StubTransport.requests()
+      assert [%{"description" => description}] = request.payload["embeds"]
+      assert description =~ "**Rule:** link-errors-alert"
+      assert request.alert_snapshot["rule_name"] == "link-errors-alert"
     end
 
     test "keeps device name unset when both name and hostname are blank", %{actor: actor} do

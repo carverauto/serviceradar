@@ -2250,7 +2250,7 @@ defmodule ServiceRadar.Notifications.Dispatcher do
       provider_key: provider.provider_key,
       provider_version: provider.definition_version,
       lifecycle_reason: delivery.lifecycle_reason,
-      alert_snapshot: delivery.alert_snapshot || %{},
+      alert_snapshot: Map.fetch!(context, "snapshot"),
       payload_format: rendered.payload_format,
       payload: rendered.payload,
       subject: rendered.subject,
@@ -2386,8 +2386,9 @@ defmodule ServiceRadar.Notifications.Dispatcher do
 
   defp render_snapshot(delivery, scope) do
     snapshot = delivery.alert_snapshot || %{}
+    name = rule_name(scope.alert, scope.rule) || incident_rule_name(snapshot)
 
-    case {snapshot_field(snapshot, "rule_name"), rule_name(scope.alert, scope.rule)} do
+    case {snapshot_field(snapshot, "rule_name"), name} do
       {nil, name} when is_binary(name) -> Map.put(snapshot, "rule_name", name)
       _existing_or_missing -> snapshot
     end
@@ -3173,13 +3174,14 @@ defmodule ServiceRadar.Notifications.Dispatcher do
   end
 
   defp incident_rule_name(alert) do
-    metadata = field(alert, :metadata) || %{}
+    case field(alert, :metadata) do
+      %{} = metadata ->
+        presence(Map.get(metadata, "incident_rule_name")) ||
+          presence(field(Map.get(metadata, "incident_diagnostics"), :rule_name))
 
-    presence(Map.get(metadata, "incident_rule_name")) ||
-      case Map.get(metadata, "incident_diagnostics") do
-        %{} = diagnostics -> presence(Map.get(diagnostics, "rule_name"))
-        _other -> nil
-      end
+      _other ->
+        nil
+    end
   end
 
   defp incident_group_key(alert) do
