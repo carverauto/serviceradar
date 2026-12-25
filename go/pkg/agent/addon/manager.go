@@ -522,7 +522,7 @@ func equalStrings(a, b []string) bool {
 	return true
 }
 
-// shutdown cancels the runner and waits for its supervisor loop to exit.
+// cancelRun cancels the runner's supervisor context without waiting for it to exit.
 func (r *runner) cancelRun() {
 	if r.cancel != nil {
 		r.cancel()
