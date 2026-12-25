@@ -371,7 +371,7 @@ executors), so never upgrade it with `values-workflows.yaml`. A further release 
 | cluster | release | values | pool | replicas | volumes | runs |
 |---|---|---|---|---|---|---|
 | carverauto | `buildbuddy-workflows-lig` | `values-workflows-lig.yaml` | `workflows-lig` | 1, unscaled | `/cache`: `emptyDir` (`120Gi`); `/mnt/buildbuddy/bazel-caches-workflows-lig` | LargeIngestionGate only |
-| carverauto | `buildbuddy-workflows-pr` | `values-workflows-pr.yaml` | `workflows-pr` | 4 (one per node, not on `k8s-cp2-worker1` or `k8s-cp3-worker3`, preferably away from RBE and StarRocks) | `/cache`: `emptyDir` (`120Gi`); `/mnt/buildbuddy/bazel-caches-workflows-pr` | BazelCI, BazelCI Core Integration, BazelCI Web-NG DB, BazelCI Mobile |
+| carverauto | `buildbuddy-workflows-pr` | `values-workflows-pr.yaml` | `workflows-pr` | 4 (one per node, not on `k8s-cp2-worker1` or `k8s-cp3-worker3`, preferably away from RBE and StarRocks) | `/cache`: `emptyDir` (`120Gi`); `/mnt/buildbuddy/bazel-caches-workflows-pr` | BazelCI, BazelCI Core Integration, BazelCI Web-NG DB |
 
 Each `buildbuddy-workflows-pr` executor requests 32Gi/8 CPU with limits 40Gi/12 CPU and
 `max_runner_count: 1`, and otherwise uses the same oci, DNS, private-IP and Bazel-cache setup
@@ -387,7 +387,7 @@ Why a pool of its own: LargeIngestionGate (each staging push plus nightly, ~16 r
 BazelCI (PRs, ~49 runs/day, ~22 min) shared pool `workflows` and kept evicting each other's
 warm runner, so ~45% of runs started cold (cold `bazel build //...` up to 36 min against 1-5
 min warm; one PR run hit BuildBuddy's 1h remote-run cap). `buildbuddy.yaml` sends
-LargeIngestionGate to `pool: "workflows-lig"` and the four pull-request BazelCI actions to
+LargeIngestionGate to `pool: "workflows-lig"` and the three pull-request BazelCI actions to
 `pool: "workflows-pr"` (Helm release `buildbuddy-workflows-pr`, `values-workflows-pr.yaml`);
 every other action stays on `workflows`. Deploy
 the executor BEFORE merging a pool change, or the next staging push fails with

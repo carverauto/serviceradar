@@ -1049,7 +1049,7 @@ defmodule ServiceRadar.Notifications.Dispatcher do
          device: alert_device(alert),
          rule: rule,
          silences: silences,
-         snapshot: alert_snapshot(alert, opts),
+         snapshot: alert_snapshot(alert, opts, rule),
          now: now
        }}
     end
@@ -2250,7 +2250,7 @@ defmodule ServiceRadar.Notifications.Dispatcher do
       provider_key: provider.provider_key,
       provider_version: provider.definition_version,
       lifecycle_reason: delivery.lifecycle_reason,
-      alert_snapshot: delivery.alert_snapshot || %{},
+      alert_snapshot: Map.fetch!(context, "snapshot"),
       payload_format: rendered.payload_format,
       payload: rendered.payload,
       subject: rendered.subject,
@@ -2348,6 +2348,7 @@ defmodule ServiceRadar.Notifications.Dispatcher do
 
     with {:ok, links} <- issue_action_links(delivery, provider, scope, opts) do
       context = render_context(delivery, scope, opts)
+      snapshot = render_snapshot(delivery, scope)
 
       render_opts =
         [
@@ -2370,9 +2371,9 @@ defmodule ServiceRadar.Notifications.Dispatcher do
           sensitive_values: ActionLinks.sensitive_values(links)
         ] ++ ActionLinks.to_renderer_opts(links)
 
-      case Renderer.render(delivery.alert_snapshot || %{}, template, format, render_opts) do
+      case Renderer.render(snapshot, template, format, render_opts) do
         {:ok, rendered} ->
-          {:ok, rendered, template_context(context, delivery, links)}
+          {:ok, rendered, template_context(context, snapshot, links)}
 
         {:error, reason} ->
           {:failed,
@@ -2383,13 +2384,21 @@ defmodule ServiceRadar.Notifications.Dispatcher do
     end
   end
 
+  defp render_snapshot(delivery, scope) do
+    snapshot = delivery.alert_snapshot || %{}
+    name = rule_name(scope.alert, scope.rule) || incident_rule_name(snapshot)
+
+    case {snapshot_field(snapshot, "rule_name"), name} do
+      {nil, name} when is_binary(name) -> Map.put(snapshot, "rule_name", name)
+      _existing_or_missing -> snapshot
+    end
+  end
+
   # The variable context the body was rendered against, for a transport that has
   # templates of its own. `links.links` is already the effective set - an exempt
   # destination mints nothing and therefore has no action link to carry - so the
   # `:stream` exemption cannot be reintroduced by handing it on.
-  defp template_context(context, delivery, links) do
-    snapshot = delivery.alert_snapshot || %{}
-
+  defp template_context(context, snapshot, links) do
     context
     |> Map.put("alert", snapshot)
     |> Map.put("snapshot", snapshot)
@@ -2479,7 +2488,7 @@ defmodule ServiceRadar.Notifications.Dispatcher do
 
   defp render_context(delivery, scope, opts) do
     base = %{
-      "device" => namespace(scope.device, [:id, :uid, :hostname, :ip, :mac, :is_active]),
+      "device" => device_namespace(scope.device),
       "rule" => namespace(scope.rule, [:id, :name, :description]),
       "route" => namespace(scope.route, [:id, :name, :priority]),
       "policy" => namespace(scope.policy, [:id, :name]),
@@ -2491,6 +2500,14 @@ defmodule ServiceRadar.Notifications.Dispatcher do
     }
 
     Map.merge(base, stringify_keys(Keyword.get(opts, :render_context, %{})))
+  end
+
+  defp device_namespace(nil), do: %{}
+
+  defp device_namespace(device) do
+    device
+    |> namespace([:id, :uid, :name, :hostname, :ip, :mac, :is_active])
+    |> Map.put("name", presence(field(device, :name)) || presence(field(device, :hostname)))
   end
 
   defp step_namespace(nil), do: %{}
@@ -3101,7 +3118,7 @@ defmodule ServiceRadar.Notifications.Dispatcher do
   # the published `alert.*` variable catalog in
   # `ServiceRadar.Notifications.Template.Syntax`, so a template written against
   # the documented paths resolves rather than silently rendering blanks.
-  defp alert_snapshot(alert, opts) do
+  defp alert_snapshot(alert, opts, rule \\ nil) do
     Map.reject(
       %{
         "id" => field(alert, :id),
@@ -3122,6 +3139,7 @@ defmodule ServiceRadar.Notifications.Dispatcher do
         "escalation_level" => field(alert, :escalation_level),
         "occurrence_count" => field(alert, :notification_count),
         "rule_id" => incident_rule_id(alert),
+        "rule_name" => rule_name(alert, rule),
         "group_key" => incident_group_key(alert),
         "first_seen_at" => iso8601(field(alert, :triggered_at) || field(alert, :created_at)),
         "last_seen_at" => iso8601(field(alert, :last_notification_at)),
@@ -3149,6 +3167,21 @@ defmodule ServiceRadar.Notifications.Dispatcher do
   defp incident_rule_id(alert) do
     metadata = field(alert, :metadata) || %{}
     presence(Map.get(metadata, "incident_rule_id"))
+  end
+
+  defp rule_name(alert, rule) do
+    presence(field(rule, :name)) || incident_rule_name(alert)
+  end
+
+  defp incident_rule_name(alert) do
+    case field(alert, :metadata) do
+      %{} = metadata ->
+        presence(Map.get(metadata, "incident_rule_name")) ||
+          presence(field(Map.get(metadata, "incident_diagnostics"), :rule_name))
+
+      _other ->
+        nil
+    end
   end
 
   defp incident_group_key(alert) do

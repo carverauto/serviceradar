@@ -122,6 +122,7 @@ describe("a dashboard camera that lost or was refused its relay", () => {
   test.each([
     ["unauthorized", response(403, {message: "forbidden"})],
     ["failed", response(409, {error: "camera_retired", message: "This camera was removed"})],
+    ["failed", response(409, {error: "camera_unavailable", message: "This camera is offline"})],
     ["failed", response(404, {error: "not_found"})],
   ])("a refusal that is final ends the tile as %s", async (state, refusal) => {
     const {handle, viewers, timers, fireTimer} = await playingTile([opened("relay-1"), refusal])

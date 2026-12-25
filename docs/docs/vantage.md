@@ -100,9 +100,13 @@ plays, it replaces the still and timestamp, and snapshot requests stop.
 If a relay ends or is refused for a passing reason (such as an offline agent or
 capacity limit), the tile keeps its last picture (or still) under a
 reconnecting status and retries automatically, and at once when the agent
-reconnects. Permanent failures (such as rejected credentials, a removed camera,
-or an unsupported setup) are not retried and show the error over the still when
-one is available.
+reconnects. Cameras reported as `offline`, `unavailable`, or `disabled` fail
+immediately with HTTP 409 (`camera_unavailable`) before a relay is reserved or
+an agent command is dispatched; `available`, `online`, `degraded`, and unknown
+cameras still attempt to open. Neither unavailable-camera refusals nor permanent
+failures (such as rejected credentials, a removed camera, or an unsupported
+setup) are retried, and both show the error over the still when one is
+available.
 Changing video quality on `/cameras` fetches the stills again.
 
 Select a camera's picture or name on `/cameras` to open its page with live

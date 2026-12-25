@@ -23,7 +23,7 @@ swift_library(
     ],
 )
 
-# Needs Xcode, so it is manual and built by the macOS workflow.
+# Needs Xcode, so it is manual.
 ios_application(
     name = "ServiceRadar",
     bundle_id = "com.serviceradar.mobile",
@@ -98,9 +98,8 @@ py_binary(
     ]
 ]
 
-# These need Xcode, and port 8443 for the stub server, so locally they run one after the other.
-# The macOS workflow runs each target on its own runner. The screenshots are in the outputs of
-# the test.
+# These need Xcode, and port 8443 for the stub server, so they run one after the other. The
+# screenshots are in the outputs of the test.
 [
     ios_ui_test(
         name = name,

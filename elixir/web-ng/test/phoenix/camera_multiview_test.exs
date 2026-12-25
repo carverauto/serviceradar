@@ -13,11 +13,14 @@ defmodule ServiceRadarWebNGWeb.CameraMultiviewTest do
                "Assigned agent agent-sr-test-pve04 is offline"
     end
 
-    test "formats forbidden and retired camera refusals" do
+    test "formats forbidden, retired, and unavailable camera refusals" do
       assert CameraMultiview.format_error(:forbidden) == "Not authorized for camera relay access"
 
       assert CameraMultiview.format_error(:camera_retired) ==
                "This camera was removed, so it has no live view. Its retained recordings stay available."
+
+      assert CameraMultiview.format_error({:camera_unavailable, "offline"}) ==
+               "This camera is offline, so it has no live view."
     end
   end
 
@@ -253,6 +256,53 @@ defmodule ServiceRadarWebNGWeb.CameraMultiviewTest do
         :camera_relay_session_manager_open_result,
         fn
           "retired-camera", _stream_profile_id, _opts -> {:error, :camera_retired}
+          "spare-camera", _stream_profile_id, _opts -> {:ok, %{id: "session-spare-camera", status: :active}}
+        end
+      )
+
+      assert [
+               %{
+                 camera_source_id: "spare-camera",
+                 session: %{id: "session-spare-camera"},
+                 error: nil
+               }
+             ] = CameraMultiview.open_preview_tiles(nil, 1)
+    end
+
+    test "surfaces unavailable camera refusals without retrying and replaces them when a spare exists" do
+      put_candidates(["offline-camera", "disabled-camera"])
+
+      Application.put_env(
+        :serviceradar_web_ng,
+        :camera_relay_session_manager_open_result,
+        fn
+          "offline-camera", _stream_profile_id, _opts -> {:error, {:camera_unavailable, "offline"}}
+          "disabled-camera", _stream_profile_id, _opts -> {:error, {:camera_unavailable, "disabled"}}
+        end
+      )
+
+      assert [
+               %{
+                 camera_source_id: "offline-camera",
+                 session: nil,
+                 relay_retry: nil,
+                 error: "This camera is offline, so it has no live view."
+               },
+               %{
+                 camera_source_id: "disabled-camera",
+                 session: nil,
+                 relay_retry: nil,
+                 error: "This camera is disabled, so it has no live view."
+               }
+             ] = CameraMultiview.open_preview_tiles(nil, 2)
+
+      put_candidates(["offline-camera", "spare-camera"])
+
+      Application.put_env(
+        :serviceradar_web_ng,
+        :camera_relay_session_manager_open_result,
+        fn
+          "offline-camera", _stream_profile_id, _opts -> {:error, {:camera_unavailable, "offline"}}
           "spare-camera", _stream_profile_id, _opts -> {:ok, %{id: "session-spare-camera", status: :active}}
         end
       )

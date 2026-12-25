@@ -128,6 +128,34 @@ defmodule ServiceRadarWebNGWeb.CameraRelayRecoveryTest do
     refute_received {:asked, _camera}
   end
 
+  test "a camera refused as unavailable is not retried when its agent returns" do
+    answer(%{
+      "front" => @offline,
+      "offline-cam" => {:error, {:camera_unavailable, "offline"}},
+      "disabled-cam" => {:error, {:camera_unavailable, "disabled"}}
+    })
+
+    view =
+      open_page([
+        candidate("front", "agent-1"),
+        candidate("offline-cam", "agent-1"),
+        candidate("disabled-cam", "agent-1")
+      ])
+
+    assert has_element?(view, "#offline-cam", "This camera is offline, so it has no live view.")
+    assert has_element?(view, "#disabled-cam", "This camera is disabled, so it has no live view.")
+    assert_asked(~w(disabled-cam front offline-cam))
+
+    answer(%{"front" => {:ok, %RelaySession{id: "relay-front", status: :opening}}})
+    agent_registered("agent-1")
+
+    assert_receive {:asked, "front"}, 10_000
+    render_async(view)
+    assert has_element?(view, "#front", "relay-front")
+
+    refute_received {:asked, _camera}
+  end
+
   test "an attempt that is due asks once and waits longer for the next" do
     answer(%{"front" => @offline})
     # As left by a first refusal ten seconds ago.

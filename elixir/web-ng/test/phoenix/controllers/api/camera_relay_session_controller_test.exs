@@ -187,6 +187,24 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelaySessionControllerTest do
       assert body["message"] =~ "removed"
     end
 
+    test "returns 409 camera_unavailable when the camera is offline", %{conn: conn} do
+      Application.put_env(
+        :serviceradar_web_ng,
+        :camera_relay_session_manager_open_result,
+        {:error, {:camera_unavailable, "offline"}}
+      )
+
+      conn =
+        post(conn, ~p"/api/camera-relay-sessions", %{
+          "camera_source_id" => Ecto.UUID.generate(),
+          "stream_profile_id" => Ecto.UUID.generate()
+        })
+
+      body = json_response(conn, 409)
+      assert body["error"] == "camera_unavailable"
+      assert body["message"] =~ "offline"
+    end
+
     test "opens the profile that fits the tile when none is named", %{conn: conn} do
       opts = [actor: AshTestHelpers.system_actor()]
       suffix = System.unique_integer([:positive])

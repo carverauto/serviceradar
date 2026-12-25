@@ -553,9 +553,17 @@ for dry-run review, execution gates, and device/source allowlists.
   the address down leaves it deleted. A sweep never writes its sighting to a tombstone it does
   not restore.
 - Scheduled duplicate reconciliation (`Identity.DuplicateSweep`) is
-  bounded (DB-side duplicate grouping, capped merges per run) and obeys
-  the same merge policy as ingest; schedule health is monitored so a
-  silently-dead cron alerts.
+  bounded (all five candidate scans pushed down into SQL, optional
+  `:query_timeout_ms`, capped merges per run) and obeys the same merge policy
+  as ingest. Failures classify SQLSTATE `57014` cancellations (Postgres
+  `statement_timeout` vs DBConnection client `user_request` vs generic
+  `query_canceled`) into structured logs, stage telemetry, and
+  `ReconciliationRun.error_summary`. Its AshOban trigger (`JobSchedule`
+  `:identity_reconciliation` -> `:run_identity_reconciliation`) runs with
+  `max_attempts: 1` and `transaction?: false` so a failed run persists its
+  `:failed` `ReconciliationRun` record without retry storms or transaction
+  rollback, and leaves `last_enqueued_at` unchanged so schedule-health
+  monitoring alerts on a stalled or failing cron.
 - Agent↔device links self-heal periodically (`AgentLinkRepairWorker`).
 
 ## Telemetry (alert on these)
@@ -577,6 +585,7 @@ for dry-run review, execution gates, and device/source allowlists.
 | `[:serviceradar, :inventory, :source_reactivation, :reissued]` | a retired source id reported again was written as a new record; its de-duplication task needs review |
 | `[:serviceradar, :inventory, :source_reactivation, :withheld]` | updates carrying a retired source id were withheld until the next sync run |
 | `[:serviceradar, :inventory, :seed_released]` | an identified device took the address of sweep seeds, which were soft-deleted as `seed_released` |
+| `[:serviceradar, :identity_reconciler, :stage]` | duration and status of each `DuplicateSweep` stage and candidate scan; `status: :error` carries `error_class` and `sqlstate` (distinguishing `57014` server `statement_timeout` from client `user_request`) |
 | `[:serviceradar, :identity_reconciler, :decision, :record_failed]` | an identity decision could not be written to `platform.identity_decisions` |
 | `[:serviceradar, :identity_reconciler, :deduplication_task, :open_failed]` | a de-duplication task could not be opened or updated for a recorded decision |
 

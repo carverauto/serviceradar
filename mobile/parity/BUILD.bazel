@@ -40,7 +40,7 @@ py_test(
     deps = [":feature_list"],
 )
 
-# Runs in the pull request action, after the tests:
+# Run it by hand on a branch that changes an app:
 #   bazel run //parity:pull_request_check -- --base origin/staging
 py_binary(
     name = "pull_request_check",

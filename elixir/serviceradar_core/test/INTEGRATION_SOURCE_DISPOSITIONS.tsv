@@ -311,6 +311,7 @@ test/serviceradar/edge/addon_returns_test.exs	-	not_selected	load_only	not_selec
 test/serviceradar/edge/agent_artifact_delivery_test.exs	-	not_selected	load_only	not_selected	Static selection audit: this ALL_TEST_SRCS source has zero :integration/:requires_app identities; formatter not run.
 test/serviceradar/edge/agent_command_bus_camera_ptz_test.exs	-	not_selected	load_only	not_selected	Unit coverage of the camera control lookup over a local process registry; no database.
 test/serviceradar/edge/agent_command_bus_preallocation_test.exs	-	not_selected	load_only	not_selected	Static selection audit: this ALL_TEST_SRCS source has zero :integration/:requires_app identities; formatter not run.
+test/serviceradar/edge/agent_command_bus_reconnect_test.exs	-	not_selected	load_only	not_selected	Unit coverage of control session choice after a reconnect over a local process registry; no database.
 test/serviceradar/edge/agent_command_bus_registry_test.exs	-	not_selected	load_only	not_selected	Static selection audit: this ALL_TEST_SRCS source has zero :integration/:requires_app identities; formatter not run.
 test/serviceradar/edge/agent_command_bus_test.exs	ServiceRadar.Edge.AgentCommandBusTest	data_case	serial	global_process	test:1317 reuses globally named StatusHandler; test:143 clears RateLimiter ETS
 test/serviceradar/edge/agent_command_record_policy_test.exs	-	not_selected	load_only	not_selected	Pure async unit coverage of AgentCommandRecordPolicy over in-memory maps; no app, database, :integration or :requires_app identities.
