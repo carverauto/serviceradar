@@ -41,6 +41,11 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelaySessionController do
         |> put_status(:conflict)
         |> json(%{error: "camera_retired", message: CameraLifecycleView.relay_refused_message()})
 
+      {:error, {:camera_unavailable, status}} ->
+        conn
+        |> put_status(:conflict)
+        |> json(%{error: "camera_unavailable", message: CameraLifecycleView.unavailable_message(status)})
+
       {:error, reason} when is_binary(reason) ->
         conn
         |> put_status(:unprocessable_entity)

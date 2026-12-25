@@ -256,6 +256,8 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   # so its last picture, meanwhile.
   defp refused_tile(candidate, reason) when reason in @final_open_errors, do: failed_tile(candidate, format_error(reason))
 
+  defp refused_tile(candidate, {:camera_unavailable, _status} = reason), do: failed_tile(candidate, format_error(reason))
+
   defp refused_tile(candidate, reason) do
     session = Map.get(candidate, :session)
 
@@ -356,6 +358,7 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   def format_error({:agent_offline, _agent_id}), do: "Assigned agent is offline"
   def format_error(:forbidden), do: "Not authorized for camera relay access"
   def format_error(:camera_retired), do: CameraLifecycleView.relay_refused_message()
+  def format_error({:camera_unavailable, status}), do: CameraLifecycleView.unavailable_message(status)
   def format_error(:invalid_uuid), do: "Invalid camera relay request"
   def format_error(reason) when is_binary(reason), do: RelaySourceFailure.describe(reason) || reason
   def format_error(reason), do: inspect(reason)
