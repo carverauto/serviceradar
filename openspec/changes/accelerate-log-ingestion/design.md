@@ -89,10 +89,11 @@ Generated owned String fields can copy; borrowed encoding is a measured option.
 ### Trust, persistence and replay
 
 Only authenticated collector traffic on the approved binary route may assert
-completed normalization. User-supplied log fields cannot skip Zen/redaction.
+completed normalization. User-supplied log fields cannot skip Zen.
 Replay uses the original normalized result and version; explicit reprocessing
-is a separate operation. Redact protected content before durable publication
-while retaining downstream enforcement.
+is a separate operation. Content is published and stored as received
+(`add-rust-telemetry-writer` D10); an operator who must not store a value
+removes it with a collector rule.
 
 ACK only after persistence succeeds in the selected backend: StarRocks when
 enabled, otherwise CNPG. Preserve current side effects and stable IDs. Do not

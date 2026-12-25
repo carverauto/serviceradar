@@ -114,6 +114,13 @@ ones.
 - **Supersedes** `scale-event-writer-across-core-replicas` Decision 3 for the
   six coordinator-only streams, once their processors take leased block
   ownership (task 6.7).
+- **Shares its router and EventWriter tasks with** `add-rust-telemetry-writer`
+  (owner decision of 2026-12-25). That change builds the rule index, the
+  candidate publisher and the ingestion tasks 6.3 to 6.5 in a Rust service
+  that replaces the Elixir EventWriter. Where this change says EventWriter,
+  it means that service for consuming, storing and routing, and core's
+  coordinator reconciler for creating streams and durables. The two changes
+  switch in the same release.
 - **Overlaps** `restore-anomaly-alerting-and-surfacing` ("Alert rule
   evaluation runs only where rules can be loaded"). Block leases are taken
   only by core replicas with repository access, which satisfies it.

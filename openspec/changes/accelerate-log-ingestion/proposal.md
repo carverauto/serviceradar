@@ -17,9 +17,13 @@ its throughput impact needs measurement.
 - Deliver versioned effective rules through datasvc and activate compiled
   snapshots outside the record path.
 - Introduce bounded OTLP protobuf batches after consumer semantic parity.
-- Preserve EventWriter redaction, attribution, promotion, catalog/live-log
-  effects, replay and the selected StarRocks or CNPG backend.
-- Profile Broadway against equivalent Rust consumers before replacing it.
+- Preserve EventWriter attribution, promotion, catalog/live-log effects,
+  replay and the selected StarRocks or CNPG backend. Write-path redaction is
+  not preserved: records are stored as received (owner decision of
+  2026-12-25, `add-rust-telemetry-writer` D10).
+- The consumer is replaced by the Rust writer of `add-rust-telemetry-writer`
+  (owner decision of 2026-12-25); that change measures the Broadway baseline
+  it is compared with.
 
 ## Impact
 

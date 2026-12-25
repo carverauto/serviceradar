@@ -1,0 +1,106 @@
+# Stream inventory and split of work
+
+Read from `staging` on 2026-12-25 (`pipeline.ex` `batcher_rules/0` and
+`get_processor/1`, `config.ex`, and each processor's `process_batch/1`
+followed one or two calls out). Entries marked (re-check) were read only in
+part; task 0.5 re-reads them before their family is moved.
+
+"Either store" means the one active telemetry backend: StarRocks when it is
+enabled, CNPG when it is not. Never both.
+
+## How each stream is split
+
+The **writer** column is what `serviceradar-event-writer` does itself. The
+**core owner** column is state in CNPG or Dgraph that core keeps applying,
+from the state inputs the writer publishes (design D2). "Candidates" are the
+alert candidates of `scale-alert-evaluation-pipeline`.
+
+| Stream or subject | Today's processor | Writer | Core owner |
+|---|---|---|---|
+| `logs.>` | `Logs` | decode (OTLP, normalized OTLP batches, JSON through Zen), stable ids, attribution, rows to `logs`; promotion match, promoted rows to `events`; candidates | service catalog; `Alert` for promotions through the candidate path |
+| `metrics.>` | `Metrics` | decode `MetricBatch`, series keys, rows to `timeseries_metrics`; candidates | `device_snmp_facts`, `Interface` host observations |
+| `otel.metrics.>` | `OtelMetrics` | decode, attribute hash v2, rows to `otel_metric_points` and `otel_metrics` (both or neither) | service catalog |
+| `otel.traces.>` | `OtelTraces` | decode, rows to `otel_traces`, honours the trace write gate | service catalog; trace summary refresh request |
+| `flows.raw.*` and configured extras | `Flows` | decode, enrichment from snapshots, rows to `ocsf_network_activity` (StarRocks only; acknowledged unstored without it, as today) | `netflow_interface_cache`, `bgp_routing_info` (made idempotent, task 1.2) |
+| `flows.attribution.observations` | `FlowAttributionObservations` | rows to `flow_process_attribution_observations` (StarRocks only) | none |
+| `events.flow.attribution` | `FlowAttributionUpdates` | versioned partial update of `ocsf_network_activity` | none |
+| `events.>` | `Events` | decode OCSF, rows to `events`; Horizon projection rows and publishes; candidates | none beyond the candidate path |
+| `pdns.ocsf` | `PowerDNS` | as `events.>` | none |
+| `mqtt.events.>` | `AxisMqttEvents` | decode AXIS JSON, attribution, rows to `events`; candidates | none |
+| `falco.logs` | `FalcoEvents` | decomposition, rows to `logs` and `events`; candidates | service catalog |
+| `rum.beacons.>` | `RumBeacons` | rows to `rum_beacons` | none |
+| `availability.transitions.>` | `AvailabilityTransitions` | rows to `device_availability_transitions` | none |
+| `mtr.results.>` | `Mtr` | rows to `mtr_traces` and `mtr_hops` | Dgraph `MTR_PATH` edges |
+| `scans.results.>` | `AdhocScan` | decode and validate | `adhoc_scan_results` (CNPG in both modes) |
+| `telemetry.*` (generic) | `Telemetry` | rows to `timeseries_metrics` | none |
+| `vulnerability.assessment.transitions.>` | `ExposureTransitions` | rows to `exposure_facts`, `exposure_transitions_log`, `exposure_retired_ordinals` (StarRocks only) | delivery journal `exposure_delivery_batches`, bucket ownership (design D2, protocol task 0.6) |
+| `exposure.dimensions.*` | `ExposureDimensions` | rows to `exposure_cve_dim`, `exposure_package_dim` | none |
+| `exposure.>` (recovery) | `ExposureSnapshots` | rows for snapshot pages | `exposure_snapshot_generations`, `exposure_delivery_batches`, finalizer fence |
+| `trivy.report.>` | `TrivyReports` | decode, rows to `logs` and `events`; candidates | `trivy_reports`, `trivy_findings`, promoted digest, `Alert` |
+| `inventory.k8s.nodes` | `K8sNodes` | decode and validate | `k8s_node_snapshots`, `k8s_nodes_current`, readiness events |
+| `inventory.k8s.public_endpoints` | `K8sPublicEndpoints` | decode and validate | `public_endpoints_current`, `k8s_public_endpoint_snapshots` |
+| `bmp.events.>`, `arancini.updates.>`, `arancini.peers.>`, `siem.events.>` | `AnalyticsSignals` | decode (JSON, Cap'n Proto), rows to `bmp_routing_events` and `events`; candidates | `bmp_peer_sessions`, causal transition decisions |
+| `signals.analytics.predictions.>` | `AnalyticsSignals` | decode, rows to `events` after the owner commits | `anomaly_episodes`, `anomaly_transitions`, lifecycle `ocsf_events` rows (protocol task 0.6) |
+| `signals.analytics.inventory.>` | `AnalyticsSignals` | decode, rows to `events` after the owner commits | lifecycle `ocsf_events` rows, finding version fence |
+| `arancini.routers.>` | `BmpRouterState` | decode and validate | `bmp_router_connections`, `bmp_peer_sessions` |
+| `telemetry.edge-record.v1.bulk.>`, `-audit.`, `-recovery.v1` | `EdgeRecord` | envelope checks, contract decode, bulk contracts stored in the same pass (design D12) | slots, ledger, recovery control, 14 state-bearing projectors |
+| `telemetry.edge-record-security-quarantine.*` | `EdgeRecordQuarantine` | log and count | none |
+| `telemetry.edge-record-dlq.*` | `EdgeRecordDeadLetter` | none (depth reporting only) | none |
+| unmatched (`events.syslog*`, `events.snmp*`, `snmp.traps*`) | `Default` | acknowledge and count, as today | none |
+
+## Edge-record contracts
+
+Bulk contracts carry telemetry that is republished today and decoded a second
+time by a dataset processor. The writer stores them in one pass.
+
+| Contract | Today | After |
+|---|---|---|
+| `metrics.batch` | republish to `metrics.*` | writer stores |
+| `telemetry.batch` | republish metrics, topology, OCSF, logs, anomaly verdicts; discovery to the sync queue | writer stores the telemetry parts; discovery and topology are state inputs |
+| `otlp.relay` | republish to OTel subjects | writer stores |
+| `netprobe.flow_attribution` | republish to `flows.attribution.observations` | writer stores |
+| `addon.record` | republish to `addons.records.<addon>.v1` | unchanged republish (the consumer is not EventWriter) |
+| `mtr.scheduled_trace` | rows, Dgraph, service state | writer stores rows; core owner applies the rest |
+
+State-bearing contracts stay in core, each as a state input carrying the
+decoded record: `edge.recovery_control`, `sweep.observation`,
+`sweep.unleased_results`, `plugin_results.batch` (re-check),
+`mapper.devices.batch`, `mapper.interfaces.batch`, `mapper.topology.batch`,
+`netprobe.discovery.batch`, `sync.page.batch`, `workload_identity.snapshot`,
+`k8s.public_endpoints.snapshot`, `endpoint_inventory.scan` (re-check),
+`bumblebee.scan` (re-check).
+
+## What EventWriter publishes today
+
+These publishes move with the code that makes them. A publish that only fed
+another EventWriter processor disappears (the writer handles the record in
+one pass); the rest keep their subjects.
+
+| Subject | Publisher today | After |
+|---|---|---|
+| `metrics.*` from edge records and sweep host gauges | `MetricsBatchProjection`, `TelemetryBatch`, sweep host metrics | edge records: gone (stored directly). Sweep host gauges: core owner keeps publishing |
+| `otel.traces.raw`, `logs.otel`, `otel.metrics.*` | `OtlpRelay` | gone (stored directly) |
+| `flows.attribution.observations` | flow attribution projector | gone (stored directly) |
+| `serviceradar.horizon.outages.*`, `serviceradar.horizon.bgp.*` | `HorizonProjection` | writer |
+| `serviceradar.horizon.topology.snapshot` | `TelemetryBatch` | core owner |
+| `logs.internal.*`, `live.logs.internal.*` | `InternalLogPublisher` | core (not an EventWriter concern) |
+| `telemetry.edge-record-dlq.*` | edge dead letter | writer |
+| `exposure.delivery.recovery.*` | exposure delivery | per protocol task 0.6 |
+| `addons.records.<addon>.v1` | `AddonRecord` | writer |
+| `metrics.event_writer.warehouse`, `metrics.ingestion_lanes` | load health, runtime metrics | writer |
+| `events.flow.attribution` | flow attribution correlator | core (the correlator is not moved) |
+
+## Other consumers, unchanged
+
+`horizon_topology_consumer.ex`, `edge/addon_returns.ex` and web-ng's
+notification firehose consumers read their own streams and are not part of
+this change. LiveViews depend on PubSub broadcasts, not on JetStream; design
+D2 replaces those broadcasts with a notification subject.
+
+## Processors that need one writer today
+
+`TrivyReports`, `K8sPublicEndpoints`, `BmpRouterState` and `AnalyticsSignals`
+for the BMP, Arancini, SIEM and prediction subjects run on the coordinator
+only. Their state moves to core owners that take the fenced block leases of
+`scale-alert-evaluation-pipeline` (its task 6.7), fed by state inputs whose
+subjects carry the block.
