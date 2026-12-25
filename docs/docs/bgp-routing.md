@@ -43,7 +43,7 @@ Point a router's BMP station configuration at the collector's TCP 11019 endpoint
 
 EventWriter consumes all three subject families from `ARANCINI_CAUSAL`:
 - Route updates (`arancini.updates.>`) and Peer Up/Down notifications (`arancini.peers.>`) are written to `bmp_routing_events` (queried as `in:bmp_events`, stored in StarRocks when enabled and in CNPG otherwise; see `k8s/starrocks/README.md`) and promoted to OCSF (`ocsf_events`).
-- Current router connection and BGP peer session state is projected into CNPG (`platform.bmp_router_connections` and `platform.bmp_peer_sessions`).
+- Current router connection and BGP peer session state is projected into CNPG (`platform.bmp_router_connections` and `platform.bmp_peer_sessions`, queried as `in:bmp_peer_sessions`; see [SRQL Reference](./srql-language-reference.md#bmp_peer_sessions)).
 - Whether and how BMP route updates are joined into `bgp_routing_info` is not covered here; the BGP dashboard and `bgp_routing_info` queries below are populated from NetFlow/IPFIX exports.
 
 ### Peer session state

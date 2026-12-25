@@ -154,7 +154,11 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Data.MapHelpers do
         end
       end
 
-      defp threat_detail(%{pending: pending, escalated: escalated} = alerts, %{critical: critical, fatal: fatal, high: high}) do
+      defp threat_detail(%{pending: pending, escalated: escalated} = alerts, %{
+             critical: critical,
+             fatal: fatal,
+             high: high
+           }) do
         active_alerts = ServiceRadarWebNGWeb.Stats.open_alert_count(alerts)
         severe_events = fatal + critical
 
