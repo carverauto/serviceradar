@@ -1035,7 +1035,7 @@ fn devices_stats_group_by_vendor_and_type_for_pivot_tables() {
     );
     assert!(
         lower.contains("group by")
-            && lower.contains("coalesce(vendor_name, 'unknown')")
+            && lower.contains("coalesce(nullif(trim(vendor_name), ''), 'unknown')")
             && lower.contains("coalesce(nullif(trim(type), ''), 'unknown')"),
         "expected GROUP BY for both pivot dimensions, got: {sql}"
     );
