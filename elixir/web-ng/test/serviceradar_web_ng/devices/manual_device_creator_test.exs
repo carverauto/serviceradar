@@ -1,12 +1,19 @@
 defmodule ServiceRadarWebNG.Devices.ManualDeviceCreatorTest do
   use ServiceRadarWebNG.DataCase, async: false
 
+  alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Inventory.DeduplicationTask
   alias ServiceRadar.Inventory.Device
+  alias ServiceRadar.Inventory.DeviceIdentifier
   alias ServiceRadar.Inventory.DevicePubSub
+  alias ServiceRadar.Inventory.IdentityDecision
   alias ServiceRadar.Inventory.SyncIngestor
+  alias ServiceRadar.Repo
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.AshTestHelpers
+  alias ServiceRadarWebNG.Devices.BulkDeviceImporter
   alias ServiceRadarWebNG.Devices.ManualDeviceCreator
+  alias ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport
 
   @moduletag :web_ng_shared_fixture_db
 
@@ -279,8 +286,9 @@ defmodule ServiceRadarWebNG.Devices.ManualDeviceCreatorTest do
     assert device.ip == "203.0.113.10"
   end
 
-  test "updates an existing hostname-only manual device after resolving its IP", %{scope: scope} do
+  test "does not update an existing hostname-only manual device after resolving its IP", %{scope: scope} do
     hostname = "manual-existing-host-#{System.unique_integer([:positive])}.example"
+    assert {:ok, resolved_ip} = HostnameResolverStub.resolve(hostname)
 
     assert {:ok, legacy} =
              create_device(scope, %{
@@ -300,14 +308,21 @@ defmodule ServiceRadarWebNG.Devices.ManualDeviceCreatorTest do
                tags: ["source=test"]
              })
 
-    assert device.uid == legacy.uid
+    assert device.uid != legacy.uid
     assert device.hostname == hostname
-    assert device.ip =~ "198.18."
+    assert device.ip == resolved_ip
     assert device.type == "server"
     assert device.type_id == 1
     assert device.tags == %{"source" => "test"}
     assert device.discovery_sources == ["manual"]
     assert device.is_active == true
+
+    assert {:ok, unchanged_legacy} = Device.get_by_uid(legacy.uid, false, scope: scope)
+    assert unchanged_legacy.ip == nil
+    assert unchanged_legacy.type_id == 0
+    assert unchanged_legacy.tags == %{}
+
+    assert_hostname_decision_and_task(device.uid, legacy.uid, hostname, resolved_ip)
   end
 
   test "restores a soft-deleted deterministic manual device instead of failing", %{scope: scope} do
@@ -460,7 +475,7 @@ defmodule ServiceRadarWebNG.Devices.ManualDeviceCreatorTest do
     assert still_deleted.deleted_at
   end
 
-  test "merges active hostname-only duplicate into resolved-IP canonical device", %{scope: scope} do
+  test "does not merge active hostname-only duplicate into resolved-IP canonical device", %{scope: scope} do
     hostname = "manual-merge-#{System.unique_integer([:positive])}.example"
     assert {:ok, resolved_ip} = HostnameResolverStub.resolve(hostname)
 
@@ -496,7 +511,251 @@ defmodule ServiceRadarWebNG.Devices.ManualDeviceCreatorTest do
     assert device.type == "router"
     assert device.type_id == 12
     assert device.tags == %{"location" => "lab"}
-    assert {:error, _} = Device.get_by_uid(legacy.uid, false, scope: scope)
+
+    assert {:ok, untouched_legacy} = Device.get_by_uid(legacy.uid, false, scope: scope)
+    assert is_nil(untouched_legacy.deleted_at)
+    assert untouched_legacy.ip == nil
+    assert untouched_legacy.type_id == 0
+    assert untouched_legacy.tags == %{}
+
+    assert_hostname_decision_and_task(canonical.uid, legacy.uid, hostname, resolved_ip)
+  end
+
+  test "hostname-only match on a soft-deleted device leaves it deleted with no revival audit and records a decision",
+       %{scope: scope} do
+    hostname = "manual-tombstone-#{System.unique_integer([:positive])}.example.com"
+    submitted_ip = "198.51.100.70"
+
+    assert {:ok, tombstone} =
+             create_device(scope, %{
+               uid: "tombstone-hostname-only-#{System.unique_integer([:positive])}",
+               hostname: hostname,
+               ip: nil,
+               type_id: 0,
+               is_managed: true,
+               is_active: true
+             })
+
+    assert {:ok, _deleted} =
+             tombstone
+             |> Ash.Changeset.for_update(:soft_delete, %{
+               deleted_by: "operator",
+               deleted_reason: "retired"
+             })
+             |> Ash.update(scope: scope)
+
+    assert {:ok, created} =
+             ManualDeviceCreator.create(scope, %{
+               hostname: hostname,
+               ip: submitted_ip,
+               type: "server"
+             })
+
+    assert created.uid != tombstone.uid
+    assert created.ip == submitted_ip
+    assert {:ok, still_deleted} = Device.get_by_uid(tombstone.uid, true, scope: scope)
+    assert still_deleted.deleted_at
+    assert revival_audit_count(tombstone.uid) == 0
+
+    assert_hostname_decision_and_task(created.uid, tombstone.uid, hostname, submitted_ip)
+  end
+
+  test "CSV import matching only a tombstone by hostname leaves it deleted and records a decision", %{
+    scope: scope
+  } do
+    hostname = "csv-tombstone-#{System.unique_integer([:positive])}.example.com"
+    submitted_ip = "198.51.100.71"
+
+    assert {:ok, tombstone} =
+             create_device(scope, %{
+               uid: "csv-tombstone-#{System.unique_integer([:positive])}",
+               hostname: hostname,
+               ip: nil,
+               type_id: 0,
+               is_managed: true,
+               is_active: true
+             })
+
+    assert {:ok, _deleted} =
+             tombstone
+             |> Ash.Changeset.for_update(:soft_delete, %{
+               deleted_by: "operator",
+               deleted_reason: "retired"
+             })
+             |> Ash.update(scope: scope)
+
+    assert {:ok, {1, 0}} =
+             IndexCsvImport.import_devices(scope, [
+               %{hostname: hostname, ip: submitted_ip, type: "server", source_line: 2}
+             ])
+
+    assert {:ok, still_deleted} = Device.get_by_uid(tombstone.uid, true, scope: scope)
+    assert still_deleted.deleted_at
+    assert revival_audit_count(tombstone.uid) == 0
+
+    assert {:ok, [created]} = Device.get_by_ip(submitted_ip, false, scope: scope)
+    assert created.uid != tombstone.uid
+    assert_hostname_decision_and_task(created.uid, tombstone.uid, hostname, submitted_ip)
+  end
+
+  test "when both a live device and a tombstone carry the hostname, reviews only the live device", %{
+    scope: scope
+  } do
+    hostname = "live-and-tombstone-#{System.unique_integer([:positive])}.example.com"
+    submitted_ip = "198.51.100.12"
+
+    assert {:ok, live} =
+             create_device(scope, %{
+               uid: "live-host-#{System.unique_integer([:positive])}",
+               hostname: hostname,
+               ip: nil,
+               type_id: 0,
+               is_managed: true,
+               is_active: true
+             })
+
+    assert {:ok, tombstone} =
+             create_device(scope, %{
+               uid: "dead-host-#{System.unique_integer([:positive])}",
+               hostname: hostname,
+               ip: nil,
+               type_id: 0,
+               is_managed: true,
+               is_active: true
+             })
+
+    assert {:ok, _deleted} =
+             tombstone
+             |> Ash.Changeset.for_update(:soft_delete, %{
+               deleted_by: "operator",
+               deleted_reason: "retired"
+             })
+             |> Ash.update(scope: scope)
+
+    assert {:ok, created} =
+             ManualDeviceCreator.create(scope, %{
+               hostname: hostname,
+               ip: submitted_ip,
+               type: "server"
+             })
+
+    assert created.uid != live.uid
+    assert created.uid != tombstone.uid
+    assert {:ok, still_deleted} = Device.get_by_uid(tombstone.uid, true, scope: scope)
+    assert still_deleted.deleted_at
+    assert revival_audit_count(tombstone.uid) == 0
+
+    assert_hostname_decision_and_task(created.uid, live.uid, hostname, submitted_ip)
+
+    {:ok, tombstone_decisions} = IdentityDecision.for_device(tombstone.uid, actor: SystemActor.system(:test))
+    refute Enum.any?(tombstone_decisions, &(&1.reason == "hostname_agreement_not_identity"))
+  end
+
+  test "hostname review records the submitted address instead of the matched device's primary IP", %{
+    scope: scope
+  } do
+    hostname = "submitted-ip-review-#{System.unique_integer([:positive])}.example.com"
+    primary_ip = "192.0.2.10"
+    submitted_ip = "192.0.2.50"
+
+    assert {:ok, existing} =
+             create_device(scope, %{
+               uid: "ip-ident-holder-#{System.unique_integer([:positive])}",
+               hostname: "initial-name.example.com",
+               ip: primary_ip,
+               type: "server",
+               type_id: 1,
+               is_managed: true,
+               is_active: true
+             })
+
+    assert {:ok, _identifier} =
+             DeviceIdentifier
+             |> Ash.Changeset.for_create(:register, %{
+               device_id: existing.uid,
+               identifier_type: :ip,
+               identifier_value: submitted_ip,
+               partition: "default"
+             })
+             |> Ash.create(scope: scope)
+
+    assert {:ok, other} =
+             create_device(scope, %{
+               uid: "same-host-other-#{System.unique_integer([:positive])}",
+               hostname: hostname,
+               ip: nil,
+               type_id: 0,
+               is_managed: true,
+               is_active: true
+             })
+
+    assert {:ok, :updated, updated} =
+             ManualDeviceCreator.upsert(scope, %{
+               hostname: hostname,
+               ip: submitted_ip
+             })
+
+    assert updated.uid == existing.uid
+    assert updated.ip == primary_ip
+
+    assert_hostname_decision_and_task(updated.uid, other.uid, hostname, submitted_ip)
+  end
+
+  test "multiple live devices sharing a hostname open no decision and surface the collision count", %{
+    scope: scope
+  } do
+    hostname = "shared-appliance-#{System.unique_integer([:positive])}.example.com"
+
+    for idx <- 1..2 do
+      assert {:ok, _} =
+               create_device(scope, %{
+                 uid: "shared-host-#{idx}-#{System.unique_integer([:positive])}",
+                 hostname: hostname,
+                 ip: "198.51.100.#{80 + idx}",
+                 type_id: 0,
+                 is_managed: true,
+                 is_active: true
+               })
+    end
+
+    assert {:ok, created, {:hostname_collision, collision}} =
+             ManualDeviceCreator.create(scope, %{
+               hostname: hostname,
+               ip: "198.51.100.90",
+               type: "server"
+             })
+
+    assert collision == %{hostname: hostname, partition: "default", count: 2}
+
+    actor = SystemActor.system(:test)
+    {:ok, decisions} = IdentityDecision.for_device(created.uid, actor: actor)
+    refute Enum.any?(decisions, &(&1.reason == "hostname_agreement_not_identity"))
+    {:ok, tasks} = DeduplicationTask.for_device(created.uid, actor: actor)
+    assert tasks == []
+
+    assert {:ok, summary} =
+             BulkDeviceImporter.import_chunks(
+               scope,
+               [%{hostname: hostname, ip: "198.51.100.91", type: "server", source_line: 2}],
+               reconcile: false
+             )
+
+    assert summary.created == 1
+    assert summary.failed == 0
+    assert [warning] = summary.warnings
+    assert warning =~ "3 other live devices"
+    assert warning =~ hostname
+
+    assert {:ok, csv_result} =
+             IndexCsvImport.import_devices(scope, [
+               %{hostname: hostname, ip: "198.51.100.92", type: "server", source_line: 3}
+             ])
+
+    assert csv_result.created == 1
+    assert csv_result.failed == 0
+    assert [csv_warning] = csv_result.warnings
+    assert csv_warning =~ "4 other live devices"
+    assert csv_warning =~ hostname
   end
 
   test "the same IP can be created independently in default and another partition", %{
@@ -551,5 +810,37 @@ defmodule ServiceRadarWebNG.Devices.ManualDeviceCreatorTest do
     Device
     |> Ash.Changeset.for_create(:create, attrs)
     |> Ash.create(scope: scope)
+  end
+
+  defp assert_hostname_decision_and_task(incoming_uid, existing_uid, hostname, submitted_ip) do
+    actor = SystemActor.system(:test)
+    pair = Enum.sort([incoming_uid, existing_uid])
+
+    {:ok, decisions} = IdentityDecision.for_device(incoming_uid, actor: actor)
+
+    assert [decision] =
+             Enum.filter(
+               decisions,
+               &(&1.decision_kind == :policy_block and
+                   &1.reason == "hostname_agreement_not_identity" and
+                   &1.source == "manual_device_hostname" and
+                   &1.device_uids == pair)
+             )
+
+    assert decision.subject == submitted_ip
+    assert decision.evidence["ip"] == submitted_ip
+    assert decision.evidence["name"] == hostname
+    assert decision.evidence["incoming_device_uid"] == incoming_uid
+    assert decision.evidence["existing_device_uid"] == existing_uid
+
+    {:ok, tasks} = DeduplicationTask.for_device(incoming_uid, actor: actor)
+    assert Enum.any?(tasks, &(&1.device_uids == pair and &1.status == :open))
+  end
+
+  defp revival_audit_count(uid) do
+    {:ok, %{rows: [[count]]}} =
+      Repo.query("SELECT count(*) FROM platform.device_revival_audit WHERE device_uid = $1", [uid])
+
+    count
   end
 end

@@ -57,6 +57,7 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
           failed: non_neg_integer(),
           chunks: non_neg_integer(),
           errors: [String.t()],
+          warnings: [String.t()],
           group_errors: [String.t()],
           group_failed: non_neg_integer(),
           reconcile_enqueued: boolean(),
@@ -137,6 +138,7 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
           updated: non_neg_integer(),
           failed: non_neg_integer(),
           errors: [String.t()],
+          warnings: [String.t()],
           group_errors: [String.t()],
           group_failed: non_neg_integer(),
           persisted: [map()]
@@ -171,6 +173,7 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
         updated: 0,
         failed: length(validation_errors),
         errors: validation_errors,
+        warnings: [],
         group_errors: group_errors,
         group_failed: length(group_errors),
         persisted: []
@@ -181,13 +184,13 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
 
       prepared = resolve_hostname_rows(validated, resolve_fn, opts)
 
-      {created, updated, persist_errors_rev, persisted_rev} =
-        Enum.reduce(prepared, {0, 0, [], []}, fn
+      {created, updated, persist_errors_rev, warnings_rev, persisted_rev} =
+        Enum.reduce(prepared, {0, 0, [], [], []}, fn
           {:device, device_data}, acc ->
             persist_device(device_data, scope, acc, upsert_fn)
 
-          {:error, message}, {c, u, errs, persisted} ->
-            {c, u, [message | errs], persisted}
+          {:error, message}, {c, u, errs, warns, persisted} ->
+            {c, u, [message | errs], warns, persisted}
         end)
 
       pairs = Enum.reverse(persisted_rev)
@@ -202,6 +205,7 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
         updated: updated,
         failed: length(all_errors),
         errors: all_errors,
+        warnings: Enum.reverse(warnings_rev),
         group_errors: group_errors,
         group_failed: length(group_errors),
         persisted: Enum.map(pairs, &elem(&1, 1))
@@ -236,6 +240,8 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
       failed: 0,
       errors: [],
       errors_dropped: 0,
+      warnings: [],
+      warnings_dropped: 0,
       group_errors: [],
       groups_dropped: 0,
       group_failed: 0,
@@ -254,6 +260,9 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
         {next_errors, next_dropped} =
           append_bounded_errors(state.errors, state.errors_dropped, chunk_result.errors, max_errors)
 
+        {next_warnings, next_warnings_dropped} =
+          append_bounded_errors(state.warnings, state.warnings_dropped, chunk_result.warnings, max_errors)
+
         next_state = %{
           processed: state.processed + chunk_result.processed,
           valid: state.valid + chunk_result.valid,
@@ -263,6 +272,8 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
           failed: state.failed + chunk_result.failed,
           errors: next_errors,
           errors_dropped: next_dropped,
+          warnings: next_warnings,
+          warnings_dropped: next_warnings_dropped,
           group_errors: group_errors,
           groups_dropped: groups_dropped,
           group_failed: state.group_failed + chunk_result.group_failed,
@@ -292,6 +303,7 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
       end
 
     errors = finalize_errors(acc.errors, acc.errors_dropped)
+    warnings = finalize_warnings(acc.warnings, acc.warnings_dropped)
 
     {:ok,
      %{
@@ -305,6 +317,7 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
        failed: acc.failed,
        chunks: total_chunks,
        errors: errors,
+       warnings: warnings,
        group_errors: finalize_errors(acc.group_errors, acc.groups_dropped),
        group_failed: acc.group_failed,
        reconcile_enqueued: reconcile_enqueued,
@@ -439,26 +452,44 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
     {:error, "#{row_label(device)}: unable to resolve hostname '#{device.hostname}': #{inspect(reason)}"}
   end
 
-  defp persist_device(device_data, scope, {created, updated, errors, persisted}, upsert_fn) do
+  defp persist_device(device_data, scope, {created, updated, errors, warnings, persisted}, upsert_fn) do
     case upsert_fn.(scope, device_data) do
       {:ok, :created, device} ->
-        {created + 1, updated, errors, [{device_data, device} | persisted]}
+        {created + 1, updated, errors, warnings, [{device_data, device} | persisted]}
+
+      {:ok, :created, device, notice} ->
+        {created + 1, updated, errors, [format_row_notice(device_data, notice) | warnings],
+         [{device_data, device} | persisted]}
 
       {:ok, :updated, device} ->
-        {created, updated + 1, errors, [{device_data, device} | persisted]}
+        {created, updated + 1, errors, warnings, [{device_data, device} | persisted]}
+
+      {:ok, :updated, device, notice} ->
+        {created, updated + 1, errors, [format_row_notice(device_data, notice) | warnings],
+         [{device_data, device} | persisted]}
 
       {:ok, device} ->
-        {created + 1, updated, errors, [{device_data, device} | persisted]}
+        {created + 1, updated, errors, warnings, [{device_data, device} | persisted]}
+
+      {:ok, device, notice} ->
+        {created + 1, updated, errors, [format_row_notice(device_data, notice) | warnings],
+         [{device_data, device} | persisted]}
 
       {:error, :already_exists} ->
         {created, updated, ["#{row_label(device_data)}: device already exists and could not be updated" | errors],
-         persisted}
+         warnings, persisted}
 
       {:error, reason} ->
         Logger.warning("Bulk device import failed for #{row_label(device_data)}: #{inspect(reason)}")
-        {created, updated, ["#{row_label(device_data)}: #{format_create_error(reason)}" | errors], persisted}
+        {created, updated, ["#{row_label(device_data)}: #{format_create_error(reason)}" | errors], warnings, persisted}
     end
   end
+
+  defp format_row_notice(device_data, {:hostname_collision, %{hostname: hostname, partition: partition, count: count}}) do
+    "#{row_label(device_data)}: #{count} other live devices in partition '#{partition}' already share hostname '#{hostname}'; no de-duplication task was opened"
+  end
+
+  defp format_row_notice(device_data, notice), do: "#{row_label(device_data)}: #{inspect(notice)}"
 
   defp enqueue_reconcile(reconcile_fn) do
     case reconcile_fn.() do
@@ -488,6 +519,9 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
 
   defp finalize_errors(errors, 0), do: errors
   defp finalize_errors(errors, dropped), do: errors ++ ["... and #{dropped} more error(s)"]
+
+  defp finalize_warnings(warnings, 0), do: warnings
+  defp finalize_warnings(warnings, dropped), do: warnings ++ ["... and #{dropped} more warning(s)"]
 
   defp maybe_report_progress(fun, progress) when is_function(fun, 1) do
     _ = fun.(progress)

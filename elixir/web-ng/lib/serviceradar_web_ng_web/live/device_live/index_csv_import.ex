@@ -512,35 +512,53 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport do
   defp blank?(_value), do: false
 
   defp do_import_devices(prepared_rows, scope, persist_device) do
-    {created, updated, errors} =
-      Enum.reduce(prepared_rows, {0, 0, []}, fn
+    {created, updated, errors, warnings} =
+      Enum.reduce(prepared_rows, {0, 0, [], []}, fn
         {:device, device_data}, acc ->
           process_device_import(device_data, scope, acc, persist_device)
 
-        {:error, error}, {created, updated, errors} ->
-          {created, updated, [error | errors]}
+        {:error, error}, {created, updated, errors, warnings} ->
+          {created, updated, [error | errors], warnings}
       end)
 
-    if errors == [] do
-      {:ok, {created, updated}}
-    else
-      {:error, %{created: created, updated: updated, errors: Enum.reverse(errors)}}
+    case {errors, warnings} do
+      {[], []} ->
+        {:ok, {created, updated}}
+
+      {[], warnings} ->
+        {:ok, %{created: created, updated: updated, failed: 0, errors: [], warnings: Enum.reverse(warnings)}}
+
+      {errors, []} ->
+        {:error, %{created: created, updated: updated, errors: Enum.reverse(errors)}}
+
+      {errors, warnings} ->
+        {:error, %{created: created, updated: updated, errors: Enum.reverse(errors), warnings: Enum.reverse(warnings)}}
     end
   end
 
-  defp process_device_import(device_data, scope, {created, updated, errors}, persist_device) do
+  defp process_device_import(device_data, scope, {created, updated, errors, warnings}, persist_device) do
     case persist_device.(scope, device_data) do
       {:ok, :created, _device} ->
-        {created + 1, updated, errors}
+        {created + 1, updated, errors, warnings}
+
+      {:ok, :created, _device, notice} ->
+        {created + 1, updated, errors, [format_row_notice(device_data, notice) | warnings]}
 
       {:ok, :updated, _device} ->
-        {created, updated + 1, errors}
+        {created, updated + 1, errors, warnings}
+
+      {:ok, :updated, _device, notice} ->
+        {created, updated + 1, errors, [format_row_notice(device_data, notice) | warnings]}
 
       {:ok, _device} ->
-        {created + 1, updated, errors}
+        {created + 1, updated, errors, warnings}
+
+      {:ok, _device, notice} ->
+        {created + 1, updated, errors, [format_row_notice(device_data, notice) | warnings]}
 
       {:error, :already_exists} ->
-        {created, updated, ["#{row_label(device_data)}: device already exists and could not be updated" | errors]}
+        {created, updated, ["#{row_label(device_data)}: device already exists and could not be updated" | errors],
+         warnings}
 
       {:error, reason} ->
         # created + updated + 1 would count successes, not source rows: every
@@ -548,9 +566,15 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport do
         # on line 9 could report itself as "Row 3".
         Logger.warning("CSV device import failed for #{row_label(device_data)}: #{inspect(reason)}")
 
-        {created, updated, ["#{row_label(device_data)}: #{format_create_error(reason)}" | errors]}
+        {created, updated, ["#{row_label(device_data)}: #{format_create_error(reason)}" | errors], warnings}
     end
   end
+
+  defp format_row_notice(device_data, {:hostname_collision, %{hostname: hostname, partition: partition, count: count}}) do
+    "#{row_label(device_data)}: #{count} other live devices in partition '#{partition}' already share hostname '#{hostname}'; no de-duplication task was opened"
+  end
+
+  defp format_row_notice(device_data, notice), do: "#{row_label(device_data)}: #{inspect(notice)}"
 
   defp row_label(%{source_line: line}) when is_integer(line), do: "Row #{line}"
   defp row_label(_device_data), do: "Row (unknown)"
