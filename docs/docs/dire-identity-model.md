@@ -309,17 +309,18 @@ the MACs identify.
   that address decides: when an operator deleted it, nothing is created or
   restored there; when it was a later automatic deletion, such as an expiry, the
   usual rules apply, so an older operator deletion does not keep a device that
-  used the address afterwards from coming back. A check-in that matches both a
-  live device and one an operator deleted reaches the live device, unless the
-  update's own source id names the deleted one.
-- A poll never revives a device an operator deleted, one a merge
-  tombstoned, or one a DIRE remediation removed (`deleted_reason` starting
-  with `dire_remediation`). A device another automatic process deleted (a
-  `system:` actor, such as a reaper or an expiry) came back online and is
-  restored through the audited `:restore` action, which bumps the identity
-  revision and records the revival. When its old address has since been
-  leased to another live device, the restore clears it and the device moves
-  to the polled address; the other device keeps its address.
+  used the address afterwards from coming back. An update or check-in that
+  matches both a live device and one an operator deleted reaches the live
+  device, unless the update's own source id names the deleted one.
+- A poll never revives a device an operator deleted, another retained tombstone
+  (`source_retired`, `seed_released`), one a merge tombstoned, or one a DIRE
+  remediation removed (`deleted_reason` starting with `dire_remediation`). A
+  device another automatic process deleted (a `system:` actor, such as a reaper
+  or an expiry) came back online and is restored through the audited `:restore`
+  action, which bumps the identity revision and records the revival. When its
+  old address has since been leased to another live device, the restore clears
+  it and the device moves to the polled address; the other device keeps its
+  address.
 
 ### Hypervisor nodes
 
@@ -400,12 +401,15 @@ identified devices.
   address is staled in the same transaction (metadata `stale_reason`
   `superseded`). A later sighting of that device at the address revives such
   a row; a row invalidated as above is not revived.
-- A lookup that resolves an address to one alias holder (the sweep, the
-  sync's batch lookup, the resolver and the SNMP credential lookup) takes the
-  most recently seen holder, then the one with the most sightings, then the
-  lowest device id. The mapper ranks by alias state first and, within a
-  state, in the same order. IP attribution (sweep results, ICMP and SNMP
-  metrics) ranks live holders by alias state, recency and primary IP first;
+- Among live alias holders, a lookup that resolves an address to one holder
+  (the sweep, the sync's batch lookup, the resolver and the SNMP credential
+  lookup) takes the most recently seen holder, then the one with the most
+  sightings, then the lowest device id. When no live device holds the address,
+  the sweep, the sync's batch lookup and address-only mapper polls use the most
+  recently deleted holder (`Device.address_holder_order/0`). The mapper's live
+  alias lookup ranks by alias state first and, within a state, in the same
+  order. IP attribution (sweep results, ICMP and SNMP metrics) ranks live
+  holders by alias state, recency and primary IP first;
   [Network Sweeps](network-sweeps.md#execution-notes) gives that order.
 - When a declarative source (hypervisor enrichment, NetBox, AWX, generic
   integrations) replaces a device's own primary address, the replaced address

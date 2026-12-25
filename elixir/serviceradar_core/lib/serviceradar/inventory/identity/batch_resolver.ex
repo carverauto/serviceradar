@@ -20,13 +20,17 @@ defmodule ServiceRadar.Inventory.Identity.BatchResolver do
     4. a retired source-authoritative identifier re-issued
        (`SourceReactivation.resolve/3`, the lookups' `reissued`) resolves to
        the uid it was re-issued to
-    5. pre-set `sr:` device_id — a hint only, canonical-followed
-    6. deterministic UID when strong identifiers exist (canonical-followed);
+    5. an `agent_id` held only by an operator-deleted device (when no live
+       match was found and the update carries no source-authoritative id)
+       resolves to that tombstone so the check-in is refused rather than
+       creating another record
+    6. pre-set `sr:` device_id — a hint only, canonical-followed
+    7. deterministic UID when strong identifiers exist (canonical-followed);
        a locally administered MAC is not one (`Ids.has_strong_identifier?/1`)
-    7. IP/alias map fallback ONLY when no strong identifier is present
-    8. deterministic (IP-seeded) or random UID
+    8. IP/alias map fallback ONLY when no strong identifier is present
+    9. deterministic (IP-seeded) or random UID
 
-  Step 7's gate is load-bearing: resolving strong-identified updates by
+  Step 8's gate is load-bearing: resolving strong-identified updates by
   IP collapsed distinct integration devices onto whichever device
   happened to hold the IP (the 500-per-batch integration_id pile-ups).
 

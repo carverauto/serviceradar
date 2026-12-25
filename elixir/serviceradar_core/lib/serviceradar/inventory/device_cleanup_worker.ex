@@ -43,8 +43,9 @@ defmodule ServiceRadar.Inventory.DeviceCleanupWorker do
   # Identity assignments outlive payload retention; they are never purge children.
   @identity_children ["platform.device_fleet_ordinals"]
 
-  # What recognizes a device again. A device an operator deleted keeps these columns, and its
-  # device_identifiers rows, so that the deletion still applies after the purge
+  # What recognizes a device again and keeps its agent connected. A device an operator
+  # deleted keeps these columns, its device_identifiers rows, and its ocsf_agents rows
+  # (with their child rows), so that the deletion still applies after the purge
   # (change `keep-operator-deletions`, D2).
   @recognition_columns ["name", "hostname", "ip"]
   @operator_deletion_keeps ["platform.device_identifiers", "platform.ocsf_agents"]
