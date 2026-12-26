@@ -287,7 +287,164 @@ defmodule ServiceRadar.Inventory.AgentLinkRepairWorkerTest do
     assert to == device.uid
   end
 
-  defp create_device(actor) do
+  test "registers a missing agent_id identifier in the device partition", %{actor: actor} do
+    partition = "lab-#{System.unique_integer([:positive, :monotonic])}"
+    {:ok, device} = create_device(actor, partition: partition)
+
+    agent_uid = unique_agent_uid()
+    {:ok, _agent} = create_agent(actor, agent_uid, device.uid)
+    revision_before = identity_revision(device.uid)
+
+    stats = AgentLinkRepairWorker.run_repair()
+
+    assert stats.errors == 0
+    assert [identifier] = agent_identifiers(actor, agent_uid)
+    assert identifier.device_id == device.uid
+    assert identifier.partition == partition
+    assert identifier.source == "agent_link_repair"
+    assert identity_revision(device.uid) == revision_before + 1
+  end
+
+  test "archiving another device's surplus agent_id row bumps only that device", %{
+    actor: actor
+  } do
+    {:ok, device} = create_device(actor)
+    {:ok, other} = create_device(actor)
+
+    agent_uid = unique_agent_uid()
+    {:ok, _agent} = create_agent(actor, agent_uid, device.uid)
+    {:ok, _kept} = upsert_agent_identifier(actor, agent_uid, device.uid, "default")
+
+    {:ok, stray} =
+      upsert_agent_identifier(
+        actor,
+        agent_uid,
+        other.uid,
+        "lab-#{System.unique_integer([:positive, :monotonic])}"
+      )
+
+    device_before = identity_revision(device.uid)
+    other_before = identity_revision(other.uid)
+
+    stats = AgentLinkRepairWorker.run_repair()
+
+    assert stats.errors == 0
+    assert [kept] = agent_identifiers(actor, agent_uid)
+    assert kept.device_id == device.uid
+    refute kept.id == stray.id
+    assert identity_revision(device.uid) == device_before
+    assert identity_revision(other.uid) == other_before + 1
+
+    second = AgentLinkRepairWorker.run_repair()
+    assert second.errors == 0
+    assert identity_revision(device.uid) == device_before
+    assert identity_revision(other.uid) == other_before + 1
+  end
+
+  test "keeps the device-partition row and archives duplicate-partition agent_id rows", %{
+    actor: actor
+  } do
+    partition = "lab-#{System.unique_integer([:positive, :monotonic])}"
+    {:ok, device} = create_device(actor, partition: partition)
+
+    agent_uid = unique_agent_uid()
+    {:ok, _agent} = create_agent(actor, agent_uid, device.uid)
+    {:ok, default_row} = upsert_agent_identifier(actor, agent_uid, device.uid, "default")
+    {:ok, partition_row} = upsert_agent_identifier(actor, agent_uid, device.uid, partition)
+    revision_before = identity_revision(device.uid)
+
+    stats = AgentLinkRepairWorker.run_repair()
+
+    assert stats.errors == 0
+    assert [kept] = agent_identifiers(actor, agent_uid)
+    assert kept.id == partition_row.id
+    assert kept.device_id == device.uid
+    assert kept.partition == partition
+
+    %{rows: archived} =
+      ServiceRadar.Repo.query!(
+        "SELECT id, device_id, partition, archive_reason, source FROM platform.device_identifier_archive WHERE id = $1",
+        [default_row.id]
+      )
+
+    assert archived == [
+             [default_row.id, device.uid, "default", "duplicate_agent_id_partition", "test"]
+           ]
+
+    revision_after = identity_revision(device.uid)
+    assert revision_after > revision_before
+
+    second = AgentLinkRepairWorker.run_repair()
+    assert second.errors == 0
+    assert [^kept] = agent_identifiers(actor, agent_uid)
+    assert identity_revision(device.uid) == revision_after
+  end
+
+  defp identity_revision(device_uid) do
+    %{rows: [[revision]]} =
+      ServiceRadar.Repo.query!(
+        "SELECT identity_revision FROM platform.ocsf_devices WHERE uid = $1",
+        [device_uid]
+      )
+
+    revision
+  end
+
+  test "keeps the exact default-partition row over an older NULL-partition agent_id row", %{
+    actor: actor
+  } do
+    {:ok, device} = create_device(actor)
+
+    agent_uid = unique_agent_uid()
+    {:ok, _agent} = create_agent(actor, agent_uid, device.uid)
+    {:ok, null_row} = upsert_agent_identifier(actor, agent_uid, device.uid, "legacy")
+
+    ServiceRadar.Repo.query!(
+      "UPDATE platform.device_identifiers SET partition = NULL WHERE id = $1",
+      [null_row.id]
+    )
+
+    {:ok, default_row} = upsert_agent_identifier(actor, agent_uid, device.uid, "default")
+    assert null_row.id < default_row.id
+
+    stats = AgentLinkRepairWorker.run_repair()
+
+    assert stats.errors == 0
+    assert [kept] = agent_identifiers(actor, agent_uid)
+    assert kept.id == default_row.id
+    assert kept.partition == "default"
+
+    %{rows: archived} =
+      ServiceRadar.Repo.query!(
+        "SELECT id, archive_reason FROM platform.device_identifier_archive WHERE id = $1",
+        [null_row.id]
+      )
+
+    assert archived == [[null_row.id, "duplicate_agent_id_partition"]]
+  end
+
+  test "does not register an agent_id an operator-deleted device holds on its column", %{
+    actor: actor
+  } do
+    agent_uid = unique_agent_uid()
+    {:ok, tombstone} = create_device(actor)
+    assert {:ok, _} = Device.soft_delete(tombstone, "ui_delete", "operator-1", actor: actor)
+
+    ServiceRadar.Repo.query!("UPDATE platform.ocsf_devices SET agent_id = $1 WHERE uid = $2", [
+      agent_uid,
+      tombstone.uid
+    ])
+
+    {:ok, device} = create_device(actor)
+    {:ok, _agent} = create_agent(actor, agent_uid, device.uid)
+
+    stats = AgentLinkRepairWorker.run_repair()
+
+    assert stats.errors == 0
+    assert agent_identifiers(actor, agent_uid) == []
+  end
+
+  defp create_device(actor, opts \\ []) do
     uid = "sr:" <> Ecto.UUID.generate()
     seed = System.unique_integer([:positive, :monotonic])
 
@@ -295,7 +452,8 @@ defmodule ServiceRadar.Inventory.AgentLinkRepairWorkerTest do
     |> Ash.Changeset.for_create(:create, %{
       uid: uid,
       ip: "10.77.#{rem(seed, 250) + 1}.#{rem(div(seed, 250), 250) + 1}",
-      hostname: "repair-test-#{seed}"
+      hostname: "repair-test-#{seed}",
+      partition: Keyword.get(opts, :partition, "default")
     })
     |> Ash.create(actor: actor)
   end
@@ -340,13 +498,13 @@ defmodule ServiceRadar.Inventory.AgentLinkRepairWorkerTest do
     |> Ash.create(actor: actor)
   end
 
-  defp upsert_agent_identifier(actor, agent_uid, device_uid) do
+  defp upsert_agent_identifier(actor, agent_uid, device_uid, partition \\ "default") do
     DeviceIdentifier
     |> Ash.Changeset.for_create(:upsert, %{
       device_id: device_uid,
       identifier_type: :agent_id,
       identifier_value: agent_uid,
-      partition: "default",
+      partition: partition,
       confidence: :strong,
       source: "test"
     })

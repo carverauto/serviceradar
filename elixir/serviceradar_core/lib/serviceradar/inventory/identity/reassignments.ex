@@ -1,8 +1,6 @@
 defmodule ServiceRadar.Inventory.Identity.Reassignments do
   @moduledoc """
-  Bulk reassignment of device-linked records (identifiers, archived
-  identifiers, service checks, alerts, agents, alias states, interfaces)
-  to a canonical device during merges.
+  Bulk reassignment of device-linked records to the canonical device during merges.
   """
 
   alias ServiceRadar.CompositeChecks.DeviceCompositeCheckResult
@@ -135,6 +133,68 @@ defmodule ServiceRadar.Inventory.Identity.Reassignments do
   end
 
   def reassign_virtualization_and_awx_references(_from_id, _to_id), do: :ok
+
+  @doc """
+  Repoint interface settings from the merged-away device to the survivor.
+
+  Runs as SQL inside the merge transaction so `InterfaceSettings` save hooks
+  (`SyncSnmpInterfaceConfig`, `ScheduleEgressProjection`, etc.) do not fire and
+  non-colliding rows keep their `id` (preserving `interface_threshold_states`
+  foreign keys). When both devices hold a row for the same `interface_uid`, the
+  survivor's row is kept and the losing duplicate is deleted so workers do not
+  keep evaluating thresholds against a tombstoned device.
+  """
+  @spec reassign_interface_settings(String.t(), String.t()) :: :ok | {:error, term()}
+  def reassign_interface_settings(from_id, to_id)
+      when is_binary(from_id) and is_binary(to_id) and from_id != to_id do
+    statements = [
+      {"""
+       DELETE FROM platform.interface_settings AS src
+       WHERE src.device_id = $1
+         AND EXISTS (
+           SELECT 1
+           FROM platform.interface_settings AS dst
+           WHERE dst.device_id = $2
+             AND dst.interface_uid = src.interface_uid
+         )
+       """, [from_id, to_id]},
+      {"""
+       UPDATE platform.interface_settings
+       SET device_id = $2, updated_at = (now() AT TIME ZONE 'utc')
+       WHERE device_id = $1
+       """, [from_id, to_id]}
+    ]
+
+    Enum.reduce_while(statements, :ok, fn {sql, params}, :ok ->
+      case Repo.query(sql, params) do
+        {:ok, _} -> {:cont, :ok}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
+  end
+
+  @doc """
+  Repoint all anomaly episodes (open, cleared, and stale_closed) from the
+  merged-away device to the survivor.
+
+  `episode_uid` is the sole unique key, so updating `device_uid` in place is
+  conflict-free and leaves `anomaly_transitions` intact.
+  """
+  @spec reassign_anomaly_episodes(String.t(), String.t()) :: :ok | {:error, term()}
+  def reassign_anomaly_episodes(from_id, to_id)
+      when is_binary(from_id) and is_binary(to_id) and from_id != to_id do
+    case Repo.query(
+           """
+           UPDATE platform.anomaly_episodes
+           SET device_uid = $2, updated_at = (now() AT TIME ZONE 'utc')
+           WHERE device_uid = $1
+           """,
+           [from_id, to_id]
+         ) do
+      {:ok, _} -> :ok
+      {:error, _} = error -> error
+    end
+  end
 
   def reassign_alerts(from_id, to_id, actor) do
     bulk_reassign(Alert, :reassign_device, :device_uid, from_id, %{device_uid: to_id}, actor)

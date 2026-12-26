@@ -162,12 +162,9 @@ invented uids and names). Unboxed database tests delete every row they create.
       carries the hostname a decision names the new device and the tombstone.
 
 ## 8. Remediation steps (A12-A14, D11)
-- [ ] 8.1 `agent-links`: ownership and shared-device owner by agent id only; relocation
-      candidates by agent id only; no tombstone restore by hostname. Update `Decisions`
-      (`device_matches_host?/2`, `choose_device_owner/2`) and their tests (`decisions_test.exs`
-      lines 142, 153). **Regression**: an agent whose current device carries only its expected
-      hostname, not its agent id, is relocated; a tombstone carrying only the expected hostname
-      is not restored.
+- [x] 8.1 `agent-links`: apply D11 to ownership, shared-device selection, relocation
+      and restoration. **Regression**: `agent_links_test.exs` covers relocation from
+      a hostname-only match and refusal to restore a hostname-only tombstone.
 - [ ] 8.2 `proxmox-dups`: no code change; **guard**: `dire_remediation_test.exs` lines 549 and
       636 still pass.
 - [x] 8.3 `test-debris`: drop the `debris_hostnames` arm and the default hostname list; keep the

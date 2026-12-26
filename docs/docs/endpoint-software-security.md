@@ -42,6 +42,11 @@ Endpoint software inventory follows this path:
    vulnerability data, stores the result, and writes one stable decision per
    device, package and CVE to `platform.endpoint_vulnerability_assessments`.
 
+After a device merge, new scans, packages, and SBOM references belong to the
+surviving device even if the agent still reports the old device ID. If the
+agent's current scan belongs to another device after an unmerge, an unchanged
+report without packages triggers a request for a full upload.
+
 The raw SBOM object key is a content-addressed path:
 
 ```text

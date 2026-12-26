@@ -402,6 +402,8 @@ func TestCertRenewalNearExpiryRenewsHotReloadsAndKeepsConnection(t *testing.T) {
 		configVersion: "synthetic-config",
 		stopCh:        make(chan struct{}),
 	}
+	require.NoError(t, loop.enrollOnce(ctx))
+	require.True(t, loop.gatewayReady(), "the agent starts enrolled on the predecessor connection")
 	renewCtx, stopRenewal := context.WithCancel(ctx)
 	defer stopRenewal()
 	done := make(chan struct{})
@@ -417,10 +419,10 @@ func TestCertRenewalNearExpiryRenewsHotReloadsAndKeepsConnection(t *testing.T) {
 	// The gateway records the Hello before its reply reaches the agent, so wait
 	// for the re-enrollment to finish before cancelling its context.
 	require.Eventually(t, func() bool {
-		loop.enrollMu.Lock()
-		inFlight := loop.enrollInFlight
-		loop.enrollMu.Unlock()
-		return loop.isEnrolled() && !inFlight
+		loop.reconnectMu.Lock()
+		inFlight := loop.reconnectInFlight
+		loop.reconnectMu.Unlock()
+		return loop.gatewayReady() && !inFlight
 	}, 10*time.Second, 10*time.Millisecond)
 	stopRenewal()
 	<-done
@@ -604,4 +606,53 @@ func TestCertRenewalRefusesExpiredCertificate(t *testing.T) {
 		assert.Equal(t, callsBefore, h.gwServer.renewCalls)
 		h.gwServer.mu.Unlock()
 	})
+}
+
+// A renewal that replaces the connection while the predecessor's enrollment is
+// still applying its initial config must not be discarded: the replacement gets
+// its own Hello without waiting for a push tick.
+func TestCertRenewalDuringInFlightEnrollmentReenrollsReplacement(t *testing.T) {
+	gw := &offlineTestGateway{}
+	addr := startOfflineTestGatewayServer(t, gw)
+
+	clientLog := newCapturingTestLogger()
+	client := agentgateway.NewGatewayClient(addr, nil, clientLog)
+	require.NoError(t, client.Connect(t.Context()))
+	t.Cleanup(func() { _ = client.Disconnect() })
+
+	loop, _, _ := newOfflineTestLoop(t, client, &fakeSysmonCollector{}, 30*time.Second)
+
+	runCtx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(func() {
+		cancel()
+		loop.reconnectWG.Wait()
+	})
+
+	// Hold the predecessor owner in its initial config apply, after an accepted
+	// Hello and a received config response.
+	loop.configApplyMu.Lock()
+	applyHeld := true
+	t.Cleanup(func() {
+		if applyHeld {
+			loop.configApplyMu.Unlock()
+		}
+	})
+
+	loop.triggerConnectionAndEnrollment(runCtx, loop.reconnectGateway)
+	require.Eventually(t, func() bool { return clientLog.contains("Agent config not modified") }, 2*time.Second, 10*time.Millisecond)
+	require.Equal(t, int32(1), gw.helloCalls.Load())
+
+	// Production order: the renewal replaces the connection, then notifies the loop.
+	require.NoError(t, client.ReloadAndReconnect(t.Context()))
+	loop.reenrollAfterRenewal(runCtx)
+
+	applyHeld = false
+	loop.configApplyMu.Unlock()
+
+	require.Eventually(t, func() bool {
+		loop.reconnectMu.Lock()
+		defer loop.reconnectMu.Unlock()
+		return loop.gatewayReady() && !loop.reconnectInFlight
+	}, 5*time.Second, 10*time.Millisecond, "the replacement connection must be enrolled after renewal")
+	require.Equal(t, int32(2), gw.helloCalls.Load())
 }

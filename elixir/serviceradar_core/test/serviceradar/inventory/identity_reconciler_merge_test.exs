@@ -88,6 +88,136 @@ defmodule ServiceRadar.Inventory.IdentityReconcilerMergeTest do
     assert {:ok, []} = list_interfaces(actor, from_uid)
   end
 
+  test "merge reassigns interface settings, preserves ids and threshold states, and keeps survivor on collision",
+       %{actor: actor} do
+    from_uid = "sr:" <> Ecto.UUID.generate()
+    to_uid = "sr:" <> Ecto.UUID.generate()
+    now = DateTime.truncate(DateTime.utc_now(), :microsecond)
+
+    assert {:ok, _} =
+             create_device(actor, from_uid, "iface-merge-from.example.com", %{ip: "192.0.2.10"})
+
+    assert {:ok, _} =
+             create_device(actor, to_uid, "iface-merge-to.example.com", %{ip: "192.0.2.11"})
+
+    survivor_id =
+      insert_interface_setting!(to_uid, "ifindex:1", %{
+        threshold_enabled: true,
+        threshold_metric: "utilization",
+        threshold_value: 90,
+        threshold_comparison: "gte",
+        tags: ["survivor"]
+      })
+
+    losing_id =
+      insert_interface_setting!(from_uid, "ifindex:1", %{
+        threshold_enabled: true,
+        threshold_metric: "errors",
+        threshold_value: 10,
+        threshold_comparison: "gt",
+        tags: ["losing"]
+      })
+
+    moved_id =
+      insert_interface_setting!(from_uid, "ifindex:2", %{
+        threshold_enabled: true,
+        threshold_metric: "utilization",
+        threshold_value: 80,
+        threshold_comparison: "gt",
+        tags: ["uplink"]
+      })
+
+    insert_threshold_state!(survivor_id, "ifInOctets", now)
+    insert_threshold_state!(losing_id, "ifInErrors", now)
+    insert_threshold_state!(moved_id, "ifInOctets", now)
+
+    assert :ok = IdentityReconciler.merge_devices(from_uid, to_uid, actor: actor)
+
+    assert %{rows: []} =
+             Repo.query!("SELECT id FROM platform.interface_settings WHERE device_id = $1", [
+               from_uid
+             ])
+
+    assert %{rows: survivor_rows} =
+             Repo.query!(
+               """
+               SELECT interface_uid, id, threshold_metric, threshold_value,
+                      threshold_comparison, tags
+               FROM platform.interface_settings
+               WHERE device_id = $1
+               ORDER BY interface_uid
+               """,
+               [to_uid]
+             )
+
+    assert [
+             ["ifindex:1", ^survivor_id, "utilization", 90, "gte", ["survivor"]],
+             ["ifindex:2", ^moved_id, "utilization", 80, "gt", ["uplink"]]
+           ] = survivor_rows
+
+    assert %{rows: state_rows} =
+             Repo.query!(
+               """
+               SELECT interface_settings_id, metric_name
+               FROM platform.interface_threshold_states
+               WHERE interface_settings_id = ANY($1::uuid[])
+               ORDER BY interface_settings_id, metric_name
+               """,
+               [[survivor_id, losing_id, moved_id]]
+             )
+
+    assert Enum.sort(state_rows) ==
+             Enum.sort([[survivor_id, "ifInOctets"], [moved_id, "ifInOctets"]])
+  end
+
+  test "merge reassigns open, cleared, and stale_closed anomaly episodes to the survivor",
+       %{actor: actor} do
+    from_uid = "sr:" <> Ecto.UUID.generate()
+    to_uid = "sr:" <> Ecto.UUID.generate()
+    other_uid = "sr:" <> Ecto.UUID.generate()
+    now = DateTime.truncate(DateTime.utc_now(), :microsecond)
+
+    assert {:ok, _} =
+             create_device(actor, from_uid, "ep-merge-from.example.com", %{ip: "192.0.2.20"})
+
+    assert {:ok, _} =
+             create_device(actor, to_uid, "ep-merge-to.example.com", %{ip: "192.0.2.21"})
+
+    open_ep = insert_anomaly_episode!(from_uid, "open", now)
+    cleared_ep = insert_anomaly_episode!(from_uid, "cleared", now)
+    stale_closed_ep = insert_anomaly_episode!(from_uid, "stale_closed", now)
+    other_ep = insert_anomaly_episode!(other_uid, "open", now)
+
+    assert :ok = IdentityReconciler.merge_devices(from_uid, to_uid, actor: actor)
+
+    assert %{rows: []} =
+             Repo.query!(
+               "SELECT episode_uid FROM platform.anomaly_episodes WHERE device_uid = $1",
+               [
+                 from_uid
+               ]
+             )
+
+    assert %{rows: moved_rows} =
+             Repo.query!(
+               """
+               SELECT episode_uid, device_uid, status
+               FROM platform.anomaly_episodes
+               WHERE episode_uid = ANY($1::text[])
+               ORDER BY episode_uid
+               """,
+               [[open_ep, cleared_ep, stale_closed_ep, other_ep]]
+             )
+
+    assert Enum.sort(moved_rows) ==
+             Enum.sort([
+               [open_ep, to_uid, "open"],
+               [cleared_ep, to_uid, "cleared"],
+               [stale_closed_ep, to_uid, "stale_closed"],
+               [other_ep, other_uid, "open"]
+             ])
+  end
+
   test "merge preserves manual classification before combining provenance", %{actor: actor} do
     cases = [
       {["manual", "netbox"], "Switch", 10, ["armis"], "Tablet", 4, {"Switch", 10}},
@@ -562,6 +692,67 @@ defmodule ServiceRadar.Inventory.IdentityReconcilerMergeTest do
       )
 
     count
+  end
+
+  defp insert_interface_setting!(device_id, interface_uid, attrs) do
+    %{rows: [[id]]} =
+      Repo.query!(
+        """
+        INSERT INTO platform.interface_settings
+          (device_id, interface_uid, threshold_enabled, threshold_metric,
+           threshold_value, threshold_comparison, tags)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        RETURNING id
+        """,
+        [
+          device_id,
+          interface_uid,
+          attrs.threshold_enabled,
+          attrs.threshold_metric,
+          attrs.threshold_value,
+          attrs.threshold_comparison,
+          attrs.tags
+        ]
+      )
+
+    id
+  end
+
+  defp insert_threshold_state!(interface_settings_id, metric_name, now) do
+    Repo.query!(
+      """
+      INSERT INTO platform.interface_threshold_states
+        (interface_settings_id, metric_name, violation_started_at)
+      VALUES ($1, $2, $3)
+      """,
+      [interface_settings_id, metric_name, now]
+    )
+  end
+
+  defp insert_anomaly_episode!(device_uid, status, now) do
+    suffix = System.unique_integer([:positive])
+    episode_uid = "ep-merge-#{status}-#{suffix}"
+    cleared_at = if status == "open", do: nil, else: now
+
+    Repo.query!(
+      """
+      INSERT INTO platform.anomaly_episodes
+        (episode_uid, finding_uid, device_uid, series_key, detector, status,
+         severity_id, peak_severity_id, opened_at, last_seen_at, cleared_at)
+      VALUES ($1, $2, $3, $4, 'spike', $5, 2, 2, $6, $6, $7)
+      """,
+      [
+        episode_uid,
+        "finding-merge-#{suffix}",
+        device_uid,
+        "sysmon:cpu:#{device_uid}:#{suffix}",
+        status,
+        now,
+        cleared_at
+      ]
+    )
+
+    episode_uid
   end
 
   defp fleet_ordinal_row(device_uid) do

@@ -470,6 +470,16 @@ alone does not withhold the acknowledgement.
 
 ## Failure handling
 
+While the gateway is unreachable or enrollment is pending, the agent keeps
+running configured checks on schedule. It reconnects and enrolls in the
+background. Producers with valid grants can still append records to the local
+spool within its admission limits. The agent waits for the gateway to accept
+`Hello` on the current connection before sending `PushStatus`.
+
+Standing grants live in memory. If the agent restarts offline, existing spool
+records survive, but producers need fresh grants from the agent configuration
+to append new records under those contracts. See [Without a grant](#without-a-grant).
+
 ### Restarts
 
 - **Agent.** Each bounded generation keeps its own spool identity across restart.
