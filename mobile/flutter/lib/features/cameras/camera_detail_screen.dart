@@ -84,7 +84,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   int _liveStartGeneration = 0;
   bool _isAppInBackground = false;
   bool _pausedDartHlsForNativePip = false;
-  bool _isNativeExternalPipActive = false;
+  int? _nativePipGeneration;
   Duration _nativeHlsPosition = Duration.zero;
   Duration? _pendingDartHlsPosition;
   bool _isHlsPlayerReady = false;
@@ -291,7 +291,6 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
 
   void _stopPlaybackForBackground() {
     _pausedByLifecycle = true;
-    unawaited(_ptzController.release());
     unawaited(_liveController.onBackground());
     final player = _hlsPlayer;
     if (player != null && player.isPlaying) {
@@ -304,7 +303,9 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     final followsNativeHls = _isNativeExternalPipActive && _isRecordingMode;
     switch (event.type) {
       case CameraPipEventType.active:
-        _isNativeExternalPipActive = !event.inPipWindow;
+        _nativePipGeneration = event.inPipWindow
+            ? null
+            : _recordingTransitionGeneration;
         if (event.inPipWindow) {
           Navigator.of(context).popUntil((route) => route is! PopupRoute);
         }
@@ -316,7 +317,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
           }
         }
       case CameraPipEventType.restored:
-        _isNativeExternalPipActive = false;
+        _nativePipGeneration = null;
         _isAppInBackground = false;
         if (followsNativeHls) {
           _handOffNativeHls(
@@ -327,7 +328,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
         _pausedDartHlsForNativePip = false;
         _pausedByLifecycle = false;
       case CameraPipEventType.stopped:
-        _isNativeExternalPipActive = false;
+        _nativePipGeneration = null;
         _pausedDartHlsForNativePip = false;
         if (followsNativeHls) _handOffNativeHls(event, play: false);
         if (_isAppInBackground) {
@@ -365,6 +366,9 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       Theme.of(context).platform == TargetPlatform.iOS &&
       _pipController.isSupported &&
       _currentPipContext() != null;
+
+  bool get _isNativeExternalPipActive =>
+      _nativePipGeneration == _recordingTransitionGeneration;
 
   bool get _canStartDartHls =>
       !_isNativeExternalPipActive &&
@@ -803,9 +807,12 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     if (_recordingsController.activatePrefetchedWindow()) return;
     final active = _recordingsController.state.activeWindow;
     await _recordingsController.prefetchNextWindowIfNeeded(position);
+    final player = _hlsPlayer;
     if (!mounted ||
         active == null ||
-        !identical(_recordingsController.state.activeWindow, active)) {
+        !identical(_recordingsController.state.activeWindow, active) ||
+        !(_isNativeExternalPipActive ||
+            (player != null && _hasReachedEnd(player)))) {
       return;
     }
     _recordingsController.activatePrefetchedWindow();

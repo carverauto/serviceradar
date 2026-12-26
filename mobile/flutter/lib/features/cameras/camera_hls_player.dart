@@ -76,9 +76,8 @@ class VideoPlayerHlsAdapter implements CameraHlsPlayer {
       _controller.addListener(_handleValueChanged);
       _listenerAttached = true;
     }
-    await _controller.initialize();
-    if (_disposed) return;
     await _controller.setVolume(0.0);
+    await _controller.initialize();
   }
 
   @override

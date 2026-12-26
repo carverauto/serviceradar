@@ -543,12 +543,7 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
         _ pictureInPictureController: AVPictureInPictureController
     ) {
         Task { @MainActor [weak self] in
-            guard let self else { return }
-            self.isPiPActive = true
-            self.channel.invokeMethod(
-                "onPipEvent",
-                arguments: ["event": "active", "inPipWindow": false]
-            )
+            self?.isPiPActive = true
         }
     }
 
@@ -558,6 +553,10 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
         Task { @MainActor [weak self] in
             guard let self else { return }
             self.isPiPActive = true
+            self.channel.invokeMethod(
+                "onPipEvent",
+                arguments: ["event": "active", "inPipWindow": false]
+            )
         }
     }
 
