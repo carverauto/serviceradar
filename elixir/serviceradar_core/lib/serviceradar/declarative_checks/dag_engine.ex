@@ -28,6 +28,9 @@ defmodule ServiceRadar.DeclarativeChecks.DAGEngine do
   Evaluates a declarative check DAG for a single `target_ctx`, returning the
   unified verdict, status, summary, redacted `node_traces` (for Test Run), and
   bounded `node_snapshots` (for `DeclarativeCheckInstance` persistence).
+
+  Returns `{:error, :srql_query_forbidden}` when `opts` carries an
+  `:srql_authorizer` that refuses a query (see `SRQLQueryNode`).
   """
   @spec evaluate_target(map() | struct(), map(), keyword()) :: {:ok, map()} | {:error, term()}
   def evaluate_target(check_or_doc, target_ctx \\ %{}, opts \\ [])
@@ -49,30 +52,20 @@ defmodule ServiceRadar.DeclarativeChecks.DAGEngine do
     effective_inputs = NodeEvaluators.resolve_effective_inputs(inputs_decl, param_overrides)
     scrub_values = Keyword.get(opts, :secret_values_to_scrub, [])
 
-    with {:ok, order} <- SchemaValidator.topological_order(nodes, edges) do
-      nodes_by_id = Map.new(nodes, &{&1["id"], &1})
-      incoming_by_target = Enum.group_by(edges, & &1["target"])
-
-      {outputs_by_id, traces_rev} =
-        Enum.reduce(order, {%{}, []}, fn node_id, {out_acc, tr_acc} ->
-          node = Map.fetch!(nodes_by_id, node_id)
-          in_edges = Map.get(incoming_by_target, node_id, [])
-
-          {node_out, trace} =
-            execute_single_node(
-              node,
-              in_edges,
-              out_acc,
-              effective_inputs,
-              target_ctx,
-              now,
-              scrub_values,
-              opts
-            )
-
-          {Map.put(out_acc, node_id, node_out), [trace | tr_acc]}
-        end)
-
+    with {:ok, order} <- SchemaValidator.topological_order(nodes, edges),
+         nodes_by_id = Map.new(nodes, &{&1["id"], &1}),
+         incoming_by_target = Enum.group_by(edges, & &1["target"]),
+         {:ok, outputs_by_id, traces_rev} <-
+           execute_nodes(
+             order,
+             nodes_by_id,
+             incoming_by_target,
+             effective_inputs,
+             target_ctx,
+             now,
+             scrub_values,
+             opts
+           ) do
       traces = Enum.reverse(traces_rev)
       alert_nodes = Enum.filter(nodes, &(&1["kind"] == "alert_output"))
 
@@ -119,6 +112,40 @@ defmodule ServiceRadar.DeclarativeChecks.DAGEngine do
     end
   end
 
+  # A refused query refuses the whole run. Any other node error is part of the
+  # result: it is recorded in that node's trace and evaluation continues.
+  defp execute_nodes(
+         order,
+         nodes_by_id,
+         incoming_by_target,
+         effective_inputs,
+         target_ctx,
+         now,
+         scrub_values,
+         opts
+       ) do
+    Enum.reduce_while(order, {:ok, %{}, []}, fn node_id, {:ok, out_acc, tr_acc} ->
+      nodes_by_id
+      |> Map.fetch!(node_id)
+      |> execute_single_node(
+        Map.get(incoming_by_target, node_id, []),
+        out_acc,
+        effective_inputs,
+        target_ctx,
+        now,
+        scrub_values,
+        opts
+      )
+      |> case do
+        {:error, :srql_query_forbidden} = refused ->
+          {:halt, refused}
+
+        {node_out, trace} ->
+          {:cont, {:ok, Map.put(out_acc, node_id, node_out), [trace | tr_acc]}}
+      end
+    end)
+  end
+
   defp execute_single_node(
          node,
          in_edges,
@@ -159,6 +186,9 @@ defmodule ServiceRadar.DeclarativeChecks.DAGEngine do
         }
 
         {out_map, trace}
+
+      {:error, :srql_query_forbidden} = refused ->
+        refused
 
       {:error, reason} ->
         err_str = sanitize_text(format_error(reason), scrub_values)
@@ -695,7 +725,7 @@ defmodule ServiceRadar.DeclarativeChecks.DAGEngine do
            "kind" => trace["kind"],
            "status" => trace["status"],
            "duration_ms" => trace["duration_ms"],
-           "output" => compact_output(trace["output"]),
+           "output" => compact_output(trace["kind"], trace["output"]),
            "error" => trace["error"]
          }}
       end)
@@ -723,14 +753,34 @@ defmodule ServiceRadar.DeclarativeChecks.DAGEngine do
     end
   end
 
-  defp compact_output(output) when is_map(output) do
+  # A stored snapshot explains an outcome with scalars: counts, the compared
+  # value, status, summary and timings. Query rows are never stored. A row is a
+  # map, and transforms can pass one on under any key, so every map or list
+  # value is dropped. Edge probes and posture evaluators do not read query rows,
+  # so their structured payloads (headers, journey steps, policy refs) are kept.
+  defp compact_output(kind, output)
+       when is_map(output) and (kind in @edge_kinds or kind == "platform_posture") do
     output
-    |> Map.delete("rows")
     |> Enum.take(12)
     |> Map.new()
   end
 
-  defp compact_output(other), do: other
+  defp compact_output(_kind, output) when is_map(output) do
+    output
+    |> Enum.flat_map(fn
+      {"payload", %{} = payload} -> [{"payload", Map.reject(payload, &nested_entry?/1)}]
+      # Decision-table inputs are already reduced to one string value each.
+      {"resolved_inputs", inputs} -> [{"resolved_inputs", inputs}]
+      entry -> if nested_entry?(entry), do: [], else: [entry]
+    end)
+    |> Enum.take(12)
+    |> Map.new()
+  end
+
+  defp compact_output(_kind, other), do: other
+
+  defp nested_entry?({_key, value}),
+    do: is_list(value) or (is_map(value) and not is_struct(value))
 
   defp stringify_output(map) when is_map(map) do
     Map.new(map, fn {k, v} ->

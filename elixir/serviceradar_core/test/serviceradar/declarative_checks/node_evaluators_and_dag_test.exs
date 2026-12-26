@@ -305,6 +305,225 @@ defmodule ServiceRadar.DeclarativeChecks.NodeEvaluatorsAndDagTest do
     end
   end
 
+  describe "stored results of checks that query rows" do
+    test "a scheduled pass stores the row count and compared value, not the rows" do
+      check = %{
+        slug: "stored-rows-check",
+        name: "Stored Rows Check",
+        target_binding: %{"mode" => "singleton"},
+        nodes: [
+          %{"id" => "q_1", "kind" => "srql_query", "config" => %{"query" => "in:devices"}},
+          %{
+            "id" => "pick_1",
+            "kind" => "extract_field",
+            "config" => %{
+              "source_type" => "srql_field",
+              "field" => "error_count",
+              "output_key" => "errors"
+            }
+          },
+          %{
+            "id" => "assert_1",
+            "kind" => "threshold_assert",
+            "config" => %{"field" => "errors", "crit" => %{"op" => ">", "value" => 5}}
+          },
+          %{"id" => "out_1", "kind" => "alert_output", "config" => %{}}
+        ],
+        edges: [
+          %{"id" => "e1", "source" => "q_1", "target" => "pick_1"},
+          %{"id" => "e2", "source" => "pick_1", "target" => "assert_1"},
+          %{"id" => "e3", "source" => "assert_1", "target" => "out_1"}
+        ]
+      }
+
+      rows = [
+        %{"hostname" => "first-row.example.com", "error_count" => 7},
+        %{"hostname" => "second-row.example.com", "error_count" => 1}
+      ]
+
+      test_pid = self()
+
+      persister = fn _check, eval_rows, _kind, _evaluated_at ->
+        send(test_pid, {:stored, eval_rows})
+        {:ok, []}
+      end
+
+      assert {:ok, %{evaluated: 1}} =
+               Evaluation.run(check,
+                 srql_runner: fn _query, _opts -> {:ok, %{rows: rows}} end,
+                 instance_persister: persister
+               )
+
+      assert_received {:stored, [stored]}
+
+      # The later nodes still read the row while the check runs.
+      assert stored.status == :down
+
+      assert stored.node_snapshots["q_1"]["output"]["payload"]["row_count"] == 2
+      assert stored.node_snapshots["pick_1"]["output"]["payload"]["errors"] == 7
+      assert stored.node_snapshots["assert_1"]["output"]["value"] == 7
+
+      encoded = Jason.encode!(stored.node_snapshots)
+      refute encoded =~ "first-row.example.com"
+      refute encoded =~ "second-row.example.com"
+    end
+
+    test "a row passed on by a transform or named in an error is not stored" do
+      doc = %{
+        "nodes" => [
+          %{
+            "id" => "q_1",
+            "kind" => "srql_query",
+            "config" => %{"query" => "in:devices", "result_mode" => "first_row"}
+          },
+          %{
+            "id" => "pick_1",
+            "kind" => "extract_field",
+            "config" => %{
+              "source_type" => "jsonpath",
+              "expression" => "$.rows",
+              "output_key" => "picked"
+            }
+          },
+          %{
+            "id" => "cast_1",
+            "kind" => "extract_field",
+            "config" => %{
+              "source_type" => "jsonpath",
+              "expression" => "$.first_row",
+              "cast" => "integer"
+            }
+          },
+          %{
+            "id" => "assert_1",
+            "kind" => "threshold_assert",
+            "config" => %{"field" => "absent", "crit" => %{"op" => ">", "value" => 5}}
+          },
+          %{"id" => "out_1", "kind" => "alert_output", "config" => %{}}
+        ],
+        "edges" => [
+          %{"id" => "e1", "source" => "q_1", "target" => "pick_1"},
+          %{"id" => "e2", "source" => "q_1", "target" => "cast_1"},
+          %{"id" => "e3", "source" => "q_1", "target" => "assert_1"},
+          %{"id" => "e4", "source" => "assert_1", "target" => "out_1"}
+        ]
+      }
+
+      runner = fn _query, _opts ->
+        {:ok, %{rows: [%{"hostname" => "only-row.example.com"}]}}
+      end
+
+      assert {:ok, result} = DAGEngine.evaluate_target(doc, %{}, srql_runner: runner)
+
+      assert result.node_snapshots["pick_1"]["status"] == "healthy"
+      assert result.node_snapshots["cast_1"]["error"] =~ "cannot cast"
+      assert result.node_snapshots["assert_1"]["error"] =~ "expected numeric value"
+      assert result.summary =~ "expected numeric value"
+
+      refute Jason.encode!(result.node_snapshots) =~ "only-row.example.com"
+      refute result.summary =~ "only-row.example.com"
+    end
+
+    test "a node given a whole row where a scalar belongs finishes without naming the row" do
+      hostname = "whole-row.example.com"
+      runner = fn _query, _opts -> {:ok, %{rows: [%{"hostname" => hostname}]}} end
+
+      evaluate = fn kind, config ->
+        doc = %{
+          "nodes" => [
+            %{"id" => "q_1", "kind" => "srql_query", "config" => %{"query" => "in:devices"}},
+            %{"id" => "node_1", "kind" => kind, "config" => config},
+            %{"id" => "out_1", "kind" => "alert_output", "config" => %{}}
+          ],
+          "edges" => [
+            %{"id" => "e1", "source" => "q_1", "target" => "node_1"},
+            %{"id" => "e2", "source" => "node_1", "target" => "out_1"}
+          ]
+        }
+
+        assert {:ok, result} = DAGEngine.evaluate_target(doc, %{}, srql_runner: runner)
+        refute Jason.encode!(result.node_snapshots) =~ hostname
+        refute result.summary =~ hostname
+        result
+      end
+
+      equality =
+        evaluate.("threshold_assert", %{
+          "field" => "first_row",
+          "crit" => %{"op" => "==", "value" => "expected"}
+        })
+
+      assert equality.status == :unknown
+      assert equality.summary =~ "incompatible comparator '=='"
+
+      membership =
+        evaluate.("threshold_assert", %{
+          "field" => "rows",
+          "crit" => %{"op" => "in", "value" => ["expected"]}
+        })
+
+      assert membership.status == :unknown
+      assert membership.summary =~ "incompatible comparator 'in'"
+
+      no_match =
+        evaluate.("threshold_assert", %{
+          "field" => "first_row",
+          "fail_closed_field" => "hard_cap_active"
+        })
+
+      assert no_match.status == :healthy
+      assert no_match.summary =~ "within thresholds"
+
+      cast =
+        evaluate.("extract_field", %{
+          "source_type" => "jsonpath",
+          "expression" => "$.first_row",
+          "cast" => "string"
+        })
+
+      assert cast.status == :unknown
+      assert cast.node_snapshots["node_1"]["error"] =~ "cannot cast"
+
+      decision =
+        evaluate.("decision_table", %{
+          "inputs" => [%{"key" => "device", "source_node_id" => "q_1", "field" => "first_row"}],
+          "rules" => [
+            %{
+              "match" => %{"device" => "unknown"},
+              "status" => "degraded",
+              "verdict" => "no_reading"
+            },
+            %{"match" => %{"device" => "*"}, "status" => "healthy", "verdict" => "other"}
+          ]
+        })
+
+      assert decision.verdict == "no_reading"
+
+      assert decision.node_snapshots["node_1"]["output"]["resolved_inputs"]["device"]["reason"] ==
+               "non_scalar_value"
+    end
+
+    test "a membership candidate with no text form makes the comparison unknown" do
+      candidates = [%{"state" => "down"}]
+
+      assert {:error, message} = NodeEvaluators.compare_values("in", "down", candidates)
+      assert message == "incompatible comparator 'in' for \"down\" and a list"
+
+      config = %{"field" => "state", "crit" => %{"op" => "in", "value" => candidates}}
+
+      assert {:error, ^message} =
+               NodeEvaluators.evaluate_threshold_assert(config, %{payload: %{"state" => "down"}})
+
+      for mixed <- [["down", %{"state" => "down"}], [%{"state" => "down"}, "down"]] do
+        assert {:error, "incompatible comparator 'in' for \"down\" and a list"} =
+                 NodeEvaluators.compare_values("in", "down", mixed)
+      end
+
+      assert {:ok, true} = NodeEvaluators.compare_values("in", "down", ["up", "down"])
+      assert {:ok, false} = NodeEvaluators.compare_values("in", "down", ["up"])
+    end
+  end
+
   describe "Evaluation paged fan-out, departure pruning, and transition events (2.4)" do
     test "pages srql_devices, prunes departed instances, and emits OCSF transition events only on change" do
       check = %{

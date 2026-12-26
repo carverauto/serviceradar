@@ -100,6 +100,16 @@ defmodule ServiceRadar.Credentials.CredentialRedactorTest do
     assert redacted["password"] == "REDACTED"
   end
 
+  test "timestamps nested in maps and lists are kept while a secret beside them is redacted" do
+    payload = %{
+      "first_seen_time" => ~U[2030-01-02 03:04:05Z],
+      "history" => [~N[2030-01-01 00:00:00], %{"at" => ~U[2030-01-01 12:00:00Z]}],
+      "password" => "invented-password"
+    }
+
+    assert CredentialRedactor.redact(payload) == Map.put(payload, "password", "REDACTED")
+  end
+
   defp private_key_fixture do
     private_key_fixture_header() <>
       """

@@ -223,6 +223,13 @@ dedicated permissions in `ServiceRadar.Identity.RBAC.Catalog` (see
 | `catalog.repositories.manage` | Add, edit, enable, disable, and remove signed release catalog (`:release_catalog`) and private GitOps (`:gitops_tree`) repository sources. | `admin` |
 | `catalog.gitops.sync` | Push secret-free solution pack trees to connected Git repositories and pull environment promotions (`dev -> staging -> prod`). | `operator`, `admin` |
 
+For both inline and saved checks, **Test Run** checks each `srql_query` against
+the caller's entity permissions after applying input overrides and substituting
+target values. Camera queries use the caller's camera scope. Dashboard queries
+require `analytics.dashboards.view_all`, even for callers who can view their own
+or shared dashboards. If any query is denied, the whole run stops and the API
+returns HTTP 403. Scheduled checks continue to run as the system.
+
 Installing a solution pack with optional Wasm `plugin_dependencies` never
 auto-approves staged Wasm capabilities; staging and approving plugin packages
 still require `plugins.stage` and `plugins.approve`.

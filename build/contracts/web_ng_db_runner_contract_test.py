@@ -103,6 +103,7 @@ SHARED_FIXTURE_SOURCES = {
     "test/phoenix/controllers/api/collector_controller_test.exs",
     "test/phoenix/controllers/api/configuration_authentication_db_test.exs",
     "test/phoenix/controllers/api/configuration_lifecycle_db_test.exs",
+    "test/phoenix/controllers/api/declarative_check_test_run_access_db_test.exs",
     "test/phoenix/controllers/api/device_controller_test.exs",
     "test/phoenix/controllers/api/device_batch_facts_controller_test.exs",
     "test/phoenix/controllers/api/device_facts_controller_test.exs",

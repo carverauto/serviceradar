@@ -109,6 +109,13 @@ defmodule ServiceRadar.Observability.SRQLRunner do
     end
   end
 
+  @doc """
+  Read one page of `query`.
+
+  Reads as the system. `:camera_scope` limits `in:cameras` to the cameras of the
+  user the read is for, as `ServiceRadar.Camera.Access.scope/2` returns them; it
+  defaults to `:all`, and `nil` refuses `in:cameras`.
+  """
   @spec query_page(String.t(), keyword()) :: {:ok, page()} | {:error, term()}
   def query_page(query, opts \\ []) when is_binary(query) do
     limit = Keyword.get(opts, :limit)
@@ -162,7 +169,10 @@ defmodule ServiceRadar.Observability.SRQLRunner do
   end
 
   defp translate(query, limit, cursor, direction, mode, opts) do
-    translate_fn = Keyword.get(opts, :translate_fn, &native_translate/5)
+    camera_scope = Keyword.get(opts, :camera_scope, :all)
+
+    translate_fn =
+      Keyword.get(opts, :translate_fn, &native_translate(&1, &2, &3, &4, &5, camera_scope))
 
     case translate_fn.(query, limit, cursor, direction, mode) do
       {:ok, json} when is_binary(json) ->
@@ -181,12 +191,11 @@ defmodule ServiceRadar.Observability.SRQLRunner do
 
   # StarRocks trace summary queries are passed the summary writer's horizon and
   # the warehouse's trace layout, which select and bound their `day` partition.
-  # This runner reads as the system, so `in:cameras` covers every camera.
-  defp native_translate(query, limit, cursor, direction, mode) do
+  defp native_translate(query, limit, cursor, direction, mode, camera_scope) do
     options =
       if mode in ["starrocks", "starrocks_raw"] and Readers.trace_summary_query?(query),
         do: TraceSummaries.srql_options(),
-        else: %{"camera_scope" => :all}
+        else: %{"camera_scope" => camera_scope}
 
     ServiceRadarSRQL.Native.translate(query, limit, cursor, direction, mode, nil, options)
   end
