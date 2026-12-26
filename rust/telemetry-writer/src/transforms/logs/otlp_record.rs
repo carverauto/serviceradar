@@ -52,12 +52,11 @@ pub(super) struct LogEnv<'a> {
 
 /// Resolved `Resource` and `InstrumentationScope` context for a `ScopeLogs`.
 pub(super) struct ScopeCtx<'a> {
-    pub(super) resource_bytes: &'a [u8],
+    pub(super) resource_end: usize,
     pub(super) res_fields: wire::ResourceFields<'a>,
-    pub(super) scope_bytes: &'a [u8],
+    pub(super) scope_end: usize,
     pub(super) scope_name: Option<&'a str>,
     pub(super) scope_version: Option<&'a str>,
-    pub(super) scope_has_attrs: bool,
 }
 
 /// Mutable worker-owned outputs for the current message.
@@ -225,7 +224,7 @@ pub(super) fn process_otlp_log_record(
     let skip_prefix = normalized.then_some(COLLECTOR_COLUMN_PREFIX);
     let extra = attributed_device_uid.map(|uid| ("device_uid", uid));
     let s = &mut *out.scratch_str;
-    s.clear();
+    s.truncate(scope.scope_end);
     let body_range = match body_bytes {
         Some(bb) => {
             let start = s.len();
@@ -233,20 +232,11 @@ pub(super) fn process_otlp_log_record(
         }
         None => None,
     };
-    let scope_range = append_json(s, |d| {
-        if scope.scope_has_attrs {
-            wire::write_kv_fields_json(scope.scope_bytes, 3, None, None, d).map(drop)
-        } else {
-            d.push_str("{}");
-            Ok(())
-        }
-    })?;
+    let scope_range = scope.resource_end..scope.scope_end;
     let attrs_range = append_json(s, |d| {
         wire::write_kv_fields_json(lr_bytes, 6, skip_prefix, extra, d).map(drop)
     })?;
-    let res_range = append_json(s, |d| {
-        wire::write_kv_fields_json(scope.resource_bytes, 1, None, None, d).map(drop)
-    })?;
+    let res_range = 0..scope.resource_end;
     let body = body_range.clone().map(|r| &s[r]);
 
     if let Some(sink) = wire::find_sink(out.sinks, TableId::Logs) {

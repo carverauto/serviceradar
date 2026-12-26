@@ -12,15 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! JSON log transform with thread-local cached Zen bundle normalization.
-
-use std::cell::RefCell;
-use std::sync::Arc;
 
 use serde_json::Value;
-use serviceradar_zen_normalize::RuleSet as ZenRuleSet;
-use snapshot_client::ZenBundleSnapshot;
-
 use crate::arena::{ScratchArena, TableRowSink};
 use crate::tables::TableId;
 use crate::transforms::ids::timestamp_ms_from_micros;
@@ -36,72 +29,6 @@ use super::helpers::{
 };
 use super::rules_promo::evaluate_log_rules;
 use super::wire;
-
-struct CachedZenSet {
-    raw_payload: Arc<[u8]>,
-    stream: String,
-    subject: String,
-    rules: Option<ZenRuleSet>,
-}
-
-thread_local! {
-    static ZEN_RULE_CACHE: RefCell<Option<CachedZenSet>> = const { RefCell::new(None) };
-}
-
-fn normalize_with_zen_bundle(
-    bundle: &ZenBundleSnapshot,
-    stream: &str,
-    subject: &str,
-    value: &mut Value,
-) {
-    let Some(entry) = bundle.bundle_for(stream, subject) else {
-        return;
-    };
-    if entry.rules.is_empty() {
-        return;
-    }
-    ZEN_RULE_CACHE.with(|cell| {
-        let mut cache = cell.borrow_mut();
-        let needs_rebuild = !matches!(
-            cache.as_ref(),
-            Some(c)
-                if Arc::ptr_eq(&c.raw_payload, &bundle.raw_payload)
-                    && c.stream == stream
-                    && c.subject == subject
-        );
-        if needs_rebuild {
-            let mut pairs = Vec::with_capacity(entry.rules.len());
-            for (idx, r) in entry.rules.iter().enumerate() {
-                if let Ok(text) = serde_json::to_string(r) {
-                    let key = r
-                        .get("key")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| format!("rule-{idx}"));
-                    pairs.push((key, text));
-                }
-            }
-            let compiled = if pairs.is_empty() {
-                None
-            } else {
-                ZenRuleSet::compile(&pairs).ok()
-            };
-            *cache = Some(CachedZenSet {
-                raw_payload: Arc::clone(&bundle.raw_payload),
-                stream: stream.to_owned(),
-                subject: subject.to_owned(),
-                rules: compiled,
-            });
-        }
-        if let Some(rules) = cache.as_ref().and_then(|c| c.rules.as_ref()) {
-            let _ = rules.normalize_value(value);
-        }
-    });
-}
-
-// ---------------------------------------------------------------------------
-// JSON log transform (with Zen bundle normalization on non-normalized subjects)
-// ---------------------------------------------------------------------------
 
 pub(super) fn transform_json_log(
     msg: &MessageView<'_>,
@@ -126,8 +53,13 @@ pub(super) fn transform_json_log(
         });
     }
 
-    if let Some(bundle) = ctx.snapshots.zen_bundle.load() {
-        normalize_with_zen_bundle(&bundle.value, msg.stream, msg.subject, &mut value);
+    if let Some(bundle) = ctx.snapshots.zen_bundle.load()
+        && let Some(entry) = bundle.value.bundle_for(msg.stream, msg.subject)
+        && let Err(err) = entry.rules.normalize_value(&mut value)
+    {
+        return Ok(TransformOutcome::DeadLetter {
+            reason: "zen_normalization_failed".into(), detail: err.to_string(),
+        });
     }
 
     let Some(obj) = value.as_object() else {

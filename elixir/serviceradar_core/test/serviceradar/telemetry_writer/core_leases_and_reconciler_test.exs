@@ -172,11 +172,12 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
         assert st.durables[key]["max_ack_pending"] == 1_024
         filters = st.durables[key]["filter_subjects"]
         prefix = String.trim_trailing(subject, ".>")
-        if family == "metrics" do
-          for subject <- ~w(metrics.timeseries.webrtc.relay.status metrics.icmp.ping.latency
+        if family in ["metrics", "events"] do
+          subjects = if family == "events", do: ~w(events.vantage.pos.sale events.vantage.pos.refund), else: ~w(metrics.timeseries.webrtc.relay.status metrics.icmp.ping.latency
                             metrics.rperf.tcp.rate metrics.mtr.hop.loss metrics.sweep.host.up
                             metrics.sysmon.network.bytes_recv metrics.snmp.interface.bytes
-                            metrics.event_writer.ingestion.lanes metrics.telemetry.writer) do
+                            metrics.event_writer.ingestion.lanes metrics.telemetry.writer)
+          for subject <- subjects do
             tokens = String.split(subject, ".")
             assert Enum.count(filters, fn filter ->
               parts = String.split(filter, ".")

@@ -396,7 +396,7 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
     roots =
       case prefix do
         "logs" -> ~w(auth internal normalized otel snmp syslog)
-        "events" -> ~w(analytics edge flow horizon ocsf otlp snmp syslog trivy)
+        "events" -> ~w(analytics edge flow horizon internal ocsf otlp snmp syslog trivy vantage)
         "metrics" -> ~w(edge event_writer icmp mtr rperf rum snmp sweep sysmon telemetry timeseries)
         "mqtt.events" -> ~w(axis)
         _ -> []

@@ -32,17 +32,13 @@ defmodule ServiceRadar.TelemetryWriter.QueueRuleSnapshot do
 
   @impl true
   def change(changeset, _opts, _context) do
-    if ServiceRadar.TelemetryWriter.Supervisor.enabled?() do
-      Ash.Changeset.after_action(changeset, fn _, rule ->
-        job = SnapshotOutbox.new(%{resource: inspect(changeset.resource), id: rule.id})
+    Ash.Changeset.after_action(changeset, fn _, rule ->
+      job = SnapshotOutbox.new(%{resource: inspect(changeset.resource), id: rule.id})
 
-        with {:ok, _} <- ServiceRadar.Repo.insert(job, prefix: "platform") do
-          {:ok, rule}
-        end
-      end)
-    else
-      changeset
-    end
+      with {:ok, _} <- ServiceRadar.Repo.insert(job, prefix: "platform") do
+        {:ok, rule}
+      end
+    end)
   end
 
   @impl true

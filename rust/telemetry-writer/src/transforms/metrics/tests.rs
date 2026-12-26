@@ -366,13 +366,14 @@ fn invalid_schema_never_writes_a_point() {
 fn numeric_points_resolve_agent_and_polled_devices_separately() {
     use serviceradar_telemetry_proto::state_input::Payload;
     let reg = SnapshotRegistry::new();
-    apply_test_snapshot(&reg, "device_attribution", br#"{"addresses":[{"partition":"default","ip":"192.0.2.10","confirmed":true,"device_uid":"sr:polled"}],"agents":[{"agent_id":"agent-1","device_uid":"sr:agent"}]}"#);
+    apply_test_snapshot(&reg, "device_attribution", br#"{"addresses":[{"partition":"default","ip":"192.0.2.10","confirmed":true,"device_uid":"sr:polled"}],"agents":[{"agent_id":"agent-1","device_uid":"sr:agent"}],"interfaces":[{"device_uid":"sr:agent","if_name":"eth0","if_index":7,"recent":true}]}"#);
     let ctx = TransformContext { snapshots: &reg, starrocks_enabled: true, msg_idx: 0 };
     let mut out = TransformOutputs::default();
     let mut sinks = ndjson_sinks();
     let network = inventory_batch("", "", "network.bytes_recv", "42", 7, &[],
         &[("interface","eth0"), ("interface_kind","ethernet"), ("oper_state","up")]);
-    let mut host = network.clone();
+    let mut host = inventory_batch("obsolete", "", "network.bytes_recv", "42", 0, &[],
+        &[("interface","eth0"), ("interface_kind","ethernet"), ("oper_state","up")]);
     let mut identity = Vec::new();
     pb::str(1, "sysmon-metrics", &mut identity);
     pb::bytes(3, &identity, &mut host);

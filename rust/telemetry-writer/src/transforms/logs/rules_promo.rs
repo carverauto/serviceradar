@@ -300,44 +300,25 @@ pub(super) fn emit_promoted_event(
     super::super::candidates::string_field(meta_json, "log_id", log_id);
     meta_json.push('}');
 
+    let metadata = std::mem::take(meta_json);
+    let device = std::mem::take(device_json);
+    let row = crate::transforms::events::EventRowFields {
+        id: event_uuid, time_us: timestamp_us, class_uid, category_uid, type_uid, activity_id,
+        severity_id, severity: Some(severity), source, src_endpoint_ip: source_ip,
+        firewall_rule_name: None, source_type: Some("log"), message: Some(message),
+        activity_name: Some("Create"), status: None, status_id: None,
+        log_name: Some(msg.subject), log_provider: service_name, trace_id, span_id,
+        log_level: Some(severity), metadata_json: &metadata, unmapped_json: "{}",
+        device_json: &device, observables_json: "[]", status_code: None, status_detail: None,
+        log_version: None, actor_json: "{}", src_endpoint_json: "{}", dst_endpoint_json: "{}",
+        raw_data: body, created_at_us: msg.received_at_us, event_type,
+    };
     if let Some(sink) = wire::find_sink(sinks, TableId::Events) {
-        sink.begin_row(ctx.msg_idx);
-        sink.push_uuid(&event_uuid); // 0: id
-        sink.push_timestamp_micros(timestamp_us); // 1: time
-        sink.push_i32(class_uid); // 2: class_uid
-        sink.push_i32(category_uid); // 3: category_uid
-        sink.push_i32(type_uid); // 4: type_uid
-        sink.push_i32(activity_id); // 5: activity_id
-        sink.push_i32(severity_id); // 6: severity_id
-        sink.push_str(severity); // 7: severity
-        sink.push_opt_str(source); // 8: source
-        sink.push_opt_str(source_ip); // 9: src_endpoint_ip
-        sink.push_null(); // 10: firewall_rule_name
-        sink.push_str("log"); // 11: source_type
-        sink.push_str(message); // 12: message
-        sink.push_str("Create"); // 13: activity_name
-        sink.push_null(); // 14: status
-        sink.push_null(); // 15: status_id
-        sink.push_str(msg.subject); // 16: log_name
-        sink.push_opt_str(service_name); // 17: log_provider
-        sink.push_opt_str(trace_id); // 18: trace_id
-        sink.push_opt_str(span_id); // 19: span_id
-        sink.push_str(severity); // 20: log_level
-        sink.push_json_raw(&meta_json); // 21: metadata
-        sink.push_json_raw("{}"); // 22: unmapped
-        sink.push_json_raw(&device_json); // 23: device
-        sink.push_json_raw("[]"); // 24: observables
-        sink.push_null(); // 25: status_code
-        sink.push_null(); // 26: status_detail
-        sink.push_null(); // 27: log_version
-        sink.push_json_raw("{}"); // 28: actor
-        sink.push_json_raw("{}"); // 29: src_endpoint
-        sink.push_json_raw("{}"); // 30: dst_endpoint
-        sink.push_opt_str(body); // 31: raw_data
-        sink.push_timestamp_micros(msg.received_at_us); // 32: created_at
-        sink.push_opt_str(event_type); // 33: event_type
-        sink.end_row()?;
+        crate::transforms::events::write_event_row(sink, ctx.msg_idx, &row)?;
+        crate::transforms::events::match_row(ctx, &row, event_id, outputs);
     }
+    outputs.promotion_metadata = metadata;
+    outputs.promotion_device = device;
 
     if pm.should_create_promotion_alert {
         let fire_key = fire_key_uuidv7(ts_ms, &pm.rule_id, event_id).to_string();

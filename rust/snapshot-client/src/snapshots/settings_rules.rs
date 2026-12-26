@@ -173,6 +173,11 @@ impl RuleSetSnapshot {
                 *slot = typed;
             }
         }
+        if rules.log_rules.iter().chain(&rules.metric_rules).chain(&rules.event_rules)
+            .any(|rule| rule.rule_id.len() > 131_072)
+        {
+            return Err(invalid("candidate rule identifier too large".into()));
+        }
         let index = CompiledRuleIndex::compile(rules).map_err(|err| invalid(err.to_string()))?;
         Ok(Self { index: Arc::new(index) })
     }
@@ -182,64 +187,43 @@ impl RuleSetSnapshot {
 // 3. ZenBundleSnapshot
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ZenRuleBundleEntry {
-    pub stream_name: String,
-    pub subject: String,
-    #[serde(default)]
-    pub digest: Option<String>,
-    #[serde(default)]
-    pub rules: Vec<serde_json::Value>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Deserialize)]
 struct RawZenBundleSnapshot {
     #[serde(default)]
-    schema: Option<String>,
-    #[serde(default)]
-    digest: Option<String>,
-    #[serde(default)]
-    bundles: Vec<ZenRuleBundleEntry>,
+    bundles: Vec<serde_json::Value>,
 }
 
-/// Compiled-index wrapper around a published Zen rule bundle snapshot.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ZenBundleSnapshot {
-    pub schema: Option<String>,
-    pub digest: Option<String>,
-    bundles: Vec<ZenRuleBundleEntry>,
-    by_stream_subject: HashMap<(String, String), usize>,
-    pub raw_payload: Arc<[u8]>,
+    bundles: HashMap<String, HashMap<String, serviceradar_zen_normalize::RuleBundle>>,
+}
+
+impl std::fmt::Debug for ZenBundleSnapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.bundles.keys()).finish()
+    }
 }
 
 impl ZenBundleSnapshot {
     pub fn from_bytes(payload: &[u8]) -> Result<Self, SnapshotError> {
+        let invalid = |reason: String| SnapshotError::Decode {
+            name: "zen_bundle".into(), version: 0, reason,
+        };
         let raw: RawZenBundleSnapshot =
-            serde_json::from_slice(payload).map_err(|err| SnapshotError::Decode {
-                name: "zen_bundle".to_string(),
-                version: 0,
-                reason: err.to_string(),
-            })?;
-        let mut by_stream_subject = HashMap::with_capacity(raw.bundles.len());
-        for (idx, entry) in raw.bundles.iter().enumerate() {
-            by_stream_subject.insert((entry.stream_name.clone(), entry.subject.clone()), idx);
+            serde_json::from_slice(payload).map_err(|err| invalid(err.to_string()))?;
+        let mut snapshot = Self { bundles: HashMap::new() };
+        for document in raw.bundles {
+            let entry = serviceradar_zen_normalize::RuleBundle::parse(document.to_string().as_bytes())
+                .map_err(|err| invalid(err.to_string()))?;
+            let subjects = snapshot.bundles.entry(entry.stream_name.clone()).or_default();
+            if subjects.insert(entry.subject.clone(), entry).is_some() {
+                return Err(invalid("duplicate Zen stream and subject".into()));
+            }
         }
-        Ok(Self {
-            schema: raw.schema,
-            digest: raw.digest,
-            bundles: raw.bundles,
-            by_stream_subject,
-            raw_payload: Arc::from(payload),
-        })
+        Ok(snapshot)
     }
 
-    pub fn bundles(&self) -> &[ZenRuleBundleEntry] {
-        &self.bundles
-    }
-
-    pub fn bundle_for(&self, stream_name: &str, subject: &str) -> Option<&ZenRuleBundleEntry> {
-        self.by_stream_subject
-            .get(&(stream_name.to_string(), subject.to_string()))
-            .map(|&idx| &self.bundles[idx])
+    pub fn bundle_for(&self, stream: &str, subject: &str) -> Option<&serviceradar_zen_normalize::RuleBundle> {
+        self.bundles.get(stream)?.get(subject)
     }
 }

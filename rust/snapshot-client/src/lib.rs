@@ -20,6 +20,6 @@ pub use snapshots::{
     OuiTableSnapshot, PluginAssignmentEntry, PrefixTable, PrefixTagEntry, ProviderPrefixEntry,
     RawAxisMqttSnapshot, RawDeviceAttributionSnapshot, RawEdgeGrantsSnapshot, RawFlowAppRule,
     RawFlowAppRulesSnapshot, RawNetworkTriesSnapshot, RawOuiTableSnapshot, RevokedInterval,
-    RuleSetSnapshot, TelemetryWriterSettingsSnapshot, ZenBundleSnapshot, ZenRuleBundleEntry,
+    RuleSetSnapshot, TelemetryWriterSettingsSnapshot, ZenBundleSnapshot,
 };
 pub use store::{NatsSnapshotWatcher, SnapshotEntry, SnapshotHealth, SnapshotSlot};

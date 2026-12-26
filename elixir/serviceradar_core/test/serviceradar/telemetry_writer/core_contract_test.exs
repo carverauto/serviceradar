@@ -51,6 +51,15 @@ defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
     end
   end
 
+  test "promotion preview applies attribute equality through the published snapshot" do
+    log = %{"attributes" => %{"zone" => "west"}}
+    assert {:ok, %{"results" => [^log]}} =
+             ServiceRadar.Observability.RuleIndexNif.preview_logs(
+               %{"attribute_equals" => %{"zone" => "west"}},
+               [%{"attributes" => %{"zone" => "east"}}, log]
+             )
+  end
+
   describe "Settings snapshot" do
     test "publishes every key the writer reads, per dataset, with overrides applied" do
       snapshot =
@@ -90,7 +99,7 @@ defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
         |> Jason.decode!()
 
       assert decoded == %{
-               "revision" => "3",
+               "version" => 3,
                "stateful_rules" => [],
                "promotion_rules" => [],
                "event_rules" => [%{"id" => "r1"}],

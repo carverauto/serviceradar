@@ -416,7 +416,7 @@ fn apply_test_snapshot(reg: &SnapshotRegistry, name: &str, bytes: &[u8]) {
 #[test]
 fn event_candidates_honor_inline_max_bytes_populate_read_fields_and_defer() {
     let reg = SnapshotRegistry::new();
-    apply_test_snapshot(&reg, "settings", br#"{"candidate_inline_max_bytes":32}"#);
+    apply_test_snapshot(&reg, "settings", br#"{"candidate_inline_max_bytes":400}"#);
 
     let rule_json = serde_json::json!({
         "stateful_rules": [{
@@ -455,8 +455,6 @@ fn event_candidates_honor_inline_max_bytes_populate_read_fields_and_defer() {
     assert!(cand.truncated_to_reference);
     assert!(cand.inline_payload_json.is_empty());
     let read_fields: Value = serde_json::from_str(&cand.rule_read_fields_json).unwrap();
-    assert!(
-        read_fields.as_array().is_some_and(|arr| !arr.is_empty()),
-        "expected non-empty rule_read_fields_json, got {read_fields}"
-    );
+    assert_eq!(read_fields, serde_json::json!(["link_state", "subject_prefix"]));
+    assert!(prost::Message::encoded_len(cand) <= 400);
 }

@@ -27,6 +27,8 @@ pub struct InterfaceMetadataEntry {
     pub device_uid: String,
     pub if_index: i64,
     #[serde(default)]
+    pub recent: bool,
+    #[serde(default)]
     pub if_name: Option<String>,
     #[serde(default)]
     pub if_descr: Option<String>,
@@ -82,7 +84,6 @@ pub struct DeviceAttributionSnapshot {
     interfaces: HashMap<String, HashMap<i64, InterfaceMetadataEntry>>,
     identifiers: HashMap<String, HashMap<String, String>>,
     plugin_assignments: HashMap<String, PluginAssignmentEntry>,
-    plugin_assignments_by_agent: HashMap<String, Vec<PluginAssignmentEntry>>,
 }
 
 impl DeviceAttributionSnapshot {
@@ -129,13 +130,7 @@ impl DeviceAttributionSnapshot {
         }
 
         let mut plugin_assignments = HashMap::with_capacity(raw.plugin_assignments.len());
-        let mut plugin_assignments_by_agent: HashMap<String, Vec<PluginAssignmentEntry>> =
-            HashMap::new();
         for entry in raw.plugin_assignments {
-            plugin_assignments_by_agent
-                .entry(entry.agent_id.clone())
-                .or_default()
-                .push(entry.clone());
             plugin_assignments.insert(entry.assignment_id.clone(), entry);
         }
 
@@ -145,7 +140,6 @@ impl DeviceAttributionSnapshot {
             agents,
             interfaces,
             plugin_assignments,
-            plugin_assignments_by_agent,
         })
     }
 
@@ -193,11 +187,13 @@ impl DeviceAttributionSnapshot {
         self.plugin_assignments.get(assignment_id)
     }
 
-    pub fn plugin_assignments_for_agent(&self, agent_id: &str) -> &[PluginAssignmentEntry] {
-        self.plugin_assignments_by_agent
-            .get(agent_id)
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
+    pub fn recent_interface(&self, device: &str, name: &str) -> Option<i32> {
+        if name.is_empty() { return None; }
+        let mut matches = self.interfaces.get(device)?.values().filter(|row| {
+            row.recent && row.if_index > 0 && row.if_name.as_deref() == Some(name)
+        });
+        let index = i32::try_from(matches.next()?.if_index).ok()?;
+        matches.next().is_none().then_some(index)
     }
 }
 

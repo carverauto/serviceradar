@@ -338,7 +338,6 @@ fn emit_metrics(
             } else {
                 msg.received_at_us
             };
-            let opt_if_index = (if_index > 0).then_some(if_index);
 
             if !merged.add_default("interface_uid", interface_uid)
                 || (!env.resource.host_id.is_empty() && !merged.insert("host_id", env.resource.host_id)) {
@@ -349,17 +348,19 @@ fn emit_metrics(
             let attribution = env.ctx.snapshots.device_attribution.load();
             let [source, _, assignment, _, attestor] = env.header.identity;
             let host = source == "sysmon-metrics";
-            let device = non_empty(env.resource.device_id).map(|reference| {
+            let linked = attribution.as_ref().filter(|_| host).and_then(|a| a.value.device_by_agent_id(env.agent_id));
+            let device = linked.or_else(|| non_empty(env.resource.device_id).map(|reference| {
                 if source == "wasm-plugin" && !attestor.trim().is_empty() && !assignment.trim().is_empty() {
                     attribution.as_ref().and_then(|index| index.value.plugin_device(
                         assignment.trim(), env.agent_id, env.partition, reference.trim()
                     )).unwrap_or(reference)
                 } else { reference }
-            }).or_else(|| {
-                let index = &attribution.as_ref()?.value;
-                if host { index.device_by_agent_id(env.agent_id) }
-                else { index.device_by_confirmed_ip_str(env.partition, target) }
-            }).unwrap_or_default();
+            })).or_else(|| attribution.as_ref().filter(|_| !host)?.value.device_by_confirmed_ip_str(env.partition, target)).unwrap_or_default();
+            if linked.is_some() && if_index == 0 && matches!(metric_name,
+                "network.bytes_recv" | "network.bytes_sent" | "network.packets_recv" | "network.packets_sent") {
+                if_index = attribution.as_ref().and_then(|a| a.value.recent_interface(device, merged.get("interface"))).unwrap_or(0);
+            }
+            let opt_if_index = (if_index > 0).then_some(if_index);
             let text = point_meta.get("non_numeric") == "true";
             let interface = !text && host && metric_name == "network.bytes_recv" && if_index > 0 && !device.is_empty()
                 && !point_meta.get("interface_kind").is_empty()
@@ -388,7 +389,7 @@ fn emit_metrics(
                 ("metric_name", metric_name),
                 ("partition", env.partition),
                 ("agent_id", env.agent_id),
-                ("device_id", non_empty(env.resource.device_id).unwrap_or(device)),
+                ("device_id", linked.or(non_empty(env.resource.device_id)).unwrap_or(device)),
                 ("target_device_ip", target),
             ] {
                 feed_md5_component(&mut prefix_hasher, &mut prefix_first, name, value);

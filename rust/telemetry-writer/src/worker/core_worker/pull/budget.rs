@@ -102,7 +102,12 @@ pub(in crate::worker::core_worker) fn build_bindings(
 ) -> Vec<BindingState> {
     let mut out = Vec::new();
     for binding in active_bindings(active) {
-        if binding.block_leased {
+        if matches!(binding.dataset, DatasetId::EdgeRecord | DatasetId::EdgeRecordRecovery) {
+            if assigned_blocks.contains(&0) {
+                let durable = durable_name(DEFAULT_CONSUMER_BASE, binding.consumer);
+                out.push(BindingState::new(binding, durable, Some(0)));
+            }
+        } else if binding.block_leased {
             for &block_id in assigned_blocks {
                 let durable = block_durable_name(DEFAULT_CONSUMER_BASE, binding.consumer, block_id);
                 out.push(BindingState::new(binding, durable, Some(block_id)));

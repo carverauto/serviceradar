@@ -178,34 +178,13 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.Loaders do
   end
 
   defp build_zen_bundle_entry(stream, subject, group) do
-    compiled =
-      Enum.flat_map(group, fn row ->
-        case non_empty_map(row["compiled_jdm"]) || non_empty_map(row["jdm_definition"]) do
-          %{} = jdm ->
-            key = to_string(row["name"] || "")
-            [{key, Map.put(jdm, "key", key), Jason.encode!(jdm)}]
+    rules = Enum.map(group, fn row ->
+      jdm = non_empty_map(row["compiled_jdm"]) || non_empty_map(row["jdm_definition"])
+      {to_string(row["name"] || ""), Jason.encode!(jdm)}
+    end)
 
-          nil ->
-            []
-        end
-      end)
-
-    case compiled do
-      [] ->
-        []
-
-      entries ->
-        digest_pairs = Enum.map(entries, fn {key, _map, jdm_json} -> {key, jdm_json} end)
-
-        [
-          %{
-            "stream_name" => stream,
-            "subject" => subject,
-            "digest" => RuleBundle.digest(stream, subject, digest_pairs),
-            "rules" => Enum.map(entries, fn {_key, map, _json} -> map end)
-          }
-        ]
-    end
+    {:ok, encoded} = RuleBundle.encode(stream, subject, rules)
+    [Jason.decode!(encoded)]
   end
 
   defp default_query(sql, params), do: Repo.query(sql, params)

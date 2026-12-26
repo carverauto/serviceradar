@@ -189,7 +189,6 @@ fn oracle_manifest_covers_all_10_families_and_deterministic_ids() {
 #[test]
 fn oracle_starrocks_only_datasets_return_ack_unstored_when_disabled() {
     let manifest = load_manifest();
-    let snapshots = build_oracle_snapshots();
     let mut arena = ScratchArena::with_defaults();
     let mut sinks: Vec<TableRowSink> = TableId::ALL
         .iter()
@@ -205,6 +204,7 @@ fn oracle_starrocks_only_datasets_return_ack_unstored_when_disabled() {
     assert!(disabled_cases.len() >= 2);
 
     for case in disabled_cases {
+        let snapshots = build_oracle_snapshots(case);
         let payload = encode_payload(case);
         let msg = build_msg(case, &payload, 1);
         let ctx = TransformContext {
@@ -229,12 +229,12 @@ fn oracle_starrocks_only_datasets_return_ack_unstored_when_disabled() {
 #[test]
 fn oracle_all_10_families_transform_parity() {
     let manifest = load_manifest();
-    let snapshots = build_oracle_snapshots();
     let mut arena = ScratchArena::with_defaults();
     let mut outputs = TransformOutputs::with_capacity(64);
     let mut failures = Vec::new();
 
     for (idx, case) in manifest.cases.iter().enumerate() {
+        let snapshots = build_oracle_snapshots(case);
         let payload = encode_payload(case);
         let format = if case.starrocks_enabled {
             SinkFormat::StarRocksCsv
@@ -348,7 +348,6 @@ fn oracle_all_10_families_transform_parity() {
 #[test]
 fn oracle_cnpg_binary_copy_framing_for_dual_backend_cases() {
     let manifest = load_manifest();
-    let snapshots = build_oracle_snapshots();
     let mut arena = ScratchArena::with_defaults();
     let mut outputs = TransformOutputs::with_capacity(64);
     let cnpg_case_ids = [
@@ -376,6 +375,7 @@ fn oracle_cnpg_binary_copy_framing_for_dual_backend_cases() {
             continue;
         }
         exercised += 1;
+        let snapshots = build_oracle_snapshots(case);
         let payload = encode_payload(case);
         let mut sinks: Vec<TableRowSink> = TableId::ALL
             .iter()
@@ -431,7 +431,19 @@ fn oracle_cnpg_binary_copy_framing_for_dual_backend_cases() {
 
 fn assert_outputs(case: &OracleCase, outputs: &TransformOutputs, sinks: &[TableRowSink]) {
     assert_eq!(outputs.candidates.len() + outputs.deferred_candidates.len(),
-               case.expected.candidates, "{} candidates", case.id);
+               case.expected.candidates.len(), "{} candidates", case.id);
+    for (c, expected) in outputs.candidates.iter().chain(&outputs.deferred_candidates).zip(&case.expected.candidates) {
+        let subject = serviceradar_telemetry_proto::candidate_subject(c.block as u8, c.virtual_partition as u16);
+        let actual = serde_json::json!({
+            "rule": c.rule_id, "group": c.group_key, "id": hex::encode(&c.candidate_id),
+            "kind": c.kind, "record": c.record_id, "signal": c.signal_type,
+            "block": c.block, "vp": c.virtual_partition, "subject": subject,
+            "reference": c.truncated_to_reference
+        });
+        assert_eq!(&actual, expected, "{}", case.id);
+        assert_eq!(c.inline_payload_json.is_empty(), c.truncated_to_reference);
+        assert_eq!(outputs.deferred_candidates.contains(c), c.truncated_to_reference);
+    }
     let mut actual: Vec<_> = outputs.state_inputs.iter()
         .map(|si| state_payload_token(si.payload.as_ref().expect("state input without payload")))
         .collect();

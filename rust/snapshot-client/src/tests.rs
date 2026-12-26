@@ -190,6 +190,7 @@ fn device_attribution_uses_confirmed_unique_addresses_only() {
         interfaces: vec![InterfaceMetadataEntry {
             device_uid: "sr:dev-a".into(),
             if_index: 7,
+            recent: true,
             if_name: Some("eth0".into()),
             if_descr: None,
             if_alias: None,
@@ -237,7 +238,7 @@ fn device_attribution_uses_confirmed_unique_addresses_only() {
             .map(|p| p.plugin_name.as_str()),
         Some("synthetic-check")
     );
-    assert_eq!(snapshot.plugin_assignments_for_agent("agent-01").len(), 1);
+    assert_eq!(snapshot.recent_interface("sr:dev-a", "eth0"), Some(7));
 }
 
 #[test]
@@ -487,3 +488,5 @@ fn malformed_rule_update_keeps_the_compiled_log_matcher() {
         assert_eq!(active.value.index.stats().log_rules, 1);
     }
 }
+
+mod zen;

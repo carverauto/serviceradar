@@ -54,7 +54,7 @@ impl CnpgStore {
         &self.config
     }
 
-    pub(super) async fn connect(&mut self) -> Result<&mut CnpgCopyClient, StoreFailure> {
+    pub(in crate::worker) async fn connect(&mut self) -> Result<&mut CnpgCopyClient, StoreFailure> {
         if self.client.as_ref().is_none_or(CnpgCopyClient::is_closed) {
             let dsn = build_dsn(&self.config)
                 .await

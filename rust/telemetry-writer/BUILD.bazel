@@ -24,7 +24,6 @@ _WORKSPACE_DEPS = [
     "//rust/snapshot-client:snapshot_client",
     "//rust/starrocks-load:serviceradar_starrocks_load",
     "//rust/telemetry-proto:serviceradar_telemetry_proto",
-    "//rust/zen-normalize:zen_normalize",
 ]
 
 rust_library(

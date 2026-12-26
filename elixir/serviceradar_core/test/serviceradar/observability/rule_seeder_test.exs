@@ -32,6 +32,27 @@ defmodule ServiceRadar.Observability.RuleSeederTest do
     |> Ash.update!()
   end
 
+  test "rule updates queue a snapshot without a local writer supervisor" do
+    refute ServiceRadar.TelemetryWriter.Supervisor.enabled?()
+    actor = SystemActor.system(:test)
+    assert :ok = RuleSeeder.seed_all()
+    rule = get_stateful_rule("endpoint_inventory_vulnerability", actor)
+
+    count = fn ->
+      %{rows: [[n]]} =
+        ServiceRadar.Repo.query!(
+          "SELECT count(*) FROM platform.oban_jobs WHERE worker = $1 AND args->>'id' = $2",
+          ["ServiceRadar.TelemetryWriter.SnapshotOutbox", rule.id]
+        )
+
+      n
+    end
+
+    before_update = count.()
+    update_stateful_rule!(rule, %{enabled: false}, actor)
+    assert count.() == before_update + 1
+  end
+
   test "seeds the endpoint inventory vulnerability stateful alert rule" do
     actor = SystemActor.system(:test)
 

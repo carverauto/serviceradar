@@ -35,7 +35,6 @@ serviceradar-metric-proto = { path = "../metric-proto" }
 serviceradar-rule-index = { path = "../rule-index" }
 serviceradar-starrocks-load = { path = "../starrocks-load" }
 serviceradar-telemetry-proto = { path = "../telemetry-proto" }
-serviceradar-zen-normalize = { path = "../zen-normalize" }
 sha2 = { workspace = true }
 simdutf8 = { workspace = true }
 snapshot-client = { path = "../snapshot-client" }

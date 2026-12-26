@@ -50,6 +50,14 @@ fn build_bindings_uses_per_block_durables_for_ordered_streams_and_shared_for_uno
 #[test]
 fn binding_eligibility_gates_ordered_streams_on_held_lease_and_cutover() {
     let bindings = build_bindings(&[DatasetId::SnmpTraps, DatasetId::K8sNodes], &[5]);
+    for dataset in [DatasetId::EdgeRecord, DatasetId::EdgeRecordRecovery] {
+        let edge = build_bindings(&[dataset], &[0, 1]);
+        assert_eq!(edge.len(), 1);
+        assert_eq!(edge[0].lease_block_id, Some(0));
+        assert!(!binding_is_eligible(&edge[0], false, true));
+        assert!(!binding_is_eligible(&edge[0], true, false));
+        assert!(binding_is_eligible(&edge[0], true, true));
+    }
     let trap = &bindings[0];
     let k8s = &bindings[1];
 

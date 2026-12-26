@@ -278,6 +278,10 @@ impl CnpgCopyClient {
         Ok(Self { client })
     }
 
+    pub fn client(&self) -> &Client {
+        &self.client
+    }
+
     pub fn is_closed(&self) -> bool {
         self.client.is_closed()
     }

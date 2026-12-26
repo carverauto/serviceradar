@@ -140,6 +140,7 @@ async fn outage_then_poison_row_preserves_good_rows_and_only_terms_after_dlq() {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     let start = Instant::now();
+    let deadline = start + Duration::from_secs(80);
     let attempts = sr.request_count.load(Ordering::SeqCst);
     while sr.request_count.load(Ordering::SeqCst) < attempts + 16 {
         assert!(Instant::now() < deadline, "writer stopped retrying during sustained outage");
@@ -149,6 +150,7 @@ async fn outage_then_poison_row_preserves_good_rows_and_only_terms_after_dlq() {
     assert!(start.elapsed() >= Duration::from_secs(2));
     assert!(sr.stored_bodies.lock().unwrap().is_empty());
     down.store(false, Ordering::SeqCst);
+    let deadline = Instant::now() + Duration::from_secs(45);
     while consumer.info().await.unwrap().num_ack_pending != 1 {
         assert!(
             Instant::now() < deadline,
@@ -194,15 +196,9 @@ async fn crash_mid_flush_redelivers_to_new_worker() {
     let stream = create_stream_and_durable(
         &nats.js, binding.stream, "availability.transitions.>", &durable, Duration::from_secs(3),
     ).await;
-    let stalled = Arc::new(AtomicBool::new(true));
-    let hold = stalled.clone();
-    let sr = start_fake_starrocks(move |idx, _, _| {
+    let sr = start_fake_starrocks(|idx, _, _| {
         if idx == 0 {
-            let deadline = Instant::now() + Duration::from_secs(15);
-            while hold.load(Ordering::SeqCst) && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            FakeResponse::Fail { status: 503, status_text: "Fail", message: "unavailable".into() }
+            FakeResponse::Stall
         } else {
             FakeResponse::Success { loaded_rows: 1 }
         }
@@ -223,7 +219,6 @@ async fn crash_mid_flush_redelivers_to_new_worker() {
     }
     child.kill().unwrap();
     assert!(!child.wait().unwrap().success());
-    stalled.store(false, Ordering::SeqCst);
     assert_eq!(sr.request_count.load(Ordering::SeqCst), 1);
     let mut consumer = stream.get_consumer::<consumer::pull::Config>(&durable).await.unwrap();
     assert_eq!(consumer.info().await.unwrap().num_ack_pending, 1);

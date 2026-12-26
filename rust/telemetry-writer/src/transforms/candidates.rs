@@ -75,3 +75,48 @@ pub(super) fn emit(
     payload(&mut c.inline_payload_json);
     push_candidate_with_limit(outputs, c, limit);
 }
+
+pub(super) fn bound_reference(c: &mut serviceradar_telemetry_proto::Candidate, limit: usize) {
+    use prost::Message;
+    use sha2::{Digest, Sha256};
+    if c.encoded_len() > 524_288 {
+        c.group_values_json = "{}".into();
+        if c.group_key.len() > 131_072 {
+            c.group_key = format!("sha256:{}", hex::encode(Sha256::digest(c.group_key.as_bytes())));
+            c.virtual_partition = u32::from(virtual_partition_for_pair(&c.rule_id, &c.group_key));
+            c.block = u32::from(block_for_pair(&c.rule_id, &c.group_key));
+        }
+    }
+    if c.encoded_len() > limit && c.rule_read_fields_json.len() > 2 {
+        let fields = serde_json::from_str::<Vec<String>>(&c.rule_read_fields_json).unwrap_or_default();
+        c.rule_read_fields_json.clear();
+        c.rule_read_fields_json.push_str("[]");
+        for field in fields {
+            let len = c.rule_read_fields_json.len();
+            c.rule_read_fields_json.pop();
+            if len > 2 { c.rule_read_fields_json.push(','); }
+            push_json_str(&mut c.rule_read_fields_json, &field);
+            c.rule_read_fields_json.push(']');
+            if c.encoded_len() > limit {
+                c.rule_read_fields_json.truncate(len - 1);
+                c.rule_read_fields_json.push(']');
+            }
+        }
+    }
+}
+
+#[test]
+fn encoded_envelope_and_large_group_force_reference() {
+    use prost::Message;
+    let mut out = TransformOutputs::default();
+    for size in [12, 1_100_000] {
+        let c = serviceradar_telemetry_proto::Candidate {
+            group_key: "x".repeat(size), inline_payload_json: "a".repeat(95),
+            rule_id: "rule".into(), stored_record_ref: "row".into(), ..Default::default()
+        };
+        push_candidate_with_limit(&mut out, c, 100);
+        let r = out.deferred_candidates.last().unwrap();
+        assert!(r.truncated_to_reference && r.encoded_len() <= 524_288);
+        assert_eq!(r.stored_record_ref, "row");
+    }
+}

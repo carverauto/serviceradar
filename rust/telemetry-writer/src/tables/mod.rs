@@ -233,6 +233,8 @@ impl DatasetId {
         matches!(
             self,
             Self::Logs
+                | Self::EdgeRecord
+                | Self::EdgeRecordRecovery
                 | Self::SnmpTraps
                 | Self::Metrics
                 | Self::Events

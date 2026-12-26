@@ -8,6 +8,7 @@ name = "snapshot_client"
 path = "src/lib.rs"
 
 [dependencies]
+serviceradar-zen-normalize = { path = "../zen-normalize" }
 serviceradar-rule-index = { path = "../rule-index" }
 async-nats = { workspace = true }
 bytes = { workspace = true }

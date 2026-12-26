@@ -23,6 +23,7 @@ mod acks;
 mod dlq;
 mod flush;
 mod ingest;
+mod seasonal;
 mod leases;
 mod publish;
 mod pull;
@@ -109,6 +110,7 @@ pub(in crate::worker) struct CoreWorker {
     backoff: Backoff,
     tracker: MessageBatchTracker,
     outputs: TransformOutputs,
+    seasonal: Option<CnpgStore>,
     pending_pubs: PendingPublishQueue,
     pending_dlqs: VecDeque<PendingDlq>,
     dlq_tasks: tokio::task::JoinSet<(PendingDlq, Option<jetstream_pull::DlqPubAckProof>)>,
@@ -198,6 +200,7 @@ impl CoreWorker {
             publish_backoff_max,
             backoff: Backoff::new(Duration::from_millis(250), publish_backoff_max),
             tracker: MessageBatchTracker::new(),
+            seasonal: None,
             outputs: TransformOutputs::with_capacity(256),
             pending_pubs: PendingPublishQueue::new(publish_backoff_max),
             pending_dlqs: VecDeque::new(),

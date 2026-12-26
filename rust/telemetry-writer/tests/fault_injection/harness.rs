@@ -213,9 +213,8 @@ pub async fn bind_and_pull(
 // ---------------------------------------------------------------------------
 
 pub enum FakeResponse {
-    Success {
-        loaded_rows: u64,
-    },
+    Stall,
+    Success { loaded_rows: u64 },
     Filtered {
         total_rows: u64,
         filtered_rows: u64,
@@ -229,7 +228,6 @@ pub enum FakeResponse {
 
 pub struct FakeStarRocks {
     pub url: String,
-    #[allow(dead_code)]
     pub request_count: Arc<AtomicUsize>,
     pub stored_bodies: Arc<Mutex<Vec<String>>>,
     task: tokio::task::JoinHandle<()>,
@@ -321,6 +319,10 @@ where
                 let req_idx = count_c.fetch_add(1, Ordering::SeqCst);
 
                 let (http_status, json_body) = match handler_c(req_idx, &label, &body_str) {
+                    FakeResponse::Stall => {
+                        let _ = reader.read_u8().await;
+                        return;
+                    }
                     FakeResponse::Success { loaded_rows } => {
                         bodies_c.lock().unwrap().push(body_str);
                         let j = serde_json::json!({
@@ -426,6 +428,11 @@ impl Drop for RunningWorker {
 }
 
 pub async fn run_worker(nats: &TestNats, store_url: &str, dataset: DatasetId) -> RunningWorker {
+    if dataset == DatasetId::EdgeRecord {
+        nats.js.create_key_value(async_nats::jetstream::kv::Config {
+            bucket: jetstream_pull::DEFAULT_LEASE_BUCKET.into(), ..Default::default()
+        }).await.unwrap();
+    }
     let binding = serviceradar_telemetry_writer::worker::routing::active_bindings(&[dataset])[0];
     let durable = durable_name(DEFAULT_CONSUMER_BASE, binding.consumer);
     let subject = match dataset {
@@ -455,6 +462,8 @@ pub fn worker_pool(url: &str, store_url: &str, dataset: DatasetId) -> Arc<Worker
     cfg.worker_count = 1;
     cfg.pin_cores = false;
     if dataset == DatasetId::EdgeRecord {
+        cfg.require_cutover_marker = false;
+        cfg.ordered_block_ids = vec![0];
         let addr: std::net::SocketAddr = store_url.parse().unwrap();
         cfg.cnpg = Some(serviceradar_telemetry_writer::worker::CnpgConfig {
             host: addr.ip().to_string(),

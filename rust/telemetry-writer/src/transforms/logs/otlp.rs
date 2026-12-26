@@ -153,12 +153,15 @@ fn walk_resource_logs(
         }
     }
     let res_fields = wire::scan_resource_fields(resource_bytes)?;
+    out.scratch_str.clear();
+    wire::write_kv_fields_json(resource_bytes, 1, None, None, out.scratch_str)?;
+    let resource_end = out.scratch_str.len();
     let mut rl = wire::WireReader::new(rl_bytes);
     while let Some((tag, wt)) = rl.next_tag()? {
         if tag == 2 && wt == wire::WIRE_LEN_DELIM {
             walk_scope_logs(
                 rl.read_len_delimited()?,
-                resource_bytes,
+                resource_end,
                 res_fields,
                 env,
                 out,
@@ -173,7 +176,7 @@ fn walk_resource_logs(
 /// Resolves `scope` (field 1) before visiting `log_records` (field 2).
 fn walk_scope_logs(
     sl_bytes: &[u8],
-    resource_bytes: &[u8],
+    resource_end: usize,
     res_fields: wire::ResourceFields<'_>,
     env: &LogEnv<'_>,
     out: &mut LogSinks<'_>,
@@ -188,13 +191,18 @@ fn walk_scope_logs(
         }
     }
     let (scope_name, scope_version, scope_has_attrs) = wire::scan_scope_header(scope_bytes)?;
+    out.scratch_str.truncate(resource_end);
+    if scope_has_attrs {
+        wire::write_kv_fields_json(scope_bytes, 3, None, None, out.scratch_str)?;
+    } else {
+        out.scratch_str.push_str("{}");
+    }
     let scope = ScopeCtx {
-        resource_bytes,
+        resource_end,
         res_fields,
-        scope_bytes,
+        scope_end: out.scratch_str.len(),
         scope_name,
         scope_version,
-        scope_has_attrs,
     };
     let mut sl = wire::WireReader::new(sl_bytes);
     while let Some((tag, wt)) = sl.next_tag()? {

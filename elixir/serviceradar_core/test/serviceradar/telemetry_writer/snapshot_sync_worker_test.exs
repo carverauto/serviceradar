@@ -40,7 +40,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorkerTest do
              )
 
       rule_set = decode_ok(results["rule_set"])
-      assert rule_set["revision"] == "4"
+      assert rule_set["version"] == 4
 
       assert [
                %{
@@ -64,9 +64,10 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorkerTest do
                  "stream_name" => "LOGS",
                  "subject" => "logs.syslog",
                  "digest" => "sha256:" <> _,
-                 "rules" => [%{"key" => "syslog-norm"}]
+                 "rules" => [%{"key" => "syslog-norm", "jdm" => jdm}]
                }
              ] = zen["bundles"]
+      refute Map.has_key?(Jason.decode!(jdm), "key")
 
       attr = decode_ok(results["device_attribution"])
       assert attr["identifiers"]["default"]["demo:a"] == "dev-1"

@@ -96,6 +96,10 @@ pub struct OracleCase {
     pub payload: serde_json::Value,
     #[serde(default)]
     pub payload_raw: Option<String>,
+    #[serde(default)]
+    pub rules: Vec<serde_json::Value>,
+    pub alert: Option<bool>,
+    pub limit: Option<usize>,
     pub expected: ExpectedOutcome,
 }
 
@@ -109,7 +113,7 @@ pub struct ExpectedOutcome {
     #[serde(default)]
     pub promotion_rule_id: Option<String>,
     #[serde(default)]
-    pub candidates: usize,
+    pub candidates: Vec<serde_json::Value>,
     #[serde(default)]
     pub state_inputs: Vec<String>,
 }
@@ -175,7 +179,7 @@ fn manifest_for(name: SnapshotName, payload: &[u8]) -> SnapshotManifest {
     }
 }
 
-pub fn build_oracle_snapshots() -> SnapshotRegistry {
+pub fn build_oracle_snapshots(case: &OracleCase) -> SnapshotRegistry {
     let reg = SnapshotRegistry::new();
 
     let mut oui_entries = BTreeMap::new();
@@ -269,9 +273,13 @@ pub fn build_oracle_snapshots() -> SnapshotRegistry {
         )
         .unwrap();
 
+    if let Some(limit) = case.limit {
+        let settings = serde_json::to_vec(&serde_json::json!({"candidate_inline_max_bytes":limit})).unwrap();
+        reg.apply_snapshot_bytes(&manifest_for(SnapshotName::Settings, &settings), &settings).unwrap();
+    }
     let rule_set_raw = serde_json::to_vec(&serde_json::json!({
-        "revision": "oracle-v1",
-        "stateful_rules": [],
+        "version": 1,
+        "stateful_rules": case.rules,
         "promotion_rules": [
             {
                 "rule_id": "rule-promo-auth-fail-01",
@@ -285,7 +293,7 @@ pub fn build_oracle_snapshots() -> SnapshotRegistry {
                 "event": {
                     "class_uid": 3002,
                     "severity_id": 4,
-                    "alert": { "create": true }
+                    "alert": case.alert.unwrap_or(true)
                 }
             }
         ]

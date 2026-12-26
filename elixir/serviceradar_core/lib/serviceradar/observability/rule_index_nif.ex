@@ -49,4 +49,24 @@ defmodule ServiceRadar.Observability.RuleIndexNif do
   @spec preview_match(String.t(), signal(), String.t()) ::
           {:ok, String.t()} | {:error, String.t()}
   def preview_match(_snapshot_json, _signal, _record_json), do: :erlang.nif_error(:nif_not_loaded)
+
+  def preview_logs(clause, rows) do
+    snapshot =
+      ServiceRadar.TelemetryWriter.SnapshotPublisher.encode_rule_set_snapshot(%{
+        promotion_rules: [%{rule_id: "preview", match: clause}]
+      })
+
+    Enum.reduce_while(rows, {:ok, []}, fn row, {:ok, matches} ->
+      with {:ok, json} <- preview_match(snapshot, "log", Jason.encode!(row)),
+           {:ok, %{"promotions" => promotions}} <- Jason.decode(json) do
+        {:cont, {:ok, if(promotions == [], do: matches, else: [row | matches])}}
+      else
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
+    |> case do
+      {:ok, matches} -> {:ok, %{"results" => Enum.reverse(matches)}}
+      error -> error
+    end
+  end
 end

@@ -100,7 +100,7 @@ pub struct RepublishRequest {
 /// Reusable worker-owned output vectors cleared between messages.
 #[derive(Default)]
 pub struct TransformOutputs {
-    rule_records: [rule_record::RuleRecord; 5],
+    rule_records: [rule_record::RuleRecord; 6],
     promotion_device: String,
     promotion_metadata: String,
     pub(crate) candidate_pool: Vec<Candidate>,
@@ -176,9 +176,19 @@ pub(crate) fn push_candidate_with_limit(
     mut candidate: Candidate,
     max_inline_bytes: usize,
 ) {
-    if candidate.inline_payload_json.len() > max_inline_bytes {
+    if candidate.seasonal_disposition == "pending" {
+        if outputs.deferred_candidates.is_empty() {
+            outputs.candidates.push(candidate);
+        } else {
+            outputs.deferred_candidates.push(candidate);
+        }
+        return;
+    }
+    let limit = max_inline_bytes.min(524_288);
+    if prost::Message::encoded_len(&candidate) > limit {
         candidate.inline_payload_json.clear();
         candidate.truncated_to_reference = true;
+        candidates::bound_reference(&mut candidate, limit);
         outputs.deferred_candidates.push(candidate);
     } else {
         candidate.truncated_to_reference = false;

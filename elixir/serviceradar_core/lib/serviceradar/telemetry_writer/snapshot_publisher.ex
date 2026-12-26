@@ -333,14 +333,8 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotPublisher do
         {Atom.to_string(key), rule_set |> get_list(key) |> Enum.filter(&is_map/1)}
       end)
 
-    revision =
-      case fetch(rule_set, :revision, nil) do
-        nil -> nil
-        value -> to_string(value)
-      end
-
     rules
-    |> Map.put("revision", revision)
+    |> Map.put("version", fetch(rule_set, :revision, 0) || 0)
     |> Jason.encode!()
   end
 
@@ -384,6 +378,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotPublisher do
           "device_uid" => to_string(fetch(entry, :device_uid, "")),
           "if_index" => fetch(entry, :if_index, 0),
           "if_name" => fetch(entry, :if_name, nil),
+          "recent" => fetch(entry, :recent, false),
           "if_descr" => fetch(entry, :if_descr, nil),
           "if_alias" => fetch(entry, :if_alias, nil),
           "speed_bps" => fetch(entry, :speed_bps, nil),
