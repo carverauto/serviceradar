@@ -24,6 +24,7 @@
 mod payloads;
 
 use std::hint::black_box;
+use std::time::Instant;
 
 use bytes::BytesMut;
 use serviceradar_telemetry_writer::alloc_guard::{AllocGuard, sealed};
@@ -31,6 +32,9 @@ use serviceradar_telemetry_writer::arena::{
     CSV_NULL_LITERAL, ScratchArena, SinkFormat, TableRowSink, write_bool, write_csv_field,
     write_datetime_micros, write_f64, write_i64, write_json_escaped_str, write_u64,
     write_uuid_lower,
+};
+use serviceradar_telemetry_writer::coalescer::{
+    DEFAULT_COALESCER_BYTES, TableCoalescer, handoff_sinks_to_coalescers,
 };
 use serviceradar_telemetry_writer::tables::{DatasetId, TableId};
 use serviceradar_telemetry_writer::transforms::ids::{
@@ -302,8 +306,32 @@ fn five_hotpath_datasets_zero_alloc_1000_iters() {
         msg_idx: 1,
     };
 
-    // Warm-up pass across StarRocks CSV and CNPG PGCOPY sinks.
-    for (dataset, msg) in &messages {
+    let mut csv_coalescers: Vec<TableCoalescer> = TableId::ALL
+        .iter()
+        .map(|&t| {
+            TableCoalescer::with_capacity(
+                t,
+                SinkFormat::StarRocksCsv,
+                DEFAULT_COALESCER_BYTES * 4,
+                256,
+            )
+        })
+        .collect();
+    let mut pg_coalescers: Vec<TableCoalescer> = TableId::ALL
+        .iter()
+        .map(|&t| {
+            TableCoalescer::with_capacity(
+                t,
+                SinkFormat::CnpgBinaryCopy,
+                DEFAULT_COALESCER_BYTES * 4,
+                256,
+            )
+        })
+        .collect();
+    let now = Instant::now();
+
+    // Warm-up pass across StarRocks CSV and CNPG PGCOPY sinks + coalescer handoff.
+    for (idx, (dataset, msg)) in messages.iter().enumerate() {
         let sr_out = dispatch_dataset(
             *dataset,
             msg,
@@ -314,6 +342,9 @@ fn five_hotpath_datasets_zero_alloc_1000_iters() {
         )
         .expect("warm-up csv dispatch");
         assert_eq!(sr_out, TransformOutcome::Stored, "csv {dataset:?}");
+        let sr_tables =
+            handoff_sinks_to_coalescers(idx as u32, &mut csv_sinks, &mut csv_coalescers, now);
+        assert!(sr_tables > 0, "csv handoff {dataset:?}");
         if *dataset != DatasetId::Flows {
             let pg_out = dispatch_dataset(
                 *dataset,
@@ -325,10 +356,13 @@ fn five_hotpath_datasets_zero_alloc_1000_iters() {
             )
             .expect("warm-up pgcopy dispatch");
             assert_eq!(pg_out, TransformOutcome::Stored, "pgcopy {dataset:?}");
+            let pg_tables =
+                handoff_sinks_to_coalescers(idx as u32, &mut pg_sinks, &mut pg_coalescers, now);
+            assert!(pg_tables > 0, "pgcopy handoff {dataset:?}");
         }
     }
-    for sink in csv_sinks.iter_mut().chain(pg_sinks.iter_mut()) {
-        sink.clear_reuse();
+    for c in csv_coalescers.iter_mut().chain(pg_coalescers.iter_mut()) {
+        c.clear_reuse();
     }
     outputs.clear();
     arena.reset_scratch();
@@ -340,8 +374,9 @@ fn five_hotpath_datasets_zero_alloc_1000_iters() {
         let mut metrics_total = 0usize;
         let mut traces_total = 0usize;
         let mut flows_total = 0usize;
-        for _ in 0..HOTPATH_ITERATIONS {
-            for (dataset, msg) in &messages {
+        for iter in 0..HOTPATH_ITERATIONS {
+            for (idx, (dataset, msg)) in messages.iter().enumerate() {
+                let msg_idx = (iter * 8 + idx) as u32;
                 let outcome = dispatch_dataset(
                     *dataset,
                     msg,
@@ -352,6 +387,9 @@ fn five_hotpath_datasets_zero_alloc_1000_iters() {
                 )
                 .unwrap();
                 black_box(&outcome);
+                let sr_n =
+                    handoff_sinks_to_coalescers(msg_idx, &mut csv_sinks, &mut csv_coalescers, now);
+                black_box(sr_n);
                 if *dataset != DatasetId::Flows {
                     let pg_outcome = dispatch_dataset(
                         *dataset,
@@ -363,23 +401,30 @@ fn five_hotpath_datasets_zero_alloc_1000_iters() {
                     )
                     .unwrap();
                     black_box(&pg_outcome);
+                    let pg_n = handoff_sinks_to_coalescers(
+                        msg_idx,
+                        &mut pg_sinks,
+                        &mut pg_coalescers,
+                        now,
+                    );
+                    black_box(pg_n);
                 }
             }
-            for sink in &mut csv_sinks {
-                let count = sink.row_count();
+            for c in &mut csv_coalescers {
+                let count = c.row_count();
                 csv_total += count;
-                match sink.table() {
+                match c.table() {
                     TableId::Logs => logs_total += count,
                     TableId::TimeseriesMetrics => metrics_total += count,
                     TableId::OtelTraces => traces_total += count,
                     TableId::OcsfNetworkActivity => flows_total += count,
                     _ => {}
                 }
-                sink.clear_reuse();
+                c.clear_reuse();
             }
-            for sink in &mut pg_sinks {
-                pg_total += sink.row_count();
-                sink.clear_reuse();
+            for c in &mut pg_coalescers {
+                pg_total += c.row_count();
+                c.clear_reuse();
             }
             outputs.clear();
             arena.reset_scratch();

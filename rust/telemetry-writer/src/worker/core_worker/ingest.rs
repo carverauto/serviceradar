@@ -13,18 +13,19 @@
 // limitations under the License.
 
 //! Per-message path: decode/transform into the table sinks, publish derived
-//! outputs, then hand the encoded rows to the per-table coalescers.
+//! outputs, then hand the encoded rows directly to the per-table coalescers.
 
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use async_nats::HeaderMap;
-use bytes::Bytes;
 use jetstream_pull::{AckBatcher, PulledMessage};
 use tracing::warn;
 
 use super::dlq::DlqTarget;
+use super::summary::record_batch_summaries;
 use super::{CoreWorker, HeldSource, Io};
+use crate::coalescer::handoff_sinks_to_coalescers;
 use crate::tables::DatasetId;
 use crate::transforms::{
     MessageView, TransformContext, TransformOutcome, dispatch_dataset, extract_leaf_source_header,
@@ -44,6 +45,8 @@ impl CoreWorker {
         let PulledMessage {
             message, handle, ..
         } = pulled;
+        let received_at_us =
+            published_us_from_reply(handle.reply.as_str()).unwrap_or_else(|| unix_now_ns() / 1_000);
         let message = message.message;
         let routed = dataset_for_subject(message.subject.as_str());
         let dataset = if self.active.contains(&routed) {
@@ -74,7 +77,7 @@ impl CoreWorker {
                 }),
                 late_admission_grant: header(headers, "Sr-Edge-Late-Admission-Grant"),
                 edge_transport_provenance: header(headers, "Sr-Edge-Transport-Provenance"),
-                received_at_us: unix_now_ns() / 1_000,
+                received_at_us,
             };
             if view.leaf_source.is_some() {
                 self.metrics
@@ -111,20 +114,30 @@ impl CoreWorker {
                     .await;
             }
             Disposition::Store => {
-                let contributions = self.take_sink_rows();
                 if !self.publish_outputs(io).await {
+                    self.clear_sinks();
                     self.retry_later(io, bi, handle).await;
                     return;
                 }
                 let key = (bi, handle.consumer_sequence);
                 let msg_idx = self.tracker.register(handle);
+                let ingest_agent_id = header(message.headers.as_ref(), "Sr-Agent-Id").unwrap_or("");
+                record_batch_summaries(
+                    msg_idx,
+                    &message.payload,
+                    ingest_agent_id,
+                    &self.sinks,
+                    &mut self.coalescers,
+                );
                 self.held.insert(key, HeldSource { message, dataset });
                 let now = Instant::now();
-                self.tracker
-                    .add_table_loads(msg_idx, contributions.len() as u32);
-                for (table_idx, rows, bytes) in contributions {
-                    self.coalescers[table_idx].push(msg_idx, rows, bytes, now);
-                }
+                let loads = handoff_sinks_to_coalescers(
+                    msg_idx,
+                    &mut self.sinks,
+                    &mut self.coalescers,
+                    now,
+                );
+                self.tracker.add_table_loads(msg_idx, loads);
                 self.tracker.seal(msg_idx);
             }
         }
@@ -134,18 +147,6 @@ impl CoreWorker {
         for sink in &mut self.sinks {
             sink.clear_reuse();
         }
-    }
-
-    /// Moves each non-empty sink's rows out as one contribution and resets the sinks.
-    fn take_sink_rows(&mut self) -> Vec<(usize, usize, Bytes)> {
-        let mut out = Vec::new();
-        for (idx, sink) in self.sinks.iter_mut().enumerate() {
-            if !sink.is_empty() && !sink.discards_rows() {
-                out.push((idx, sink.row_count(), Bytes::copy_from_slice(sink.bytes())));
-            }
-            sink.clear_reuse();
-        }
-        out
     }
 
     /// Hands a delivery back with the transient back-off ladder; never `+TERM`.
@@ -179,6 +180,32 @@ impl CoreWorker {
             Err(err) => warn!(consumer = %state.durable, error = %err, "retry -NAK failed"),
         }
     }
+}
+
+/// Extracts the immutable broker `published` timestamp (in Unix microseconds)
+/// directly from an ADR-15 `$JS.ACK.` reply subject, avoiding `time`/`chrono`
+/// backend coupling and per-message allocations.
+///
+/// - v1 (7 tokens after `$JS.ACK.`): `<stream>.<consumer>.<del>.<sseq>.<cseq>.<published_ns>.<pending>`
+/// - v2 (9+ tokens after `$JS.ACK.`): `<domain>.<acc>.<stream>.<consumer>.<del>.<sseq>.<cseq>.<published_ns>.<pending>[...]`
+pub(super) fn published_us_from_reply(reply: &str) -> Option<i64> {
+    let rest = reply.strip_prefix("$JS.ACK.")?;
+    let mut tokens = [None; 10];
+    let mut count = 0usize;
+    for (slot, tok) in tokens.iter_mut().zip(rest.split('.')) {
+        *slot = Some(tok);
+        count += 1;
+    }
+    let idx = if count >= 9 {
+        7
+    } else if count == 7 {
+        5
+    } else {
+        return None;
+    };
+    let nanos: i128 = tokens[idx]?.parse().ok()?;
+    let micros = nanos / 1_000;
+    (micros > 0).then(|| i64::try_from(micros).ok()).flatten()
 }
 
 fn classify(
@@ -229,4 +256,25 @@ pub(super) fn clone_handle(h: &jetstream_pull::AckHandle) -> jetstream_pull::Ack
         h.byte_len,
         h.ack_policy,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::published_us_from_reply;
+
+    #[test]
+    fn parses_broker_published_timestamp_from_v1_and_v2_ack_replies() {
+        assert_eq!(
+            published_us_from_reply("$JS.ACK.events.LOGS.1.42.42.1768478401000000000.0"),
+            Some(1_768_478_401_000_000)
+        );
+        assert_eq!(
+            published_us_from_reply(
+                "$JS.ACK._.acc01.events.LOGS.1.42.42.1768478402500000000.3.tok"
+            ),
+            Some(1_768_478_402_500_000)
+        );
+        assert_eq!(published_us_from_reply("$JS.ACK.events.c.1.1.1.0.0"), None);
+        assert_eq!(published_us_from_reply("not-a-js-ack"), None);
+    }
 }

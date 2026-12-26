@@ -328,6 +328,21 @@ tests:
       - matchRegex:
           path: spec.template.spec.containers[0].args[0]
           pattern: 'user: "CN=serviceradar-telemetry-writer,[^"]+"\s+permissions: \{\s+publish: \{\s+allow: \[[^\]]*"metrics\.ingestion_lanes"[^\]]*"\\\$KV\.telemetry_block_leases\.>"[^\]]*\]'
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'user: "CN=serviceradar-telemetry-writer,[^"]+"\s+permissions: \{\s+publish: \{\s+allow: \[[^\]]*"telemetry\.edge-record-dlq\.v1\.>"[^\]]*\]'
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'user: "CN=serviceradar-telemetry-writer,[^"]+"\s+permissions: \{\s+publish: \{\s+allow: \[[^\]]*"addons\.records\.\*\.v1"[^\]]*\]'
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'user: "CN=serviceradar-telemetry-writer,[^"]+"\s+permissions: \{\s+publish: \{\s+allow: \[[^\]]*"otel\.traces\.raw"[^\]]*"logs\.otel"[^\]]*"otel\.metrics\.raw"[^\]]*"otel\.metrics\.derived"[^\]]*\]'
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'user: "CN=serviceradar-telemetry-writer,[^"]+"\s+permissions: \{\s+publish: \{\s+allow: \[[^\]]*"serviceradar\.horizon\.outages\.\*"[^\]]*"serviceradar\.horizon\.bgp\.\*"[^\]]*\]'
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'user: "CN=serviceradar-telemetry-writer,[^"]+"\s+permissions: \{\s+publish: \{\s+allow: \[[^\]]*"(?:logs\.normalized\.>|serviceradar\.horizon\.>|addons\.records\.>)"[^\]]*\]'
       - notMatchRegex:
           path: spec.template.spec.containers[0].args[0]
           pattern: 'user: "CN=serviceradar-telemetry-writer,[^"]+"\s+permissions: \{\s+publish: \{\s+allow: \[[^\]]*"\\\$KV\.>"[^\]]*\]'

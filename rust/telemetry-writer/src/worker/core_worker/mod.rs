@@ -15,15 +15,19 @@
 //! Strictly thread-local shared-nothing [`CoreWorker`].
 //!
 //! One worker pulls from every enabled durable, transforms each message into
-//! its per-table coalescers, stores due batches (StarRocks or CNPG), and
-//! acknowledges a message only after every load holding its rows committed.
+//! its per-table coalescers, stores due batches concurrently (StarRocks or
+//! CNPG), and acknowledges a message only after every load holding its rows
+//! committed.
 
 mod acks;
 mod dlq;
 mod flush;
 mod ingest;
+mod leases;
 mod publish;
 mod pull;
+mod settings;
+mod summary;
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -31,19 +35,23 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
-use serviceradar_starrocks_load::{AdaptiveAdmission, AdmissionConfig};
-use serviceradar_telemetry_proto::{DatasetFlushSettings, TelemetryWriterSettings};
+use serviceradar_starrocks_load::AdaptiveAdmission;
+use serviceradar_telemetry_proto::DatasetFlushSettings;
 use snapshot_client::SnapshotRegistry;
 use tokio::sync::watch;
 use tracing::{info, warn};
 
-use self::flush::{Backoff, PendingLoad};
+use self::flush::{Backoff, InFlightLoad, PendingLoad};
+use self::leases::LeaseManager;
 use self::pull::BindingState;
+use self::settings::{
+    admission_config, default_max_in_flight_bytes, default_max_in_flight_messages, flush_dataset,
+};
 use super::WriterConfig;
 use super::health::{CutoverGate, SnapshotEpochs, WorkerMetrics};
 use super::nats::connect_nats;
 use super::routing::{DEFAULT_CONSUMER_BASE, active_bindings, durable_name};
-use super::store::{CnpgStore, StarRocksStore, TableStore, WorkerStore};
+use super::store::{CnpgStore, StarRocksStore, StoreHandle, WorkerStore};
 use crate::arena::{ScratchArena, TableRowSink};
 use crate::coalescer::{MessageBatchTracker, TableCoalescer};
 use crate::tables::{DatasetId, TableId};
@@ -51,6 +59,8 @@ use crate::transforms::TransformOutputs;
 
 const READINESS_PROBE_INTERVAL: Duration = Duration::from_secs(5);
 const HEARTBEAT_CHECK_INTERVAL: Duration = Duration::from_millis(500);
+const WORKER_COALESCER_BYTES: usize = 256 * 1024;
+const WORKER_COALESCER_CONTRIBUTIONS: usize = 1024;
 
 /// Source message kept until it is acknowledged or dead-lettered, so a
 /// dead letter can carry its original bytes and headers.
@@ -66,7 +76,7 @@ pub(super) type HeldKey = (usize, u64);
 pub(super) struct Io {
     pub(super) client: async_nats::Client,
     pub(super) js: async_nats::jetstream::Context,
-    pub(super) store: WorkerStore,
+    pub(super) store: StoreHandle,
 }
 
 pub(in crate::worker) struct CoreWorker {
@@ -87,15 +97,21 @@ pub(in crate::worker) struct CoreWorker {
     flush_settings: Vec<DatasetFlushSettings>,
     admission: Vec<AdaptiveAdmission>,
     admission_max: Vec<usize>,
+    max_in_flight_messages: Vec<usize>,
+    max_in_flight_bytes: Vec<usize>,
+    publish_backoff_max: Duration,
     backoff: Backoff,
     tracker: MessageBatchTracker,
     outputs: TransformOutputs,
     pending_loads: VecDeque<PendingLoad>,
+    in_flight_loads: Vec<InFlightLoad>,
     held: HashMap<HeldKey, HeldSource>,
     bindings: Vec<BindingState>,
+    leases: LeaseManager,
     store_ready: bool,
     last_store_probe: Option<Instant>,
     last_heartbeat: Instant,
+    drain_deadline: Option<Instant>,
 }
 
 impl CoreWorker {
@@ -111,11 +127,26 @@ impl CoreWorker {
         let format = config.effective_sink_format();
         let active = config.active_datasets();
         let snapshot_keys = active.iter().map(|d| d.snapshot_key()).collect();
-        let bindings = active_bindings(&active)
+        let leases = LeaseManager::new(worker_id, &config);
+        let assigned = leases.assigned_blocks();
+        let bindings: Vec<BindingState> = active_bindings(&active)
             .into_iter()
-            .map(|b| BindingState::new(b, durable_name(DEFAULT_CONSUMER_BASE, b.consumer)))
+            .enumerate()
+            .map(|(i, b)| {
+                let block_id = b.block_leased.then(|| {
+                    if !assigned.is_empty() {
+                        assigned[i % assigned.len()]
+                    } else {
+                        i as u16
+                    }
+                });
+                BindingState::new(b, durable_name(DEFAULT_CONSUMER_BASE, b.consumer), block_id)
+            })
             .collect();
+        let binding_count = bindings.len();
         let settings = config.initial_settings.clone();
+        let default_msgs = default_max_in_flight_messages(&settings);
+        let default_bytes = default_max_in_flight_bytes(&settings);
         let admission_cfg = admission_config(
             &settings,
             settings.load_concurrency_min as usize,
@@ -139,7 +170,14 @@ impl CoreWorker {
                 .collect(),
             coalescers: TableId::ALL
                 .iter()
-                .map(|&t| TableCoalescer::with_format(t, format))
+                .map(|&t| {
+                    TableCoalescer::with_capacity(
+                        t,
+                        format,
+                        WORKER_COALESCER_BYTES,
+                        WORKER_COALESCER_CONTRIBUTIONS,
+                    )
+                })
                 .collect(),
             flush_settings: TableId::ALL
                 .iter()
@@ -150,6 +188,11 @@ impl CoreWorker {
                 .map(|_| AdaptiveAdmission::new(admission_cfg))
                 .collect(),
             admission_max: vec![admission_cfg.max_concurrency; TableId::COUNT],
+            max_in_flight_messages: vec![default_msgs; binding_count],
+            max_in_flight_bytes: vec![default_bytes; binding_count],
+            publish_backoff_max: Duration::from_millis(
+                settings.publish_retry_backoff_max_ms.max(1_000),
+            ),
             backoff: Backoff::new(
                 Duration::from_millis(250),
                 Duration::from_millis(settings.publish_retry_backoff_max_ms.max(1_000)),
@@ -157,11 +200,14 @@ impl CoreWorker {
             tracker: MessageBatchTracker::new(),
             outputs: TransformOutputs::with_capacity(256),
             pending_loads: VecDeque::new(),
+            in_flight_loads: Vec::new(),
             held: HashMap::new(),
             bindings,
+            leases,
             store_ready: false,
             last_store_probe: None,
             last_heartbeat: Instant::now(),
+            drain_deadline: None,
             config,
         };
         worker.sync_settings_if_changed();
@@ -170,39 +216,6 @@ impl CoreWorker {
 
     fn shutting_down(&self) -> bool {
         *self.shutdown_rx.borrow()
-    }
-
-    /// Refreshes per-table flush settings and load-concurrency bounds once per epoch.
-    fn sync_settings_if_changed(&mut self) {
-        let latest = self.epochs.current();
-        if latest == self.local_epoch {
-            return;
-        }
-        self.local_epoch = latest;
-        self.metrics
-            .last_snapshot_epoch
-            .store(latest, Ordering::Release);
-        let base = &self.config.initial_settings;
-        let snap = self.snapshots.settings.load();
-        for table in TableId::ALL {
-            let key = flush_dataset(table);
-            let mut flush = base.flush_for(key);
-            let (mut min, mut max) = (
-                base.load_concurrency_min as usize,
-                base.load_concurrency_max as usize,
-            );
-            if let Some(entry) = &snap {
-                let s = &entry.value;
-                flush.max_rows = s.flush_rows_for(key, flush.max_rows as usize) as u32;
-                flush.max_bytes = s.flush_bytes_for(key, flush.max_bytes as usize) as u64;
-                flush.max_age_ms = s.flush_age_ms_for(key, flush.max_age_ms);
-                (min, max) = s.load_concurrency_bounds_for(key, min, max);
-            }
-            let cfg = admission_config(base, min, max);
-            self.flush_settings[table.index()] = flush;
-            self.admission[table.index()].update_config(cfg);
-            self.admission_max[table.index()] = cfg.max_concurrency;
-        }
     }
 
     pub(in crate::worker) async fn run(&mut self) -> Result<()> {
@@ -223,18 +236,29 @@ impl CoreWorker {
 
         while !self.shutting_down() {
             self.sync_settings_if_changed();
+            self.leases
+                .renew_due(&mut self.bindings, &self.metrics)
+                .await;
             self.refresh_readiness(&mut io).await;
-            if self.metrics.ready.load(Ordering::Acquire) {
-                self.poll_bindings(&mut io).await;
+            let pulled_any = if self.metrics.ready.load(Ordering::Acquire) {
+                self.poll_bindings(&mut io).await
             } else {
                 let mut rx = self.shutdown_rx.clone();
                 tokio::select! {
-                    _ = tokio::time::sleep(Duration::from_millis(200)) => {}
+                    _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+                    _ = rx.changed() => {}
+                }
+                false
+            };
+            self.flush_due(&mut io, false).await;
+            self.heartbeat_if_due().await;
+            if !pulled_any && !self.in_flight_loads.is_empty() {
+                let mut rx = self.shutdown_rx.clone();
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_millis(5)) => {}
                     _ = rx.changed() => {}
                 }
             }
-            self.flush_due(&mut io, false).await;
-            self.heartbeat_if_due().await;
         }
 
         self.drain(&mut io).await;
@@ -244,29 +268,50 @@ impl CoreWorker {
     }
 
     /// Graceful shutdown (design D11): stop pulling, store what is pending
-    /// within the drain timeout, acknowledge it, and hand everything else back.
+    /// within the drain budget, acknowledge it, immediately `-NAK` everything
+    /// else in a reserved tail slice, and hand off held block leases.
     async fn drain(&mut self, io: &mut Io) {
         self.metrics.ready.store(false, Ordering::Release);
         info!(worker_id = self.worker_id, "worker draining");
         self.stop_pulls();
-        let deadline = Instant::now() + self.config.shutdown_drain_timeout;
-        self.flush_due(io, true).await;
-        while !self.pending_loads.is_empty() && Instant::now() < deadline {
-            let next = self
-                .pending_loads
-                .iter()
-                .map(|l| l.next_attempt_at)
-                .min()
-                .unwrap_or(deadline);
-            if next >= deadline {
-                break;
+        let now = Instant::now();
+        let total = self.config.shutdown_drain_timeout;
+        let exit_deadline = now + total;
+        let reserve = (total / 5)
+            .clamp(Duration::from_millis(250), Duration::from_secs(3))
+            .min(total / 2);
+        let store_deadline = exit_deadline.checked_sub(reserve).unwrap_or(now);
+        self.drain_deadline = Some(store_deadline);
+
+        self.flush_due_with_deadline(io, true, Some(store_deadline))
+            .await;
+        while (!self.pending_loads.is_empty() || !self.in_flight_loads.is_empty())
+            && Instant::now() < store_deadline
+        {
+            let now = Instant::now();
+            let mut wake = store_deadline.min(now + HEARTBEAT_CHECK_INTERVAL);
+            if !self.in_flight_loads.is_empty() {
+                wake = wake.min(now + Duration::from_millis(25));
             }
-            tokio::time::sleep_until(next.max(Instant::now()).into()).await;
+            if let Some(next_pending) = self.pending_loads.iter().map(|l| l.next_attempt_at).min() {
+                wake = wake.min(next_pending.max(now));
+            }
+            tokio::time::sleep_until(wake.into()).await;
             self.heartbeat_if_due().await;
-            self.advance_loads(io).await;
+            self.advance_loads_with_deadline(io, Some(store_deadline))
+                .await;
+            self.flush_acks_with_deadline(io, Some(store_deadline))
+                .await;
         }
-        self.flush_acks(io).await;
-        self.hand_back_remaining(io).await;
+        self.abort_in_flight_loads();
+        let remaining = exit_deadline.saturating_duration_since(Instant::now());
+        let ack_deadline = Instant::now() + remaining / 2;
+        self.flush_acks_with_deadline(io, Some(ack_deadline)).await;
+        self.hand_back_remaining_with_deadline(io, exit_deadline)
+            .await;
+        self.leases
+            .release_all_with_deadline(exit_deadline, &self.metrics)
+            .await;
     }
 
     async fn connect(&mut self) -> Option<async_nats::Client> {
@@ -292,21 +337,26 @@ impl CoreWorker {
         }
     }
 
-    fn build_store(&self) -> Result<WorkerStore> {
+    fn build_store(&self) -> Result<StoreHandle> {
         if let Some(cfg) = self.config.stream_load_config() {
             let store = StarRocksStore::new(cfg, self.config.effective_sink_format())
                 .context("invalid StarRocks configuration")?;
-            return Ok(WorkerStore::StarRocks(store));
+            return Ok(StoreHandle::from_worker_store(WorkerStore::StarRocks(
+                store,
+            )));
         }
         let cnpg = self
             .config
             .cnpg
             .clone()
             .context("neither STARROCKS_FE_URL nor CNPG_HOST is configured")?;
-        Ok(WorkerStore::Cnpg(CnpgStore::new(cnpg)?))
+        Ok(StoreHandle::from_worker_store(WorkerStore::Cnpg(
+            CnpgStore::new(cnpg)?,
+        )))
     }
 
-    /// Ready means: NATS connected, required snapshots valid, store reachable.
+    /// Ready means: NATS connected, required snapshots valid, store reachable,
+    /// required block leases acquired, and every eligible durable bound.
     async fn refresh_readiness(&mut self, io: &mut Io) {
         let due = self
             .last_store_probe
@@ -320,7 +370,15 @@ impl CoreWorker {
             async_nats::connection::State::Connected
         );
         let snapshots_ok = self.snapshots.is_ready_for_datasets(&self.snapshot_keys);
-        let ready = nats_ok && snapshots_ok && self.store_ready && !self.shutting_down();
+        let (leases_ok, bindings_ok) = if nats_ok && !self.shutting_down() {
+            let leases_ok = self.leases.ensure_assigned(&io.js, &self.metrics).await;
+            let bindings_ok = leases_ok && self.bind_eligible(io).await;
+            (leases_ok, bindings_ok)
+        } else {
+            (false, false)
+        };
+        let ready =
+            nats_ok && snapshots_ok && self.store_ready && bindings_ok && !self.shutting_down();
         let was = self.metrics.ready.swap(ready, Ordering::AcqRel);
         if was != ready {
             info!(
@@ -329,6 +387,8 @@ impl CoreWorker {
                 nats_ok,
                 snapshots_ok,
                 store_ok = self.store_ready,
+                leases_ok,
+                bindings_ok,
                 "worker readiness changed"
             );
         }
@@ -353,46 +413,5 @@ impl CoreWorker {
         self.bindings
             .iter()
             .position(|b| b.binding.stream == stream && b.durable == consumer)
-    }
-}
-
-fn admission_config(base: &TelemetryWriterSettings, min: usize, max: usize) -> AdmissionConfig {
-    let min = min.max(1);
-    let max = max.max(min);
-    AdmissionConfig {
-        min_concurrency: min,
-        max_concurrency: max,
-        initial_concurrency: max,
-        success_streak_to_increase: (base.load_concurrency_increase_after_successes as usize)
-            .max(1),
-    }
-}
-
-/// Settings key whose flush thresholds govern a table's coalescer.
-pub(super) const fn flush_dataset(table: TableId) -> &'static str {
-    match table {
-        TableId::Logs => DatasetId::Logs.as_str(),
-        TableId::Events
-        | TableId::HorizonOutages
-        | TableId::HorizonBgpEvents
-        | TableId::HorizonBgpZombies
-        | TableId::HorizonPathHops => DatasetId::Events.as_str(),
-        TableId::TimeseriesMetrics => DatasetId::Metrics.as_str(),
-        TableId::OtelMetrics | TableId::OtelMetricPoints => DatasetId::OtelMetrics.as_str(),
-        TableId::OtelTraces => DatasetId::OtelTraces.as_str(),
-        TableId::OcsfNetworkActivity => DatasetId::Flows.as_str(),
-        TableId::FlowProcessAttributionObservations => {
-            DatasetId::FlowAttributionObservations.as_str()
-        }
-        TableId::RumBeacons => DatasetId::RumBeacons.as_str(),
-        TableId::DeviceAvailabilityTransitions => DatasetId::AvailabilityTransitions.as_str(),
-        TableId::MtrTraces | TableId::MtrHops => DatasetId::Mtr.as_str(),
-        TableId::BmpRoutingEvents => DatasetId::AnalyticsSignals.as_str(),
-        TableId::ExposureFacts
-        | TableId::ExposureTransitionsLog
-        | TableId::ExposureRetiredOrdinals => DatasetId::ExposureTransitions.as_str(),
-        TableId::ExposureCveDim | TableId::ExposurePackageDim => {
-            DatasetId::ExposureDimensions.as_str()
-        }
     }
 }

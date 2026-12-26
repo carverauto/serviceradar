@@ -526,8 +526,12 @@ defmodule ServiceRadarWebNG.SRQL do
   end
 
   defp redact(rows, translation) do
-    policy = Map.get(translation, "_redaction_policy", &Settings.redaction_policy/0)
+    policy = Map.get(translation, "_redaction_policy", default_redaction_policy())
     Redaction.redact_rows(rows, Map.get(translation, "_query"), policy)
+  end
+
+  defp default_redaction_policy do
+    Application.get_env(:serviceradar_web_ng, :srql_redaction_policy, &Settings.redaction_policy/0)
   end
 
   defp build_arrow_rows(columns, rows) do

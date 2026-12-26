@@ -23,6 +23,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner do
   alias ServiceRadar.EventWriter.OCSF
   alias ServiceRadar.EventWriter.Processors.TrivyReports
   alias ServiceRadar.Monitoring.AlertGenerator
+  alias ServiceRadar.NATS.JetStreamPublish
   alias ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner.ReportRows
 
   @transition_subject "events.trivy.transition"
@@ -291,8 +292,11 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner do
     error -> {:error, {:trivy_report_upsert_failed, Exception.message(error)}}
   end
 
-  defp default_publish_transition(_subject, _event) do
-    {:error, :transition_publisher_not_configured}
+  defp default_publish_transition(subject, event) do
+    with {:ok, payload} <- Jason.encode(event) do
+      opts = if is_binary(event[:id]), do: [msg_id: event.id], else: []
+      JetStreamPublish.publish(subject, payload, opts)
+    end
   end
 
   defp default_advance_digest(report_key, next_digest) do

@@ -84,7 +84,16 @@ rust_test(
 
 rust_test(
     name = "footprint_test",
+    size = "medium",
     srcs = ["tests/footprint.rs"],
+    data = ["@nats_server_linux_amd64//:nats_server"],
+    env = {
+        "NATS_SERVER_BIN": "$(rlocationpath @nats_server_linux_amd64//:nats_server)",
+    },
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+    ],
     deps = _INTEGRATION_TEST_DEPS,
 )
 

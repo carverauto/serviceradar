@@ -28,7 +28,7 @@ use sonic_rs::{JsonValueTrait, LazyValue};
 use crate::arena::{ScratchArena, TableRowSink};
 use crate::tables::TableId;
 use crate::transforms::events::{
-    LogRowFields, make_state_input, non_empty_trimmed, parse_timestamp_micros, parse_uuid_bytes,
+    LogRowFields, make_state_input, non_empty_trimmed, parse_timestamp_micros, parse_uuid_v7_bytes,
     severity_name, sha256_hex, sink_for, write_log_row,
 };
 use crate::transforms::ids::{
@@ -115,13 +115,13 @@ pub fn transform_trivy(
                 .and_then(|v| v.as_str())
                 .and_then(parse_timestamp_micros)
         })
-        .unwrap_or(0);
+        .unwrap_or(msg.received_at_us);
     let observed_ts_ms = timestamp_ms_from_micros(observed_at_us);
 
     let subject = non_empty_trimmed(Some(msg.subject)).unwrap_or("trivy.report");
     arena.reset_scratch();
     let report_uuid_bytes = if let Some(eid) = non_empty_trimmed(payload.event_id.as_deref()) {
-        parse_uuid_bytes(eid).unwrap_or_else(|| {
+        parse_uuid_v7_bytes(eid).unwrap_or_else(|| {
             let _ = write!(
                 arena.scratch_str,
                 "{subject}:event_id:{}",

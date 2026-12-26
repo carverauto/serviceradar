@@ -314,3 +314,53 @@ fn wire_error_dead_letter_reason_distinguishes_row_rejection() {
         }
     );
 }
+
+#[test]
+fn missing_sender_timestamps_derive_stable_uuid_v7_from_received_at() {
+    let json_payload = br#"{"service_name":"app.example.com","body":"no timestamp"}"#;
+    let json_msg = msg("logs.auth.sshd", json_payload);
+    let mut json_sinks_a = ndjson_sinks();
+    let mut json_sinks_b = ndjson_sinks();
+    assert_eq!(run(&json_msg, &mut json_sinks_a), TransformOutcome::Stored);
+    assert_eq!(run(&json_msg, &mut json_sinks_b), TransformOutcome::Stored);
+    let jr_a = &rows(&json_sinks_a, TableId::Logs)[0];
+    let jr_b = &rows(&json_sinks_b, TableId::Logs)[0];
+    let j_id = jr_a["id"].as_str().unwrap();
+    assert_eq!(j_id, jr_b["id"].as_str().unwrap());
+    assert_eq!(&j_id[14..15], "7");
+    assert!(matches!(j_id.as_bytes()[19], b'8' | b'9' | b'a' | b'b'));
+    assert_eq!(
+        format!("{}{}", &j_id[0..8], &j_id[9..13]),
+        format!("{:012x}", 1_750_000_000_000u64)
+    );
+    assert_eq!(jr_a["timestamp"], jr_a["created_at"]);
+    assert_eq!(jr_a["observed_timestamp"], jr_a["created_at"]);
+
+    // OTLP log (both raw and normalized) with no time_unix_nano / observed_time_unix_nano.
+    let mut record = Vec::new();
+    pb::bytes(5, &pb::any_str("otlp no timestamp"), &mut record);
+    let req = swapped_order_request(&record);
+    for (subject, schema) in [
+        ("logs.otel", None),
+        ("logs.normalized.syslog", Some("otlp-normalized-v1")),
+    ] {
+        let mut m = msg(subject, &req);
+        m.log_schema = schema;
+        let mut sinks_a = ndjson_sinks();
+        let mut sinks_b = ndjson_sinks();
+        assert_eq!(run(&m, &mut sinks_a), TransformOutcome::Stored);
+        assert_eq!(run(&m, &mut sinks_b), TransformOutcome::Stored);
+        let r_a = &rows(&sinks_a, TableId::Logs)[0];
+        let r_b = &rows(&sinks_b, TableId::Logs)[0];
+        let id = r_a["id"].as_str().unwrap();
+        assert_eq!(id, r_b["id"].as_str().unwrap());
+        assert_eq!(&id[14..15], "7");
+        assert!(matches!(id.as_bytes()[19], b'8' | b'9' | b'a' | b'b'));
+        assert_eq!(
+            format!("{}{}", &id[0..8], &id[9..13]),
+            format!("{:012x}", 1_750_000_000_000u64)
+        );
+        assert_eq!(r_a["timestamp"], r_a["created_at"]);
+        assert_eq!(r_a["observed_timestamp"], r_a["created_at"]);
+    }
+}

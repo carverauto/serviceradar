@@ -151,22 +151,17 @@ pub(super) fn process_otlp_log_record(
     let mut span_hex = [0u8; 16];
     let span_id = wire::normalize_span_id(span_raw, &mut span_hex);
 
-    let (timestamp_us, observed_us) = if normalized {
-        ((time_ns / 1_000) as i64, (observed_ns / 1_000) as i64)
+    let timestamp_us = if time_ns > 0 {
+        (time_ns / 1_000) as i64
+    } else if observed_ns > 0 {
+        (observed_ns / 1_000) as i64
     } else {
-        let ts = if time_ns > 0 {
-            (time_ns / 1_000) as i64
-        } else if observed_ns > 0 {
-            (observed_ns / 1_000) as i64
-        } else {
-            msg.received_at_us
-        };
-        let obs = if observed_ns > 0 {
-            (observed_ns / 1_000) as i64
-        } else {
-            msg.received_at_us
-        };
-        (ts, obs)
+        msg.received_at_us
+    };
+    let observed_us = if observed_ns > 0 {
+        (observed_ns / 1_000) as i64
+    } else {
+        msg.received_at_us
     };
 
     let (severity_text, severity_number) = normalize_otlp_severity(sev_num, sev_text, normalized);

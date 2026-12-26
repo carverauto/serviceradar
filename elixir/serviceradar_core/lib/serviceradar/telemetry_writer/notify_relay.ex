@@ -1,12 +1,13 @@
 defmodule ServiceRadar.TelemetryWriter.NotifyRelay do
   @moduledoc """
-  Subscribes to plain NATS `notify.v1.>` and relays per-flush
+  Subscribes to plain NATS `notify.v1.>` and relays per-flush protobuf
   `serviceradar.writer.v1.FlushNotification` messages to the existing Phoenix
   PubSub topics so LiveViews require no changes (add-rust-telemetry-writer
   task 6.5).
 
-  Supports both protobuf wire format (matching
-  `proto/writer/telemetry_writer.proto`) and JSON payloads for testing/tooling.
+  Wire payloads must be protobuf matching `proto/writer/telemetry_writer.proto`;
+  the `summary_json` field inside the protobuf envelope carries per-flush JSON
+  metadata.
 
   The writer names each flush by its StarRocks table
   (`starrocks_table_name/1` in `rust/telemetry-writer/src/tables/starrocks.rs`);
@@ -143,22 +144,13 @@ defmodule ServiceRadar.TelemetryWriter.NotifyRelay do
   def handle_info(_other, state), do: {:noreply, state}
 
   @doc """
-  Decodes a `FlushNotification` from protobuf wire bytes or JSON.
+  Decodes a `FlushNotification` from protobuf wire bytes.
   """
   @spec decode_notification(binary(), String.t() | nil) :: {:ok, map()} | {:error, term()}
   def decode_notification(body, fallback_dataset \\ nil)
 
   def decode_notification(body, fallback_dataset) when is_binary(body) do
-    trimmed = String.trim_leading(body)
-
-    result =
-      if String.starts_with?(trimmed, "{") do
-        decode_json(body)
-      else
-        decode_protobuf(body)
-      end
-
-    with {:ok, notification} <- result do
+    with {:ok, notification} <- decode_protobuf(body) do
       dataset =
         case notification.dataset do
           value when is_binary(value) and value != "" -> value
@@ -300,23 +292,6 @@ defmodule ServiceRadar.TelemetryWriter.NotifyRelay do
 
   defp decode_summary(_), do: %{}
 
-  defp decode_json(body) do
-    case Jason.decode(body) do
-      {:ok, %{} = map} ->
-        {:ok,
-         %{
-           dataset: to_string(Map.get(map, "dataset", "")),
-           row_count: normalize_non_neg_int(Map.get(map, "row_count", 0)),
-           flushed_at_ns: normalize_int(Map.get(map, "flushed_at_ns", 0)),
-           replica_id: to_string(Map.get(map, "replica_id", "")),
-           summary_json: to_string(Map.get(map, "summary_json", ""))
-         }}
-
-      {:error, reason} ->
-        {:error, {:invalid_json, reason}}
-    end
-  end
-
   # Minimal proto3 decoder for serviceradar.writer.v1.FlushNotification:
   #   1: string dataset
   #   2: uint64 row_count
@@ -400,10 +375,4 @@ defmodule ServiceRadar.TelemetryWriter.NotifyRelay do
 
   defp to_signed_64(value) when value >= 0x8000000000000000, do: value - 0x10000000000000000
   defp to_signed_64(value), do: value
-
-  defp normalize_non_neg_int(v) when is_integer(v) and v >= 0, do: v
-  defp normalize_non_neg_int(_), do: 0
-
-  defp normalize_int(v) when is_integer(v), do: v
-  defp normalize_int(_), do: 0
 end

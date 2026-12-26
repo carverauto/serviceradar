@@ -89,16 +89,12 @@ fn msg_id_headers(id: &str) -> HeaderMap {
 
 impl CoreWorker {
     fn publish_backoff_max(&self) -> Duration {
-        Duration::from_millis(
-            self.config
-                .initial_settings
-                .publish_retry_backoff_max_ms
-                .max(1_000),
-        )
+        self.publish_backoff_max
     }
 
-    /// Publishes the outputs of the current message. Returns `false` if
-    /// shutdown interrupted it; the message is then handed back unacknowledged.
+    /// Publishes the outputs of the current message. Returns `false` if any
+    /// required durable output did not receive a `PubAck` or shutdown interrupted
+    /// it; the message is then kept unacknowledged and retried with backoff.
     pub(super) async fn publish_outputs(&mut self, io: &mut Io) -> bool {
         if self.outputs.is_empty() {
             return true;
@@ -138,7 +134,8 @@ impl CoreWorker {
                         .fetch_add(1, Ordering::Relaxed);
                 }
                 Some(Published::NoStream) => {
-                    warn!(rule_id = %candidate.rule_id, "candidate stream missing; candidate not published");
+                    warn!(rule_id = %candidate.rule_id, "candidate stream missing; keeping source delivery for retry");
+                    return false;
                 }
                 None => return false,
             }
@@ -171,8 +168,9 @@ impl CoreWorker {
                 Some(Published::NoStream) => {
                     warn!(
                         family = input.family,
-                        "STATE_V1 stream missing; state input not published"
+                        "STATE_V1 stream missing; keeping source delivery for retry"
                     );
+                    return false;
                 }
                 None => return false,
             }
@@ -186,7 +184,7 @@ impl CoreWorker {
                 &io.js,
                 &self.shutdown_rx,
                 republish.subject.clone(),
-                headers.clone(),
+                headers,
                 republish.payload.clone(),
                 max,
             )
@@ -194,17 +192,11 @@ impl CoreWorker {
             {
                 Some(Published::Acked(_)) => {}
                 Some(Published::NoStream) => {
-                    if let Err(err) = io
-                        .client
-                        .publish_with_headers(
-                            republish.subject.clone(),
-                            headers,
-                            republish.payload.clone(),
-                        )
-                        .await
-                    {
-                        debug!(subject = %republish.subject, error = %err, "core republish failed");
-                    }
+                    warn!(
+                        subject = %republish.subject,
+                        "republish stream missing; keeping source delivery for retry"
+                    );
+                    return false;
                 }
                 None => return false,
             }

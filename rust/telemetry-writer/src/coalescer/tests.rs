@@ -24,8 +24,11 @@ use async_nats::jetstream::publish::PublishAck;
 use bytes::Bytes;
 use jetstream_pull::{AckHandle, DlqPubAckProof};
 
-use super::{BisectionPlan, BisectionRange, MessageBatchTracker, SeenSet, TableCoalescer};
-use crate::arena::SinkFormat;
+use super::{
+    BatchSummary, BisectionPlan, BisectionRange, MessageBatchTracker, SeenSet, TableCoalescer,
+    handoff_sinks_to_coalescers,
+};
+use crate::arena::{SinkFormat, TableRowSink};
 use crate::tables::TableId;
 
 fn handle(seq: u64) -> AckHandle {
@@ -188,6 +191,75 @@ fn cnpg_batches_carry_exactly_one_pgcopy_header_and_trailer() {
     let mut csv = TableCoalescer::new(TableId::Logs);
     csv.push(1, 1, Bytes::from_static(b"ab\x1e"), now);
     assert_eq!(csv.take_batch().unwrap().materialize(), b"ab\x1e");
+}
+
+#[test]
+fn handoff_sinks_appends_directly_and_clears_sinks() {
+    let mut sinks = vec![TableRowSink::new(
+        TableId::Logs,
+        SinkFormat::StarRocksCsv,
+        1024,
+        16,
+    )];
+    let mut coalescers: Vec<TableCoalescer> = TableId::ALL
+        .iter()
+        .map(|&t| TableCoalescer::new(t))
+        .collect();
+    sinks[0].begin_row(7);
+    for col in 0..TableId::Logs.starrocks_columns().len() {
+        if col == 0 {
+            sinks[0].push_str("row-a");
+        } else {
+            sinks[0].push_null();
+        }
+    }
+    sinks[0].end_row().unwrap();
+    let expected = sinks[0].bytes().to_vec();
+
+    let added = handoff_sinks_to_coalescers(7, &mut sinks, &mut coalescers, Instant::now());
+    assert_eq!(added, 1);
+    assert!(sinks[0].is_empty());
+
+    let batch = coalescers[TableId::Logs.index()]
+        .take_batch()
+        .expect("logs batch");
+    assert_eq!(batch.row_count, 1);
+    assert_eq!(
+        batch
+            .materialize_range_bytes(BisectionRange { start: 0, end: 1 })
+            .as_ref(),
+        expected.as_slice()
+    );
+}
+
+#[test]
+fn batch_summary_filters_out_poison_messages() {
+    let mut c = TableCoalescer::new(TableId::DeviceAvailabilityTransitions);
+    c.push(1, 1, Bytes::from_static(b"a"), Instant::now());
+    c.record_availability_uid(1, "sr:dev-ok".to_owned());
+    c.record_availability_uid(2, "sr:dev-poison".to_owned());
+    c.record_availability_uid(3, "sr:dev-ok".to_owned());
+    let mut healthy = HashSet::new();
+    healthy.insert(1);
+    healthy.insert(3);
+    let batch = c.take_batch().expect("availability batch");
+    let rendered = batch.summary.to_json(1, Some(&healthy));
+    assert_eq!(rendered, r#"{"device_uids":["sr:dev-ok"]}"#);
+
+    let mtr = BatchSummary::Mtr {
+        entries: vec![super::MtrSummaryEntry {
+            msg_idx: 9,
+            command_id: Some("cmd-1".to_owned()),
+            target: Some("192.0.2.10".to_owned()),
+            agent_id: Some("agent-01".to_owned()),
+        }],
+    };
+    let mut mtr_ok = HashSet::new();
+    mtr_ok.insert(9);
+    let rendered = mtr.to_json(1, Some(&mtr_ok));
+    assert!(rendered.contains("\"command_id\":\"cmd-1\""), "{rendered}");
+    assert!(rendered.contains("\"target\":\"192.0.2.10\""), "{rendered}");
+    assert!(rendered.contains("\"agent_id\":\"agent-01\""), "{rendered}");
 }
 
 #[test]

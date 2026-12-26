@@ -14,104 +14,106 @@
 
 //! Gate W5: Single-replica idle memory and CPU footprint check.
 //!
-//! Initializes a single-worker `telemetry-writer` state at default
-//! small-install settings (arenas, coalescers, sinks, ack tracker, bounded
-//! `SeenSet`, snapshot registry, rule index, and `WorkerPool`), faults buffer
-//! pages into resident memory, runs an actual `current_thread` Tokio runtime
-//! with `LocalSet` idling on the pool's shutdown signal, and asserts:
-//! - RSS growth stays strictly under 128 MiB.
-//! - Idle CPU usage over a 200 ms quiescent runtime loop stays < 20 ms.
+//! Launches a real idle `nats-server` with JetStream, creates an idle stream,
+//! durable pull consumer, and snapshot manifest KV bucket, runs a live
+//! single-worker `WorkerPool` / `CoreWorker` connected to that broker with
+//! pre-populated settings snapshots until it reports ready and holds an open
+//! long-poll pull (`num_waiting > 0`), lets it idle for at least 250 ms,
+//! measures RSS and CPU time deltas via `getrusage`, and gracefully shuts it
+//! down via `request_shutdown()`.
 
+use std::fs::{self, File};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use bytes::Bytes;
-use serviceradar_rule_index::{CompiledRuleIndex, RuleSetSnapshot};
-use serviceradar_telemetry_writer::arena::{ScratchArena, SinkFormat, TableRowSink};
-use serviceradar_telemetry_writer::coalescer::{
-    DEFAULT_SEEN_SET_CAPACITY, MessageBatchTracker, SeenSet, TableCoalescer,
-};
-use serviceradar_telemetry_writer::tables::TableId;
-use serviceradar_telemetry_writer::transforms::TransformOutputs;
+use async_nats::jetstream::consumer::{self, AckPolicy};
+use async_nats::jetstream::{kv, stream};
+use serviceradar_telemetry_writer::tables::DatasetId;
+use serviceradar_telemetry_writer::worker::routing::{DEFAULT_CONSUMER_BASE, durable_name};
 use serviceradar_telemetry_writer::worker::{WorkerPool, WriterConfig};
-use snapshot_client::SnapshotRegistry;
-use tokio::task::LocalSet;
+use snapshot_client::{
+    DEFAULT_MANIFEST_BUCKET, SnapshotManifest, SnapshotName, SnapshotRegistry, SnapshotStorage,
+    sha256_hex,
+};
 
 /// Small-install idle RSS growth ceiling (128 MiB).
 const MAX_IDLE_RSS_DELTA_BYTES: u64 = 128 * 1024 * 1024;
-/// Idle CPU ceiling over a 200 ms quiescent runtime window.
-const MAX_IDLE_CPU_TIME: Duration = Duration::from_millis(20);
+/// Idle measurement window (must be >= 250 ms).
+const IDLE_WINDOW: Duration = Duration::from_millis(300);
+/// Idle CPU ceiling over [`IDLE_WINDOW`] for a quiescent worker pool.
+const MAX_IDLE_CPU_TIME: Duration = Duration::from_millis(50);
 
-/// Reads current process resident set size (bytes) using OS-native interfaces.
-#[cfg(target_os = "linux")]
-fn current_rss_bytes() -> u64 {
-    let statm = std::fs::read_to_string("/proc/self/statm")
-        .expect("failed to read /proc/self/statm for RSS measurement");
-    let rss_pages = statm
-        .split_whitespace()
-        .nth(1)
-        .expect("missing RSS column in /proc/self/statm")
-        .parse::<u64>()
-        .expect("invalid RSS column in /proc/self/statm");
-    // SAFETY: sysconf with _SC_PAGESIZE is thread-safe and pure.
-    let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-    assert!(page_size > 0, "sysconf(_SC_PAGESIZE) failed: {page_size}");
-    rss_pages.saturating_mul(page_size as u64)
-}
+const IDLE_STREAM: &str = "k8s_inventory";
+const IDLE_SUBJECT: &str = "inventory.k8s.nodes";
+const IDLE_CONSUMER: &str = "K8S_NODES";
 
-#[cfg(target_os = "macos")]
-fn current_rss_bytes() -> u64 {
-    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
-    let rc = unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) };
-    assert_eq!(rc, 0, "getrusage(RUSAGE_SELF) failed with rc={rc}");
+struct Proc(Child);
 
-    #[repr(C)]
-    struct MachTaskBasicInfo {
-        virtual_size: u64,
-        resident_size: u64,
-        resident_size_max: u64,
-        user_time: libc::time_value_t,
-        system_time: libc::time_value_t,
-        policy: i32,
-        suspend_count: i32,
-    }
-    const MACH_TASK_BASIC_INFO: i32 = 20;
-    unsafe extern "C" {
-        fn mach_task_self() -> u32;
-        fn task_info(
-            target_task: u32,
-            flavor: i32,
-            task_info_out: *mut MachTaskBasicInfo,
-            task_info_out_cnt: *mut u32,
-        ) -> i32;
-    }
-    let mut info: MachTaskBasicInfo = unsafe { std::mem::zeroed() };
-    let mut count = (std::mem::size_of::<MachTaskBasicInfo>() / std::mem::size_of::<u32>()) as u32;
-    let kr = unsafe {
-        task_info(
-            mach_task_self(),
-            MACH_TASK_BASIC_INFO,
-            &mut info,
-            &mut count,
-        )
-    };
-    if kr == 0 && info.resident_size > 0 {
-        info.resident_size
-    } else {
-        assert!(
-            usage.ru_maxrss > 0,
-            "both task_info (kr={kr}) and ru_maxrss failed"
-        );
-        usage.ru_maxrss as u64
+impl Drop for Proc {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn current_rss_bytes() -> u64 {
-    panic!("unsupported OS for RSS footprint measurement");
+struct ProbeServer {
+    addr: std::net::SocketAddr,
+    stop: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
 }
 
-/// Returns total process CPU time (user + system).
-fn current_cpu_time() -> Duration {
+impl ProbeServer {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake store probe listener");
+        listener
+            .set_nonblocking(true)
+            .expect("set probe listener nonblocking");
+        let addr = listener.local_addr().expect("probe listener local_addr");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_flag = Arc::clone(&stop);
+        let handle = std::thread::Builder::new()
+            .name("tw-footprint-probe".to_owned())
+            .spawn(move || {
+                while !stop_flag.load(Ordering::Relaxed) {
+                    match listener.accept() {
+                        Ok((stream, _)) => drop(stream),
+                        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(20));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            })
+            .expect("spawn probe listener thread");
+        Self {
+            addr,
+            stop,
+            handle: Some(handle),
+        }
+    }
+}
+
+impl Drop for ProbeServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+struct UsageSample {
+    cpu_time: Duration,
+    max_rss_bytes: u64,
+}
+
+/// Samples CPU time and peak RSS via `getrusage`, failing loudly on error.
+fn sample_rusage() -> UsageSample {
+    // SAFETY: `rusage` is plain data and initialized before passing to `getrusage`.
     let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
     let rc = unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) };
     assert_eq!(rc, 0, "getrusage(RUSAGE_SELF) failed with rc={rc}");
@@ -123,123 +125,226 @@ fn current_cpu_time() -> Duration {
         usage.ru_stime.tv_sec.max(0) as u64,
         usage.ru_stime.tv_usec.max(0) as u32 * 1000,
     );
-    user + sys
+    assert!(
+        usage.ru_maxrss > 0,
+        "getrusage(RUSAGE_SELF) returned non-positive ru_maxrss={}",
+        usage.ru_maxrss
+    );
+    #[cfg(target_os = "linux")]
+    let max_rss_bytes = (usage.ru_maxrss as u64).saturating_mul(1024);
+    #[cfg(not(target_os = "linux"))]
+    let max_rss_bytes = usage.ru_maxrss as u64;
+    UsageSample {
+        cpu_time: user + sys,
+        max_rss_bytes,
+    }
+}
+
+fn nats_server_bin() -> PathBuf {
+    let raw = std::env::var("NATS_SERVER_BIN")
+        .expect("footprint_test requires NATS_SERVER_BIN to be set");
+    let direct = Path::new(&raw);
+    if direct.exists() {
+        return direct.to_path_buf();
+    }
+    let rf = runfiles::Runfiles::create()
+        .expect("failed to initialize Bazel runfiles while resolving NATS_SERVER_BIN");
+    rf.rlocation_from(&raw, "")
+        .unwrap_or_else(|| panic!("failed to resolve NATS_SERVER_BIN='{raw}' via runfiles"))
+}
+
+fn read_client_port(ports_dir: &Path, deadline: Instant) -> u16 {
+    loop {
+        if let Ok(entries) = fs::read_dir(ports_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|s| s.to_str()) != Some("ports") {
+                    continue;
+                }
+                if let Ok(raw) = fs::read_to_string(&path)
+                    && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
+                    && let Some(url) = val
+                        .get("nats")
+                        .and_then(|v| v.as_array())
+                        .and_then(|a| a.first())
+                        .and_then(|v| v.as_str())
+                    && let Some((_, port_str)) = url.rsplit_once(':')
+                    && let Ok(port) = port_str.parse::<u16>()
+                {
+                    return port;
+                }
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "nats-server never wrote ports file in {}",
+            ports_dir.display()
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn spawn_nats(root: &Path) -> (Proc, String) {
+    let ports_dir = root.join("ports");
+    fs::create_dir_all(&ports_dir).expect("create ports dir");
+    let proc = Proc(
+        Command::new(nats_server_bin())
+            .args(["-a", "127.0.0.1", "-p", "-1", "--ports_file_dir"])
+            .arg(&ports_dir)
+            .args(["-js", "-sd"])
+            .arg(root.join("js"))
+            .stdout(File::create(root.join("nats.out")).expect("create nats.out"))
+            .stderr(File::create(root.join("nats.err")).expect("create nats.err"))
+            .spawn()
+            .expect("spawn nats-server"),
+    );
+    let port = read_client_port(&ports_dir, Instant::now() + Duration::from_secs(15));
+    (proc, format!("nats://127.0.0.1:{port}"))
+}
+
+fn prepopulate_settings(registry: &SnapshotRegistry) {
+    let payload = b"{}";
+    let manifest = SnapshotManifest {
+        name: SnapshotName::Settings.as_str().to_owned(),
+        version: 1,
+        sha256: sha256_hex(payload),
+        published_at_ns: 1_768_478_400_000_000_000,
+        storage: SnapshotStorage::Kv {
+            bucket: DEFAULT_MANIFEST_BUCKET.to_owned(),
+            key: SnapshotName::Settings.manifest_key().to_owned(),
+        },
+    };
+    registry
+        .apply_snapshot_bytes(&manifest, payload)
+        .expect("prepopulate settings snapshot");
 }
 
 #[test]
 fn single_replica_idle_rss_and_cpu_within_small_install_budget() {
-    let rss_before = current_rss_bytes();
-    assert!(rss_before > 0, "failed to sample baseline RSS");
+    let dir = tempfile::tempdir().expect("create tempdir");
+    let (_nats_proc, nats_url) = spawn_nats(dir.path());
+    let probe = ProbeServer::start();
+    let durable = durable_name(DEFAULT_CONSUMER_BASE, IDLE_CONSUMER);
 
-    // Construct a full single-worker replica state at default small-install settings.
-    let mut cfg = WriterConfig::default_with_nats("nats://127.0.0.1:1");
-    cfg.worker_count = 1;
-    cfg.pin_cores = false;
-    cfg.require_cutover_marker = false;
-
-    let pool = WorkerPool::new(cfg);
-    let snapshots = SnapshotRegistry::new();
-    let rule_index =
-        CompiledRuleIndex::compile(RuleSetSnapshot::default()).expect("empty rule index compiles");
-    let mut arena = ScratchArena::with_defaults();
-    let mut coalescers: Vec<TableCoalescer> = TableId::ALL
-        .iter()
-        .map(|&t| TableCoalescer::new(t))
-        .collect();
-    let mut sinks: Vec<TableRowSink> = TableId::ALL
-        .iter()
-        .map(|&t| TableRowSink::new(t, SinkFormat::StarRocksCsv, 64 * 1024, 1024))
-        .collect();
-    let tracker = MessageBatchTracker::new();
-    let mut seen_set = SeenSet::new(DEFAULT_SEEN_SET_CAPACITY);
-    let outputs = TransformOutputs::with_capacity(256);
-
-    // Fault buffer pages into resident memory by exercising write/clear paths.
-    arena.scratch_bytes.resize(4096, 0x5a);
-    arena.scratch_bytes.clear();
-    arena.scratch_str.reserve(4096);
-    arena.scratch_str.push_str("warmup");
-    arena.reset_scratch();
-
-    let now = Instant::now();
-    for (sink, coalescer) in sinks.iter_mut().zip(coalescers.iter_mut()) {
-        sink.begin_row(1);
-        sink.push_str("warmup");
-        let _ = sink.end_row();
-        sink.clear_reuse();
-        coalescer.push(1, 1, Bytes::from_static(b"warmup"), now);
-        let _ = coalescer.take_batch();
-    }
-    assert!(seen_set.insert_if_new(b"warmup-key"));
-    seen_set.clear();
-
-    assert_eq!(sinks.len(), TableId::COUNT);
-    assert_eq!(coalescers.len(), TableId::COUNT);
-    assert_eq!(tracker.pending_count(), 0);
-    assert_eq!(seen_set.capacity(), DEFAULT_SEEN_SET_CAPACITY);
-    assert!(outputs.is_empty());
-    assert!(snapshots.health_report().iter().all(|h| !h.ready));
-    assert_eq!(pool.health_state().workers.len(), 1);
-    assert!(arena.max_decompressed_bytes > 0);
-    let _ = &rule_index;
-
-    // Build and drive a real single-threaded Tokio runtime + LocalSet idling
-    // on the pool's shutdown watch channel for a 200 ms quiescent window.
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .expect("build current_thread runtime");
-    let local = LocalSet::new();
-    let mut shutdown_rx = pool.shutdown_signal();
+        .expect("build setup runtime");
 
-    let rss_after = current_rss_bytes();
-    let rss_delta = rss_after.saturating_sub(rss_before);
+    let (_client, idle_stream) = rt.block_on(async {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let client = loop {
+            if let Ok(c) = async_nats::connect(&nats_url).await {
+                break c;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "nats-server at {nats_url} never accepted connections"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        let js = async_nats::jetstream::new(client.clone());
+        js.create_key_value(kv::Config {
+            bucket: DEFAULT_MANIFEST_BUCKET.to_owned(),
+            ..Default::default()
+        })
+        .await
+        .expect("create snapshot manifest KV bucket");
+        let stream = js
+            .create_stream(stream::Config {
+                name: IDLE_STREAM.to_owned(),
+                subjects: vec![IDLE_SUBJECT.to_owned()],
+                ..Default::default()
+            })
+            .await
+            .expect("create idle stream");
+        stream
+            .create_consumer(consumer::pull::Config {
+                durable_name: Some(durable.clone()),
+                ack_policy: AckPolicy::Explicit,
+                ack_wait: Duration::from_secs(30),
+                max_deliver: -1,
+                ..Default::default()
+            })
+            .await
+            .expect("create idle durable");
+        (client, stream)
+    });
+
+    let mut cfg = WriterConfig::default_with_nats(&nats_url);
+    cfg.worker_count = 1;
+    cfg.pin_cores = false;
+    cfg.require_cutover_marker = false;
+    cfg.starrocks_fe_url = Some(format!("http://{}", probe.addr));
+    cfg.enabled_datasets = vec![DatasetId::K8sNodes];
+    cfg.health_publish_interval = Duration::from_secs(60);
+
+    let usage_before = sample_rusage();
+    let pool = Arc::new(WorkerPool::new(cfg));
+    prepopulate_settings(&pool.snapshots());
+    assert!(pool.snapshots().is_snapshot_ready(SnapshotName::Settings));
+
+    let pool_run = Arc::clone(&pool);
+    let pool_thread = std::thread::Builder::new()
+        .name("tw-footprint-pool".to_owned())
+        .spawn(move || pool_run.run())
+        .expect("spawn WorkerPool thread");
+
+    let bound_and_ready = rt.block_on(async {
+        let mut consumer = idle_stream
+            .get_consumer::<consumer::pull::Config>(&durable)
+            .await
+            .expect("lookup idle durable");
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let ready = pool.health_state().is_ready();
+            let waiting = consumer.info().await.expect("consumer info").num_waiting;
+            if ready && waiting > 0 {
+                break waiting;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "live idle worker never became ready and bound durable '{durable}': ready={ready}, num_waiting={waiting}"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    });
+    assert!(
+        bound_and_ready > 0,
+        "expected an open pull request on idle durable '{durable}'"
+    );
+
+    let idle_cpu_before = sample_rusage().cpu_time;
+    let wall_start = Instant::now();
+    std::thread::sleep(IDLE_WINDOW);
+    let wall_elapsed = wall_start.elapsed();
+    let usage_after = sample_rusage();
+
+    pool.request_shutdown();
+    pool_thread
+        .join()
+        .expect("WorkerPool thread panicked")
+        .expect("WorkerPool exited with error");
+
+    let rss_delta = usage_after
+        .max_rss_bytes
+        .saturating_sub(usage_before.max_rss_bytes);
+    let cpu_delta = usage_after.cpu_time.saturating_sub(idle_cpu_before);
     eprintln!(
-        "footprint: rss_before={} B, rss_after={} B, rss_delta={} B ({:.2} MiB)",
-        rss_before,
-        rss_after,
+        "footprint: max_rss_before={} B, max_rss_after={} B, max_rss_delta={} B ({:.2} MiB), idle_cpu_delta={cpu_delta:?} over wall={wall_elapsed:?}",
+        usage_before.max_rss_bytes,
+        usage_after.max_rss_bytes,
         rss_delta,
         rss_delta as f64 / (1024.0 * 1024.0)
     );
     assert!(
         rss_delta < MAX_IDLE_RSS_DELTA_BYTES,
-        "single-worker idle RSS delta {} bytes exceeded {} byte small-install budget",
+        "live idle WorkerPool RSS delta {} bytes exceeded {} byte small-install budget",
         rss_delta,
         MAX_IDLE_RSS_DELTA_BYTES
     );
-
-    let cpu_before = current_cpu_time();
-    let wall_start = Instant::now();
-    let ticks = local.block_on(&rt, async {
-        let mut tick = tokio::time::interval(Duration::from_millis(50));
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let deadline = tokio::time::Instant::now() + Duration::from_millis(200);
-        let mut count = 0u32;
-        loop {
-            tokio::select! {
-                _ = tick.tick() => {
-                    count += 1;
-                    if tokio::time::Instant::now() >= deadline {
-                        break;
-                    }
-                }
-                _ = shutdown_rx.changed() => break,
-            }
-        }
-        count
-    });
-    let wall_elapsed = wall_start.elapsed();
-    let cpu_delta = current_cpu_time().saturating_sub(cpu_before);
-    pool.request_shutdown();
-    eprintln!("footprint: idle cpu_delta={cpu_delta:?} over wall={wall_elapsed:?} (ticks={ticks})");
-    assert!(ticks >= 3, "idle worker loop did not advance ticks");
     assert!(
         cpu_delta < MAX_IDLE_CPU_TIME,
-        "idle CPU time {cpu_delta:?} over {wall_elapsed:?} exceeded {MAX_IDLE_CPU_TIME:?}"
+        "live idle WorkerPool CPU time {cpu_delta:?} over {wall_elapsed:?} exceeded {MAX_IDLE_CPU_TIME:?}"
     );
-
-    drop((
-        local, rt, pool, snapshots, rule_index, arena, coalescers, sinks, tracker, seen_set,
-        outputs,
-    ));
 }

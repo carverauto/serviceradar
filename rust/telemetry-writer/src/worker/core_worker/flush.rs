@@ -12,30 +12,32 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Flushing coalesced batches to the store.
+//! Bounded concurrent flushing of coalesced batches to the store.
 //!
-//! A batch is acknowledged only after it is stored. Overload and transient
-//! failures keep the batch and retry it with a growing pause, without limit;
-//! overload also halves the table's load concurrency, and the pause grows by
-//! the same factor. A data rejection splits the batch by source message
-//! until the failing messages are isolated; those are dead-lettered and the
-//! rest is stored.
+//! A batch is acknowledged only after it is stored. Loads run concurrently on
+//! the worker's `LocalSet` gated by `AdaptiveAdmission::try_acquire()` so a
+//! slow load on one table never blocks other tables or `+WPI` progress
+//! heartbeats. Overload and transient failures keep the batch and retry with
+//! a growing pause; a data rejection splits the batch by source message until
+//! the failing messages are isolated and dead-lettered.
 
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use bytes::Bytes;
 use serviceradar_starrocks_load::{AdaptiveAdmission, LoadErrorClass};
 use serviceradar_telemetry_proto::FlushNotification;
+use tokio::task::JoinHandle;
 use tracing::warn;
 
 use super::dlq::DlqTarget;
 use super::{CoreWorker, Io};
-use crate::coalescer::{BisectionPlan, MessageBatchTracker, TableBuffer};
+use crate::coalescer::{BisectionPlan, BisectionRange, MessageBatchTracker, TableBuffer};
 use crate::worker::health::unix_now_ns;
 use crate::worker::nats::prost_encode_bytes;
-use crate::worker::store::{StoreFailure, TableStore};
+use crate::worker::store::StoreFailure;
+#[cfg(test)]
+use crate::worker::store::TableStore;
 
 /// Capped exponential pause between retries of the same body.
 #[derive(Debug, Clone, Copy)]
@@ -71,9 +73,9 @@ pub(super) struct BatchOutcome {
 /// A batch taken from its coalescer and not yet fully stored.
 pub(super) struct PendingLoad {
     pub(super) batch: TableBuffer,
-    plan: BisectionPlan,
-    outcome: BatchOutcome,
-    attempt: u32,
+    pub(super) plan: BisectionPlan,
+    pub(super) outcome: BatchOutcome,
+    pub(super) attempt: u32,
     pub(super) next_attempt_at: Instant,
 }
 
@@ -90,13 +92,23 @@ impl PendingLoad {
     }
 }
 
+/// One in-flight store load spawned onto the worker's `LocalSet`.
+pub(super) struct InFlightLoad {
+    pending: PendingLoad,
+    range: BisectionRange,
+    handle: JoinHandle<Result<u64, StoreFailure>>,
+}
+
+#[cfg(test)]
 pub(super) enum Step {
     Done(BatchOutcome),
+    #[allow(dead_code)]
     RetryAt(Instant),
 }
 
 /// Loads sub-ranges until the batch is classified or a retryable failure
 /// sets the next attempt time. Never acknowledges anything itself.
+#[cfg(test)]
 pub(super) async fn advance<S: TableStore>(
     store: &mut S,
     load: &mut PendingLoad,
@@ -104,53 +116,77 @@ pub(super) async fn advance<S: TableStore>(
     admission_max: usize,
     backoff: Backoff,
 ) -> Step {
-    while let Some(range) = load.plan.next_range() {
-        let batch = &load.batch;
-        let body = Bytes::from(batch.materialize_range(range));
-        let rows: usize = batch.contributions[range.start..range.end]
+    while !load.plan.is_complete() {
+        if !admission.try_acquire() {
+            load.next_attempt_at = Instant::now() + Duration::from_millis(5);
+            return Step::RetryAt(load.next_attempt_at);
+        }
+        let Some(range) = load.plan.next_range() else {
+            admission.release_success(false);
+            break;
+        };
+        let body = load.batch.materialize_range_bytes(range);
+        let rows: usize = load.batch.contributions[range.start..range.end]
             .iter()
             .map(|c| c.row_count)
             .sum();
-        admission.try_acquire();
-        match store.store(batch.table, body, rows).await {
-            Ok(written) => {
-                admission.release_success(true);
-                load.plan.record_ok(range);
-                load.outcome.stored_rows += written;
-                load.attempt = 0;
-            }
-            Err(StoreFailure::Data(reason)) => {
-                admission.release_error(LoadErrorClass::DataError);
-                if range.len() == 1 {
-                    load.outcome.poison.push((range.start, reason));
-                }
-                load.plan.record_data_rejected(range);
-            }
-            Err(failure) => {
-                admission.release_error(failure.class());
-                load.plan.record_retryable(range);
-                let mut delay = backoff.delay(load.attempt);
-                if failure.class() == LoadErrorClass::Overload {
-                    let shrink = (admission_max / admission.current_limit().max(1)).max(1);
-                    delay = delay.saturating_mul(shrink as u32).min(backoff.max * 4);
-                }
-                load.attempt = load.attempt.saturating_add(1);
-                if load.attempt.is_power_of_two() {
-                    warn!(
-                        table = batch.table.starrocks_table_name(),
-                        attempt = load.attempt,
-                        retry_in = ?delay,
-                        error = failure.message(),
-                        "store failed; keeping the batch and retrying"
-                    );
-                }
-                load.next_attempt_at = Instant::now() + delay;
-                return Step::RetryAt(load.next_attempt_at);
-            }
+        let res = store.store(load.batch.table, body, rows).await;
+        if let Some(retry_at) =
+            apply_attempt_result(load, range, res, admission, admission_max, backoff)
+        {
+            return Step::RetryAt(retry_at);
         }
     }
     load.outcome.healthy = std::mem::take(&mut load.plan.healthy_indices);
     Step::Done(std::mem::take(&mut load.outcome))
+}
+
+fn apply_attempt_result(
+    load: &mut PendingLoad,
+    range: BisectionRange,
+    result: Result<u64, StoreFailure>,
+    admission: &mut AdaptiveAdmission,
+    admission_max: usize,
+    backoff: Backoff,
+) -> Option<Instant> {
+    match result {
+        Ok(written) => {
+            admission.release_success(true);
+            load.plan.record_ok(range);
+            load.outcome.stored_rows += written;
+            load.attempt = 0;
+            None
+        }
+        Err(StoreFailure::Data(reason)) => {
+            admission.release_error(LoadErrorClass::DataError);
+            if range.len() == 1 {
+                load.outcome.poison.push((range.start, reason));
+            }
+            load.plan.record_data_rejected(range);
+            None
+        }
+        Err(failure) => {
+            admission.release_error(failure.class());
+            load.plan.record_retryable(range);
+            let mut delay = backoff.delay(load.attempt);
+            if failure.class() == LoadErrorClass::Overload {
+                let shrink = (admission_max / admission.current_limit().max(1)).max(1);
+                delay = delay.saturating_mul(shrink as u32).min(backoff.max * 4);
+            }
+            load.attempt = load.attempt.saturating_add(1);
+            if load.attempt.is_power_of_two() {
+                warn!(
+                    table = load.batch.table.starrocks_table_name(),
+                    attempt = load.attempt,
+                    retry_in = ?delay,
+                    error = failure.message(),
+                    "store failed; keeping the batch and retrying"
+                );
+            }
+            load.next_attempt_at = Instant::now() + delay;
+            Some(load.next_attempt_at)
+        }
+    }
 }
 
 /// Completes the table load of every stored contribution and returns the
@@ -173,9 +209,18 @@ pub(super) fn apply_outcome(
 }
 
 impl CoreWorker {
-    /// Takes every due batch (all non-empty ones when `force`), advances due
-    /// loads, and acknowledges what became ack-ready.
+    /// Takes every due batch (all non-empty ones when `force`), reaps finished
+    /// loads, spawns newly due loads up to `admission.try_acquire()`, and flushes acks.
     pub(super) async fn flush_due(&mut self, io: &mut Io, force: bool) {
+        self.flush_due_with_deadline(io, force, None).await;
+    }
+
+    pub(super) async fn flush_due_with_deadline(
+        &mut self,
+        io: &mut Io,
+        force: bool,
+        deadline: Option<Instant>,
+    ) {
         let now = Instant::now();
         for (idx, coalescer) in self.coalescers.iter_mut().enumerate() {
             if coalescer.is_empty() {
@@ -187,53 +232,151 @@ impl CoreWorker {
                 self.pending_loads.push_back(PendingLoad::new(batch, now));
             }
         }
-        self.advance_loads(io).await;
-        self.flush_acks(io).await;
+        self.advance_loads_with_deadline(io, deadline).await;
+        self.flush_acks_with_deadline(io, deadline).await;
     }
 
-    pub(super) async fn advance_loads(&mut self, io: &mut Io) {
+    /// Non-blocking load advancement: reaps completed spawned loads and starts
+    /// due pending loads without awaiting slow HTTP/DB calls on the worker loop.
+    pub(super) async fn advance_loads_with_deadline(
+        &mut self,
+        io: &mut Io,
+        deadline: Option<Instant>,
+    ) {
+        self.reap_finished_loads(io, deadline).await;
+
+        let now = Instant::now();
+        if deadline.is_some_and(|d| now >= d) {
+            return;
+        }
         let mut remaining = self.pending_loads.len();
         while remaining > 0 {
             remaining -= 1;
             let Some(mut load) = self.pending_loads.pop_front() else {
                 break;
             };
-            if load.next_attempt_at > Instant::now() {
+            if load.plan.is_complete() {
+                load.outcome.healthy = std::mem::take(&mut load.plan.healthy_indices);
+                let outcome = std::mem::take(&mut load.outcome);
+                self.finish_load(io, &load.batch, outcome, deadline).await;
+                continue;
+            }
+            if load.next_attempt_at > now {
                 self.pending_loads.push_back(load);
                 continue;
             }
             let t = load.batch.table.index();
-            let step = advance(
-                &mut io.store,
-                &mut load,
+            if !self.admission[t].try_acquire() {
+                self.pending_loads.push_back(load);
+                continue;
+            }
+            let Some(range) = load.plan.next_range() else {
+                self.admission[t].release_success(false);
+                load.outcome.healthy = std::mem::take(&mut load.plan.healthy_indices);
+                let outcome = std::mem::take(&mut load.outcome);
+                self.finish_load(io, &load.batch, outcome, deadline).await;
+                continue;
+            };
+            let table = load.batch.table;
+            let body = load.batch.materialize_range_bytes(range);
+            let rows: usize = load.batch.contributions[range.start..range.end]
+                .iter()
+                .map(|c| c.row_count)
+                .sum();
+            let store = io.store.clone();
+            let handle = tokio::task::spawn_local(async move {
+                let fut = store.store(table, body, rows);
+                match deadline {
+                    Some(d) => match tokio::time::timeout_at(d.into(), fut).await {
+                        Ok(res) => res,
+                        Err(_) => Err(StoreFailure::Transient(
+                            "store load timed out at shutdown deadline".to_owned(),
+                        )),
+                    },
+                    None => fut.await,
+                }
+            });
+            self.in_flight_loads.push(InFlightLoad {
+                pending: load,
+                range,
+                handle,
+            });
+        }
+    }
+
+    async fn reap_finished_loads(&mut self, io: &mut Io, deadline: Option<Instant>) {
+        let mut idx = 0;
+        while idx < self.in_flight_loads.len() {
+            if !self.in_flight_loads[idx].handle.is_finished() {
+                idx += 1;
+                continue;
+            }
+            let mut active = self.in_flight_loads.swap_remove(idx);
+            let res = match active.handle.await {
+                Ok(res) => res,
+                Err(err) => Err(StoreFailure::Transient(format!(
+                    "spawned store load failed: {err}"
+                ))),
+            };
+            let t = active.pending.batch.table.index();
+            let _ = apply_attempt_result(
+                &mut active.pending,
+                active.range,
+                res,
                 &mut self.admission[t],
                 self.admission_max[t],
                 self.backoff,
-            )
-            .await;
-            match step {
-                Step::RetryAt(at) => {
-                    load.next_attempt_at = at;
-                    self.pending_loads.push_back(load);
-                }
-                Step::Done(outcome) => self.finish_load(io, &load.batch, outcome).await,
+            );
+            if active.pending.plan.is_complete() {
+                active.pending.outcome.healthy =
+                    std::mem::take(&mut active.pending.plan.healthy_indices);
+                let outcome = std::mem::take(&mut active.pending.outcome);
+                self.finish_load(io, &active.pending.batch, outcome, deadline)
+                    .await;
+            } else {
+                self.pending_loads.push_back(active.pending);
             }
         }
     }
 
-    async fn finish_load(&mut self, io: &mut Io, batch: &TableBuffer, outcome: BatchOutcome) {
+    /// Cancels all still-running spawned loads once the shutdown store deadline expires.
+    pub(super) fn abort_in_flight_loads(&mut self) {
+        for active in self.in_flight_loads.drain(..) {
+            active.handle.abort();
+            let t = active.pending.batch.table.index();
+            self.admission[t].release_success(false);
+        }
+    }
+
+    async fn finish_load(
+        &mut self,
+        io: &mut Io,
+        batch: &TableBuffer,
+        outcome: BatchOutcome,
+        deadline: Option<Instant>,
+    ) {
         let poison = apply_outcome(&mut self.tracker, batch, &outcome);
         if outcome.stored_rows > 0 {
             self.metrics
                 .rows_stored
                 .fetch_add(outcome.stored_rows, Ordering::Relaxed);
+            let healthy_set = (!outcome.poison.is_empty()).then(|| {
+                outcome
+                    .healthy
+                    .iter()
+                    .map(|&i| batch.contributions[i].msg_idx)
+                    .collect::<HashSet<u32>>()
+            });
+            let summary_json = batch
+                .summary
+                .to_json(outcome.stored_rows, healthy_set.as_ref());
             let table = batch.table.starrocks_table_name();
             let notification = FlushNotification {
                 dataset: table.to_owned(),
                 row_count: outcome.stored_rows,
                 flushed_at_ns: unix_now_ns(),
                 replica_id: self.config.replica_id.clone(),
-                summary_json: String::new(),
+                summary_json,
             };
             let subject = serviceradar_telemetry_proto::notify_subject(table);
             let _ = io
@@ -243,6 +386,9 @@ impl CoreWorker {
         }
         self.metrics.batches_flushed.fetch_add(1, Ordering::Relaxed);
         for (msg_idx, reason) in poison {
+            if deadline.is_some_and(|d| Instant::now() >= d) {
+                return;
+            }
             self.dead_letter(io, msg_idx, DlqTarget::Telemetry, "store_rejected", &reason)
                 .await;
         }

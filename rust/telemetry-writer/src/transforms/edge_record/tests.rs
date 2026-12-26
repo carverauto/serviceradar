@@ -402,10 +402,10 @@ fn scheduled_mtr_trace_keeps_protocol_and_ip_version() {
         serde_json::from_slice(sink_for(&mut sinks, TableId::MtrTraces).unwrap().bytes()).unwrap();
     assert_eq!(row["protocol"], "tcp");
     assert_eq!(row["ip_version"], 6);
-    assert_eq!(row["id"], "0a0a0a0a-0a0a-0a0a-0a0a-0a0a0a0a0a0a");
+    assert_eq!(row["id"], "01977420-dc00-72cf-8d01-c7dfc860736f");
     let hop_row: Value =
         serde_json::from_slice(sink_for(&mut sinks, TableId::MtrHops).unwrap().bytes()).unwrap();
     assert_eq!(hop_row["addr"], "2001:db8::1");
     assert_eq!(hop_row["sent"], 3);
-    assert_eq!(hop_row["id"], "01977420-dc00-7b44-8bf0-9e9ed4415792");
+    assert_eq!(hop_row["id"], "01977420-dc00-742a-ad34-b796e94effc2");
 }

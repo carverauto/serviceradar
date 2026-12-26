@@ -1168,7 +1168,11 @@ services:
       - NATS_CA_FILE=/etc/serviceradar/certs/root.pem
       - NATS_CERT_FILE=/etc/serviceradar/certs/telemetry-writer.pem
       - NATS_KEY_FILE=/etc/serviceradar/certs/telemetry-writer-key.pem
-      - NATS_CREDS_FILE=/etc/serviceradar/creds/telemetry-writer.creds
+      # Compose NATS runs in operator/JWT mode and nats-bootstrap provisions
+      # platform.creds (not a standalone telemetry-writer.creds); match
+      # core-elx, web-ng, agent-gateway, datasvc, trapd, bmp-collector,
+      # flowgger and otel.
+      - NATS_CREDS_FILE=/etc/serviceradar/creds/platform.creds
       - CNPG_HOST=${CNPG_DOCKER_HOST:-cnpg}
       - CNPG_PORT=${CNPG_DOCKER_PORT:-5432}
       - CNPG_DATABASE=${CNPG_DATABASE:-serviceradar}

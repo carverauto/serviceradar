@@ -173,10 +173,20 @@ defmodule ServiceRadar.TelemetryWriter.Settings do
   @spec default_redaction_replacement() :: String.t()
   def default_redaction_replacement, do: @default_redaction_replacement
 
-  @doc "Reads the persisted singleton settings row from CNPG."
+  @doc """
+  Reads the persisted singleton settings row from CNPG.
+
+  Distinguishes a genuinely absent row (`{:ok, nil}`) from transient database
+  failures (`{:error, reason}`), including an unavailable Repo process, raised
+  errors, and pool exits.
+  """
   @spec get_settings() :: {:ok, %__MODULE__{} | nil} | {:error, term()}
   def get_settings do
-    {:ok, Repo.one(from(s in __MODULE__, where: s.singleton == true, limit: 1))}
+    if Process.whereis(Repo) do
+      {:ok, Repo.one(from(s in __MODULE__, where: s.singleton == true, limit: 1))}
+    else
+      {:error, :repo_unavailable}
+    end
   rescue
     error -> {:error, error}
   catch
@@ -254,10 +264,27 @@ defmodule ServiceRadar.TelemetryWriter.Settings do
   end
 
   @doc """
-  Returns the exact JSON-compatible map expected by `rust/srql/src/redaction.rs`.
+  Loads the redaction policy map expected by `rust/srql/src/redaction.rs`,
+  failing closed with `{:error, {:redaction_policy_unavailable, reason}}` on
+  transient CNPG read errors while treating a genuinely absent settings row as
+  the disabled default policy.
   """
-  @spec redaction_policy() :: map()
-  def redaction_policy, do: redaction_policy(effective_settings())
+  @spec fetch_redaction_policy((-> {:ok, %__MODULE__{} | nil | :not_found} | {:error, term()})) ::
+          {:ok, map()} | {:error, {:redaction_policy_unavailable, term()}}
+  def fetch_redaction_policy(loader \\ &get_settings/0) when is_function(loader, 0) do
+    case loader.() do
+      {:ok, %__MODULE__{} = settings} -> {:ok, redaction_policy(settings)}
+      {:ok, absent} when absent in [nil, :not_found] -> {:ok, redaction_policy(defaults())}
+      {:error, reason} -> {:error, {:redaction_policy_unavailable, reason}}
+    end
+  end
+
+  @doc """
+  Returns `{:ok, policy_map}` for the stored redaction policy, or
+  `{:error, {:redaction_policy_unavailable, reason}}` when CNPG cannot be read.
+  """
+  @spec redaction_policy() :: {:ok, map()} | {:error, {:redaction_policy_unavailable, term()}}
+  def redaction_policy, do: fetch_redaction_policy()
 
   @spec redaction_policy(%__MODULE__{} | map()) :: map()
   def redaction_policy(%{} = settings) do

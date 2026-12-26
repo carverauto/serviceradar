@@ -262,3 +262,113 @@ fn bmp_negative_or_oversized_asn_is_stored_as_null() {
         other => panic!("unexpected state input: {other:?}"),
     }
 }
+
+fn assert_is_uuid_v7_with_ts(id: &str, expected_ts_ms: u64) {
+    assert_eq!(id.len(), 36, "expected canonical UUID length: {id}");
+    assert_eq!(&id[14..15], "7", "expected UUIDv7 version nibble: {id}");
+    assert!(
+        matches!(id.as_bytes()[19], b'8' | b'9' | b'a' | b'b'),
+        "expected RFC 9562 variant nibble: {id}"
+    );
+    let ts_prefix = format!("{expected_ts_ms:012x}");
+    let actual_ts = format!("{}{}", &id[0..8], &id[9..13]);
+    assert_eq!(actual_ts, ts_prefix, "UUIDv7 timestamp mismatch: {id}");
+}
+
+#[test]
+fn trivy_preserves_uuid_v7_converts_v4_and_uses_received_at_fallback() {
+    let v7 = "019b1000-177b-7e95-84aa-aea84f94fc1f";
+    let v7_payload =
+        format!(r#"{{"event_id":"{v7}","report_kind":"VulnerabilityReport","summary":{{}}}}"#);
+    let (res, out) = run_trivy(v7_payload.as_bytes());
+    assert_eq!(res, TransformOutcome::Stored);
+    let t = trivy_report_input(&out);
+    assert_eq!(t.report_key, v7);
+    assert_eq!(t.observed_at_ns, 1_750_000_000_000_000_000);
+
+    let legacy_a = "00000000-0000-4000-8000-000000000123";
+    let legacy_b = "00000000-0000-4000-8000-000000000124";
+    let payload_a = format!(
+        r#"{{"event_id":"{legacy_a}","report_kind":"VulnerabilityReport","summary":{{}}}}"#
+    );
+    let payload_b = format!(
+        r#"{{"event_id":"{legacy_b}","report_kind":"VulnerabilityReport","summary":{{}}}}"#
+    );
+    let (_, out_a1) = run_trivy(payload_a.as_bytes());
+    let (_, out_a2) = run_trivy(payload_a.as_bytes());
+    let (_, out_b) = run_trivy(payload_b.as_bytes());
+    let key_a1 = trivy_report_input(&out_a1).report_key.clone();
+    let key_a2 = trivy_report_input(&out_a2).report_key.clone();
+    let key_b = trivy_report_input(&out_b).report_key.clone();
+    assert_ne!(key_a1, legacy_a);
+    assert_eq!(key_a1, key_a2);
+    assert_ne!(key_a1, key_b);
+    assert_is_uuid_v7_with_ts(&key_a1, 1_750_000_000_000);
+    assert_is_uuid_v7_with_ts(&key_b, 1_750_000_000_000);
+}
+
+#[test]
+fn bmp_analytics_preserves_uuid_v7_and_converts_legacy_uuid_v4() {
+    let reg = SnapshotRegistry::new();
+    let ctx = TransformContext {
+        snapshots: &reg,
+        starrocks_enabled: true,
+        msg_idx: 0,
+    };
+    let mut arena = ScratchArena::with_defaults();
+    let mut out = TransformOutputs::default();
+    let v7 = "019b1000-177b-7e95-84aa-aea84f94fc1f";
+    let p_v7 = format!(
+        r#"{{"id":"{v7}","router_ip":"192.0.2.10","peer_ip":"198.51.100.20","state":"up"}}"#
+    );
+    let mut sinks = make_sinks();
+    transform_analytics_signals(
+        &base_msg("arancini.peers.up", p_v7.as_bytes()),
+        &ctx,
+        &mut arena,
+        &mut sinks,
+        &mut out,
+    )
+    .unwrap();
+    let row: Value =
+        serde_json::from_slice(sink_for(&mut sinks, TableId::Events).unwrap().bytes()).unwrap();
+    assert_eq!(row["id"].as_str().unwrap(), v7);
+
+    let legacy = "00000000-0000-4000-8000-000000000123";
+    let p_v4 = format!(
+        r#"{{"id":"{legacy}","router_ip":"192.0.2.10","peer_ip":"198.51.100.20","state":"up"}}"#
+    );
+    let mut sinks1 = make_sinks();
+    let mut sinks2 = make_sinks();
+    transform_analytics_signals(
+        &base_msg("arancini.peers.up", p_v4.as_bytes()),
+        &ctx,
+        &mut arena,
+        &mut sinks1,
+        &mut out,
+    )
+    .unwrap();
+    transform_analytics_signals(
+        &base_msg("arancini.peers.up", p_v4.as_bytes()),
+        &ctx,
+        &mut arena,
+        &mut sinks2,
+        &mut out,
+    )
+    .unwrap();
+    let id1 =
+        serde_json::from_slice::<Value>(sink_for(&mut sinks1, TableId::Events).unwrap().bytes())
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+    let id2 =
+        serde_json::from_slice::<Value>(sink_for(&mut sinks2, TableId::Events).unwrap().bytes())
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+    assert_ne!(id1, legacy);
+    assert_eq!(id1, id2);
+    assert_is_uuid_v7_with_ts(&id1, 1_750_000_000_000);
+}

@@ -246,6 +246,45 @@ defmodule ServiceRadar.EventWriter.LeafSourcesTest do
              StreamHealth.leaf_entity("events", domain_b, "events")
   end
 
+  test "disconnected enrolled leaves stay in desired sources and retain lag state",
+       %{config: config} do
+    assert :disconnected in LeafSources.enrolled_statuses()
+    assert :provisioned in LeafSources.enrolled_statuses()
+    assert :connected in LeafSources.enrolled_statuses()
+    refute :pending in LeafSources.enrolled_statuses()
+
+    leaf_a = %{"name" => "events", "external" => %{"api" => @api_a}}
+
+    streams = %{
+      "events" => %{
+        config: %{"name" => "events", "sources" => [leaf_a, @mirror]},
+        bytes: 0,
+        source_statuses: [Map.put(leaf_a, "lag", 15)]
+      }
+    }
+
+    conn = start_supervised!({LeafSourceServer, {self(), streams}})
+
+    sites = fn ->
+      {:ok, [%{edge_site_id: @site_a, status: :disconnected}]}
+    end
+
+    initial_lag = %{{"events", "events", @api_a} => %{lag: 10, status: :lagging}}
+
+    state = %{
+      connected(conn, config)
+      | leaf_site_loader: sites,
+        leaf_source_lag_state: initial_lag
+    }
+
+    after_state = ConsumerReconciler.reconcile_leaf_sources(state)
+
+    assert LeafSourceServer.streams(conn)["events"].config["sources"] == [leaf_a, @mirror]
+    assert updated_streams() == []
+    assert Map.has_key?(after_state.leaf_source_lag_state, {"events", "events", @api_a})
+    assert after_state.leaf_source_lag_state[{"events", "events", @api_a}].lag == 15
+  end
+
   test "leaf_managed? recognises only edge JetStream domains" do
     assert LeafSources.leaf_managed?(%{"external" => %{"api" => @api_a}})
     assert LeafSources.leaf_managed?(%{external: %{"api" => @api_b}})

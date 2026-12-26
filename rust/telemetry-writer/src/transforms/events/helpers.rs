@@ -49,10 +49,11 @@ pub(crate) fn sink_for(sinks: &mut [TableRowSink], table: TableId) -> Option<&mu
     sinks.iter_mut().find(|s| s.table() == table)
 }
 
-/// Parses a JSON UUID string into 16 raw bytes.
+/// Parses a UUID string as raw bytes only if it is an RFC 9562 UUIDv7.
 #[inline]
-pub(crate) fn parse_uuid_bytes(raw: &str) -> Option<[u8; 16]> {
-    Uuid::parse_str(raw.trim()).ok().map(|u| *u.as_bytes())
+pub(crate) fn parse_uuid_v7_bytes(raw: &str) -> Option<[u8; 16]> {
+    let bytes = *Uuid::parse_str(raw.trim()).ok()?.as_bytes();
+    ((bytes[6] & 0xf0) == 0x70 && (bytes[8] & 0xc0) == 0x80).then_some(bytes)
 }
 
 /// Parses an RFC 3339 timestamp or Unix epoch (s/ms/us/ns) into Unix microseconds.

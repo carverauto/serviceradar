@@ -25,6 +25,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner do
       retained rather than dead-lettered.
   """
 
+  alias ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner.DefaultAdapters
   alias ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner.SlotLedger
 
   @bulk_only_contracts MapSet.new([
@@ -127,11 +128,11 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner do
       (default `EdgeLedgerOwner.SlotLedger.claim/2`).
     * `:project_fn` - `fn entry, ledger_outcome -> :ok | {:settled, term()} | {:refused, term()} | {:error, term()} end`
       invoked inside the transaction for `:state_bearing` contracts when
-      `ledger_outcome == :inserted`. **Required** for state-bearing records:
-      without it the batch fails closed with `:edge_projector_not_configured`.
+      `ledger_outcome == :inserted` (defaults to `DefaultAdapters.project/3`,
+      dispatching via `ServiceRadar.Edge.ContractCatalog`).
     * `:dlq_fn` - `fn dlq_envelope -> :ok | {:error, term()} end` invoked for
-      refused DLQ-eligible records. Without it refusals are retained
-      (`:dlq_not_configured`), never dropped.
+      refused DLQ-eligible records (defaults to `DefaultAdapters.publish_dlq/1`,
+      publishing to `telemetry.edge-record-dlq.v1.*`).
   """
   @spec apply_batch([map()], keyword()) :: {:ok, map()} | {:error, term()}
   def apply_batch(inputs, opts \\ [])
@@ -142,8 +143,12 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner do
     slot_ledger_batch_fn =
       Keyword.get(opts, :slot_ledger_batch_fn, fn entries -> SlotLedger.claim(repo, entries) end)
 
-    project_fn = Keyword.get(opts, :project_fn, &default_project/2)
-    dlq_fn = Keyword.get(opts, :dlq_fn)
+    project_fn =
+      Keyword.get(opts, :project_fn, fn entry, outcome ->
+        DefaultAdapters.project(entry, outcome, repo)
+      end)
+
+    dlq_fn = Keyword.get(opts, :dlq_fn, &DefaultAdapters.publish_dlq/1)
 
     {accepted, rejected} = partition_inputs(inputs)
 
@@ -347,8 +352,6 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner do
 
   defp deliver_dlq(dlq_fn, envelope) when is_function(dlq_fn, 1), do: dlq_fn.(envelope)
   defp deliver_dlq(_dlq_fn, _envelope), do: {:error, :dlq_not_configured}
-
-  defp default_project(_entry, _ledger_outcome), do: {:error, :edge_projector_not_configured}
 
   defp normalize_contract({id, _version}) when is_binary(id), do: normalize_contract(id)
 

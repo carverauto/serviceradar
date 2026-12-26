@@ -83,16 +83,28 @@ impl CoreWorker {
             build_dead_letter(source, target, &stream, stream_seq, reason, detail);
         let max = std::time::Duration::from_secs(5);
         let proof = loop {
-            match publish_until_acked(
+            if self
+                .drain_deadline
+                .is_some_and(|d| std::time::Instant::now() >= d)
+            {
+                return;
+            }
+            let publish_fut = publish_until_acked(
                 &io.js,
                 &self.shutdown_rx,
                 subject.clone(),
                 headers.clone(),
                 payload.clone(),
                 max,
-            )
-            .await
-            {
+            );
+            let outcome = match self.drain_deadline {
+                Some(d) => match tokio::time::timeout_at(d.into(), publish_fut).await {
+                    Ok(res) => res,
+                    Err(_) => return,
+                },
+                None => publish_fut.await,
+            };
+            match outcome {
                 None => return,
                 Some(Published::Acked(ack)) => match DlqPubAckProof::from_jetstream_ack(&ack) {
                     Ok(proof) => break proof,

@@ -480,11 +480,13 @@ _INBOX.media-worker
     allow: ["$JS.API.>", "_INBOX.>"]
 {{- /* Standalone Rust telemetry writer (openspec add-rust-telemetry-writer):
      bind-only consumption of reconciled durables, acknowledgements, candidates,
-     state inputs, dead letters, flush notifications, and writer health/metrics.
-     No stream management and no durable consumer management. The only writes
-     to KV are block leases in telemetry_block_leases; the only consumers it may
-     create are the ephemeral ordered consumers that watch the snapshot manifest
-     bucket and read snapshot payload objects. */}}
+     state inputs, dead letters (including edge-record DLQ), add-on records,
+     relayed OTLP chunks, Horizon status updates, flush notifications, and
+     writer health/metrics. No stream management and no durable consumer
+     management. The only writes to KV are block leases in
+     telemetry_block_leases; the only consumers it may create are the ephemeral
+     ordered consumers that watch the snapshot manifest bucket and read snapshot
+     payload objects. */}}
 - user: "CN=serviceradar-telemetry-writer,OU=Kubernetes,O=ServiceRadar,L=San Francisco,ST=CA,C=US"
   publish:
     {{- if $telemetryWriterEnabled }}
@@ -493,6 +495,14 @@ _INBOX.media-worker
       - "state.v1.>"
       - "notify.v1.>"
       - "telemetry.dlq.v1.>"
+      - "telemetry.edge-record-dlq.v1.>"
+      - "addons.records.*.v1"
+      - "otel.traces.raw"
+      - "logs.otel"
+      - "otel.metrics.raw"
+      - "otel.metrics.derived"
+      - "serviceradar.horizon.outages.*"
+      - "serviceradar.horizon.bgp.*"
       - "metrics.event_writer.>"
       - "metrics.ingestion_lanes"
       - "telemetry.writer.health.>"

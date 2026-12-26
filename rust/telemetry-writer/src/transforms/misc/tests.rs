@@ -308,3 +308,37 @@ fn adhoc_scan_with_overflowing_timestamp_is_dead_lettered() {
         matches!(res, TransformOutcome::DeadLetter { ref reason, .. } if reason == "invalid_timestamp")
     );
 }
+
+#[test]
+fn mtr_preserves_uuid_v7_and_converts_legacy_trace_uuid_v4() {
+    let v7 = "019b1000-177b-7e95-84aa-aea84f94fc1f";
+    let p_v7 = format!(
+        r#"{{"payload":{{"trace_uuid":"{v7}","target":"198.51.100.1","trace":{{"timestamp":1750000000000000000,"hops":[]}}}},"status":{{"agent_id":"ag-1"}}}}"#
+    );
+    let (_, _, mut sinks_v7) = run_misc(transform_mtr, "mtr.results.icmp", p_v7.as_bytes());
+    let traces_v7 = ndjson_rows(sink_for(&mut sinks_v7, TableId::MtrTraces).unwrap());
+    assert_eq!(traces_v7[0]["id"].as_str().unwrap(), v7);
+
+    let legacy = "00000000-0000-4000-8000-000000000123";
+    let p_v4 = format!(
+        r#"{{"payload":{{"trace_uuid":"{legacy}","target":"198.51.100.1","trace":{{"timestamp":1750000000000000000,"hops":[]}}}},"status":{{"agent_id":"ag-1"}}}}"#
+    );
+    let (_, _, mut sinks_a) = run_misc(transform_mtr, "mtr.results.icmp", p_v4.as_bytes());
+    let (_, _, mut sinks_b) = run_misc(transform_mtr, "mtr.results.icmp", p_v4.as_bytes());
+    let id_a = ndjson_rows(sink_for(&mut sinks_a, TableId::MtrTraces).unwrap())[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let id_b = ndjson_rows(sink_for(&mut sinks_b, TableId::MtrTraces).unwrap())[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(id_a, legacy);
+    assert_eq!(id_a, id_b);
+    assert_eq!(&id_a[14..15], "7");
+    assert!(matches!(id_a.as_bytes()[19], b'8' | b'9' | b'a' | b'b'));
+    assert_eq!(
+        format!("{}{}", &id_a[0..8], &id_a[9..13]),
+        format!("{:012x}", 1_750_000_000_000u64)
+    );
+}

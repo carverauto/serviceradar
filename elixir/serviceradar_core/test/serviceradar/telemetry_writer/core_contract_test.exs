@@ -5,7 +5,12 @@ defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
   alias ServiceRadar.TelemetryWriter.NotifyRelay
   alias ServiceRadar.TelemetryWriter.Settings
   alias ServiceRadar.TelemetryWriter.SnapshotPublisher
+  alias ServiceRadar.TelemetryWriter.SnapshotSyncWorker
   alias ServiceRadar.TelemetryWriter.StarRocksTuning
+  alias ServiceRadar.TelemetryWriter.StateConsumer
+  alias ServiceRadar.TelemetryWriter.StateOwners.IdempotencyCache
+  alias ServiceRadar.TelemetryWriter.StateOwners.LeaseManager
+  alias ServiceRadar.TelemetryWriter.StateStreamReconciler
   alias ServiceRadar.TelemetryWriter.Supervisor, as: WriterSupervisor
 
   @moduletag :db_free
@@ -108,7 +113,8 @@ defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
       pid = start_supervised!({NotifyRelay, name: :notify_relay_contract_test})
 
       for token <- ["timeseries_metrics", "ocsf_network_activity", "not_a_table"] do
-        send(pid, {:flush_notification, Jason.encode!(%{"dataset" => token, "row_count" => 1})})
+        proto = <<0x0A, byte_size(token), token::binary, 0x10, 1>>
+        send(pid, {:flush_notification, proto})
       end
 
       assert NotifyRelay.stats(pid) == %{relayed: 1, dropped: 0, unknown_dataset: 1}
@@ -257,14 +263,40 @@ defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
           {WriterSupervisor,
            name: :telemetry_writer_supervisor_test,
            connect_fun: fn -> {:error, :not_connected} end,
+           idempotency_cache: [name: :idempotency_cache_supervised_test, prune_interval_ms: 0],
+           lease_manager: [name: :lease_manager_supervised_test],
            health_registry: [name: :health_registry_supervised_test],
-           notify_relay: [name: :notify_relay_supervised_test]}
+           notify_relay: [name: :notify_relay_supervised_test],
+           state_stream_reconciler: [
+             name: :state_stream_reconciler_supervised_test,
+             reconcile_on_boot: false
+           ],
+           snapshot_sync_worker: [
+             name: :snapshot_sync_worker_supervised_test,
+             sync_on_boot: false
+           ],
+           state_consumer: [
+             name: :state_consumer_supervised_test,
+             poll_on_boot: false
+           ]}
         )
 
       ids = sup |> Supervisor.which_children() |> Enum.map(&elem(&1, 0)) |> Enum.sort()
-      assert ids == [HealthRegistry, NotifyRelay]
+
+      assert ids ==
+               Enum.sort([
+                 HealthRegistry,
+                 IdempotencyCache,
+                 LeaseManager,
+                 NotifyRelay,
+                 SnapshotSyncWorker,
+                 StateConsumer,
+                 StateStreamReconciler
+               ])
+
       assert %{relayed: 0} = NotifyRelay.stats(:notify_relay_supervised_test)
       assert %{replica_count: 0} = HealthRegistry.summary([], :health_registry_supervised_test)
+      assert %{acked: 0, nacked: 0} = StateConsumer.stats(:state_consumer_supervised_test)
     end
   end
 

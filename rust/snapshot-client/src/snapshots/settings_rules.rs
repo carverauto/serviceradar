@@ -22,7 +22,17 @@ pub struct TelemetryWriterSettingsSnapshot {
     #[serde(default)]
     pub max_ack_pending: Option<usize>,
     #[serde(default)]
+    pub max_in_flight_messages: Option<usize>,
+    #[serde(default)]
+    pub max_in_flight_bytes: Option<usize>,
+    #[serde(default)]
+    pub dataset_max_in_flight_messages: BTreeMap<String, usize>,
+    #[serde(default)]
+    pub dataset_max_in_flight_bytes: BTreeMap<String, usize>,
+    #[serde(default)]
     pub candidate_inline_max_bytes: Option<usize>,
+    #[serde(default)]
+    pub publish_retry_backoff_max_ms: Option<u64>,
     #[serde(default)]
     pub bucket_counts: BTreeMap<String, u32>,
 }
@@ -63,6 +73,30 @@ impl TelemetryWriterSettingsSnapshot {
 
     pub fn bucket_count_for(&self, dataset: &str, default: u32) -> u32 {
         self.bucket_counts.get(dataset).copied().unwrap_or(default)
+    }
+
+    pub fn max_in_flight_messages_for(&self, dataset: &str, default: usize) -> usize {
+        self.dataset_max_in_flight_messages
+            .get(dataset)
+            .copied()
+            .or(self.max_in_flight_messages)
+            .unwrap_or(default)
+            .max(1)
+    }
+
+    pub fn max_in_flight_bytes_for(&self, dataset: &str, default: usize) -> usize {
+        self.dataset_max_in_flight_bytes
+            .get(dataset)
+            .copied()
+            .or(self.max_in_flight_bytes)
+            .unwrap_or(default)
+            .max(1)
+    }
+
+    pub fn publish_retry_backoff_max_ms_or(&self, default: u64) -> u64 {
+        self.publish_retry_backoff_max_ms
+            .unwrap_or(default)
+            .max(1_000)
     }
 }
 

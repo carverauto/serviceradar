@@ -1,7 +1,7 @@
 defmodule ServiceRadarWebNG.SRQLRedactionTest do
   @moduledoc false
 
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   alias ServiceRadar.TelemetryWriter.Settings
   alias ServiceRadarSRQL.Redaction
@@ -44,6 +44,21 @@ defmodule ServiceRadarWebNG.SRQLRedactionTest do
     assert {:error, :invalid_redaction_input} = Redaction.redact_rows(@rows, nil, enabled)
   end
 
+  test "a transient policy read failure fails closed instead of returning unmasked rows" do
+    assert {:error, {:redaction_policy_unavailable, :db_timeout}} =
+             Redaction.redact_rows(@rows, @log_query, fn -> {:error, :db_timeout} end)
+
+    assert {:error, {:redaction_policy_unavailable, :repo_unavailable}} =
+             Redaction.redact_rows(
+               @rows,
+               @log_query,
+               {:error, {:redaction_policy_unavailable, :repo_unavailable}}
+             )
+
+    assert {:error, :invalid_redaction_policy} =
+             Redaction.redact_rows(@rows, @log_query, nil)
+  end
+
   describe "build_response" do
     setup do
       %{
@@ -76,7 +91,27 @@ defmodule ServiceRadarWebNG.SRQLRedactionTest do
       assert row["uid"] == "[REDACTED]"
     end
 
-    test "defaults to the stored policy, which is disabled out of the box", %{result: result, translation: translation} do
+    test "fails closed when the stored policy cannot be read", %{result: result, translation: translation} do
+      prev = Application.get_env(:serviceradar_web_ng, :srql_redaction_policy)
+
+      on_exit(fn ->
+        if is_nil(prev) do
+          Application.delete_env(:serviceradar_web_ng, :srql_redaction_policy)
+        else
+          Application.put_env(:serviceradar_web_ng, :srql_redaction_policy, prev)
+        end
+      end)
+
+      Application.delete_env(:serviceradar_web_ng, :srql_redaction_policy)
+
+      assert {:error, {:redaction_policy_unavailable, :repo_unavailable}} =
+               SRQL.build_response(translation, result)
+    end
+
+    test "returns rows unchanged when the settings row is genuinely absent", %{result: result, translation: translation} do
+      absent_policy = Settings.fetch_redaction_policy(fn -> {:ok, :not_found} end)
+      translation = Map.put(translation, "_redaction_policy", absent_policy)
+
       assert {:ok, %{"results" => [%{"body" => "login failed password=example-pass-01"}]}} =
                SRQL.build_response(translation, result)
     end

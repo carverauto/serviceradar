@@ -32,7 +32,7 @@ use crate::transforms::{
 use super::helpers::{
     EventRowFields, LogRowFields, OCSF_ACTIVITY_CREATE, build_event_match_json,
     emit_event_candidates, make_state_input, non_empty_trimmed, normalize_raw_utf8,
-    parse_lazy_timestamp_micros, parse_uuid_bytes, severity_name, sha256_hex, sink_for,
+    parse_lazy_timestamp_micros, parse_uuid_v7_bytes, severity_name, sha256_hex, sink_for,
     status_name, write_event_row, write_log_row,
 };
 use super::lazy_json::is_json_object;
@@ -202,12 +202,12 @@ pub fn transform_falco(
         .as_ref()
         .and_then(parse_lazy_timestamp_micros)
         .or_else(|| evt_time_lv.as_ref().and_then(parse_lazy_timestamp_micros))
-        .unwrap_or(0);
+        .unwrap_or(msg.received_at_us);
     let event_ts_ms = timestamp_ms_from_micros(event_time_us);
 
     arena.reset_scratch();
     let event_uuid_bytes = if let Some(u) = non_empty_trimmed(payload.uuid.as_deref()) {
-        parse_uuid_bytes(u).unwrap_or_else(|| {
+        parse_uuid_v7_bytes(u).unwrap_or_else(|| {
             let _ = write!(
                 arena.scratch_str,
                 "{subject}:uuid:{}",

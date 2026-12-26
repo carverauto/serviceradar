@@ -22,7 +22,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use clap::Parser;
 use serviceradar_telemetry_writer::worker::{CnpgConfig, DEFAULT_HEALTH_PORT};
-use serviceradar_telemetry_writer::{HealthProbeState, SinkFormat, WorkerPool, WriterConfig};
+use serviceradar_telemetry_writer::{HealthProbeState, WorkerPool, WriterConfig};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::{Semaphore, watch};
@@ -108,9 +108,6 @@ struct Cli {
     /// Skip waiting for the cutover marker (tests/rehearsals).
     #[arg(long, default_value_t = false)]
     skip_cutover_gate: bool,
-    /// StarRocks Stream Load wire format (`csv` or `ndjson`).
-    #[arg(long, default_value = "csv")]
-    sink_format: String,
     /// Bind address for `/livez`, `/healthz`, and `/readyz`.
     #[arg(long, env = "HEALTH_LISTEN_ADDR", default_value_t = default_health_bind())]
     health_bind: SocketAddr,
@@ -143,13 +140,6 @@ fn init_tracing() {
         .with_env_filter(filter)
         .with_target(true)
         .init();
-}
-
-fn parse_sink_format(raw: &str) -> SinkFormat {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "ndjson" | "json" => SinkFormat::StarRocksNdJson,
-        _ => SinkFormat::StarRocksCsv,
-    }
 }
 
 fn non_empty(v: Option<String>) -> Option<String> {
@@ -202,7 +192,6 @@ fn build_config(cli: Cli) -> Result<WriterConfig> {
     }
     cfg.pin_cores = !cli.no_pin_cores;
     cfg.require_cutover_marker = !cli.skip_cutover_gate;
-    cfg.sink_format = parse_sink_format(&cli.sink_format);
     cfg.health_bind = cli.health_bind;
     Ok(cfg)
 }

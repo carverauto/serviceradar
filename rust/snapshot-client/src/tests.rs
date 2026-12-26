@@ -194,7 +194,7 @@ fn device_attribution_uses_confirmed_unique_addresses_only() {
             if_descr: None,
             if_alias: None,
             speed_bps: Some(10_000_000_000),
-            mac: Some("02:00:5E:10:00:01".into()),
+            mac: Some("00:00:5E:00:53:01".into()),
         }],
         plugin_assignments: vec![PluginAssignmentEntry {
             assignment_id: "asgn-1".into(),
@@ -240,22 +240,22 @@ fn device_attribution_uses_confirmed_unique_addresses_only() {
 #[test]
 fn oui_lookup_handles_common_formats() {
     let mut entries = BTreeMap::new();
-    entries.insert("02:00:5E".into(), "Example Vendor A".into());
-    entries.insert("02-00-5F".into(), "Example Vendor B".into());
-    entries.insert("020060".into(), "Example Vendor C".into());
+    entries.insert("00:00:5E".into(), "Example Vendor A".into());
+    entries.insert("01-00-5E".into(), "Example Vendor B".into());
+    entries.insert("333300".into(), "Example Vendor C".into());
 
     let table = OuiTableSnapshot::from_raw(RawOuiTableSnapshot { entries }).expect("builds");
     assert_eq!(table.len(), 3);
     assert_eq!(
-        table.vendor_for_mac("02:00:5e:aa:bb:cc"),
+        table.vendor_for_mac("00:00:5e:00:53:aa"),
         Some("Example Vendor A")
     );
     assert_eq!(
-        table.vendor_for_mac("02-00-5F-11-22-33"),
+        table.vendor_for_mac("01-00-5E-90-10-33"),
         Some("Example Vendor B")
     );
-    assert_eq!(table.vendor_for_oui(0x020060), Some("Example Vendor C"));
-    assert_eq!(table.vendor_for_mac("02:00:61:00:00:00"), None);
+    assert_eq!(table.vendor_for_oui(0x333300), Some("Example Vendor C"));
+    assert_eq!(table.vendor_for_mac("33:33:01:00:53:00"), None);
     assert_eq!(table.vendor_for_mac("bad"), None);
 }
 

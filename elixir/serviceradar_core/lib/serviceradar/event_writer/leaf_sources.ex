@@ -123,9 +123,21 @@ defmodule ServiceRadar.EventWriter.LeafSources do
 
   def source_domain(_source), do: nil
 
+  @enrolled_statuses [:provisioned, :connected, :disconnected]
+
   @doc """
-  Reads the enrolled edge sites, or `{:error, :repo_unavailable}` when `repo`
-  is not running.
+  Enrolled `NatsLeafServer` statuses kept in the hub JetStream source set.
+
+  Disconnected enrolled leaves stay reconciled so a hub outage or transient WAN
+  drop never removes an active leaf's source or prunes its lag history; only
+  unprovisioned (`:pending`) or removed/revoked sites are excluded.
+  """
+  @spec enrolled_statuses() :: [atom()]
+  def enrolled_statuses, do: @enrolled_statuses
+
+  @doc """
+  Reads the enrolled edge sites (including temporarily disconnected leaves), or
+  `{:error, :repo_unavailable}` when `repo` is not running.
   """
   @spec load_active_edge_sites(atom()) :: {:ok, [map()]} | {:error, term()}
   def load_active_edge_sites(repo \\ ServiceRadar.Repo) do
@@ -134,7 +146,7 @@ defmodule ServiceRadar.EventWriter.LeafSources do
 
       try do
         NatsLeafServer
-        |> Ash.Query.filter(status in [:provisioned, :connected])
+        |> Ash.Query.filter(status in ^@enrolled_statuses)
         |> Ash.read(actor: actor)
         |> case do
           {:ok, servers} ->

@@ -11,11 +11,19 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotPublisher do
   SHA-256 digest.
   """
 
+  alias Gnat.Jetstream.API.Object
+  alias Gnat.Jetstream.API.Stream, as: JetStreamStream
+  alias ServiceRadar.NATS.Connection
+  alias ServiceRadar.NATS.JetStreamPublish
+  alias ServiceRadar.NATS.StateBucketSizing
   alias ServiceRadar.TelemetryWriter.Settings
 
   @manifest_bucket "SERVICERADAR_WRITER_SNAPSHOTS"
   @payload_bucket "SERVICERADAR_WRITER_PAYLOADS"
   @inline_threshold_bytes 524_288
+  @default_kv_max_bytes 67_108_864
+  @default_obj_max_bytes 536_870_912
+  @default_timeout_ms 5_000
 
   @rule_set_lists [:stateful_rules, :promotion_rules, :event_rules, :metric_rules, :log_rules]
 
@@ -123,20 +131,114 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotPublisher do
   Publishes payload bytes first, then writes the manifest JSON under the
   canonical snapshot key in `SERVICERADAR_WRITER_SNAPSHOTS`.
 
-  Callers supply `:kv_put` (`(bucket, key, binary) -> :ok | {:error, term()}`)
-  and `:object_put` (`(bucket, object, binary) -> :ok | {:error, term()}`).
+  Uses built-in NATS JetStream KV (`$KV.<bucket>.<key>`) and Object Store
+  (`Gnat.Jetstream.API.Object.put/4`) callbacks via `ServiceRadar.NATS.Connection`
+  unless `:kv_put` / `:object_put` are explicitly supplied in `opts`.
   """
   @spec publish(String.t(), non_neg_integer(), binary(), keyword()) ::
           {:ok, map()} | {:error, term()}
   def publish(name, version, payload, opts \\ []) do
-    kv_put = Keyword.fetch!(opts, :kv_put)
-    object_put = Keyword.fetch!(opts, :object_put)
+    kv_put = Keyword.get(opts, :kv_put, &default_kv_put/3)
+    object_put = Keyword.get(opts, :object_put, &default_object_put/3)
 
     with {:ok, manifest} <- build_manifest(name, version, payload, opts),
          :ok <- write_payload(manifest["storage"], payload, kv_put, object_put),
          {:ok, manifest_json} <- Jason.encode(manifest),
          :ok <- kv_put.(manifest_bucket(opts), name, manifest_json) do
       {:ok, manifest}
+    end
+  end
+
+  @doc """
+  Ensures `KV_SERVICERADAR_WRITER_SNAPSHOTS` and `OBJ_SERVICERADAR_WRITER_PAYLOADS`
+  exist with explicit `max_bytes` caps using `StateBucketSizing`.
+  """
+  @spec ensure_buckets(keyword()) :: :ok | {:error, term()}
+  def ensure_buckets(opts \\ []) do
+    manifest = manifest_bucket(opts)
+    payload = Keyword.get(opts, :payload_bucket, @payload_bucket)
+    kv_max = Keyword.get(opts, :kv_max_bytes, @default_kv_max_bytes)
+    obj_max = Keyword.get(opts, :object_max_bytes, @default_obj_max_bytes)
+    replicas = Keyword.get(opts, :replicas, 1)
+
+    with {:ok, conn} <- connect(opts) do
+      request = fn subject, body ->
+        case Gnat.request(conn, subject, body, receive_timeout: @default_timeout_ms) do
+          {:ok, %{body: resp}} -> {:ok, resp}
+          {:error, _} = error -> error
+        end
+      end
+
+      kv_cfg = %{
+        name: "KV_#{manifest}",
+        subjects: ["$KV.#{manifest}.>"],
+        retention: "limits",
+        discard: "new",
+        storage: "file",
+        num_replicas: replicas,
+        max_msgs_per_subject: 1,
+        max_bytes: kv_max
+      }
+
+      with {:ok, _} <- StateBucketSizing.ensure(request, "KV_#{manifest}", kv_cfg, kv_max),
+           {:ok, _} <- ensure_object_bucket(conn, payload, obj_max, replicas) do
+        :ok
+      end
+    end
+  end
+
+  @doc "Default NATS JetStream KV put callback waiting for PubAck."
+  @spec default_kv_put(String.t(), String.t(), binary()) :: :ok | {:error, term()}
+  def default_kv_put(bucket, key, payload)
+      when is_binary(bucket) and is_binary(key) and is_binary(payload) do
+    case JetStreamPublish.publish_acked("$KV.#{bucket}.#{key}", payload,
+           timeout: @default_timeout_ms
+         ) do
+      {:ok, %{seq: seq}} when seq > 0 -> :ok
+      {:ok, other} -> {:error, {:invalid_kv_ack, other}}
+      {:error, _} = error -> error
+    end
+  catch
+    :exit, reason -> {:error, {:nats_connection_died, reason}}
+  end
+
+  @doc "Default NATS JetStream Object Store put callback."
+  @spec default_object_put(String.t(), String.t(), binary()) :: :ok | {:error, term()}
+  def default_object_put(bucket, object, payload)
+      when is_binary(bucket) and is_binary(object) and is_binary(payload) do
+    with {:ok, conn} <- Connection.get(),
+         {:ok, io} <- StringIO.open(payload) do
+      try do
+        case Object.put(conn, bucket, object, io) do
+          {:ok, _meta} -> :ok
+          {:error, _} = error -> error
+        end
+      after
+        StringIO.close(io)
+      end
+    end
+  catch
+    :exit, reason -> {:error, {:nats_connection_died, reason}}
+  end
+
+  defp ensure_object_bucket(conn, bucket, max_bytes, replicas) do
+    case JetStreamStream.info(conn, "OBJ_#{bucket}") do
+      {:ok, _info} ->
+        {:ok, :existing}
+
+      {:error, _} ->
+        Object.create_bucket(conn, bucket,
+          max_bytes: max_bytes,
+          replicas: replicas,
+          storage: :file
+        )
+    end
+  end
+
+  defp connect(opts) do
+    case Keyword.get(opts, :connect_fun) do
+      fun when is_function(fun, 0) -> fun.()
+      _ -> Connection.get()
     end
   end
 

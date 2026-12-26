@@ -94,14 +94,19 @@ pub struct WriterConfig {
     /// Wait for the `scale-alert-evaluation-pipeline` cutover marker before
     /// pulling alert-feeding streams.
     pub require_cutover_marker: bool,
+    /// Cutover marker KV bucket and key (design D14).
     pub cutover_marker_bucket: String,
     pub cutover_marker_key: String,
+    /// KV bucket and lease timings for fenced ordered block leases (design D4).
+    pub lease_bucket: String,
+    pub lease_ttl: Duration,
+    pub lease_renew_interval: Duration,
+    /// Explicit ordered block IDs owned by this replica (empty = bind only when bucket exists).
+    pub ordered_block_ids: Vec<u16>,
     /// Datasets this replica consumes; see [`WriterConfig::active_datasets`].
     pub enabled_datasets: Vec<DatasetId>,
     pub max_decompressed_bytes: usize,
     pub seen_set_capacity: usize,
-    /// StarRocks wire format; CNPG mode always uses binary COPY.
-    pub sink_format: SinkFormat,
     pub health_bind: SocketAddr,
     pub health_publish_interval: Duration,
     /// Time allowed on shutdown to store pending rows before the rest is handed back.
@@ -130,8 +135,10 @@ impl fmt::Debug for WriterConfig {
             .field("worker_count", &self.worker_count)
             .field("pin_cores", &self.pin_cores)
             .field("require_cutover_marker", &self.require_cutover_marker)
+            .field("lease_bucket", &self.lease_bucket)
+            .field("ordered_block_ids", &self.ordered_block_ids)
             .field("enabled_datasets", &self.enabled_datasets)
-            .field("sink_format", &self.sink_format)
+            .field("effective_sink_format", &self.effective_sink_format())
             .field("health_bind", &self.health_bind)
             .field("shutdown_drain_timeout", &self.shutdown_drain_timeout)
             .finish_non_exhaustive()
@@ -160,10 +167,13 @@ impl WriterConfig {
             require_cutover_marker: true,
             cutover_marker_bucket: CUTOVER_MARKER_BUCKET.to_owned(),
             cutover_marker_key: CUTOVER_MARKER_KEY.to_owned(),
+            lease_bucket: jetstream_pull::DEFAULT_LEASE_BUCKET.to_owned(),
+            lease_ttl: Duration::from_secs(15),
+            lease_renew_interval: Duration::from_secs(5),
+            ordered_block_ids: Vec::new(),
             enabled_datasets: all_datasets(),
             max_decompressed_bytes: DEFAULT_MAX_DECOMPRESSED_BYTES,
             seen_set_capacity: DEFAULT_SEEN_SET_CAPACITY,
-            sink_format: SinkFormat::StarRocksCsv,
             health_bind: ([0, 0, 0, 0], DEFAULT_HEALTH_PORT).into(),
             health_publish_interval: Duration::from_secs(10),
             shutdown_drain_timeout: Duration::from_secs(20),
@@ -182,10 +192,12 @@ impl WriterConfig {
     }
 
     /// Resolves the sink format for the selected telemetry store.
+    ///
+    /// StarRocks production loads exclusively use delimited CSV.
     #[inline]
     pub fn effective_sink_format(&self) -> SinkFormat {
         if self.starrocks_enabled() {
-            self.sink_format
+            SinkFormat::StarRocksCsv
         } else {
             SinkFormat::CnpgBinaryCopy
         }

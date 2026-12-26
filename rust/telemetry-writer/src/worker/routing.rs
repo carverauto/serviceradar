@@ -33,6 +33,8 @@ pub struct Binding {
     pub dataset: DatasetId,
     /// Transient retries hand the message back without delay (exposure pages, #7833).
     pub immediate_retry: bool,
+    /// Whether this binding participates in fenced ordered block leasing.
+    pub block_leased: bool,
 }
 
 const fn b(stream: &'static str, consumer: &'static str, dataset: DatasetId) -> Binding {
@@ -41,6 +43,7 @@ const fn b(stream: &'static str, consumer: &'static str, dataset: DatasetId) -> 
         consumer,
         dataset,
         immediate_retry: false,
+        block_leased: dataset.is_alert_feeding(),
     }
 }
 
@@ -52,6 +55,7 @@ pub const BINDINGS: &[Binding] = &[
     b("events", "OTEL_METRICS", DatasetId::OtelMetrics),
     b("events", "OTEL_TRACES", DatasetId::OtelTraces),
     b("events", "LOGS", DatasetId::Logs),
+    b("SNMP_TRAPS", "SNMP_TRAPS", DatasetId::SnmpTraps),
     b(
         "events",
         "AVAILABILITY_TRANSITIONS",
@@ -138,6 +142,7 @@ pub const BINDINGS: &[Binding] = &[
         consumer: "EXPOSURE_RECOVERY",
         dataset: DatasetId::ExposureSnapshots,
         immediate_retry: true,
+        block_leased: false,
     },
 ];
 

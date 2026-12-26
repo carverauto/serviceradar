@@ -50,6 +50,10 @@ impl CnpgStore {
         })
     }
 
+    pub(super) fn config(&self) -> &CnpgConfig {
+        &self.config
+    }
+
     async fn connect(&mut self) -> Result<&mut CnpgCopyClient, StoreFailure> {
         if self.client.is_none() {
             let dsn = build_dsn(&self.config)

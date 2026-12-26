@@ -16,6 +16,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.Router do
   alias ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner
   alias ServiceRadar.TelemetryWriter.StateOwners.BlockLease
   alias ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner
+  alias ServiceRadar.TelemetryWriter.StateOwners.IdempotencyCache
   alias ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners, as: Owners
   alias ServiceRadar.TelemetryWriter.StateOwners.PromotionAlertOwner
   alias ServiceRadar.TelemetryWriter.StateOwners.Router.Decoder
@@ -105,7 +106,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.Router do
         block: block
       }
 
-      seen_fn = Keyword.get(opts, :idempotency_seen_fn, fn _fam, _key -> false end)
+      seen_fn = Keyword.get(opts, :idempotency_seen_fn, &IdempotencyCache.seen?/2)
 
       if seen_fn.(family, idempotency_key) do
         {:ok, Map.put(summary, :status, :duplicate)}
@@ -116,7 +117,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.Router do
   end
 
   defp apply_envelope(envelope, summary, lease, opts) do
-    record_fn = Keyword.get(opts, :idempotency_record_fn, fn _fam, _key -> :ok end)
+    record_fn = Keyword.get(opts, :idempotency_record_fn, &IdempotencyCache.record/2)
     payload = get_field(envelope, :payload) || %{}
     handler_opts = build_handler_opts(opts, envelope, summary.block, lease)
 

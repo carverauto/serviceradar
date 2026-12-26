@@ -27,8 +27,8 @@ use serviceradar_telemetry_proto::{
 use crate::arena::{ScratchArena, TableRowSink};
 use crate::tables::TableId;
 use crate::transforms::events::{
-    EventRowFields, emit_event_candidates, make_state_input, non_empty_trimmed, parse_uuid_bytes,
-    parse_value_timestamp_micros, severity_name, sink_for, write_event_row,
+    EventRowFields, emit_event_candidates, make_state_input, non_empty_trimmed,
+    parse_uuid_v7_bytes, parse_value_timestamp_micros, severity_name, sink_for, write_event_row,
 };
 use crate::transforms::ids::{
     deterministic_uuid_v7_bytes, format_uuid_bytes_lower, timestamp_ms_from_micros,
@@ -256,7 +256,7 @@ pub fn transform_analytics_signals(
     let event_id_bytes = obj
         .get("id")
         .and_then(Value::as_str)
-        .and_then(parse_uuid_bytes)
+        .and_then(parse_uuid_v7_bytes)
         .unwrap_or_else(|| {
             deterministic_uuid_v7_bytes(timestamp_ms_from_micros(observed_at_us), msg.payload)
         });

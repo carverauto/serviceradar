@@ -331,3 +331,70 @@ fn falco_rejects_array_payload_and_keeps_payload_as_unmapped() {
     assert_eq!(unmapped["rule"], "Read sensitive file");
     assert_eq!(unmapped["hostname"], "host01.example.com");
 }
+
+fn assert_is_uuid_v7_with_ts(id: &str, expected_ts_ms: u64) {
+    assert_eq!(id.len(), 36, "expected canonical UUID length: {id}");
+    assert_eq!(&id[14..15], "7", "expected UUIDv7 version nibble: {id}");
+    assert!(
+        matches!(id.as_bytes()[19], b'8' | b'9' | b'a' | b'b'),
+        "expected RFC 9562 variant nibble: {id}"
+    );
+    let ts_prefix = format!("{expected_ts_ms:012x}");
+    let actual_ts = format!("{}{}", &id[0..8], &id[9..13]);
+    assert_eq!(actual_ts, ts_prefix, "UUIDv7 timestamp mismatch: {id}");
+}
+
+#[test]
+fn ocsf_preserves_valid_uuid_v7_and_converts_legacy_uuid_v4() {
+    let v7 = "019b1000-177b-7e95-84aa-aea84f94fc1f";
+    let v7_payload = format!(
+        r#"{{"id":"{v7}","time":"2026-01-02T03:04:05Z","class_uid":1008,"category_uid":1,"type_uid":100801,"activity_id":1}}"#
+    );
+    let (res, row) = run(transform_events, "events.ocsf", v7_payload.as_bytes());
+    assert_eq!(res, TransformOutcome::Stored);
+    assert_eq!(row.unwrap()["id"].as_str().unwrap(), v7);
+
+    let legacy_a = "00000000-0000-4000-8000-000000000123";
+    let legacy_b = "00000000-0000-4000-8000-000000000124";
+    let ts_str = "2026-01-02T03:04:05Z";
+    let expected_ms =
+        crate::transforms::ids::timestamp_ms_from_micros(parse_timestamp_micros(ts_str).unwrap());
+    let payload_a = format!(
+        r#"{{"id":"{legacy_a}","time":"{ts_str}","class_uid":1008,"category_uid":1,"type_uid":100801,"activity_id":1}}"#
+    );
+    let payload_b = format!(
+        r#"{{"id":"{legacy_b}","time":"{ts_str}","class_uid":1008,"category_uid":1,"type_uid":100801,"activity_id":1}}"#
+    );
+    let (_, row_a1) = run(transform_events, "events.ocsf", payload_a.as_bytes());
+    let (_, row_a2) = run(transform_events, "events.ocsf", payload_a.as_bytes());
+    let (_, row_b) = run(transform_events, "events.ocsf", payload_b.as_bytes());
+    let id_a1 = row_a1.unwrap()["id"].as_str().unwrap().to_owned();
+    let id_a2 = row_a2.unwrap()["id"].as_str().unwrap().to_owned();
+    let id_b = row_b.unwrap()["id"].as_str().unwrap().to_owned();
+    assert_ne!(id_a1, legacy_a);
+    assert_eq!(id_a1, id_a2);
+    assert_ne!(id_a1, id_b);
+    assert_is_uuid_v7_with_ts(&id_a1, expected_ms);
+    assert_is_uuid_v7_with_ts(&id_b, expected_ms);
+}
+
+#[test]
+fn falco_preserves_uuid_v7_converts_v4_and_uses_received_at_fallback() {
+    let v7 = "019b1000-177b-7e95-84aa-aea84f94fc1f";
+    let v7_payload = format!(
+        r#"{{"uuid":"{v7}","rule":"Rule A","priority":"Warning","output":"hit","time":"2026-01-02T03:04:05Z"}}"#
+    );
+    let (res, row) = run(transform_falco, "falco.logs", v7_payload.as_bytes());
+    assert_eq!(res, TransformOutcome::Stored);
+    assert_eq!(row.unwrap()["id"].as_str().unwrap(), v7);
+
+    let legacy = "00000000-0000-4000-8000-000000000123";
+    let no_ts_payload = format!(r#"{{"uuid":"{legacy}","rule":"Rule B","priority":"Warning"}}"#);
+    let (_, row_1) = run(transform_falco, "falco.logs", no_ts_payload.as_bytes());
+    let (_, row_2) = run(transform_falco, "falco.logs", no_ts_payload.as_bytes());
+    let id_1 = row_1.unwrap()["id"].as_str().unwrap().to_owned();
+    let id_2 = row_2.unwrap()["id"].as_str().unwrap().to_owned();
+    assert_ne!(id_1, legacy);
+    assert_eq!(id_1, id_2);
+    assert_is_uuid_v7_with_ts(&id_1, 1_750_000_000_000);
+}

@@ -68,6 +68,17 @@ defmodule ServiceRadar.TelemetryWriter.IntegrationSupportTest do
       effective = Settings.effective_settings()
       assert effective == Settings.defaults()
     end
+
+    test "fetch_redaction_policy distinguishes absent row from transient DB failure" do
+      assert {:ok, %{"enabled" => false}} =
+               Settings.fetch_redaction_policy(fn -> {:ok, :not_found} end)
+
+      assert {:ok, %{"enabled" => false}} =
+               Settings.fetch_redaction_policy(fn -> {:ok, nil} end)
+
+      assert {:error, {:redaction_policy_unavailable, :db_timeout}} =
+               Settings.fetch_redaction_policy(fn -> {:error, :db_timeout} end)
+    end
   end
 
   describe "SnapshotPublisher" do
@@ -230,7 +241,7 @@ defmodule ServiceRadar.TelemetryWriter.IntegrationSupportTest do
   end
 
   describe "NotifyRelay" do
-    test "decodes both JSON and protobuf FlushNotification payloads and dispatches" do
+    test "rejects JSON and decodes protobuf FlushNotification including summary_json" do
       json =
         Jason.encode!(%{
           "dataset" => "logs",
@@ -240,17 +251,21 @@ defmodule ServiceRadar.TelemetryWriter.IntegrationSupportTest do
           "summary_json" => "{}"
         })
 
-      assert {:ok, from_json} = NotifyRelay.decode_notification(json)
-      assert from_json.dataset == "logs"
-      assert from_json.row_count == 25
+      assert {:error, _} = NotifyRelay.decode_notification(json)
 
-      # Protobuf wire bytes for FlushNotification{dataset: "otel_traces", row_count: 150}
+      summary = ~s({"rows":[{"id":"evt-1"}]})
+
+      # Protobuf wire bytes for FlushNotification{dataset: "otel_traces", row_count: 150, summary_json: summary}
       # Field 1 (string, len 11): <<0x0A, 11, "otel_traces">>
       # Field 2 (varint, 150):    <<0x10, 0x96, 0x01>>
-      proto = <<0x0A, 11, "otel_traces", 0x10, 0x96, 0x01>>
+      # Field 5 (string):         <<0x2A, byte_size(summary), summary::binary>>
+      proto =
+        <<0x0A, 11, "otel_traces", 0x10, 0x96, 0x01, 0x2A, byte_size(summary), summary::binary>>
+
       assert {:ok, from_proto} = NotifyRelay.decode_notification(proto)
       assert from_proto.dataset == "otel_traces"
       assert from_proto.row_count == 150
+      assert from_proto.summary_json == summary
 
       parent = self()
 

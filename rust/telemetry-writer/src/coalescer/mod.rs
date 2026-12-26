@@ -19,21 +19,20 @@
 //! (D2, D5, D13).
 
 mod bisection;
+mod buffer;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::time::{Duration, Instant};
+use std::collections::{HashMap, VecDeque};
 
-use bytes::Bytes;
 use jetstream_pull::{AckHandle, DlqPubAckProof};
-use serviceradar_cnpg_copy::{PG_BINARY_COPY_HEADER, PG_BINARY_COPY_TRAILER};
-use serviceradar_telemetry_proto::DatasetFlushSettings;
-
-use crate::arena::SinkFormat;
-use crate::tables::TableId;
 
 pub use bisection::{BisectionPlan, BisectionRange, SeenSet};
+pub use buffer::{
+    BatchSummary, DEFAULT_COALESCER_BYTES, DEFAULT_COALESCER_CONTRIBUTIONS,
+    MAX_AVAILABILITY_SUMMARY_UIDS, MAX_EVENT_SUMMARY_ROWS, MessageContribution, MtrSummaryEntry,
+    TableBuffer, TableCoalescer, handoff_sinks_to_coalescers,
+};
 
 /// Default bounded capacity for per-worker [`SeenSet`] deduplication.
 pub const DEFAULT_SEEN_SET_CAPACITY: usize = 65_536;
@@ -226,188 +225,5 @@ impl MessageBatchTracker {
         if ready && let Some(state) = self.entries.remove(&msg_idx) {
             self.ack_ready.push_back(state.handle);
         }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Per-table coalescer preserving per-message byte slices for bisection
-// ---------------------------------------------------------------------------
-
-/// Preserved encoded rows contributed by a single source message to a table load.
-#[derive(Debug, Clone)]
-pub struct MessageContribution {
-    pub msg_idx: u32,
-    pub row_count: usize,
-    pub bytes: Bytes,
-}
-
-/// Immutable batch produced by [`TableCoalescer::take_batch`].
-///
-/// Keeps per-message contributions separate so a `DataRejected` response can be
-/// bisected via [`BisectionPlan`] without re-decoding or re-encoding any row.
-#[derive(Debug, Clone)]
-pub struct TableBuffer {
-    pub table: TableId,
-    pub format: SinkFormat,
-    pub contributions: Vec<MessageContribution>,
-    pub row_count: usize,
-    pub byte_len: usize,
-    pub first_enqueued_at: Instant,
-}
-
-impl TableBuffer {
-    /// Materializes the contiguous wire body for all contributions in order.
-    pub fn materialize(&self) -> Vec<u8> {
-        self.materialize_range(BisectionRange {
-            start: 0,
-            end: self.contributions.len(),
-        })
-    }
-
-    /// Materializes a slice range `[range.start..range.end]` of contributions.
-    ///
-    /// For [`SinkFormat::CnpgBinaryCopy`] the tuples are wrapped in exactly one
-    /// `PGCOPY` header and `0xFFFF` trailer, forming a complete binary COPY body.
-    pub fn materialize_range(&self, range: BisectionRange) -> Vec<u8> {
-        let slice = &self.contributions[range.start..range.end];
-        let total: usize = slice.iter().map(|c| c.bytes.len()).sum();
-        let framed = self.format == SinkFormat::CnpgBinaryCopy;
-        let framing = if framed {
-            PG_BINARY_COPY_HEADER.len() + PG_BINARY_COPY_TRAILER.len()
-        } else {
-            0
-        };
-        let mut out = Vec::with_capacity(total + framing);
-        if framed {
-            out.extend_from_slice(&PG_BINARY_COPY_HEADER);
-        }
-        for c in slice {
-            out.extend_from_slice(&c.bytes);
-        }
-        if framed {
-            out.extend_from_slice(&PG_BINARY_COPY_TRAILER);
-        }
-        out
-    }
-
-    /// Returns the distinct `msg_idx` values in `range`, in first-seen order.
-    pub fn message_ids_in(&self, range: BisectionRange) -> Vec<u32> {
-        let mut seen = HashSet::new();
-        self.contributions[range.start..range.end]
-            .iter()
-            .map(|c| c.msg_idx)
-            .filter(|id| seen.insert(*id))
-            .collect()
-    }
-}
-
-/// Per-table sans-I/O coalescer that signals when to flush based on row count,
-/// byte size, or age against [`DatasetFlushSettings`].
-pub struct TableCoalescer {
-    table: TableId,
-    format: SinkFormat,
-    contributions: Vec<MessageContribution>,
-    row_count: usize,
-    byte_len: usize,
-    first_enqueued_at: Option<Instant>,
-}
-
-impl TableCoalescer {
-    /// Creates a coalescer for StarRocks CSV loads; use
-    /// [`with_format`](Self::with_format) for any other sink format.
-    pub fn new(table: TableId) -> Self {
-        Self::with_format(table, SinkFormat::StarRocksCsv)
-    }
-
-    /// Creates a coalescer whose batches are framed for `format`.
-    pub fn with_format(table: TableId, format: SinkFormat) -> Self {
-        Self {
-            table,
-            format,
-            contributions: Vec::new(),
-            row_count: 0,
-            byte_len: 0,
-            first_enqueued_at: None,
-        }
-    }
-
-    #[inline]
-    pub fn table(&self) -> TableId {
-        self.table
-    }
-
-    #[inline]
-    pub fn format(&self) -> SinkFormat {
-        self.format
-    }
-
-    #[inline]
-    pub fn row_count(&self) -> usize {
-        self.row_count
-    }
-
-    #[inline]
-    pub fn byte_len(&self) -> usize {
-        self.byte_len
-    }
-
-    #[inline]
-    pub fn is_empty(&self) -> bool {
-        self.contributions.is_empty()
-    }
-
-    /// Appends one source message's pre-encoded rows for this table.
-    pub fn push(&mut self, msg_idx: u32, row_count: usize, bytes: Bytes, now: Instant) {
-        if bytes.is_empty() || row_count == 0 {
-            return;
-        }
-        if self.first_enqueued_at.is_none() {
-            self.first_enqueued_at = Some(now);
-        }
-        self.row_count += row_count;
-        self.byte_len += bytes.len();
-        self.contributions.push(MessageContribution {
-            msg_idx,
-            row_count,
-            bytes,
-        });
-    }
-
-    /// Returns `true` when any flush threshold (rows, bytes, or max age) is met.
-    pub fn should_flush(&self, now: Instant, settings: &DatasetFlushSettings) -> bool {
-        let Some(first) = self.first_enqueued_at else {
-            return false;
-        };
-        if settings.max_rows > 0 && self.row_count >= settings.max_rows as usize {
-            return true;
-        }
-        if settings.max_bytes > 0 && self.byte_len >= settings.max_bytes as usize {
-            return true;
-        }
-        if settings.max_age_ms > 0 {
-            let max_age = Duration::from_millis(settings.max_age_ms);
-            if now.saturating_duration_since(first) >= max_age {
-                return true;
-            }
-        }
-        false
-    }
-
-    /// Takes the accumulated batch and resets the coalescer for reuse.
-    pub fn take_batch(&mut self) -> Option<TableBuffer> {
-        let first_enqueued_at = self.first_enqueued_at.take()?;
-        let contributions = std::mem::take(&mut self.contributions);
-        let row_count = self.row_count;
-        let byte_len = self.byte_len;
-        self.row_count = 0;
-        self.byte_len = 0;
-        Some(TableBuffer {
-            table: self.table,
-            format: self.format,
-            contributions,
-            row_count,
-            byte_len,
-            first_enqueued_at,
-        })
     }
 }

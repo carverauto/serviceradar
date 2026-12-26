@@ -192,6 +192,7 @@ pub struct AggregateCounters {
     pub state_inputs_published: u64,
     pub candidates_published: u64,
     pub leaf_source_messages: u64,
+    pub active_leases: u64,
 }
 
 /// Sums per-worker snapshots into replica totals.
@@ -210,6 +211,7 @@ pub fn aggregate(snapshots: &[WorkerHealthSnapshot]) -> AggregateCounters {
             acc.state_inputs_published += w.state_inputs_published;
             acc.candidates_published += w.candidates_published;
             acc.leaf_source_messages += w.leaf_source_messages;
+            acc.active_leases += w.active_leases;
             acc
         })
 }

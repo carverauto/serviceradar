@@ -31,6 +31,20 @@ use tokio::net::TcpListener as TokioTcpListener;
 pub const EDGE_DOMAIN: &str = "edge_00000000000040008000000000000001";
 pub const SYNTHETIC_TS_MICROS: i64 = 1_768_478_400_000_000;
 pub const UNREACHABLE_PORT: u16 = 1;
+const HUB_USER: &str = "hub-admin-01";
+const HUB_PASSWORD: &str = "synthetic-hub-pass-01";
+const LEAF_USER: &str = "leaf-edge-01";
+const LEAF_PASSWORD: &str = "synthetic-leaf-pass-01";
+/// Mirrors `ServiceRadar.Edge.ManagedComponentNatsPermissions.raw_telemetry_subjects/0`.
+const RAW_TELEMETRY_DENY: &str =
+    r#"["logs.>", "otel.>", "flows.raw.>", "traps.snmp.>", "arancini.>", "events.>", "metrics.>"]"#;
+
+fn leaf_allow_subjects() -> String {
+    // Mirrors `ServiceRadar.Edge.ManagedComponentNatsPermissions.for_component/1` for `nats-leaf`.
+    format!(
+        r#"["$JS.{EDGE_DOMAIN}.API.>", "$JS.S.>", "$JSC.R.>", "$JS.FC.>", "$JS.ACK.>", "_INBOX.>", "serviceradar.control.>"]"#
+    )
+}
 
 pub struct Proc(Child);
 
@@ -67,12 +81,35 @@ pub fn nats_server_bin() -> PathBuf {
 }
 
 pub fn write_hub_config(path: &Path, store_dir: &Path) {
+    let allow = leaf_allow_subjects();
     let cfg = format!(
         r#"
 host: "127.0.0.1"
 port: -1
 jetstream {{
   store_dir: "{}"
+}}
+authorization {{
+  users: [
+    {{
+      user: "{HUB_USER}"
+      password: "{HUB_PASSWORD}"
+    }}
+    {{
+      user: "{LEAF_USER}"
+      password: "{LEAF_PASSWORD}"
+      permissions: {{
+        publish: {{
+          allow: {allow}
+          deny: {RAW_TELEMETRY_DENY}
+        }}
+        subscribe: {{
+          allow: {allow}
+          deny: {RAW_TELEMETRY_DENY}
+        }}
+      }}
+    }}
+  ]
 }}
 leafnodes {{
   host: "127.0.0.1"
@@ -96,8 +133,8 @@ jetstream {{
 leafnodes {{
   remotes = [
     {{
-      url: "nats-leaf://127.0.0.1:{remote_leaf_port}"
-      deny_exports: ["logs.>", "otel.>", "flows.raw.>", "traps.snmp.>", "events.>", "metrics.>"]
+      url: "nats-leaf://{LEAF_USER}:{LEAF_PASSWORD}@127.0.0.1:{remote_leaf_port}"
+      deny_exports: {RAW_TELEMETRY_DENY}
     }}
   ]
 }}
@@ -189,7 +226,17 @@ pub async fn spawn_and_connect(
 
     let url = format!("nats://127.0.0.1:{client_port}");
     let client = loop {
-        if let Ok(c) = async_nats::connect(&url).await {
+        let res = if expect_leaf_port {
+            async_nats::ConnectOptions::with_user_and_password(
+                HUB_USER.to_owned(),
+                HUB_PASSWORD.to_owned(),
+            )
+            .connect(&url)
+            .await
+        } else {
+            async_nats::connect(&url).await
+        };
+        if let Ok(c) = res {
             break c;
         }
         assert!(

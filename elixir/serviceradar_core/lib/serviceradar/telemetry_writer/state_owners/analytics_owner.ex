@@ -18,6 +18,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner do
   """
 
   alias ServiceRadar.Observability.AdvisoryLocks
+  alias ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.Defaults
 
   @flap_window_seconds 300
   @default_rate_limit_per_hour 12
@@ -104,9 +105,9 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner do
     with {:ok, series_key} <- fetch_required_string(payload, :series_key) do
       transition = normalize_transition(get_field(payload, :transition_kind))
       tx_fn = Keyword.get(opts, :tx_fn, &default_transaction/1)
-      upsert_fn = Keyword.get(opts, :upsert_episode_fn, &default_upsert_episode/2)
-      rate_count_fn = Keyword.get(opts, :rate_count_fn, fn _key -> 0 end)
-      commit_rate_fn = Keyword.get(opts, :commit_rate_guard_fn, fn _res -> :ok end)
+      upsert_fn = Keyword.get(opts, :upsert_episode_fn, &Defaults.upsert_episode/2)
+      rate_count_fn = Keyword.get(opts, :rate_count_fn, &Defaults.rate_count/1)
+      commit_rate_fn = Keyword.get(opts, :commit_rate_guard_fn, &Defaults.commit_rate_guard/1)
       limit = Keyword.get(opts, :rate_limit_per_hour, @default_rate_limit_per_hour)
 
       prior = Process.get(@rate_reservations_key)
@@ -181,9 +182,9 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner do
       incoming_fence = get_field(payload, :version_fence) || 0
       lock_key = inventory_lock_key(finding_id)
       acquire_lock_fn = Keyword.get(opts, :acquire_lock_fn, &default_acquire_lock/2)
-      current_fence_fn = Keyword.get(opts, :current_fence_fn, fn _id -> nil end)
-      upsert_fn = Keyword.get(opts, :upsert_finding_fn, fn p -> {:ok, p} end)
-      publish_fn = Keyword.get(opts, :publish_event_fn, &default_publish_event/2)
+      current_fence_fn = Keyword.get(opts, :current_fence_fn, &Defaults.current_fence/1)
+      upsert_fn = Keyword.get(opts, :upsert_finding_fn, &Defaults.upsert_finding/1)
+      publish_fn = Keyword.get(opts, :publish_event_fn, &Defaults.publish_event/2)
 
       locked =
         acquire_lock_fn.(lock_key, fn ->
@@ -284,15 +285,6 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner do
 
   defp normalize_transition(_), do: "update"
 
-  defp default_upsert_episode(payload, ctx) do
-    {:ok,
-     %{
-       episode_uid: get_field(payload, :episode_uid) || ctx.series_key,
-       match_priority: nil,
-       emit_transition?: true
-     }}
-  end
-
   defp default_transaction(fun) do
     ServiceRadar.Repo.transaction(fn ->
       case fun.() do
@@ -312,8 +304,6 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner do
       end
     end)
   end
-
-  defp default_publish_event(_subject, _event), do: {:error, :lifecycle_publisher_not_configured}
 
   defp fetch_required_string(map, key) do
     case get_field(map, key) do

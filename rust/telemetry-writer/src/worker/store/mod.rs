@@ -13,10 +13,12 @@
 // limitations under the License.
 
 //! Telemetry store adapters behind the [`TableStore`] trait: StarRocks Stream
-//! Load (CSV/NDJSON) and CNPG binary `COPY`.
+//! Load (delimited CSV) and CNPG binary `COPY`.
 
 mod cnpg;
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -102,54 +104,114 @@ impl TableStore for WorkerStore {
     }
 }
 
-/// StarRocks Stream Load adapter.
+/// Shared per-worker store handle allowing bounded concurrent loads on a `LocalSet`.
+#[derive(Clone)]
+#[allow(clippy::large_enum_variant)]
+pub(crate) enum StoreHandle {
+    StarRocks(Rc<StarRocksStore>),
+    Cnpg {
+        config: crate::worker::config::CnpgConfig,
+        idle: Rc<RefCell<Vec<CnpgStore>>>,
+    },
+}
+
+impl StoreHandle {
+    pub(crate) fn from_worker_store(store: WorkerStore) -> Self {
+        match store {
+            WorkerStore::StarRocks(s) => Self::StarRocks(Rc::new(s)),
+            WorkerStore::Cnpg(s) => Self::Cnpg {
+                config: s.config().clone(),
+                idle: Rc::new(RefCell::new(vec![s])),
+            },
+        }
+    }
+
+    pub(crate) async fn store(
+        &self,
+        table: TableId,
+        body: Bytes,
+        rows: usize,
+    ) -> Result<u64, StoreFailure> {
+        match self {
+            Self::StarRocks(s) => s.store_shared(table, body, rows).await,
+            Self::Cnpg { config, idle } => {
+                let mut conn = match idle.borrow_mut().pop() {
+                    Some(c) => c,
+                    None => CnpgStore::new(config.clone())
+                        .map_err(|err| StoreFailure::Transient(format!("{err:#}")))?,
+                };
+                let res = conn.store(table, body, rows).await;
+                idle.borrow_mut().push(conn);
+                res
+            }
+        }
+    }
+
+    pub(crate) async fn probe(&self) -> bool {
+        match self {
+            Self::StarRocks(s) => s.probe_shared().await,
+            Self::Cnpg { config, idle } => {
+                let mut conn = match idle.borrow_mut().pop() {
+                    Some(c) => c,
+                    None => match CnpgStore::new(config.clone()) {
+                        Ok(c) => c,
+                        Err(_) => return false,
+                    },
+                };
+                let ok = conn.probe().await;
+                idle.borrow_mut().push(conn);
+                ok
+            }
+        }
+    }
+}
+
+/// StarRocks Stream Load adapter (delimited CSV is the sole production format).
 pub struct StarRocksStore {
     client: StreamLoadClient,
-    format: SinkFormat,
     fe_authority: String,
-    columns: Vec<Option<LoadOptions>>,
+    columns: Vec<LoadOptions>,
 }
 
 impl StarRocksStore {
-    pub fn new(config: StreamLoadConfig, format: SinkFormat) -> Result<Self, LoadError> {
+    /// Creates a StarRocks Stream Load store. Production loads always use delimited CSV.
+    pub fn new(config: StreamLoadConfig, _format: SinkFormat) -> Result<Self, LoadError> {
         let fe_authority = authority_of(&config.fe_url);
         let client = StreamLoadClient::new(config)?;
-        let columns = TableId::ALL.iter().map(|_| None).collect();
+        let columns = TableId::ALL
+            .iter()
+            .map(|table| LoadOptions {
+                columns: Some(
+                    table
+                        .starrocks_columns()
+                        .iter()
+                        .map(|c| (*c).to_owned())
+                        .collect(),
+                ),
+                ..LoadOptions::default()
+            })
+            .collect();
         Ok(Self {
             client,
-            format,
             fe_authority,
             columns,
         })
     }
 
-    fn options(&mut self, table: TableId) -> &LoadOptions {
-        self.columns[table.index()].get_or_insert_with(|| LoadOptions {
-            columns: Some(
-                table
-                    .starrocks_columns()
-                    .iter()
-                    .map(|c| (*c).to_owned())
-                    .collect(),
-            ),
-            ..LoadOptions::default()
-        })
+    fn options(&self, table: TableId) -> &LoadOptions {
+        &self.columns[table.index()]
     }
 
     fn load_format(&self) -> LoadFormat {
-        match self.format {
-            SinkFormat::StarRocksNdJson => LoadFormat::NdJson,
-            _ => LoadFormat::Csv {
-                column_separator: char::from(CSV_COLUMN_SEP).to_string(),
-                row_delimiter: char::from(CSV_ROW_DELIM).to_string(),
-            },
+        LoadFormat::Csv {
+            column_separator: char::from(CSV_COLUMN_SEP).to_string(),
+            row_delimiter: char::from(CSV_ROW_DELIM).to_string(),
         }
     }
-}
 
-impl TableStore for StarRocksStore {
-    async fn store(
-        &mut self,
+    /// Executes a Stream Load using `&self` so multiple table loads can run concurrently.
+    pub async fn store_shared(
+        &self,
         table: TableId,
         body: Bytes,
         rows: usize,
@@ -164,8 +226,8 @@ impl TableStore for StarRocksStore {
             format: self.load_format(),
             gzip: false,
         };
-        let opts = self.options(table).clone();
-        match self.client.load(name, &load, &opts).await {
+        let opts = self.options(table);
+        match self.client.load(name, &load, opts).await {
             Ok(LoadOutcome::Committed { loaded_rows, .. }) => Ok(loaded_rows),
             Ok(LoadOutcome::DataRejected { message, .. }) => Err(StoreFailure::Data(message)),
             Err(err) => Err(match err.class() {
@@ -176,7 +238,8 @@ impl TableStore for StarRocksStore {
         }
     }
 
-    async fn probe(&mut self) -> bool {
+    /// Checks whether the StarRocks FE accepts TCP connections.
+    pub async fn probe_shared(&self) -> bool {
         matches!(
             tokio::time::timeout(
                 Duration::from_secs(3),
@@ -185,6 +248,21 @@ impl TableStore for StarRocksStore {
             .await,
             Ok(Ok(_))
         )
+    }
+}
+
+impl TableStore for StarRocksStore {
+    async fn store(
+        &mut self,
+        table: TableId,
+        body: Bytes,
+        rows: usize,
+    ) -> Result<u64, StoreFailure> {
+        self.store_shared(table, body, rows).await
+    }
+
+    async fn probe(&mut self) -> bool {
+        self.probe_shared().await
     }
 }
 

@@ -24,7 +24,7 @@ use serviceradar_telemetry_proto::{AdhocScanResult, MtrPathObservation, StateFam
 use crate::arena::{RowError, ScratchArena, TableRowSink};
 use crate::tables::TableId;
 use crate::transforms::events::{
-    epoch_i64_to_micros, make_state_input, non_empty_trimmed, parse_uuid_bytes,
+    epoch_i64_to_micros, make_state_input, non_empty_trimmed, parse_uuid_v7_bytes,
     parse_value_timestamp_micros, sink_for,
 };
 use crate::transforms::ids::{
@@ -113,7 +113,7 @@ pub(crate) fn write_mtr_result_json(
 
     let trace_id = rc
         .override_trace_uuid
-        .or_else(|| opt_str(Some(obj), "trace_uuid").and_then(parse_uuid_bytes))
+        .or_else(|| opt_str(Some(obj), "trace_uuid").and_then(parse_uuid_v7_bytes))
         .unwrap_or_else(|| derived_trace_uuid(trace_ts_ms, msg.payload, rc.result_index));
     let mut trace_id_buf = [0u8; 36];
     format_uuid_bytes_lower(&trace_id, &mut trace_id_buf);

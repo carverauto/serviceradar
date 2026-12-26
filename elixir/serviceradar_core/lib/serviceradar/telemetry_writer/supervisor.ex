@@ -3,27 +3,41 @@ defmodule ServiceRadar.TelemetryWriter.Supervisor do
   Supervises the core-side processes that pair with the Rust
   `serviceradar-telemetry-writer`:
 
+    * `ServiceRadar.TelemetryWriter.StateOwners.IdempotencyCache` - bounded ETS
+      dedupe cache used by default `StateOwners.Router` callbacks;
+    * `ServiceRadar.TelemetryWriter.StateOwners.LeaseManager` - fenced block
+      leases for block-leased `STATE_V1` families;
     * `ServiceRadar.TelemetryWriter.HealthRegistry` - replica heartbeats and
       cluster ingestion health;
-    * `ServiceRadar.TelemetryWriter.NotifyRelay` - flush notifications relayed
-      to the Phoenix PubSub topics LiveViews already subscribe to.
+    * `ServiceRadar.TelemetryWriter.NotifyRelay` - protobuf flush notifications
+      relayed to the Phoenix PubSub topics LiveViews already subscribe to;
+    * `ServiceRadar.TelemetryWriter.StateStreamReconciler` - `STATE_V1` /
+      `TELEMETRY_DLQ_V1` stream and durable reconciliation;
+    * `ServiceRadar.TelemetryWriter.SnapshotSyncWorker` - periodic/on-boot
+      publisher for all nine D8 snapshots;
+    * `ServiceRadar.TelemetryWriter.StateConsumer` - supervised JetStream pull
+      consumer dispatching `STATE_V1` messages into `StateOwners.Router`.
 
-  Both subscribe to plain NATS through `ServiceRadar.NATS.Connection` and
-  retry until it is available, so start order relative to the NATS supervisor
-  does not matter.
+  All NATS/Repo-dependent children degrade gracefully and retry when NATS or
+  CNPG is unavailable, so start order and database-free unit tests never crash.
 
   Disabled by default, so deployments without the Rust writer start nothing:
 
       config :serviceradar_core, :telemetry_writer, enabled: true
 
-  `:children` in the same keyword list appends extra child specs (for example
-  a state-owner consumer) without changing this module.
+  `:children` in the same keyword list appends extra child specs without
+  changing this module.
   """
 
   use Supervisor
 
   alias ServiceRadar.TelemetryWriter.HealthRegistry
   alias ServiceRadar.TelemetryWriter.NotifyRelay
+  alias ServiceRadar.TelemetryWriter.SnapshotSyncWorker
+  alias ServiceRadar.TelemetryWriter.StateConsumer
+  alias ServiceRadar.TelemetryWriter.StateOwners.IdempotencyCache
+  alias ServiceRadar.TelemetryWriter.StateOwners.LeaseManager
+  alias ServiceRadar.TelemetryWriter.StateStreamReconciler
 
   @doc "Whether the telemetry writer integration is enabled."
   @spec enabled?() :: boolean()
@@ -49,8 +63,14 @@ defmodule ServiceRadar.TelemetryWriter.Supervisor do
     connect = Keyword.get(config, :connect_fun, &ServiceRadar.NATS.Connection.get/0)
 
     [
+      {IdempotencyCache, Keyword.get(config, :idempotency_cache, [])},
+      {LeaseManager, with_connect(Keyword.get(config, :lease_manager, []), connect)},
       {HealthRegistry, with_connect(Keyword.get(config, :health_registry, []), connect)},
-      {NotifyRelay, with_connect(Keyword.get(config, :notify_relay, []), connect)}
+      {NotifyRelay, with_connect(Keyword.get(config, :notify_relay, []), connect)},
+      {StateStreamReconciler,
+       with_connect(Keyword.get(config, :state_stream_reconciler, []), connect)},
+      {SnapshotSyncWorker, with_connect(Keyword.get(config, :snapshot_sync_worker, []), connect)},
+      {StateConsumer, with_connect(Keyword.get(config, :state_consumer, []), connect)}
     ] ++ Keyword.get(config, :children, [])
   end
 

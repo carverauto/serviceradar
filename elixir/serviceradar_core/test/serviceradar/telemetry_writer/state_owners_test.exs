@@ -103,24 +103,25 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersTest do
       assert [{_, {:slot_or_ledger_conflict, :digest}}] = result.refused
     end
 
-    test "fails closed without a projector and retains refusals without a DLQ publisher" do
+    test "default projector refuses undecodable state-bearing records and retains DLQ failures" do
       inserted = fn entries ->
         {:ok, Map.new(entries, &{SlotLedger.ledger_key(&1), :inserted})}
       end
 
       state = input(event: uuid(20), contract: "serviceradar.sweep.observation")
 
-      assert {:error,
-              {:edge_ledger_batch_failed, {:projector_error, _, :edge_projector_not_configured}}} =
+      assert {:ok, %{refused: [{_, {:missing_record_bytes, "serviceradar.sweep.observation"}}]}} =
                EdgeLedgerOwner.apply_batch([state],
                  repo: FakeRepo,
-                 slot_ledger_batch_fn: inserted
+                 slot_ledger_batch_fn: inserted,
+                 dlq_fn: fn _ -> :ok end
                )
 
       refusing = [
         repo: FakeRepo,
         slot_ledger_batch_fn: inserted,
-        project_fn: fn _, _ -> {:refused, :bad} end
+        project_fn: fn _, _ -> {:refused, :bad} end,
+        dlq_fn: fn _ -> {:error, :nats_unavailable} end
       ]
 
       assert {:error, {:edge_record_retained, {:dlq_failed, :bad}}} =
@@ -344,6 +345,8 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersTest do
                AnalyticsOwner.apply_inventory(
                  %{entity_key: "e", finding_id: "f-1", version_fence: 3},
                  acquire_lock_fn: lock,
+                 current_fence_fn: fn _ -> nil end,
+                 upsert_finding_fn: fn p -> {:ok, p} end,
                  publish_event_fn: fn _s, _e -> send(parent, :published) && :ok end
                )
 
@@ -373,11 +376,14 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersTest do
       assert_received :probed
       assert_received :probed
 
-      assert {:error, {:not_configured, :exposure_delivery_journal}} =
-               Owners.exposure_delivery(payload, acquire_session_lock_fn: acquire)
+      assert {:error, {:invalid_exposure_payload, "batch-1"}} =
+               Owners.exposure_delivery(payload,
+                 acquire_session_lock_fn: acquire,
+                 journal_fn: fn _t, _e -> :ok end
+               )
     end
 
-    test "bgp batches are lock-ordered across rows and unsupported families fail closed" do
+    test "bgp batches are lock-ordered across rows and invalid payloads are rejected" do
       parent = self()
       later = bgp("bgp:b", 1_700_000_120_000_000_000)
       earlier = bgp("bgp:a", 1_700_000_000_000_000_000)
@@ -389,8 +395,14 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersTest do
 
       assert_received [%{as_path: [64_496, 64_497], source_protocol: "netflow"}, _]
 
-      assert {:error, {:not_configured, :device_snmp_fact}} =
+      assert {:error, {:invalid_facts_json, "sr:dev-1"}} =
                Owners.device_snmp_fact(%{device_uid: "sr:dev-1"})
+
+      assert {:error, {:missing_oid, "sr:dev-1"}} =
+               Owners.device_snmp_fact(%{device_uid: "sr:dev-1", facts_json: "[]"})
+
+      assert {:error, {:invalid_interface_host_observation, "sr:dev-1"}} =
+               Owners.interface_host_observation(%{device_uid: "sr:dev-1", host_ip: "192.0.2.10"})
 
       assert {:error, {:invalid_signal, "bogus"}} =
                Owners.service_catalog(%{signal: "bogus", service_names: ["svc"]})

@@ -32,9 +32,19 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
       id ->
         js_api = "$JS.#{jetstream_domain(id)}.API.>"
 
+        allow = [
+          js_api,
+          "$JS.S.>",
+          "$JSC.R.>",
+          "$JS.FC.>",
+          "$JS.ACK.>",
+          "_INBOX.>",
+          "serviceradar.control.>"
+        ]
+
         %{
-          publish: [js_api, "$JS.ACK.>", "_INBOX.>", "serviceradar.control.>"],
-          subscribe: [js_api, "$JS.ACK.>", "_INBOX.>", "serviceradar.control.>"],
+          publish: allow,
+          subscribe: allow,
           publish_deny: @raw_telemetry_subjects,
           subscribe_deny: @raw_telemetry_subjects
         }

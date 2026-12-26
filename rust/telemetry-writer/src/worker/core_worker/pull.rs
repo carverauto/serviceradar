@@ -34,6 +34,7 @@ const REBIND_MAX: Duration = Duration::from_secs(10);
 pub(super) struct BindingState {
     pub(super) binding: Binding,
     pub(super) durable: String,
+    pub(super) lease_block_id: Option<u16>,
     pub(super) consumer: Option<BindOnlyConsumer>,
     pub(super) session: Option<PullSession>,
     pub(super) pending_acks: Vec<AckHandle>,
@@ -43,10 +44,11 @@ pub(super) struct BindingState {
 }
 
 impl BindingState {
-    pub(super) fn new(binding: Binding, durable: String) -> Self {
+    pub(super) fn new(binding: Binding, durable: String, lease_block_id: Option<u16>) -> Self {
         Self {
             binding,
             durable,
+            lease_block_id,
             consumer: None,
             session: None,
             pending_acks: Vec::new(),
@@ -56,7 +58,7 @@ impl BindingState {
         }
     }
 
-    fn unbind(&mut self, now: Instant) {
+    pub(super) fn unbind(&mut self, now: Instant) {
         if let Some(mut session) = self.session.take() {
             session.settle_active_pull(PullSettlementReason::Cancelled);
         }
@@ -69,17 +71,19 @@ impl BindingState {
 }
 
 impl CoreWorker {
-    fn pull_config(&self, immediate_retry: bool) -> PullConfig {
+    fn pull_config(&self, bi: usize, immediate_retry: bool) -> PullConfig {
         let s = &self.config.initial_settings;
         let mut cfg = PullConfig {
             immediate_retry,
             ..PullConfig::default()
         };
-        if s.pull_batch_size > 0 {
-            cfg.max_messages = s.pull_batch_size as usize;
+        let max_msgs = self.max_in_flight_messages[bi];
+        if max_msgs > 0 {
+            cfg.max_messages = max_msgs;
         }
-        if s.pull_max_bytes > 0 {
-            cfg.max_bytes = s.pull_max_bytes as usize;
+        let max_bytes = self.max_in_flight_bytes[bi];
+        if max_bytes > 0 {
+            cfg.max_bytes = max_bytes;
         }
         if s.pull_expires_ms > 0 {
             cfg.expires = Duration::from_millis(s.pull_expires_ms);
@@ -90,30 +94,46 @@ impl CoreWorker {
         cfg
     }
 
-    /// One pass over every binding: bind if due, keep one pull open, and
-    /// process the messages that have arrived.
-    pub(super) async fn poll_bindings(&mut self, io: &mut Io) {
-        let mut any = false;
+    /// Binds every enabled, eligible durable BEFORE readiness or pulling begins.
+    ///
+    /// Returns `true` iff every enabled, eligible binding currently has a bound
+    /// session (and holds its required block lease, when block-leased).
+    pub(super) async fn bind_eligible(&mut self, io: &mut Io) -> bool {
+        let mut all_bound = true;
         for bi in 0..self.bindings.len() {
             if self.shutting_down() {
-                return;
+                return false;
             }
             let dataset = self.bindings[bi].binding.dataset;
             if !self.cutover_gate.allows_dataset(dataset) {
                 continue;
             }
             if self.bindings[bi].session.is_none() && !self.try_bind(io, bi).await {
+                all_bound = false;
+            }
+        }
+        all_bound
+    }
+
+    /// Pulls and ingests from already-bound eligible bindings. Never binds here;
+    /// a lost binding drops readiness until [`bind_eligible`](Self::bind_eligible)
+    /// succeeds for every eligible binding again.
+    pub(super) async fn poll_bindings(&mut self, io: &mut Io) -> bool {
+        let mut any = false;
+        for bi in 0..self.bindings.len() {
+            if self.shutting_down() {
+                return any;
+            }
+            let dataset = self.bindings[bi].binding.dataset;
+            if !self.cutover_gate.allows_dataset(dataset) {
+                continue;
+            }
+            if self.bindings[bi].session.is_none() {
                 continue;
             }
             any |= self.pull_and_ingest(io, bi).await;
         }
-        if !any && self.bindings.iter().all(|b| b.session.is_none()) {
-            let mut rx = self.shutdown_rx.clone();
-            tokio::select! {
-                _ = tokio::time::sleep(Duration::from_millis(100)) => {}
-                _ = rx.changed() => {}
-            }
-        }
+        any
     }
 
     async fn try_bind(&mut self, io: &mut Io, bi: usize) -> bool {
@@ -122,8 +142,29 @@ impl CoreWorker {
             return false;
         }
         let binding = self.bindings[bi].binding;
+        let lease_block_id = self.bindings[bi].lease_block_id;
+        let ordered_single_worker = if binding.block_leased
+            && let Some(block_id) = lease_block_id
+        {
+            if !self
+                .leases
+                .ensure_block(&io.js, block_id, &self.metrics)
+                .await
+            {
+                if self.leases.has_assigned_blocks() {
+                    self.bindings[bi].unbind(now);
+                    return false;
+                }
+                false
+            } else {
+                true
+            }
+        } else {
+            false
+        };
+
         if self.bindings[bi].consumer.is_none() {
-            let cfg = self.pull_config(binding.immediate_retry);
+            let cfg = self.pull_config(bi, binding.immediate_retry);
             match BindOnlyConsumer::new(
                 io.js.clone(),
                 binding.stream,
@@ -141,7 +182,7 @@ impl CoreWorker {
         let state = &mut self.bindings[bi];
         let consumer = state.consumer.as_mut().expect("consumer set above");
         let bound = match consumer.try_bind_once().await {
-            Ok(true) => consumer.start_session(false),
+            Ok(true) => consumer.start_session(ordered_single_worker),
             Ok(false) => {
                 debug!(stream = binding.stream, consumer = %state.durable, "durable not yet created");
                 state.unbind(now);
@@ -151,7 +192,12 @@ impl CoreWorker {
         };
         match bound {
             Ok(session) => {
-                info!(stream = binding.stream, consumer = %state.durable, "bound durable");
+                info!(
+                    stream = binding.stream,
+                    consumer = %state.durable,
+                    ordered_single_worker,
+                    "bound durable"
+                );
                 state.session = Some(session);
                 state.bind_backoff = REBIND_INITIAL;
                 true
@@ -167,13 +213,20 @@ impl CoreWorker {
     /// Returns `true` when at least one message was processed.
     async fn pull_and_ingest(&mut self, io: &mut Io, bi: usize) -> bool {
         let mut processed = 0usize;
+        let max_msgs = self.max_in_flight_messages[bi];
+        let max_bytes = self.max_in_flight_bytes[bi];
         loop {
             let state = &mut self.bindings[bi];
             let Some(session) = state.session.as_mut() else {
                 return processed > 0;
             };
             if !session.capacity().has_active_pull() {
-                match session.pull(usize::MAX, usize::MAX).await {
+                let free_msgs = max_msgs.saturating_sub(session.capacity().in_flight_messages());
+                let free_bytes = max_bytes.saturating_sub(session.capacity().in_flight_bytes());
+                if free_msgs == 0 || free_bytes == 0 {
+                    return processed > 0;
+                }
+                match session.pull(free_msgs, free_bytes).await {
                     Ok(_) => {}
                     Err(err @ PullError::MessageExceedsMaxBytes { .. }) => {
                         warn!(consumer = %state.durable, error = %err, "pending message exceeds the pull byte budget");
@@ -225,9 +278,13 @@ impl CoreWorker {
         }
     }
 
-    /// Immediately `-NAK`s every delivery still held so another replica takes
-    /// it now instead of after `ack_wait`.
-    pub(super) async fn hand_back_remaining(&mut self, io: &mut Io) {
+    /// Immediately `-NAK`s every delivery still held before `deadline` so
+    /// another replica takes it now instead of waiting for `ack_wait`.
+    pub(super) async fn hand_back_remaining_with_deadline(
+        &mut self,
+        io: &mut Io,
+        deadline: Instant,
+    ) {
         let mut per_binding: HashMap<usize, Vec<AckHandle>> = HashMap::new();
         let mut orphans = Vec::new();
         let held = self.tracker.drain_all_held();
@@ -237,30 +294,39 @@ impl CoreWorker {
         for handle in held.into_iter().chain(orphans) {
             match self.binding_index(&handle.stream, &handle.consumer) {
                 Some(bi) => per_binding.entry(bi).or_default().push(handle),
-                None => orphans_nak(io, handle).await,
+                None => orphans_nak(io, handle, deadline).await,
             }
         }
         let mut naked = 0u64;
         for bi in 0..self.bindings.len() {
+            if Instant::now() >= deadline {
+                warn!("shutdown hand-back deadline reached before completing all bindings");
+                break;
+            }
             let handles = per_binding.remove(&bi).unwrap_or_default();
             let count = handles.len() as u64;
             let state = &mut self.bindings[bi];
-            let result = match state.session.as_mut() {
-                Some(session) => session.shutdown_handoff(handles).await.map(|_| ()),
-                None if handles.is_empty() => Ok(()),
-                None => {
-                    let mut batcher = jetstream_pull::AckBatcher::new(
-                        io.client.clone(),
-                        async_nats::jetstream::consumer::AckPolicy::Explicit,
-                        false,
-                    );
-                    batcher.nack_all_immediate(handles).await.map(|_| ())
+            let fut = async {
+                match state.session.as_mut() {
+                    Some(session) => session.shutdown_handoff(handles).await.map(|_| ()),
+                    None if handles.is_empty() => Ok(()),
+                    None => {
+                        let mut batcher = jetstream_pull::AckBatcher::new(
+                            io.client.clone(),
+                            async_nats::jetstream::consumer::AckPolicy::Explicit,
+                            false,
+                        );
+                        batcher.nack_all_immediate(handles).await.map(|_| ())
+                    }
                 }
             };
-            match result {
-                Ok(()) => naked += count,
-                Err(err) => {
+            match tokio::time::timeout_at(deadline.into(), fut).await {
+                Ok(Ok(())) => naked += count,
+                Ok(Err(err)) => {
                     warn!(consumer = %state.durable, error = %err, "shutdown hand-back failed")
+                }
+                Err(_) => {
+                    warn!(consumer = %state.durable, "shutdown hand-back timed out")
                 }
             }
         }
@@ -271,13 +337,15 @@ impl CoreWorker {
     }
 }
 
-async fn orphans_nak(io: &mut Io, handle: AckHandle) {
+async fn orphans_nak(io: &mut Io, handle: AckHandle, deadline: Instant) {
     let mut batcher = jetstream_pull::AckBatcher::new(
         io.client.clone(),
         async_nats::jetstream::consumer::AckPolicy::Explicit,
         false,
     );
-    if let Err(err) = batcher.send_immediate_nak(handle).await {
-        warn!(error = %err, "shutdown hand-back failed");
+    match tokio::time::timeout_at(deadline.into(), batcher.send_immediate_nak(handle)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => warn!(error = %err, "shutdown hand-back failed"),
+        Err(_) => warn!("shutdown orphan hand-back timed out"),
     }
 }

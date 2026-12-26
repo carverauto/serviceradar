@@ -73,9 +73,8 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners d
   end
 
   @doc """
-  `device_snmp_fact` handler. The payload carries no OID, which
-  `ServiceRadar.Inventory.DeviceSNMPFactWriter` requires as identity, so the
-  default fails closed with `{:not_configured, :device_snmp_fact}`.
+  `device_snmp_fact` handler. Decodes `facts_json` and upserts readings into
+  `platform.device_snmp_facts` (`ServiceRadar.Inventory.DeviceSNMPFact`).
   """
   @spec device_snmp_fact(map(), keyword()) :: {:ok, map()} | {:error, term()}
   def device_snmp_fact(payload, opts \\ []) when is_map(payload) do
@@ -84,14 +83,13 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners d
         {device_uid, get_field(payload, :partition), get_field(payload, :agent_id),
          get_field(payload, :observed_at_ns)}
 
-      persist(key, payload, opts, fn _p -> Persist.not_configured(:device_snmp_fact) end)
+      persist(key, payload, opts, &Persist.device_snmp_fact/1)
     end
   end
 
   @doc """
-  `interface_host_observation` handler. The payload lacks the interface kind and
-  oper state `ServiceRadar.Inventory.HostInterfaceWriter` requires, so the
-  default fails closed with `{:not_configured, :interface_host_observation}`.
+  `interface_host_observation` handler. Decodes `attributes_json` and persists
+  through `ServiceRadar.Inventory.Interface` `:observe_host`.
   """
   @spec interface_host_observation(map(), keyword()) :: {:ok, map()} | {:error, term()}
   def interface_host_observation(payload, opts \\ []) when is_map(payload) do
@@ -101,7 +99,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners d
         {device_uid, get_field(payload, :interface_uid), host_ip,
          get_field(payload, :observed_at_ns)}
 
-      persist(key, payload, opts, fn _p -> Persist.not_configured(:interface_host_observation) end)
+      persist(key, payload, opts, &Persist.interface_host_observation/1)
     end
   end
 
@@ -168,9 +166,9 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners d
       `objid = bucket_id in 0..17`) through `ExposureDelivery.with_lane/3`;
     * uses the ownership probe `with_lane` hands its callback to verify the
       lock **before and after** the chunk write;
-    * journals the batch through `:journal_fn` and persists through
-      `:persist_chunk_fn`. The real journal is private to `ExposureDelivery`,
-      so both default to `{:error, {:not_configured, ...}}`.
+    * journals the batch in `platform.exposure_delivery_batches` (via
+      `Persist.exposure_journal/2` by default) and persists through
+      `ExposureDelivery.persist/3` (`Persist.exposure_chunk/2` by default).
   """
   @spec exposure_delivery(map(), keyword()) :: {:ok, map()} | {:error, term()}
   def exposure_delivery(payload, opts \\ []) when is_map(payload) do
@@ -179,16 +177,8 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners d
     with :ok <- validate_exposure_bucket(bucket_id),
          {:ok, batch_id} <- required_string(payload, :batch_id) do
       acquire_fn = Keyword.get(opts, :acquire_session_lock_fn, &default_acquire_exposure_lock/2)
-
-      journal_fn =
-        Keyword.get(opts, :journal_fn, fn _table, _entry ->
-          Persist.not_configured(:exposure_delivery_journal)
-        end)
-
-      persist_chunk_fn =
-        Keyword.get(opts, :persist_chunk_fn, fn _p ->
-          Persist.not_configured(:exposure_delivery_chunk)
-        end)
+      journal_fn = Keyword.get(opts, :journal_fn, &Persist.exposure_journal/2)
+      persist_chunk_fn = Keyword.get(opts, :persist_chunk_fn)
 
       journal = fn state ->
         journal_fn.(@exposure_journal_table, %{
@@ -201,9 +191,12 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners d
       acquire_fn.({@exposure_lock_namespace, bucket_id}, fn locked ->
         check_lock_fn = Keyword.get(opts, :check_lock_fn, locked)
 
+        persist_fn =
+          persist_chunk_fn || fn p -> Persist.exposure_chunk(p, check_lock_fn) end
+
         with :ok <- check_lock_fn.(),
              :ok <- journal.("started"),
-             :ok <- persist_chunk_fn.(payload),
+             :ok <- persist_fn.(payload),
              :ok <- check_lock_fn.(),
              :ok <- journal.("completed") do
           {:ok,

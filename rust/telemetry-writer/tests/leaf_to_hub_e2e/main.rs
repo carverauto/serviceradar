@@ -15,13 +15,17 @@
 //! Issue #7836: Live 2-Node NATS Hub + Edge Leaf Outage & Recovery E2E test.
 //!
 //! Spawns two real `nats-server` processes:
-//! - **Hub**: default JetStream domain, `leafnodes` listener on ephemeral port,
-//!   hub `events` stream sourcing the leaf's `events` stream via
+//! - **Hub**: default JetStream domain, `leafnodes` listener on ephemeral port
+//!   enforcing the production `ManagedComponentNatsPermissions` leaf allowlist
+//!   (`$JS.edge_...API.>`, `$JS.FC.>`, `$JS.ACK.>`, `_INBOX.>`,
+//!   `serviceradar.control.>`) and raw-telemetry denies, and a hub `events`
+//!   stream sourcing the leaf's `events` stream via
 //!   `$JS.edge_00000000000040008000000000000001.API`.
 //! - **Leaf**: unique JetStream domain `edge_00000000000040008000000000000001`,
-//!   `leafnodes.remotes` pointing to the hub with `deny_exports` enforcing
-//!   **One Path** (`logs.>`, `otel.>`, `flows.raw.>`, `traps.snmp.>`,
-//!   `events.>`, `metrics.>`), and a local `events` stream capturing `logs.>`.
+//!   `leafnodes.remotes` authenticating to the hub with `deny_exports`
+//!   enforcing **One Path** (`logs.>`, `otel.>`, `flows.raw.>`, `traps.snmp.>`,
+//!   `arancini.>`, `events.>`, `metrics.>`), and a local `events` stream
+//!   capturing `logs.>`.
 //!
 //! Verifies:
 //! 1. Link UP: 5 synthetic JSON log batches published to leaf arrive on hub
@@ -88,8 +92,14 @@ async fn leaf_to_hub_outage_and_recovery_one_path_no_duplicates() {
     let leaf_cfg = root.join("leaf.conf");
     write_leaf_config(&leaf_cfg, hub_leaf_port, &leaf_store);
 
-    // Subscribe directly on hub plain-NATS `logs.>` to verify One Path enforcement.
+    // Subscribe directly on hub to verify One Path denies, allowlist blocks
+    // unlisted subjects, and allowed control subjects still cross.
     let mut direct_hub_sub = hub_client.subscribe("logs.>").await.unwrap();
+    let mut unlisted_hub_sub = hub_client.subscribe("unlisted.edge.>").await.unwrap();
+    let mut control_hub_sub = hub_client
+        .subscribe("serviceradar.control.>")
+        .await
+        .unwrap();
     hub_client.flush().await.unwrap();
 
     let (leaf_proc, leaf_client, _leaf_port, _) =
@@ -166,6 +176,29 @@ async fn leaf_to_hub_outage_and_recovery_one_path_no_duplicates() {
             .is_err(),
         "One Path violation: plain-NATS publish leaked directly onto hub `logs.>`"
     );
+
+    // Confirm hub leaf allowlist blocks unlisted subjects while allowing control.
+    leaf_client
+        .publish("unlisted.edge.probe", "blocked".into())
+        .await
+        .unwrap();
+    leaf_client
+        .publish("serviceradar.control.probe", "allowed".into())
+        .await
+        .unwrap();
+    leaf_client.flush().await.unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), unlisted_hub_sub.next())
+            .await
+            .is_err(),
+        "leaf allowlist violation: unlisted subject crossed to hub"
+    );
+    let control_msg = tokio::time::timeout(Duration::from_secs(5), control_hub_sub.next())
+        .await
+        .expect("allowed serviceradar.control.> subject timed out crossing to hub")
+        .expect("control subscription closed unexpectedly");
+    assert_eq!(control_msg.subject.as_str(), "serviceradar.control.probe");
+    assert_eq!(control_msg.payload.as_ref(), b"allowed");
 
     // -----------------------------------------------------------------------
     // Phase 2: Disconnect leaf from hub — publish 10 more batches locally

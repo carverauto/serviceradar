@@ -16,6 +16,7 @@
 //! queued until its acknowledgement flush succeeds.
 
 use std::sync::atomic::Ordering;
+use std::time::Instant;
 
 use async_nats::jetstream::consumer::AckPolicy;
 use jetstream_pull::AckBatcher;
@@ -37,17 +38,38 @@ impl CoreWorker {
         }
     }
 
-    /// Sends one pipelined `+ACK` flush per binding; on failure the handles
-    /// are kept and the flush is retried on the next pass.
-    pub(super) async fn flush_acks(&mut self, io: &mut Io) {
+    /// Sends one pipelined `+ACK` flush per binding bounded by optional `deadline`;
+    /// on failure the handles are kept and the flush is retried on the next pass.
+    pub(super) async fn flush_acks_with_deadline(
+        &mut self,
+        io: &mut Io,
+        deadline: Option<Instant>,
+    ) {
         self.collect_ack_ready();
         for bi in 0..self.bindings.len() {
             if self.bindings[bi].pending_acks.is_empty() {
                 continue;
             }
+            if deadline.is_some_and(|d| Instant::now() >= d) {
+                return;
+            }
             let mut batcher = AckBatcher::new(io.client.clone(), AckPolicy::Explicit, false);
             batcher.queue_acks(self.bindings[bi].pending_acks.iter().map(clone_handle));
-            if let Err(err) = batcher.flush().await {
+            let flush_res = match deadline {
+                Some(d) => match tokio::time::timeout_at(d.into(), batcher.flush()).await {
+                    Ok(res) => res,
+                    Err(_) => {
+                        warn!(
+                            consumer = %self.bindings[bi].durable,
+                            pending = self.bindings[bi].pending_acks.len(),
+                            "batched +ACK flush timed out at shutdown deadline"
+                        );
+                        return;
+                    }
+                },
+                None => batcher.flush().await,
+            };
+            if let Err(err) = flush_res {
                 warn!(
                     consumer = %self.bindings[bi].durable,
                     pending = self.bindings[bi].pending_acks.len(),

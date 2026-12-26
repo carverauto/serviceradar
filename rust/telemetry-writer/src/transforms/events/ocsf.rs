@@ -29,7 +29,7 @@ use crate::transforms::{
 
 use super::helpers::{
     EventRowFields, build_event_match_json, emit_event_candidates, non_empty_trimmed,
-    normalize_raw_utf8, parse_lazy_timestamp_micros, parse_uuid_bytes, severity_name, sink_for,
+    normalize_raw_utf8, parse_lazy_timestamp_micros, parse_uuid_v7_bytes, severity_name, sink_for,
     write_event_row,
 };
 use super::horizon::project_horizon_event;
@@ -276,7 +276,7 @@ pub fn transform_events(
         .as_ref()
         .and_then(parse_lazy_timestamp_micros)
         .unwrap_or(msg.received_at_us);
-    let id_bytes = parse_uuid_bytes(raw_id).unwrap_or_else(|| {
+    let id_bytes = parse_uuid_v7_bytes(raw_id).unwrap_or_else(|| {
         deterministic_uuid_v7_bytes(timestamp_ms_from_micros(time_us), raw_id.as_bytes())
     });
     let mut id_buf = [0u8; 36];
