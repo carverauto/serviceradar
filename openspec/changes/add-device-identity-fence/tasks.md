@@ -99,15 +99,8 @@
 
 Target roughly ten pinned paths total; below that the fence is decoration.
 
-- [x] 5.1 `sweep_jobs/sweep_results_ingestor.ex` -- **enforced**: pins live resolved devices
-      with `Fence.pin_batch/2` (`include_deleted: false`) so restoring an eligible tombstone via
-      `restore_deleted_devices/2` (which carries `BumpIdentityRevision`) never trips its own
-      fence. Pre-checks pins without row locks before `upsert_agent_availability` to preserve
-      availability-before-device lock order (#6450), then writes status, primary IP promotion,
-      and `discovery_sources` inside `Fence.fenced_write/3` (re-pinning newly restored devices
-      first). Stale writes re-resolve once (following canonical merge survivors via
-      `Resolver.follow_canonical_device_id/2`, withholding retained tombstones) and abandon on a
-      second transition with `[:serviceradar, :identity_fence, :abandoned]` telemetry.
+- [x] 5.1 Enforce the identity fence in `sweep_jobs/sweep_results_ingestor.ex`.
+      See `update_device_availability/6` for lock ordering and retry handling.
 - [x] 5.2 ~~`event_writer/processors/sweep.ex`~~ **Historical target only -- unregistered processor removed; active sweep work is `sweep_jobs/sweep_results_ingestor.ex`**
 - [ ] 5.3 `event_writer/processors/metrics.ex` -- highest write volume of the set;
       `observe_many/2` emits one telemetry event per pinned device, so measure the emit cost

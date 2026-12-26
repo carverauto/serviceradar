@@ -2637,9 +2637,9 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
     end
   end
 
-  # Step 2 of update_device_availability/4's lock order. Tombstoned rows are locked too: the
-  # restore and the status writes lock them. Outside a transaction the lock would end with
-  # the statement, and each later statement locks its own rows in uid order.
+  # Step 2 of update_device_availability/6 includes tombstones because a restore
+  # can lock them before the fence runs. Without an outer transaction this lock
+  # would expire immediately, so the fence locks the pinned rows for the write.
   defp lock_observed_devices(observations) do
     device_uids = observations |> Enum.map(& &1.device_uid) |> Enum.uniq()
 
@@ -2740,7 +2740,7 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
 
   defp bulk_upsert_agent_availability([]), do: []
 
-  # Step 1 of update_device_availability/4's lock order: one sorted pass over the whole
+  # Step 1 of update_device_availability/6's lock order: one sorted pass over the whole
   # ingest. A larger ingest is split into consecutive slices of the sorted rows, which
   # keeps the order.
   defp bulk_upsert_agent_availability(records) do
@@ -3420,16 +3420,13 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
   # row the other needs deadlock. Each statement here therefore locks its rows in uid
   # order, the order the identity fence and DeviceWrites lock in, before writing any.
   #
-  # Ordering cannot close every cycle: a writer that locks a second set of rows after
-  # its first (DeviceWrites' address release inside the fenced sync write) can still meet
-  # one of these statements in the middle. Outside a transaction each is a single
-  # autocommit statement, so a deadlock rolls all of it back and running it again is safe;
-  # retry a bounded number of times before reporting the error. Inside one (the edge-record
-  # ledger transaction) the deadlock aborted the whole transaction, so the error is raised
-  # and the record is redelivered (`raise_in_transaction!/2`).
+  # A sync that locks more rows during address release can still deadlock with
+  # the sweep. A deadlock aborts the transaction, so fenced_device_availability_write/4
+  # retries the whole fenced write only when it owns the transaction. Otherwise
+  # the error propagates to the edge-record ledger for redelivery.
 
-  # One legacy availability statement in its own transaction: the returned legacy values
-  # go to the compatibility table in the same transaction. Each returned row is
+  # Keep the legacy update and compatibility write in the same transaction.
+  # Each returned row is
   # [uid, previous legacy value, new legacy value, hostname, ip].
   defp availability_status_update(sql, params, attempt \\ 1) do
     in_transaction? = Repo.in_transaction?()

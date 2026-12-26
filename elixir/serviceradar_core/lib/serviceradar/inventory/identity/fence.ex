@@ -33,10 +33,9 @@ defmodule ServiceRadar.Inventory.Identity.Fence do
 
   ## Batch enforcement
 
-  `pin_batch/1` and `fenced_write/3` are the enforcing form for batch writers
-  (`SyncIngestor`, and `AgentGatewaySync` for a single device). A batch pins every device it resolved -- its revision, or that
-  no row exists yet -- and then writes inside one transaction that first locks
-  those device rows (`FOR NO KEY UPDATE`, in uid order) and re-reads them. An identity
+  Batch writers use `pin_batch/2` to select which identities to guard.
+  `fenced_write/3` locks the pinned rows in uid order with
+  `FOR NO KEY UPDATE` and re-reads them in the write transaction. An identity
   transition bumps the revision of the rows it touches, so any merge, unmerge,
   delete, restore or reassignment that committed since the pin shows up as a
   moved revision, and one that has not committed yet waits for the batch to
@@ -461,9 +460,8 @@ defmodule ServiceRadar.Inventory.Identity.Fence do
   Report whether a pin is still current. **Never blocks and never fails.**
 
   This is the observe-only form: it measures how often a pipeline would have lost
-  a race. The batch writers (`SyncIngestor`, `AgentGatewaySync`) enforce through
-  `pin_batch/1` and `fenced_write/3` instead. Callers must not branch on the
-  result -- it is always `:ok`.
+  a race. For enforcement, see the batch API in the module documentation.
+  Callers must not branch on the result -- it is always `:ok`.
 
   A device that has been merged away reads as missing here, because the merge
   soft-deletes the source and the default read filters it. That is reported as
