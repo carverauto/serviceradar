@@ -45,6 +45,25 @@ test("upgrade resolves all pages and confirms only the reviewed device IDs", asy
   assert.equal(calls.filter(c => c[1]===base).length,1)
 })
 
+for (const [preview, submit] of [["prepare", "launch"], ["upgrade", "upgrade"]]) {
+  test(submit + " preserves history and rejects only definitive failure", async t => {
+    const bundle = {operation: {id, state: "failed", diagnostics: [{label: "Reason", value: "launch_not_sent"}]}, executions: []}
+    const {output} = fixture(t, (path, body) => path === base + "/prepare"
+      ? {...body, target_review: "a".repeat(64), run_mode_supported: true, variables: []}
+      : bundle)
+    const args = [id, ...instance, "--devices", "sr:a"]
+    await dispatchAnsible([preview, ...args])
+    const confirmed = [submit, ...args, "--confirm", output[0].confirmation]
+    await assert.rejects(dispatchAnsible(confirmed), /Ansible operation failed/)
+    assert.deepEqual(output.at(-1), bundle)
+    for (const state of ["dispatching", "dispatch_ambiguous"]) {
+      bundle.operation = {id, state, diagnostics: []}
+      await dispatchAnsible(confirmed)
+      assert.deepEqual(output.at(-1), bundle)
+    }
+  })
+}
+
 test("group selection cannot override denied preparation", async t => {
   const {calls} = fixture(t,path => path.includes("groups/") ? {device_uids:["sr:a"]} : Response.json({error:"forbidden"},{status:403}))
   await assert.rejects(dispatchAnsible(["launch",id,...instance,"--group",id,"--confirm","bad"]),/403/)

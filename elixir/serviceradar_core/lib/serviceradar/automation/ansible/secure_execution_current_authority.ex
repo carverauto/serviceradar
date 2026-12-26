@@ -324,6 +324,13 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCurrentAuthority do
     end
   end
 
+  def approval_expiry(snapshot, now) do
+    with {:ok, expires_at} <- parse_datetime(value(snapshot, :approval_expires_at)),
+         true <- DateTime.after?(expires_at, now) || {:error, :approval_changed} do
+      {:ok, expires_at}
+    end
+  end
+
   defp exact_approval_snapshot(snapshot, binding, now, phase) do
     with true <-
            MapSet.new(Map.keys(snapshot)) == @approval_snapshot_keys ||
@@ -355,9 +362,8 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCurrentAuthority do
            Targeting.snapshot_digest(snapshot["review_metadata"] || %{}) ==
              Targeting.snapshot_digest(value(binding, :review_metadata) || %{}) ||
              {:error, :approval_changed},
-         {:ok, expires_at} <- parse_datetime(snapshot["approval_expires_at"]),
+         {:ok, _expiry} <- approval_expiry(snapshot, now),
          {:ok, issued_at} <- parse_datetime(snapshot["issued_at"]),
-         true <- DateTime.after?(expires_at, now) || {:error, :approval_changed},
          true <- not DateTime.after?(issued_at, now) || {:error, :approval_changed},
          :ok <- current_approval_age(phase, issued_at, now) do
       :ok

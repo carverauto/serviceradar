@@ -15,8 +15,6 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
   alias ServiceRadar.Automation.Ansible.SecureExecutionLifecycle
   alias ServiceRadar.Automation.Ansible.WeeklyDelegation
   alias ServiceRadar.Edge.AgentCommand
-  alias ServiceRadar.Edge.AgentCommandBus
-  alias ServiceRadar.ProcessRegistry
   alias ServiceRadar.Repo
   alias ServiceRadar.TestSupport
   alias ServiceRadar.TestSupport.CredentialIntegrationFixtures
@@ -313,97 +311,26 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
     end
   end
 
-  defmodule DisconnectingSession do
-    @moduledoc false
-    use GenServer
-
-    @impl true
-    def init(parent), do: {:ok, parent}
-
-    @impl true
-    def handle_call({:send_command, request, _}, _from, parent) do
-      send(parent, {:received, request.command_id, request.ttl_seconds})
-      {:stop, :normal, parent}
-    end
-  end
-
-  test "the bus fails a missing session but preserves a launch received before disconnect" do
-    for disconnect <- [:before_call, :after_receipt] do
-      fixture = fixture(:dispatching)
+  test "ordinary launches recheck owner authority at creation and send" do
+    for phase <- [:create, :send] do
+      fixture = fixture(:dispatching, "serviceradar_api")
       now = DateTime.utc_now()
-      agent = "example-edge-#{Ash.UUID.generate()}"
-      attrs = launch_attrs(fixture, now, agent)
-      {:ok, attempt} = Attempt.create_planned(attrs, actor: @actor)
+      {:ok, attempt} = Attempt.create_planned(launch_attrs(fixture, now), actor: @actor)
       leased = claim_launch(attempt, now)
-      id = leased.command_id
-      partition = leased.dispatch_partition_id
-      key = {:agent_control, partition, agent, node()}
-      name = ProcessRegistry.via(key, %{agent_id: agent, partition_id: partition})
-      {:ok, pid} = GenServer.start_link(DisconnectingSession, self(), name: name)
+      if phase == :send, do: queue_command(leased)
 
-      assert Enum.any?(1..40, fn _ ->
-               Process.sleep(25)
-               Enum.any?(AgentCommandBus.lookup_control_session_entries(partition, agent), fn
-                 {^pid, _} -> true
-                 _ -> false
+      assert {:error, {:launch_not_sent, :record_not_found}} =
+               Dispatcher.with_launch_lease(phase, leased.command_id, leased.lease_token, 60, fn _, _ ->
+                 flunk("ordinary launch retained missing owner authority")
                end)
-             end)
 
-      if disconnect == :before_call, do: stop_at_partition_bind(pid, id)
+      assert {:ok, %{state: :failed}} = AutomationOperation.get_by_id(fixture.operation.id, actor: @actor)
 
-      result =
-        AgentCommandBus.dispatch(agent, leased.command_type, %{},
-          required_partition: partition,
-          required_control_session_pid: pid,
-          command_id: id,
-          launch_lease_token: leased.lease_token,
-          secure_execution_attempt: true,
-          source: :automation,
-          context: Contract.context(leased, fixture.execution)
-        )
-
-      assert {:ok, command} = AgentCommand.get_by_id(id, actor: @actor)
-      assert {:ok, stored} = Attempt.get_by_command_id(id, actor: @actor)
-
-      case disconnect do
-        :before_call ->
-          assert {:error, {:launch_not_sent, :control_session_unavailable}} = result
-          refute_received {:received, ^id, _}
-          assert command.status == :failed
-          assert command.failure_reason == "launch_not_sent"
-          assert stored.state == :failed
-
-        :after_receipt ->
-          assert {:error, :control_session_unavailable} = result
-          assert_received {:received, ^id, ttl}
-          assert ttl in 1..15
-          assert command.status == :queued
-          assert stored.state == :dispatching
+      if phase == :send do
+        assert {:ok, %{status: :failed, failure_reason: "launch_not_sent"}} =
+                 AgentCommand.get_by_id(leased.command_id, actor: @actor)
       end
     end
-  end
-
-  defp stop_at_partition_bind(pid, id) do
-    event = Keyword.fetch!(Repo.config(), :telemetry_prefix) ++ [:query]
-    owner = self()
-    uuid = Ecto.UUID.dump!(id)
-    handler = make_ref()
-
-    :ok =
-      :telemetry.attach(
-        handler,
-        event,
-        fn
-          _, _, %{result: {:ok, %{command: :update, rows: [[^uuid]]}}}, _ when self() == owner ->
-            GenServer.stop(pid)
-
-          _, _, _, _ ->
-            :ok
-        end,
-        nil
-      )
-
-    on_exit(fn -> :telemetry.detach(handler) end)
   end
 
   test "a crashed launch with an expired lease pauses on drift or deadline expiry" do
@@ -555,7 +482,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
     ).rows
   end
 
-  defp launch_attrs(fixture, now, agent \\ "edge-secure-db") do
+  defp launch_attrs(fixture, now) do
     {:ok, request} = Contract.launch_request(fixture.operation, fixture.execution)
 
     {:ok, attrs} =
@@ -564,7 +491,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
           operation_id: fixture.operation.id,
           execution_id: fixture.execution.id,
           controller_id: fixture.controller_id,
-          dispatch_agent_id: agent,
+          dispatch_agent_id: "edge-secure-db",
           dispatch_partition_id: "example-partition"
         },
         fixture.execution,

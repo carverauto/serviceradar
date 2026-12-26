@@ -138,5 +138,7 @@ export async function dispatchAnsible([command, ...args]: string[]) {
   const confirmation = createHash("sha256").update(JSON.stringify(review)).digest("hex")
   if (!v.confirm && command !== "launch") return print({...review, confirmation})
   if (v.confirm !== confirmation) throw new Error("Missing or stale --confirm digest. Preview again.")
-  print(await request("POST", base, {...selection, target_review: plan.target_review, mode, inputs: {}}))
+  const result = await request("POST", base, {...selection, target_review: plan.target_review, mode, inputs: {}})
+  print(result)
+  if (result.operation?.state === "failed") throw new Error("Ansible operation failed")
 }

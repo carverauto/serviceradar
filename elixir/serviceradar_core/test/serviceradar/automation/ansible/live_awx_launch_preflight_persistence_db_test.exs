@@ -11,6 +11,7 @@ defmodule ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflightPersistenceDbTes
   alias Ecto.Adapters.SQL
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Automation.Ansible.AutomationAwxLaunchPreflightEvidence
+  alias ServiceRadar.Automation.Ansible.AutomationSecureExecutionCommandAttempt, as: Attempt
   alias ServiceRadar.Automation.Ansible.AwxLaunchContract
   alias ServiceRadar.Automation.Ansible.AwxLaunchPreflightAttestation
   alias ServiceRadar.Automation.Ansible.AwxLaunchPreflightFixtures, as: Fixtures
@@ -19,14 +20,20 @@ defmodule ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflightPersistenceDbTes
   alias ServiceRadar.Automation.Ansible.HardenedRunLauncher.AshActions
   alias ServiceRadar.Automation.Ansible.Playbook
   alias ServiceRadar.Automation.Ansible.SecureChildLauncher
+  alias ServiceRadar.Automation.Ansible.SecureExecutionCommandContract, as: Contract
   alias ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher
   alias ServiceRadar.Automation.Ansible.SecureLaunchService
   alias ServiceRadar.Edge.AgentCommand
+  alias ServiceRadar.Edge.AgentCommandBus
+  alias ServiceRadar.Identity.RoleProfile
+  alias ServiceRadar.Identity.User
+  alias ServiceRadar.ProcessRegistry
   alias ServiceRadar.Repo
   alias ServiceRadar.TestSupport
   alias ServiceRadar.TestSupport.CredentialIntegrationFixtures
 
   @moduletag :integration
+  @actor SystemActor.system(:live_awx_launch_preflight_persistence_db_test)
 
   defmodule DatabaseActions do
     @moduledoc false
@@ -124,11 +131,15 @@ defmodule ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflightPersistenceDbTes
     def launch(plan, controller) do
       fixture = fixture!()
 
-      HardenedRunLauncher.launch(plan, controller,
-        actions: DatabaseActions,
-        now: fixture.now,
-        edge_principal_resolver: &edge_principal/1
-      )
+      if fixture[:persist_only] do
+        AshActions.persist_plan(plan, controller)
+      else
+        HardenedRunLauncher.launch(plan, controller,
+          actions: DatabaseActions,
+          now: fixture.now,
+          edge_principal_resolver: &edge_principal/1
+        )
+      end
     end
 
     defp edge_principal("edge-agent-1"),
@@ -267,6 +278,171 @@ defmodule ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflightPersistenceDbTes
 
     assert {:error, :ansible_host_required} =
              SecureLaunchService.prepare(actor, [fixture.device_uid], fixture.playbook.id)
+  end
+
+  defmodule DisconnectingSession do
+    @moduledoc false
+    use GenServer
+
+    @impl true
+    def init(parent), do: {:ok, parent}
+
+    @impl true
+    def handle_call({:send_command, request, _}, _from, parent) do
+      send(parent, {:received, request.command_id, request.ttl_seconds})
+      {:stop, :normal, parent}
+    end
+  end
+
+  test "the bus fails a missing session before handoff", do: check_disconnect(:before_call)
+
+  test "the bus preserves a launch received before disconnect", do: check_disconnect(:after_receipt)
+
+  test "changed preflight evidence after insertion fails the queued launch before send" do
+    {fixture, leased} = authorized_launch()
+    id = leased.command_id
+
+    assert {:ok, %{status: :queued}} =
+             SecureExecutionCommandDispatcher.with_launch_lease(:create, id, leased.lease_token, 60, fn now, ttl ->
+               AgentCommand.create_command_with_id(
+                 %{
+                   command_id: id,
+                   command_type: leased.command_type,
+                   agent_id: leased.dispatch_agent_id,
+                   partition_id: leased.dispatch_partition_id,
+                   payload: %{},
+                   context: Contract.context(leased, fixture.execution),
+                   ttl_seconds: ttl,
+                   expires_at: DateTime.add(now, ttl)
+                 },
+                 actor: @actor
+               )
+             end)
+
+    Repo.query!(
+      "UPDATE platform.automation_awx_launch_preflight_evidences SET command_id=$1 WHERE id=$2",
+      [Ecto.UUID.dump!(Ash.UUID.generate()), Ecto.UUID.dump!(fixture.operation.preflight_evidence_id)]
+    )
+
+    assert {:error, {:launch_not_sent, :awx_preflight_evidence_mismatch}} =
+             SecureExecutionCommandDispatcher.with_launch_lease(:send, id, leased.lease_token, 60, fn _, _ ->
+               flunk("changed evidence reached the session")
+             end)
+
+    assert {:ok, %{status: :failed, failure_reason: "launch_not_sent"}} = AgentCommand.get_by_id(id, actor: @actor)
+    assert {:ok, %{state: :failed}} = Attempt.get_by_command_id(id, actor: @actor)
+  end
+
+  defp check_disconnect(disconnect) do
+    {fixture, leased} = authorized_launch()
+    agent = leased.dispatch_agent_id
+    id = leased.command_id
+    partition = leased.dispatch_partition_id
+    key = {:agent_control, partition, agent, node()}
+    name = ProcessRegistry.via(key, %{agent_id: agent, partition_id: partition})
+    {:ok, pid} = GenServer.start_link(DisconnectingSession, self(), name: name)
+
+    assert Enum.any?(1..40, fn _ ->
+             Process.sleep(25)
+             Enum.any?(AgentCommandBus.lookup_control_session_entries(partition, agent), fn
+               {^pid, _} -> true
+               _ -> false
+             end)
+           end)
+
+    if disconnect == :before_call, do: stop_at_partition_bind(pid, id)
+
+    result =
+      AgentCommandBus.dispatch(agent, leased.command_type, %{},
+        required_partition: partition,
+        required_control_session_pid: pid,
+        command_id: id,
+        launch_lease_token: leased.lease_token,
+        secure_execution_attempt: true,
+        source: :automation,
+        context: Contract.context(leased, fixture.execution)
+      )
+
+    assert {:ok, command} = AgentCommand.get_by_id(id, actor: @actor)
+    assert command.ttl_seconds in 1..10
+    assert {:ok, stored} = Attempt.get_by_command_id(id, actor: @actor)
+
+    case disconnect do
+      :before_call ->
+        assert {:error, {:launch_not_sent, :control_session_unavailable}} = result
+        refute_received {:received, ^id, _}
+        assert command.status == :failed
+        assert command.failure_reason == "launch_not_sent"
+        assert stored.state == :failed
+
+      :after_receipt ->
+        assert {:error, :control_session_unavailable} = result
+        assert_received {:received, ^id, ttl}
+        assert ttl in 1..10
+        assert command.status == :queued
+        assert stored.state == :dispatching
+    end
+  end
+
+  defp stop_at_partition_bind(pid, id) do
+    event = Keyword.fetch!(Repo.config(), :telemetry_prefix) ++ [:query]
+    owner = self()
+    uuid = Ecto.UUID.dump!(id)
+    handler = make_ref()
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        event,
+        fn
+          _, _, %{result: {:ok, %{command: :update, rows: [[^uuid]]}}}, _ when self() == owner ->
+            GenServer.stop(pid)
+
+          _, _, _, _ ->
+            :ok
+        end,
+        nil
+      )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+  end
+
+  defp authorized_launch do
+    fixture = fixture()
+    binding = %{fixture.binding | approval_expires_at: DateTime.shift(fixture.now, second: 10)}
+    fixture = %{fixture | binding: binding}
+    seed_dependencies(fixture)
+
+    profile =
+      Ash.Seed.seed!(RoleProfile, %{
+        name: "Launch #{Ash.UUID.generate()}",
+        permissions: ["ansible.runs.launch"]
+      })
+
+    user =
+      Ash.Seed.seed!(User, %{
+        email: "operator-#{Ash.UUID.generate()}@example.test",
+        role: :operator,
+        role_profile_id: profile.id
+      })
+
+    {:ok, actor} = SecureChildLauncher.AshAdapter.load_current_actor(user.id)
+    {:ok, authority} = SecureChildLauncher.AshAdapter.fresh_authorization(actor)
+    {:ok, current} = SecureChildLauncher.AshAdapter.load_binding(binding.controller_id, binding.job_template_id)
+
+    fixture =
+      Map.merge(fixture, %{
+        actor: actor,
+        authorization: Map.merge(fixture.authorization, authority),
+        binding: current,
+        persist_only: true
+      })
+
+    assert {:ok, persisted} = launch_child(fixture, {:ok, fixture.attestation})
+    now = DateTime.utc_now()
+    attrs = %{lease_token: Ash.UUID.generate(), lease_expires_at: DateTime.shift(now, second: 15), now: now}
+    assert {:ok, leased} = Attempt.claim_dispatch(persisted.attempt, attrs, actor: @actor)
+    {persisted, leased}
   end
 
   defp launch_child(fixture, preflight_result) do
@@ -478,7 +654,7 @@ defmodule ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflightPersistenceDbTes
          '{"version":{"type":"text","required":true,"label":"Package version"}}'::jsonb,
          '{"version":"internal"}'::jsonb, ARRAY[]::text[], NULL, NULL, NULL, NULL,
          11, 'human', 'preflight-persistence-reviewer', (now() AT TIME ZONE 'utc'),
-         jsonb_build_object('awx_snapshot_digest', $12::text), $13::jsonb, $12::text)
+         $14::jsonb, $13::jsonb, $12::text)
       """,
       [
         binding.id,
@@ -493,7 +669,8 @@ defmodule ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflightPersistenceDbTes
         binding.content_sha256,
         binding.execution_environment_id,
         binding.reviewed_launch_snapshot_digest,
-        binding.reviewed_launch_snapshot
+        binding.reviewed_launch_snapshot,
+        binding.review_metadata
       ]
     )
   end

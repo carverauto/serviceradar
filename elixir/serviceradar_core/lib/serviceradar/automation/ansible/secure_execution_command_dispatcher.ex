@@ -392,13 +392,19 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher do
 
     with :ok <- before_deadline(attempt, now),
          {:ok, expiry} <- AwxLaunchPreflightAttestation.fresh_until(snapshot, now),
+         {:ok, approval} <-
+           SecureExecutionCurrentAuthority.approval_expiry(value(resources.operation, :approval_snapshot), now),
          lease_end = DateTime.shift(now, second: @lease_seconds),
-         deadline = Enum.min([attempt.deadline_at, expiry, lease_end], DateTime),
+         deadline = Enum.min([attempt.deadline_at, expiry, approval, lease_end], DateTime),
          {:ok, limit} <-
            WeeklyDelegation.dispatch_deadline(resources.operation, deadline) do
       {:ok, limit}
     else
-      {:error, reason} -> launch_error(resources, reason)
+      {:error, :approval_changed} ->
+        {:error, {:secure_execution_current_authority_denied, :approval_changed}}
+
+      {:error, reason} ->
+        launch_error(resources, reason)
     end
   end
 
@@ -447,7 +453,8 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher do
 
           with {:ok, limit} <- WeeklyDelegation.dispatch_deadline(operation, deadline),
                true <- DateTime.before?(DateTime.utc_now(), limit),
-               :ok <- reauthorize_weekly(operation, command_id),
+               {:ok, approval} <- reauthorize_launch(command_id),
+               limit = Enum.min([limit, approval], DateTime),
                now = DateTime.utc_now(),
                seconds when seconds > 0 <- min(ttl, DateTime.diff(limit, now, :second)) do
             case handoff.(DateTime.truncate(now, :second), seconds) do
@@ -478,15 +485,14 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher do
     |> handoff_result()
   end
 
-  defp reauthorize_weekly(%{request_source: "weekly:" <> _}, command_id) do
+  defp reauthorize_launch(command_id) do
     with {:ok, attempt} <- required(Attempt.get_by_command_id(command_id, actor: @actor)),
          {:ok, resources} <- load_persisted_resources(attempt),
-         :ok <- SecureExecutionCurrentAuthority.authorize_attempt(attempt, resources, DateTime.utc_now()) do
-      verify_controller_boundary(attempt, resources, DateTime.utc_now(), [])
+         :ok <- SecureExecutionCurrentAuthority.authorize_attempt(attempt, resources, DateTime.utc_now()),
+         :ok <- verify_controller_boundary(attempt, resources, DateTime.utc_now(), []) do
+      SecureExecutionCurrentAuthority.approval_expiry(resources.operation.approval_snapshot, DateTime.utc_now())
     end
   end
-
-  defp reauthorize_weekly(_operation, _command_id), do: :ok
 
   def reject_before_send(command_id, token, reason) do
     Repo.transact(fn -> deny_unsent(:send, command_id, token, reason) end)
