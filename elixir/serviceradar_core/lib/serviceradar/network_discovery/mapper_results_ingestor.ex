@@ -796,7 +796,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
             topology_retry_snapshot(stale_records, pins, stale, batch)
           end
 
-        eligible = filter_current_topology_addresses(fresh_records)
+        eligible = filter_current_topology_owners(fresh_records)
 
         case execute_topology_bulk(eligible, pins, batch) do
           {:ok, written} -> {:ok, {written, invalid_redirects, retry}}
@@ -837,13 +837,6 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
           current
       end)
 
-    records =
-      Enum.reject(records, fn record ->
-        Enum.any?(Map.get(record, :resolved_fields, %{}), fn {field, _ip} ->
-          is_integer(observed[record[field]])
-        end)
-      end)
-
     {records, Map.merge(retry_pins, targets), redirects}
   end
 
@@ -860,17 +853,51 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     MapSet.new(scrubbed)
   end
 
-  defp filter_current_topology_addresses(records) do
-    ips = for record <- records, {_, ip} <- Map.get(record, :resolved_fields, %{}), ip, do: ip
+  defp filter_current_topology_owners(records) do
+    {inferred, ordinary} = Enum.split_with(records, &(&1[:resolved_fields] == :wireguard))
+    tunnels = current_wireguard_keys(inferred)
 
-    owners = address_owners(ips)
+    evidence =
+      for record <- ordinary, {_, source} <- Map.get(record, :resolved_fields, %{}), do: source
+
+    index = build_topology_device_index(for {original, _} <- evidence, original, do: original)
+    owners = address_owners(for {_, ip} <- evidence, ip, do: ip)
 
     Enum.filter(records, fn record ->
-      Enum.all?(Map.get(record, :resolved_fields, %{}), fn {field, ip} ->
-        is_nil(ip) or
-          address_owner(owners, topology_record_partition(record), ip, record[field]) != :displaced
-      end)
+      case Map.get(record, :resolved_fields, %{}) do
+        :wireguard ->
+          MapSet.member?(tunnels, wireguard_key(record))
+
+        fields ->
+          Enum.all?(fields, &current_topology_owner?(&1, record, index, owners))
+      end
     end)
+  end
+
+  defp current_topology_owner?({field, {nil, ip}}, record, _index, owners) do
+    address_owner(owners, topology_record_partition(record), ip, record[field]) == :current
+  end
+
+  defp current_topology_owner?({field, {original, ip}}, record, index, owners) do
+    uid = record[field]
+
+    (is_nil(ip) or address_owner(owners, topology_record_partition(record), ip, uid) != :displaced) and
+      match?([%{^field => ^uid}], resolve_topology_endpoints([original], index))
+  end
+
+  defp current_wireguard_keys([]), do: MapSet.new()
+
+  defp current_wireguard_keys([record | _]) do
+    record.partition
+    |> deterministic_wireguard_links([])
+    |> MapSet.new(&wireguard_key/1)
+  end
+
+  defp wireguard_key(record) do
+    Enum.sort([
+      {record.local_device_id, record.local_if_name},
+      {record.neighbor_device_id, record.neighbor_port_id}
+    ])
   end
 
   defp address_owners([]), do: %{}
@@ -1287,7 +1314,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
               uid when is_binary(uid) ->
                 record
                 |> Map.put(:neighbor_device_id, uid)
-                |> mark_resolved_field(:neighbor_device_id, ip)
+                |> mark_resolved_field(:neighbor_device_id, {nil, ip})
 
               _ ->
                 record
@@ -4399,9 +4426,12 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
   defp maybe_reactivate_alias(alias_state, _actor), do: alias_state.device_id
 
-  defp reactivate_live_alias(%{id: id, partition: partition, alias_value: ip}, actor) do
+  defp reactivate_live_alias(
+         %{id: id, partition: partition, alias_value: ip, device_id: uid},
+         actor
+       ) do
     with {:ok, aliases} <- DeviceAliasState.lookup_by_value(:ip, ip, actor: actor),
-         %DeviceAliasState{id: ^id, state: :stale} = current <-
+         %DeviceAliasState{id: ^id, device_id: ^uid, state: :stale} = current <-
            ranked_alias(aliases, partition, &live_alias_holder?(&1, actor)),
          nil <- live_address_holder(ip, partition, current.device_id) do
       current
@@ -4988,9 +5018,10 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   defp add_deterministic_wireguard_links([]), do: []
 
   defp add_deterministic_wireguard_links(records) do
-    context = inference_context(records)
-    partition = context.partition
+    records ++ deterministic_wireguard_links(inference_context(records).partition, records)
+  end
 
+  defp deterministic_wireguard_links(partition, records) do
     interfaces =
       partition
       |> lookup_recent_wireguard_interfaces_by_partition()
@@ -5004,25 +5035,15 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       |> Enum.reject(&is_nil/1)
       |> Enum.uniq()
 
-    if device_uids == [] do
-      records
-    else
-      devices = lookup_topology_devices_by_uid(device_uids)
-      inferred =
-        records
-        |> infer_wireguard_tunnel_links(interfaces, devices)
-        |> Enum.map(fn link ->
-          link
-          |> mark_resolved_field(:local_device_id, nil)
-          |> mark_resolved_field(:neighbor_device_id, nil)
-        end)
+    devices = lookup_topology_devices_by_uid(device_uids)
 
-      records ++ inferred
-    end
+    records
+    |> infer_wireguard_tunnel_links(interfaces, devices)
+    |> Enum.map(&Map.put(&1, :resolved_fields, :wireguard))
   rescue
     e ->
       Logger.warning("Deterministic WireGuard derivation failed: #{inspect(e)}")
-      records
+      []
   end
 
   defp lookup_recent_wireguard_interfaces_by_partition(partition) do
@@ -5501,19 +5522,19 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     |> Enum.map(&public_topology_record/1)
   end
 
-  defp mark_resolved_field(record, field, ip) do
-    Map.update(record, :resolved_fields, %{field => ip}, &Map.put(&1, field, ip))
+  defp mark_resolved_field(record, field, evidence) do
+    Map.update(record, :resolved_fields, %{field => evidence}, &Map.put(&1, field, evidence))
   end
 
   defp resolved_endpoint(record, field, {:address, uid}, ip) do
-    {mark_resolved_field(record, field, ip), uid}
+    {mark_resolved_field(record, field, {public_topology_record(record), ip}), uid}
   end
 
   defp resolved_endpoint(record, field, uid, _ip) when is_binary(uid) do
     if record[field] == uid do
       {record, uid}
     else
-      {mark_resolved_field(record, field, nil), uid}
+      {mark_resolved_field(record, field, {public_topology_record(record), nil}), uid}
     end
   end
 
