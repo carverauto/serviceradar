@@ -51,6 +51,7 @@ defmodule ServiceRadar.SNMPProfiles.SNMPTarget do
     notifiers: [ServiceRadar.AgentConfig.DependencyNotifier],
     authorizers: [Ash.Policy.Authorizer]
 
+  alias ServiceRadar.NetworkDiscovery.Validations.SNMPCredential
   alias ServiceRadar.SNMPProfiles.Changes.EncryptCredentials
   alias ServiceRadar.SNMPProfiles.CredentialDsl
 
@@ -89,6 +90,7 @@ defmodule ServiceRadar.SNMPProfiles.SNMPTarget do
       # All credentials are passed as arguments and encrypted before storage
       CredentialDsl.credential_action_arguments()
 
+      validate {SNMPCredential, attribute: :credential_secret_id}
       change manage_relationship(:snmp_profile_id, :snmp_profile, type: :append)
       change EncryptCredentials
     end
@@ -99,6 +101,7 @@ defmodule ServiceRadar.SNMPProfiles.SNMPTarget do
       # All credentials are passed as arguments and encrypted before storage
       CredentialDsl.credential_action_arguments()
 
+      validate {SNMPCredential, attribute: :credential_secret_id}
       require_atomic? false
       change EncryptCredentials
     end

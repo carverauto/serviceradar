@@ -2,8 +2,11 @@ defmodule ServiceRadar.NetworkDiscovery.MapperMikrotikControllerTest do
   use ServiceRadar.DataCase, async: false
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.AgentConfig.Compilers.MapperCompiler
+  alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.NetworkDiscovery.MapperJob
   alias ServiceRadar.NetworkDiscovery.MapperMikrotikController
+  alias ServiceRadar.Repo
 
   @tag :integration
   setup do
@@ -76,9 +79,65 @@ defmodule ServiceRadar.NetworkDiscovery.MapperMikrotikControllerTest do
     assert reloaded.password == password
   end
 
-  defp create_job(actor) do
+  # Bindings from before the reference was checked are still in the database.
+  @tag :integration
+  test "delivers a MikroTik credential and never another kind of credential" do
+    actor = SystemActor.system(:mapper_mikrotik_controller_test)
+    partition = "example-#{Ash.UUID.generate()}"
+
+    for {name, provider, kind} <- [
+          {"MikroTik", "mikrotik", :username_password},
+          {"Other", "example-api", :api_token}
+        ] do
+      {:ok, job} = create_job(actor, %{partition: partition, discovery_mode: :api})
+
+      secret =
+        Ash.create!(
+          NetworkCredentialSecret,
+          %{
+            name: "#{name} #{partition}",
+            provider: provider,
+            credential_kind: kind,
+            secret_payload: "example-#{provider}-payload"
+          },
+          action: :create,
+          actor: actor
+        )
+
+      controller =
+        Ash.create!(
+          MapperMikrotikController,
+          %{
+            mapper_job_id: job.id,
+            name: name,
+            base_url: "https://192.0.2.10",
+            username: "example"
+          },
+          action: :create,
+          actor: actor
+        )
+
+      Repo.query!(
+        "UPDATE platform.mapper_mikrotik_controllers SET credential_secret_id = $1 WHERE id = $2",
+        [Ecto.UUID.dump!(secret.id), Ecto.UUID.dump!(controller.id)]
+      )
+    end
+
+    assert {:ok, config} = MapperCompiler.compile(partition, nil, actor: actor)
+
+    assert Map.new(config["mikrotik_apis"], &{&1["name"], &1["password"]}) == %{
+             "MikroTik" => "example-mikrotik-payload",
+             "Other" => ""
+           }
+  end
+
+  defp create_job(actor, attrs \\ %{}) do
     MapperJob
-    |> Ash.Changeset.for_create(:create, %{name: "job-#{Ash.UUID.generate()}"}, actor: actor)
+    |> Ash.Changeset.for_create(
+      :create,
+      Map.put(attrs, :name, "job-#{Ash.UUID.generate()}"),
+      actor: actor
+    )
     |> Ash.create(actor: actor)
   end
 end

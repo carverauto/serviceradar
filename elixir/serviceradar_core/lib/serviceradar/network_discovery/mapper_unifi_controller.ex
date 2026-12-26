@@ -4,6 +4,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperUnifiController do
   """
 
   use ServiceRadar.NetworkDiscovery.MapperControllerResource,
+    controller: :unifi,
     table: "mapper_unifi_controllers",
     index_name: "mapper_unifi_controllers_job_idx",
     secret_field: :api_key,

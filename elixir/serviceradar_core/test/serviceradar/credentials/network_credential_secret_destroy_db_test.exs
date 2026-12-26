@@ -80,7 +80,7 @@ defmodule ServiceRadar.Credentials.NetworkCredentialSecretDestroyDbTest do
     assert match?(%Ash.Error.Forbidden{}, authorization_error)
     assert secret_exists?(confirmation_secret.id)
 
-    used_secret = secret_fixture("direct-consumer")
+    used_secret = secret_fixture("direct-consumer", "snmp")
 
     profile =
       SNMPProfile
@@ -159,11 +159,11 @@ defmodule ServiceRadar.Credentials.NetworkCredentialSecretDestroyDbTest do
     end
   end
 
-  defp secret_fixture(marker) do
+  defp secret_fixture(marker, provider \\ "credential-delete-test") do
     NetworkCredentialSecret.create_secret!(
       %{
         name: "Credential delete #{System.unique_integer([:positive])}",
-        provider: "credential-delete-test",
+        provider: provider,
         credential_kind: :api_token,
         secret_payload: marker,
         metadata: %{"public_test_label" => marker}

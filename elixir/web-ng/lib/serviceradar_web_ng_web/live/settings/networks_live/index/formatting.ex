@@ -7,6 +7,20 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Formatting do
   @mapper_run_message_limit 240
   @mapper_run_fallback_message "Unable to queue the discovery job. Verify that an online mapper-capable agent is available in the selected partition, then try again."
   @mapper_save_fallback_message "Check the job settings and your permissions, then try again."
+  @mapper_setting_fields [
+    :options,
+    :interval,
+    :timeout,
+    :concurrency,
+    :retries,
+    :agent_id,
+    :discovery_mode,
+    :snmp_credential_secret_id,
+    :seed,
+    :base_url,
+    :insecure_skip_verify,
+    :credential_secret_id
+  ]
   @no_online_mapper_message "No online mapper-capable agent is available for this discovery job. Connect one in the selected partition or assign an online mapper agent, then try again."
   @assigned_mapper_offline_message "The assigned mapper agent is offline. Reconnect it or assign an online mapper agent, then try again."
 
@@ -53,8 +67,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Formatting do
   defp mapper_setting_message(%InvalidAttribute{field: :name}), do: "Choose a unique name for this job."
 
   defp mapper_setting_message(%InvalidAttribute{field: field, message: message})
-       when field in [:options, :interval, :timeout, :concurrency, :retries, :agent_id, :snmp_credential_secret_id] and
-              is_binary(message), do: message
+       when field in @mapper_setting_fields and is_binary(message), do: message
 
   defp mapper_setting_message(_reason), do: nil
 

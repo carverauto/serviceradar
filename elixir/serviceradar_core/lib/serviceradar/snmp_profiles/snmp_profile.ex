@@ -72,6 +72,7 @@ defmodule ServiceRadar.SNMPProfiles.SNMPProfile do
     notifiers: [ServiceRadar.AgentConfig.DependencyNotifier],
     authorizers: [Ash.Policy.Authorizer]
 
+  alias ServiceRadar.NetworkDiscovery.Validations.SNMPCredential
   alias ServiceRadar.SNMPProfiles.Changes.CheckTargetLimit
   alias ServiceRadar.SNMPProfiles.Changes.EncryptCredentials
   alias ServiceRadar.SNMPProfiles.Changes.ValidateSrqlQuery
@@ -122,6 +123,7 @@ defmodule ServiceRadar.SNMPProfiles.SNMPProfile do
 
       CredentialDsl.credential_action_arguments()
 
+      validate {SNMPCredential, attribute: :credential_secret_id}
       change ValidateSrqlQuery
       change EncryptCredentials
       change CheckTargetLimit
@@ -133,6 +135,7 @@ defmodule ServiceRadar.SNMPProfiles.SNMPProfile do
       CredentialDsl.credential_action_arguments()
 
       require_atomic? false
+      validate {SNMPCredential, attribute: :credential_secret_id}
       change ValidateSrqlQuery
       change EncryptCredentials
       change CheckTargetLimit

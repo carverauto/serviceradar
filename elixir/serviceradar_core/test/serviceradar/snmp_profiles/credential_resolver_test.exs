@@ -196,6 +196,30 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolverTest do
     end
 
     @tag :integration
+    test "a bound credential that is not an SNMP credential is refused" do
+      actor = SystemActor.system(:test)
+
+      secret =
+        Ash.create!(
+          NetworkCredentialSecret,
+          %{
+            name: "example-token-#{System.unique_integer([:positive])}",
+            provider: "example-api",
+            credential_kind: :api_token,
+            secret_payload: "example-token"
+          },
+          action: :create,
+          actor: actor
+        )
+
+      assert {:error, :not_an_snmp_credential} =
+               CredentialResolver.build_credential(
+                 %{version: :v2c, credential_secret_id: secret.id},
+                 actor
+               )
+    end
+
+    @tag :integration
     test "credential rule wins over a profile-bound secret" do
       actor = SystemActor.system(:test)
       unique = System.unique_integer([:positive])

@@ -1,0 +1,294 @@
+defmodule ServiceRadar.Credentials.CredentialDestinationAuthorizationDbTest do
+  @moduledoc """
+  Changing where a stored credential is used requires the credential permission,
+  whichever resource holds the reference.
+  """
+
+  use ServiceRadar.DataCase, async: false
+
+  alias Ash.Error.Invalid
+  alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Credentials.NetworkCredentialSecret
+  alias ServiceRadar.Inventory.Device
+  alias ServiceRadar.Inventory.DeviceSNMPCredential
+  alias ServiceRadar.NetworkDiscovery.MapperJob
+  alias ServiceRadar.NetworkDiscovery.MapperMikrotikController
+  alias ServiceRadar.NetworkDiscovery.MapperSeed
+  alias ServiceRadar.NetworkDiscovery.MapperUnifiController
+  alias ServiceRadar.Repo
+
+  @moduletag :integration
+
+  @system SystemActor.system(:credential_destination_test)
+  @admin %{id: "00000000-0000-4000-8000-000000000001", role: :admin}
+  @operator %{id: "00000000-0000-4000-8000-000000000002", role: :operator}
+
+  setup do
+    ServiceRadar.TestSupport.start_core!()
+    :ok
+  end
+
+  describe "mapper controllers" do
+    test "an operator cannot move a controller that uses a stored credential" do
+      secret = secret!("mikrotik", :username_password)
+
+      for login <- [%{credential_secret_id: secret.id}, %{password: "example-password"}] do
+        controller = controller!(MapperMikrotikController, login)
+
+        for {field, value} <- [
+              {:base_url, "https://198.51.100.9/rest"},
+              {:insecure_skip_verify, true}
+            ] do
+          assert_refused(update(controller, %{field => value}, @operator), field)
+          assert Map.fetch!(reload(controller), field) == Map.fetch!(controller, field)
+
+          assert {:ok, moved} = update(controller, %{field => value}, @admin)
+          assert Map.fetch!(moved, field) == value
+        end
+      end
+    end
+
+    test "an operator can still edit the other settings of that controller" do
+      secret = secret!("unifi", :api_token)
+      controller = controller!(MapperUnifiController, %{credential_secret_id: secret.id})
+
+      unchanged = Map.take(controller, [:base_url, :insecure_skip_verify, :credential_secret_id])
+      edit = Map.put(unchanged, :name, "Renamed")
+
+      assert {:ok, %{name: "Renamed"}} = update(controller, edit, @operator)
+      assert Map.take(reload(controller), Map.keys(unchanged)) == unchanged
+    end
+
+    test "an operator can move a controller by entering its new secret" do
+      controller = controller!(MapperMikrotikController, %{password: "example-password"})
+      moved = %{base_url: "https://198.51.100.9/rest", password: "example-new-password"}
+
+      assert {:ok, _} = update(controller, moved, @operator)
+      assert %{base_url: "https://198.51.100.9/rest"} = stored = reload(controller)
+      assert stored.password == "example-new-password"
+    end
+
+    test "a new secret does not lift the rule while the stored credential stays bound" do
+      secret = secret!("mikrotik", :username_password)
+      controller = controller!(MapperMikrotikController, %{credential_secret_id: secret.id})
+      moved = %{base_url: "https://198.51.100.9/rest", password: "example-new-password"}
+
+      assert_refused(update(controller, moved, @operator), :base_url)
+      assert reload(controller).base_url == controller.base_url
+    end
+
+    test "only an administrator can choose a stored credential" do
+      for {resource, provider, kind} <- [
+            {MapperUnifiController, "unifi", :api_token},
+            {MapperMikrotikController, "mikrotik", :username_password}
+          ] do
+        secret = secret!(provider, kind)
+        choice = %{credential_secret_id: secret.id}
+        controller = controller!(resource, %{})
+
+        assert_refused(update(controller, choice, @operator), :credential_secret_id)
+        assert reload(controller).credential_secret_id == nil
+
+        attrs = Map.merge(controller_attrs(resource), choice)
+        assert_refused(create(resource, attrs, @operator), :credential_secret_id)
+
+        assert {:ok, %{credential_secret_id: id}} = update(controller, choice, @admin)
+        assert id == secret.id
+      end
+    end
+
+    test "a controller refuses a credential made for something else, and keeps one it already has" do
+      for {resource, provider} <- [
+            {MapperUnifiController, "mikrotik"},
+            {MapperMikrotikController, "unifi"}
+          ] do
+        other = secret!(provider, :opaque)
+        controller = controller!(resource, %{})
+
+        rejected = update(controller, %{credential_secret_id: other.id}, @admin)
+        assert message(rejected, :credential_secret_id) =~ "Choose an available"
+
+        bind!(controller, other)
+        bound = reload(controller)
+
+        assert {:ok, renamed} =
+                 update(bound, %{name: "Renamed", credential_secret_id: other.id}, @admin)
+
+        assert renamed.credential_secret_id == other.id
+      end
+    end
+  end
+
+  describe "discovery jobs" do
+    test "only an administrator can choose the job's stored credential" do
+      secret = secret!("snmp", :snmp)
+      choice = %{snmp_credential_secret_id: secret.id}
+      job = job!(%{})
+
+      assert_refused(update(job, choice, @operator), :snmp_credential_secret_id)
+
+      assert_refused(
+        create(MapperJob, Map.put(choice, :name, unique_name()), @operator),
+        :snmp_credential_secret_id
+      )
+
+      assert reload(job).snmp_credential_secret_id == nil
+      assert {:ok, %{snmp_credential_secret_id: id}} = update(job, choice, @admin)
+      assert id == secret.id
+    end
+
+    test "an operator cannot change what a job with a credential targets" do
+      job = job!(%{discovery_mode: :api, snmp_credential_secret_id: secret!("snmp", :snmp).id})
+      query = ~s(in:devices hostname:"unused-#{job.id}.example.com")
+
+      for {field, value} <- [
+            {:discovery_mode, :snmp},
+            {:options, %{"seed_query" => query}}
+          ] do
+        assert_refused(update(job, %{field => value}, @operator), field)
+        assert Map.fetch!(reload(job), field) == Map.fetch!(job, field)
+      end
+
+      assert_refused(add_seed(job, @operator), :seed)
+      assert reload(job, [:seeds]).seeds == []
+
+      assert {:ok, seed} = add_seed(job, @admin)
+      assert_refused(update(seed, %{seed: "198.51.100.10"}, @operator), :seed)
+      assert reload(seed).seed == seed.seed
+
+      assert {:ok, moved} = update(job, %{discovery_mode: :snmp}, @admin)
+      assert {:ok, moved} = update(moved, %{options: %{"seed_query" => query}}, @admin)
+      assert moved.options["seed_query"] == query
+    end
+
+    test "an operator keeps every other edit, and full control of a job without a credential" do
+      bound = job!(%{snmp_credential_secret_id: secret!("snmp", :snmp).id})
+
+      edit = %{
+        description: "Example",
+        discovery_mode: bound.discovery_mode,
+        options: Map.put(bound.options, "recursive", "false"),
+        snmp_credential_secret_id: bound.snmp_credential_secret_id
+      }
+
+      assert {:ok, %{description: "Example"}} = update(bound, edit, @operator)
+
+      unbound = job!(%{discovery_mode: :api})
+      assert {:ok, _} = update(unbound, %{discovery_mode: :snmp}, @operator)
+      assert {:ok, seed} = add_seed(unbound, @operator)
+      assert {:ok, %{seed: "198.51.100.10"}} = update(seed, %{seed: "198.51.100.10"}, @operator)
+    end
+  end
+
+  describe "device SNMP credentials" do
+    test "only an administrator can choose a stored credential for a device" do
+      device = device!()
+      secret = secret!("snmp", :snmp)
+      choice = %{device_id: device.uid, credential_secret_id: secret.id}
+
+      for action <- [:create, :upsert] do
+        result = Ash.create(DeviceSNMPCredential, choice, action: action, actor: @operator)
+        assert_refused(result, :credential_secret_id)
+      end
+
+      inline = %{device_id: device.uid, community: "example-community"}
+
+      assert {:ok, credential} =
+               Ash.create(DeviceSNMPCredential, inline, action: :upsert, actor: @operator)
+
+      assert_refused(
+        update(credential, %{credential_secret_id: secret.id}, @operator),
+        :credential_secret_id
+      )
+
+      assert reload(credential).credential_secret_id == nil
+
+      assert {:ok, %{credential_secret_id: id}} =
+               Ash.create(DeviceSNMPCredential, choice, action: :upsert, actor: @admin)
+
+      assert id == secret.id
+    end
+
+    test "a device refuses a credential that is not an SNMP credential" do
+      choice = %{device_id: device!().uid, credential_secret_id: secret!("awx", :api_token).id}
+
+      for action <- [:create, :upsert] do
+        result = Ash.create(DeviceSNMPCredential, choice, action: action, actor: @admin)
+        assert message(result, :credential_secret_id) == "is not an SNMP credential"
+      end
+    end
+  end
+
+  defp assert_refused(result, field), do: assert(message(result, field) =~ "needs permission")
+
+  defp message(result, field) do
+    assert {:error, %Invalid{errors: errors}} = result
+    assert %{message: message} = Enum.find(errors, &match?(%{field: ^field}, &1))
+    message
+  end
+
+  defp create(resource, attrs, actor),
+    do: Ash.create(resource, attrs, action: :create, actor: actor)
+
+  defp update(record, attrs, actor), do: Ash.update(record, attrs, action: :update, actor: actor)
+
+  defp reload(%resource{id: id}, load \\ []),
+    do: Ash.get!(resource, id, actor: @system, load: load)
+
+  defp add_seed(job, actor),
+    do: create(MapperSeed, %{mapper_job_id: job.id, seed: "192.0.2.10"}, actor)
+
+  defp job!(attrs) do
+    {:ok, job} = create(MapperJob, Map.put(attrs, :name, unique_name()), @system)
+    job
+  end
+
+  defp controller!(resource, attrs) do
+    {:ok, controller} = create(resource, Map.merge(controller_attrs(resource), attrs), @system)
+    reload(controller)
+  end
+
+  defp controller_attrs(MapperUnifiController),
+    do: %{mapper_job_id: job!(%{}).id, base_url: "https://192.0.2.20"}
+
+  defp controller_attrs(MapperMikrotikController),
+    do: %{mapper_job_id: job!(%{}).id, base_url: "https://192.0.2.20", username: "example"}
+
+  # A binding from before the reference was checked.
+  defp bind!(%resource{id: id}, secret) do
+    table = AshPostgres.DataLayer.Info.table(resource)
+
+    Repo.query!("UPDATE platform.#{table} SET credential_secret_id = $1 WHERE id = $2", [
+      Ecto.UUID.dump!(secret.id),
+      Ecto.UUID.dump!(id)
+    ])
+  end
+
+  defp device! do
+    now = DateTime.utc_now()
+
+    attrs = %{
+      uid: "sr:" <> Ash.UUID.generate(),
+      type_id: 10,
+      created_time: now,
+      modified_time: now
+    }
+
+    {:ok, device} = create(Device, attrs, @system)
+    device
+  end
+
+  defp secret!(provider, kind) do
+    attrs = %{
+      name: unique_name(),
+      provider: provider,
+      credential_kind: kind,
+      secret_payload: "example-payload"
+    }
+
+    {:ok, secret} = create(NetworkCredentialSecret, attrs, @system)
+    secret
+  end
+
+  defp unique_name, do: "Example #{Ash.UUID.generate()}"
+end

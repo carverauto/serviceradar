@@ -23,6 +23,7 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
   alias ServiceRadar.Identity.DeviceAliasState
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceSNMPCredential
+  alias ServiceRadar.NetworkDiscovery.Validations.SNMPCredential
   alias ServiceRadar.SNMPProfiles.ProtocolFormatter
   alias ServiceRadar.SNMPProfiles.SNMPProfile
   alias ServiceRadar.SNMPProfiles.SNMPTarget
@@ -973,7 +974,16 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
 
     case resolution do
       {:ok, %{value: payload, secret: secret}} ->
-        finalize_credential(parse_broker_payload(payload, record, secret))
+        # The payload of any other credential is not an SNMP community.
+        if SNMPCredential.snmp_credential?(secret) do
+          finalize_credential(parse_broker_payload(payload, record, secret))
+        else
+          Logger.warning(
+            "SNMPCredentialResolver: refusing credential #{secret_id} - not an SNMP credential"
+          )
+
+          {:error, :not_an_snmp_credential}
+        end
 
       {:error, reason} ->
         Logger.warning(
