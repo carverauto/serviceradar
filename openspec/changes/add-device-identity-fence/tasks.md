@@ -192,9 +192,9 @@ automatic, and the real defect is elsewhere.
       `test/serviceradar/inventory/identity/stranded_row_inventory_test.exs`.
 - [x] 8.2 Chain resolver: walk `merge_audit` to the terminal canonical device, with a depth
       cap and cycle detection.
-- [ ] 8.3 `IdentityStrandedRowRepair` Oban job: keyset-batched, idempotent, resumable,
+- [x] 8.3 `IdentityStrandedRowRepair` Oban job: keyset-batched, idempotent, resumable,
       with a bounded batch size and an inter-batch pause.
-- [ ] 8.4 Dry-run mode producing a per-table candidate report, and no apply path that can run
+- [x] 8.4 Dry-run mode producing a per-table candidate report, and no apply path that can run
       by accident.
 - [ ] 8.5 **Rate-limit verification**: measure WAL generation for a representative batch size
       before any apply run. This job has the same shape as the bulk rewrite that saturated WAL

@@ -375,6 +375,51 @@ defmodule ServiceRadar.Inventory.Identity.Reassignments do
     end
   end
 
+  @doc """
+  Repoint a bounded set of `platform.stateful_alert_rule_states` row IDs from
+  `from_id` to `to_id`, reusing the collision-deletion and superseded alert
+  retirement semantics of `reassign_stateful_alert_rule_states/2`.
+
+  Returns `{:ok, affected_ids}` with the distinct UUID strings of locked source
+  rows processed so callers handling dual-column redirects can deduplicate
+  counts across passes.
+  """
+  @spec reassign_stateful_alert_rule_states_with_ids(String.t(), String.t(), [String.t()]) ::
+          {:ok, [String.t()]} | {:error, term()}
+  def reassign_stateful_alert_rule_states_with_ids(_from_id, _to_id, []), do: {:ok, []}
+
+  def reassign_stateful_alert_rule_states_with_ids(from_id, to_id, ids)
+      when is_binary(from_id) and is_binary(to_id) and from_id != "" and to_id != "" and
+             from_id != to_id and is_list(ids) do
+    lock_sql = """
+    SELECT id
+    FROM platform.stateful_alert_rule_states
+    WHERE id = ANY($2::text[]::uuid[])
+      AND (
+        'device_id=' || $1 = ANY(string_to_array(group_key, '|'))
+        OR (group_values ? 'device_id' AND group_values->>'device_id' = $1)
+      )
+    ORDER BY id
+    FOR UPDATE
+    """
+
+    case Repo.query(lock_sql, [from_id, ids]) do
+      {:ok, %{rows: []}} ->
+        {:ok, []}
+
+      {:ok, %{rows: rows}} ->
+        locked_ids = Enum.map(rows, fn [id] -> id end)
+
+        case delete_and_update_stateful_alert_rule_states(from_id, to_id, locked_ids) do
+          :ok -> {:ok, Enum.map(locked_ids, &Ecto.UUID.cast!/1)}
+          {:error, _} = error -> error
+        end
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
   defp delete_and_update_stateful_alert_rule_states(from_id, to_id, locked_ids) do
     delete_sql = """
     DELETE FROM platform.stateful_alert_rule_states AS src
@@ -482,37 +527,62 @@ defmodule ServiceRadar.Inventory.Identity.Reassignments do
   are reassigned exactly as before.
   """
   def reassign_agents(from_id, to_id, actor) do
+    case do_reassign_agents(from_id, to_id, actor, nil) do
+      {:ok, _counts} -> :ok
+      {:error, _} = error -> error
+    end
+  end
+
+  @doc """
+  Repoint a bounded set of agent UIDs from `from_id` onto `to_id`, enforcing
+  the same `AgentAnchor` guard as `reassign_agents/3`.
+  """
+  @spec reassign_agents_by_uids(String.t(), String.t(), [String.t()], term()) ::
+          {:ok, %{moved: non_neg_integer(), blocked: non_neg_integer()}} | {:error, term()}
+  def reassign_agents_by_uids(_from_id, _to_id, [], _actor), do: {:ok, %{moved: 0, blocked: 0}}
+
+  def reassign_agents_by_uids(from_id, to_id, uids, actor) when is_list(uids) do
+    do_reassign_agents(from_id, to_id, actor, uids)
+  end
+
+  defp do_reassign_agents(from_id, to_id, actor, uids) do
     base_query = Ash.Query.for_read(Agent, :read, %{}, actor: actor)
-    query = Ash.Query.filter(base_query, device_uid == ^from_id)
 
-    case Ash.read(query, actor: actor) do
-      {:ok, []} ->
-        :ok
+    case_result =
+      case uids do
+        nil ->
+          Ash.Query.filter(base_query, device_uid == ^from_id)
 
-      {:ok, agents} ->
-        {to_move, blocked} =
-          Enum.split_with(agents, fn agent ->
-            not AgentAnchor.conflicts_with_anchor?(agent.uid, to_id, actor)
-          end)
+        list ->
+          Ash.Query.filter(base_query, device_uid == ^from_id and uid in ^list)
+      end
 
-        Enum.each(blocked, fn agent ->
-          Logger.warning(
-            "Reassignments: refusing to repoint agent #{agent.uid} onto #{to_id} " <>
-              "during merge of #{from_id} -> #{to_id}: survivor conflicts with the " <>
-              "agent's behavioral anchor"
-          )
+    query =
+      case_result
+      |> Ash.Query.sort(uid: :asc)
+      |> Ash.Query.lock(:for_update)
 
-          :telemetry.execute(
-            [:serviceradar, :identity_reconciler, :agent_link, :reassign_blocked],
-            %{count: 1},
-            %{agent_uid: agent.uid, from_device_id: from_id, to_device_id: to_id}
-          )
-        end)
+    with {:ok, agents} <- Ash.read(query, actor: actor) do
+      {blocked, moving} =
+        Enum.split_with(agents, &AgentAnchor.conflicts_with_anchor?(&1.uid, to_id, actor))
 
-        reassign_records(to_move, %{device_uid: to_id}, actor: actor)
+      Enum.each(blocked, fn agent ->
+        Logger.warning(
+          "Reassignments: refusing to repoint agent #{agent.uid} onto #{to_id} " <>
+            "during merge of #{from_id} -> #{to_id}: survivor conflicts with the " <>
+            "agent's behavioral anchor"
+        )
 
-      {:error, _} = error ->
-        error
+        :telemetry.execute(
+          [:serviceradar, :identity_reconciler, :agent_link, :reassign_blocked],
+          %{count: 1},
+          %{agent_uid: agent.uid, from_device_id: from_id, to_device_id: to_id}
+        )
+      end)
+
+      with :ok <- reassign_records(moving, %{device_uid: to_id}, actor: actor) do
+        {:ok, %{moved: length(moving), blocked: length(blocked)}}
+      end
     end
   end
 
@@ -599,16 +669,91 @@ defmodule ServiceRadar.Inventory.Identity.Reassignments do
   # the merge back. That row stays on the merged record, replaced by the survivor's, and an alias it
   # had confirmed confirms the survivor's row.
   def reassign_alias_states(from_id, to_id, actor) do
-    with {:ok, from_rows} <- DeviceAliasState.list_by_device(from_id, actor: actor),
-         {:ok, to_rows} <- DeviceAliasState.list_by_device(to_id, actor: actor) do
+    case do_reassign_alias_states(from_id, to_id, actor, nil, :apply) do
+      {:ok, _count} -> :ok
+      {:error, _} = error -> error
+    end
+  end
+
+  @replaceable_alias_states [:detected, :confirmed, :updated, :stale]
+
+  @doc """
+  Count or apply bounded alias moves and replacements using the merge rules.
+  """
+  @spec reassign_alias_states_by_ids(
+          String.t(),
+          String.t(),
+          [String.t()],
+          term(),
+          :dry_run | :apply
+        ) ::
+          {:ok, non_neg_integer()} | {:error, term()}
+  def reassign_alias_states_by_ids(from_id, to_id, ids, actor, mode)
+      when is_list(ids) and mode in [:dry_run, :apply] do
+    do_reassign_alias_states(from_id, to_id, actor, ids, mode)
+  end
+
+  defp do_reassign_alias_states(from_id, to_id, actor, ids, mode) do
+    with {:ok, from_rows} <- load_source_alias_states(from_id, actor, ids),
+         {:ok, to_rows} <- load_target_alias_states(to_id, actor, from_rows, ids) do
       held = Map.new(to_rows, &{{&1.alias_type, &1.alias_value}, &1})
 
       {colliding, moving} =
         Enum.split_with(from_rows, &Map.has_key?(held, {&1.alias_type, &1.alias_value}))
 
-      with :ok <- fold_alias_rows(colliding, held, actor) do
-        reassign_records(moving, %{device_id: to_id}, actor: actor, notify?: true)
+      folding = Enum.filter(colliding, &(&1.state in @replaceable_alias_states))
+      count = length(folding) + length(moving)
+
+      case mode do
+        :dry_run ->
+          {:ok, count}
+
+        :apply ->
+          with :ok <- fold_alias_rows(folding, held, actor),
+               :ok <- reassign_records(moving, %{device_id: to_id}, actor: actor, notify?: true) do
+            {:ok, count}
+          end
       end
+    end
+  end
+
+  defp load_source_alias_states(from_id, actor, nil) do
+    DeviceAliasState.list_by_device(from_id, actor: actor)
+  end
+
+  defp load_source_alias_states(from_id, actor, ids) do
+    DeviceAliasState
+    |> Ash.Query.for_read(:read, %{}, actor: actor)
+    |> Ash.Query.filter(device_id == ^from_id and id in ^ids)
+    |> Ash.read(actor: actor)
+  end
+
+  defp load_target_alias_states(to_id, actor, _from_rows, nil) do
+    DeviceAliasState.list_by_device(to_id, actor: actor)
+  end
+
+  defp load_target_alias_states(_to_id, _actor, [], _ids), do: {:ok, []}
+
+  defp load_target_alias_states(to_id, actor, from_rows, _ids) do
+    keys =
+      from_rows
+      |> Enum.map(&{&1.alias_type, &1.alias_value})
+      |> Enum.uniq()
+
+    types = keys |> Enum.map(&elem(&1, 0)) |> Enum.uniq()
+    values = keys |> Enum.map(&elem(&1, 1)) |> Enum.uniq()
+
+    DeviceAliasState
+    |> Ash.Query.for_read(:read, %{}, actor: actor)
+    |> Ash.Query.filter(device_id == ^to_id and alias_type in ^types and alias_value in ^values)
+    |> Ash.read(actor: actor)
+    |> case do
+      {:ok, rows} ->
+        key_set = MapSet.new(keys)
+        {:ok, Enum.filter(rows, &MapSet.member?(key_set, {&1.alias_type, &1.alias_value}))}
+
+      {:error, _} = error ->
+        error
     end
   end
 
@@ -623,11 +768,7 @@ defmodule ServiceRadar.Inventory.Identity.Reassignments do
 
   defp fold_alias_row(row, survivor, actor) do
     with :ok <- carry_confirmation(row, survivor, actor) do
-      if row.state in [:detected, :confirmed, :updated, :stale] do
-        row |> DeviceAliasState.replace_alias(survivor.id, actor: actor) |> to_ok()
-      else
-        :ok
-      end
+      row |> DeviceAliasState.replace_alias(survivor.id, actor: actor) |> to_ok()
     end
   end
 

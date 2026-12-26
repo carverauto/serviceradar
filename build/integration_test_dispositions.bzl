@@ -146,6 +146,7 @@ ASYNC_INTEGRATION_SRCS = [
     "test/serviceradar/inventory/identity_reconciler_ip_dedup_test.exs",
     "test/serviceradar/inventory/identity_reconciler_pod_churn_test.exs",
     "test/serviceradar/inventory/identity_reconciler_unmerge_test.exs",
+    "test/serviceradar/inventory/identity_stranded_row_repair_db_test.exs",
     "test/serviceradar/inventory/interface_current_state_test.exs",
     "test/serviceradar/inventory/operator_deletion_address_poll_test.exs",
     "test/serviceradar/inventory/operator_deletion_permanence_test.exs",
