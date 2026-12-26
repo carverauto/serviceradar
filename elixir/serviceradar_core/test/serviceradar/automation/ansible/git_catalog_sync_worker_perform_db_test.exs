@@ -51,8 +51,11 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerPerformDbTest do
     EXECUTE FUNCTION platform.test_refuse_repository_update()
     """)
 
-    assert {:error, {:sync_not_recorded, _reason}} =
+    assert {:error, {:sync_not_recorded, reason}} =
              Worker.perform(%Oban.Job{args: %{"repository_id" => repo.id}})
+
+    assert String.ends_with?(reason, "repository update refused")
+    refute reason =~ "\n"
 
     assert {:ok, stored} = PlaybookRepository.get_by_id(repo.id, actor: actor())
     assert stored.last_sync_status == :pending

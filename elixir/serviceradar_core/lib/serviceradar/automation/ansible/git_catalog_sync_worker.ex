@@ -42,6 +42,7 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
     max_attempts: 1,
     unique: [period: :infinity, states: :incomplete]
 
+  alias Ash.Error.Unknown.UnknownError
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Automation.Ansible.Playbook
   alias ServiceRadar.Automation.Ansible.PlaybookRepository
@@ -113,8 +114,10 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
 
   @doc """
   Sync a single repository: clone or fetch+reset, walk YAML files,
-  upsert per-file `Playbook` rows. Records sync outcome on the
-  PlaybookRepository row via `record_sync/2`.
+  upsert per-file `Playbook` rows and record the outcome on the repository.
+  A recorded source failure returns `{:error, reason}` but completes the job.
+  If recording either outcome fails, `{:error, {:sync_not_recorded, reason}}`
+  propagates to Oban after scheduling the next sync.
 
   Options:
     * `:actor` (required for Ash calls)
@@ -436,6 +439,16 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
 
   defp error_row_note({:ok, _row}), do: ""
   defp error_row_note({:error, reason}), do: @row_not_written <> short_reason(reason)
+
+  # Ash wraps database exceptions with action breadcrumbs and a rendered stack trace.
+  # The first line of the underlying error carries the database message.
+  defp short_reason(%Ash.Error.Unknown{errors: [error | _]}), do: short_reason(error)
+
+  defp short_reason(%UnknownError{error: text}) when is_binary(text) do
+    text |> String.trim() |> String.split("\n", parts: 2) |> hd() |> String.trim()
+  end
+
+  defp short_reason(%UnknownError{error: error}), do: short_reason(error)
 
   defp short_reason(reason) when is_exception(reason) do
     reason |> Exception.message() |> String.split() |> Enum.join(" ")
