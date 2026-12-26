@@ -2075,7 +2075,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperDeviceCreationTest do
     sys_named =
       create.(%{
         ip: "192.0.2.#{rem(uniq, 254) + 1}",
-        metadata: %{"sysName" => "#{label}.b.example.com"}
+        metadata: %{"sysName" => "\t#{label}.b.example.com\n"}
       })
 
     record = %{

@@ -4697,18 +4697,37 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
         where: is_nil(d.deleted_at),
         where: d.partition in ^partitions,
         where:
-          d.ip in ^ips or d.uid in ^uids or fragment("LOWER(COALESCE(?, ''))", d.name) in ^names or
-            fragment("SPLIT_PART(LOWER(BTRIM(COALESCE(?, ''))), '.', 1)", d.name) in ^names or
-            fragment("LOWER(COALESCE(?, ''))", d.hostname) in ^names or
-            fragment("SPLIT_PART(LOWER(BTRIM(COALESCE(?, ''))), '.', 1)", d.hostname) in ^names or
-            fragment("LOWER(COALESCE(?->>'sys_name', ''))", d.metadata) in ^names or
+          d.ip in ^ips or d.uid in ^uids or
             fragment(
-              "SPLIT_PART(LOWER(BTRIM(COALESCE(?->>'sys_name', ''))), '.', 1)",
+              "LOWER(REGEXP_REPLACE(COALESCE(?, ''), '^\\s+|\\s+$', '', 'g'))",
+              d.name
+            ) in ^names or
+            fragment(
+              "SPLIT_PART(LOWER(REGEXP_REPLACE(COALESCE(?, ''), '^\\s+|\\s+$', '', 'g')), '.', 1)",
+              d.name
+            ) in ^names or
+            fragment(
+              "LOWER(REGEXP_REPLACE(COALESCE(?, ''), '^\\s+|\\s+$', '', 'g'))",
+              d.hostname
+            ) in ^names or
+            fragment(
+              "SPLIT_PART(LOWER(REGEXP_REPLACE(COALESCE(?, ''), '^\\s+|\\s+$', '', 'g')), '.', 1)",
+              d.hostname
+            ) in ^names or
+            fragment(
+              "LOWER(REGEXP_REPLACE(COALESCE(?->>'sys_name', ''), '^\\s+|\\s+$', '', 'g'))",
               d.metadata
             ) in ^names or
-            fragment("LOWER(COALESCE(?->>'sysName', ''))", d.metadata) in ^names or
             fragment(
-              "SPLIT_PART(LOWER(BTRIM(COALESCE(?->>'sysName', ''))), '.', 1)",
+              "SPLIT_PART(LOWER(REGEXP_REPLACE(COALESCE(?->>'sys_name', ''), '^\\s+|\\s+$', '', 'g')), '.', 1)",
+              d.metadata
+            ) in ^names or
+            fragment(
+              "LOWER(REGEXP_REPLACE(COALESCE(?->>'sysName', ''), '^\\s+|\\s+$', '', 'g'))",
+              d.metadata
+            ) in ^names or
+            fragment(
+              "SPLIT_PART(LOWER(REGEXP_REPLACE(COALESCE(?->>'sysName', ''), '^\\s+|\\s+$', '', 'g')), '.', 1)",
               d.metadata
             ) in ^names or
             fragment(
