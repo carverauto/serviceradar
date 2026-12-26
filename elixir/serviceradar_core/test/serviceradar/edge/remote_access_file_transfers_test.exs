@@ -496,6 +496,42 @@ defmodule ServiceRadar.Edge.RemoteAccessFileTransfersTest do
     refute Map.has_key?(audit_opts[:details], :content_artifact_ref)
   end
 
+  test "a terminal frame's audit event names the requesting user when no actor is given" do
+    session_id = Ecto.UUID.generate()
+    %{requested_by: requested_by} = transfer = transfer_fixture(session_id)
+    Process.put(:remote_access_file_transfer_lookup, transfer)
+
+    opts = [
+      transfer_resource: TransferResourceStub,
+      recordings: RecordingsStub,
+      recording: recording_fixture(session_id),
+      audit_writer: AuditWriterStub
+    ]
+
+    frame = %{
+      session_id: session_id,
+      agent_id: transfer.agent_id,
+      frame_type: "file_transfer_outcome",
+      data: Jason.encode!(%{transfer_id: transfer.id, status: "completed"})
+    }
+
+    for no_actor <- [[], [audit_actor: nil]] do
+      assert {:ok, _transfer} =
+               RemoteAccessFileTransfers.handle_agent_frame(frame, opts ++ no_actor)
+
+      assert_receive {:audit, audit_opts}
+      assert %{id: ^requested_by} = audit_opts[:actor]
+    end
+
+    named = %{id: Ecto.UUID.generate(), email: "operator@example.com"}
+
+    assert {:ok, _transfer} =
+             RemoteAccessFileTransfers.handle_agent_frame(frame, opts ++ [audit_actor: named])
+
+    assert_receive {:audit, audit_opts}
+    assert audit_opts[:actor] == named
+  end
+
   test "terminal agent outcome frames must echo and revalidate approval id" do
     session_id = Ecto.UUID.generate()
     approval_id = Ecto.UUID.generate()

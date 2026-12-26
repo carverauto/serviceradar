@@ -77,6 +77,8 @@ defmodule ServiceRadar.Edge.RemoteAccessFileTransfers do
   transfer is never changed: a repeat of its outcome returns the stored transfer, and any
   other frame returns `{:error, :file_transfer_already_finished}`.
 
+  Without an `:audit_actor` option, audit events name the user who requested the transfer.
+
   Unrelated frame types return `:ignore`. With the default transfer resource,
   recognized frames return `{:error, :repo_unavailable}` before reading transfer
   state if `ServiceRadar.Repo` is disabled or not running.
@@ -99,7 +101,7 @@ defmodule ServiceRadar.Edge.RemoteAccessFileTransfers do
              {:ok, transfer} <-
                transfer_resource(opts).get_by_id(transfer_id, actor: system_actor(:read)),
              :ok <- ensure_agent_frame_matches_transfer(frame, transfer) do
-          apply_agent_frame_once(frame_type, transfer, payload, opts)
+          apply_agent_frame_once(frame_type, transfer, payload, put_audit_actor(opts, transfer))
         else
           {:error, %NotFound{}} -> {:error, :not_found}
           {:error, reason} -> {:error, reason}
@@ -235,6 +237,16 @@ defmodule ServiceRadar.Edge.RemoteAccessFileTransfers do
       emit_transfer_event(replay_event, audit_action, updated, attrs, opts)
       {:ok, updated}
     end
+  end
+
+  # The first handler of a finished transfer writes its only audit event. The agent gateway
+  # handles frames without naming a user, so the requesting user is taken from the transfer.
+  defp put_audit_actor(opts, transfer) do
+    requested_by = value(transfer, :requested_by)
+
+    if is_nil(Keyword.get(opts, :audit_actor)) and not is_nil(requested_by),
+      do: Keyword.put(opts, :audit_actor, %{id: requested_by}),
+      else: opts
   end
 
   # A frame normally arrives twice, from the session broker and from the agent gateway, so a
