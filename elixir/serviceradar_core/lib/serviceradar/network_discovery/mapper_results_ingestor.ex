@@ -4301,7 +4301,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
               require_same_device?: true
             )
 
-          if deferred != [] do
+          if result == :ok and deferred != [] do
             NotificationQueue.after_commit(fn -> Registrar.run_deferred_merge(deferred, actor) end)
           end
 
@@ -4312,7 +4312,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       :ok ->
         :ok
 
-      {:error, :identity_fence_stale} = error ->
+      {:error, _} = error when mode == :defer ->
         error
 
       {:error, reason} ->
@@ -4325,7 +4325,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   rescue
     e ->
       Logger.warning("Mapper identifier registration raised for #{device_uid}: #{inspect(e)}")
-      :ok
+      if mode == :defer, do: {:error, {:identifier_registration_failed, e}}, else: :ok
   end
 
   @doc false
@@ -4901,8 +4901,6 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     |> lookup_topology_devices_by_uid()
     |> Map.new(fn device -> {normalize_string(device.uid), device} end)
   end
-
-  defp enrich_resolved_topology_record(%{explicit_relation: true} = record, _, _), do: record
 
   defp enrich_resolved_topology_record(record, devices_by_uid, strong_device_ids)
        when is_map(record) do
@@ -6680,7 +6678,6 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       gateway_id: get_string(update, ["gateway_id", :gateway_id]),
       partition: get_string(update, ["partition", :partition]) || "default",
       protocol: context.protocol_value,
-      explicit_relation: context.explicit_relation,
       local_device_ip: get_string(update, ["local_device_ip", :local_device_ip]),
       local_device_id:
         get_string(update, ["local_device_id", :local_device_id]) ||
@@ -6730,10 +6727,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
         observation_evidence_class
       )
 
-    explicit_relation = preferred_topology_relation_family(observation, metadata)
-
     relation_family =
-      explicit_relation ||
+      preferred_topology_relation_family(observation, metadata) ||
         protocol_topology_relation_family(protocol, source, reason, evidence_class) ||
         default_topology_relation_family(protocol, source, reason, evidence_class)
 
@@ -6752,7 +6747,6 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       reason: reason,
       protocol_value: protocol_value,
       evidence_class: evidence_class,
-      explicit_relation: not is_nil(explicit_relation),
       relation_family: relation_family
     }
   end
@@ -7270,8 +7264,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     end)
   end
 
-  defp public_topology_record(record),
-    do: Map.drop(record, [:mapper_order, :resolved_fields, :explicit_relation])
+  defp public_topology_record(record), do: Map.drop(record, [:mapper_order, :resolved_fields])
 
   defp normalized_topology_key(record) do
     record |> normalize_topology_link_key() |> topology_link_identity_key()

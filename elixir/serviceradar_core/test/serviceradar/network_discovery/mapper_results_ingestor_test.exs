@@ -477,7 +477,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
       assert result.metadata["evidence_class"] == "inferred-segment"
     end
 
-    test "explicit relation families survive provisional endpoint enrichment" do
+    test "provisional endpoint enrichment upgrades mapper relation defaults" do
       devices = %{"sr:peer" => %{metadata: %{"identity_state" => "provisional"}}}
 
       for {protocol, source, family} <- [
@@ -494,7 +494,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
 
         assert record.neighbor_device_id == "sr:peer"
         [link] = MapperResultsIngestor.enrich_resolved_topology_records([record], devices)
-        assert link.metadata["relation_family"] == family
+        assert link.metadata["relation_family"] == "ATTACHED_TO"
       end
     end
 
