@@ -15,7 +15,7 @@ trap OIDs in `compile_tests.rs`:
 | Type nesting deeper than 32 levels is a parse error instead of a stack overflow. | `src/parser/mod.rs` |
 | Long import chains are loaded with a worklist instead of recursion. | `src/load.rs` |
 | Long definition chains are ordered with a non-recursive algorithm. | `src/graph/mod.rs` |
-| Numeric range alternatives are intersected in one pass over the sorted, joined lists instead of pair by pair. Only alternatives with a bound that is not a number are still compared pair by pair. | `src/mib/resolver/types.rs` |
+| Range alternatives are intersected in one pass over the sorted, joined lists instead of pair by pair. A range or size constraint with a bound that cannot be read is dropped, and its diagnostic says why. | `src/mib/resolver/types.rs`, `src/mib/resolver/semantics.rs` |
 | An OID longer than 128 numbers is reported and dropped. | `src/mib/resolver/oids.rs` |
 | A generic SMIv1 trap (enterprise `snmp`, numbers 0 to 5) gets its OID below `snmpTraps`, as RFC 3584 says. | `src/mib/resolver/oids.rs` |
 | A stray mark in front of an expected token, an object clause or the imports, or inside an OID, is reported and skipped. | `src/parser/mod.rs` |

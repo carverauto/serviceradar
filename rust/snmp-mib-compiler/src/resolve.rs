@@ -11,7 +11,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::sync::Arc;
 
-/// The modules of a closure, so that `mib-rs` never has to choose between copies.
+/// The modules of a closure, so that `mib-rs` never has to choose between copies. Each
+/// module comes as its file with every other byte blanked, so that offsets and lines stay.
 struct ClosureSource {
     files: HashMap<Arc<str>, SourceFile>,
 }
@@ -21,7 +22,8 @@ impl mib_rs::Source for ClosureSource {
         Ok(self.files.get(name).map(|file| {
             let path = file.path.clone();
             let origin = SourceOrigin::memory(path.clone());
-            SourceCandidate::new(path.clone(), origin, path, file.bytes.clone())
+            let identity = format!("{path}#{name}");
+            SourceCandidate::new(identity, origin, path, file.bytes.clone())
         }))
     }
 
@@ -74,8 +76,21 @@ pub(crate) fn resolve(
 
 fn load(library: &Library, closure: &Closure) -> Result<Mib, LoadError> {
     let files = closure.iter().map(|(name, id)| {
-        let file = &library.files[library.modules[*id].file];
-        (name.clone(), file.clone())
+        let module = &library.modules[*id];
+        let file = &library.files[module.file];
+        let span = &module.parsed.span;
+        let bytes = file.bytes.iter().enumerate().map(|(at, &byte)| {
+            let kept = span.contains(&at) || matches!(byte, b'\n' | b'\r');
+            if kept { byte } else { b' ' }
+        });
+        let path = file.path.clone();
+        (
+            name.clone(),
+            SourceFile {
+                path,
+                bytes: bytes.collect(),
+            },
+        )
     });
     let source = ClosureSource {
         files: files.collect(),
@@ -111,11 +126,12 @@ fn report_diagnostics(
                 oid_problems.insert((id, line), diagnostic.message.clone());
                 continue;
             }
-            DiagCode::ImportModuleNotFound | DiagCode::ImportNotFound => FindingKind::MissingImport,
+            DiagCode::ImportNotFound => FindingKind::MissingImport,
             DiagCode::TypeUnknown
             | DiagCode::TypeCycle
             | DiagCode::IndexUnresolved
-            | DiagCode::ObjectsUnresolved => FindingKind::UnresolvedReference,
+            | DiagCode::ObjectsUnresolved
+            | DiagCode::UnknownRangeValue => FindingKind::UnresolvedReference,
             code if is_syntax(code) => FindingKind::ParseError,
             _ => continue,
         };

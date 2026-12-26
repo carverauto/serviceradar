@@ -6,7 +6,7 @@ use crate::parsed::{ParsedModule, parse};
 use crate::report::{Finding, FindingKind};
 use crate::{CompileError, parsed::ParsedFile};
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
@@ -179,7 +179,6 @@ impl<'m> Library<'m> {
             self.report_file(kind, pack, file, line, reason);
         }
         let first = self.modules.len();
-        let mut names = HashSet::new();
         for parsed in modules {
             let added = self.modules.len();
             let name = parsed.name.clone();
@@ -189,14 +188,8 @@ impl<'m> Library<'m> {
                 self.report_file(FindingKind::InvalidRevision, pack, file, *line, reason);
             }
             self.modules.push(LibraryModule { pack, file, parsed });
-            self.copies[pack]
-                .entry(name.clone())
-                .or_default()
-                .push(added);
-            // `mib-rs` only reads the first copy in a file.
-            if names.insert(name) {
-                self.choose_copy(pack, added);
-            }
+            self.copies[pack].entry(name).or_default().push(added);
+            self.choose_copy(pack, added);
         }
         Ok(first..self.modules.len())
     }

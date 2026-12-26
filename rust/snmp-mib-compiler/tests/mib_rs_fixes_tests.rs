@@ -357,3 +357,45 @@ fn many_range_alternatives_keep_the_parent_constraint() {
         .collect();
     assert_eq!(ranges, [(Some(100), Some(100))]);
 }
+
+/// The published crate keeps such a bound and compares every alternative with every
+/// alternative of the parent, so each level multiplies the ranges.
+#[test]
+fn a_range_with_a_bound_that_cannot_be_read_is_dropped_and_reported() {
+    let ranges = vec!["UNKNOWN..100"; 300].join(" | ");
+    let mut body = format!("Type0 ::= Integer32 ({ranges})\n");
+    for number in 1..4 {
+        body += &format!("Type{number} ::= Type{} ({ranges})\n", number - 1);
+    }
+    body += &scalar("level", "enterprises 99999 1").replace("Integer32", "Type3");
+    body += &scalar("inline", "enterprises 99999 2").replace("Integer32", "Integer32 (UNKNOWN..5)");
+    body += &scalar("plain", "enterprises 99999 3");
+    let text = module_text("ACME-MIB", &body);
+    let compiled = Collection::single(&text).compile();
+
+    assert_eq!(compiled.name(&enterprise(&[99999, 1])), "ACME-MIB::level");
+    let reported = compiled.findings("unresolved_reference");
+    assert!(
+        reported
+            .iter()
+            .any(|(_, line, _, reason)| *line == 3 && reason.contains("UNKNOWN")),
+        "{reported:?}"
+    );
+
+    let mib = Loader::new()
+        .source(source::memory("ACME-MIB", text))
+        .modules(["ACME-MIB"])
+        .load()
+        .unwrap();
+    let ranges = |name| {
+        let object = mib.object(name).unwrap();
+        let ranges = object.effective_ranges().iter();
+        let ranges = ranges.map(|range| (range.min.as_i64(), range.max.as_i64()));
+        (
+            object.effective_ranges_constrained(),
+            ranges.collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(ranges("level"), ranges("plain"));
+    assert_eq!(ranges("inline"), ranges("plain"));
+}

@@ -117,8 +117,54 @@ fn an_import_chain_through_an_old_module_name_counts() {
     let chain = import_chain(255).replacen("CHAIN0-MIB", "RFC1213-MIB", 1);
     assert!(Collection::single(&chain).try_compile().is_ok());
 
-    let top = "ACME-MIB DEFINITIONS ::= BEGIN\nIMPORTS base FROM RFC-1213;\n\
-        top OBJECT IDENTIFIER ::= { base 1 }\nEND\n";
+    let top = "ACME-MIB DEFINITIONS ::= BEGIN\nIMPORTS x0 FROM RFC-1213;\n\
+        top OBJECT IDENTIFIER ::= { x0 1 }\nEND\n";
     let refused = Collection::single(&format!("{top}{chain}")).try_compile();
     assert_eq!(limit(refused), "import chain length");
+}
+
+/// Types in a circle, and a chain of types that leads into it. The length must not depend
+/// on where the search starts, which differs from compile to compile.
+#[test]
+fn a_chain_into_a_circle_of_types_counts_the_whole_circle() {
+    let types = |tail: usize| {
+        let circle: String = (0..40)
+            .map(|number| format!("Circle{number} ::= Circle{}\n", (number + 1) % 40))
+            .collect();
+        let chain: String = (0..tail)
+            .map(|number| format!("Tail{number} ::= Tail{}\n", number + 1))
+            .collect();
+        let end = format!("Tail{tail} ::= Circle0\n");
+        module_text("ACME-MIB", &format!("{circle}{chain}{end}"))
+    };
+    for _ in 0..10 {
+        assert!(Collection::single(&types(20)).try_compile().is_ok());
+        let refused = Collection::single(&types(30)).try_compile();
+        assert_eq!(limit(refused), "type chain length");
+    }
+}
+
+/// `Base` comes to A-MIB from B-MIB, which only passes it on from C-MIB, where the chain
+/// goes on.
+#[test]
+fn a_type_chain_follows_a_type_that_is_passed_on() {
+    let text = |length: usize| {
+        let chain = |prefix: &str, last: &str| -> String {
+            let types =
+                (1..length).map(|number| format!("{prefix}{number} ::= {prefix}{}\n", number + 1));
+            types
+                .chain([format!("{prefix}{length} ::= {last}\n")])
+                .collect()
+        };
+        format!(
+            "C-MIB DEFINITIONS ::= BEGIN\nBase ::= C1\n{}END\n\
+             B-MIB DEFINITIONS ::= BEGIN\nIMPORTS Base FROM C-MIB;\nEND\n\
+             A-MIB DEFINITIONS ::= BEGIN\nIMPORTS Base FROM B-MIB;\n{}END\n",
+            chain("C", "INTEGER"),
+            chain("A", "Base")
+        )
+    };
+    assert!(Collection::single(&text(10)).try_compile().is_ok());
+    let refused = Collection::single(&text(40)).try_compile();
+    assert_eq!(limit(refused), "type chain length");
 }

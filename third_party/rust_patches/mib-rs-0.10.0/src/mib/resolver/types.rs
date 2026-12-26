@@ -269,12 +269,25 @@ fn extract_type_values(syntax: &ir::TypeSyntax, td: &mut TypeData) {
 fn extract_constraint(constraint: &ir::Constraint, td: &mut TypeData) {
     match constraint {
         ir::Constraint::Size { ranges, .. } => {
-            td.sizes = ranges.iter().map(resolve_range).collect();
+            if let Some(ranges) = resolve_ranges(ranges) {
+                td.sizes = ranges;
+            }
         }
         ir::Constraint::Range { ranges, .. } => {
-            td.ranges = ranges.iter().map(resolve_range).collect();
+            if let Some(ranges) = resolve_ranges(ranges) {
+                td.ranges = ranges;
+            }
         }
     }
+}
+
+/// The alternatives of one constraint, or `None` if a bound could not be read. The
+/// diagnostic for that bound was emitted when it was read, and the constraint is dropped.
+pub(super) fn resolve_ranges(ranges: &[ir::syntax::Range]) -> Option<Vec<Range>> {
+    let ranges: Vec<Range> = ranges.iter().map(resolve_range).collect();
+    let read = |bound: &RangeBound| !matches!(bound, RangeBound::Raw(_));
+    let all_read = ranges.iter().all(|range| read(&range.min) && read(&range.max));
+    all_read.then_some(ranges)
 }
 
 /// Convert an IR range constraint to the resolved [`Range`] type without
@@ -810,12 +823,9 @@ fn merge_alternatives(ranges: impl Iterator<Item = Range>) -> Vec<Range> {
 }
 
 /// Intersects numeric alternatives in one pass over both sorted lists. A child MIN or MAX
-/// stands for the smallest or largest value of the parent. `None` if a bound is not a
-/// number.
+/// stands for the smallest or largest value of the parent. `None` if a bound of `own` is
+/// not a number.
 fn intersect_numeric(own: &[Range], parent: &[Range]) -> Option<Vec<Range>> {
-    if !parent.iter().all(Range::is_resolved) {
-        return None;
-    }
     let parent = merge_alternatives(parent.iter().cloned());
     let (Some(first), Some(last)) = (parent.first(), parent.last()) else {
         return Some(Vec::new());
@@ -859,123 +869,16 @@ fn intersect_numeric(own: &[Range], parent: &[Range]) -> Option<Vec<Range>> {
     Some(result)
 }
 
+/// A parent with a bound that is not a number does not constrain, and neither does an own
+/// constraint with such a bound.
 pub(super) fn intersect_constraints(own: &[Range], parent: &[Range]) -> Vec<Range> {
     if own.is_empty() {
         return Vec::new();
     }
-    if parent.is_empty() {
+    if parent.is_empty() || !parent.iter().all(Range::is_resolved) {
         return own.to_vec();
     }
-    if let Some(result) = intersect_numeric(own, parent) {
-        return result;
-    }
-
-    let mut result = Vec::new();
-    for child in own {
-        for (index, parent_alternative) in parent.iter().enumerate() {
-            let Some(child_min) =
-                resolve_child_range_bound(&child.min, parent_alternative, parent, index, true)
-            else {
-                continue;
-            };
-            let Some(child_max) =
-                resolve_child_range_bound(&child.max, parent_alternative, parent, index, false)
-            else {
-                continue;
-            };
-
-            // Comparing every known lower candidate with every known upper
-            // candidate can prove an intersection empty even when another
-            // endpoint is unresolved.
-            if any_range_bound_greater(
-                [&parent_alternative.min, &child_min],
-                [&parent_alternative.max, &child_max],
-            ) {
-                continue;
-            }
-
-            result.push(Range {
-                min: max_range_bound(&child_min, &parent_alternative.min),
-                max: min_range_bound(&child_max, &parent_alternative.max),
-                range: child.range,
-            });
-        }
-    }
-    result
-}
-
-// Resolve a symbolic child endpoint for one parent alternative. A lower MIN
-// and upper MAX do not constrain an alternative. A lower MAX or upper MIN only
-// applies to alternatives which could contain that global parent extreme.
-fn resolve_child_range_bound(
-    bound: &RangeBound,
-    alternative: &Range,
-    parent: &[Range],
-    index: usize,
-    lower: bool,
-) -> Option<RangeBound> {
-    if lower {
-        match bound {
-            RangeBound::Min => return Some(alternative.min.clone()),
-            RangeBound::Max => {
-                return could_contain_global_max(parent, index).then(|| alternative.max.clone());
-            }
-            _ => {}
-        }
-    } else {
-        match bound {
-            RangeBound::Max => return Some(alternative.max.clone()),
-            RangeBound::Min => {
-                return could_contain_global_min(parent, index).then(|| alternative.min.clone());
-            }
-            _ => {}
-        }
-    }
-    Some(bound.clone())
-}
-
-fn could_contain_global_max(ranges: &[Range], index: usize) -> bool {
-    let candidate = &ranges[index].max;
-    ranges.iter().enumerate().all(|(other_index, other)| {
-        other_index == index
-            || !other
-                .max
-                .cmp_value(candidate)
-                .is_some_and(|comparison| comparison.is_gt())
-                // A greater known minimum proves that the other maximum must
-                // also be greater even if that maximum is unresolved.
-                && !other
-                    .min
-                    .cmp_value(candidate)
-                    .is_some_and(|comparison| comparison.is_gt())
-    })
-}
-
-fn could_contain_global_min(ranges: &[Range], index: usize) -> bool {
-    let candidate = &ranges[index].min;
-    ranges.iter().enumerate().all(|(other_index, other)| {
-        other_index == index
-            || !other
-                .min
-                .cmp_value(candidate)
-                .is_some_and(|comparison| comparison.is_lt())
-                // A lesser known maximum proves that the other minimum must
-                // also be lesser even if that minimum is unresolved.
-                && !other
-                    .max
-                    .cmp_value(candidate)
-                    .is_some_and(|comparison| comparison.is_lt())
-    })
-}
-
-fn any_range_bound_greater(lowers: [&RangeBound; 2], uppers: [&RangeBound; 2]) -> bool {
-    lowers.into_iter().any(|lower| {
-        uppers.iter().any(|upper| {
-            lower
-                .cmp_value(upper)
-                .is_some_and(|comparison| comparison.is_gt())
-        })
-    })
+    intersect_numeric(own, parent).unwrap_or_else(|| parent.to_vec())
 }
 
 fn max_range_bound(left: &RangeBound, right: &RangeBound) -> RangeBound {
