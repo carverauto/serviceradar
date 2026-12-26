@@ -110,3 +110,26 @@ test("SRQL quoted and nested limit text remains filter data", async t => {
     }
   }
 })
+
+test("the AWX 128-host limit rejects overflow instead of preparing a partial selection", async t => {
+  const devices = Array.from({length:129}, (_,i) => `sr:device-${i}`)
+  const {calls} = fixture(t, (path,body) => {
+    if (path.includes("groups/")) return {device_uids:devices}
+    if (path === "/api/query") {
+      const page = body.cursor ? devices.slice(128) : devices.slice(0,128)
+      return {results:page.map(uid => ({uid})),pagination:{next_cursor:body.cursor ? null : "more"}}
+    }
+    return {...body,target_review:"a".repeat(64),run_mode_supported:true,variables:[]}
+  })
+  const args = ["upgrade",id,...instance]
+  await dispatchAnsible([...args,"--devices",devices.slice(0,128).join(",")])
+  assert.equal(calls[0][2].device_uids.length,128)
+  await assert.rejects(dispatchAnsible([...args,"--devices",devices.join(",")]), /1–128/)
+  await assert.rejects(dispatchAnsible([...args,"--group",id]), /1–128/)
+  for (const [flag,query] of [["--srql","in:devices"],["-srql","in:agents"]]) {
+    await assert.rejects(dispatchAnsible([...args,flag,query]), /oversized/)
+    assert.equal(calls.at(-1)[2].cursor,"more")
+  }
+  assert.deepEqual(calls.map(c => c[1]), [base+"/prepare","/api/admin/ansible-groups/"+id,
+    "/api/query","/api/query","/api/query","/api/query"])
+})

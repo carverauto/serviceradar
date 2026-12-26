@@ -117,15 +117,18 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionAuthorityContraction do
   end
 
   defp deny_attempt(attempt, reason, now, opts) do
-    attempt_store(opts).deny_incomplete(
-      attempt,
-      %{
-        processed_at: now,
-        outcome_code: "current_authority_denied",
-        last_error_code: SafeFailureEvidence.code(reason)
-      },
-      actor: @actor
-    )
+    attrs = %{
+      processed_at: now,
+      outcome_code: "current_authority_denied",
+      last_error_code: SafeFailureEvidence.code(reason)
+    }
+
+    store = attempt_store(opts)
+
+    case attempt.stage do
+      :launch_job -> store.deny_before_dispatch(attempt, attrs, actor: @actor)
+      _ -> store.deny_incomplete(attempt, attrs, actor: @actor)
+    end
   end
 
   defp cancel_attempt_attrs(attempt, execution, request, now) do

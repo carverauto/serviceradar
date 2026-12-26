@@ -10,6 +10,7 @@ const help = `serviceradar-cli ansible <command> --instance https://HOST
   schedule PLAYBOOK_ID --group UUID --weekly Mon@03:00 [--confirm PREVIEW_DIGEST]
   schedules | revoke SCHEDULE_ID --yes
 All times UTC. Upgrade previews by default. Supply a user-bound token via SERVICERADAR_TOKEN.`
+const maxHosts = 128
 const base = "/api/admin/ansible-operations"
 const weekly = "/api/admin/ansible-weekly"
 function uuid(id: string) {
@@ -46,9 +47,9 @@ function srqlEntity(query: string): string {
 }
 
 function targets(rows: unknown): string[] {
-  if (!Array.isArray(rows) || !rows.length || rows.length > 500 ||
+  if (!Array.isArray(rows) || !rows.length || rows.length > maxHosts ||
       rows.some(uid => typeof uid !== "string" || !uid || /[\s,]/.test(uid)) ||
-      new Set(rows).size !== rows.length) throw new Error("Expected 1–500 distinct canonical device UIDs")
+      new Set(rows).size !== rows.length) throw new Error(`Expected 1–${maxHosts} distinct canonical device UIDs`)
   return rows.sort()
 }
 
@@ -106,11 +107,11 @@ export async function dispatchAnsible([command, ...args]: string[]) {
     const seen = new Set<string>()
     let cursor: string | undefined
     do {
-      const page = await request("POST", "/api/query", {query: v.srql, limit: 500, cursor})
+      const page = await request("POST", "/api/query", {query: v.srql, limit: maxHosts, cursor})
       if (!Array.isArray(page.results) || !Object.hasOwn(page.pagination ?? {}, "next_cursor")) throw new Error("Invalid SRQL page")
       rows.push(...page.results.map(row => row?.uid))
       cursor = page.pagination.next_cursor
-      if (rows.length > 500 || (cursor !== null && (typeof cursor !== "string" || !cursor || seen.has(cursor) || !page.results.length))) {
+      if (rows.length > maxHosts || (cursor !== null && (typeof cursor !== "string" || !cursor || seen.has(cursor) || !page.results.length))) {
         throw new Error("Incomplete or oversized selection. Narrow the query.")
       }
       if (cursor) seen.add(cursor)

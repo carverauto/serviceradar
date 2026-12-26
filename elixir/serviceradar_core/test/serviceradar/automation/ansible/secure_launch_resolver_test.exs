@@ -79,6 +79,22 @@ defmodule ServiceRadar.Automation.Ansible.SecureLaunchResolverTest do
     assert_receive {:list_current_memberships, "sr:two", @actor_id}
   end
 
+  test "a single AWX launch resolves 128 devices and refuses a 129th before review" do
+    uids =
+      for n <- 1..128 do
+        uid = "sr:device-#{n}"
+        put_memberships(uid, [membership(Ash.UUID.generate(), uid, n)])
+        uid
+      end
+
+    opts = [adapter: FakeAdapter, now: @now]
+    assert {:ok, plan} = SecureLaunchResolver.resolve(actor(), uids, @playbook_id, opts)
+    assert length(plan.membership_ids) == 128
+
+    assert {:error, :too_many_devices} =
+             SecureLaunchResolver.resolve(actor(), ["sr:one" | uids], @playbook_id, opts)
+  end
+
   test "a retained membership cannot redirect a confirmed launch" do
     {:ok, plan} = resolve()
 

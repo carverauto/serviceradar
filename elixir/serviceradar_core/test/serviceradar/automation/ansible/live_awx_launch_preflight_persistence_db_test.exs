@@ -38,9 +38,6 @@ defmodule ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflightPersistenceDbTes
     def persist_plan(plan, controller), do: AshActions.persist_plan(plan, controller)
 
     @impl true
-    def mark_dispatching(persisted), do: AshActions.mark_dispatching(persisted)
-
-    @impl true
     def dispatch(attempt) do
       fixture = fixture!()
 
@@ -200,6 +197,8 @@ defmodule ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflightPersistenceDbTes
     end
 
     assert {:ok, persisted} = submit.()
+    assert persisted.operation.state == :dispatching
+    assert persisted.execution.state == :dispatching
     assert persisted.dispatch_outcome == :dispatched
 
     assert_receive {:fresh_authorization_read, profile_id, profile_updated_at, permissions}

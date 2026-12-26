@@ -161,6 +161,12 @@ defmodule ServiceRadar.Automation.Ansible.SecureChildLauncherTest do
     )
   end
 
+  test "refuses more than 128 memberships before loading targets" do
+    ids = Enum.map(1..129, fn _ -> Ash.UUID.generate() end)
+    assert {:error, :too_many_memberships} = launch(%{membership_ids: ids})
+    refute_received {:load_memberships, _}
+  end
+
   test "loads exact durable identities and dispatches an attenuated immutable plan" do
     assert {:ok, result} = launch()
 

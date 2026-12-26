@@ -31,7 +31,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureChildLauncher do
   alias ServiceRadar.Edge.AgentCommandBus
 
   @launch_permission "ansible.runs.launch"
-  @max_targets 500
+  @max_targets ServiceRadar.Automation.Ansible.AwxLaunchContract.max_hosts()
   @request_source ~r/\A[a-z][a-z0-9_.:-]{0,127}\z/
   @forbidden_request_keys MapSet.new([
                             "ansible_host",

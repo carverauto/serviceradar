@@ -8,6 +8,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
   alias ServiceRadar.Automation.Ansible.AutomationOperation
   alias ServiceRadar.Automation.Ansible.AutomationSecureExecutionCommandAttempt, as: Attempt
   alias ServiceRadar.Automation.Ansible.AutomationTargetHold
+  alias ServiceRadar.Automation.Ansible.SecureExecutionAuthorityContraction, as: Contraction
   alias ServiceRadar.Automation.Ansible.SecureExecutionCommandContract, as: Contract
   alias ServiceRadar.Automation.Ansible.SecureExecutionCommandRecovery, as: Recovery
   alias ServiceRadar.Automation.Ansible.SecureExecutionLifecycle
@@ -127,7 +128,49 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
     assert_paused_on_recovery(61)
   end
 
-  defp assert_paused_on_recovery(elapsed) do
+  test "stale recovery cannot fail a claimed or accepted weekly launch" do
+    {uuid, fixture, attempt, now} = weekly_launch()
+    token = Ash.UUID.generate()
+    resources = Map.put(fixture, :targets, [fixture.target])
+
+    assert {:ok, leased} =
+             Attempt.claim_dispatch(
+               attempt,
+               %{lease_token: token, lease_expires_at: DateTime.shift(now, second: 15), now: now},
+               actor: @actor
+             )
+
+    for snapshot <- [attempt, leased] do
+      assert {:error, _} = Contraction.deny(snapshot, resources, :controller_disabled, now)
+    end
+
+    assert {:ok, accepted} =
+             Attempt.mark_dispatched(
+               leased,
+               %{
+                 lease_token: token,
+                 dispatched_at: now,
+                 next_attempt_at: DateTime.shift(now, second: 1)
+               },
+               actor: @actor
+             )
+
+    for snapshot <- [attempt, accepted] do
+      assert {:error, _} = Contraction.deny(snapshot, resources, :controller_disabled, now)
+    end
+
+    assert %{attempts: 1} =
+             Recovery.recover_once(
+               now: DateTime.shift(now, second: 61),
+               attempt_lister: fn _ -> {:ok, [attempt]} end
+             )
+
+    assert {:ok, stored} = Attempt.get_by_command_id(attempt.command_id, actor: @actor)
+    assert stored.state == :dispatched
+    assert weekly_state(uuid) == [["armed", "dispatching"]]
+  end
+
+  defp weekly_launch do
     id = Ecto.UUID.generate()
     fixture = fixture(:dispatching, "weekly:" <> id)
     now = DateTime.utc_now()
@@ -144,6 +187,12 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
     uuid = Ecto.UUID.dump!(id)
     Repo.query!(sql, [uuid, Ecto.UUID.dump!(fixture.operation.id)])
 
+    {uuid, fixture, attempt, now}
+  end
+
+  defp assert_paused_on_recovery(elapsed) do
+    {uuid, _fixture, attempt, now} = weekly_launch()
+
     assert %{attempts: 1} =
              Recovery.recover_once(
                now: DateTime.shift(now, second: elapsed),
@@ -154,14 +203,17 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
     assert stored.state == :failed
     assert stored.outcome_code == "current_authority_denied"
 
-    assert %{rows: [["paused", "failed"]]} =
-             Repo.query!(
-               """
-               SELECT d.state, o.state FROM platform.ansible_weekly_delegations d
-               JOIN platform.ansible_automation_operations o ON o.id=d.operation_id WHERE d.id=$1
-               """,
-               [uuid]
-             )
+    assert weekly_state(uuid) == [["paused", "failed"]]
+  end
+
+  defp weekly_state(uuid) do
+    Repo.query!(
+      """
+      SELECT d.state, o.state FROM platform.ansible_weekly_delegations d
+      JOIN platform.ansible_automation_operations o ON o.id=d.operation_id WHERE d.id=$1
+      """,
+      [uuid]
+    ).rows
   end
 
   defp launch_attrs(fixture, now) do

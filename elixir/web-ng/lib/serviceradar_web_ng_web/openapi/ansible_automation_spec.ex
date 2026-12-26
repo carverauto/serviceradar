@@ -700,7 +700,16 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.AnsibleAutomationSpec do
     }
   end
 
-  defp device_uids, do: %{"type" => "array", "items" => %{"type" => "string"}}
+  defp device_uids do
+    %{
+      "type" => "array",
+      "items" => %{"type" => "string"},
+      "minItems" => 1,
+      "maxItems" => ServiceRadar.Automation.Ansible.AwxLaunchContract.max_hosts(),
+      "uniqueItems" => true
+    }
+  end
+
   defp free_object, do: %{"type" => "object", "additionalProperties" => true}
   defp diagnostics, do: %{"type" => "array", "items" => ref("AnsibleDiagnosticEntry")}
   defp ref(name), do: %{"$ref" => "#/components/schemas/#{name}"}

@@ -648,7 +648,7 @@ The server resolves current bindings again. Verify operation history before
 retrying an interrupted launch. Read requires `ansible.runs.view`, launch
 requires both `ansible.runs.launch` and `ansible.runs.view`, and group and agent targeting also require
 `devices.view`. Each selection must fit one approved controller inventory
-and contain 1–500 devices. Agent rows need a reciprocal device link.
+and contain 1–128 devices. Agent rows need a reciprocal device link.
 Both `--srql` and `-srql` page all results and reject explicit `limit:` clauses.
 The CLI refuses partial mappings and requires a fresh preview after AWX host
 identity or address changes. Package upgrades require an explicit `ansible_host`. Use separate groups per site and separate

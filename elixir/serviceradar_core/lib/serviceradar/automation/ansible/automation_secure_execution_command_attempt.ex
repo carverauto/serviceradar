@@ -275,7 +275,11 @@ defmodule ServiceRadar.Automation.Ansible.AutomationSecureExecutionCommandAttemp
     update :deny_before_dispatch do
       require_atomic? true
       accept [:processed_at, :outcome_code, :last_error_code]
-      filter expr(state in [:planned, :waiting, :dispatching])
+      filter expr(
+               stage == :launch_job and state in [:planned, :waiting] and
+                 is_nil(lease_token) and is_nil(dispatched_at)
+             )
+
       change set_attribute(:state, :failed)
       change set_attribute(:next_attempt_at, nil)
       change set_attribute(:lease_token, nil)
@@ -285,7 +289,7 @@ defmodule ServiceRadar.Automation.Ansible.AutomationSecureExecutionCommandAttemp
     update :deny_incomplete do
       require_atomic? true
       accept [:processed_at, :outcome_code, :last_error_code]
-      filter expr(state in [:planned, :waiting, :dispatching, :dispatched])
+      filter expr(stage != :launch_job and state in [:planned, :waiting, :dispatching, :dispatched])
       change set_attribute(:state, :failed)
       change set_attribute(:next_attempt_at, nil)
       change set_attribute(:lease_token, nil)

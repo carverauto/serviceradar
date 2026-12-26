@@ -12,11 +12,12 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegation do
 
   require Logger
 
+  @max_targets ServiceRadar.Automation.Ansible.AwxLaunchContract.max_hosts()
   @permissions ~w(devices.view ansible.runs.launch ansible.schedules.manage)
   @days ~w(Mon Tue Wed Thu Fri Sat Sun)
   @table "platform.ansible_weekly_delegations"
 
-  def agents(actor, ids) when is_list(ids) and length(ids) in 1..500 do
+  def agents(actor, ids) when is_list(ids) and length(ids) in 1..@max_targets do
     with {:ok, _} <- CurrentUserAuthority.authorize(actor, ~w(devices.view ansible.runs.launch)),
          true <- Enum.all?(ids, &(is_binary(&1) and byte_size(&1) in 1..1024)) do
       sql = """
@@ -47,12 +48,12 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegation do
         SELECT g.id FROM platform.device_groups g JOIN subtree s ON g.parent_id = s.id
       )
       SELECT DISTINCT m.device_uid FROM platform.device_group_memberships m
-      JOIN subtree s ON s.id = m.device_group_id ORDER BY m.device_uid LIMIT 501
+      JOIN subtree s ON s.id = m.device_group_id ORDER BY m.device_uid LIMIT #{@max_targets + 1}
       """
 
       case Repo.query!(sql, [uuid]).rows do
         [] -> {:error, :devices_required}
-        rows when length(rows) > 500 -> {:error, :too_many_devices}
+        rows when length(rows) > @max_targets -> {:error, :too_many_devices}
         rows -> {:ok, %{device_uids: List.flatten(rows)}}
       end
     else

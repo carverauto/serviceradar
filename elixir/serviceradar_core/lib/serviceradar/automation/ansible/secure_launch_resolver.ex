@@ -17,7 +17,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureLaunchResolver do
   alias ServiceRadar.Automation.Ansible.SecureLaunchResolver.AshAdapter
   alias ServiceRadar.Automation.Ansible.VariableSchema
 
-  @max_targets 500
+  @max_targets ServiceRadar.Automation.Ansible.AwxLaunchContract.max_hosts()
   @max_device_uid_bytes 1_024
 
   @type resolution :: %{
