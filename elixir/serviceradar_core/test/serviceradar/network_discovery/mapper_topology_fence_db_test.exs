@@ -136,6 +136,35 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTopologyFenceDbTest do
     end
   end
 
+  test "redirected LLDP evidence replaces an inferred tunnel and uses the router relation",
+       %{actor: actor} do
+    local = seed_device!(actor, "192.0.2.95", "00:00:5e:00:53:95", "local.example.com", 12)
+    router = seed_device!(actor, "192.0.2.96", "00:00:5e:00:53:96", "router.example.com", 12)
+
+    source =
+      seed_device!(actor, "192.0.2.97", "00:00:5e:00:53:97", nil, 0, %{
+        "identity_state" => "provisional"
+      })
+
+    seed_interface!(actor, local.uid, local.ip, 1, "wg-left", ["198.51.100.94"])
+    seed_interface!(actor, router.uid, router.ip, 1, "wg-right", ["198.51.100.95"])
+
+    once(fn ->
+      assert :ok =
+               IdentityReconciler.merge_devices(source.uid, router.uid,
+                 actor: actor,
+                 reason: "manual_merge"
+               )
+    end)
+
+    payload = Jason.encode!([topology_entry(local, source, 2, "eth2")])
+    assert :ok = MapperResultsIngestor.ingest_topology(payload, %{})
+    assert [] = links_for_local!(router.uid, actor)
+    assert [link] = links_for_local!(local.uid, actor)
+    assert link.neighbor_device_id == router.uid
+    assert link.metadata["relation_family"] == "CONNECTS_TO"
+  end
+
   test "concurrent merge between pin and write redirects links and interface settings to survivor",
        ctx do
     %{actor: actor} = ctx
@@ -313,7 +342,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTopologyFenceDbTest do
     refute Map.has_key?(del_after.metadata || %{}, "device_role")
   end
 
-  defp seed_device!(actor, ip, mac, hostname, type_id \\ 0) do
+  defp seed_device!(actor, ip, mac, hostname, type_id \\ 0, metadata \\ %{}) do
     uid = "sr:" <> Ecto.UUID.generate()
     normalized_mac = mac |> String.replace(":", "") |> String.upcase()
 
@@ -324,6 +353,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTopologyFenceDbTest do
         ip: ip,
         hostname: hostname,
         type_id: type_id,
+        metadata: metadata,
         discovery_sources: ["mapper"]
       })
       |> Ash.create(actor: actor)

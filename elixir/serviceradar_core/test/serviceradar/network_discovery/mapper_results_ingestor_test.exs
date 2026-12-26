@@ -477,6 +477,27 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
       assert result.metadata["evidence_class"] == "inferred-segment"
     end
 
+    test "explicit relation families survive provisional endpoint enrichment" do
+      devices = %{"sr:peer" => %{metadata: %{"identity_state" => "provisional"}}}
+
+      for {protocol, source, family} <- [
+            {"LLDP", "lldp", "CONNECTS_TO"},
+            {"CDP", "cdp", "CONNECTS_TO"},
+            {"SNMP-L2", "snmp-arp-fdb", "INFERRED_TO"}
+          ] do
+        record =
+          MapperResultsIngestor.normalize_topology(%{
+            "protocol" => protocol,
+            "neighbor_device_id" => "sr:peer",
+            "metadata" => %{"source" => source, "relation_family" => family}
+          })
+
+        assert record.neighbor_device_id == "sr:peer"
+        [link] = MapperResultsIngestor.enrich_resolved_topology_records([record], devices)
+        assert link.metadata["relation_family"] == family
+      end
+    end
+
     test "preserves endpoint-attachment evidence for UniFi wireless client topology" do
       result =
         MapperResultsIngestor.normalize_topology(%{

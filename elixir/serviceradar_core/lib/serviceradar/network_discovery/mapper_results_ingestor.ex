@@ -606,10 +606,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
          canonical_seed_records = sanitize_topology_records(records),
          resolved_records = resolve_topology_device_ids(canonical_seed_records),
          {:ok, promoted_records} <- promote_topology_sightings(resolved_records, actor) do
-      final_records =
-        promoted_records
-        |> resolve_topology_device_ids()
-        |> enrich_resolved_topology_records()
+      final_records = resolve_topology_device_ids(promoted_records)
 
       if final_records == [] do
         Logger.debug("No topology links to ingest after device ID resolution")
@@ -805,7 +802,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
         eligible =
           fresh_records
-          |> revalidate_topology_owners(batch.payload)
+          |> revalidate_topology_owners(batch.payload, redirect_sources)
           |> Enum.filter(fn record ->
             is_nil(batch.committed) or
               record.mapper_order > Map.get(batch.committed, normalized_topology_key(record), -1)
@@ -866,15 +863,25 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     MapSet.new(scrubbed)
   end
 
-  defp revalidate_topology_owners(records, payload) do
-    {inferred, ordinary} = Enum.split_with(records, &(&1[:resolved_fields] == :wireguard))
+  defp validated_topology_payload(payload, _ordinary, redirects) when map_size(redirects) == 0,
+    do: payload
 
-    tunnels =
-      if inferred == [] do
-        %{}
+  defp validated_topology_payload(payload, ordinary, redirects) do
+    current = Map.new(ordinary, &{&1.mapper_order, &1})
+
+    payload
+    |> Enum.with_index()
+    |> Enum.flat_map(fn {record, order} ->
+      if Enum.any?(topology_record_device_ids(record), &Map.has_key?(redirects, &1)) do
+        List.wrap(current[order])
       else
-        Map.new(deterministic_wireguard_links(payload), &{wireguard_key(&1), &1})
+        [record]
       end
+    end)
+  end
+
+  defp revalidate_topology_owners(records, payload, redirects) do
+    {inferred, ordinary} = Enum.split_with(records, &(&1[:resolved_fields] == :wireguard))
 
     evidence =
       for record <- ordinary, {_, source} <- Map.get(record, :resolved_fields, %{}), do: source
@@ -882,24 +889,32 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     indexes = topology_indexes(for {original, _} <- evidence, original, do: original)
     owners = address_owners(for {_, ip} <- evidence, ip, do: ip)
 
-    Enum.flat_map(records, fn record ->
-      case Map.get(record, :resolved_fields, %{}) do
-        :wireguard ->
-          case Map.get(tunnels, wireguard_key(record)) do
-            nil -> []
-            current -> [Map.put(current, :mapper_order, record.mapper_order)]
-          end
+    ordinary =
+      Enum.filter(ordinary, fn record ->
+        index = indexes[normalize_partition(record.partition)]
+        fields = Map.get(record, :resolved_fields, %{})
+        Enum.all?(fields, &current_topology_owner?(&1, record, index, owners))
+      end)
 
-        fields ->
-          index = indexes[normalize_partition(record.partition)]
+    payload = validated_topology_payload(payload, ordinary, redirects)
 
-          if Enum.all?(fields, &current_topology_owner?(&1, record, index, owners)) do
-            [record]
-          else
-            []
-          end
-      end
-    end)
+    enriched =
+      enrich_resolved_topology_records(ordinary, %{
+        devices_by_uid: topology_enrichment_devices(ordinary),
+        strong_device_ids: strong_topology_device_ids(payload)
+      })
+
+    enriched ++ revalidate_wireguard_links(inferred, payload)
+  end
+
+  defp revalidate_wireguard_links([], _payload), do: []
+
+  defp revalidate_wireguard_links(inferred, payload) do
+    tunnels = Map.new(deterministic_wireguard_links(payload), &{wireguard_key(&1), &1})
+
+    for record <- inferred,
+        current = tunnels[wireguard_key(record)],
+        do: Map.put(current, :mapper_order, record.mapper_order)
   end
 
   defp current_topology_owner?({field, {nil, ip}}, record, _index, owners) do
@@ -4862,25 +4877,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   def enrich_resolved_topology_records([], _devices_by_uid), do: []
 
   def enrich_resolved_topology_records(records, nil) when is_list(records) do
-    devices_by_uid =
-      records
-      |> Enum.flat_map(fn record ->
-        [
-          normalize_string(Map.get(record, :local_device_id)),
-          normalize_string(Map.get(record, :neighbor_device_id))
-        ]
-      end)
-      |> Enum.reject(&is_nil/1)
-      |> Enum.uniq()
-      |> lookup_topology_devices_by_uid()
-      |> Map.new(fn device -> {normalize_string(device.uid), device} end)
-
-    strong_device_ids = strong_topology_device_ids(records)
-
-    enrich_resolved_topology_records(records, %{
-      devices_by_uid: devices_by_uid,
-      strong_device_ids: strong_device_ids
-    })
+    enrich_resolved_topology_records(records, topology_enrichment_devices(records))
   end
 
   def enrich_resolved_topology_records(records, %{
@@ -4896,6 +4893,16 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     strong_device_ids = strong_topology_device_ids(records)
     Enum.map(records, &enrich_resolved_topology_record(&1, devices_by_uid, strong_device_ids))
   end
+
+  defp topology_enrichment_devices(records) do
+    records
+    |> Enum.flat_map(&topology_record_device_ids/1)
+    |> Enum.uniq()
+    |> lookup_topology_devices_by_uid()
+    |> Map.new(fn device -> {normalize_string(device.uid), device} end)
+  end
+
+  defp enrich_resolved_topology_record(%{explicit_relation: true} = record, _, _), do: record
 
   defp enrich_resolved_topology_record(record, devices_by_uid, strong_device_ids)
        when is_map(record) do
@@ -4944,13 +4951,9 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       metadata_value(Map.get(record, :metadata), "source") == "snmp-arp-fdb"
   end
 
-  defp snmp_arp_fdb_record?(_record), do: false
-
   defp direct_endpoint_attachment_record?(record) when is_map(record) do
     metadata_value(Map.get(record, :metadata), "source") in ["lldp", "cdp"]
   end
-
-  defp direct_endpoint_attachment_record?(_record), do: false
 
   # LLDP/CDP neighbors that resolved to a provisional endpoint-candidate device
   # get the ATTACHED_TO upgrade; infrastructure-resolved (or unresolved)
@@ -6677,6 +6680,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       gateway_id: get_string(update, ["gateway_id", :gateway_id]),
       partition: get_string(update, ["partition", :partition]) || "default",
       protocol: context.protocol_value,
+      explicit_relation: context.explicit_relation,
       local_device_ip: get_string(update, ["local_device_ip", :local_device_ip]),
       local_device_id:
         get_string(update, ["local_device_id", :local_device_id]) ||
@@ -6726,15 +6730,12 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
         observation_evidence_class
       )
 
+    explicit_relation = preferred_topology_relation_family(observation, metadata)
+
     relation_family =
-      classify_topology_relation_family(
-        protocol,
-        source,
-        reason,
-        evidence_class,
-        metadata,
-        observation
-      )
+      explicit_relation ||
+        protocol_topology_relation_family(protocol, source, reason, evidence_class) ||
+        default_topology_relation_family(protocol, source, reason, evidence_class)
 
     %{
       timestamp: parse_timestamp(get_value(update, ["timestamp", :timestamp])),
@@ -6751,6 +6752,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       reason: reason,
       protocol_value: protocol_value,
       evidence_class: evidence_class,
+      explicit_relation: not is_nil(explicit_relation),
       relation_family: relation_family
     }
   end
@@ -7045,19 +7047,6 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
   defp default_topology_evidence_class(_protocol), do: nil
 
-  defp classify_topology_relation_family(
-         protocol,
-         source,
-         reason,
-         evidence_class,
-         metadata,
-         observation
-       ) do
-    preferred_topology_relation_family(observation, metadata) ||
-      protocol_topology_relation_family(protocol, source, reason, evidence_class) ||
-      default_topology_relation_family(protocol, source, reason, evidence_class)
-  end
-
   defp preferred_topology_relation_family(observation, metadata) do
     [
       get_string(observation, ["relation_family", :relation_family]),
@@ -7281,7 +7270,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     end)
   end
 
-  defp public_topology_record(record), do: Map.drop(record, [:mapper_order, :resolved_fields])
+  defp public_topology_record(record),
+    do: Map.drop(record, [:mapper_order, :resolved_fields, :explicit_relation])
 
   defp normalized_topology_key(record) do
     record |> normalize_topology_link_key() |> topology_link_identity_key()
