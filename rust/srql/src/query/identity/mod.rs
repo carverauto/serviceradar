@@ -300,8 +300,7 @@ pub(in crate::query) fn order_by(
     Ok(parts.join(", "))
 }
 
-/// Reject stats/downsample uniformly: none of these entities is a hypertable
-/// and none has a group-by caller yet.
+/// Reject stats/downsample uniformly for identity entities without stats support.
 pub(in crate::query) fn reject_aggregations(plan: &super::QueryPlan, entity: &str) -> Result<()> {
     if plan.stats.is_some() {
         return Err(ServiceError::InvalidRequest(format!(

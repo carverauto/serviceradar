@@ -7,8 +7,9 @@ defmodule ServiceRadar.Inventory.DeletedDeviceSighting do
   written only by `ServiceRadar.Inventory.DeletedDeviceSightings` and are current state, not
   history: a repeat updates the row and raises `seen_count`.
 
-  `:acknowledge` is "Keep deleted" (D5). `acknowledged` is computed by the database and is true
-  while the reported hostname and MAC are the acknowledged ones; a new observer adds a new row.
+  `:acknowledge` is used by "Keep deleted" (D5) and "Add as new device" (D4). `acknowledged` is
+  computed by the database and is true while the reported hostname and MAC are the acknowledged
+  ones; a new observer adds a new row.
 
   Restoring the device deletes its rows (trigger `trg_ocsf_devices_clear_deleted_sightings`).
   The retention purge keeps them.
