@@ -81,19 +81,17 @@ defmodule ServiceRadarWebNG.Devices.DeletedStillSeen do
   With `kept?`, the devices whose sightings, from every observer, have all been acknowledged. A
   page past the end returns the last one.
   """
-  @spec page(map(), filter(), kept?: boolean(), page: pos_integer(), page_size: pos_integer()) ::
+  @spec page(map(), filter(), kept?: boolean(), page: pos_integer()) ::
           {:ok, page()} | {:error, term()}
   def page(scope, filter, opts \\ []) do
-    page_size = Keyword.get(opts, :page_size, @page_size)
-
     authorized(scope, fn ->
       listed = listed(filter, Keyword.get(opts, :kept?, false))
       total = total(listed)
-      last_page = max(ceil(total / page_size), 1)
+      last_page = max(ceil(total / @page_size), 1)
       page = opts |> Keyword.get(:page, 1) |> max(1) |> min(last_page)
 
-      with {:ok, entries} <- entries(scope, page_uids(listed, page, page_size)) do
-        {:ok, %{entries: entries, total: total, page: page, page_size: page_size}}
+      with {:ok, entries} <- entries(scope, page_uids(listed, page)) do
+        {:ok, %{entries: entries, total: total, page: page, page_size: @page_size}}
       end
     end)
   end
@@ -179,12 +177,12 @@ defmodule ServiceRadarWebNG.Devices.DeletedStillSeen do
 
   defp total(listed), do: Repo.one(from(d in listed, select: count()))
 
-  defp page_uids(listed, page, page_size) do
+  defp page_uids(listed, page) do
     Repo.all(
       from(d in listed,
         order_by: [desc: d.from_agent, desc: d.last_seen_at, asc: d.device_uid],
-        limit: ^page_size,
-        offset: ^((page - 1) * page_size),
+        limit: ^@page_size,
+        offset: ^((page - 1) * @page_size),
         select: d.device_uid
       )
     )

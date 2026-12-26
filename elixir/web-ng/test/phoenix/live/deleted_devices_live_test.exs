@@ -69,8 +69,8 @@ defmodule ServiceRadarWebNGWeb.DeletedDevicesLiveTest do
 
       assert {:ok, 3} = DeletedStillSeen.count(ctx.scope, ctx.filter)
 
-      assert Enum.map(1..4, &page!(ctx, &1)) ==
-               [[running.uid], [quiet.uid], [stopped.uid], [stopped.uid]]
+      assert {1, [running.uid, quiet.uid, stopped.uid]} == page!(ctx, 1)
+      assert {1, [running.uid, quiet.uid, stopped.uid]} == page!(ctx, 2)
     end
 
     test "keeps a device deleted until something new is reported", ctx do
@@ -268,8 +268,8 @@ defmodule ServiceRadarWebNGWeb.DeletedDevicesLiveTest do
   end
 
   defp page!(ctx, page) do
-    {:ok, %{entries: entries, total: 3}} = DeletedStillSeen.page(ctx.scope, ctx.filter, page: page, page_size: 1)
-    Enum.map(entries, & &1.uid)
+    {:ok, %{entries: entries, total: 3, page: shown}} = DeletedStillSeen.page(ctx.scope, ctx.filter, page: page)
+    {shown, Enum.map(entries, & &1.uid)}
   end
 
   defp connected_agent!(gateway) do
