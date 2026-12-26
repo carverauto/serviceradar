@@ -1,10 +1,15 @@
 defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
   @moduledoc """
-  Activates complete plugin inventory snapshots as source observations.
+  Activates complete plugin snapshots and pre-resolved source collections.
 
-  Device reconciliation runs first. This module then resolves each stable
-  source integration identifier to its canonical UID and atomically upserts
-  present rows, marks prior rows absent, and advances source snapshot state.
+  After reconciliation, the default activator excludes observations pinned to
+  retained tombstones. It writes present observations, marks prior rows absent,
+  and advances snapshot state in one transaction.
+
+  If a device is missing, its identity changed, or its identifier points to
+  another owner, the activator re-resolves the affected observations and retries
+  the entire snapshot once. A second fence failure returns
+  `{:error, :identity_fence_stale}` without changing snapshot or observation rows.
   """
 
   import Ecto.Query
