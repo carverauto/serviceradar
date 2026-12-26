@@ -118,37 +118,69 @@ class _AppLockScreenState extends ConsumerState<AppLockScreen> {
 /// Covers [child] with [AppLockScreen] while the app is locked so no cached
 /// screens, alerts, or server names remain visible or interactive.
 ///
-/// [child] stays mounted offstage (without tickers or semantics) so navigation
-/// and in-progress flows such as browser sign-in survive a lock; its requests
-/// wait in [AppLockController.runWhenUnlocked]. While the persisted lock
-/// setting is still loading after a cold start, a blank canvas is shown.
-class AppLockGate extends ConsumerWidget {
+/// [child] stays mounted offstage (without tickers, semantics, or Android
+/// back-button routing) so navigation and in-progress flows such as browser
+/// sign-in survive a lock; its requests wait in
+/// [AppLockController.runWhenUnlocked]. While the persisted lock setting is
+/// still loading after a cold start, a blank canvas is shown.
+class AppLockGate extends ConsumerStatefulWidget {
   const AppLockGate({super.key, required this.child});
 
   final Widget child;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<AppLockGate> createState() => _AppLockGateState();
+}
+
+class _AppLockGateState extends ConsumerState<AppLockGate>
+    with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  Future<bool> didPopRoute() {
+    final lockState = ref.read(appLockStateProvider);
+    if (lockState.isLocked || lockState.isHydrating) {
+      return Future<bool>.value(true);
+    }
+    return super.didPopRoute();
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final lockState = ref.watch(appLockStateProvider);
     final locked = lockState.isLocked;
-    return Stack(
-      fit: StackFit.expand,
-      children: <Widget>[
-        Offstage(
-          offstage: locked,
-          child: TickerMode(
-            enabled: !locked,
-            child: ExcludeSemantics(excluding: locked, child: child),
+    final blocked = locked || lockState.isHydrating;
+    return PopScope(
+      canPop: !blocked,
+      child: Stack(
+        fit: StackFit.expand,
+        children: <Widget>[
+          Offstage(
+            offstage: locked,
+            child: TickerMode(
+              enabled: !locked,
+              child: ExcludeSemantics(excluding: locked, child: widget.child),
+            ),
           ),
-        ),
-        if (lockState.isHydrating)
-          ColoredBox(
-            key: const ValueKey<String>('app_lock_hydrating'),
-            color: ShiftPalette.of(context).colors.canvas,
-          )
-        else if (locked)
-          const AppLockScreen(),
-      ],
+          if (lockState.isHydrating)
+            ColoredBox(
+              key: const ValueKey<String>('app_lock_hydrating'),
+              color: ShiftPalette.of(context).colors.canvas,
+            )
+          else if (locked)
+            const AppLockScreen(),
+        ],
+      ),
     );
   }
 }
