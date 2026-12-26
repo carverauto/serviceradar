@@ -83,14 +83,16 @@ defmodule ServiceRadarWebNG.Test.HTTPWire do
 
   The body goes out as flow control allows, and stops once the response is
   complete, so a server that answers before it has read the body is not
-  blocked.
+  blocked. With `end_stream?` false the stream stays open after the body.
   """
-  def http2(conn, method, path, headers, body) do
+  def http2(conn, method, path, headers, body, end_stream? \\ true) do
     {:ok, conn, ref} = Mint.HTTP2.request(conn, method, path, headers, :stream)
-    stream(conn, ref, body, %{headers: [], body: ""})
+    stream(conn, ref, body, %{headers: [], body: "", end_stream?: end_stream?})
   end
 
   defp stream(conn, _ref, _body, %{done: true} = acc), do: result(conn, acc)
+
+  defp stream(conn, ref, "", %{end_stream?: false} = acc), do: collect(conn, ref, acc)
 
   defp stream(conn, ref, "", acc) do
     case Mint.HTTP2.stream_request_body(conn, ref, :eof) do

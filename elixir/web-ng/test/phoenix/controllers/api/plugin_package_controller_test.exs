@@ -22,6 +22,8 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageControllerTest do
   @multipart "multipart/form-data; boundary=synthetic"
   @pack_import "/api/v2/catalog/packs/import"
   @part ~s(--synthetic\r\nContent-Disposition: form-data; name="value"\r\n\r\n)
+  @missing_upload {400, "import requires a file upload, archive_base64, or files map"}
+  @invalid_agent {400, "invalid_agent"}
 
   @manifest %{
     "id" => "unifi-protect-camera",
@@ -278,16 +280,15 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageControllerTest do
         {status, response_headers, response} =
           HTTPWire.http1(socket, "POST", "/api/v1/scans", headers, json(@ordinary + 1))
 
-        assert_accepted_document(status, response, attempt)
+        assert answer(status, response) == @invalid_agent, attempt
         assert List.keyfind(response_headers, "connection", 0) == nil, attempt
       end
 
       Enum.reduce(refused ++ [json(@ordinary + 1)], HTTPWire.open_http2(port), fn body, conn ->
         {conn, {status, response_headers, response}} = HTTPWire.http2(conn, "POST", "/api/v1/scans", headers, body)
 
-        if body in refused,
-          do: assert(answer(status, response) == {400, "malformed_request"}),
-          else: assert_accepted_document(status, response, "HTTP/2")
+        expected = if body in refused, do: {400, "malformed_request"}, else: @invalid_agent
+        assert answer(status, response) == expected
 
         assert List.keyfind(response_headers, "connection", 0) == nil
         conn
@@ -296,19 +297,18 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageControllerTest do
 
     # RFC 2046, section 5.1.1: bytes after the closing boundary belong to the
     # body. The connection stays open only when the body was read to its end.
-    # Every one of these is answered 400: the pack import has no pack file.
     test "a multipart upload keeps its connection only when its body was read to its end",
          %{port: port, token: token} do
-      for {name, content_type, body, open?} <- multipart_cases() do
+      for {name, content_type, body, open?, expected} <- multipart_cases() do
         socket = HTTPWire.open_http1(port)
         headers = [{"authorization", "Bearer " <> token}, {"content-type", content_type}]
-        {status, response_headers, _body} = HTTPWire.http1(socket, "POST", @pack_import, headers, body)
-        assert status == 400, name
+        {status, response_headers, response} = HTTPWire.http1(socket, "POST", @pack_import, headers, body)
+        assert answer(status, response) == expected, name
 
         if open? do
           assert List.keyfind(response_headers, "connection", 0) == nil, name
-          {again, again_headers, _body} = HTTPWire.http1(socket, "POST", @pack_import, headers, body)
-          assert again == 400, name
+          {again, again_headers, response} = HTTPWire.http1(socket, "POST", @pack_import, headers, body)
+          assert answer(again, response) == expected, name
           assert List.keyfind(again_headers, "connection", 0) == nil, name
         else
           assert List.keyfind(response_headers, "connection", 0) == {"connection", "close"}, name
@@ -318,35 +318,43 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageControllerTest do
     end
 
     test "an HTTP/2 connection serves the next request after every multipart upload", %{port: port, token: token} do
-      Enum.reduce(multipart_cases(), HTTPWire.open_http2(port), fn {name, content_type, body, _open?}, conn ->
+      Enum.reduce(multipart_cases(), HTTPWire.open_http2(port), fn {name, content_type, body, _open?, expected}, conn ->
         headers = [{"authorization", "Bearer " <> token}, {"content-type", content_type}]
 
         Enum.reduce(["#{name}, first", "#{name}, second"], conn, fn attempt, conn ->
-          {conn, {status, response_headers, _body}} = HTTPWire.http2(conn, "POST", @pack_import, headers, body)
-          assert status == 400, attempt
+          {conn, {status, response_headers, response}} = HTTPWire.http2(conn, "POST", @pack_import, headers, body)
+          assert answer(status, response) == expected, attempt
           assert List.keyfind(response_headers, "connection", 0) == nil, attempt
           conn
         end)
       end)
     end
+
+    # RFC 9113, section 8.1: an HTTP/2 request ends with its own stream, so the
+    # server answers at the closing boundary without waiting for the stream end.
+    test "an HTTP/2 multipart upload is answered at its closing boundary", %{port: port, token: token} do
+      headers = [{"authorization", "Bearer " <> token}, {"content-type", @multipart}]
+      body = @part <> "example\r\n--synthetic--\r\n"
+
+      {_conn, {status, response_headers, response}} =
+        HTTPWire.http2(HTTPWire.open_http2(port), "POST", @pack_import, headers, body, false)
+
+      assert answer(status, response) == @missing_upload
+      assert List.keyfind(response_headers, "connection", 0) == nil
+    end
   end
 
+  # Each document parses, so the pack import answers that it has no pack file.
+  # Without a boundary the parser reads no part and leaves the body unread.
   defp multipart_cases do
     complete = @part <> "example\r\n--synthetic--\r\n"
 
     [
-      {"complete", @multipart, complete, true},
-      {"short epilogue", @multipart, complete <> "epilogue", true},
-      {"epilogue past the budget", @multipart, complete <> :binary.copy("a", 3 * @ordinary), false},
-      {"no boundary", "multipart/form-data", @part <> :binary.copy("a", 3 * @ordinary), false}
+      {"complete", @multipart, complete, true, @missing_upload},
+      {"short epilogue", @multipart, complete <> "epilogue", true, @missing_upload},
+      {"epilogue past the budget", @multipart, complete <> :binary.copy("a", 3 * @ordinary), false, @missing_upload},
+      {"no boundary", "multipart/form-data", @part <> :binary.copy("a", 3 * @ordinary), false, @missing_upload}
     ]
-  end
-
-  # The scan document was decoded: the controller answers it, not the parser
-  # or the authentication in front of it.
-  defp assert_accepted_document(status, response, attempt) do
-    refute status in [401, 413], attempt
-    refute answer(status, response) == {400, "malformed_request"}, attempt
   end
 
   defp answer(status, body), do: {status, Jason.decode!(body)["error"]}

@@ -50,10 +50,15 @@ defmodule ServiceRadarWebNGWeb.RefusedRequestBody do
   For a parser that reads the body itself and may stop before its end, such as
   the multipart parser at a closing boundary. Whatever remains is read and
   discarded up to `limit` bytes; a body that does not end within them stays
-  unrecorded.
+  unrecorded. An HTTP/2 request has its own stream, so `parse` runs on it
+  unchanged and nothing more is read.
   """
   @spec parse_to_end(Plug.Conn.t(), pos_integer(), (Plug.Conn.t() -> Plug.Conn.t())) :: Plug.Conn.t()
   def parse_to_end(%{adapter: adapter} = conn, limit, parse) do
+    if http1?(conn), do: track_end(conn, adapter, limit, parse), else: parse.(conn)
+  end
+
+  defp track_end(conn, adapter, limit, parse) do
     parsed = parse.(%{conn | adapter: {__MODULE__, {adapter, false}}})
     {__MODULE__, {adapter, ended?}} = parsed.adapter
     parsed = %{parsed | adapter: adapter}
@@ -77,12 +82,14 @@ defmodule ServiceRadarWebNGWeb.RefusedRequestBody do
   """
   @spec close_connection(Plug.Conn.t()) :: Plug.Conn.t()
   def close_connection(conn) do
-    if Plug.Conn.get_http_protocol(conn) in [:"HTTP/1", :"HTTP/1.0", :"HTTP/1.1"] do
+    if http1?(conn) do
       Plug.Conn.put_resp_header(conn, "connection", "close")
     else
       conn
     end
   end
+
+  defp http1?(conn), do: Plug.Conn.get_http_protocol(conn) in [:"HTTP/1", :"HTTP/1.0", :"HTTP/1.1"]
 
   defp mark_read(conn), do: Plug.Conn.put_private(conn, @read_key, true)
 
