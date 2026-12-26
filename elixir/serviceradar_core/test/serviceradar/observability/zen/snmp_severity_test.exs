@@ -43,6 +43,32 @@ defmodule ServiceRadar.Observability.Zen.SnmpSeverityTest do
     assert normalized["attributes"]["snmp"]["source"] == "192.168.1.10:4161"
   end
 
+  test "stores no header community and takes no trap text from a forwarded one", %{
+    rule_json: rule_json
+  } do
+    payload = %{
+      "source" => "192.0.2.10:162",
+      "source_ip" => "192.0.2.10",
+      "version" => "V2C",
+      "community" => "example-community",
+      "varbinds" => [
+        %{"oid" => "1.3.6.1.2.1.1.3.0", "value" => "TIMETICKS: 100"},
+        %{"oid" => "1.3.6.1.6.3.1.1.4.1.0", "value" => "OBJECT IDENTIFIER: 1.3.6.1.6.3.1.1.5.3"},
+        %{"oid" => "1.3.6.1.6.3.18.1.4.0", "value" => "OCTET STRING: example-community"},
+        %{"oid" => ".1.3.6.1.6.3.18.1.4.0", "value" => "OCTET STRING: example-community"},
+        %{"oid" => "1.3.6.1.2.1.2.2.1.2.3", "value" => "OCTET STRING: synthetic link down"}
+      ]
+    }
+
+    normalized = evaluate!(payload, rule_json)
+
+    refute Map.has_key?(normalized["attributes"]["snmp"], "community")
+    assert normalized["attributes"]["snmp"]["detail"] == "synthetic link down"
+
+    assert normalized["body"] ==
+             "SNMP trap 1.3.6.1.6.3.1.1.5.3 from 192.0.2.10: synthetic link down"
+  end
+
   test "uses the trap OID when the only other varbind is sysUpTime", %{rule_json: rule_json} do
     payload = %{
       "source" => "10.0.0.8:162",

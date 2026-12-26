@@ -76,10 +76,6 @@ defmodule ServiceRadar.Logging.SecretRedaction do
                    )
                  end)
 
-  # What `sensitive_key?/1` folds to `_` in a lowercased key, and what the text patterns accept
-  # between the words of `snmp_community`.
-  @key_separator "[^a-z0-9_]+"
-
   # Every pattern needs one of these between a key and its value, or in front of the pair.
   @text_separators ["=", ":", "{"]
 
@@ -351,8 +347,7 @@ defmodule ServiceRadar.Logging.SecretRedaction do
 
   defp fold_key(key) do
     key = String.downcase(key)
-    patterns = patterns()
-    if holds_key_fragment?(key, patterns), do: Regex.replace(patterns.key_separator, key, "_")
+    if holds_key_fragment?(key, patterns()), do: String.replace(key, ~r/[^a-z0-9_]+/, "_")
   end
 
   defp chardata_to_binary(chardata) do
@@ -394,9 +389,8 @@ defmodule ServiceRadar.Logging.SecretRedaction do
     end
   end
 
-  # `sensitive_key?/1` folds a key's separators; this is the same fold for the SNMP community.
-  defp key_name_pattern("snmp_community"),
-    do: "snmp(?:_|" <> @key_separator <> ")community"
+  # In text, the words of `snmp_community` are joined by one `_`, `.`, `-` or space.
+  defp key_name_pattern("snmp_community"), do: ~S/snmp[._ -]community/
 
   defp key_name_pattern(name), do: Regex.escape(name)
 
@@ -447,7 +441,6 @@ defmodule ServiceRadar.Logging.SecretRedaction do
     %{
       text_separator: :binary.compile_pattern(@text_separators),
       key_fragment: :binary.compile_pattern(@key_fragments),
-      key_separator: Regex.compile!(@key_separator),
       # password: "x" / password => <<"x">> / "password":"x" / password=x
       assignment:
         Regex.compile!("(" <> word_start <> quoted_name <> separator <> ")(" <> value <> ")", "i"),

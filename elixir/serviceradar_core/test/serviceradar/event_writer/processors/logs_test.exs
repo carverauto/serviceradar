@@ -277,6 +277,25 @@ defmodule ServiceRadar.EventWriter.Processors.LogsTest do
       refute inspect(result, limit: :infinity, printable_limit: :infinity) =~ "example-community"
     end
 
+    test "stores a community that is not joined to snmp as one key unchanged" do
+      for text <- [
+            "community: 64500:100",
+            "ip community-list standard EXAMPLE-LIST permit 64500:100",
+            ~s({"source":"snmp","community":"64500:100"}),
+            "snmp, community: 64500:100",
+            "snmp/community=64500:100",
+            "polled over snmp\ncommunity: 64500:100"
+          ] do
+        result =
+          Logs.parse_message(%{
+            data: Jason.encode!(%{"body" => text, "service_name" => "router"}),
+            metadata: %{subject: "logs.app"}
+          })
+
+        assert result.body == text
+      end
+    end
+
     test "stores no forwarded SNMP community an older trap daemon put in its body" do
       result =
         Logs.parse_message(%{

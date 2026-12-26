@@ -187,7 +187,17 @@ defmodule ServiceRadar.Logging.SecretRedactionTest do
     "SNMP community"
   ]
 
-  test "masks the SNMP community key in text in every spelling a structured key accepts" do
+  @bare_community_texts [
+    "route from 192.0.2.1 community: 64500:100 bgp.community=64500:200",
+    "ip community-list standard EXAMPLE-LIST permit 64500:100",
+    ~s({"source":"snmp","community":"64500:100"}),
+    "snmp, community: 64500:100",
+    "snmp/community=64500:100",
+    "polled over snmp\ncommunity: 64500:100",
+    "snmp  community: 64500:100"
+  ]
+
+  test "masks the SNMP community key in text in each supported spelling" do
     for key <- @snmp_community_keys do
       assert SecretRedaction.sensitive_key?(key)
 
@@ -200,13 +210,21 @@ defmodule ServiceRadar.Logging.SecretRedactionTest do
       assert SecretRedaction.redact_text("{#{key}, example-community}") == "{#{key}, [REDACTED]}"
     end
 
+    assert SecretRedaction.redact_text("snmp_community=example-community") ==
+             "snmp_community=[REDACTED]"
+
+    assert SecretRedaction.redact_text("snmp.community: example-community") ==
+             "snmp.community: [REDACTED]"
+
+    assert SecretRedaction.redact_text("snmp-community=example-community") ==
+             "snmp-community=[REDACTED]"
+
     assert SecretRedaction.redact_text("SNMP community: example-community") ==
              "SNMP community: [REDACTED]"
+  end
 
-    for text <- [
-          "route from 192.0.2.1 community: 64500:100 bgp.community=64500:200",
-          "ip community-list standard EXAMPLE-LIST permit 64500:100"
-        ] do
+  test "keeps a community that is not joined to snmp as one key" do
+    for text <- @bare_community_texts do
       assert SecretRedaction.redact_text(text) == text
     end
   end
