@@ -155,7 +155,12 @@ defmodule ServiceRadar.Inventory.DeviceScaleIndexesDbTest do
             ($1 || '7', $2, NULL, true, 'unknown', NULL),
             ($1 || '8', $2, '::ffff:010.0.0.1', true, 'unknown', NULL),
             ($1 || '9', $2, '1:2:3:4:5:6:010.0.0.1', true, 'unknown', NULL),
-            ($1 || '10', $2, '2001:db8::192.0.2.01', true, 'unknown', NULL)
+            ($1 || '10', $2, '2001:db8::192.0.2.01', true, 'unknown', NULL),
+            ($1 || '11', $2, '203.0.113/24', true, 'unknown', NULL),
+            ($1 || '12', $2, '192.0.2.200/024', true, 'unknown', NULL),
+            ($1 || '13', $2, '10/8', true, 'unknown', NULL),
+            ($1 || '14', $2, '203.0.113', true, 'unknown', NULL),
+            ($1 || '15', $2, '203.0.113/32', true, 'unknown', NULL)
           """,
           [edge_uid, edge_partition]
         )
@@ -166,10 +171,12 @@ defmodule ServiceRadar.Inventory.DeviceScaleIndexesDbTest do
              "network"
            ) ==
              [
-               {"192.0.2.0/24", 1},
+               {"10.0.0.0/24", 1},
+               {"192.0.2.0/24", 2},
                {"198.51.100.0/24", 1},
                {"2001:db8:abcd:1::/64", 1},
-               {"Unknown", 7}
+               {"203.0.113.0/24", 1},
+               {"Unknown", 9}
              ]
 
     buckets =
@@ -179,7 +186,7 @@ defmodule ServiceRadar.Inventory.DeviceScaleIndexesDbTest do
       )
 
     assert buckets == [
-             {nil, 5},
+             {nil, 10},
              {"1969-12-31T23:55:00+00:00", 1},
              {"2026-01-10T00:00:00+00:00", 3},
              {"2026-01-10T00:05:00+00:00", 1}
