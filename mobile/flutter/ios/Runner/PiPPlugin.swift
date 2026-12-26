@@ -82,6 +82,7 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
     private var hlsTimeObserver: Any?
     private var hlsEndObserver: NSObjectProtocol?
     private var hlsFailObserver: NSObjectProtocol?
+    private var hlsFailureReportedItem: ObjectIdentifier?
     private var hlsItemStatusObservation: NSKeyValueObservation?
     private var hlsResumeOnReplace = false
 
@@ -414,7 +415,9 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
         hlsFailObserver = nil
         hlsItemStatusObservation?.invalidate()
         hlsItemStatusObservation = nil
+        hlsFailureReportedItem = nil
         guard let item else { return }
+        let itemId = ObjectIdentifier(item)
 
         hlsEndObserver = NotificationCenter.default.addObserver(
             forName: AVPlayerItem.didPlayToEndTimeNotification,
@@ -422,8 +425,9 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.hlsResumeOnReplace = true
-                self?.emitHlsPlaybackEvent("ended")
+                guard let self, self.isCurrentHlsItem(itemId) else { return }
+                self.hlsResumeOnReplace = true
+                self.emitHlsPlaybackEvent("ended")
             }
         }
         hlsFailObserver = NotificationCenter.default.addObserver(
@@ -435,7 +439,7 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
             let authError = (notification.object as? AVPlayerItem)
                 .map { Self.isAuthFailure($0, error: error) } ?? false
             Task { @MainActor [weak self] in
-                self?.reportHlsFailure(authError: authError)
+                self?.reportHlsFailure(itemId, authError: authError)
             }
         }
         hlsItemStatusObservation = item.observe(\.status, options: [.new]) {
@@ -443,12 +447,18 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
             guard observed.status == .failed else { return }
             let authError = Self.isAuthFailure(observed, error: observed.error as NSError?)
             Task { @MainActor [weak self] in
-                self?.reportHlsFailure(authError: authError)
+                self?.reportHlsFailure(itemId, authError: authError)
             }
         }
     }
 
-    private func reportHlsFailure(authError: Bool) {
+    private func isCurrentHlsItem(_ itemId: ObjectIdentifier) -> Bool {
+        hlsPlayer?.currentItem.map(ObjectIdentifier.init) == itemId
+    }
+
+    private func reportHlsFailure(_ itemId: ObjectIdentifier, authError: Bool) {
+        guard isCurrentHlsItem(itemId), hlsFailureReportedItem != itemId else { return }
+        hlsFailureReportedItem = itemId
         hlsResumeOnReplace = authError
         emitHlsPlaybackEvent("failed", extra: ["authError": authError])
     }

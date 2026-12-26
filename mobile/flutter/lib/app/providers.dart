@@ -80,16 +80,8 @@ final cameraLiveSessionRegistryProvider = Provider<CameraLiveSessionRegistry>(
   (ref) => CameraLiveSessionRegistry(),
 );
 
-final cameraPipBridgeProvider = Provider<CameraPipBridge>((ref) {
-  final bridge = MethodChannelCameraPipBridge();
-  ref.onDispose(bridge.dispose);
-  return bridge;
-});
-
 final cameraPipControllerProvider = Provider<CameraPipController>((ref) {
-  final controller = CameraPipController(
-    bridge: ref.watch(cameraPipBridgeProvider),
-  );
+  final controller = CameraPipController();
   ref.onDispose(controller.dispose);
   return controller;
 });
