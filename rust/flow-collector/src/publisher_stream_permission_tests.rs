@@ -339,3 +339,57 @@ async fn startup_finishes_when_events_keeps_a_subject_the_collector_does_not_pub
         subjects(&["flows.raw.netflow", "flows.raw.sflow"])
     );
 }
+
+/// A retry on the same publisher takes the subjects waiting to move from the
+/// marker alone, not from what an earlier refused attempt held in memory.
+#[tokio::test]
+async fn a_retry_after_a_refused_rehome_does_not_require_subjects_that_never_left_events() {
+    let broker = Broker::start();
+    broker
+        .create_stream(
+            "events",
+            &["logs.example", "flows.raw.netflow", "flows.raw.ipfix"],
+        )
+        .await;
+    let config: Config = serde_json::from_value(serde_json::json!({
+        "nats_url": broker.url,
+        "stream_name": "flows",
+        "stream_subjects": ["flows.raw.netflow"],
+        "stream_max_bytes": 1024 * 1024,
+        "stream_replicas": 1,
+        "rehome_state_path": broker.storage.join("rehome.json"),
+        "listeners": []
+    }))
+    .unwrap();
+    let marker = rehome_state_path(&config);
+    write_rehome_marker(
+        &marker,
+        &RehomeMarker {
+            target_stream: "flows".into(),
+            subjects: subjects(&["flows.raw.netflow", "flows.raw.ipfix"]),
+        },
+    )
+    .unwrap();
+    let inventory = ownership_state_path(&config);
+    let (_flows, rx) = mpsc::channel(1);
+    let mut publisher = Publisher::new(
+        Arc::new(config),
+        rx,
+        Arc::new(HostSliceMetricsRegistry::new(vec![])),
+    );
+
+    let error = publisher.connect_once().await.unwrap_err().to_string();
+    assert!(error.contains("flows.raw.netflow"), "{error}");
+    assert!(load_rehome_marker(&marker).unwrap().is_none());
+
+    // The owner moves the published subject and drops the unused one.
+    broker.update_stream("events", &["logs.example"]).await;
+    broker.create_stream("flows", &["flows.raw.netflow"]).await;
+
+    publisher
+        .connect_once()
+        .await
+        .expect("the flows stream covers every subject this collector publishes to");
+    let owned = load_ownership_inventory(&inventory).unwrap().unwrap();
+    assert_eq!(owned.subjects, subjects(&["flows.raw.netflow"]));
+}

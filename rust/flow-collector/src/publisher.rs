@@ -1073,17 +1073,16 @@ impl Publisher {
         let desired_max_age = Duration::from_secs(self.config.stream_max_age_secs);
         let rehome_path = rehome_state_path(&self.config);
 
-        // Recover durable rehome marker — always union subjects, even on target mismatch
+        // Recover durable rehome marker — always load its subjects, even on target mismatch
         // (e.g. crash after detach then Helm rollback to stream_name=events).
         // Retain the target: on rollback it may be the only durable evidence of
         // which newly-created stream must be detached after a late forward crash.
         let rehome_marker = load_rehome_marker(&rehome_path)?;
+        self.pending_rehome = rehome_marker
+            .as_ref()
+            .map(|marker| marker.subjects.clone())
+            .unwrap_or_default();
         if let Some(marker) = rehome_marker.as_ref() {
-            for subject in &marker.subjects {
-                if !self.pending_rehome.iter().any(|s| s == subject) {
-                    self.pending_rehome.push(subject.clone());
-                }
-            }
             info!(
                 "Loaded {} subject(s) from durable rehome marker at {} (marker_target={}, config_stream={})",
                 self.pending_rehome.len(),
