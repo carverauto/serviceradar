@@ -4,6 +4,8 @@ defmodule ServiceRadarWebNG.Dashboards.PackagesTest do
   import ServiceRadarWebNG.AshTestHelpers, only: [system_actor: 0]
 
   alias ServiceRadar.Dashboards.DashboardPackage
+  alias ServiceRadar.Dashboards.Manifest
+  alias ServiceRadar.Dashboards.PackageImport
   alias ServiceRadarWebNG.Dashboards
   alias ServiceRadarWebNG.Dashboards.Packages
   alias ServiceRadarWebNG.Dashboards.PackagesTest
@@ -203,6 +205,50 @@ defmodule ServiceRadarWebNG.Dashboards.PackagesTest do
     assert package.manifest["mobile_view"] == view
 
     assert {:ok, %{result: :idempotent_noop}} = Packages.publish(next, @renderer, actor: system_actor())
+  end
+
+  test "the publish action refuses to replace a verified version's content in the write itself" do
+    assert {:ok, %{package: published}} = Packages.publish(manifest_json(), @renderer, actor: system_actor())
+    assert published.verification_status == "verified"
+
+    replacement = "export function mountDashboard(element) { element.textContent = 'raced'; }"
+
+    assert {:error, %Ash.Error.Invalid{errors: errors}} =
+             publish_action(manifest_json("1.0.0", replacement), verification_status: "pending")
+
+    assert Enum.any?(errors, &match?(%Ash.Error.Changes.StaleRecord{}, &1))
+
+    assert {:ok, stored} = Packages.get(published.id)
+    assert stored.content_hash == Storage.sha256(@renderer)
+    assert stored.renderer == published.renderer
+    assert stored.manifest == published.manifest
+    assert {:ok, {:binary, @renderer}} = Storage.fetch_blob(stored.wasm_object_key)
+  end
+
+  test "the publish action still replaces a version that is staged and not verified" do
+    assert {:ok, %{package: pending}} =
+             Packages.publish(manifest_json(), @renderer, actor: system_actor(), verification_status: "pending")
+
+    assert pending.status == :staged
+
+    replacement = "export function mountDashboard(element) { element.textContent = 'replaced'; }"
+
+    assert {:ok, %DashboardPackage{} = replaced} =
+             publish_action(manifest_json("1.0.0", replacement), verification_status: "pending")
+
+    assert replaced.id == pending.id
+    assert replaced.content_hash == Storage.sha256(replacement)
+    assert {:ok, %DashboardPackage{content_hash: replaced_hash}} = Packages.get(pending.id)
+    assert replaced_hash == Storage.sha256(replacement)
+  end
+
+  defp publish_action(manifest_json, opts) do
+    {:ok, manifest} = Manifest.from_json(manifest_json)
+    {:ok, attrs} = PackageImport.attrs_from_manifest(manifest, opts)
+
+    DashboardPackage
+    |> Ash.Changeset.for_create(:publish, attrs)
+    |> Ash.create(actor: system_actor())
   end
 
   # The GitHub client runs in the calling process, so each test serves its own content.
