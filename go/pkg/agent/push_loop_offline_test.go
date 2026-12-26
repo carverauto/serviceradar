@@ -337,7 +337,7 @@ func TestPushLoopStartContinuesSpoolingWhileGatewayUnreachable(t *testing.T) {
 	stopCtx, stopCancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer stopCancel()
 	require.NoError(t, loop.Stop(stopCtx))
-	<-startDone
+	require.ErrorIs(t, <-startDone, context.Canceled)
 	require.Less(t, time.Since(stopStart), 2*time.Second, "Stop must cancel the background dial without waiting for its timeout")
 }
 
