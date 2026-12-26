@@ -116,6 +116,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ArmisDeviceLinkDbTest do
         source_type: :armis,
         endpoint: endpoint,
         agent_id: uid,
+        custom_fields: [],
+        northbound_enabled: false,
+        northbound_interval_seconds: 3600,
         credentials: %{api_key: "key", api_secret: "secret"}
       },
       actor: actor
