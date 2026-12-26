@@ -837,6 +837,13 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
           current
       end)
 
+    records =
+      Enum.reject(records, fn record ->
+        Enum.any?(Map.get(record, :resolved_fields, %{}), fn {field, _ip} ->
+          is_integer(observed[record[field]])
+        end)
+      end)
+
     {records, Map.merge(retry_pins, targets), redirects}
   end
 
@@ -854,14 +861,14 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   end
 
   defp filter_current_topology_addresses(records) do
-    ips =
-      Enum.flat_map(records, fn record -> Map.values(Map.get(record, :address_fields, %{})) end)
+    ips = for record <- records, {_, ip} <- Map.get(record, :resolved_fields, %{}), ip, do: ip
 
     owners = address_owners(ips)
 
     Enum.filter(records, fn record ->
-      Enum.all?(Map.get(record, :address_fields, %{}), fn {field, ip} ->
-        address_owner(owners, topology_record_partition(record), ip, record[field]) != :displaced
+      Enum.all?(Map.get(record, :resolved_fields, %{}), fn {field, ip} ->
+        is_nil(ip) or
+          address_owner(owners, topology_record_partition(record), ip, record[field]) != :displaced
       end)
     end)
   end
@@ -888,10 +895,23 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       )
       |> Repo.all()
 
-    Enum.reduce(aliases ++ primary, %{}, fn {partition, ip, uid, state}, acc ->
-      key = {normalize_partition(partition), ip}
-      status = if state in [:stale, :replaced, :archived], do: :displaced, else: :current
-      Map.update(acc, key, %{uid => status}, &Map.put(&1, uid, status))
+    owners =
+      Enum.reduce(aliases ++ primary, %{}, fn {partition, ip, uid, state}, acc ->
+        key = {normalize_partition(partition), ip}
+        status = if state in [:stale, :replaced, :archived], do: :displaced, else: :current
+        Map.update(acc, key, %{uid => status}, &Map.put(&1, uid, status))
+      end)
+
+    topology_identifiers([], ips)
+    |> Repo.all()
+    |> Enum.reduce(owners, fn {_type, ip, device_id, partition}, acc ->
+      uid = normalize_string(device_id)
+
+      if canonical_topology_uid?(uid) do
+        Map.put(acc, {normalize_partition(partition), ip}, %{uid => :current})
+      else
+        acc
+      end
     end)
   end
 
@@ -1267,7 +1287,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
               uid when is_binary(uid) ->
                 record
                 |> Map.put(:neighbor_device_id, uid)
-                |> mark_address_field(:neighbor_device_id, ip)
+                |> mark_resolved_field(:neighbor_device_id, ip)
 
               _ ->
                 record
@@ -4988,7 +5008,15 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       records
     else
       devices = lookup_topology_devices_by_uid(device_uids)
-      inferred = infer_wireguard_tunnel_links(records, interfaces, devices)
+      inferred =
+        records
+        |> infer_wireguard_tunnel_links(interfaces, devices)
+        |> Enum.map(fn link ->
+          link
+          |> mark_resolved_field(:local_device_id, nil)
+          |> mark_resolved_field(:neighbor_device_id, nil)
+        end)
+
       records ++ inferred
     end
   rescue
@@ -5473,12 +5501,20 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     |> Enum.map(&public_topology_record/1)
   end
 
-  defp mark_address_field(record, field, ip) do
-    Map.update(record, :address_fields, %{field => ip}, &Map.put(&1, field, ip))
+  defp mark_resolved_field(record, field, ip) do
+    Map.update(record, :resolved_fields, %{field => ip}, &Map.put(&1, field, ip))
   end
 
   defp resolved_endpoint(record, field, {:address, uid}, ip) do
-    {mark_address_field(record, field, ip), uid}
+    {mark_resolved_field(record, field, ip), uid}
+  end
+
+  defp resolved_endpoint(record, field, uid, _ip) when is_binary(uid) do
+    if record[field] == uid do
+      {record, uid}
+    else
+      {mark_resolved_field(record, field, nil), uid}
+    end
   end
 
   defp resolved_endpoint(record, _field, uid, _ip), do: {record, uid}
@@ -5880,6 +5916,18 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     |> Enum.uniq()
   end
 
+  defp topology_identifiers(macs, ips) do
+    from(di in DeviceIdentifier,
+      join: d in Device,
+      on: d.uid == di.device_id,
+      where: is_nil(d.deleted_at),
+      where:
+        (di.identifier_type == ^"mac" and di.identifier_value in ^macs) or
+          (di.identifier_type == ^"ip" and di.identifier_value in ^ips),
+      select: {di.identifier_type, di.identifier_value, di.device_id, di.partition}
+    )
+  end
+
   # Identifier-aware neighbor resolution: consult the canonical identity graph
   # (platform.device_identifiers) for the payload's MACs and IPs so a sighting
   # carrying a registered secondary identifier binds to its device. MAC values
@@ -5891,19 +5939,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     if macs == [] and ips == [] do
       empty_topology_device_index()
     else
-      query =
-        from(di in DeviceIdentifier,
-          join: d in Device,
-          on: d.uid == di.device_id,
-          where: is_nil(d.deleted_at),
-          where: di.partition in ^partitions,
-          where:
-            (di.identifier_type == ^"mac" and di.identifier_value in ^macs) or
-              (di.identifier_type == ^"ip" and di.identifier_value in ^ips),
-          select: {di.identifier_type, di.identifier_value, di.device_id, di.partition}
-        )
-
-      query
+      topology_identifiers(macs, ips)
+      |> where([di], di.partition in ^partitions)
       |> Repo.all()
       |> Enum.sort()
       |> Enum.reduce(empty_topology_device_index(), fn {type, value, device_id, partition}, acc ->
@@ -7160,7 +7197,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     end)
   end
 
-  defp public_topology_record(record), do: Map.drop(record, [:mapper_order, :address_fields])
+  defp public_topology_record(record), do: Map.drop(record, [:mapper_order, :resolved_fields])
 
   defp normalized_topology_key(record) do
     record |> normalize_topology_link_key() |> topology_link_identity_key()

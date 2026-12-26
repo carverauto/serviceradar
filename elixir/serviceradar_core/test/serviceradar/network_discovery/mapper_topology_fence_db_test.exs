@@ -153,6 +153,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTopologyFenceDbTest do
     source = seed_device!(actor, "192.0.2.30", "00:00:5e:00:53:40", "unmerge-src.example.com")
     survivor = seed_device!(actor, "192.0.2.31", "00:00:5e:00:53:41", "unmerge-dst.example.com")
     peer = seed_device!(actor, "192.0.2.32", "00:00:5e:00:53:42", "unmerge-peer.example.com")
+    stable = seed_device!(actor, "192.0.2.33", "00:00:5e:00:53:43", "stable.example.com")
 
     Application.put_env(:serviceradar_core, :identity_fence_test_hooks, %{
       mapper_topology_after_pin:
@@ -172,7 +173,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTopologyFenceDbTest do
     payload =
       Jason.encode!([
         topology_entry(source, peer, 1, "eth1"),
-        topology_entry(survivor, peer, 2, "eth2")
+        topology_entry(survivor, peer, 2, "eth2"),
+        topology_entry(stable, peer, 3, "eth3")
       ])
 
     assert :ok = MapperResultsIngestor.ingest_topology(payload, %{})
@@ -182,7 +184,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTopologyFenceDbTest do
     assert_receive {:fence, :abandoned, %{pipeline: :mapper_topology, device_id: ^source_uid}}
 
     assert links_for_local!(source.uid, actor) == []
-    assert [%{local_if_index: 2}] = links_for_local!(survivor.uid, actor)
+    assert links_for_local!(survivor.uid, actor) == []
+    assert [%{local_if_index: 3}] = links_for_local!(stable.uid, actor)
   end
 
   test "second revision bump during retry abandons affected link without failing healthy siblings",
