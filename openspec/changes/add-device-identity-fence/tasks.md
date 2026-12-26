@@ -116,11 +116,9 @@ Target roughly ten pinned paths total; below that the fence is decoration.
       inventory writes and resolve the scan owner before building the ingest context.
 - [x] 5.6 `inventory/sync_ingestor.ex` -- enforced, not only observed (#4691, task 4.5).
 - [ ] 5.7 `network_discovery/mapper_results_ingestor.ex`
-- [ ] 5.8 `inventory/device_source_observation_ingestor.ex` -- **blocked as written**: its test
-      is `use ExUnit.Case, async: true` with no `DataCase`
-      (`device_source_observation_ingestor_test.exs:2`), so adding a database read to the ingest
-      path breaks the database-free unit tier. Either move the pin outside the unit-tested
-      function or reclassify the test.
+- [x] 5.8 `inventory/device_source_observation_ingestor.ex` -- enforced in the default
+      database activator shared by `ingest/4` and `activate_resolved/3`. Fence regressions
+      live in `FenceEnforcementTest`, keeping the ingestor unit tests database-free.
 
 ## 6. Reassign what the merge currently misses
 
