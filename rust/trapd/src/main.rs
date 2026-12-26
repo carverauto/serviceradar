@@ -362,7 +362,7 @@ fn human_varbind_text(varbind: &Varbind) -> Option<String> {
     if value.is_empty() || unhelpful_snmp_value(value) {
         return None;
     }
-    let stripped = strip_snmp_type_prefix(value);
+    let stripped = strip_snmp_type_prefix(&varbind.value);
     if stripped.is_empty() || unhelpful_snmp_value(&stripped) {
         None
     } else {
@@ -689,6 +689,27 @@ mod trap_body_tests {
         assert_eq!(
             format_trap_body("10.0.0.8", None, &varbinds),
             "SNMP trap from 10.0.0.8"
+        );
+    }
+
+    #[test]
+    fn skips_an_empty_octet_string_for_the_next_text() {
+        let varbinds = vec![
+            Varbind {
+                oid: "1.3.6.1.2.1.31.1.1.1.18.7".into(),
+                value: "OCTET STRING: ".into(),
+                ..Default::default()
+            },
+            Varbind {
+                oid: "1.3.6.1.2.1.2.2.1.2.7".into(),
+                value: "OCTET STRING: Port 7".into(),
+                ..Default::default()
+            },
+        ];
+
+        assert_eq!(
+            format_trap_body("192.0.2.20", Some("1.3.6.1.6.3.1.1.5.3"), &varbinds),
+            "SNMP trap 1.3.6.1.6.3.1.1.5.3 from 192.0.2.20: Port 7"
         );
     }
 }

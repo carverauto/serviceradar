@@ -404,7 +404,11 @@ defmodule ServiceRadar.EventWriter.Processors.LogsTest do
               "version" => "V1",
               "body" => "SNMP trap 1.3.6.1.6.3.1.1.5.3 from 192.0.2.20: Port 7",
               "varbinds" => [
-                %{"oid" => "1.3.6.1.2.1.31.1.1.1.18.7", "value" => "", "type" => "OCTET STRING"},
+                %{
+                  "oid" => "1.3.6.1.2.1.31.1.1.1.18.7",
+                  "value" => "OCTET STRING: ",
+                  "type" => "OCTET STRING"
+                },
                 %{
                   "oid" => "1.3.6.1.2.1.2.2.1.2.7",
                   "value" => "OCTET STRING: Port 7",
