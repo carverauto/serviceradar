@@ -650,11 +650,10 @@ defmodule ServiceRadar.EventWriter.Processors.MetricsTest do
         metadata: %{"kind" => "sum", "temporality" => "cumulative"}
       }
 
-      assert {[], %{}} =
-               ServiceRadar.Inventory.HostInterfaceWriter.eligible_rows(
-                 [bridge_row],
-                 %{"agent-1" => "sr:dev-1"}
-               )
+      assert ServiceRadar.Inventory.HostInterfaceWriter.eligible_rows(
+               [bridge_row],
+               %{"agent-1" => "sr:dev-1"}
+             ) == {[], %{}}
     end
 
     test "DeviceSNMPFactWriter.eligible_row?/1 requires a non-empty device_id and OID" do

@@ -395,6 +395,33 @@ defmodule ServiceRadar.EventWriter.Processors.MetricsFenceDbTest do
     assert abandoned_uid == dev_b.uid
   end
 
+  test "post-pin merge retry keeps valid older source reading when newer survivor reading fails validation",
+       %{actor: actor} do
+    source = create_device!(actor, "192.0.2.98")
+    survivor = create_device!(actor, "192.0.2.99")
+
+    t1 = System.os_time(:nanosecond) - 10_000_000_000
+    t2 = t1 + 5_000_000_000
+    too_long_name = String.duplicate("b", 65)
+
+    once_hook(fn ->
+      assert {:ok, _merge} =
+               MergeEngine.merge_devices(source.uid, survivor.uid,
+                 actor: actor,
+                 reason: "manual_merge"
+               )
+    end)
+
+    messages = [
+      snmp_message(source.ip, "sysDescr", "1.3.6.1.2.1.1.1.0", "valid-older-source", t1),
+      snmp_message(survivor.ip, too_long_name, "1.3.6.1.2.1.1.1.0", "invalid-newer-survivor", t2)
+    ]
+
+    assert {:ok, _count} = Metrics.process_batch(messages)
+    assert snmp_facts(source.uid, actor) == []
+    assert [%{value: "valid-older-source"}] = snmp_facts(survivor.uid, actor)
+  end
+
   defp once_hook(fun), do: once_hook(:metrics_processor_after_pin, fun)
 
   defp once_hook(event, fun) do

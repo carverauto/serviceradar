@@ -24,6 +24,7 @@ defmodule ServiceRadar.EventWriter.Processors.Metrics do
   alias ServiceRadar.Inventory.Interface
   alias ServiceRadar.Observability.MetricEnvelope
   alias ServiceRadar.Observability.TimeseriesSeriesKey
+  alias ServiceRadar.Repo
 
   require Ash.Query
   require Logger
@@ -306,6 +307,29 @@ defmodule ServiceRadar.EventWriter.Processors.Metrics do
     else
       _ -> %{row | device_id: uid}
     end
+  end
+
+  # Lock agent rows FOR SHARE in uid order inside the fenced transaction so a
+  # concurrent link repair cannot reassign device_uid between revalidation and
+  # HostInterfaceWriter commit. Locking only ocsf_agents avoids taking an
+  # out-of-order lock on an unpinned target device row.
+  defp locked_agent_device_uids(agent_ids) do
+    %{rows: rows} =
+      Repo.query!(
+        """
+        SELECT a.uid, a.device_uid
+        FROM platform.ocsf_agents AS a
+        JOIN platform.ocsf_devices AS d ON d.uid = a.device_uid
+        WHERE a.uid = ANY($1)
+          AND a.device_uid IS NOT NULL
+          AND d.deleted_at IS NULL
+        ORDER BY a.uid ASC
+        FOR SHARE OF a
+        """,
+        [agent_ids]
+      )
+
+    Map.new(rows, fn [uid, device_uid] -> {uid, device_uid} end)
   end
 
   defp agent_device_uids(agent_ids) do
@@ -771,7 +795,7 @@ defmodule ServiceRadar.EventWriter.Processors.Metrics do
   defp revalidate_host_bindings(ready_host) when map_size(ready_host) == 0, do: {%{}, %{}}
 
   defp revalidate_host_bindings(ready_host) do
-    current_host = ready_host |> Map.keys() |> agent_device_uids()
+    current_host = ready_host |> Map.keys() |> locked_agent_device_uids()
 
     {bound, rebound} =
       Map.split_with(ready_host, fn {agent_id, uid} ->

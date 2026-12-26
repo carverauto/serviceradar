@@ -69,17 +69,17 @@ defmodule ServiceRadar.Inventory.DeviceSNMPFactWriter do
   """
   @spec write_rows([map()]) :: :ok
   def write_rows(rows) when is_list(rows) do
-    case snmp_facts(rows) do
+    actor = SystemActor.system(:device_snmp_fact_writer)
+
+    case valid_snmp_facts(rows, actor) do
       [] ->
         :ok
 
-      facts ->
-        actor = SystemActor.system(:device_snmp_fact_writer)
-
-        facts
+      pairs ->
+        pairs
         |> attach_plugin_package_ids(actor)
         |> Enum.chunk_every(@chunk_size)
-        |> Enum.each(&upsert_chunk(&1, actor))
+        |> Enum.each(&insert_chunk/1)
     end
   rescue
     error ->
@@ -107,13 +107,28 @@ defmodule ServiceRadar.Inventory.DeviceSNMPFactWriter do
 
   def eligible_row?(_row), do: false
 
-  defp snmp_facts(rows) do
+  defp valid_snmp_facts(rows, actor) do
+    now = DateTime.utc_now()
+
     rows
     |> Enum.filter(&eligible_row?/1)
     |> Enum.map(&fact_attrs/1)
     |> Enum.reject(&is_nil/1)
-    |> Enum.group_by(&{&1.device_uid, &1.oid, &1.oid_index})
-    |> Enum.map(fn {_key, candidates} -> Enum.max_by(candidates, & &1.collected_at, DateTime) end)
+    |> Enum.reduce([], fn attrs, acc ->
+      case validated_row(attrs, actor, now) do
+        {:ok, row} ->
+          [{row, attrs} | acc]
+
+        {:error, error} ->
+          log_rejected(attrs, error)
+          acc
+      end
+    end)
+    |> Enum.reverse()
+    |> Enum.group_by(fn {row, _attrs} -> {row.device_uid, row.oid, row.oid_index} end)
+    |> Enum.map(fn {_key, candidates} ->
+      Enum.max_by(candidates, fn {row, _attrs} -> row.collected_at end, DateTime)
+    end)
   end
 
   defp fact_attrs(row) do
@@ -137,19 +152,19 @@ defmodule ServiceRadar.Inventory.DeviceSNMPFactWriter do
     end
   end
 
-  defp attach_plugin_package_ids(facts, actor) do
+  defp attach_plugin_package_ids(pairs, actor) do
     profile_ids =
-      facts
-      |> Enum.map(& &1.snmp_profile_id)
+      pairs
+      |> Enum.map(fn {row, _attrs} -> row.snmp_profile_id end)
       |> Enum.reject(&is_nil/1)
       |> Enum.uniq()
 
     package_by_profile = plugin_package_ids(profile_ids, actor)
 
-    Enum.map(facts, fn fact ->
-      case {fact.plugin_package_id, Map.get(package_by_profile, fact.snmp_profile_id)} do
-        {nil, package_id} -> Map.put(fact, :plugin_package_id, package_id)
-        {_present, _} -> fact
+    Enum.map(pairs, fn {row, attrs} ->
+      case {row.plugin_package_id, Map.get(package_by_profile, row.snmp_profile_id)} do
+        {nil, package_id} -> {Map.put(row, :plugin_package_id, package_id), attrs}
+        {_present, _} -> {row, attrs}
       end
     end)
   end
@@ -196,26 +211,6 @@ defmodule ServiceRadar.Inventory.DeviceSNMPFactWriter do
       "" -> numeric && to_string(numeric)
       raw -> raw
     end
-  end
-
-  defp upsert_chunk(facts, actor) do
-    now = DateTime.utc_now()
-
-    pairs =
-      facts
-      |> Enum.reduce([], fn attrs, acc ->
-        case validated_row(attrs, actor, now) do
-          {:ok, row} ->
-            [{row, attrs} | acc]
-
-          {:error, error} ->
-            log_rejected(attrs, error)
-            acc
-        end
-      end)
-      |> Enum.reverse()
-
-    insert_chunk(pairs)
   end
 
   defp insert_chunk([]), do: :ok
