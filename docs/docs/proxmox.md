@@ -380,6 +380,10 @@ Proxmox console access is intentionally configured separately from Proxmox inven
 
 For the broader SSH CA setup, Linux target enrollment, and user workflow for Proxmox VMs that are reachable over normal SSH, see [Remote Access](./remote-access).
 
+Only the user who requested a console session can view or close it.
+This restriction also applies to administrators. The API returns HTTP 404
+for both missing sessions and sessions requested by someone else.
+
 ### Native Console Setup
 
 Create a dedicated Proxmox API-token credential with the PVE permissions needed for the intended console targets. Bind it to a `proxmox` / `proxmox_api_token` rule with purpose `console_access`, TLS policy `verify`, and a narrow target query and agent, gateway, or partition scope. Inventory's read-only token does not grant console access. The user also needs `devices.console.open`.

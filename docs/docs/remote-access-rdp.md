@@ -109,6 +109,10 @@ Example policy shape:
 }
 ```
 
+RDP session creation ignores browser metadata. Set helper overrides on the
+registered target. The broker forwards only string keys with string values
+in the desktop target's metadata.
+
 `rdp.dial_timeout_ms` and `rdp.kdc_timeout_ms` are optional trusted target
 metadata overrides for the helper's TCP dial stage and Kerberos/KDC stage. Keep
 them unset unless an environment needs a longer stage timeout; the helper caps

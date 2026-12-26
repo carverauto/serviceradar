@@ -3,8 +3,9 @@ defmodule ServiceRadarWebNGWeb.Channels.RemoteAccessStreamHandler do
   Browser-facing WebSock handler for generic remote-access streams.
 
   The browser first sends an attach frame containing the short-lived ticket.
-  After attach, only terminal/protocol bytes, resize requests, ready, close, and
-  sanitized error messages cross the browser boundary. A close caused by SSH
+  After attach, the handler checks protocol-specific browser frames against
+  the stored session before forwarding data to the broker. The browser receives
+  sanitized error messages. A close caused by SSH
   host-key verification additionally carries the target address and the offered
   public key's algorithm and fingerprint, so the console can present the trust
   decision instead of a dead end. See `ServiceRadarWebNGWeb.Channels.RemoteAccessHostKeyFailure`.
