@@ -13,8 +13,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsers do
   @ordinary_multipart_length 8_388_608
 
   # Everything parsed before routing and authentication gets this cap: up to
-  # 1 MiB of JSON or form body, and in a multipart body up to 1 MiB of files and
-  # 1 MiB of other parts, each counted on its own. A route that takes a larger
+  # 1 MiB of JSON, form or multipart data. A route that takes a larger
   # document is listed in `deferred_kind/2` or `deferred_multipart_kind/2`, and
   # `Plugs.LargeJsonBody` parses it once the caller is known. It also caps what
   # an upload keeps in memory, which is every part that is not a file.
@@ -51,7 +50,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsers do
           min(configured_file_length, @ordinary_multipart_length)
         ),
       ordinary_body:
-        init_capped_parsers(
+        init_pre_auth_parsers(
           opts,
           min(configured_length, @ordinary_body_length),
           min(configured_file_length, @ordinary_body_length)
@@ -74,9 +73,9 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsers do
         |> Keyword.put(:length, StreamMetadataWebhookBody.limit())
         |> Keyword.put(:read_length, 65_536)
         |> Plug.Parsers.init(),
-      automation_callback: init_capped_parsers(opts, 4_096, 4_096),
-      topology_filter: init_capped_parsers(opts, 65_536, 65_536),
-      sign_in: init_capped_parsers(opts, 65_536, 65_536)
+      automation_callback: init_pre_auth_parsers(opts, 4_096, 4_096),
+      topology_filter: init_pre_auth_parsers(opts, 65_536, 65_536),
+      sign_in: init_pre_auth_parsers(opts, 65_536, 65_536)
     }
   end
 
@@ -109,6 +108,10 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsers do
     end
   end
 
+  defp init_pre_auth_parsers(opts, length, file_length) do
+    {:pre_auth, length, init_capped_parsers(opts, length, file_length)}
+  end
+
   defp init_capped_parsers(opts, length, file_length) do
     opts
     |> Keyword.put(:length, length)
@@ -122,7 +125,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsers do
   end
 
   defp parse(conn, opts) do
-    Plug.Parsers.call(conn, opts)
+    parse_body(conn, opts)
   rescue
     _err in [
       Plug.Parsers.ParseError,
@@ -131,6 +134,35 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsers do
     ] ->
       send_malformed_request(conn)
   end
+
+  defp parse_body(conn, {:pre_auth, limit, opts}) do
+    if multipart?(conn) and conn.method in ["POST", "PUT", "PATCH", "DELETE"] do
+      parse_multipart(conn, limit, opts)
+    else
+      Plug.Parsers.call(conn, opts)
+    end
+  end
+
+  defp parse_body(conn, opts), do: Plug.Parsers.call(conn, opts)
+
+  # Plug budgets files and fields separately and ignores :body_reader for
+  # multipart. Bound the entire request before handing it to the part parser.
+  defp parse_multipart(conn, limit, opts) do
+    case Plug.Conn.read_body(conn, length: limit, read_length: limit) do
+      {:ok, body, conn} when byte_size(body) <= limit ->
+        parsed = Plug.Parsers.call(%{conn | adapter: {__MODULE__, body}}, opts)
+        %{parsed | adapter: conn.adapter}
+
+      {status, _body, updated} when status in [:ok, :more] ->
+        send_malformed_request(updated)
+
+      {:error, _reason} ->
+        send_malformed_request(conn)
+    end
+  end
+
+  @doc false
+  def read_req_body(body, _opts), do: {:ok, body, ""}
 
   defp raw_field_survey_room_artifact?(%{method: "POST", request_path: request_path}) when is_binary(request_path) do
     String.starts_with?(request_path, "/v1/field-survey/") and

@@ -43,11 +43,12 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsersMultipartCapTest do
   end
 
   test "multipart files on routes that do not take uploads stop at the ordinary cap" do
-    ordinary_conn = post_multipart_file("/devices", :binary.copy("f", @ordinary))
+    file_size = @ordinary - byte_size(multipart_file_body(""))
+    ordinary_conn = post_multipart_file("/devices", :binary.copy("f", file_size))
     refute ordinary_conn.halted
     assert %Plug.Upload{filename: "upload.bin"} = ordinary_conn.body_params["file"]
 
-    oversized_file = :binary.copy("f", @ordinary + 1)
+    oversized_file = :binary.copy("f", file_size + 1)
 
     for path <- @paths_without_upload do
       conn = post_multipart_file(path, oversized_file)
@@ -63,23 +64,18 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsersMultipartCapTest do
     assert sign_in_conn.resp_body =~ "malformed_request"
   end
 
-  test "files and other parts each have their own ordinary budget" do
-    part_size = div(@ordinary * 3, 4)
-    file = file_part(:binary.copy("f", part_size))
-    note = note_part(:binary.copy("a", part_size))
-    assert 2 * part_size > @ordinary
+  test "ordinary multipart requests share one 1 MiB body limit across files and fields" do
+    file = file_part(:binary.copy("f", 768 * 1024))
+    note = note_part(:binary.copy("a", 768 * 1024))
 
-    combined = post_multipart_parts("/devices", [file, note])
-    refute combined.halted
-    assert %Plug.Upload{filename: "upload.bin", path: stored} = combined.body_params["file"]
-    assert File.stat!(stored).size == part_size
-    assert byte_size(combined.body_params["note"]) == part_size
+    accepted = post_multipart_parts("/api/query", [file, note_part("ok")])
+    refute accepted.halted
+    assert %Plug.Upload{path: stored} = accepted.body_params["file"]
+    assert File.stat!(stored).size == 768 * 1024
+    assert accepted.body_params["note"] == "ok"
 
-    for parts <- [
-          [file_part(:binary.copy("f", @ordinary + 1)), note_part("ok")],
-          [file_part("ok"), note_part(:binary.copy("a", @ordinary))]
-        ] do
-      refused = post_multipart_parts("/devices", parts)
+    for parts <- [[file, note], [note, file]] do
+      refused = post_multipart_parts("/api/query", parts)
       assert refused.halted
       assert refused.status == 400
       assert refused.resp_body =~ "malformed_request"

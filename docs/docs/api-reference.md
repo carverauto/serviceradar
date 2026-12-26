@@ -124,8 +124,9 @@ Bodies of sign-in and `/oauth` requests are limited to 64 KiB.
 
 ## Request body limits
 
-A JSON or form body can be up to 1 MiB. A multipart body can hold up to 1 MiB of
-files and 1 MiB of other parts. These routes take larger JSON documents:
+A JSON, form or multipart body can be up to 1 MiB. Multipart files, fields,
+part headers and boundaries count toward the same limit. These routes take
+larger JSON documents:
 
 | Route | JSON body limit |
 | --- | --- |
