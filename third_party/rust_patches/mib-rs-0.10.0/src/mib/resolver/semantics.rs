@@ -844,14 +844,18 @@ fn resolve_type_syntax_into(
             resolve_type_syntax_into(ctx, ir_mod, base, referrer, range, sc);
             match constraint {
                 ir::Constraint::Size { ranges, .. } => {
-                    sc.sizes = ranges.iter().map(super::types::resolve_range).collect();
-                    sc.declared_sizes = sc.sizes.clone();
-                    sc.sizes_constrained = true;
+                    if let Some(sizes) = super::types::resolve_ranges(ranges) {
+                        sc.sizes = sizes;
+                        sc.declared_sizes = sc.sizes.clone();
+                        sc.sizes_constrained = true;
+                    }
                 }
                 ir::Constraint::Range { ranges, .. } => {
-                    sc.ranges = ranges.iter().map(super::types::resolve_range).collect();
-                    sc.declared_ranges = sc.ranges.clone();
-                    sc.ranges_constrained = true;
+                    if let Some(ranges) = super::types::resolve_ranges(ranges) {
+                        sc.ranges = ranges;
+                        sc.declared_ranges = sc.ranges.clone();
+                        sc.ranges_constrained = true;
+                    }
                 }
             }
         }

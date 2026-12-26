@@ -1,9 +1,10 @@
 //! Refuses long chains before the compile, which follows them recursively.
 
 use crate::CompileError;
-use crate::closure::{Closure, imported};
+use crate::closure::Closure;
 use crate::library::{Library, ModuleId};
 use crate::limits::{MAX_IMPORT_CHAIN, MAX_TYPE_CHAIN};
+use mib_rs::compile::base_module_import_alias;
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 
@@ -44,7 +45,7 @@ pub(crate) fn check(library: &Library, closure: &Closure) -> Result<(), CompileE
     });
     let long = longer_than(MAX_TYPE_CHAIN, types, |(id, name)| {
         let base = library.modules[id].parsed.type_bases.get(name);
-        let base = base.map(|base| (links[&id].defining(base, id), base.as_str()));
+        let base = base.map(|base| (defining(library, &links, base, id), base.as_str()));
         base.into_iter().collect()
     });
     if let Some((id, _)) = long {
@@ -56,68 +57,168 @@ pub(crate) fn check(library: &Library, closure: &Closure) -> Result<(), CompileE
 /// Where the imports of one module lead.
 struct Links<'a> {
     modules: Vec<ModuleId>,
-    /// Imported symbols that the module does not define itself.
+    /// Imported symbols that the module does not define itself, with the module that the
+    /// resolver reads each from. That module can pass the symbol on.
     symbols: HashMap<&'a str, ModuleId>,
 }
 
 impl<'a> Links<'a> {
     fn new(library: &'a Library, closure: &Closure, id: ModuleId) -> Self {
         let parsed = &library.modules[id].parsed;
-        let found = parsed.imports.iter().filter_map(|import| {
-            let module = imported(closure, &import.module)?;
-            Some((import.symbol.as_str(), module))
-        });
-        let symbols: HashMap<_, _> = found
-            .filter(|(symbol, _)| !parsed.definitions.contains_key(*symbol))
-            .collect();
+        let mut symbols = HashMap::new();
+        let mut seen = HashSet::new();
+        for import in &parsed.imports {
+            let symbol = import.symbol.as_str();
+            if !seen.insert(symbol) || parsed.definitions.contains_key(symbol) {
+                continue;
+            }
+            if let Some(module) = bound(library, closure, &import.module, symbol) {
+                symbols.insert(symbol, module);
+            }
+        }
         let modules: HashSet<ModuleId> = symbols.values().copied().collect();
         let mut modules: Vec<ModuleId> = modules.into_iter().collect();
         modules.sort_unstable();
         Self { modules, symbols }
     }
-
-    fn defining(&self, symbol: &str, own: ModuleId) -> ModuleId {
-        self.symbols.get(symbol).copied().unwrap_or(own)
-    }
 }
 
-/// A node from which a chain of more than `max` nodes starts. A link back to a node of the
-/// same chain is a circle and ends it.
-fn longer_than<N: Copy + Eq + Hash>(
+/// The module that an import of `symbol` from `from` reads, in the order of the resolver:
+/// the named module if it defines the symbol, then the module of an old name, then the
+/// named module, which passes the symbol on.
+fn bound(library: &Library, closure: &Closure, from: &str, symbol: &str) -> Option<ModuleId> {
+    let defines = |id: &ModuleId| library.modules[*id].parsed.definitions.contains_key(symbol);
+    let named = closure.get(from).copied();
+    let renamed = base_module_import_alias(from).and_then(|alias| closure.get(alias).copied());
+    named.filter(defines).or(renamed.filter(defines)).or(named)
+}
+
+/// The module that defines `symbol` for `own`, following modules that pass it on.
+fn defining(
+    library: &Library,
+    links: &HashMap<ModuleId, Links>,
+    symbol: &str,
+    own: ModuleId,
+) -> ModuleId {
+    let mut at = own;
+    let mut seen = HashSet::new();
+    while let Some(&next) = links[&at].symbols.get(symbol) {
+        let defines = library.modules[next]
+            .parsed
+            .definitions
+            .contains_key(symbol);
+        if defines || !seen.insert(next) {
+            return next;
+        }
+        at = next;
+    }
+    own
+}
+
+/// The smallest node from which a chain of more than `max` nodes starts. Every member of
+/// a circle counts, and then the longest chain after the circle, so the length of a node
+/// does not depend on where the search started.
+fn longer_than<N: Copy + Ord + Hash>(
     max: usize,
     starts: impl Iterator<Item = N>,
     next: impl Fn(N) -> Vec<N>,
 ) -> Option<N> {
-    // Chain length of finished nodes. A node of the current chain has 0.
-    let mut lengths: HashMap<N, usize> = HashMap::new();
+    let mut starts: Vec<N> = starts.collect();
+    starts.sort_unstable();
+    let mut circles = Circles {
+        next,
+        order: HashMap::new(),
+        low: HashMap::new(),
+        open: Vec::new(),
+        on_open: HashSet::new(),
+        calls: Vec::new(),
+        circle: HashMap::new(),
+        lengths: Vec::new(),
+    };
+    let mut longest: Option<N> = None;
     for start in starts {
-        let mut stack = vec![(start, None::<Vec<N>>)];
-        while let Some((node, open)) = stack.last_mut() {
-            let node = *node;
-            let open = match open {
-                Some(open) => open,
-                None if lengths.contains_key(&node) => {
-                    stack.pop();
-                    continue;
+        if circles.order.contains_key(&start) {
+            continue;
+        }
+        circles.visit(start);
+        while let Some((node, following)) = circles.calls.last_mut() {
+            let (node, following) = (*node, following.pop());
+            if let Some(following) = following {
+                match circles.order.get(&following) {
+                    None => circles.visit(following),
+                    Some(&order) if circles.on_open.contains(&following) => {
+                        circles.lower(node, order);
+                    }
+                    Some(_) => {}
                 }
-                None => {
-                    lengths.insert(node, 0);
-                    open.insert(next(node))
-                }
-            };
-            if let Some(following) = open.pop() {
-                stack.push((following, None));
                 continue;
             }
-            stack.pop();
-            let after = next(node);
-            let longest = after.iter().filter_map(|next| lengths.get(next)).max();
-            let length = 1 + longest.copied().unwrap_or(0);
-            if length > max {
-                return Some(node);
+            circles.calls.pop();
+            if let Some(parent) = circles.calls.last().map(|(parent, _)| *parent) {
+                let low = circles.low[&node];
+                circles.lower(parent, low);
             }
-            lengths.insert(node, length);
+            if circles.low[&node] == circles.order[&node]
+                && let Some(smallest) = circles.close(node, max)
+            {
+                longest = Some(longest.map_or(smallest, |longest| longest.min(smallest)));
+            }
         }
     }
-    None
+    longest
+}
+
+/// Tarjan's algorithm without recursion. A circle is a strongly connected component.
+struct Circles<N, F> {
+    next: F,
+    order: HashMap<N, usize>,
+    low: HashMap<N, usize>,
+    open: Vec<N>,
+    on_open: HashSet<N>,
+    calls: Vec<(N, Vec<N>)>,
+    circle: HashMap<N, usize>,
+    /// Chain length of every finished circle.
+    lengths: Vec<usize>,
+}
+
+impl<N: Copy + Ord + Hash, F: Fn(N) -> Vec<N>> Circles<N, F> {
+    fn visit(&mut self, node: N) {
+        let order = self.order.len();
+        self.order.insert(node, order);
+        self.low.insert(node, order);
+        self.open.push(node);
+        self.on_open.insert(node);
+        self.calls.push((node, (self.next)(node)));
+    }
+
+    fn lower(&mut self, node: N, to: usize) {
+        let low = self.low.entry(node).or_insert(to);
+        *low = (*low).min(to);
+    }
+
+    /// Finishes the circle of `node`. Returns its smallest member if it is too long.
+    fn close(&mut self, node: N, max: usize) -> Option<N> {
+        let mut members = Vec::new();
+        while let Some(member) = self.open.pop() {
+            self.on_open.remove(&member);
+            members.push(member);
+            if member == node {
+                break;
+            }
+        }
+        let id = self.lengths.len();
+        for &member in &members {
+            self.circle.insert(member, id);
+        }
+        let after = members
+            .iter()
+            .flat_map(|&member| (self.next)(member))
+            .filter_map(|following| self.circle.get(&following).copied())
+            .filter(|&circle| circle != id)
+            .map(|circle| self.lengths[circle])
+            .max();
+        let length = members.len() + after.unwrap_or(0);
+        self.lengths.push(length);
+        (length > max).then(|| members.into_iter().min()).flatten()
+    }
 }
