@@ -506,6 +506,11 @@ identified devices.
   devices hold an alias of one address, the merged device's row stays with
   it, marked `replaced`, and a confirmation it carried confirms the
   survivor's row if that row is pending or stale.
+- Saved state for alert rules grouped by `device_id` moves to the survivor.
+  If both devices have state for the same rule and resulting group, the
+  survivor keeps its state. The merge resolves the discarded group's open
+  alert and queues resolution routing only if no remaining group references
+  that alert.
 - Interface settings move with their threshold state. If both devices have
   settings for the same `interface_uid`, the survivor keeps its settings and
   threshold state. The merge discards the duplicate and its threshold state.
