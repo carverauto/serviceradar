@@ -1,4 +1,6 @@
-use crate::fixtures::{Collection, TANK_MIB, enterprise, module_text, scalar, scalar_module};
+use crate::fixtures::{
+    Collection, TANK_MIB, enterprise, line_of, module_text, scalar, scalar_module,
+};
 use serde_json::json;
 
 /// `reader` at `{ base 5 }`, where `base` is imported from `from`.
@@ -223,22 +225,56 @@ fn the_newest_copy_of_a_module_in_a_pack_is_used() {
     );
 }
 
+/// Only the newer copy reaches the compiler, and its lines stay those of the file.
 #[test]
-fn the_first_copy_of_a_module_in_a_file_is_used() {
+fn the_newest_copy_of_a_module_in_a_file_is_used() {
     let first = copy("202001010000Z", "first");
-    let text = first.clone() + &copy("202501010000Z", "second");
+    let second = copy("202501010000Z", "second").replace("\nEND", &scalar("lost", "absent 1"));
+    let second = second + "END\n";
+    let text = first.clone() + &second;
     let compiled = Collection::single(&text).compile();
 
-    assert_eq!(compiled.name(&enterprise(&[99999, 1])), "ACME-MIB::first");
+    assert_eq!(compiled.name(&enterprise(&[99999, 1])), "ACME-MIB::second");
     let line = first.lines().count() as u64 + 1;
     assert_eq!(
         compiled.findings("duplicate_module"),
         [(
             "acme/module.mib",
-            line,
+            1,
             "",
-            "the copy in acme/module.mib, line 1 is used"
+            format!("the copy in acme/module.mib, line {line} is used").as_str()
         )]
+    );
+    let unresolved: Vec<_> = compiled
+        .findings("unresolved_object")
+        .iter()
+        .map(|(_, line, name, _)| (*name, *line))
+        .collect();
+    assert_eq!(unresolved, [("lost", line_of(&text, "lost OBJECT-TYPE"))]);
+}
+
+/// Every clause and every module that imports from another vendor is reported.
+#[test]
+fn every_import_from_another_vendor_is_reported() {
+    let two = "TWO-MIB DEFINITIONS ::= BEGIN\nIMPORTS base FROM BASE-MIB\n\
+        base FROM BASE-MIB;\ntwo OBJECT IDENTIFIER ::= { base 2 }\nEND\n";
+    let compiled = Collection::new()
+        .pack(
+            "acme",
+            "vendor",
+            &[("r.mib", &importer("ACME-MIB", "BASE-MIB")), ("t.mib", two)],
+        )
+        .pack("other", "vendor", &[("b.mib", &base("BASE-MIB", 99001))])
+        .compile();
+
+    let places: Vec<_> = compiled
+        .findings("import_from_other_pack")
+        .iter()
+        .map(|(file, line, _, _)| (*file, *line))
+        .collect();
+    assert_eq!(
+        places,
+        [("acme/r.mib", 2), ("acme/t.mib", 2), ("acme/t.mib", 3)]
     );
 }
 

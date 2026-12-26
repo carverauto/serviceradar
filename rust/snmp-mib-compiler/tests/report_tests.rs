@@ -194,3 +194,23 @@ fn a_severity_for_an_object_is_reported_and_not_used() {
         .unwrap();
     assert_eq!((level.name(), level.severity()), ("tankLevel", None));
 }
+
+/// The resolver itself skips an import of macros only.
+#[test]
+fn an_import_of_macros_from_a_module_that_no_pack_has_is_reported() {
+    let text = "ACME-MIB DEFINITIONS ::= BEGIN\n\
+        IMPORTS enterprises FROM SNMPv2-SMI\n\
+        OBJECT-TYPE FROM ABSENT-MIB;\n\
+        acme OBJECT IDENTIFIER ::= { enterprises 99999 }\nEND\n";
+    let compiled = Collection::single(text).compile();
+
+    assert_eq!(
+        compiled.findings("missing_import"),
+        [(
+            "acme/module.mib",
+            3,
+            "ABSENT-MIB",
+            "no pack has the module ABSENT-MIB"
+        )]
+    );
+}

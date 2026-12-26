@@ -8,6 +8,7 @@ use mib_rs::compile::{lower, normalize_timestamp, parser};
 use mib_rs::{DiagCode, Diagnostic, DiagnosticConfig, SourceDocument, SourceOrigin, SourceSet};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
+use std::ops::Range;
 use std::sync::Arc;
 
 /// A module as written, with nothing resolved.
@@ -21,6 +22,8 @@ pub(crate) struct ParsedModule {
     pub invalid_revision: Option<(usize, String)>,
     /// SHA-256 of the module text. Copies with the same text are one copy.
     pub digest: [u8; 32],
+    /// Bytes of the module in its file.
+    pub span: Range<usize>,
     pub imports: Vec<Import>,
     /// Lines of every definition, by name.
     pub definitions: BTreeMap<Arc<str>, Vec<usize>>,
@@ -47,6 +50,9 @@ pub(crate) struct ParsedFile {
 pub(crate) fn diagnostic_config() -> DiagnosticConfig {
     let mut config = DiagnosticConfig::quiet();
     config.fail_at = mib_rs::Severity::Fatal;
+    config
+        .overrides
+        .insert(DiagCode::UnknownRangeValue, mib_rs::Severity::Error);
     config
 }
 
@@ -112,6 +118,7 @@ pub(crate) fn is_syntax(code: DiagCode) -> bool {
             | DiagCode::MissingHexBinSuffix
             | DiagCode::InvalidU32
             | DiagCode::InvalidI64
+            | DiagCode::InvalidHexRange
     )
 }
 
@@ -178,13 +185,16 @@ fn summarize(
     let invalid_revision = written_revision
         .filter(|(_, date)| revision.is_empty() && !date.is_empty())
         .map(|(line, date)| (line, date.to_string()));
-    let text = module.range.and_then(|range| document.slice(range).ok());
+    let span = module
+        .range
+        .map_or(0..bytes.len(), |range| range.byte_range());
     Ok(ParsedModule {
         name: module.name.as_str().into(),
         line: module.range.map_or(1, |range| line_of(document, range)),
         revision: revision.into(),
         invalid_revision,
-        digest: Sha256::digest(text.unwrap_or(bytes)).into(),
+        digest: Sha256::digest(&bytes[span.clone()]).into(),
+        span,
         imports: imports.collect(),
         definitions,
         with_oid,
