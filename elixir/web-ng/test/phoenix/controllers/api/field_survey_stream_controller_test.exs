@@ -6,6 +6,7 @@ defmodule ServiceRadarWebNGWeb.Api.FieldSurveyStreamControllerTest do
 
   alias ServiceRadarWebNG.Auth.Guardian
   alias ServiceRadarWebNG.Test.HTTPWire
+  alias ServiceRadarWebNG.Test.ObjectStoreBroker
 
   @moduletag :web_ng_shared_fixture_db
 
@@ -43,15 +44,7 @@ defmodule ServiceRadarWebNGWeb.Api.FieldSurveyStreamControllerTest do
   # RFC 9112, section 9.6: a server that does not read a body to its end sends
   # `connection: close` and closes the connection after the response.
   test "a room artifact that is refused or not read closes the HTTP/1.1 connection" do
-    previous = Application.fetch_env(:serviceradar_web_ng, :field_survey_artifact_store)
-    Application.put_env(:serviceradar_web_ng, :field_survey_artifact_store, max_upload_bytes: 16)
-
-    on_exit(fn ->
-      case previous do
-        {:ok, value} -> Application.put_env(:serviceradar_web_ng, :field_survey_artifact_store, value)
-        :error -> Application.delete_env(:serviceradar_web_ng, :field_survey_artifact_store)
-      end
-    end)
+    put_store_config(max_upload_bytes: 16)
 
     {:ok, token, _claims} = Guardian.create_access_token(admin_user_fixture())
     port = HTTPWire.listen!(ServiceRadarWebNGWeb.Endpoint)
@@ -79,6 +72,36 @@ defmodule ServiceRadarWebNGWeb.Api.FieldSurveyStreamControllerTest do
       assert {got, Jason.decode!(body)["error"]} == {status, error}
       assert List.keyfind(headers, "connection", 0) == nil
       conn
+    end)
+  end
+
+  test "a stored room artifact leaves the HTTP/1.1 connection open for the next request" do
+    bucket = "fieldsurvey_test_#{System.unique_integer([:positive])}"
+    put_store_config(max_upload_bytes: 16, jetstream_bucket: bucket)
+    ObjectStoreBroker.start!()
+
+    {:ok, token, _claims} = Guardian.create_access_token(admin_user_fixture())
+    socket = HTTPWire.open_http1(HTTPWire.listen!(ServiceRadarWebNGWeb.Endpoint))
+    path = "/v1/field-survey/#{Ecto.UUID.generate()}/room-artifacts"
+    request = [{"content-type", "application/octet-stream"}, {"authorization", "Bearer " <> token}]
+
+    for attempt <- ["first", "second"] do
+      {status, headers, body} = HTTPWire.http1(socket, "POST", path, request, String.duplicate("a", 16))
+
+      assert {status, Jason.decode!(body)["byte_size"]} == {200, 16}, attempt
+      assert List.keyfind(headers, "connection", 0) == nil, attempt
+    end
+  end
+
+  defp put_store_config(config) do
+    previous = Application.fetch_env(:serviceradar_web_ng, :field_survey_artifact_store)
+    Application.put_env(:serviceradar_web_ng, :field_survey_artifact_store, config)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:serviceradar_web_ng, :field_survey_artifact_store, value)
+        :error -> Application.delete_env(:serviceradar_web_ng, :field_survey_artifact_store)
+      end
     end)
   end
 end

@@ -165,11 +165,14 @@ document made of very many small values can receive the same answer below its by
 limit, because it needs too much memory to decode. Split a large import into
 several requests.
 
-Over HTTP/1.1, if the server refuses the body or responds before it finishes
-reading it, the response carries `connection: close`. Open a new connection
-for the next request. If you are still uploading, your client may see a
-connection reset instead of the response, including a `401`, `403` or `429`.
-HTTP/2 connections stay open.
+Over HTTP/1.1, a response to a body that the server refuses or does not read to
+its end normally carries `connection: close`. The server can also close the
+connection without that header: after the `403` for a missing CSRF token, after a
+`400` for an invalid query string, when a JSON or form body stops arriving and
+times out, after a redirect from HTTP to HTTPS, and on the socket paths under
+`/live` and `/socket`. Treat any connection that closes after a refusal as final
+and open a new one for the next request. If you are still uploading, your client
+may see a connection reset instead of the response. HTTP/2 connections stay open.
 
 ## Run an SRQL query — `POST /api/query`
 
