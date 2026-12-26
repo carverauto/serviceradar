@@ -27,7 +27,7 @@ import (
 )
 
 func (e *DiscoveryEngine) queryInterfaces(
-	job *DiscoveryJob, client *gosnmp.GoSNMP, target, jobID string) ([]*DiscoveredInterface, error) {
+	job *DiscoveryJob, client *gosnmp.GoSNMP, target string) ([]*DiscoveredInterface, error) {
 	// Map to store interfaces by index
 	ifMap := make(map[int]*DiscoveredInterface)
 
@@ -86,7 +86,7 @@ func (e *DiscoveryEngine) queryInterfaces(
 	e.associateIPPrefixesWithInterfaces(ipToIfIndex, ipToPrefixLen, ifMap)
 
 	// Convert map to slice and finalize interfaces
-	interfaces := e.finalizeInterfaces(job, ifMap, jobID)
+	interfaces := e.finalizeInterfaces(ifMap)
 
 	// Log summary
 	speedCount := 0
