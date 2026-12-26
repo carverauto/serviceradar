@@ -420,6 +420,37 @@ defmodule ServiceRadar.Inventory.Identity.FenceEnforcementTest do
     assert agent_id in availability_agents(survivor.uid)
   end
 
+  # Hysteresis counts one failed probe once. The retry after a lock-time transition
+  # repeats the availability upsert, which rejects a second failure of the same
+  # execution, so the failure the first pass already recorded must still be counted.
+  test "a failed probe whose device transitions between availability upsert and fenced write is counted once",
+       ctx do
+    %{actor: actor} = ctx
+    target = seed!(ctx, "fence-sweep-lock-failure")
+    {group, agent_id} = sweep_group!(actor, "fence-sweep-lock-failure")
+
+    Application.put_env(:serviceradar_core, :identity_fence_test_hooks, %{
+      sweep_results_ingestor_before_fenced_write:
+        once_fun(fn ->
+          {:ok, _} =
+            Repo.query(
+              "UPDATE platform.ocsf_devices SET identity_revision = identity_revision + 1 WHERE uid = $1",
+              [target.uid]
+            )
+        end)
+    })
+
+    assert {:ok, _stats} = sweep_ingest(group, agent_id, target.ip, actor, false)
+
+    target_uid = target.uid
+    assert_receive {:fence, :stale, %{pipeline: :sweep_results_ingestor, device_id: ^target_uid}}
+    refute_received {:fence, :abandoned, %{pipeline: :sweep_results_ingestor}}
+
+    assert %Device{deleted_at: nil, metadata: metadata} = device!(target.uid, actor)
+    assert metadata["sweep_consecutive_failures"] == 1
+    assert agent_id in availability_agents(target.uid)
+  end
+
   test "a sweep whose pinned device undergoes two identity transitions is abandoned with telemetry",
        ctx do
     %{actor: actor} = ctx
@@ -526,14 +557,14 @@ defmodule ServiceRadar.Inventory.Identity.FenceEnforcementTest do
     {group, agent_id}
   end
 
-  defp sweep_ingest(group, agent_id, ip, actor) do
+  defp sweep_ingest(group, agent_id, ip, actor, available \\ true) do
     SweepResultsIngestor.ingest_results(
       [
         %{
           "host_ip" => ip,
-          "available" => true,
+          "available" => available,
           "port_results" => [],
-          "icmp_status" => %{"available" => true}
+          "icmp_status" => %{"available" => available}
         }
       ],
       Ash.UUID.generate(),
