@@ -194,3 +194,30 @@ fn promotion_rules_enforce_attribute_regex() {
         assert_eq!(!promoted.is_empty(), expected, "{log}");
     }
 }
+
+#[test]
+fn metric_default_matches_all_and_compound_requires_metadata() {
+    let index = CompiledRuleIndex::compile(RuleSetSnapshot {
+        version: 1,
+        metric_rules: vec![
+            super::metric_rule("all", json!({}), &[]),
+            super::metric_rule("specific", json!({
+                "metric_name":"counter", "metric_type":"snmp", "metadata_equals":{"oid":"1.2"},
+                "condition":{"comparison":"gt", "threshold":4}
+            }), &[]),
+        ],
+        ..Default::default()
+    }).unwrap();
+    let mut scratch = Vec::new();
+    for (oid, expected) in [("1.2", vec!["all", "specific"]), ("1.3", vec!["all"])] {
+        let raw = json!({"metric_name":"counter","metric_type":"snmp","metadata":{"oid":oid},"value":5});
+        let view = RecordView::from_metric(&raw);
+        let mut ids = Vec::new();
+        assert!(index.visit_matches(crate::Signal::Metric, &view, &mut scratch, |id, _, _, _, violated| {
+            assert!(violated);
+            ids.push(id.to_owned());
+        }));
+        assert_eq!(ids, expected);
+        assert_eq!(index.match_metric(&view).into_iter().map(|m| m.rule_id).collect::<Vec<_>>(), ids);
+    }
+}

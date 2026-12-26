@@ -28,12 +28,61 @@ pub(super) use self::budget::{BindingState, build_bindings};
 use self::budget::{PullBudgetUsage, binding_is_eligible, pull_grant_for_binding};
 use super::{CoreWorker, Io};
 
-const MIN_WAIT: Duration = Duration::from_millis(1);
+use futures::FutureExt;
+use std::task::Poll;
 const MAX_IDLE_WAIT: Duration = Duration::from_millis(20);
 const MAX_MESSAGES_PER_TURN: usize = 64;
 const REBIND_INITIAL: Duration = Duration::from_millis(250);
 
+fn poll_ready<T, U>(
+    items: &mut [T], start: usize, mut poll: impl FnMut(&mut T) -> Poll<U>,
+) -> Poll<(usize, U)> {
+    for offset in 0..items.len() {
+        let idx = (start + offset) % items.len();
+        if let Poll::Ready(item) = poll(&mut items[idx]) {
+            return Poll::Ready((idx, item));
+        }
+    }
+    Poll::Pending
+}
+
 impl CoreWorker {
+    pub(super) async fn wait_for_delivery(&mut self, io: &mut Io, wait: Duration) {
+        let mut shutdown = self.shutdown_rx.clone();
+        let start = self.next_poll_binding;
+        let saturated = self.pending_pubs.is_saturated();
+        let ready = std::future::poll_fn(|cx| {
+            poll_ready(&mut self.bindings, start, |state| {
+                let Some(session) = state.session.as_mut() else { return Poll::Pending };
+                if saturated || !session.capacity().has_active_pull() {
+                    return Poll::Pending;
+                }
+                match std::pin::pin!(session.next_message()).poll(cx) {
+                    Poll::Ready(Ok(Some(msg))) => Poll::Ready(Ok(msg)),
+                    Poll::Ready(Err(err)) => Poll::Ready(Err(err)),
+                    _ => Poll::Pending,
+                }
+            })
+        });
+        tokio::select! {
+            biased;
+            _ = shutdown.changed() => {}
+            _ = tokio::time::sleep(wait) => {}
+            (idx, result) = ready => match result {
+                Ok(msg) => {
+                    if let Ok(info) = msg.message.info() {
+                        self.bindings[idx].pending = info.pending;
+                    }
+                    self.ingest(io, idx, msg).await;
+                }
+                Err(err) => {
+                    warn!(error = %err, "pull stream failed; rebinding");
+                    self.bindings[idx].drain_before_rebind();
+                }
+            }
+        }
+    }
+
     pub(super) fn pull_config(&self, bi: usize, immediate_retry: bool) -> PullConfig {
         let s = &self.config.initial_settings;
         let mut cfg = PullConfig {
@@ -182,7 +231,7 @@ impl CoreWorker {
                 continue;
             }
             any |= self.pull_and_ingest(io, bi).await;
-            if turn.elapsed() >= MAX_IDLE_WAIT {
+            if any && turn.elapsed() >= MAX_IDLE_WAIT {
                 self.next_poll_binding = (bi + 1) % len;
                 return any;
             }
@@ -316,33 +365,22 @@ impl CoreWorker {
                     }
                 }
             }
-            let wait = if processed > 0 {
-                MIN_WAIT
-            } else {
-                self.bindings[bi].idle_wait
-            };
             let state = &mut self.bindings[bi];
             let Some(session) = state.session.as_mut() else {
                 return processed > 0;
             };
-            match session.next_message_timeout(wait).await {
+            match session.next_message().now_or_never().unwrap_or(Ok(None)) {
                 Ok(Some(pulled)) => {
                     if let Ok(info) = pulled.message.info() {
                         state.pending = info.pending;
                     }
-                    state.idle_wait = MIN_WAIT;
                     processed += 1;
                     self.ingest(io, bi, pulled).await;
                     if processed >= MAX_MESSAGES_PER_TURN || self.shutting_down() {
                         return true;
                     }
                 }
-                Ok(None) => {
-                    if processed == 0 {
-                        state.idle_wait = (state.idle_wait * 2).min(MAX_IDLE_WAIT);
-                    }
-                    return processed > 0;
-                }
+                Ok(None) => return processed > 0,
                 Err(err) => {
                     warn!(consumer = %state.durable, error = %err, "pull stream failed; rebinding");
                     state.drain_before_rebind();

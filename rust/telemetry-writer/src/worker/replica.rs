@@ -22,6 +22,8 @@ use std::time::Duration;
 
 use anyhow::Result;
 use bytes::Bytes;
+use prost::Message;
+use serviceradar_metric_proto::pb::{Metric, MetricBatch, MetricPoint, MetricResource, StringMapEntry};
 use snapshot_client::{NatsSnapshotWatcher, SnapshotName, SnapshotRegistry};
 use tokio::sync::watch;
 use tracing::{debug, warn};
@@ -201,8 +203,15 @@ impl ReplicaServices {
             "reported_at_unix_ms": now,
         });
 
-        publish_json(client, METRICS_WAREHOUSE_SUBJECT, &warehouse).await;
-        publish_json(client, METRICS_INGESTION_LANES_SUBJECT, &lanes).await;
+        for (subject, data) in [
+            (METRICS_WAREHOUSE_SUBJECT, serde_json::json!(warehouse)),
+            (METRICS_INGESTION_LANES_SUBJECT, lanes),
+        ] {
+            let batch = runtime_batch(subject, &self.config.replica_id, now, &data);
+            if let Err(err) = client.publish(subject, batch.encode_to_vec().into()).await {
+                debug!(subject, error = %err, "metrics publish failed");
+            }
+        }
         publish_json(client, REPLICA_HEALTH_SUBJECT, &report).await;
     }
 }
@@ -238,5 +247,97 @@ async fn publish_json<T: serde::Serialize>(
             }
         }
         Err(err) => debug!(subject, error = %err, "metrics encode failed"),
+    }
+}
+
+fn runtime_batch(subject: &str, replica: &str, now: u64, data: &serde_json::Value) -> MetricBatch {
+    use serde_json::Value;
+    fn append(batch: &mut MetricBatch, name: &str, data: &Value, tags: &[StringMapEntry]) {
+        let value = match data {
+            Value::Object(fields) => {
+                for (key, item) in fields {
+                    if !matches!(key.as_str(), "reported_at_unix_ms" | "worker_id") {
+                        append(batch, &format!("{name}.{key}"), item, tags);
+                    }
+                }
+                return;
+            }
+            Value::Array(items) => {
+                for (i, item) in items.iter().enumerate() {
+                    let mut tags = tags.to_vec();
+                    tags.push(StringMapEntry {
+                        key: "worker_id".into(),
+                        value: item["worker_id"].as_u64().unwrap_or(i as u64).to_string(),
+                    });
+                    append(batch, name, item, &tags);
+                }
+                return;
+            }
+            Value::Bool(b) => f64::from(u8::from(*b)),
+            Value::Number(n) => n.as_f64().unwrap(),
+            _ => return,
+        };
+        batch.metrics.push(Metric {
+            name: name.into(),
+            metric_type: "gauge".into(),
+            kind: 1,
+            tags: tags.to_vec(),
+            points: vec![MetricPoint {
+                value,
+                observed_at_unix_nano: batch.emitted_at_unix_nano,
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+    }
+
+    let mut batch = MetricBatch {
+        schema_version: "serviceradar.metric.v1".into(),
+        emitted_at_unix_nano: now * 1_000_000,
+        resource: Some(MetricResource {
+            agent_id: replica.into(),
+            gateway_id: "telemetry-writer".into(),
+            partition: "default".into(),
+            service_name: "telemetry-writer".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let mut tags = vec![StringMapEntry { key: "replica_id".into(), value: replica.into() }];
+    if let Some(backend) = data["backend"].as_str() {
+        tags.push(StringMapEntry { key: "backend".into(), value: backend.into() });
+    }
+    append(&mut batch, subject.trim_start_matches("metrics."), data, &tags);
+    batch
+}
+
+#[test]
+fn runtime_reports_use_metric_v1_outside_the_health_channel() {
+    use crate::arena::ScratchArena;
+    use crate::tables::{DatasetId, TableId};
+    use crate::transforms::logs::tests::{msg, ndjson_sinks, rows};
+    use crate::transforms::{TransformContext, TransformOutcome, TransformOutputs, dispatch_dataset};
+
+    let registry = SnapshotRegistry::new();
+    let context = TransformContext { snapshots: &registry, starrocks_enabled: true, msg_idx: 0 };
+    assert!(!REPLICA_HEALTH_SUBJECT.starts_with("metrics."));
+    for (subject, data, name) in [
+        (METRICS_WAREHOUSE_SUBJECT, serde_json::json!({"rows_stored": 7}), "event_writer.warehouse.rows_stored"),
+        (METRICS_INGESTION_LANES_SUBJECT, serde_json::json!({"workers":[{"worker_id":2,"rows":7}]}), "ingestion_lanes.workers.rows"),
+    ] {
+        let bytes = runtime_batch(subject, "example", 123, &data).encode_to_vec();
+        let batch = MetricBatch::decode(bytes.as_slice()).unwrap();
+        assert_eq!(batch.schema_version, "serviceradar.metric.v1");
+        assert_eq!(batch.metrics.len(), 1);
+        assert_eq!(batch.metrics[0].name, name);
+        assert_eq!(batch.metrics[0].points[0].value, 7.0);
+        assert_eq!(batch.metrics[0].points[0].observed_at_unix_nano, 123_000_000);
+        let mut sinks = ndjson_sinks();
+        let result = dispatch_dataset(
+            DatasetId::Metrics, &msg(subject, &bytes), &context, &mut ScratchArena::with_defaults(),
+            &mut sinks, &mut TransformOutputs::default(),
+        ).unwrap();
+        assert_eq!(result, TransformOutcome::Stored);
+        assert_eq!(rows(&sinks, TableId::TimeseriesMetrics).len(), 1);
     }
 }

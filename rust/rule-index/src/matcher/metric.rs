@@ -3,7 +3,7 @@
 use serde_json::{Map, Value};
 
 use super::CompiledPredicates;
-use super::predicates::{get_nested_value, match_attr_regex_uncompiled, match_map, match_value};
+use super::predicates::{match_regex_fields, match_map, match_value};
 
 pub fn metric_matches(metric: &Value, match_clause: &Map<String, Value>) -> bool {
     metric_matches_with(metric, match_clause, None)
@@ -47,40 +47,58 @@ pub(crate) fn metric_matches_with(
         }
     }
 
-    let needs_attr_map = match_clause
-        .get("attribute_equals")
-        .is_some_and(|v| !v.is_null() && v.as_object().is_none_or(|m| !m.is_empty()));
-    let needs_attr_regex = compiled
-        .map(|c| !c.attribute_regex.is_empty())
-        .unwrap_or_else(|| match_clause.contains_key("attribute_regex"));
-    if needs_attr_map || needs_attr_regex {
-        let attrs = metric_match_map(obj);
-        if needs_attr_map && !match_map(&attrs, match_clause.get("attribute_equals")) {
-            return false;
-        }
-        let attr_regex_ok = match compiled {
-            Some(c) => c.matches_attr_regex(&attrs),
-            None => match_attr_regex_uncompiled(&attrs, match_clause),
-        };
-        if !attr_regex_ok {
+    if let Some(expected) = match_clause.get("attribute_equals").filter(|v| !v.is_null()) {
+        let Some(fields) = expected.as_object() else { return false };
+        if !fields.iter().all(|(key, value)| match_value(metric_field(obj, key), value)) {
             return false;
         }
     }
-
-    let needs_res_map = match_clause
-        .get("resource_attribute_equals")
-        .is_some_and(|v| !v.is_null() && v.as_object().is_none_or(|m| !m.is_empty()));
-    if needs_res_map {
-        let resource_attrs = metric_resource_attributes(obj);
-        if !match_map(
-            &resource_attrs,
-            match_clause.get("resource_attribute_equals"),
-        ) {
+    if let Some(predicates) = compiled {
+        if !predicates.attribute_regex.iter().all(|(key, re)| {
+            metric_field(obj, key).and_then(Value::as_str).is_some_and(|s| re.is_match(s))
+        }) {
             return false;
         }
+    } else if !match_regex_fields(match_clause, |key| metric_field(obj, key)) {
+        return false;
     }
-
+    if let Some(expected) = match_clause.get("resource_attribute_equals").filter(|v| !v.is_null()) {
+        let Some(fields) = expected.as_object() else { return false };
+        for (key, value) in fields {
+            let field = match key.as_str() {
+                "serviceradar.metric" | "serviceradar.metric_name" => Some("metric_name"),
+                "serviceradar.metric_type" | "serviceradar.device_id" | "serviceradar.agent_id"
+                | "serviceradar.gateway_id" | "serviceradar.partition" => key.strip_prefix("serviceradar."),
+                _ => None,
+            };
+            if !match_value(field.and_then(|name| obj.get(name)), value) {
+                return false;
+            }
+        }
+    }
     true
+}
+
+fn metric_field<'a>(obj: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
+    match key {
+        "metric_name" | "metric_type" | "unit" | "value" | "device_id" | "agent_id"
+        | "gateway_id" | "partition" | "series_key" => obj.get(key),
+        "tags" | "metadata" => {
+            static EMPTY: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| Value::Object(Map::new()));
+            Some(obj.get(key).filter(|v| v.is_object()).unwrap_or(&EMPTY))
+        }
+        _ => {
+            let (root, path) = key.split_once('.')?;
+            if !matches!(root, "tags" | "metadata") {
+                return None;
+            }
+            let mut value = obj.get(root)?;
+            for segment in path.split('.') {
+                value = value.as_object()?.get(segment)?;
+            }
+            Some(value)
+        }
+    }
 }
 
 fn match_metric_field(obj: &Map<String, Value>, field: &str, expected: Option<&Value>) -> bool {
@@ -90,62 +108,20 @@ fn match_metric_field(obj: &Map<String, Value>, field: &str, expected: Option<&V
     }
 }
 
-fn metric_match_map(metric: &Map<String, Value>) -> Map<String, Value> {
-    let mut map = Map::new();
-    for key in [
-        "metric_name",
-        "metric_type",
-        "unit",
-        "value",
-        "device_id",
-        "agent_id",
-        "gateway_id",
-        "partition",
-        "series_key",
-    ] {
-        map.insert(
-            key.to_owned(),
-            metric.get(key).cloned().unwrap_or(Value::Null),
-        );
-    }
-    map.insert(
-        "tags".to_owned(),
-        metric
-            .get("tags")
-            .cloned()
-            .filter(Value::is_object)
-            .unwrap_or_else(|| Value::Object(Map::new())),
-    );
-    map.insert(
-        "metadata".to_owned(),
-        metric
-            .get("metadata")
-            .cloned()
-            .filter(Value::is_object)
-            .unwrap_or_else(|| Value::Object(Map::new())),
-    );
-    map
-}
-
-fn metric_resource_attributes(metric: &Map<String, Value>) -> Map<String, Value> {
-    let mut map = Map::new();
-    let get = |k: &str| metric.get(k).cloned().unwrap_or(Value::Null);
-    map.insert("serviceradar.metric".to_owned(), get("metric_name"));
-    map.insert("serviceradar.metric_name".to_owned(), get("metric_name"));
-    map.insert("serviceradar.metric_type".to_owned(), get("metric_type"));
-    map.insert("serviceradar.device_id".to_owned(), get("device_id"));
-    map.insert("serviceradar.agent_id".to_owned(), get("agent_id"));
-    map.insert("serviceradar.gateway_id".to_owned(), get("gateway_id"));
-    map.insert("serviceradar.partition".to_owned(), get("partition"));
-    map
-}
-
 /// Evaluates a metric rule's threshold/baseline condition.
 ///
 /// Exact parity with `MetricCondition.metric_condition_result/2`.
 pub fn metric_condition_result(
     metric: &Value,
     match_clause: &Map<String, Value>,
+) -> (bool, Map<String, Value>) {
+    evaluate_condition(metric, match_clause, true)
+}
+
+pub(crate) fn evaluate_condition(
+    metric: &Value,
+    match_clause: &Map<String, Value>,
+    include_details: bool,
 ) -> (bool, Map<String, Value>) {
     let condition = match_clause
         .get("condition")
@@ -179,17 +155,24 @@ pub fn metric_condition_result(
     let comparison = condition
         .get("comparison")
         .and_then(Value::as_str)
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_else(|| "gt".to_owned());
+        .unwrap_or("gt");
+    let comparison = if comparison.bytes().any(|b| b.is_ascii_uppercase()) {
+        std::borrow::Cow::Owned(comparison.to_ascii_lowercase())
+    } else {
+        std::borrow::Cow::Borrowed(comparison)
+    };
 
     let violated = compare_metric_value(value, threshold, &comparison);
 
+    if !include_details {
+        return (violated, Map::new());
+    }
     let mut details = Map::new();
     if let Some(v) = value.and_then(serde_json::Number::from_f64) {
         details.insert("value".to_owned(), Value::Number(v));
     }
     if !comparison.is_empty() {
-        details.insert("comparison".to_owned(), Value::String(comparison));
+        details.insert("comparison".to_owned(), Value::String(comparison.into_owned()));
     }
     if let Some(t) = threshold.and_then(serde_json::Number::from_f64) {
         details.insert("threshold".to_owned(), Value::Number(t));
@@ -216,8 +199,7 @@ fn metric_baseline(
         .or_else(|| {
             let path = condition.get("baseline_path").and_then(Value::as_str)?;
             let obj = metric?;
-            let match_map = metric_match_map(obj);
-            get_nested_value(&match_map, path).and_then(metric_number)
+            metric_field(obj, path).and_then(metric_number)
         })
 }
 
@@ -274,7 +256,7 @@ fn parse_leading_float(s: &str) -> Option<f64> {
     s[..end].parse::<f64>().ok()
 }
 
-pub(crate) fn compare_metric_value(value: Option<f64>, threshold: Option<f64>, comparison: &str) -> bool {
+fn compare_metric_value(value: Option<f64>, threshold: Option<f64>, comparison: &str) -> bool {
     let (Some(v), Some(t)) = (value, threshold) else {
         return false;
     };

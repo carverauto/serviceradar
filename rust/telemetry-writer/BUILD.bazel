@@ -19,6 +19,7 @@ filegroup(
 _WORKSPACE_DEPS = [
     "//rust/cnpg-copy:serviceradar_cnpg_copy",
     "//rust/jetstream-pull:jetstream_pull",
+    "//rust/metric-proto:serviceradar_metric_proto",
     "//rust/rule-index:rule_index",
     "//rust/snapshot-client:snapshot_client",
     "//rust/starrocks-load:serviceradar_starrocks_load",

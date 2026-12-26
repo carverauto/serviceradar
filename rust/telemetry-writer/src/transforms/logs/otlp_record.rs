@@ -286,59 +286,62 @@ pub(super) fn process_otlp_log_record(
 
     // Cold path: only materialize JSON and evaluate rule index when loaded.
     if let Some(snap) = env.rule_snap
-        && snap.index.may_match_log(service_name, body, severity_number, severity_text)
+        && (snap.index.stats().log_rules > 0 || snap.index.stats().promotion_rules > 0)
     {
         use crate::transforms::candidates::{emit, string_field};
         use std::fmt::Write as _;
         let attrs = &s[attrs_range.clone()];
         let resource = &s[res_range.clone()];
-        if !attrs.contains("serviceradar.ingest")
+        let mut buf = [0; 36];
+        crate::transforms::ids::format_uuid_bytes_lower(&row_uuid, &mut buf);
+        let id = std::str::from_utf8(&buf).unwrap();
+        let slot = 1 + usize::from(attributed_device_uid.is_some());
+        let mut scratch = std::mem::take(&mut out.outputs.rule_records[slot]);
+        let loaded = !attrs.contains("serviceradar.ingest")
             && !attrs.contains(r#""service_name""#)
             && !resource.contains(r#""service_name""#)
-            && let Some(promotion) = snap.index.borrowed_promotion(body.unwrap_or_default(), service_name, msg.subject)
-            && snap.index.visit_borrowed_matches("log", body.unwrap_or_default(), service_name,
-                Some(msg.subject), 0.0, &[], &[], |rule, rev, fields, key, violated| {
-                if key.is_some() && service_name.is_none() {
-                    return;
+            && scratch.load(|dst| {
+            dst.push('{');
+            string_field(dst, "id", id);
+            write!(dst, ",\"timestamp_us\":{timestamp_us}").unwrap();
+            if let Some(n) = severity_number {
+                write!(dst, ",\"severity_number\":{n}").unwrap();
+            }
+            for (name, field) in [
+                ("severity_text", severity_text), ("body", body),
+                ("service_name", service_name), ("source", source),
+                ("source_ip", source_ip), ("device_uid", attributed_device_uid),
+            ] {
+                if let Some(text) = field {
+                    string_field(dst, name, text);
                 }
-                let mut buf = [0; 36];
-                crate::transforms::ids::format_uuid_bytes_lower(&row_uuid, &mut buf);
-                let id = std::str::from_utf8(&buf).unwrap();
-                emit(out.outputs, env.ctx.candidate_inline_max_bytes(), rule, rev, fields, violated,
-                    "log", key.zip(service_name), id, timestamp_us, |dst| {
-                        dst.push('{');
-                        string_field(dst, "id", id);
-                        write!(dst, ",\"timestamp_us\":{timestamp_us}").unwrap();
-                        if let Some(n) = severity_number {
-                            write!(dst, ",\"severity_number\":{n}").unwrap();
-                        }
-                        for (name, field) in [
-                            ("severity_text", severity_text), ("body", body),
-                            ("service_name", service_name), ("source", source),
-                            ("source_ip", source_ip), ("device_uid", attributed_device_uid),
-                        ] {
-                            if let Some(text) = field {
-                                string_field(dst, name, text);
-                            }
-                        }
-                        dst.push_str(",\"attributes\":");
-                        dst.push_str(&attrs[..attrs.len() - 1]);
-                        if attrs.len() > 2 {
-                            dst.push(',');
-                        }
-                        dst.push_str("\"serviceradar.ingest\":{\"subject\":");
-                        wire::push_json_str(dst, msg.subject);
-                        dst.push_str("}},\"resource_attributes\":");
-                        dst.push_str(resource);
-                        dst.push('}');
-                    });
-            })
-        {
-            if let Some(pm) = promotion {
-                let mut buf = [0; 36];
-                crate::transforms::ids::format_uuid_bytes_lower(&row_uuid, &mut buf);
+            }
+            dst.push_str(",\"attributes\":");
+            dst.push_str(&attrs[..attrs.len() - 1]);
+            if attrs.len() > 2 {
+                dst.push(',');
+            }
+            dst.push_str("\"serviceradar.ingest\":{\"subject\":");
+            wire::push_json_str(dst, msg.subject);
+            dst.push_str("}},\"resource_attributes\":");
+            dst.push_str(resource);
+            dst.push('}');
+            });
+        let view = serviceradar_rule_index::RecordView::from_log(&scratch.value);
+        let promotion = loaded.then(|| snap.index.borrowed_promotion(&view, &mut scratch.indexes)).flatten();
+        let matched = promotion.is_some() && snap.index.visit_matches(
+            serviceradar_rule_index::Signal::Log, &view, &mut scratch.indexes,
+            |rule, rev, fields, key, violated| {
+                if key.is_none() || service_name.is_some() {
+                    emit(out.outputs, env.ctx.candidate_inline_max_bytes(), rule, rev, fields, violated,
+                        "log", key.zip(service_name), id, timestamp_us, |dst| dst.push_str(&scratch.json));
+                }
+            });
+        out.outputs.rule_records[slot] = scratch;
+        if matched {
+            if let Some(pm) = promotion.flatten() {
                 super::rules_promo::emit_promoted_event(msg, env.ctx, out.sinks, out.outputs,
-                    pm, std::str::from_utf8(&buf).unwrap(), timestamp_us, body, service_name,
+                    pm, id, timestamp_us, body, service_name,
                     source, source_ip, trace_id, span_id, attributed_device_uid, &Value::Null)?;
             }
             return Ok(());

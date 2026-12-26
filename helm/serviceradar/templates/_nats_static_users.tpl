@@ -261,6 +261,10 @@ _INBOX.media-worker
            API allow. */}}
       - "exposure.delivery.recovery.>"
       - "telemetry.writer.exposure.load"
+      - "$KV.SERVICERADAR_WRITER_SNAPSHOTS.>"
+      - "$KV.SERVICERADAR_WRITER_LEASES.>"
+      - "$O.SERVICERADAR_WRITER_PAYLOADS.>"
+      - "$JS.FC.OBJ_SERVICERADAR_WRITER_PAYLOADS.>"
       - "exposure.snapshots.>"
       - "metrics.exposure_transitions"
       - "metrics.exposure_dimensions"
@@ -311,6 +315,8 @@ _INBOX.media-worker
       - "exposure.dimensions.package"
       - "falco.>"
       - "serviceradar.horizon.>"
+      - "notify.v1.>"
+      - "serviceradar.telemetry_writer.health"
       {{- /* Recording event replay requests
            (Camera.RecordingEventReplay). Core answers on the requester's
            inbox; only the recording-event forwarder may send them. */}}
@@ -506,7 +512,7 @@ _INBOX.media-worker
       - "serviceradar.horizon.bgp.*"
       - "metrics.event_writer.>"
       - "metrics.ingestion_lanes"
-      - "telemetry.writer.health.>"
+      - "serviceradar.telemetry_writer.health"
       - "_INBOX.>"
       - "$KV.telemetry_block_leases.>"
       - "$JS.API.STREAM.INFO.>"

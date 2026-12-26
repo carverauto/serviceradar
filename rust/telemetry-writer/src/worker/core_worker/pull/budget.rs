@@ -24,7 +24,6 @@ use crate::worker::routing::{
     Binding, DEFAULT_CONSUMER_BASE, active_bindings, block_durable_name, durable_name,
 };
 
-const MIN_WAIT: Duration = Duration::from_millis(1);
 const REBIND_INITIAL: Duration = Duration::from_millis(250);
 const REBIND_MAX: Duration = Duration::from_secs(10);
 
@@ -37,7 +36,6 @@ pub(in crate::worker::core_worker) struct BindingState {
     pub(in crate::worker::core_worker) pending_acks: Vec<AckHandle>,
     pub(super) next_bind_at: Instant,
     pub(super) bind_backoff: Duration,
-    pub(super) idle_wait: Duration,
     pub(super) pending: u64,
 }
 
@@ -56,7 +54,6 @@ impl BindingState {
             pending_acks: Vec::new(),
             next_bind_at: Instant::now(),
             bind_backoff: REBIND_INITIAL,
-            idle_wait: MIN_WAIT,
             pending: 0,
         }
     }

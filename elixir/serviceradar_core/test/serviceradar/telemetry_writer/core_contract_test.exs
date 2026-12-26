@@ -190,16 +190,16 @@ defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
   end
 
   describe "HealthRegistry" do
-    test "reads the Rust ReplicaHealthReport published on metrics.event_writer.health" do
-      assert HealthRegistry.heartbeat_subject() == "metrics.event_writer.health"
+    test "reads the Rust ReplicaHealthReport published on serviceradar.telemetry_writer.health" do
+      assert HealthRegistry.heartbeat_subject() == "serviceradar.telemetry_writer.health"
 
       pid =
         start_supervised!(
           {HealthRegistry, name: :health_registry_contract_test, prune_interval_ms: 0}
         )
 
-      send(pid, {:msg, %{topic: "metrics.event_writer.health", body: report("writer-a", true)}})
-      send(pid, {:msg, %{topic: "metrics.event_writer.health", body: Jason.encode!(%{})}})
+      send(pid, {:msg, %{topic: "serviceradar.telemetry_writer.health", body: report("writer-a", true)}})
+      send(pid, {:msg, %{topic: "serviceradar.telemetry_writer.health", body: Jason.encode!(%{})}})
 
       summary = HealthRegistry.summary([], pid)
       assert summary.healthy

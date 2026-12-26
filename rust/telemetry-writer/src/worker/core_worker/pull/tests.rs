@@ -160,3 +160,17 @@ fn four_idle_reservations_leave_room_for_a_fifth_binding() {
     assert!(messages > 0 && bytes >= 1 << 20);
     assert!(usage.total_bytes() + bytes <= 32 << 20);
 }
+
+#[tokio::test]
+async fn ready_subscription_behind_idle_bindings_has_one_wait_budget() {
+    let mut channels: Vec<_> = (0..1601).map(|_| tokio::sync::mpsc::channel(1)).collect();
+    let tx = channels[1600].0.clone();
+    tokio::spawn(async move {
+        tokio::task::yield_now().await;
+        tx.send(42).await.unwrap();
+    });
+    let ready = std::future::poll_fn(|cx| {
+        super::poll_ready(&mut channels, 0, |(_, rx)| rx.poll_recv(cx))
+    });
+    assert_eq!(tokio::time::timeout(Duration::from_millis(20), ready).await.unwrap(), (1600, Some(42)));
+}

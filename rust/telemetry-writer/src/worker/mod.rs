@@ -47,7 +47,7 @@ pub const METRICS_WAREHOUSE_SUBJECT: &str = "metrics.event_writer.warehouse";
 /// NATS ingestion-lane metric subject preserving compatibility with dashboards.
 pub const METRICS_INGESTION_LANES_SUBJECT: &str = "metrics.ingestion_lanes";
 /// Replica health heartbeat subject.
-pub const REPLICA_HEALTH_SUBJECT: &str = "metrics.event_writer.health";
+pub const REPLICA_HEALTH_SUBJECT: &str = "serviceradar.telemetry_writer.health";
 /// Cutover marker KV bucket and key (design D14).
 pub const CUTOVER_MARKER_BUCKET: &str = "serviceradar_cutover";
 pub const CUTOVER_MARKER_KEY: &str = "scale-alert-evaluation-pipeline";

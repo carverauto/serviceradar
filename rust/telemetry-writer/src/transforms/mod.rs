@@ -19,6 +19,7 @@
 //! snapshot references, and reusable [`TransformOutputs`].
 
 mod candidates;
+mod rule_record;
 pub mod control_signals;
 pub mod edge_record;
 pub mod events;
@@ -99,11 +100,14 @@ pub struct RepublishRequest {
 /// Reusable worker-owned output vectors cleared between messages.
 #[derive(Default)]
 pub struct TransformOutputs {
+    rule_records: [rule_record::RuleRecord; 4],
     promotion_device: String,
     promotion_metadata: String,
     pub(crate) candidate_pool: Vec<Candidate>,
     pub candidates: Vec<Candidate>,
     pub deferred_candidates: Vec<Candidate>,
+    fact_pool: Vec<StateInput>,
+    host_pool: Vec<StateInput>,
     pub state_inputs: Vec<StateInput>,
     pub republishes: Vec<RepublishRequest>,
     pub notifications: Vec<FlushNotification>,
@@ -113,15 +117,29 @@ pub struct TransformOutputs {
 impl TransformOutputs {
     pub fn with_capacity(cap: usize) -> Self {
         Self {
+            rule_records: Default::default(),
             promotion_device: String::new(),
             promotion_metadata: String::new(),
             candidate_pool: Vec::with_capacity(cap),
             candidates: Vec::with_capacity(cap),
             deferred_candidates: Vec::with_capacity(cap / 4),
+            fact_pool: Vec::new(),
+            host_pool: Vec::new(),
             state_inputs: Vec::with_capacity(cap),
             republishes: Vec::with_capacity(cap / 4),
             notifications: Vec::with_capacity(4),
             pending_seen_keys: Vec::with_capacity(cap),
+        }
+    }
+
+    pub(crate) fn recycle_inputs(&mut self) {
+        use serviceradar_telemetry_proto::state_input::Payload;
+        for input in self.state_inputs.drain(..) {
+            match &input.payload {
+                Some(Payload::DeviceSnmpFact(_)) => self.fact_pool.push(input),
+                Some(Payload::InterfaceHostObservation(_)) => self.host_pool.push(input),
+                _ => {}
+            }
         }
     }
 
@@ -132,7 +150,7 @@ impl TransformOutputs {
         self.candidate_pool.truncate(self.candidate_pool.capacity().saturating_sub(used));
         self.candidate_pool.append(&mut self.candidates);
         self.candidate_pool.append(&mut self.deferred_candidates);
-        self.state_inputs.clear();
+        self.recycle_inputs();
         self.republishes.clear();
         self.notifications.clear();
         self.pending_seen_keys.clear();

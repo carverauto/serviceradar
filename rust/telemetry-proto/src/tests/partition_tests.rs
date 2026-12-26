@@ -17,7 +17,7 @@
 use crate::{
     BLOCK_COUNT, PROMOTION_ALERT_NAMESPACE, StateFamily, VIRTUAL_PARTITION_COUNT, block_for_key,
     block_for_pair, block_for_partition, candidate_subject, deterministic_uuidv7, fire_key_uuidv7,
-    fire_key_uuidv7_for_event, incident_fire_key_uuidv7, state_input_subject, uuid_v7_timestamp_ms,
+    fire_key_uuidv7_for_event, state_input_subject, uuid_v7_timestamp_ms,
     virtual_partition, virtual_partition_for_pair,
 };
 
@@ -93,7 +93,7 @@ fn uuidv7_determinism_timestamp_ordering_and_fire_keys() {
     assert!(d1.as_bytes() < d_later.as_bytes());
     assert_eq!(uuid_v7_timestamp_ms(&PROMOTION_ALERT_NAMESPACE), None);
 
-    // Determinism, collision resistance, and timestamp extraction for promotion & incident fire keys.
+    // Determinism, collision resistance, and timestamp extraction for promotion fire keys.
     let k1 = fire_key_uuidv7(ts_a, "promo-rule-1", "event-1");
     let k2 = fire_key_uuidv7(ts_a, "promo-rule-1", "event-1");
     let k3 = fire_key_uuidv7(ts_a, "promo-rule-1", "event-2");
@@ -138,13 +138,4 @@ fn uuidv7_determinism_timestamp_ordering_and_fire_keys() {
         k1,
         deterministic_uuidv7(ts_a, PROMOTION_ALERT_NAMESPACE, &framed)
     );
-
-    let inc1 = incident_fire_key_uuidv7(ts_a, "rule-1", "grp-1", 1);
-    let inc2 = incident_fire_key_uuidv7(ts_a, "rule-1", "grp-1", 2);
-    let inc_later = incident_fire_key_uuidv7(ts_b, "rule-1", "grp-1", 1);
-    assert_eq!(inc1, incident_fire_key_uuidv7(ts_a, "rule-1", "grp-1", 1));
-    assert_ne!(inc1, inc2);
-    assert_eq!(inc1.get_version_num(), 7);
-    assert_eq!(inc1.get_variant(), uuid::Variant::RFC4122);
-    assert!(inc1.as_bytes() < inc_later.as_bytes());
 }

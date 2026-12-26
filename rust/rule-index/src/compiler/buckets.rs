@@ -24,6 +24,11 @@ pub(super) struct LookupBuckets {
 }
 
 impl LookupBuckets {
+    pub(super) fn may_match_metric(&self, name: &str) -> bool {
+        !self.catch_all.is_empty() || !self.device_uid.is_empty()
+            || bucket_entries(&self.metric_name, name).is_some()
+    }
+
     pub(super) fn finalize(&mut self) {
         self.severity_floors
             .sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
@@ -174,14 +179,24 @@ fn insert_string_bucket(
 }
 
 fn lookup_ci(bucket: &HashMap<String, Vec<usize>>, value: &str, out: &mut Vec<usize>) {
+    if let Some(entries) = bucket_entries(bucket, value) {
+        out.extend_from_slice(entries);
+    }
+}
+
+fn bucket_entries<'a>(bucket: &'a HashMap<String, Vec<usize>>, value: &str) -> Option<&'a Vec<usize>> {
     if bucket.is_empty() {
-        return;
+        return None;
     }
-    if value.is_ascii() && value.bytes().all(|b| !b.is_ascii_uppercase()) {
-        if let Some(list) = bucket.get(value) {
-            out.extend_from_slice(list);
+    if value.is_ascii() && value.len() <= 256 {
+        if !value.bytes().any(|b| b.is_ascii_uppercase()) {
+            return bucket.get(value);
         }
-    } else if let Some(list) = bucket.get(&value.to_lowercase()) {
-        out.extend_from_slice(list);
+        let mut bytes = [0; 256];
+        let key = &mut bytes[..value.len()];
+        key.copy_from_slice(value.as_bytes());
+        key.make_ascii_lowercase();
+        return bucket.get(std::str::from_utf8(key).unwrap());
     }
+    bucket.get(&value.to_lowercase())
 }

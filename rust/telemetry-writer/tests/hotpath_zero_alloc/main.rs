@@ -330,6 +330,10 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
                 assert!(!reference.stored_record_ref.is_empty());
             }
             DatasetId::Metrics => {
+                use serviceradar_telemetry_proto::state_input::Payload;
+                assert!(matches!(outputs.state_inputs.as_slice(), [a, b]
+                    if matches!(&a.payload, Some(Payload::DeviceSnmpFact(_)))
+                    && matches!(&b.payload, Some(Payload::InterfaceHostObservation(_)))));
                 assert_eq!(outputs.candidates.len(), 100);
                 assert!(outputs.candidates.iter().all(|c| c.metric_violation_increment == 1));
             }
@@ -485,16 +489,10 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
         )
     });
 
-    // Explicit per-dataset non-empty row assertions so this gate cannot pass
-    // vacuously or silently skip any of the 5 binary hot paths.
     assert_eq!(csv_logs, 2 * HOTPATH_ITERATIONS, "logs + snmp traps rows");
-    assert_eq!(
-        csv_metrics,
-        100 * HOTPATH_ITERATIONS,
-        "timeseries_metrics rows"
-    );
+    assert_eq!(csv_metrics, 102 * HOTPATH_ITERATIONS, "timeseries_metrics rows");
     assert_eq!(csv_traces, HOTPATH_ITERATIONS, "otel_traces rows");
     assert_eq!(csv_flows, HOTPATH_ITERATIONS, "ocsf_network_activity rows");
-    assert_eq!(csv_rows, 106 * HOTPATH_ITERATIONS, "total CSV rows");
-    assert_eq!(pg_rows, 105 * HOTPATH_ITERATIONS, "total PGCOPY rows");
+    assert_eq!(csv_rows, 108 * HOTPATH_ITERATIONS, "total CSV rows");
+    assert_eq!(pg_rows, 107 * HOTPATH_ITERATIONS, "total PGCOPY rows");
 }

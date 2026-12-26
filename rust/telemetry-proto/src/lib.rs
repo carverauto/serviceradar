@@ -35,7 +35,7 @@ pub use partition::{
     HASH_VERSION, NOTIFY_SUBJECT_PREFIX, PARTITIONS_PER_BLOCK, PROMOTION_ALERT_NAMESPACE,
     STATE_INPUT_SUBJECT_PREFIX, VIRTUAL_PARTITION_COUNT, block_for_key, block_for_pair,
     block_for_partition, candidate_id_v1, candidate_subject, deterministic_uuidv7, fire_key_uuidv7,
-    fire_key_uuidv7_for_event, incident_fire_key_uuidv7, notify_subject, state_input_subject,
+    fire_key_uuidv7_for_event, notify_subject, state_input_subject,
     uuid_v7_timestamp_ms, virtual_partition, virtual_partition_for_pair,
 };
 pub use writer::{

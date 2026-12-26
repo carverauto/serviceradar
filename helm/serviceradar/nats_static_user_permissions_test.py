@@ -116,9 +116,32 @@ class TelemetryWriterPermissionsTest(unittest.TestCase):
             data = render_static_users_configmap({"telemetryWriter.enabled": enabled})
             identities = yaml.safe_load(data["chart-identities.yaml"])
             self.assertEqual(identities.count(identity), int(enabled))
-            writer = index_users_by_subject(yaml.safe_load(data["static-users.yaml"]))[identity]
+            users = index_users_by_subject(yaml.safe_load(data["static-users.yaml"]))
+            core = users[chart_subject("serviceradar-core")]
             for subject in (
+                "$KV.SERVICERADAR_WRITER_SNAPSHOTS.settings",
+                "$KV.SERVICERADAR_WRITER_LEASES.b001",
+                "$O.SERVICERADAR_WRITER_PAYLOADS.C.example",
+                "$O.SERVICERADAR_WRITER_PAYLOADS.M.example",
+                "$JS.API.STREAM.INFO.KV_SERVICERADAR_WRITER_SNAPSHOTS",
+                "$JS.API.STREAM.CREATE.OBJ_SERVICERADAR_WRITER_PAYLOADS",
+                "$JS.API.CONSUMER.MSG.NEXT.STATE_V1.example",
+                "$JS.FC.OBJ_SERVICERADAR_WRITER_PAYLOADS.example",
+            ):
+                self.assertTrue(may_publish(core, subject), subject)
+            for subject in ("notify.v1.example", "serviceradar.telemetry_writer.health"):
+                self.assertTrue(may(core, "subscribe", subject), subject)
+            writer = users[identity]
+            for subject in ("_INBOX.example", "telemetry.writer.exposure.load"):
+                self.assertEqual(may(writer, "subscribe", subject), enabled, subject)
+            for subject in (
+                "$JS.API.STREAM.MSG.GET.KV_SERVICERADAR_WRITER_SNAPSHOTS",
+                "$JS.API.CONSUMER.CREATE.KV_SERVICERADAR_WRITER_SNAPSHOTS.example",
+                "$JS.API.CONSUMER.CREATE.OBJ_SERVICERADAR_WRITER_PAYLOADS.example",
+                "$JS.FC.OBJ_SERVICERADAR_WRITER_PAYLOADS.example",
+                "$JS.FC.KV_SERVICERADAR_WRITER_SNAPSHOTS.example",
                 "$JS.API.CONSUMER.MSG.NEXT.events.example", "$KV.telemetry_block_leases.b001",
+                "metrics.event_writer.warehouse", "serviceradar.telemetry_writer.health",
                 "metrics.ingestion_lanes", "telemetry.edge-record-dlq.v1.example",
                 "addons.records.example.v1", "otel.traces.raw", "logs.otel",
                 "otel.metrics.raw", "otel.metrics.derived", "serviceradar.horizon.outages.example",

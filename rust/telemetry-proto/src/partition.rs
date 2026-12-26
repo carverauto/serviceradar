@@ -203,21 +203,3 @@ pub fn fire_key_uuidv7_for_event(rule_id: &str, event_id: &str, fallback_ts_ms: 
         .unwrap_or(fallback_ts_ms);
     fire_key_uuidv7(ts_ms, rule_id, event_id)
 }
-
-/// Computes the deterministic incident alert fire key UUIDv7 from
-/// `(timestamp_ms, rule_id, group_key, incident_seq)`.
-pub fn incident_fire_key_uuidv7(
-    timestamp_ms: u64,
-    rule_id: &str,
-    group_key: &str,
-    incident_seq: u64,
-) -> Uuid {
-    let mut hasher = Sha256::new();
-    hasher.update(PROMOTION_ALERT_NAMESPACE.as_bytes());
-    hasher.update((rule_id.len() as u32).to_be_bytes());
-    hasher.update(rule_id.as_bytes());
-    hasher.update((group_key.len() as u32).to_be_bytes());
-    hasher.update(group_key.as_bytes());
-    hasher.update(incident_seq.to_be_bytes());
-    finish_deterministic_uuidv7(timestamp_ms, hasher)
-}

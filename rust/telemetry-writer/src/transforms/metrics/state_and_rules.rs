@@ -17,7 +17,6 @@
 
 use std::fmt::Write as _;
 
-use serde_json::{Map, Value};
 use serviceradar_rule_index::RecordView;
 use serviceradar_telemetry_proto::{
     Candidate, DeviceSnmpFact, InterfaceHostObservation, StateFamily, StateInput, block_for_key,
@@ -84,18 +83,6 @@ pub(super) fn emit_metric_state_inputs(
     let msg_ident = wire::format_msg_identity(msg, &mut msg_id_buf).unwrap_or("unknown");
     let device_block = u32::from(block_for_key(device_uid));
 
-    let mut attrs = String::new();
-    if has_ifhost_identity {
-        super::write_merged_tags_json(metadata.as_slice(), &mut attrs);
-        attrs.pop();
-        for (key, value) in [("interface", interface), ("agent_id", agent_id), ("gateway_id", gateway)] {
-            if !value.is_empty() && metadata.get(key).is_empty() {
-                crate::transforms::candidates::string_field(&mut attrs, key, value);
-            }
-        }
-        attrs.push('}');
-    }
-
     if !device_uid.is_empty() && !snmp_meta.oid.is_empty() {
         let oid_name = if snmp_meta.oid_name.is_empty() {
             metric_name
@@ -107,24 +94,43 @@ pub(super) fn emit_metric_state_inputs(
         } else {
             snmp_meta.data_type
         };
-        let mut facts = String::with_capacity(160);
+        let mut input = outputs.fact_pool.pop().unwrap_or_else(|| StateInput {
+            family: StateFamily::DeviceSnmpFact as i32,
+            contract_version: 1,
+            payload: Some(state_input::Payload::DeviceSnmpFact(DeviceSnmpFact::default())),
+            ..Default::default()
+        });
+        input.block = device_block;
+        msg.stream.clone_into(&mut input.source_stream);
+        msg.subject.clone_into(&mut input.source_subject);
+        input.source_sequence = msg.stream_seq;
+        input.received_at_ns = msg.received_at_us.saturating_mul(1_000);
+        let Some(state_input::Payload::DeviceSnmpFact(row)) = input.payload.as_mut() else {
+            unreachable!()
+        };
+        row.observed_at_ns = observed_at_ns;
+        device_uid.clone_into(&mut row.device_uid);
+        partition.clone_into(&mut row.partition);
+        agent_id.clone_into(&mut row.agent_id);
+        let facts = &mut row.facts_json;
+        facts.clear();
         facts.push_str("{\"oid\":");
-        wire::push_json_str(&mut facts, snmp_meta.oid);
+        wire::push_json_str(facts, snmp_meta.oid);
         facts.push_str(",\"oid_index\":");
-        wire::push_json_str(&mut facts, snmp_meta.oid_index);
+        wire::push_json_str(facts, snmp_meta.oid_index);
         facts.push_str(",\"oid_name\":");
-        wire::push_json_str(&mut facts, oid_name);
+        wire::push_json_str(facts, oid_name);
         facts.push_str(",\"data_type\":");
-        wire::push_json_str(&mut facts, data_type);
+        wire::push_json_str(facts, data_type);
         facts.push_str(",\"value\":");
-        wire::push_json_str(&mut facts, raw_value);
+        wire::push_json_str(facts, raw_value);
         if !snmp_meta.snmp_profile_id.is_empty() {
             facts.push_str(",\"snmp_profile_id\":");
-            wire::push_json_str(&mut facts, snmp_meta.snmp_profile_id);
+            wire::push_json_str(facts, snmp_meta.snmp_profile_id);
         }
         if !snmp_meta.plugin_package_id.is_empty() {
             facts.push_str(",\"plugin_package_id\":");
-            wire::push_json_str(&mut facts, snmp_meta.plugin_package_id);
+            wire::push_json_str(facts, snmp_meta.plugin_package_id);
         }
         facts.push('}');
 
@@ -156,27 +162,42 @@ pub(super) fn emit_metric_state_inputs(
                 ],
             );
         }
-        let key_str = key_buf.as_str();
-        outputs.state_inputs.push(StateInput {
-            family: StateFamily::DeviceSnmpFact as i32,
-            contract_version: 1,
-            idempotency_key: key_str.to_owned(),
-            block: device_block,
-            source_stream: msg.stream.to_owned(),
-            source_sequence: msg.stream_seq,
-            source_subject: msg.subject.to_owned(),
-            received_at_ns: msg.received_at_us.saturating_mul(1_000),
-            payload: Some(state_input::Payload::DeviceSnmpFact(DeviceSnmpFact {
-                device_uid: device_uid.to_owned(),
-                partition: partition.to_owned(),
-                agent_id: agent_id.to_owned(),
-                observed_at_ns,
-                facts_json: facts,
-            })),
-        });
+        key_buf.as_str().clone_into(&mut input.idempotency_key);
+        outputs.state_inputs.push(input);
     }
 
     if has_ifhost_identity {
+        let mut input = outputs.host_pool.pop().unwrap_or_else(|| StateInput {
+            family: StateFamily::InterfaceHostObservation as i32,
+            contract_version: 1,
+            payload: Some(state_input::Payload::InterfaceHostObservation(InterfaceHostObservation::default())),
+            ..Default::default()
+        });
+        input.block = device_block;
+        msg.stream.clone_into(&mut input.source_stream);
+        msg.subject.clone_into(&mut input.source_subject);
+        input.source_sequence = msg.stream_seq;
+        input.received_at_ns = msg.received_at_us.saturating_mul(1_000);
+        let Some(state_input::Payload::InterfaceHostObservation(row)) = input.payload.as_mut() else {
+            unreachable!()
+        };
+        row.observed_at_ns = observed_at_ns;
+        device_uid.clone_into(&mut row.device_uid);
+        interface_uid.clone_into(&mut row.interface_uid);
+        host_ip.clone_into(&mut row.host_ip);
+        host_id.clone_into(&mut row.host_id);
+        partition.clone_into(&mut row.partition);
+        row.if_index = if_index;
+        let attrs = &mut row.attributes_json;
+        attrs.clear();
+        super::write_merged_tags_json(metadata.as_slice(), attrs);
+        attrs.pop();
+        for (key, value) in [("interface", interface), ("agent_id", agent_id), ("gateway_id", gateway)] {
+            if !value.is_empty() && metadata.get(key).is_empty() {
+                crate::transforms::candidates::string_field(attrs, key, value);
+            }
+        }
+        attrs.push('}');
         let mut key_buf = wire::StackStr::<256>::new();
         let fits = key_buf.push_str("ifhost:")
             && key_buf.push_str(msg_ident)
@@ -205,29 +226,8 @@ pub(super) fn emit_metric_state_inputs(
                 ],
             );
         }
-        let key_str = key_buf.as_str();
-        outputs.state_inputs.push(StateInput {
-            family: StateFamily::InterfaceHostObservation as i32,
-            contract_version: 1,
-            idempotency_key: key_str.to_owned(),
-            block: device_block,
-            source_stream: msg.stream.to_owned(),
-            source_sequence: msg.stream_seq,
-            source_subject: msg.subject.to_owned(),
-            received_at_ns: msg.received_at_us.saturating_mul(1_000),
-            payload: Some(state_input::Payload::InterfaceHostObservation(
-                InterfaceHostObservation {
-                    device_uid: device_uid.to_owned(),
-                    interface_uid: interface_uid.to_owned(),
-                    if_index,
-                    host_ip: host_ip.to_owned(),
-                    host_id: host_id.to_owned(),
-                    partition: partition.to_owned(),
-                    observed_at_ns,
-                    attributes_json: attrs,
-                },
-            )),
-        });
+        key_buf.as_str().clone_into(&mut input.idempotency_key);
+        outputs.state_inputs.push(input);
     }
     Ok(())
 }
@@ -249,8 +249,6 @@ pub(super) fn evaluate_metric_rules(
     timestamp_us: i64,
     tags_json: &str,
     metadata_json: &str,
-    metadata: &[(&str, &str)],
-    tags: &[(&str, &str)],
     outputs: &mut TransformOutputs,
 ) {
     let mut rec_id_buf = wire::StackStr::<96>::new();
@@ -258,84 +256,48 @@ pub(super) fn evaluate_metric_rules(
     let rec_id = rec_id_buf.as_str();
 
     use crate::transforms::candidates::{emit, string_field};
-    if !tags_json.contains(r#""metric_name""#)
-        && snap.index.visit_borrowed_matches("metric", metric_name, None, None, value,
-            metadata, tags, |rule, rev, fields, key, violated| {
-            emit(outputs, ctx.candidate_inline_max_bytes(), rule, rev, fields, violated,
-                "metric", key.map(|k| (k, metric_name)), rec_id, timestamp_us, |dst| {
-                    dst.push('{');
-                    string_field(dst, "gateway_id", gateway_id);
-                    if let Some(unit) = unit {
-                        string_field(dst, "unit", unit);
-                    }
-                    string_field(dst, "metric_name", metric_name);
-                    string_field(dst, "metric_type", metric_type);
-                    for (name, text) in [
-                        ("device_id", device_id), ("service_name", service_name),
-                        ("agent_id", agent_id), ("partition", partition),
-                    ] {
-                        if !text.is_empty() {
-                            string_field(dst, name, text);
-                        }
-                    }
-                    string_field(dst, "series_key", series_key);
-                    if value.is_finite() {
-                        write!(dst, ",\"value\":{value}").unwrap();
-                    }
-                    dst.push_str(",\"tags\":");
-                    dst.push_str(tags_json);
-                    dst.push_str(",\"metadata\":");
-                    dst.push_str(metadata_json);
-                    dst.push('}');
-                });
-        })
-    {
+    let mut scratch = std::mem::take(&mut outputs.rule_records[0]);
+    let loaded = scratch.load(|dst| {
+        dst.push('{');
+        string_field(dst, "gateway_id", gateway_id);
+        if let Some(unit) = unit {
+            string_field(dst, "unit", unit);
+        }
+        string_field(dst, "metric_name", metric_name);
+        string_field(dst, "metric_type", metric_type);
+        for (name, text) in [
+            ("device_id", device_id), ("service_name", service_name),
+            ("agent_id", agent_id), ("partition", partition),
+        ] {
+            if !text.is_empty() {
+                string_field(dst, name, text);
+            }
+        }
+        string_field(dst, "series_key", series_key);
+        if value.is_finite() {
+            write!(dst, ",\"value\":{value}").unwrap();
+        }
+        dst.push_str(",\"tags\":");
+        dst.push_str(tags_json);
+        dst.push_str(",\"metadata\":");
+        dst.push_str(metadata_json);
+        dst.push('}');
+    });
+    let view = RecordView::from_metric(&scratch.value);
+    let matched = loaded && !tags_json.contains(r#""metric_name""#)
+        && !metadata_json.contains(r#""metric_name""#)
+        && snap.index.visit_matches(serviceradar_rule_index::Signal::Metric, &view,
+            &mut scratch.indexes, |rule, rev, fields, key, violated| {
+                emit(outputs, ctx.candidate_inline_max_bytes(), rule, rev, fields, violated,
+                    "metric", key.map(|k| (k, metric_name)), rec_id, timestamp_us,
+                    |dst| dst.push_str(&scratch.json));
+            });
+    outputs.rule_records[0] = scratch;
+    if matched {
         return;
     }
-    let mut rec = Map::new();
-    if let Ok(metadata) = serde_json::from_str(metadata_json) {
-        rec.insert("metadata".into(), metadata);
-    }
-    rec.insert("gateway_id".to_owned(), Value::String(gateway_id.to_owned()));
-    if let Some(unit) = unit {
-        rec.insert("unit".to_owned(), Value::String(unit.to_owned()));
-    }
-    rec.insert(
-        "metric_name".to_owned(),
-        Value::String(metric_name.to_owned()),
-    );
-    rec.insert(
-        "metric_type".to_owned(),
-        Value::String(metric_type.to_owned()),
-    );
-    if !device_id.is_empty() {
-        rec.insert("device_id".to_owned(), Value::String(device_id.to_owned()));
-    }
-    if !service_name.is_empty() {
-        rec.insert(
-            "service_name".to_owned(),
-            Value::String(service_name.to_owned()),
-        );
-    }
-    if !agent_id.is_empty() {
-        rec.insert("agent_id".to_owned(), Value::String(agent_id.to_owned()));
-    }
-    if !partition.is_empty() {
-        rec.insert("partition".to_owned(), Value::String(partition.to_owned()));
-    }
-    rec.insert(
-        "series_key".to_owned(),
-        Value::String(series_key.to_owned()),
-    );
-    if let Some(n) = serde_json::Number::from_f64(value) {
-        rec.insert("value".to_owned(), Value::Number(n));
-    }
-    if let Ok(tags) = serde_json::from_str::<Value>(tags_json) {
-        rec.insert("tags".to_owned(), tags);
-    }
-    let rec_val = Value::Object(rec);
+    let Ok(rec_val) = serde_json::from_str(&outputs.rule_records[0].json) else { return };
     let view = RecordView::from_metric(&rec_val);
-
     let matches = snap.index.match_metric(&view);
     if matches.is_empty() {
         return;

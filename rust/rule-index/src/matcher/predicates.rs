@@ -198,6 +198,13 @@ pub(crate) fn match_attr_regex_uncompiled(
     attrs: &Map<String, Value>,
     match_clause: &Map<String, Value>,
 ) -> bool {
+    match_regex_fields(match_clause, |key| get_nested_value(attrs, key))
+}
+
+pub(super) fn match_regex_fields<'a>(
+    match_clause: &Map<String, Value>,
+    get: impl Fn(&str) -> Option<&'a Value>,
+) -> bool {
     let map = match match_clause.get("attribute_regex") {
         None | Some(Value::Null) => return true,
         Some(Value::Object(map)) => map,
@@ -210,7 +217,7 @@ pub(crate) fn match_attr_regex_uncompiled(
         let Ok(re) = Regex::new(pattern) else {
             return false;
         };
-        let Some(actual) = get_nested_value(attrs, key).and_then(Value::as_str) else {
+        let Some(actual) = get(key).and_then(Value::as_str) else {
             return false;
         };
         if !re.is_match(actual) {

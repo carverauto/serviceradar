@@ -4,7 +4,7 @@ defmodule ServiceRadar.TelemetryWriter.HealthRegistry do
   and computes cluster ingestion health (add-rust-telemetry-writer task 6.8).
 
   Heartbeats are the `ReplicaHealthReport` JSON the writer publishes on
-  `metrics.event_writer.health` (`REPLICA_HEALTH_SUBJECT` and
+  `serviceradar.telemetry_writer.health` (`REPLICA_HEALTH_SUBJECT` and
   `HealthProbeState::report` in `rust/telemetry-writer/src/worker/`):
   `replica_id`, `ready`, `cutover_open`, `shutting_down`,
   `reported_at_unix_ms`, `leaf_source_messages`, a `workers` array and a
@@ -25,7 +25,7 @@ defmodule ServiceRadar.TelemetryWriter.HealthRegistry do
 
   alias ServiceRadar.TelemetryWriter.NatsSubscription
 
-  @default_heartbeat_subject "metrics.event_writer.health"
+  @default_heartbeat_subject "serviceradar.telemetry_writer.health"
   @default_stale_after_ms 90_000
   @default_prune_interval_ms 30_000
 

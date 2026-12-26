@@ -283,12 +283,9 @@ impl CoreWorker {
                 || !self.dlq_tasks.is_empty()
                 || !self.notifications.is_empty()
                 || !self.pending_dlqs.is_empty();
-            if !pulled_any && has_background {
-                let mut rx = self.shutdown_rx.clone();
-                tokio::select! {
-                    _ = tokio::time::sleep(Duration::from_millis(5)) => {}
-                    _ = rx.changed() => {}
-                }
+            if !pulled_any && self.metrics.ready.load(Ordering::Acquire) {
+                let wait = Duration::from_millis(if has_background { 5 } else { 20 });
+                self.wait_for_delivery(&mut io, self.leases.remaining().unwrap_or(wait).min(wait)).await;
             }
         }
 

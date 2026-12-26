@@ -107,7 +107,7 @@ impl CoreWorker {
             cand_acks = cand_acks.saturating_add(1);
         }
         let mut state_acks = 0u32;
-        for input in outputs.state_inputs.drain(..) {
+        for input in &outputs.state_inputs {
             let Ok(family) = StateFamily::try_from(input.family) else {
                 warn!(
                     family = input.family,
@@ -125,7 +125,7 @@ impl CoreWorker {
                 },
                 subject: subject.clone(),
                 headers: msg_id_headers(&input.idempotency_key),
-                payload: prost_encode_bytes(&input),
+                payload: prost_encode_bytes(input),
                 order_key: Some(format!("state:{subject}")),
                 attempts: 0,
                 next_attempt_at: now,
@@ -133,6 +133,7 @@ impl CoreWorker {
             });
             state_acks = state_acks.saturating_add(1);
         }
+        outputs.recycle_inputs();
         let seen_keys = std::mem::take(&mut outputs.pending_seen_keys);
         self.pending_pubs
             .register_state_tracking(msg_idx, state_acks, seen_keys);

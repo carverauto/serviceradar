@@ -304,10 +304,11 @@ fn emit_metrics(
                 && ![point_meta.get("if_name"),point_meta.get("interface"),merged.get("interface")].iter().all(|s| s.is_empty());
             if interface || !snmp_meta.oid.is_empty() {
                 let before = outputs.state_inputs.len();
-                let number;
+                let mut number = wire::StackStr::<384>::new();
                 let raw = if raw_value.is_empty() && !text {
-                    number = value.to_string();
-                    &number
+                    use std::fmt::Write as _;
+                    write!(&mut number, "{value}").unwrap();
+                    number.as_str()
                 } else { raw_value };
                 emit_metric_state_inputs(msg, device, env.partition, env.agent_id, metric_name, raw,
                     snmp_meta, metric_idx, cur_point_idx, if_index, interface_uid, target, timestamp_us,
@@ -367,14 +368,7 @@ fn emit_metrics(
             }
 
             if let Some(snap) = rule_snap.as_ref()
-                && snap.value.index.may_match_metric(metric_name, metric_type, merged.as_slice(), &[
-                        ("unit", unit.unwrap_or_default()),
-                        ("gateway_id", env.gateway_id),
-                        ("device_id", device),
-                        ("agent_id", env.agent_id),
-                        ("partition", env.partition),
-                        ("series_key", series_key),
-                    ])
+                && snap.value.index.may_match_metric(metric_name)
             {
                 evaluate_metric_rules(
                     env.ctx,
@@ -392,8 +386,6 @@ fn emit_metrics(
                     timestamp_us,
                     &arena.scratch_str,
                     &arena.metric_metadata,
-                    point_meta.as_slice(),
-                    merged.as_slice(),
                     outputs,
                 );
             }

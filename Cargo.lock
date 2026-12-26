@@ -7230,6 +7230,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serviceradar-cnpg-copy",
+ "serviceradar-metric-proto",
  "serviceradar-rule-index",
  "serviceradar-starrocks-load",
  "serviceradar-telemetry-proto",

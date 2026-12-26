@@ -478,14 +478,17 @@ pub(crate) fn match_row(
         write!(dst, ",\"metadata\":{},\"device\":{},\"unmapped\":{}}}",
             r.metadata_json, r.device_json, r.unmapped_json).unwrap();
     };
-    if !snap.value.index.visit_borrowed_matches("event", r.message.unwrap_or_default(),
-        r.log_provider, r.log_name, 0.0, &[], &[], |rule, rev, fields, _, violated| {
-        emit(outputs, ctx.candidate_inline_max_bytes(), rule, rev, fields, violated, "event", None, id, r.time_us, encode);
-    }) {
-        let mut json = String::new();
-        encode(&mut json);
-        if let Ok(event) = serde_json::from_str(&json) {
+    let mut scratch = std::mem::take(&mut outputs.rule_records[3]);
+    let matched = scratch.load(encode) && snap.value.index.visit_matches(
+        serviceradar_rule_index::Signal::Event, &RecordView::from_event(&scratch.value),
+        &mut scratch.indexes, |rule, rev, fields, _, violated| {
+            emit(outputs, ctx.candidate_inline_max_bytes(), rule, rev, fields, violated,
+                "event", None, id, r.time_us, |dst| dst.push_str(&scratch.json));
+        });
+    if !matched {
+        if let Ok(event) = serde_json::from_str(&scratch.json) {
             emit_event_candidates(ctx, id, r.time_us, &event, "events", outputs);
         }
     }
+    outputs.rule_records[3] = scratch;
 }
