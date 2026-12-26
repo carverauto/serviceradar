@@ -17,6 +17,32 @@
 # Post-install script for ServiceRadar Flow Collector
 set -e
 
+# The service account may own a shared directory and can then replace its entries.
+# Hold the directory as root while paths below it change, then give it back with
+# the owner and mode it had, also when this script stops early.
+held_dir=""
+hold_shared_dir() {
+    if [ -L "$1" ]; then
+        echo "Error: refusing symlinked $1" >&2
+        exit 1
+    fi
+    mkdir -p "$1"
+    held_owner="$(stat -c '%u:%g' "$1")"
+    held_mode="$(stat -c '%a' "$1")"
+    held_dir="$1"
+    chown -h root:root "$held_dir"
+    chmod go-w "$held_dir"
+}
+
+release_shared_dir() {
+    [ -n "$held_dir" ] || return 0
+    chown -h "$held_owner" "$held_dir"
+    chmod "$held_mode" "$held_dir"
+    held_dir=""
+}
+trap release_shared_dir EXIT
+trap 'exit 1' HUP INT TERM
+
 # Create serviceradar group if it doesn't exist
 if ! getent group serviceradar >/dev/null; then
     groupadd --system serviceradar
@@ -34,9 +60,16 @@ chown serviceradar:serviceradar /var/lib/serviceradar
 
 # Set proper ownership and permissions
 chmod 755 /usr/local/bin/serviceradar-flow-collector
-chmod 644 /etc/serviceradar/flow-collector.json
 chown serviceradar:serviceradar /usr/local/bin/serviceradar-flow-collector
-chown serviceradar:serviceradar /etc/serviceradar/flow-collector.json
+
+hold_shared_dir /etc/serviceradar
+if [ -L /etc/serviceradar/flow-collector.json ]; then
+    echo "Error: refusing symlinked /etc/serviceradar/flow-collector.json" >&2
+    exit 1
+fi
+chown -h serviceradar:serviceradar /etc/serviceradar/flow-collector.json
+chmod 644 /etc/serviceradar/flow-collector.json
+release_shared_dir
 
 # Set required capability for binding to privileged ports if configured
 if [ -x /usr/local/bin/serviceradar-flow-collector ]; then

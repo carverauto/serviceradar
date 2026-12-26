@@ -61,8 +61,16 @@ if getent group serviceradar >/dev/null; then
     usermod -aG serviceradar nats
 fi
 # Allow nats user to read the ServiceRadar certificates if they exist
-if [ -d "/etc/serviceradar/certs/" ]; then
-    chmod 750 /etc/serviceradar/certs/
+if [ -d /etc/serviceradar/certs ]; then
+    # Work on the directory this shell is in, not on the path: the owner of
+    # /etc/serviceradar can replace its entries at any time.
+    cd -P /etc/serviceradar/certs || exit 1
+    if [ "$(pwd -P)" != "$(cd -P /etc/serviceradar && pwd -P)/certs" ]; then
+        echo "Error: refusing symlinked /etc/serviceradar/certs" >&2
+        exit 1
+    fi
+    chmod 750 .
+    cd /
 fi
 chmod 755 /usr/bin/nats-server
 

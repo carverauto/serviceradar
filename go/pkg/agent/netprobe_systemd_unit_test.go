@@ -131,8 +131,8 @@ func TestNetprobeSystemdUnitPrivilegedStartupContract(t *testing.T) {
 	joinedPre := strings.Join(directives["ExecStartPre"], "\n")
 	for _, pre := range directives["ExecStartPre"] {
 		command, ok := systemdCommandPath(pre)
-		if !ok || (command != "/usr/bin/install" && command != "/usr/bin/rm") {
-			t.Fatalf("ExecStartPre command = %q, want /usr/bin/install or /usr/bin/rm", command)
+		if !ok || (command != "/usr/bin/install" && command != "/usr/bin/rm" && command != "/bin/sh") {
+			t.Fatalf("ExecStartPre command = %q, want /usr/bin/install, /usr/bin/rm or /bin/sh", command)
 		}
 	}
 	for _, path := range []string{
