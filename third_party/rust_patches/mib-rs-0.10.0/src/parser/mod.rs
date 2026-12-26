@@ -739,7 +739,12 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
         // Skip obsolete module OID before DEFINITIONS
         if self.check(SyntaxKind::LBrace) {
             self.advance();
-            self.skip_braced_content(true);
+            while !self.check(SyntaxKind::RBrace) && !self.is_eof() && !self.at_module_header() {
+                self.advance();
+            }
+            if self.check(SyntaxKind::RBrace) {
+                self.advance();
+            }
         }
 
         self.expect(SyntaxKind::KwDefinitions)?;
@@ -761,7 +766,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
             let start = self.current_span();
             let mut symbols = Vec::new();
 
-            if self.at_definition_after_imports() {
+            if self.at_definition_after_imports() || self.at_module_header() {
                 break;
             }
 
@@ -772,6 +777,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
                     || kind == SyntaxKind::Semicolon
                     || kind == SyntaxKind::KwEnd
                     || kind == SyntaxKind::EofToken
+                    || self.at_module_header()
                 {
                     break;
                 }
@@ -2487,7 +2493,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
         self.expect(SyntaxKind::LBrace)?;
 
         let mut components = Vec::new();
-        while !self.check(SyntaxKind::RBrace) && !self.is_eof() {
+        while !self.check(SyntaxKind::RBrace) && !self.is_eof() && !self.at_module_header() {
             if self.skip_stray_mark("expected OID component") {
                 continue;
             }
