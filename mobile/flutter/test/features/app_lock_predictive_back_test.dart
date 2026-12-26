@@ -130,26 +130,39 @@ void main() {
         findsOneWidget,
       );
 
+      const codec = StandardMethodCodec();
+      Future<Object?> sendPredictiveBack() async {
+        ByteData? startReply;
+        await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+          'flutter/backgesture',
+          codec.encodeMethodCall(
+            const MethodCall('startBackGesture', <String, Object?>{
+              'touchOffset': <double>[10.0, 300.0],
+              'progress': 0.1,
+              'swipeEdge': 0,
+            }),
+          ),
+          (reply) => startReply = reply,
+        );
+        ByteData? commitReply;
+        await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+          'flutter/backgesture',
+          codec.encodeMethodCall(const MethodCall('commitBackGesture')),
+          (reply) => commitReply = reply,
+        );
+        await tester.pumpAndSettle();
+        expect(startReply, isNotNull);
+        expect(commitReply, isNotNull);
+        return codec.decodeEnvelope(startReply!);
+      }
+
       // Android predictive back gesture (startBackGesture + commitBackGesture)
       // while locked must not pop Settings underneath AppLockScreen.
-      const codec = StandardMethodCodec();
-      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
-        'flutter/backgesture',
-        codec.encodeMethodCall(
-          const MethodCall('startBackGesture', <String, Object?>{
-            'touchOffset': <double>[10.0, 300.0],
-            'progress': 0.1,
-            'swipeEdge': 0,
-          }),
-        ),
-        (_) {},
+      expect(await sendPredictiveBack(), isA<bool>());
+      expect(
+        find.byKey(const ValueKey<String>('app_lock_screen')),
+        findsOneWidget,
       );
-      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
-        'flutter/backgesture',
-        codec.encodeMethodCall(const MethodCall('commitBackGesture')),
-        (_) {},
-      );
-      await tester.pumpAndSettle();
 
       await tester.tap(find.text('Unlock'));
       await tester.pumpAndSettle();
@@ -158,6 +171,10 @@ void main() {
         findsNothing,
       );
       expect(find.text('Security & App Lock'), findsOneWidget);
+
+      // Once unlocked, the same predictive back gesture pops Settings.
+      expect(await sendPredictiveBack(), isA<bool>());
+      expect(find.text('Security & App Lock'), findsNothing);
     },
   );
 }
