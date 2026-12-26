@@ -193,11 +193,27 @@ fn an_unclosed_part_does_not_swallow_the_next_header() {
         open_macro,
     ] {
         for last in [&last, &with_oid] {
-            let compiled = Collection::single(&format!("{head}{last}")).compile();
-            let name = compiled.name(&enterprise(&[99998, 1]));
-            assert_eq!(name, "ACME-B-MIB::beta", "{head}{last}");
+            for between in ["", "-- x --"] {
+                let text = format!("{head}{between}{last}");
+                let compiled = Collection::single(&text).compile();
+                let name = compiled.name(&enterprise(&[99998, 1]));
+                assert_eq!(name, "ACME-B-MIB::beta", "{text}");
+            }
         }
     }
+}
+
+/// The END of a macro can follow a comment without a blank.
+#[test]
+fn a_macro_ends_after_a_comment() {
+    let macro_text = "M MACRO ::= BEGIN x APPEND END-x -- END --END\n";
+    let text = module_text(
+        "ACME-MIB",
+        &format!("{macro_text}{}", scalar("level", "enterprises 99999 1")),
+    );
+    let compiled = Collection::single(&text).compile();
+    assert_eq!(compiled.name(&enterprise(&[99999, 1])), "ACME-MIB::level");
+    assert!(compiled.findings("parse_error").is_empty());
 }
 
 /// A clause that is not closed ends where the next definition starts, and that definition

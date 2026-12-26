@@ -618,11 +618,10 @@ impl<'src, 'cfg> Lexer<'src, 'cfg> {
         self.skip_comment_body(false);
     }
 
-    /// Whether the header of a module starts here. A body that never ends stops there.
+    /// Whether the header of a module starts here, at the start of a word. A body that never
+    /// ends stops there.
     fn at_module_header(&self) -> bool {
-        let starts_word = self.peek().is_some_and(|byte| byte.is_ascii_alphabetic())
-            && (self.pos == 0 || !is_identifier_body_byte(self.source[self.pos - 1]));
-        if !starts_word {
+        if !self.peek().is_some_and(|byte| byte.is_ascii_alphabetic()) {
             return false;
         }
         let mut lexer = self.fork();
@@ -651,6 +650,17 @@ impl<'src, 'cfg> Lexer<'src, 'cfg> {
                 }
             },
             _ => false,
+        }
+    }
+
+    /// Skips one byte, or a word or number whole, so that no part of it is read as a word.
+    fn skip_word(&mut self) {
+        let first = self.advance();
+        if first.is_none_or(|byte| byte == b'-' || !is_identifier_body_byte(byte)) {
+            return;
+        }
+        while self.peek().is_some_and(is_identifier_body_byte) && !self.is_comment_start() {
+            self.advance();
         }
     }
 
@@ -697,31 +707,6 @@ impl<'src, 'cfg> Lexer<'src, 'cfg> {
                 continue;
             }
 
-            if self.remaining().starts_with(b"END") {
-                // Check that END is not embedded in an identifier body.
-                let prev_is_delimiter =
-                    self.pos == 0 || !is_identifier_body_byte(self.source[self.pos - 1]);
-                if prev_is_delimiter {
-                    let saved = self.pos;
-                    self.pos += 3;
-                    let is_delimiter = match self.peek() {
-                        None => true,
-                        Some(b'-') => self.peek_at(1) == Some(b'-'),
-                        Some(b) => !is_identifier_body_byte(b),
-                    };
-                    if is_delimiter {
-                        self.state = LexerState::Normal;
-                        if self.mode == LexerMode::Lossless {
-                            self.pos = saved;
-                            return (saved > opaque_start)
-                                .then(|| self.token(SyntaxKind::OpaqueText, opaque_start));
-                        }
-                        return Some(self.token(SyntaxKind::KwEnd, saved));
-                    }
-                    self.pos = saved;
-                }
-            }
-
             if self.is_comment_start() {
                 self.skip_comment_inline();
                 continue;
@@ -731,7 +716,17 @@ impl<'src, 'cfg> Lexer<'src, 'cfg> {
                 return self.end_body_at_module_header(opaque_start);
             }
 
-            self.advance();
+            let start = self.pos;
+            self.skip_word();
+            if &self.source[start..self.pos] == b"END" {
+                self.state = LexerState::Normal;
+                if self.mode == LexerMode::Lossless {
+                    self.pos = start;
+                    return (start > opaque_start)
+                        .then(|| self.token(SyntaxKind::OpaqueText, opaque_start));
+                }
+                return Some(self.token(SyntaxKind::KwEnd, start));
+            }
         }
     }
 
@@ -766,9 +761,7 @@ impl<'src, 'cfg> Lexer<'src, 'cfg> {
                 _ if self.at_module_header() => {
                     return self.end_body_at_module_header(opaque_start);
                 }
-                _ => {
-                    self.advance();
-                }
+                _ => self.skip_word(),
             }
         }
     }

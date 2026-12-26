@@ -54,7 +54,10 @@ pub(crate) fn check(modules: &[Module<'_>], expected: &[(&str, &str)]) {
                 continue;
             }
             let line = detail.iter().find(|line| line["name"] == *name);
-            let oid = line.map_or_else(|| "missing".to_string(), |line| dotted(&line["oid"]));
+            let oid = line.map_or_else(
+                || "missing".to_string(),
+                |line| line["oid"].as_str().unwrap().to_string(),
+            );
             defined.push((name, oid));
         }
         defined.sort();
@@ -64,17 +67,6 @@ pub(crate) fn check(modules: &[Module<'_>], expected: &[(&str, &str)]) {
             .collect();
         expected.sort();
         assert_eq!(defined, expected, "reversed: {reversed}, {modules:?}");
-    }
-}
-
-fn dotted(oid: &serde_json::Value) -> String {
-    match oid {
-        serde_json::Value::String(oid) => oid.clone(),
-        numbers => {
-            let numbers = numbers.as_array().unwrap().iter();
-            let numbers: Vec<String> = numbers.map(ToString::to_string).collect();
-            numbers.join(".")
-        }
     }
 }
 
