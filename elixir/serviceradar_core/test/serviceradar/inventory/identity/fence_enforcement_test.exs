@@ -660,7 +660,15 @@ defmodule ServiceRadar.Inventory.Identity.FenceEnforcementTest do
     Application.put_env(:serviceradar_core, :identity_fence_test_hooks, %{
       sweep_results_ingestor_after_pin:
         once_fun(fn ->
-          {:ok, _} = Device.restore(deleted_device, actor: actor)
+          assert %Ash.BulkResult{status: :success} =
+                   Device
+                   |> Ash.Query.for_read(:read, %{include_deleted: true})
+                   |> Ash.Query.filter(uid == ^deleted_device.uid)
+                   |> Ash.bulk_update(:restore, %{},
+                     actor: actor,
+                     return_errors?: true,
+                     strategy: [:atomic, :stream]
+                   )
         end),
       sweep_results_ingestor_before_fenced_write: fn ->
         Repo.query!(
