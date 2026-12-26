@@ -528,6 +528,12 @@ services:
       - NATS_SERVER_NAME=nats.serviceradar
       - NATS_CREDS_FILE=/etc/serviceradar/creds/platform.creds
       - EVENT_WRITER_ENABLED=${EVENT_WRITER_ENABLED:-true}
+      # Set TELEMETRY_WRITER_ENABLED=true when running the telemetry-writer profile
+      # so core-elx supervises snapshots, STATE_V1/SNMP_TRAPS reconciliation, and
+      # state consumers alongside the Rust writer container.
+      - TELEMETRY_WRITER_ENABLED=${TELEMETRY_WRITER_ENABLED:-false}
+      - SERVICERADAR_NATS_PROFILE=${SERVICERADAR_NATS_PROFILE:-small}
+      - SERVICERADAR_NATS_REPLICAS=${SERVICERADAR_NATS_REPLICAS:-1}
       # StarRocks warehouse. Default off so Compose without --profile starrocks
       # keeps logs on CNPG. Set STARROCKS_ENABLED=true with that profile.
       - SERVICERADAR_STARROCKS_ENABLED=${STARROCKS_ENABLED:-false}
@@ -1152,6 +1158,7 @@ services:
     restart: unless-stopped
 
   telemetry-writer:
+    # Enable the matching core-elx supervisor with TELEMETRY_WRITER_ENABLED=true.
     image: ghcr.io/carverauto/serviceradar-telemetry-writer:${APP_TAG:-latest}
     container_name: serviceradar-telemetry-writer-mtls
     # Covers SIGTERM flush, lease handoff, and immediate -NAK of held messages.

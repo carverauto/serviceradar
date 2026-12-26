@@ -98,7 +98,7 @@ message ServiceCatalogObservation {
 message PromotionAlertRequest {
   string promotion_rule_id = 1;
   string event_id = 2;
-  // Deterministic UUIDv5(PROMOTION_ALERT_NAMESPACE, rule_id, event_id).
+  // Deterministic RFC 9562 UUIDv7(timestamp_ms, rule_id, event_id).
   string fire_key = 3;
   string alert_config_json = 4;
   string title = 5;
@@ -288,6 +288,8 @@ message EdgeRecordLedgerInput {
   optional bytes decoded_payload = 8;
   string decoded_contract_type = 9;
   repeated HeaderEntry headers = 10;
+  // Canonical version-3 semantic-envelope SHA-256 hex digest (distinct from record_sha256 in digest).
+  string semantic_envelope_sha256 = 11;
 }
 
 // FlushNotification is emitted once per flush on plain NATS notify.v1.<dataset>

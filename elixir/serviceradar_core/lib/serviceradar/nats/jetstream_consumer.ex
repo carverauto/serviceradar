@@ -678,7 +678,9 @@ defmodule ServiceRadar.NATS.JetstreamConsumer do
 
   @doc """
   Normalizes JetStream stream `sources` definitions into sorted, JSON-ready
-  string-keyed maps so diffs and `STREAM.UPDATE` payloads stay deterministic.
+  string-keyed maps so diffs and `STREAM.UPDATE` payloads stay deterministic
+  while preserving all operator source options (such as `opt_start_time` and
+  `subject_transforms`).
   """
   @spec normalize_stream_sources([map()] | nil) :: [map()] | nil
   def normalize_stream_sources(nil), do: nil
@@ -696,48 +698,63 @@ defmodule ServiceRadar.NATS.JetstreamConsumer do
     name = Map.get(source, "name") || Map.get(source, :name)
 
     if is_binary(name) and name != "" do
-      base = %{"name" => name}
-
-      base =
-        case Map.get(source, "external") || Map.get(source, :external) do
-          %{} = external ->
-            ext =
-              %{}
-              |> maybe_put_string("api", Map.get(external, "api") || Map.get(external, :api))
-              |> maybe_put_string(
-                "deliver",
-                Map.get(external, "deliver") || Map.get(external, :deliver)
-              )
-
-            if ext == %{}, do: base, else: Map.put(base, "external", ext)
-
-          _ ->
-            base
-        end
-
-      base
-      |> maybe_put_string(
-        "filter_subject",
-        Map.get(source, "filter_subject") || Map.get(source, :filter_subject)
-      )
-      |> maybe_put_integer(
-        "opt_start_seq",
-        Map.get(source, "opt_start_seq") || Map.get(source, :opt_start_seq)
-      )
+      source
+      |> stringify_source_keys()
+      |> Map.put("name", name)
+      |> normalize_source_external()
+      |> normalize_source_optional_string("filter_subject")
+      |> normalize_source_optional_integer("opt_start_seq")
     end
   end
 
   defp normalize_stream_source(_source), do: nil
 
+  defp stringify_source_keys(map) when is_map(map) do
+    Map.new(map, fn {k, v} ->
+      key = if is_atom(k), do: Atom.to_string(k), else: k
+      {key, stringify_source_value(v)}
+    end)
+  end
+
+  defp stringify_source_value(v) when is_map(v), do: stringify_source_keys(v)
+  defp stringify_source_value(v) when is_list(v), do: Enum.map(v, &stringify_source_value/1)
+  defp stringify_source_value(v), do: v
+
+  defp normalize_source_external(%{"external" => ext} = source) when is_map(ext) do
+    cleaned =
+      ext
+      |> normalize_source_optional_string("api")
+      |> normalize_source_optional_string("deliver")
+
+    if cleaned == %{} do
+      Map.delete(source, "external")
+    else
+      Map.put(source, "external", cleaned)
+    end
+  end
+
+  defp normalize_source_external(source), do: Map.delete(source, "external")
+
+  defp normalize_source_optional_string(map, key) do
+    case Map.fetch(map, key) do
+      {:ok, value} when is_binary(value) and value != "" -> map
+      {:ok, _} -> Map.delete(map, key)
+      :error -> map
+    end
+  end
+
+  defp normalize_source_optional_integer(map, key) do
+    case Map.fetch(map, key) do
+      {:ok, value} when is_integer(value) and value >= 0 -> map
+      {:ok, _} -> Map.delete(map, key)
+      :error -> map
+    end
+  end
+
   defp maybe_put_string(map, key, value) when is_binary(value) and value != "",
     do: Map.put(map, key, value)
 
   defp maybe_put_string(map, _key, _value), do: map
-
-  defp maybe_put_integer(map, key, value) when is_integer(value) and value >= 0,
-    do: Map.put(map, key, value)
-
-  defp maybe_put_integer(map, _key, _value), do: map
 
   defp stored_bytes(%{"state" => %{"bytes" => bytes}}) when is_integer(bytes) and bytes >= 0,
     do: bytes

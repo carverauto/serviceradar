@@ -253,7 +253,8 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner do
          {:ok, spool_id} <- required_uuid(input, :spool_id),
          {:ok, sequence} <- required_sequence(input),
          {:ok, event_id} <- required_uuid(input, :event_id),
-         {:ok, digest} <- required_digest(input),
+         {:ok, digest} <- required_digest(input, :digest),
+         {:ok, semantic_digest} <- required_digest(input, :semantic_envelope_sha256),
          {class, contract} when class in [:bulk_only, :state_bearing] <-
            classify_contract(get_field(input, :contract)) do
       {:ok,
@@ -264,6 +265,8 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner do
          sequence: sequence,
          event_id: event_id,
          digest: digest,
+         record_sha256: digest,
+         semantic_envelope_sha256: semantic_digest,
          contract: contract,
          classification: class,
          decoded_payload: get_field(input, :decoded_payload),
@@ -390,11 +393,11 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner do
     end
   end
 
-  defp required_digest(map) do
-    with {:ok, value} <- required_string(map, :digest) do
+  defp required_digest(map, field) do
+    with {:ok, value} <- required_string(map, field) do
       case Base.decode16(value, case: :mixed) do
         {:ok, <<_::binary-size(32)>> = raw} -> {:ok, raw}
-        _ -> {:error, {:invalid_digest, :digest}}
+        _ -> {:error, {:invalid_digest, field}}
       end
     end
   end

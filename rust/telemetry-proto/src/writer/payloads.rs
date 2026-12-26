@@ -376,4 +376,6 @@ pub struct EdgeRecordLedgerInput {
     pub decoded_contract_type: String,
     #[prost(message, repeated, tag = "10")]
     pub headers: Vec<HeaderEntry>,
+    #[prost(string, tag = "11")]
+    pub semantic_envelope_sha256: String,
 }

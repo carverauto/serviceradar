@@ -9,6 +9,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.BlockLease do
     * blank holder (`:missing_lease_holder`)
     * stale fencing token (`incoming_token < current_token`)
     * mismatched holder when tokens are equal (`:lease_holder_mismatch`)
+    * missing current lease (`:no_active_lease`)
   """
 
   @valid_blocks 0..127
@@ -55,7 +56,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.BlockLease do
     end
   end
 
-  defp check_fence(incoming, nil), do: {:ok, incoming}
+  defp check_fence(_incoming, nil), do: {:error, :no_active_lease}
 
   defp check_fence(incoming, current) when is_map(current) do
     current_token = get_field(current, :fencing_token) || 0

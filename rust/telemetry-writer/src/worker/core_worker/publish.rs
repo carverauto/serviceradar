@@ -12,135 +12,102 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! JetStream publishes of candidates, state inputs, republishes and dead
-//! letters. A refused publish is retried in place until it has a PubAck
-//! (design D13); only shutdown interrupts it.
+//! Non-blocking bounded JetStream publication scheduler for candidates
+//! (inline and post-commit deferred), state inputs, and republishes.
+//!
+//! Replaces synchronous infinite retry loops so a full or missing destination
+//! stream never blocks lease renewal, progress heartbeats, other table flushes,
+//! or pulls (design D2, D6, D13; R15, R23, R24).
+
+mod queue;
+#[cfg(test)]
+mod tests;
 
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_nats::HeaderMap;
 use async_nats::jetstream::context::PublishErrorKind;
 use async_nats::jetstream::publish::PublishAck;
 use bytes::Bytes;
-use serviceradar_telemetry_proto::{StateFamily, candidate_subject, state_input_subject};
-use tokio::sync::watch;
+use jetstream_pull::AckBatcher;
+use serviceradar_telemetry_proto::{StateFamily, state_input_subject};
 use tracing::{debug, warn};
 
+pub(super) use self::queue::{
+    PendingPublish, PendingPublishQueue, PubKind, candidate_to_pending, msg_id_headers,
+};
+use super::ingest::clone_handle;
 use super::{CoreWorker, Io};
 use crate::worker::nats::prost_encode_bytes;
 
-/// Outcome of a publish that may reach a subject without a stream.
-pub(super) enum Published {
+pub(super) const INITIAL_PUBLISH_BACKOFF: Duration = Duration::from_millis(100);
+pub(super) const PUBLISH_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(2);
+pub(super) const DEFAULT_MAX_IN_FLIGHT_PUBS: usize = 32;
+pub(super) const DEFAULT_MAX_PENDING_PUBS: usize = 4_096;
+pub(super) const DEFAULT_MAX_PUBLISH_ATTEMPTS: u32 = 32;
+
+/// Outcome of a single bounded JetStream publish attempt.
+pub(super) enum PublishAttempt {
     Acked(PublishAck),
     NoStream,
+    Failed(String),
+    TimedOut,
 }
 
-/// Publishes until JetStream acknowledges, or returns `None` on shutdown.
-pub(super) async fn publish_until_acked(
+/// Performs exactly one JetStream publish attempt bounded by `timeout` (and
+/// optional `deadline`). Never sleeps or loops indefinitely.
+pub(super) async fn publish_once_with_timeout(
     js: &async_nats::jetstream::Context,
-    shutdown: &watch::Receiver<bool>,
     subject: String,
     headers: HeaderMap,
     payload: Bytes,
-    max_backoff: Duration,
-) -> Option<Published> {
-    let mut backoff = Duration::from_millis(100);
-    let mut attempt = 0u32;
-    loop {
-        let result = match js
-            .publish_with_headers(subject.clone(), headers.clone(), payload.clone())
-            .await
-        {
-            Ok(fut) => fut.await,
+    timeout: Duration,
+    deadline: Option<Instant>,
+) -> PublishAttempt {
+    let remaining = match deadline {
+        Some(d) => {
+            let r = d.saturating_duration_since(Instant::now());
+            if r.is_zero() {
+                return PublishAttempt::TimedOut;
+            }
+            r.min(timeout)
+        }
+        None => timeout,
+    };
+    let fut = async {
+        match js.publish_with_headers(subject, headers, payload).await {
+            Ok(ack_fut) => ack_fut.await,
             Err(err) => Err(err),
-        };
-        match result {
-            Ok(ack) => return Some(Published::Acked(ack)),
-            Err(err) if err.kind() == PublishErrorKind::StreamNotFound => {
-                return Some(Published::NoStream);
-            }
-            Err(err) => {
-                attempt += 1;
-                if attempt.is_power_of_two() {
-                    warn!(%subject, attempt, error = %err, "JetStream publish refused; retrying");
-                }
-            }
         }
-        if *shutdown.borrow() {
-            return None;
-        }
-        let mut rx = shutdown.clone();
-        tokio::select! {
-            _ = tokio::time::sleep(backoff) => {}
-            _ = rx.changed() => return None,
-        }
-        backoff = (backoff * 2).min(max_backoff);
+    };
+    match tokio::time::timeout(remaining, fut).await {
+        Ok(Ok(ack)) => PublishAttempt::Acked(ack),
+        Ok(Err(err)) if err.kind() == PublishErrorKind::StreamNotFound => PublishAttempt::NoStream,
+        Ok(Err(err)) => PublishAttempt::Failed(err.to_string()),
+        Err(_) => PublishAttempt::TimedOut,
     }
-}
-
-fn msg_id_headers(id: &str) -> HeaderMap {
-    let mut headers = HeaderMap::new();
-    if !id.is_empty() {
-        headers.insert("Nats-Msg-Id", id);
-    }
-    headers
 }
 
 impl CoreWorker {
-    fn publish_backoff_max(&self) -> Duration {
-        self.publish_backoff_max
-    }
-
-    /// Publishes the outputs of the current message. Returns `false` if any
-    /// required durable output did not receive a `PubAck` or shutdown interrupted
-    /// it; the message is then kept unacknowledged and retried with backoff.
-    pub(super) async fn publish_outputs(&mut self, io: &mut Io) -> bool {
-        if self.outputs.is_empty() {
-            return true;
-        }
-        let max = self.publish_backoff_max();
-        let outputs = std::mem::take(&mut self.outputs);
-        let ok = self.publish_taken(io, &outputs, max).await;
-        self.outputs = outputs;
-        self.outputs.clear();
-        ok
-    }
-
-    async fn publish_taken(
+    /// Enqueues immediate outputs (inline candidates, state inputs, republishes)
+    /// and stashes oversized `deferred_candidates` for post-commit release (R23).
+    /// Returns `(inline_and_republish_count, deferred_count, state_input_count)`.
+    pub(super) fn queue_outputs(
         &mut self,
-        io: &mut Io,
-        outputs: &crate::transforms::TransformOutputs,
-        max: Duration,
-    ) -> bool {
-        for candidate in &outputs.candidates {
-            let subject =
-                candidate_subject(candidate.block as u8, candidate.virtual_partition as u16);
-            let id = hex::encode(&candidate.candidate_id);
-            let payload = prost_encode_bytes(candidate);
-            match publish_until_acked(
-                &io.js,
-                &self.shutdown_rx,
-                subject,
-                msg_id_headers(&id),
-                payload,
-                max,
-            )
-            .await
-            {
-                Some(Published::Acked(_)) => {
-                    self.metrics
-                        .candidates_published
-                        .fetch_add(1, Ordering::Relaxed);
-                }
-                Some(Published::NoStream) => {
-                    warn!(rule_id = %candidate.rule_id, "candidate stream missing; keeping source delivery for retry");
-                    return false;
-                }
-                None => return false,
-            }
+        msg_idx: u32,
+        table_loads: u32,
+        outputs: &mut crate::transforms::TransformOutputs,
+        now: Instant,
+    ) -> (u32, u32, u32) {
+        let mut cand_acks = 0u32;
+        for candidate in outputs.candidates.drain(..) {
+            self.pending_pubs
+                .push(candidate_to_pending(msg_idx, &candidate, now));
+            cand_acks = cand_acks.saturating_add(1);
         }
-        for input in &outputs.state_inputs {
+        let mut state_acks = 0u32;
+        for input in outputs.state_inputs.drain(..) {
             let Ok(family) = StateFamily::try_from(input.family) else {
                 warn!(
                     family = input.family,
@@ -149,68 +116,148 @@ impl CoreWorker {
                 continue;
             };
             let subject = state_input_subject(family, input.block as u8);
-            let payload = prost_encode_bytes(input);
-            match publish_until_acked(
-                &io.js,
-                &self.shutdown_rx,
-                subject,
-                msg_id_headers(&input.idempotency_key),
-                payload,
-                max,
-            )
-            .await
-            {
-                Some(Published::Acked(_)) => {
-                    self.metrics
-                        .state_inputs_published
-                        .fetch_add(1, Ordering::Relaxed);
-                }
-                Some(Published::NoStream) => {
-                    warn!(
-                        family = input.family,
-                        "STATE_V1 stream missing; keeping source delivery for retry"
-                    );
-                    return false;
-                }
-                None => return false,
-            }
+            self.pending_pubs.push(PendingPublish {
+                msg_idx,
+                kind: PubKind::StateInput,
+                subject: subject.clone(),
+                headers: msg_id_headers(&input.idempotency_key),
+                payload: prost_encode_bytes(&input),
+                order_key: Some(format!("state:{subject}")),
+                attempts: 0,
+                next_attempt_at: now,
+                backoff: INITIAL_PUBLISH_BACKOFF,
+            });
+            state_acks = state_acks.saturating_add(1);
         }
-        for republish in &outputs.republishes {
+        let seen_keys = std::mem::take(&mut outputs.pending_seen_keys);
+        self.pending_pubs
+            .register_state_tracking(msg_idx, state_acks, seen_keys);
+
+        for republish in outputs.republishes.drain(..) {
             let mut headers = HeaderMap::new();
             for (k, v) in &republish.headers {
                 headers.insert(k.as_str(), v.as_str());
             }
-            match publish_until_acked(
-                &io.js,
-                &self.shutdown_rx,
-                republish.subject.clone(),
+            self.pending_pubs.push(PendingPublish {
+                msg_idx,
+                kind: PubKind::Republish,
+                subject: republish.subject,
                 headers,
-                republish.payload.clone(),
-                max,
-            )
-            .await
-            {
-                Some(Published::Acked(_)) => {}
-                Some(Published::NoStream) => {
-                    warn!(
-                        subject = %republish.subject,
-                        "republish stream missing; keeping source delivery for retry"
-                    );
-                    return false;
-                }
-                None => return false,
+                payload: republish.payload,
+                order_key: None,
+                attempts: 0,
+                next_attempt_at: now,
+                backoff: INITIAL_PUBLISH_BACKOFF,
+            });
+            cand_acks = cand_acks.saturating_add(1);
+        }
+
+        let mut deferred_acks = 0u32;
+        if !outputs.deferred_candidates.is_empty() {
+            let deferred = std::mem::take(&mut outputs.deferred_candidates);
+            if table_loads > 0 {
+                deferred_acks = deferred.len() as u32;
+                self.pending_pubs
+                    .stash_deferred_candidates(msg_idx, deferred);
+            } else {
+                warn!(
+                    msg_idx,
+                    count = deferred.len(),
+                    "dropping deferred reference-only candidates without table loads"
+                );
             }
         }
-        for notification in &outputs.notifications {
+        (cand_acks, deferred_acks, state_acks)
+    }
+
+    pub(super) async fn send_notifications(
+        &mut self,
+        io: &mut Io,
+        outputs: &mut crate::transforms::TransformOutputs,
+    ) {
+        for notification in outputs.notifications.drain(..) {
             let subject = serviceradar_telemetry_proto::notify_subject(&notification.dataset);
             if let Err(err) = io
                 .client
-                .publish(subject, prost_encode_bytes(notification))
+                .publish(subject, prost_encode_bytes(&notification))
                 .await
             {
                 debug!(error = %err, "flush notification publish failed");
             }
         }
-        true
+    }
+
+    /// Reaps completed JetStream publishes, commits `SeenSet` keys ONLY after
+    /// all `state_inputs` of a message are PubAck'd (R15), hands back exhausted
+    /// messages via delayed `-NAK` (never `+ACK`/`+TERM`), and spawns due items.
+    pub(super) async fn advance_publications(&mut self, io: &mut Io, deadline: Option<Instant>) {
+        let now = Instant::now();
+        let report = self.pending_pubs.reap_finished(now).await;
+        if report.candidates_published > 0 {
+            self.metrics
+                .candidates_published
+                .fetch_add(report.candidates_published, Ordering::Relaxed);
+        }
+        if report.state_inputs_published > 0 {
+            self.metrics
+                .state_inputs_published
+                .fetch_add(report.state_inputs_published, Ordering::Relaxed);
+        }
+        if !report.commit_seen_keys.is_empty() {
+            crate::transforms::commit_seen_keys(&report.commit_seen_keys);
+        }
+        for msg_idx in report
+            .acked_candidates
+            .into_iter()
+            .chain(report.acked_republishes)
+        {
+            self.tracker.complete_candidate_ack(msg_idx);
+        }
+        for msg_idx in report.acked_state_inputs {
+            self.tracker.complete_state_ack(msg_idx);
+        }
+        for msg_idx in report.exhausted_messages {
+            self.hand_back_failed_publish(io, msg_idx, deadline).await;
+        }
+        self.pending_pubs.spawn_due(&io.js, now, deadline);
+    }
+
+    async fn hand_back_failed_publish(
+        &mut self,
+        io: &mut Io,
+        msg_idx: u32,
+        deadline: Option<Instant>,
+    ) {
+        let Some(handle) = self.tracker.mark_dead_lettered(msg_idx) else {
+            self.pending_pubs.clear_cancelled(msg_idx);
+            return;
+        };
+        let handle = clone_handle(handle);
+        let bi = self.binding_index(&handle.stream, &handle.consumer);
+        let delay = self.publish_backoff_max;
+        let mut batcher = AckBatcher::new(
+            io.client.clone(),
+            async_nats::jetstream::consumer::AckPolicy::Explicit,
+            false,
+        );
+        let settle = clone_handle(&handle);
+        let fut = batcher.send_backoff_nak(handle, delay);
+        let res = match deadline {
+            Some(d) => match tokio::time::timeout_at(d.into(), fut).await {
+                Ok(r) => r,
+                Err(_) => return,
+            },
+            None => fut.await,
+        };
+        if let Ok(()) = res {
+            if let Some(bi) = bi {
+                if let Some(session) = self.bindings[bi].session.as_mut() {
+                    session.mark_settled(&settle);
+                }
+                self.held.remove(&(bi, settle.consumer_sequence));
+            }
+            self.metrics.messages_naked.fetch_add(1, Ordering::Relaxed);
+        }
+        self.pending_pubs.clear_cancelled(msg_idx);
     }
 }

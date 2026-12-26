@@ -1,0 +1,144 @@
+// Copyright 2026 Carver Automation Corporation.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::time::{Duration, Instant};
+
+use jetstream_pull::PullCapacity;
+
+use super::budget::{PullBudgetUsage, binding_is_eligible, build_bindings, pull_grant_for_binding};
+use crate::tables::DatasetId;
+
+#[test]
+fn build_bindings_uses_per_block_durables_for_ordered_streams_and_shared_for_unordered() {
+    let bindings = build_bindings(&[DatasetId::Logs, DatasetId::K8sNodes], &[2, 7]);
+    let ordered: Vec<_> = bindings
+        .iter()
+        .filter(|b| b.binding.dataset == DatasetId::Logs)
+        .collect();
+    assert_eq!(ordered.len(), 2);
+    assert_eq!(ordered[0].lease_block_id, Some(2));
+    assert_eq!(ordered[0].durable, "serviceradar-event-writer-logs-b002");
+    assert_eq!(ordered[1].lease_block_id, Some(7));
+    assert_eq!(ordered[1].durable, "serviceradar-event-writer-logs-b007");
+
+    let unordered: Vec<_> = bindings
+        .iter()
+        .filter(|b| b.binding.dataset == DatasetId::K8sNodes)
+        .collect();
+    assert_eq!(unordered.len(), 1);
+    assert_eq!(unordered[0].lease_block_id, None);
+    assert_eq!(unordered[0].durable, "serviceradar-event-writer-k8s-nodes");
+
+    let empty_ordered = build_bindings(&[DatasetId::Logs], &[]);
+    assert!(
+        empty_ordered.is_empty(),
+        "must never fabricate substitute block IDs when assigned_blocks is empty"
+    );
+}
+
+#[test]
+fn binding_eligibility_gates_ordered_streams_on_held_lease_and_cutover() {
+    let bindings = build_bindings(&[DatasetId::SnmpTraps, DatasetId::K8sNodes], &[5]);
+    let trap = &bindings[0];
+    let k8s = &bindings[1];
+
+    // Cutover closed blocks ordered alert-feeding stream even when lease is held.
+    assert!(!binding_is_eligible(trap, false, true));
+    // Cutover open without lease still blocks binding/pulling.
+    assert!(!binding_is_eligible(trap, true, false));
+    // Cutover open AND lease held enables the block binding.
+    assert!(binding_is_eligible(trap, true, true));
+
+    // Unordered non-alert-feeding stream ignores leases and cutover.
+    assert!(binding_is_eligible(k8s, false, false));
+}
+
+#[test]
+fn four_bindings_sharing_budget_of_ten_never_exceed_ten_permits() {
+    let worker_max_msgs = 10usize;
+    let worker_max_bytes = 10_000usize;
+    let per_binding_max_msgs = 10usize;
+    let per_binding_max_bytes = 10_000usize;
+    let now = Instant::now();
+
+    let mut caps = [
+        PullCapacity::new(per_binding_max_msgs, per_binding_max_bytes),
+        PullCapacity::new(per_binding_max_msgs, per_binding_max_bytes),
+        PullCapacity::new(per_binding_max_msgs, per_binding_max_bytes),
+        PullCapacity::new(per_binding_max_msgs, per_binding_max_bytes),
+    ];
+
+    let sum_usage = |caps: &[PullCapacity; 4]| {
+        let mut usage = PullBudgetUsage::default();
+        for cap in caps {
+            usage.in_flight_messages += cap.in_flight_messages();
+            usage.in_flight_bytes += cap.in_flight_bytes();
+            if let Some(p) = cap.active_pull() {
+                usage.pending_pull_messages += p.remaining_messages;
+                usage.pending_pull_bytes += p.remaining_bytes;
+            }
+        }
+        usage
+    };
+
+    // Simulate binding 0 requesting 4 messages, binding 1 requesting 4,
+    // binding 2 asking for remaining (must get 2), binding 3 asking (must get 0).
+    let requests = [4usize, 4, 10, 10];
+    let expected_grants = [4usize, 4, 2, 0];
+    for (i, (&want, &expect)) in requests.iter().zip(expected_grants.iter()).enumerate() {
+        let usage = sum_usage(&caps);
+        let (grant_msgs, grant_bytes) = pull_grant_for_binding(
+            worker_max_msgs,
+            worker_max_bytes,
+            usage,
+            per_binding_max_msgs,
+            per_binding_max_bytes,
+            caps[i].in_flight_messages(),
+            caps[i].in_flight_bytes(),
+        );
+        let take = grant_msgs.min(want);
+        assert_eq!(take, expect, "binding {i} grant mismatch");
+        if take > 0 {
+            caps[i]
+                .begin_pull(
+                    take,
+                    grant_bytes.min(take * 500),
+                    Duration::from_secs(5),
+                    Duration::from_secs(1),
+                    now,
+                )
+                .unwrap();
+        }
+    }
+
+    let total = sum_usage(&caps);
+    assert_eq!(total.total_messages(), 10);
+
+    // Deliver 2 messages on binding 0 (now in_flight=2, pending=2) and settle 1 (in_flight=1, pending=2).
+    assert!(caps[0].record_message(100, now).is_none());
+    assert!(caps[0].record_message(100, now).is_none());
+    caps[0].release_in_flight(100);
+
+    // Only 1 slot should now be available to binding 3.
+    let (grant_msgs, _) = pull_grant_for_binding(
+        worker_max_msgs,
+        worker_max_bytes,
+        sum_usage(&caps),
+        per_binding_max_msgs,
+        per_binding_max_bytes,
+        caps[3].in_flight_messages(),
+        caps[3].in_flight_bytes(),
+    );
+    assert_eq!(grant_msgs, 1);
+}

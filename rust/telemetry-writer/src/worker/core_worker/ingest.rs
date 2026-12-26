@@ -103,10 +103,12 @@ impl CoreWorker {
         match disposition {
             Disposition::Retry => {
                 self.clear_sinks();
+                self.outputs.clear();
                 self.retry_later(io, bi, handle).await;
             }
             Disposition::DeadLetter(target, reason, detail) => {
                 self.clear_sinks();
+                self.outputs.clear();
                 let key = (bi, handle.consumer_sequence);
                 let msg_idx = self.tracker.register(handle);
                 self.held.insert(key, HeldSource { message, dataset });
@@ -114,11 +116,6 @@ impl CoreWorker {
                     .await;
             }
             Disposition::Store => {
-                if !self.publish_outputs(io).await {
-                    self.clear_sinks();
-                    self.retry_later(io, bi, handle).await;
-                    return;
-                }
                 let key = (bi, handle.consumer_sequence);
                 let msg_idx = self.tracker.register(handle);
                 let ingest_agent_id = header(message.headers.as_ref(), "Sr-Agent-Id").unwrap_or("");
@@ -138,6 +135,18 @@ impl CoreWorker {
                     now,
                 );
                 self.tracker.add_table_loads(msg_idx, loads);
+                if !self.outputs.is_empty() {
+                    let mut taken = std::mem::take(&mut self.outputs);
+                    let (cand_acks, deferred_acks, state_acks) =
+                        self.queue_outputs(msg_idx, loads, &mut taken, now);
+                    self.tracker
+                        .add_candidate_acks(msg_idx, cand_acks.saturating_add(deferred_acks));
+                    self.tracker.add_state_acks(msg_idx, state_acks);
+                    self.send_notifications(io, &mut taken).await;
+                    self.outputs = taken;
+                    self.outputs.clear();
+                    self.advance_publications(io, self.drain_deadline).await;
+                }
                 self.tracker.seal(msg_idx);
             }
         }

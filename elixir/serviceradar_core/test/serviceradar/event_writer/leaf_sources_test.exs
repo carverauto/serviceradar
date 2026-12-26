@@ -292,6 +292,44 @@ defmodule ServiceRadar.EventWriter.LeafSourcesTest do
     refute LeafSources.leaf_managed?(%{"name" => "events"})
   end
 
+  test "preserves complete non-leaf operator source options across leaf add and remove",
+       %{config: config} do
+    operator_source = %{
+      "name" => "ops_events",
+      "external" => %{"api" => "$JS.ops.API", "deliver" => "ops.deliver"},
+      "opt_start_time" => "2026-01-01T00:00:00Z",
+      "subject_transforms" => [%{"src" => "ops.>", "dest" => "events.ops.>"}],
+      "filter_subject" => "ops.>"
+    }
+
+    streams = %{
+      "events" => %{
+        config: %{"name" => "events", "subjects" => ["events.>"], "sources" => [operator_source]},
+        bytes: 0
+      }
+    }
+
+    conn = start_supervised!({LeafSourceServer, {self(), streams}})
+
+    state = %{
+      connected(conn, config)
+      | leaf_site_loader: fn -> {:ok, [%{edge_site_id: @site_a}]} end
+    }
+
+    state = ConsumerReconciler.reconcile_leaf_sources(state)
+    added = LeafSourceServer.streams(conn)["events"].config["sources"]
+
+    assert added == [
+             %{"name" => "events", "external" => %{"api" => @api_a}},
+             operator_source
+           ]
+
+    _state =
+      ConsumerReconciler.reconcile_leaf_sources(%{state | leaf_site_loader: fn -> {:ok, []} end})
+
+    assert LeafSourceServer.streams(conn)["events"].config["sources"] == [operator_source]
+  end
+
   defp connected(conn, config) do
     %ConsumerReconciler{
       config: config,

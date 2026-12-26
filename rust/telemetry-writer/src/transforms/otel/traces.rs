@@ -312,7 +312,7 @@ pub(super) fn emit_trace_summary_refresh(
     )
     .is_ok();
     let key_str = key_buf.as_str();
-    if fits && !wire::should_emit_state_input(key_str) {
+    if fits && !wire::mark_state_input_seen(key_str, outputs) {
         return;
     }
     outputs.state_inputs.push(StateInput {

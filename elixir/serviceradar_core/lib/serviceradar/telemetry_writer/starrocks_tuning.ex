@@ -10,6 +10,9 @@ defmodule ServiceRadar.TelemetryWriter.StarRocksTuning do
   `DEFAULT BUCKETS n`, so existing partitions are never rewritten.
   """
 
+  alias ServiceRadar.Analytics.StarRocks.Env
+  alias ServiceRadar.Analytics.StarRocks.Query
+  alias ServiceRadar.Analytics.StarRocks.Readers
   alias ServiceRadar.Analytics.StarRocks.Schema
 
   @resource_group "rg_telemetry_writer"
@@ -175,12 +178,18 @@ defmodule ServiceRadar.TelemetryWriter.StarRocksTuning do
   end
 
   @doc """
-  Applies or converges `rg_telemetry_writer` using `query_fun`.
+  Applies or converges `rg_telemetry_writer` using `query_fun` (or the default
+  `ServiceRadar.Analytics.StarRocks.Query.execute/1` adapter when omitted).
 
   A failed or unrecognised `SHOW RESOURCE GROUPS ALL` is returned as an error
   instead of being read as "absent", which would issue a `CREATE` against an
   existing group.
   """
+  @spec apply_resource_group(pos_integer(), keyword()) :: :ok | {:error, term()}
+  def apply_resource_group(cores, opts) when is_integer(cores) and cores > 0 and is_list(opts) do
+    apply_resource_group(&default_query_fun/1, cores, opts)
+  end
+
   @spec apply_resource_group(
           (String.t() -> {:ok, map()} | {:error, term()}),
           pos_integer(),
@@ -188,6 +197,8 @@ defmodule ServiceRadar.TelemetryWriter.StarRocksTuning do
         ) ::
           :ok | {:error, term()}
   def apply_resource_group(query_fun, cores, opts \\ [])
+
+  def apply_resource_group(query_fun, cores, opts)
       when is_function(query_fun, 1) and is_integer(cores) and cores > 0 do
     with {:ok, exists?} <- resource_group_exists?(query_fun),
          {:ok, ddl} <- build_resource_group_ddl(cores, Keyword.put(opts, :exists?, exists?)) do
@@ -217,7 +228,16 @@ defmodule ServiceRadar.TelemetryWriter.StarRocksTuning do
     end
   end
 
-  @doc "Applies future-partition bucket counts using `query_fun`."
+  @doc """
+  Applies future-partition bucket counts using `query_fun` (or the default
+  `ServiceRadar.Analytics.StarRocks.Query.execute/1` adapter when omitted).
+  """
+  @spec apply_bucket_counts(String.t(), map()) :: {:ok, non_neg_integer()} | {:error, term()}
+  def apply_bucket_counts(database, bucket_counts)
+      when is_binary(database) and is_map(bucket_counts) do
+    apply_bucket_counts(&default_query_fun/1, database, bucket_counts)
+  end
+
   @spec apply_bucket_counts((String.t() -> {:ok, term()} | {:error, term()}), String.t(), map()) ::
           {:ok, non_neg_integer()} | {:error, term()}
   def apply_bucket_counts(query_fun, database, bucket_counts)
@@ -231,6 +251,54 @@ defmodule ServiceRadar.TelemetryWriter.StarRocksTuning do
       end)
     end
   end
+
+  @doc """
+  Reconciles `Settings.bucket_counts` (and optionally `rg_telemetry_writer` when
+  `:cores` is given) against the configured StarRocks frontend.
+
+  Returns `{:ok, :disabled}` without querying StarRocks when StarRocks is not
+  enabled.
+  """
+  @spec reconcile_settings(map(), keyword()) :: {:ok, :disabled | map()} | {:error, term()}
+  def reconcile_settings(settings, opts \\ []) when is_map(settings) do
+    enabled? = Keyword.get_lazy(opts, :starrocks_enabled?, &Readers.enabled?/0)
+
+    if enabled? do
+      query_fun = Keyword.get(opts, :query_fun, &default_query_fun/1)
+      database = Keyword.get_lazy(opts, :database, &Env.database/0)
+      bucket_counts = Map.get(settings, :bucket_counts, Map.get(settings, "bucket_counts")) || %{}
+
+      with {:ok, rg_status} <- maybe_reconcile_resource_group(query_fun, opts),
+           {:ok, applied} <- maybe_reconcile_buckets(query_fun, database, bucket_counts) do
+        {:ok, %{resource_group: rg_status, bucket_counts_applied: applied}}
+      end
+    else
+      {:ok, :disabled}
+    end
+  end
+
+  defp maybe_reconcile_resource_group(query_fun, opts) do
+    case Keyword.get(opts, :cores) do
+      cores when is_integer(cores) and cores > 0 ->
+        rg_opts = Keyword.get(opts, :resource_group_opts, [])
+
+        case apply_resource_group(query_fun, cores, rg_opts) do
+          :ok -> {:ok, :applied}
+          {:error, _} = err -> err
+        end
+
+      _ ->
+        {:ok, :skipped}
+    end
+  end
+
+  defp maybe_reconcile_buckets(_query_fun, _database, bucket_counts)
+       when map_size(bucket_counts) == 0, do: {:ok, 0}
+
+  defp maybe_reconcile_buckets(query_fun, database, bucket_counts),
+    do: apply_bucket_counts(query_fun, database, bucket_counts)
+
+  defp default_query_fun(sql), do: Query.execute(sql)
 
   defp resource_group_row?(row, idx) when is_list(row),
     do: to_string(Enum.at(row, idx)) == @resource_group

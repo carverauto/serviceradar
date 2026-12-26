@@ -11,8 +11,11 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
 
   @state_stream_name "STATE_V1"
   @dlq_stream_name "TELEMETRY_DLQ_V1"
+  @snmp_traps_stream_name "SNMP_TRAPS"
   @state_subject_prefix "state.v1"
   @dlq_subject_filter "telemetry.dlq.v1.>"
+  @snmp_traps_subject_prefix "traps.snmp.v1"
+  @snmp_traps_durable_prefix "serviceradar-event-writer-snmp-traps"
   @block_count 128
 
   @gib 1_073_741_824
@@ -81,6 +84,10 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
   @doc "Canonical JetStream stream name for dead-lettered telemetry messages."
   @spec dlq_stream_name() :: String.t()
   def dlq_stream_name, do: @dlq_stream_name
+
+  @doc "Canonical JetStream stream name for normalized SNMP trap batches."
+  @spec snmp_traps_stream_name() :: String.t()
+  def snmp_traps_stream_name, do: @snmp_traps_stream_name
 
   @doc "Number of frozen `v1` blocks (`0..127`)."
   @spec block_count() :: pos_integer()
@@ -288,6 +295,72 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
     end
   end
 
+  @doc """
+  Builds the `SNMP_TRAPS` JetStream stream configuration (streams.md).
+
+  Finite in every profile (`compact` included), `workqueue` retention so stored
+  batches free space immediately, `discard: "new"`, and no age limit.
+  """
+  @spec snmp_traps_stream_config(keyword()) :: map()
+  def snmp_traps_stream_config(opts \\ []) do
+    profile = normalize_profile(Keyword.get(opts, :profile, :standard))
+    max_bytes = positive_or(Keyword.get(opts, :max_bytes), profile_default_max_bytes(profile))
+    replicas = positive_or(Keyword.get(opts, :replicas), profile_default_replicas(profile))
+
+    %{
+      name: @snmp_traps_stream_name,
+      subjects: ["#{@snmp_traps_subject_prefix}.>"],
+      retention: "workqueue",
+      discard: "new",
+      storage: "file",
+      num_replicas: replicas,
+      max_bytes: max_bytes,
+      max_age: 0
+    }
+  end
+
+  @doc """
+  Builds the per-block durable consumer spec for `SNMP_TRAPS` across partitions.
+  """
+  @spec snmp_traps_durable_spec(non_neg_integer(), keyword()) :: {:ok, map()} | {:error, term()}
+  def snmp_traps_durable_spec(block, opts \\ [])
+
+  def snmp_traps_durable_spec(block, opts)
+      when is_integer(block) and block >= 0 and block < @block_count do
+    ack_wait = positive_or(Keyword.get(opts, :ack_wait_ns), @default_ack_wait_ns)
+    backoff = Keyword.get(opts, :backoff_ns, @default_backoff_ns)
+    max_ack_pending = positive_or(Keyword.get(opts, :max_ack_pending), 1_024)
+    token = block_token(block)
+
+    {:ok,
+     %{
+       stream: @snmp_traps_stream_name,
+       family: "snmp_traps",
+       mode: :leased_block,
+       block: block,
+       durable_name: "#{@snmp_traps_durable_prefix}-#{token}",
+       filter_subject: "#{@snmp_traps_subject_prefix}.*.#{token}",
+       ack_policy: "explicit",
+       deliver_policy: "all",
+       ack_wait: ack_wait,
+       max_deliver: -1,
+       backoff: backoff,
+       max_ack_pending: max_ack_pending
+     }}
+  end
+
+  def snmp_traps_durable_spec(invalid, _opts),
+    do: {:error, {:invalid_block, "snmp_traps", invalid}}
+
+  @doc "Returns all 128 per-block durable specs for `SNMP_TRAPS` (`0..127`)."
+  @spec all_snmp_traps_durable_specs(keyword()) :: [map()]
+  def all_snmp_traps_durable_specs(opts \\ []) do
+    for block <- 0..(@block_count - 1) do
+      {:ok, spec} = snmp_traps_durable_spec(block, opts)
+      spec
+    end
+  end
+
   @doc "Returns the complete list of durable specs across every `STATE_V1` family."
   @spec all_durable_specs(keyword()) :: [map()]
   def all_durable_specs(opts \\ []) do
@@ -296,8 +369,12 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
 
   defp normalize_profile(profile) when profile in [:compact, :standard, :high_scale], do: profile
   defp normalize_profile("compact"), do: :compact
+  defp normalize_profile("tenant-2g"), do: :compact
   defp normalize_profile("standard"), do: :standard
+  defp normalize_profile("small"), do: :standard
+  defp normalize_profile("medium"), do: :standard
   defp normalize_profile("high_scale"), do: :high_scale
+  defp normalize_profile("large"), do: :high_scale
   defp normalize_profile("ha"), do: :standard
   defp normalize_profile(_), do: :standard
 

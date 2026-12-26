@@ -17,6 +17,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.P
   alias ServiceRadar.Observability.MtrGraph
   alias ServiceRadar.Observability.NetflowInterfaceCacheRefreshWorker
   alias ServiceRadar.Repo
+  alias ServiceRadar.TelemetryWriter.StateOwners.PromotionAlertOwner
 
   @signals %{"logs" => :logs, "traces" => :traces, "metrics" => :metrics}
   @oper_statuses %{
@@ -74,20 +75,33 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.P
 
     case metadata["as_path"] do
       [_ | _] = as_path ->
+        bytes = non_neg_int(metadata["bytes"]) || 0
+
+        packets =
+          case Map.fetch(metadata, "packets") do
+            {:ok, value} -> non_neg_int(value) || 0
+            :error -> non_neg_int(field(payload, :event_count)) || 0
+          end
+
+        bgp_communities =
+          metadata["bgp_communities"]
+          |> List.wrap()
+          |> Enum.filter(&(is_integer(&1) and &1 >= 0))
+
         {:ok,
          %{
            timestamp: payload |> field(:observed_at_ns) |> ns_time() |> minute_bucket(),
            source_protocol: blank_to(field(payload, :origin), "netflow"),
            as_path: as_path,
-           bgp_communities: List.wrap(metadata["bgp_communities"]),
+           bgp_communities: bgp_communities,
            src_ip: blank_to(field(payload, :peer_ip), nil),
            dst_ip: blank_to(field(payload, :prefix), nil),
-           bytes: 0,
-           packets: max(field(payload, :event_count) || 0, 1),
+           bytes: bytes,
+           packets: packets,
            idempotency_key: field(payload, :observation_key),
            metadata:
              metadata
-             |> Map.delete("as_path")
+             |> Map.drop(["as_path", "bytes", "packets", "bgp_communities"])
              |> Map.put("sampler_address", field(payload, :router_ip))
          }}
 
@@ -238,12 +252,18 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.P
             []
 
           oid ->
+            oid_index = to_string(field(fact, :oid_index) || "")
+
             [
               %{
-                id: Ecto.UUID.generate(),
+                id:
+                  deterministic_uuid_v7(
+                    dt_to_ms(collected_at),
+                    "device-snmp-fact:#{device_uid}:#{oid}:#{oid_index}"
+                  ),
                 device_uid: device_uid,
                 oid: oid,
-                oid_index: to_string(field(fact, :oid_index) || ""),
+                oid_index: oid_index,
                 oid_name: blank_to(field(fact, :oid_name), oid),
                 data_type: blank_to(field(fact, :data_type), "unknown"),
                 value: to_string(field(fact, :value) || ""),
@@ -336,7 +356,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.P
 
   def exposure_journal(_table, %{bucket_id: bucket, batch_id: batch_id, state: "started"})
       when bucket in 0..15 do
-    op_id = Ecto.UUID.dump!(deterministic_uuid("exposure-op:#{batch_id}"))
+    op_id = Ecto.UUID.dump!(exposure_operation_id(batch_id))
     hash = Base.encode16(:crypto.hash(:sha256, batch_id), case: :lower)
 
     sql = """
@@ -355,7 +375,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.P
 
   def exposure_journal(_table, %{bucket_id: bucket, batch_id: batch_id, state: "completed"})
       when bucket in 0..15 do
-    op_id = Ecto.UUID.dump!(deterministic_uuid("exposure-op:#{batch_id}"))
+    op_id = Ecto.UUID.dump!(exposure_operation_id(batch_id))
 
     case Repo.query(
            "DELETE FROM platform.exposure_delivery_batches WHERE bucket = $1::int AND operation_id = $2::uuid",
@@ -397,10 +417,29 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.P
   defp exposure_dataset(:EXPOSURE_DELIVERY_KIND_SNAPSHOT), do: :exposure_snapshots
   defp exposure_dataset(_), do: :exposure_transitions
 
-  defp deterministic_uuid(source) do
-    <<a::48, _::4, b::12, _::2, c::62, _::binary>> = :crypto.hash(:sha256, source)
-    Ecto.UUID.load!(<<a::48, 4::4, b::12, 2::2, c::62>>)
+  defp exposure_operation_id(batch_id) do
+    ts_ms =
+      case PromotionAlertOwner.uuid_v7_timestamp_ms(batch_id) do
+        {:ok, embedded} -> embedded
+        :error -> 0
+      end
+
+    deterministic_uuid_v7(ts_ms, "exposure-op:#{batch_id}")
   end
+
+  defp deterministic_uuid_v7(ts_ms, source) when is_integer(ts_ms) and is_binary(source) do
+    clamped = ts_ms |> max(0) |> min(0xFFFF_FFFF_FFFF)
+
+    <<_high4::4, rand_a::12, _top2::2, rand_b::62, _rest::bitstring>> =
+      :crypto.hash(:sha256, source)
+
+    Ecto.UUID.load!(<<clamped::48-big, 7::4, rand_a::12, 2::2, rand_b::62>>)
+  end
+
+  defp dt_to_ms(%DateTime{} = dt), do: dt |> DateTime.to_unix(:millisecond) |> max(0)
+
+  defp non_neg_int(value) when is_integer(value) and value >= 0, do: value
+  defp non_neg_int(_), do: nil
 
   defp parse_uuid(value) when is_binary(value) do
     case Ecto.UUID.cast(value) do

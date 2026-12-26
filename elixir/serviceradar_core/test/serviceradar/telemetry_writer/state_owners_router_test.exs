@@ -1,10 +1,25 @@
+defmodule ServiceRadar.TelemetryWriter.StateOwnersRouterTest.FakeRepo do
+  @moduledoc false
+  def query(sql, params), do: Process.get(:fake_router_repo_query).(sql, params)
+
+  def query!(sql, params),
+    do:
+      (
+        {:ok, result} = query(sql, params)
+        result
+      )
+end
+
 defmodule ServiceRadar.TelemetryWriter.StateOwnersRouterTest do
   use ExUnit.Case, async: true
 
   import Bitwise
 
+  alias ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.Defaults, as: AnalyticsDefaults
+  alias ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.InventoryDefaults
   alias ServiceRadar.TelemetryWriter.StateOwners.PromotionAlertOwner
   alias ServiceRadar.TelemetryWriter.StateOwners.Router
+  alias ServiceRadar.TelemetryWriter.StateOwnersRouterTest.FakeRepo
   alias ServiceRadar.TelemetryWriter.StateStreamSpec
 
   # StateFamily enum value => {subject token, StateInput oneof field number},
@@ -50,7 +65,8 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersRouterTest do
 
         opts = [
           handlers: %{family => fn p, o -> send(parent, {family, p, o[:envelope]}) && :ok end},
-          lease: %{fencing_token: 1, holder_id: "core-a"}
+          lease: %{fencing_token: 1, holder_id: "core-a"},
+          current_lease: %{fencing_token: 1, holder_id: "core-a"}
         ]
 
         assert {:ok, %{family: ^family, status: :applied, block: 9}} = Router.route(bytes, opts)
@@ -94,12 +110,16 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersRouterTest do
       ledger =
         str(1, "scope") <>
           uint(4, 18_000_000_000_000_000_000) <>
+          str(6, String.duplicate("ab", 32)) <>
           str(8, <<0, 1, 2>>) <>
           str(10, str(1, "Nats-Msg-Id") <> str(2, "a")) <>
-          str(10, str(1, "Nats-Msg-Id") <> str(2, "b"))
+          str(10, str(1, "Nats-Msg-Id") <> str(2, "b")) <>
+          str(11, String.duplicate("cd", 32))
 
       assert {:ok, %{payload: l}} = Router.decode_state_input(envelope(18, 0, "k", 27, ledger))
       assert l.sequence == 18_000_000_000_000_000_000
+      assert l.digest == String.duplicate("ab", 32)
+      assert l.semantic_envelope_sha256 == String.duplicate("cd", 32)
       assert l.decoded_payload == <<0, 1, 2>>
       assert l.headers == [{"Nats-Msg-Id", "a"}, {"Nats-Msg-Id", "b"}]
     end
@@ -250,6 +270,126 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersRouterTest do
 
       refute PromotionAlertOwner.fire_key("ab", "c", ts_a) ==
                PromotionAlertOwner.fire_key("a", "bc", ts_a)
+    end
+  end
+
+  describe "AnalyticsOwner defaults DB contracts (R16, R17, R18)" do
+    test "current_fence queries MAX finding_version by canonical key and propagates errors" do
+      parent = self()
+
+      Process.put(:fake_router_repo_query, fn sql, params ->
+        send(parent, {:fence_query, sql, params})
+        {:ok, %{rows: [[3]]}}
+      end)
+
+      assert {:ok, 3} = InventoryDefaults.current_fence("CVE-2026-0001", FakeRepo)
+      assert_received {:fence_query, sql, ["CVE-2026-0001", nil]}
+      assert sql =~ "MAX((unmapped ->> 'finding_version')::bigint)"
+      assert sql =~ "unmapped ->> 'finding_id' = $1::text"
+
+      Process.put(:fake_router_repo_query, fn _sql, _params -> {:ok, %{rows: [[nil]]}} end)
+      assert {:ok, nil} = InventoryDefaults.current_fence("CVE-2026-0001", FakeRepo)
+
+      Process.put(:fake_router_repo_query, fn _sql, _params -> {:error, :db_unavailable} end)
+
+      assert {:error, :db_unavailable} =
+               InventoryDefaults.current_fence("CVE-2026-0001", FakeRepo)
+
+      assert {:error, {:invalid_finding_id, "  "}} =
+               InventoryDefaults.current_fence("  ", FakeRepo)
+    end
+
+    test "upsert_finding accepts non-UUID CVE findings and package-change signals" do
+      parent = self()
+      ts_ns = 1_765_500_000_123_000_000
+
+      Process.put(:fake_router_repo_query, fn sql, params ->
+        send(parent, {:upsert_finding, sql, params})
+        {:ok, %{num_rows: 1}}
+      end)
+
+      vuln_payload = %{
+        entity_key: "sr:dev-1",
+        finding_id: "CVE-2026-0001",
+        version_fence: 3,
+        observed_at_ns: ts_ns,
+        payload_json:
+          Jason.encode!(%{
+            "event_type" => "vulnerability_assessment",
+            "status" => "resolved",
+            "severity" => "high",
+            "device_uid" => "sr:dev-1"
+          })
+      }
+
+      assert {:ok, %{event_id: event_id, producer_kind: "vulnerability_assessment"}} =
+               InventoryDefaults.upsert_finding(vuln_payload, FakeRepo)
+
+      assert event_id == "019b1000-177b-7129-ba54-7e2c9a2827d1"
+
+      assert_received {:upsert_finding, _sql,
+                       [id_bin, _, 2002, 2, 200_203, 3, "Close", 4, "resolved", _, _, unmapped]}
+
+      assert Ecto.UUID.load!(id_bin) == event_id
+      assert unmapped["finding_id"] == "CVE-2026-0001"
+      assert unmapped["finding_version"] == 3
+
+      pkg_payload = %{
+        entity_key: "sr:dev-2",
+        finding_id: "inventory:agent-1:scan-1:added:hash",
+        version_fence: 1,
+        observed_at_ns: ts_ns,
+        payload_json: Jason.encode!(%{"event_type" => "added", "message" => "pkg added"})
+      }
+
+      assert {:ok, %{event_id: pkg_id, producer_kind: "package_change"}} =
+               InventoryDefaults.upsert_finding(pkg_payload, FakeRepo)
+
+      assert String.at(pkg_id, 14) == "7"
+      assert String.at(pkg_id, 19) in ["8", "9", "a", "b"]
+
+      assert_received {:upsert_finding, _sql,
+                       [_, _, 1008, 1, 100_801, 1, "Causal Signal", _, "added", "pkg added", _, _]}
+    end
+
+    test "upsert_episode is replay-safe and insert_transition handles duplicates and errors" do
+      parent = self()
+
+      Process.put(:fake_router_repo_query, fn sql, params ->
+        send(parent, {:pred_query, sql, params})
+
+        cond do
+          sql =~ "anomaly_episodes" ->
+            {:ok, %{rows: [["ep-1", "open", 0, true]]}}
+
+          sql =~ "anomaly_transitions" ->
+            {:ok, %{rows: []}}
+        end
+      end)
+
+      payload = %{
+        series_key: "sr:dev-1:cpu",
+        transition_kind: "open",
+        severity: "high",
+        observed_at_ns: 1_765_500_000_123_000_000,
+        payload_json: Jason.encode!(%{"event_identity" => "pred:sr:dev-1:root_cause"})
+      }
+
+      ctx = %{series_key: "sr:dev-1:cpu", transition: "open", flap_window_seconds: 300}
+
+      assert {:ok, %{replayed?: true, emit_transition?: true, episode_uid: "ep-1"}} =
+               AnalyticsDefaults.upsert_episode(payload, ctx, FakeRepo)
+
+      assert_received {:pred_query, ep_sql, params}
+      assert ep_sql =~ "last_payload ->> 'last_event_identity' = $11::text"
+      assert List.last(params) == "pred:sr:dev-1:root_cause"
+
+      rec = AnalyticsDefaults.build_transition_record(payload, ctx, %{episode_uid: "ep-1"})
+      assert {:ok, :duplicate} = AnalyticsDefaults.insert_transition(rec, %{}, FakeRepo)
+      assert_received {:pred_query, tx_sql, _}
+
+      assert tx_sql =~
+               "ON CONFLICT (episode_uid, observed_at, producer_uid, transition) DO NOTHING"
     end
   end
 

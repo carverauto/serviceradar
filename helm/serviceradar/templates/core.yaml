@@ -537,6 +537,13 @@ spec:
         # across the replicas.
         - name: EVENT_WRITER_WORKERS
           value: {{ default 1 $coreVals.replicas | quote }}
+        {{- else }}
+        - name: TELEMETRY_WRITER_ENABLED
+          value: "true"
+        - name: SERVICERADAR_NATS_JETSTREAM_PROFILE
+          value: {{ default "small" (default (dict) (default (dict) .Values.nats).jetstream).profile | quote }}
+        - name: SERVICERADAR_NATS_REPLICAS
+          value: {{ default 3 (default (dict) .Values.nats).replicas | quote }}
         {{- end }}
         {{- /* JetStream reservations the chart budget counted (serviceradar.jetstreamBudget):
              every stream EventWriter creates, the EventWriter fallbacks for the

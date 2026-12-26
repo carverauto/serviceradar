@@ -275,6 +275,7 @@ fn state_input_round_trips_all_families() {
                     key: "Sr-Agent-Id".to_owned(),
                     value: "agent-01".to_owned(),
                 }],
+                semantic_envelope_sha256: "sha256:2222".to_owned(),
             }),
         ),
     ];

@@ -11,17 +11,17 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner.SlotLedger do
       `{:conflict, {:event_id_conflict, ...}}`.
 
   Entries must carry `scope`, `spool_id`, and `event_id` as canonical UUID
-  strings, `agent_id` as a binary, `sequence >= 1`, and `digest` as the raw
-  32-byte SHA-256.
+  strings, `agent_id` as a binary, `sequence >= 1`, and distinct raw 32-byte
+  SHA-256 digests `digest` (`record_sha256`) and `semantic_envelope_sha256`.
   """
 
   @slot_sql """
   INSERT INTO platform.edge_delivery_slots
     (network_scope_id, authenticated_agent_id, spool_id, sequence, record_sha256, event_id,
      semantic_envelope_sha256)
-  SELECT s, a, sp, seq, d, e, d
-  FROM unnest($1::uuid[], $2::bytea[], $3::uuid[], $4::bigint[], $5::uuid[], $6::bytea[])
-    AS t(s, a, sp, seq, e, d)
+  SELECT s, a, sp, seq, r, e, sem
+  FROM unnest($1::uuid[], $2::bytea[], $3::uuid[], $4::bigint[], $5::uuid[], $6::bytea[], $7::bytea[])
+    AS t(s, a, sp, seq, e, r, sem)
   ON CONFLICT (network_scope_id, authenticated_agent_id, spool_id, sequence) DO UPDATE
     SET record_sha256 = platform.edge_delivery_slots.record_sha256
   WHERE platform.edge_delivery_slots.record_sha256 = EXCLUDED.record_sha256
@@ -31,8 +31,8 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner.SlotLedger do
   @ledger_sql """
   INSERT INTO platform.event_ledger
     (network_scope_id, event_id, semantic_envelope_sha256, record_sha256, admission)
-  SELECT s, e, d, d, 'live'
-  FROM unnest($1::uuid[], $2::uuid[], $3::bytea[]) AS t(s, e, d)
+  SELECT s, e, sem, r, 'live'
+  FROM unnest($1::uuid[], $2::uuid[], $3::bytea[], $4::bytea[]) AS t(s, e, sem, r)
   ON CONFLICT (network_scope_id, event_id) DO UPDATE
     SET semantic_envelope_sha256 = platform.event_ledger.semantic_envelope_sha256
   WHERE platform.event_ledger.semantic_envelope_sha256 = EXCLUDED.semantic_envelope_sha256
@@ -63,23 +63,31 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner.SlotLedger do
   end
 
   defp dedupe(entries) do
-    {unique, in_batch, _seen} =
-      Enum.reduce(entries, {[], %{}, %{}}, fn entry, {unique, in_batch, seen} ->
-        key = ledger_key(entry)
+    {unique, in_batch, _seen_ledger, _seen_slots} =
+      Enum.reduce(entries, {[], %{}, %{}, %{}}, fn entry, {unique, in_batch, seen_l, seen_s} ->
+        l_key = ledger_key(entry)
+        s_key = slot_key(entry)
+        rec = record_digest(entry)
+        sem = semantic_digest(entry)
 
-        case Map.fetch(seen, key) do
-          :error ->
-            {[entry | unique], in_batch, Map.put(seen, key, entry.digest)}
+        case {Map.fetch(seen_l, l_key), Map.fetch(seen_s, s_key)} do
+          {:error, :error} ->
+            {[entry | unique], in_batch, Map.put(seen_l, l_key, sem), Map.put(seen_s, s_key, rec)}
 
-          {:ok, digest} when digest == entry.digest ->
-            {unique, in_batch, seen}
+          {{:ok, prev_sem}, _} when prev_sem != sem ->
+            {unique, Map.put(in_batch, l_key, {:conflict, {:event_id_conflict, :in_batch}}),
+             seen_l, seen_s}
 
-          {:ok, _other} ->
-            {unique, Map.put(in_batch, key, {:conflict, {:event_id_conflict, :in_batch}}), seen}
+          {_, {:ok, prev_rec}} when prev_rec != rec ->
+            {unique, Map.put(in_batch, l_key, {:conflict, {:delivery_slot_conflict, :in_batch}}),
+             seen_l, seen_s}
+
+          _ ->
+            {unique, in_batch, Map.put_new(seen_l, l_key, sem), Map.put_new(seen_s, s_key, rec)}
         end
       end)
 
-    {unique |> Enum.reverse() |> Enum.uniq_by(&slot_key/1), in_batch}
+    {Enum.reverse(unique), in_batch}
   end
 
   defp claim_slots(repo, entries) do
@@ -89,7 +97,8 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner.SlotLedger do
       Enum.map(entries, &dump(&1.spool_id)),
       Enum.map(entries, & &1.sequence),
       Enum.map(entries, &dump(&1.event_id)),
-      Enum.map(entries, & &1.digest)
+      Enum.map(entries, &record_digest/1),
+      Enum.map(entries, &semantic_digest/1)
     ]
 
     with {:ok, %{rows: rows}} <- repo.query(@slot_sql, params) do
@@ -109,7 +118,8 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner.SlotLedger do
     params = [
       Enum.map(entries, &dump(&1.scope)),
       Enum.map(entries, &dump(&1.event_id)),
-      Enum.map(entries, & &1.digest)
+      Enum.map(entries, &semantic_digest/1),
+      Enum.map(entries, &record_digest/1)
     ]
 
     with {:ok, %{rows: rows}} <- repo.query(@ledger_sql, params) do
@@ -138,6 +148,10 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner.SlotLedger do
   def ledger_key(entry), do: {entry.scope, entry.event_id}
 
   defp slot_key(entry), do: {entry.scope, entry.agent_id, entry.spool_id, entry.sequence}
+
+  defp record_digest(%{record_sha256: digest}), do: digest
+  defp record_digest(%{digest: digest}), do: digest
+  defp semantic_digest(entry), do: Map.fetch!(entry, :semantic_envelope_sha256)
 
   defp dump(uuid), do: Ecto.UUID.dump!(uuid)
 end

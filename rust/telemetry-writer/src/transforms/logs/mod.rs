@@ -20,13 +20,13 @@ mod helpers;
 mod json_zen;
 mod otlp;
 mod otlp_record;
-mod rules_promo;
+pub(crate) mod rules_promo;
 #[cfg(test)]
 pub(crate) mod tests;
 pub(crate) mod wire;
 
 pub(crate) use rules_promo::{
-    block_for_key_u8, candidate_kind, should_emit_state_input, with_compiled_rule_index,
+    block_for_key_u8, candidate_kind, mark_state_input_seen, with_compiled_rule_index,
 };
 
 use crate::arena::{ScratchArena, TableRowSink};

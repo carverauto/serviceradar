@@ -151,6 +151,8 @@ pub fn transform_analytics_signals(
         .get("timestamp")
         .or_else(|| obj.get("time"))
         .or_else(|| obj.get("observed_at"))
+        .or_else(|| obj.get("event_time"))
+        .or_else(|| obj.get("transition_at"))
         .and_then(parse_value_timestamp_micros)
         .unwrap_or(msg.received_at_us);
     let raw_json = std::str::from_utf8(msg.payload).unwrap_or("{}");
@@ -158,11 +160,25 @@ pub fn transform_analytics_signals(
 
     // Lifecycle stream: anomaly predictions -> Core owns episodes.
     if msg.subject.starts_with("signals.analytics.predictions.") {
+        let event_identity = obj
+            .get("event_identity")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
         let series_key = obj
             .get("series_key")
             .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim();
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                obj.get("source_identity")
+                    .and_then(|s| s.get("entity_uid"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .or(event_identity)
+            .unwrap_or("");
         if series_key.is_empty() {
             return Ok(TransformOutcome::DeadLetter {
                 reason: "missing_series_key".to_owned(),
@@ -172,17 +188,30 @@ pub fn transform_analytics_signals(
         let transition_kind = obj
             .get("state")
             .or_else(|| obj.get("transition_kind"))
+            .or_else(|| obj.get("event_type"))
             .and_then(Value::as_str)
             .unwrap_or("unknown");
         let severity = obj
             .get("severity")
             .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                obj.get("severity_id")
+                    .and_then(Value::as_i64)
+                    .and_then(|id| i32::try_from(id).ok())
+                    .map(severity_name)
+            })
             .unwrap_or("info");
+        let idemp_key = match event_identity {
+            Some(eid) => format!("pred:{eid}:{}:{}", msg.stream, msg.stream_seq),
+            None => format!("pred:{series_key}:{}:{}", msg.stream, msg.stream_seq),
+        };
         let block = u32::from(block_for_key(series_key));
         outputs.state_inputs.push(make_state_input(
             msg,
             StateFamily::AnalyticsPrediction,
-            format!("pred:{series_key}:{}:{}", msg.stream, msg.stream_seq),
+            idemp_key,
             block,
             state_input::Payload::AnalyticsPredictionInput(AnalyticsPredictionInput {
                 series_key: series_key.to_owned(),
@@ -195,40 +224,70 @@ pub fn transform_analytics_signals(
         return Ok(TransformOutcome::Stored);
     }
 
-    // Lifecycle stream: inventory vulnerability findings -> Core owns finding fence.
+    // Lifecycle stream: inventory vulnerability findings & package changes -> Core owns finding fence.
     if msg.subject.starts_with("signals.analytics.inventory.") {
         let entity_key = obj
             .get("entity_key")
             .or_else(|| obj.get("device_uid"))
+            .or_else(|| obj.get("device_id"))
             .and_then(Value::as_str)
             .unwrap_or("")
             .trim();
-        let finding_id = obj
+        let raw_finding_id = obj
             .get("finding_id")
             .or_else(|| obj.get("id"))
+            .or_else(|| obj.get("event_id"))
             .and_then(Value::as_str)
             .unwrap_or("")
             .trim();
-        if entity_key.is_empty() || finding_id.is_empty() {
+        if entity_key.is_empty() || raw_finding_id.is_empty() {
             return Ok(TransformOutcome::DeadLetter {
                 reason: "missing_inventory_identity".to_owned(),
-                detail: "entity_key/device_uid and finding_id/id required".to_owned(),
+                detail: "entity_key/device_uid/device_id and finding_id/id/event_id required"
+                    .to_owned(),
             });
         }
+        let assessment_ref = obj
+            .get("assessment_ref")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
         let version_fence = obj
             .get("finding_version")
             .or_else(|| obj.get("version_fence"))
-            .and_then(Value::as_u64)
+            .and_then(|v| match v {
+                Value::Number(n) => n.as_u64(),
+                Value::String(s) => {
+                    let trimmed = s.trim();
+                    trimmed.parse::<u64>().ok().or_else(|| {
+                        crate::transforms::events::parse_timestamp_micros(trimmed)
+                            .and_then(|us| u64::try_from(us).ok())
+                    })
+                }
+                _ => None,
+            })
             .unwrap_or(0);
-        let block = u32::from(block_for_key(finding_id));
+        let finding_uuid = if uuid::Uuid::parse_str(raw_finding_id).is_ok() {
+            raw_finding_id.to_owned()
+        } else {
+            // Deterministic UUIDv7 with zero timestamp so open/resolved transitions for the
+            // same (entity_key, assessment_ref, raw_finding_id) share one stable fence ID
+            // while distinct devices with the same CVE never collide.
+            let seed = format!("inv-finding:{entity_key}:{assessment_ref}:{raw_finding_id}");
+            let bytes = deterministic_uuid_v7_bytes(0, seed.as_bytes());
+            let mut uuid_buf = [0u8; 36];
+            format_uuid_bytes_lower(&bytes, &mut uuid_buf);
+            std::str::from_utf8(&uuid_buf).unwrap_or("").to_owned()
+        };
+        let block = u32::from(block_for_key(&finding_uuid));
         outputs.state_inputs.push(make_state_input(
             msg,
             StateFamily::AnalyticsInventory,
-            format!("inv:{finding_id}:{version_fence}"),
+            format!("inv:{finding_uuid}:{version_fence}"),
             block,
             state_input::Payload::AnalyticsInventoryInput(AnalyticsInventoryInput {
                 entity_key: entity_key.to_owned(),
-                finding_id: finding_id.to_owned(),
+                finding_id: finding_uuid,
                 version_fence,
                 observed_at_ns: observed_at_us.saturating_mul(1_000),
                 payload_json: raw_json.to_owned(),

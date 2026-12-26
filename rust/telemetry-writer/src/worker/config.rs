@@ -19,7 +19,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use serviceradar_starrocks_load::StreamLoadConfig;
-use serviceradar_telemetry_proto::TelemetryWriterSettings;
+use serviceradar_telemetry_proto::{BLOCK_COUNT, TelemetryWriterSettings};
 use snapshot_client::{DEFAULT_MANIFEST_BUCKET, DEFAULT_MAX_PAYLOAD_BYTES};
 
 use super::{CUTOVER_MARKER_BUCKET, CUTOVER_MARKER_KEY, DEFAULT_HEALTH_PORT};
@@ -101,7 +101,8 @@ pub struct WriterConfig {
     pub lease_bucket: String,
     pub lease_ttl: Duration,
     pub lease_renew_interval: Duration,
-    /// Explicit ordered block IDs owned by this replica (empty = bind only when bucket exists).
+    /// Candidate ordered block IDs this replica may acquire via KV leases
+    /// (defaults to all `0..BLOCK_COUNT` blocks; design D4).
     pub ordered_block_ids: Vec<u16>,
     /// Datasets this replica consumes; see [`WriterConfig::active_datasets`].
     pub enabled_datasets: Vec<DatasetId>,
@@ -170,7 +171,7 @@ impl WriterConfig {
             lease_bucket: jetstream_pull::DEFAULT_LEASE_BUCKET.to_owned(),
             lease_ttl: Duration::from_secs(15),
             lease_renew_interval: Duration::from_secs(5),
-            ordered_block_ids: Vec::new(),
+            ordered_block_ids: default_ordered_block_ids(),
             enabled_datasets: all_datasets(),
             max_decompressed_bytes: DEFAULT_MAX_DECOMPRESSED_BYTES,
             seen_set_capacity: DEFAULT_SEEN_SET_CAPACITY,
@@ -221,6 +222,11 @@ impl WriterConfig {
     pub fn active_datasets(&self) -> Vec<DatasetId> {
         filter_for_store(&self.enabled_datasets, self.starrocks_enabled())
     }
+}
+
+/// Default candidate ordered block IDs matching the frozen `v1` layout.
+pub fn default_ordered_block_ids() -> Vec<u16> {
+    (0..u16::from(BLOCK_COUNT)).collect()
 }
 
 /// Default dataset set for a full replica in the given store mode.
@@ -341,5 +347,16 @@ mod tests {
         assert!(!rendered.contains("pg-secret-value-02"), "{rendered}");
         assert!(rendered.contains(REDACTED));
         assert!(rendered.contains("db01.example.com"));
+    }
+
+    #[test]
+    fn default_ordered_blocks_cover_full_v1_layout() {
+        let cfg = WriterConfig::default_with_nats("nats://127.0.0.1:4222");
+        assert_eq!(cfg.ordered_block_ids.len(), usize::from(BLOCK_COUNT));
+        assert_eq!(cfg.ordered_block_ids.first().copied(), Some(0));
+        assert_eq!(
+            cfg.ordered_block_ids.last().copied(),
+            Some(u16::from(BLOCK_COUNT) - 1)
+        );
     }
 }

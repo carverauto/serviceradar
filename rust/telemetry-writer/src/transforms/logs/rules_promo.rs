@@ -67,21 +67,65 @@ thread_local! {
     static STATE_INPUT_SEEN: RefCell<Option<SeenSet>> = const { RefCell::new(None) };
 }
 
-/// Returns `true` the first time `key` is seen on this worker thread (with
-/// bounded O(1) ring eviction via [`SeenSet`]).
-pub(crate) fn should_emit_state_input(key: &str) -> bool {
+/// Computes the stable 64-bit hash key used for `STATE_INPUT_SEEN` staging.
+#[inline]
+pub(crate) fn seen_key_for(key: &str) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for &b in key.as_bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x100_0000_01b3);
+    }
+    // splitmix64 avalanche finalizer (zero heap allocations).
+    h = (h ^ (h >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h = (h ^ (h >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    h ^ (h >> 31)
+}
+
+/// Checks whether `key` is already committed in `STATE_INPUT_SEEN` or staged in
+/// `outputs.pending_seen_keys`. When new, stages the key hash in
+/// `outputs.pending_seen_keys` without mutating `STATE_INPUT_SEEN`; callers
+/// MUST call [`commit_seen_keys`] only after the state input receives a PubAck.
+pub(crate) fn mark_state_input_seen(key: &str, outputs: &mut TransformOutputs) -> bool {
+    let key_hash = seen_key_for(key);
+    if outputs.pending_seen_keys.contains(&key_hash) {
+        return false;
+    }
+    let already_committed = STATE_INPUT_SEEN.with(|cell| {
+        let guard = cell.borrow();
+        guard.as_ref().is_some_and(|seen| seen.contains(key_hash))
+    });
+    if already_committed {
+        return false;
+    }
+    outputs.pending_seen_keys.push(key_hash);
+    true
+}
+
+/// Commits staged `SeenSet` deduplication keys into the thread-local
+/// `STATE_INPUT_SEEN` set after successful publication PubAck.
+pub fn commit_seen_keys(keys: &[u64]) {
+    if keys.is_empty() {
+        return;
+    }
     STATE_INPUT_SEEN.with(|cell| {
         let mut guard = cell.borrow_mut();
         let seen = guard.get_or_insert_with(|| SeenSet::new(DEFAULT_SEEN_SET_CAPACITY));
-        seen.insert_if_new(key.as_bytes())
-    })
+        for &k in keys {
+            let _ = seen.insert_key(k);
+        }
+    });
 }
 
 pub(crate) fn with_compiled_rule_index<R>(
     snap: &ClientRuleSetSnapshot,
     f: impl FnOnce(&CompiledRuleIndex) -> R,
 ) -> Option<R> {
-    if snap.stateful_rules.is_empty() && snap.promotion_rules.is_empty() {
+    if snap.stateful_rules.is_empty()
+        && snap.promotion_rules.is_empty()
+        && snap.event_rules.is_empty()
+        && snap.metric_rules.is_empty()
+        && snap.log_rules.is_empty()
+    {
         return None;
     }
     RULE_INDEX_CACHE.with(|cell| {
@@ -209,6 +253,7 @@ pub(super) fn evaluate_log_rules(
     };
 
     // Emit stateful alert candidates.
+    let max_inline_bytes = ctx.candidate_inline_max_bytes();
     for cand in match_out.candidates {
         let vp = virtual_partition_for_pair(&cand.rule_id, &cand.group_key);
         let block = block_for_pair(&cand.rule_id, &cand.group_key);
@@ -220,27 +265,31 @@ pub(super) fn evaluate_log_rules(
             serde_json::to_string(&cand.rule_read_fields).unwrap_or_else(|_| "[]".to_owned());
         let inline_payload_json =
             serde_json::to_string(&rec_val).unwrap_or_else(|_| "{}".to_owned());
-        outputs.candidates.push(Candidate {
-            candidate_id: cid.to_vec(),
-            rule_id: cand.rule_id,
-            rule_revision: cand.rule_revision,
-            kind: kind as i32,
-            group_key: cand.group_key,
-            group_values_json,
-            block: u32::from(block),
-            virtual_partition: u32::from(vp),
-            signal_type: "log".to_owned(),
-            metric_violation_increment: 0,
-            recovery_match: cand.recovery_match,
-            record_id: log_id.to_owned(),
-            record_timestamp_ns: timestamp_us.saturating_mul(1_000),
-            inline_payload_json,
-            truncated_to_reference: false,
-            stored_table: "logs".to_owned(),
-            stored_record_ref: log_id.to_owned(),
-            rule_read_fields_json: read_fields_json,
-            seasonal_disposition: String::new(),
-        });
+        crate::transforms::push_candidate_with_limit(
+            outputs,
+            Candidate {
+                candidate_id: cid.to_vec(),
+                rule_id: cand.rule_id,
+                rule_revision: cand.rule_revision,
+                kind: kind as i32,
+                group_key: cand.group_key,
+                group_values_json,
+                block: u32::from(block),
+                virtual_partition: u32::from(vp),
+                signal_type: "log".to_owned(),
+                metric_violation_increment: 0,
+                recovery_match: cand.recovery_match,
+                record_id: log_id.to_owned(),
+                record_timestamp_ns: timestamp_us.saturating_mul(1_000),
+                inline_payload_json,
+                truncated_to_reference: false,
+                stored_table: "logs".to_owned(),
+                stored_record_ref: log_id.to_owned(),
+                rule_read_fields_json: read_fields_json,
+                seasonal_disposition: String::new(),
+            },
+            max_inline_bytes,
+        );
     }
 
     // Emit promoted OCSF events and optional PromotionAlertRequest state inputs.

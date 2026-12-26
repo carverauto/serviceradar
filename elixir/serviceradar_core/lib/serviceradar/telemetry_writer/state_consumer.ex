@@ -2,11 +2,12 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
   @moduledoc """
   Supervised JetStream pull consumer for `STATE_V1` envelopes.
 
-  Polls the configured shared durable (defaulting to all commuting families via
-  `StateStreamSpec`), acquires a fenced block lease via `LeaseManager` for
-  block-leased families, invokes `StateOwners.Router.route/2`, and sends `+ACK`
-  on `{:ok, _}` or `+NAK` on `{:error, _}`. Gracefully stays idle and retries
-  when NATS is unavailable.
+  Polls all configured shared durables and per-block leased durables (defaulting
+  to `StateStreamSpec.all_durable_specs/0`), acquires or renews the fenced block
+  lease via `LeaseManager` before pulling from any leased durable, verifies
+  authoritative ownership before invoking `StateOwners.Router.route/2`, and
+  sends `+ACK` on `{:ok, _}` or `-NAK` on `{:error, _}`. Gracefully stays idle
+  and retries when NATS is unavailable.
   """
 
   use GenServer
@@ -28,6 +29,7 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
     :connect_fun,
     :route_fun,
     :lease_manager,
+    :holder_id,
     :durables,
     :batch_size,
     :expires_ms,
@@ -46,8 +48,14 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
   def stats(server \\ __MODULE__), do: GenServer.call(server, :stats)
 
   @doc """
+  Returns the durable specs configured for `server` (shared and per-block leased).
+  """
+  @spec durables(GenServer.server()) :: [map()]
+  def durables(server \\ __MODULE__), do: GenServer.call(server, :durables)
+
+  @doc """
   Processes a single pulled JetStream message, routing it through `route_fun`
-  and invoking `ack_fun.("+ACK")` on `{:ok, _}` or `ack_fun.("+NAK")` on
+  and invoking `ack_fun.("+ACK")` on `{:ok, _}` or `ack_fun.("-NAK")` on
   `{:error, _}`.
   """
   @spec handle_delivery(map(), (String.t() -> any()), keyword()) ::
@@ -56,9 +64,16 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
       when is_binary(body) and is_function(ack_fun, 1) do
     route_fun = Keyword.get(opts, :route_fun, &Router.route/2)
     lease_manager = Keyword.get(opts, :lease_manager, LeaseManager)
-    route_opts = build_route_opts(body, lease_manager, Keyword.get(opts, :route_opts, []))
+    holder_id = Keyword.get(opts, :holder_id, LeaseManager.default_holder_id())
+    base_route_opts = Keyword.get(opts, :route_opts, [])
 
-    case route_fun.(body, route_opts) do
+    result =
+      with {:ok, route_opts} <-
+             prepare_route_opts(body, lease_manager, holder_id, opts, base_route_opts) do
+        route_fun.(body, route_opts)
+      end
+
+    case result do
       {:ok, _} = ok ->
         ack_fun.("+ACK")
         ok
@@ -69,7 +84,7 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
           reason: inspect(reason)
         )
 
-        ack_fun.("+NAK")
+        ack_fun.("-NAK")
         err
     end
   end
@@ -77,17 +92,15 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
   @impl true
   def init(opts) do
     durables =
-      Keyword.get_lazy(opts, :durables, fn ->
-        Enum.map(StateStreamSpec.shared_families(), fn family ->
-          {:ok, spec} = StateStreamSpec.durable_spec(family)
-          spec.durable_name
-        end)
-      end)
+      opts
+      |> Keyword.get_lazy(:durables, &StateStreamSpec.all_durable_specs/0)
+      |> Enum.map(&normalize_durable/1)
 
     state = %__MODULE__{
       connect_fun: Keyword.get(opts, :connect_fun, &Connection.get/0),
       route_fun: Keyword.get(opts, :route_fun, &Router.route/2),
       lease_manager: Keyword.get(opts, :lease_manager, LeaseManager),
+      holder_id: Keyword.get(opts, :holder_id, LeaseManager.default_holder_id()),
       durables: durables,
       batch_size: Keyword.get(opts, :batch_size, @default_batch_size),
       expires_ms: Keyword.get(opts, :expires_ms, @default_expires_ms),
@@ -105,6 +118,10 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
   @impl true
   def handle_call(:stats, _from, state) do
     {:reply, %{acked: state.acked, nacked: state.nacked}, state}
+  end
+
+  def handle_call(:durables, _from, state) do
+    {:reply, state.durables, state}
   end
 
   @impl true
@@ -128,13 +145,38 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
   def handle_info(_other, state), do: {:noreply, state}
 
   defp poll_durables(conn, state) do
-    Enum.reduce(state.durables, {0, 0}, fn durable, {a, n} ->
-      {da, dn} = fetch_batch(conn, durable, state)
+    Enum.reduce(state.durables, {0, 0}, fn durable_spec, {a, n} ->
+      {da, dn} = poll_durable(conn, durable_spec, state)
       {a + da, n + dn}
     end)
   end
 
-  defp fetch_batch(conn, durable, state) do
+  defp poll_durable(conn, %{mode: :leased_block, family: family, block: block} = spec, state)
+       when is_integer(block) do
+    case LeaseManager.acquire(family, block,
+           server: state.lease_manager,
+           holder_id: state.holder_id
+         ) do
+      {:ok, lease} ->
+        fetch_batch(conn, spec.durable_name, state, lease)
+
+      {:error, reason} ->
+        Logger.debug("StateConsumer skipping leased durable without ownership",
+          durable: spec.durable_name,
+          family: family,
+          block: block,
+          reason: inspect(reason)
+        )
+
+        {0, 0}
+    end
+  end
+
+  defp poll_durable(conn, %{durable_name: durable_name}, state) do
+    fetch_batch(conn, durable_name, state, nil)
+  end
+
+  defp fetch_batch(conn, durable, state, preacquired_lease) do
     inbox = "_INBOX.state_v1.#{durable}.#{System.unique_integer([:positive])}"
     request_subject = "$JS.API.CONSUMER.MSG.NEXT.#{@stream}.#{durable}"
 
@@ -148,7 +190,7 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
     with {:ok, sid} <- Gnat.sub(conn, self(), inbox),
          :ok <- Gnat.pub(conn, request_subject, payload, reply_to: inbox) do
       try do
-        drain_messages(conn, state, 0, 0)
+        drain_messages(conn, state, preacquired_lease, 0, 0)
       after
         Gnat.unsub(conn, sid)
       end
@@ -157,17 +199,24 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
     end
   end
 
-  defp drain_messages(conn, state, acked, nacked) do
+  defp drain_messages(conn, state, lease, acked, nacked) do
     receive do
       {:msg, %{reply_to: reply_to} = msg} when is_binary(reply_to) and reply_to != "" ->
         ack_fun = fn signal -> Gnat.pub(conn, reply_to, signal) end
 
-        case handle_delivery(msg, ack_fun,
-               route_fun: state.route_fun,
-               lease_manager: state.lease_manager
-             ) do
-          {:ok, _} -> drain_messages(conn, state, acked + 1, nacked)
-          {:error, _} -> drain_messages(conn, state, acked, nacked + 1)
+        delivery_opts =
+          maybe_put_lease(
+            [
+              route_fun: state.route_fun,
+              lease_manager: state.lease_manager,
+              holder_id: state.holder_id
+            ],
+            lease
+          )
+
+        case handle_delivery(msg, ack_fun, delivery_opts) do
+          {:ok, _} -> drain_messages(conn, state, lease, acked + 1, nacked)
+          {:error, _} -> drain_messages(conn, state, lease, acked, nacked + 1)
         end
 
       {:msg, _status_msg} ->
@@ -178,27 +227,50 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
     end
   end
 
-  defp build_route_opts(body, lease_manager, base_opts) do
+  defp prepare_route_opts(body, lease_manager, holder_id, opts, base_opts) do
     case Router.decode_state_input(body) do
       {:ok, %{family: family} = envelope} ->
         if family in Router.block_leased_families() do
           block = Map.get(envelope, :block) || 0
-
-          case LeaseManager.acquire(family, block, server: lease_manager) do
-            {:ok, lease} ->
-              base_opts
-              |> Keyword.put(:lease, lease)
-              |> Keyword.put(:lease_lookup_fn, &LeaseManager.lookup/2)
-
-            {:error, _reason} ->
-              base_opts
-          end
+          build_leased_route_opts(family, block, lease_manager, holder_id, opts, base_opts)
         else
-          base_opts
+          {:ok, base_opts}
         end
 
       _ ->
-        base_opts
+        {:ok, base_opts}
     end
   end
+
+  defp build_leased_route_opts(family, block, lease_manager, holder_id, opts, base_opts) do
+    lookup_fn =
+      Keyword.get(opts, :lease_lookup_fn) ||
+        fn fam, blk -> LeaseManager.verify_current(fam, blk, server: lease_manager) end
+
+    lease_result =
+      case Keyword.get(opts, :lease) do
+        %{family: ^family, block: ^block} = preacquired -> {:ok, preacquired}
+        _ -> LeaseManager.acquire(family, block, server: lease_manager, holder_id: holder_id)
+      end
+
+    case lease_result do
+      {:ok, lease} ->
+        {:ok,
+         base_opts
+         |> Keyword.put(:lease, lease)
+         |> Keyword.put(:lease_lookup_fn, lookup_fn)}
+
+      {:error, _} = err ->
+        err
+    end
+  end
+
+  defp normalize_durable(%{durable_name: _} = spec), do: spec
+
+  defp normalize_durable(name) when is_binary(name) do
+    %{durable_name: name, mode: :shared, family: nil, block: nil}
+  end
+
+  defp maybe_put_lease(opts, nil), do: opts
+  defp maybe_put_lease(opts, lease), do: Keyword.put(opts, :lease, lease)
 end

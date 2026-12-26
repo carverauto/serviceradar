@@ -121,7 +121,11 @@ impl ReplicaServices {
             }
         }
         watch_task.abort();
-        let _ = client.flush().await;
+        let flush_timeout = self
+            .config
+            .shutdown_drain_timeout
+            .min(Duration::from_secs(2));
+        let _ = tokio::time::timeout(flush_timeout, client.flush()).await;
         Ok(())
     }
 

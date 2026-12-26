@@ -1931,6 +1931,16 @@ if config_env() == :prod do
 
   event_writer_enabled = Config.enabled_from_env(event_writer_creds != nil)
 
+  telemetry_writer_enabled =
+    case System.get_env("TELEMETRY_WRITER_ENABLED") do
+      nil -> false
+      value -> String.downcase(String.trim(value)) in ["1", "true", "yes", "on"]
+    end
+
+  if telemetry_writer_enabled do
+    config :serviceradar_core, :telemetry_writer, enabled: true
+  end
+
   config :serviceradar_core, ServiceRadar.NATS.Connection,
     host: nats_uri.host || "localhost",
     port: nats_uri.port || 4222,

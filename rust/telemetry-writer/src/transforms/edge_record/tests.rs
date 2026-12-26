@@ -409,3 +409,49 @@ fn scheduled_mtr_trace_keeps_protocol_and_ip_version() {
     assert_eq!(hop_row["sent"], 3);
     assert_eq!(hop_row["id"], "01977420-dc00-742a-ad34-b796e94effc2");
 }
+
+#[test]
+fn semantic_envelope_digest_distinguishes_envelopes_sharing_payload_and_checks_field_17() {
+    let payload = b"shared-sweep-payload";
+    let digest = Sha256::digest(payload);
+
+    let mut frame_a = wrap_edge_record_with(
+        "serviceradar.sweep.observation",
+        1,
+        payload,
+        1,
+        digest.as_slice(),
+    );
+    enc_uint(14, 1, &mut frame_a); // projected_row_count = 1
+    let mut frame_b = wrap_edge_record_with(
+        "serviceradar.sweep.observation",
+        1,
+        payload,
+        1,
+        digest.as_slice(),
+    );
+    enc_uint(14, 9, &mut frame_b); // projected_row_count = 9
+
+    let (res_a, out_a, _) = run_bulk(&frame_a);
+    let (res_b, out_b, _) = run_bulk(&frame_b);
+    assert_eq!(res_a, TransformOutcome::Stored);
+    assert_eq!(res_b, TransformOutcome::Stored);
+
+    fn ledger(out: &TransformOutputs) -> &serviceradar_telemetry_proto::EdgeRecordLedgerInput {
+        match out.state_inputs[0].payload.as_ref().unwrap() {
+            state_input::Payload::EdgeRecordLedgerInput(inp) => inp,
+            _ => panic!("expected EdgeRecordLedgerInput"),
+        }
+    }
+    let la = ledger(&out_a);
+    let lb = ledger(&out_b);
+    assert_ne!(la.semantic_envelope_sha256, lb.semantic_envelope_sha256);
+    assert_ne!(la.digest, la.semantic_envelope_sha256);
+    assert_eq!(la.digest, hex::encode(Sha256::digest(&frame_a)));
+    assert_eq!(lb.digest, hex::encode(Sha256::digest(&frame_b)));
+
+    // Corrupt field 17 (semantic_envelope_sha256) must be refused.
+    let mut bad = frame_a.clone();
+    enc_bytes(17, &[0x55; 32], &mut bad);
+    assert_eq!(edge_refusal(&run_bulk(&bad).0), "semantic_digest");
+}

@@ -23,7 +23,9 @@ use crate::transforms::ids::encode_hex_lower;
 
 use super::StackStr;
 
-/// Formats `"msg:<Nats-Msg-Id>"` or `"seq:<stream>:<seq>"` into stack storage.
+/// Formats `"msg:<Nats-Msg-Id>"`, `"seq:<domain>:<stream>:<seq>"` (for leaf
+/// sources with an external domain hash), or `"seq:<stream>:<seq>"` into stack
+/// storage.
 #[inline]
 pub(crate) fn format_msg_identity<'a>(
     msg: &MessageView<'_>,
@@ -37,12 +39,24 @@ pub(crate) fn format_msg_identity<'a>(
     }
     if let Some(leaf) = msg.leaf_source
         && let Some(seq) = leaf.sequence
-        && out.push_str("seq:")
-        && out.push_str(leaf.stream)
-        && out.push_byte(b':')
-        && out.push_u64(seq)
     {
-        return Some(out.as_str());
+        let ok = match leaf.domain {
+            Some(domain) => {
+                out.push_str("seq:")
+                    && out.push_str(domain)
+                    && out.push_byte(b':')
+                    && out.push_str(leaf.stream)
+                    && out.push_byte(b':')
+                    && out.push_u64(seq)
+            }
+            None => {
+                out.push_str("seq:")
+                    && out.push_str(leaf.stream)
+                    && out.push_byte(b':')
+                    && out.push_u64(seq)
+            }
+        };
+        return ok.then_some(out.as_str());
     }
     if !msg.stream.is_empty()
         && out.push_str("seq:")

@@ -1,0 +1,156 @@
+// Copyright 2026 Carver Automation Corporation.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Pure binding state, per-block durable construction, eligibility rules, and
+//! worker-wide pull budget accounting (R3, R9).
+
+use std::time::{Duration, Instant};
+
+use jetstream_pull::{AckHandle, BindOnlyConsumer, PullSession, PullSettlementReason};
+
+use crate::tables::DatasetId;
+use crate::worker::routing::{
+    Binding, DEFAULT_CONSUMER_BASE, active_bindings, block_durable_name, durable_name,
+};
+
+const MIN_WAIT: Duration = Duration::from_millis(1);
+const REBIND_INITIAL: Duration = Duration::from_millis(250);
+const REBIND_MAX: Duration = Duration::from_secs(10);
+
+pub(in crate::worker::core_worker) struct BindingState {
+    pub(in crate::worker::core_worker) binding: Binding,
+    pub(in crate::worker::core_worker) durable: String,
+    pub(in crate::worker::core_worker) lease_block_id: Option<u16>,
+    pub(in crate::worker::core_worker) consumer: Option<BindOnlyConsumer>,
+    pub(in crate::worker::core_worker) session: Option<PullSession>,
+    pub(in crate::worker::core_worker) pending_acks: Vec<AckHandle>,
+    pub(super) next_bind_at: Instant,
+    pub(super) bind_backoff: Duration,
+    pub(super) idle_wait: Duration,
+}
+
+impl BindingState {
+    pub(in crate::worker::core_worker) fn new(
+        binding: Binding,
+        durable: String,
+        lease_block_id: Option<u16>,
+    ) -> Self {
+        Self {
+            binding,
+            durable,
+            lease_block_id,
+            consumer: None,
+            session: None,
+            pending_acks: Vec::new(),
+            next_bind_at: Instant::now(),
+            bind_backoff: REBIND_INITIAL,
+            idle_wait: MIN_WAIT,
+        }
+    }
+
+    pub(in crate::worker::core_worker) fn unbind(&mut self, now: Instant) {
+        if let Some(mut session) = self.session.take() {
+            session.settle_active_pull(PullSettlementReason::Cancelled);
+        }
+        if let Some(consumer) = self.consumer.as_mut() {
+            consumer.mark_unbound();
+        }
+        self.next_bind_at = now + self.bind_backoff;
+        self.bind_backoff = (self.bind_backoff * 2).min(REBIND_MAX);
+    }
+}
+
+/// Builds per-worker durable bindings for `active` datasets.
+///
+/// - Unordered streams produce one shared binding (`lease_block_id = None`).
+/// - Ordered (`block_leased`) streams produce one binding per assigned block
+///   ID with that block's own durable name (`<base>-<consumer>-b<block:03>`).
+///   If `assigned_blocks` is empty, no ordered bindings are created so an
+///   unleased ordered durable is never bound.
+pub(in crate::worker::core_worker) fn build_bindings(
+    active: &[DatasetId],
+    assigned_blocks: &[u16],
+) -> Vec<BindingState> {
+    let mut out = Vec::new();
+    for binding in active_bindings(active) {
+        if binding.block_leased {
+            for &block_id in assigned_blocks {
+                let durable = block_durable_name(DEFAULT_CONSUMER_BASE, binding.consumer, block_id);
+                out.push(BindingState::new(binding, durable, Some(block_id)));
+            }
+        } else {
+            let durable = durable_name(DEFAULT_CONSUMER_BASE, binding.consumer);
+            out.push(BindingState::new(binding, durable, None));
+        }
+    }
+    out
+}
+
+/// Worker-wide pull budget usage summed across all bindings.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) struct PullBudgetUsage {
+    pub(super) in_flight_messages: usize,
+    pub(super) pending_pull_messages: usize,
+    pub(super) in_flight_bytes: usize,
+    pub(super) pending_pull_bytes: usize,
+}
+
+impl PullBudgetUsage {
+    pub(super) fn total_messages(self) -> usize {
+        self.in_flight_messages
+            .saturating_add(self.pending_pull_messages)
+    }
+
+    pub(super) fn total_bytes(self) -> usize {
+        self.in_flight_bytes.saturating_add(self.pending_pull_bytes)
+    }
+}
+
+/// Computes the `(messages, bytes)` grant a single binding may request without
+/// exceeding either the worker-wide budget or its own per-binding limit.
+pub(super) fn pull_grant_for_binding(
+    worker_max_msgs: usize,
+    worker_max_bytes: usize,
+    worker_usage: PullBudgetUsage,
+    binding_max_msgs: usize,
+    binding_max_bytes: usize,
+    binding_in_flight_msgs: usize,
+    binding_in_flight_bytes: usize,
+) -> (usize, usize) {
+    let worker_free_msgs = worker_max_msgs.saturating_sub(worker_usage.total_messages());
+    let worker_free_bytes = worker_max_bytes.saturating_sub(worker_usage.total_bytes());
+    let binding_free_msgs = binding_max_msgs.saturating_sub(binding_in_flight_msgs);
+    let binding_free_bytes = binding_max_bytes.saturating_sub(binding_in_flight_bytes);
+    (
+        worker_free_msgs.min(binding_free_msgs),
+        worker_free_bytes.min(binding_free_bytes),
+    )
+}
+
+/// Returns `true` if `binding` is eligible to be bound/pulled given the current
+/// cutover gate and held block leases.
+pub(super) fn binding_is_eligible(
+    binding: &BindingState,
+    cutover_open: bool,
+    holds_block: bool,
+) -> bool {
+    if binding.binding.dataset.is_alert_feeding() && !cutover_open {
+        return false;
+    }
+    if binding.binding.block_leased {
+        binding.lease_block_id.is_some() && holds_block
+    } else {
+        true
+    }
+}

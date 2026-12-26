@@ -32,7 +32,7 @@ use series_key::{
     MetricResource, TagSet, feed_md5_component, finalize_series_key, scan_resource,
     write_merged_tags_json,
 };
-use state_and_rules::{emit_non_numeric_state_inputs, evaluate_metric_rules};
+use state_and_rules::{SnmpFactMeta, emit_non_numeric_state_inputs, evaluate_metric_rules};
 
 const TEMPORALITY_DELTA: u64 = 1;
 
@@ -144,6 +144,7 @@ fn emit_metrics(
     let mut produced = false;
     let mut metric_tags = TagSet::new();
     let mut merged = TagSet::new();
+    let mut metric_idx: usize = 0;
 
     while let Some((tag, wt)) = batch.next_tag()? {
         if tag != 20 || wt != wire::WIRE_LEN_DELIM {
@@ -159,6 +160,7 @@ fn emit_metrics(
         let mut scale: Option<f64> = None;
         let mut counter_width: Option<i32> = None;
         let mut metric_non_numeric = false;
+        let mut metric_snmp_meta = SnmpFactMeta::default();
         metric_tags.clear();
 
         while let Some((mtag, mwt)) = mr.next_tag()? {
@@ -188,6 +190,8 @@ fn emit_metrics(
                     let (k, v) = wire::read_string_map_entry(mr.read_len_delimited()?)?;
                     if k == "non_numeric" && v == "true" {
                         metric_non_numeric = true;
+                    } else {
+                        metric_snmp_meta.apply(k, v);
                     }
                 }
                 _ => mr.skip(mwt)?,
@@ -210,6 +214,7 @@ fn emit_metrics(
         }
 
         let mut mr2 = wire::WireReader::new(m_bytes);
+        let mut point_idx: usize = 0;
         while let Some((mtag, mwt)) = mr2.next_tag()? {
             if mtag != 20 || mwt != wire::WIRE_LEN_DELIM {
                 mr2.skip(mwt)?;
@@ -223,6 +228,7 @@ fn emit_metrics(
             let mut if_index: i32 = 0;
             let mut interface_uid: &str = "";
             let mut point_non_numeric = false;
+            let mut snmp_meta = metric_snmp_meta;
             merged.reset_from(&metric_tags);
 
             while let Some((ptag, pwt)) = pr.next_tag()? {
@@ -242,11 +248,16 @@ fn emit_metrics(
                         let (k, v) = wire::read_string_map_entry(pr.read_len_delimited()?)?;
                         if k == "non_numeric" && v == "true" {
                             point_non_numeric = true;
+                        } else {
+                            snmp_meta.apply(k, v);
                         }
                     }
                     _ => pr.skip(pwt)?,
                 }
             }
+
+            let cur_point_idx = point_idx;
+            point_idx += 1;
 
             let timestamp_us = if observed_ns > 0 {
                 (observed_ns / 1_000) as i64
@@ -265,6 +276,9 @@ fn emit_metrics(
                     env.agent_id,
                     metric_name,
                     raw_value,
+                    snmp_meta,
+                    metric_idx,
+                    cur_point_idx,
                     if_index,
                     interface_uid,
                     env.target_ip,
@@ -315,6 +329,7 @@ fn emit_metrics(
                 && !snap.value.stateful_rules.is_empty()
             {
                 evaluate_metric_rules(
+                    env.ctx,
                     &snap.value,
                     metric_name,
                     metric_type,
@@ -330,6 +345,7 @@ fn emit_metrics(
                 );
             }
         }
+        metric_idx += 1;
     }
     Ok(produced)
 }

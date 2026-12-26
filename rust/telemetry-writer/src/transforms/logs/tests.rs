@@ -364,3 +364,126 @@ fn missing_sender_timestamps_derive_stable_uuid_v7_from_received_at() {
         assert_eq!(r_a["observed_timestamp"], r_a["created_at"]);
     }
 }
+
+#[test]
+fn uncommitted_seen_keys_do_not_suppress_retry_until_committed() {
+    let mut out1 = TransformOutputs::default();
+    let m = msg("logs.otel", b"");
+    wire::emit_service_catalog_observation(&m, "logs", "svc-retry-test", &mut out1);
+    assert_eq!(out1.state_inputs.len(), 1);
+    assert_eq!(out1.pending_seen_keys.len(), 1);
+
+    // Retry before commit_seen_keys -> must NOT suppress.
+    let mut out2 = TransformOutputs::default();
+    wire::emit_service_catalog_observation(&m, "logs", "svc-retry-test", &mut out2);
+    assert_eq!(out2.state_inputs.len(), 1);
+
+    // Commit staged keys -> subsequent delivery IS suppressed.
+    crate::transforms::commit_seen_keys(&out2.pending_seen_keys);
+    let mut out3 = TransformOutputs::default();
+    wire::emit_service_catalog_observation(&m, "logs", "svc-retry-test", &mut out3);
+    assert!(out3.state_inputs.is_empty());
+    assert!(out3.pending_seen_keys.is_empty());
+}
+
+#[test]
+fn leaf_source_domain_disambiguates_identical_stream_and_sequence() {
+    let info_a = crate::transforms::extract_leaf_source_header([(
+        "Nats-Stream-Source",
+        "events:DOMAIN_A 1",
+    )])
+    .unwrap();
+    let info_b = crate::transforms::extract_leaf_source_header([(
+        "Nats-Stream-Source",
+        "events:DOMAIN_B 1",
+    )])
+    .unwrap();
+    assert_eq!(info_a.stream, "events");
+    assert_eq!(info_a.domain, Some("DOMAIN_A"));
+    assert_eq!(info_b.stream, "events");
+    assert_eq!(info_b.domain, Some("DOMAIN_B"));
+
+    let mut m_a = msg("logs.auth.sshd", br#"{"body":"same"}"#);
+    m_a.nats_msg_id = None;
+    m_a.leaf_source = Some(info_a);
+    let mut m_b = msg("logs.auth.sshd", br#"{"body":"same"}"#);
+    m_b.nats_msg_id = None;
+    m_b.leaf_source = Some(info_b);
+
+    let mut id_a = wire::StackStr::<256>::new();
+    let mut id_b = wire::StackStr::<256>::new();
+    let s_a = wire::format_msg_identity(&m_a, &mut id_a).unwrap();
+    let s_b = wire::format_msg_identity(&m_b, &mut id_b).unwrap();
+    assert_ne!(s_a, s_b);
+    assert_eq!(s_a, "seq:DOMAIN_A:events:1");
+    assert_eq!(s_b, "seq:DOMAIN_B:events:1");
+
+    let uuid_a = derive_log_row_uuid(1_750_000_000_000, Some(s_a), 0, b"same");
+    let uuid_b = derive_log_row_uuid(1_750_000_000_000, Some(s_b), 0, b"same");
+    assert_ne!(uuid_a, uuid_b);
+}
+
+fn apply_test_snapshot(reg: &SnapshotRegistry, name: &str, bytes: &[u8]) {
+    let manifest = snapshot_client::SnapshotManifest {
+        name: name.to_owned(),
+        version: 1,
+        sha256: snapshot_client::sha256_hex(bytes),
+        published_at_ns: 1_750_000_000_000_000_000,
+        storage: snapshot_client::SnapshotStorage::Kv {
+            bucket: "TEST".to_owned(),
+            key: name.to_owned(),
+        },
+    };
+    reg.apply_snapshot_bytes(&manifest, bytes).unwrap();
+}
+
+#[test]
+fn log_candidates_honor_inline_max_bytes_and_defer_oversized() {
+    let reg = SnapshotRegistry::new();
+    apply_test_snapshot(&reg, "settings", br#"{"candidate_inline_max_bytes":32}"#);
+
+    let rule_json = serde_json::json!({
+        "stateful_rules": [{
+            "rule_id": "log-rule-1",
+            "rule_revision": 1,
+            "name": "log-rule-1",
+            "enabled": true,
+            "priority": 50,
+            "signal": "log",
+            "match": {
+                "service_name": "svc-a",
+                "body_contains": "authentication failed"
+            },
+            "group_by": ["service_name"]
+        }]
+    });
+    let rule_bytes = serde_json::to_vec(&rule_json).unwrap();
+    apply_test_snapshot(&reg, "rule_set", &rule_bytes);
+
+    let ctx = TransformContext {
+        snapshots: &reg,
+        starrocks_enabled: true,
+        msg_idx: 0,
+    };
+    let mut out = TransformOutputs::default();
+    let mut sinks = ndjson_sinks();
+    let m = msg(
+        "logs.auth.sshd",
+        br#"{"service_name":"svc-a","severity_text":"ERROR","body":"authentication failed repeatedly"}"#,
+    );
+    assert_eq!(
+        transform(
+            &m,
+            &ctx,
+            &mut ScratchArena::with_defaults(),
+            &mut sinks,
+            &mut out
+        )
+        .unwrap(),
+        TransformOutcome::Stored
+    );
+    assert!(out.candidates.is_empty());
+    assert_eq!(out.deferred_candidates.len(), 1);
+    assert!(out.deferred_candidates[0].truncated_to_reference);
+    assert!(out.deferred_candidates[0].inline_payload_json.is_empty());
+}

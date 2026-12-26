@@ -365,16 +365,20 @@ pub(crate) fn write_digest_key<const N: usize>(
         && buf.push_str(unsafe { std::str::from_utf8_unchecked(&hex) })
 }
 
-/// Checks the per-worker bounded [`SeenSet`] before allocating a
-/// high-frequency state input (`ServiceCatalogObservation`,
-/// `TraceSummaryRefreshRequest`, `NetflowInterfaceCacheEntry`).
+/// Stages a dedupe key for the per-worker bounded [`SeenSet`] before
+/// allocating a high-frequency state input (`ServiceCatalogObservation`,
+/// `TraceSummaryRefreshRequest`, `NetflowInterfaceCacheEntry`). Callers commit
+/// staged keys only after publication PubAck via `transforms::commit_seen_keys`.
 #[inline]
-pub(crate) fn should_emit_state_input(key: &str) -> bool {
-    crate::transforms::logs::should_emit_state_input(key)
+pub(crate) fn mark_state_input_seen(
+    key: &str,
+    outputs: &mut crate::transforms::TransformOutputs,
+) -> bool {
+    crate::transforms::logs::mark_state_input_seen(key, outputs)
 }
 
 /// Emits a `ServiceCatalogObservation` state input when `service_name` is non-empty
-/// and has not already been seen by this worker thread's bounded `SeenSet`.
+/// and has not already been seen or staged by this worker thread's bounded `SeenSet`.
 pub(crate) fn emit_service_catalog_observation(
     msg: &MessageView<'_>,
     signal: &str,
@@ -399,7 +403,7 @@ pub(crate) fn emit_service_catalog_observation(
         return;
     }
     let key_str = key_buf.as_str();
-    if !should_emit_state_input(key_str) {
+    if !mark_state_input_seen(key_str, outputs) {
         return;
     }
     let block = u32::from(crate::transforms::logs::block_for_key_u8(key_str));

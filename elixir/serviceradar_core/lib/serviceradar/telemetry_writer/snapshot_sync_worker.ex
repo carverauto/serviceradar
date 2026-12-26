@@ -3,26 +3,26 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker do
   Periodically builds and publishes all nine D8 versioned snapshots consumed by
   `rust/snapshot-client` via `ServiceRadar.TelemetryWriter.SnapshotPublisher`.
 
-  Runs shortly after boot so a fresh deployment satisfies the writer's snapshot
-  readiness gate without external scripts or injected callbacks, and republishes
-  whenever a snapshot's SHA-256 digest changes. Missing Repo or NATS connections
-  are logged at debug level and retried cleanly on the next tick.
+  Hydrates each snapshot's `{version, sha256, kv_revision}` from the
+  authoritative NATS KV manifest before publishing and commits manifest updates
+  with `Nats-Expected-Last-Subject-Sequence` CAS so restarts and concurrent Core
+  replicas never regress or collide on snapshot versions. Loader failures for a
+  single family are logged and skipped while retaining the last valid payload.
   """
 
   use GenServer
 
-  alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.NATS.Connection
-  alias ServiceRadar.Observability.NetflowAppClassificationRule
-  alias ServiceRadar.Repo
   alias ServiceRadar.TelemetryWriter.Settings
   alias ServiceRadar.TelemetryWriter.SnapshotPublisher
+  alias ServiceRadar.TelemetryWriter.SnapshotSyncWorker.Loaders
+  alias ServiceRadar.TelemetryWriter.StarRocksTuning
 
-  require Ash.Query
   require Logger
 
   @default_interval_ms to_timeout(second: 30)
   @default_initial_delay_ms 1_500
+  @max_cas_attempts 3
 
   defstruct [
     :connect_fun,
@@ -30,9 +30,13 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker do
     :publish_opts,
     :loader_fun,
     :ensure_buckets_fun,
+    :fetch_manifest_fun,
+    :starrocks_tuning_fun,
     buckets_ready: false,
     versions: %{},
-    digests: %{}
+    digests: %{},
+    revisions: %{},
+    last_bucket_counts: nil
   ]
 
   def start_link(opts \\ []) do
@@ -43,25 +47,22 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker do
   @spec sync(GenServer.server()) :: {:ok, map()} | {:error, term()}
   def sync(server \\ __MODULE__), do: GenServer.call(server, :sync, 30_000)
 
-  @doc "Builds all 9 canonical D8 snapshot payloads from CNPG."
-  @spec load_all_snapshots() :: {:ok, %{String.t() => binary()}} | {:error, term()}
-  def load_all_snapshots do
-    if Process.whereis(Repo) do
-      snapshots = %{
-        "settings" => load_settings_payload(),
-        "rule_set" => load_rule_set_payload(),
-        "zen_bundle" => load_zen_bundle_payload(),
-        "device_attribution" => load_device_attribution_payload(),
-        "oui_table" => load_oui_payload(),
-        "flow_app_rules" => load_flow_app_rules_payload(),
-        "network_tries" => load_network_tries_payload(),
-        "axis_mqtt" => load_axis_mqtt_payload(),
-        "edge_grants" => load_edge_grants_payload()
-      }
+  @doc """
+  Builds all 9 canonical D8 snapshot payloads from CNPG.
 
-      {:ok, snapshots}
-    else
-      {:error, :repo_unavailable}
+  Returns `{:ok, %{name => binary}}` when every loader succeeds, or
+  `{:error, reason}` when the repo is unavailable or any loader fails.
+  """
+  @spec load_all_snapshots(keyword()) :: {:ok, %{String.t() => binary()}} | {:error, term()}
+  def load_all_snapshots(opts \\ []) do
+    with {:ok, %{results: results}} <- Loaders.load_all(opts) do
+      errors = for {name, {:error, reason}} <- results, do: {name, reason}
+
+      if errors == [] do
+        {:ok, Map.new(results, fn {name, {:ok, payload}} -> {name, payload} end)}
+      else
+        {:error, {:snapshot_load_failed, Enum.sort(errors)}}
+      end
     end
   end
 
@@ -71,16 +72,23 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker do
     initial_delay_ms = Keyword.get(opts, :initial_delay_ms, @default_initial_delay_ms)
     sync_on_boot = Keyword.get(opts, :sync_on_boot, true)
     connect_fun = Keyword.get(opts, :connect_fun, &Connection.get/0)
+    publish_opts = Keyword.get(opts, :publish_opts, [])
 
     state = %__MODULE__{
       connect_fun: connect_fun,
       interval_ms: interval_ms,
-      publish_opts: Keyword.get(opts, :publish_opts, []),
-      loader_fun: Keyword.get(opts, :loader_fun, &load_all_snapshots/0),
+      publish_opts: publish_opts,
+      loader_fun: Keyword.get(opts, :loader_fun, &Loaders.load_all/0),
       ensure_buckets_fun:
         Keyword.get(opts, :ensure_buckets_fun, fn ->
           SnapshotPublisher.ensure_buckets(connect_fun: connect_fun)
-        end)
+        end),
+      fetch_manifest_fun:
+        Keyword.get(opts, :fetch_manifest_fun, fn name ->
+          SnapshotPublisher.fetch_manifest(name, publish_opts)
+        end),
+      starrocks_tuning_fun:
+        Keyword.get(opts, :starrocks_tuning_fun, &StarRocksTuning.reconcile_settings/1)
     }
 
     if sync_on_boot and initial_delay_ms >= 0 do
@@ -111,44 +119,39 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker do
 
   defp run_sync(state) do
     with {:ok, state} <- ensure_buckets(state),
-         {:ok, payloads} <- state.loader_fun.() do
-      {versions, digests, published, errors} =
-        Enum.reduce(
-          SnapshotPublisher.snapshot_names(),
-          {state.versions, state.digests, [], []},
-          fn name, {vers, digs, pub, errs} ->
-            case Map.fetch(payloads, name) do
-              {:ok, payload} when is_binary(payload) ->
-                digest = SnapshotPublisher.sha256_hex(payload)
+         {:ok, results, settings} <- invoke_loader(state.loader_fun) do
+      acc0 = %{
+        versions: state.versions,
+        digests: state.digests,
+        revisions: state.revisions,
+        published: [],
+        errors: []
+      }
 
-                if Map.get(digs, name) == digest do
-                  {vers, digs, pub, errs}
-                else
-                  version = Map.get(vers, name, 0) + 1
+      acc =
+        Enum.reduce(SnapshotPublisher.snapshot_names(), acc0, fn name, acc ->
+          sync_one(state, name, Map.get(results, name), acc)
+        end)
 
-                  case SnapshotPublisher.publish(name, version, payload, state.publish_opts) do
-                    {:ok, _manifest} ->
-                      {Map.put(vers, name, version), Map.put(digs, name, digest), [name | pub],
-                       errs}
+      settings_published? = "settings" in acc.published
+      next_bucket_counts = reconcile_starrocks(state, settings, settings_published?)
 
-                    {:error, reason} ->
-                      {vers, digs, pub, [{name, reason} | errs]}
-                  end
-                end
+      next = %{
+        state
+        | versions: acc.versions,
+          digests: acc.digests,
+          revisions: acc.revisions,
+          last_bucket_counts: next_bucket_counts
+      }
 
-              _ ->
-                {vers, digs, pub, errs}
-            end
-          end
+      if acc.errors == [] do
+        {{:ok, %{published: Enum.reverse(acc.published), versions: acc.versions}}, next}
+      else
+        Logger.warning("SnapshotSyncWorker partial failure",
+          errors: inspect(Enum.reverse(acc.errors))
         )
 
-      next = %{state | versions: versions, digests: digests}
-
-      if errors == [] do
-        {{:ok, %{published: Enum.reverse(published), versions: versions}}, next}
-      else
-        Logger.debug("SnapshotSyncWorker partial failure", errors: inspect(errors))
-        {{:error, {:partial_snapshot_publish, Enum.reverse(errors)}}, next}
+        {{:error, {:partial_snapshot_publish, Enum.reverse(acc.errors)}}, next}
       end
     else
       {:error, reason} = err ->
@@ -157,6 +160,142 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker do
     end
   end
 
+  defp invoke_loader(loader_fun) do
+    case loader_fun.() do
+      {:ok, %{results: results} = bundle} when is_map(results) ->
+        {:ok, results, Map.get(bundle, :settings)}
+
+      {:ok, payloads} when is_map(payloads) ->
+        results =
+          Map.new(payloads, fn
+            {name, {:ok, bin}} when is_binary(bin) -> {name, {:ok, bin}}
+            {name, {:error, reason}} -> {name, {:error, reason}}
+            {name, bin} when is_binary(bin) -> {name, {:ok, bin}}
+          end)
+
+        {:ok, results, nil}
+
+      {:error, _} = err ->
+        err
+    end
+  end
+
+  defp sync_one(_state, _name, nil, acc), do: acc
+
+  defp sync_one(_state, name, {:error, reason}, acc) do
+    Logger.warning("SnapshotSyncWorker retaining previous snapshot after loader error",
+      snapshot: name,
+      reason: inspect(reason)
+    )
+
+    %{acc | errors: [{name, {:load_failed, reason}} | acc.errors]}
+  end
+
+  defp sync_one(state, name, {:ok, payload}, acc) when is_binary(payload) do
+    digest = SnapshotPublisher.sha256_hex(payload)
+
+    if Map.has_key?(acc.revisions, name) and Map.get(acc.digests, name) == digest do
+      acc
+    else
+      publish_reconciled(state, name, payload, digest, acc, @max_cas_attempts)
+    end
+  end
+
+  defp sync_one(state, name, payload, acc) when is_binary(payload) do
+    sync_one(state, name, {:ok, payload}, acc)
+  end
+
+  defp publish_reconciled(_state, name, _payload, _digest, acc, 0) do
+    %{acc | errors: [{name, :cas_conflict_exhausted} | acc.errors]}
+  end
+
+  defp publish_reconciled(state, name, payload, digest, acc, attempts_left) do
+    case state.fetch_manifest_fun.(name) do
+      {:error, reason} ->
+        Logger.warning("SnapshotSyncWorker failed to read authoritative manifest",
+          snapshot: name,
+          reason: inspect(reason)
+        )
+
+        %{acc | errors: [{name, {:manifest_fetch_failed, reason}} | acc.errors]}
+
+      {:ok, existing} ->
+        handle_manifest_state(state, name, payload, digest, existing, acc, attempts_left)
+    end
+  end
+
+  defp handle_manifest_state(_state, name, _payload, digest, %{sha256: digest} = existing, acc, _) do
+    %{
+      acc
+      | versions: Map.put(acc.versions, name, existing.version),
+        digests: Map.put(acc.digests, name, digest),
+        revisions: Map.put(acc.revisions, name, existing.revision)
+    }
+  end
+
+  defp handle_manifest_state(state, name, payload, digest, existing, acc, attempts_left) do
+    {base_version, expected_rev} =
+      case existing do
+        %{version: v, revision: rev} -> {v, rev}
+        nil -> {0, 0}
+      end
+
+    next_version = max(base_version, Map.get(acc.versions, name, 0)) + 1
+    opts = Keyword.put(state.publish_opts, :expected_revision, expected_rev)
+
+    case SnapshotPublisher.publish_with_revision(name, next_version, payload, opts) do
+      {:ok, _manifest, new_rev} ->
+        %{
+          acc
+          | versions: Map.put(acc.versions, name, next_version),
+            digests: Map.put(acc.digests, name, digest),
+            revisions: Map.put(acc.revisions, name, new_rev || expected_rev + 1),
+            published: [name | acc.published]
+        }
+
+      {:error, {:cas_conflict, _}} ->
+        Logger.info("SnapshotSyncWorker manifest CAS conflict; reloading and retrying",
+          snapshot: name,
+          expected_revision: expected_rev,
+          attempts_left: attempts_left - 1
+        )
+
+        publish_reconciled(state, name, payload, digest, acc, attempts_left - 1)
+
+      {:error, reason} ->
+        %{acc | errors: [{name, reason} | acc.errors]}
+    end
+  end
+
+  defp reconcile_starrocks(state, %Settings{} = settings, settings_published?) do
+    bucket_counts = settings.bucket_counts || %{}
+
+    if settings_published? or bucket_counts != state.last_bucket_counts do
+      case state.starrocks_tuning_fun.(settings) do
+        {:ok, _} ->
+          bucket_counts
+
+        {:error, reason} ->
+          Logger.warning("SnapshotSyncWorker StarRocks tuning reconciliation failed",
+            reason: inspect(reason)
+          )
+
+          state.last_bucket_counts
+      end
+    else
+      state.last_bucket_counts
+    end
+  rescue
+    error ->
+      Logger.warning("SnapshotSyncWorker StarRocks tuning reconciliation raised",
+        reason: Exception.message(error)
+      )
+
+      state.last_bucket_counts
+  end
+
+  defp reconcile_starrocks(state, _settings, _settings_published?), do: state.last_bucket_counts
+
   defp ensure_buckets(%{buckets_ready: true} = state), do: {:ok, state}
 
   defp ensure_buckets(state) do
@@ -164,142 +303,5 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker do
       :ok -> {:ok, %{state | buckets_ready: true}}
       {:error, _} = err -> err
     end
-  end
-
-  defp load_settings_payload do
-    SnapshotPublisher.encode_settings_snapshot(Settings.effective_settings())
-  end
-
-  defp load_rule_set_payload do
-    event_rules = safe_query_maps("SELECT id::text, name, enabled FROM platform.event_rules")
-
-    stateful_rules =
-      safe_query_maps("SELECT id::text, name, enabled FROM platform.stateful_alert_rules")
-
-    SnapshotPublisher.encode_rule_set_snapshot(%{
-      revision: Settings.effective_settings().version,
-      stateful_rules: stateful_rules,
-      promotion_rules: [],
-      event_rules: event_rules,
-      metric_rules: [],
-      log_rules: []
-    })
-  end
-
-  defp load_zen_bundle_payload do
-    rows =
-      safe_query_maps(
-        "SELECT stream_name, subject, key, jdm_definition FROM platform.zen_rules WHERE enabled = true ORDER BY stream_name, subject, \"order\", inserted_at"
-      )
-
-    bundles =
-      rows
-      |> Enum.group_by(&{&1["stream_name"], &1["subject"]})
-      |> Enum.map(fn {{stream_name, subject}, rules} ->
-        %{
-          "stream_name" => to_string(stream_name || ""),
-          "subject" => to_string(subject || ""),
-          "rules" => rules
-        }
-      end)
-
-    Jason.encode!(%{
-      "schema" => "serviceradar.zen.ruleset.v1",
-      "bundles" => bundles
-    })
-  end
-
-  defp load_device_attribution_payload do
-    agents =
-      safe_query_maps(
-        "SELECT uid AS agent_id, device_uid FROM platform.ocsf_agents WHERE device_uid IS NOT NULL"
-      )
-
-    SnapshotPublisher.encode_device_attribution_snapshot(%{
-      addresses: [],
-      agents: agents,
-      interfaces: [],
-      plugin_assignments: []
-    })
-  end
-
-  defp load_oui_payload do
-    rows =
-      safe_query_maps("""
-      SELECT oui_prefix_hex, organization
-      FROM platform.netflow_oui_prefixes
-      WHERE snapshot_id = (
-        SELECT id FROM platform.netflow_oui_dataset_snapshots
-        ORDER BY inserted_at DESC LIMIT 1
-      )
-      """)
-
-    entries =
-      Map.new(rows, fn row ->
-        {to_string(row["oui_prefix_hex"]), to_string(row["organization"])}
-      end)
-
-    SnapshotPublisher.encode_oui_snapshot(entries)
-  end
-
-  defp load_flow_app_rules_payload do
-    actor = SystemActor.system(:snapshot_sync_worker)
-
-    rules =
-      case NetflowAppClassificationRule
-           |> Ash.Query.filter(enabled == true)
-           |> Ash.read(actor: actor) do
-        {:ok, list} ->
-          Enum.map(list, fn rule ->
-            %{
-              "name" => to_string(rule.id),
-              "app_name" => rule.app_label,
-              "priority" => rule.priority || 0,
-              "protocol" => rule.protocol_num,
-              "port_start" => rule.dst_port,
-              "port_end" => rule.dst_port,
-              "src_cidr" => rule.src_cidr && to_string(rule.src_cidr),
-              "dst_cidr" => rule.dst_cidr && to_string(rule.dst_cidr)
-            }
-          end)
-
-        _ ->
-          []
-      end
-
-    Jason.encode!(%{"rules" => rules})
-  rescue
-    _ -> Jason.encode!(%{"rules" => []})
-  end
-
-  defp load_network_tries_payload do
-    Jason.encode!(%{"providers" => [], "prefix_tags" => [], "geo" => []})
-  end
-
-  defp load_axis_mqtt_payload do
-    devices =
-      safe_query_maps(
-        "SELECT component_id AS client_id, metadata ->> 'device_uid' AS device_uid FROM platform.managed_components WHERE component_type = 'mqtt-camera' AND metadata ? 'device_uid'"
-      )
-
-    Jason.encode!(%{"axis_event_rules" => [], "mqtt_devices" => devices})
-  end
-
-  defp load_edge_grants_payload do
-    SnapshotPublisher.encode_edge_grants_snapshot([], [])
-  end
-
-  defp safe_query_maps(sql) do
-    case Repo.query(sql, []) do
-      {:ok, %{columns: cols, rows: rows}} ->
-        Enum.map(rows, fn row -> cols |> Enum.zip(row) |> Map.new() end)
-
-      _ ->
-        []
-    end
-  rescue
-    _ -> []
-  catch
-    :exit, _ -> []
   end
 end

@@ -1,16 +1,21 @@
 defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
   @moduledoc """
-  Reconciles `STATE_V1`, `TELEMETRY_DLQ_V1`, and the shared/leased durable
-  consumer specs declared in `ServiceRadar.TelemetryWriter.StateStreamSpec`.
+  Reconciles `STATE_V1`, `TELEMETRY_DLQ_V1`, `SNMP_TRAPS`, and the shared and
+  per-block durable consumer specs declared in
+  `ServiceRadar.TelemetryWriter.StateStreamSpec`.
 
-  Runs once shortly after boot and periodically thereafter. When NATS is not
-  yet available (for example during startup or in database-free unit tests),
-  reconciliation logs at debug level and retries cleanly without crashing.
+  Reads the active JetStream sizing profile from `:profile`,
+  `SERVICERADAR_NATS_JETSTREAM_PROFILE`, or `SERVICERADAR_NATS_PROFILE`, and
+  caps replica counts via `:replicas` or `SERVICERADAR_NATS_REPLICAS`. When an
+  existing stream differs in supported mutable fields (`subjects`, `max_bytes`,
+  `max_age`), it updates the stream while honoring `discard: "new"` safety
+  (`StateBucketSizing.plan/3`).
   """
 
   use GenServer
 
   alias ServiceRadar.NATS.Connection
+  alias ServiceRadar.NATS.StateBucketSizing
   alias ServiceRadar.TelemetryWriter.Settings
   alias ServiceRadar.TelemetryWriter.StateStreamSpec
 
@@ -19,6 +24,7 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
   @default_interval_ms to_timeout(minute: 5)
   @default_initial_delay_ms 1_000
   @default_timeout_ms 5_000
+  @mutable_fields ~w(subjects max_bytes max_age)
 
   defstruct [
     :connect_fun,
@@ -26,6 +32,7 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
     :interval_ms,
     :profile,
     :replicas,
+    :snmp_traps_max_bytes,
     :reconcile_on_boot,
     reconciled_count: 0,
     last_error: nil
@@ -39,13 +46,46 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
   @spec reconcile(GenServer.server()) :: :ok | {:error, term()}
   def reconcile(server \\ __MODULE__), do: GenServer.call(server, :reconcile, 30_000)
 
-  @doc "Reconciles `STATE_V1`, `TELEMETRY_DLQ_V1`, and shared durables via `request_fun`."
+  @doc "Resolves the active JetStream profile from options or environment."
+  @spec active_profile(keyword()) :: atom() | String.t()
+  def active_profile(opts \\ []) do
+    Keyword.get(opts, :profile) ||
+      non_blank_env("SERVICERADAR_NATS_JETSTREAM_PROFILE") ||
+      non_blank_env("SERVICERADAR_NATS_PROFILE") ||
+      :standard
+  end
+
+  @doc "Resolves the effective replica count from options or environment."
+  @spec active_replicas(atom() | String.t(), keyword()) :: pos_integer()
+  def active_replicas(profile, opts \\ []) do
+    default_replicas = StateStreamSpec.profile_default_replicas(profile)
+
+    case Keyword.get(opts, :replicas) do
+      n when is_integer(n) and n > 0 ->
+        n
+
+      _ ->
+        case parse_positive_env("SERVICERADAR_NATS_REPLICAS") do
+          n when is_integer(n) and n > 0 -> min(default_replicas, n)
+          _ -> default_replicas
+        end
+    end
+  end
+
+  @doc """
+  Reconciles `STATE_V1`, `TELEMETRY_DLQ_V1`, `SNMP_TRAPS`, and all associated
+  shared and per-block durables via `request_fun`.
+  """
   @spec reconcile_with((String.t(), binary() -> {:ok, binary()} | {:error, term()}), keyword()) ::
           :ok | {:error, term()}
   def reconcile_with(request_fun, opts \\ []) when is_function(request_fun, 2) do
-    profile = Keyword.get(opts, :profile, :standard)
-    replicas = Keyword.get(opts, :replicas)
+    profile = active_profile(opts)
+    replicas = active_replicas(profile, opts)
     max_bytes = Keyword.get(opts, :max_bytes)
+
+    snmp_max_bytes =
+      Keyword.get(opts, :snmp_traps_max_bytes) ||
+        parse_positive_env("SERVICERADAR_JS_SNMP_TRAPS_MAX_BYTES")
 
     state_cfg =
       StateStreamSpec.state_stream_config(
@@ -56,9 +96,18 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
 
     dlq_cfg = StateStreamSpec.dlq_stream_config(profile: profile, replicas: replicas)
 
+    snmp_cfg =
+      StateStreamSpec.snmp_traps_stream_config(
+        profile: profile,
+        replicas: replicas,
+        max_bytes: snmp_max_bytes
+      )
+
     with :ok <- ensure_stream(request_fun, state_cfg),
-         :ok <- ensure_stream(request_fun, dlq_cfg) do
-      specs = StateStreamSpec.all_durable_specs()
+         :ok <- ensure_stream(request_fun, dlq_cfg),
+         :ok <- ensure_stream(request_fun, snmp_cfg) do
+      specs =
+        StateStreamSpec.all_durable_specs() ++ StateStreamSpec.all_snmp_traps_durable_specs()
 
       Enum.reduce_while(specs, :ok, fn spec, :ok ->
         case ensure_durable(request_fun, spec) do
@@ -74,13 +123,15 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
     interval_ms = Keyword.get(opts, :interval_ms, @default_interval_ms)
     initial_delay_ms = Keyword.get(opts, :initial_delay_ms, @default_initial_delay_ms)
     reconcile_on_boot = Keyword.get(opts, :reconcile_on_boot, true)
+    profile = active_profile(opts)
 
     state = %__MODULE__{
       connect_fun: Keyword.get(opts, :connect_fun, &Connection.get/0),
       request_fun: Keyword.get(opts, :request_fun),
       interval_ms: interval_ms,
-      profile: Keyword.get(opts, :profile, :standard),
+      profile: profile,
       replicas: Keyword.get(opts, :replicas),
+      snmp_traps_max_bytes: Keyword.get(opts, :snmp_traps_max_bytes),
       reconcile_on_boot: reconcile_on_boot
     }
 
@@ -122,7 +173,8 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
         case reconcile_with(request_fun,
                profile: state.profile,
                replicas: state.replicas,
-               max_bytes: max_bytes
+               max_bytes: max_bytes,
+               snmp_traps_max_bytes: state.snmp_traps_max_bytes
              ) do
           :ok ->
             {:ok, %{state | reconciled_count: state.reconciled_count + 1, last_error: nil}}
@@ -167,8 +219,8 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
           {:ok, %{"error" => %{"code" => 404}}} ->
             api_ok(request_fun.("$JS.API.STREAM.CREATE.#{name}", payload))
 
-          {:ok, %{"config" => _}} ->
-            :ok
+          {:ok, %{"config" => existing} = info} when is_map(existing) ->
+            reconcile_existing_stream(request_fun, name, existing, info, config)
 
           {:ok, %{"error" => err}} ->
             {:error, {:stream_info_error, name, err}}
@@ -179,6 +231,61 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
 
       {:error, _} = err ->
         err
+    end
+  end
+
+  defp reconcile_existing_stream(request_fun, name, existing, info, desired) do
+    stored = get_in(info, ["state", "bytes"]) || 0
+    desired_str = Map.new(desired, fn {k, v} -> {Atom.to_string(k), v} end)
+
+    desired_max_bytes =
+      safe_max_bytes(name, existing, desired_str, stored)
+
+    desired_str =
+      if is_integer(desired_max_bytes) do
+        Map.put(desired_str, "max_bytes", desired_max_bytes)
+      else
+        Map.delete(desired_str, "max_bytes")
+      end
+
+    updates =
+      Enum.reduce(@mutable_fields, %{}, fn field, acc ->
+        case {Map.fetch(existing, field), Map.fetch(desired_str, field)} do
+          {{:ok, same}, {:ok, same}} -> acc
+          {_, {:ok, new_val}} -> Map.put(acc, field, new_val)
+          _ -> acc
+        end
+      end)
+
+    if updates == %{} do
+      :ok
+    else
+      merged = existing |> Map.put("name", name) |> Map.merge(updates)
+      api_ok(request_fun.("$JS.API.STREAM.UPDATE.#{name}", Jason.encode!(merged)))
+    end
+  end
+
+  defp safe_max_bytes(name, existing, desired, stored) do
+    current = Map.get(existing, "max_bytes")
+    configured = Map.get(desired, "max_bytes")
+
+    if Map.get(existing, "discard") == "new" and is_integer(configured) and configured > 0 and
+         configured != current do
+      case StateBucketSizing.plan(current, stored, configured) do
+        {:hold, _reason} ->
+          Logger.warning(
+            "JetStream stream #{name} max_bytes left unchanged: discard-new stream " <>
+              "is never capped at or below stored bytes (configured=#{configured} " <>
+              "stored=#{stored} current=#{inspect(current)})"
+          )
+
+          current
+
+        _ ->
+          configured
+      end
+    else
+      configured
     end
   end
 
@@ -207,4 +314,28 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
   end
 
   defp api_ok({:error, _} = err), do: err
+
+  defp non_blank_env(name) do
+    case System.get_env(name) do
+      value when is_binary(value) ->
+        trimmed = String.trim(value)
+        if trimmed != "", do: trimmed
+
+      _ ->
+        nil
+    end
+  end
+
+  defp parse_positive_env(name) do
+    case non_blank_env(name) do
+      nil ->
+        nil
+
+      raw ->
+        case Integer.parse(raw) do
+          {n, ""} when n > 0 -> n
+          _ -> nil
+        end
+    end
+  end
 end

@@ -232,6 +232,7 @@ fn five_hotpath_datasets_zero_alloc_1000_iters() {
                 leaf_source: Some(LeafSourceInfo {
                     stream: "events",
                     sequence: Some(2),
+                    domain: None,
                     raw: "events 2",
                 }),
                 late_admission_grant: None,
@@ -364,6 +365,7 @@ fn five_hotpath_datasets_zero_alloc_1000_iters() {
     for c in csv_coalescers.iter_mut().chain(pg_coalescers.iter_mut()) {
         c.clear_reuse();
     }
+    serviceradar_telemetry_writer::transforms::commit_seen_keys(&outputs.pending_seen_keys);
     outputs.clear();
     arena.reset_scratch();
 

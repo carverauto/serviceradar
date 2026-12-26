@@ -53,6 +53,7 @@ pub(super) struct EdgeRecordView<'a> {
     pub(super) origin_principal_id: &'a [u8],
     pub(super) authority_epoch: Option<u64>,
     pub(super) network_scope_id: &'a [u8],
+    pub(super) semantic_envelope_sha256: &'a [u8],
     pub(super) payload: &'a [u8],
 }
 
@@ -96,6 +97,9 @@ pub(super) fn decode_edge_record(bytes: &[u8]) -> DecodeResult<EdgeRecordView<'_
             }
             (11, WIRE_LEN_DELIM) => {
                 rec.network_scope_id = r.read_len_delimited().map_err(wire_err)?
+            }
+            (17, WIRE_LEN_DELIM) => {
+                rec.semantic_envelope_sha256 = r.read_len_delimited().map_err(wire_err)?
             }
             (18, WIRE_LEN_DELIM) => rec.payload = r.read_len_delimited().map_err(wire_err)?,
             _ => r.skip(wt).map_err(wire_err)?,
@@ -145,6 +149,7 @@ pub(super) struct LedgerRecord<'a> {
     pub(super) sequence: u64,
     pub(super) event_id: &'a str,
     pub(super) digest: &'a str,
+    pub(super) semantic_envelope_sha256: &'a str,
     pub(super) contract: &'a str,
 }
 
@@ -174,6 +179,7 @@ pub(super) fn emit_ledger(
             sequence: rec.sequence,
             event_id: rec.event_id.to_owned(),
             digest: rec.digest.to_owned(),
+            semantic_envelope_sha256: rec.semantic_envelope_sha256.to_owned(),
             contract: rec.contract.to_owned(),
             decoded_payload,
             decoded_contract_type: decoded_contract_type.to_owned(),

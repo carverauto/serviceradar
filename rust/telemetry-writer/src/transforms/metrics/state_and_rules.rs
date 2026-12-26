@@ -26,7 +26,36 @@ use serviceradar_telemetry_proto::{
 use snapshot_client::RuleSetSnapshot as ClientRuleSetSnapshot;
 
 use crate::transforms::logs::{candidate_kind, wire, with_compiled_rule_index};
-use crate::transforms::{MessageView, TransformOutputs};
+use crate::transforms::{
+    MessageView, TransformContext, TransformOutputs, push_candidate_with_limit,
+};
+
+/// Borrowed SNMP fact metadata extracted from `Metric.metadata` (tag 31) and
+/// overridden by `MetricPoint.metadata` (tag 21).
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct SnmpFactMeta<'a> {
+    pub(super) oid: &'a str,
+    pub(super) oid_index: &'a str,
+    pub(super) oid_name: &'a str,
+    pub(super) data_type: &'a str,
+    pub(super) snmp_profile_id: &'a str,
+    pub(super) plugin_package_id: &'a str,
+}
+
+impl<'a> SnmpFactMeta<'a> {
+    #[inline]
+    pub(super) fn apply(&mut self, key: &'a str, value: &'a str) {
+        match key {
+            "oid" => self.oid = value,
+            "oid_index" => self.oid_index = value,
+            "oid_name" => self.oid_name = value,
+            "data_type" => self.data_type = value,
+            "snmp_profile_id" => self.snmp_profile_id = value,
+            "plugin_package_id" => self.plugin_package_id = value,
+            _ => {}
+        }
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_non_numeric_state_inputs(
@@ -36,6 +65,9 @@ pub(super) fn emit_non_numeric_state_inputs(
     agent_id: &str,
     metric_name: &str,
     raw_value: &str,
+    snmp_meta: SnmpFactMeta<'_>,
+    metric_idx: usize,
+    point_idx: usize,
     if_index: i32,
     interface_uid: &str,
     host_ip: &str,
@@ -44,27 +76,76 @@ pub(super) fn emit_non_numeric_state_inputs(
     outputs: &mut TransformOutputs,
 ) -> Result<(), wire::WireError> {
     let observed_at_ns = timestamp_us.saturating_mul(1_000);
+    let mut msg_id_buf = wire::StackStr::<256>::new();
+    let msg_ident = wire::format_msg_identity(msg, &mut msg_id_buf).unwrap_or("unknown");
+    let device_block = u32::from(block_for_key(device_uid));
+
+    let has_ifhost_identity = (if_index > 0 || !interface_uid.is_empty())
+        && !device_uid.is_empty()
+        && !host_ip.is_empty();
     let mut attrs = String::new();
-    if if_index > 0 || !interface_uid.is_empty() {
+    if has_ifhost_identity {
         wire::write_string_map_entries_json(point_bytes, 20, &mut attrs)?;
     }
-    if !device_uid.is_empty() {
-        let mut facts = String::with_capacity(64);
-        facts.push('{');
-        wire::push_json_str(&mut facts, metric_name);
-        facts.push(':');
+
+    if !device_uid.is_empty() && !snmp_meta.oid.is_empty() {
+        let oid_name = if snmp_meta.oid_name.is_empty() {
+            metric_name
+        } else {
+            snmp_meta.oid_name
+        };
+        let data_type = if snmp_meta.data_type.is_empty() {
+            "unknown"
+        } else {
+            snmp_meta.data_type
+        };
+        let mut facts = String::with_capacity(160);
+        facts.push_str("{\"oid\":");
+        wire::push_json_str(&mut facts, snmp_meta.oid);
+        facts.push_str(",\"oid_index\":");
+        wire::push_json_str(&mut facts, snmp_meta.oid_index);
+        facts.push_str(",\"oid_name\":");
+        wire::push_json_str(&mut facts, oid_name);
+        facts.push_str(",\"data_type\":");
+        wire::push_json_str(&mut facts, data_type);
+        facts.push_str(",\"value\":");
         wire::push_json_str(&mut facts, raw_value);
+        if !snmp_meta.snmp_profile_id.is_empty() {
+            facts.push_str(",\"snmp_profile_id\":");
+            wire::push_json_str(&mut facts, snmp_meta.snmp_profile_id);
+        }
+        if !snmp_meta.plugin_package_id.is_empty() {
+            facts.push_str(",\"plugin_package_id\":");
+            wire::push_json_str(&mut facts, snmp_meta.plugin_package_id);
+        }
         facts.push('}');
+
         let mut key_buf = wire::StackStr::<256>::new();
         let fits = key_buf.push_str("snmp_fact:")
+            && key_buf.push_str(msg_ident)
+            && key_buf.push_byte(b':')
+            && key_buf.push_u64(metric_idx as u64)
+            && key_buf.push_byte(b':')
+            && key_buf.push_u64(point_idx as u64)
+            && key_buf.push_byte(b':')
             && key_buf.push_str(device_uid)
             && key_buf.push_byte(b':')
-            && key_buf.push_str(metric_name);
+            && key_buf.push_str(snmp_meta.oid)
+            && key_buf.push_byte(b':')
+            && key_buf.push_str(snmp_meta.oid_index);
         if !fits {
             wire::write_digest_key(
                 &mut key_buf,
                 "snmp_fact:",
-                &[device_uid.as_bytes(), metric_name.as_bytes()],
+                &[
+                    msg_ident.as_bytes(),
+                    &(metric_idx as u64).to_be_bytes(),
+                    &(point_idx as u64).to_be_bytes(),
+                    device_uid.as_bytes(),
+                    snmp_meta.oid.as_bytes(),
+                    snmp_meta.oid_index.as_bytes(),
+                    &observed_at_ns.to_be_bytes(),
+                ],
             );
         }
         let key_str = key_buf.as_str();
@@ -72,7 +153,7 @@ pub(super) fn emit_non_numeric_state_inputs(
             family: StateFamily::DeviceSnmpFact as i32,
             contract_version: 1,
             idempotency_key: key_str.to_owned(),
-            block: u32::from(block_for_key(key_str)),
+            block: device_block,
             source_stream: msg.stream.to_owned(),
             source_sequence: msg.stream_seq,
             source_subject: msg.subject.to_owned(),
@@ -87,9 +168,15 @@ pub(super) fn emit_non_numeric_state_inputs(
         });
     }
 
-    if if_index > 0 || !interface_uid.is_empty() {
+    if has_ifhost_identity {
         let mut key_buf = wire::StackStr::<256>::new();
         let fits = key_buf.push_str("ifhost:")
+            && key_buf.push_str(msg_ident)
+            && key_buf.push_byte(b':')
+            && key_buf.push_u64(metric_idx as u64)
+            && key_buf.push_byte(b':')
+            && key_buf.push_u64(point_idx as u64)
+            && key_buf.push_byte(b':')
             && key_buf.push_str(device_uid)
             && key_buf.push_byte(b':')
             && key_buf.push_i64(i64::from(if_index))
@@ -100,9 +187,13 @@ pub(super) fn emit_non_numeric_state_inputs(
                 &mut key_buf,
                 "ifhost:",
                 &[
+                    msg_ident.as_bytes(),
+                    &(metric_idx as u64).to_be_bytes(),
+                    &(point_idx as u64).to_be_bytes(),
                     device_uid.as_bytes(),
                     &i64::from(if_index).to_be_bytes(),
                     host_ip.as_bytes(),
+                    &observed_at_ns.to_be_bytes(),
                 ],
             );
         }
@@ -111,7 +202,7 @@ pub(super) fn emit_non_numeric_state_inputs(
             family: StateFamily::InterfaceHostObservation as i32,
             contract_version: 1,
             idempotency_key: key_str.to_owned(),
-            block: u32::from(block_for_key(key_str)),
+            block: device_block,
             source_stream: msg.stream.to_owned(),
             source_sequence: msg.stream_seq,
             source_subject: msg.subject.to_owned(),
@@ -135,6 +226,7 @@ pub(super) fn emit_non_numeric_state_inputs(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn evaluate_metric_rules(
+    ctx: &TransformContext<'_>,
     snap: &ClientRuleSetSnapshot,
     metric_name: &str,
     metric_type: &str,
@@ -188,7 +280,12 @@ pub(super) fn evaluate_metric_rules(
     let Some(matches) = with_compiled_rule_index(snap, |idx| idx.match_metric(&view)) else {
         return;
     };
+    if matches.is_empty() {
+        return;
+    }
 
+    let max_inline_bytes = ctx.candidate_inline_max_bytes();
+    let inline_payload_json = serde_json::to_string(&rec_val).unwrap_or_else(|_| "{}".to_owned());
     let mut rec_id_buf = wire::StackStr::<96>::new();
     let _ = write!(&mut rec_id_buf, "{series_key}:{timestamp_us}");
     let rec_id = rec_id_buf.as_str();
@@ -198,29 +295,32 @@ pub(super) fn evaluate_metric_rules(
         let block = block_for_pair(&cand.rule_id, &cand.group_key);
         let kind = candidate_kind(cand.recovery_match);
         let cid = candidate_id_v1(&cand.rule_id, rec_id, kind);
-        outputs.candidates.push(Candidate {
-            candidate_id: cid.to_vec(),
-            rule_id: cand.rule_id,
-            rule_revision: cand.rule_revision,
-            kind: kind as i32,
-            group_key: cand.group_key,
-            group_values_json: serde_json::to_string(&cand.group_values)
-                .unwrap_or_else(|_| "{}".to_owned()),
-            block: u32::from(block),
-            virtual_partition: u32::from(vp),
-            signal_type: "metric".to_owned(),
-            metric_violation_increment: i64::from(cand.metric_violation_increment.unwrap_or(0)),
-            recovery_match: cand.recovery_match,
-            record_id: rec_id.to_owned(),
-            record_timestamp_ns: timestamp_us.saturating_mul(1_000),
-            inline_payload_json: serde_json::to_string(&rec_val)
-                .unwrap_or_else(|_| "{}".to_owned()),
-            truncated_to_reference: false,
-            stored_table: "timeseries_metrics".to_owned(),
-            stored_record_ref: rec_id.to_owned(),
-            rule_read_fields_json: serde_json::to_string(&cand.rule_read_fields)
-                .unwrap_or_else(|_| "[]".to_owned()),
-            seasonal_disposition: String::new(),
-        });
+        push_candidate_with_limit(
+            outputs,
+            Candidate {
+                candidate_id: cid.to_vec(),
+                rule_id: cand.rule_id,
+                rule_revision: cand.rule_revision,
+                kind: kind as i32,
+                group_key: cand.group_key,
+                group_values_json: serde_json::to_string(&cand.group_values)
+                    .unwrap_or_else(|_| "{}".to_owned()),
+                block: u32::from(block),
+                virtual_partition: u32::from(vp),
+                signal_type: "metric".to_owned(),
+                metric_violation_increment: i64::from(cand.metric_violation_increment.unwrap_or(0)),
+                recovery_match: cand.recovery_match,
+                record_id: rec_id.to_owned(),
+                record_timestamp_ns: timestamp_us.saturating_mul(1_000),
+                inline_payload_json: inline_payload_json.clone(),
+                truncated_to_reference: false,
+                stored_table: "timeseries_metrics".to_owned(),
+                stored_record_ref: rec_id.to_owned(),
+                rule_read_fields_json: serde_json::to_string(&cand.rule_read_fields)
+                    .unwrap_or_else(|_| "[]".to_owned()),
+                seasonal_disposition: String::new(),
+            },
+            max_inline_bytes,
+        );
     }
 }

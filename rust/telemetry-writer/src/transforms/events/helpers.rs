@@ -18,15 +18,11 @@ use std::borrow::Cow;
 
 use chrono::DateTime;
 use serde_json::{Map, Value};
-use serviceradar_rule_index::{
-    Signal, StatefulRule, build_group, event_candidate, rule_matches_event, rule_recovers_event,
-};
+use serviceradar_rule_index::RecordView;
 use serviceradar_telemetry_proto::partition::{
     block_for_partition, candidate_id_v1, virtual_partition_for_pair,
 };
-use serviceradar_telemetry_proto::{
-    Candidate, CandidateKind, StateFamily, StateInput, state_input,
-};
+use serviceradar_telemetry_proto::{Candidate, StateFamily, StateInput, state_input};
 use sha2::{Digest, Sha256};
 use sonic_rs::{JsonNumberTrait, JsonType, JsonValueTrait, LazyValue};
 use uuid::Uuid;
@@ -34,10 +30,12 @@ use uuid::Uuid;
 use crate::arena::{RowError, TableRowSink};
 use crate::tables::TableId;
 use crate::transforms::ids::encode_hex_lower;
-use crate::transforms::{MessageView, TransformContext, TransformOutputs};
+use crate::transforms::logs::{candidate_kind, with_compiled_rule_index};
+use crate::transforms::{
+    MessageView, TransformContext, TransformOutputs, push_candidate_with_limit,
+};
 
 pub(super) const OCSF_ACTIVITY_CREATE: i32 = 1;
-const MAX_CANDIDATE_INLINE_BYTES: usize = 512 * 1024;
 
 /// Fast indexed sink lookup (single bounds + tag check on the hot path).
 #[inline]
@@ -354,7 +352,8 @@ pub(crate) fn write_log_row(
 }
 
 /// Evaluates stateful alert event rules from the loaded `rule_set` snapshot and
-/// pushes matching `Candidate`s into `outputs.candidates`.
+/// pushes matching `Candidate`s into `outputs.candidates` (or
+/// `outputs.deferred_candidates` when exceeding `candidate_inline_max_bytes`).
 pub(crate) fn emit_event_candidates(
     ctx: &TransformContext<'_>,
     event_id_str: &str,
@@ -366,69 +365,54 @@ pub(crate) fn emit_event_candidates(
     let Some(rule_snap) = ctx.snapshots.rule_set.load() else {
         return;
     };
-    if rule_snap.value.stateful_rules.is_empty() {
+    let view = RecordView::from_event(event_json);
+    let Some(matches) = with_compiled_rule_index(&rule_snap.value, |idx| idx.match_event(&view))
+    else {
+        return;
+    };
+    if matches.is_empty() {
         return;
     }
 
+    let max_inline_bytes = ctx.candidate_inline_max_bytes();
     let record_timestamp_ns = event_time_us.saturating_mul(1_000);
-    let inline_bytes = serde_json::to_vec(event_json).unwrap_or_default();
-    let truncated = inline_bytes.len() > MAX_CANDIDATE_INLINE_BYTES;
-    let inline_payload_json = if truncated {
-        String::new()
-    } else {
-        String::from_utf8(inline_bytes).unwrap_or_default()
-    };
+    let inline_payload_json = serde_json::to_string(event_json).unwrap_or_default();
 
-    for raw_rule in &rule_snap.value.stateful_rules {
-        let Ok(rule) = serde_json::from_value::<StatefulRule>(raw_rule.clone()) else {
-            continue;
-        };
-        if !rule.enabled || rule.signal != Signal::Event {
-            continue;
-        }
-        let is_match = rule_matches_event(event_json, &rule);
-        let is_recovery = rule_recovers_event(event_json, &rule);
-        if !is_match && !is_recovery {
-            continue;
-        }
-        if is_match && !event_candidate(event_json, &rule) {
-            continue;
-        }
-
-        let (group_key, group_values) = build_group(&rule.group_by, event_json)
-            .unwrap_or_else(|| (event_id_str.to_owned(), std::collections::BTreeMap::new()));
-        let kind = if is_recovery && !is_match {
-            CandidateKind::RecoveryMatch
-        } else {
-            CandidateKind::Match
-        };
-        let vp = virtual_partition_for_pair(&rule.rule_id, &group_key);
+    for cand in matches {
+        let kind = candidate_kind(cand.recovery_match);
+        let vp = virtual_partition_for_pair(&cand.rule_id, &cand.group_key);
         let block = u32::from(block_for_partition(vp));
-        let candidate_id = candidate_id_v1(&rule.rule_id, event_id_str, kind);
+        let candidate_id = candidate_id_v1(&cand.rule_id, event_id_str, kind);
         let group_values_json =
-            serde_json::to_string(&group_values).unwrap_or_else(|_| "{}".to_owned());
+            serde_json::to_string(&cand.group_values).unwrap_or_else(|_| "{}".to_owned());
+        let rule_read_fields_json =
+            serde_json::to_string(&cand.rule_read_fields).unwrap_or_else(|_| "[]".to_owned());
 
-        outputs.candidates.push(Candidate {
-            candidate_id: candidate_id.to_vec(),
-            rule_id: rule.rule_id,
-            rule_revision: rule.rule_revision,
-            kind: kind as i32,
-            group_key,
-            group_values_json,
-            block,
-            virtual_partition: u32::from(vp),
-            signal_type: "event".to_owned(),
-            metric_violation_increment: 0,
-            recovery_match: is_recovery,
-            record_id: event_id_str.to_owned(),
-            record_timestamp_ns,
-            inline_payload_json: inline_payload_json.clone(),
-            truncated_to_reference: truncated,
-            stored_table: stored_table.to_owned(),
-            stored_record_ref: event_id_str.to_owned(),
-            rule_read_fields_json: "[]".to_owned(),
-            seasonal_disposition: String::new(),
-        });
+        push_candidate_with_limit(
+            outputs,
+            Candidate {
+                candidate_id: candidate_id.to_vec(),
+                rule_id: cand.rule_id,
+                rule_revision: cand.rule_revision,
+                kind: kind as i32,
+                group_key: cand.group_key,
+                group_values_json,
+                block,
+                virtual_partition: u32::from(vp),
+                signal_type: "event".to_owned(),
+                metric_violation_increment: 0,
+                recovery_match: cand.recovery_match,
+                record_id: event_id_str.to_owned(),
+                record_timestamp_ns,
+                inline_payload_json: inline_payload_json.clone(),
+                truncated_to_reference: false,
+                stored_table: stored_table.to_owned(),
+                stored_record_ref: event_id_str.to_owned(),
+                rule_read_fields_json,
+                seasonal_disposition: String::new(),
+            },
+            max_inline_bytes,
+        );
     }
 }
 

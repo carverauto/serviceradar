@@ -306,6 +306,8 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.Wire.EdgeRecordLedgerInput do
   field :headers, 10,
     repeated: true,
     type: ServiceRadar.TelemetryWriter.StateOwners.Wire.HeaderEntry
+
+  field :semantic_envelope_sha256, 11, type: :string
 end
 
 defmodule ServiceRadar.TelemetryWriter.StateOwners.Wire.StateInput do

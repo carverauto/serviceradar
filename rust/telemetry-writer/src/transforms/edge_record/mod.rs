@@ -33,6 +33,8 @@ mod envelope;
 mod flow_attribution;
 mod provenance;
 mod scheduled_mtr;
+mod semantic_digest;
+mod semantic_digest_claims;
 
 use bytes::Bytes;
 use serviceradar_telemetry_proto::partition::block_for_key;
@@ -219,7 +221,22 @@ pub fn transform(
         rec.payload
     };
 
-    let digest_hex = sha256_hex(rec.payload);
+    let computed_sem = match semantic_digest::compute_semantic_envelope_sha256(msg.payload) {
+        Ok(d) => d,
+        Err(detail) => return Ok(refuse(msg, "semantic_digest", detail)),
+    };
+    if !rec.semantic_envelope_sha256.is_empty()
+        && rec.semantic_envelope_sha256 != computed_sem.as_slice()
+    {
+        return Ok(refuse(
+            msg,
+            "semantic_digest",
+            "semantic_envelope_sha256 does not match the canonical envelope digest",
+        ));
+    }
+    let sem_hex = semantic_digest::digest_hex(&computed_sem);
+    let sem_str = std::str::from_utf8(&sem_hex).unwrap_or("");
+    let digest_hex = sha256_hex(msg.payload);
     let digest_str = std::str::from_utf8(&digest_hex).unwrap_or("");
     let contract_full = format!("{}/v{}", rec.contract_id, rec.contract_version);
     let ledger = LedgerRecord {
@@ -230,6 +247,7 @@ pub fn transform(
         sequence: slot.sequence,
         event_id: &event_id_str,
         digest: digest_str,
+        semantic_envelope_sha256: sem_str,
         contract: &contract_full,
     };
 

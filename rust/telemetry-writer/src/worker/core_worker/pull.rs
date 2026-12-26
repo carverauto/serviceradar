@@ -14,61 +14,24 @@
 
 //! Binding to core-reconciled durables, long-poll pulls, and the shutdown hand-back.
 
+mod budget;
+#[cfg(test)]
+mod tests;
+
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use jetstream_pull::{
-    AckHandle, BindOnlyConsumer, PullConfig, PullError, PullSession, PullSettlementReason,
-};
+use jetstream_pull::{AckHandle, BindOnlyConsumer, PullConfig, PullError, PullSettlementReason};
 use tracing::{debug, info, warn};
 
+pub(super) use self::budget::{BindingState, build_bindings};
+use self::budget::{PullBudgetUsage, binding_is_eligible, pull_grant_for_binding};
 use super::{CoreWorker, Io};
-use crate::worker::routing::Binding;
 
 const MIN_WAIT: Duration = Duration::from_millis(1);
 const MAX_IDLE_WAIT: Duration = Duration::from_millis(20);
 const MAX_MESSAGES_PER_TURN: usize = 64;
 const REBIND_INITIAL: Duration = Duration::from_millis(250);
-const REBIND_MAX: Duration = Duration::from_secs(10);
-
-pub(super) struct BindingState {
-    pub(super) binding: Binding,
-    pub(super) durable: String,
-    pub(super) lease_block_id: Option<u16>,
-    pub(super) consumer: Option<BindOnlyConsumer>,
-    pub(super) session: Option<PullSession>,
-    pub(super) pending_acks: Vec<AckHandle>,
-    next_bind_at: Instant,
-    bind_backoff: Duration,
-    idle_wait: Duration,
-}
-
-impl BindingState {
-    pub(super) fn new(binding: Binding, durable: String, lease_block_id: Option<u16>) -> Self {
-        Self {
-            binding,
-            durable,
-            lease_block_id,
-            consumer: None,
-            session: None,
-            pending_acks: Vec::new(),
-            next_bind_at: Instant::now(),
-            bind_backoff: REBIND_INITIAL,
-            idle_wait: MIN_WAIT,
-        }
-    }
-
-    pub(super) fn unbind(&mut self, now: Instant) {
-        if let Some(mut session) = self.session.take() {
-            session.settle_active_pull(PullSettlementReason::Cancelled);
-        }
-        if let Some(consumer) = self.consumer.as_mut() {
-            consumer.mark_unbound();
-        }
-        self.next_bind_at = now + self.bind_backoff;
-        self.bind_backoff = (self.bind_backoff * 2).min(REBIND_MAX);
-    }
-}
 
 impl CoreWorker {
     fn pull_config(&self, bi: usize, immediate_retry: bool) -> PullConfig {
@@ -94,18 +57,58 @@ impl CoreWorker {
         cfg
     }
 
-    /// Binds every enabled, eligible durable BEFORE readiness or pulling begins.
+    pub(super) fn has_eligible_ordered_binding(&self) -> bool {
+        let cutover_open = self.cutover_gate.is_open();
+        self.bindings.iter().any(|b| {
+            b.binding.block_leased
+                && b.lease_block_id.is_some()
+                && (!b.binding.dataset.is_alert_feeding() || cutover_open)
+        })
+    }
+
+    fn worker_pull_budget_usage(&self) -> PullBudgetUsage {
+        let mut usage = PullBudgetUsage::default();
+        for b in &self.bindings {
+            if let Some(session) = b.session.as_ref() {
+                let cap = session.capacity();
+                usage.in_flight_messages = usage
+                    .in_flight_messages
+                    .saturating_add(cap.in_flight_messages());
+                usage.in_flight_bytes = usage.in_flight_bytes.saturating_add(cap.in_flight_bytes());
+                if let Some(active) = cap.active_pull() {
+                    usage.pending_pull_messages = usage
+                        .pending_pull_messages
+                        .saturating_add(active.remaining_messages);
+                    usage.pending_pull_bytes = usage
+                        .pending_pull_bytes
+                        .saturating_add(active.remaining_bytes);
+                }
+            }
+        }
+        usage
+    }
+
+    /// Binds every eligible durable before readiness or pulling begins.
     ///
-    /// Returns `true` iff every enabled, eligible binding currently has a bound
-    /// session (and holds its required block lease, when block-leased).
+    /// - Unordered bindings must all be bound for readiness.
+    /// - Ordered bindings are required only for blocks whose KV lease this
+    ///   worker currently holds; unheld blocks are skipped (and unbound if
+    ///   previously held) so another replica owning a block never stalls this one.
     pub(super) async fn bind_eligible(&mut self, io: &mut Io) -> bool {
+        let now = Instant::now();
+        let cutover_open = self.cutover_gate.is_open();
         let mut all_bound = true;
         for bi in 0..self.bindings.len() {
             if self.shutting_down() {
                 return false;
             }
-            let dataset = self.bindings[bi].binding.dataset;
-            if !self.cutover_gate.allows_dataset(dataset) {
+            let holds_block = self.bindings[bi]
+                .lease_block_id
+                .is_some_and(|id| self.leases.holds_block(id));
+            if !binding_is_eligible(&self.bindings[bi], cutover_open, holds_block) {
+                if self.bindings[bi].session.is_some() {
+                    self.bindings[bi].unbind(now);
+                }
                 continue;
             }
             if self.bindings[bi].session.is_none() && !self.try_bind(io, bi).await {
@@ -115,17 +118,28 @@ impl CoreWorker {
         all_bound
     }
 
-    /// Pulls and ingests from already-bound eligible bindings. Never binds here;
-    /// a lost binding drops readiness until [`bind_eligible`](Self::bind_eligible)
-    /// succeeds for every eligible binding again.
+    /// Pulls and ingests from already-bound eligible bindings in round-robin
+    /// order while respecting the worker-wide in-flight message and byte budget.
     pub(super) async fn poll_bindings(&mut self, io: &mut Io) -> bool {
+        if self.bindings.is_empty() || self.pending_pubs.is_saturated() {
+            return false;
+        }
+        let cutover_open = self.cutover_gate.is_open();
+        let len = self.bindings.len();
+        let start = self.next_poll_binding % len;
         let mut any = false;
-        for bi in 0..self.bindings.len() {
-            if self.shutting_down() {
-                return any;
+        for offset in 0..len {
+            if self.shutting_down() || self.pending_pubs.is_saturated() {
+                break;
             }
-            let dataset = self.bindings[bi].binding.dataset;
-            if !self.cutover_gate.allows_dataset(dataset) {
+            let bi = (start + offset) % len;
+            let holds_block = self.bindings[bi]
+                .lease_block_id
+                .is_some_and(|id| self.leases.holds_block(id));
+            if !binding_is_eligible(&self.bindings[bi], cutover_open, holds_block) {
+                if self.bindings[bi].session.is_some() {
+                    self.bindings[bi].unbind(Instant::now());
+                }
                 continue;
             }
             if self.bindings[bi].session.is_none() {
@@ -133,6 +147,7 @@ impl CoreWorker {
             }
             any |= self.pull_and_ingest(io, bi).await;
         }
+        self.next_poll_binding = (start + 1) % len;
         any
     }
 
@@ -142,23 +157,17 @@ impl CoreWorker {
             return false;
         }
         let binding = self.bindings[bi].binding;
-        let lease_block_id = self.bindings[bi].lease_block_id;
-        let ordered_single_worker = if binding.block_leased
-            && let Some(block_id) = lease_block_id
-        {
-            if !self
-                .leases
-                .ensure_block(&io.js, block_id, &self.metrics)
-                .await
-            {
-                if self.leases.has_assigned_blocks() {
-                    self.bindings[bi].unbind(now);
-                    return false;
-                }
-                false
-            } else {
-                true
+        let ordered_single_worker = if binding.block_leased {
+            let Some(block_id) = self.bindings[bi].lease_block_id else {
+                self.bindings[bi].unbind(now);
+                return false;
+            };
+            // Design D4: never bind or pull an ordered durable without holding its KV lease.
+            if !self.leases.holds_block(block_id) {
+                self.bindings[bi].unbind(now);
+                return false;
             }
+            true
         } else {
             false
         };
@@ -196,6 +205,7 @@ impl CoreWorker {
                     stream = binding.stream,
                     consumer = %state.durable,
                     ordered_single_worker,
+                    block_id = ?state.lease_block_id,
                     "bound durable"
                 );
                 state.session = Some(session);
@@ -216,17 +226,39 @@ impl CoreWorker {
         let max_msgs = self.max_in_flight_messages[bi];
         let max_bytes = self.max_in_flight_bytes[bi];
         loop {
-            let state = &mut self.bindings[bi];
-            let Some(session) = state.session.as_mut() else {
+            if self.pending_pubs.is_saturated() {
                 return processed > 0;
+            }
+            let usage = self.worker_pull_budget_usage();
+            let (in_flight_msgs, in_flight_bytes, has_active) = {
+                let Some(session) = self.bindings[bi].session.as_ref() else {
+                    return processed > 0;
+                };
+                let cap = session.capacity();
+                (
+                    cap.in_flight_messages(),
+                    cap.in_flight_bytes(),
+                    cap.has_active_pull(),
+                )
             };
-            if !session.capacity().has_active_pull() {
-                let free_msgs = max_msgs.saturating_sub(session.capacity().in_flight_messages());
-                let free_bytes = max_bytes.saturating_sub(session.capacity().in_flight_bytes());
-                if free_msgs == 0 || free_bytes == 0 {
+            if !has_active {
+                let (grant_msgs, grant_bytes) = pull_grant_for_binding(
+                    self.worker_max_in_flight_messages,
+                    self.worker_max_in_flight_bytes,
+                    usage,
+                    max_msgs,
+                    max_bytes,
+                    in_flight_msgs,
+                    in_flight_bytes,
+                );
+                if grant_msgs == 0 || grant_bytes == 0 {
                     return processed > 0;
                 }
-                match session.pull(free_msgs, free_bytes).await {
+                let state = &mut self.bindings[bi];
+                let Some(session) = state.session.as_mut() else {
+                    return processed > 0;
+                };
+                match session.pull(grant_msgs, grant_bytes).await {
                     Ok(_) => {}
                     Err(err @ PullError::MessageExceedsMaxBytes { .. }) => {
                         warn!(consumer = %state.durable, error = %err, "pending message exceeds the pull byte budget");
@@ -243,7 +275,11 @@ impl CoreWorker {
             let wait = if processed > 0 {
                 MIN_WAIT
             } else {
-                state.idle_wait
+                self.bindings[bi].idle_wait
+            };
+            let state = &mut self.bindings[bi];
+            let Some(session) = state.session.as_mut() else {
+                return processed > 0;
             };
             match session.next_message_timeout(wait).await {
                 Ok(Some(pulled)) => {

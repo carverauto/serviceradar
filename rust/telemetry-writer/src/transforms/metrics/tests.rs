@@ -134,3 +134,212 @@ fn truncated_point_dead_letters() {
         "{out:?}"
     );
 }
+
+fn snmp_non_numeric_batch(
+    device_id: &str,
+    target_ip: &str,
+    metric_name: &str,
+    raw_value: &str,
+    if_index: u64,
+    metric_meta: &[(&str, &str)],
+    point_meta: &[(&str, &str)],
+) -> Vec<u8> {
+    let mut point = Vec::new();
+    pb::str(2, raw_value, &mut point);
+    pb::uint(4, 1_750_000_000_000_000_000, &mut point);
+    if if_index > 0 {
+        pb::uint(7, if_index, &mut point);
+    }
+    for (k, v) in point_meta {
+        pb::bytes(21, &pb::string_entry(k, v), &mut point);
+    }
+    let mut metric = Vec::new();
+    pb::str(1, metric_name, &mut metric);
+    pb::str(2, "snmp", &mut metric);
+    for (k, v) in metric_meta {
+        pb::bytes(31, &pb::string_entry(k, v), &mut metric);
+    }
+    pb::bytes(20, &point, &mut metric);
+    let mut res = Vec::new();
+    pb::str(1, "agent-1", &mut res);
+    pb::str(3, "default", &mut res);
+    pb::str(8, target_ip, &mut res);
+    pb::str(9, device_id, &mut res);
+    let mut out = Vec::new();
+    pb::str(1, "serviceradar.metric.v1", &mut out);
+    pb::bytes(2, &res, &mut out);
+    pb::bytes(20, &metric, &mut out);
+    out
+}
+
+#[test]
+fn non_numeric_snmp_emits_core_fact_contract_and_gates_identities() {
+    use serviceradar_telemetry_proto::state_input::Payload;
+
+    let reg = SnapshotRegistry::new();
+    let ctx = TransformContext {
+        snapshots: &reg,
+        starrocks_enabled: true,
+        msg_idx: 0,
+    };
+    let mut arena = ScratchArena::with_defaults();
+    let mut sinks = ndjson_sinks();
+
+    let payload = snmp_non_numeric_batch(
+        "sr:dev-1",
+        "192.0.2.10",
+        "sysName",
+        "edge-rtr-01.example.com",
+        2,
+        &[
+            ("data_type", "octet_string"),
+            ("plugin_package_id", "019b1000-0000-7000-8000-000000000001"),
+        ],
+        &[
+            ("non_numeric", "true"),
+            ("oid", "1.3.6.1.2.1.1.5.0"),
+            ("oid_index", "0"),
+            ("snmp_profile_id", "019b1000-0000-7000-8000-000000000002"),
+        ],
+    );
+    let mut out_a = TransformOutputs::default();
+    let mut m_a = msg("metrics.snmp", &payload);
+    m_a.nats_msg_id = Some("delivery-a");
+    assert_eq!(
+        transform(&m_a, &ctx, &mut arena, &mut sinks, &mut out_a).unwrap(),
+        TransformOutcome::Stored
+    );
+    assert_eq!(out_a.state_inputs.len(), 2);
+
+    let fact_a = match out_a.state_inputs[0].payload.as_ref().unwrap() {
+        Payload::DeviceSnmpFact(f) => f,
+        other => panic!("expected DeviceSnmpFact, got {other:?}"),
+    };
+    let json: serde_json::Value = serde_json::from_str(&fact_a.facts_json).unwrap();
+    assert_eq!(json["oid"], "1.3.6.1.2.1.1.5.0");
+    assert_eq!(json["oid_index"], "0");
+    assert_eq!(json["oid_name"], "sysName");
+    assert_eq!(json["data_type"], "octet_string");
+    assert_eq!(json["value"], "edge-rtr-01.example.com");
+    assert_eq!(
+        json["snmp_profile_id"],
+        "019b1000-0000-7000-8000-000000000002"
+    );
+    assert_eq!(
+        json["plugin_package_id"],
+        "019b1000-0000-7000-8000-000000000001"
+    );
+
+    // Second delivery of same metric gets distinct idempotency key and same block.
+    let payload_b = snmp_non_numeric_batch(
+        "sr:dev-1",
+        "192.0.2.10",
+        "sysName",
+        "edge-rtr-02.example.com",
+        2,
+        &[("data_type", "octet_string")],
+        &[("non_numeric", "true"), ("oid", "1.3.6.1.2.1.1.5.0")],
+    );
+    let mut out_b = TransformOutputs::default();
+    let mut m_b = msg("metrics.snmp", &payload_b);
+    m_b.nats_msg_id = Some("delivery-b");
+    assert_eq!(
+        transform(&m_b, &ctx, &mut arena, &mut sinks, &mut out_b).unwrap(),
+        TransformOutcome::Stored
+    );
+    assert_eq!(out_a.state_inputs[0].block, out_b.state_inputs[0].block);
+    assert_ne!(
+        out_a.state_inputs[0].idempotency_key,
+        out_b.state_inputs[0].idempotency_key
+    );
+    assert_eq!(out_a.state_inputs[1].block, out_b.state_inputs[1].block);
+    assert_ne!(
+        out_a.state_inputs[1].idempotency_key,
+        out_b.state_inputs[1].idempotency_key
+    );
+
+    // Missing oid skips DeviceSnmpFact; empty host_ip or device_uid skips InterfaceHostObservation.
+    let no_oid_no_ip = snmp_non_numeric_batch(
+        "sr:dev-1",
+        "",
+        "sysName",
+        "val",
+        2,
+        &[],
+        &[("non_numeric", "true")],
+    );
+    let mut out_empty = TransformOutputs::default();
+    assert_eq!(
+        transform(&m_a, &ctx, &mut arena, &mut sinks, &mut out_empty).unwrap(),
+        TransformOutcome::Stored
+    );
+    let mut out_gated = TransformOutputs::default();
+    let m_gated = msg("metrics.snmp", &no_oid_no_ip);
+    assert_eq!(
+        transform(&m_gated, &ctx, &mut arena, &mut sinks, &mut out_gated).unwrap(),
+        TransformOutcome::Stored
+    );
+    assert!(out_gated.state_inputs.is_empty());
+}
+
+fn apply_test_snapshot(reg: &SnapshotRegistry, name: &str, bytes: &[u8]) {
+    let manifest = snapshot_client::SnapshotManifest {
+        name: name.to_owned(),
+        version: 1,
+        sha256: snapshot_client::sha256_hex(bytes),
+        published_at_ns: 1_750_000_000_000_000_000,
+        storage: snapshot_client::SnapshotStorage::Kv {
+            bucket: "TEST".to_owned(),
+            key: name.to_owned(),
+        },
+    };
+    reg.apply_snapshot_bytes(&manifest, bytes).unwrap();
+}
+
+#[test]
+fn metric_candidates_honor_inline_max_bytes_and_defer_oversized() {
+    let reg = SnapshotRegistry::new();
+    apply_test_snapshot(&reg, "settings", br#"{"candidate_inline_max_bytes":32}"#);
+    let rule_json = serde_json::json!({
+        "stateful_rules": [{
+            "rule_id": "m-rule-1",
+            "rule_revision": 1,
+            "name": "m-rule-1",
+            "enabled": true,
+            "priority": 50,
+            "signal": "metric",
+            "match": {
+                "metric_name": "cpu",
+                "condition": { "comparison": "gte", "threshold": 1.0 }
+            },
+            "group_by": ["metric_name"]
+        }]
+    });
+    let rule_bytes = serde_json::to_vec(&rule_json).unwrap();
+    apply_test_snapshot(&reg, "rule_set", &rule_bytes);
+
+    let ctx = TransformContext {
+        snapshots: &reg,
+        starrocks_enabled: true,
+        msg_idx: 0,
+    };
+    let mut out = TransformOutputs::default();
+    let mut sinks = ndjson_sinks();
+    let payload = batch(&[("host", "node-01.example.com")], &[]);
+    let m = msg("metrics.test", &payload);
+    assert_eq!(
+        transform(
+            &m,
+            &ctx,
+            &mut ScratchArena::with_defaults(),
+            &mut sinks,
+            &mut out
+        )
+        .unwrap(),
+        TransformOutcome::Stored
+    );
+    assert!(out.candidates.is_empty());
+    assert_eq!(out.deferred_candidates.len(), 1);
+    assert!(out.deferred_candidates[0].truncated_to_reference);
+    assert!(out.deferred_candidates[0].inline_payload_json.is_empty());
+}

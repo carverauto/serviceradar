@@ -15,16 +15,23 @@
 //! Dead letters: the copy goes to `TELEMETRY_DLQ_V1` (or, for edge records,
 //! the edge-record dead-letter stream with the original bytes and headers),
 //! and the source is ended with `+TERM` only after that copy has a PubAck.
+//!
+//! All retries are non-blocking and strictly bounded by `deadline` so a
+//! missing DLQ stream never stalls unrelated ingestion or overruns shutdown
+//! (R24).
 
+use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
 use async_nats::HeaderMap;
 use async_nats::jetstream::consumer::AckPolicy;
+use bytes::Bytes;
 use jetstream_pull::{AckBatcher, DlqPubAckProof};
 use serviceradar_telemetry_proto::{DeadLetterEnvelope, HeaderEntry};
 use tracing::warn;
 
-use super::publish::{Published, publish_until_acked};
+use super::publish::{PublishAttempt, publish_once_with_timeout};
 use super::{CoreWorker, HeldSource, Io};
 use crate::tables::DatasetId;
 use crate::worker::health::unix_now_ns;
@@ -38,10 +45,44 @@ const EDGE_SOURCE_PREFIXES: [&str; 2] = [
     "telemetry.edge-record-audit.v1.",
 ];
 
+const DLQ_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(2);
+const DLQ_INITIAL_BACKOFF: Duration = Duration::from_millis(100);
+const DLQ_MAX_BACKOFF: Duration = Duration::from_secs(5);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DlqTarget {
     Telemetry,
     Edge,
+}
+
+/// Queued dead-letter publication waiting for retry backoff.
+pub(super) struct PendingDlq {
+    msg_idx: u32,
+    bi: usize,
+    stream: String,
+    stream_seq: u64,
+    consumer_seq: u64,
+    subject: String,
+    headers: HeaderMap,
+    payload: Bytes,
+    next_attempt_at: Instant,
+    backoff: Duration,
+}
+
+/// Computes the next retry sleep strictly clamped inside `deadline`.
+/// Returns `None` if `deadline` has already elapsed.
+pub(super) fn bounded_retry_sleep(
+    backoff: Duration,
+    deadline: Option<Instant>,
+    now: Instant,
+) -> Option<Duration> {
+    match deadline {
+        Some(d) => {
+            let remaining = d.saturating_duration_since(now);
+            (!remaining.is_zero()).then(|| backoff.min(remaining))
+        }
+        None => Some(backoff),
+    }
 }
 
 /// Maps an edge-record source subject onto its dead-letter subject, keeping
@@ -55,8 +96,10 @@ pub(super) fn edge_dlq_subject(source: &str) -> Option<String> {
 }
 
 impl CoreWorker {
-    /// Dead-letters tracked message `msg_idx`. On shutdown before the copy is
-    /// acknowledged the message stays held and is handed back with `-NAK`.
+    /// Attempts to dead-letter tracked message `msg_idx` once within
+    /// `drain_deadline`. If the DLQ stream is missing or temporarily refuses,
+    /// queues the DLQ publish for non-blocking retry so unrelated ingestion,
+    /// leases, heartbeats, and shutdown deadlines are never blocked.
     pub(super) async fn dead_letter(
         &mut self,
         io: &mut Io,
@@ -65,6 +108,7 @@ impl CoreWorker {
         reason: &str,
         detail: &str,
     ) {
+        self.pending_pubs.cancel_message(msg_idx);
         let Some(handle) = self.tracker.mark_dead_lettered(msg_idx) else {
             return;
         };
@@ -81,59 +125,139 @@ impl CoreWorker {
         };
         let (subject, headers, payload) =
             build_dead_letter(source, target, &stream, stream_seq, reason, detail);
-        let max = std::time::Duration::from_secs(5);
-        let proof = loop {
-            if self
-                .drain_deadline
-                .is_some_and(|d| std::time::Instant::now() >= d)
-            {
-                return;
-            }
-            let publish_fut = publish_until_acked(
-                &io.js,
-                &self.shutdown_rx,
-                subject.clone(),
-                headers.clone(),
-                payload.clone(),
-                max,
-            );
-            let outcome = match self.drain_deadline {
-                Some(d) => match tokio::time::timeout_at(d.into(), publish_fut).await {
-                    Ok(res) => res,
-                    Err(_) => return,
-                },
-                None => publish_fut.await,
+        let pending = PendingDlq {
+            msg_idx,
+            bi,
+            stream,
+            stream_seq,
+            consumer_seq,
+            subject,
+            headers,
+            payload,
+            next_attempt_at: Instant::now(),
+            backoff: DLQ_INITIAL_BACKOFF,
+        };
+        let deadline = self.drain_deadline;
+        if let Some(retry) = self.try_send_dlq(io, pending, deadline).await {
+            self.pending_dlqs.push_back(retry);
+        }
+    }
+
+    /// Advances due queued DLQ retries without sleeping past `deadline`.
+    pub(super) async fn advance_dlqs(&mut self, io: &mut Io, deadline: Option<Instant>) {
+        if self.pending_dlqs.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        if deadline.is_some_and(|d| now >= d) {
+            return;
+        }
+        let mut remaining = self.pending_dlqs.len();
+        let mut requeue = VecDeque::new();
+        while remaining > 0 {
+            remaining -= 1;
+            let Some(item) = self.pending_dlqs.pop_front() else {
+                break;
             };
-            match outcome {
-                None => return,
-                Some(Published::Acked(ack)) => match DlqPubAckProof::from_jetstream_ack(&ack) {
-                    Ok(proof) => break proof,
-                    Err(err) => warn!(%subject, error = %err, "invalid dead-letter PubAck"),
-                },
-                Some(Published::NoStream) => {
-                    warn!(%subject, "dead-letter stream missing; retrying");
-                }
+            if deadline.is_some_and(|d| Instant::now() >= d) {
+                requeue.push_back(item);
+                break;
             }
-            let mut rx = self.shutdown_rx.clone();
-            tokio::select! {
-                _ = tokio::time::sleep(max) => {}
-                _ = rx.changed() => return,
+            if item.next_attempt_at > now {
+                requeue.push_back(item);
+                continue;
+            }
+            if let Some(retry) = self.try_send_dlq(io, item, deadline).await {
+                requeue.push_back(retry);
+            }
+        }
+        while let Some(item) = self.pending_dlqs.pop_front() {
+            requeue.push_back(item);
+        }
+        self.pending_dlqs = requeue;
+    }
+
+    pub(super) fn next_dlq_wake_at(&self) -> Option<Instant> {
+        self.pending_dlqs.iter().map(|d| d.next_attempt_at).min()
+    }
+
+    async fn try_send_dlq(
+        &mut self,
+        io: &mut Io,
+        item: PendingDlq,
+        deadline: Option<Instant>,
+    ) -> Option<PendingDlq> {
+        let now = Instant::now();
+        if deadline.is_some_and(|d| now >= d) {
+            return Some(item);
+        }
+        let outcome = publish_once_with_timeout(
+            &io.js,
+            item.subject.clone(),
+            item.headers.clone(),
+            item.payload.clone(),
+            DLQ_ATTEMPT_TIMEOUT,
+            deadline,
+        )
+        .await;
+        let proof = match outcome {
+            PublishAttempt::Acked(ack) => match DlqPubAckProof::from_jetstream_ack(&ack) {
+                Ok(proof) => proof,
+                Err(err) => {
+                    warn!(subject = %item.subject, error = %err, "invalid dead-letter PubAck");
+                    return schedule_dlq_retry(item, deadline);
+                }
+            },
+            PublishAttempt::NoStream => {
+                warn!(subject = %item.subject, "dead-letter stream missing; retrying non-blocking");
+                return schedule_dlq_retry(item, deadline);
+            }
+            PublishAttempt::Failed(err) => {
+                warn!(subject = %item.subject, error = %err, "dead-letter publish failed; retrying non-blocking");
+                return schedule_dlq_retry(item, deadline);
+            }
+            PublishAttempt::TimedOut => {
+                warn!(subject = %item.subject, "dead-letter publish timed out; retrying non-blocking");
+                return schedule_dlq_retry(item, deadline);
             }
         };
 
-        let Some(handle) = self.tracker.take_after_dlq(msg_idx, &proof) else {
-            return;
-        };
-        self.held.remove(&key);
-        if let Some(session) = self.bindings[bi].session.as_mut() {
+        let handle = self.tracker.take_after_dlq(item.msg_idx, &proof)?;
+        self.held.remove(&(item.bi, item.consumer_seq));
+        if let Some(session) = self.bindings[item.bi].session.as_mut() {
             session.mark_settled(&handle);
         }
         let mut batcher = AckBatcher::new(io.client.clone(), AckPolicy::Explicit, false);
-        if let Err(err) = batcher.term_after_dlq(handle, proof).await {
-            warn!(%stream, stream_seq, error = %err, "+TERM after dead letter failed; redelivery will dead-letter it again");
+        let fut = batcher.term_after_dlq(handle, proof);
+        let res = match deadline {
+            Some(d) => match tokio::time::timeout_at(d.into(), fut).await {
+                Ok(r) => r,
+                Err(_) => {
+                    warn!(stream = %item.stream, stream_seq = item.stream_seq, "+TERM timed out at shutdown deadline");
+                    return None;
+                }
+            },
+            None => fut.await,
+        };
+        if let Err(err) = res {
+            warn!(
+                stream = %item.stream,
+                stream_seq = item.stream_seq,
+                error = %err,
+                "+TERM after dead letter failed; redelivery will dead-letter it again"
+            );
         }
         self.metrics.dead_letters.fetch_add(1, Ordering::Relaxed);
+        None
     }
+}
+
+fn schedule_dlq_retry(mut item: PendingDlq, deadline: Option<Instant>) -> Option<PendingDlq> {
+    let now = Instant::now();
+    let delay = bounded_retry_sleep(item.backoff, deadline, now)?;
+    item.next_attempt_at = now + delay;
+    item.backoff = (item.backoff * 2).min(DLQ_MAX_BACKOFF);
+    Some(item)
 }
 
 fn build_dead_letter(
@@ -143,7 +267,7 @@ fn build_dead_letter(
     stream_seq: u64,
     reason: &str,
     detail: &str,
-) -> (String, HeaderMap, bytes::Bytes) {
+) -> (String, HeaderMap, Bytes) {
     let msg = &source.message;
     let msg_id = format!("dlq:{stream}:{stream_seq}");
     let edge = target == DlqTarget::Edge
@@ -209,5 +333,23 @@ mod tests {
             Some("telemetry.edge-record-dlq.v1.bulk.p01.audit.v1")
         );
         assert_eq!(edge_dlq_subject("telemetry.edge-record-recovery.v1"), None);
+    }
+
+    #[test]
+    fn bounded_retry_sleep_never_exceeds_deadline() {
+        let now = Instant::now();
+        let deadline = now + Duration::from_millis(120);
+        assert_eq!(
+            bounded_retry_sleep(Duration::from_secs(5), Some(deadline), now),
+            Some(Duration::from_millis(120))
+        );
+        assert_eq!(
+            bounded_retry_sleep(Duration::from_secs(5), Some(now), now),
+            None
+        );
+        assert_eq!(
+            bounded_retry_sleep(Duration::from_secs(2), None, now),
+            Some(Duration::from_secs(2))
+        );
     }
 }

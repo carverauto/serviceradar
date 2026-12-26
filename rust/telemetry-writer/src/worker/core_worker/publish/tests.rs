@@ -1,0 +1,141 @@
+// Copyright 2026 Carver Automation Corporation.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::time::{Duration, Instant};
+
+use async_nats::HeaderMap;
+use bytes::Bytes;
+use serviceradar_telemetry_proto::{Candidate, CandidateKind};
+
+use super::PublishAttempt;
+use super::queue::{PendingPublish, PendingPublishQueue, PubKind, ReapReport};
+
+fn synthetic_candidate(rule_id: &str, group_key: &str, block: u32, vp: u32) -> Candidate {
+    Candidate {
+        candidate_id: vec![1u8; 16],
+        rule_id: rule_id.to_owned(),
+        rule_revision: 1,
+        kind: CandidateKind::Match as i32,
+        group_key: group_key.to_owned(),
+        group_values_json: "{}".to_owned(),
+        block,
+        virtual_partition: vp,
+        signal_type: "log".to_owned(),
+        metric_violation_increment: 0,
+        recovery_match: false,
+        record_id: "00000000-0000-7000-8000-000000000001".to_owned(),
+        record_timestamp_ns: 1_768_478_401_000_000_000,
+        inline_payload_json: String::new(),
+        truncated_to_reference: true,
+        stored_table: "logs".to_owned(),
+        stored_record_ref: "00000000-0000-7000-8000-000000000001".to_owned(),
+        rule_read_fields_json: "[]".to_owned(),
+        seasonal_disposition: String::new(),
+    }
+}
+
+fn state_pub(msg_idx: u32, subject: &str, now: Instant) -> PendingPublish {
+    PendingPublish {
+        msg_idx,
+        kind: PubKind::StateInput,
+        subject: subject.to_owned(),
+        headers: HeaderMap::new(),
+        payload: Bytes::from_static(b"state"),
+        order_key: Some(format!("state:{subject}")),
+        attempts: 0,
+        next_attempt_at: now,
+        backoff: Duration::from_millis(50),
+    }
+}
+
+#[test]
+fn deferred_candidate_waits_for_store_commit_and_drops_on_cancel() {
+    let now = Instant::now();
+    let mut queue = PendingPublishQueue::new(Duration::from_secs(1));
+
+    // Message 1 commits -> deferred candidate moves into queued publishes.
+    queue.stash_deferred_candidates(1, vec![synthetic_candidate("r1", "g1", 1, 8)]);
+    assert_eq!(queue.deferred_count(), 1);
+    assert_eq!(queue.queued_count(), 0);
+    queue.release_deferred_candidates(1, now);
+    assert_eq!(queue.deferred_count(), 0);
+    assert_eq!(queue.queued_count(), 1);
+    assert_eq!(
+        queue.queued_subjects(),
+        vec!["alerts.candidates.v1.b001.v0008"]
+    );
+
+    // Message 2 fails store commit / gets bisected to DLQ -> dropped, never published.
+    queue.stash_deferred_candidates(2, vec![synthetic_candidate("r2", "g2", 2, 16)]);
+    queue.cancel_message(2);
+    queue.release_deferred_candidates(2, now);
+    assert_eq!(queue.deferred_count(), 0);
+    assert_eq!(queue.queued_count(), 1);
+}
+
+#[test]
+fn publish_retry_is_bounded_and_never_commits_seen_keys_on_failure() {
+    let now = Instant::now();
+    let mut queue = PendingPublishQueue::with_limits(
+        4,
+        16,
+        2,
+        Duration::from_millis(200),
+        Duration::from_secs(1),
+    );
+    queue.register_state_tracking(10, 1, vec![111, 222]);
+
+    // First failure schedules backoff without exhausting or committing seen keys.
+    let mut r1 = ReapReport::default();
+    queue.record_attempt(
+        state_pub(10, "state.v1.service_catalog.b000", now),
+        PublishAttempt::Failed("stream full".to_owned()),
+        now,
+        &mut r1,
+    );
+    assert!(r1.commit_seen_keys.is_empty());
+    assert!(r1.exhausted_messages.is_empty());
+    assert_eq!(queue.queued_count(), 1);
+
+    // Second failure exhausts retry budget, hands back source msg, and NEVER commits seen keys.
+    let retry_item = queue.queued.pop_front().expect("requeued item");
+    assert!(retry_item.next_attempt_at > now);
+    let mut r2 = ReapReport::default();
+    queue.record_attempt(
+        retry_item,
+        PublishAttempt::NoStream,
+        now + Duration::from_millis(100),
+        &mut r2,
+    );
+    assert!(r2.commit_seen_keys.is_empty());
+    assert_eq!(r2.exhausted_messages, vec![10]);
+    assert_eq!(queue.queued_count(), 0);
+}
+
+#[test]
+fn seen_keys_commit_only_when_every_state_input_is_acked() {
+    let now = Instant::now();
+    let mut queue = PendingPublishQueue::new(Duration::from_secs(1));
+    queue.register_state_tracking(7, 2, vec![42, 99]);
+
+    let mut r1 = ReapReport::default();
+    queue.record_acked(state_pub(7, "state.v1.a.b000", now), &mut r1);
+    assert!(r1.commit_seen_keys.is_empty());
+    assert_eq!(r1.state_inputs_published, 1);
+
+    let mut r2 = ReapReport::default();
+    queue.record_acked(state_pub(7, "state.v1.b.b000", now), &mut r2);
+    assert_eq!(r2.commit_seen_keys, vec![42, 99]);
+    assert_eq!(r2.state_inputs_published, 1);
+}

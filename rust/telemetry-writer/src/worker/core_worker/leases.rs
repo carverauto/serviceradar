@@ -32,6 +32,7 @@ use crate::worker::WriterConfig;
 use crate::worker::health::WorkerMetrics;
 
 const BIND_RETRY_INTERVAL: Duration = Duration::from_secs(2);
+const ACQUIRE_RETRY_INTERVAL: Duration = Duration::from_secs(2);
 
 /// Tracks fenced ordered block leases owned by one worker thread.
 pub(super) struct LeaseManager {
@@ -45,6 +46,7 @@ pub(super) struct LeaseManager {
     fencing: FencingGuard,
     last_renew: Instant,
     last_bind_attempt: Option<Instant>,
+    last_acquire_attempt: Option<Instant>,
 }
 
 impl LeaseManager {
@@ -69,17 +71,13 @@ impl LeaseManager {
             fencing: FencingGuard::new(),
             last_renew: Instant::now(),
             last_bind_attempt: None,
+            last_acquire_attempt: None,
         }
     }
 
     /// Assigned ordered block IDs owned by this worker.
     pub(super) fn assigned_blocks(&self) -> &[u16] {
         &self.assigned_blocks
-    }
-
-    /// Returns `true` when explicit ordered blocks are assigned to this worker.
-    pub(super) fn has_assigned_blocks(&self) -> bool {
-        !self.assigned_blocks.is_empty()
     }
 
     /// Returns `true` when the worker holds a valid, unexpired lease for `block_id`.
@@ -90,17 +88,20 @@ impl LeaseManager {
             .is_some_and(|lease| !lease.is_expired_at(now_ms))
     }
 
-    /// Returns `true` when this worker exclusively holds every assigned block lease.
-    pub(super) fn holds_all_assigned(&self) -> bool {
-        if self.assigned_blocks.is_empty() {
-            return true;
-        }
+    /// Drops any expired leases and unbinds their ordered consumers immediately.
+    pub(super) fn prune_expired(&mut self, bindings: &mut [BindingState], metrics: &WorkerMetrics) {
         let now_ms = unix_now_ms();
-        self.assigned_blocks.iter().all(|id| {
-            self.held
-                .get(id)
-                .is_some_and(|lease| !lease.is_expired_at(now_ms))
-        })
+        let expired: Vec<u16> = self
+            .held
+            .iter()
+            .filter_map(|(&id, lease)| lease.is_expired_at(now_ms).then_some(id))
+            .collect();
+        if expired.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        revoke_blocks(&mut self.held, &expired, bindings, now);
+        self.publish_metric(metrics);
     }
 
     /// Number of currently held unexpired leases.
@@ -156,7 +157,7 @@ impl LeaseManager {
                 true
             }
             Err(err) => {
-                if self.has_assigned_blocks() {
+                if !self.assigned_blocks.is_empty() {
                     warn!(bucket = %self.bucket, error = %err, "block lease KV bucket unavailable");
                 } else {
                     debug!(bucket = %self.bucket, error = %err, "block lease KV bucket not present");
@@ -166,19 +167,27 @@ impl LeaseManager {
         }
     }
 
-    /// Ensures every assigned ordered block lease is acquired and fenced.
+    /// Rate-limited attempt to acquire any unheld assigned ordered block leases.
     ///
-    /// Returns `true` when no blocks are assigned or every assigned block is held.
-    pub(super) async fn ensure_assigned(&mut self, js: &Context, metrics: &WorkerMetrics) -> bool {
+    /// Never stalls the worker when another replica owns a block: contention
+    /// simply leaves that block unheld so only the lease owner binds its durable.
+    pub(super) async fn ensure_assigned(&mut self, js: &Context, metrics: &WorkerMetrics) {
         if self.assigned_blocks.is_empty() {
-            let _ = self.ensure_bound(js).await;
             self.publish_metric(metrics);
-            return true;
+            return;
+        }
+        let due = self
+            .last_acquire_attempt
+            .is_none_or(|t| t.elapsed() >= ACQUIRE_RETRY_INTERVAL);
+        if !due {
+            self.publish_metric(metrics);
+            return;
         }
         if !self.ensure_bound(js).await {
             self.publish_metric(metrics);
-            return false;
+            return;
         }
+        self.last_acquire_attempt = Some(Instant::now());
         let now_ms = unix_now_ms();
         let blocks = self.assigned_blocks.clone();
         for block_id in blocks {
@@ -222,10 +231,11 @@ impl LeaseManager {
             }
         }
         self.publish_metric(metrics);
-        self.holds_all_assigned()
     }
 
     /// Acquires a single block lease for an ordered binding if the KV bucket is bound.
+    #[cfg(test)]
+    #[allow(dead_code)]
     pub(super) async fn ensure_block(
         &mut self,
         js: &Context,
@@ -267,12 +277,13 @@ impl LeaseManager {
     }
 
     /// Renews all held leases when `renew_interval` has elapsed; unbinds
-    /// block-leased sessions if ownership is lost or fenced.
+    /// block-leased sessions immediately if ownership is lost, expired, or fenced.
     pub(super) async fn renew_due(
         &mut self,
         bindings: &mut [BindingState],
         metrics: &WorkerMetrics,
     ) {
+        self.prune_expired(bindings, metrics);
         if self.held.is_empty() || self.last_renew.elapsed() < self.renew_interval {
             return;
         }
@@ -303,22 +314,7 @@ impl LeaseManager {
             }
         }
         if !lost.is_empty() {
-            let now = Instant::now();
-            for block_id in &lost {
-                self.held.remove(block_id);
-            }
-            for state in bindings.iter_mut() {
-                if state.binding.block_leased
-                    && state.lease_block_id.is_some_and(|id| lost.contains(&id))
-                {
-                    warn!(
-                        consumer = %state.durable,
-                        block_id = ?state.lease_block_id,
-                        "unbinding ordered consumer after losing block lease"
-                    );
-                    state.unbind(now);
-                }
-            }
+            revoke_blocks(&mut self.held, &lost, bindings, Instant::now());
         }
         self.publish_metric(metrics);
     }
@@ -361,6 +357,29 @@ impl LeaseManager {
     }
 }
 
+/// Removes `lost` block IDs from `held` and immediately unbinds every matching
+/// ordered consumer binding.
+pub(super) fn revoke_blocks(
+    held: &mut HashMap<u16, BlockLease>,
+    lost: &[u16],
+    bindings: &mut [BindingState],
+    now: Instant,
+) {
+    for block_id in lost {
+        held.remove(block_id);
+    }
+    for state in bindings.iter_mut() {
+        if state.binding.block_leased && state.lease_block_id.is_some_and(|id| lost.contains(&id)) {
+            warn!(
+                consumer = %state.durable,
+                block_id = ?state.lease_block_id,
+                "unbinding ordered consumer after losing block lease"
+            );
+            state.unbind(now);
+        }
+    }
+}
+
 #[inline]
 fn unix_now_ms() -> u64 {
     SystemTime::now()
@@ -372,6 +391,8 @@ fn unix_now_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tables::DatasetId;
+    use crate::worker::routing::BINDINGS;
 
     #[test]
     fn lease_manager_partitions_blocks_and_enforces_monotonic_fences() {
@@ -385,5 +406,49 @@ mod tests {
         assert!(w0.verify_fence(0, 10));
         assert!(!w0.verify_fence(0, 9));
         assert!(w0.verify_fence(0, 11));
+    }
+
+    #[test]
+    fn revoke_blocks_removes_lease_and_clears_only_matching_ordered_bindings() {
+        let logs = *BINDINGS
+            .iter()
+            .find(|b| b.dataset == DatasetId::Logs)
+            .expect("LOGS binding");
+        let b0 = BindingState::new(
+            logs,
+            "serviceradar-event-writer-logs-b000".to_owned(),
+            Some(0),
+        );
+        let b2 = BindingState::new(
+            logs,
+            "serviceradar-event-writer-logs-b002".to_owned(),
+            Some(2),
+        );
+        let mut bindings = vec![b0, b2];
+        let mut held = HashMap::new();
+        held.insert(
+            0,
+            BlockLease {
+                block_id: 0,
+                owner_id: "tw-0:core-0".to_owned(),
+                fencing_token: 3,
+                revision: 3,
+                expires_at_unix_ms: u64::MAX,
+            },
+        );
+        held.insert(
+            2,
+            BlockLease {
+                block_id: 2,
+                owner_id: "tw-0:core-0".to_owned(),
+                fencing_token: 4,
+                revision: 4,
+                expires_at_unix_ms: u64::MAX,
+            },
+        );
+        revoke_blocks(&mut held, &[0], &mut bindings, Instant::now());
+        assert!(!held.contains_key(&0));
+        assert!(held.contains_key(&2));
+        assert!(bindings[0].session.is_none());
     }
 }

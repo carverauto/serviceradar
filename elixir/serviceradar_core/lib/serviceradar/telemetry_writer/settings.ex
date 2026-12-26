@@ -352,6 +352,8 @@ defmodule ServiceRadar.TelemetryWriter.Settings do
       "load_concurrency_min" => per_dataset.(value.(:load_concurrency_min)),
       "load_concurrency_max" => per_dataset.(value.(:load_concurrency_max)),
       "max_ack_pending" => value.(:in_flight_budget_messages),
+      "max_in_flight_messages" => value.(:in_flight_budget_messages),
+      "max_in_flight_bytes" => value.(:in_flight_budget_bytes),
       "candidate_inline_max_bytes" => value.(:candidate_inline_max_bytes),
       "bucket_counts" => bucket_counts
     })

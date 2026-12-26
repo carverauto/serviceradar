@@ -6,15 +6,16 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner do
     * **`analytics_prediction`**: folds transitions into
       `platform.anomaly_episodes` / `platform.anomaly_transitions` with match
       priority `open (0) > exact episode_uid (1) > other (2)`, a 300-second flap
-      window, and commit-after-tx rate-guard accounting (clears are never
-      rate-limited).
+      window, replay-safe episode accounting, and commit-after-tx rate-guard
+      accounting (clears are never rate-limited). After the transaction commits,
+      emitted lifecycle events are published to JetStream `events.>` waiting for
+      PubAck before acknowledging the prediction.
     * **`analytics_inventory`**: acquires the finding advisory lock
       (`"serviceradar:inventory-vulnerability-lifecycle:<finding_id>"`) in sorted
-      order, checks the monotonic `version_fence`, and commits finding state;
-      only after that transaction commits is the lifecycle event published to
-      JetStream `events.>` (waiting for PubAck). A failed publish returns an
-      error so the redelivery, carrying the same fence, re-applies and
-      republishes.
+      order, checks the maximum committed `version_fence`, and commits finding
+      state; only after that transaction commits is the lifecycle event
+      published to JetStream `events.>` (waiting for PubAck). A failed fence
+      lookup or publish returns an error so the redelivery retries cleanly.
   """
 
   alias ServiceRadar.Observability.AdvisoryLocks
@@ -24,12 +25,17 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner do
   @default_rate_limit_per_hour 12
   @inventory_lock_prefix "serviceradar:inventory-vulnerability-lifecycle:"
   @inventory_lifecycle_subject "events.analytics.inventory.lifecycle"
+  @prediction_transition_subject "events.analytics.prediction.transition"
 
   @rate_reservations_key {__MODULE__, :rate_reservations}
 
   @doc "Flap window in seconds used when resolving cleared anomaly episodes."
   @spec flap_window_seconds() :: pos_integer()
   def flap_window_seconds, do: @flap_window_seconds
+
+  @doc "JetStream subject for emitted prediction lifecycle transitions."
+  @spec prediction_transition_subject() :: String.t()
+  def prediction_transition_subject, do: @prediction_transition_subject
 
   @doc "Advisory lock key prefix for inventory vulnerability lifecycle transitions."
   @spec inventory_lock_prefix() :: String.t()
@@ -87,15 +93,19 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner do
   @doc """
   Applies an `AnalyticsPredictionInput` payload.
 
-  Rate-guard reservations are buffered in process state during the transaction
-  and committed via `:commit_rate_guard_fn` **only after** the transaction
-  returns `{:ok, ...}`. Clears (`"clear"`, `"anomaly_clear"`,
-  `"anomaly_drift_clear"`, ...) are never rate-limited.
+  Inside the transaction, upserts `platform.anomaly_episodes` and (when
+  `emitted?`) inserts the `platform.anomaly_transitions` row. Only after the
+  transaction commits does it publish the lifecycle event to JetStream
+  `events.>` (waiting for PubAck) and commit buffered rate-guard reservations.
+  Clears (`"clear"`, `"anomaly_clear"`, `"anomaly_drift_clear"`, ...) are never
+  rate-limited.
 
   ## Options
 
     * `:tx_fn` - `fn fun -> {:ok, value} | {:error, reason} end`
     * `:upsert_episode_fn` - `fn payload, ctx -> {:ok, decision} | {:error, reason} end`
+    * `:insert_transition_fn` - `fn record, decision -> {:ok, :inserted | :duplicate} | :ok | {:error, reason} end`
+    * `:publish_transition_fn` - `fn subject, event -> :ok | {:ok, :puback} | {:error, reason} end`
     * `:rate_count_fn` - `fn series_key -> non_neg_integer() end`
     * `:commit_rate_guard_fn` - `fn reservations_map -> :ok end`
     * `:rate_limit_per_hour` - positive integer (default `#{@default_rate_limit_per_hour}`)
@@ -106,55 +116,34 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner do
       transition = normalize_transition(get_field(payload, :transition_kind))
       tx_fn = Keyword.get(opts, :tx_fn, &default_transaction/1)
       upsert_fn = Keyword.get(opts, :upsert_episode_fn, &Defaults.upsert_episode/2)
+      insert_tx_fn = Keyword.get(opts, :insert_transition_fn, &Defaults.insert_transition/2)
+      publish_tx_fn = Keyword.get(opts, :publish_transition_fn, &Defaults.publish_transition/2)
       rate_count_fn = Keyword.get(opts, :rate_count_fn, &Defaults.rate_count/1)
       commit_rate_fn = Keyword.get(opts, :commit_rate_guard_fn, &Defaults.commit_rate_guard/1)
       limit = Keyword.get(opts, :rate_limit_per_hour, @default_rate_limit_per_hour)
+
+      ctx = %{
+        series_key: series_key,
+        transition: transition,
+        flap_window_seconds: @flap_window_seconds,
+        idempotency_key: get_in(opts, [:envelope, :idempotency_key])
+      }
 
       prior = Process.get(@rate_reservations_key)
       Process.put(@rate_reservations_key, %{})
 
       try do
-        case tx_fn.(fn ->
-               case upsert_fn.(payload, %{
-                      series_key: series_key,
-                      transition: transition,
-                      flap_window_seconds: @flap_window_seconds
-                    }) do
-                 {:ok, decision} ->
-                   emitted? =
-                     if transition == "clear" do
-                       Map.get(decision, :emit_transition?, true)
-                     else
-                       allow_rate_guard?(series_key, rate_count_fn, limit) and
-                         Map.get(decision, :emit_transition?, true)
-                     end
-
-                   if emitted? and transition != "clear", do: reserve_rate_guard(series_key)
-
-                   %{
-                     series_key: series_key,
-                     transition: transition,
-                     episode_uid: Map.get(decision, :episode_uid),
-                     match_priority: Map.get(decision, :match_priority),
-                     emitted?: emitted?
-                   }
-
-                 {:error, reason} ->
-                   {:error, {:prediction_upsert_failed, reason}}
-               end
-             end) do
-          {:ok, {:error, reason}} ->
-            {:error, {:analytics_prediction_failed, reason}}
-
-          {:ok, result} ->
-            reservations = Process.get(@rate_reservations_key, %{})
-            committed? = map_size(reservations) > 0
-            if committed?, do: commit_rate_fn.(reservations)
-            {:ok, Map.put(result, :rate_guard_committed?, committed?)}
-
-          {:error, reason} ->
-            {:error, {:analytics_prediction_failed, reason}}
-        end
+        run_prediction(
+          payload,
+          ctx,
+          tx_fn,
+          upsert_fn,
+          insert_tx_fn,
+          publish_tx_fn,
+          rate_count_fn,
+          commit_rate_fn,
+          limit
+        )
       after
         if is_nil(prior),
           do: Process.delete(@rate_reservations_key),
@@ -162,6 +151,114 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner do
       end
     end
   end
+
+  defp run_prediction(
+         payload,
+         ctx,
+         tx_fn,
+         upsert_fn,
+         insert_tx_fn,
+         publish_tx_fn,
+         rate_count_fn,
+         commit_rate_fn,
+         limit
+       ) do
+    tx_result =
+      tx_fn.(fn ->
+        with {:ok, decision} <- wrap_step(upsert_fn.(payload, ctx), :prediction_upsert_failed) do
+          replayed? = Map.get(decision, :replayed?, false)
+          want_emit? = Map.get(decision, :emit_transition?, true)
+
+          emitted? =
+            if ctx.transition == "clear" do
+              want_emit?
+            else
+              allow_rate_guard?(ctx.series_key, rate_count_fn, limit) and want_emit?
+            end
+
+          if emitted? do
+            record = Defaults.build_transition_record(payload, ctx, decision)
+
+            with {:ok, inserted?} <- insert_transition(insert_tx_fn, record, decision) do
+              if ctx.transition != "clear" and not replayed?,
+                do: reserve_rate_guard(ctx.series_key)
+
+              %{
+                series_key: ctx.series_key,
+                transition: ctx.transition,
+                episode_uid: Map.get(decision, :episode_uid),
+                match_priority: Map.get(decision, :match_priority),
+                emitted?: true,
+                replayed?: replayed?,
+                transition_inserted?: inserted?,
+                event: Defaults.build_prediction_event(record, payload, ctx, decision)
+              }
+            end
+          else
+            %{
+              series_key: ctx.series_key,
+              transition: ctx.transition,
+              episode_uid: Map.get(decision, :episode_uid),
+              match_priority: Map.get(decision, :match_priority),
+              emitted?: false,
+              replayed?: replayed?,
+              transition_inserted?: false,
+              event: nil
+            }
+          end
+        end
+      end)
+
+    case tx_result do
+      {:ok, {:error, reason}} ->
+        {:error, {:analytics_prediction_failed, reason}}
+
+      {:ok, result} ->
+        finish_prediction(result, publish_tx_fn, commit_rate_fn)
+
+      {:error, reason} ->
+        {:error, {:analytics_prediction_failed, reason}}
+    end
+  end
+
+  defp finish_prediction(%{emitted?: true, event: event} = result, publish_tx_fn, commit_rate_fn) do
+    with :ok <-
+           publish_with_ack(
+             publish_tx_fn,
+             @prediction_transition_subject,
+             event,
+             :prediction_publish_failed
+           ) do
+      reservations = Process.get(@rate_reservations_key, %{})
+      committed? = map_size(reservations) > 0
+      if committed?, do: commit_rate_fn.(reservations)
+
+      {:ok,
+       result
+       |> Map.delete(:event)
+       |> Map.merge(%{published?: true, rate_guard_committed?: committed?})}
+    end
+  end
+
+  defp finish_prediction(result, _publish_tx_fn, _commit_rate_fn) do
+    {:ok,
+     result
+     |> Map.delete(:event)
+     |> Map.merge(%{published?: false, rate_guard_committed?: false})}
+  end
+
+  defp insert_transition(insert_tx_fn, record, decision) do
+    case insert_tx_fn.(record, decision) do
+      {:ok, :inserted} -> {:ok, true}
+      {:ok, :duplicate} -> {:ok, false}
+      {:ok, _} -> {:ok, true}
+      :ok -> {:ok, true}
+      {:error, reason} -> {:error, {:prediction_transition_failed, reason}}
+    end
+  end
+
+  defp wrap_step({:ok, _} = ok, _tag), do: ok
+  defp wrap_step({:error, reason}, tag), do: {:error, {tag, reason}}
 
   @doc """
   Applies an `AnalyticsInventoryInput` payload under the finding advisory lock
@@ -171,7 +268,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner do
   ## Options
 
     * `:acquire_lock_fn` - `fn lock_key, fun -> {:ok, result} | {:error, reason} end`
-    * `:current_fence_fn` - `fn finding_id -> non_neg_integer() | nil end`
+    * `:current_fence_fn` - `fn finding_id -> {:ok, non_neg_integer() | nil} | non_neg_integer() | nil | {:error, reason} end`
     * `:upsert_finding_fn` - `fn payload -> {:ok, finding} | {:error, reason} end`
     * `:publish_event_fn` - `fn subject, event -> :ok | {:ok, :puback} | {:error, reason} end`
   """
@@ -188,12 +285,12 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner do
 
       locked =
         acquire_lock_fn.(lock_key, fn ->
-          current_fence = current_fence_fn.(finding_id)
-
-          if is_integer(current_fence) and incoming_fence < current_fence do
-            {:ok, {:stale_fence, current_fence}}
-          else
-            with {:ok, finding} <- upsert_fn.(payload), do: {:ok, {:applied, finding}}
+          with {:ok, current_fence} <- normalize_fence_result(current_fence_fn.(finding_id)) do
+            if is_integer(current_fence) and incoming_fence < current_fence do
+              {:ok, {:stale_fence, current_fence}}
+            else
+              with {:ok, finding} <- upsert_fn.(payload), do: {:ok, {:applied, finding}}
+            end
           end
         end)
 
@@ -210,9 +307,15 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner do
            })}
 
         {:ok, {:applied, finding}} ->
-          event = build_inventory_event(payload, entity_key, finding_id, incoming_fence)
+          event = build_inventory_event(payload, entity_key, finding_id, incoming_fence, finding)
 
-          with :ok <- publish_with_ack(publish_fn, @inventory_lifecycle_subject, event) do
+          with :ok <-
+                 publish_with_ack(
+                   publish_fn,
+                   @inventory_lifecycle_subject,
+                   event,
+                   :lifecycle_publish_failed
+                 ) do
             {:ok,
              Map.merge(base, %{
                status: :applied,
@@ -228,6 +331,13 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner do
     end
   end
 
+  defp normalize_fence_result({:ok, nil}), do: {:ok, nil}
+  defp normalize_fence_result({:ok, value}) when is_integer(value), do: {:ok, value}
+  defp normalize_fence_result(nil), do: {:ok, nil}
+  defp normalize_fence_result(value) when is_integer(value), do: {:ok, value}
+  defp normalize_fence_result({:error, reason}), do: {:error, {:fence_lookup_failed, reason}}
+  defp normalize_fence_result(other), do: {:error, {:fence_lookup_failed, other}}
+
   defp allow_rate_guard?(_series_key, _rate_count_fn, limit) when limit <= 0, do: true
 
   defp allow_rate_guard?(series_key, rate_count_fn, limit) do
@@ -240,18 +350,19 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner do
     Process.put(@rate_reservations_key, Map.update(reservations, series_key, 1, &(&1 + 1)))
   end
 
-  defp publish_with_ack(publish_fn, subject, event) do
+  defp publish_with_ack(publish_fn, subject, event, error_tag) do
     case publish_fn.(subject, event) do
       :ok -> :ok
       {:ok, _ack} -> :ok
-      {:error, reason} -> {:error, {:lifecycle_publish_failed, reason}}
+      {:error, reason} -> {:error, {error_tag, reason}}
     end
   end
 
-  defp build_inventory_event(payload, entity_key, finding_id, version_fence) do
+  defp build_inventory_event(payload, entity_key, finding_id, version_fence, finding) do
     %{
       entity_key: entity_key,
       finding_id: finding_id,
+      event_id: is_map(finding) && Map.get(finding, :event_id),
       version_fence: version_fence,
       observed_at_ns: get_field(payload, :observed_at_ns),
       payload_json: get_field(payload, :payload_json)

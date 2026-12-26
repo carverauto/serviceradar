@@ -105,9 +105,10 @@ struct Cli {
     /// Disable CPU pinning on Linux.
     #[arg(long, default_value_t = false)]
     no_pin_cores: bool,
-    /// Skip waiting for the cutover marker (tests/rehearsals).
-    #[arg(long, default_value_t = false)]
-    skip_cutover_gate: bool,
+    /// Ordered block IDs this replica may lease (e.g. `0-127` or `0,1,2`).
+    /// Defaults to all `0..128` blocks acquired via KV leases.
+    #[arg(long, env = "TELEMETRY_WRITER_ORDERED_BLOCKS")]
+    ordered_blocks: Option<String>,
     /// Bind address for `/livez`, `/healthz`, and `/readyz`.
     #[arg(long, env = "HEALTH_LISTEN_ADDR", default_value_t = default_health_bind())]
     health_bind: SocketAddr,
@@ -190,10 +191,50 @@ fn build_config(cli: Cli) -> Result<WriterConfig> {
     if cli.workers > 0 {
         cfg.worker_count = cli.workers;
     }
+    if let Some(spec) = non_empty(cli.ordered_blocks) {
+        cfg.ordered_block_ids = parse_ordered_blocks(&spec)?;
+    }
     cfg.pin_cores = !cli.no_pin_cores;
-    cfg.require_cutover_marker = !cli.skip_cutover_gate;
     cfg.health_bind = cli.health_bind;
     Ok(cfg)
+}
+
+fn parse_ordered_blocks(spec: &str) -> Result<Vec<u16>> {
+    let max_block = u16::from(serviceradar_telemetry_proto::BLOCK_COUNT);
+    let mut blocks = Vec::new();
+    for raw in spec.split(',') {
+        let token = raw.trim();
+        if token.is_empty() {
+            continue;
+        }
+        if let Some((start_s, end_s)) = token.split_once('-') {
+            let start: u16 = start_s
+                .trim()
+                .parse()
+                .with_context(|| format!("invalid ordered block start in '{token}'"))?;
+            let end: u16 = end_s
+                .trim()
+                .parse()
+                .with_context(|| format!("invalid ordered block end in '{token}'"))?;
+            if start > end || end >= max_block {
+                anyhow::bail!(
+                    "ordered block range '{token}' must satisfy 0 <= start <= end < {max_block}"
+                );
+            }
+            blocks.extend(start..=end);
+        } else {
+            let id: u16 = token
+                .parse()
+                .with_context(|| format!("invalid ordered block id '{token}'"))?;
+            if id >= max_block {
+                anyhow::bail!("ordered block id {id} must be < {max_block}");
+            }
+            blocks.push(id);
+        }
+    }
+    blocks.sort_unstable();
+    blocks.dedup();
+    Ok(blocks)
 }
 
 fn main() -> Result<()> {
@@ -366,5 +407,30 @@ fn check_ready_probe(bind: SocketAddr) -> Result<()> {
             "readiness probe not ready: {}",
             head.lines().next().unwrap_or("")
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_rejects_removed_skip_cutover_gate_flag() {
+        let parsed = Cli::try_parse_from(["serviceradar-telemetry-writer", "--skip-cutover-gate"]);
+        assert!(
+            parsed.is_err(),
+            "--skip-cutover-gate must not be a CLI flag"
+        );
+    }
+
+    #[test]
+    fn parse_ordered_blocks_accepts_lists_and_ranges_and_rejects_out_of_bounds() {
+        assert_eq!(
+            parse_ordered_blocks("3, 0-2, 2, 127").unwrap(),
+            vec![0, 1, 2, 3, 127]
+        );
+        assert!(parse_ordered_blocks("128").is_err());
+        assert!(parse_ordered_blocks("5-2").is_err());
+        assert!(parse_ordered_blocks("0-128").is_err());
     }
 }

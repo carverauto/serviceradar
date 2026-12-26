@@ -398,3 +398,65 @@ fn falco_preserves_uuid_v7_converts_v4_and_uses_received_at_fallback() {
     assert_eq!(id_1, id_2);
     assert_is_uuid_v7_with_ts(&id_1, 1_750_000_000_000);
 }
+
+fn apply_test_snapshot(reg: &SnapshotRegistry, name: &str, bytes: &[u8]) {
+    let manifest = snapshot_client::SnapshotManifest {
+        name: name.to_owned(),
+        version: 1,
+        sha256: snapshot_client::sha256_hex(bytes),
+        published_at_ns: 1_750_000_000_000_000_000,
+        storage: snapshot_client::SnapshotStorage::Kv {
+            bucket: "TEST".to_owned(),
+            key: name.to_owned(),
+        },
+    };
+    reg.apply_snapshot_bytes(&manifest, bytes).unwrap();
+}
+
+#[test]
+fn event_candidates_honor_inline_max_bytes_populate_read_fields_and_defer() {
+    let reg = SnapshotRegistry::new();
+    apply_test_snapshot(&reg, "settings", br#"{"candidate_inline_max_bytes":32}"#);
+
+    let rule_json = serde_json::json!({
+        "stateful_rules": [{
+            "rule_id": "evt-rule-1",
+            "rule_revision": 1,
+            "name": "evt-rule-1",
+            "enabled": true,
+            "priority": 50,
+            "signal": "event",
+            "match": {
+                "subject_prefix": "events.ocsf",
+                "attribute_equals": { "link_state": "down" }
+            },
+            "group_by": ["link_state"]
+        }]
+    });
+    let rule_bytes = serde_json::to_vec(&rule_json).unwrap();
+    apply_test_snapshot(&reg, "rule_set", &rule_bytes);
+
+    let ctx = ctx_for(&reg);
+    let mut out = TransformOutputs::default();
+    let mut sinks = make_sinks();
+    let payload = br#"{"id":"evt-9","time":"2026-01-02T03:04:05Z","class_uid":1008,"category_uid":1,"type_uid":100801,"activity_id":1,"source":"snmp","log_name":"events.ocsf","message":"link down on ge-0/0/1","unmapped":{"log_attributes":{"link_state":"down"}}}"#;
+    let res = transform_events(
+        &base_msg("events.ocsf", payload),
+        &ctx,
+        &mut ScratchArena::with_defaults(),
+        &mut sinks,
+        &mut out,
+    )
+    .unwrap();
+    assert_eq!(res, TransformOutcome::Stored);
+    assert!(out.candidates.is_empty());
+    assert_eq!(out.deferred_candidates.len(), 1);
+    let cand = &out.deferred_candidates[0];
+    assert!(cand.truncated_to_reference);
+    assert!(cand.inline_payload_json.is_empty());
+    let read_fields: Value = serde_json::from_str(&cand.rule_read_fields_json).unwrap();
+    assert!(
+        read_fields.as_array().is_some_and(|arr| !arr.is_empty()),
+        "expected non-empty rule_read_fields_json, got {read_fields}"
+    );
+}

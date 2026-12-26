@@ -34,6 +34,7 @@ pub use ids::{
     format_uuid_bytes_lower, length_prefixed_key_id, md5_digest, otel_span_id_hex,
     otel_trace_id_hex, otlp_attributes_hash_v2, timestamp_ms_from_micros,
 };
+pub use logs::rules_promo::commit_seen_keys;
 
 use bytes::Bytes;
 use serviceradar_telemetry_proto::{Candidate, FlushNotification, StateInput};
@@ -98,18 +99,22 @@ pub struct RepublishRequest {
 #[derive(Default)]
 pub struct TransformOutputs {
     pub candidates: Vec<Candidate>,
+    pub deferred_candidates: Vec<Candidate>,
     pub state_inputs: Vec<StateInput>,
     pub republishes: Vec<RepublishRequest>,
     pub notifications: Vec<FlushNotification>,
+    pub pending_seen_keys: Vec<u64>,
 }
 
 impl TransformOutputs {
     pub fn with_capacity(cap: usize) -> Self {
         Self {
             candidates: Vec::with_capacity(cap),
+            deferred_candidates: Vec::with_capacity(cap / 4),
             state_inputs: Vec::with_capacity(cap),
             republishes: Vec::with_capacity(cap / 4),
             notifications: Vec::with_capacity(4),
+            pending_seen_keys: Vec::with_capacity(cap),
         }
     }
 
@@ -117,17 +122,40 @@ impl TransformOutputs {
     #[inline]
     pub fn clear(&mut self) {
         self.candidates.clear();
+        self.deferred_candidates.clear();
         self.state_inputs.clear();
         self.republishes.clear();
         self.notifications.clear();
+        self.pending_seen_keys.clear();
     }
 
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.candidates.is_empty()
+            && self.deferred_candidates.is_empty()
             && self.state_inputs.is_empty()
             && self.republishes.is_empty()
             && self.notifications.is_empty()
+            && self.pending_seen_keys.is_empty()
+    }
+}
+
+/// Applies `candidate_inline_max_bytes` to a candidate payload and routes
+/// oversized reference-only candidates to `outputs.deferred_candidates` so
+/// they are published only after the source row commits to storage.
+#[inline]
+pub(crate) fn push_candidate_with_limit(
+    outputs: &mut TransformOutputs,
+    mut candidate: Candidate,
+    max_inline_bytes: usize,
+) {
+    if candidate.inline_payload_json.len() > max_inline_bytes {
+        candidate.inline_payload_json.clear();
+        candidate.truncated_to_reference = true;
+        outputs.deferred_candidates.push(candidate);
+    } else {
+        candidate.truncated_to_reference = false;
+        outputs.candidates.push(candidate);
     }
 }
 
@@ -149,6 +177,19 @@ pub struct TransformContext<'a> {
     pub snapshots: &'a SnapshotRegistry,
     pub starrocks_enabled: bool,
     pub msg_idx: u32,
+}
+
+impl<'a> TransformContext<'a> {
+    /// Returns the active `candidate_inline_max_bytes` setting (default 512 KiB, min 1 byte).
+    #[inline]
+    pub fn candidate_inline_max_bytes(&self) -> usize {
+        self.snapshots
+            .settings
+            .load()
+            .and_then(|s| s.value.candidate_inline_max_bytes)
+            .unwrap_or(524_288)
+            .max(1)
+    }
 }
 
 /// Routes a single message to the dataset's pure transform entrypoint.

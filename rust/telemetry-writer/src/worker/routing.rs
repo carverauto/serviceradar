@@ -177,6 +177,12 @@ pub fn durable_name(base: &str, consumer: &str) -> String {
     format!("{base}-{suffix}")
 }
 
+/// Per-block durable name for a leased ordered stream binding:
+/// `<base>-<sanitized consumer name>-b<block:03>`.
+pub fn block_durable_name(base: &str, consumer: &str, block_id: u16) -> String {
+    format!("{}-b{:03}", durable_name(base, consumer), block_id)
+}
+
 /// Routes a delivered subject to its dataset, in `batcher_rules/0` order.
 pub fn dataset_for_subject(subject: &str) -> DatasetId {
     let is = |token: &str| subject == token || has_child(subject, token);
@@ -281,6 +287,18 @@ mod tests {
         assert_eq!(
             durable_name(DEFAULT_CONSUMER_BASE, "NETFLOW_RAW"),
             "serviceradar-event-writer-netflow-raw"
+        );
+        assert_eq!(
+            durable_name(DEFAULT_CONSUMER_BASE, "SNMP_TRAPS"),
+            "serviceradar-event-writer-snmp-traps"
+        );
+        assert_eq!(
+            block_durable_name(DEFAULT_CONSUMER_BASE, "SNMP_TRAPS", 7),
+            "serviceradar-event-writer-snmp-traps-b007"
+        );
+        assert_eq!(
+            block_durable_name(DEFAULT_CONSUMER_BASE, "LOGS", 127),
+            "serviceradar-event-writer-logs-b127"
         );
         assert_eq!(durable_name("base", "__"), "base-stream");
     }

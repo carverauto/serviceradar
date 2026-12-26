@@ -154,7 +154,7 @@ tests:
           path: kind
           value: Deployment
 
-  - it: drops EVENT_WRITER_WORKERS from core when telemetryWriter is enabled
+  - it: drops EVENT_WRITER_WORKERS and enables TELEMETRY_WRITER_ENABLED on core when telemetryWriter is enabled
     template: templates/core.yaml
     set:
       telemetryWriter.enabled: true
@@ -163,6 +163,66 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: EVENT_WRITER_WORKERS
+          any: true
+        documentSelector:
+          path: kind
+          value: Deployment
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_WRITER_ENABLED
+            value: "true"
+        documentSelector:
+          path: kind
+          value: Deployment
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_NATS_JETSTREAM_PROFILE
+            value: "small"
+        documentSelector:
+          path: kind
+          value: Deployment
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_NATS_REPLICAS
+            value: "3"
+        documentSelector:
+          path: kind
+          value: Deployment
+
+  - it: passes compact JetStream profile and replica count to core when configured
+    template: templates/core.yaml
+    set:
+      telemetryWriter.enabled: true
+      nats.jetstream.profile: compact
+      nats.replicas: 1
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_NATS_JETSTREAM_PROFILE
+            value: "compact"
+        documentSelector:
+          path: kind
+          value: Deployment
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_NATS_REPLICAS
+            value: "1"
+        documentSelector:
+          path: kind
+          value: Deployment
+
+  - it: omits TELEMETRY_WRITER_ENABLED from core when telemetryWriter is disabled
+    template: templates/core.yaml
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_WRITER_ENABLED
           any: true
         documentSelector:
           path: kind

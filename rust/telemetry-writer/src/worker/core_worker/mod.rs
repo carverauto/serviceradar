@@ -41,16 +41,18 @@ use snapshot_client::SnapshotRegistry;
 use tokio::sync::watch;
 use tracing::{info, warn};
 
+use self::dlq::PendingDlq;
 use self::flush::{Backoff, InFlightLoad, PendingLoad};
 use self::leases::LeaseManager;
-use self::pull::BindingState;
+use self::publish::PendingPublishQueue;
+use self::pull::{BindingState, build_bindings};
 use self::settings::{
-    admission_config, default_max_in_flight_bytes, default_max_in_flight_messages, flush_dataset,
+    admission_config, default_max_in_flight_bytes, default_max_in_flight_messages,
+    default_worker_in_flight_bytes, default_worker_in_flight_messages, flush_dataset,
 };
 use super::WriterConfig;
 use super::health::{CutoverGate, SnapshotEpochs, WorkerMetrics};
 use super::nats::connect_nats;
-use super::routing::{DEFAULT_CONSUMER_BASE, active_bindings, durable_name};
 use super::store::{CnpgStore, StarRocksStore, StoreHandle, WorkerStore};
 use crate::arena::{ScratchArena, TableRowSink};
 use crate::coalescer::{MessageBatchTracker, TableCoalescer};
@@ -97,16 +99,21 @@ pub(in crate::worker) struct CoreWorker {
     flush_settings: Vec<DatasetFlushSettings>,
     admission: Vec<AdaptiveAdmission>,
     admission_max: Vec<usize>,
+    worker_max_in_flight_messages: usize,
+    worker_max_in_flight_bytes: usize,
     max_in_flight_messages: Vec<usize>,
     max_in_flight_bytes: Vec<usize>,
     publish_backoff_max: Duration,
     backoff: Backoff,
     tracker: MessageBatchTracker,
     outputs: TransformOutputs,
+    pending_pubs: PendingPublishQueue,
+    pending_dlqs: VecDeque<PendingDlq>,
     pending_loads: VecDeque<PendingLoad>,
     in_flight_loads: Vec<InFlightLoad>,
     held: HashMap<HeldKey, HeldSource>,
     bindings: Vec<BindingState>,
+    next_poll_binding: usize,
     leases: LeaseManager,
     store_ready: bool,
     last_store_probe: Option<Instant>,
@@ -128,25 +135,15 @@ impl CoreWorker {
         let active = config.active_datasets();
         let snapshot_keys = active.iter().map(|d| d.snapshot_key()).collect();
         let leases = LeaseManager::new(worker_id, &config);
-        let assigned = leases.assigned_blocks();
-        let bindings: Vec<BindingState> = active_bindings(&active)
-            .into_iter()
-            .enumerate()
-            .map(|(i, b)| {
-                let block_id = b.block_leased.then(|| {
-                    if !assigned.is_empty() {
-                        assigned[i % assigned.len()]
-                    } else {
-                        i as u16
-                    }
-                });
-                BindingState::new(b, durable_name(DEFAULT_CONSUMER_BASE, b.consumer), block_id)
-            })
-            .collect();
+        let bindings = build_bindings(&active, leases.assigned_blocks());
         let binding_count = bindings.len();
         let settings = config.initial_settings.clone();
         let default_msgs = default_max_in_flight_messages(&settings);
         let default_bytes = default_max_in_flight_bytes(&settings);
+        let worker_max_msgs = default_worker_in_flight_messages(&settings, default_msgs).max(1);
+        let worker_max_bytes = default_worker_in_flight_bytes(&settings, default_bytes).max(1);
+        let publish_backoff_max =
+            Duration::from_millis(settings.publish_retry_backoff_max_ms.max(1_000));
         let admission_cfg = admission_config(
             &settings,
             settings.load_concurrency_min as usize,
@@ -188,21 +185,21 @@ impl CoreWorker {
                 .map(|_| AdaptiveAdmission::new(admission_cfg))
                 .collect(),
             admission_max: vec![admission_cfg.max_concurrency; TableId::COUNT],
-            max_in_flight_messages: vec![default_msgs; binding_count],
-            max_in_flight_bytes: vec![default_bytes; binding_count],
-            publish_backoff_max: Duration::from_millis(
-                settings.publish_retry_backoff_max_ms.max(1_000),
-            ),
-            backoff: Backoff::new(
-                Duration::from_millis(250),
-                Duration::from_millis(settings.publish_retry_backoff_max_ms.max(1_000)),
-            ),
+            worker_max_in_flight_messages: worker_max_msgs,
+            worker_max_in_flight_bytes: worker_max_bytes,
+            max_in_flight_messages: vec![default_msgs.min(worker_max_msgs); binding_count],
+            max_in_flight_bytes: vec![default_bytes.min(worker_max_bytes); binding_count],
+            publish_backoff_max,
+            backoff: Backoff::new(Duration::from_millis(250), publish_backoff_max),
             tracker: MessageBatchTracker::new(),
             outputs: TransformOutputs::with_capacity(256),
+            pending_pubs: PendingPublishQueue::new(publish_backoff_max),
+            pending_dlqs: VecDeque::new(),
             pending_loads: VecDeque::new(),
             in_flight_loads: Vec::new(),
             held: HashMap::new(),
             bindings,
+            next_poll_binding: 0,
             leases,
             store_ready: false,
             last_store_probe: None,
@@ -251,8 +248,13 @@ impl CoreWorker {
                 false
             };
             self.flush_due(&mut io, false).await;
+            self.advance_publications(&mut io, None).await;
+            self.advance_dlqs(&mut io, None).await;
             self.heartbeat_if_due().await;
-            if !pulled_any && !self.in_flight_loads.is_empty() {
+            let has_background = !self.in_flight_loads.is_empty()
+                || self.pending_pubs.has_in_flight()
+                || !self.pending_dlqs.is_empty();
+            if !pulled_any && has_background {
                 let mut rx = self.shutdown_rx.clone();
                 tokio::select! {
                     _ = tokio::time::sleep(Duration::from_millis(5)) => {}
@@ -261,16 +263,19 @@ impl CoreWorker {
             }
         }
 
-        self.drain(&mut io).await;
-        let _ = io.client.flush().await;
+        let exit_deadline = self.drain(&mut io).await;
+        if Instant::now() < exit_deadline {
+            let _ = tokio::time::timeout_at(exit_deadline.into(), io.client.flush()).await;
+        }
         info!(worker_id = self.worker_id, "worker stopped cleanly");
         Ok(())
     }
 
     /// Graceful shutdown (design D11): stop pulling, store what is pending
-    /// within the drain budget, acknowledge it, immediately `-NAK` everything
-    /// else in a reserved tail slice, and hand off held block leases.
-    async fn drain(&mut self, io: &mut Io) {
+    /// within the drain budget, finish due publishes/DLQs, acknowledge what
+    /// committed, immediately `-NAK` everything else in a reserved tail slice,
+    /// and hand off held block leases.
+    async fn drain(&mut self, io: &mut Io) -> Instant {
         self.metrics.ready.store(false, Ordering::Release);
         info!(worker_id = self.worker_id, "worker draining");
         self.stop_pulls();
@@ -285,25 +290,39 @@ impl CoreWorker {
 
         self.flush_due_with_deadline(io, true, Some(store_deadline))
             .await;
-        while (!self.pending_loads.is_empty() || !self.in_flight_loads.is_empty())
+        self.advance_publications(io, Some(store_deadline)).await;
+        self.advance_dlqs(io, Some(store_deadline)).await;
+        while (!self.pending_loads.is_empty()
+            || !self.in_flight_loads.is_empty()
+            || !self.pending_pubs.is_empty()
+            || !self.pending_dlqs.is_empty())
             && Instant::now() < store_deadline
         {
             let now = Instant::now();
             let mut wake = store_deadline.min(now + HEARTBEAT_CHECK_INTERVAL);
-            if !self.in_flight_loads.is_empty() {
+            if !self.in_flight_loads.is_empty() || self.pending_pubs.has_in_flight() {
                 wake = wake.min(now + Duration::from_millis(25));
             }
             if let Some(next_pending) = self.pending_loads.iter().map(|l| l.next_attempt_at).min() {
                 wake = wake.min(next_pending.max(now));
             }
+            if let Some(next_pub) = self.pending_pubs.next_wake_at() {
+                wake = wake.min(next_pub.max(now));
+            }
+            if let Some(next_dlq) = self.next_dlq_wake_at() {
+                wake = wake.min(next_dlq.max(now));
+            }
             tokio::time::sleep_until(wake.into()).await;
             self.heartbeat_if_due().await;
             self.advance_loads_with_deadline(io, Some(store_deadline))
                 .await;
+            self.advance_publications(io, Some(store_deadline)).await;
+            self.advance_dlqs(io, Some(store_deadline)).await;
             self.flush_acks_with_deadline(io, Some(store_deadline))
                 .await;
         }
         self.abort_in_flight_loads();
+        self.pending_pubs.abort_in_flight();
         let remaining = exit_deadline.saturating_duration_since(Instant::now());
         let ack_deadline = Instant::now() + remaining / 2;
         self.flush_acks_with_deadline(io, Some(ack_deadline)).await;
@@ -312,6 +331,7 @@ impl CoreWorker {
         self.leases
             .release_all_with_deadline(exit_deadline, &self.metrics)
             .await;
+        exit_deadline
     }
 
     async fn connect(&mut self) -> Option<async_nats::Client> {
@@ -370,12 +390,13 @@ impl CoreWorker {
             async_nats::connection::State::Connected
         );
         let snapshots_ok = self.snapshots.is_ready_for_datasets(&self.snapshot_keys);
-        let (leases_ok, bindings_ok) = if nats_ok && !self.shutting_down() {
-            let leases_ok = self.leases.ensure_assigned(&io.js, &self.metrics).await;
-            let bindings_ok = leases_ok && self.bind_eligible(io).await;
-            (leases_ok, bindings_ok)
+        let bindings_ok = if nats_ok && !self.shutting_down() {
+            if self.has_eligible_ordered_binding() {
+                self.leases.ensure_assigned(&io.js, &self.metrics).await;
+            }
+            self.bind_eligible(io).await
         } else {
-            (false, false)
+            false
         };
         let ready =
             nats_ok && snapshots_ok && self.store_ready && bindings_ok && !self.shutting_down();
@@ -387,7 +408,7 @@ impl CoreWorker {
                 nats_ok,
                 snapshots_ok,
                 store_ok = self.store_ready,
-                leases_ok,
+                leases = self.leases.active_count(),
                 bindings_ok,
                 "worker readiness changed"
             );

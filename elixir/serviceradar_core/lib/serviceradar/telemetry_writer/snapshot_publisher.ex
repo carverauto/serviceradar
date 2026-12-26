@@ -17,6 +17,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotPublisher do
   alias ServiceRadar.NATS.JetStreamPublish
   alias ServiceRadar.NATS.StateBucketSizing
   alias ServiceRadar.TelemetryWriter.Settings
+  alias ServiceRadar.TelemetryWriter.SnapshotSyncWorker.ManifestKV
 
   @manifest_bucket "SERVICERADAR_WRITER_SNAPSHOTS"
   @payload_bucket "SERVICERADAR_WRITER_PAYLOADS"
@@ -127,25 +128,51 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotPublisher do
     {:error, {:invalid_manifest_args, name, version}}
   end
 
+  @doc "Reads the authoritative manifest entry for `name` from the NATS KV bucket."
+  @spec fetch_manifest(String.t(), keyword()) ::
+          {:ok,
+           %{
+             manifest: map(),
+             version: non_neg_integer(),
+             sha256: String.t(),
+             revision: pos_integer()
+           }
+           | nil}
+          | {:error, term()}
+  def fetch_manifest(name, opts \\ []) when is_binary(name) do
+    ManifestKV.fetch_manifest(manifest_bucket(opts), name, opts)
+  end
+
   @doc """
   Publishes payload bytes first, then writes the manifest JSON under the
   canonical snapshot key in `SERVICERADAR_WRITER_SNAPSHOTS`.
 
-  Uses built-in NATS JetStream KV (`$KV.<bucket>.<key>`) and Object Store
-  (`Gnat.Jetstream.API.Object.put/4`) callbacks via `ServiceRadar.NATS.Connection`
-  unless `:kv_put` / `:object_put` are explicitly supplied in `opts`.
+  When `:expected_revision` (integer `>= 0`; `0` for create-only) or
+  `:kv_put_cas` is supplied, the manifest write uses JetStream CAS
+  (`Nats-Expected-Last-Subject-Sequence`).
   """
   @spec publish(String.t(), non_neg_integer(), binary(), keyword()) ::
           {:ok, map()} | {:error, term()}
   def publish(name, version, payload, opts \\ []) do
+    case publish_with_revision(name, version, payload, opts) do
+      {:ok, manifest, _revision} -> {:ok, manifest}
+      {:error, _} = error -> error
+    end
+  end
+
+  @doc "Same as `publish/4`, also returning the stored manifest KV sequence when known."
+  @spec publish_with_revision(String.t(), non_neg_integer(), binary(), keyword()) ::
+          {:ok, map(), pos_integer() | nil} | {:error, term()}
+  def publish_with_revision(name, version, payload, opts \\ []) do
     kv_put = Keyword.get(opts, :kv_put, &default_kv_put/3)
     object_put = Keyword.get(opts, :object_put, &default_object_put/3)
+    bucket = manifest_bucket(opts)
 
     with {:ok, manifest} <- build_manifest(name, version, payload, opts),
          :ok <- write_payload(manifest["storage"], payload, kv_put, object_put),
          {:ok, manifest_json} <- Jason.encode(manifest),
-         :ok <- kv_put.(manifest_bucket(opts), name, manifest_json) do
-      {:ok, manifest}
+         {:ok, revision} <- ManifestKV.write_manifest(bucket, name, manifest_json, kv_put, opts) do
+      {:ok, manifest, revision}
     end
   end
 
@@ -186,6 +213,12 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotPublisher do
       end
     end
   end
+
+  @doc "Default NATS JetStream KV get returning `{value, seq}` or `nil` when absent."
+  defdelegate default_kv_get(bucket, key), to: ManifestKV
+
+  @doc "Default NATS JetStream KV put with `Nats-Expected-Last-Subject-Sequence` CAS."
+  defdelegate default_kv_put_cas(bucket, key, payload, expected_revision), to: ManifestKV
 
   @doc "Default NATS JetStream KV put callback waiting for PubAck."
   @spec default_kv_put(String.t(), String.t(), binary()) :: :ok | {:error, term()}

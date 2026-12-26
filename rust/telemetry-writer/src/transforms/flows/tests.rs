@@ -176,3 +176,98 @@ fn attribution_observations_reject_scalar_documents_and_missing_rows() {
     );
     assert_eq!(reason(&res), "invalid_flow_attribution_observations");
 }
+
+#[test]
+fn bgp_observation_preserves_bytes_zero_packets_communities_and_leaf_domain() {
+    use crate::transforms::logs::tests::pb;
+    use serviceradar_telemetry_proto::state_input::Payload;
+
+    let mut flow = Vec::new();
+    pb::uint(1, 3, &mut flow); // NETFLOW_V9
+    pb::bytes(6, &[192, 0, 2, 10], &mut flow);
+    pb::bytes(7, &[198, 51, 100, 20], &mut flow);
+    pb::uint(9, 1500, &mut flow); // bytes = 1500
+    pb::uint(10, 0, &mut flow); // packets = 0 (must NOT clamp to 1)
+    pb::bytes(11, &[203, 0, 113, 1], &mut flow); // sampler
+    pb::uint(101, 64500 * 65536 + 1, &mut flow); // bgp_communities
+    pb::uint(101, 64500 * 65536 + 2, &mut flow);
+    pb::uint(102, 64500, &mut flow); // as_path
+    pb::uint(102, 64501, &mut flow);
+    pb::uint(110, 1_750_000_000_000_000_000, &mut flow);
+
+    let reg = SnapshotRegistry::new();
+    let ctx = TransformContext {
+        snapshots: &reg,
+        starrocks_enabled: true,
+        msg_idx: 0,
+    };
+    let leaf_a = crate::transforms::extract_leaf_source_header([(
+        "Nats-Stream-Source",
+        "events:DOMAIN_A 1",
+    )])
+    .unwrap();
+    let leaf_b = crate::transforms::extract_leaf_source_header([(
+        "Nats-Stream-Source",
+        "events:DOMAIN_B 1",
+    )])
+    .unwrap();
+    let mk_msg = |leaf| MessageView {
+        subject: "flows.raw.netflow",
+        payload: &flow,
+        nats_msg_id: None,
+        stream: "FLOWS",
+        stream_seq: 1,
+        ingest_identity: "core",
+        ingest_agent_id: "",
+        ingest_partition: "default",
+        log_schema: None,
+        leaf_source: Some(leaf),
+        late_admission_grant: None,
+        edge_transport_provenance: None,
+        received_at_us: 1_750_000_000_000_000,
+    };
+
+    let mut out_a = TransformOutputs::default();
+    let mut out_b = TransformOutputs::default();
+    assert_eq!(
+        transform_flows(
+            &mk_msg(leaf_a),
+            &ctx,
+            &mut ScratchArena::with_defaults(),
+            &mut make_sinks(),
+            &mut out_a,
+        )
+        .unwrap(),
+        TransformOutcome::Stored
+    );
+    assert_eq!(
+        transform_flows(
+            &mk_msg(leaf_b),
+            &ctx,
+            &mut ScratchArena::with_defaults(),
+            &mut make_sinks(),
+            &mut out_b,
+        )
+        .unwrap(),
+        TransformOutcome::Stored
+    );
+
+    fn bgp(o: &TransformOutputs) -> &serviceradar_telemetry_proto::BgpRoutingObservation {
+        match o.state_inputs[0].payload.as_ref().unwrap() {
+            Payload::BgpRoutingObservation(b) => b,
+            other => panic!("expected BgpRoutingObservation, got {other:?}"),
+        }
+    }
+    let ba = bgp(&out_a);
+    let bb = bgp(&out_b);
+    assert_ne!(ba.observation_key, bb.observation_key);
+    assert_eq!(ba.event_count, 0);
+    let meta: Value = serde_json::from_str(&ba.metadata_json).unwrap();
+    assert_eq!(meta["bytes"], 1500);
+    assert_eq!(meta["packets"], 0);
+    assert_eq!(meta["as_path"], serde_json::json!([64500, 64501]));
+    assert_eq!(
+        meta["bgp_communities"],
+        serde_json::json!([64500u64 * 65536 + 1, 64500u64 * 65536 + 2])
+    );
+}

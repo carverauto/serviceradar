@@ -166,6 +166,19 @@ defmodule ServiceRadar.TelemetryWriter.IntegrationSupportTest do
 
       assert settings_json["bucket_counts"] == %{"logs" => 8}
       assert settings_json["candidate_inline_max_bytes"] == 524_288
+      assert settings_json["max_in_flight_messages"] == 4_096
+      assert settings_json["max_in_flight_bytes"] == 33_554_432
+
+      custom_json =
+        Settings.defaults()
+        |> Map.put(:in_flight_budget_messages, 512)
+        |> Map.put(:in_flight_budget_bytes, 2_097_152)
+        |> SnapshotPublisher.encode_settings_snapshot()
+        |> Jason.decode!()
+
+      assert custom_json["max_in_flight_messages"] == 512
+      assert custom_json["max_in_flight_bytes"] == 2_097_152
+      assert custom_json["max_ack_pending"] == 512
 
       grants_json =
         [

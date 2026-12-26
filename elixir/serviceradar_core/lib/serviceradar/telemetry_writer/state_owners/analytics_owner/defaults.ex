@@ -1,16 +1,19 @@
 defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.Defaults do
   @moduledoc """
   Default CNPG, ETS rate-guard, and JetStream lifecycle adapters for
-  `ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner`.
+  `ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner`. Inventory adapters
+  live in `AnalyticsOwner.InventoryDefaults`.
   """
 
   alias ServiceRadar.EventWriter.AnomalyEpisodeGuardTables
   alias ServiceRadar.NATS.JetStreamPublish
   alias ServiceRadar.Repo
+  alias ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.InventoryDefaults
 
   @episode_upsert_sql """
   WITH existing AS MATERIALIZED (
-    SELECT episode_uid, status, last_seen_at, occurrence_count, reopen_count
+    SELECT episode_uid, status, last_seen_at, occurrence_count, reopen_count,
+           last_payload ->> 'last_event_identity' AS previous_event_identity
     FROM platform.anomaly_episodes
     WHERE detector = $4::text
       AND (
@@ -35,6 +38,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.Defaults do
     SELECT
       COALESCE((SELECT episode_uid FROM existing), $1::text) AS episode_uid,
       COALESCE((SELECT status FROM existing), '') AS previous_status,
+      (SELECT previous_event_identity FROM existing) AS previous_event_identity,
       CASE
         WHEN (SELECT status FROM existing) = 'open' THEN 0
         WHEN (SELECT episode_uid FROM existing) = $1::text THEN 1
@@ -61,9 +65,18 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.Defaults do
     peak_severity_id = GREATEST(platform.anomaly_episodes.peak_severity_id, EXCLUDED.peak_severity_id),
     last_seen_at = GREATEST(platform.anomaly_episodes.last_seen_at, EXCLUDED.last_seen_at),
     cleared_at = CASE WHEN $6::text = 'clear' THEN EXCLUDED.cleared_at ELSE NULL END,
-    occurrence_count = platform.anomaly_episodes.occurrence_count + 1,
+    occurrence_count = platform.anomaly_episodes.occurrence_count + CASE
+      WHEN $11::text IS NOT NULL
+        AND platform.anomaly_episodes.last_payload ->> 'last_event_identity' = $11::text
+      THEN 0
+      ELSE 1
+    END,
     reopen_count = platform.anomaly_episodes.reopen_count + CASE
-      WHEN platform.anomaly_episodes.status <> 'open' AND EXCLUDED.status = 'open' THEN 1
+      WHEN $11::text IS NOT NULL
+        AND platform.anomaly_episodes.last_payload ->> 'last_event_identity' = $11::text
+      THEN 0
+      WHEN platform.anomaly_episodes.status <> 'open' AND EXCLUDED.status = 'open'
+      THEN 1
       ELSE 0
     END,
     last_transition = EXCLUDED.last_transition,
@@ -72,30 +85,44 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.Defaults do
   RETURNING
     episode_uid,
     (SELECT previous_status FROM target),
-    (SELECT match_priority FROM target)
+    (SELECT match_priority FROM target),
+    ($11::text IS NOT NULL
+      AND COALESCE((SELECT previous_event_identity FROM target), '') = $11::text) AS replayed
   """
 
-  @finding_fence_sql """
-  SELECT unmapped ->> 'finding_version'
-  FROM platform.ocsf_events
-  WHERE id = $1::uuid
-  ORDER BY time ASC
-  LIMIT 1
+  @transition_insert_sql """
+  INSERT INTO platform.anomaly_transitions (
+    episode_uid, device_uid, detector, metric_name, if_index,
+    observed_at, transition, reason, evidence, producer_uid
+  )
+  VALUES ($1::text, $2::text, $3::text, $4::text, $5::bigint, $6::timestamp(6),
+          $7::text, $8::text, $9::jsonb, $10::text)
+  ON CONFLICT (episode_uid, observed_at, producer_uid, transition) DO NOTHING
+  RETURNING id
   """
 
-  @doc "Persists an anomaly episode transition in `platform.anomaly_episodes`."
-  @spec upsert_episode(map(), map()) :: {:ok, map()} | {:error, term()}
-  def upsert_episode(payload, ctx) do
+  @doc "Persists an anomaly episode transition in `platform.anomaly_episodes` with replay-safe accounting."
+  @spec upsert_episode(map(), map(), module()) :: {:ok, map()} | {:error, term()}
+  def upsert_episode(payload, ctx, repo \\ Repo) do
     meta = decode_json(get_field(payload, :payload_json))
-
-    episode_uid =
-      string_or(meta["episode_uid"] || get_field(payload, :episode_uid), ctx.series_key)
-
+    episode_uid = episode_uid(meta, payload, ctx)
     finding_uid = string_or(meta["finding_uid"], episode_uid)
-    detector = string_or(meta["detector"], "edge_anomaly")
-    device_uid = string_or(meta["device_uid"], "unknown")
+
+    detector =
+      string_or(meta["detector"] || get_in(meta, ["source", "collector"]), "edge_anomaly")
+
+    device_uid =
+      string_or(
+        meta["device_uid"] || get_in(meta, ["source_identity", "entity_uid"]),
+        "unknown"
+      )
+
     severity_id = parse_severity_id(get_field(payload, :severity), meta["severity_id"])
     observed_at = ns_to_datetime(get_field(payload, :observed_at_ns))
+    event_identity = event_identity(meta, ctx)
+
+    stored_payload =
+      if event_identity, do: Map.put(meta, "last_event_identity", event_identity), else: meta
 
     params = [
       episode_uid,
@@ -107,13 +134,141 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.Defaults do
       observed_at,
       ctx.flap_window_seconds,
       severity_id,
-      meta
+      stored_payload,
+      event_identity
     ]
 
-    with {:ok, %{rows: [[uid, prev_status, priority]]}} <- Repo.query(@episode_upsert_sql, params) do
-      emit? = ctx.transition == "clear" or prev_status != "open"
+    with {:ok, %{rows: [[uid, prev_status, priority, replayed?]]}} <-
+           repo.query(@episode_upsert_sql, params) do
+      replayed? = replayed? == true
 
-      {:ok, %{episode_uid: uid, match_priority: priority, emit_transition?: emit?}}
+      emit? =
+        ctx.transition == "clear" or prev_status != "open" or
+          (replayed? and ctx.transition == "open")
+
+      {:ok,
+       %{
+         episode_uid: uid,
+         device_uid: device_uid,
+         detector: detector,
+         match_priority: priority,
+         emit_transition?: emit?,
+         replayed?: replayed?,
+         event_identity: event_identity
+       }}
+    end
+  end
+
+  @doc "Builds a `platform.anomaly_transitions` row map for an emitted prediction."
+  @spec build_transition_record(map(), map(), map()) :: map()
+  def build_transition_record(payload, ctx, decision) do
+    meta = decode_json(get_field(payload, :payload_json))
+    episode_uid = Map.get(decision, :episode_uid) || episode_uid(meta, payload, ctx)
+    observed_at = ns_to_datetime(get_field(payload, :observed_at_ns))
+
+    %{
+      episode_uid: episode_uid,
+      device_uid:
+        Map.get(decision, :device_uid) ||
+          string_or(
+            meta["device_uid"] || get_in(meta, ["source_identity", "entity_uid"]),
+            "unknown"
+          ),
+      detector:
+        Map.get(decision, :detector) ||
+          string_or(meta["detector"] || get_in(meta, ["source", "collector"]), "edge_anomaly"),
+      metric_name: non_empty(meta["metric_name"]),
+      if_index: non_neg_int(meta["if_index"]),
+      observed_at: observed_at,
+      transition: ctx.transition,
+      reason:
+        non_empty(
+          meta["reason"] || get_in(meta, ["explainability", "reason"]) ||
+            get_in(meta, ["anomaly", "reason"]) || meta["message"]
+        ),
+      evidence: meta["anomaly"] || meta["explainability"] || meta,
+      producer_uid:
+        string_or(
+          meta["producer_uid"] || get_in(meta, ["source_identity", "agent_id"]) ||
+            get_in(meta, ["source", "collector"]),
+          "edge:#{episode_uid}"
+        )
+    }
+  end
+
+  @doc "Builds the lifecycle event published to `events.>` after a prediction commits."
+  @spec build_prediction_event(map(), map(), map(), map()) :: map()
+  def build_prediction_event(record, payload, ctx, decision) do
+    meta = decode_json(get_field(payload, :payload_json))
+    ts_ms = dt_to_ms(record.observed_at)
+
+    event_id_seed =
+      event_identity(meta, ctx) ||
+        "#{record.episode_uid}:#{record.producer_uid}:#{record.transition}:#{ts_ms}"
+
+    event_id = deterministic_uuid_v7(ts_ms, "analytics-pred:#{event_id_seed}")
+    severity_id = parse_severity_id(get_field(payload, :severity), meta["severity_id"])
+
+    {activity_id, activity_name, type_uid} =
+      case record.transition do
+        "clear" -> {3, "Close", 200_403}
+        "open" -> {1, "Create", 200_401}
+        _ -> {2, "Update", 200_402}
+      end
+
+    %{
+      id: event_id,
+      time: record.observed_at,
+      class_uid: 2004,
+      category_uid: 2,
+      type_uid: type_uid,
+      activity_id: activity_id,
+      activity_name: activity_name,
+      severity_id: severity_id,
+      severity: string_or(get_field(payload, :severity), "info"),
+      series_key: ctx.series_key,
+      episode_uid: record.episode_uid,
+      device_uid: record.device_uid,
+      detector: record.detector,
+      producer_uid: record.producer_uid,
+      transition: record.transition,
+      reason: record.reason,
+      evidence: record.evidence,
+      event_identity: Map.get(decision, :event_identity) || event_identity(meta, ctx)
+    }
+  end
+
+  @doc "Inserts a transition row into `platform.anomaly_transitions` (idempotent on conflict)."
+  @spec insert_transition(map(), map(), module()) ::
+          {:ok, :inserted | :duplicate} | {:error, term()}
+  def insert_transition(record, _decision, repo \\ Repo) when is_map(record) do
+    params = [
+      record.episode_uid,
+      record.device_uid,
+      record.detector,
+      record.metric_name,
+      record.if_index,
+      record.observed_at,
+      record.transition,
+      record.reason,
+      record.evidence || %{},
+      record.producer_uid
+    ]
+
+    case repo.query(@transition_insert_sql, params) do
+      {:ok, %{rows: [[_id]]}} -> {:ok, :inserted}
+      {:ok, %{rows: []}} -> {:ok, :duplicate}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc "Publishes a prediction lifecycle event to JetStream and waits for PubAck."
+  @spec publish_transition(String.t(), map()) :: :ok | {:error, term()}
+  def publish_transition(subject, event) when is_binary(subject) and is_map(event) do
+    msg_id = "analytics-pred:#{event.id}"
+
+    with {:ok, body} <- Jason.encode(event) do
+      JetStreamPublish.publish(subject, body, msg_id: msg_id)
     end
   end
 
@@ -146,89 +301,39 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.Defaults do
     ArgumentError -> :ok
   end
 
-  @doc "Reads the persisted `finding_version` fence from `platform.ocsf_events`."
-  @spec current_fence(String.t()) :: non_neg_integer() | nil
-  def current_fence(finding_id) when is_binary(finding_id) do
-    with {:ok, uuid} <- Ecto.UUID.dump(finding_id),
-         {:ok, %{rows: [[version]]}} <- Repo.query(@finding_fence_sql, [uuid]) do
-      parse_version(version)
-    else
-      _ -> nil
-    end
+  defdelegate current_fence(finding_id), to: InventoryDefaults
+  defdelegate finding_event_id(finding_id, entity_key, observed_at_ns), to: InventoryDefaults
+
+  defdelegate finding_event_id(finding_id, entity_key, observed_at_ns, meta),
+    to: InventoryDefaults
+
+  defdelegate upsert_finding(payload), to: InventoryDefaults
+  defdelegate publish_event(subject, event), to: InventoryDefaults
+  defdelegate deterministic_uuid_v7(ts_ms, seed), to: InventoryDefaults
+
+  defp episode_uid(meta, payload, ctx) do
+    string_or(
+      meta["episode_uid"] || get_field(payload, :episode_uid) || meta["event_identity"],
+      ctx.series_key
+    )
   end
 
-  @doc "Persists an inventory vulnerability lifecycle finding fence row."
-  @spec upsert_finding(map()) :: {:ok, map()} | {:error, term()}
-  def upsert_finding(payload) when is_map(payload) do
-    finding_id = get_field(payload, :finding_id)
-    entity_key = get_field(payload, :entity_key)
-    version_fence = get_field(payload, :version_fence) || 0
-    observed_at = ns_to_datetime(get_field(payload, :observed_at_ns))
-    meta = decode_json(get_field(payload, :payload_json))
-
-    case Ecto.UUID.dump(finding_id || "") do
-      {:ok, uuid} ->
-        unmapped = Map.put(meta, "finding_version", version_fence)
-        status = string_or(meta["status"], "open")
-        message = string_or(meta["message"], "Inventory vulnerability #{entity_key}")
-
-        sql = """
-        INSERT INTO platform.ocsf_events (
-          id, time, class_uid, category_uid, type_uid, activity_id, severity_id,
-          status, message, unmapped
-        )
-        VALUES ($1::uuid, $2::timestamptz, 2002, 2, 200202, 2, $3::int, $4::text, $5::text, $6::jsonb)
-        ON CONFLICT (id, time) DO UPDATE SET
-          status = EXCLUDED.status,
-          message = EXCLUDED.message,
-          unmapped = EXCLUDED.unmapped
-        """
-
-        severity_id = parse_severity_id(meta["severity"], meta["severity_id"])
-
-        case Repo.query(sql, [uuid, observed_at, severity_id, status, message, unmapped]) do
-          {:ok, _} -> {:ok, %{finding_id: finding_id, version_fence: version_fence}}
-          {:error, reason} -> {:error, reason}
-        end
-
-      :error ->
-        {:error, {:invalid_finding_id, finding_id}}
-    end
-  end
-
-  @doc "Publishes an inventory lifecycle event to JetStream and waits for PubAck."
-  @spec publish_event(String.t(), map()) :: :ok | {:error, term()}
-  def publish_event(subject, event) when is_binary(subject) and is_map(event) do
-    msg_id = "analytics-inv:#{event.finding_id}:#{event.version_fence}"
-
-    with {:ok, body} <- Jason.encode(event) do
-      JetStreamPublish.publish(subject, body, msg_id: msg_id)
-    end
+  defp event_identity(meta, ctx) do
+    non_empty(meta["event_identity"] || meta["event_id"] || ctx[:idempotency_key])
   end
 
   defp hour_bucket, do: div(System.system_time(:second), 3600)
-
-  defp parse_version(value) when is_integer(value) and value >= 0, do: value
-
-  defp parse_version(value) when is_binary(value) do
-    case Integer.parse(String.trim(value)) do
-      {n, ""} when n >= 0 -> n
-      _ -> nil
-    end
-  end
-
-  defp parse_version(_), do: nil
+  defp dt_to_ms(%DateTime{} = dt), do: dt |> DateTime.to_unix(:millisecond) |> max(0)
 
   defp parse_severity_id(_label, id) when is_integer(id) and id >= 0, do: id
-  defp parse_severity_id("critical", _), do: 5
-  defp parse_severity_id("Critical", _), do: 5
-  defp parse_severity_id("high", _), do: 4
-  defp parse_severity_id("High", _), do: 4
-  defp parse_severity_id("medium", _), do: 3
-  defp parse_severity_id("Medium", _), do: 3
-  defp parse_severity_id("low", _), do: 2
-  defp parse_severity_id("Low", _), do: 2
+  defp parse_severity_id(label, _) when label in ["critical", "Critical"], do: 5
+  defp parse_severity_id(label, _) when label in ["high", "High"], do: 4
+  defp parse_severity_id(label, _) when label in ["medium", "Medium"], do: 3
+  defp parse_severity_id(label, _) when label in ["low", "Low"], do: 2
   defp parse_severity_id(_, _), do: 1
+
+  defp non_neg_int(value) when is_integer(value) and value >= 0, do: value
+  defp non_neg_int(_), do: nil
 
   defp decode_json(json) when is_binary(json) and json != "" do
     case Jason.decode(json) do
@@ -240,11 +345,18 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.Defaults do
   defp decode_json(_), do: %{}
 
   defp ns_to_datetime(ns) when is_integer(ns) and ns > 0, do: DateTime.from_unix!(ns, :nanosecond)
-
   defp ns_to_datetime(_), do: DateTime.utc_now()
 
-  defp string_or(value, _default) when is_binary(value) and value != "", do: value
-  defp string_or(_value, default), do: default
+  defp non_empty(value) when is_binary(value) do
+    case String.trim(value) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp non_empty(_), do: nil
+
+  defp string_or(value, default), do: non_empty(value) || default
 
   defp get_field(map, key) do
     case Map.fetch(map, key) do

@@ -59,6 +59,25 @@ impl CoreWorker {
         }
         let default_msgs = default_max_in_flight_messages(base);
         let default_bytes = default_max_in_flight_bytes(base);
+        let default_worker_msgs = default_worker_in_flight_messages(base, default_msgs);
+        let default_worker_bytes = default_worker_in_flight_bytes(base, default_bytes);
+        self.worker_max_in_flight_messages = match &snap {
+            Some(entry) => entry
+                .value
+                .max_in_flight_messages
+                .or(entry.value.max_ack_pending)
+                .unwrap_or(default_worker_msgs)
+                .max(1),
+            None => default_worker_msgs.max(1),
+        };
+        self.worker_max_in_flight_bytes = match &snap {
+            Some(entry) => entry
+                .value
+                .max_in_flight_bytes
+                .unwrap_or(default_worker_bytes)
+                .max(1),
+            None => default_worker_bytes.max(1),
+        };
         for (bi, state) in self.bindings.iter().enumerate() {
             let ds = state.binding.dataset.as_str();
             let (msgs, bytes) = match &snap {
@@ -68,8 +87,8 @@ impl CoreWorker {
                 ),
                 None => (default_msgs, default_bytes),
             };
-            self.max_in_flight_messages[bi] = msgs;
-            self.max_in_flight_bytes[bi] = bytes;
+            self.max_in_flight_messages[bi] = msgs.min(self.worker_max_in_flight_messages);
+            self.max_in_flight_bytes[bi] = bytes.min(self.worker_max_in_flight_bytes);
         }
         let pub_max_ms = match &snap {
             Some(entry) => entry
@@ -78,7 +97,30 @@ impl CoreWorker {
             None => base.publish_retry_backoff_max_ms.max(1_000),
         };
         self.publish_backoff_max = Duration::from_millis(pub_max_ms);
+        self.pending_pubs.set_max_backoff(self.publish_backoff_max);
         self.backoff = Backoff::new(Duration::from_millis(250), self.publish_backoff_max);
+    }
+}
+
+pub(super) fn default_worker_in_flight_messages(
+    base: &TelemetryWriterSettings,
+    fallback: usize,
+) -> usize {
+    if base.in_flight_budget_messages > 0 {
+        base.in_flight_budget_messages as usize
+    } else {
+        fallback
+    }
+}
+
+pub(super) fn default_worker_in_flight_bytes(
+    base: &TelemetryWriterSettings,
+    fallback: usize,
+) -> usize {
+    if base.in_flight_budget_bytes > 0 {
+        base.in_flight_budget_bytes as usize
+    } else {
+        fallback
     }
 }
 

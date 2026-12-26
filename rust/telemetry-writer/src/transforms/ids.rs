@@ -25,6 +25,7 @@ const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LeafSourceInfo<'a> {
     pub stream: &'a str,
+    pub domain: Option<&'a str>,
     pub sequence: Option<u64>,
     pub raw: &'a str,
 }
@@ -179,12 +180,14 @@ pub fn extract_leaf_source_header<'a>(
             }
             let mut parts = trimmed.split_ascii_whitespace();
             let raw_stream = parts.next()?;
-            let stream = raw_stream
-                .split_once(':')
-                .map_or(raw_stream, |(name, _)| name);
+            let (stream, domain) = match raw_stream.split_once(':') {
+                Some((name, dom)) => (name, (!dom.is_empty()).then_some(dom)),
+                None => (raw_stream, None),
+            };
             let sequence = parts.next().and_then(|s| s.parse::<u64>().ok());
             return Some(LeafSourceInfo {
                 stream,
+                domain,
                 sequence,
                 raw: trimmed,
             });

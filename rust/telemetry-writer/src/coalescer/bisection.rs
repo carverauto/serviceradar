@@ -160,6 +160,30 @@ impl SeenSet {
         }
     }
 
+    /// Returns `true` if `key` is currently present in the seen-set.
+    #[inline]
+    pub fn contains(&self, key: u64) -> bool {
+        let fp = fingerprint128(&key.to_le_bytes());
+        let mask = self.slots.len() - 1;
+        let mut idx = (fp as usize) & mask;
+        loop {
+            let slot = self.slots[idx];
+            if slot == fp {
+                return true;
+            }
+            if slot == 0 {
+                return false;
+            }
+            idx = (idx + 1) & mask;
+        }
+    }
+
+    /// Inserts a pre-hashed `u64` key and returns `true` if it was NOT previously seen.
+    #[inline]
+    pub fn insert_key(&mut self, key: u64) -> bool {
+        self.insert_if_new(&key.to_le_bytes())
+    }
+
     /// Inserts `key` and returns `true` if it was NOT previously seen.
     ///
     /// Evicts the oldest entry in O(1) amortized once `capacity` is reached.

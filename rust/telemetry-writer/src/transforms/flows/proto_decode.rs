@@ -345,7 +345,7 @@ pub(super) fn transform_flow_protobuf(
                 let mut key_buf = wire::StackStr::<128>::new();
                 let fits = write!(&mut key_buf, "nfif:{partition}:{exporter_ip}:{if_idx}").is_ok();
                 let key_str = key_buf.as_str();
-                if fits && !wire::should_emit_state_input(key_str) {
+                if fits && !wire::mark_state_input_seen(key_str, outputs) {
                     continue;
                 }
                 outputs.state_inputs.push(StateInput {
@@ -385,11 +385,17 @@ pub(super) fn transform_flow_protobuf(
         let next_hop = wire::format_ip_bytes(flow.bgp_next_hop, &mut next_hop_buf)
             .map(|(_, s)| s)
             .unwrap_or("");
-        let mut meta = String::with_capacity(128);
+        let mut meta = String::with_capacity(192);
         meta.push_str("{\"as_path\":");
         write_packed_u32_field_json(flow.as_path_bytes, 102, &mut meta);
         meta.push_str(",\"flow_source\":");
         wire::push_json_str(&mut meta, flow_source);
+        meta.push_str(",\"bytes\":");
+        let _ = write!(&mut meta, "{}", flow.bytes);
+        meta.push_str(",\"packets\":");
+        let _ = write!(&mut meta, "{}", flow.packets);
+        meta.push_str(",\"bgp_communities\":");
+        write_packed_u32_field_json(flow.as_path_bytes, 101, &mut meta);
         meta.push('}');
         outputs.state_inputs.push(StateInput {
             family: StateFamily::BgpRoutingObservation as i32,
@@ -411,7 +417,7 @@ pub(super) fn transform_flow_protobuf(
                     next_hop: next_hop.to_owned(),
                     origin: bgp_origin(flow.flow_type, msg.subject).to_owned(),
                     observed_at_ns: time_us.saturating_mul(1_000),
-                    event_count: flow.packets.max(1),
+                    event_count: flow.packets,
                     metadata_json: meta,
                 },
             )),

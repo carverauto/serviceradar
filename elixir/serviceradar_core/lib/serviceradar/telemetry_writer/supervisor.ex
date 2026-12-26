@@ -25,8 +25,8 @@ defmodule ServiceRadar.TelemetryWriter.Supervisor do
 
       config :serviceradar_core, :telemetry_writer, enabled: true
 
-  `:children` in the same keyword list appends extra child specs without
-  changing this module.
+  or via the `TELEMETRY_WRITER_ENABLED=true` environment variable when the
+  `:enabled` key is not explicitly set in application configuration.
   """
 
   use Supervisor
@@ -41,7 +41,12 @@ defmodule ServiceRadar.TelemetryWriter.Supervisor do
 
   @doc "Whether the telemetry writer integration is enabled."
   @spec enabled?() :: boolean()
-  def enabled?, do: Keyword.get(config(), :enabled, false) == true
+  def enabled? do
+    case Keyword.fetch(config(), :enabled) do
+      {:ok, value} when is_boolean(value) -> value
+      _ -> env_enabled?("TELEMETRY_WRITER_ENABLED")
+    end
+  end
 
   @doc "This supervisor's child spec when enabled, otherwise nil."
   @spec child() :: module() | nil
@@ -71,10 +76,20 @@ defmodule ServiceRadar.TelemetryWriter.Supervisor do
        with_connect(Keyword.get(config, :state_stream_reconciler, []), connect)},
       {SnapshotSyncWorker, with_connect(Keyword.get(config, :snapshot_sync_worker, []), connect)},
       {StateConsumer, with_connect(Keyword.get(config, :state_consumer, []), connect)}
-    ] ++ Keyword.get(config, :children, [])
+    ]
   end
 
   defp with_connect(opts, connect), do: Keyword.put_new(opts, :connect_fun, connect)
 
   defp config, do: Application.get_env(:serviceradar_core, :telemetry_writer, [])
+
+  defp env_enabled?(var) do
+    case System.get_env(var) do
+      value when is_binary(value) ->
+        String.downcase(String.trim(value)) in ["1", "true", "yes", "on"]
+
+      _ ->
+        false
+    end
+  end
 end
