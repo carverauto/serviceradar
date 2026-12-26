@@ -21,6 +21,15 @@ defmodule ServiceRadar.EventWriter.Processors.AxisMqttRadarEventsTest do
     end
   end
 
+  defmodule RecordingLoader do
+    @moduledoc false
+
+    def lookup_device_identities(pairs, _actor) do
+      send(self(), {:looked_up, pairs})
+      %{}
+    end
+  end
+
   test "an alarm without a source is stored for the radar's device when it starts and ends" do
     started = event(@alarm_topic, %{"data" => %{"active" => "1"}}, 0)
     ended = event(@alarm_topic, %{"data" => %{"active" => "0"}}, 2)
@@ -35,6 +44,22 @@ defmodule ServiceRadar.EventWriter.Processors.AxisMqttRadarEventsTest do
     end
 
     assert {first.severity, last.severity} == {"Low", "Informational"}
+  end
+
+  # PostgreSQL refuses NUL in a query parameter, and one lookup serves the batch.
+  test "a serial that holds NUL is looked up and stored without it" do
+    message = event(@alarm_topic, %{"data" => %{"active" => "1"}}, 0)
+    payload = message.data |> Jason.decode!() |> Map.put("serial", "RADAR\0TEST02")
+
+    assert [row] =
+             AxisMqttEvents.build_rows([%{message | data: Jason.encode!(payload)}],
+               loader: RecordingLoader
+             )
+
+    assert_received {:looked_up, pairs}
+    assert {:integration_id, "axis:camera:RADAR\uFFFDTEST02"} in pairs
+    assert row.device["serial"] == "RADAR\uFFFDTEST02"
+    assert Jason.decode!(row.raw_data) == %{payload | "serial" => "RADAR\uFFFDTEST02"}
   end
 
   test "a radar fault is High only while its disruption is active" do
