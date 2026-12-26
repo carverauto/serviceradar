@@ -2,6 +2,7 @@ defmodule ServiceRadar.EventWriter.Processors.MetricsTest do
   use ExUnit.Case, async: true
 
   alias ServiceRadar.EventWriter.Processors.Metrics
+  alias ServiceRadar.Inventory.DeviceSNMPFactWriter
   alias Serviceradar.Metric.V1.IngestIdentity
   alias Serviceradar.Metric.V1.Metric
   alias Serviceradar.Metric.V1.MetricBatch
@@ -654,6 +655,26 @@ defmodule ServiceRadar.EventWriter.Processors.MetricsTest do
                  [bridge_row],
                  %{"agent-1" => "sr:dev-1"}
                )
+    end
+
+    test "DeviceSNMPFactWriter.eligible_row?/1 requires a non-empty device_id and OID" do
+      assert DeviceSNMPFactWriter.eligible_row?(%{
+               metric_type: "snmp",
+               device_id: "sr:dev-1",
+               metadata: %{"oid" => " 1.3.6.1.2.1.1.1.0 "}
+             })
+
+      refute DeviceSNMPFactWriter.eligible_row?(%{
+               metric_type: "snmp",
+               device_id: "",
+               metadata: %{"oid" => "1.3.6.1.2.1.1.1.0"}
+             })
+
+      refute DeviceSNMPFactWriter.eligible_row?(%{
+               metric_type: "snmp",
+               device_id: "sr:dev-1",
+               metadata: %{"oid" => "   "}
+             })
     end
   end
 

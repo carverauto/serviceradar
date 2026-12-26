@@ -92,17 +92,29 @@ defmodule ServiceRadar.Inventory.DeviceSNMPFactWriter do
   # Deduplicates within the batch before writing. One drained batch can carry
   # several polls of the same OID; without this they would upsert over each
   # other in arbitrary order and could leave the older reading stored.
+  @doc false
+  @spec eligible_row?(term()) :: boolean()
+  def eligible_row?(%{metric_type: @snmp_metric_type} = row) do
+    case row[:device_id] do
+      device_id when is_binary(device_id) and device_id != "" ->
+        metadata = row[:metadata] || %{}
+        metadata |> Map.get("oid") |> trimmed() != ""
+
+      _ ->
+        false
+    end
+  end
+
+  def eligible_row?(_row), do: false
+
   defp snmp_facts(rows) do
     rows
-    |> Enum.filter(&snmp_row?/1)
+    |> Enum.filter(&eligible_row?/1)
     |> Enum.map(&fact_attrs/1)
     |> Enum.reject(&is_nil/1)
     |> Enum.group_by(&{&1.device_uid, &1.oid, &1.oid_index})
     |> Enum.map(fn {_key, candidates} -> Enum.max_by(candidates, & &1.collected_at, DateTime) end)
   end
-
-  defp snmp_row?(%{metric_type: @snmp_metric_type} = row), do: is_binary(row[:device_id])
-  defp snmp_row?(_row), do: false
 
   defp fact_attrs(row) do
     metadata = row[:metadata] || %{}

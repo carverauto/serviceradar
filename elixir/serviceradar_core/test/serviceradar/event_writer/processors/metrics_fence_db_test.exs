@@ -358,6 +358,43 @@ defmodule ServiceRadar.EventWriter.Processors.MetricsFenceDbTest do
     assert [%{value: "rescued-to-b"}] = snmp_facts(device_b.uid, actor)
   end
 
+  test "chained merge A->B->C across two attempts abandons B with telemetry", %{actor: actor} do
+    dev_a = create_device!(actor, "192.0.2.95")
+    dev_b = create_device!(actor, "192.0.2.96")
+    dev_c = create_device!(actor, "192.0.2.97")
+    step = :atomics.new(1, [])
+
+    hook(fn ->
+      case :atomics.add_get(step, 1, 1) do
+        1 ->
+          assert {:ok, _} =
+                   MergeEngine.merge_devices(dev_a.uid, dev_b.uid,
+                     actor: actor,
+                     reason: "manual_merge"
+                   )
+
+        2 ->
+          assert {:ok, _} =
+                   MergeEngine.merge_devices(dev_b.uid, dev_c.uid,
+                     actor: actor,
+                     reason: "manual_merge"
+                   )
+      end
+    end)
+
+    messages = [snmp_message(dev_a.ip, "sysDescr", "1.3.6.1.2.1.1.1.0", "chain-drop")]
+    assert {:ok, _count} = Metrics.process_batch(messages)
+
+    assert snmp_facts(dev_a.uid, actor) == []
+    assert snmp_facts(dev_b.uid, actor) == []
+    assert snmp_facts(dev_c.uid, actor) == []
+
+    assert_receive {:fence_telemetry, [:serviceradar, :identity_fence, :abandoned], %{count: 1},
+                    %{pipeline: :metrics_processor, device_id: abandoned_uid}}
+
+    assert abandoned_uid == dev_b.uid
+  end
+
   defp once_hook(fun), do: once_hook(:metrics_processor_after_pin, fun)
 
   defp once_hook(event, fun) do
