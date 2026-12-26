@@ -746,3 +746,33 @@ for spec in \
 done
 [[ "$(stat -c '%a' "$etc_dir/checkers")" == 777 ]]
 [[ "$(stat -c '%a' "$state_dir/endpoint-inventory/spool")" == 2770 ]]
+
+# Every directory below a shared root is a path the package prepares, so root must
+# take each one over, without following a link, before anything else changes it.
+while IFS= read -r dir; do
+    first="$(awk -v path="$dir" '$2 == path { print $1; exit }' "$test_root/owners.log")"
+    if [[ "$first" != "$root_token" ]]; then
+        echo "postinstall did not take $dir for root first (first owner: ${first:-none})" >&2
+        exit 1
+    fi
+done < <(find "$state_dir" "$etc_dir" -type d)
+
+# A restoration that fails does not stop the others, and the script then fails.
+prepare_fixture
+mkdir -p "$profile_dir" "$test_root/var/lib/serviceradar/endpoint-inventory/spool"
+chmod 2770 "$profile_dir"
+failing_spool="$test_root/var/lib/serviceradar/endpoint-inventory/spool"
+real_chmod_command="$(command -v chmod)"
+cat > "$test_root/bin/chmod" <<EOF
+#!/bin/sh
+if [ "\$#" = 2 ] && [ "\$2" = "$failing_spool" ] && [ "\$1" != go-w ]; then
+    exit 1
+fi
+exec "$real_chmod_command" "\$@"
+EOF
+chmod +x "$test_root/bin/chmod"
+if run_agent_postinstall > "$test_root/install.log" 2>&1; then
+    echo "postinstall succeeded although a mode could not be given back" >&2
+    exit 1
+fi
+[[ "$(stat -c '%a' "$profile_dir")" == 2770 ]]

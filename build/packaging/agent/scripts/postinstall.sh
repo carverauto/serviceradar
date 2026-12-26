@@ -7,12 +7,14 @@ set -e
 # directories that hold them are still locked.
 saved_modes=""
 restore_saved_modes() {
+    restore_status=0
     for entry in $saved_modes; do
-        chmod "${entry%%:*}" "${entry#*:}"
+        chmod "${entry%%:*}" "${entry#*:}" || restore_status=1
     done
     saved_modes=""
+    return "$restore_status"
 }
-trap restore_saved_modes EXIT
+trap 'restore_saved_modes || exit 1' EXIT
 trap 'exit 1' HUP INT TERM
 
 lock_runtime_dir() {
@@ -32,7 +34,8 @@ lock_runtime_dir() {
         exit 1
     fi
     if [ -z "$mode" ]; then
-        saved_modes="$(stat -c '%a' "$dir"):$dir $saved_modes"
+        saved_mode="$(stat -c '%a' "$dir")"
+        saved_modes="$saved_mode:$dir $saved_modes"
     fi
     chown -h root:root "$dir"
     if [ -n "$mode" ]; then

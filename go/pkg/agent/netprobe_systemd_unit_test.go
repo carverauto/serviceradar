@@ -357,19 +357,18 @@ func TestHostComponentSystemdUnitsShareSliceWithoutAgentParentage(t *testing.T) 
 		if err != nil {
 			t.Fatalf("read %s unit: %v", name, err)
 		}
-		unit := string(unitBytes)
-
-		if !strings.Contains(unit, "\nSlice=serviceradar.slice\n") {
-			t.Fatalf("%s unit must join serviceradar.slice", name)
+		if got := systemdDirectiveValues(unitBytes)["Slice"]; !slices.Equal(got, []string{"serviceradar.slice"}) {
+			t.Fatalf("%s unit Slice = %q, want [serviceradar.slice]", name, got)
 		}
 
-		for _, forbidden := range []string{
-			"\nPartOf=serviceradar-agent.service\n",
-			"\nBindsTo=serviceradar-agent.service\n",
-			"\nRequires=serviceradar-agent.service\n",
-		} {
-			if strings.Contains(unit, forbidden) {
-				t.Fatalf("%s unit must not make privileged add-ons process children/dependents of serviceradar-agent.service via %q", name, strings.TrimSpace(forbidden))
+		unitSection := systemdSectionDirectiveValues(unitBytes, "[Unit]")
+		for _, key := range []string{"PartOf", "BindsTo", "Requires"} {
+			for _, value := range unitSection[key] {
+				for _, operand := range strings.Fields(value) {
+					if operand == "serviceradar-agent.service" {
+						t.Fatalf("%s unit must not make privileged add-ons process children/dependents of serviceradar-agent.service via %s=", name, key)
+					}
+				}
 			}
 		}
 	}
