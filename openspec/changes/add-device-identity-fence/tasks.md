@@ -182,24 +182,41 @@ automatic, and the real defect is elsewhere.
       unchanged, occurrence count incremented, and no second row. This behaviour exists today
       and is untested, which is why nobody knew it was there.
 
-- [ ] 7.6 **Verify before building a merge-specific clear reason.** In this world a merge
+- [x] 7.6 **Verify before building a merge-specific clear reason.** In this world a merge
       cannot silence a still-reporting producer, so `clear_reason: "stale"` is honest and a
       distinct `identity_merged` state would be a concept operators must learn for a case that
       does not occur. Test instead whether a merge can transiently push an SNMP series onto the
       `{:withhold, ...}` drop path in `resolve_snmp_anomaly_device_uid`, where rows are
       discarded entirely — that is the one plausible merge-caused silence. Build the distinct
       reason only if that test fails.
+      Done (#4867, task 7.6): `resolve_snmp_interface_metric_uncached/1` previously stopped
+      at an exclusive `cond` branch on `canonical_hint` and returned explicit `sr:` hints and
+      queried `device_id` values verbatim, allowing a merge to withhold SNMP anomaly rows
+      while `platform.timeseries_metrics` still carried the source device ID. It now resolves
+      canonical hints and returned metric `device_id` values through
+      `resolve_live_canonical_uid/2` (backed by `Resolver.resolve_canonical_device_id/2` with
+      live-target verification), falls through from `canonical_hint` to the raw `sr:` hint,
+      indexed `timeseries_metrics_interface_hourly` target-IP lookup, and bounded
+      `merge_audit.to_device_id` source lookup. Covered by regression tests in
+      `device_correlation_test.exs` (no distinct `identity_merged` clear reason added).
 
 - [ ] 7.7 Take an explicit position on episode scope: per series, or per series per detector.
       Core collapses the edge's drift and spike finding identities into one recomputed hash, so
       a drift verdict can fold onto a spike episode's open row. Independent of merges, but it
       is decided by the same upsert this section changes.
 
-- [ ] 7.8 Harden or document the incidental dependency. Core's resolution lands on the survivor
+- [x] 7.8 Harden or document the incidental dependency. Core's resolution lands on the survivor
       only because the source device is tombstoned **and** its anchors were reassigned;
       `DeviceCorrelation` never calls `follow_canonical_device_id/2` and never reads
       `MergeAudit`. Either route the anomaly path through the merge-aware resolver, or assert
       both preconditions in a test so a future merge variant cannot silently break continuation.
+      Done (#4867, task 7.8): `DeviceCorrelation` now routes agent, workload, SNMP canonical
+      hint, and SNMP metric `device_id` `"sr:"` UIDs through `resolve_live_canonical_uid/2`
+      (which delegates merged/missing rows to `Resolver.resolve_canonical_device_id/2` and
+      returns `nil` for operator-deleted/non-merged tombstones). Regression tests in
+      `device_correlation_test.exs` cover merged-tombstone redirect for agent/workload lookups,
+      `nil` attribution for operator-deleted tombstones, and the merge preconditions
+      (`deleted_reason == "merged"` plus reassigned identifier/IP/hostname).
 
 ## 8. Repair stranded rows
 

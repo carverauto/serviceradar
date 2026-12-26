@@ -40,6 +40,8 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelation do
 
   @lookup_timeout_ms 1_500
   @lookup_aborted_key {__MODULE__, :lookup_aborted}
+  @max_merged_source_candidates 25
+  @max_merged_source_depth 5
 
   @type candidate :: %{
           optional(:device_uid) => String.t() | nil,
@@ -167,28 +169,184 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelation do
   end
 
   defp resolve_snmp_interface_metric_uncached(candidate) do
-    canonical_hint = snmp_metric_canonical_hint(candidate)
+    actor = SystemActor.system(:event_writer_device_correlation)
+    canonical_hint = snmp_metric_canonical_hint(candidate, actor)
 
-    cond do
-      is_binary(canonical_hint) ->
-        query_snmp_metric_by_device(candidate, canonical_hint) ||
-          query_snmp_metric_hourly_by_device(candidate, canonical_hint)
-
-      is_binary(candidate.target_device_ip) ->
-        query_snmp_metric_hourly_by_target(candidate)
-
-      true ->
-        nil
-    end
+    lookup_snmp_metric_by_hint(candidate, canonical_hint, actor) ||
+      lookup_snmp_metric_by_raw_device(candidate, canonical_hint, actor) ||
+      lookup_snmp_metric_by_target(candidate, actor) ||
+      lookup_snmp_metric_by_merged_sources(candidate, canonical_hint, actor)
   rescue
     error ->
       Logger.debug("SNMP metric tuple correlation lookup failed: #{Exception.message(error)}")
       nil
   end
 
-  defp snmp_metric_canonical_hint(%{device_uid: "sr:" <> _ = uid}), do: uid
+  defp lookup_snmp_metric_by_hint(candidate, canonical_hint, actor)
+       when is_binary(canonical_hint) do
+    query_snmp_metric_by_device(candidate, canonical_hint, actor) ||
+      query_snmp_metric_hourly_by_device(candidate, canonical_hint, actor)
+  end
 
-  defp snmp_metric_canonical_hint(%{target_device_ip: target_device_ip, partition: partition})
+  defp lookup_snmp_metric_by_hint(_candidate, _canonical_hint, _actor), do: nil
+
+  defp lookup_snmp_metric_by_raw_device(
+         %{device_uid: "sr:" <> _ = raw_uid} = candidate,
+         canonical_hint,
+         actor
+       )
+       when is_binary(canonical_hint) and raw_uid != canonical_hint do
+    query_snmp_metric_by_device(candidate, raw_uid, actor) ||
+      query_snmp_metric_hourly_by_device(candidate, raw_uid, actor)
+  end
+
+  defp lookup_snmp_metric_by_raw_device(_candidate, _canonical_hint, _actor), do: nil
+
+  defp lookup_snmp_metric_by_target(%{target_device_ip: target_device_ip} = candidate, actor)
+       when is_binary(target_device_ip) do
+    query_snmp_metric_hourly_by_target(candidate, actor)
+  end
+
+  defp lookup_snmp_metric_by_target(_candidate, _actor), do: nil
+
+  # `platform.timeseries_metrics` is not rewritten on merge and has no index on
+  # `target_device_ip`, so during the hourly continuous aggregate lag window a
+  # pre-merge row is only reachable via indexed `merge_audit.to_device_id`
+  # lookup plus `idx_timeseries_metrics_device_if_metric_time`. Each source UID
+  # is re-verified with `resolve_live_canonical_uid/2` so reversed/unmerged
+  # edges can never cross-attribute an unrelated live device.
+  defp lookup_snmp_metric_by_merged_sources(candidate, canonical_hint, actor)
+       when is_binary(canonical_hint) do
+    find_snmp_metric_in_merged_sources(
+      candidate,
+      canonical_hint,
+      [canonical_hint],
+      MapSet.new([canonical_hint]),
+      @max_merged_source_depth,
+      @max_merged_source_candidates,
+      actor
+    )
+  end
+
+  defp lookup_snmp_metric_by_merged_sources(_candidate, _canonical_hint, _actor), do: nil
+
+  defp find_snmp_metric_in_merged_sources(_cand, _hint, _frontier, _seen, 0, _budget, _actor),
+    do: nil
+
+  defp find_snmp_metric_in_merged_sources(_cand, _hint, [], _seen, _depth, _budget, _actor),
+    do: nil
+
+  defp find_snmp_metric_in_merged_sources(_cand, _hint, _frontier, _seen, _depth, budget, _actor)
+       when budget <= 0,
+       do: nil
+
+  defp find_snmp_metric_in_merged_sources(
+         candidate,
+         canonical_hint,
+         frontier,
+         seen,
+         depth,
+         budget,
+         actor
+       ) do
+    sources =
+      frontier
+      |> merged_source_device_uids(budget)
+      |> Enum.reject(&MapSet.member?(seen, &1))
+
+    if sources == [] do
+      nil
+    else
+      case scan_merged_sources_for_snmp_metric(candidate, canonical_hint, sources, actor) do
+        {:found, uid} ->
+          uid
+
+        {:continue, confirmed} ->
+          next_seen = Enum.reduce(sources, seen, &MapSet.put(&2, &1))
+
+          find_snmp_metric_in_merged_sources(
+            candidate,
+            canonical_hint,
+            confirmed,
+            next_seen,
+            depth - 1,
+            budget - length(sources),
+            actor
+          )
+      end
+    end
+  end
+
+  defp scan_merged_sources_for_snmp_metric(candidate, canonical_hint, sources, actor) do
+    Enum.reduce_while(sources, {:continue, []}, fn source_uid, {:continue, confirmed} ->
+      if Process.get(@lookup_aborted_key) == true do
+        {:halt, {:found, nil}}
+      else
+        check_merged_source_for_snmp_metric(
+          candidate,
+          canonical_hint,
+          source_uid,
+          confirmed,
+          actor
+        )
+      end
+    end)
+  end
+
+  defp check_merged_source_for_snmp_metric(
+         candidate,
+         canonical_hint,
+         source_uid,
+         confirmed,
+         actor
+       ) do
+    if resolve_live_canonical_uid(source_uid, actor) == canonical_hint do
+      case query_snmp_metric_raw_by_device(candidate, source_uid) ||
+             query_snmp_metric_hourly_raw_by_device(candidate, source_uid) do
+        uid when is_binary(uid) -> {:halt, {:found, canonical_hint}}
+        nil -> {:cont, {:continue, [source_uid | confirmed]}}
+      end
+    else
+      {:cont, {:continue, confirmed}}
+    end
+  end
+
+  defp merged_source_device_uids(frontier, limit) do
+    caller = {__MODULE__, :merged_source_device_uids}
+
+    sql = """
+    SELECT from_device_id
+    FROM platform.merge_audit
+    WHERE to_device_id = ANY($1)
+      AND (reason IS NULL OR reason <> 'unmerge')
+    GROUP BY from_device_id
+    ORDER BY max(created_at) DESC NULLS LAST, from_device_id ASC
+    LIMIT $2
+    """
+
+    case bounded_lookup(:merged_source_device_uids, fn ->
+           Repo.query(sql, [frontier, limit],
+             timeout: @lookup_timeout_ms,
+             telemetry_options: [caller: caller, timeout_ms: @lookup_timeout_ms]
+           )
+         end) do
+      {:ok, %{rows: rows}} ->
+        rows
+        |> Enum.map(fn [uid] -> normalize(uid) end)
+        |> Enum.reject(&is_nil/1)
+
+      _ ->
+        []
+    end
+  end
+
+  defp snmp_metric_canonical_hint(%{device_uid: "sr:" <> _ = uid}, actor),
+    do: resolve_live_canonical_uid(uid, actor)
+
+  defp snmp_metric_canonical_hint(
+         %{target_device_ip: target_device_ip, partition: partition},
+         _actor
+       )
        when is_binary(target_device_ip) do
     resolve_uncached(%{
       device_uid: target_device_ip,
@@ -197,10 +355,22 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelation do
     })
   end
 
-  defp snmp_metric_canonical_hint(_candidate), do: nil
+  defp snmp_metric_canonical_hint(_candidate, _actor), do: nil
 
-  defp query_snmp_metric_by_device(candidate, device_uid) do
-    query_snmp_metric_device_uid(
+  defp query_snmp_metric_by_device(candidate, device_uid, actor) do
+    candidate
+    |> query_snmp_metric_raw_by_device(device_uid)
+    |> resolve_snmp_metric_uid(actor)
+  end
+
+  defp query_snmp_metric_hourly_by_device(candidate, device_uid, actor) do
+    candidate
+    |> query_snmp_metric_hourly_raw_by_device(device_uid)
+    |> resolve_snmp_metric_uid(actor)
+  end
+
+  defp query_snmp_metric_raw_by_device(candidate, device_uid) do
+    query_snmp_metric_raw_device_uid(
       """
       SELECT device_id
       FROM platform.timeseries_metrics
@@ -217,8 +387,8 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelation do
     )
   end
 
-  defp query_snmp_metric_hourly_by_device(candidate, device_uid) do
-    query_snmp_metric_device_uid(
+  defp query_snmp_metric_hourly_raw_by_device(candidate, device_uid) do
+    query_snmp_metric_raw_device_uid(
       """
       SELECT device_id
       FROM platform.timeseries_metrics_interface_hourly
@@ -234,24 +404,28 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelation do
     )
   end
 
-  defp query_snmp_metric_hourly_by_target(candidate) do
-    query_snmp_metric_device_uid(
-      """
-      SELECT device_id
-      FROM platform.timeseries_metrics_interface_hourly
-      WHERE target_device_ip = $1
-        AND metric_name = $2
-        AND if_index = $3
-        AND ($4::text IS NULL OR partition = $4)
-        AND NULLIF(btrim(device_id), '') IS NOT NULL
-      ORDER BY bucket DESC
-      LIMIT 1
-      """,
-      [candidate.target_device_ip, candidate.metric_name, candidate.if_index, candidate.partition]
-    )
+  defp query_snmp_metric_hourly_by_target(candidate, actor) do
+    """
+    SELECT device_id
+    FROM platform.timeseries_metrics_interface_hourly
+    WHERE target_device_ip = $1
+      AND metric_name = $2
+      AND if_index = $3
+      AND ($4::text IS NULL OR partition = $4)
+      AND NULLIF(btrim(device_id), '') IS NOT NULL
+    ORDER BY bucket DESC
+    LIMIT 1
+    """
+    |> query_snmp_metric_raw_device_uid([
+      candidate.target_device_ip,
+      candidate.metric_name,
+      candidate.if_index,
+      candidate.partition
+    ])
+    |> resolve_snmp_metric_uid(actor)
   end
 
-  defp query_snmp_metric_device_uid(sql, params) do
+  defp query_snmp_metric_raw_device_uid(sql, params) do
     caller = {__MODULE__, :snmp_metric_device_uid}
 
     case bounded_lookup(:snmp_metric_device_uid, fn ->
@@ -264,6 +438,11 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelation do
       _ -> nil
     end
   end
+
+  defp resolve_snmp_metric_uid(nil, _actor), do: nil
+
+  defp resolve_snmp_metric_uid(device_uid, actor),
+    do: resolve_live_canonical_uid(device_uid, actor)
 
   defp explicit_device_uid(candidate, actor) do
     case normalize(candidate[:device_uid] || candidate["device_uid"]) do
@@ -285,12 +464,7 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelation do
       # Cheap on the common path: the follow returns its input unchanged unless
       # the row is actually tombstoned, and DeviceCorrelationCache fronts this.
       "sr:" <> _ = uid ->
-        case bounded_lookup(:follow_canonical_device_id, fn ->
-               Resolver.resolve_canonical_device_id(uid, actor)
-             end) do
-          {:ok, canonical_id} -> canonical_id
-          _ -> nil
-        end
+        follow_canonical_uid(uid, actor)
 
       uid ->
         case bounded_lookup(:device_get_by_uid, fn ->
@@ -311,8 +485,11 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelation do
       nil
     else
       case bounded_lookup(:agent_get_by_uid, fn -> Agent.get_by_uid(agent_id, actor: actor) end) do
-        {:ok, %Agent{device_uid: uid}} when is_binary(uid) and uid != "" -> uid
-        _ -> nil
+        {:ok, %Agent{device_uid: uid}} when is_binary(uid) and uid != "" ->
+          resolve_live_canonical_uid(uid, actor)
+
+        _ ->
+          nil
       end
     end
   end
@@ -350,13 +527,13 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelation do
     end
   end
 
-  defp device_uid_for_workload(candidate, _actor) do
+  defp device_uid_for_workload(candidate, actor) do
     partition = candidate_value(candidate, :partition) || "default"
 
-    workload_device_uid(candidate, partition)
+    workload_device_uid(candidate, partition, actor)
   end
 
-  defp workload_device_uid(candidate, partition) do
+  defp workload_device_uid(candidate, partition, actor) do
     cond do
       pod_uid = candidate_value(candidate, :pod_uid) ->
         query_workload_device_uid(
@@ -371,7 +548,8 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelation do
           ORDER BY workload.observed_at DESC, workload.updated_at DESC
           LIMIT 1
           """,
-          [partition, pod_uid]
+          [partition, pod_uid],
+          actor
         )
 
       pod_namespace = candidate_value(candidate, :pod_namespace) ->
@@ -393,7 +571,8 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelation do
               ORDER BY workload.observed_at DESC, workload.updated_at DESC
               LIMIT 1
               """,
-              [partition, pod_namespace, pod_name]
+              [partition, pod_namespace, pod_name],
+              actor
             )
         end
 
@@ -410,7 +589,8 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelation do
           ORDER BY workload.observed_at DESC, workload.updated_at DESC
           LIMIT 1
           """,
-          [partition, container_id]
+          [partition, container_id],
+          actor
         )
 
       true ->
@@ -418,7 +598,7 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelation do
     end
   end
 
-  defp query_workload_device_uid(sql, params) do
+  defp query_workload_device_uid(sql, params, actor) do
     caller = {__MODULE__, :workload_device_uid}
 
     case bounded_lookup(:workload_device_uid, fn ->
@@ -427,10 +607,86 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelation do
              telemetry_options: [caller: caller, timeout_ms: @lookup_timeout_ms]
            )
          end) do
-      {:ok, %{rows: [[device_uid] | _]}} -> normalize(device_uid)
+      {:ok, %{rows: [[device_uid] | _]}} ->
+        case normalize(device_uid) do
+          nil -> nil
+          uid -> resolve_live_canonical_uid(uid, actor)
+        end
+
+      _ ->
+        nil
+    end
+  end
+
+  defp follow_canonical_uid("sr:" <> _ = uid, actor) do
+    case bounded_lookup(:follow_canonical_device_id, fn ->
+           Resolver.resolve_canonical_device_id(uid, actor)
+         end) do
+      {:ok, canonical_id} when is_binary(canonical_id) -> canonical_id
       _ -> nil
     end
   end
+
+  # Follow merge redirects and require a live canonical target. On the common
+  # path (a live device or a non-merged tombstone) this performs a single
+  # `Device.get_by_uid/3` read; only merged or missing rows traverse
+  # `Resolver.resolve_canonical_device_id/2`.
+  defp resolve_live_canonical_uid("sr:" <> _ = uid, actor) do
+    case bounded_lookup(:follow_canonical_device_id, fn ->
+           do_resolve_live_canonical_uid(uid, actor)
+         end) do
+      {:ok, live_uid} -> live_uid
+      _ -> nil
+    end
+  end
+
+  defp resolve_live_canonical_uid(uid, _actor), do: uid
+
+  defp do_resolve_live_canonical_uid(uid, actor) do
+    case Device.get_by_uid(uid, true, actor: actor) do
+      {:ok, %Device{deleted_at: nil, uid: live_uid}} ->
+        {:ok, live_uid}
+
+      {:ok, %Device{deleted_reason: "merged"}} ->
+        follow_and_verify_live_uid(uid, actor)
+
+      {:ok, %Device{}} ->
+        {:ok, nil}
+
+      {:ok, nil} ->
+        follow_and_verify_live_uid(uid, actor)
+
+      {:error, error} ->
+        if not_found?(error), do: follow_and_verify_live_uid(uid, actor), else: {:error, error}
+    end
+  end
+
+  defp follow_and_verify_live_uid(uid, actor) do
+    with {:ok, canonical_id} when is_binary(canonical_id) <-
+           Resolver.resolve_canonical_device_id(uid, actor) do
+      if canonical_id == uid do
+        {:ok, nil}
+      else
+        verify_live_device_uid(canonical_id, actor)
+      end
+    end
+  end
+
+  defp verify_live_device_uid(device_uid, actor) do
+    case Device.get_by_uid(device_uid, true, actor: actor) do
+      {:ok, %Device{deleted_at: nil, uid: live_uid}} -> {:ok, live_uid}
+      {:ok, %Device{}} -> {:ok, nil}
+      {:ok, nil} -> {:ok, nil}
+      {:error, error} -> if not_found?(error), do: {:ok, nil}, else: {:error, error}
+    end
+  end
+
+  defp not_found?(%Ash.Error.Query.NotFound{}), do: true
+
+  defp not_found?(%Ash.Error.Invalid{errors: errors}),
+    do: errors != [] and Enum.all?(errors, &not_found?/1)
+
+  defp not_found?(_error), do: false
 
   defp device_uid_for_hostname(nil, _partition, _actor), do: nil
 
