@@ -256,6 +256,99 @@ void main() {
       },
     );
 
+    test(
+      'fleet writes from before a new sign-in never reach the new session',
+      () async {
+        final clock = FakeClock();
+        final store = InstallationStore(InMemoryKeyValueStore());
+        final inst = await store.upsertInstallation(
+          serverAddress: 'host01.example.com',
+        );
+        await store.saveTokens(
+          inst.id,
+          const StoredTokens(accessToken: 'a', refreshToken: 'r'),
+        );
+        final previousScope = await store.loadFleetCacheScope(inst.id);
+        final exchange = Completer<MobileHttpResponse>();
+        final client = _TestHttpClient((_) => exchange.future);
+        final session = OAuthSessionManager(
+          api: ServiceRadarApi(httpClient: client, now: clock.now),
+          store: store,
+          clock: clock,
+        );
+
+        final signIn = session.completeSignIn(
+          installation: inst,
+          baseUri: Uri.parse('https://host01.example.com'),
+          endpoints: _endpoints,
+          code: 'code-2',
+          pkce: PkceChallenge.generate(),
+        );
+        await store.saveCachedDeviceFleet(
+          inst.id,
+          const {'total_count': 7},
+          scope: previousScope,
+          cachedAt: clock.now(),
+        );
+        exchange.complete(
+          _jsonResponse(200, {
+            'access_token': 'second-operator',
+            'refresh_token': 'r2',
+            'token_type': 'Bearer',
+            'expires_in': 3600,
+          }),
+        );
+        await signIn;
+        final nextScope = await store.loadFleetCacheScope(inst.id);
+        expect(
+          await store.loadCachedDeviceFleet(
+            inst.id,
+            scope: nextScope,
+            now: clock.now(),
+          ),
+          isNull,
+        );
+
+        await store.saveCachedCameraFleet(
+          inst.id,
+          const {'total_count': 3},
+          scope: previousScope,
+          cachedAt: clock.now(),
+        );
+        expect(
+          await store.loadCachedCameraFleet(
+            inst.id,
+            scope: nextScope,
+            now: clock.now(),
+          ),
+          isNull,
+        );
+
+        await store.saveCachedCameraFleet(
+          inst.id,
+          const {'total_count': 4},
+          scope: nextScope,
+          cachedAt: clock.now(),
+        );
+        expect(
+          (await store.loadCachedCameraFleet(
+            inst.id,
+            scope: nextScope,
+            now: clock.now(),
+          ))?.snapshot['total_count'],
+          4,
+        );
+        expect(
+          await store.loadCachedCameraFleet(
+            inst.id,
+            scope: previousScope,
+            now: clock.now(),
+          ),
+          isNull,
+        );
+      },
+    );
+
     test('new sign-in interrupts in-flight refresh cleanly', () async {
       final clock = FakeClock();
       final store = InstallationStore(InMemoryKeyValueStore());

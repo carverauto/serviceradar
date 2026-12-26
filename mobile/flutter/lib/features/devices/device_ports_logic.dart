@@ -210,10 +210,31 @@ class SrqlDevicesDataSource implements DevicesDataSource {
   saveDiskCache;
   final Future<void> Function()? clearDiskCache;
 
-  Future<SrqlResult> _srql(String query) => auth.run(
-    (token) =>
-        api.runSrqlQuery(baseUri: baseUri, accessToken: token, query: query),
-  );
+  Future<SrqlResult> _srql(String query) async {
+    try {
+      return await auth.run(
+        (token) => api.runSrqlQuery(
+          baseUri: baseUri,
+          accessToken: token,
+          query: query,
+        ),
+      );
+    } on MobileHttpException catch (error) {
+      if (_deniesInventory(error, query)) _evictFleet();
+      rethrow;
+    }
+  }
+
+  static bool _deniesInventory(Object error, String query) =>
+      error is MobileHttpException &&
+      error.isAccessDenied &&
+      (query == 'in:devices' || query.startsWith('in:devices '));
+
+  void _evictFleet() {
+    clearCache();
+    final clear = clearDiskCache;
+    if (clear != null) unawaited(clear().catchError((Object _) {}));
+  }
 
   static const Duration _cacheTtl = Duration(seconds: 60);
 
@@ -334,7 +355,9 @@ class SrqlDevicesDataSource implements DevicesDataSource {
     String key,
     List<DeviceRecord> rows,
     DateTime utcNow,
+    int gen,
   ) {
+    if (gen != _cacheGeneration) return;
     _segmentCache[key] = (
       rows: List<DeviceRecord>.unmodifiable(rows),
       cachedAt: utcNow,
@@ -351,6 +374,7 @@ class SrqlDevicesDataSource implements DevicesDataSource {
     try {
       return await _srql(query);
     } catch (err) {
+      if (_deniesInventory(err, query)) rethrow;
       onError?.call(err);
       return null;
     }
@@ -398,6 +422,7 @@ class SrqlDevicesDataSource implements DevicesDataSource {
     final cached = _readSegmentCache(cacheKey, utcNow);
     if (cached != null) return cached;
 
+    final gen = _cacheGeneration;
     final result = online
         ? await _loadOnlineSegment()
         : await _loadOfflineSegment(utcNow);
@@ -405,7 +430,7 @@ class SrqlDevicesDataSource implements DevicesDataSource {
         .map(DeviceRecord.fromJson)
         .take(maxVisibleDeviceRows)
         .toList(growable: false);
-    _writeSegmentCache(cacheKey, rows, utcNow);
+    _writeSegmentCache(cacheKey, rows, utcNow, gen);
     return rows;
   }
 
@@ -414,20 +439,11 @@ class SrqlDevicesDataSource implements DevicesDataSource {
     final existing = _inFlightFleet;
     if (existing != null) return existing;
     late final Future<DeviceFleetSnapshot> future;
-    future = _fetchFleet(now: now)
-        .catchError((Object error, StackTrace stackTrace) {
-          if (error is MobileHttpException && error.isAccessDenied) {
-            clearCache();
-            final clear = clearDiskCache;
-            if (clear != null) unawaited(clear().catchError((Object _) {}));
-          }
-          Error.throwWithStackTrace(error, stackTrace);
-        })
-        .whenComplete(() {
-          if (identical(_inFlightFleet, future)) {
-            _inFlightFleet = null;
-          }
-        });
+    future = _fetchFleet(now: now).whenComplete(() {
+      if (identical(_inFlightFleet, future)) {
+        _inFlightFleet = null;
+      }
+    });
     _inFlightFleet = future;
     return future;
   }
@@ -442,6 +458,7 @@ class SrqlDevicesDataSource implements DevicesDataSource {
       try {
         return await _loadOfflineSegment(utcNow);
       } catch (err) {
+        if (err is MobileHttpException && err.isAccessDenied) rethrow;
         recordError(err);
         return null;
       }
@@ -721,6 +738,7 @@ class SrqlDevicesDataSource implements DevicesDataSource {
     final cached = _readSegmentCache(cacheKey, utcNow);
     if (cached != null) return cached;
 
+    final gen = _cacheGeneration;
     final isAvailable = availFilter == 'available';
     final isUnavailable = availFilter == 'unavailable';
     if (isAvailable) {
@@ -780,7 +798,7 @@ class SrqlDevicesDataSource implements DevicesDataSource {
         .map(DeviceRecord.fromJson)
         .take(clamped)
         .toList(growable: false);
-    _writeSegmentCache(cacheKey, rows, utcNow);
+    _writeSegmentCache(cacheKey, rows, utcNow, gen);
     return rows;
   }
 

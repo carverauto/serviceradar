@@ -20,7 +20,10 @@ export function panelContent(panel, rows) {
 
   switch (panel.visual_type) {
     case "stat":
-    case "count":
+    case "count": {
+      const value = aggregate(panel, rows, valueField)
+      return {kind: "value", text: withUnit(value), severity: severityOf(value, thresholds)}
+    }
     case "gauge":
     case "availability":
       return {kind: "value", text: withUnit(aggregate(panel, rows, valueField))}
@@ -56,10 +59,11 @@ export function panelContent(panel, rows) {
     case "area": {
       const seriesFields = Array.isArray(binding.series_fields) ? binding.series_fields : []
       if (seriesFields.length > 0) {
+        const timed = rows.filter((row) => !Number.isNaN(Date.parse(fieldValue(row, binding.time_field))))
         const series = seriesFields
           .map((entry) => ({
             name: entry.label || readableName(entry.field),
-            points: rows.map((row) => toNumber(fieldValue(row, entry.field))),
+            points: timed.map((row) => toNumber(fieldValue(row, entry.field))),
           }))
           .filter((entry) => entry.points.some((value) => value !== null))
         return series.length > 0 ? {kind: "line", unit, series, thresholds: thresholdLines(thresholds)} : {kind: "empty"}
@@ -150,7 +154,7 @@ const toned = (attributes, severity) => severity ? {...attributes, style: `color
 
 export function drawContent(content, {onSheet} = {}) {
   switch (content.kind) {
-    case "value": return element("p", {class: "value"}, content.text)
+    case "value": return element("p", toned({class: "value"}, content.severity), content.text)
     case "kpi_grid":
       return element("div", {class: "kpi-grid"}, ...content.items.map(({label, text, caption, severity}) =>
         element("div", {class: "kpi-card"},

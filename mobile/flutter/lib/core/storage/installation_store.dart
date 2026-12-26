@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart' show immutable;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../models/json_helpers.dart';
@@ -242,9 +243,11 @@ class InstallationStore {
       'sr.starred_devices.$installationId';
   static String _starredCamerasKey(String installationId) =>
       'sr.starred_cameras.$installationId';
-  static String _deviceFleetCacheKey(String installationId) =>
+  static String _fleetCacheScopeKey(String installationId) =>
+      'sr.fleet_cache_scope.$installationId';
+  static String _deviceFleetCachePrefix(String installationId) =>
       'sr.device_fleet_cache.$installationId';
-  static String _cameraFleetCacheKey(String installationId) =>
+  static String _cameraFleetCachePrefix(String installationId) =>
       'sr.camera_fleet_cache.$installationId';
 
   Future<List<InstallationRecord>> loadInstallations() async {
@@ -346,18 +349,18 @@ class InstallationStore {
   /// Wipes tokens and cached fleet inventory on session expiry, retaining
   /// saved queries, starred items, and the server entry.
   Future<void> clearTokensOnly(String installationId) async {
+    await rotateFleetCacheScope(installationId);
     await _store.delete(_tokensKey(installationId));
-    await clearCachedFleets(installationId);
   }
 
   /// Always wipes tokens, starred devices, starred cameras, cached device
   /// fleet, cached camera fleet, and saved queries for [installationId], even
   /// if stored values are unreadable/corrupted.
   Future<void> wipeForSignOut(String installationId) async {
+    await rotateFleetCacheScope(installationId);
     await _store.delete(_tokensKey(installationId));
     await _store.delete(_starredDevicesKey(installationId));
     await _store.delete(_starredCamerasKey(installationId));
-    await clearCachedFleets(installationId);
     final Iterable<String> keys;
     try {
       keys = (await _store.readAll()).keys;
@@ -535,33 +538,76 @@ class InstallationStore {
   /// Persisted fleet snapshots older than this are discarded on load.
   static const fleetCacheMaxAge = Duration(hours: 24);
 
+  /// The session scope that persisted fleet snapshots for [installationId]
+  /// currently belong to. Capture it when a session's data source is created
+  /// and pass it to the fleet cache calls so a superseded session can neither
+  /// read nor write the next session's snapshots.
+  Future<FleetCacheScope> loadFleetCacheScope(String installationId) async =>
+      FleetCacheScope._(await _store.read(_fleetCacheScopeKey(installationId)));
+
+  /// Starts a new fleet cache scope for [installationId] and deletes every
+  /// persisted fleet snapshot. Called at each sign-in, session end and
+  /// sign-out, before the session's tokens change.
+  Future<void> rotateFleetCacheScope(String installationId) async {
+    await _store.write(_fleetCacheScopeKey(installationId), generateUuidV4());
+    await clearCachedFleets(installationId);
+  }
+
   Future<({Map<String, Object?> snapshot, DateTime cachedAt})?>
-  loadCachedDeviceFleet(String installationId, {DateTime? now}) =>
-      _loadFleetCache(_deviceFleetCacheKey(installationId), now);
+  loadCachedDeviceFleet(
+    String installationId, {
+    FleetCacheScope? scope,
+    DateTime? now,
+  }) => _loadFleetCache(
+    _deviceFleetCachePrefix(installationId),
+    installationId,
+    scope,
+    now,
+  );
 
   Future<void> saveCachedDeviceFleet(
     String installationId,
     Map<String, Object?> snapshot, {
+    FleetCacheScope? scope,
     required DateTime cachedAt,
-  }) =>
-      _saveFleetCache(_deviceFleetCacheKey(installationId), snapshot, cachedAt);
+  }) => _saveFleetCache(
+    _deviceFleetCachePrefix(installationId),
+    installationId,
+    scope,
+    snapshot,
+    cachedAt,
+  );
 
   Future<void> clearCachedDeviceFleet(String installationId) =>
-      _store.delete(_deviceFleetCacheKey(installationId));
+      _deleteWithPrefix(_deviceFleetCachePrefix(installationId));
 
   Future<({Map<String, Object?> snapshot, DateTime cachedAt})?>
-  loadCachedCameraFleet(String installationId, {DateTime? now}) =>
-      _loadFleetCache(_cameraFleetCacheKey(installationId), now);
+  loadCachedCameraFleet(
+    String installationId, {
+    FleetCacheScope? scope,
+    DateTime? now,
+  }) => _loadFleetCache(
+    _cameraFleetCachePrefix(installationId),
+    installationId,
+    scope,
+    now,
+  );
 
   Future<void> saveCachedCameraFleet(
     String installationId,
     Map<String, Object?> snapshot, {
+    FleetCacheScope? scope,
     required DateTime cachedAt,
-  }) =>
-      _saveFleetCache(_cameraFleetCacheKey(installationId), snapshot, cachedAt);
+  }) => _saveFleetCache(
+    _cameraFleetCachePrefix(installationId),
+    installationId,
+    scope,
+    snapshot,
+    cachedAt,
+  );
 
   Future<void> clearCachedCameraFleet(String installationId) =>
-      _store.delete(_cameraFleetCacheKey(installationId));
+      _deleteWithPrefix(_cameraFleetCachePrefix(installationId));
 
   /// Deletes both persisted fleet snapshots for [installationId].
   Future<void> clearCachedFleets(String installationId) async {
@@ -569,10 +615,34 @@ class InstallationStore {
     await clearCachedCameraFleet(installationId);
   }
 
+  Future<void> _deleteWithPrefix(String prefix) async {
+    final Iterable<String> keys;
+    try {
+      keys = (await _store.readAll()).keys.toList(growable: false);
+    } on Object {
+      return;
+    }
+    for (final key in keys) {
+      if (key == prefix || key.startsWith('$prefix.')) {
+        await _store.delete(key);
+      }
+    }
+  }
+
+  static String _scopedFleetKey(String prefix, FleetCacheScope scope) {
+    final id = scope._id;
+    return id == null ? prefix : '$prefix.$id';
+  }
+
   Future<({Map<String, Object?> snapshot, DateTime cachedAt})?> _loadFleetCache(
-    String key,
+    String prefix,
+    String installationId,
+    FleetCacheScope? expected,
     DateTime? now,
   ) async {
+    final current = await loadFleetCacheScope(installationId);
+    if (expected != null && expected != current) return null;
+    final key = _scopedFleetKey(prefix, current);
     final raw = await _store.read(key);
     if (raw == null || raw.isEmpty) return null;
     final ({Map<String, Object?> snapshot, DateTime cachedAt})? entry;
@@ -598,16 +668,26 @@ class InstallationStore {
   }
 
   Future<void> _saveFleetCache(
-    String key,
+    String prefix,
+    String installationId,
+    FleetCacheScope? expected,
     Map<String, Object?> snapshot,
     DateTime cachedAt,
-  ) => _store.write(
-    key,
-    jsonEncode(<String, Object?>{
-      'cached_at': cachedAt.toUtc().toIso8601String(),
-      'snapshot': snapshot,
-    }),
-  );
+  ) async {
+    final current = await loadFleetCacheScope(installationId);
+    if (expected != null && expected != current) return;
+    final key = _scopedFleetKey(prefix, current);
+    await _store.write(
+      key,
+      jsonEncode(<String, Object?>{
+        'cached_at': cachedAt.toUtc().toIso8601String(),
+        'snapshot': snapshot,
+      }),
+    );
+    if (await loadFleetCacheScope(installationId) != current) {
+      await _store.delete(key);
+    }
+  }
 
   Future<int?> loadLockTimeoutSeconds() async {
     final raw = await _store.read(_lockTimeoutKey);
@@ -623,4 +703,19 @@ class InstallationStore {
       await _store.write(_lockTimeoutKey, '$seconds');
     }
   }
+}
+
+/// Identifies the sign-in session that persisted fleet snapshots belong to.
+@immutable
+class FleetCacheScope {
+  const FleetCacheScope._(this._id);
+
+  final String? _id;
+
+  @override
+  bool operator ==(Object other) =>
+      other is FleetCacheScope && other._id == _id;
+
+  @override
+  int get hashCode => _id.hashCode;
 }

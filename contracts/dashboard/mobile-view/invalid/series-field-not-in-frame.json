@@ -45,6 +45,7 @@
           "visual_type": "line",
           "frame": "sites",
           "data_binding": {
+            "time_field": "site_code",
             "series_fields": [
               {
                 "field": "ap_count",

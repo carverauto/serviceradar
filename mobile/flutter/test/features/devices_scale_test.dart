@@ -766,7 +766,10 @@ void main() {
 
         await tester.pumpWidget(
           _wrap(
-            DevicesScreen(initialSnapshot: outageSnapshot(), now: _fixedNow),
+            DevicesScreen(
+              initialSnapshot: outageSnapshot(),
+              clock: () => _fixedNow,
+            ),
           ),
         );
 
@@ -826,7 +829,7 @@ void main() {
 
         await tester.pumpWidget(
           _wrap(
-            DevicesScreen(initialSnapshot: healthy, now: _fixedNow),
+            DevicesScreen(initialSnapshot: healthy, clock: () => _fixedNow),
             brightness: Brightness.dark,
           ),
         );
@@ -2434,7 +2437,7 @@ void main() {
         );
 
         await tester.pumpWidget(
-          _wrap(DevicesScreen(dataSource: source, now: _fixedNow)),
+          _wrap(DevicesScreen(dataSource: source, clock: () => _fixedNow)),
         );
 
         // Immediately visible with zero skeleton and zero refetch.
@@ -2471,7 +2474,7 @@ void main() {
         );
 
         await tester.pumpWidget(
-          _wrap(DevicesScreen(dataSource: source, now: _fixedNow)),
+          _wrap(DevicesScreen(dataSource: source, clock: () => _fixedNow)),
         );
 
         expect(find.text('4 offline'), findsOneWidget);

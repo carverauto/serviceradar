@@ -105,6 +105,7 @@ class CameraRecordingsController extends ChangeNotifier {
   int? _prefetchingFromUs;
   bool _renewing = false;
   int _generation = 0;
+  int _playbackGeneration = 0;
   bool _disposed = false;
   String? _activeStreamProfileId;
 
@@ -123,6 +124,7 @@ class CameraRecordingsController extends ChangeNotifier {
     final fromUs = dayStart.toUtc().microsecondsSinceEpoch;
     final toUs = dayEnd.toUtc().microsecondsSinceEpoch;
     final gen = ++_generation;
+    _playbackGeneration++;
     final sameDay =
         _state.selectedDay == dayStart &&
         _activeStreamProfileId == streamProfileId;
@@ -199,6 +201,9 @@ class CameraRecordingsController extends ChangeNotifier {
     final utc = targetUtc.toUtc();
     final targetUs = utc.microsecondsSinceEpoch;
     final blocks = playableBlocks;
+    final gen = ++_playbackGeneration;
+    _prefetchedWindow = null;
+    _prefetchingFromUs = null;
 
     final gap = _findGapAt(targetUs);
     final insidePlayable = _findPlayableBlockIndexAt(blocks, targetUs);
@@ -217,9 +222,6 @@ class CameraRecordingsController extends ChangeNotifier {
     }
 
     final windowBounds = _computeWindowBounds(targetUs);
-    final gen = ++_generation;
-    _prefetchedWindow = null;
-    _prefetchingFromUs = null;
 
     try {
       final window = await api.createPlaybackWindow(
@@ -228,7 +230,7 @@ class CameraRecordingsController extends ChangeNotifier {
         toUs: windowBounds.toUs,
         streamProfileId: profileId,
       );
-      if (!_isCurrent(gen)) return null;
+      if (!_isPlaybackCurrent(gen)) return null;
       _setState(
         _state.copyWith(
           activeWindow: window,
@@ -242,20 +244,24 @@ class CameraRecordingsController extends ChangeNotifier {
       );
       return window;
     } on CameraApiException catch (error) {
-      if (!_isCurrent(gen)) return null;
+      if (!_isPlaybackCurrent(gen)) return null;
       final denied = error.statusCode == 403 || error.code == 'forbidden';
       _setState(
         _state.copyWith(
           permissionDenied: denied,
+          clearActiveWindow: true,
+          clearCurrentBlockIndex: true,
           isPlaying: false,
           error: error.userMessage,
         ),
       );
       return null;
     } on Object {
-      if (!_isCurrent(gen)) return null;
+      if (!_isPlaybackCurrent(gen)) return null;
       _setState(
         _state.copyWith(
+          clearActiveWindow: true,
+          clearCurrentBlockIndex: true,
           isPlaying: false,
           error: 'Could not start playback for this window.',
         ),
@@ -287,7 +293,7 @@ class CameraRecordingsController extends ChangeNotifier {
     final bounds = _computeWindowBounds(nextFromUs);
     if (bounds.toUs <= bounds.fromUs) return;
 
-    final gen = _generation;
+    final gen = _playbackGeneration;
     _prefetchingFromUs = nextFromUs;
     try {
       final window = await api.createPlaybackWindow(
@@ -296,7 +302,7 @@ class CameraRecordingsController extends ChangeNotifier {
         toUs: bounds.toUs,
         streamProfileId: _activeStreamProfileId,
       );
-      if (!_isCurrent(gen)) return;
+      if (!_isPlaybackCurrent(gen)) return;
       _prefetchedWindow = window;
     } on Object {
       // Prefetch failures are silent so current playback keeps running.
@@ -310,7 +316,7 @@ class CameraRecordingsController extends ChangeNotifier {
   /// Promotes a prefetched window to active playback.
   bool activatePrefetchedWindow() {
     final next = _prefetchedWindow;
-    if (next == null || _disposed) return false;
+    if (next == null || _disposed || _state.activeWindow == null) return false;
     _prefetchedWindow = null;
     final blocks = playableBlocks;
     _setState(
@@ -331,7 +337,7 @@ class CameraRecordingsController extends ChangeNotifier {
   Future<CameraPlaybackWindow?> renewExpiredTicket(DateTime resumeAtUtc) async {
     if (_disposed || _renewing) return null;
     _renewing = true;
-    final gen = _generation;
+    final gen = _playbackGeneration;
     final bounds = _computeWindowBounds(
       resumeAtUtc.toUtc().microsecondsSinceEpoch,
     );
@@ -342,7 +348,7 @@ class CameraRecordingsController extends ChangeNotifier {
         toUs: bounds.toUs,
         streamProfileId: _activeStreamProfileId,
       );
-      if (!_isCurrent(gen)) return null;
+      if (!_isPlaybackCurrent(gen)) return null;
       _setState(
         _state.copyWith(
           activeWindow: window,
@@ -358,6 +364,23 @@ class CameraRecordingsController extends ChangeNotifier {
     } finally {
       _renewing = false;
     }
+  }
+
+  /// Stops recorded playback and invalidates pending playback requests.
+  void stopPlayback() {
+    if (_disposed) return;
+    _playbackGeneration++;
+    _prefetchedWindow = null;
+    _prefetchingFromUs = null;
+    _setState(
+      _state.copyWith(
+        clearActiveWindow: true,
+        clearCurrentBlockIndex: true,
+        currentPosition: Duration.zero,
+        isPlaying: false,
+        clearGapNotice: true,
+      ),
+    );
   }
 
   /// Steps to the previous playable block and starts playback from its start.
@@ -393,6 +416,7 @@ class CameraRecordingsController extends ChangeNotifier {
     if (_disposed) return;
     _disposed = true;
     _generation++;
+    _playbackGeneration++;
     super.dispose();
   }
 
@@ -442,6 +466,8 @@ class CameraRecordingsController extends ChangeNotifier {
   }
 
   bool _isCurrent(int gen) => !_disposed && _generation == gen;
+
+  bool _isPlaybackCurrent(int gen) => !_disposed && _playbackGeneration == gen;
 
   void _setState(CameraRecordingsState next) {
     _state = next;

@@ -28,13 +28,13 @@ class DevicesScreen extends StatefulWidget {
     super.key,
     this.dataSource,
     this.initialSnapshot,
-    this.now,
+    this.clock,
     this.onOpenDevice,
   });
 
   final DevicesDataSource? dataSource;
   final DeviceFleetSnapshot? initialSnapshot;
-  final DateTime? now;
+  final DateTime Function()? clock;
   final ValueChanged<DeviceRecord>? onOpenDevice;
 
   @override
@@ -61,7 +61,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
   List<DeviceRecord>? _searchResults;
   String? _searchError;
 
-  DateTime get _now => widget.now ?? DateTime.now();
+  DateTime get _now => (widget.clock ?? DateTime.now)();
 
   @override
   void initState() {

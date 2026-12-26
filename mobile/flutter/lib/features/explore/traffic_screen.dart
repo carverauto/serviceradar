@@ -535,14 +535,14 @@ class TrafficScreen extends StatefulWidget {
     this.starRocksRequired = false,
     this.dataSource,
     this.initialBreakdown,
-    this.now,
+    this.clock,
     this.onShareGuide,
   });
 
   final bool starRocksRequired;
   final TrafficDataSource? dataSource;
   final TrafficBreakdown? initialBreakdown;
-  final DateTime? now;
+  final DateTime Function()? clock;
   final VoidCallback? onShareGuide;
 
   @override
@@ -560,7 +560,7 @@ class _TrafficScreenState extends State<TrafficScreen> {
   bool _compareExpanded = false;
   String? _error;
 
-  DateTime get _now => widget.now ?? DateTime.now();
+  DateTime get _now => (widget.clock ?? DateTime.now)();
 
   @override
   void initState() {

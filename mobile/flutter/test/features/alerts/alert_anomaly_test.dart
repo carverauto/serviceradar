@@ -240,7 +240,7 @@ void main() {
     });
 
     test(
-      'supports metric-only alerts and ignores plain non-anomaly alerts',
+      'ignores threshold alerts and plain alerts without anomaly evidence',
       () {
         final metricAlert = AlertRecord(
           id: 'al-metric-1',
@@ -253,10 +253,7 @@ void main() {
           thresholdValue: 80.0,
           triggeredAt: baseNow,
         );
-        final metricCtx = extractAlertAnomalyContext(metricAlert);
-        expect(metricCtx, isNotNull);
-        expect(metricCtx!.decoded, isNull);
-        expect(metricCtx.displayTitle, 'CPU usage');
+        expect(extractAlertAnomalyContext(metricAlert), isNull);
 
         final plainAlert = AlertRecord(
           id: 'al-plain-1',
@@ -315,6 +312,49 @@ void main() {
         expect(q, contains('device_id:"$syntheticUuid"'));
         expect(q, contains('metric_name:"ifInErrors"'));
         expect(q, contains('if_index:3'));
+      }
+    });
+
+    test('queries the episode metric instead of the class default', () {
+      final queries = buildAnomalyMetricQueries(
+        deviceUid: syntheticUuid,
+        metricClass: 'sysmon.disk',
+        metricName: 'disk.inodes_used_percent',
+        tags: const <String, String>{'mount_point': '/srv'},
+        start: baseNow.subtract(const Duration(minutes: 30)),
+        end: baseNow,
+      );
+      expect(queries, isNotEmpty);
+      for (final q in queries) {
+        expect(q, contains('metric_type:"sysmon.disk"'));
+        expect(q, contains('metric_name:"disk.inodes_used_percent"'));
+        expect(q, isNot(contains('metric_name:"disk.used_percent"')));
+        expect(q, contains('tags.mount_point:"/srv"'));
+      }
+
+      final defaulted = buildAnomalyMetricQueries(
+        deviceUid: syntheticUuid,
+        metricClass: 'sysmon.disk',
+        start: baseNow.subtract(const Duration(minutes: 30)),
+        end: baseNow,
+      );
+      expect(defaulted, isNotEmpty);
+      for (final q in defaulted) {
+        expect(q, contains('metric_name:"disk.used_percent"'));
+      }
+
+      final network = buildAnomalyMetricQueries(
+        deviceUid: syntheticUuid,
+        metricClass: 'sysmon.network',
+        metricName: 'network.bytes_recv',
+        ifIndex: 2,
+        start: baseNow.subtract(const Duration(minutes: 30)),
+        end: baseNow,
+      );
+      expect(network, isNotEmpty);
+      for (final q in network) {
+        expect(q, contains('metric_type:"sysmon.network"'));
+        expect(q, contains('if_index:2'));
       }
     });
 

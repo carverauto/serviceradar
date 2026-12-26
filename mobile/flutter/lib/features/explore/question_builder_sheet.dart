@@ -883,7 +883,9 @@ class _QuestionBuilderSheetState extends State<QuestionBuilderSheet> {
                           height: 44,
                           child: FilledButton(
                             key: const ValueKey<String>('builder_show_button'),
-                            onPressed: () => Navigator.of(context).pop(_draft),
+                            onPressed: _srqlError != null
+                                ? null
+                                : () => Navigator.of(context).pop(_draft),
                             style: FilledButton.styleFrom(
                               backgroundColor: palette.colors.brandFill,
                               foregroundColor: palette.colors.onBrand,

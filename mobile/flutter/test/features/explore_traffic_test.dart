@@ -478,7 +478,7 @@ void main() {
             ExploreScreen(
               flowsStarRocksAvailable: true,
               trafficDataSource: source,
-              now: _fixedNow,
+              clock: () => _fixedNow,
             ),
           ),
         );
@@ -541,7 +541,9 @@ void main() {
         );
 
         await tester.pumpWidget(
-          _wrap(TrafficScreen(initialBreakdown: withSeries, now: _fixedNow)),
+          _wrap(
+            TrafficScreen(initialBreakdown: withSeries, clock: () => _fixedNow),
+          ),
         );
         await tester.pumpAndSettle();
 
@@ -576,7 +578,7 @@ void main() {
             TrafficScreen(
               key: const ValueKey('traffic_fallback'),
               initialBreakdown: _syntheticBreakdown(),
-              now: _fixedNow,
+              clock: () => _fixedNow,
             ),
           ),
         );
@@ -608,5 +610,37 @@ void main() {
         );
       },
     );
+  });
+
+  testWidgets('a long-lived Traffic screen reads the clock at each load', (
+    tester,
+  ) async {
+    var clockNow = _fixedNow;
+    final queries = <String>[];
+    final source = _makeSource((query) async {
+      queries.add(query);
+      return _defaultTrafficResponse(query);
+    });
+
+    await tester.pumpWidget(
+      _wrap(TrafficScreen(dataSource: source, clock: () => clockNow)),
+    );
+    await tester.pumpAndSettle();
+    expect(queries, isNotEmpty);
+    expect(queries.any((q) => q.contains('14:37:00')), isTrue);
+    expect(queries.any((q) => q.contains('14:47:00')), isFalse);
+
+    clockNow = _fixedNow.add(const Duration(minutes: 10));
+    queries.clear();
+    await tester.fling(
+      find.byKey(const ValueKey<String>('traffic_breakdown_list')),
+      const Offset(0, 400),
+      1000,
+    );
+    await tester.pumpAndSettle();
+
+    expect(queries, isNotEmpty);
+    expect(queries.any((q) => q.contains('14:47:00')), isTrue);
+    expect(queries.any((q) => q.contains('14:37:00')), isFalse);
   });
 }

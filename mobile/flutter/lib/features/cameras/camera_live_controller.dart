@@ -494,22 +494,8 @@ class CameraLiveController extends ChangeNotifier {
     preferredProfileId: _lastPreferredProfileId,
   );
 
-  /// Triggers a reconnect cycle when connectivity changes during live playback.
-  Future<void> onNetworkChanged() async {
-    if (_disposed) return;
-    if (_state.phase != CameraLivePhase.live &&
-        _state.phase != CameraLivePhase.connecting &&
-        _state.phase != CameraLivePhase.reconnecting) {
-      return;
-    }
-    await _scheduleReconnect(_generation, 'Network changed. Reconnecting...');
-  }
-
-  /// Stops live playback when backgrounded unless Picture-in-Picture is active.
-  Future<void> onBackground({bool pipActive = false}) async {
-    if (pipActive) return;
-    await stop();
-  }
+  /// Stops live playback when the app is backgrounded.
+  Future<void> onBackground() => stop();
 
   /// Stops live playback and closes any open viewer and relay sessions.
   Future<void> stop({String reason = 'viewer_closed'}) async {

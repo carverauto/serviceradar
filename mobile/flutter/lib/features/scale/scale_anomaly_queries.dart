@@ -302,10 +302,6 @@ List<String> buildAnomalyMetricQueries({
       'in:timeseries_metrics device_id:$quotedUid metric_type:"sysmon.network" '
       'metric_name:$quotedMetric $identity$range sort:timestamp:asc limit:500',
     );
-    addQuery(
-      'in:timeseries_metrics device_id:$quotedUid metric_name:$quotedMetric '
-      '$identity$range sort:timestamp:asc limit:500',
-    );
     return queries;
   }
 
@@ -316,30 +312,30 @@ List<String> buildAnomalyMetricQueries({
   final tagFilter = _buildTagFilters(tags, isSnmp: isSnmp, isRate: false);
   final tagSegment = tagFilter.isNotEmpty ? '$tagFilter ' : '';
 
-  final sysmonSpec = switch (normalizedClass) {
-    'cpu' ||
-    'sysmon.cpu' ||
-    'sysmon/cpu' => ('sysmon.cpu', 'cpu.usage_percent'),
-    'memory' ||
-    'sysmon.memory' ||
-    'sysmon/memory' => ('sysmon.memory', 'memory.used_percent'),
-    'disk' ||
-    'sysmon.disk' ||
-    'sysmon/disk' => ('sysmon.disk', 'disk.used_percent'),
-    _ => switch (trimmedMetric.toLowerCase()) {
-      'cpu.usage_percent' => ('sysmon.cpu', 'cpu.usage_percent'),
-      'memory.used_percent' => ('sysmon.memory', 'memory.used_percent'),
-      'disk.used_percent' => ('sysmon.disk', 'disk.used_percent'),
+  final sysmonType = switch (normalizedClass) {
+    'cpu' || 'sysmon.cpu' || 'sysmon/cpu' => 'sysmon.cpu',
+    'memory' || 'sysmon.memory' || 'sysmon/memory' => 'sysmon.memory',
+    'disk' || 'sysmon.disk' || 'sysmon/disk' => 'sysmon.disk',
+    _ => switch (trimmedMetric.toLowerCase().split('.').first) {
+      'cpu' => 'sysmon.cpu',
+      'memory' => 'sysmon.memory',
+      'disk' => 'sysmon.disk',
       _ => null,
     },
   };
 
-  if (sysmonSpec != null) {
-    final (metricType, sysmonMetricName) = sysmonSpec;
+  if (sysmonType != null) {
+    final sysmonMetricName = trimmedMetric.isNotEmpty
+        ? trimmedMetric
+        : switch (sysmonType) {
+            'sysmon.cpu' => 'cpu.usage_percent',
+            'sysmon.memory' => 'memory.used_percent',
+            _ => 'disk.used_percent',
+          };
     final hasCoreId =
         tags['core_id'] != null && tags['core_id']!.trim().isNotEmpty;
     final base =
-        'in:timeseries_metrics metric_type:${srqlQuote(metricType)} '
+        'in:timeseries_metrics metric_type:${srqlQuote(sysmonType)} '
         'metric_name:${srqlQuote(sysmonMetricName)} '
         'device_id:$quotedUid $tagSegment$range';
     if (sysmonMetricName == 'cpu.usage_percent' && !hasCoreId) {
@@ -347,11 +343,11 @@ List<String> buildAnomalyMetricQueries({
     }
     addQuery('$base bucket:5m agg:avg series:uid sort:timestamp:asc limit:500');
     addQuery('$base sort:timestamp:asc limit:500');
+    return queries;
   }
 
   final ifSegment = validIfIndex != null ? 'if_index:$validIfIndex ' : '';
-  if (trimmedMetric.isNotEmpty &&
-      (sysmonSpec == null || trimmedMetric != sysmonSpec.$2)) {
+  if (trimmedMetric.isNotEmpty) {
     final quotedMetric = srqlQuote(trimmedMetric);
     addQuery(
       'in:timeseries_metrics device_id:$quotedUid metric_name:$quotedMetric '

@@ -30,11 +30,15 @@ class ActiveApiSession {
     required this.installation,
     required this.baseUri,
     required this.auth,
+    required this.fleetCacheScope,
   });
 
   final InstallationRecord installation;
   final Uri baseUri;
   final ApiAuth auth;
+
+  /// Fleet cache scope captured before this session read its tokens.
+  final FleetCacheScope fleetCacheScope;
 
   SrqlDevicesDataSource devicesSource(
     ServiceRadarApi api, {
@@ -93,8 +97,9 @@ final activeApiSessionProvider = FutureProvider<ActiveApiSession?>((ref) async {
   );
   if (baseUri == null) return null;
   // Watch the store so test overrides invalidate this session cleanly.
-  ref.watch(installationStoreProvider);
+  final store = ref.watch(installationStoreProvider);
   final resolver = ref.watch(authTokenResolverProvider);
+  final fleetCacheScope = await store.loadFleetCacheScope(installation.id);
   final accessToken = await resolver.resolve(
     installation: installation,
     baseUri: baseUri,
@@ -108,6 +113,7 @@ final activeApiSessionProvider = FutureProvider<ActiveApiSession?>((ref) async {
       installation: installation,
       baseUri: baseUri,
     ),
+    fleetCacheScope: fleetCacheScope,
   );
 });
 
@@ -118,20 +124,20 @@ final devicesDataSourceProvider = Provider<SrqlDevicesDataSource?>((ref) {
   final store = ref.watch(installationStoreProvider);
   final clock = ref.watch(clockProvider);
   final installationId = session.installation.id;
-  var current = true;
-  ref.onDispose(() => current = false);
+  final scope = session.fleetCacheScope;
   return session.devicesSource(
     ref.watch(serviceRadarApiProvider),
-    loadDiskCache: () =>
-        store.loadCachedDeviceFleet(installationId, now: clock.now()),
-    saveDiskCache: (snapshot, cachedAt) async {
-      if (!current) return;
-      await store.saveCachedDeviceFleet(
-        installationId,
-        snapshot,
-        cachedAt: cachedAt,
-      );
-    },
+    loadDiskCache: () => store.loadCachedDeviceFleet(
+      installationId,
+      scope: scope,
+      now: clock.now(),
+    ),
+    saveDiskCache: (snapshot, cachedAt) => store.saveCachedDeviceFleet(
+      installationId,
+      snapshot,
+      scope: scope,
+      cachedAt: cachedAt,
+    ),
     clearDiskCache: () => store.clearCachedDeviceFleet(installationId),
   );
 });
@@ -174,23 +180,23 @@ final cameraApiProvider = Provider<CameraApi?>((ref) {
   final clock = ref.watch(clockProvider);
   final store = ref.watch(installationStoreProvider);
   final installationId = session.installation.id;
-  var current = true;
-  ref.onDispose(() => current = false);
+  final scope = session.fleetCacheScope;
   return session.cameraApi(
     ref.watch(serviceRadarApiProvider),
     ref.watch(mobileHttpClientProvider),
     requestGate: lock.runWhenUnlocked,
     now: clock.now,
-    loadDiskCache: () =>
-        store.loadCachedCameraFleet(installationId, now: clock.now()),
-    saveDiskCache: (snapshot, cachedAt) async {
-      if (!current) return;
-      await store.saveCachedCameraFleet(
-        installationId,
-        snapshot,
-        cachedAt: cachedAt,
-      );
-    },
+    loadDiskCache: () => store.loadCachedCameraFleet(
+      installationId,
+      scope: scope,
+      now: clock.now(),
+    ),
+    saveDiskCache: (snapshot, cachedAt) => store.saveCachedCameraFleet(
+      installationId,
+      snapshot,
+      scope: scope,
+      cachedAt: cachedAt,
+    ),
     clearDiskCache: () => store.clearCachedCameraFleet(installationId),
   );
 });
@@ -687,7 +693,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
             starRocksRequired: _flowsMissingStarRocks(
               r.watch(bootstrapProvider).value,
             ),
-            now: r.watch(clockProvider).now(),
+            clock: r.watch(clockProvider).now,
             dataSource:
                 r.watch(trafficDataSourceProvider) ?? s.trafficSource(api),
           ),
@@ -727,7 +733,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           final rawQ = state.uri.queryParameters['q'];
           final question =
               fromExtra ??
-              (rawQ != null ? SentenceQuestion.parse(rawQ) : null) ??
+              (rawQ != null ? SentenceQuestion.parseAny(rawQ) : null) ??
               SentenceQuestion(kind: QuestionKind.logs, time: 'time:last_1h');
           return _SessionGate(
             builder: (_, r, s, api) => QuestionResultsScreen(
@@ -1059,7 +1065,7 @@ class _AppShellRouteState extends ConsumerState<_AppShellRoute> {
             dataSource:
                 ref.watch(devicesDataSourceProvider) ??
                 session.devicesSource(api),
-            now: now,
+            clock: ref.watch(clockProvider).now,
             onOpenDevice: (d) => context.push(
               '/devices/${Uri.encodeComponent(d.uid)}',
               extra: d,
@@ -1107,7 +1113,7 @@ class _AppShellRouteState extends ConsumerState<_AppShellRoute> {
                 ref.watch(questionResultsDataSourceProvider) ??
                 session.questionSource(api),
             savedQuestions: ref.watch(savedQuestionsControllerProvider),
-            now: now,
+            clock: ref.watch(clockProvider).now,
             onOpenTraffic: () => context.push(AppRoutes.traffic),
             onOpenDashboards: () => context.push(AppRoutes.dashboards),
             onOpenDashboard: (summary) {

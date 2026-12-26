@@ -41,17 +41,17 @@ defmodule ServiceRadarWebNG.Dashboards.PanelData.Chart do
         truncated?: hidden != []
       }
     else
+      time_field = time_field(panel, fields)
+
       multi =
         Enum.map(series_fields, fn entry ->
           field = entry["field"] || entry[:field]
 
           %{
             name: entry["label"] || entry[:label] || Fields.humanize(field),
-            points: points(shown, field, name_field, nil)
+            points: time_points(shown, field, time_field)
           }
         end)
-
-      all_points = Enum.flat_map(multi, & &1.points)
 
       first_points =
         case multi do
@@ -62,12 +62,12 @@ defmodule ServiceRadarWebNG.Dashboards.PanelData.Chart do
       %{
         style: style,
         name: Fields.humanize(value_field(panel, fields)),
-        name_type: name_type,
+        name_type: Fields.type_for(fields, time_field),
         unit: Fields.display(panel, "unit", nil),
         points: first_points,
         multi_series: multi,
         thresholds: Thresholds.lines(raw_thresholds),
-        time_axis?: Enum.all?(all_points, &Values.instant(&1.name)),
+        time_axis?: true,
         truncated?: hidden != []
       }
     end
@@ -115,6 +115,17 @@ defmodule ServiceRadarWebNG.Dashboards.PanelData.Chart do
         value: value,
         value_text: Values.label(value),
         severity: Thresholds.severity(value, thresholds)
+      }
+    end
+  end
+
+  defp time_points(rows, value_field, time_field) do
+    for row <- rows, Values.instant(Map.get(row, time_field)), {:ok, value} <- [Values.sample(row, value_field)] do
+      %{
+        name: Map.get(row, time_field),
+        value: value,
+        value_text: Values.label(value),
+        severity: nil
       }
     end
   end

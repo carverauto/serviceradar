@@ -55,6 +55,26 @@
       },
       "allOf": [
         {
+          "if": {
+            "properties": {
+              "data_binding": {
+                "type": "object",
+                "required": ["series_fields"],
+                "properties": {"series_fields": {"type": "array"}}
+              }
+            },
+            "required": ["data_binding"]
+          },
+          "then": {
+            "properties": {
+              "data_binding": {
+                "required": ["time_field"],
+                "properties": {"time_field": {"type": "string", "minLength": 1}}
+              }
+            }
+          }
+        },
+        {
           "if": {"properties": {"visual_type": {"const": "kpi_grid"}}, "required": ["visual_type"]},
           "then": {
             "required": ["display_config"],

@@ -33,7 +33,7 @@ class ExploreScreen extends StatefulWidget {
     this.api,
     this.baseUri,
     this.auth,
-    this.now,
+    this.clock,
     this.onOpenTraffic,
     this.onOpenDashboards,
     this.onOpenDashboard,
@@ -53,7 +53,7 @@ class ExploreScreen extends StatefulWidget {
   final ServiceRadarApi? api;
   final Uri? baseUri;
   final ApiAuth? auth;
-  final DateTime? now;
+  final DateTime Function()? clock;
 
   final VoidCallback? onOpenTraffic;
   final VoidCallback? onOpenDashboards;
@@ -68,6 +68,9 @@ class ExploreScreen extends StatefulWidget {
 
 class _ExploreScreenState extends State<ExploreScreen> {
   final TextEditingController _searchController = TextEditingController();
+  String? _searchError;
+
+  DateTime get _now => (widget.clock ?? DateTime.now)();
   TrafficBreakdown? _trafficPreview;
   bool _trafficLoading = false;
   bool _trafficUnavailable = false;
@@ -170,7 +173,7 @@ class _ExploreScreenState extends State<ExploreScreen> {
   Future<void> _loadTrafficPreview() async {
     final source = widget.trafficDataSource;
     if (source == null || _starRocksRequired) return;
-    final now = widget.now ?? DateTime.now();
+    final now = _now;
     final generation = ++_trafficGeneration;
     bool isCurrent() => mounted && generation == _trafficGeneration;
     if (!_trafficLoading) {
@@ -221,7 +224,7 @@ class _ExploreScreenState extends State<ExploreScreen> {
           starRocksRequired: _trafficUnavailable,
           dataSource: widget.trafficDataSource,
           initialBreakdown: _trafficPreview,
-          now: widget.now,
+          clock: widget.clock,
           onShareGuide: widget.onShareStarRocksGuide,
         ),
       ),
@@ -239,7 +242,7 @@ class _ExploreScreenState extends State<ExploreScreen> {
           initialQuestion: question,
           dataSource: widget.questionDataSource,
           savedQuestions: widget.savedQuestions,
-          now: widget.now,
+          now: _now,
         ),
       ),
     );
@@ -255,14 +258,12 @@ class _ExploreScreenState extends State<ExploreScreen> {
     final built = await QuestionBuilderSheet.show(
       context,
       initialQuestion: initial,
-      now: widget.now,
+      now: _now,
       loadCatalog: dataSource is SrqlQuestionResultsDataSource
           ? dataSource.loadCatalog
           : null,
       isStarred: store == null ? null : (q) => store.containsSrql(q.toSrql()),
-      onToggleStar: store == null
-          ? null
-          : (q) => store.toggle(q, now: widget.now),
+      onToggleStar: store == null ? null : (q) => store.toggle(q, now: _now),
     );
     if (!mounted || built == null) return;
     _openQuestion(built);
@@ -273,11 +274,15 @@ class _ExploreScreenState extends State<ExploreScreen> {
     if (trimmed.isEmpty) return;
     if (trimmed.toLowerCase().startsWith('in:')) {
       final parsed = SentenceQuestion.parseAny(trimmed);
-      if (parsed != null) {
-        _openQuestion(parsed);
+      if (parsed == null) {
+        setState(() => _searchError = 'Enter a single in:<entity> query');
         return;
       }
+      setState(() => _searchError = null);
+      _openQuestion(parsed);
+      return;
     }
+    if (_searchError != null) setState(() => _searchError = null);
     final question = SentenceQuestion(
       kind: QuestionKind.logs,
       conditions: <String, QuestionCondition>{
@@ -419,10 +424,27 @@ class _ExploreScreenState extends State<ExploreScreen> {
                 ShiftSpacing.side,
                 ShiftSpacing.medium,
               ),
-              child: ShiftPillSearchField(
-                controller: _searchController,
-                hintText: 'Device, address, alert or log text',
-                onSubmitted: _submitSearch,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  ShiftPillSearchField(
+                    controller: _searchController,
+                    hintText: 'Device, address, alert or log text',
+                    onSubmitted: _submitSearch,
+                  ),
+                  if (_searchError != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: ShiftSpacing.xsmall),
+                      child: Text(
+                        _searchError!,
+                        key: const ValueKey<String>('explore_search_error'),
+                        style: ShiftTypography.caption.toTextStyle(
+                          color: palette.status.critical.foreground,
+                          platform: palette.platform,
+                        ),
+                      ),
+                    ),
+                ],
               ),
             ),
 

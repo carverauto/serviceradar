@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:serviceradar_mobile/core/core.dart';
@@ -840,6 +840,107 @@ void main() {
       },
     );
 
+    Widget recordingScreen(
+      CameraApi api,
+      CameraSnapshotQueue queue,
+      _FakeHlsPlayerFactory hlsFactory,
+    ) => _host(
+      CameraDetailScreen(
+        camera: makeTwoProfileCamera(),
+        api: api,
+        snapshotQueue: queue,
+        baseUri: _baseUri,
+        bootstrap: _bootstrap(),
+        liveRegistry: CameraLiveSessionRegistry(),
+        peerFactory: _FakeWebRtcPeerFactory(),
+        hlsPlayerFactory: hlsFactory,
+        isMeteredNetwork: () => false,
+        now: _fixedNow,
+      ),
+    );
+
+    testWidgets(
+      'returning to live while a recording request is pending never starts HLS',
+      (tester) async {
+        _usePhoneViewport(tester);
+        final hlsFactory = _FakeHlsPlayerFactory();
+        final playbackGate = Completer<void>();
+        final base = recordingHandler();
+        final client = _FakeHttpClient((req) async {
+          if (req.uri.path.endsWith('/playback')) await playbackGate.future;
+          return base(req);
+        });
+        final api = _makeApi(client);
+        final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
+        addTearDown(queue.dispose);
+
+        await tester.pumpWidget(recordingScreen(api, queue, hlsFactory));
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 2));
+
+        await tester.tap(find.text('Recorded, 10 min'));
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(
+          client.requests.where((r) => r.uri.path.endsWith('/playback')),
+          hasLength(1),
+        );
+
+        await tester.tap(find.text('Back to live'));
+        await tester.pump(const Duration(milliseconds: 50));
+        playbackGate.complete();
+        await tester.pump(const Duration(milliseconds: 50));
+        await tester.pump(const Duration(milliseconds: 50));
+
+        expect(hlsFactory.created, isEmpty);
+        expect(find.byKey(const ValueKey('fake_hls_video')), findsNothing);
+        expect(find.text('Back to live'), findsNothing);
+
+        await tester.pumpWidget(_host(const SizedBox.shrink()));
+        await tester.pump();
+      },
+    );
+
+    testWidgets('a failed clip switch stops the clip that was playing', (
+      tester,
+    ) async {
+      _usePhoneViewport(tester);
+      final hlsFactory = _FakeHlsPlayerFactory();
+      final base = recordingHandler();
+      var playbackCalls = 0;
+      final client = _FakeHttpClient((req) {
+        if (req.uri.path.endsWith('/playback') && ++playbackCalls > 1) {
+          return _json(403, {'error': 'forbidden'});
+        }
+        return base(req);
+      });
+      final api = _makeApi(client);
+      final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
+      addTearDown(queue.dispose);
+
+      await tester.pumpWidget(recordingScreen(api, queue, hlsFactory));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 2));
+
+      await tester.tap(find.text('Recorded, 10 min'));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(hlsFactory.created, hasLength(1));
+      final first = hlsFactory.created.first;
+      expect(first.isPlaying, isTrue);
+
+      await tester.ensureVisible(find.text('Recorded, 5 min'));
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.tap(find.text('Recorded, 5 min'));
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(playbackCalls, 2);
+      expect(first.disposed, isTrue);
+      expect(hlsFactory.created, hasLength(1));
+      expect(find.byKey(const ValueKey('fake_hls_video')), findsNothing);
+
+      await tester.pumpWidget(_host(const SizedBox.shrink()));
+      await tester.pump();
+    });
+
     testWidgets('picks the high profile only on unmetered networks', (
       tester,
     ) async {
@@ -1120,6 +1221,22 @@ void main() {
       'opens immersive fullscreen with InteractiveViewer and exits without disconnecting live peer',
       (tester) async {
         _usePhoneViewport(tester);
+        final orientationCalls = <List<Object?>>[];
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          (call) async {
+            if (call.method == 'SystemChrome.setPreferredOrientations') {
+              orientationCalls.add((call.arguments as List).cast<Object?>());
+            }
+            return null;
+          },
+        );
+        addTearDown(
+          () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+            SystemChannels.platform,
+            null,
+          ),
+        );
         final peerFactory = _FakeWebRtcPeerFactory();
         var relayOpens = 0;
         var relayCloses = 0;
@@ -1226,6 +1343,9 @@ void main() {
         expect(relayCloses, 0);
         expect(peerFactory.created.first.disposed, isFalse);
         expect(find.byKey(const ValueKey('fake_webrtc_video')), findsOneWidget);
+        expect(orientationCalls, hasLength(2));
+        expect(orientationCalls.first, isNotEmpty);
+        expect(orientationCalls.last, isEmpty);
 
         await tester.pumpWidget(_host(const SizedBox.shrink()));
         await tester.pump();

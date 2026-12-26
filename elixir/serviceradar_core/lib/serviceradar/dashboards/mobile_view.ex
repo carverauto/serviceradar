@@ -337,10 +337,19 @@ defmodule ServiceRadar.Dashboards.MobileView do
                 known_fields([item["field"]], "#{path}.series_fields[#{index}].field", frame),
               do: error
 
-        field_errors ++ series_errors
+        field_errors ++ series_errors ++ series_time_field(binding, path)
 
       error ->
         config_errors(error, path)
     end
   end
+
+  defp series_time_field(%{"series_fields" => [_ | _]} = binding, path) do
+    case binding["time_field"] do
+      field when is_binary(field) and field != "" -> []
+      _ -> ["#{path}.time_field is missing"]
+    end
+  end
+
+  defp series_time_field(_binding, _path), do: []
 end

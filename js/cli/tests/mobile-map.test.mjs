@@ -225,7 +225,7 @@ test("kpi_grid and multi-series line panels render from rows", () => {
 
   const multi = panelContent({
     visual_type: "line",
-    data_binding: {series_fields: [{field: "a", label: "A"}, {field: "b"}]},
+    data_binding: {time_field: "bucket", series_fields: [{field: "a", label: "A"}, {field: "b"}]},
     display_config: {unit: "ms"},
   }, rows)
   assert.deepEqual(multi, {
@@ -240,7 +240,7 @@ test("kpi_grid and multi-series line panels render from rows", () => {
 
   const gapped = panelContent({
     visual_type: "line",
-    data_binding: {series_fields: [{field: "a", label: "A"}, {field: "b", label: "B"}, {field: "c", label: "C"}]},
+    data_binding: {time_field: "bucket", series_fields: [{field: "a", label: "A"}, {field: "b", label: "B"}, {field: "c", label: "C"}]},
   }, [
     {bucket: "2026-06-12T10:00:00Z", a: 10, b: null, c: null},
     {bucket: "2026-06-12T11:00:00Z", a: 20, b: 8, c: null},
@@ -250,6 +250,30 @@ test("kpi_grid and multi-series line panels render from rows", () => {
     {name: "A", points: [10, 20, 30]},
     {name: "B", points: [null, 8, 9]},
   ])
+
+  const untimed = panelContent({
+    visual_type: "area",
+    data_binding: {time_field: "bucket", series_fields: [{field: "a", label: "A"}, {field: "b", label: "B"}]},
+  }, [
+    {bucket: "2026-06-12T10:00:00Z", a: 10, b: 4},
+    {bucket: "late", a: 15, b: 6},
+    {bucket: "2026-06-12T11:00:00Z", a: 20, b: 8},
+  ])
+  assert.deepEqual(untimed.series, [
+    {name: "A", points: [10, 20]},
+    {name: "B", points: [4, 8]},
+  ])
+})
+
+test("stat and count panels take their tone from thresholds", () => {
+  const rows = [{down_count: 2}, {down_count: 4}]
+  const band = {direction: "lower_is_better", warning: 1, critical: 5}
+  const stat = panelContent({visual_type: "stat", data_binding: {value_field: "down_count"}, display_config: {thresholds: band}}, rows)
+  assert.deepEqual(stat, {kind: "value", text: "6", severity: "critical"})
+  const count = panelContent({visual_type: "count", display_config: {thresholds: [{value: 3, tone: "warning"}]}}, rows)
+  assert.deepEqual(count, {kind: "value", text: "2", severity: null})
+  const plain = panelContent({visual_type: "stat", data_binding: {value_field: "down_count"}}, rows)
+  assert.equal(plain.severity, null)
 })
 
 test("threshold bands colour KPI values and chart thresholds become reference lines", () => {
@@ -275,7 +299,7 @@ test("threshold bands colour KPI values and chart thresholds become reference li
   const rules = [{value: 1, tone: "warning", label: "Warning"}, {value: 5, tone: "error", label: "Critical"}]
   const line = panelContent({
     visual_type: "line",
-    data_binding: {series_fields: [{field: "ap_count"}, {field: "down_count"}]},
+    data_binding: {time_field: "bucket", series_fields: [{field: "ap_count"}, {field: "down_count"}]},
     display_config: {thresholds: rules},
   }, rows)
   assert.deepEqual(line.thresholds, [

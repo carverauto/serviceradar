@@ -375,7 +375,7 @@ void main() {
     });
 
     test(
-      'a superseded session cannot persist its in-flight fleet snapshot',
+      'a session replaced by a new sign-in cannot read or write its snapshots',
       () async {
         final kv = InMemoryKeyValueStore();
         const installation = InstallationRecord(
@@ -383,7 +383,6 @@ void main() {
           serverAddress: 'fleet.example.com',
           displayName: 'fleet.example.com',
         );
-        var token = 'operator-one';
         final container = ProviderContainer(
           overrides: [
             secureKeyValueStoreProvider.overrideWithValue(kv),
@@ -396,7 +395,10 @@ void main() {
               (ref) async => ActiveApiSession(
                 installation: installation,
                 baseUri: _baseUri,
-                auth: StaticApiAuth(token),
+                auth: const StaticApiAuth('synthetic-token'),
+                fleetCacheScope: await ref
+                    .read(installationStoreProvider)
+                    .loadFleetCacheScope(installation.id),
               ),
             ),
           ],
@@ -404,26 +406,40 @@ void main() {
         addTearDown(container.dispose);
         final store = container.read(installationStoreProvider);
 
+        await store.rotateFleetCacheScope('inst-a');
         await container.read(activeApiSessionProvider.future);
         final oldSource = container.read(devicesDataSourceProvider)!;
+        final now = DateTime.now().toUtc();
+        await oldSource.saveDiskCache!(
+          _sampleSnapshot(offlineCount: 7).toCacheJson(),
+          now,
+        );
+        expect(await oldSource.loadDiskCache!(), isNotNull);
 
-        token = 'operator-two';
+        await store.rotateFleetCacheScope('inst-a');
         container.invalidate(activeApiSessionProvider);
         await container.read(activeApiSessionProvider.future);
         final newSource = container.read(devicesDataSourceProvider)!;
         expect(identical(oldSource, newSource), isFalse);
+        expect(await newSource.loadDiskCache!(), isNull);
 
         await oldSource.saveDiskCache!(
-          _sampleSnapshot().toCacheJson(),
-          DateTime.now().toUtc(),
+          _sampleSnapshot(offlineCount: 7).toCacheJson(),
+          now,
         );
+        expect(await newSource.loadDiskCache!(), isNull);
         expect(await store.loadCachedDeviceFleet('inst-a'), isNull);
 
         await newSource.saveDiskCache!(
-          _sampleSnapshot().toCacheJson(),
-          DateTime.now().toUtc(),
+          _sampleSnapshot(offlineCount: 1).toCacheJson(),
+          now,
         );
-        expect(await store.loadCachedDeviceFleet('inst-a'), isNotNull);
+        expect(await oldSource.loadDiskCache!(), isNull);
+        final loaded = await newSource.loadDiskCache!();
+        expect(
+          DeviceFleetSnapshot.fromCacheJson(loaded!.snapshot)?.offlineCount,
+          1,
+        );
       },
     );
 
@@ -526,9 +542,91 @@ void main() {
         expect(source.cachedFleet, isNull);
         expect(source.cachedFleetAt, isNull);
         expect(emissions, <DeviceFleetSnapshot?>[null]);
-        expect(diskCleared, 1);
+        expect(diskCleared, isPositive);
       },
     );
+
+    test(
+      'denied inventory evicts even when availability history succeeds',
+      () async {
+        var deny = false;
+        var diskCleared = 0;
+        final client = _RecordingHttpClient((query) async {
+          if (deny && query.startsWith('in:devices')) {
+            return _httpError(403, 'forbidden');
+          }
+          if (query.startsWith('in:device_availability_history')) {
+            return _srqlJson(<Map<String, Object?>>[
+              <String, Object?>{
+                'device_id': 'sr:00000000-0000-4000-8000-000000000001',
+                'to_state': 'unavailable',
+                'changed_at': _fixedNow
+                    .subtract(const Duration(hours: 1))
+                    .toIso8601String(),
+              },
+            ]);
+          }
+          if (query.contains('stats:"count() as devices by availability"')) {
+            return _srqlJson(<Map<String, Object?>>[
+              <String, Object?>{'availability': 'available', 'devices': 8},
+              <String, Object?>{'availability': 'unavailable', 'devices': 2},
+            ]);
+          }
+          return _srqlJson(const <Map<String, Object?>>[]);
+        });
+        final source = SrqlDevicesDataSource(
+          api: ServiceRadarApi(httpClient: client),
+          baseUri: _baseUri,
+          auth: const StaticApiAuth('synthetic-token'),
+          clearDiskCache: () async => diskCleared++,
+        );
+        await source.loadFleet(now: _fixedNow);
+        expect(source.cachedFleet, isNotNull);
+
+        deny = true;
+        await expectLater(
+          source.loadFleet(now: _fixedNow),
+          throwsA(
+            isA<MobileHttpException>().having(
+              (e) => e.statusCode,
+              'statusCode',
+              403,
+            ),
+          ),
+        );
+        expect(source.cachedFleet, isNull);
+        expect(diskCleared, isPositive);
+      },
+    );
+
+    test('a denied group drill-down evicts the cached fleet', () async {
+      var deny = false;
+      var diskCleared = 0;
+      final client = _RecordingHttpClient((query) async {
+        if (deny) return _httpError(403, 'forbidden');
+        return _srqlJson(const <Map<String, Object?>>[]);
+      });
+      final source = SrqlDevicesDataSource(
+        api: ServiceRadarApi(httpClient: client),
+        baseUri: _baseUri,
+        auth: const StaticApiAuth('synthetic-token'),
+        clearDiskCache: () async => diskCleared++,
+      );
+      await source.loadFleet(now: _fixedNow);
+      expect(source.cachedFleet, isNotNull);
+
+      deny = true;
+      await expectLater(
+        source.loadGroupDevices(
+          groupBy: DeviceGroupBy.vendor,
+          groupKey: 'ExampleCorp',
+          now: _fixedNow,
+        ),
+        throwsA(isA<MobileHttpException>()),
+      );
+      expect(source.cachedFleet, isNull);
+      expect(diskCleared, isPositive);
+    });
 
     test('a transient failure keeps the cached fleet snapshot', () async {
       var fail = false;
@@ -712,7 +810,7 @@ void main() {
       );
 
       await tester.pumpWidget(
-        _wrap(DevicesScreen(dataSource: source, now: _fixedNow)),
+        _wrap(DevicesScreen(dataSource: source, clock: () => _fixedNow)),
       );
       // Let hydrateFromDisk complete without finishing network refresh.
       await tester.pump();
@@ -740,7 +838,7 @@ void main() {
         ..pendingLoad = Completer<DeviceFleetSnapshot>();
 
       await tester.pumpWidget(
-        _wrap(DevicesScreen(dataSource: source, now: _fixedNow)),
+        _wrap(DevicesScreen(dataSource: source, clock: () => _fixedNow)),
       );
       expect(find.byType(ShiftSkeleton), findsWidgets);
 

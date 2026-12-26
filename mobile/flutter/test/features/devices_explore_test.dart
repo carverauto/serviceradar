@@ -271,7 +271,9 @@ void main() {
         final devices = _syntheticDevices(6, withSite: true);
         final snapshot = buildFleetSnapshot(devices, now: _fixedNow);
         await tester.pumpWidget(
-          _wrap(DevicesScreen(initialSnapshot: snapshot, now: _fixedNow)),
+          _wrap(
+            DevicesScreen(initialSnapshot: snapshot, clock: () => _fixedNow),
+          ),
         );
 
         expect(
@@ -293,7 +295,9 @@ void main() {
         final devices = _syntheticDevices(32, withSite: true);
         final snapshot = buildFleetSnapshot(devices, now: _fixedNow);
         await tester.pumpWidget(
-          _wrap(DevicesScreen(initialSnapshot: snapshot, now: _fixedNow)),
+          _wrap(
+            DevicesScreen(initialSnapshot: snapshot, clock: () => _fixedNow),
+          ),
         );
 
         expect(
@@ -401,7 +405,7 @@ void main() {
     testWidgets(
       'Explore puts Traffic first and never lists Ports of all devices',
       (tester) async {
-        await tester.pumpWidget(_wrap(ExploreScreen(now: _fixedNow)));
+        await tester.pumpWidget(_wrap(ExploreScreen(clock: () => _fixedNow)));
 
         final trafficCard = find.byKey(
           const ValueKey<String>('explore_traffic_card'),
@@ -494,7 +498,9 @@ void main() {
       );
 
       await tester.pumpWidget(
-        _wrap(TrafficScreen(initialBreakdown: breakdown, now: _fixedNow)),
+        _wrap(
+          TrafficScreen(initialBreakdown: breakdown, clock: () => _fixedNow),
+        ),
       );
       expect(find.text('Much like yesterday'), findsOneWidget);
       expect(find.text('All others'), findsNothing);
@@ -507,7 +513,7 @@ void main() {
         _wrap(
           TrafficScreen(
             dataSource: _FakeTimeoutTrafficSource(),
-            now: _fixedNow,
+            clock: () => _fixedNow,
           ),
         ),
       );
@@ -535,7 +541,9 @@ void main() {
       );
 
       await tester.pumpWidget(
-        _wrap(TrafficScreen(initialBreakdown: breakdown, now: _fixedNow)),
+        _wrap(
+          TrafficScreen(initialBreakdown: breakdown, clock: () => _fixedNow),
+        ),
       );
 
       expect(find.text('No flow data for this window'), findsOneWidget);
@@ -561,7 +569,9 @@ void main() {
       );
 
       await tester.pumpWidget(
-        _wrap(TrafficScreen(initialBreakdown: breakdown, now: _fixedNow)),
+        _wrap(
+          TrafficScreen(initialBreakdown: breakdown, clock: () => _fixedNow),
+        ),
       );
 
       expect(find.text('Compare'), findsNothing);
@@ -595,7 +605,9 @@ void main() {
       );
 
       await tester.pumpWidget(
-        _wrap(TrafficScreen(initialBreakdown: breakdown, now: _fixedNow)),
+        _wrap(
+          TrafficScreen(initialBreakdown: breakdown, clock: () => _fixedNow),
+        ),
       );
 
       // 75 MB in one 1-minute bucket is 75e6 * 8 / 60 = 10 Mbit/s.
@@ -778,7 +790,7 @@ void main() {
     ) async {
       await tester.binding.setSurfaceSize(const Size(800, 4000));
       addTearDown(() => tester.binding.setSurfaceSize(null));
-      await tester.pumpWidget(_wrap(ExploreScreen(now: _fixedNow)));
+      await tester.pumpWidget(_wrap(ExploreScreen(clock: () => _fixedNow)));
 
       expect(find.text('Ports that matter'), findsOneWidget);
       expect(find.text('Open alerts'), findsOneWidget);
@@ -1274,7 +1286,7 @@ void main() {
               api: api,
               baseUri: Uri.parse('https://demo.example.invalid'),
               auth: const StaticApiAuth('tok'),
-              now: _fixedNow,
+              clock: () => _fixedNow,
               onOpenDashboard: (d) => openedId = d.id,
             ),
           ),
@@ -1352,7 +1364,7 @@ void main() {
               api: api,
               baseUri: Uri.parse('https://demo.example.invalid'),
               auth: const StaticApiAuth('tok'),
-              now: _fixedNow,
+              clock: () => _fixedNow,
             ),
           ),
         );
@@ -1399,7 +1411,9 @@ void main() {
         );
 
         await tester.pumpWidget(
-          _wrap(TrafficScreen(initialBreakdown: breakdown, now: _fixedNow)),
+          _wrap(
+            TrafficScreen(initialBreakdown: breakdown, clock: () => _fixedNow),
+          ),
         );
         expect(find.byTooltip('Back'), findsNothing);
         expect(
@@ -1421,7 +1435,7 @@ void main() {
                       MaterialPageRoute<void>(
                         builder: (_) => TrafficScreen(
                           initialBreakdown: breakdown,
-                          now: _fixedNow,
+                          clock: () => _fixedNow,
                         ),
                       ),
                     );
@@ -1442,7 +1456,7 @@ void main() {
     testWidgets(
       'ExploreScreen never shows hardcoded fake dashboard titles when empty',
       (tester) async {
-        await tester.pumpWidget(_wrap(ExploreScreen(now: _fixedNow)));
+        await tester.pumpWidget(_wrap(ExploreScreen(clock: () => _fixedNow)));
         await tester.pumpAndSettle();
 
         expect(find.text('Night desk'), findsNothing);

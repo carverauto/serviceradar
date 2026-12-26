@@ -783,7 +783,7 @@ void main() {
 
         // Calling stop, onBackground, and dispose closes viewer & relay exact-once.
         await controller.stop();
-        await controller.onBackground(pipActive: false);
+        await controller.onBackground();
         controller.dispose();
 
         expect(viewerCloses, 1);
@@ -2564,6 +2564,83 @@ void main() {
       expect(api.fleetListenable.value, isNull);
       expect(await store.loadCachedCameraFleet(instId, now: fixedNow), isNull);
     });
+
+    test(
+      'a denied motion or drill-down query evicts the cached camera fleet',
+      () async {
+        var mode = 'ok';
+        var diskCleared = 0;
+        final http = _FakeHttpClient((request) async {
+          final body = jsonDecode(utf8.decode(request.body!)) as Map;
+          final query = body['query'] as String;
+          if (query.contains('by availability_status')) {
+            return _jsonResponse(200, {
+              'results': [
+                {'availability_status': 'available', 'cameras': 1},
+              ],
+            });
+          }
+          if (query.contains('last_event_type:"motion"')) {
+            if (mode == 'motion403') {
+              return _jsonResponse(403, {'error': 'forbidden'});
+            }
+            if (mode == 'motion503') {
+              return _jsonResponse(503, {'error': 'unavailable'});
+            }
+            return _jsonResponse(200, {'results': []});
+          }
+          if (query.contains('vendor:')) {
+            return _jsonResponse(403, {'error': 'forbidden'});
+          }
+          return _jsonResponse(200, {
+            'results': [
+              {
+                'id': _camId,
+                'display_name': 'North entrance',
+                'availability_status': 'available',
+              },
+            ],
+          });
+        });
+        final api = _makeApi(http, clearDiskCache: () async => diskCleared++);
+
+        mode = 'motion503';
+        await api.loadCameraFleetSummary();
+        expect(api.cachedFleet?.totalCount, 1);
+        expect(diskCleared, 0);
+
+        mode = 'motion403';
+        await expectLater(
+          api.loadCameraFleetSummary(),
+          throwsA(
+            isA<CameraApiException>().having(
+              (e) => e.statusCode,
+              'status',
+              403,
+            ),
+          ),
+        );
+        expect(api.cachedFleet, isNull);
+        expect(diskCleared, 1);
+
+        mode = 'ok';
+        await api.loadCameraFleetSummary();
+        expect(api.cachedFleet, isNotNull);
+        await expectLater(
+          api.listCamerasByGroup(CameraGroupBy.vendor, 'Acme Optics'),
+          throwsA(
+            isA<CameraApiException>().having(
+              (e) => e.statusCode,
+              'status',
+              403,
+            ),
+          ),
+        );
+        expect(api.cachedFleet, isNull);
+        expect(api.fleetListenable.value, isNull);
+        expect(diskCleared, 2);
+      },
+    );
 
     test('CameraApi.loadCameraFleetSummary fails without replacing the cached snapshot when required data fails', () async {
       var mode = 'ok';

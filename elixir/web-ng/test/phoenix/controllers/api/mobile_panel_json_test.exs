@@ -206,6 +206,32 @@ defmodule ServiceRadarWebNGWeb.Api.MobilePanelJSONTest do
     refute Map.has_key?(plain, :thresholds)
   end
 
+  test "a multi-series line keeps every series when a row's time is not a time" do
+    rows = [
+      %{"bucket" => "2026-06-12T10:00:00Z", "region" => "east", "lcp" => 1800, "ttfb" => 280},
+      %{"bucket" => "late", "region" => "west", "lcp" => 1900, "ttfb" => 300},
+      %{"bucket" => "2026-06-12T11:00:00Z", "region" => "east", "lcp" => 2100, "ttfb" => 320}
+    ]
+
+    binding = %{
+      "time_field" => "bucket",
+      "label_field" => "region",
+      "series_fields" => [
+        %{"field" => "lcp", "label" => "LCP"},
+        %{"field" => "ttfb", "label" => "TTFB"}
+      ]
+    }
+
+    data = show(:area, rows, %{}, [], binding).data
+    assert data.kind == "series"
+    assert data.style == "area"
+
+    assert Enum.map(data.series, &{&1.name, &1.points}) == [
+             {"LCP", [["2026-06-12T10:00:00Z", 1800], ["2026-06-12T11:00:00Z", 2100]]},
+             {"TTFB", [["2026-06-12T10:00:00Z", 280], ["2026-06-12T11:00:00Z", 320]]}
+           ]
+  end
+
   test "stat and bar panels evaluate display_config thresholds" do
     band = %{"direction" => "lower_is_better", "warning" => 2500, "critical" => 4000}
 

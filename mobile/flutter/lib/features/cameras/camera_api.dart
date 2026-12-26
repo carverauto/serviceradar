@@ -211,18 +211,11 @@ class CameraApi {
     if (existing != null) return existing;
     final gen = _cacheGeneration;
     late final Future<CameraFleetSnapshot> future;
-    future = _fetchCameraFleetSummary(gen)
-        .catchError((Object error, StackTrace stackTrace) {
-          if (error is CameraApiException && error.isAccessDenied) {
-            _evictFleetCache();
-          }
-          Error.throwWithStackTrace(error, stackTrace);
-        })
-        .whenComplete(() {
-          if (identical(_inFlightFleet, future)) {
-            _inFlightFleet = null;
-          }
-        });
+    future = _fetchCameraFleetSummary(gen).whenComplete(() {
+      if (identical(_inFlightFleet, future)) {
+        _inFlightFleet = null;
+      }
+    });
     _inFlightFleet = future;
     return future;
   }
@@ -256,6 +249,8 @@ class CameraApi {
     ).wait;
 
     final totalRows = _requireRows(totalsResult);
+    _throwIfAccessDenied(sampleResult);
+    _throwIfAccessDenied(motionResult);
 
     var online = 0;
     var offline = 0;
@@ -339,6 +334,24 @@ class CameraApi {
     return snapshot;
   }
 
+  void _throwIfAccessDenied(
+    ({List<Map<String, Object?>>? rows, Object? error}) result,
+  ) {
+    final error = result.error;
+    if (error is MobileHttpException && error.isAccessDenied) {
+      throw _mapHttpException(error);
+    }
+  }
+
+  Future<T> _runSrql<T>(Future<T> Function(String token) request) async {
+    try {
+      return await auth.run(request);
+    } on MobileHttpException catch (error) {
+      if (error.isAccessDenied) _evictFleetCache();
+      rethrow;
+    }
+  }
+
   List<Map<String, Object?>> _requireRows(
     ({List<Map<String, Object?>>? rows, Object? error}) result,
   ) {
@@ -396,7 +409,7 @@ class CameraApi {
     required int limit,
   }) async {
     try {
-      final result = await auth.run(
+      final result = await _runSrql(
         (token) => api.runSrqlQuery(
           baseUri: baseUri,
           accessToken: token,
@@ -448,7 +461,7 @@ class CameraApi {
     String query, {
     required int limit,
   }) async {
-    final result = await auth.run(
+    final result = await _runSrql(
       (token) => api.runSrqlQuery(
         baseUri: baseUri,
         accessToken: token,
@@ -464,7 +477,7 @@ class CameraApi {
     required int pageLimit,
     required List<String> keyFields,
   }) {
-    return auth.run(
+    return _runSrql(
       (token) => api.queryAllPages(
         baseUri: baseUri,
         accessToken: token,

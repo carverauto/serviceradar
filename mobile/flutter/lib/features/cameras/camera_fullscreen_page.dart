@@ -86,11 +86,7 @@ class _CameraFullscreenPageState extends State<CameraFullscreenPage> {
   @override
   void dispose() {
     unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
-    unawaited(
-      SystemChrome.setPreferredOrientations(const [
-        DeviceOrientation.portraitUp,
-      ]),
-    );
+    unawaited(SystemChrome.setPreferredOrientations(const []));
     super.dispose();
   }
 

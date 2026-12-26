@@ -288,7 +288,7 @@ String? _firstSeriesKey(Map<String, Object?>? map) {
 }
 
 /// Extracts anomaly series context from [alert] when it was triggered by an
-/// anomaly or carries enough metric/device/time identity to plot its chart.
+/// anomaly.
 AlertAnomalyContext? extractAlertAnomalyContext(AlertRecord alert) {
   final rawMeta = alert.rawMetadata;
   final groupValues = asJsonMap(rawMeta['group_values']);
@@ -326,11 +326,7 @@ AlertAnomalyContext? extractAlertAnomalyContext(AlertRecord alert) {
       _nonBlank(diagnosticsGroupValues?['device']) ??
       decoded?.identity;
 
-  final isExplicitAnomaly = _mentionsAnomaly(alert);
-  final hasMetricContext =
-      metricName != null && deviceUid != null && alert.triggeredAt != null;
-
-  if (decoded == null && !isExplicitAnomaly && !hasMetricContext) {
+  if (decoded == null && episodeUid == null && !_mentionsAnomaly(alert)) {
     return null;
   }
 

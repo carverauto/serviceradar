@@ -170,8 +170,9 @@ class OAuthSessionManager {
       refreshToken: response.refreshToken,
       expiresAt: _clock.now().add(Duration(seconds: response.expiresInSeconds)),
     );
-    await _store.clearCachedFleets(installation.id);
+    await _store.rotateFleetCacheScope(installation.id);
     await _store.saveTokens(installation.id, tokens);
+    await _store.rotateFleetCacheScope(installation.id);
     return tokens;
   }
 

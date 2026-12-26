@@ -216,7 +216,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     if (state == AppLifecycleState.paused) {
       _pausedByLifecycle = true;
       unawaited(_ptzController.release());
-      unawaited(_liveController.onBackground(pipActive: false));
+      unawaited(_liveController.onBackground());
       final player = _hlsPlayer;
       if (player != null && player.isPlaying) {
         unawaited(player.pause());
@@ -369,11 +369,12 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     _notifyDetailChanged();
     unawaited(_ptzController.release());
     await _liveController.stop(reason: 'switched_to_recording');
+    if (!mounted || !_isRecordingMode) return;
     final window = await _recordingsController.playFrom(
       targetUtc,
       streamProfileId: _recordingProfileId,
     );
-    if (!mounted || window == null) return;
+    if (!mounted || window == null || !_isRecordingMode) return;
     final uri = _recordingsController.state.playlistUri;
     if (uri != null && uri != _activePlaylistUri) {
       await _attachHlsPlayer(uri);
@@ -381,6 +382,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   }
 
   Future<void> _backToLive() async {
+    _recordingsController.stopPlayback();
     _disposeHlsPlayer();
     _isRecordingMode = false;
     _activePlaylistUri = null;
@@ -658,7 +660,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
                         await _liveController.stop(
                           reason: 'switched_to_recording',
                         );
-                        if (!mounted) return;
+                        if (!mounted || !_isRecordingMode) return;
                         await _recordingsController.jumpToNextRecordedAfter(
                           atUtc,
                         );
@@ -1015,28 +1017,17 @@ class _CameraDetailRouteLoaderState extends State<CameraDetailRouteLoader> {
 
   Future<CameraSource?> _resolve() async {
     final query = 'in:camera_sources id:${srqlQuote(widget.cameraId)} limit:1';
-    try {
-      final result = await widget.api.auth.run(
-        (token) => widget.api.api.runSrqlQuery(
-          baseUri: widget.baseUri,
-          accessToken: token,
-          query: query,
-          limit: 1,
-        ),
-      );
-      if (result.results.isNotEmpty) {
-        final cam = CameraSource.fromJson(result.results.first);
-        if (cam.id.isNotEmpty) return cam;
-      }
-    } on Object {
-      // Fallback to bounded list scan below.
-    }
-
-    final page = await widget.api.listCameras(limit: 200);
-    for (final cam in page.cameras) {
-      if (cam.id == widget.cameraId) return cam;
-    }
-    return null;
+    final result = await widget.api.auth.run(
+      (token) => widget.api.api.runSrqlQuery(
+        baseUri: widget.baseUri,
+        accessToken: token,
+        query: query,
+        limit: 1,
+      ),
+    );
+    if (result.results.isEmpty) return null;
+    final cam = CameraSource.fromJson(result.results.first);
+    return cam.id.isEmpty ? null : cam;
   }
 
   @override

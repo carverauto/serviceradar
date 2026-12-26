@@ -81,17 +81,17 @@ void main() {
       expect(parsed, isNotNull);
       expect(parsed!.isCustomEntity, isTrue);
       expect(parsed.sourceEntity, 'flows');
-      expect(parsed.time, 'time:last_1h');
-      expect(parsed.sort, 'sort:time:desc');
-      expect(parsed.extra, [
-        'protocol_name:TCP',
-        'dst_endpoint_port:443',
-        'limit:50',
-      ]);
       expect(
         parsed.toSrql(),
-        'in:flows protocol_name:TCP dst_endpoint_port:443 limit:50 time:last_1h sort:time:desc',
+        'in:flows protocol_name:TCP dst_endpoint_port:443 time:last_1h sort:time:desc limit:50',
       );
+
+      final ordered = SentenceQuestion.parseAny(
+        'in:flows protocol_name:TCP limit:50 time:last_1h sort:time:desc',
+      )!;
+      expect(ordered.time, 'time:last_1h');
+      expect(ordered.sort, 'sort:time:desc');
+      expect(ordered.extra, ['protocol_name:TCP', 'limit:50']);
       expect(SentenceQuestion.parseAny('in:logs in:flows'), isNull);
       expect(SentenceQuestion.parseAny('no source here'), isNull);
     });
@@ -539,5 +539,107 @@ void main() {
       expect(find.text('In: OTel traces'), findsOneWidget);
       expect(find.text('status_code:ERROR'), findsOneWidget);
     });
+  });
+
+  group('Editable SRQL runs the displayed query', () {
+    test('a stats query with its own alias, sort and limit runs unchanged', () {
+      const typed =
+          'in:logs stats:"count() as hits by service_name" sort:hits:asc limit:5';
+      final parsed = SentenceQuestion.parseAny(typed)!;
+      expect(parsed.toSrql(), typed);
+    });
+
+    test('a literal body equality is not rewritten to a substring match', () {
+      const typed = 'in:logs body:timeout time:last_1h sort:timestamp:desc';
+      final parsed = SentenceQuestion.parseAny(typed)!;
+      expect(parsed.toSrql(), typed);
+      expect(parsed.toSrql(), isNot(contains('%timeout%')));
+    });
+
+    test('a query the builder renders itself keeps its structured form', () {
+      final built = SentenceQuestion(
+        kind: QuestionKind.logs,
+        conditions: const <String, QuestionCondition>{
+          'level': QuestionCondition(values: <String>['error']),
+        },
+        time: 'time:last_1h',
+      );
+      final parsed = SentenceQuestion.parseAny(built.toSrql())!;
+      expect(parsed.isCustomEntity, isFalse);
+      expect(parsed.conditions['level']!.values, <String>['error']);
+      expect(parsed.toSrql(), built.toSrql());
+    });
+
+    testWidgets('Show is disabled while the SRQL bar holds an invalid query', (
+      tester,
+    ) async {
+      SentenceQuestion? returned;
+      await tester.pumpWidget(
+        _wrap(
+          Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () async {
+                  returned = await QuestionBuilderSheet.show(
+                    context,
+                    initialQuestion: SentenceQuestion(
+                      kind: QuestionKind.logs,
+                      time: 'time:last_1h',
+                    ),
+                    now: _fixedNow,
+                  );
+                },
+                child: const Text('Open builder'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open builder'));
+      await tester.pumpAndSettle();
+
+      final bar = find.byKey(const ValueKey<String>('builder_srql_bar'));
+      final show = find.byKey(const ValueKey<String>('builder_show_button'));
+
+      await tester.enterText(bar, 'in:logs in:flows');
+      await tester.pump();
+      expect(tester.widget<FilledButton>(show).onPressed, isNull);
+
+      const typed =
+          'in:logs stats:"count() as hits by service_name" sort:hits:asc limit:5';
+      await tester.enterText(bar, typed);
+      await tester.pump();
+      expect(tester.widget<FilledButton>(show).onPressed, isNotNull);
+      await tester.ensureVisible(show);
+      await tester.tap(show);
+      await tester.pumpAndSettle();
+      expect(returned?.toSrql(), typed);
+    });
+
+    testWidgets(
+      'a malformed in: search shows an error instead of a log search',
+      (tester) async {
+        final opened = <SentenceQuestion>[];
+        await tester.pumpWidget(
+          _wrap(
+            ExploreScreen(clock: () => _fixedNow, onOpenQuestion: opened.add),
+          ),
+        );
+        await tester.pump();
+
+        await tester.enterText(
+          find.byType(TextField).first,
+          'in:logs in:flows',
+        );
+        await tester.testTextInput.receiveAction(TextInputAction.search);
+        await tester.pump();
+
+        expect(opened, isEmpty);
+        expect(
+          find.byKey(const ValueKey<String>('explore_search_error')),
+          findsOneWidget,
+        );
+      },
+    );
   });
 }

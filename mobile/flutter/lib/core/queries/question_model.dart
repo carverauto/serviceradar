@@ -247,8 +247,18 @@ class SentenceQuestion {
 
   /// Parses an SRQL string into a [SentenceQuestion], or returns `null` when
   /// the query cannot be represented safely as a sentence question.
-  static SentenceQuestion? parse(String srql) {
-    final tokens = _tokenize(srql.trim());
+  static SentenceQuestion? parse(String srql) =>
+      _parseStructured(_tokenize(srql.trim()));
+
+  static bool _sameTokens(List<String> a, List<String> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  static SentenceQuestion? _parseStructured(List<String> tokens) {
     if (tokens.isEmpty) return null;
 
     QuestionKind? kind;
@@ -372,13 +382,14 @@ class SentenceQuestion {
 
   /// Parses either a built-in [QuestionKind] query (via [parse]) or an
   /// arbitrary single-source catalog entity query (e.g. `in:flows ...`),
-  /// preserving filter, `stats:`, and `limit:` tokens in [extra].
+  /// preserving every other clause verbatim so [toSrql] reproduces it.
   static SentenceQuestion? parseAny(String srql) {
-    final direct = parse(srql);
-    if (direct != null) return direct;
-
     final tokens = _tokenize(srql.trim());
     if (tokens.isEmpty) return null;
+    final direct = _parseStructured(tokens);
+    if (direct != null && _sameTokens(_tokenize(direct.toSrql()), tokens)) {
+      return direct;
+    }
 
     String? source;
     String? time;
@@ -404,13 +415,22 @@ class SentenceQuestion {
     }
 
     if (source == null) return null;
-    final knownKind = QuestionKind.fromSource(source);
-    return SentenceQuestion(
-      kind: knownKind ?? QuestionKind.events,
-      customSource: knownKind == null ? source : null,
+    final kind = QuestionKind.fromSource(source) ?? QuestionKind.events;
+    final split = SentenceQuestion(
+      kind: kind,
+      customSource: source,
       time: time,
       sort: sort,
       extra: extra,
+    );
+    if (_sameTokens(_tokenize(split.toSrql()), tokens)) return split;
+    return SentenceQuestion(
+      kind: kind,
+      customSource: source,
+      extra: [
+        for (final token in tokens)
+          if (token != source) token,
+      ],
     );
   }
 
