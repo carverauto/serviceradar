@@ -9,6 +9,10 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
   metadata becomes the catalog `Playbook` row, upserted via
   `Playbook.upsert_git` with `source_type: :git`.
 
+  Only regular files inside the clone are read. Symbolic links are
+  checked out as plain files, and a link already on disk is reported as
+  skipped, never followed. A file over 1 MiB is skipped the same way.
+
   Path layout: `<base_dir>/<repository_id>/`. For cache configuration and
   temporary-directory requirements, see `docs/docs/ansible.md`,
   "Configure environment variables". Each pod has its own cache; sharing
@@ -43,6 +47,8 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
 
   @default_interval_seconds 600
   @min_interval_seconds 60
+  @max_playbook_bytes 1_048_576
+  @max_summary_skips 5
 
   @spec ensure_scheduled(String.t()) ::
           {:ok, Oban.Job.t()} | {:ok, :already_scheduled} | {:error, term()}
@@ -96,8 +102,9 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
 
     case ensure_clone(repo, repo_dir, opts) do
       :ok ->
-        diagnostics = ingest_playbooks(repo, repo_dir, opts)
-        record_sync(repo, :ok, "synced #{map_size(diagnostics)} playbooks", diagnostics, opts)
+        relpaths = discover_yaml_files(repo_dir)
+        diagnostics = ingest_playbooks(repo, repo_dir, relpaths, opts)
+        record_sync(repo, :ok, sync_summary(relpaths, diagnostics), diagnostics, opts)
         :ok
 
       {:error, reason} ->
@@ -126,7 +133,8 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
   Parse a playbook YAML string into a metadata map suitable for
   `Playbook.upsert_git`. Returns `{:ok, args}` or
   `{:error, reason}`. Empty playbooks parse cleanly with empty
-  fields (we still want a row to mark the file as recognized).
+  fields (we still want a row to mark the file as recognized). A
+  document whose first play is not a mapping is a parse error.
 
   Extracted fields come from the first play in the playbook:
     * `name` — from `name:`, falling back to the file's basename
@@ -143,7 +151,7 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
   def parse_playbook(yaml, fallback_name) when is_binary(yaml) do
     case YamlElixir.read_from_string(yaml) do
       {:ok, parsed} ->
-        {:ok, normalize_playbook(parsed, fallback_name)}
+        parsed |> List.wrap() |> normalize_playbook(fallback_name)
 
       {:error, %YamlElixir.ParsingError{message: msg}} ->
         {:error, {:parse_error, msg}}
@@ -153,10 +161,15 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
     end
   end
 
-  defp normalize_playbook(parsed, fallback_name) do
-    plays = List.wrap(parsed)
-    first = List.first(plays) || %{}
+  defp normalize_playbook([], fallback_name), do: {:ok, playbook_args(%{}, fallback_name)}
 
+  defp normalize_playbook([first | _], fallback_name) when is_map(first),
+    do: {:ok, playbook_args(first, fallback_name)}
+
+  defp normalize_playbook(_plays, _fallback_name),
+    do: {:error, {:parse_error, "the first play is not a mapping"}}
+
+  defp playbook_args(first, fallback_name) do
     %{
       name: string_or(first["name"], fallback_name),
       description: nil,
@@ -188,8 +201,8 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
 
   @doc """
   List `.yml` and `.yaml` files in `dir` recursively, returning paths
-  relative to `dir`. Skips dotfiles and `roles/*/handlers/*` (handlers
-  aren't standalone playbooks).
+  relative to `dir`. Skips dotfiles and descends only into real
+  directories, not links to them.
   """
   @spec discover_yaml_files(Path.t()) :: [Path.t()]
   def discover_yaml_files(dir) do
@@ -205,7 +218,7 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
           path = Path.join(current, name)
 
           cond do
-            File.dir?(path) -> do_walk(base, path)
+            real_directory?(path) -> do_walk(base, path)
             yaml_file?(name) -> [Path.relative_to(path, base)]
             true -> []
           end
@@ -215,6 +228,8 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
         []
     end
   end
+
+  defp real_directory?(path), do: match?({:ok, %File.Stat{type: :directory}}, File.lstat(path))
 
   defp yaml_file?(name) do
     Path.extname(name) in [".yml", ".yaml"]
@@ -250,7 +265,8 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
     cmd_opts = [stderr_to_stdout: true]
     cmd_opts = if opts[:cd], do: Keyword.put(cmd_opts, :cd, opts[:cd]), else: cmd_opts
 
-    case runner.("git", args, cmd_opts) do
+    # Links in the repository are checked out as plain files holding the link text.
+    case runner.("git", ["-c", "core.symlinks=false" | args], cmd_opts) do
       {output, 0} -> {:ok, output}
       {output, code} -> {:error, {:git_failed, code, String.trim(to_string(output))}}
     end
@@ -258,17 +274,16 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
     err in ErlangError -> {:error, {:git_unavailable, Exception.message(err)}}
   end
 
-  defp ingest_playbooks(repo, repo_dir, opts) do
+  # Reads and upserts one file at a time; only the paths are held for the whole walk.
+  defp ingest_playbooks(repo, repo_dir, relpaths, opts) do
     upsert_fn = Keyword.get(opts, :upsert_fn, &Playbook.upsert_git/2)
     actor = Keyword.fetch!(opts, :actor)
 
-    repo_dir
-    |> discover_yaml_files()
-    |> Enum.reduce(%{}, fn relpath, diags ->
+    Enum.reduce(relpaths, %{}, fn relpath, diags ->
       abs = Path.join(repo_dir, relpath)
       basename = relpath |> Path.basename() |> Path.rootname()
 
-      case File.read(abs) do
+      case read_playbook(abs) do
         {:ok, body} ->
           case parse_playbook(body, basename) do
             {:ok, parsed} ->
@@ -283,28 +298,65 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
               end
 
             {:error, {:parse_error, msg}} ->
-              error_args = %{
-                repository_id: repo.id,
-                path: relpath,
-                name: basename,
-                description: nil,
-                hosts_pattern: nil,
-                tags: [],
-                declared_vars: %{},
-                vars_prompt: [],
-                parse_status: :error,
-                parse_diagnostics: %{"yaml_error" => msg},
-                metadata: %{}
-              }
-
+              error_args = error_args(repo, relpath, basename, %{"yaml_error" => msg})
               _ = upsert_fn.(error_args, actor: actor)
               Map.put(diags, relpath, "yaml parse error: #{msg}")
           end
+
+        {:skip, reason} ->
+          skip_args = error_args(repo, relpath, basename, %{"skipped" => reason})
+          _ = upsert_fn.(skip_args, actor: actor)
+          Map.put(diags, relpath, "skipped: #{reason}")
 
         {:error, reason} ->
           Map.put(diags, relpath, "read failed: #{inspect(reason)}")
       end
     end)
+  end
+
+  defp error_args(repo, relpath, name, diagnostics) do
+    %{
+      repository_id: repo.id,
+      path: relpath,
+      name: name,
+      description: nil,
+      hosts_pattern: nil,
+      tags: [],
+      declared_vars: %{},
+      vars_prompt: [],
+      parse_status: :error,
+      parse_diagnostics: diagnostics,
+      metadata: %{}
+    }
+  end
+
+  defp read_playbook(path) do
+    case File.lstat(path) do
+      {:ok, %File.Stat{type: :regular, size: size}} when size > @max_playbook_bytes ->
+        {:skip, "file is larger than 1 MiB"}
+
+      {:ok, %File.Stat{type: :regular}} ->
+        File.read(path)
+
+      {:ok, %File.Stat{type: type}} ->
+        {:skip, "not a regular file (#{type})"}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  # The repositories page shows only this line, so skipped files are named in it.
+  defp sync_summary(relpaths, diagnostics) do
+    synced = "synced #{length(relpaths) - map_size(diagnostics)} of #{length(relpaths)} playbooks"
+    skipped = for {path, "skipped: " <> reason} <- diagnostics, do: "#{path}: #{reason}"
+    {named, rest} = Enum.split(skipped, @max_summary_skips)
+
+    case {named, rest} do
+      {[], []} -> synced
+      {named, []} -> "#{synced}; skipped #{Enum.join(named, ", ")}"
+      {named, rest} -> "#{synced}; skipped #{Enum.join(named, ", ")} and #{length(rest)} more"
+    end
   end
 
   defp record_sync(repo, status, summary, diagnostics, opts) do

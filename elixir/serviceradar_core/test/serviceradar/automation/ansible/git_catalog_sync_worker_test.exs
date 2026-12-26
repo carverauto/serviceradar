@@ -249,7 +249,7 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerTest do
                  record_sync_fn: fn _r, _a, _o -> {:ok, %{}} end
                )
 
-      assert_received {:git_args, ["clone" | _] = args}
+      assert_received {:git_args, ["-c", "core.symlinks=false", "clone" | _] = args}
       assert String.starts_with?(List.last(args), Path.join(configured, "repo-cfg-1"))
     end
 
@@ -293,7 +293,7 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerTest do
               sync_interval_seconds: 600
             }
 
-            assert {:git_called, ["clone" | _] = args} =
+            assert {:git_called, ["-c", "core.symlinks=false", "clone" | _] = args} =
                      catch_throw(
                        Worker.sync_repo(repo,
                          actor: nil,
@@ -346,7 +346,7 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerTest do
                  record_sync_fn: fn _r, _a, _o -> {:ok, %{}} end
                )
 
-      assert_received {:git_args, ["clone" | _] = args}
+      assert_received {:git_args, ["-c", "core.symlinks=false", "clone" | _] = args}
 
       expected_prefix =
         Path.join(System.tmp_dir!(), "serviceradar_ansible_catalog/repo-fallback-1")
@@ -379,15 +379,16 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerTest do
                  record_sync_fn: fn _, _, _ -> {:ok, %{}} end
                )
 
-      assert_received {:git,
-                       ["remote", "set-url", "origin", "https://git.example.com/new-catalog.git"],
+      assert_received {:git, [_, _, "remote", "set-url", "origin", remote_url], ^repo_dir}
+      assert remote_url == "https://git.example.com/new-catalog.git"
+
+      assert_received {:git, [_, _, "fetch", "--depth", "50", "--prune", "origin", fetched_ref],
                        ^repo_dir}
 
-      assert_received {:git, ["fetch", "--depth", "50", "--prune", "origin", "release-example"],
-                       ^repo_dir}
+      assert fetched_ref == "release-example"
 
-      assert_received {:git, ["reset", "--hard", "FETCH_HEAD"], ^repo_dir}
-      refute_received {:git, ["reset", "--hard", "origin/release-example"], _}
+      assert_received {:git, [_, _, "reset", "--hard", "FETCH_HEAD"], ^repo_dir}
+      refute_received {:git, [_, _, "reset", "--hard", "origin/release-example"], _}
     end
 
     test "a failed remote change never fetches or ingests the previous catalog", %{base_dir: base} do
@@ -411,8 +412,8 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerTest do
                  record_sync_fn: fn _, _, _ -> {:ok, %{}} end
                )
 
-      assert_received {:git, ["remote", "set-url", "origin", _]}
-      refute_received {:git, ["fetch" | _]}
+      assert_received {:git, [_, _, "remote", "set-url", "origin", _]}
+      refute_received {:git, [_, _, "fetch" | _]}
       refute_received :unexpected_upsert
     end
 
