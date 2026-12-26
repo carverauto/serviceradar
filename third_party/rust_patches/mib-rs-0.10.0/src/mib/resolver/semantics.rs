@@ -1595,9 +1595,11 @@ fn lookup_notification_object(
         // Many modules declare an object of another module again as an identifier, such as
         // `sysName OBJECT IDENTIFIER ::= { system 5 }`. The same name at the same OID is the
         // same object, but an object with another name is not.
-        let object = ctx.mib.tree().get(node).object();
+        let mut objects = ctx.mib.objects_by_name.get(name).into_iter().flatten();
         return NotificationObjectLookup {
-            object: object.filter(|object| ctx.mib.raw().object(*object).name() == name),
+            object: objects
+                .find(|object| ctx.mib.raw().object(**object).node() == Some(node))
+                .copied(),
             node_found: true,
         };
     }

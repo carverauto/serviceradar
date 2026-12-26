@@ -216,6 +216,13 @@ fn a_name_that_is_too_long_is_refused() {
             "ACME-MIB DEFINITIONS ::= BEGIN EXPORTS \"; EXPORTS {too_long}; END"
         ))
         .try_compile(),
+        // Files that end before the list or the body does.
+        Collection::single(&format!("ACME-MIB DEFINITIONS ::= BEGIN EXPORTS {too_long}"))
+            .try_compile(),
+        Collection::single(&format!(
+            "ACME-MIB DEFINITIONS ::= BEGIN X MACRO ::= BEGIN {too_long}"
+        ))
+        .try_compile(),
         Collection::single(&format!(
             "ACME-MIB DEFINITIONS ::= BEGIN EXPORTS \" {too_long}; END"
         ))
@@ -264,6 +271,10 @@ fn a_name_that_is_too_long_is_refused() {
     ] {
         assert_eq!(limit(refused), "name length in bytes");
     }
+
+    // Text after a module does not belong to it.
+    let text = format!("ACME-MIB DEFINITIONS ::= BEGIN END\n{too_long}");
+    assert!(Collection::single(&text).try_compile().is_ok());
 
     // Text that is no name can be long.
     let compiled = module(

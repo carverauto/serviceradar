@@ -397,6 +397,8 @@ fn an_identifier_stands_for_the_object_with_its_name_and_oid() {
          tank OBJECT IDENTIFIER ::= { enterprises 99992 }\n";
     let header = "ACME-MIB DEFINITIONS ::= BEGIN\nIMPORTS enterprises FROM SNMPv2-SMI";
     let level = module_text("LEVEL-MIB", identifier);
+    // The first object at an OID is the one that the resolver prefers.
+    let another = module_text("AAA-MIB", &scalar("pressure", "enterprises 99990 1"));
     for (object, oid, found) in [("level", 1, 1), ("level", 2, 0), ("pressure", 1, 0)] {
         let other = scalar(object, &format!("enterprises 99990 {oid}"));
         let other = module_text("OTHER-MIB", &other);
@@ -407,7 +409,8 @@ fn an_identifier_stands_for_the_object_with_its_name_and_oid() {
                 format!("{header} {object} FROM OTHER-MIB;\n{identifier}{notification}END\n"),
             ] {
                 let files = [
-                    ("other.mib", other.as_str()),
+                    ("another.mib", another.as_str()),
+                    ("other.mib", &other),
                     ("level.mib", &level),
                     ("acme.mib", &acme),
                 ];

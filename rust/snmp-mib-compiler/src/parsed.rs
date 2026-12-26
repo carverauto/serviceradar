@@ -100,9 +100,7 @@ pub(crate) fn parse(label: &str, bytes: Arc<[u8]>) -> Result<ParsedFile, Compile
             continue;
         }
         let module = lower::lower(module, document, &config);
-        let bytes_of_module = module
-            .range
-            .map_or(0..bytes.len(), |range| range.byte_range());
+        let bytes_of_module = bytes_of_module(&bytes, &module);
         let mut long_names = long_names.iter();
         if let Some(name) =
             long_names.find(|name| bytes_of_module.contains(&name.byte_range().start))
@@ -118,6 +116,20 @@ pub(crate) fn parse(label: &str, bytes: Arc<[u8]>) -> Result<ParsedFile, Compile
             .push(summarize(label, document, &bytes, &module)?);
     }
     Ok(file)
+}
+
+/// The parser ends a module without an END before an EXPORTS list or MACRO body that never
+/// ends, but the rest of the file belongs to that module.
+fn bytes_of_module(bytes: &[u8], module: &ir::Module) -> Range<usize> {
+    let Some(range) = module.range.map(|range| range.byte_range()) else {
+        return 0..bytes.len();
+    };
+    let has_end = bytes[range.clone()]
+        .strip_suffix(b"END")
+        .and_then(<[u8]>::last)
+        .is_some_and(|byte| !byte.is_ascii_alphanumeric() && !b"-_".contains(byte));
+    let end = if has_end { range.end } else { bytes.len() };
+    range.start..end
 }
 
 fn outside(line: usize, reason: &str) -> ParsedFile {
