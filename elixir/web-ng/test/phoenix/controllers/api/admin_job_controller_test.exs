@@ -56,13 +56,13 @@ defmodule ServiceRadarWebNGWeb.Api.AdminJobControllerTest do
     Application.put_env(:serviceradar_web_ng, :api_auth, api_keys: ["static-job-key"])
     on_exit(fn -> restore_env(:api_auth, prev_api_auth) end)
 
-    encoded = Base.url_encode64("manual:sample_maintenance", padding: false)
+    job_id = "manual:sample_maintenance"
 
     assert json_response(get(build_conn(), ~p"/api/admin/jobs"), 401)
 
     assert build_conn()
            |> put_req_header("x-api-key", "static-job-key")
-           |> post(~p"/api/admin/jobs/#{encoded}/trigger", %{})
+           |> post(~p"/api/admin/jobs/#{job_id}/trigger", %{})
            |> json_response(401)
 
     admin = admin_user_fixture()
@@ -75,7 +75,7 @@ defmodule ServiceRadarWebNGWeb.Api.AdminJobControllerTest do
 
     assert build_conn()
            |> put_req_header("x-api-key", read_key)
-           |> post(~p"/api/admin/jobs/#{encoded}/trigger", %{})
+           |> post(~p"/api/admin/jobs/#{job_id}/trigger", %{})
            |> json_response(403)
            |> Map.get("error") == "insufficient_scope"
 
@@ -87,14 +87,14 @@ defmodule ServiceRadarWebNGWeb.Api.AdminJobControllerTest do
            |> json_response(403)
   end
 
-  test "admin lists jobs and triggers a run by encoded id" do
+  test "admin lists jobs and triggers a run by catalog id" do
     admin = admin_user_fixture()
     conn = log_in_api_user(build_conn(), admin)
 
     list = conn |> get(~p"/api/admin/jobs") |> json_response(200)
-    assert [%{"id" => "manual:sample_maintenance", "encoded_id" => encoded}] = list["data"]
+    assert [%{"id" => "manual:sample_maintenance" = job_id}] = list["data"]
 
-    triggered = conn |> post(~p"/api/admin/jobs/#{encoded}/trigger", %{}) |> json_response(202)
+    triggered = conn |> post(~p"/api/admin/jobs/#{job_id}/trigger", %{}) |> json_response(202)
     assert triggered["data"]["oban_job_id"] == 42
     assert triggered["data"]["job_id"] == "manual:sample_maintenance"
     assert_received {:job_triggered, "manual:sample_maintenance"}

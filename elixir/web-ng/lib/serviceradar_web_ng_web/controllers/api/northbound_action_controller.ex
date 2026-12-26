@@ -13,6 +13,7 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionController do
   alias ServiceRadar.Automation.Northbound.InvocationService, as: NorthboundInvocationService
   alias ServiceRadar.Identity.RBAC, as: CoreRBAC
   alias ServiceRadarWebNG.Accounts.Scope
+  alias ServiceRadarWebNG.Devices.UidBatches
   alias ServiceRadarWebNG.Northbound.ActionForm, as: NorthboundActionForm
   alias ServiceRadarWebNG.RBAC
 
@@ -63,19 +64,17 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionController do
     end
   end
 
-  defp dispatch_batches(conn, scope, action, targets, input_values, on_error) do
+  defp dispatch_batches(conn, scope, action, device_uids, input_values, on_error) do
     actor = scope_actor(scope)
 
     {status_tag, summary} =
-      targets
-      |> Enum.chunk_every(NorthboundActionForm.launch_batch_size())
-      |> Enum.reduce_while(
-        {:ok, %{applied: 0, failed: 0, total: length(targets), errors: [], invocations: []}},
-        fn batch, {:ok, acc} ->
+      UidBatches.each(
+        device_uids,
+        fn batch ->
           case invocation_service_module().create_and_dispatch(
                  %{
                    descriptor_id: Map.get(action, :descriptor_id),
-                   targets: batch,
+                   targets: Enum.map(batch, &%{kind: "device", device_uid: &1}),
                    input_values: input_values,
                    source: :user,
                    metadata: %{
@@ -85,43 +84,17 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionController do
                  },
                  actor: actor
                ) do
-            {:ok, invocation} ->
-              inv_summary = %{
-                "id" => invocation.id,
-                "descriptor_id" => invocation.descriptor_id,
-                "action_id" => invocation.action_id,
-                "state" => to_string(invocation.state),
-                "target_count" => length(batch)
-              }
-
-              {:cont,
-               {:ok,
-                %{
-                  acc
-                  | applied: acc.applied + length(batch),
-                    invocations: [inv_summary | acc.invocations]
-                }}}
-
-            {:error, reason} ->
-              formatted = NorthboundActionForm.format_launch_error(reason, @target_scope)
-
-              next_acc = %{
-                acc
-                | failed: acc.failed + length(batch),
-                  errors: [%{reason: reason, message: formatted} | acc.errors]
-              }
-
-              if on_error == :halt do
-                {:halt, {:error, next_acc}}
-              else
-                {:cont, {:ok, next_acc}}
-              end
+            {:ok, invocation} -> {:ok, length(batch), invocation_summary(invocation, batch)}
+            {:error, reason} -> {:error, reason}
           end
-        end
+        end,
+        on_error: on_error
       )
 
-    invocations = Enum.reverse(summary.invocations)
-    errors = Enum.reverse(summary.errors)
+    invocations = summary.extras
+
+    errors =
+      Enum.map(summary.errors, &%{reason: &1, message: NorthboundActionForm.format_launch_error(&1, @target_scope)})
 
     cond do
       summary.applied > 0 ->
@@ -162,6 +135,16 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionController do
     end
   end
 
+  defp invocation_summary(invocation, batch) do
+    %{
+      "id" => invocation.id,
+      "descriptor_id" => invocation.descriptor_id,
+      "action_id" => invocation.action_id,
+      "state" => to_string(invocation.state),
+      "target_count" => length(batch)
+    }
+  end
+
   defp authorize(conn, permission) do
     case conn.assigns[:current_scope] do
       %Scope{user: user} = scope when not is_nil(user) ->
@@ -181,7 +164,7 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionController do
         {:error, {:invalid_request, "too_many_targets", "device_uids exceeds maximum of #{@max_targets}"}}
 
       Enum.all?(uids, &(is_binary(&1) and String.trim(&1) != "")) ->
-        {:ok, uids |> Enum.map(&String.trim/1) |> Enum.uniq() |> Enum.map(&%{kind: "device", device_uid: &1})}
+        {:ok, uids |> Enum.map(&String.trim/1) |> Enum.uniq()}
 
       true ->
         {:error, {:invalid_request, "invalid_device_uids", "device_uids must contain only non-blank strings"}}
@@ -236,7 +219,7 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionController do
     end
   end
 
-  defp descriptor_uuid(value) when is_binary(value) do
+  defp descriptor_uuid(value) when is_binary(value) and byte_size(value) == 36 do
     case Ecto.UUID.cast(value) do
       {:ok, uuid} -> {:ok, :descriptor_id, uuid}
       :error -> {:error, {:invalid_request, "invalid_action", "descriptor_id must be a UUID"}}
@@ -256,7 +239,7 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionController do
     do: {:error, {:invalid_request, "invalid_action", "#{field} must be a non-blank string"}}
 
   defp parse_input(action, raw_input) do
-    case NorthboundActionForm.parse_input(action, %{"input" => raw_input}) do
+    case NorthboundActionForm.validate_api_input(action, raw_input) do
       {:ok, parsed} -> {:ok, parsed}
       {:error, reason} -> {:error, {:validation, NorthboundActionForm.format_launch_error(reason, @target_scope)}}
     end

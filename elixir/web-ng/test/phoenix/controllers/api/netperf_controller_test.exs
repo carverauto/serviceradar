@@ -320,6 +320,39 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfControllerTest do
              |> Map.get("error") == "invalid_request"
     end
 
+    json_conn = put_req_header(conn, "content-type", "application/json")
+
+    for {method, path} <- [
+          {:post, ~p"/api/admin/netperf/runs"},
+          {:post, ~p"/api/admin/netperf/profiles"},
+          {:post, ~p"/api/admin/netperf/responders"},
+          {:post, ~p"/api/admin/netperf/policies"},
+          {:patch, ~p"/api/admin/netperf/profiles/#{profile_id}"},
+          {:patch, ~p"/api/admin/netperf/responders/#{responder_id}"},
+          {:patch, ~p"/api/admin/netperf/policies/#{policy_id}"}
+        ],
+        body <- [Jason.encode!([run_body]), ~s("x")] do
+      assert json_conn
+             |> dispatch(@endpoint, method, path, body)
+             |> json_response(400)
+             |> Map.get("error") == "invalid_request"
+    end
+
+    refute_received {:netperf_run_dispatched, _, _, _}
+
+    for {duration_sec, omit_sec} <- [{1, 0}, {5, 1}] do
+      assert conn
+             |> post(~p"/api/admin/netperf/runs", Map.put(run_body, "duration_sec", duration_sec))
+             |> json_response(202)
+
+      assert_received {:netperf_run_dispatched, ^spoke_uid, %{duration_sec: ^duration_sec, omit_sec: ^omit_sec}, _}
+    end
+
+    assert conn
+           |> post(~p"/api/admin/netperf/runs", run_body |> Map.put("duration_sec", 1) |> Map.put("omit_sec", 1))
+           |> json_response(400)
+           |> Map.get("error") == "invalid_request"
+
     refute_received {:netperf_run_dispatched, _, _, _}
 
     # 5. Deletes in dependency order

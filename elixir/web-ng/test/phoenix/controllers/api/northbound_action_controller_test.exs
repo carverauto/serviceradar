@@ -148,7 +148,8 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionControllerTest do
           {%{"device_uids" => ["sr:dev-1"], "descriptor_id" => %{}, "action_id" => "x"}, "invalid_action"},
           {%{"device_uids" => ["sr:dev-1"], "descriptor_id" => 7}, "invalid_action"},
           {%{"device_uids" => ["sr:dev-1"], "descriptor_id" => "northbound:00000000-0000-4000-8000-000000000101"},
-           "invalid_action"}
+           "invalid_action"},
+          {%{"device_uids" => ["sr:dev-1"], "descriptor_id" => "00000000000040008000000000000101"}, "invalid_action"}
         ] do
       body =
         Map.merge(
@@ -160,6 +161,17 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionControllerTest do
              |> post(~p"/api/v1/northbound-actions/launch", body)
              |> json_response(400)
              |> Map.get("error") == code
+    end
+
+    for input <- [%{"reason" => 5}, %{"reason" => nil}, %{"reason" => "maintenance", "extra" => "x"}] do
+      assert conn
+             |> post(~p"/api/v1/northbound-actions/launch", %{
+               "descriptor_id" => "00000000-0000-4000-8000-000000000101",
+               "device_uids" => ["sr:dev-1"],
+               "input" => input
+             })
+             |> json_response(422)
+             |> Map.get("error") == "validation_error"
     end
 
     refute_received {:northbound_launch, _, _}

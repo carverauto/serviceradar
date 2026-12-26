@@ -7,23 +7,16 @@ defmodule ServiceRadarWebNG.Diagnostics.MtrRunner do
   alias ServiceRadar.Edge.AgentCommandBus
   alias ServiceRadar.Identity.CurrentUserAuthority
   alias ServiceRadar.Observability.MtrAutomationDispatcher
+  alias ServiceRadarWebNG.Diagnostics.MtrOptions
   alias ServiceRadarWebNG.SRQL.EntityAccess
 
   @run_permission "scans.execute"
-  @protocols ~w(icmp udp tcp)
-  @execution_profiles ~w(fast balanced deep)
   @default_concurrency 64
   @max_concurrency 256
   @default_selector_limit 100
   @max_api_selector_limit 500
   @max_form_selector_limit 5_000
   @max_hops_limit 64
-
-  @spec protocols() :: [String.t()]
-  def protocols, do: @protocols
-
-  @spec execution_profiles() :: [String.t()]
-  def execution_profiles, do: @execution_profiles
 
   @doc "Dispatches a single on-demand `mtr.run` trace."
   @spec run_single(map(), map(), keyword()) :: {:ok, map()} | {:error, term()}
@@ -148,17 +141,17 @@ defmodule ServiceRadarWebNG.Diagnostics.MtrRunner do
   @spec normalize_protocol(term()) :: String.t()
   def normalize_protocol(value) do
     normalized = value |> to_string() |> String.trim() |> String.downcase()
-    if normalized in @protocols, do: normalized, else: "icmp"
+    if normalized in MtrOptions.protocols(), do: normalized, else: MtrOptions.protocol_icmp()
   rescue
-    _ -> "icmp"
+    _ -> MtrOptions.protocol_icmp()
   end
 
   @spec normalize_execution_profile(term()) :: String.t()
   def normalize_execution_profile(value) do
     normalized = value |> to_string() |> String.trim() |> String.downcase()
-    if normalized in @execution_profiles, do: normalized, else: "fast"
+    if normalized in MtrOptions.execution_profiles(), do: normalized, else: MtrOptions.execution_profile_fast()
   rescue
-    _ -> "fast"
+    _ -> MtrOptions.execution_profile_fast()
   end
 
   defp authorize(scope) do
@@ -189,16 +182,22 @@ defmodule ServiceRadarWebNG.Diagnostics.MtrRunner do
   defp param(params, key, true), do: Map.get(params, key, :absent)
   defp param(params, key, false), do: Map.get(params, key)
 
-  defp parse_protocol(:absent, true), do: {:ok, "icmp"}
-  defp parse_protocol(value, true) when value in @protocols, do: {:ok, value}
-  defp parse_protocol(_value, true), do: {:error, :invalid_protocol}
-  defp parse_protocol(value, false) when value in [nil, ""], do: {:ok, "icmp"}
+  defp parse_protocol(:absent, true), do: {:ok, MtrOptions.protocol_icmp()}
+
+  defp parse_protocol(value, true) do
+    if value in MtrOptions.protocols(), do: {:ok, value}, else: {:error, :invalid_protocol}
+  end
+
+  defp parse_protocol(value, false) when value in [nil, ""], do: {:ok, MtrOptions.protocol_icmp()}
   defp parse_protocol(value, false), do: {:ok, normalize_protocol(value)}
 
-  defp parse_execution_profile(:absent, true), do: {:ok, "fast"}
-  defp parse_execution_profile(value, true) when value in @execution_profiles, do: {:ok, value}
-  defp parse_execution_profile(_value, true), do: {:error, :invalid_execution_profile}
-  defp parse_execution_profile(value, false) when value in [nil, ""], do: {:ok, "fast"}
+  defp parse_execution_profile(:absent, true), do: {:ok, MtrOptions.execution_profile_fast()}
+
+  defp parse_execution_profile(value, true) do
+    if value in MtrOptions.execution_profiles(), do: {:ok, value}, else: {:error, :invalid_execution_profile}
+  end
+
+  defp parse_execution_profile(value, false) when value in [nil, ""], do: {:ok, MtrOptions.execution_profile_fast()}
   defp parse_execution_profile(value, false), do: {:ok, normalize_execution_profile(value)}
 
   defp parse_bounded_int(:absent, default, _min, _max, true, _err), do: {:ok, default}

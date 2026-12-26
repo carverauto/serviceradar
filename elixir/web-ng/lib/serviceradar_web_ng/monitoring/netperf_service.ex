@@ -541,8 +541,8 @@ defmodule ServiceRadarWebNG.Monitoring.NetperfService do
     end
   end
 
-  defp validate_uuid(id) when is_binary(id) do
-    case Ecto.UUID.cast(String.trim(id)) do
+  defp validate_uuid(id) when is_binary(id) and byte_size(id) == 36 do
+    case Ecto.UUID.cast(id) do
       {:ok, uuid} -> {:ok, uuid}
       :error -> {:error, :not_found}
     end

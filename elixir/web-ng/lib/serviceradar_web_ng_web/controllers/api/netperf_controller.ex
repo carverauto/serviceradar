@@ -14,6 +14,17 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
 
   action_fallback(ServiceRadarWebNGWeb.Api.FallbackController)
 
+  plug ServiceRadarWebNGWeb.Api.RequireJsonObjectBody
+       when action in [
+              :create_policy,
+              :update_policy,
+              :create_responder,
+              :update_responder,
+              :create_profile,
+              :update_profile,
+              :create_run
+            ]
+
   @manage_permission "settings.networks.manage"
 
   # --- Policies ---------------------------------------------------------------
@@ -372,9 +383,18 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
 
   defp parse_run_request(params) do
     with {:ok, scalar_params} <- parse_scalar_run_params(params),
-         merged = Map.merge(NetperfService.default_run_params(), scalar_params),
+         merged = NetperfService.default_run_params() |> Map.merge(scalar_params) |> default_omit_sec(scalar_params),
          {:ok, run_params} <- NetperfService.build_run_params(merged) do
       {:ok, scalar_params["sender_agent_id"], run_params}
+    end
+  end
+
+  defp default_omit_sec(merged, %{"omit_sec" => _}), do: merged
+
+  defp default_omit_sec(%{"duration_sec" => duration} = merged, _scalar_params) do
+    case Integer.parse(duration) do
+      {duration_sec, ""} -> Map.put(merged, "omit_sec", Integer.to_string(max(min(1, duration_sec - 1), 0)))
+      _ -> merged
     end
   end
 

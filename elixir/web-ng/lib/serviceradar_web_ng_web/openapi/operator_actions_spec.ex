@@ -99,7 +99,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
       "/api/admin/jobs/{id}/trigger" => %{
         "post" =>
           op("Trigger a manual run of a background job", "Jobs",
-            params: [path_param("id", "Job ID or URL-safe base64 encoded ID")],
+            params: [path_param("id", "Job ID from the catalog listing, percent-encoded as a path segment")],
             response: "AnyObject",
             status: "202",
             description: "Requires settings.jobs.manage and an active user-bound credential."
@@ -280,7 +280,12 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
             "maxItems" => 1_000,
             "items" => %{"type" => "string", "minLength" => 1}
           },
-          "input" => %{"type" => "object", "additionalProperties" => true},
+          "input" => %{
+            "type" => "object",
+            "additionalProperties" => true,
+            "description" =>
+              "Values keyed by the action's input_schema properties. Each value must have the property's JSON type; unknown keys and null values are rejected."
+          },
           "stop_on_error" => %{"type" => "boolean"}
         }
       },
@@ -389,7 +394,12 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
           "direction" => %{"type" => "string", "enum" => ["upload", "download", "bidirectional"]},
           "bandwidth_bps" => %{"type" => "integer", "minimum" => 100_000},
           "duration_sec" => %{"type" => "integer", "minimum" => 1, "maximum" => 30},
-          "omit_sec" => %{"type" => "integer", "minimum" => 0, "maximum" => 5},
+          "omit_sec" => %{
+            "type" => "integer",
+            "minimum" => 0,
+            "maximum" => 5,
+            "description" => "Must be less than duration_sec. Defaults to min(1, duration_sec - 1)."
+          },
           "parallel" => %{"type" => "integer", "minimum" => 1, "maximum" => 8},
           "packet_length" => %{"type" => "integer", "minimum" => 64, "maximum" => 65_507}
         }

@@ -13,6 +13,8 @@ defmodule ServiceRadarWebNGWeb.Api.EndpointInventoryCommandController do
   alias ServiceRadarWebNG.Inventory.EndpointInventoryRunner
   alias ServiceRadarWebNG.RBAC
 
+  plug ServiceRadarWebNGWeb.Api.RequireJsonObjectBody
+
   @ask_permission "endpoint_inventory.query"
   @scan_permission "endpoint_inventory.force_fresh_scan"
 

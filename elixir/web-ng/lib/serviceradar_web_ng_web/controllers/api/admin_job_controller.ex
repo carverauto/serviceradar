@@ -31,14 +31,13 @@ defmodule ServiceRadarWebNGWeb.Api.AdminJobController do
   @doc "POST /api/admin/jobs/:id/trigger"
   def trigger(conn, %{"id" => raw_id}) do
     with {:ok, _scope} <- authorize_current(conn),
-         {:ok, job} <- fetch_job(raw_id),
+         {:ok, job} <- job_catalog().get_job(raw_id),
          {:ok, oban_job} <- job_catalog().trigger_job(job) do
       conn
       |> put_status(:accepted)
       |> json(%{
         "data" => %{
           "job_id" => job.id,
-          "encoded_id" => encode_job_id(job.id),
           "name" => job.name,
           "oban_job_id" => Map.get(oban_job, :id),
           "queue" => oban_job |> Map.get(:queue, job.queue) |> to_string(),
@@ -67,23 +66,9 @@ defmodule ServiceRadarWebNGWeb.Api.AdminJobController do
     end
   end
 
-  defp fetch_job(raw_id) when is_binary(raw_id) do
-    case job_catalog().get_job(raw_id) do
-      {:ok, job} ->
-        {:ok, job}
-
-      {:error, :not_found} ->
-        case Base.url_decode64(raw_id, padding: false) do
-          {:ok, decoded} -> job_catalog().get_job(decoded)
-          :error -> {:error, :not_found}
-        end
-    end
-  end
-
   defp job_to_json(job) do
     %{
       "id" => job.id,
-      "encoded_id" => encode_job_id(job.id),
       "name" => job.name,
       "description" => job.description,
       "source" => to_string(job.source),
@@ -98,8 +83,6 @@ defmodule ServiceRadarWebNGWeb.Api.AdminJobController do
       "integration_source_id" => Map.get(job, :integration_source_id)
     }
   end
-
-  defp encode_job_id(id), do: Base.url_encode64(id, padding: false)
 
   defp format_datetime(nil), do: nil
   defp format_datetime(%DateTime{} = dt), do: dt

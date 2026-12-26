@@ -10,6 +10,7 @@ defmodule ServiceRadarWebNGWeb.Api.OperatorActionsRegressionTest do
   alias ServiceRadarWebNG.Northbound.ActionForm
   alias ServiceRadarWebNGWeb.OpenAPI.MobileDiagnosticsSpec
   alias ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec
+  alias ServiceRadarWebNGWeb.Api.RequireJsonObjectBody
 
   @moduletag :db_free
 
@@ -45,32 +46,80 @@ defmodule ServiceRadarWebNGWeb.Api.OperatorActionsRegressionTest do
              EndpointInventoryRunner.asked_agents(%{"agent_ids" => [123]})
   end
 
-  test "ActionForm.parse_input rejects non-scalar JSON values for scalar fields without crashing" do
+  test "ActionForm.validate_api_input accepts only values of the schema type, without form coercions" do
     action = %{
       input_schema: %{
         "type" => "object",
+        "required" => ["reason"],
         "properties" => %{
           "count" => %{"type" => "integer"},
+          "ratio" => %{"type" => "number"},
           "reason" => %{"type" => "string"},
           "tags" => %{"type" => "array"},
+          "options" => %{"type" => "object"},
           "force" => %{"type" => "boolean"}
         }
       }
     }
 
-    assert {:error, {:invalid_integer, "count"}} =
-             ActionForm.parse_input(action, %{"input" => %{"count" => %{"nested" => 1}}})
+    valid = %{
+      "count" => 3,
+      "ratio" => 0.5,
+      "reason" => "",
+      "tags" => ["a"],
+      "options" => %{"k" => "v"},
+      "force" => false
+    }
 
-    assert {:error, {:invalid_string, "reason"}} =
-             ActionForm.parse_input(action, %{"input" => %{"reason" => ["not", "a", "string"]}})
+    assert {:ok, ^valid} = ActionForm.validate_api_input(action, valid)
 
-    assert {:error, {:invalid_boolean, "force"}} =
-             ActionForm.parse_input(action, %{"input" => %{"force" => %{"nested" => true}}})
+    for {input, error} <- [
+          {%{"force" => "false"}, {:invalid_boolean, "force"}},
+          {%{"force" => "on"}, {:invalid_boolean, "force"}},
+          {%{"force" => 1}, {:invalid_boolean, "force"}},
+          {%{"count" => "3"}, {:invalid_integer, "count"}},
+          {%{"count" => 3.0}, {:invalid_integer, "count"}},
+          {%{"ratio" => "0.5"}, {:invalid_number, "ratio"}},
+          {%{"reason" => 5}, {:invalid_string, "reason"}},
+          {%{"reason" => ["not", "a", "string"]}, {:invalid_string, "reason"}},
+          {%{"tags" => ~s(["a"])}, {:invalid_json_type, "tags"}},
+          {%{"options" => ~s({"k":"v"})}, {:invalid_json_type, "options"}},
+          {%{"count" => nil}, {:invalid_integer, "count"}},
+          {%{"extra" => "x"}, {:unknown_input, "extra"}}
+        ] do
+      assert {:error, ^error} = ActionForm.validate_api_input(action, Map.merge(%{"reason" => "r"}, input))
+    end
 
-    assert {:ok, %{"force" => false}} = ActionForm.parse_input(action, %{"input" => %{"force" => "false"}})
+    assert {:error, {:missing_required_input, "reason"}} = ActionForm.validate_api_input(action, %{})
+    assert {:error, {:missing_required_input, "reason"}} = ActionForm.validate_api_input(action, %{"reason" => nil})
+  end
 
-    assert {:error, {:invalid_json_type, "tags"}} =
-             ActionForm.parse_input(action, %{"input" => %{"tags" => %{"not" => "an array"}}})
+  test "ActionForm.parse_input keeps form coercions for the LiveView" do
+    action = %{input_schema: %{"properties" => %{"force" => %{"type" => "boolean"}, "count" => %{"type" => "integer"}}}}
+
+    assert {:ok, %{"force" => true, "count" => 3}} =
+             ActionForm.parse_input(action, %{"input" => %{"force" => "on", "count" => "3"}})
+  end
+
+  test "RequireJsonObjectBody rejects a parsed non-object JSON body and passes an object" do
+    parse = fn body ->
+      :post
+      |> Plug.Test.conn("/", body)
+      |> Plug.Conn.put_req_header("content-type", "application/json")
+      |> Plug.Parsers.call(Plug.Parsers.init(parsers: [:json], json_decoder: Jason))
+      |> RequireJsonObjectBody.call([])
+    end
+
+    for body <- [~s([{"name":"curl"}]), ~s("curl"), "7", "null"] do
+      conn = parse.(body)
+      assert conn.halted
+      assert conn.status == 400
+      assert %{"error" => "invalid_request"} = Jason.decode!(conn.resp_body)
+    end
+
+    for body <- ["{}", ~s({"name":"curl"})] do
+      refute parse.(body).halted
+    end
   end
 
   test "MobileMtrBulkRunRequest exposes tcp_port and max_hops" do

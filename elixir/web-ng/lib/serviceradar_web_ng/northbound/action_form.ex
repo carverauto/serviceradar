@@ -5,11 +5,6 @@ defmodule ServiceRadarWebNG.Northbound.ActionForm do
 
   alias Ash.Error.Forbidden
 
-  @launch_batch_size 200
-
-  @spec launch_batch_size() :: pos_integer()
-  def launch_batch_size, do: @launch_batch_size
-
   def default_params(action) do
     input =
       action
@@ -40,6 +35,21 @@ defmodule ServiceRadarWebNG.Northbound.ActionForm do
     with :ok <- validate_required(required, input),
          :ok <- validate_credential_rule_choices(properties, input) do
       cast_input(properties, input)
+    end
+  end
+
+  def validate_api_input(action, input) when is_map(input) do
+    properties = Map.new(schema_properties(action))
+
+    with :ok <- validate_known_keys(properties, input),
+         :ok <- validate_present(schema_required(action), input),
+         :ok <- validate_credential_rule_choices(Enum.to_list(properties), input) do
+      Enum.reduce_while(input, {:ok, %{}}, fn {name, value}, {:ok, acc} ->
+        case validate_api_value(value, schema_type(Map.fetch!(properties, name))) do
+          :ok -> {:cont, {:ok, Map.put(acc, name, value)}}
+          {:error, reason} -> {:halt, {:error, {reason, name}}}
+        end
+      end)
     end
   end
 
@@ -204,6 +214,10 @@ defmodule ServiceRadarWebNG.Northbound.ActionForm do
     "#{humanize(field)} must be true or false."
   end
 
+  def format_launch_error({:unknown_input, field}, _target_label) do
+    "#{humanize(field)} is not an input of this action."
+  end
+
   def format_launch_error({:invalid_string, field}, _target_label) do
     "#{humanize(field)} must be text."
   end
@@ -251,6 +265,32 @@ defmodule ServiceRadarWebNG.Northbound.ActionForm do
       :ok
     end
   end
+
+  defp validate_known_keys(properties, input) do
+    case Enum.find(Map.keys(input), &(not Map.has_key?(properties, &1))) do
+      nil -> :ok
+      name -> {:error, {:unknown_input, name}}
+    end
+  end
+
+  defp validate_present(required, input) do
+    case Enum.find(required, &is_nil(Map.get(input, &1))) do
+      nil -> :ok
+      name -> {:error, {:missing_required_input, name}}
+    end
+  end
+
+  defp validate_api_value(value, "boolean") when is_boolean(value), do: :ok
+  defp validate_api_value(_value, "boolean"), do: {:error, :invalid_boolean}
+  defp validate_api_value(value, "integer") when is_integer(value), do: :ok
+  defp validate_api_value(_value, "integer"), do: {:error, :invalid_integer}
+  defp validate_api_value(value, "number") when is_number(value), do: :ok
+  defp validate_api_value(_value, "number"), do: {:error, :invalid_number}
+  defp validate_api_value(value, "object") when is_map(value), do: :ok
+  defp validate_api_value(value, "array") when is_list(value), do: :ok
+  defp validate_api_value(_value, type) when type in ["object", "array"], do: {:error, :invalid_json_type}
+  defp validate_api_value(value, _type) when is_binary(value), do: :ok
+  defp validate_api_value(_value, _type), do: {:error, :invalid_string}
 
   defp validate_credential_rule_choices(properties, input) do
     case Enum.find(properties, fn {name, schema} ->
