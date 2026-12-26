@@ -1117,8 +1117,7 @@ defmodule ServiceRadar.Inventory.IdentityReconcilerMergeGuardTest do
 
         assert_received {:telemetry_event,
                          [:serviceradar, :identity_reconciler, :merge, :guard_blocked],
-                         %{count: 1},
-                         %{guard: :active_ansible_execution, reason: "manual_merge"}}
+                         %{count: 1}, %{guard: :active_ansible_execution, reason: "manual_merge"}}
       end
 
       assert {:ok, %Device{deleted_at: nil, identity_revision: from_rev}} =
