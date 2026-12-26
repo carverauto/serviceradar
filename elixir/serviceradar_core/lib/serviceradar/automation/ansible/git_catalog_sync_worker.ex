@@ -130,25 +130,25 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
       relpaths = discover_yaml_files(repo_dir)
       diagnostics = ingest_playbooks(repo, repo_dir, relpaths, links, opts)
       record_sync(repo, :ok, sync_summary(relpaths, diagnostics), diagnostics, opts)
-      :ok
     else
       {:error, reason} ->
         sanitized = sanitize_git_error(reason)
-
-        record_sync(
-          repo,
-          :error,
-          "git sync failed: #{sanitized}",
-          %{"git_error" => sanitized},
-          opts
-        )
 
         Logger.warning("AWX GitCatalogSyncWorker: git sync failed",
           repository_id: repo.id,
           reason: sanitized
         )
 
-        {:error, reason}
+        recorded =
+          record_sync(
+            repo,
+            :error,
+            "git sync failed: #{sanitized}",
+            %{"git_error" => sanitized},
+            opts
+          )
+
+        with :ok <- recorded, do: {:error, reason}
     end
   end
 
@@ -413,7 +413,13 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
   end
 
   defp error_row_note({:ok, _row}), do: ""
-  defp error_row_note({:error, reason}), do: "#{@row_not_written}#{inspect(reason)}"
+  defp error_row_note({:error, reason}), do: @row_not_written <> short_reason(reason)
+
+  defp short_reason(reason) when is_exception(reason) do
+    reason |> Exception.message() |> String.split() |> Enum.join(" ")
+  end
+
+  defp short_reason(_reason), do: "the write was refused"
 
   defp error_args(repo, relpath, name, diagnostics) do
     %{
@@ -481,8 +487,20 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
       parse_diagnostics: diagnostics
     }
 
-    _ = record_fn.(repo, args, actor: actor)
-    :ok
+    case record_fn.(repo, args, actor: actor) do
+      {:ok, _repo} ->
+        :ok
+
+      {:error, reason} ->
+        short = short_reason(reason)
+
+        Logger.warning(
+          "AWX GitCatalogSyncWorker: sync outcome not recorded for repository " <>
+            "#{repo.id}: #{short}"
+        )
+
+        {:error, {:sync_not_recorded, short}}
+    end
   end
 
   defp default_record_sync(repo, args, opts) do

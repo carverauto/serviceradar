@@ -160,16 +160,52 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerFilesTest do
       File.write!(Path.join(repo_dir, "large.yml"), String.duplicate("#", 1_048_577))
 
       refuse_error_rows = fn
-        %{parse_status: :error} -> {:error, :refused}
-        args -> {:ok, args}
+        %{path: "note.yml"} ->
+          {:error, %RuntimeError{message: "name is required\n  in changeset"}}
+
+        %{path: "large.yml"} ->
+          {:error, :refused}
+
+        args ->
+          {:ok, args}
       end
 
       assert :ok = sync_result(base, &on_disk_git/3, refuse_error_rows)
       assert_received {:sync, %{parse_diagnostics: diagnostics, last_sync_summary: summary}}
 
-      for path <- ["note.yml", "large.yml"] do
-        assert diagnostics[path] =~ ":refused"
-        assert summary =~ ~r/#{Regex.escape(path)}: [^,]*:refused/
+      for {path, note} <- [
+            {"note.yml", "row not written: name is required in changeset"},
+            {"large.yml", "row not written: the write was refused"}
+          ] do
+        assert String.ends_with?(diagnostics[path], note)
+        refute diagnostics[path] =~ "\n"
+        assert summary =~ ~r/#{Regex.escape(path)}: [^,]*#{note}/
+      end
+
+      refute summary =~ "\n"
+    end
+
+    test "a sync whose outcome cannot be recorded returns an error and logs it", %{base: base} do
+      refuse = fn _repo, _args, _opts -> {:error, %RuntimeError{message: "write refused"}} end
+
+      # No ref is advertised, so this sync takes the failed-source path.
+      broken_ref = fn "git", _args, _opts -> {"", 0} end
+
+      for runner <- [&on_disk_git/3, broken_ref] do
+        log =
+          ExUnit.CaptureLog.capture_log(fn ->
+            assert {:error, {:sync_not_recorded, _reason}} =
+                     Worker.sync_repo(
+                       %PlaybookRepository{id: "repo-1", git_url: @git_url, git_ref: "main"},
+                       actor: nil,
+                       base_dir: base,
+                       git_runner: runner,
+                       upsert_fn: fn args, _opts -> {:ok, args} end,
+                       record_sync_fn: refuse
+                     )
+          end)
+
+        assert log =~ "repo-1"
       end
     end
 
