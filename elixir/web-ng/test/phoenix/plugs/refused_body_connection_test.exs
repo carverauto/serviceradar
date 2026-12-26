@@ -14,6 +14,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.RefusedBodyConnectionTest do
 
   use ExUnit.Case, async: false
 
+  alias ServiceRadar.Security.RateLimiter
   alias ServiceRadarWebNG.Test.HTTPWire
 
   @moduletag :db_free
@@ -31,8 +32,10 @@ defmodule ServiceRadarWebNGWeb.Plugs.RefusedBodyConnectionTest do
 
   # The routes whose limit is smaller than the ordinary one, spelled the way the
   # router decodes them, with the answer to a refusal and the answer of the route
-  # to a body at the limit. A route that raises on that body (the CSRF check, or
-  # the grant lookup in a tier without a database) ends its connection itself.
+  # to a body at the limit. A route that raises on that body (the CSRF check)
+  # ends its connection itself. The automation callback denies the invented
+  # grant id with the body the parser refuses with; only the route's rate limit
+  # headers tell them apart.
   @malformed {400, "malformed_request"}
   @forbidden {{403, "Forbidden"}, :ended_by_raise}
   @small_limit_routes [
@@ -41,10 +44,17 @@ defmodule ServiceRadarWebNGWeb.Plugs.RefusedBodyConnectionTest do
     {"/auth/local/%73ign-in", @form, @small, @malformed, @forbidden},
     {"/topology/%71uery", @json, @small, @malformed, @forbidden},
     {@callback_path <> "/", @json, @callback_limit, {401, "callback_denied"},
-     {{500, "Internal Server Error"}, :ended_by_raise}}
+     {{401, "callback_denied", :rate_limited}, :open}}
   ]
 
+  setup_all do
+    if Process.whereis(RateLimiter) == nil, do: start_supervised!(RateLimiter)
+    :ok
+  end
+
   setup do
+    :ets.delete_all_objects(RateLimiter.__table__())
+    on_exit(fn -> :ets.delete_all_objects(RateLimiter.__table__()) end)
     %{port: HTTPWire.listen!(ServiceRadarWebNGWeb.Endpoint)}
   end
 
@@ -53,7 +63,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.RefusedBodyConnectionTest do
       socket = HTTPWire.open_http1(port)
       {status, headers, response} = HTTPWire.http1(socket, "POST", path, [{"content-type", content_type}], body)
 
-      assert answer(status, response) == expected, name
+      assert answer(status, headers, response) == expected, name
       assert List.keyfind(headers, "connection", 0) == {"connection", "close"}, name
       assert HTTPWire.await_close(socket) == :closed, name
     end
@@ -66,7 +76,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.RefusedBodyConnectionTest do
       {status, headers, response} =
         HTTPWire.http1(socket, "POST", "/api/v1/identity/resolve", [{"content-type", @json}], json(64))
 
-      assert answer(status, response) == {401, "unauthorized"}, "#{attempt}"
+      assert answer(status, headers, response) == {401, "unauthorized"}, "#{attempt}"
       assert List.keyfind(headers, "connection", 0) == nil, "#{attempt}"
     end
   end
@@ -77,12 +87,12 @@ defmodule ServiceRadarWebNGWeb.Plugs.RefusedBodyConnectionTest do
       request = [{"content-type", content_type}]
       {status, headers, response} = HTTPWire.http1(socket, "POST", path, request, body(content_type, limit))
 
-      assert answer(status, response) == expected, path
+      assert answer(status, headers, response) == expected, path
       assert List.keyfind(headers, "connection", 0) == nil, path
 
       if connection == :open do
         {status, headers, response} = HTTPWire.http1(socket, "POST", path, request, body(content_type, limit))
-        assert answer(status, response) == expected, path
+        assert answer(status, headers, response) == expected, path
         assert List.keyfind(headers, "connection", 0) == nil, path
       else
         assert HTTPWire.await_close(socket) == :closed, path
@@ -102,7 +112,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.RefusedBodyConnectionTest do
       request = [{"content-type", content_type}, {"content-length", Integer.to_string(byte_size(body))}]
       {conn, {status, headers, response}} = HTTPWire.http2(conn, "POST", path, request, body)
 
-      assert answer(status, response) == expected, name
+      assert answer(status, headers, response) == expected, name
       assert List.keyfind(headers, "connection", 0) == nil, name
       conn
     end)
@@ -123,11 +133,14 @@ defmodule ServiceRadarWebNGWeb.Plugs.RefusedBodyConnectionTest do
       end)
   end
 
-  defp answer(status, body) do
-    case Jason.decode(body) do
-      {:ok, %{"error" => error}} -> {status, error}
-      _not_json -> {status, body}
-    end
+  defp answer(status, headers, body) do
+    answer =
+      case Jason.decode(body) do
+        {:ok, %{"error" => error}} -> {status, error}
+        _not_json -> {status, body}
+      end
+
+    if List.keymember?(headers, "x-ratelimit-limit", 0), do: Tuple.insert_at(answer, 2, :rate_limited), else: answer
   end
 
   # Bodies of exactly `size` bytes.
