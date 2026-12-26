@@ -169,8 +169,14 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
   end
 
   defp write_scan(context, artifact, opts) do
-    with {:ok, context} <- allocate_device_fleet_ordinal(context, opts) do
-      {:ok, write_scan_in_transaction(context, artifact)}
+    case reevaluate_hash_noop(context, owned_current_scan(context)) do
+      {:ok, :continue} ->
+        with {:ok, context} <- allocate_device_fleet_ordinal(context, opts) do
+          {:ok, write_scan_in_transaction(context, artifact)}
+        end
+
+      hash_noop_result ->
+        hash_noop_result
     end
   end
 
@@ -553,7 +559,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
       upload_already_acknowledged?(payload) ->
         short_circuit_acknowledged_unchanged(payload, agent_id, scan_id, device_uid)
 
-      scan = existing_short_circuit_scan(payload, agent_id, scan_id, device_uid) ->
+      scan = existing_short_circuit_scan(payload, agent_id, scan_id) ->
         duplicate? = EndpointInventoryPackageSet.scan_state(payload) != "unchanged"
 
         {:ok,
@@ -569,8 +575,8 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
     end
   end
 
-  defp existing_short_circuit_scan(payload, agent_id, scan_id, device_uid) do
-    case owned_scan(existing_scan_snapshot(agent_id, scan_id), device_uid) do
+  defp existing_short_circuit_scan(payload, agent_id, scan_id) do
+    case existing_scan_snapshot(agent_id, scan_id) do
       %{state: @state_upload_deferred} = scan ->
         if EndpointInventoryPackageSet.scan_state(payload) == @state_upload_deferred,
           do: scan
