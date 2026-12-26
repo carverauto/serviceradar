@@ -32,15 +32,15 @@ The live path causes two more problems:
   length, reading continues where it stopped.
 - **No copy on the hub.** There is no per-leaf hub stream, mirror or source, and
   no new hub storage to size.
+- **Managed leaves only.** Unmanaged leaves keep live delivery, and their site
+  shows that they are not durable.
 - **One path.** For a leaf that is read this way, telemetry no longer crosses the
   connection live, so nothing arrives twice.
 - **BREAKING (security):** the leaf's `>` grant is replaced by the exact subjects
   it needs. This is the prerequisite that
   `add-snmp-trap-engine-and-mib-library` task 6.14 waits for.
-- **Every leaf gets its own JetStream domain.** Downloaded bundles stop using the
-  shared name `edge`.
-- **Leaf streams get fixed sizes that suit an outage.** Today the `events` stream
-  drops messages after 30 minutes when the OTel collector runs.
+- **Leaf streams keep messages for 7 days.** Today the `events` stream drops
+  messages after 30 minutes when the OTel collector runs. Sizes stay as packaged.
 - **Operators can see it.** Each site shows whether its leaf is being read, how
   many messages are waiting and how many expired before they were read.
 
@@ -51,17 +51,19 @@ change is made on the hub side, and the leaf host is not touched.
 
 - Affected specs: new `edge-leaf-telemetry-delivery`; modified
   `observability-signals` (Leaf-Compatible Ingress Publishing).
-- Affected code: `ConsumerReconciler`, `Producer`, `StableId` and the BMP session
-  projector in `serviceradar_core`; `ManagedComponentNatsPermissions` and
-  `ManagedCertificateAuthorization`; `NatsLeafConfigGenerator`,
-  `EdgeSiteBundleGenerator` and `CollectorBundleGenerator`; core's NATS grants in
-  the chart, Compose and packages; the edge site page.
+- Affected code: `ConsumerReconciler`, a new leaf reader, `StableId`,
+  `RetryLimit` and the BMP session projector in `serviceradar_core`;
+  `ManagedComponentNatsPermissions` and `ManagedCertificateAuthorization`;
+  `EdgeSiteBundleGenerator` and `CollectorBundleGenerator`; flowgger and trapd
+  stream limits; core's NATS grants in the Helm chart; the edge site page.
 - Related changes:
   - `add-rust-telemetry-writer`: the writer replaces EventWriter and must read
     leaves the same way. Task 7.3 adds the gate cases there.
   - `add-snmp-trap-engine-and-mib-library`: this change delivers its grant
-    prerequisite and does not change its design. An edge `trapd` still waits for
-    the hub's acknowledgement.
+    prerequisite and does not change its design. Today's edge `trapd` publishes
+    `logs.snmp` to the leaf's `events` stream and is read like any other leaf
+    message. Only the future `SNMP_TRAPS` engine, after that change's task 6.14,
+    waits for the hub's acknowledgement.
   - `add-hosted-edge-leaf-connectivity`: this change delivers its open task 4.3
     for managed leaves.
   - `add-edge-record-stream-partitioning`: unaffected. Edge records do not use

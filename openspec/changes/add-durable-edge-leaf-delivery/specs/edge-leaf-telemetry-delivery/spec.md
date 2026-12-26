@@ -36,11 +36,11 @@ For a leaf whose streams are read by the hub, the hub SHALL refuse telemetry sub
 - **THEN** the message SHALL be stored on the leaf and in no hub stream
 - **AND** it SHALL create one row
 
-#### Scenario: Leaf that is not eligible
-- **GIVEN** a leaf that uses a JetStream domain shared with other leaves
+#### Scenario: Unmanaged leaf
+- **GIVEN** a leaf that is not managed
 - **WHEN** core evaluates it
 - **THEN** its live delivery SHALL continue unchanged
-- **AND** its site SHALL be shown as not durable, with the reason
+- **AND** its site SHALL be shown as not durable, with the instruction to enrol the leaf
 
 ### Requirement: Installed leaves are switched without loss
 The system SHALL switch an installed managed leaf to stored delivery without a change on the leaf's host and without losing a message that the leaf holds.
@@ -86,19 +86,12 @@ The system SHALL derive the identity of a leaf message without a message ID from
 - **WHEN** a leaf message is delivered again after a lost acknowledgement
 - **THEN** it SHALL map to the row it already created
 
-### Requirement: Every leaf has its own JetStream domain
-Every leaf configuration that ServiceRadar generates SHALL use a JetStream domain that is unique to its edge site, whether the leaf is managed or installed from a downloaded bundle.
-
-#### Scenario: Two downloaded bundles
-- **WHEN** bundles are downloaded for two edge sites
-- **THEN** their JetStream domains SHALL differ
-
 ### Requirement: Leaf streams have bounded retention for outages
-Every telemetry stream created on a leaf SHALL have a positive size limit, and the default limits of its streams together SHALL fit the leaf's default store.
-The size and age limits SHALL be stored settings of the edge site with defaults in code. `events` and `flows` SHALL keep messages for 7 days by default, within their size limit.
+Every telemetry stream created on a leaf SHALL have a positive size limit, and whichever collector creates a stream SHALL give it the same limits.
+Generated collector configuration for an edge site SHALL keep `events` and `flows` messages for 7 days, within their packaged size limits.
 
 #### Scenario: Site offline for a day
-- **GIVEN** default settings and less telemetry than the size limits hold
+- **GIVEN** less telemetry than the size limits hold
 - **WHEN** a site is disconnected for 24 hours
 - **THEN** its log and flow messages SHALL still be on the leaf when it reconnects
 
@@ -117,8 +110,13 @@ A state that cannot be read SHALL be shown as unknown or unreachable, never as h
 - **THEN** the site SHALL show how many messages were lost
 - **AND** one event SHALL be raised for that loss
 
+#### Scenario: Read messages expire
+- **GIVEN** a site that only receives syslog, whose messages were all read
+- **WHEN** those messages expire on the leaf
+- **THEN** the site SHALL show zero messages lost
+
 ### Requirement: One leaf does not affect another
-The system SHALL isolate each leaf's setup, reading and retries, so that an unreachable leaf or a large backlog does not stop delivery from other leaves or from the hub's own streams.
+The system SHALL isolate each leaf's setup, reading, pull budget and retries, so that an unreachable leaf or a large backlog does not stop delivery from other leaves or from the hub's own streams.
 
 #### Scenario: One leaf is unreachable
 - **GIVEN** two leaves, one of them unreachable
