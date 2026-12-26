@@ -7038,6 +7038,8 @@ dependencies = [
  "config-bootstrap",
  "env_logger",
  "futures",
+ "hegeltest",
+ "hex",
  "log",
  "prost",
  "rustls",

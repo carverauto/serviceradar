@@ -60,3 +60,60 @@ Run the service with:
 ```sh
 serviceradar-trapd --config trapd.json
 ```
+
+## Published message
+
+Each SNMPv1 or SNMPv2c trap or inform becomes one JSON message:
+
+```json
+{
+  "source": "192.0.2.1:50162",
+  "source_ip": "192.0.2.1",
+  "version": "V1",
+  "body": "SNMP trap 1.3.6.1.6.3.1.1.5.3 from 192.0.2.1: ethernet7",
+  "varbinds": [
+    {
+      "oid": "1.3.6.1.2.1.2.2.1.2.7",
+      "value": "OCTET STRING: ethernet7",
+      "type": "OCTET STRING"
+    }
+  ],
+  "attributes": {
+    "snmp": {
+      "pdu_type": "trap-v1",
+      "trap": { "oid": "1.3.6.1.6.3.1.1.5.3" },
+      "uptime": 4242,
+      "enterprise": "1.3.6.1.4.1.99999.7",
+      "agent_address": "192.0.2.7",
+      "generic_trap": 2,
+      "specific_trap": 0
+    }
+  }
+}
+```
+
+- `value` is for people: an octet string that does not look like text is shown as
+  `0x` and hex. `raw` holds the exact bytes in hex, without the BER tag and
+  length, when `value` does not show them exactly. An octet string without `raw`
+  is exactly the text in `value`, although a short binary value can look like
+  text.
+- An `snmpTrapCommunity` varbind has an empty `value` and no `raw`.
+- `pdu_type` is `trap-v1`, `trap-v2` or `inform`. Only SNMPv1 traps have
+  `enterprise`, `agent_address`, `generic_trap` and `specific_trap`. Their trap
+  OID follows RFC 3584 section 3.1.
+- `uptime` is in hundredths of a second.
+- When a varbind cannot be decoded, the message holds the varbinds before it and
+  adds `"partial": true`, `undecoded_varbind` (its position, counted from 1) and
+  `undecoded_bytes` (the size of the rest of the list). The bytes themselves are
+  never published or logged.
+
+## Counters
+
+The log shows the totals since start every 30 seconds:
+
+```
+SNMP traps: received: 5, malformed: 2, published: 2, failed: 1
+```
+
+A datagram that is not a valid trap counts as malformed, also when it is empty.
+A publish error counts as failed. Neither stops reception.

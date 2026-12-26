@@ -41,7 +41,7 @@
           {
             "id": "exprTrapOid",
             "key": "attributes.snmp.trap_oid",
-            "value": "raw = (filter(varbinds ?? [], #.oid == '1.3.6.1.6.3.1.1.4.1.0' or #.oid == '.1.3.6.1.6.3.1.1.4.1.0')[0] ?? {}).value ?? ''; extract(raw, '^[^:]+:\\s*(.+)$')[1] ?? raw"
+            "value": "raw = attributes.snmp.trap.oid ?? (filter(varbinds ?? [], #.oid == '1.3.6.1.6.3.1.1.4.1.0' or #.oid == '.1.3.6.1.6.3.1.1.4.1.0')[0] ?? {}).value ?? ''; extract(raw, '^[^:]+:\\s*(.+)$')[1] ?? raw"
           },
           {
             "id": "exprDetail",
@@ -51,7 +51,7 @@
           {
             "id": "exprBody",
             "key": "body",
-            "value": "trapOidRaw = (filter(varbinds ?? [], #.oid == '1.3.6.1.6.3.1.1.4.1.0' or #.oid == '.1.3.6.1.6.3.1.1.4.1.0')[0] ?? {}).value ?? ''; trapOid = extract(trapOidRaw, '^[^:]+:\\s*(.+)$')[1] ?? trapOidRaw; detailRaw = (filter(varbinds ?? [], #.oid != '1.3.6.1.2.1.1.3.0' and #.oid != '.1.3.6.1.2.1.1.3.0' and #.oid != '1.3.6.1.6.3.1.1.4.1.0' and #.oid != '.1.3.6.1.6.3.1.1.4.1.0' and not matches(#.value ?? '', '^(TIMETICKS|COUNTER32|COUNTER64|INTEGER|UNSIGNED32|BOOLEAN|NULL)\\b') and not matches(trim(#.value ?? ''), '^\\d+$'))[0] ?? {}).value ?? ''; detail = extract(detailRaw, '^[^:]+:\\s*(.+)$')[1] ?? detailRaw; ip = source_ip ?? extract(source ?? '', '^\\[([^]]+)\\]')[1] ?? extract(source ?? '', '([0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3})')[1] ?? ''; (len(varbinds ?? []) == 0) ? (body ?? '') : ((len(trapOid) > 0 and len(detail) > 0 and len(ip) > 0) ? `SNMP trap ${trapOid} from ${ip}: ${detail}` : ((len(trapOid) > 0 and len(detail) > 0) ? `SNMP trap ${trapOid}: ${detail}` : ((len(detail) > 0 and len(ip) > 0) ? `SNMP trap from ${ip}: ${detail}` : ((len(detail) > 0) ? detail : ((len(trapOid) > 0 and len(ip) > 0) ? `SNMP trap ${trapOid} from ${ip}` : ((len(trapOid) > 0) ? `SNMP trap ${trapOid}` : ((len(ip) > 0) ? `SNMP trap from ${ip}` : (body ?? ''))))))))"
+            "value": "trapOidRaw = attributes.snmp.trap.oid ?? (filter(varbinds ?? [], #.oid == '1.3.6.1.6.3.1.1.4.1.0' or #.oid == '.1.3.6.1.6.3.1.1.4.1.0')[0] ?? {}).value ?? ''; trapOid = extract(trapOidRaw, '^[^:]+:\\s*(.+)$')[1] ?? trapOidRaw; detailRaw = (filter(varbinds ?? [], #.oid != '1.3.6.1.2.1.1.3.0' and #.oid != '.1.3.6.1.2.1.1.3.0' and #.oid != '1.3.6.1.6.3.1.1.4.1.0' and #.oid != '.1.3.6.1.6.3.1.1.4.1.0' and not matches(#.value ?? '', '^(TIMETICKS|COUNTER32|COUNTER64|INTEGER|UNSIGNED32|BOOLEAN|NULL)\\b') and not matches(trim(#.value ?? ''), '^\\d+$'))[0] ?? {}).value ?? ''; detail = extract(detailRaw, '^[^:]+:\\s*(.+)$')[1] ?? detailRaw; ip = source_ip ?? extract(source ?? '', '^\\[([^]]+)\\]')[1] ?? extract(source ?? '', '([0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3})')[1] ?? ''; (len(varbinds ?? []) == 0) ? (body ?? '') : ((len(trapOid) > 0 and len(detail) > 0 and len(ip) > 0) ? `SNMP trap ${trapOid} from ${ip}: ${detail}` : ((len(trapOid) > 0 and len(detail) > 0) ? `SNMP trap ${trapOid}: ${detail}` : ((len(detail) > 0 and len(ip) > 0) ? `SNMP trap from ${ip}: ${detail}` : ((len(detail) > 0) ? detail : ((len(trapOid) > 0 and len(ip) > 0) ? `SNMP trap ${trapOid} from ${ip}` : ((len(trapOid) > 0) ? `SNMP trap ${trapOid}` : ((len(ip) > 0) ? `SNMP trap from ${ip}` : (body ?? ''))))))))"
           },
           {
             "id": "expr2",
