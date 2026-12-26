@@ -33,6 +33,11 @@ fn devices_grouped_stats_support_cidr_vendor_alias_network_and_availability_buck
     assert!(!res.sql.contains("pg_input_is_valid"), "{}", res.sql);
     assert!(res.sql.contains("split_part(ip, ',', 1)"), "{}", res.sql);
     assert!(res.sql.contains("~ '\\A"), "{}", res.sql);
+    assert!(
+        res.sql.contains("1[0-9]{2}|[1-9][0-9]|[0-9]"),
+        "embedded IPv4 in IPv6 regex must reject leading zeros: {}",
+        res.sql
+    );
     assert!(res.sql.contains("<<= $1::text::cidr"), "{}", res.sql);
     assert!(res.sql.contains("vendor_name = $2"), "{}", res.sql);
     assert!(res.sql.contains("network(set_masklen("), "{}", res.sql);

@@ -28,6 +28,8 @@ defmodule ServiceRadar.Repo.Migrations.AddDeviceScaleNetworkAndAvailabilityIndex
   @ipv4_octet "(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)"
   @ipv4_addr "#{@ipv4_octet}(\\.#{@ipv4_octet}){3}"
   @ipv4_regex "\\A#{@ipv4_addr}(/([0-9]|[12][0-9]|3[0-2]))?\\Z"
+  @embedded_ipv4_octet "(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9][0-9]|[0-9])"
+  @embedded_ipv4_addr "#{@embedded_ipv4_octet}(\\.#{@embedded_ipv4_octet}){3}"
   @h "[0-9a-fA-F]{1,4}"
   @ipv6_regex "\\A((" <>
                 "(#{@h}:){7}#{@h}" <>
@@ -39,13 +41,13 @@ defmodule ServiceRadar.Repo.Migrations.AddDeviceScaleNetworkAndAvailabilityIndex
                 "|(#{@h}:){1,2}(:#{@h}){1,5}" <>
                 "|#{@h}:((:#{@h}){1,6})" <>
                 "|:((:#{@h}){1,7}|:)" <>
-                "|(#{@h}:){6}#{@ipv4_addr}" <>
-                "|:(:(#{@h}:){0,5}#{@ipv4_addr})" <>
-                "|(#{@h}:){1}:(#{@h}:){0,4}#{@ipv4_addr}" <>
-                "|(#{@h}:){2}:(#{@h}:){0,3}#{@ipv4_addr}" <>
-                "|(#{@h}:){3}:(#{@h}:){0,2}#{@ipv4_addr}" <>
-                "|(#{@h}:){4}:(#{@h}:)?#{@ipv4_addr}" <>
-                "|(#{@h}:){5}:#{@ipv4_addr}" <>
+                "|(#{@h}:){6}#{@embedded_ipv4_addr}" <>
+                "|:(:(#{@h}:){0,5}#{@embedded_ipv4_addr})" <>
+                "|(#{@h}:){1}:(#{@h}:){0,4}#{@embedded_ipv4_addr}" <>
+                "|(#{@h}:){2}:(#{@h}:){0,3}#{@embedded_ipv4_addr}" <>
+                "|(#{@h}:){3}:(#{@h}:){0,2}#{@embedded_ipv4_addr}" <>
+                "|(#{@h}:){4}:(#{@h}:)?#{@embedded_ipv4_addr}" <>
+                "|(#{@h}:){5}:#{@embedded_ipv4_addr}" <>
                 "))(/([0-9]|[1-9][0-9]|1[01][0-9]|12[0-8]))?\\Z"
 
   @safe_ip_expr "(CASE WHEN #{@trimmed_ip} ~ '#{@ipv4_regex}' THEN #{@trimmed_ip}::inet WHEN #{@trimmed_ip} ~ '#{@ipv6_regex}' THEN #{@trimmed_ip}::inet ELSE NULL END)"

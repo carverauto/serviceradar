@@ -38,6 +38,8 @@ defmodule ServiceRadar.Inventory.DeviceScaleIndexesDbTest do
   @ipv4_octet "(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)"
   @ipv4_addr "#{@ipv4_octet}(\\.#{@ipv4_octet}){3}"
   @ipv4_regex "\\A#{@ipv4_addr}(/([0-9]|[12][0-9]|3[0-2]))?\\Z"
+  @embedded_ipv4_octet "(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9][0-9]|[0-9])"
+  @embedded_ipv4_addr "#{@embedded_ipv4_octet}(\\.#{@embedded_ipv4_octet}){3}"
   @h "[0-9a-fA-F]{1,4}"
   @ipv6_regex "\\A((" <>
                 "(#{@h}:){7}#{@h}" <>
@@ -49,13 +51,13 @@ defmodule ServiceRadar.Inventory.DeviceScaleIndexesDbTest do
                 "|(#{@h}:){1,2}(:#{@h}){1,5}" <>
                 "|#{@h}:((:#{@h}){1,6})" <>
                 "|:((:#{@h}){1,7}|:)" <>
-                "|(#{@h}:){6}#{@ipv4_addr}" <>
-                "|:(:(#{@h}:){0,5}#{@ipv4_addr})" <>
-                "|(#{@h}:){1}:(#{@h}:){0,4}#{@ipv4_addr}" <>
-                "|(#{@h}:){2}:(#{@h}:){0,3}#{@ipv4_addr}" <>
-                "|(#{@h}:){3}:(#{@h}:){0,2}#{@ipv4_addr}" <>
-                "|(#{@h}:){4}:(#{@h}:)?#{@ipv4_addr}" <>
-                "|(#{@h}:){5}:#{@ipv4_addr}" <>
+                "|(#{@h}:){6}#{@embedded_ipv4_addr}" <>
+                "|:(:(#{@h}:){0,5}#{@embedded_ipv4_addr})" <>
+                "|(#{@h}:){1}:(#{@h}:){0,4}#{@embedded_ipv4_addr}" <>
+                "|(#{@h}:){2}:(#{@h}:){0,3}#{@embedded_ipv4_addr}" <>
+                "|(#{@h}:){3}:(#{@h}:){0,2}#{@embedded_ipv4_addr}" <>
+                "|(#{@h}:){4}:(#{@h}:)?#{@embedded_ipv4_addr}" <>
+                "|(#{@h}:){5}:#{@embedded_ipv4_addr}" <>
                 "))(/([0-9]|[1-9][0-9]|1[01][0-9]|12[0-8]))?\\Z"
 
   @safe_ip_expr "(CASE WHEN #{@trimmed_ip} ~ '#{@ipv4_regex}' THEN #{@trimmed_ip}::inet " <>
@@ -216,7 +218,10 @@ defmodule ServiceRadar.Inventory.DeviceScaleIndexesDbTest do
             ($1 || '4', $2, 'fe80::1%eth0', true, 'unknown', NULL),
             ($1 || '5', $2, 'not-an-ip', true, 'unknown', '2026-01-10 00:00:00'::timestamp),
             ($1 || '6', $2, '', true, 'unknown', '2026-01-10 00:00:00'::timestamp),
-            ($1 || '7', $2, NULL, true, 'unknown', NULL)
+            ($1 || '7', $2, NULL, true, 'unknown', NULL),
+            ($1 || '8', $2, '::ffff:010.0.0.1', true, 'unknown', NULL),
+            ($1 || '9', $2, '1:2:3:4:5:6:010.0.0.1', true, 'unknown', NULL),
+            ($1 || '10', $2, '2001:db8::192.0.2.01', true, 'unknown', NULL)
           """,
           [edge_uid, partition]
         )
@@ -238,7 +243,7 @@ defmodule ServiceRadar.Inventory.DeviceScaleIndexesDbTest do
              ["192.0.2.0/24", 1],
              ["198.51.100.0/24", 1],
              ["2001:db8:abcd:1::/64", 1],
-             ["Unknown", 4]
+             ["Unknown", 7]
            ]
 
     bucket_parity_rows =
@@ -286,7 +291,7 @@ defmodule ServiceRadar.Inventory.DeviceScaleIndexesDbTest do
                 WHEN g % 50 = 2 THEN 'invalid-host-' || g
                 WHEN g % 50 = 3 THEN '192.0.2.999-' || g
                 WHEN g % 10 = 0 THEN '2001:db8:' || to_hex((g / 250) % 65536) || '::' || to_hex((g % 250) + 1)
-                WHEN g % 7 = 0 THEN '198.51.' || ((g / 250) % 250) || '.' || ((g % 250) + 1) || ', 203.0.113.10'
+                WHEN g % 7 = 0 THEN '10.1.' || ((g / 250) % 250) || '.' || ((g % 250) + 1) || ', 203.0.113.10'
                 ELSE '10.' || ((g / 62500) % 250) || '.' || ((g / 250) % 250) || '.' || ((g % 250) + 1)
               END,
               'host-' || g || '.example.com',
@@ -361,6 +366,12 @@ defmodule ServiceRadar.Inventory.DeviceScaleIndexesDbTest do
         Repo.query!("SET LOCAL platform.skip_inventory_rollup = 'on'")
 
         Repo.query!(
+          "DELETE FROM platform.availability_invalidations WHERE starts_with(device_uid, $1)",
+          [uid_prefix],
+          timeout: 60_000
+        )
+
+        Repo.query!(
           "DELETE FROM platform.device_fleet_ordinals WHERE starts_with(uid, $1)",
           [uid_prefix],
           timeout: 60_000
@@ -371,6 +382,24 @@ defmodule ServiceRadar.Inventory.DeviceScaleIndexesDbTest do
           [uid_prefix],
           timeout: 60_000
         )
+
+        assert [[0]] =
+                 Repo.query!(
+                   "SELECT count(*)::bigint FROM platform.availability_invalidations WHERE starts_with(device_uid, $1)",
+                   [uid_prefix]
+                 ).rows
+
+        assert [[0]] =
+                 Repo.query!(
+                   "SELECT count(*)::bigint FROM platform.device_fleet_ordinals WHERE starts_with(uid, $1)",
+                   [uid_prefix]
+                 ).rows
+
+        assert [[0]] =
+                 Repo.query!(
+                   "SELECT count(*)::bigint FROM platform.ocsf_devices WHERE starts_with(uid, $1)",
+                   [uid_prefix]
+                 ).rows
       end,
       timeout: 60_000
     )
