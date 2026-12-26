@@ -50,6 +50,17 @@ unicast values and not reserved.
 Using the classified inventory requires upgraded agents, agent gateways and core;
 an older gateway does not forward it.
 
+An agent's link follows its hardware. The `agent_id` identifier, the device's `agent_id` and
+the agent's own device link are written from one another, so a wrong link would confirm itself.
+Before a check-in is resolved, core therefore compares the device the `agent_id` names with the
+one holding the check-in's globally administered MACs. When they are different devices known to
+be different machines, such as two hypervisor guests, and the linked device holds none of those
+MACs, core moves the link to the MACs' device, releases the old one and records the move in
+`merge_audit` (`Identity.AgentHostRelink`). It changes nothing when the MACs name more than one
+other device, or when a lookup fails. When the MACs' device is already another agent's, it
+records a `policy_block` decision with reason `agent_host_held_by_other_agent` instead. Records
+not known to be different machines go through the merge policy below.
+
 The inventory's addresses and the first label of the agent's hostname are corroboration,
 never identity. When another live device in the agent's partition holds one of the
 agent's addresses (primary or confirmed alias), its hostname's first label equals the
