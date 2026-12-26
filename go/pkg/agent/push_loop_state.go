@@ -150,8 +150,8 @@ func (p *PushLoop) isEnrolled() bool {
 	return p.enrolled
 }
 
-// gatewayReady reports whether gateway RPCs may be sent: the agent is enrolled
-// and the gateway's current connection is the one that carried the accepted Hello.
+// gatewayReady gates status pushes and config polling on enrollment for the
+// current connection. The agent's enrolled flag can outlive a connection.
 func (p *PushLoop) gatewayReady() bool {
 	return p.gateway != nil && p.isEnrolled() && p.gateway.IsEnrolled()
 }
