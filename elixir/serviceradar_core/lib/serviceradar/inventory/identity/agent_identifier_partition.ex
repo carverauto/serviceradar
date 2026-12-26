@@ -12,6 +12,10 @@ defmodule ServiceRadar.Inventory.Identity.AgentIdentifierPartition do
   `FOR UPDATE`, so the normalization can never collide with a surplus row on
   the unique key. Every live device that loses or gains the identifier has its
   identity revision bumped in the same transaction.
+
+  An identifier held by a device an operator deleted is never moved or
+  archived: while any such row exists, nothing changes and the rows are
+  returned as `protected`, so the deleted identity is not copied elsewhere.
   """
 
   require Ash.Query
@@ -29,7 +33,8 @@ defmodule ServiceRadar.Inventory.Identity.AgentIdentifierPartition do
           registered: [integer()],
           archived: [row()],
           moved: [row()],
-          partition_fixed: [row()]
+          partition_fixed: [row()],
+          protected: [row()]
         }
 
   @doc "The archive reason recorded for retired duplicate rows."
@@ -78,14 +83,21 @@ defmodule ServiceRadar.Inventory.Identity.AgentIdentifierPartition do
         rows = lock_rows(agent_uid)
 
         changes =
-          case select_keeper(rows, target_uid, partition) do
-            {nil, []} -> register(agent_uid, target_uid, partition, source, actor)
-            {keeper, surplus} -> reconcile_rows(keeper, surplus, target_uid, partition, actor)
+          case Enum.filter(rows, & &1.protected?) do
+            [] -> reconcile_unprotected(rows, agent_uid, target_uid, partition, source, actor)
+            protected -> changes(partition, protected: protected)
           end
 
         bump_identity_revisions(changed_devices(changes, target_uid))
         changes
       end)
+    end
+  end
+
+  defp reconcile_unprotected(rows, agent_uid, target_uid, partition, source, actor) do
+    case select_keeper(rows, target_uid, partition) do
+      {nil, []} -> register(agent_uid, target_uid, partition, source, actor)
+      {keeper, surplus} -> reconcile_rows(keeper, surplus, target_uid, partition, actor)
     end
   end
 
@@ -167,7 +179,14 @@ defmodule ServiceRadar.Inventory.Identity.AgentIdentifierPartition do
 
   defp changes(partition, fields) do
     Map.merge(
-      %{partition: partition, registered: [], archived: [], moved: [], partition_fixed: []},
+      %{
+        partition: partition,
+        registered: [],
+        archived: [],
+        moved: [],
+        partition_fixed: [],
+        protected: []
+      },
       Map.new(fields)
     )
   end
@@ -176,17 +195,19 @@ defmodule ServiceRadar.Inventory.Identity.AgentIdentifierPartition do
     %{rows: rows} =
       Repo.query!(
         """
-        SELECT id, device_id, partition
-        FROM platform.device_identifiers
-        WHERE identifier_type = 'agent_id' AND identifier_value = $1
-        ORDER BY id ASC
-        FOR UPDATE
+        SELECT di.id, di.device_id, di.partition,
+               COALESCE(d.deleted_at IS NOT NULL AND d.deleted_reason = ANY($2), false)
+        FROM platform.device_identifiers di
+        LEFT JOIN platform.ocsf_devices d ON d.uid = di.device_id
+        WHERE di.identifier_type = 'agent_id' AND di.identifier_value = $1
+        ORDER BY di.id ASC
+        FOR UPDATE OF di
         """,
-        [agent_uid]
+        [agent_uid, Device.operator_delete_reasons()]
       )
 
-    Enum.map(rows, fn [id, device_id, partition] ->
-      %{id: id, device_id: device_id, partition: partition}
+    Enum.map(rows, fn [id, device_id, partition, protected?] ->
+      %{id: id, device_id: device_id, partition: partition, protected?: protected?}
     end)
   end
 end

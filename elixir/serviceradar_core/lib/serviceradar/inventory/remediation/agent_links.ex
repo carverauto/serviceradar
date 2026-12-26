@@ -811,6 +811,12 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
           table: "platform.device_identifiers",
           ids: changes.registered,
           extra: %{agent_uid: agent_uid, partition: partition}
+        },
+        %{
+          action: :skip_operator_deleted_agent_identifier,
+          table: "platform.device_identifiers",
+          ids: Enum.map(changes.protected, & &1.id),
+          extra: %{agent_uid: agent_uid, to: target_uid}
         }
       ]
       |> Enum.reject(&(&1.ids == []))

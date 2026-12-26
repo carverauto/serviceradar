@@ -354,6 +354,13 @@ defmodule ServiceRadar.Inventory.AgentLinkRepairWorker do
   defp report_identifier_changes(agent, target_device_uid, changes, stats) do
     partition = changes.partition
 
+    Enum.each(changes.protected, fn row ->
+      Logger.info(
+        "AgentLinkRepairWorker: left agent_id identifier for #{agent.uid} on " <>
+          "operator-deleted device #{row.device_id} (id=#{row.id})"
+      )
+    end)
+
     Enum.each(changes.registered, fn _id ->
       Logger.info(
         "AgentLinkRepairWorker: registered missing agent_id identifier for " <>

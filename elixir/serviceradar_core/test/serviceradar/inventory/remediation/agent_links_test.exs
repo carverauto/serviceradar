@@ -3,6 +3,7 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinksTest do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Infrastructure.Agent
+  alias ServiceRadar.Inventory.AgentLinkRepairWorker
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceCleanupWorker
   alias ServiceRadar.Inventory.DeviceIdentifier
@@ -528,6 +529,61 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinksTest do
              )
 
     assert device_id == tombstone.uid
+
+    assert %{rows: [[0]]} =
+             Repo.query!(
+               "SELECT count(*) FROM platform.ocsf_devices WHERE agent_id = $1",
+               [agent_uid]
+             )
+  end
+
+  test "the repair worker between remediation passes keeps an operator-deleted agent_id holder",
+       %{actor: actor, tmp_dir: tmp_dir} do
+    seed = System.unique_integer([:positive])
+    agent_uid = "sr:agent-op-deleted-worker-#{seed}"
+
+    tombstone =
+      create_device(
+        "sr:agent-links-op-deleted-worker-#{seed}",
+        "op-deleted-worker-#{seed}.example.com",
+        TestSupport.unique_device_ip(),
+        actor
+      )
+
+    other_owned =
+      create_device(
+        "sr:agent-links-other-owned-#{seed}",
+        "other-owned-#{seed}.example.com",
+        TestSupport.unique_device_ip(),
+        actor
+      )
+
+    Repo.query!("UPDATE platform.ocsf_devices SET agent_id = $1 WHERE uid = $2", [
+      "sr:agent-other-owner-#{seed}",
+      other_owned.uid
+    ])
+
+    assert {:ok, _} = Device.soft_delete(tombstone, "ui_delete", "operator-1", actor: actor)
+    {:ok, identifier} = seed_agent_id(actor, tombstone.uid, agent_uid, "default")
+
+    agent =
+      register_agent(agent_uid, nil, TestSupport.unique_device_ip(), other_owned.uid, actor)
+
+    first = execute(agent, tmp_dir, actor)
+    assert {first.skipped, first.restore, first.create} == {1, 0, 0}
+
+    AgentLinkRepairWorker.run_repair()
+
+    assert %{rows: [[device_id]]} =
+             Repo.query!(
+               "SELECT device_id FROM platform.device_identifiers WHERE id = $1",
+               [identifier.id]
+             )
+
+    assert device_id == tombstone.uid
+
+    second = execute(Ash.get!(Agent, agent.uid, actor: actor), tmp_dir, actor)
+    assert {second.restore, second.create} == {0, 0}
 
     assert %{rows: [[0]]} =
              Repo.query!(
