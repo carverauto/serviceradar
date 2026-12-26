@@ -462,3 +462,48 @@ func TestPushTickDuringEnrollmentDoesNotRepeatRejectedHello(t *testing.T) {
 	require.Equal(t, int32(1), gw.helloCalls.Load(), "a rejected Hello must not be repeated because a tick overlapped it")
 	require.False(t, loop.gatewayReady())
 }
+
+func TestDisconnectDuringInitialConfigReconnectsAndReenrolls(t *testing.T) {
+	gw := &offlineTestGateway{}
+	addr := startOfflineTestGatewayServer(t, gw)
+
+	clientLog := newCapturingTestLogger()
+	client := agentgateway.NewGatewayClient(addr, nil, clientLog)
+	require.NoError(t, client.Connect(t.Context()))
+	t.Cleanup(func() { _ = client.Disconnect() })
+
+	loop, _, _ := newOfflineTestLoop(t, client, &fakeSysmonCollector{}, 30*time.Second)
+
+	runCtx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(func() {
+		cancel()
+		loop.reconnectWG.Wait()
+	})
+
+	// Hold the owner in its initial config apply after an accepted Hello.
+	loop.configApplyMu.Lock()
+	applyHeld := true
+	t.Cleanup(func() {
+		if applyHeld {
+			loop.configApplyMu.Unlock()
+		}
+	})
+
+	loop.triggerConnectionAndEnrollment(runCtx, loop.reconnectGateway)
+	require.Eventually(t, func() bool { return clientLog.contains("Agent config not modified") }, 2*time.Second, 10*time.Millisecond)
+	require.Equal(t, int32(1), gw.helloCalls.Load())
+
+	// The connection drops and a push tick notices it while the owner is busy.
+	require.NoError(t, client.Disconnect())
+	loop.pushStatus(runCtx)
+
+	applyHeld = false
+	loop.configApplyMu.Unlock()
+
+	require.Eventually(t, func() bool {
+		loop.reconnectMu.Lock()
+		defer loop.reconnectMu.Unlock()
+		return loop.gatewayReady() && !loop.reconnectInFlight
+	}, 15*time.Second, 20*time.Millisecond, "the owner must reconnect and re-enroll after a disconnect during its own enrollment")
+	require.Equal(t, int32(2), gw.helloCalls.Load())
+}

@@ -76,7 +76,8 @@ func (p *PushLoop) startConnectionOwner(ctx context.Context, connect func(contex
 			p.connectAndEnroll(ctx, connect)
 
 			p.reconnectMu.Lock()
-			rerun := p.reconnectPending && ctx.Err() == nil && !p.gatewayReady()
+			rerun := ctx.Err() == nil && !p.gatewayReady() &&
+				(p.reconnectPending || !p.gateway.IsConnected())
 			p.reconnectPending = false
 			if !rerun {
 				p.reconnectInFlight = false

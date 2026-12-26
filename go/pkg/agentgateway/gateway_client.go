@@ -319,6 +319,11 @@ func (g *GatewayClient) Disconnect() error {
 func (g *GatewayClient) IsConnected() bool {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
+	return g.isConnectedLocked()
+}
+
+// isConnectedLocked reports whether the current connection is usable. g.mu must be held.
+func (g *GatewayClient) isConnectedLocked() bool {
 	if !g.connected || g.conn == nil {
 		return false
 	}
@@ -329,6 +334,12 @@ func (g *GatewayClient) IsConnected() bool {
 		return false
 	}
 	return false
+}
+
+// isEnrolledLocked reports whether the current connection is usable and carried
+// an accepted Hello. g.mu must be held.
+func (g *GatewayClient) isEnrolledLocked() bool {
+	return g.isConnectedLocked() && g.recoveryHelloConn == g.conn
 }
 
 // PushStatus sends a batch of service statuses to the gateway.
@@ -347,11 +358,7 @@ func (g *GatewayClient) pushStatus(ctx context.Context, req *proto.GatewayStatus
 	g.mu.RLock()
 	client := g.client
 	connected := g.connected
-	enrolled := g.conn != nil && g.recoveryHelloConn == g.conn
-	if enrolled {
-		state := g.conn.GetState()
-		enrolled = state == connectivity.Ready || state == connectivity.Idle
-	}
+	enrolled := g.isEnrolledLocked()
 	g.mu.RUnlock()
 
 	if !connected || client == nil {
@@ -524,11 +531,7 @@ func (g *GatewayClient) Hello(ctx context.Context, req *proto.AgentHelloRequest)
 func (g *GatewayClient) IsEnrolled() bool {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
-	if !g.connected || g.conn == nil || g.recoveryHelloConn != g.conn {
-		return false
-	}
-	state := g.conn.GetState()
-	return state == connectivity.Ready || state == connectivity.Idle
+	return g.isEnrolledLocked()
 }
 
 // EdgeRecoveryProtocolVersion returns the accepted Hello negotiation for the
