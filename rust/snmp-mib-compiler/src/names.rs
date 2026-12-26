@@ -21,8 +21,9 @@ struct Slot {
     winner: Candidate,
     /// The best object or notification that lost.
     described: Option<Candidate>,
-    /// The best definition of every other name.
-    losers: BTreeMap<Arc<str>, Loser>,
+    /// The best definition of every other name. A label like `OTHER-MIB.pumps(9)` is a name
+    /// of its own for each module in front of it.
+    losers: BTreeMap<(Arc<str>, Option<Arc<str>>), Loser>,
 }
 
 struct Loser {
@@ -153,7 +154,11 @@ impl Slot {
         if candidate.rank < self.winner.rank {
             std::mem::swap(&mut candidate, &mut self.winner);
         }
-        let name = candidate.rank.name().clone();
+        let qualifier = candidate
+            .rank
+            .is_foreign()
+            .then(|| candidate.of_module.clone());
+        let name = (candidate.rank.name().clone(), qualifier);
         let loser = Loser {
             rank: candidate.rank.clone(),
             module: candidate.module,
@@ -177,8 +182,11 @@ impl Slot {
 
     fn report(&self, library: &Library, oid: &[u32], findings: &mut Vec<Finding>) {
         let winner = &library.modules[self.winner.module];
-        for (name, loser) in &self.losers {
-            if name == self.winner.rank.name() {
+        for ((name, _), loser) in &self.losers {
+            let foreign = loser.rank.is_foreign() || self.winner.rank.is_foreign();
+            if name == self.winner.rank.name()
+                && (!foreign || loser.of_module == self.winner.of_module)
+            {
                 continue;
             }
             let mut finding = library.finding(FindingKind::NameConflict, loser.module, loser.line);

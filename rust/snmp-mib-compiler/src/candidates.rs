@@ -40,6 +40,10 @@ impl Rank {
     pub fn is_plain(&self) -> bool {
         self.plain
     }
+
+    pub fn is_foreign(&self) -> bool {
+        self.foreign
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

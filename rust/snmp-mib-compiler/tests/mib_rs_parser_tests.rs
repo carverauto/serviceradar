@@ -307,6 +307,25 @@ fn imports_without_a_semicolon_end_before_a_type() {
     }
 }
 
+/// One stray mark after `::=` costs neither a trap nor a definition after a broken one.
+#[test]
+fn a_stray_mark_after_an_assignment_is_skipped() {
+    let text = "ACME-MIB DEFINITIONS ::= BEGIN\n\
+        IMPORTS OBJECT-TYPE, enterprises FROM SNMPv2-SMI TRAP-TYPE FROM RFC-1215;\n\
+        acme OBJECT IDENTIFIER ::= { enterprises 99999 }\n\
+        alarm TRAP-TYPE ENTERPRISE acme ::= , 7\n\
+        level OBJECT-TYPE SYNTAX acme ::= , { acme 1 }\n\
+        below OBJECT IDENTIFIER ::= { level 1 }\nEND\n";
+    let compiled = Collection::single(text).compile();
+    for (oid, name) in [
+        (&[99999, 0, 7][..], "ACME-MIB::alarm"),
+        (&[99999, 1], "ACME-MIB::level"),
+        (&[99999, 1, 1], "ACME-MIB::below"),
+    ] {
+        assert_eq!(compiled.name(&enterprise(oid)), name);
+    }
+}
+
 /// Names right before `::=` or before `OBJECT IDENTIFIER` that do not start a definition
 /// are read as part of the definition they are in.
 #[test]

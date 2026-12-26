@@ -1,6 +1,6 @@
 //! Names written inside an OID, as in `{ enterprises acme(99999) 1 }`.
 
-use crate::fixtures::{Collection, Compiled, enterprise, module_text, scalar};
+use crate::fixtures::{Collection, Compiled, enterprise, line_of, module_text, scalar};
 
 fn node(name: &str, oid: &str) -> String {
     format!("{name} OBJECT IDENTIFIER ::= {{ {oid} }}\n")
@@ -359,6 +359,32 @@ fn a_qualified_label_belongs_to_the_module_in_front_of_it() {
         for line in compiled.detail() {
             assert!(line["name"] != "pumps" || line["module"] == "OTHER-MIB");
         }
+    }
+}
+
+/// The same name of two modules is two names, also when a definition of a third one has it.
+#[test]
+fn every_module_in_front_of_a_label_is_in_the_report() {
+    let labels = node("tank", "enterprises A-MIB.pumps(99999) 1")
+        + &node("well", "enterprises B-MIB.pumps(99999) 2");
+    let labels = module_text("ACME-MIB", &labels);
+    for winner in ["acme", "pumps"] {
+        let other = module_text("OTHER-MIB", &node(winner, "enterprises 99999"));
+        let compiled = vendor_pack(&[("acme.mib", &labels), ("other.mib", &other)]);
+        let name = compiled.name(&enterprise(&[99999]));
+        assert_eq!(name, format!("OTHER-MIB::{winner}"));
+        let findings = compiled.report["findings"].as_array().unwrap();
+        let lost = findings.iter().filter(|f| f["kind"] == "name_conflict");
+        let lost: Vec<_> = lost
+            .map(|f| (&f["line"], &f["module"], &f["name"]))
+            .collect();
+        let line = |module: &str| line_of(&labels, module).into();
+        let (first, second) = (line("A-MIB."), line("B-MIB."));
+        let expected = [
+            (&first, &"A-MIB".into(), &"pumps".into()),
+            (&second, &"B-MIB".into(), &"pumps".into()),
+        ];
+        assert_eq!(lost, expected, "{winner}");
     }
 }
 

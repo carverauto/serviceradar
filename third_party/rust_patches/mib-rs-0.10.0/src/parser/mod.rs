@@ -495,7 +495,10 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
                 break;
             }
             let current = self.peek().kind;
-            let next = self.peek_nth(1).kind;
+            let mut next = self.peek_nth(1).kind;
+            if is_stray_mark(next) {
+                next = self.peek_nth(2).kind;
+            }
 
             self.advance();
             if current == SyntaxKind::ColonColonEqual
@@ -516,16 +519,23 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
             || (current.is_identifier() && next.is_macro_keyword())
             || (current.is_identifier()
                 && next == SyntaxKind::ColonColonEqual
-                && !matches!(
-                    self.peek_nth(2).kind,
-                    SyntaxKind::LBrace | SyntaxKind::Number
-                ))
+                && !self.value_follows())
             || (current == SyntaxKind::UppercaseIdent && next == SyntaxKind::KwTextualConvention)
             || (current == SyntaxKind::UppercaseIdent && next == SyntaxKind::KwMacro)
             || (current.is_identifier()
                 && next == SyntaxKind::KwObject
                 && self.peek_nth(2).kind == SyntaxKind::KwIdentifier
                 && self.assignment_follows())
+    }
+
+    /// Whether an OID or a number comes after the next two tokens, with the stray mark that
+    /// `expect` skips.
+    fn value_follows(&self) -> bool {
+        let mut kind = self.peek_nth(2).kind;
+        if is_stray_mark(kind) {
+            kind = next_non_comment(&mut self.lexer.fork()).kind;
+        }
+        matches!(kind, SyntaxKind::LBrace | SyntaxKind::Number)
     }
 
     /// Whether `::=` comes after the next three tokens, with the stray mark that `expect`

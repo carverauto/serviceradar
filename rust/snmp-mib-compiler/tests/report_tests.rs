@@ -288,6 +288,37 @@ fn a_severity_for_an_object_is_reported_and_not_used() {
     assert_eq!((level.name(), level.severity()), ("tankLevel", None));
 }
 
+/// An old module name stands for the new one symbol by symbol, also next to a module that
+/// has the old name and only a part of the symbols.
+#[test]
+fn a_missing_symbol_of_an_old_module_name_is_reported_and_the_others_are_used() {
+    let text = "ACME-MIB DEFINITIONS ::= BEGIN\n\
+        IMPORTS enterprises, absent FROM SNMPv2-SMI-v1\n\
+        local, sysDescr, lost FROM RFC-1213;\n\
+        acme OBJECT IDENTIFIER ::= { enterprises 99999 }\n\
+        tank OBJECT IDENTIFIER ::= { local 1 }\n\
+        below OBJECT IDENTIFIER ::= { sysDescr 99999 }\nEND\n";
+    let old = module_text(
+        "RFC-1213",
+        "local OBJECT IDENTIFIER ::= { enterprises 99998 }",
+    );
+    let new = "RFC1213-MIB DEFINITIONS ::= BEGIN\nIMPORTS mgmt FROM RFC1155-SMI;\n\
+        sysDescr OBJECT IDENTIFIER ::= { mgmt 1 1 1 }\nEND\n";
+    let files = [("a.mib", text), ("old.mib", &old), ("new.mib", new)];
+    let compiled = Collection::new().pack("acme", "vendor", &files).compile();
+
+    assert_eq!(compiled.name(&enterprise(&[99999])), "ACME-MIB::acme");
+    assert_eq!(compiled.name(&enterprise(&[99998, 1])), "ACME-MIB::tank");
+    let below = [1, 3, 6, 1, 2, 1, 1, 1, 99999];
+    assert_eq!(compiled.name(&below), "ACME-MIB::below");
+    let missing = compiled.findings("missing_import");
+    let lines: Vec<u64> = missing.iter().map(|finding| finding.1).collect();
+    assert_eq!(lines, [2, 3]);
+    for (finding, symbol) in missing.iter().zip(["absent", "lost"]) {
+        assert!(finding.3.contains(symbol), "{finding:?}");
+    }
+}
+
 /// The resolver itself skips an import of macros only.
 #[test]
 fn an_import_of_macros_from_a_module_that_no_pack_has_is_reported() {

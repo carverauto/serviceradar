@@ -136,7 +136,7 @@ fn resolve_imports_for_module(ctx: &mut ResolverContext, ir_mod: IrModuleId) {
         }
 
         // Try direct resolution.
-        let candidates = ctx
+        let mut candidates = ctx
             .module_index
             .get(from_module)
             .cloned()
@@ -206,6 +206,9 @@ fn resolve_imports_for_module(ctx: &mut ResolverContext, ir_mod: IrModuleId) {
                 }
                 continue;
             }
+            // Below, each symbol is looked up on its own, so that one that is missing does
+            // not take the others with it and is reported.
+            candidates.extend(alias_candidates);
         }
 
         // Deterministic: explicit import forwarding remains enabled at every
