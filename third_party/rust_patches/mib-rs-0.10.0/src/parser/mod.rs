@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 
 use crate::ast::*;
-use crate::lexer::{Lexer, SyntaxKind, Token};
+use crate::lexer::{Lexer, SyntaxKind, Token, ends_module_oid};
 use crate::source::{ByteOffset, SourceDocument, SourceRange};
 use crate::types::{Access, AccessKeyword, DiagCode, Diagnostic, DiagnosticConfig, Status};
 use tracing::{debug, debug_span, info_span, trace};
@@ -772,7 +772,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
                         SyntaxKind::RBrace => {
                             return next_non_comment(&mut lexer).kind == SyntaxKind::KwDefinitions;
                         }
-                        SyntaxKind::LBrace | SyntaxKind::EofToken => return false,
+                        kind if ends_module_oid(kind) => return false,
                         _ => kind = next_non_comment(&mut lexer).kind,
                     }
                 }

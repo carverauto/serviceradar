@@ -180,7 +180,10 @@ fn an_unclosed_part_does_not_swallow_the_next_header() {
     let open_exports = "ACME-A-MIB DEFINITIONS ::= BEGIN\nEXPORTS alpha, a {\n".to_string();
     let open_macro = format!("{first}M MACRO ::= BEGIN x ::= \"y\" z {{\n");
     let last = scalar_module("ACME-B-MIB", "beta", 99998);
-    let with_oid = last.replace("DEFINITIONS", "{ iso acme(3) } -- x --\nDEFINITIONS");
+    let with_oid = last.replace(
+        "DEFINITIONS",
+        "{ SNMPv2-SMI.enterprises acme(3) } -- x --\nDEFINITIONS",
+    );
     for head in [
         open_oid,
         open_imports,

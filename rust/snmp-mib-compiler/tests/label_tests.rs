@@ -327,3 +327,27 @@ fn a_label_with_the_name_of_a_trap_of_another_module_names_nothing() {
         assert_eq!(compiled.name(&enterprise(&[99999, 1])), "ACME-MIB::tank");
     }
 }
+
+/// The last definition of a name counts, but the labels of the others are names that the
+/// module writes too. A name means a label of the last one first.
+#[test]
+fn the_labels_of_a_replaced_definition_are_in_the_report() {
+    let first = node("x", "enterprises alpha(99999) gamma(5) 1");
+    let last = node("x", "enterprises beta(99999) gamma(6) 2");
+    let rest = node("acme", "enterprises 99999") + &scalar("level", "gamma 7");
+    let text = module_text("ACME-MIB", &format!("{first}{last}{rest}"));
+    let compiled = Collection::single(&text).compile();
+
+    assert_eq!(compiled.name(&enterprise(&[99999])), "ACME-MIB::acme");
+    assert_eq!(compiled.name(&enterprise(&[99999, 6, 2])), "ACME-MIB::x");
+    assert_eq!(compiled.name(&enterprise(&[99999, 5, 1])), "");
+    assert_eq!(
+        compiled.name(&enterprise(&[99999, 6, 7])),
+        "ACME-MIB::level"
+    );
+    let conflicts = compiled.findings("name_conflict");
+    let mut lost: Vec<&str> = conflicts.iter().map(|finding| finding.2).collect();
+    lost.sort_unstable();
+    assert_eq!(lost, ["alpha", "beta"]);
+    assert_eq!(compiled.findings("duplicate_name").len(), 1);
+}

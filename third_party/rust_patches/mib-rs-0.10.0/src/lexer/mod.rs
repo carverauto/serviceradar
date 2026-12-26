@@ -31,6 +31,15 @@ fn is_identifier_body_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')
 }
 
+/// Whether a token in the braces after a name shows that they are not the OID of a module.
+/// The lexer would skip the body of a MACRO or EXPORTS there.
+pub(crate) fn ends_module_oid(kind: SyntaxKind) -> bool {
+    matches!(
+        kind,
+        SyntaxKind::LBrace | SyntaxKind::EofToken | SyntaxKind::KwMacro | SyntaxKind::KwExports
+    )
+}
+
 /// Tokenizer for SMIv1/SMIv2 MIB source text.
 ///
 /// Operates on raw bytes and produces [`Token`]s. The lexer tracks internal
@@ -644,9 +653,8 @@ impl<'src, 'cfg> Lexer<'src, 'cfg> {
             SyntaxKind::LBrace => loop {
                 match next() {
                     SyntaxKind::RBrace => return next() == SyntaxKind::KwDefinitions,
-                    SyntaxKind::Number | SyntaxKind::LParen | SyntaxKind::RParen => {}
-                    kind if kind.is_identifier() => {}
-                    _ => return false,
+                    kind if ends_module_oid(kind) => return false,
+                    _ => {}
                 }
             },
             _ => false,

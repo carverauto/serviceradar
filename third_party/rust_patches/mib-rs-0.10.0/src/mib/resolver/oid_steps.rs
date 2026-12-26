@@ -326,7 +326,8 @@ impl Names {
                 nodes.insert(name.to_string(), node);
             }
         };
-        for (od, steps) in oid_defs.iter().zip(all) {
+        let current = oid_defs.iter().zip(all);
+        for (od, steps) in current.filter(|(od, _)| !od.is_superseded()) {
             add(od.name(), steps.last());
             for (step, component) in components(ctx, od).iter().enumerate() {
                 if let Some((of_module, label)) =

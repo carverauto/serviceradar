@@ -162,7 +162,24 @@ pub fn definitions_that_count(definitions: &[ir::Definition]) -> Vec<bool> {
     counts
 }
 
+/// Takes the names away from the definitions that do not count. What is left of them are the
+/// labels inside their OIDs, which come after those of the other definitions.
 fn keep_last_definitions(module: &mut ir::Module) {
-    let mut keep = definitions_that_count(&module.definitions).into_iter();
-    module.definitions.retain(|_| keep.next().unwrap_or(true));
+    let counts = definitions_that_count(&module.definitions);
+    let definitions = std::mem::take(&mut module.definitions).into_iter();
+    let mut superseded = Vec::new();
+    for (definition, counts) in definitions.zip(counts) {
+        if counts {
+            module.definitions.push(definition);
+        } else if let Some(oid) = definition.oid() {
+            superseded.push(ir::Definition::ValueAssignment(ir::ValueAssignment {
+                name: String::new(),
+                oid: oid.clone(),
+                range: definition.range(),
+                description: String::new(),
+                reference: String::new(),
+            }));
+        }
+    }
+    module.definitions.append(&mut superseded);
 }

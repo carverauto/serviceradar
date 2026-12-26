@@ -36,6 +36,11 @@ impl OidDef {
     pub(super) fn name(&self) -> &str {
         &self.symbol.name
     }
+
+    /// Whether a later definition of the module has the name. Only the labels count then.
+    pub(super) fn is_superseded(&self) -> bool {
+        self.symbol.name.is_empty()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -84,6 +89,9 @@ pub(super) fn resolve_oids(ctx: &mut ResolverContext) {
     let mut labels = HashSet::new();
     for (position, (od, steps)) in oid_defs.iter().zip(&steps).enumerate() {
         name_labels(ctx, &names, &mut labels, position, od, steps);
+        if od.is_superseded() {
+            continue;
+        }
         match steps.last() {
             Some(node) => finalize_oid_definition(ctx, od, node),
             None => record_failure(ctx, od, steps),
