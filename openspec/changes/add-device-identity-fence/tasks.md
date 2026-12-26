@@ -135,7 +135,8 @@ Target roughly ten pinned paths total; below that the fence is decoration.
       `Reassignments.reassign_stateful_alert_rule_states/2`. Matches exact `device_id=<from>`
       `|`-delimited `group_key` segments or `group_values["device_id"]`, locks affected rows in
       `id` order, scopes collision deletion and updates to those locked IDs, retires still-open
-      alerts orphaned by deleted colliding snapshots, and updates remaining rows in place. See
+      alerts orphaned by deleted colliding snapshots (enqueueing `:resolve` routing jobs in the
+      same transaction), and updates remaining rows in place. See
       `identity_reconciler_merge_test.exs`.
 - [ ] 6.3 Ansible/AWX execution targets and holds — RESTRICT FKs that never fire because the
       merge soft-deletes.

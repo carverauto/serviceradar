@@ -461,6 +461,16 @@ defmodule ServiceRadar.Inventory.IdentityReconcilerMergeTest do
              status: "pending",
              resolved_at: nil
            } = Map.fetch!(alerts_by_id, standalone_alert_id)
+
+    assert [resolve_job] = routing_jobs(losing_alert_id)
+    assert resolve_job["queue"] == "notifications"
+    assert resolve_job["args"]["lifecycle_reason"] == "resolve"
+    assert resolve_job["args"]["alert_id"] == losing_alert_id
+    assert Map.has_key?(resolve_job["args"], "step_number")
+    assert Map.has_key?(resolve_job["args"], "dedupe_key")
+
+    assert routing_jobs(survivor_alert_id) == []
+    assert routing_jobs(standalone_alert_id) == []
   end
 
   test "merge preserves manual classification before combining provenance", %{actor: actor} do
@@ -998,6 +1008,23 @@ defmodule ServiceRadar.Inventory.IdentityReconcilerMergeTest do
     )
 
     episode_uid
+  end
+
+  defp routing_jobs(alert_id) do
+    %{rows: rows} =
+      Repo.query!(
+        """
+        SELECT worker, queue, args
+        FROM platform.oban_jobs
+        WHERE worker = $1 AND args->>'alert_id' = $2
+        ORDER BY id
+        """,
+        ["ServiceRadar.Notifications.RoutingWorker", alert_id]
+      )
+
+    Enum.map(rows, fn [worker, queue, args] ->
+      %{"worker" => worker, "queue" => queue, "args" => args}
+    end)
   end
 
   defp insert_alert!(device_uid, title) do

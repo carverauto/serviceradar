@@ -17,6 +17,7 @@ defmodule ServiceRadar.Inventory.Identity.Reassignments do
   alias ServiceRadar.Inventory.Interface
   alias ServiceRadar.Monitoring.Alert
   alias ServiceRadar.Monitoring.ServiceCheck
+  alias ServiceRadar.Notifications.RoutingWorker
   alias ServiceRadar.Repo
 
   require Ash.Query
@@ -344,8 +345,9 @@ defmodule ServiceRadar.Inventory.Identity.Reassignments do
   none exist. Subsequent collision deletion and in-place updates are scoped to
   those locked `id`s while collision detection still inspects all existing rows
   so survivor snapshots are preserved. Any still-open alert referenced only by
-  a deleted colliding snapshot is resolved so the merge does not leave an
-  orphaned open alert on the survivor.
+  a deleted colliding snapshot is resolved and queued for `:resolve`
+  notification routing in the same transaction so the merge does not leave an
+  orphaned open alert on the survivor or external channels.
   """
   @spec reassign_stateful_alert_rule_states(String.t(), String.t()) :: :ok | {:error, term()}
   def reassign_stateful_alert_rule_states(from_id, to_id)
@@ -441,12 +443,25 @@ defmodule ServiceRadar.Inventory.Identity.Reassignments do
         FROM platform.stateful_alert_rule_states AS s
         WHERE s.alert_id = a.id
       )
+    RETURNING a.id
     """
 
     case Repo.query(sql, [alert_ids]) do
-      {:ok, _} -> :ok
-      {:error, _} = error -> error
+      {:ok, %{rows: resolved_rows}} ->
+        enqueue_resolved_alert_routing(resolved_rows)
+
+      {:error, _} = error ->
+        error
     end
+  end
+
+  defp enqueue_resolved_alert_routing(resolved_rows) do
+    Enum.reduce_while(resolved_rows, :ok, fn [alert_id], :ok ->
+      case RoutingWorker.enqueue(Ecto.UUID.cast!(alert_id), :resolve) do
+        {:ok, _job} -> {:cont, :ok}
+        {:error, reason} -> {:halt, {:error, {:routing_enqueue_failed, reason}}}
+      end
+    end)
   end
 
   def reassign_alerts(from_id, to_id, actor) do
