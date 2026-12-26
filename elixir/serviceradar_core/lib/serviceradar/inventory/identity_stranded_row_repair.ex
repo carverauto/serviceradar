@@ -347,6 +347,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
   """
   def reduce_batch_groups(entry, rows, resolutions, exhausted?, action, simulation) do
     initial = {:ok, nil, empty_batch_stats(), simulation}
+
     per_row? =
       match?({:dry_run, _}, action) or
         entry.table in ["platform.ocsf_agents", "platform.device_alias_states"]
@@ -985,7 +986,8 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
          identifier_value: agent_uid
        })
        when table in ["platform.device_identifiers", "platform.device_identifier_archive"] and
-              is_binary(agent_uid) and agent_uid != "",
+              is_binary(agent_uid) and
+              agent_uid != "",
        do: agent_uid
 
   defp canonical_anchor_agent_id(_table, _key, _meta), do: nil

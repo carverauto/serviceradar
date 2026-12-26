@@ -431,6 +431,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairTest do
       dst = "sr:repair-dst"
       live = {:ok, dst, %{status: :live, path: [a, dst]}}
       gone = {:ok, dst, %{status: :deleted}}
+
       rows = [
         {"row-1", nil, %{candidate_uids: [a, b]}},
         {"row-2", nil, %{candidate_uids: [a]}}
