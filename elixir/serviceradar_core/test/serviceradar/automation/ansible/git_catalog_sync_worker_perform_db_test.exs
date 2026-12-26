@@ -58,7 +58,8 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerPerformDbTest do
     assert stored.last_sync_status == :pending
     assert stored.last_sync_summary == nil
 
-    assert [_scheduled] = scheduled_jobs(repo.id)
+    assert [scheduled] = scheduled_jobs(repo.id)
+    assert scheduled.state == "scheduled"
   end
 
   # Stored before the address rules applied; the resource no longer accepts it.
