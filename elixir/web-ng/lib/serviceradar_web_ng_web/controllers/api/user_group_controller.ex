@@ -290,7 +290,6 @@ defmodule ServiceRadarWebNGWeb.Api.UserGroupController do
   end
 
   defp parse_member_role(nil), do: {:ok, nil}
-  defp parse_member_role(""), do: {:ok, nil}
   defp parse_member_role("member"), do: {:ok, :member}
   defp parse_member_role("manager"), do: {:ok, :manager}
   defp parse_member_role(_), do: {:error, :invalid_role}

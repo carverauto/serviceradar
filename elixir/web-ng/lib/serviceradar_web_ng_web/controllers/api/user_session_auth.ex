@@ -38,10 +38,10 @@ defmodule ServiceRadarWebNGWeb.Api.UserSessionAuth do
   def actor_with_permissions(_scope), do: nil
 
   @doc """
-  Casts a UUID path/body parameter, returning `{:ok, uuid}` or `{:error, :invalid_uuid}`.
+  Casts a textual UUID path/body parameter, returning `{:ok, uuid}` or `{:error, :invalid_uuid}`.
   """
   @spec cast_uuid(term()) :: {:ok, String.t()} | {:error, :invalid_uuid}
-  def cast_uuid(value) when is_binary(value) do
+  def cast_uuid(value) when is_binary(value) and byte_size(value) == 36 do
     case Ecto.UUID.cast(value) do
       {:ok, uuid} -> {:ok, uuid}
       :error -> {:error, :invalid_uuid}

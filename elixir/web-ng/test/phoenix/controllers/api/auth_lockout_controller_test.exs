@@ -100,6 +100,12 @@ defmodule ServiceRadarWebNGWeb.Api.AuthLockoutControllerTest do
     active_only = conn |> get(~p"/api/admin/auth/lockouts?status=active&limit=1") |> json_response(200)
     assert [%{"id" => returned_id, "status" => "active"}] = active_only["lockouts"]
     assert returned_id == older_active.id
+
+    assert conn |> get("/api/admin/auth/lockouts?status=") |> json_response(400) |> Access.get("error") ==
+             "invalid_status"
+
+    assert conn |> get("/api/admin/auth/lockouts?limit=") |> json_response(400) |> Access.get("error") ==
+             "invalid_limit"
   end
 
   defp set_locked_at!(lockout, locked_at) do

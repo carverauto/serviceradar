@@ -86,7 +86,6 @@ defmodule ServiceRadarWebNGWeb.Api.MobileDeviceController do
   end
 
   defp parse_view(nil), do: {:ok, :mine}
-  defp parse_view(""), do: {:ok, :mine}
   defp parse_view("mine"), do: {:ok, :mine}
   defp parse_view("all"), do: {:ok, :all}
   defp parse_view(_), do: {:error, :invalid_view}
@@ -98,7 +97,6 @@ defmodule ServiceRadarWebNGWeb.Api.MobileDeviceController do
   end
 
   defp parse_page(nil), do: {:ok, 1}
-  defp parse_page(""), do: {:ok, 1}
 
   defp parse_page(value) when is_binary(value) do
     case Integer.parse(value) do

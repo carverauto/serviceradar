@@ -12,6 +12,15 @@ defmodule ServiceRadarWebNGWeb.Api.UserSessionAuthTest do
     %{user: %{id: Ecto.UUID.generate(), email: "sudo-user@example.com"}}
   end
 
+  test "cast_uuid accepts only the textual RFC 4122 form" do
+    assert {:ok, "123e4567-e89b-12d3-a456-426614174000"} =
+             UserSessionAuth.cast_uuid("123E4567-E89B-12D3-A456-426614174000")
+
+    for value <- ["abcdefghijklmnop", "123e4567e89b12d3a456426614174000", "", "not-a-uuid", nil, ["x"]] do
+      assert {:error, :invalid_uuid} = UserSessionAuth.cast_uuid(value)
+    end
+  end
+
   test "a fresh reauthentication in the user's own session satisfies sudo", %{user: user} do
     conn = conn_for(user, %{"user_token" => token_for(user.id), "sudo_authenticated_at" => now()})
 

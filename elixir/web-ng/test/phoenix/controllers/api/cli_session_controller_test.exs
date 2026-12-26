@@ -86,10 +86,19 @@ defmodule ServiceRadarWebNGWeb.Api.CliSessionControllerTest do
     assert list_resp["scope"] == "any"
     assert Enum.any?(list_resp["sessions"], &(&1["jti"] == session.jti and &1["user_id"] == target.id))
 
-    limited = conn |> get(~p"/api/v1/cli-sessions?limit=1") |> json_response(200)
-    assert length(limited["sessions"]) <= 1
+    older = mint_session(target, "MNPQ-RSTV")
+    other = AccountsFixtures.user_fixture(%{role: :viewer})
+    other_newest = mint_session(other, "WXZB-CDFG")
+    set_issued_at!(older, -7200)
+    set_issued_at!(session, -3600)
+    set_issued_at!(other_newest, -60)
 
-    assert conn |> get(~p"/api/v1/cli-sessions?limit=0") |> json_response(400)
+    limited = conn |> get(~p"/api/v1/cli-sessions?user_id=#{target.id}&limit=1") |> json_response(200)
+    assert Enum.map(limited["sessions"], & &1["jti"]) == [session.jti]
+
+    for query <- ["limit=0", "limit="] do
+      assert conn |> get("/api/v1/cli-sessions?#{query}") |> json_response(400)
+    end
 
     revoked = conn |> delete(~p"/api/v1/cli-sessions/#{session.jti}") |> json_response(200)
     assert revoked["status"] == "revoked"
@@ -217,6 +226,14 @@ defmodule ServiceRadarWebNGWeb.Api.CliSessionControllerTest do
       Repo.update_all(
         from(s in "cli_sessions", prefix: "platform", where: s.jti == ^session.jti),
         set: [expires_at: DateTime.add(DateTime.utc_now(), -60, :second)]
+      )
+  end
+
+  defp set_issued_at!(session, offset_seconds) do
+    {1, _} =
+      Repo.update_all(
+        from(s in "cli_sessions", prefix: "platform", where: s.jti == ^session.jti),
+        set: [issued_at: DateTime.add(DateTime.utc_now(), offset_seconds, :second)]
       )
   end
 

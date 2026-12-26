@@ -29,16 +29,18 @@ defmodule ServiceRadarWebNGWeb.Api.AuthLockoutController do
     with {:ok, refreshed_scope} <- RBAC.authorize_current(scope, [@perm_view]),
          {:ok, status_filter} <- parse_status_filter(params["status"]),
          {:ok, limit} <- parse_limit(params["limit"]) do
+      now = DateTime.utc_now()
+
       query =
         AuthLockout
         |> Ash.Query.for_read(:read, %{}, scope: refreshed_scope)
-        |> apply_status_filter(status_filter)
+        |> apply_status_filter(status_filter, now)
         |> Ash.Query.sort(locked_at: :desc)
         |> Ash.Query.limit(limit)
 
       case Ash.read(query, scope: refreshed_scope) do
         {:ok, rows} ->
-          json(conn, %{lockouts: Enum.map(rows, &lockout_to_json/1)})
+          json(conn, %{lockouts: Enum.map(rows, &lockout_to_json(&1, now))})
 
         {:error, error} ->
           {:error, error}
@@ -70,12 +72,12 @@ defmodule ServiceRadarWebNGWeb.Api.AuthLockoutController do
          {:ok, %AuthLockout{} = lockout} <-
            AuthLockout |> Ash.get(lockout_id, actor: @lookup_actor, not_found_error?: false) |> normalize_get(),
          {:ok, reason} <- parse_reason(params["reason"]) do
-      case lockout_status(lockout) do
+      case lockout_status(lockout, DateTime.utc_now()) do
         :active ->
           admin_id = to_string(refreshed_scope.user.id)
 
           case Lockouts.unlock(lockout, admin_id, reason) do
-            {:ok, updated} -> json(conn, lockout_to_json(updated))
+            {:ok, updated} -> json(conn, lockout_to_json(updated, DateTime.utc_now()))
             {:error, :not_active} -> conflict(conn, "not_active", "Lockout is no longer active")
             {:error, error} -> {:error, error}
           end
@@ -111,7 +113,6 @@ defmodule ServiceRadarWebNGWeb.Api.AuthLockoutController do
   defp normalize_get({:error, _} = error), do: error
 
   defp parse_status_filter(nil), do: {:ok, :all}
-  defp parse_status_filter(""), do: {:ok, :all}
   defp parse_status_filter("all"), do: {:ok, :all}
   defp parse_status_filter("active"), do: {:ok, :active}
   defp parse_status_filter("cleared"), do: {:ok, :cleared}
@@ -119,7 +120,6 @@ defmodule ServiceRadarWebNGWeb.Api.AuthLockoutController do
   defp parse_status_filter(_), do: {:error, :invalid_status}
 
   defp parse_limit(nil), do: {:ok, 100}
-  defp parse_limit(""), do: {:ok, 100}
 
   defp parse_limit(value) when is_binary(value) do
     case Integer.parse(value) do
@@ -146,35 +146,33 @@ defmodule ServiceRadarWebNGWeb.Api.AuthLockoutController do
 
   defp parse_reason(_), do: {:error, :invalid_reason}
 
-  defp apply_status_filter(query, :all), do: query
+  defp apply_status_filter(query, :all, _now), do: query
 
-  defp apply_status_filter(query, :cleared) do
+  defp apply_status_filter(query, :cleared, _now) do
     Ash.Query.filter(query, not is_nil(cleared_at))
   end
 
-  defp apply_status_filter(query, :active) do
-    now = DateTime.utc_now()
+  defp apply_status_filter(query, :active, now) do
     Ash.Query.filter(query, is_nil(cleared_at) and (is_nil(expires_at) or expires_at > ^now))
   end
 
-  defp apply_status_filter(query, :expired) do
-    now = DateTime.utc_now()
+  defp apply_status_filter(query, :expired, now) do
     Ash.Query.filter(query, is_nil(cleared_at) and not is_nil(expires_at) and expires_at <= ^now)
   end
 
-  defp lockout_status(%AuthLockout{cleared_at: %DateTime{}}), do: :cleared
+  defp lockout_status(%AuthLockout{cleared_at: %DateTime{}}, _now), do: :cleared
 
-  defp lockout_status(%AuthLockout{expires_at: nil}), do: :active
+  defp lockout_status(%AuthLockout{expires_at: nil}, _now), do: :active
 
-  defp lockout_status(%AuthLockout{expires_at: expires_at}) do
-    if DateTime.after?(expires_at, DateTime.utc_now()), do: :active, else: :expired
+  defp lockout_status(%AuthLockout{expires_at: expires_at}, now) do
+    if DateTime.after?(expires_at, now), do: :active, else: :expired
   end
 
-  defp lockout_to_json(%AuthLockout{} = lockout) do
+  defp lockout_to_json(%AuthLockout{} = lockout, now) do
     %{
       id: lockout.id,
       actor_id: lockout.actor_id,
-      status: Atom.to_string(lockout_status(lockout)),
+      status: Atom.to_string(lockout_status(lockout, now)),
       reason: lockout.reason,
       locked_by: lockout.locked_by,
       locked_at: format_datetime(lockout.locked_at),

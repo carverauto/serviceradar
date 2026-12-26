@@ -70,6 +70,9 @@ defmodule ServiceRadarWebNGWeb.Api.MobileDeviceControllerTest do
 
     resp = conn |> get(~p"/api/v1/mobile-devices?view=all&page=1") |> json_response(200)
     assert resp["view"] == "all"
+
+    assert conn |> get("/api/v1/mobile-devices?view=") |> json_response(400) |> Access.get("error") == "invalid_view"
+    assert conn |> get("/api/v1/mobile-devices?page=") |> json_response(400) |> Access.get("error") == "invalid_page"
     assert Enum.any?(resp["devices"], &(&1["id"] == theirs.id and &1["user_email"] == to_string(other.email)))
 
     revoked = conn |> delete(~p"/api/v1/mobile-devices/#{theirs.id}") |> json_response(200)
