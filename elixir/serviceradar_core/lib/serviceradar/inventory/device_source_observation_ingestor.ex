@@ -408,17 +408,18 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
   end
 
   defp activate_snapshot(snapshot, observations),
-    do: activate_snapshot(snapshot, observations, 1, %{}, [])
+    do: activate_snapshot(snapshot, observations, 1, %{})
 
   # Pin every observation device before opening the activation transaction, then
   # acquire the instance advisory lock before Fence.fenced_write locks device rows
   # FOR NO KEY UPDATE in uid order (matching SourceRetirement.retire_device). Every
-  # absent, merged, and stale pin is collected together before consuming the single
-  # retry so absent-marking and retirement stay atomic. On retry, unchanged siblings
-  # keep their original pins and retried observations have their identifier ownership
-  # re-verified under the row locks; a second transition abandons the snapshot with
-  # telemetry.
-  defp activate_snapshot(snapshot, observations, attempt, preserved_pins, retried_observations) do
+  # absent, merged, stale, and ownership-mismatched pin is collected together on
+  # both attempts before consuming the single retry so absent-marking and
+  # retirement stay atomic. Expected read-only outcomes (withheld, refusal) return
+  # as tagged values so Ash.transact does not wrap them in an Ash error struct
+  # (matching MergeEngine.transaction_refusal/1). On retry, unchanged siblings keep
+  # their original pins; a second transition abandons the snapshot with telemetry.
+  defp activate_snapshot(snapshot, observations, attempt, preserved_pins) do
     new_pins =
       observations
       |> Enum.map(& &1.device_id)
@@ -432,9 +433,6 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
     {pins, retained} = Fence.take_retained(pins, @pipeline)
     observations = Enum.reject(observations, &MapSet.member?(retained, &1.device_id))
 
-    retried_observations =
-      Enum.reject(retried_observations, &MapSet.member?(retained, &1.device_id))
-
     absent =
       pins
       |> Enum.filter(fn {_uid, pin} -> pin == :absent end)
@@ -442,16 +440,21 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
 
     Enum.each(absent, &Fence.report_stale(@pipeline, &1, :absent, :absent))
 
-    write_fenced_snapshot(snapshot, observations, pins, absent, attempt, retried_observations)
+    write_fenced_snapshot(snapshot, observations, pins, absent, attempt)
   end
 
-  defp write_fenced_snapshot(snapshot, observations, pins, absent, attempt, retried_observations) do
+  defp write_fenced_snapshot(snapshot, observations, pins, absent, attempt) do
     case NotificationQueue.transact([Device], fn ->
            lock_snapshot_instance(snapshot)
 
            fenced_result =
              Fence.fenced_write(pins, @pipeline, fn stale ->
-               mismatched = mismatched_ownership_ids(retried_observations, snapshot)
+               mismatched =
+                 observations
+                 |> mismatched_ownership_ids(snapshot)
+                 |> MapSet.difference(stale)
+                 |> MapSet.difference(absent)
+
                Enum.each(mismatched, &Fence.report_stale_target(@pipeline, &1, Map.get(pins, &1)))
                all_stale = stale |> MapSet.union(absent) |> MapSet.union(mismatched)
 
@@ -464,19 +467,25 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
 
            case fenced_result do
              {:ok, {{:withheld, all_stale}, _fenced_stale}} ->
-               {:error, {:identity_fence_withheld, all_stale}}
+               {:withheld, all_stale}
 
-             {:ok, {stats, _fenced_stale}} ->
-               {:ok, stats}
+             {:ok, {{:refusal, reason}, _fenced_stale}} ->
+               {:refusal, reason}
+
+             {:ok, {{:committed, stats}, _fenced_stale}} ->
+               {:committed, stats}
 
              {:error, _} = error ->
                error
            end
          end) do
-      {:error, {:identity_fence_withheld, all_stale}} ->
+      {:ok, {:withheld, all_stale}} ->
         handle_stale_pins(snapshot, observations, pins, all_stale, attempt)
 
-      {:ok, stats} ->
+      {:ok, {:refusal, reason}} ->
+        {:error, reason}
+
+      {:ok, {:committed, stats}} ->
         maybe_enqueue_retirement(snapshot, stats)
 
       {:error, reason} ->
@@ -498,9 +507,9 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
       |> Enum.uniq()
 
     preserved_pins = Map.take(pins, unchanged_uids)
-    {updated, refreshed} = re_resolve_observations(observations, stale, snapshot)
+    updated = re_resolve_observations(observations, stale, snapshot)
 
-    activate_snapshot(snapshot, updated, 2, preserved_pins, refreshed)
+    activate_snapshot(snapshot, updated, 2, preserved_pins)
   end
 
   defp handle_stale_pins(_snapshot, _observations, pins, stale, _attempt) do
@@ -528,18 +537,14 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
       |> Enum.uniq()
       |> Map.new(fn uid -> {uid, Resolver.follow_canonical_device_id(uid, actor)} end)
 
-    {updated, refreshed} =
-      Enum.map_reduce(observations, [], fn observation, acc ->
-        if MapSet.member?(stale, observation.device_id) do
-          re_resolved = Map.fetch!(resolved_by_object, observation.source_object_id)
-          next_obs = %{observation | device_id: Map.fetch!(canonical_cache, re_resolved)}
-          {next_obs, [next_obs | acc]}
-        else
-          {observation, acc}
-        end
-      end)
-
-    {updated, Enum.reverse(refreshed)}
+    Enum.map(observations, fn observation ->
+      if MapSet.member?(stale, observation.device_id) do
+        re_resolved = Map.fetch!(resolved_by_object, observation.source_object_id)
+        %{observation | device_id: Map.fetch!(canonical_cache, re_resolved)}
+      else
+        observation
+      end
+    end)
   end
 
   defp mismatched_ownership_ids([], _snapshot), do: MapSet.new()
@@ -728,7 +733,7 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
 
     case snapshot_disposition(current, snapshot) do
       :idempotent ->
-        {:ok, %{status: :idempotent, absent_count: current.absent_count}}
+        {:ok, {:committed, %{status: :idempotent, absent_count: current.absent_count}}}
 
       :activate ->
         records =
@@ -798,16 +803,17 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
         )
 
         {:ok,
-         %{
-           status: :activated,
-           absent_count: absent_count,
-           # Counted under the activation's lock and in its transaction: an exact collection's
-           # absences count only if it activates.
-           source_retirement: SourceRetirement.record_collection(snapshot)
-         }}
+         {:committed,
+          %{
+            status: :activated,
+            absent_count: absent_count,
+            # Counted under the activation's lock and in its transaction: an exact collection's
+            # absences count only if it activates.
+            source_retirement: SourceRetirement.record_collection(snapshot)
+          }}}
 
       {:reject, reason} ->
-        {:error, reason}
+        {:ok, {:refusal, reason}}
     end
   end
 

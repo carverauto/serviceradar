@@ -776,6 +776,118 @@ defmodule ServiceRadar.Inventory.Identity.FenceEnforcementTest do
     assert dso_snapshot_row(source_instance) == nil
   end
 
+  test "stale and mismatched snapshot refusals are returned verbatim outside the Ash transaction",
+       ctx do
+    device = seed!(ctx, "dso-refusal")
+    source_instance = unique_source_instance("dso-refusal")
+
+    on_exit(fn -> cleanup_source_snapshot!(source_instance) end)
+
+    snapshot =
+      dso_snapshot(source_instance, "dso-ref-1", "5", "2026-07-13T18:45:00.000000Z")
+
+    assert :ok =
+             DeviceSourceObservationIngestor.activate_resolved(snapshot, [
+               dso_observation(snapshot, device.uid, "obj-ref", device.integration_id)
+             ])
+
+    mismatch = %{snapshot | content_hash: String.duplicate("6", 64)}
+
+    assert {:error, :collection_content_mismatch} =
+             DeviceSourceObservationIngestor.activate_resolved(mismatch, [
+               dso_observation(mismatch, device.uid, "obj-ref", device.integration_id)
+             ])
+
+    stale =
+      dso_snapshot(source_instance, "dso-ref-0", "7", "2026-07-13T18:40:00.000000Z")
+
+    assert {:error, :stale_source_snapshot} =
+             DeviceSourceObservationIngestor.activate_resolved(stale, [
+               dso_observation(stale, device.uid, "obj-ref", device.integration_id)
+             ])
+
+    assert [%{collection_id: "dso-ref-1", present: true}] = dso_rows(source_instance)
+  end
+
+  test "attempt-1 ownership verification catches an Armis unmerge that finished before pinning",
+       ctx do
+    %{actor: actor} = ctx
+    original = seed!(ctx, "dso-prepin-orig")
+    survivor = seed!(ctx, "dso-prepin-surv")
+    source_instance = unique_source_instance("armis-prepin-unmerge")
+    scoped_partition = "default:armis:#{source_instance}"
+    armis_id = "armis-#{System.unique_integer([:positive, :monotonic])}"
+    scoped_integration_id = "armis:#{source_instance}:device:#{armis_id}"
+
+    on_exit(fn ->
+      Repo.query!("DELETE FROM platform.device_revival_audit WHERE device_uid = $1", [
+        original.uid
+      ])
+
+      cleanup_source_snapshot!(source_instance, "armis")
+    end)
+
+    {:ok, _} =
+      DeviceIdentifier
+      |> Ash.Changeset.for_create(:register, %{
+        device_id: original.uid,
+        identifier_type: :armis_device_id,
+        identifier_value: armis_id,
+        partition: scoped_partition,
+        source: "armis"
+      })
+      |> Ash.create(actor: actor)
+
+    {:ok, _} =
+      DeviceIdentifier
+      |> Ash.Changeset.for_create(:register, %{
+        device_id: original.uid,
+        identifier_type: :integration_id,
+        identifier_value: scoped_integration_id,
+        partition: scoped_partition,
+        source: "armis"
+      })
+      |> Ash.create(actor: actor)
+
+    assert :ok = merge!(original.uid, survivor.uid, actor)
+    assert :ok = MergeEngine.unmerge_device(original.uid, actor: actor)
+
+    snapshot =
+      dso_snapshot(
+        source_instance,
+        "armis-prepin-1",
+        "8",
+        "2026-07-13T18:50:00.000000Z",
+        "armis"
+      )
+
+    # Caller resolved survivor before unmerge finished, so attempt 1 pins survivor's live revision.
+    observation =
+      dso_observation(
+        snapshot,
+        survivor.uid,
+        armis_id,
+        "armis:source:#{source_instance}:#{armis_id}"
+      )
+
+    assert :ok = DeviceSourceObservationIngestor.activate_resolved(snapshot, [observation])
+
+    original_uid = original.uid
+    survivor_uid = survivor.uid
+
+    assert_receive {:fence, :stale,
+                    %{
+                      pipeline: :device_source_observation_ingestor,
+                      device_id: ^survivor_uid,
+                      reason: :redirect_target
+                    }}
+
+    refute_received {:fence, :abandoned, %{device_id: ^survivor_uid}}
+
+    assert [%{device_id: ^original_uid, source_object_id: ^armis_id, present: true}] =
+             dso_rows(source_instance, "armis")
+  end
+
   # ---------------------------------------------------------------------------------------
 
   defp unique_source_instance(prefix),
