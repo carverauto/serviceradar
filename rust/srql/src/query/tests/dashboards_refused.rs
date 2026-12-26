@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn every_dashboards_entity_name_is_refused_without_a_dashboard_scope() {
+fn no_dashboards_entity_name_is_translated() {
     for entity in [
         "dashboards",
         "dashboard",

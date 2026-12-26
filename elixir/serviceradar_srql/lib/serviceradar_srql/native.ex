@@ -62,9 +62,9 @@ defmodule ServiceRadarSRQL.Native do
   returns it, `:all` or `{:device_groups, ids}`. `in:camera_sources` applies it
   inside the query and is refused as forbidden without one. Unknown keys are ignored.
 
-  `in:dashboards` and its aliases are always refused as forbidden: this binding
-  supplies no dashboard scope, because only web-ng's dashboard search applies the
-  dashboard visibility policy.
+  `in:dashboards` and its aliases are always refused as forbidden: SRQL does not
+  translate them, because only web-ng's dashboard search applies the dashboard
+  visibility policy.
   """
   def translate(query, limit, cursor, direction, mode, permitted_signals, options) do
     translate_with_options(query, limit, cursor, direction, mode, %{

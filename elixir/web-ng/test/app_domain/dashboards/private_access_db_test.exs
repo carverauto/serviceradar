@@ -213,7 +213,7 @@ defmodule ServiceRadarWebNG.Dashboards.PrivateAccessDbTest do
       assert [%{"status" => "ok", "encoding" => "json_rows", "results" => []}] =
                FrameRunner.run([frame], viewer, srql_module: SRQL)
 
-      assert {:error, _reason} = SRQL.query_arrow(query, %{scope: viewer})
+      assert {:error, :arrow_not_supported} = SRQL.query_arrow(query, %{scope: viewer})
     end
   end
 

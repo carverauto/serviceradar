@@ -111,7 +111,6 @@ fn test_config(database_url: String, tls_config: &FixtureTlsConfig) -> AppConfig
         db_statement_timeout: Duration::from_secs(30),
         trace_summary_read: None,
         camera_scope: Some(CameraScope::All),
-        dashboard_scope: None,
     }
 }
 

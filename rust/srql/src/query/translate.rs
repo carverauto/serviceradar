@@ -1,12 +1,12 @@
 use super::{
     PaginationMeta, QueryRequest, TranslateResponse, addon_statuses, agents, alerts, bmp_events,
     bmp_peer_sessions, build_query_plan, camera_sources, capacity_forecasts, composite_results,
-    dashboard_service_views, dashboards, declarative_check_results, device_availability_history,
-    device_graph, device_sweep_overlap, devices, downsample, endpoint_inventory_scans,
-    endpoint_package_catalog, endpoint_packages, endpoint_vulnerability_assessments, events,
-    field_survey, gateways, graph_dql, identity, interfaces, is_exhaustive_profile_query, logs,
-    mtr_hops, mtr_traces, otel_metric_points, otel_metrics, otel_services, public_endpoints,
-    rum_beacons, security_events, services, source_fact_disagreements, starrocks, sweep_coverage,
+    dashboard_service_views, declarative_check_results, device_availability_history, device_graph,
+    device_sweep_overlap, devices, downsample, endpoint_inventory_scans, endpoint_package_catalog,
+    endpoint_packages, endpoint_vulnerability_assessments, events, field_survey, gateways,
+    graph_dql, identity, interfaces, is_exhaustive_profile_query, logs, mtr_hops, mtr_traces,
+    otel_metric_points, otel_metrics, otel_services, public_endpoints, rum_beacons,
+    security_events, services, source_fact_disagreements, starrocks, sweep_coverage,
     sweep_executions, sweep_groups, sweep_profiles, sweep_results, threat_intel_matches,
     timeseries_metrics, trace_summaries, traces, virtualization, viz, websites, wifi_map,
 };
@@ -177,9 +177,7 @@ pub fn translate_request(
             Entity::ServiceAvailability | Entity::MonitoredServices | Entity::SloEvaluations => {
                 dashboard_service_views::to_sql_and_params(&plan)?
             }
-            Entity::Dashboards => {
-                dashboards::to_sql_and_params(&plan, config.dashboard_scope.as_ref())?
-            }
+            Entity::Dashboards => return Err(dashboards_refused()),
             Entity::TraceSummaries => trace_summaries::to_sql_and_params(&plan)?,
             Entity::Traces => traces::to_sql_and_params(&plan)?,
             Entity::OtelServices => {
@@ -244,6 +242,13 @@ pub fn translate_request(
         },
         viz,
     })
+}
+
+/// Dashboards carry a per-user visibility policy that this crate cannot apply,
+/// so it answers no dashboards query under any entity name. A caller reads them
+/// through its own policy-checked search.
+pub(super) fn dashboards_refused() -> ServiceError {
+    ServiceError::Forbidden("dashboards are not available through SRQL translation".into())
 }
 
 fn offset_cursors(

@@ -84,10 +84,7 @@ fn otel_stats_aliases_are_bound_as_json_keys() {
 
 #[test]
 fn translate_param_arity_matches_sql_placeholders() {
-    let config = AppConfig {
-        dashboard_scope: Some(crate::config::DashboardScope::All),
-        ..test_config()
-    };
+    let config = test_config();
 
     let cursor = encode_cursor(250, &config.cursor_secret).unwrap();
 
@@ -112,16 +109,6 @@ fn translate_param_arity_matches_sql_placeholders() {
             QueryRequest {
                 query: "in:gateways is_healthy:true status:ready sort:agent_count:desc".to_string(),
                 limit: Some(10),
-                cursor: None,
-                direction: QueryDirection::Next,
-                mode: None,
-                permitted_signals: None,
-            },
-            QueryRequest {
-                query:
-                    "in:dashboards status:active srql_query:%cpu_metrics% sort:updated_at:desc"
-                        .to_string(),
-                limit: Some(25),
                 cursor: None,
                 direction: QueryDirection::Next,
                 mode: None,
