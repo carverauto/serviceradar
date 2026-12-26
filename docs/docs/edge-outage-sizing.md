@@ -26,7 +26,7 @@ on this page decide what is still on the leaf to deliver.
 |---|---|---|---|
 | `events` | Syslog, SNMP traps, OpenTelemetry | 2 GiB and 30 minutes if OpenTelemetry is enabled; none for a new stream without it | Oldest messages are deleted |
 | `flows` | NetFlow, sFlow, IPFIX | 3 GiB with `jetstream-sizes.env`, otherwise 1 GiB or 10 GiB (see Step 3); 6 hours, or 2 hours if the collector package was installed first | Oldest records are deleted |
-| `ARANCINI_CAUSAL` | BMP routing updates | 2 GiB and 24 hours | New updates are refused |
+| `ARANCINI_CAUSAL` | BMP routing updates | 2 GiB with the packaged environment file, otherwise 10 GiB; 24 hours | New updates are refused |
 
 All streams share the leaf's store, which is 10 GB by default. When the whole
 store is full, the leaf refuses new messages for every stream, including those
@@ -108,14 +108,15 @@ sudo sh -c 'du -sB1 /var/lib/nats/jetstream/jetstream/*/streams/*'
 The growth in one hour times 24 is the daily volume. This works only while a
 stream is below both of its limits. If it is at its age limit but below its size
 limit, divide its size by that age instead: 1 GB in a stream limited to 6 hours
-is 4 GB a day. If it is at its size limit, raise the size limit first, then
-measure.
+is 4 GB a day. If it is at its size limit, use the incoming message rate and the
+formula above. A full stream can show zero growth while replacing old messages.
 
 Round up. Devices often log more than usual during an outage.
 
 ## Step 2: Choose the limits
 
-1. **Age:** the longest outage you want to survive, plus one day.
+1. **Age:** for `events` and `flows`, use the longest outage you want to survive
+   plus one day. Keep BMP at 24 hours (see Step 3).
 2. **Size of each stream:** daily volume times the age in days.
 3. **Leaf store:** the sum of all stream sizes divided by 0.85.
 4. **Disk:** the file system that holds `/var/lib/nats` needs more free space than
@@ -124,7 +125,8 @@ Round up. Devices often log more than usual during an outage.
 ### Example
 
 A site has 1,000 devices, OpenTelemetry enabled at a low rate, and 200 flow
-records per second. It should survive 3 days, so the age is 4 days.
+records per second. For a 3-day outage, size `events` and `flows` for 4 days.
+The example reserves the packaged BMP default separately.
 
 | Setting | Calculation | Value |
 |---|---|---|
@@ -143,9 +145,7 @@ hold.
 Set `max_file_store` in the `jetstream` block of `/etc/nats/nats-server.conf`:
 
 ```text
-jetstream {
-    store_dir: /var/lib/nats/jetstream
-    max_file_store: 48G
+max_file_store: 48G
 ```
 
 Keep the other lines as they are, then restart the leaf. Stored messages are
@@ -161,11 +161,10 @@ leaf.
 ### On each collector host
 
 **Sizes** go in `/etc/serviceradar/jetstream-sizes.env`, in bytes. Create the file
-if the collector runs on a different host from the leaf. With the file, the flow
-collector asks for 3 GiB. Without it, the flow collector asks for 1 GiB if its
-package was installed before the managed configuration, and otherwise for
-10 GiB, which the default leaf store cannot hold. The BMP collector asks for
-10 GiB without the file.
+if it is missing. Without a size override, the flow collector uses the value in
+`flow-collector.json` (1 GiB if the package was installed first) or falls back
+to 10 GiB if the setting is absent. The default 10 GB leaf cannot hold a
+10 GiB stream.
 
 ```bash
 SERVICERADAR_JS_EVENTS_MAX_BYTES=20000000000
@@ -181,15 +180,10 @@ SERVICERADAR_JS_ARANCINI_CAUSAL_MAX_BYTES=2147483648
 | `events` | `/etc/serviceradar/otel.toml`, in `[nats]` | `max_age_secs = 345600` |
 | `flows` | `/etc/serviceradar/flow-collector.json` | `"stream_max_age_secs": 345600` |
 
-The `events` size and age apply only while OpenTelemetry is enabled in
-`/etc/serviceradar/log-collector.toml`. The syslog and trap collectors do not set
-limits: a new stream they create has none, and an existing stream keeps the
-limits an earlier OpenTelemetry collector set, even after OpenTelemetry is turned
-off. To control the `events` limits, enable OpenTelemetry in the log collector,
-which sets them from its configuration at start. A site that only has the trap
-collector does not have the log collector: add a managed OpenTelemetry collector
-for that edge site first, then set the limits in its files. Read the warning
-under [After a reinstall](#after-a-reinstall) before you do.
+Only OpenTelemetry sets `events` limits at startup. Set `enabled = true` under
+`[otel]` in `/etc/serviceradar/log-collector.toml`. At a trap-only site, read the
+[backlog warning](#after-a-reinstall) before installing the managed OpenTelemetry
+log collector against the same leaf. Then set the limits in its files.
 
 Leave the BMP age at 24 hours. That stream refuses new updates when it is full
 and closes the router's BMP session, so a longer age makes that more likely.
