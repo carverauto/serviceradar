@@ -68,13 +68,24 @@ defmodule ServiceRadar.EventWriter.Processors.Events do
         if metric_payload?(json) do
           reject_metric_on_events_stream(json)
         else
-          parse_event(json, metadata, data)
+          json
+          |> parse_event(metadata, raw_payload(json, data))
+          |> FieldParser.replace_row_nul()
         end
 
       {:error, _} ->
         Logger.debug("Failed to parse events message as JSON")
         nil
     end
+  end
+
+  # The payload as received. Readers cast it to jsonb, which refuses an escaped
+  # NUL too, so a payload that has one is stored with the same replacement as
+  # the row's other text.
+  defp raw_payload(json, data) do
+    if String.contains?(data, "\\u0000"),
+      do: json |> FieldParser.replace_nul() |> Jason.encode!(),
+      else: data
   end
 
   # REC9b (fj #3788): metric time-series must never land on the OCSF events stream.

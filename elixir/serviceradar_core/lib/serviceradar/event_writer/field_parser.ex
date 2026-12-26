@@ -248,6 +248,39 @@ defmodule ServiceRadar.EventWriter.FieldParser do
     json[snake_key] || json[camel_key] || default
   end
 
+  @doc """
+  Replaces NUL (0x00) in the text of a parsed row, or of each row in a list.
+
+  PostgreSQL stores NUL in neither `text` nor `jsonb`, and one refused value
+  fails the insert of the whole batch. The replacement keeps the record whole
+  and marks where the character was. A row's `:id` is kept as it is: it may be
+  a UUID in its 16-byte form, where 0x00 is an ordinary byte.
+  """
+  @spec replace_row_nul(nil | map() | [map()]) :: nil | map() | [map()]
+  def replace_row_nul(nil), do: nil
+  def replace_row_nul(rows) when is_list(rows), do: Enum.map(rows, &replace_row_nul/1)
+  def replace_row_nul(%{id: id} = row), do: %{replace_nul(row) | id: id}
+  def replace_row_nul(row) when is_map(row), do: replace_nul(row)
+
+  @doc """
+  Replaces NUL (0x00) with U+FFFD in every string of `value`, map keys
+  included, at every depth. Structs and other terms are returned unchanged.
+
+  ## Examples
+
+      iex> FieldParser.replace_nul(%{"key" => ["a\\0b", 1]})
+      %{"key" => ["a\uFFFDb", 1]}
+  """
+  @spec replace_nul(term()) :: term()
+  def replace_nul(value) when is_binary(value), do: String.replace(value, <<0>>, "\uFFFD")
+  def replace_nul(value) when is_list(value), do: Enum.map(value, &replace_nul/1)
+  def replace_nul(%_{} = value), do: value
+
+  def replace_nul(value) when is_map(value),
+    do: Map.new(value, fn {key, item} -> {replace_nul(key), replace_nul(item)} end)
+
+  def replace_nul(value), do: value
+
   # Private helpers
 
   defp to_float(v) when is_float(v), do: v
