@@ -55,6 +55,9 @@ go_binary(
 
 go_test(
     name = "package_test",
-    srcs = ["package_test.go"],
+    srcs = [
+        "data_access_test.go",
+        "package_test.go",
+    ],
     embed = [":package_lib"],
 )

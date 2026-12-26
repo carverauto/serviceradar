@@ -135,6 +135,8 @@ The installer:
 - writes `C:\ProgramData\ServiceRadar\config\agent.json` only when that file does not exist
 - creates the agent runtime directory `C:\ProgramData\ServiceRadar\data\agent`, which upgrades and
   uninstalls leave in place
+- limits `C:\ProgramData\ServiceRadar\` and everything in it to SYSTEM and Administrators, on every
+  install and upgrade
 - registers the `ServiceRadarAgent` service to run as LocalSystem, start automatically, and restart
   10 s after a failure
 - does not start the service on a fresh install, because the default configuration names a
@@ -153,6 +155,13 @@ the system `PATH`:
 
 The service writes its log to `C:\ProgramData\ServiceRadar\logs\agent.log`; the file is appended to
 and not rotated.
+
+Reading the configuration, certificates or log needs an elevated prompt. To let another account read
+one file or folder, such as the log for a log shipper, grant it there with `icacls`. Repeat the grant
+after each upgrade, which removes it. Do not change the access on `C:\ProgramData\ServiceRadar`
+itself: the agent resets the whole directory at its next start. The agent reads
+`addons.local.json` only when Administrators or SYSTEM own it. Create the file from an elevated
+prompt; a file moved there from a user's folder keeps its owner and is ignored.
 
 Upgrading means installing a newer MSI. It replaces the binary, keeps `agent.json`, and starts the
 service again. Uninstalling (`msiexec /x <msi> /qn`) removes the binary and the service and keeps

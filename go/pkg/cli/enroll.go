@@ -30,6 +30,7 @@ func RunEnroll(cfg *CmdConfig) error {
 			HostIP:        cfg.EnrollHostIP,
 			ConfigPath:    cfg.EnrollConfigPath,
 			CertDir:       cfg.EnrollCertDir,
+			DataDir:       platformEnrollDefaults().DataDir,
 			HTTPClient:    client,
 			SkipOverwrite: !cfg.EnrollForce,
 			Logf:          logf,

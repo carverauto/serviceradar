@@ -1,0 +1,32 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "winacl",
+    srcs = [
+        "winacl_other.go",
+        "winacl_windows.go",
+    ],
+    importpath = "github.com/carverauto/serviceradar/go/pkg/winacl",
+    visibility = ["//visibility:public"],
+    deps = select({
+        "@io_bazel_rules_go//go/platform:windows": [
+            "@org_golang_x_sys//windows",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+# Runs with `go test` in the windows-msi job of agent-platform-packages.yml:
+# this repository's Bazel setup does not run on Windows hosts.
+go_test(
+    name = "winacl_test",
+    srcs = ["winacl_windows_test.go"],
+    embed = [":winacl"],
+    target_compatible_with = ["@platforms//os:windows"],
+    deps = select({
+        "@io_bazel_rules_go//go/platform:windows": [
+            "@org_golang_x_sys//windows",
+        ],
+        "//conditions:default": [],
+    }),
+)

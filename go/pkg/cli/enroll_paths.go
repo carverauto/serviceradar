@@ -13,6 +13,9 @@ type enrollDefaults struct {
 	ConfigDir  string
 	CertDir    string
 	CredsDir   string
+	// DataDir is the directory above ConfigDir that holds all of the agent's
+	// files on Windows. It is empty on other platforms, which have no such directory.
+	DataDir string
 }
 
 func platformEnrollDefaults() enrollDefaults {
@@ -29,13 +32,15 @@ func enrollDefaultsFor(goos string, getenv func(string) string) enrollDefaults {
 			root = `C:\ProgramData`
 		}
 
-		config := root + `\ServiceRadar\config`
+		data := root + `\ServiceRadar`
+		config := data + `\config`
 
 		return enrollDefaults{
 			ConfigPath: config + `\agent.json`,
 			ConfigDir:  config,
 			CertDir:    config + `\certs`,
 			CredsDir:   config + `\creds`,
+			DataDir:    data,
 		}
 	}
 

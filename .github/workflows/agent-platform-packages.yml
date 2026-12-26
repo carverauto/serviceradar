@@ -122,11 +122,14 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      # The service handler tests only compile on Windows, so they run here.
-      - name: Windows service unit tests
+      # The service handler and access list tests only compile on Windows, so they
+      # run here.
+      - name: Windows unit tests
         shell: pwsh
         run: |
           go test ./go/cmd/agent/ -run '^TestService' -count=1 -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go test ./go/pkg/winacl/ -count=1 -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       # Pinned: WiX v6 and later require the Open Source Maintenance Fee from
@@ -161,6 +164,10 @@ jobs:
           $config = Join-Path $env:ProgramData 'ServiceRadar\config\agent.json'
           $log = Join-Path $env:ProgramData 'ServiceRadar\logs\agent.log'
 
+          # A file an older version left behind with the access ProgramData hands down.
+          $oldKey = Join-Path $env:ProgramData 'ServiceRadar\config\certs\component-key.pem'
+          New-Item -ItemType File -Force -Path $oldKey -Value 'synthetic' | Out-Null
+
           $install = Start-Process msiexec -ArgumentList '/i', "`"$msi`"", '/qn', '/l*v', "`"$env:RUNNER_TEMP\install.log`"" -Wait -PassThru
           if ($install.ExitCode -ne 0) {
             $installLog = "$env:RUNNER_TEMP\install.log"
@@ -186,6 +193,13 @@ jobs:
           (Get-Service ServiceRadarAgent).WaitForStatus('Running', '00:00:30')
           Start-Sleep -Seconds 5
           if (Test-Path $log) { Get-Content $log -Tail 30 } else { throw "service mode wrote no log at $log" }
+          foreach ($path in (Join-Path $env:ProgramData 'ServiceRadar'), $config, $oldKey, $log) {
+            icacls $path
+            $others = (Get-Acl $path).Access | Where-Object {
+              $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value -notin 'S-1-5-18', 'S-1-5-32-544'
+            }
+            if ($others) { throw "$path is accessible to $($others.IdentityReference -join ', ')" }
+          }
           Stop-Service ServiceRadarAgent -ErrorAction SilentlyContinue
           (Get-Service ServiceRadarAgent).WaitForStatus('Stopped', '00:00:30')
 

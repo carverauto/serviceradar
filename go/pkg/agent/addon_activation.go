@@ -44,6 +44,7 @@ import (
 	"unicode"
 
 	"github.com/carverauto/serviceradar/go/pkg/hashutil"
+	"github.com/carverauto/serviceradar/go/pkg/winacl"
 	"github.com/carverauto/serviceradar/proto"
 	gproto "google.golang.org/protobuf/proto"
 )
@@ -1303,12 +1304,13 @@ func (o localAddonAssignment) mergeOnto(base *proto.AddonAssignmentConfig) *prot
 // entries are appended, preserving file order (the last entry wins for a duplicate
 // addon_id). A missing file is a no-op; a malformed file returns the pushed
 // assignments unchanged plus an error so the caller can log it without breaking
-// pushed delivery.
+// pushed delivery. So does, on Windows, a file that SYSTEM or Administrators do
+// not own.
 func applyLocalAddonOverrides(
 	pushed []*proto.AddonAssignmentConfig,
 	path string,
 ) ([]*proto.AddonAssignmentConfig, error) {
-	data, err := os.ReadFile(path)
+	data, err := winacl.ReadAdminFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return pushed, nil

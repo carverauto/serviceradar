@@ -8,7 +8,7 @@ func TestEnrollDefaultsFollowTheInstalledAgent(t *testing.T) {
 	}
 
 	unix := enrollDefaultsFor("linux", env(nil))
-	if unix.ConfigPath != "/etc/serviceradar/agent.json" || unix.CertDir != "/etc/serviceradar/certs" {
+	if unix.ConfigPath != "/etc/serviceradar/agent.json" || unix.CertDir != "/etc/serviceradar/certs" || unix.DataDir != "" {
 		t.Fatalf("linux defaults = %+v", unix)
 	}
 
@@ -22,6 +22,7 @@ func TestEnrollDefaultsFollowTheInstalledAgent(t *testing.T) {
 		ConfigDir:  `D:\ProgramData\ServiceRadar\config`,
 		CertDir:    `D:\ProgramData\ServiceRadar\config\certs`,
 		CredsDir:   `D:\ProgramData\ServiceRadar\config\creds`,
+		DataDir:    `D:\ProgramData\ServiceRadar`,
 	}
 	if win != want {
 		t.Fatalf("windows defaults = %+v, want %+v", win, want)

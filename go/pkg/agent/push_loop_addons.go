@@ -333,7 +333,7 @@ func (p *PushLoop) effectiveAddonAssignments(
 			p.logger.Warn().
 				Err(err).
 				Str("path", overridePath).
-				Msg("Ignoring malformed local add-on override file")
+				Msg("Ignoring local add-on override file")
 		} else {
 			effective = merged
 		}

@@ -18,6 +18,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/carverauto/serviceradar/go/pkg/winacl"
 )
 
 var (
@@ -60,6 +62,10 @@ type EnrollOptions struct {
 	ConfigPath    string
 	CertDir       string
 	OverridesPath string
+	// DataDir is the installed agent's data directory on Windows. Enrollment
+	// limits it to SYSTEM and Administrators before writing anything. Empty on
+	// other platforms.
+	DataDir string
 	// NATSCredsPath optionally identifies a legacy agent credential file to
 	// move aside during re-enrollment. It is retained for migration tooling;
 	// new bundles never install agent NATS credentials.
@@ -77,6 +83,12 @@ type EnrollOptions struct {
 
 // EnrollAgentFromToken downloads an edge onboarding bundle and writes agent config + certs.
 func EnrollAgentFromToken(ctx context.Context, opts EnrollOptions) error {
+	if opts.DataDir != "" {
+		if err := winacl.EnsureTree(opts.DataDir); err != nil {
+			return fmt.Errorf("restrict agent data directory (run enrollment as Administrator): %w", err)
+		}
+	}
+
 	bundle, err := downloadAgentBundle(ctx, opts)
 	if err != nil {
 		return err
@@ -626,6 +638,15 @@ func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 
 	tmpName := tmp.Name()
 	defer func() { _ = os.Remove(tmpName) }()
+
+	// Windows ignores an owner-only mode, so the file gets an access list before
+	// it holds any data.
+	if mode&0o077 == 0 {
+		if err := winacl.RestrictFile(tmpName); err != nil {
+			_ = tmp.Close()
+			return fmt.Errorf("restrict temp file: %w", err)
+		}
+	}
 
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()

@@ -18,6 +18,7 @@ go_library(
     deps = [
         "//go/pkg/logger",
         "//go/pkg/models",
+        "//go/pkg/winacl",
     ],
 )
 

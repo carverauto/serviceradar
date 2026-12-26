@@ -21,6 +21,11 @@ type wxsValues struct{ MSIVersion, UpgradeCode, AgentPath, SrctlPath, ConfigPath
 // installs fail with Error 1939 on the hosted Windows runner. The config
 // component is NeverOverwrite and
 // Permanent, so upgrades and uninstall keep the operator's configuration.
+//
+// Only SYSTEM and Administrators may access the data folder. PermissionEx covers
+// a folder the installer creates. RestrictDataFolder runs the installed agent to
+// apply the same access to a folder that already exists and to everything in it,
+// before any service starts. Its argument must match go/cmd/agent.
 var wxsTemplate = template.Must(template.New("agent.wxs").Parse(`<?xml version="1.0" encoding="utf-8"?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
   <Package Name="ServiceRadar Agent" Manufacturer="Carver Automation" Version="{{.MSIVersion}}" UpgradeCode="{{.UpgradeCode}}" Scope="perMachine">
@@ -29,6 +34,10 @@ var wxsTemplate = template.Must(template.New("agent.wxs").Parse(`<?xml version="
     <Feature Id="Main">
       <ComponentGroupRef Id="AgentComponents" />
     </Feature>
+    <CustomAction Id="RestrictDataFolder" FileRef="AgentExe" ExeCommand="--restrict-data-dir" Execute="deferred" Impersonate="no" Return="check" />
+    <InstallExecuteSequence>
+      <Custom Action="RestrictDataFolder" After="InstallFiles" Condition="NOT REMOVE" />
+    </InstallExecuteSequence>
   </Package>
 
   <Fragment>
@@ -61,6 +70,12 @@ var wxsTemplate = template.Must(template.New("agent.wxs").Parse(`<?xml version="
       <Component Id="StartAfterUpgrade" Directory="INSTALLFOLDER" Condition="WIX_UPGRADE_DETECTED">
         <RegistryValue Root="HKLM" Key="Software\ServiceRadar\Agent" Name="StartAfterUpgrade" Type="integer" Value="1" KeyPath="yes" />
         <ServiceControl Id="StartAfterUpgrade" Name="` + serviceName + `" Start="install" Wait="no" />
+      </Component>
+      <Component Id="AgentDataDir" Directory="DATAFOLDER" Permanent="yes">
+        <CreateFolder>
+          <PermissionEx Id="DataFolderAccess" Sddl="D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" />
+        </CreateFolder>
+        <RegistryValue Root="HKLM" Key="Software\ServiceRadar\Agent" Name="DataDir" Type="integer" Value="1" KeyPath="yes" />
       </Component>
       <Component Directory="CONFIGFOLDER" NeverOverwrite="yes" Permanent="yes">
         <File Id="AgentConfig" Source="{{.ConfigPath}}" Name="agent.json" KeyPath="yes" />

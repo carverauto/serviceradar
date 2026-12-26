@@ -11,14 +11,23 @@ import (
 	"golang.org/x/sys/windows/svc"
 
 	"github.com/carverauto/serviceradar/go/pkg/agent"
+	"github.com/carverauto/serviceradar/go/pkg/winacl"
 )
 
 // serviceName must match the ServiceInstall name in the MSI.
 const serviceName = "ServiceRadarAgent"
 
+// restrictDataArg must match the MSI's RestrictDataFolder custom action.
+const restrictDataArg = "--restrict-data-dir"
+
 // runMain runs the agent under the Windows service manager when it started
-// this process, and as a console program otherwise.
+// this process, and as a console program otherwise. The installer runs it with
+// restrictDataArg to limit the data directory to SYSTEM and Administrators.
 func runMain() error {
+	if len(os.Args) == 2 && os.Args[1] == restrictDataArg {
+		return winacl.RestrictTree(dataRoot())
+	}
+
 	isService, err := svc.IsWindowsService()
 	if err != nil {
 		return fmt.Errorf("detect windows service: %w", err)
@@ -28,13 +37,26 @@ func runMain() error {
 		return run(nil)
 	}
 
+	// Before anything is created there. A failure is reported in the agent log and
+	// does not stop monitoring; the installer and enrollment do stop on it.
+	restrictErr := winacl.EnsureTree(dataRoot())
+
 	logFile, err := redirectOutputToLogFile()
 	if err != nil {
 		return err
 	}
 	defer func() { _ = logFile.Close() }()
 
+	if restrictErr != nil {
+		log.Printf("failed to restrict access to %s: %v", dataRoot(), restrictErr)
+	}
+
 	return svc.Run(serviceName, agentService{run: run})
+}
+
+// dataRoot is the directory that holds the agent's config, state and logs.
+func dataRoot() string {
+	return filepath.Dir(agent.DefaultLogDir())
 }
 
 // redirectOutputToLogFile points stdout and stderr at agent.log. A service has
