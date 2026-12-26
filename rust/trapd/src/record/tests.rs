@@ -1,7 +1,7 @@
 use crate::build_message;
-use crate::decoder::Trap;
-use crate::decoder::wire::{COMMUNITY, notification, trap_v1, trap_v2c, varbind, vendor_oid};
+use crate::wire::{COMMUNITY, notification, trap_v1, trap_v2c, varbind, vendor_oid};
 use serde_json::{Value, json};
+use snmp_trap::Trap;
 
 const SNMP_TRAP_OID: &[u8] = &[0x2b, 6, 1, 6, 3, 1, 1, 4, 1, 0];
 const IF_DESCR: &[u8] = &[0x2b, 6, 1, 2, 1, 2, 2, 1, 2, 7];

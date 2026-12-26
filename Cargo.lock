@@ -7035,7 +7035,6 @@ dependencies = [
  "config-bootstrap",
  "env_logger",
  "futures",
- "hegeltest",
  "hex",
  "log",
  "prost",
@@ -7043,7 +7042,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serviceradar-cert-policy",
- "snmp2",
+ "snmp-trap",
  "tokio",
  "tonic",
  "tonic-health",
@@ -7265,13 +7264,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "199905e6153d6405f9728fe44daace35f8f837bbf830bb6e85fbd5828709a886"
 
 [[package]]
+name = "snmp-trap"
+version = "0.1.0"
+dependencies = [
+ "hegeltest",
+ "snmp2",
+]
+
+[[package]]
 name = "snmp2"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6fdb5fe8bca010de3e115b5bc079de1360bfd8257aae90c66979326eecee97a"
 dependencies = [
  "asn1-rs",
- "tokio",
 ]
 
 [[package]]
