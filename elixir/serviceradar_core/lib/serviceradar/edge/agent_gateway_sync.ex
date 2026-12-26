@@ -33,6 +33,7 @@ defmodule ServiceRadar.Edge.AgentGatewaySync do
   alias ServiceRadar.Inventory.DeviceIdentifier
   alias ServiceRadar.Inventory.DevicePubSub
   alias ServiceRadar.Inventory.Identity.AgentCorroboration
+  alias ServiceRadar.Inventory.Identity.AgentHostRelink
   alias ServiceRadar.Inventory.Identity.DecisionLog
   alias ServiceRadar.Inventory.Identity.Fence
   alias ServiceRadar.Inventory.Identity.HostInterfaces
@@ -437,6 +438,9 @@ defmodule ServiceRadar.Edge.AgentGatewaySync do
   blobs never become identifiers. Fallback MACs also exclude locally administered,
   multicast and reserved values.
 
+  When the stored link names a device known to be a different machine than the one holding
+  those MACs, the link is moved before resolution (`AgentHostRelink`).
+
   The inventory's addresses and the hostname's first label are corroboration only
   (`AgentCorroboration`): they never link the agent to a device, and agreement
   without a shared MAC is recorded for review. Hostname (normalized) and
@@ -485,6 +489,10 @@ defmodule ServiceRadar.Edge.AgentGatewaySync do
 
     # Build device update from agent metadata
     device_update = build_device_update_from_agent(agent_id, attrs)
+
+    # A stored link that names a different machine than the agent's own MACs is moved first,
+    # so resolution finds the agent_id and the MACs on one device.
+    _ = AgentHostRelink.follow_hardware(agent_id, device_update, actor)
 
     # Resolve device ID using DIRE
     case resolve_device_id_for_agent(device_update, actor) do

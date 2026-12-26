@@ -55,6 +55,22 @@ address only for an update with no strong identifier.
 - **WHEN** an agent with the device's short hostname and the same inventory checks in
 - **THEN** the agent SHALL resolve to the known device
 
+#### Scenario: A stored link to a different machine follows the agent's hardware
+- **GIVEN** an agent whose stored agent id names live device A, which holds none of the agent's eligible MACs
+- **AND** exactly one other live device B holds one of them
+- **AND** A and B are known to be different machines, so no merge joins them
+- **WHEN** the agent checks in
+- **THEN** the agent SHALL resolve to B
+- **AND** the agent id and the agent's device link SHALL move to B, and A SHALL no longer name the agent
+- **AND** the move SHALL be recorded in the merge audit
+- **AND** a later check-in SHALL change nothing and record no blocked merge
+
+#### Scenario: The agent's hardware is on another agent's device
+- **GIVEN** the same agent, and device B already names a different agent
+- **WHEN** the agent checks in
+- **THEN** the stored link SHALL stay on A
+- **AND** the refusal SHALL be recorded as an identity decision
+
 ### Requirement: Same-Named Hosts Without A Shared Strong Identifier Never Fuse
 The system SHALL NOT link an agent to, or merge it with, a device with which it shares no strong identifier, even when their hostnames match exactly and an address the agent reports is the device's.
 Disjoint eligible MACs mean two devices, regardless of name or address. Such an agent gets a

@@ -20,6 +20,8 @@ defmodule ServiceRadar.Inventory.IdentityDecision do
       exactly one other live, non-retired device in its partition; `manual_device_hostname`, a
       manual device add or CSV import matching one live device (or, when none is live, one
       non-merged soft-deleted device) in the partition by hostname.
+      Also an agent whose MACs are on a device that is already another agent's
+      (`agent_host_held_by_other_agent`): its link stays where it was.
     * `:guard_block` - a `MergeEngine` guard refused an automatic merge (distinct agent
       identities, provisional topology, the per-pair cooldown).
     * `:source_block` - two records hold different identifiers from one source-authoritative
