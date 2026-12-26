@@ -177,6 +177,8 @@ all pods.
 | `networkPolicy.calicoLogDenied.enabled` | Render Calico policy to log denied egress | `false` |
 | `networkPolicy.calicoLogDenied.selector` | Calico selector for matching pods | `app.kubernetes.io/part-of == 'serviceradar'` |
 | `networkPolicy.calicoLogDenied.order` | Calico policy order (lower is higher priority) | `1000` |
+| `gobgp.api.host` | Address the unauthenticated GoBGP management API listens on. See [GoBGP management API](#gobgp-management-api) before changing it | `127.0.0.1` |
+| `gobgp.service.api.enabled` | Publish the GoBGP management API on the `serviceradar-gobgp` Service and admit its port through the shared network policy | `false` |
 | `remoteAccess.desktop.rdp.webRTC.networkPolicy.enabled` | Render an additive core-only ICE egress policy; requires chart-wide NetworkPolicy and RDP | `false` |
 | `remoteAccess.desktop.rdp.webRTC.networkPolicy.allowedCIDRs` | Explicit ICE destination IPv4/IPv6 CIDRs; DNS names and catch-all CIDRs are rejected | `[]` |
 | `remoteAccess.desktop.rdp.webRTC.networkPolicy.allowedUDPPorts` | Explicit ICE UDP destination ports in `1..65535` | `[]` |
@@ -741,6 +743,15 @@ they are unavailable. This chart only provides the hooks the addon uses:
 - Only port 50052 (gRPC) needs to be accessible from edge networks
 - ERTS distribution ports (4369, 9100-9155) are not part of the ordinary ingress allowlist. When `networkPolicy.enabled=true`, they are allowed only from pods matching `networkPolicy.ingress.erts.podSelector` in the release namespace. Rotate `cluster-cookie` when changing cluster membership trust boundaries.
 - Edge agents do not need database or internal API access
+
+### GoBGP management API
+
+gobgpd's gRPC management API has no authentication, so by default it listens only on localhost inside
+the GoBGP pod, no Service publishes it, and with the default `networkPolicy.ingress.allowedPorts` the
+chart's network policies do not admit its port to that pod. Remote access needs both `gobgp.api.host`
+(for example `0.0.0.0`) and `gobgp.service.api.enabled=true`. Any source the network policy admits to
+`gobgp.api.port` on pods labeled `app=serviceradar-gobgp` can then change routes, so keep
+`networkPolicy.ingress` limited to clients that manage BGP.
 
 ### RFC3164 sender time zones
 

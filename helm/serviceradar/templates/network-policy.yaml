@@ -263,6 +263,30 @@
 {{- $podSelector = deepCopy $podSelector -}}
 {{- $_ := set $podSelector "matchExpressions" (append (default (list) $podSelector.matchExpressions) (dict "key" "app" "operator" "NotIn" "values" (list "serviceradar-media-worker"))) -}}
 {{- end -}}
+{{- /* The GoBGP API has no authentication, and its port number is also the agent's.
+     NetworkPolicies only add grants, so unless gobgp.service.api.enabled opts in, the
+     shared policy leaves that port out and a second policy grants it to every other
+     selected pod. An empty port list means all ports, so the last entry is never
+     taken out. */ -}}
+{{- $gobgpApiPort := int (default 50051 (default (dict) $gobgp.api).port) -}}
+{{- $gobgpServiceApi := default (dict) (default (dict) $gobgp.service).api -}}
+{{- $gobgpApiPublished := include "serviceradar.strictBool" (dict "name" "gobgp.service.api.enabled" "value" $gobgpServiceApi.enabled "default" false) | eq "true" -}}
+{{- $gobgpExcludedPorts := list -}}
+{{- if and $gobgpEnabled (not $gobgpApiPublished) -}}
+  {{- $remainingPorts := list -}}
+  {{- range $port := $ingressAllowedPorts -}}
+    {{- if and (eq (default "TCP" $port.protocol) "TCP") (eq (int $port.port) $gobgpApiPort) -}}
+      {{- $gobgpExcludedPorts = append $gobgpExcludedPorts $port -}}
+    {{- else -}}
+      {{- $remainingPorts = append $remainingPorts $port -}}
+    {{- end -}}
+  {{- end -}}
+  {{- if $remainingPorts -}}
+    {{- $ingressAllowedPorts = $remainingPorts -}}
+  {{- else -}}
+    {{- $gobgpExcludedPorts = list -}}
+  {{- end -}}
+{{- end -}}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -392,6 +416,40 @@ spec:
 {{- end }}
 {{- else }}
     []
+{{- end }}
+{{- if and $gobgpExcludedPorts (or $allowIngressSameNs $hasIngressNamespaces $hasIngressCIDRs) }}
+{{- $exceptGobgp := deepCopy $podSelector }}
+{{- $_ := set $exceptGobgp "matchExpressions" (append (default (list) $exceptGobgp.matchExpressions) (dict "key" "app" "operator" "NotIn" "values" (list "serviceradar-gobgp"))) }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "serviceradar.fullname" . }}-ingress-except-gobgp
+  labels:
+    app.kubernetes.io/part-of: serviceradar
+spec:
+  podSelector:
+{{- toYaml $exceptGobgp | nindent 4 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+{{- if $allowIngressSameNs }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Release.Namespace | quote }}
+{{- end }}
+{{- range $namespace := $ingressAllowedNamespaces }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $namespace | quote }}
+{{- end }}
+{{- range $cidr := $ingressAllowedCIDRs }}
+        - ipBlock:
+            cidr: {{ $cidr | quote }}
+{{- end }}
+      ports:
+{{- include "serviceradar.networkPolicyPorts" $gobgpExcludedPorts | trim | nindent 8 }}
 {{- end }}
 {{- if and $agentGatewayEnabled $agentGatewayExternalEnabled $hasAgentGatewayExternalCIDRs }}
 ---
