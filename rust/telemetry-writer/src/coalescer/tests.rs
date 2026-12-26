@@ -216,7 +216,7 @@ fn handoff_sinks_appends_directly_and_clears_sinks() {
     sinks[0].end_row().unwrap();
     let expected = sinks[0].bytes().to_vec();
 
-    let added = handoff_sinks_to_coalescers(7, &mut sinks, &mut coalescers, Instant::now());
+    let added = handoff_sinks_to_coalescers(crate::tables::DatasetId::Logs, 7, &mut sinks, &mut coalescers, Instant::now());
     assert_eq!(added, 1);
     assert!(sinks[0].is_empty());
 

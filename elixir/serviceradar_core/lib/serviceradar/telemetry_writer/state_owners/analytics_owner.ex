@@ -313,13 +313,11 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner do
            })}
 
         {:ok, {:applied, finding}} ->
-          event = build_inventory_event(payload, entity_key, finding_id, incoming_fence, finding)
-
           with :ok <-
                  publish_with_ack(
                    publish_fn,
                    @inventory_lifecycle_subject,
-                   event,
+                   finding,
                    :lifecycle_publish_failed
                  ) do
             {:ok,
@@ -362,17 +360,6 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner do
       {:ok, _ack} -> :ok
       {:error, reason} -> {:error, {error_tag, reason}}
     end
-  end
-
-  defp build_inventory_event(payload, entity_key, finding_id, version_fence, finding) do
-    %{
-      entity_key: entity_key,
-      finding_id: finding_id,
-      event_id: is_map(finding) && Map.get(finding, :event_id),
-      version_fence: version_fence,
-      observed_at_ns: get_field(payload, :observed_at_ns),
-      payload_json: get_field(payload, :payload_json)
-    }
   end
 
   defp normalize_transition(value) when is_binary(value) do

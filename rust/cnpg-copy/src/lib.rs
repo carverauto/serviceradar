@@ -15,7 +15,7 @@ pub use classify::{
     classify_sqlstate,
 };
 pub use copy::{
-    CnpgCopyClient, ColumnSpec, ConflictClause, CopyError, CopyMode, CopyOutcome, PgColumnType,
+    CnpgCopyClient, ColumnSpec, ConflictClause, CopyError, CopyOutcome, PgColumnType,
     TableCopySpec, quote_ident,
 };
 pub use encoder::{

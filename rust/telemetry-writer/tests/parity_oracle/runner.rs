@@ -118,9 +118,7 @@ pub struct ExpectedOutcome {
 pub struct ExpectedTable {
     pub table: String,
     pub column_count: Option<usize>,
-    pub min_rows: usize,
-    #[serde(default)]
-    pub column_values: BTreeMap<String, String>,
+    pub rows: Vec<BTreeMap<String, String>>,
 }
 
 pub fn parse_dataset(raw: &str) -> DatasetId {

@@ -174,16 +174,6 @@ impl TableCopySpec {
         )
     }
 
-    /// Returns `COPY "schema"."table" (<cols>) FROM STDIN WITH (FORMAT binary)`.
-    #[must_use]
-    pub fn copy_target_sql(&self) -> String {
-        format!(
-            "COPY {} ({}) FROM STDIN WITH (FORMAT binary)",
-            self.qualified_target(),
-            self.quoted_columns()
-        )
-    }
-
     /// Returns `INSERT INTO "schema"."table" (<cols>) SELECT <cols> FROM "_sr_stage_<name>" ON CONFLICT ... DO NOTHING`.
     #[must_use]
     pub fn insert_from_staging_sql(&self) -> String {
@@ -207,23 +197,11 @@ impl TableCopySpec {
     }
 }
 
-/// Strategy used by [`CnpgCopyClient::copy_batch`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum CopyMode {
-    /// Always copy into an `ON COMMIT DROP` temp staging table and `INSERT ... ON CONFLICT DO NOTHING`.
-    #[default]
-    StagingAlways,
-    /// Attempt direct `COPY` into the target table first; on SQLSTATE `23505`
-    /// (`UniqueViolation`), roll back and automatically retry through the staging table.
-    DirectCopyFirst,
-}
-
 /// Outcome of a committed binary COPY batch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CopyOutcome {
     pub rows_copied: u64,
     pub rows_inserted: u64,
-    pub used_staging: bool,
 }
 
 /// Errors emitted by [`CnpgCopyClient`].
@@ -234,8 +212,6 @@ pub enum CopyError {
         code: Option<String>,
         message: String,
     },
-    #[error("unique violation (code={code}): {message}")]
-    UniqueViolation { code: String, message: String },
     #[error("CNPG data error (code={code:?}): {message}")]
     DataError {
         code: Option<String>,
@@ -253,7 +229,6 @@ impl CopyError {
     pub fn class(&self) -> PgErrorClass {
         match self {
             Self::Transient { .. } => PgErrorClass::Transient,
-            Self::UniqueViolation { .. } => PgErrorClass::UniqueViolation,
             Self::DataError { .. } | Self::Encode(_) | Self::InvalidSpec(_) => {
                 PgErrorClass::DataError
             }
@@ -264,21 +239,19 @@ impl CopyError {
 /// Single-connection binary COPY client safe for PgBouncer transaction mode.
 pub struct CnpgCopyClient {
     client: Client,
-    mode: CopyMode,
 }
 
 impl CnpgCopyClient {
     /// Wraps an already-connected `tokio_postgres::Client`.
     #[must_use]
-    pub fn new(client: Client, mode: CopyMode) -> Self {
-        Self { client, mode }
+    pub fn new(client: Client) -> Self {
+        Self { client }
     }
 
     /// Connects using TLS via `tokio-postgres-rustls` and spawns the connection driver task.
     pub async fn connect_tls(
         dsn: &str,
         tls_config: rustls::ClientConfig,
-        mode: CopyMode,
     ) -> Result<Self, CopyError> {
         let tls = MakeRustlsConnect::new(tls_config);
         let (client, connection) = tokio_postgres::connect(dsn, tls)
@@ -289,11 +262,11 @@ impl CnpgCopyClient {
                 tracing::warn!(error = %err, "CNPG COPY TLS connection task terminated");
             }
         });
-        Ok(Self { client, mode })
+        Ok(Self { client })
     }
 
     /// Connects without TLS (intended for local/test usage) and spawns the connection driver task.
-    pub async fn connect_no_tls(dsn: &str, mode: CopyMode) -> Result<Self, CopyError> {
+    pub async fn connect_no_tls(dsn: &str) -> Result<Self, CopyError> {
         let (client, connection) = tokio_postgres::connect(dsn, NoTls)
             .await
             .map_err(map_pg_err)?;
@@ -302,7 +275,7 @@ impl CnpgCopyClient {
                 tracing::warn!(error = %err, "CNPG COPY connection task terminated");
             }
         });
-        Ok(Self { client, mode })
+        Ok(Self { client })
     }
 
     pub fn is_closed(&self) -> bool {
@@ -319,12 +292,6 @@ impl CnpgCopyClient {
         Ok(held.then_some(tx))
     }
 
-    /// Returns the configured [`CopyMode`].
-    #[must_use]
-    pub fn mode(&self) -> CopyMode {
-        self.mode
-    }
-
     /// Executes a binary COPY batch inside a single PostgreSQL transaction.
     pub async fn copy_batch(
         &mut self,
@@ -332,39 +299,6 @@ impl CnpgCopyClient {
         payload: Bytes,
     ) -> Result<CopyOutcome, CopyError> {
         spec.validate()?;
-        match self.mode {
-            CopyMode::StagingAlways => self.copy_via_staging(spec, payload).await,
-            CopyMode::DirectCopyFirst => match self.copy_direct(spec, payload.clone()).await {
-                Ok(outcome) => Ok(outcome),
-                Err(CopyError::UniqueViolation { .. }) => {
-                    self.copy_via_staging(spec, payload).await
-                }
-                Err(err) => Err(err),
-            },
-        }
-    }
-
-    async fn copy_direct(
-        &mut self,
-        spec: &TableCopySpec,
-        payload: Bytes,
-    ) -> Result<CopyOutcome, CopyError> {
-        let tx = self.client.transaction().await.map_err(map_pg_err)?;
-        let copy_sql = spec.copy_target_sql();
-        let rows_copied = stream_binary_copy(&tx, &copy_sql, payload).await?;
-        tx.commit().await.map_err(map_pg_err)?;
-        Ok(CopyOutcome {
-            rows_copied,
-            rows_inserted: rows_copied,
-            used_staging: false,
-        })
-    }
-
-    async fn copy_via_staging(
-        &mut self,
-        spec: &TableCopySpec,
-        payload: Bytes,
-    ) -> Result<CopyOutcome, CopyError> {
         let tx = self.client.transaction().await.map_err(map_pg_err)?;
         tx.batch_execute(&spec.create_staging_sql())
             .await
@@ -377,7 +311,6 @@ impl CnpgCopyClient {
         Ok(CopyOutcome {
             rows_copied,
             rows_inserted,
-            used_staging: true,
         })
     }
 }
@@ -404,10 +337,6 @@ fn map_pg_err(err: tokio_postgres::Error) -> CopyError {
     let message = err.to_string();
     match classify_pg_error(&err) {
         PgErrorClass::Transient => CopyError::Transient { code, message },
-        PgErrorClass::UniqueViolation => CopyError::UniqueViolation {
-            code: code.unwrap_or_else(|| "23505".to_owned()),
-            message,
-        },
         PgErrorClass::DataError => CopyError::DataError { code, message },
     }
 }

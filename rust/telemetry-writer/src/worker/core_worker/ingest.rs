@@ -179,6 +179,7 @@ impl CoreWorker {
                     }
                 }
                 let loads = handoff_sinks_to_coalescers(
+                    dataset,
                     msg_idx,
                     &mut self.sinks,
                     &mut self.coalescers,

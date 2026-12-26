@@ -107,6 +107,11 @@ fn encode_metric_batch_proto(p: &serde_json::Value) -> Vec<u8> {
         encode_bytes(2, &res, &mut batch);
     }
 
+    if let Some(source) = p["source"].as_str() {
+        let mut identity = Vec::new();
+        encode_str(1, source, &mut identity);
+        encode_bytes(3, &identity, &mut batch);
+    }
     let emitted_ns = p["emitted_at_unix_nano"]
         .as_u64()
         .unwrap_or(SYNTHETIC_TS_NANOS);

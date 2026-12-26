@@ -322,7 +322,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersRouterTest do
           })
       }
 
-      assert {:ok, %{event_id: event_id, producer_kind: "vulnerability_assessment"}} =
+      assert {:ok, %{id: event_id, producer_kind: "vulnerability_assessment"}} =
                InventoryDefaults.upsert_finding(vuln_payload, FakeRepo)
 
       assert event_id == "019b1000-177b-7129-ba54-7e2c9a2827d1"
@@ -342,7 +342,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersRouterTest do
         payload_json: Jason.encode!(%{"event_type" => "added", "message" => "pkg added"})
       }
 
-      assert {:ok, %{event_id: pkg_id, producer_kind: "package_change"}} =
+      assert {:ok, %{id: pkg_id, producer_kind: "package_change"}} =
                InventoryDefaults.upsert_finding(pkg_payload, FakeRepo)
 
       assert String.at(pkg_id, 14) == "7"

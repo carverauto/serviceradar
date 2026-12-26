@@ -172,6 +172,21 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
         assert st.durables[key]["max_ack_pending"] == 1_024
         filters = st.durables[key]["filter_subjects"]
         prefix = String.trim_trailing(subject, ".>")
+        if family == "metrics" do
+          for subject <- ~w(metrics.timeseries.webrtc.relay.status metrics.icmp.ping.latency
+                            metrics.rperf.tcp.rate metrics.mtr.hop.loss metrics.sweep.host.up
+                            metrics.sysmon.network.bytes_recv metrics.snmp.interface.bytes
+                            metrics.event_writer.ingestion.lanes metrics.telemetry.writer) do
+            tokens = String.split(subject, ".")
+            assert Enum.count(filters, fn filter ->
+              parts = String.split(filter, ".")
+              length(tokens) >= length(parts) and
+                (List.last(parts) == ">" or length(parts) == length(tokens)) and
+                Enum.all?(Enum.zip(parts, tokens), fn {a, z} -> a in ["*", ">", z] end)
+            end) == 1
+          end
+        end
+
         assert "#{prefix}.*" in filters
         refute subject in filters
         refute Enum.any?(filters, &String.starts_with?(&1, "#{prefix}.v1.b017."))

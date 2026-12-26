@@ -197,3 +197,26 @@ fn backoff_grows_and_caps() {
     assert_eq!(b.delay(2), Duration::from_millis(400));
     assert_eq!(b.delay(30), Duration::from_secs(1));
 }
+
+#[test]
+fn duplicates_settle_without_crediting_the_wrong_dataset() {
+    let mut tracker = MessageBatchTracker::new();
+    let (mut batch, _) = batch_of(&mut tracker, &["duplicate", "new"]);
+    batch.format = crate::arena::SinkFormat::CnpgBinaryCopy;
+    batch.contributions[0].dataset = DatasetId::Falco;
+    batch.contributions[1].dataset = DatasetId::SnmpTraps;
+    let mut load = PendingLoad::new(batch, Instant::now());
+    let mut adm = admission();
+    for inserted in [0, 1] {
+        assert!(adm.try_acquire());
+        let range = load.next_range().unwrap();
+        assert_eq!(range.len(), 1);
+        assert!(apply_attempt_result(&mut load, range, Ok(inserted), &mut adm, 8, NO_WAIT).is_none());
+    }
+    load.outcome.healthy = load.plan.healthy_indices;
+    assert!(apply_outcome(&mut tracker, &load.batch, &load.outcome).is_empty());
+    assert_eq!(tracker.ready_count(), 2);
+    assert_eq!(load.outcome.stored_rows, 1);
+    assert_eq!(load.outcome.by_source[DatasetId::Falco as usize], None);
+    assert_eq!(load.outcome.by_source[DatasetId::SnmpTraps as usize], Some((DatasetId::SnmpTraps, 1)));
+}

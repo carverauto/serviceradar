@@ -21,7 +21,7 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result, bail};
 use bytes::Bytes;
 use rustls::RootCertStore;
-use serviceradar_cnpg_copy::{CnpgCopyClient, CopyError, CopyMode, PgErrorClass};
+use serviceradar_cnpg_copy::{CnpgCopyClient, CopyError, PgErrorClass};
 use tracing::warn;
 
 use super::{StoreFailure, TableStore};
@@ -61,9 +61,9 @@ impl CnpgStore {
                 .map_err(|err| StoreFailure::Transient(format!("{err:#}")))?;
             let connected = match &self.tls {
                 Some(tls) => {
-                    CnpgCopyClient::connect_tls(&dsn, tls.clone(), CopyMode::StagingAlways).await
+                    CnpgCopyClient::connect_tls(&dsn, tls.clone()).await
                 }
-                None => CnpgCopyClient::connect_no_tls(&dsn, CopyMode::StagingAlways).await,
+                None => CnpgCopyClient::connect_no_tls(&dsn).await,
             };
             self.client = Some(connected.map_err(|err| StoreFailure::Transient(err.to_string()))?);
         }
@@ -86,7 +86,7 @@ impl TableStore for CnpgStore {
         };
         let client = self.connect().await?;
         match client.copy_batch(&spec, body).await {
-            Ok(outcome) => Ok(outcome.rows_copied),
+            Ok(outcome) => Ok(outcome.rows_inserted),
             Err(err) => {
                 let failure = classify(&err);
                 if matches!(failure, StoreFailure::Transient(_)) {
@@ -111,7 +111,7 @@ impl TableStore for CnpgStore {
 fn classify(err: &CopyError) -> StoreFailure {
     match err.class() {
         PgErrorClass::Transient => StoreFailure::Transient(err.to_string()),
-        PgErrorClass::UniqueViolation | PgErrorClass::DataError => {
+        PgErrorClass::DataError => {
             StoreFailure::Data(err.to_string())
         }
     }

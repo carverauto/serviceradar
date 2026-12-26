@@ -123,7 +123,7 @@ async fn outage_then_poison_row_preserves_good_rows_and_only_terms_after_dlq() {
             FakeResponse::Success { loaded_rows: rows }
         }
     }).await;
-    let worker = run_worker(&nats, &sr, DatasetId::AvailabilityTransitions).await;
+    let worker = run_worker(&nats, &sr.url, DatasetId::AvailabilityTransitions).await;
     let subject = "availability.transitions.default";
     let row = |i| serde_json::json!({
         "device_uid": format!("fixture-{i:02}"),
@@ -134,11 +134,20 @@ async fn outage_then_poison_row_preserves_good_rows_and_only_terms_after_dlq() {
         publish_and_ack(&nats.js, subject, row(i)).await;
     }
     let mut consumer = worker.stream.get_consumer::<consumer::pull::Config>(&worker.durable).await.unwrap();
-    let deadline = Instant::now() + Duration::from_secs(25);
-    while sr.request_count.load(Ordering::SeqCst) < 2 || consumer.info().await.unwrap().num_ack_pending != 64 {
+    let deadline = Instant::now() + Duration::from_secs(45);
+    while consumer.info().await.unwrap().num_ack_pending != 64 {
         assert!(Instant::now() < deadline, "writer never retried with 64 outstanding deliveries");
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
+    let start = Instant::now();
+    let attempts = sr.request_count.load(Ordering::SeqCst);
+    while sr.request_count.load(Ordering::SeqCst) < attempts + 16 {
+        assert!(Instant::now() < deadline, "writer stopped retrying during sustained outage");
+        assert_eq!(consumer.info().await.unwrap().num_ack_pending, 64);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(start.elapsed() >= Duration::from_secs(2));
+    assert!(sr.stored_bodies.lock().unwrap().is_empty());
     down.store(false, Ordering::SeqCst);
     while consumer.info().await.unwrap().num_ack_pending != 1 {
         assert!(
@@ -166,4 +175,60 @@ async fn outage_then_poison_row_preserves_good_rows_and_only_terms_after_dlq() {
     for i in 0..64 {
         assert_eq!(rows.matches(&format!("fixture-{i:02}")).count(), usize::from(i != 37));
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn crash_mid_flush_redelivers_to_new_worker() {
+    use crate::harness::{create_stream_and_durable, start_worker, worker_pool};
+    use serviceradar_telemetry_writer::worker::routing::{DEFAULT_CONSUMER_BASE, active_bindings, durable_name};
+
+    let dataset = DatasetId::AvailabilityTransitions;
+    if let Ok(url) = std::env::var("TW_CRASH_CHILD_NATS") {
+        worker_pool(&url, &std::env::var("TW_CRASH_CHILD_STORE").unwrap(), dataset).run().unwrap();
+        return;
+    }
+
+    let nats = start_nats().await;
+    let binding = active_bindings(&[dataset])[0];
+    let durable = durable_name(DEFAULT_CONSUMER_BASE, binding.consumer);
+    let stream = create_stream_and_durable(
+        &nats.js, binding.stream, "availability.transitions.>", &durable, Duration::from_secs(3),
+    ).await;
+    let stalled = Arc::new(AtomicBool::new(true));
+    let hold = stalled.clone();
+    let sr = start_fake_starrocks(move |idx, _, _| {
+        if idx == 0 {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while hold.load(Ordering::SeqCst) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            FakeResponse::Fail { status: 503, status_text: "Fail", message: "unavailable".into() }
+        } else {
+            FakeResponse::Success { loaded_rows: 1 }
+        }
+    }).await;
+    publish_and_ack(&nats.js, "availability.transitions.default", serde_json::json!({
+        "device_uid":"fixture-crash","changed_at":"2026-01-15T12:00:08Z",
+        "from_state":"available","to_state":"unavailable"
+    }).to_string()).await;
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "store_faults::crash_mid_flush_redelivers_to_new_worker"])
+        .env("TW_CRASH_CHILD_NATS", &nats.url)
+        .env("TW_CRASH_CHILD_STORE", &sr.url)
+        .spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while sr.request_count.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
+        assert!(child.try_wait().unwrap().is_none(), "worker exited before flush");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    child.kill().unwrap();
+    assert!(!child.wait().unwrap().success());
+    stalled.store(false, Ordering::SeqCst);
+    assert_eq!(sr.request_count.load(Ordering::SeqCst), 1);
+    let mut consumer = stream.get_consumer::<consumer::pull::Config>(&durable).await.unwrap();
+    assert_eq!(consumer.info().await.unwrap().num_ack_pending, 1);
+    let worker = start_worker(&nats.url, &sr.url, dataset, stream, durable);
+    wait_until_drained(&nats.client, &worker.stream, &worker.durable, Duration::from_secs(20)).await;
+    assert_eq!(sr.stored_bodies.lock().unwrap().concat().matches("fixture-crash").count(), 1);
+    assert!(consumer.info().await.unwrap().delivered.consumer_sequence >= 2);
 }

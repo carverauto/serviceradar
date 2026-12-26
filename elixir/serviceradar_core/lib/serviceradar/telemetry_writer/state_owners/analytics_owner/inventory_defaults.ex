@@ -128,7 +128,18 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.InventoryDefau
           {:ok,
            %{
              finding_id: finding_id,
-             event_id: event_uuid,
+             id: event_uuid,
+             time: observed_at,
+             class_uid: class_uid,
+             category_uid: category_uid,
+             type_uid: type_uid,
+             activity_id: activity_id,
+             activity_name: activity_name,
+             severity_id: severity_id,
+             status: status,
+             message: message,
+             device: %{uid: device_uid},
+             unmapped: unmapped,
              version_fence: version_fence,
              producer_kind: kind
            }}

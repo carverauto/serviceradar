@@ -7,9 +7,6 @@ pub enum PgErrorClass {
     /// intervention, system error, lock/read-only transition, or transport
     /// disconnect. Must always retry with backoff and never terminate delivery.
     Transient,
-    /// SQLSTATE `23505`: duplicate key violation. Triggers staging-table
-    /// fallback in `DirectCopyFirst` mode.
-    UniqueViolation,
     /// Statement, schema, constraint, or value error (`22`, other `23`, etc.).
     /// Coalescer bisects to isolate poison messages.
     DataError,
@@ -40,9 +37,6 @@ pub const TRANSIENT_SQLSTATES: &[&str] = &["55P03", "25006"];
 #[must_use]
 pub fn classify_sqlstate(code: &str) -> PgErrorClass {
     let trimmed = code.trim();
-    if trimmed == "23505" {
-        return PgErrorClass::UniqueViolation;
-    }
     if TRANSIENT_SQLSTATES.contains(&trimmed) {
         return PgErrorClass::Transient;
     }

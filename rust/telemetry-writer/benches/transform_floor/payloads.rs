@@ -85,9 +85,9 @@ fn encode_string_map_entry(key: &str, value: &str) -> Vec<u8> {
     entry
 }
 
-pub fn build_otlp_logs_payload(service: &str, body: &str, source_ip: &str) -> Vec<u8> {
+pub fn build_otlp_logs_payload(service: &str, body: &str, source_ip: &str, count: u64) -> Vec<u8> {
     let mut log_rec = Vec::new();
-    encode_fixed64_field(1, SYNTHETIC_TS_NANOS, &mut log_rec);
+
     encode_varint_field(2, 9, &mut log_rec);
     encode_str_field(3, "INFO", &mut log_rec);
     let mut body_val = Vec::new();
@@ -109,7 +109,12 @@ pub fn build_otlp_logs_payload(service: &str, body: &str, source_ip: &str) -> Ve
     encode_fixed64_field(11, SYNTHETIC_TS_NANOS, &mut log_rec);
 
     let mut scope_logs = Vec::new();
-    encode_bytes_field(2, &log_rec, &mut scope_logs);
+    let common = log_rec.len();
+    for i in 0..count {
+        log_rec.truncate(common);
+        encode_fixed64_field(1, SYNTHETIC_TS_NANOS + i * 1_000, &mut log_rec);
+        encode_bytes_field(2, &log_rec, &mut scope_logs);
+    }
     encode_str_field(3, "otlp-normalized-v1", &mut scope_logs);
 
     let mut resource = Vec::new();

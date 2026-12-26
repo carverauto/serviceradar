@@ -100,7 +100,7 @@ pub struct RepublishRequest {
 /// Reusable worker-owned output vectors cleared between messages.
 #[derive(Default)]
 pub struct TransformOutputs {
-    rule_records: [rule_record::RuleRecord; 4],
+    rule_records: [rule_record::RuleRecord; 5],
     promotion_device: String,
     promotion_metadata: String,
     pub(crate) candidate_pool: Vec<Candidate>,

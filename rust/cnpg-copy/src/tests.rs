@@ -199,10 +199,6 @@ fn sql_generation_and_identifier_quoting() {
         r#"COPY "_sr_stage_otel_logs" ("ts", "id", "body", "attrs") FROM STDIN WITH (FORMAT binary)"#
     );
     assert_eq!(
-        spec.copy_target_sql(),
-        r#"COPY "platform"."otel_logs" ("ts", "id", "body", "attrs") FROM STDIN WITH (FORMAT binary)"#
-    );
-    assert_eq!(
         spec.insert_from_staging_sql(),
         r#"INSERT INTO "platform"."otel_logs" ("ts", "id", "body", "attrs") SELECT "ts", "id", "body", "attrs" FROM "_sr_stage_otel_logs" ON CONFLICT ("ts", "id") DO NOTHING"#
     );
@@ -240,7 +236,7 @@ fn sqlstate_classification_matches_transient_failure() {
     assert_eq!(classify_sqlstate("25006"), PgErrorClass::Transient);
 
     // Unique violation
-    assert_eq!(classify_sqlstate("23505"), PgErrorClass::UniqueViolation);
+    assert_eq!(classify_sqlstate("23505"), PgErrorClass::DataError);
 
     // Data/schema errors
     for code in ["22001", "22P02", "23502", "23503", "23514", "42P01"] {

@@ -48,17 +48,37 @@ fn decode_telemetry_record(bytes: &[u8]) -> DecodeResult<TelemetryRecord<'_>> {
 
 /// Decoded `serviceradar.telemetry.batch`, ready to store.
 pub(super) struct TelemetryBatch<'a> {
+    pub(super) producer: (&'a str, &'a str),
     pub(super) records: Vec<TelemetryRecord<'a>>,
     pub(super) needs_core_state: bool,
 }
 
 pub(super) fn decode_telemetry_batch(bytes: &[u8]) -> DecodeResult<TelemetryBatch<'_>> {
     let mut batch = TelemetryBatch {
+        producer: ("", ""),
         records: Vec::new(),
         needs_core_state: false,
     };
     let mut r = WireReader::new(bytes);
     while let Some((f, wt)) = r.next_tag().map_err(wire_err)? {
+        if (f, wt) == (1, WIRE_LEN_DELIM) {
+            let mut source = WireReader::new(r.read_len_delimited().map_err(wire_err)?);
+            while let Some((tag, typ)) = source.next_tag().map_err(wire_err)? {
+                if (tag, typ) == (3, WIRE_LEN_DELIM) {
+                    let entry = source.read_len_delimited().map_err(wire_err)?;
+                    let (key, value) = crate::transforms::logs::wire::read_string_map_entry(entry)
+                        .map_err(wire_err)?;
+                    match key {
+                        "serviceradar.producer_type" => batch.producer.0 = value.trim(),
+                        "serviceradar.producer_id" => batch.producer.1 = value.trim(),
+                        _ => {}
+                    }
+                } else {
+                    source.skip(typ).map_err(wire_err)?;
+                }
+            }
+            continue;
+        }
         if (f, wt) != (2, WIRE_LEN_DELIM) {
             r.skip(wt).map_err(wire_err)?;
             continue;
@@ -66,7 +86,10 @@ pub(super) fn decode_telemetry_batch(bytes: &[u8]) -> DecodeResult<TelemetryBatc
         let rec = decode_telemetry_record(r.read_len_delimited().map_err(wire_err)?)?;
         match rec.kind {
             1..=7 => batch.records.push(rec),
-            8 | 9 => batch.needs_core_state = true,
+            8 | 9 => {
+                batch.needs_core_state = true;
+                batch.records.push(rec);
+            }
             _ => return Err("telemetry_batch_unknown_payload_kind"),
         }
     }
@@ -100,6 +123,7 @@ pub(super) fn decode_otlp_relay_frame(bytes: &[u8]) -> DecodeResult<Vec<Telemetr
 
 pub(super) fn store_records(
     records: &[TelemetryRecord<'_>],
+    producer: Option<(&str, &str)>,
     msg: &MessageView<'_>,
     ctx: &crate::transforms::TransformContext<'_>,
     arena: &mut crate::arena::ScratchArena,
@@ -108,7 +132,7 @@ pub(super) fn store_records(
 ) -> Result<(), &'static str> {
     use crate::tables::DatasetId;
     use crate::transforms::{TransformOutcome, dispatch_dataset};
-    for record in records {
+    for (index, record) in records.iter().enumerate() {
         let (dataset, subject) = match record.kind {
             1 => (DatasetId::Events, "events.edge"),
             2 => (DatasetId::Logs, "logs.otel"),
@@ -117,6 +141,7 @@ pub(super) fn store_records(
             5 => (DatasetId::OtelMetrics, "otel.metrics.raw"),
             6 => (DatasetId::OtelMetrics, "otel.metrics.derived"),
             7 => (DatasetId::Metrics, "metrics.edge"),
+            8 | 9 => continue,
             _ => return Err("unknown_payload_kind"),
         };
         let nested = MessageView {
@@ -125,8 +150,29 @@ pub(super) fn store_records(
             nats_msg_id: (!record.event_id.is_empty()).then_some(record.event_id),
             ..*msg
         };
-        if !matches!(dispatch_dataset(dataset, &nested, ctx, arena, sinks, outputs),
-            Ok(TransformOutcome::Stored)) {
+        let result = if dataset == DatasetId::Metrics {
+            if let Some((kind, id)) = producer
+                && (!matches!(kind, "plugin" | "addon") || id.is_empty())
+            {
+                return Err("invalid_telemetry_producer");
+            }
+            let event = msg.nats_msg_id.unwrap_or_default();
+            let mut id = [0; 36];
+            let ingress = if producer.is_some() {
+                crate::transforms::ids::deterministic_uuid_v7(
+                    (msg.received_at_us.max(0) / 1000) as u64,
+                    format!("serviceradar.telemetry.batch:{event}:{index}").as_bytes(), &mut id,
+                );
+                std::str::from_utf8(&id).unwrap()
+            } else { event };
+            crate::transforms::metrics::transform_projected(
+                &MessageView { nats_msg_id: Some(ingress), ..nested },
+                ctx, arena, sinks, outputs, Some(producer.unwrap_or(("agent", ""))),
+            )
+        } else {
+            dispatch_dataset(dataset, &nested, ctx, arena, sinks, outputs)
+        };
+        if !matches!(result, Ok(TransformOutcome::Stored)) {
             return Err("invalid_nested_telemetry");
         }
     }

@@ -69,6 +69,10 @@ impl BisectionPlan {
         }
     }
 
+    pub(crate) fn prepend(&mut self, range: BisectionRange) {
+        self.pending.push_front(range);
+    }
+
     /// Pops the next sub-batch range to attempt loading.
     pub fn next_range(&mut self) -> Option<BisectionRange> {
         self.pending.pop_front()

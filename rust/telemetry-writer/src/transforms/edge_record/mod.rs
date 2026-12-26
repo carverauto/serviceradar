@@ -259,10 +259,16 @@ pub fn transform(
         return Ok(TransformOutcome::Stored);
     }
 
+    let projected = MessageView {
+        ingest_agent_id: agent_id,
+        ingest_partition: partition,
+        nats_msg_id: Some(&event_id_str),
+        ..*msg
+    };
     match rec.contract_id {
         "serviceradar.metrics.batch" => {
             let record = TelemetryRecord { event_id: "", kind: 7, payload: body_bytes };
-            if let Err(reason) = store_records(&[record], msg, ctx, arena, sinks, outputs) {
+            if let Err(reason) = store_records(&[record], None, &projected, ctx, arena, sinks, outputs) {
                 return Ok(refuse(msg, "invalid_metric_batch", reason));
             }
             emit_ledger(msg, &ledger, "", outputs);
@@ -272,7 +278,7 @@ pub fn transform(
                 Ok(batch) => batch,
                 Err(detail) => return Ok(refuse(msg, "invalid_telemetry_batch", detail)),
             };
-            if let Err(reason) = store_records(&batch.records, msg, ctx, arena, sinks, outputs) {
+            if let Err(reason) = store_records(&batch.records, Some(batch.producer), &projected, ctx, arena, sinks, outputs) {
                 return Ok(refuse(msg, "invalid_telemetry_batch", reason));
             }
             if batch.needs_core_state {
@@ -291,7 +297,7 @@ pub fn transform(
                 Ok(records) => records,
                 Err(detail) => return Ok(refuse(msg, "invalid_otlp_relay_frame", detail)),
             };
-            if let Err(reason) = store_records(&records, msg, ctx, arena, sinks, outputs) {
+            if let Err(reason) = store_records(&records, None, msg, ctx, arena, sinks, outputs) {
                 return Ok(refuse(msg, "invalid_otlp_relay_frame", reason));
             }
             emit_ledger(msg, &ledger, "", outputs);

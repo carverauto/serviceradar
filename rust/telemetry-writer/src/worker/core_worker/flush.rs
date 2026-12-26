@@ -33,6 +33,7 @@ use tracing::warn;
 use super::dlq::DlqTarget;
 use super::{CoreWorker, Io};
 use crate::coalescer::{BisectionPlan, BisectionRange, MessageBatchTracker, TableBuffer};
+use crate::tables::DatasetId;
 use crate::worker::health::unix_now_ns;
 use crate::worker::store::StoreFailure;
 #[cfg(test)]
@@ -63,6 +64,7 @@ impl Backoff {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct BatchOutcome {
     pub(super) stored_rows: u64,
+    by_source: [Option<(DatasetId, u64)>; DatasetId::Default as usize + 1],
     /// Contribution indices whose rows are stored.
     pub(super) healthy: Vec<usize>,
     /// Contribution indices the store rejected, with the store's reason.
@@ -79,6 +81,19 @@ pub(super) struct PendingLoad {
 }
 
 impl PendingLoad {
+    fn next_range(&mut self) -> Option<BisectionRange> {
+        let mut range = self.plan.next_range()?;
+        if self.batch.format == crate::arena::SinkFormat::CnpgBinaryCopy {
+            let rows = &self.batch.contributions[range.start..range.end];
+            if let Some(offset) = rows.iter().position(|c| c.dataset != rows[0].dataset) {
+                let start = range.start + offset;
+                self.plan.prepend(BisectionRange { start, end: range.end });
+                range.end = start;
+            }
+        }
+        Some(range)
+    }
+
     pub(super) fn new(batch: TableBuffer, now: Instant) -> Self {
         let plan = BisectionPlan::new(batch.contributions.len());
         Self {
@@ -120,7 +135,7 @@ pub(super) async fn advance<S: TableStore>(
             load.next_attempt_at = Instant::now() + Duration::from_millis(5);
             return Step::RetryAt(load.next_attempt_at);
         }
-        let Some(range) = load.plan.next_range() else {
+        let Some(range) = load.next_range() else {
             admission.release_success(false);
             break;
         };
@@ -153,6 +168,15 @@ fn apply_attempt_result(
             admission.release_success(true);
             load.plan.record_ok(range);
             load.outcome.stored_rows += written;
+            let mut remaining = written;
+            for c in &load.batch.contributions[range.start..range.end] {
+                if remaining == 0 {
+                    break;
+                }
+                let count = remaining.min(c.row_count as u64);
+                load.outcome.by_source[c.dataset as usize].get_or_insert((c.dataset, 0)).1 += count;
+                remaining -= count;
+            }
             load.attempt = 0;
             None
         }
@@ -271,7 +295,7 @@ impl CoreWorker {
                 self.pending_loads.push_back(load);
                 continue;
             }
-            let Some(range) = load.plan.next_range() else {
+            let Some(range) = load.next_range() else {
                 self.admission[t].release_success(false);
                 load.outcome.healthy = std::mem::take(&mut load.plan.healthy_indices);
                 let outcome = std::mem::take(&mut load.outcome);
@@ -377,9 +401,12 @@ impl CoreWorker {
             }
         }
         if outcome.stored_rows > 0 {
-            let dataset = super::settings::flush_dataset(batch.table);
-            *self.metrics.per_dataset_rows.lock().unwrap()
-                .entry(dataset.to_owned()).or_default() += outcome.stored_rows;
+            {
+                let mut counts = self.metrics.per_dataset_rows.lock().unwrap();
+                for (dataset, rows) in outcome.by_source.into_iter().flatten() {
+                    *counts.entry(dataset.as_str().to_owned()).or_default() += rows;
+                }
+            }
             self.metrics
                 .rows_stored
                 .fetch_add(outcome.stored_rows, Ordering::Relaxed);

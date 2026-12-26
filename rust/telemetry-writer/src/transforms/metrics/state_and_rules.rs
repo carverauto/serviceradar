@@ -256,7 +256,8 @@ pub(super) fn evaluate_metric_rules(
     let rec_id = rec_id_buf.as_str();
 
     use crate::transforms::candidates::{emit, string_field};
-    let mut scratch = std::mem::take(&mut outputs.rule_records[0]);
+    let slot = if unit.is_some() { 0 } else { 4 };
+    let mut scratch = std::mem::take(&mut outputs.rule_records[slot]);
     let loaded = scratch.load(|dst| {
         dst.push('{');
         string_field(dst, "gateway_id", gateway_id);
@@ -292,11 +293,11 @@ pub(super) fn evaluate_metric_rules(
                     "metric", key.map(|k| (k, metric_name)), rec_id, timestamp_us,
                     |dst| dst.push_str(&scratch.json));
             });
-    outputs.rule_records[0] = scratch;
+    outputs.rule_records[slot] = scratch;
     if matched {
         return;
     }
-    let Ok(rec_val) = serde_json::from_str(&outputs.rule_records[0].json) else { return };
+    let Ok(rec_val) = serde_json::from_str(&outputs.rule_records[slot].json) else { return };
     let view = RecordView::from_metric(&rec_val);
     let matches = snap.index.match_metric(&view);
     if matches.is_empty() {

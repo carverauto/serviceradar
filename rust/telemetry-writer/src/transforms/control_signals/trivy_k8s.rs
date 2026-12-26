@@ -148,11 +148,13 @@ pub fn transform_trivy(
     let report_kind = non_empty_trimmed(payload.report_kind.as_deref()).unwrap_or("TrivyReport");
     let cluster_id = non_empty_trimmed(payload.cluster_id.as_deref()).unwrap_or("");
     let namespace = non_empty_trimmed(payload.namespace.as_deref()).unwrap_or("");
-    let resource_name = non_empty_trimmed(payload.resource_name.as_deref())
+    let correlated = |key: &str| non_empty_trimmed(document.get("correlation")?.get(key)?.as_str());
+    let resource_name = correlated("resource_name")
+        .or_else(|| non_empty_trimmed(payload.resource_name.as_deref()))
         .or_else(|| non_empty_trimmed(payload.name.as_deref()))
         .unwrap_or("");
-    let resource_kind = non_empty_trimmed(payload.resource_kind.as_deref()).unwrap_or("");
-    let device_uid = non_empty_trimmed(payload.device_uid.as_deref()).unwrap_or("");
+    let resource_kind = correlated("resource_kind").or_else(|| non_empty_trimmed(payload.resource_kind.as_deref())).unwrap_or("");
+    let device_uid = correlated("device_uid").or_else(|| non_empty_trimmed(payload.device_uid.as_deref())).unwrap_or("");
 
     let content_digest = if severity_id >= 4 {
         format!("s{severity_id}:n{finding_count}")

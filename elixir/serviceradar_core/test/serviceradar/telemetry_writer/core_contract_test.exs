@@ -28,6 +28,29 @@ defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
                    ack_wait_ms progress_interval_ms pull_batch_size pull_max_bytes
                    pull_expires_ms publish_retry_backoff_max_ms)
 
+  test "the shared PowerDNS oracle preserves the OCSF projection" do
+    root =
+      case System.get_env("TEST_SRCDIR") do
+        nil -> Path.expand("../../../../..", __DIR__)
+        dir -> Path.join(dir, System.fetch_env!("TEST_WORKSPACE"))
+      end
+
+    manifest = root |> Path.join("rust/telemetry-writer/fixtures/oracle/manifest.json") |> File.read!() |> Jason.decode!()
+    sample = Enum.find(manifest["cases"], &(&1["id"] == "events_powerdns_class_4003"))
+    [%{"table" => "events", "rows" => [expected]}] = sample["expected"]["tables"]
+    wire = %{data: Jason.encode!(sample["payload"]), metadata: %{subject: sample["subject"]}}
+
+    for processor <- [ServiceRadar.EventWriter.Processors.PowerDNS, ServiceRadar.EventWriter.Processors.Events] do
+      event = processor.parse_message(wire)
+      assert event.id == Ecto.UUID.dump!(sample["payload"]["id"])
+      assert event.time == ~U[2026-01-15 12:00:04.000000Z]
+      assert Jason.decode!(event.raw_data) == Jason.decode!(expected["raw_data"])
+      for key <- ~w(class_uid category_uid type_uid activity_id severity_id severity message log_name)a do
+        assert to_string(Map.fetch!(event, key)) == Map.fetch!(expected, Atom.to_string(key))
+      end
+    end
+  end
+
   describe "Settings snapshot" do
     test "publishes every key the writer reads, per dataset, with overrides applied" do
       snapshot =

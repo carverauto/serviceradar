@@ -13,6 +13,8 @@ pub(super) struct RuleRecord {
 struct Slots {
     keys: Vec<String>,
     spare: Vec<Value>,
+    spare_keys: Vec<String>,
+    removed: String,
 }
 
 impl Slots {
@@ -105,11 +107,15 @@ impl<'de> Visitor<'de> for Update<'_> {
             if end == self.1.keys.len() {
                 self.1.keys.push(String::with_capacity(64));
                 self.1.spare.reserve(self.1.keys.len());
+                self.1.spare_keys.reserve(self.1.keys.len());
+                self.1.removed.reserve(64);
             }
             key.clone_into(&mut self.1.keys[end]);
             end += 1;
             if !fields.contains_key(key) {
-                fields.insert(key.into(), Value::Null);
+                let mut owned = self.1.spare_keys.pop().unwrap_or_default();
+                key.clone_into(&mut owned);
+                fields.insert(owned, Value::Null);
             }
             map.next_value_seed(Update(fields.get_mut(key).unwrap(), self.1, end, self.3))?;
         }
@@ -118,10 +124,13 @@ impl<'de> Visitor<'de> for Update<'_> {
         order.clear();
         order.extend(0..keys.len());
         order.sort_unstable_by(|&a, &b| keys[a].cmp(&keys[b]));
-        for (key, field) in fields {
-            if order.binary_search_by(|&i| keys[i].cmp(key)).is_err() && !field.is_null() {
-                Slots::recycle(&mut self.1.spare, field.take());
-            }
+        while let Some(key) = fields.keys().find(|key| {
+            order.binary_search_by(|&i| keys[i].cmp(key)).is_err()
+        }) {
+            key.clone_into(&mut self.1.removed);
+            let (name, field) = fields.remove_entry(self.1.removed.as_str()).unwrap();
+            self.1.spare_keys.push(name);
+            Slots::recycle(&mut self.1.spare, field);
         }
         Ok(())
     }
@@ -155,8 +164,18 @@ fn missing_fields_cannot_match_values_from_a_previous_record() {
         assert_eq!(record.value["unit"], "bytes");
         assert_eq!(record.value["attributes"]["zone"], "west");
         assert!(record.load(|s| s.push_str(r#"{"attributes":{},"tags":["a"]}"#)));
-        assert!(record.value["unit"].is_null());
-        assert!(record.value["attributes"]["zone"].is_null());
+        assert!(record.value.get("unit").is_none());
+        assert!(record.value["attributes"].as_object().unwrap().is_empty());
         assert_eq!(record.value["tags"], serde_json::json!(["a"]));
     }
+}
+
+#[test]
+fn empty_log_attributes_allow_unmapped_fallback() {
+    let mut record = RuleRecord::default();
+    assert!(record.load(|s| s.push_str(r#"{"unmapped":{"log_attributes":{"zone":"west"}}}"#)));
+    assert!(record.load(|s| s.push_str(r#"{"unmapped":{"log_attributes":{},"zone":"east"}}"#)));
+    let clause = serde_json::json!({"attribute_equals":{"zone":"east"}});
+    assert!(serviceradar_rule_index::event_matches(&record.value, clause.as_object().unwrap()));
+    assert_eq!(record.value["unmapped"], serde_json::json!({"log_attributes":{}, "zone":"east"}));
 }

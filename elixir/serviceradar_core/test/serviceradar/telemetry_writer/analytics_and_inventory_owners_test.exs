@@ -104,7 +104,7 @@ defmodule ServiceRadar.TelemetryWriter.AnalyticsAndInventoryOwnersTest do
         result
       end
 
-      inv = %{entity_key: "sr:dev-1", finding_id: "CVE-2026-0001", version_fence: 2}
+      inv = %{entity_key: "sr:dev-1", finding_id: "CVE-2026-0001", observed_at_ns: 1_700_000_000_000_000_000, version_fence: 2}
 
       assert {:ok,
               %{status: :stale_fence, incoming_fence: 2, current_fence: 3, published?: false}} =
@@ -129,8 +129,16 @@ defmodule ServiceRadar.TelemetryWriter.AnalyticsAndInventoryOwnersTest do
                AnalyticsOwner.apply_inventory(%{inv | version_fence: 3},
                  acquire_lock_fn: lock,
                  current_fence_fn: fn _ -> {:ok, 3} end,
-                 upsert_finding_fn: fn p -> {:ok, p} end,
-                 publish_event_fn: fn _s, _e -> send(parent, :published) && :ok end
+                 upsert_finding_fn: &AnalyticsOwner.InventoryDefaults.upsert_finding(&1, __MODULE__),
+                 publish_event_fn: fn _s, event ->
+                   wire = Jason.decode!(Jason.encode!(event))
+                   assert %{"class_uid" => 2002, "category_uid" => 2, "type_uid" => 200_202,
+                            "activity_id" => 2, "severity_id" => 1, "time" => time} = wire
+                   assert {:ok, _, 0} = DateTime.from_iso8601(time)
+                   assert <<_::48, 7::4, _::12, 2::2, _::62>> = Ecto.UUID.dump!(wire["id"])
+                   send(parent, :published)
+                   :ok
+                 end
                )
 
       assert mailbox() == [
@@ -140,6 +148,8 @@ defmodule ServiceRadar.TelemetryWriter.AnalyticsAndInventoryOwnersTest do
              ]
     end
   end
+
+  def query(_sql, _params), do: {:ok, %{}}
 
   describe "InventoryAndTelemetryOwners" do
     test "malformed live exposure data fails before a journal can be captured" do

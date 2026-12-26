@@ -44,7 +44,6 @@ use payloads::{
 };
 
 /// Documented Gate W1 latency ceilings per element (nanoseconds).
-#[allow(dead_code)]
 const BUDGET_NS_PER_ELEMENT: &[(&str, u64)] = &[
     ("logs_otlp_normalized", 5_000),
     ("snmp_traps_zstd_otlp", 5_000),
@@ -56,7 +55,7 @@ const BUDGET_NS_PER_ELEMENT: &[(&str, u64)] = &[
 
 #[allow(clippy::too_many_arguments)]
 fn bench_case(
-    c: &mut Criterion,
+    c: &mut Option<&mut Criterion>,
     name: &str,
     elements: u64,
     dataset: DatasetId,
@@ -66,9 +65,6 @@ fn bench_case(
     payload: &[u8],
     snapshots: &SnapshotRegistry,
 ) {
-    let mut group = c.benchmark_group("transform_floor");
-    group.throughput(Throughput::Elements(elements));
-
     let mut arena = ScratchArena::with_defaults();
     let mut sinks = prealloc_sinks();
     let mut outputs = TransformOutputs::with_capacity(256);
@@ -111,46 +107,88 @@ fn bench_case(
             sink.clear_reuse();
         }
     }
+    serviceradar_telemetry_writer::transforms::commit_seen_keys(&outputs.pending_seen_keys);
     outputs.clear();
     arena.reset_scratch();
 
-    group.bench_function(name, |b| {
-        b.iter(|| {
-            let outcome = dispatch_dataset(
-                black_box(dataset),
-                black_box(&msg),
-                &ctx,
-                &mut arena,
-                &mut sinks,
-                &mut outputs,
-            )
-            .unwrap();
-            black_box(outcome);
-            for sink in &mut sinks {
-                if !sink.is_empty() {
-                    sink.clear_reuse();
-                }
+    let mut run = || {
+        let outcome = dispatch_dataset(
+            black_box(dataset),
+            black_box(&msg),
+            &ctx,
+            &mut arena,
+            &mut sinks,
+            &mut outputs,
+        )
+        .unwrap();
+        black_box(outcome);
+        for sink in &mut sinks {
+            if !sink.is_empty() {
+                sink.clear_reuse();
             }
-            outputs.clear();
-            arena.reset_scratch();
-        });
-    });
+        }
+        outputs.clear();
+        arena.reset_scratch();
+    };
+    if let Some(c) = c {
+        let mut group = c.benchmark_group("transform_floor");
+        group.throughput(Throughput::Elements(elements));
+        group.bench_function(name, |b| b.iter(&mut run));
+        group.finish();
+    } else {
+        let budget = BUDGET_NS_PER_ELEMENT.iter().find(|(case, _)| *case == name).unwrap().1;
+        let limit = budget * if cfg!(debug_assertions) { 32 } else { 1 };
+        let iterations = 2000 / elements;
+        let mut samples = [0; 5];
+        for sample in &mut samples {
+            let start = core_time_ns();
+            for _ in 0..iterations {
+                run();
+            }
+            *sample = (core_time_ns() - start) / (iterations * elements);
+        }
+        samples.sort_unstable();
+        assert!(samples[2] <= limit, "{name}: {} ns/row exceeds {limit} ns/row", samples[2]);
+    }
+}
 
-    group.finish();
+#[cfg(unix)]
+fn core_time_ns() -> u64 {
+    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    assert_eq!(unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) }, 0);
+    ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+}
+
+#[cfg(not(unix))]
+fn core_time_ns() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_nanos() as u64
+}
+
+#[test]
+fn transform_floor_gate() {
+    run_cases(&mut None);
 }
 
 fn transform_floor_benches(c: &mut Criterion) {
+    run_cases(&mut Some(c));
+}
+
+fn run_cases(c: &mut Option<&mut Criterion>) {
     let snapshots = build_snapshots();
 
+    const LOG_BATCH: u64 = 32;
     let logs_payload = build_otlp_logs_payload(
         "syslog.example.com",
         "accepted connection from 192.0.2.10",
         "192.0.2.10",
+        LOG_BATCH,
     );
     let trap_raw = build_otlp_logs_payload(
         "snmptrapd.example.com",
         "linkDown interface eth0 on host01.example.com",
         "198.51.100.20",
+        LOG_BATCH,
     );
     let trap_zstd = zstd::encode_all(trap_raw.as_slice(), 3).expect("zstd compress trap");
     let metrics_payload = build_metric_batch_payload(100);
@@ -161,7 +199,7 @@ fn transform_floor_benches(c: &mut Criterion) {
     bench_case(
         c,
         "logs_otlp_normalized",
-        1,
+        LOG_BATCH,
         DatasetId::Logs,
         "logs.normalized.syslog",
         "LOGS",
@@ -172,7 +210,7 @@ fn transform_floor_benches(c: &mut Criterion) {
     bench_case(
         c,
         "snmp_traps_zstd_otlp",
-        1,
+        LOG_BATCH,
         DatasetId::SnmpTraps,
         "traps.snmp.v1.default.b001",
         "SNMP_TRAPS",

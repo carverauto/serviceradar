@@ -111,7 +111,7 @@ async fn refused_state_publish_preserves_recovery_order_and_pending_sources() {
     for _ in 0..2 {
         publish_and_ack(&nats.js, "state.v1.analytics_prediction.b000", "existing").await;
     }
-    let worker = run_worker(&nats, &sr, DatasetId::ExposureSnapshots).await;
+    let worker = run_worker(&nats, &sr.url, DatasetId::ExposureSnapshots).await;
     let subject = "exposure.delivery.recovery.3";
     let copies = [r#"[{"sequence":41}]"#, r#"[{"sequence":42}]"#];
     for body in copies {
@@ -206,13 +206,26 @@ async fn graceful_sigterm_handoff_immediate_nak_for_second_consumer() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn edge_dead_letter_replaces_source_fence_and_preserves_replay_identity() {
     let nats = start_nats().await;
-    let sr = start_fake_starrocks(|_, _, _| FakeResponse::Success { loaded_rows: 1 }).await;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let pg = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = pg.local_addr().unwrap().to_string();
+    let connection = tokio::spawn(async move {
+        let (mut socket, _) = pg.accept().await.unwrap();
+        let len = socket.read_u32().await.unwrap();
+        let mut startup = vec![0; len as usize - 4];
+        socket.read_exact(&mut startup).await.unwrap();
+        assert_eq!(&startup[..4], &[0, 3, 0, 0]);
+        socket.write_all(b"R\0\0\0\x08\0\0\0\0Z\0\0\0\x05I").await.unwrap();
+        socket
+    });
     let dlq = nats.js.create_stream(stream::Config {
         name: "TELEMETRY_EDGE_RECORD_DLQ_V1_BULK".into(),
         subjects: vec!["telemetry.edge-record-dlq.v1.bulk.>".into()],
         ..Default::default()
     }).await.unwrap();
-    let worker = run_worker(&nats, &sr, DatasetId::EdgeRecord).await;
+    let worker = run_worker(&nats, &addr, DatasetId::EdgeRecord).await;
+    let _socket = tokio::time::timeout(Duration::from_secs(10), connection)
+        .await.unwrap().unwrap();
     use futures::StreamExt;
     let mut terminated = nats.client
         .subscribe("$JS.EVENT.ADVISORY.CONSUMER.MSG_TERMINATED.>")

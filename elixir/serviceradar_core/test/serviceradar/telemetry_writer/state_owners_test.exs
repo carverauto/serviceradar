@@ -283,6 +283,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersTest do
       assert event.id == "018bcfe5-6800-72b5-b47c-a3a10c2909ca"
       assert resolved.activity_id == 3 and resolved.message =~ "Resolved below High"
       assert resolved.id == "018bcfe5-6800-7a37-b74b-f1293424f67d"
+      assert event.metadata["service_radar"]["source_log_id"] == "018bcfe5-6800-7a98-b041-490c7af3f8d1"
       assert ReportRows.log_uuid(uuid(50), event.time) == "018bcfe5-6800-7a98-b041-490c7af3f8d1"
 
       assert TrivyOwner.transition_event_id(uuid(50), "s5:n3", "2023-11-14T22:13:20.001000Z") ==

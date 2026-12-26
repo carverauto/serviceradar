@@ -372,3 +372,14 @@ fn bmp_analytics_preserves_uuid_v7_and_converts_legacy_uuid_v4() {
     assert_eq!(id1, id2);
     assert_is_uuid_v7_with_ts(&id1, 1_750_000_000_000);
 }
+
+#[test]
+fn sidecar_correlation_overrides_report_identity() {
+    let (_, out) = run_trivy(br#"{"report_kind":"VulnerabilityReport","name":"report","device_uid":"old",
+        "correlation":{"resource_name":"app","resource_kind":"Pod","device_uid":"sr:node"},
+        "summary":{"criticalCount":1}}"#);
+    let row = trivy_report_input(&out);
+    assert_eq!(row.resource_name, "app");
+    assert_eq!(row.resource_kind, "Pod");
+    assert_eq!(row.device_uid, "sr:node");
+}

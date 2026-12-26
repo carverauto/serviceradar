@@ -80,7 +80,7 @@ fn read_client_port(ports_dir: &Path, deadline: Instant) -> u16 {
 }
 
 pub struct TestNats {
-    url: String,
+    pub url: String,
     _proc: Proc,
     _dir: tempfile::TempDir,
     pub client: async_nats::Client,
@@ -425,7 +425,7 @@ impl Drop for RunningWorker {
     }
 }
 
-pub async fn run_worker(nats: &TestNats, sr: &FakeStarRocks, dataset: DatasetId) -> RunningWorker {
+pub async fn run_worker(nats: &TestNats, store_url: &str, dataset: DatasetId) -> RunningWorker {
     let binding = serviceradar_telemetry_writer::worker::routing::active_bindings(&[dataset])[0];
     let durable = durable_name(DEFAULT_CONSUMER_BASE, binding.consumer);
     let subject = match dataset {
@@ -437,10 +437,40 @@ pub async fn run_worker(nats: &TestNats, sr: &FakeStarRocks, dataset: DatasetId)
     let stream = create_stream_and_durable(
         &nats.js, binding.stream, subject, &durable, Duration::from_secs(60),
     ).await;
-    let mut cfg = WriterConfig::default_with_nats(&nats.url);
+    start_worker(&nats.url, store_url, dataset, stream, durable)
+}
+
+pub fn start_worker(
+    url: &str, store_url: &str, dataset: DatasetId, stream: stream::Stream, durable: String,
+) -> RunningWorker {
+    let pool = worker_pool(url, store_url, dataset);
+    let runner = Arc::clone(&pool);
+    let thread = Some(std::thread::spawn(move || runner.run().unwrap()));
+    RunningWorker { pool, thread, stream, durable }
+}
+
+pub fn worker_pool(url: &str, store_url: &str, dataset: DatasetId) -> Arc<WorkerPool> {
+    let mut cfg = WriterConfig::default_with_nats(url);
+    cfg.initial_settings.publish_retry_backoff_max_ms = 1000;
     cfg.worker_count = 1;
     cfg.pin_cores = false;
-    cfg.starrocks_fe_url = Some(sr.url.clone());
+    if dataset == DatasetId::EdgeRecord {
+        let addr: std::net::SocketAddr = store_url.parse().unwrap();
+        cfg.cnpg = Some(serviceradar_telemetry_writer::worker::CnpgConfig {
+            host: addr.ip().to_string(),
+            port: addr.port(),
+            database: "telemetry".into(),
+            username: "writer".into(),
+            password: String::new(),
+            sslmode: "disable".into(),
+            tls_server_name: None,
+            ca_file: None,
+            cert_file: None,
+            key_file: None,
+        });
+    } else {
+        cfg.starrocks_fe_url = Some(store_url.to_owned());
+    }
     cfg.enabled_datasets = vec![dataset];
     let pool = Arc::new(WorkerPool::new(cfg));
     for name in required_snapshots_for_dataset(dataset.snapshot_key()) {
@@ -456,7 +486,5 @@ pub async fn run_worker(nats: &TestNats, sr: &FakeStarRocks, dataset: DatasetId)
         };
         pool.snapshots().apply_snapshot_bytes(&manifest, b"{}").unwrap();
     }
-    let runner = Arc::clone(&pool);
-    let thread = Some(std::thread::spawn(move || runner.run().unwrap()));
-    RunningWorker { pool, thread, stream, durable }
+    pool
 }

@@ -202,6 +202,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner do
       base.metadata
       |> Map.get("service_radar", %{})
       |> Map.merge(%{
+        "source_log_id" => ReportRows.log_uuid(report_key, ns_to_datetime(get_field(payload, :observed_at_ns))),
         "transition" => Atom.to_string(kind),
         "promoted_digest" => next_digest,
         "previous_promoted_digest" => prev_digest

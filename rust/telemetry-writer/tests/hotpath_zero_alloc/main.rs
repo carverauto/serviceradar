@@ -379,12 +379,13 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
         .expect("warm-up csv dispatch");
         assert_eq!(sr_out, TransformOutcome::Stored, "csv {dataset:?}");
         let sr_tables =
-            handoff_sinks_to_coalescers(idx as u32, &mut csv_sinks, &mut csv_coalescers, now);
+            handoff_sinks_to_coalescers(*dataset, idx as u32, &mut csv_sinks, &mut csv_coalescers, now);
         assert!(sr_tables > 0, "csv handoff {dataset:?}");
         if *dataset != DatasetId::Flows {
+            let payload = if *dataset == DatasetId::Metrics { &metric_batches[1][..] } else { msg.payload };
             let pg_out = dispatch_dataset(
                 *dataset,
-                msg,
+                &MessageView { payload, ..*msg },
                 &pg_ctx,
                 &mut arena,
                 &mut pg_sinks,
@@ -393,7 +394,7 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
             .expect("warm-up pgcopy dispatch");
             assert_eq!(pg_out, TransformOutcome::Stored, "pgcopy {dataset:?}");
             let pg_tables =
-                handoff_sinks_to_coalescers(idx as u32, &mut pg_sinks, &mut pg_coalescers, now);
+                handoff_sinks_to_coalescers(*dataset, idx as u32, &mut pg_sinks, &mut pg_coalescers, now);
             assert!(pg_tables > 0, "pgcopy handoff {dataset:?}");
         }
     }
@@ -437,7 +438,7 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
                 check_matches(*dataset, &mut outputs);
                 black_box(&outcome);
                 let sr_n =
-                    handoff_sinks_to_coalescers(msg_idx, &mut csv_sinks, &mut csv_coalescers, now);
+                    handoff_sinks_to_coalescers(*dataset, msg_idx, &mut csv_sinks, &mut csv_coalescers, now);
                 black_box(sr_n);
                 if *dataset != DatasetId::Flows {
                     let pg_outcome = dispatch_dataset(
@@ -452,6 +453,7 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
                     check_matches(*dataset, &mut outputs);
                     black_box(&pg_outcome);
                     let pg_n = handoff_sinks_to_coalescers(
+                        *dataset,
                         msg_idx,
                         &mut pg_sinks,
                         &mut pg_coalescers,

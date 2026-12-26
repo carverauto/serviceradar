@@ -25,7 +25,7 @@ use serviceradar_telemetry_proto::DatasetFlushSettings;
 
 use super::bisection::BisectionRange;
 use crate::arena::{SinkFormat, TableRowSink};
-use crate::tables::TableId;
+use crate::tables::{DatasetId, TableId};
 
 /// Default pre-allocated byte capacity per table coalescer.
 pub const DEFAULT_COALESCER_BYTES: usize = 64 * 1024;
@@ -127,6 +127,7 @@ impl BatchSummary {
 /// per-message `Bytes` or `Vec` heap allocations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MessageContribution {
+    pub dataset: DatasetId,
     pub msg_idx: u32,
     pub row_count: usize,
     pub start: usize,
@@ -284,7 +285,7 @@ impl TableCoalescer {
 
     /// Appends one source message's pre-encoded rows without intermediate `Vec`/`Bytes`.
     #[inline]
-    pub fn push_slice(&mut self, msg_idx: u32, row_count: usize, bytes: &[u8], now: Instant) {
+    pub fn push_slice(&mut self, dataset: DatasetId, msg_idx: u32, row_count: usize, bytes: &[u8], now: Instant) {
         if bytes.is_empty() || row_count == 0 {
             return;
         }
@@ -300,6 +301,7 @@ impl TableCoalescer {
         self.row_count += row_count;
         self.byte_len += bytes.len();
         self.contributions.push(MessageContribution {
+            dataset,
             msg_idx,
             row_count,
             start,
@@ -310,7 +312,7 @@ impl TableCoalescer {
     /// Appends one source message's pre-encoded rows for this table.
     #[inline]
     pub fn push(&mut self, msg_idx: u32, row_count: usize, bytes: Bytes, now: Instant) {
-        self.push_slice(msg_idx, row_count, &bytes, now);
+        self.push_slice(DatasetId::Default, msg_idx, row_count, &bytes, now);
     }
 
     /// Records MTR notification metadata for the current batch (poison-safe via `msg_idx`).
@@ -457,6 +459,7 @@ impl TableCoalescer {
 /// for reuse, and returns the number of table loads added.
 #[inline]
 pub fn handoff_sinks_to_coalescers(
+    dataset: DatasetId,
     msg_idx: u32,
     sinks: &mut [TableRowSink],
     coalescers: &mut [TableCoalescer],
@@ -467,7 +470,7 @@ pub fn handoff_sinks_to_coalescers(
         if !sink.is_empty() && !sink.discards_rows() {
             let idx = sink.table().index();
             if let Some(coalescer) = coalescers.get_mut(idx) {
-                coalescer.push_slice(msg_idx, sink.row_count(), sink.bytes(), now);
+                coalescer.push_slice(dataset, msg_idx, sink.row_count(), sink.bytes(), now);
                 count += 1;
             }
         }

@@ -108,7 +108,18 @@ pub fn transform(
     sinks: &mut [TableRowSink],
     outputs: &mut TransformOutputs,
 ) -> Result<TransformOutcome, TransformError> {
-    let header = match scan_header(msg.payload) {
+    transform_projected(msg, ctx, arena, sinks, outputs, None)
+}
+
+pub(super) fn transform_projected(
+    msg: &MessageView<'_>,
+    ctx: &TransformContext<'_>,
+    arena: &mut ScratchArena,
+    sinks: &mut [TableRowSink],
+    outputs: &mut TransformOutputs,
+    edge: Option<(&str, &str)>,
+) -> Result<TransformOutcome, TransformError> {
+    let mut header = match scan_header(msg.payload) {
         Ok(h) => h,
         Err(e) => return Ok(MetricFailure::Wire(e).into_outcome()),
     };
@@ -117,11 +128,43 @@ pub fn transform(
             reason: "unsupported_metric_schema".into(), detail: "expected serviceradar.metric.v1".into()
         });
     }
+    if let Some((producer, id)) = edge {
+        let agent = msg.ingest_agent_id;
+        header.resource.agent_id = agent;
+        header.resource.partition = msg.ingest_partition;
+        let (source, assignment, kind) = match producer {
+            "plugin" => {
+                header.resource.gateway_id = "";
+                header.resource.service_name = "plugin-telemetry";
+                ("wasm-plugin", id, "plugin")
+            }
+            "addon" => {
+                header.resource.gateway_id = "";
+                header.resource.service_name = "addon-telemetry";
+                ("native-addon", "addon-telemetry", "native-addon")
+            }
+            "agent" => {
+                let source = header.identity[0];
+                let kind = match source {
+                    "mtr-metrics" => "mtr-checker",
+                    "sweep-metrics" => "sweep",
+                    "snmp-metrics" | "sysmon-metrics" | "icmp-metrics" | "rperf-metrics" => "agent",
+                    _ => return Ok(TransformOutcome::AckUnstored),
+                };
+                (source, agent, kind)
+            }
+            _ => return Ok(TransformOutcome::AckUnstored),
+        };
+        header.identity = [source, "serviceradar.metric.v1", assignment, kind, agent];
+        header.ingress_ns = (msg.received_at_us.max(0) as u64).saturating_mul(1000);
+        header.ingress_id = msg.nats_msg_id.unwrap_or_default();
+    }
     let resource = header.resource;
     let env = MetricEnv {
         msg,
         ctx,
         resource,
+        projected: edge.is_some(),
         header,
         partition: or_default(resource.partition, msg.ingest_partition),
         agent_id: or_default(resource.agent_id, msg.ingest_agent_id),
@@ -139,6 +182,7 @@ struct MetricEnv<'a> {
     msg: &'a MessageView<'a>,
     ctx: &'a TransformContext<'a>,
     resource: MetricResource<'a>,
+    projected: bool,
     header: BatchHeader<'a>,
     partition: &'a str,
     agent_id: &'a str,
@@ -208,6 +252,7 @@ fn emit_metrics(
                 }
                 (31, wire::WIRE_LEN_DELIM) => {
                     let (k, v) = wire::read_string_map_entry(mr.read_len_delimited()?)?;
+                    if env.projected && k == "ingress_timestamp_unix_nano" { continue; }
                     if !metadata.insert(k, v) { return Err(MetricFailure::TagLimit); }
                     metric_snmp_meta.apply(k, v);
                 }
@@ -215,7 +260,7 @@ fn emit_metrics(
             }
         }
         for (name, value) in ["source","payload_kind","producer_id","producer_kind"].into_iter().zip(env.header.identity) {
-            if !metric_tags.add_default(name, value) { return Err(MetricFailure::TagLimit); }
+            if !env.projected && !metric_tags.add_default(name, value) { return Err(MetricFailure::TagLimit); }
         }
         let is_delta = (temporality != 0).then_some(temporality == TEMPORALITY_DELTA);
 
@@ -265,6 +310,7 @@ fn emit_metrics(
                     }
                     (21, wire::WIRE_LEN_DELIM) => {
                         let (k, v) = wire::read_string_map_entry(pr.read_len_delimited()?)?;
+                        if env.projected && k == "ingress_timestamp_unix_nano" { continue; }
                         if !point_meta.insert(k, v) { return Err(MetricFailure::TagLimit); }
                     snmp_meta.apply(k, v);
                     }
@@ -275,6 +321,16 @@ fn emit_metrics(
             let cur_point_idx = point_idx;
             point_idx += 1;
 
+            if env.projected {
+                for (name, value) in ["source", "payload_kind", "producer_id", "producer_kind"]
+                    .into_iter().zip(env.header.identity)
+                {
+                    if !merged.insert(name, value) { return Err(MetricFailure::TagLimit); }
+                }
+                if !point_meta.insert("ingress_id", env.header.ingress_id) {
+                    return Err(MetricFailure::TagLimit);
+                }
+            }
             let timestamp_us = if observed_ns > 0 {
                 (observed_ns / 1_000) as i64
             } else if env.header.emitted_at_ns > 0 {

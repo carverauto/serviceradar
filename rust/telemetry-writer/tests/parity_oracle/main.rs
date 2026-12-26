@@ -288,49 +288,25 @@ fn oracle_all_10_families_transform_parity() {
             ));
         }
 
+        assert_outputs(case, &outputs, &sinks);
         for expected_tbl in &case.expected.tables {
             let table = parse_table(&expected_tbl.table);
             let sink = &sinks[table.index()];
             let columns = table.starrocks_columns();
             let rows = parse_csv_rows(sink.bytes());
-            if sink.row_count() < expected_tbl.min_rows || rows.len() != sink.row_count() {
-                failures.push(format!(
-                    "{}: table '{}' rows mismatch: min={}, sink_count={}, parsed={}",
-                    case.id,
-                    expected_tbl.table,
-                    expected_tbl.min_rows,
-                    sink.row_count(),
-                    rows.len()
-                ));
-                continue;
-            }
-            for (row_idx, row) in rows.iter().enumerate() {
-                if row.len() != columns.len() {
-                    failures.push(format!(
-                        "{}: table '{}' row {row_idx} expected {} CSV cols, got {}",
-                        case.id,
-                        expected_tbl.table,
-                        columns.len(),
-                        row.len()
-                    ));
-                }
-            }
-            for (col_name, expected_val) in &expected_tbl.column_values {
-                let col_idx = columns
-                    .iter()
-                    .position(|&c| c == col_name)
-                    .unwrap_or_else(|| {
-                        panic!("unknown column '{col_name}' in {}", expected_tbl.table)
-                    });
-                if !rows
-                    .iter()
-                    .any(|r| r.get(col_idx) == Some(&expected_val.as_str()))
-                {
-                    let got: Vec<_> = rows.iter().filter_map(|r| r.get(col_idx)).collect();
-                    failures.push(format!(
-                        "{}: table '{}' col '{col_name}' expected '{expected_val}', got {got:?}",
-                        case.id, expected_tbl.table
-                    ));
+            assert_eq!(sink.row_count(), expected_tbl.rows.len(), "{} {:?}", case.id, table);
+            assert_eq!(rows.len(), expected_tbl.rows.len(), "{} {:?}", case.id, table);
+            for (idx, (row, expected)) in rows.iter().zip(&expected_tbl.rows).enumerate() {
+                assert_eq!(row.len(), columns.len());
+                assert!(expected.keys().all(|k| columns.contains(&k.as_str())));
+                for (&field, &actual) in columns.iter().zip(row) {
+                    let want = expected.get(field).map(String::as_str).unwrap_or(r"\N");
+                    if actual != want && !(want.starts_with(['{', '['])
+                        && serde_json::from_str::<serde_json::Value>(actual).ok()
+                            == Some(serde_json::from_str(want).unwrap())) {
+                        failures.push(format!("{} {:?}[{idx}].{field}: expected {want:?}, got {actual:?}",
+                                              case.id, table));
+                    }
                 }
             }
             if case.expected.d10_no_redaction
@@ -341,15 +317,6 @@ fn oracle_all_10_families_transform_parity() {
                     case.id, expected_tbl.table
                 ));
             }
-        }
-
-        if outputs.candidates.len() < case.expected.candidates {
-            failures.push(format!(
-                "{}: candidates expected >= {}, got {}",
-                case.id,
-                case.expected.candidates,
-                outputs.candidates.len()
-            ));
         }
 
         if let Some(expected_rule_id) = case.expected.promotion_rule_id.as_deref() {
@@ -368,19 +335,6 @@ fn oracle_all_10_families_transform_parity() {
             }
         }
 
-        let actual_tokens: Vec<&str> = outputs
-            .state_inputs
-            .iter()
-            .filter_map(|si| si.payload.as_ref().map(state_payload_token))
-            .collect();
-        for expected_token in &case.expected.state_inputs {
-            if !actual_tokens.contains(&expected_token.as_str()) {
-                failures.push(format!(
-                    "{}: missing StateInput payload variant '{expected_token}', got {actual_tokens:?}",
-                    case.id
-                ));
-            }
-        }
     }
 
     assert!(
@@ -412,6 +366,7 @@ fn oracle_cnpg_binary_copy_framing_for_dual_backend_cases() {
         "misc_availability_transition",
         "misc_mtr_trace_and_hops",
         "control_signals_bmp_peer_event",
+        "control_signals_trivy",
         "edge_record_bulk_single_pass",
     ];
     let mut exercised = 0usize;
@@ -443,6 +398,7 @@ fn oracle_cnpg_binary_copy_framing_for_dual_backend_cases() {
             &mut outputs,
         )
         .unwrap_or_else(|e| panic!("CNPG case '{}' failed dispatch: {e}", case.id));
+        assert_outputs(case, &outputs, &sinks);
         assert_eq!(outcome, TransformOutcome::Stored, "CNPG case '{}'", case.id);
 
         for expected_tbl in &case.expected.tables {
@@ -452,11 +408,11 @@ fn oracle_cnpg_binary_copy_framing_for_dual_backend_cases() {
                 .unwrap_or_else(|| panic!("table '{}' missing CNPG spec", expected_tbl.table));
             let sink = &sinks[table.index()];
             assert!(
-                sink.row_count() >= expected_tbl.min_rows && !sink.bytes().is_empty(),
-                "CNPG case '{}' table '{}' expected >= {} non-empty rows, got {} ({} bytes)",
+                sink.row_count() == expected_tbl.rows.len() && !sink.bytes().is_empty(),
+                "CNPG case '{}' table '{}' expected {} non-empty rows, got {} ({} bytes)",
                 case.id,
                 expected_tbl.table,
-                expected_tbl.min_rows,
+                expected_tbl.rows.len(),
                 sink.row_count(),
                 sink.byte_len()
             );
@@ -471,4 +427,21 @@ fn oracle_cnpg_binary_copy_framing_for_dual_backend_cases() {
         }
     }
     assert_eq!(exercised, cnpg_case_ids.len());
+}
+
+fn assert_outputs(case: &OracleCase, outputs: &TransformOutputs, sinks: &[TableRowSink]) {
+    assert_eq!(outputs.candidates.len() + outputs.deferred_candidates.len(),
+               case.expected.candidates, "{} candidates", case.id);
+    let mut actual: Vec<_> = outputs.state_inputs.iter()
+        .map(|si| state_payload_token(si.payload.as_ref().expect("state input without payload")))
+        .collect();
+    let mut expected: Vec<_> = case.expected.state_inputs.iter().map(String::as_str).collect();
+    actual.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(actual, expected, "{} state", case.id);
+    for sink in sinks {
+        let count = case.expected.tables.iter().find(|t| parse_table(&t.table) == sink.table())
+            .map_or(0, |t| t.rows.len());
+        assert_eq!(sink.row_count(), count, "{} {:?}", case.id, sink.table());
+    }
 }
