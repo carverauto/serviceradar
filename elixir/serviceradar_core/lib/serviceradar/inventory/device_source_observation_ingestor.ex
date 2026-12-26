@@ -10,12 +10,15 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
   import Ecto.Query
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Ash.NotificationQueue
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceIdentifier
   alias ServiceRadar.Inventory.Identity.Fence
   alias ServiceRadar.Inventory.Identity.Resolver
+  alias ServiceRadar.Inventory.Identity.SourceAuthorityGuard
   alias ServiceRadar.Inventory.Identity.SourceRetirement
   alias ServiceRadar.Inventory.Identity.SourceRetirementWorker
+  alias ServiceRadar.Inventory.IntegrationIdentity
   alias ServiceRadar.Inventory.Sync.ParameterChunking
   alias ServiceRadar.Repo
 
@@ -370,16 +373,19 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
       else: {:error, {:unresolved_source_identifiers, unresolved}}
   end
 
-  defp fetch_integration_id_mappings([], _partition), do: %{}
+  defp fetch_integration_id_mappings(integration_ids, partition),
+    do: fetch_identifier_mappings(:integration_id, integration_ids, partition)
 
-  defp fetch_integration_id_mappings(integration_ids, partition) do
-    integration_ids
+  defp fetch_identifier_mappings(_identifier_type, [], _partition), do: %{}
+
+  defp fetch_identifier_mappings(identifier_type, values, partition) do
+    values
     |> Enum.chunk_every(@lookup_chunk_size)
     |> Enum.flat_map(fn chunk ->
       Repo.all(
         from(identifier in DeviceIdentifier,
           where:
-            identifier.identifier_type == :integration_id and
+            identifier.identifier_type == ^identifier_type and
               identifier.identifier_value in ^chunk and identifier.partition == ^partition,
           select: {identifier.identifier_value, identifier.device_id}
         )
@@ -403,11 +409,12 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
 
   defp activate_snapshot(snapshot, observations), do: activate_snapshot(snapshot, observations, 1)
 
-  # Pin every observation device before opening the activation transaction, lock them
-  # FOR NO KEY UPDATE in uid order (matching MergeEngine), and withhold the entire
-  # snapshot if any pin goes stale so absent-marking and retirement stay atomic.
-  # Stale pins are re-resolved and retried once; a second transition abandons the
-  # snapshot activation with telemetry.
+  # Pin every observation device before opening the activation transaction, then
+  # acquire the instance advisory lock before Fence.fenced_write locks device rows
+  # FOR NO KEY UPDATE in uid order (matching SourceRetirement.retire_device). Every
+  # absent, merged, and stale pin is collected together before consuming the single
+  # retry so absent-marking and retirement stay atomic; a second transition abandons
+  # the snapshot activation with telemetry.
   defp activate_snapshot(snapshot, observations, attempt) do
     pins =
       observations
@@ -424,26 +431,41 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
       |> Enum.filter(fn {_uid, pin} -> pin == :absent end)
       |> MapSet.new(&elem(&1, 0))
 
-    if MapSet.size(absent) > 0 do
-      Enum.each(absent, &Fence.report_stale(@pipeline, &1, :absent, :absent))
-      handle_stale_pins(snapshot, observations, pins, absent, attempt)
-    else
-      write_fenced_snapshot(snapshot, observations, pins, attempt)
-    end
+    Enum.each(absent, &Fence.report_stale(@pipeline, &1, :absent, :absent))
+
+    write_fenced_snapshot(snapshot, observations, pins, absent, attempt)
   end
 
-  defp write_fenced_snapshot(snapshot, observations, pins, attempt) do
-    case Fence.fenced_write(pins, @pipeline, fn stale ->
-           if MapSet.size(stale) > 0 do
-             {:ok, :withheld}
-           else
-             do_activate_snapshot(snapshot, observations)
+  defp write_fenced_snapshot(snapshot, observations, pins, absent, attempt) do
+    case NotificationQueue.transact([Device], fn ->
+           lock_snapshot_instance(snapshot)
+
+           fenced_result =
+             Fence.fenced_write(pins, @pipeline, fn stale ->
+               all_stale = MapSet.union(stale, absent)
+
+               if MapSet.size(all_stale) > 0 do
+                 {:ok, {:withheld, all_stale}}
+               else
+                 do_activate_snapshot(snapshot, observations)
+               end
+             end)
+
+           case fenced_result do
+             {:ok, {{:withheld, all_stale}, _fenced_stale}} ->
+               {:error, {:identity_fence_withheld, all_stale}}
+
+             {:ok, {stats, _fenced_stale}} ->
+               {:ok, stats}
+
+             {:error, _} = error ->
+               error
            end
          end) do
-      {:ok, {:withheld, stale}} ->
-        handle_stale_pins(snapshot, observations, pins, stale, attempt)
+      {:error, {:identity_fence_withheld, all_stale}} ->
+        handle_stale_pins(snapshot, observations, pins, all_stale, attempt)
 
-      {:ok, {stats, _stale}} ->
+      {:ok, stats} ->
         maybe_enqueue_retirement(snapshot, stats)
 
       {:error, reason} ->
@@ -451,8 +473,14 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
     end
   end
 
+  defp lock_snapshot_instance(snapshot) do
+    lock_key = Enum.join([snapshot.partition, snapshot.source, snapshot.source_instance], ":")
+    _ = Repo.query!("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [lock_key])
+    :ok
+  end
+
   defp handle_stale_pins(snapshot, observations, _pins, stale, 1) do
-    updated = re_resolve_observations(observations, stale, snapshot.partition)
+    updated = re_resolve_observations(observations, stale, snapshot)
     activate_snapshot(snapshot, updated, 2)
   end
 
@@ -464,33 +492,95 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
     {:error, :identity_fence_stale}
   end
 
-  defp re_resolve_observations(observations, stale, partition) do
+  defp re_resolve_observations(observations, stale, snapshot) do
     stale_obs = Enum.filter(observations, &MapSet.member?(stale, &1.device_id))
+    scoped_map = fetch_scoped_identifier_mappings(stale_obs, snapshot)
 
     integration_map =
       stale_obs
       |> Enum.map(& &1.source_integration_id)
       |> Enum.filter(&(is_binary(&1) and &1 != ""))
       |> Enum.uniq()
-      |> fetch_integration_id_mappings(partition)
+      |> fetch_integration_id_mappings(snapshot.partition)
 
     actor = SystemActor.system(@pipeline)
 
+    resolved_by_object =
+      Map.new(stale_obs, fn observation ->
+        uid =
+          Map.get(scoped_map, observation.source_object_id) ||
+            Map.get(integration_map, observation.source_integration_id) ||
+            observation.device_id
+
+        {observation.source_object_id, uid}
+      end)
+
     canonical_cache =
-      stale_obs
-      |> Enum.map(&Map.get(integration_map, &1.source_integration_id, &1.device_id))
+      resolved_by_object
+      |> Map.values()
       |> Enum.uniq()
       |> Map.new(fn uid -> {uid, Resolver.follow_canonical_device_id(uid, actor)} end)
 
     Enum.map(observations, fn observation ->
       if MapSet.member?(stale, observation.device_id) do
-        re_resolved =
-          Map.get(integration_map, observation.source_integration_id, observation.device_id)
+        re_resolved = Map.fetch!(resolved_by_object, observation.source_object_id)
 
         %{observation | device_id: Map.fetch!(canonical_cache, re_resolved)}
       else
         observation
       end
+    end)
+  end
+
+  # Exact source collections (currently Armis) register typed identifiers in a
+  # source-scoped partition (`<partition>:armis:<instance>`) and derive their
+  # integration_id via `IntegrationIdentity.scoped_device_id/3`, while
+  # `ArmisSourceSnapshot` passes `armis:source:<instance>:<object>` as
+  # `source_integration_id`. Look up the authoritative typed identifier first,
+  # then the derived scoped integration_id, before falling back to the raw
+  # `source_integration_id` lookup.
+  defp fetch_scoped_identifier_mappings([], _snapshot), do: %{}
+
+  defp fetch_scoped_identifier_mappings(stale_obs, snapshot) do
+    case SourceAuthorityGuard.collection_scope(snapshot.source, snapshot.source_instance) do
+      {:ok, %{identifier_type: identifier_type, partition_suffix: partition_suffix}} ->
+        scoped_partition = snapshot.partition <> partition_suffix
+        object_ids = stale_obs |> Enum.map(& &1.source_object_id) |> Enum.uniq()
+
+        typed_map = fetch_identifier_mappings(identifier_type, object_ids, scoped_partition)
+        missing_obs = Enum.reject(stale_obs, &Map.has_key?(typed_map, &1.source_object_id))
+
+        missing_obs
+        |> fetch_derived_integration_mappings(snapshot, scoped_partition)
+        |> Map.merge(typed_map)
+
+      :error ->
+        %{}
+    end
+  end
+
+  defp fetch_derived_integration_mappings([], _snapshot, _scoped_partition), do: %{}
+
+  defp fetch_derived_integration_mappings(observations, snapshot, scoped_partition) do
+    id_to_object =
+      observations
+      |> Enum.flat_map(fn observation ->
+        case IntegrationIdentity.scoped_device_id(
+               snapshot.source,
+               snapshot.source_instance,
+               observation.source_object_id
+             ) do
+          value when is_binary(value) and value != "" -> [{value, observation.source_object_id}]
+          _ -> []
+        end
+      end)
+      |> Map.new()
+
+    id_to_object
+    |> Map.keys()
+    |> fetch_integration_id_mappings(scoped_partition)
+    |> Map.new(fn {integration_id, device_id} ->
+      {Map.fetch!(id_to_object, integration_id), device_id}
     end)
   end
 
@@ -573,8 +663,6 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
 
   defp do_activate_snapshot(snapshot, observations) do
     now = DateTime.truncate(DateTime.utc_now(), :microsecond)
-    lock_key = Enum.join([snapshot.partition, snapshot.source, snapshot.source_instance], ":")
-    _ = Repo.query!("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [lock_key])
 
     current =
       from(source_snapshot in @snapshots_table,
