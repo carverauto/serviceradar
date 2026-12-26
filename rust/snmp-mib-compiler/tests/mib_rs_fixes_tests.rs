@@ -490,6 +490,107 @@ fn an_unclosed_oid_does_not_take_the_next_definition() {
     }
 }
 
+/// A plain OID after a broken definition keeps its name and OID, however its tokens are
+/// spread over lines, and so do the definitions below it.
+#[test]
+fn a_broken_definition_does_not_take_a_following_plain_oid() {
+    let followers = [
+        "acmeCompliances OBJECT IDENTIFIER ::= { acmeConformance 1 }\n",
+        "acmeCompliances OBJECT IDENTIFIER\n    ::= { acmeConformance 1 }\n",
+        "acmeCompliances OBJECT IDENTIFIER -- compliances\n ::= { acmeConformance 1 }\n",
+    ];
+    for follower in followers {
+        let body = format!(
+            "acmeConformance OBJECT IDENTIFIER ::= {{ enterprises 99999 9 }}\n\
+             broken OBJECT-TYPE\n SYNTAX Integer32\n MAX-ACCESS read-only\n \
+             STATUS current\n DESCRIPTION \"x\"\n INDEX {{ idx,\n{follower}{}",
+            scalar("acmeLevel", "acmeCompliances 1")
+        );
+        let compiled = Collection::single(&module_text("ACME-MIB", &body)).compile();
+        assert_eq!(
+            compiled.name(&enterprise(&[99999, 9, 1])),
+            "ACME-MIB::acmeCompliances",
+            "{follower}"
+        );
+        assert_eq!(
+            compiled.name(&enterprise(&[99999, 9, 1, 1])),
+            "ACME-MIB::acmeLevel",
+            "{follower}"
+        );
+    }
+}
+
+/// An SMIv1 module whose groups follow its objects.
+#[test]
+fn groups_after_objects_in_an_smiv1_module_keep_their_names() {
+    let text = "ACME-V1-MIB DEFINITIONS ::= BEGIN\n\
+        IMPORTS enterprises FROM RFC1155-SMI OBJECT-TYPE FROM RFC-1212;\n\
+        acme OBJECT IDENTIFIER ::= { enterprises 99999 }\n\
+        acmeLevel OBJECT-TYPE\n SYNTAX INTEGER\n ACCESS read-only\n STATUS mandatory\n \
+        DESCRIPTION \"l\"\n ::= { acme 1 }\n\
+        acmeGroups OBJECT IDENTIFIER -- groups\n ::= { acme 2 }\n\
+        acmeSub OBJECT IDENTIFIER\n ::= { acmeGroups 1 }\nEND\n";
+    let compiled = Collection::single(text).compile();
+    let names =
+        [&[99999, 1][..], &[99999, 2], &[99999, 2, 1]].map(|oid| compiled.name(&enterprise(oid)));
+    assert_eq!(
+        names,
+        ["acmeLevel", "acmeGroups", "acmeSub"].map(|name| format!("ACME-V1-MIB::{name}"))
+    );
+}
+
+/// A notification whose OID does not resolve keeps its name to itself, so it does not
+/// take the node of a trap with the same name.
+#[test]
+fn an_unresolved_notification_does_not_take_the_node_of_a_trap() {
+    let text = format!(
+        "ACME-TRAP-MIB DEFINITIONS ::= BEGIN\n\
+         IMPORTS OBJECT-TYPE, Integer32, enterprises, NOTIFICATION-TYPE FROM SNMPv2-SMI \
+         TRAP-TYPE FROM RFC-1215;\n\
+         acme OBJECT IDENTIFIER ::= {{ enterprises 99999 }}\n{}{}\
+         acmeEvent TRAP-TYPE ENTERPRISE acme VARIABLES {{ acmeA }} \
+         DESCRIPTION \"Trap.\" ::= 12\n\
+         acmeEvent NOTIFICATION-TYPE OBJECTS {{ acmeB }} STATUS current \
+         DESCRIPTION \"Notification.\" ::= {{ missing 0 5 }}\nEND\n",
+        scalar("acmeA", "acme 1"),
+        scalar("acmeB", "acme 2"),
+    );
+    let compiled = Collection::single(&text).compile();
+
+    let entry = compiled.catalog.get(&enterprise(&[99999, 0, 12])).unwrap();
+    let objects: Vec<&str> = entry.objects().map(|object| object.name()).collect();
+    assert_eq!((entry.name(), objects), ("acmeEvent", vec!["acmeA"]));
+    let detail = compiled.detail();
+    let line = detail
+        .iter()
+        .find(|line| line["oid"] == "1.3.6.1.4.1.99999.0.12");
+    assert_eq!(line.unwrap()["description"], "Trap.");
+}
+
+/// Imports without their `;` end before a type assignment or a textual convention, and
+/// the names of macros in the imports are still read.
+#[test]
+fn imports_without_a_semicolon_end_before_a_type() {
+    let types = [
+        "AcmeState ::= INTEGER { up(1), down(2) }",
+        "AcmeState ::= TEXTUAL-CONVENTION STATUS current DESCRIPTION \"s\" \
+         SYNTAX INTEGER { up(1), down(2) }",
+    ];
+    for state in types {
+        let text = format!(
+            "ACME-MIB DEFINITIONS ::= BEGIN\n\
+             IMPORTS OBJECT-TYPE, enterprises FROM SNMPv2-SMI TEXTUAL-CONVENTION FROM SNMPv2-TC\n\
+             {state}\n\
+             acmeState OBJECT-TYPE\n SYNTAX AcmeState\n MAX-ACCESS read-only\n \
+             STATUS current\n DESCRIPTION \"x\"\n ::= {{ enterprises 99999 1 }}\nEND\n"
+        );
+        let compiled = Collection::single(&text).compile();
+        let entry = compiled.catalog.get(&enterprise(&[99999, 1])).unwrap();
+        let labels: Vec<_> = entry.enumeration().unwrap().iter().collect();
+        assert_eq!(labels, [(1, "up"), (2, "down")], "{state}");
+    }
+}
+
 /// Names right before `::=` or before `OBJECT IDENTIFIER` that do not start a definition
 /// are read as part of the definition they are in.
 #[test]

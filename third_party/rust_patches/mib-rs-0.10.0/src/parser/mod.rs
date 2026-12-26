@@ -111,6 +111,10 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
     }
 
     fn peek_nth(&self, n: usize) -> Token {
+        debug_assert!(
+            n < self.buf.len(),
+            "peek_nth({n}) is past the lookahead buffer"
+        );
         if n < self.buf.len() {
             self.buf[n]
         } else {
@@ -516,7 +520,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
             || (current.is_identifier()
                 && next == SyntaxKind::KwObject
                 && self.peek_nth(2).kind == SyntaxKind::KwIdentifier
-                && self.peek_nth(3).kind == SyntaxKind::ColonColonEqual)
+                && next_non_comment(&mut self.lexer.fork()).kind == SyntaxKind::ColonColonEqual)
     }
 
     // ---- Module parsing ----
@@ -873,7 +877,8 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
         let (second, third) = (self.peek_nth(1).kind, self.peek_nth(2).kind);
         self.peek().kind.is_identifier()
             && ((second.is_macro_keyword() && third.is_clause_keyword())
-                || (second == SyntaxKind::KwObject && third == SyntaxKind::KwIdentifier))
+                || (second == SyntaxKind::KwObject && third == SyntaxKind::KwIdentifier)
+                || second == SyntaxKind::ColonColonEqual)
     }
 
     // ---- Definition dispatch ----
