@@ -435,7 +435,6 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen> {
                                 enabled: !_busy,
                                 keyboardType: TextInputType.url,
                                 autocorrect: false,
-                                enableSuggestions: false,
                                 autofillHints: const <String>[
                                   AutofillHints.url,
                                 ],
