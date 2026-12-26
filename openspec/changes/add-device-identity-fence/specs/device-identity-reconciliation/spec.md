@@ -72,8 +72,8 @@ broadcast is not sufficient, because it does not say which device a stale id now
 
 ### Requirement: Repair of Stranded Device References
 The system SHALL provide a resumable repair that repoints rows still referencing a
-merged-away device to its terminal canonical device, for a declared inventory of device-keyed
-tables. The inventory SHALL be explicit rather than derived by scanning for column names,
+merged-away device to its terminal canonical device only for tables marked `:reassign` in
+the declared inventory. The inventory SHALL be explicit rather than derived by scanning for column names,
 because some device references are deliberately historical and MUST NOT be repointed.
 
 The repair SHALL be idempotent, safe to re-run, and SHALL support a dry-run mode that reports
@@ -99,7 +99,7 @@ run without degrading foreground database traffic.
 #### Scenario: Deliberately historical references are not repointed
 - **GIVEN** a table whose device reference records what was observed at the time
 - **WHEN** the repair runs
-- **THEN** that table is not modified, because it is not in the declared inventory
+- **THEN** the repair leaves that table unchanged even though the inventory lists it
 
 ## MODIFIED Requirements
 
