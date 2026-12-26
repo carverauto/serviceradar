@@ -3,6 +3,9 @@
 {{- $bgp := .Values.gobgp.bgp | default (dict) -}}
 {{- $bgpListenPort := $bgp.listenPort | default 179 -}}
 {{- $apiPort := .Values.gobgp.api.port | default 50051 -}}
+{{- if eq (int $bgpListenPort) (int $apiPort) -}}
+  {{- fail "gobgp.bgp.listenPort and gobgp.api.port must differ" -}}
+{{- end -}}
 {{- $serviceApi := default (dict) .Values.gobgp.service.api -}}
 {{- $apiPublished := include "serviceradar.strictBool" (dict "name" "gobgp.service.api.enabled" "value" $serviceApi.enabled "default" false) | eq "true" -}}
 {{- /* The API has no authentication, so gobgp.api.host is honoured only together with

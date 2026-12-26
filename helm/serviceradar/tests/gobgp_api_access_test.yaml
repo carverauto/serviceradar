@@ -9,6 +9,38 @@ set:
   gobgp.enabled: true
   networkPolicy.enabled: true
 tests:
+  - it: rejects a BGP listener on the unpublished default API port
+    template: templates/gobgp.yaml
+    set:
+      gobgp.bgp.listenPort: 50051
+    asserts:
+      - failedTemplate:
+          errorMessage: "gobgp.bgp.listenPort and gobgp.api.port must differ"
+
+  - it: rejects a published API on the default BGP port even as a string
+    template: templates/gobgp.yaml
+    set:
+      gobgp.service.api.enabled: true
+      gobgp.api.port: "179"
+      networkPolicy.enabled: false
+    asserts:
+      - failedTemplate:
+          errorMessage: "gobgp.bgp.listenPort and gobgp.api.port must differ"
+
+  - it: renders distinct custom API and BGP ports
+    template: templates/gobgp.yaml
+    set:
+      gobgp.bgp.listenPort: 1179
+      gobgp.api.port: 50061
+    documentSelector: {path: kind, value: Deployment}
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].ports
+          content: {name: grpc, containerPort: 50061, protocol: TCP}
+      - contains:
+          path: spec.template.spec.containers[0].ports
+          content: {name: bgp, containerPort: 1179, protocol: TCP}
+
   - it: binds the API to localhost and probes it from inside the pod
     template: templates/gobgp.yaml
     documentSelector: {path: kind, value: Deployment}

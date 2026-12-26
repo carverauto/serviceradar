@@ -746,6 +746,8 @@ they are unavailable. This chart only provides the hooks the addon uses:
 
 ### GoBGP management API
 
+`gobgp.api.port` (default `50051`) must differ from `gobgp.bgp.listenPort` (default `179`) even when the Service does not publish the API.
+
 gobgpd's gRPC management API has no authentication. `gobgp.api.host` takes effect only together with
 `gobgp.service.api.enabled=true`; without the opt-in the API listens on localhost inside the GoBGP pod
 whatever `gobgp.api.host` says, and no Service publishes it. With the network policy enabled, the shared

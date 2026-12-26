@@ -1277,6 +1277,7 @@ gobgp:
   # port is also left out of the shared grants for the GoBGP pod. See the chart README.
   api:
     host: "127.0.0.1"
+    # gobgp.api.port must differ from gobgp.bgp.listenPort even when the API is unpublished.
     port: 50051
   bgp:
     localAsn: 401642
