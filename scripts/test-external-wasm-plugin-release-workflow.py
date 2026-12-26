@@ -13,6 +13,7 @@ import shlex
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 import yaml
 
@@ -211,7 +212,8 @@ class ReleaseWorkflowTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "home").mkdir()
-            base = {**os.environ, "HOME": str(root / "home"), "GIT_CONFIG_NOSYSTEM": "1",
+            base = {**{name: value for name, value in os.environ.items() if not name.startswith("GIT_")},
+                    "HOME": str(root / "home"), "GIT_CONFIG_NOSYSTEM": "1",
                     "GIT_CONFIG_GLOBAL": os.devnull}
             if prepare:
                 prepare(root, base)
@@ -307,6 +309,14 @@ class ReleaseWorkflowTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"commit={commits['A']}", output)
         self.assertIn(f"committed_at={commits['committed_at']}", output)
+
+    def test_provenance_fixture_ignores_an_inherited_git_repository(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with mock.patch.dict(os.environ, {"GIT_DIR": directory, "GIT_WORK_TREE": directory}):
+                result, output, commits = self.run_provenance("released")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(f"commit={commits['A']}", output)
+            self.assertEqual(os.listdir(directory), [])
 
     def test_build_job_rejects_source_without_main_line_provenance(self):
         for layout in ("side-line", "tag-elsewhere", "no-main"):
