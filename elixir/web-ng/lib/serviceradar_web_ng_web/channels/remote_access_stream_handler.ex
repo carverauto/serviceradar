@@ -3,8 +3,9 @@ defmodule ServiceRadarWebNGWeb.Channels.RemoteAccessStreamHandler do
   Browser-facing WebSock handler for generic remote-access streams.
 
   The browser first sends an attach frame containing the short-lived ticket.
-  After attach, only terminal/protocol bytes, resize requests, ready, close, and
-  sanitized error messages cross the browser boundary. A close caused by SSH
+  After attach, the handler checks protocol-specific browser frames against
+  the stored session before forwarding data to the broker. The browser receives
+  sanitized error messages. A close caused by SSH
   host-key verification additionally carries the target address and the offered
   public key's algorithm and fingerprint, so the console can present the trust
   decision instead of a dead end. See `ServiceRadarWebNGWeb.Channels.RemoteAccessHostKeyFailure`.
@@ -72,6 +73,15 @@ defmodule ServiceRadarWebNGWeb.Channels.RemoteAccessStreamHandler do
     target
     ttl_seconds
   )
+  # Each browser frame type belongs to one session protocol.
+  @frame_protocols %{
+    "app_data" => "app",
+    "app_request" => "app",
+    "data" => "ssh",
+    "file_transfer_data" => "ssh",
+    "resize" => "ssh",
+    "tcp_data" => "tcp"
+  }
 
   @impl true
   def init(options) do
@@ -127,7 +137,8 @@ defmodule ServiceRadarWebNGWeb.Channels.RemoteAccessStreamHandler do
       {:ok, state} ->
         case decode_json(data) do
           {:ok, %{"type" => "data", "data" => encoded}} when is_binary(encoded) ->
-            with {:ok, payload} <- decode_base64(encoded),
+            with :ok <- ensure_frame_protocol("data", state),
+                 {:ok, payload} <- decode_base64(encoded),
                  :ok <- state.broker_module.send_input(state.broker, payload) do
               {:ok, reset_idle_timer(state)}
             else
@@ -135,7 +146,8 @@ defmodule ServiceRadarWebNGWeb.Channels.RemoteAccessStreamHandler do
             end
 
           {:ok, %{"type" => "resize", "cols" => cols, "rows" => rows}} ->
-            with {:ok, cols} <- terminal_int(cols, @min_terminal_cols, @max_terminal_cols),
+            with :ok <- ensure_frame_protocol("resize", state),
+                 {:ok, cols} <- terminal_int(cols, @min_terminal_cols, @max_terminal_cols),
                  {:ok, rows} <- terminal_int(rows, @min_terminal_rows, @max_terminal_rows),
                  :ok <- state.broker_module.resize(state.broker, cols, rows) do
               {:ok, reset_idle_timer(state)}
@@ -144,7 +156,8 @@ defmodule ServiceRadarWebNGWeb.Channels.RemoteAccessStreamHandler do
             end
 
           {:ok, %{"type" => "app_request"} = message} ->
-            with {:ok, payload} <- application_request_payload(message),
+            with :ok <- ensure_frame_protocol("app_request", state),
+                 {:ok, payload} <- application_request_payload(message),
                  :ok <- state.broker_module.send_application_request(state.broker, payload) do
               {:ok, reset_idle_timer(state)}
             else
@@ -152,7 +165,8 @@ defmodule ServiceRadarWebNGWeb.Channels.RemoteAccessStreamHandler do
             end
 
           {:ok, %{"type" => "app_data"} = message} ->
-            with {:ok, payload} <- application_data_payload(message),
+            with :ok <- ensure_frame_protocol("app_data", state),
+                 {:ok, payload} <- application_data_payload(message),
                  :ok <- state.broker_module.send_application_data(state.broker, payload) do
               {:ok, reset_idle_timer(state)}
             else
@@ -160,7 +174,8 @@ defmodule ServiceRadarWebNGWeb.Channels.RemoteAccessStreamHandler do
             end
 
           {:ok, %{"type" => "tcp_data"} = message} ->
-            with {:ok, payload} <- tcp_data_payload(message),
+            with :ok <- ensure_frame_protocol("tcp_data", state),
+                 {:ok, payload} <- tcp_data_payload(message),
                  :ok <- state.broker_module.send_tcp_data(state.broker, payload) do
               {:ok, reset_idle_timer(state)}
             else
@@ -168,7 +183,8 @@ defmodule ServiceRadarWebNGWeb.Channels.RemoteAccessStreamHandler do
             end
 
           {:ok, %{"type" => "file_transfer_data"} = message} ->
-            with {:ok, payload} <- file_transfer_data_payload(message),
+            with :ok <- ensure_frame_protocol("file_transfer_data", state),
+                 {:ok, payload} <- file_transfer_data_payload(message),
                  :ok <- state.broker_module.send_file_transfer_data(state.broker, payload) do
               {:ok, reset_idle_timer(state)}
             else
@@ -612,6 +628,12 @@ defmodule ServiceRadarWebNGWeb.Channels.RemoteAccessStreamHandler do
          "route_id" => route_id
        }}
     end
+  end
+
+  defp ensure_frame_protocol(frame_type, state) do
+    if protocol(state.session) == Map.fetch!(@frame_protocols, frame_type),
+      do: :ok,
+      else: {:error, :invalid_request}
   end
 
   defp application_request_payload(message) do
@@ -1122,6 +1144,8 @@ defmodule ServiceRadarWebNGWeb.Channels.RemoteAccessStreamHandler do
   defp permission_for_session(session) do
     case protocol(session) do
       "rdp" -> "devices.remote_access.rdp.open"
+      "app" -> "devices.remote_access.app.open"
+      "tcp" -> "devices.remote_access.tcp.open"
       _protocol -> "devices.remote_access.ssh.open"
     end
   end

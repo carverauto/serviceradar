@@ -52,6 +52,16 @@ defmodule ServiceRadarWebNGWeb.CliPkceTest do
              CliPkce.validate_authorize(params(challenge, %{"scope" => "admin"}), @allowed)
   end
 
+  test "a device-only scope cannot join an allowed web login request" do
+    {_verifier, challenge} = pkce_pair()
+    allowed = ["ansible.operate" | @allowed]
+
+    for scope <- ["dashboard.publish ansible.operate", "ansible.operate,edge.manage"] do
+      assert {:error, :invalid_scope} =
+               CliPkce.validate_authorize(params(challenge, %{"scope" => scope}), allowed)
+    end
+  end
+
   test "a verifier matches only the challenge derived from it" do
     {verifier, challenge} = pkce_pair()
     {other, _other_challenge} = pkce_pair()

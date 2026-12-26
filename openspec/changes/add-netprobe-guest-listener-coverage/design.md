@@ -36,13 +36,14 @@ usually bound to the wildcard address, and an address match is exactly the
 evidence that produced multi-guest records before.
 
 ### D3. One snapshot per subject
-Netprobe partitions the inventory by guest and publishes one snapshot for the host
-and one per guest. `ProcessSnapshotBatch` carries the guest kind and id next to
+Netprobe publishes one snapshot for the host and one per guest. The host snapshot
+holds the host's own listeners and every guest's, each guest entry labelled with
+its guest (D8); a guest snapshot holds that guest's listeners only. `ProcessSnapshotBatch` carries the guest kind and id next to
 `subject_ip`, and the supersession scope is the host subject plus the guest, so a
 guest's snapshot replaces only that guest's previous one. A guest whose last
 listener closes publishes an empty snapshot once.
 
-Phase 1 stops short of this: one snapshot, entries labelled with their guest.
+Phase 1 stops short of this: the host snapshot only.
 
 ### D4. Core resolves the guest through the virtualization inventory
 The decoder resolves a guest subject in three steps: the device for the agent host
@@ -67,6 +68,20 @@ The startup read walks processes once, groups them by network namespace, and rea
 existing rule: one reconciliation at startup, events afterwards, no recurring
 procfs walk.
 
+### D7. Guest coverage is always on
+There is no profile setting. Wherever netprobe runs on a host with LXC guests it
+reports their listeners. Coverage adds no probe and no recurring work, a host
+without guests is unaffected, and a switch would only be something to leave off.
+Decided by the product owner on 2026-12-26.
+
+### D8. The host keeps its grouped view
+The Proxmox node's device page lists guest listeners grouped by guest in every
+phase, not only until phase 2 lands. The host snapshot therefore keeps its
+guest-labelled entries after guests get snapshots of their own. The view answers
+"what is listening on this hypervisor" in one place, and it is the only place a
+guest shows up when D4 cannot resolve it to a device. Decided by the product owner
+on 2026-12-26.
+
 ## Risks / Trade-offs
 - **Wrong attachment.** Mitigated by D2 and D4: identity is the VMID under a
   specific host, and every ambiguity drops.
@@ -85,7 +100,4 @@ Additive. Old agents and old netprobe versions keep sending one host snapshot wi
 no guest fields, which decodes as today. No data migration.
 
 ## Open Questions
-- Should guest coverage be a setting on the netprobe profile, or always on where a
-  host has LXC guests? This proposal assumes always on.
-- Phase 1 lists guest listeners on the Proxmox node's device. Is that wanted as a
-  permanent view once phase 2 lands, or only as the interim?
+None. The two questions this section held are settled as D7 and D8.

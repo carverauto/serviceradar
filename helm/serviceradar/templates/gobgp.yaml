@@ -2,6 +2,22 @@
 {{- $peers := .Values.gobgp.peers | default .Values.faker.simulation.bgp.peers | default (list) -}}
 {{- $bgp := .Values.gobgp.bgp | default (dict) -}}
 {{- $bgpListenPort := $bgp.listenPort | default 179 -}}
+{{- $apiPort := .Values.gobgp.api.port | default 50051 -}}
+{{- if eq (int $bgpListenPort) (int $apiPort) -}}
+  {{- fail "gobgp.bgp.listenPort and gobgp.api.port must differ" -}}
+{{- end -}}
+{{- $serviceApi := default (dict) .Values.gobgp.service.api -}}
+{{- $apiPublished := include "serviceradar.strictBool" (dict "name" "gobgp.service.api.enabled" "value" $serviceApi.enabled "default" false) | eq "true" -}}
+{{- /* The API has no authentication, so gobgp.api.host is honoured only together with
+     gobgp.service.api.enabled; otherwise it listens on localhost inside the pod. */ -}}
+{{- $apiHost := "127.0.0.1" -}}
+{{- if $apiPublished -}}
+{{- $apiHost = .Values.gobgp.api.host | default "127.0.0.1" -}}
+{{- end -}}
+{{- /* Asked from inside the pod: the kubelet cannot reach an API bound to localhost, and a
+     TCP check of the BGP port would open a session as the node's address, which can be a
+     configured neighbor. A wildcard host dials localhost. */ -}}
+{{- $probeCommand := list "gobgp" "-u" ($apiHost | trimAll "[]") "-p" ($apiPort | toString) "global" -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -93,24 +109,24 @@ spec:
         - |
           exec gobgpd \
             --config-file /etc/gobgp/gobgpd.toml \
-            --api-hosts {{ .Values.gobgp.api.host | default "0.0.0.0" }}:{{ .Values.gobgp.api.port | default 50051 }}
+            --api-hosts {{ $apiHost }}:{{ $apiPort }}
         ports:
-        - name: grpc
-          containerPort: {{ .Values.gobgp.api.port | default 50051 }}
+        - name: {{ include "serviceradar.gobgpApiPortName" . }}
+          containerPort: {{ $apiPort }}
           protocol: TCP
         - name: bgp
           containerPort: {{ $bgpListenPort }}
           protocol: TCP
         livenessProbe:
-          tcpSocket:
-            port: grpc
+          exec:
+            command: {{ toJson $probeCommand }}
           initialDelaySeconds: 20
           periodSeconds: 20
           timeoutSeconds: 5
           failureThreshold: 3
         readinessProbe:
-          tcpSocket:
-            port: grpc
+          exec:
+            command: {{ toJson $probeCommand }}
           initialDelaySeconds: 5
           periodSeconds: 10
           timeoutSeconds: 5
@@ -125,6 +141,7 @@ spec:
       - name: gobgp-config
         configMap:
           name: serviceradar-gobgp-config
+{{- if or $apiPublished .Values.gobgp.service.bgp.enabled }}
 ---
 apiVersion: v1
 kind: Service
@@ -141,16 +158,19 @@ spec:
   selector:
     app: serviceradar-gobgp
   ports:
-  - name: grpc
-    port: {{ .Values.gobgp.api.port | default 50051 }}
-    targetPort: grpc
+  {{- if $apiPublished }}
+  - name: {{ include "serviceradar.gobgpApiPortName" . }}
+    port: {{ $apiPort }}
+    targetPort: {{ include "serviceradar.gobgpApiPortName" . }}
     protocol: TCP
+  {{- end }}
   {{- if .Values.gobgp.service.bgp.enabled }}
   - name: bgp
     port: {{ .Values.gobgp.service.bgp.port | default 179 }}
     targetPort: bgp
     protocol: TCP
   {{- end }}
+{{- end }}
 {{- if .Values.gobgp.externalService.enabled }}
 ---
 apiVersion: v1

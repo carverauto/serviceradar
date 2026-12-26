@@ -276,10 +276,6 @@ automatic rather than rare.
 
 ## Open Questions
 
-- Is episode scope per series, or per series per detector? Core collapses the edge's
-  detector-specific finding identities into one recomputed hash, so a drift episode can fold
-  onto a spike episode's open row. This is independent of merges and needs an explicit
-  position either way.
 - Should `identity_revision` survive an unmerge, or reset? Proposal: survive and keep
   incrementing. An unmerge is another transition, and a monotonic value that can go backwards
   is not a fence.

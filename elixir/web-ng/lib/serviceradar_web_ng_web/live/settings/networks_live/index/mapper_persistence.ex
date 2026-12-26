@@ -4,7 +4,6 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.MapperPersistence do
   import ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Data, only: [load_mapper_job: 2]
 
   alias ServiceRadar.Ash.NotificationQueue
-  alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.NetworkDiscovery.MapperJob
   alias ServiceRadar.NetworkDiscovery.MapperMikrotikController
   alias ServiceRadar.NetworkDiscovery.MapperSeed
@@ -16,8 +15,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.MapperPersistence do
     options = if(job, do: job.options) || %{}
     options = options |> Map.put("seed_query", query) |> MapperTargets.put_seed_order(seeds)
 
-    with {:ok, changeset} <- job_changeset(job, Map.put(attrs, "options", options), seeds, scope),
-         :ok <- validate_unifi_credential(job, unifi_params, scope) do
+    with {:ok, changeset} <- job_changeset(job, Map.put(attrs, "options", options), seeds, scope) do
       # Publish the config change only when the job, seeds and controller
       # bindings can be read together. A failed edit keeps the prior inputs.
       NotificationQueue.transact(
@@ -52,21 +50,6 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.MapperPersistence do
   defp upsert_job(nil, changeset, scope), do: Ash.create(changeset, scope: scope)
   defp upsert_job(_job, changeset, scope), do: Ash.update(changeset, scope: scope)
 
-  defp validate_unifi_credential(
-         %{unifi_controllers: [%{credential_secret_id: id} | _]},
-         %{"credential_secret_id" => id},
-         _scope
-       ), do: :ok
-
-  defp validate_unifi_credential(_, %{"credential_secret_id" => id}, scope) when is_binary(id) do
-    case NetworkCredentialSecret.get_by_id(id, scope: scope) do
-      {:ok, %{provider: "unifi", credential_kind: :api_token}} -> :ok
-      _ -> {:error, "Choose an available UniFi Network API credential."}
-    end
-  end
-
-  defp validate_unifi_credential(_, _, _), do: :ok
-
   def reconcile_mapper_seeds(job, seeds, scope) do
     with {:ok, loaded} <- Ash.load(job, :seeds, scope: scope, reuse_values?: false),
          removed = Enum.reject(loaded.seeds, &(&1.seed in seeds)),
@@ -87,7 +70,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.MapperPersistence do
   defp create_seeds(job, seeds, scope) do
     Enum.reduce_while(seeds, :ok, fn seed, _acc ->
       case MapperSeed
-           |> Ash.Changeset.for_create(:create, %{seed: seed, mapper_job_id: job.id})
+           |> Ash.Changeset.for_create(:create, %{seed: seed, mapper_job_id: job.id}, scope: scope)
            |> Ash.create(scope: scope) do
         {:ok, _} -> {:cont, :ok}
         {:error, reason} -> {:halt, {:error, reason}}
@@ -140,13 +123,13 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.MapperPersistence do
           create_params = Map.put(params, "mapper_job_id", job.id)
 
           MapperUnifiController
-          |> Ash.Changeset.for_create(:create, create_params)
+          |> Ash.Changeset.for_create(:create, create_params, scope: scope)
           |> Ash.create(scope: scope)
 
         controller ->
           # Don't include mapper_job_id in update - it's not accepted
           controller
-          |> Ash.Changeset.for_update(:update, params)
+          |> Ash.Changeset.for_update(:update, params, scope: scope)
           |> Ash.update(scope: scope)
       end
 
@@ -169,12 +152,12 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.MapperPersistence do
           create_params = Map.put(params, "mapper_job_id", job.id)
 
           MapperMikrotikController
-          |> Ash.Changeset.for_create(:create, create_params)
+          |> Ash.Changeset.for_create(:create, create_params, scope: scope)
           |> Ash.create(scope: scope)
 
         controller ->
           controller
-          |> Ash.Changeset.for_update(:update, params)
+          |> Ash.Changeset.for_update(:update, params, scope: scope)
           |> Ash.update(scope: scope)
       end
 

@@ -1,9 +1,9 @@
 //! Receives trap datagrams and hands each decoded trap to a publisher.
 
 use crate::build_message;
-use crate::decoder::Trap;
 use anyhow::Result;
 use log::{info, warn};
+use snmp_trap::Trap;
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;

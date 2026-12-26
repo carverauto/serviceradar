@@ -1,0 +1,9 @@
+mod allocation_tests;
+mod allocator;
+mod batcher_tests;
+mod block_tests;
+mod decoder_tests;
+mod difference_tests;
+mod inform_tests;
+mod property_tests;
+mod wire;

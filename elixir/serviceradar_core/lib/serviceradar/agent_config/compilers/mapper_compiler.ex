@@ -24,6 +24,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
   alias ServiceRadar.NetworkDiscovery.MapperSeed
   alias ServiceRadar.NetworkDiscovery.MapperTargets
   alias ServiceRadar.NetworkDiscovery.MapperUnifiController
+  alias ServiceRadar.NetworkDiscovery.Validations.ControllerCredential
   alias ServiceRadar.Plugins.ValueUtils
   alias ServiceRadar.SNMPProfiles.CredentialResolver
   alias ServiceRadar.SNMPProfiles.SNMPProfile
@@ -133,12 +134,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
   end
 
   defp compile_mikrotik_controller(controller, broker) do
-    with {:ok, password} <-
-           mapper_controller_secret(controller, :password, broker, [
-             "password",
-             "value",
-             "secret"
-           ]) do
+    with {:ok, password} <- mikrotik_password(controller, broker) do
       {:ok,
        %{
          "base_url" => controller.base_url,
@@ -149,6 +145,34 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
        }}
     end
   end
+
+  # A credential that is not a MikroTik one is not sent. The empty password
+  # affects this controller only and leaves the agent's other jobs running.
+  defp mikrotik_password(%{credential_secret_id: id} = controller, broker) when is_binary(id) do
+    case NetworkCredentialSecret.get_by_id(id, actor: broker[:actor]) do
+      {:ok, secret} ->
+        if ControllerCredential.usable?(:mikrotik, secret) do
+          resolve_mapper_controller_secret(controller, id, broker, [
+            "password",
+            "value",
+            "secret"
+          ])
+        else
+          Logger.warning(
+            "MapperCompiler: credential #{id} is not a MikroTik credential; not sending it for controller #{controller.id}"
+          )
+
+          {:ok, ""}
+        end
+
+      {:error, reason} ->
+        if CredentialResolver.credential_read_failure?(reason),
+          do: {:error, {:credential_resolution_failed, reason}},
+          else: {:ok, ""}
+    end
+  end
+
+  defp mikrotik_password(controller, _broker), do: {:ok, string_or_empty(controller.password)}
 
   defp load_unifi_controllers(jobs, partition, agent_id, broker) do
     actor = broker[:actor]
@@ -274,16 +298,6 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
     |> case do
       {:ok, compiled} -> {:ok, Enum.reverse(compiled)}
       error -> error
-    end
-  end
-
-  defp mapper_controller_secret(controller, legacy_field, broker, payload_keys) do
-    case Map.get(controller, :credential_secret_id) do
-      secret_id when is_binary(secret_id) and secret_id != "" ->
-        resolve_mapper_controller_secret(controller, secret_id, broker, payload_keys)
-
-      _ ->
-        {:ok, string_or_empty(Map.get(controller, legacy_field))}
     end
   end
 

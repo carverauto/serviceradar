@@ -62,6 +62,61 @@ defmodule ServiceRadar.Dashboards.PanelConfigTest do
     end
   end
 
+  describe "v1.1 binding and display config rules" do
+    test "validate_data_binding/1 accepts valid series_fields and refuses malformed ones" do
+      assert :ok =
+               PanelConfig.validate_data_binding(%{
+                 "series_fields" => [%{"field" => "a", "label" => "A"}, %{"field" => "b"}]
+               })
+
+      assert {:error, {:invalid_series_fields, []}} =
+               PanelConfig.validate_data_binding(%{"series_fields" => []})
+
+      assert {:error, {:invalid_series_field, _}} =
+               PanelConfig.validate_data_binding(%{"series_fields" => [%{"label" => "No field"}]})
+    end
+
+    test "validate_display_config/2 validates thresholds, column metadata, and kpi_items" do
+      fields = [%{name: "lcp_ms"}, %{name: "route"}]
+
+      display = %{
+        "thresholds" => %{"direction" => "lower_is_better", "warning" => 2500, "critical" => 4000},
+        "kpi_items" => [
+          %{
+            "field" => "lcp_ms",
+            "label" => "LCP",
+            "unit" => "ms",
+            "aggregate" => "avg",
+            "thresholds" => %{"warning" => 2500, "critical" => 4000}
+          }
+        ],
+        "table_columns" => [
+          %{
+            "field" => "lcp_ms",
+            "label" => "LCP",
+            "unit" => "ms",
+            "thresholds" => [%{"value" => 2500, "tone" => "warning"}]
+          }
+        ]
+      }
+
+      assert :ok = PanelConfig.validate_display_config(display, fields)
+
+      assert {:error, {:missing_kpi_item_field, "missing"}} =
+               PanelConfig.validate_display_config(
+                 %{"kpi_items" => [%{"field" => "missing"}]},
+                 fields
+               )
+
+      assert {:error, {:invalid_threshold_direction, "sideways"}} =
+               PanelConfig.validate_thresholds(%{
+                 "direction" => "sideways",
+                 "warning" => 1,
+                 "critical" => 2
+               })
+    end
+  end
+
   test "catalog import refuses a non-integer layout coordinate but keeps a partial layout" do
     panel = fn layout ->
       %{

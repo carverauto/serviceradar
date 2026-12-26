@@ -58,6 +58,11 @@ class MobileHttpException implements Exception {
   final String? responseBody;
   final Map<String, String> responseHeaders;
 
+  /// True for 401/403 responses: the caller is no longer authorized.
+  bool get isAccessDenied =>
+      kind == MobileHttpErrorKind.httpStatus &&
+      (statusCode == 401 || statusCode == 403);
+
   String get userMessage =>
       message ??
       switch (kind) {

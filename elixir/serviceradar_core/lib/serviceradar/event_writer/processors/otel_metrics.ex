@@ -163,7 +163,9 @@ defmodule ServiceRadar.EventWriter.Processors.OtelMetrics do
         parse_protobuf_metric(data, metadata)
       end
 
-    IngestAttribution.attach(case_result, attribution)
+    case_result
+    |> IngestAttribution.attach(attribution)
+    |> FieldParser.replace_row_nul()
   end
 
   # Private functions

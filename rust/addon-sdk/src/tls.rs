@@ -46,8 +46,8 @@ use std::sync::{Arc, OnceLock};
 
 use base64::Engine as _;
 use rcgen::{
-    BasicConstraints, Certificate, CertificateParams, DistinguishedName, DnType,
-    ExtendedKeyUsagePurpose, IsCa, KeyUsagePurpose, SanType,
+    BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa,
+    KeyPair, KeyUsagePurpose,
 };
 use rustls::crypto::WebPkiSupportedAlgorithms;
 use rustls::pki_types::{
@@ -228,17 +228,14 @@ fn parse_first_cert_der(pem: &str) -> Result<Vec<u8>, MtlsError> {
 }
 
 /// Generates a self-signed `localhost` certificate matching go-plugin's
-/// `generateCert` for *validation* purposes. Returns `(cert_der, pkcs8_key_der)`
-/// from a SINGLE serialization (see the comment in the body for why that matters).
+/// `generateCert` for *validation* purposes. Returns `(cert_der, pkcs8_key_der)`.
 fn generate_localhost_cert() -> Result<(Vec<u8>, Vec<u8>), rcgen::Error> {
-    let mut params = CertificateParams::new(vec!["localhost".to_string()]);
+    let mut params = CertificateParams::new(vec!["localhost".to_string()])?;
 
     let mut dn = DistinguishedName::new();
     dn.push(DnType::CommonName, "localhost");
     dn.push(DnType::OrganizationName, "ServiceRadar");
     params.distinguished_name = dn;
-
-    params.subject_alt_names = vec![SanType::DnsName("localhost".to_string())];
 
     // Self-signed CA, exactly like go-plugin's `generateCert`. This is REQUIRED
     // for the real host: the agent's Go go-plugin client pins this single cert as
@@ -261,18 +258,14 @@ fn generate_localhost_cert() -> Result<(Vec<u8>, Vec<u8>), rcgen::Error> {
         KeyUsagePurpose::KeyCertSign,
     ];
 
-    let cert = Certificate::from_params(params)?;
-
-    // CRITICAL: serialize the certificate exactly ONCE. rcgen re-signs the
-    // TBSCertificate on every `serialize_*` call, and ECDSA signatures are
-    // randomized, so two separate serializations differ in their signature bytes
-    // (identical body, different DER). The host pins the DER we advertise in the
-    // handshake line and byte-compares the cert presented during the TLS
-    // handshake; serving a *different* serialization yields
-    // "x509: certificate signed by unknown authority". We therefore serialize the
-    // DER once and serve exactly those bytes.
-    let cert_der = cert.serialize_der()?;
-    let key_der = cert.serialize_private_key_der();
+    // The certificate is signed once, here. The host pins the DER we advertise in
+    // the handshake line and byte-compares the cert presented during the TLS
+    // handshake, and ECDSA signatures are randomized: a certificate signed a second
+    // time would differ and yield "x509: certificate signed by unknown authority".
+    // Advertise and serve exactly these bytes.
+    let key = KeyPair::generate()?;
+    let cert_der = params.self_signed(&key)?.der().to_vec();
+    let key_der = key.serialize_der();
     Ok((cert_der, key_der))
 }
 

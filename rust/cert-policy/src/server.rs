@@ -272,8 +272,9 @@ impl Drop for PolicyTlsStream {
 mod tests {
     use super::*;
     use crate::Snapshot;
+    use crate::nats::tests::{authority, localhost, signed_by};
     use chrono::{Duration as ChronoDuration, Utc};
-    use rcgen::{BasicConstraints, Certificate, CertificateParams, IsCa};
+    use rcgen::{CertificateParams, CertifiedIssuer, CertifiedKey, KeyPair};
     use tonic::transport::{Channel, ClientTlsConfig, Endpoint, Identity, Server};
     use tonic_health::pb::{HealthCheckRequest, HealthCheckResponse, health_client::HealthClient};
 
@@ -291,18 +292,15 @@ mod tests {
 
     async fn client(
         address: SocketAddr,
-        ca: &Certificate,
-        cert: &Certificate,
-        signed_pem: &str,
+        ca: &CertifiedIssuer<'_, KeyPair>,
+        client: &CertifiedKey<KeyPair>,
     ) -> HealthClient<Channel> {
         let tls = ClientTlsConfig::new()
             .domain_name("localhost")
-            .ca_certificate(tonic::transport::Certificate::from_pem(
-                ca.serialize_pem().unwrap(),
-            ))
+            .ca_certificate(tonic::transport::Certificate::from_pem(ca.pem()))
             .identity(Identity::from_pem(
-                signed_pem,
-                cert.serialize_private_key_pem(),
+                client.cert.pem(),
+                client.signing_key.serialize_pem(),
             ));
         HealthClient::new(
             Endpoint::from_shared(format!("https://{address}"))
@@ -338,21 +336,17 @@ mod tests {
 
     #[tokio::test]
     async fn revokes_live_grpc_streams_without_disrupting_same_serial_control() {
-        let mut params = CertificateParams::default();
-        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-        let ca = Certificate::from_params(params).unwrap();
-        let certificate = || {
-            let mut params = CertificateParams::new(vec!["localhost".into()]);
+        let ca = authority(CertificateParams::default());
+        let certificate = |ca: &CertifiedIssuer<'_, KeyPair>| {
+            let mut params = localhost();
             params.serial_number = Some(7_u64.into());
-            Certificate::from_params(params).unwrap()
+            signed_by(ca, &params)
         };
-        let server_cert = certificate();
-        let a = certificate();
-        let b = certificate();
-        let a_pem = a.serialize_pem_with_signer(&ca).unwrap();
-        let b_pem = b.serialize_pem_with_signer(&ca).unwrap();
-        let fp_a = fingerprint(&CertificateDer::from_pem_slice(a_pem.as_bytes()).unwrap());
-        let fp_b = fingerprint(&CertificateDer::from_pem_slice(b_pem.as_bytes()).unwrap());
+        let server_cert = certificate(&ca);
+        let a = certificate(&ca);
+        let b = certificate(&ca);
+        let fp_a = fingerprint(a.cert.der());
+        let fp_b = fingerprint(b.cert.der());
         assert_ne!(fp_a, fp_b);
         let directory = tempfile::tempdir().unwrap();
         let config = Config {
@@ -361,20 +355,12 @@ mod tests {
             cert_file: directory.path().join("server.pem"),
             key_file: directory.path().join("server-key.pem"),
         };
-        std::fs::write(&config.ca_file, ca.serialize_pem().unwrap()).unwrap();
-        std::fs::write(
-            &config.cert_file,
-            server_cert.serialize_pem_with_signer(&ca).unwrap(),
-        )
-        .unwrap();
-        std::fs::write(&config.key_file, server_cert.serialize_private_key_pem()).unwrap();
-        let mut other_params = CertificateParams::default();
-        other_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-        let other_ca = Certificate::from_params(other_params).unwrap();
-        let untrusted = certificate();
-        let untrusted_pem = untrusted.serialize_pem_with_signer(&other_ca).unwrap();
-        let untrusted_fp =
-            fingerprint(&CertificateDer::from_pem_slice(untrusted_pem.as_bytes()).unwrap());
+        std::fs::write(&config.ca_file, ca.pem()).unwrap();
+        std::fs::write(&config.cert_file, server_cert.cert.pem()).unwrap();
+        std::fs::write(&config.key_file, server_cert.signing_key.serialize_pem()).unwrap();
+        let other_ca = authority(CertificateParams::default());
+        let untrusted = certificate(&other_ca);
+        let untrusted_fp = fingerprint(untrusted.cert.der());
         let store = Arc::new(Store::default());
         apply(&store, 20, &[fp_a.clone(), fp_b.clone(), untrusted_fp]);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -395,7 +381,7 @@ mod tests {
                 .serve_with_incoming(incoming),
         );
         // Allowlisting a fingerprint must not bypass ordinary issuer validation.
-        let mut untrusted_client = client(address, &ca, &untrusted, &untrusted_pem).await;
+        let mut untrusted_client = client(address, &ca, &untrusted).await;
         assert!(
             tokio::time::timeout(
                 Duration::from_secs(3),
@@ -407,8 +393,8 @@ mod tests {
             .expect("untrusted issuer handshake must finish")
             .is_err()
         );
-        let mut client_a = client(address, &ca, &a, &a_pem).await;
-        let mut client_b = client(address, &ca, &b, &b_pem).await;
+        let mut client_a = client(address, &ca, &a).await;
+        let mut client_b = client(address, &ca, &b).await;
         let mut stream_a = watch(&mut client_a).await;
         let mut stream_b = watch(&mut client_b).await;
 
@@ -426,7 +412,7 @@ mod tests {
                 .status,
             2
         );
-        let mut denied = client(address, &ca, &a, &a_pem).await;
+        let mut denied = client(address, &ca, &a).await;
         assert!(
             tokio::time::timeout(
                 Duration::from_secs(3),
@@ -445,7 +431,7 @@ mod tests {
         reporter
             .set_service_status("synthetic", tonic_health::ServingStatus::Serving)
             .await;
-        let mut restored = client(address, &ca, &a, &a_pem).await;
+        let mut restored = client(address, &ca, &a).await;
         assert_eq!(
             restored
                 .check(HealthCheckRequest {

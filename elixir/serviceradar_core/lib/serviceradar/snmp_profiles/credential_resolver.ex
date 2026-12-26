@@ -17,12 +17,14 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
   for a single device or explicit target.
   """
 
+  alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Credentials.NetworkCredentialRule
   alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.Credentials.SecretBroker
   alias ServiceRadar.Identity.DeviceAliasState
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceSNMPCredential
+  alias ServiceRadar.NetworkDiscovery.Validations.SNMPCredential
   alias ServiceRadar.SNMPProfiles.ProtocolFormatter
   alias ServiceRadar.SNMPProfiles.SNMPProfile
   alias ServiceRadar.SNMPProfiles.SNMPTarget
@@ -981,16 +983,14 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
         fn {_key, value} -> is_nil(value) end
       )
 
-    resolution =
-      case opts |> Keyword.get(:loaded_secrets, %{}) |> Map.get(secret_id) do
-        {:ok, secret} -> SecretBroker.resolve_loaded_secret(secret, broker_opts)
-        {:error, reason} -> {:error, reason}
-        nil -> SecretBroker.resolve_network_credential_secret(secret_id, broker_opts)
-      end
-
-    case resolution do
-      {:ok, %{value: payload, secret: secret}} ->
-        finalize_credential(parse_broker_payload(payload, record, secret))
+    with {:ok, secret} <- fetch_broker_secret(secret_id, actor, opts),
+         :ok <- require_snmp_secret(secret, secret_id),
+         {:ok, %{value: payload, secret: secret}} <-
+           SecretBroker.resolve_loaded_secret(secret, broker_opts) do
+      finalize_credential(parse_broker_payload(payload, record, secret))
+    else
+      {:error, :not_an_snmp_credential} = refused ->
+        refused
 
       {:error, reason} ->
         Logger.warning(
@@ -998,6 +998,30 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
         )
 
         {:error, {:credential_resolution_failed, reason}}
+    end
+  end
+
+  defp fetch_broker_secret(secret_id, actor, opts) do
+    case opts |> Keyword.get(:loaded_secrets, %{}) |> Map.get(secret_id) do
+      nil ->
+        NetworkCredentialSecret.get_secret_by_id(secret_id,
+          actor: actor || SystemActor.system(:credential_secret_broker)
+        )
+
+      loaded ->
+        loaded
+    end
+  end
+
+  defp require_snmp_secret(secret, secret_id) do
+    if SNMPCredential.snmp_credential?(secret) do
+      :ok
+    else
+      Logger.warning(
+        "SNMPCredentialResolver: refusing credential #{secret_id} - not an SNMP credential"
+      )
+
+      {:error, :not_an_snmp_credential}
     end
   end
 

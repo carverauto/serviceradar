@@ -328,6 +328,12 @@ defmodule ServiceRadar.Edge.RemoteAccessSessions do
   defp attach_permission(%{protocol: protocol}) when protocol in [:rdp, "rdp"],
     do: "devices.remote_access.rdp.open"
 
+  defp attach_permission(%{protocol: protocol}) when protocol in [:app, "app"],
+    do: "devices.remote_access.app.open"
+
+  defp attach_permission(%{protocol: protocol}) when protocol in [:tcp, "tcp"],
+    do: "devices.remote_access.tcp.open"
+
   defp attach_permission(_session), do: "devices.remote_access.ssh.open"
 
   defp lock_attach_session(ticket_hash, expected_session_id, expected_owner_id, system_opts) do

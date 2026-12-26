@@ -40,18 +40,34 @@ defmodule ServiceRadar.Observability.StatefulEvaluationLedger do
     data_layer: AshPostgres.DataLayer,
     authorizers: [Ash.Policy.Authorizer]
 
+  alias Ecto.Adapters.SQL
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.EventWriter.AlertAdmissionBacklog
+  alias ServiceRadar.Repo
 
   require Ash.Query
   require Logger
 
   @retention_days 3
+  @default_batch_size 10_000
+  @default_max_batches 200
+  @default_batch_timeout_ms 60_000
   @not_activated_log_interval_ms 60_000
+
+  @delete_batch_sql """
+  DELETE FROM platform.stateful_evaluation_ledger AS target
+  WHERE target.ctid IN (
+    SELECT candidate.ctid
+    FROM platform.stateful_evaluation_ledger AS candidate
+    WHERE candidate.evaluated_at < $1
+    ORDER BY candidate.evaluated_at ASC
+    LIMIT $2
+  )
+  """
 
   postgres do
     table "stateful_evaluation_ledger"
-    repo ServiceRadar.Repo
+    repo Repo
     schema "platform"
   end
 
@@ -232,21 +248,51 @@ defmodule ServiceRadar.Observability.StatefulEvaluationLedger do
     end
   end
 
-  @doc "Deletes rows older than the retention window."
-  @spec prune(DateTime.t()) :: :ok | {:error, term()}
-  def prune(now \\ DateTime.utc_now()) do
-    cutoff = DateTime.shift(now, day: -@retention_days)
+  @doc "Deletes rows older than the retention window in bounded batches."
+  @spec prune(DateTime.t(), keyword()) :: :ok | {:error, term()}
+  def prune(now \\ DateTime.utc_now(), opts \\ []) do
+    cutoff = now |> DateTime.shift(day: -@retention_days) |> DateTime.to_naive()
+    batch_size = Keyword.get(opts, :batch_size, @default_batch_size)
+    max_batches = Keyword.get(opts, :max_batches, @default_max_batches)
+    timeout = Keyword.get(opts, :timeout, @default_batch_timeout_ms)
 
-    __MODULE__
-    |> Ash.Query.filter(evaluated_at < ^cutoff)
-    |> Ash.bulk_destroy(:prune, %{},
-      actor: actor(),
-      strategy: [:atomic, :stream],
-      return_errors?: true
-    )
-    |> case do
-      %Ash.BulkResult{status: :success} -> :ok
-      %Ash.BulkResult{errors: errors} -> {:error, errors}
+    case prune_batches(cutoff, batch_size, max_batches, timeout, 0, 0) do
+      {:ok, deleted, batches, truncated?} ->
+        if deleted > 0 do
+          Logger.info("Pruned expired stateful evaluation ledger rows",
+            deleted_rows: deleted,
+            batches: batches,
+            truncated: truncated?,
+            cutoff: cutoff
+          )
+        end
+
+        :ok
+
+      {:error, error} ->
+        {:error, error}
+    end
+  end
+
+  defp prune_batches(_cutoff, _batch_size, max_batches, _timeout, deleted, batches)
+       when batches >= max_batches do
+    {:ok, deleted, batches, true}
+  end
+
+  defp prune_batches(cutoff, batch_size, max_batches, timeout, deleted, batches) do
+    case SQL.query(Repo, @delete_batch_sql, [cutoff, batch_size], timeout: timeout) do
+      {:ok, %{num_rows: num_rows}} ->
+        total_deleted = deleted + num_rows
+        total_batches = if num_rows > 0, do: batches + 1, else: batches
+
+        if num_rows < batch_size do
+          {:ok, total_deleted, total_batches, false}
+        else
+          prune_batches(cutoff, batch_size, max_batches, timeout, total_deleted, total_batches)
+        end
+
+      {:error, error} ->
+        {:error, error}
     end
   end
 

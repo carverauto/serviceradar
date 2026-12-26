@@ -108,12 +108,12 @@ defmodule ServiceRadarWebNGWeb.Api.ApiDocsConsoleTest do
   end
 
   defp script_src_directive(conn) do
-    [csp] =
+    policies =
       get_resp_header(conn, "content-security-policy") ++
         get_resp_header(conn, "content-security-policy-report-only")
 
-    csp
-    |> String.split(";")
+    policies
+    |> Enum.flat_map(&String.split(&1, ";"))
     |> Enum.map(&String.trim/1)
     |> Enum.find(&String.starts_with?(&1, "script-src "))
   end

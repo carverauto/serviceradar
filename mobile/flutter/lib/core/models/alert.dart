@@ -79,6 +79,7 @@ class AlertRecord {
     this.description,
     this.deviceUid,
     this.agentUid,
+    this.eventId,
     this.sourceType,
     this.sourceId,
     this.metricName,
@@ -96,6 +97,7 @@ class AlertRecord {
     this.resolutionNote,
     this.tags = const [],
     this.metadata = const {},
+    this.rawMetadata = const {},
   });
 
   final String id;
@@ -105,6 +107,7 @@ class AlertRecord {
   final String? description;
   final String? deviceUid;
   final String? agentUid;
+  final String? eventId;
   final String? sourceType;
   final String? sourceId;
   final String? metricName;
@@ -122,6 +125,7 @@ class AlertRecord {
   final String? resolutionNote;
   final List<String> tags;
   final Map<String, String> metadata;
+  final Map<String, Object?> rawMetadata;
 
   bool get isOpen => status.isOpen;
 
@@ -151,6 +155,10 @@ class AlertRecord {
   }
 
   factory AlertRecord.fromJson(Map<String, Object?> json) {
+    final rawMeta = asJsonMap(json['metadata']);
+    final frozenRawMeta = (rawMeta == null || rawMeta.isEmpty)
+        ? const <String, Object?>{}
+        : Map<String, Object?>.unmodifiable(rawMeta);
     return AlertRecord(
       id: asStringOrEmpty(json['id']),
       title: asStringOrEmpty(json['title']),
@@ -159,6 +167,8 @@ class AlertRecord {
       description: asString(json['description']),
       deviceUid: asString(json['device_uid']),
       agentUid: asString(json['agent_uid']),
+      eventId:
+          asString(json['event_id']) ?? asString(frozenRawMeta['event_id']),
       sourceType: asString(json['source_type']),
       sourceId: asString(json['source_id']),
       metricName: asString(json['metric_name']),
@@ -175,7 +185,8 @@ class AlertRecord {
       resolvedBy: asString(json['resolved_by']),
       resolutionNote: asString(json['resolution_note']),
       tags: asStringList(json['tags']),
-      metadata: asStringMap(json['metadata']),
+      metadata: asStringMap(frozenRawMeta),
+      rawMetadata: frozenRawMeta,
     );
   }
 }

@@ -59,20 +59,29 @@ defmodule ServiceRadar.Inventory.Identity.Registrar do
 
   @doc """
   `register_identifiers/3` for a caller that registers inside its own transaction
-  (the fenced agent check-in): the identifier-conflict merges and the register-time
+  (agent check-in or mapper ingestion). The identifier-conflict merges and the register-time
   merge are decided but returned instead of run, and the caller runs them with
   `run_deferred_merge/2` after its transaction commits. A merge takes its own
   device-row locks and runs in its own transaction; running it while the caller
   already holds a device row lock would take the rows out of uid order, and a
   refused merge would roll back the caller's whole transaction.
+
+  Set `:require_same_device?` when the caller holds a fence only for `device_id`.
+  If conflict resolution selects another device, registration returns
+  `{{:error, :identity_fence_stale}, []}` without writing identifiers.
   """
   @spec register_identifiers_deferring_merge(String.t(), Ids.strong_identifiers(), keyword()) ::
           {:ok | {:error, term()}, deferred_merges()}
   def register_identifiers_deferring_merge(device_id, ids, opts \\ []) do
     actor = Keyword.get(opts, :actor)
     {canonical_id, conflict_merges} = resolve_identifier_conflicts(device_id, ids, actor)
-    deferred = conflict_merges ++ register_time_merge(device_id, canonical_id, ids, actor)
-    {do_register_identifiers(canonical_id, ids, actor), deferred}
+
+    if canonical_id != device_id and Keyword.get(opts, :require_same_device?, false) do
+      {{:error, :identity_fence_stale}, []}
+    else
+      deferred = conflict_merges ++ register_time_merge(device_id, canonical_id, ids, actor)
+      {do_register_identifiers(canonical_id, ids, actor), deferred}
+    end
   end
 
   @doc "Run merges deferred by `register_identifiers_deferring_merge/3`. Best effort, as before."

@@ -203,17 +203,28 @@ function layerFields(layer: Json): Array<[string, unknown]> {
 }
 
 function panelFields(panel: Json): Array<[string, unknown]> {
+  const list = (key: string, fields: string[] = []) =>
+    Array.isArray(fields) ? fields.map((field, index): [string, unknown] => [`${key}[${index}]`, field]) : []
   const references = (key: string) => Object.entries(panel[key] || {})
     .filter(([name]) => name.endsWith("_field"))
     .map(([name, field]): [string, unknown] => [`${key}.${name}`, field])
   const thresholds = panel.visual_config?.thresholds
+  const seriesFields = panel.data_binding?.series_fields
+  const kpiItems = panel.display_config?.kpi_items
   return [
     ...references("data_binding"),
+    ...(Array.isArray(seriesFields) ? seriesFields : [])
+      .map((item: Json, index: number): [string, unknown] => [`data_binding.series_fields[${index}].field`, item?.field]),
     ...references("visual_config"),
     ...(Array.isArray(thresholds) ? thresholds : [])
       .map((threshold: any, index: number): [string, unknown] => [`visual_config.thresholds[${index}].field`, threshold?.field]),
     ...(panel.display_config?.table_columns || [])
       .map((column: Json, index: number): [string, unknown] => [`display_config.table_columns[${index}].field`, column.field]),
+    ...(Array.isArray(kpiItems) ? kpiItems : [])
+      .map((item: Json, index: number): [string, unknown] => [`display_config.kpi_items[${index}].field`, item?.field]),
+    ["sheet.title_field", panel.sheet?.title_field],
+    ...list("sheet.fields", panel.sheet?.fields),
+    ["sheet.link.field", panel.sheet?.link?.field],
   ]
 }
 

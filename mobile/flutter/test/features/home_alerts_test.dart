@@ -417,113 +417,95 @@ void main() {
   });
 
   group('HomeScreen widget', () {
-    testWidgets('shows and dismisses the alert action notice', (tester) async {
+    testWidgets('omits alert banners and critical alert hero on Home', (
+      tester,
+    ) async {
       const notice = '1 of 2 acknowledged. 1 could not be updated.';
+      final crit = _syntheticAlert(
+        id: 'a-crit-1',
+        title: 'Uplink lost on edge-gw-1',
+        triggeredAt: baseNow.subtract(const Duration(minutes: 30)),
+      );
       await tester.pumpWidget(
         _wrapApp(
           const HomeScreen(),
+          size: const Size(390, 844),
           overrides: [
             clockProvider.overrideWithValue(_FixedClock(baseNow)),
             alertsControllerProvider.overrideWith(
-              () => _SeededAlertsController(const AlertsState(notice: notice)),
+              () => _SeededAlertsController(
+                AlertsState(alerts: [crit], notice: notice),
+              ),
             ),
             homeDataControllerProvider.overrideWith(
-              () => _SeededHomeDataController(const HomeDataState()),
+              () => _SeededHomeDataController(
+                HomeDataState(
+                  counts: const HomeCounts(
+                    devicesTotal: 12,
+                    devicesOnline: 11,
+                    devicesOffline: 1,
+                    camerasTotal: 3,
+                    camerasOnline: 3,
+                    servicesTotal: 5,
+                    servicesUp: 5,
+                    requestsTotal: 420,
+                    requestsFailed: 2,
+                    riskHighCount: 1,
+                    eventsLast12h: 4,
+                  ),
+                  lastUpdatedAt: baseNow.subtract(const Duration(minutes: 1)),
+                  laneSeries: const [
+                    OneDayLaneData(
+                      label: 'Alerts',
+                      summary: '1 critical',
+                      segments: [
+                        LaneSegmentStatus.ok,
+                        LaneSegmentStatus.ok,
+                        LaneSegmentStatus.critical,
+                      ],
+                    ),
+                    OneDayLaneData(
+                      label: 'Outages',
+                      summary: '1 offline',
+                      segments: [
+                        LaneSegmentStatus.ok,
+                        LaneSegmentStatus.warning,
+                      ],
+                    ),
+                  ],
+                ),
+              ),
             ),
           ],
         ),
       );
 
       expect(
-        find.byKey(const ValueKey<String>('home_alerts_notice_banner')),
+        find.byKey(const ValueKey<String>('home_top_bar')),
         findsOneWidget,
       );
-      expect(find.text(notice), findsOneWidget);
-
-      await tester.tap(find.byTooltip('Dismiss notice'));
-      await tester.pump();
+      expect(find.text('Overview'), findsOneWidget);
+      expect(find.text('affected first'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('home_alerts_notice_banner')),
+        findsNothing,
+      );
       expect(find.text(notice), findsNothing);
+      expect(
+        find.byKey(const ValueKey<String>('home_primary_ack_button')),
+        findsNothing,
+      );
+      expect(find.text('Critical alert'), findsNothing);
+      expect(find.text('Uplink lost on edge-gw-1'), findsNothing);
+      expect(
+        find.byKey(const ValueKey<String>('one_day_lane_alerts')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('one_day_lane_outages')),
+        findsOneWidget,
+      );
     });
-
-    testWidgets(
-      'compact critical header omits failure chart, keeps neutral ack button',
-      (tester) async {
-        final crit = _syntheticAlert(
-          id: 'a-crit-1',
-          title: 'Uplink lost on edge-gw-1',
-          triggeredAt: baseNow.subtract(const Duration(minutes: 30)),
-        );
-        await tester.pumpWidget(
-          _wrapApp(
-            const HomeScreen(),
-            size: const Size(390, 844),
-            overrides: [
-              clockProvider.overrideWithValue(_FixedClock(baseNow)),
-              alertsControllerProvider.overrideWith(
-                () => _SeededAlertsController(AlertsState(alerts: [crit])),
-              ),
-              homeDataControllerProvider.overrideWith(
-                () => _SeededHomeDataController(
-                  HomeDataState(
-                    counts: const HomeCounts(
-                      devicesTotal: 12,
-                      devicesOnline: 11,
-                      devicesOffline: 1,
-                      camerasTotal: 3,
-                      camerasOnline: 3,
-                      servicesTotal: 5,
-                      servicesUp: 5,
-                      requestsTotal: 420,
-                      requestsFailed: 2,
-                      riskHighCount: 1,
-                      eventsLast12h: 4,
-                    ),
-                    lastUpdatedAt: baseNow.subtract(const Duration(minutes: 1)),
-                    laneSeries: const [
-                      OneDayLaneData(
-                        label: 'Alerts',
-                        summary: '1 critical',
-                        segments: [
-                          LaneSegmentStatus.ok,
-                          LaneSegmentStatus.ok,
-                          LaneSegmentStatus.critical,
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          ),
-        );
-
-        final headerSize = tester.getSize(
-          find.byKey(const ValueKey<String>('home_header_constraints')),
-        );
-        expect(headerSize.height, lessThan(200));
-        expect(find.text('Overview'), findsOneWidget);
-        expect(find.text('affected first'), findsOneWidget);
-        expect(find.byType(OneDayLanes), findsOneWidget);
-        expect(find.text('now'), findsWidgets);
-
-        // Verify primary Ack button on red field is NOT red or green.
-        final ackBtn = tester.widget<FilledButton>(
-          find.byKey(const ValueKey<String>('home_primary_ack_button')),
-        );
-        final bg = ackBtn.style?.backgroundColor?.resolve({});
-        expect(bg, ShiftFieldColors.light.ink);
-        expect(bg, isNot(ShiftFieldColors.light.critical));
-        expect(bg, isNot(ShiftFieldColors.light.calm));
-
-        // Tapping Acknowledge stages ack and shifts header to Open / Snooze.
-        await tester.tap(
-          find.byKey(const ValueKey<String>('home_primary_ack_button')),
-        );
-        await tester.pump();
-        expect(find.text('Open'), findsOneWidget);
-        expect(find.text('Snooze'), findsOneWidget);
-      },
-    );
 
     testWidgets(
       'pinned dashboard replaces the Overview content below the state header',
@@ -665,19 +647,20 @@ void main() {
           ),
         );
 
-        expect(find.text('All 24 devices are online'), findsOneWidget);
+        expect(find.text('Overview'), findsOneWidget);
         expect(find.text('Reported traffic at 14:00'), findsOneWidget);
         expect(find.text('198.51.100.12, 24%'), findsOneWidget);
         expect(find.text('5 Gbit/s'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('one_day_lane_alerts')),
+          findsNothing,
+        );
 
         await tester.tap(
           find.byKey(const ValueKey<String>('one_day_lanes_traffic_band')),
         );
         await tester.tap(
           find.byKey(const ValueKey<String>('one_day_lane_outages')),
-        );
-        await tester.tap(
-          find.byKey(const ValueKey<String>('one_day_lane_alerts')),
         );
         await tester.tap(
           find.byKey(const ValueKey<String>('one_day_lane_log_errors')),
@@ -690,7 +673,6 @@ void main() {
         expect(calls, [
           'traffic',
           'devices',
-          'alerts',
           'logs',
           'services',
           'requests',
@@ -1061,6 +1043,137 @@ void main() {
           find.byKey(const ValueKey<String>('dashboard_home_callout')),
           findsOneWidget,
         );
+      },
+    );
+
+    testWidgets(
+      'Last 12 hours events open full-page EventDetailScreen with actions',
+      (tester) async {
+        final openedDevices = <String>[];
+        var openedAllEvents = 0;
+
+        await tester.pumpWidget(
+          _wrapApp(
+            HomeScreen(
+              onOpenEventDevice: openedDevices.add,
+              onOpenEvents: () => openedAllEvents++,
+            ),
+            size: const Size(390, 900),
+            overrides: [
+              clockProvider.overrideWithValue(_FixedClock(baseNow)),
+              alertsControllerProvider.overrideWith(
+                () => _SeededAlertsController(const AlertsState(alerts: [])),
+              ),
+              homeDataControllerProvider.overrideWith(
+                () => _SeededHomeDataController(
+                  HomeDataState(
+                    counts: const HomeCounts(
+                      devicesTotal: 12,
+                      devicesOnline: 12,
+                      eventsLast12h: 2,
+                    ),
+                    lastUpdatedAt: baseNow.subtract(const Duration(minutes: 1)),
+                    recentEvents: [
+                      HomeEventItem(
+                        id: 'ev-no-dev',
+                        title: 'Scheduled snapshot finished',
+                        source: 'Synthetic job',
+                        severity: AlertSeverity.info,
+                        timestamp: baseNow.subtract(const Duration(hours: 1)),
+                      ),
+                      HomeEventItem(
+                        id: 'ev-with-dev',
+                        title: 'Link flap on core switch',
+                        source: 'core-sw-01.example.com',
+                        severity: AlertSeverity.warning,
+                        deviceUid: 'sr:019a4f8b-1234-4abc-9def-0123456789ab',
+                        raw: const <String, Object?>{
+                          'log_name': 'snmp_trap',
+                          'unmapped': <String, Object?>{'if_index': 12},
+                        },
+                        timestamp: baseNow.subtract(const Duration(hours: 2)),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+
+        final noDevRow = find.byKey(
+          const ValueKey<String>('home_event_row_ev-no-dev'),
+        );
+        final withDevRow = find.byKey(
+          const ValueKey<String>('home_event_row_ev-with-dev'),
+        );
+        final listView = find.byType(ListView).first;
+        await tester.scrollUntilVisible(
+          withDevRow,
+          160,
+          scrollable: find
+              .descendant(of: listView, matching: find.byType(Scrollable))
+              .first,
+        );
+        await tester.pumpAndSettle();
+
+        // Both rows show a trailing chevron.
+        expect(
+          find.descendant(
+            of: noDevRow,
+            matching: find.byIcon(Icons.chevron_right_rounded),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: withDevRow,
+            matching: find.byIcon(Icons.chevron_right_rounded),
+          ),
+          findsOneWidget,
+        );
+
+        // Tap event without deviceUid -> full EventDetailScreen + View all events only.
+        await tester.tap(noDevRow);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('event_detail_screen')),
+          findsOneWidget,
+        );
+        expect(find.text('Scheduled snapshot finished'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('event_detail_device_card')),
+          findsNothing,
+        );
+        final viewAllBtn = find.byKey(
+          const ValueKey<String>('event_detail_view_all_button'),
+        );
+        await tester.ensureVisible(viewAllBtn);
+        await tester.tap(viewAllBtn);
+        await tester.pumpAndSettle();
+        expect(openedAllEvents, 1);
+        expect(openedDevices, isEmpty);
+
+        // Tap event with deviceUid -> shows compact short ID (never raw UUID) and navigates.
+        await tester.tap(withDevRow);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('event_detail_screen')),
+          findsOneWidget,
+        );
+        expect(find.text('sr·019a4f8b'), findsOneWidget);
+        expect(
+          find.text('sr:019a4f8b-1234-4abc-9def-0123456789ab'),
+          findsNothing,
+        );
+        expect(find.text('snmp_trap'), findsOneWidget);
+        await tester.tap(
+          find.byKey(const ValueKey<String>('event_detail_device_card')),
+        );
+        await tester.pumpAndSettle();
+        expect(openedDevices, <String>[
+          'sr:019a4f8b-1234-4abc-9def-0123456789ab',
+        ]);
       },
     );
   });

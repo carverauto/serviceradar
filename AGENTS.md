@@ -266,6 +266,25 @@ Keep this managed block so 'openspec update' can refresh the instructions.
   regression coverage is in
   `elixir/serviceradar_core/test/serviceradar/http/egress_client_test.exs`.
 
+- **Build features API-first — never trap product capabilities inside LiveView.**
+  Every new operator-facing capability (reads, mutations, device/camera controls,
+  and workflow actions) MUST be backed by a shared domain service plus an
+  authenticated, RBAC-protected HTTP/JSON API from day one, not implemented as a
+  LiveView-only `handle_event` flow. Web LiveViews, mobile clients, the CLI, and
+  MCP must share the same authorization, input-validation, session, and audit
+  boundaries so downstream clients never have to reverse-engineer or bolt on a
+  parallel endpoint later. In the same change:
+  - Project new user-visible fields on SRQL-backed resources in their SRQL
+    entity payload (for example, `camera_sources.ptz_capabilities` in
+    `rust/srql/src/query/camera_sources.rs`) rather than only loading them in
+    an Ash/LiveView assign.
+  - When a new endpoint is part of a narrow-scoped client surface (mobile or
+    CLI), register it in `ServiceRadarWebNGWeb.Auth.NarrowScopes` and add
+    positive and negative route coverage to its scope tests.
+  - Design stateful interactive controls (like camera PTZ or live sessions)
+    around cluster-safe session ownership rather than assuming a long-lived
+    LiveView process is the only caller.
+
 # Codex Agent Guide for ServiceRadar
 
 This repository hosts the ServiceRadar monitoring platform. Use this file as the canonical guide when operating as a Codex agent.

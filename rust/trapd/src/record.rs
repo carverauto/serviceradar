@@ -1,7 +1,7 @@
 //! The parts of a published trap record that come from the decoded trap.
 
-use crate::decoder::{Oid, Pdu, Trap, Undecoded, Value, Varbind};
 use serde::Serialize;
+use snmp_trap::{Pdu, Trap, Type, Undecoded, Value, Varbind};
 use std::net::Ipv4Addr;
 
 /// Core stores a log record's `attributes` with the log.
@@ -53,14 +53,14 @@ impl Attributes {
                 generic_trap: header.generic_trap,
                 specific_trap: header.specific_trap,
             }),
-            Pdu::TrapV2 | Pdu::Inform => None,
+            Pdu::TrapV2 | Pdu::Inform(_) => None,
         };
         Self {
             snmp: SnmpAttributes {
                 pdu_type: match trap.pdu {
                     Pdu::TrapV1(_) => "trap-v1",
                     Pdu::TrapV2 => "trap-v2",
-                    Pdu::Inform => "inform",
+                    Pdu::Inform(_) => "inform",
                 },
                 trap: trap.oid().map(|oid| TrapIdentity {
                     oid: oid.to_string(),
@@ -77,33 +77,28 @@ impl Attributes {
     }
 }
 
-/// Whether this is the community that a proxy received the trap with (RFC 3584).
-pub fn is_secret(varbind: &Varbind<'_>) -> bool {
-    varbind.oid.starts_with(Oid::SNMP_TRAP_COMMUNITY)
-}
-
-pub fn type_name(value: &Value<'_>) -> &'static str {
-    match value {
-        Value::Integer(_) => "INTEGER",
-        Value::OctetString(_) => "OCTET STRING",
-        Value::Null => "NULL",
-        Value::ObjectIdentifier(_) => "OBJECT IDENTIFIER",
-        Value::IpAddress(_) => "IP ADDRESS",
-        Value::Counter32(_) => "COUNTER32",
-        Value::Unsigned32(_) => "UNSIGNED32",
-        Value::TimeTicks(_) => "TIMETICKS",
-        Value::Opaque(_) => "OPAQUE",
-        Value::Counter64(_) => "COUNTER64",
-        Value::NoSuchObject => "NO SUCH OBJECT",
-        Value::NoSuchInstance => "NO SUCH INSTANCE",
-        Value::EndOfMibView => "END OF MIB VIEW",
+pub fn type_name(value_type: Type) -> &'static str {
+    match value_type {
+        Type::Integer => "INTEGER",
+        Type::OctetString => "OCTET STRING",
+        Type::Null => "NULL",
+        Type::ObjectIdentifier => "OBJECT IDENTIFIER",
+        Type::IpAddress => "IP ADDRESS",
+        Type::Counter32 => "COUNTER32",
+        Type::Unsigned32 => "UNSIGNED32",
+        Type::TimeTicks => "TIMETICKS",
+        Type::Opaque => "OPAQUE",
+        Type::Counter64 => "COUNTER64",
+        Type::NoSuchObject => "NO SUCH OBJECT",
+        Type::NoSuchInstance => "NO SUCH INSTANCE",
+        Type::EndOfMibView => "END OF MIB VIEW",
     }
 }
 
 /// The value for people to read, after the name of its type.
-pub fn readable(value: &Value<'_>) -> String {
-    let name = type_name(value);
-    match value {
+pub fn readable(varbind: &Varbind<'_>) -> String {
+    let name = type_name(varbind.value_type);
+    match varbind.value {
         Value::Integer(value) => format!("{name}: {value}"),
         Value::OctetString(octets) => format!("{name}: {}", readable_octets(octets)),
         Value::ObjectIdentifier(oid) => format!("{name}: {oid}"),
@@ -113,9 +108,11 @@ pub fn readable(value: &Value<'_>) -> String {
         }
         Value::Opaque(octets) => format!("{name}: {octets:?}"),
         Value::Counter64(value) => format!("{name}: {value}"),
-        Value::Null | Value::NoSuchObject | Value::NoSuchInstance | Value::EndOfMibView => {
-            name.to_string()
-        }
+        Value::Null
+        | Value::NoSuchObject
+        | Value::NoSuchInstance
+        | Value::EndOfMibView
+        | Value::Withheld => name.to_string(),
     }
 }
 

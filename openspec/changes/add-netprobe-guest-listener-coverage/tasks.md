@@ -8,12 +8,12 @@
 - [ ] 1.7 Stack-depth test and real-kernel load on both tracepoint layouts
 
 ## 2. Phase 2: listeners on the guest's own device
-- [ ] 2.1 Publish one snapshot per subject; carry the guest subject in `ProcessSnapshotBatch`; scope supersession per guest
+- [ ] 2.1 Publish one snapshot per guest beside the host snapshot, which keeps its guest-labelled entries; carry the guest subject in `ProcessSnapshotBatch`; scope supersession per guest
 - [ ] 2.2 Resolve a guest subject through the virtualization inventory in the process decoder; drop and count every ambiguity
 - [ ] 2.3 Prefer a guest's own snapshot over a host-observed one
 - [ ] 2.4 Show the observing host on a guest's process listener tab
 - [ ] 2.5 Core tests: resolved guest, unknown VMID, host with two virtualization hosts, no Proxmox integration
-- [ ] 2.6 Verify on a Proxmox node with two LXC guests listening on the same port
+- [ ] 2.6 Verify on a Proxmox node with two LXC guests listening on the same port: each guest's device shows its own listeners, and the node still shows both grouped by guest
 
 ## 3. Release
 - [ ] 3.1 Bump the netprobe add-on version

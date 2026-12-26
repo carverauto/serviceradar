@@ -111,6 +111,7 @@ defmodule ServiceRadar.EventWriter.Processors.Logs do
 
     case_result
     |> IngestAttribution.attach(attribution)
+    |> FieldParser.replace_row_nul()
     |> redact_log_row()
     |> stabilize_ids(metadata)
   end

@@ -1,5 +1,5 @@
 use super::*;
-use crate::decoder::wire::{trap_v2c, varbind, vendor_oid};
+use crate::wire::{trap_v2c, varbind, vendor_oid};
 use serde_json::Value;
 use std::cell::Cell;
 use tokio::sync::mpsc;

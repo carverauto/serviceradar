@@ -155,6 +155,11 @@ defmodule ServiceRadarWebNGWeb.Api.MobilePackage do
   end
 
   defp build_panel({stored, index}, frames) do
+    display_config = stored["display_config"] || %{}
+
+    display_config =
+      if is_map(stored["sheet"]), do: Map.put(display_config, "sheet", stored["sheet"]), else: display_config
+
     %{
       stored: stored,
       panel: %DashboardPanel{
@@ -163,7 +168,7 @@ defmodule ServiceRadarWebNGWeb.Api.MobilePackage do
         srql_query: stored["srql_query"],
         visual_type: visual_type(stored["visual_type"]),
         data_binding: stored["data_binding"] || %{},
-        display_config: stored["display_config"] || %{},
+        display_config: display_config,
         visual_config: stored["visual_config"] || %{},
         layout: stored["layout"] || %{},
         refresh_interval_seconds: refresh_seconds(stored, frames),
@@ -194,5 +199,6 @@ defmodule ServiceRadarWebNGWeb.Api.MobilePackage do
   end
 
   defp visual_type("map"), do: :map
+  defp visual_type("kpi_grid"), do: :kpi_grid
   defp visual_type(type), do: Enum.find(Definition.allowed_visual_types(), &(Atom.to_string(&1) == type))
 end

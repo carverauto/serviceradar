@@ -854,6 +854,12 @@ defmodule ServiceRadarWebNGWeb.Router do
     post("/alerts/:id/unsnooze", MobileAlertController, :unsnooze)
     post("/alerts/:id/resolve", MobileAlertController, :resolve)
     post("/cameras/:camera_source_id/playback", MobileCameraPlaybackController, :create)
+    get("/cameras/:camera_source_id/ptz", MobileCameraPtzController, :show)
+    post("/cameras/:camera_source_id/ptz/move", MobileCameraPtzController, :move)
+    post("/cameras/:camera_source_id/ptz/hold", MobileCameraPtzController, :hold)
+    post("/cameras/:camera_source_id/ptz/stop", MobileCameraPtzController, :stop)
+    post("/cameras/:camera_source_id/ptz/preset", MobileCameraPtzController, :preset)
+    post("/cameras/:camera_source_id/ptz/release", MobileCameraPtzController, :release)
   end
 
   # Fetched by a phone's video player, which has only the ticket in the address.

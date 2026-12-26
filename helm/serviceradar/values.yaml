@@ -1271,8 +1271,13 @@ gobgp:
     repository: docker.io/osrg/gobgp
     tag: latest
     pullPolicy: IfNotPresent
+  # gobgpd's gRPC management API has no authentication. api.host takes effect only
+  # together with service.api.enabled=true; without it the API listens on localhost
+  # inside the pod whatever api.host says, and with the network policy enabled its
+  # port is also left out of the shared grants for the GoBGP pod. See the chart README.
   api:
-    host: "0.0.0.0"
+    host: "127.0.0.1"
+    # gobgp.api.port must differ from gobgp.bgp.listenPort even when the API is unpublished.
     port: 50051
   bgp:
     localAsn: 401642
@@ -1292,9 +1297,12 @@ gobgp:
     requests:
       cpu: "100m"
       memory: "128Mi"
+  # Rendered only when at least one of its ports is enabled.
   service:
     type: ClusterIP
     annotations: {}
+    api:
+      enabled: false
     bgp:
       enabled: false
       port: 179

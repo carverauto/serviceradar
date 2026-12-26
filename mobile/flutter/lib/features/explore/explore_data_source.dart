@@ -157,18 +157,6 @@ bool _isStarRocksHttpError(MobileHttpException err) {
 bool _hasStarRocksText(String? error) =>
     error != null && error.toLowerCase().contains('starrocks');
 
-const Set<String> _countKeys = {
-  'lines',
-  'alerts',
-  'cameras',
-  'devices',
-  'ports',
-  'events',
-  'agents',
-  'total',
-  'count',
-};
-
 /// Data source contract for Traffic screens.
 abstract interface class TrafficDataSource {
   Future<TrafficBreakdown> loadBreakdown({
@@ -196,6 +184,22 @@ class SrqlTrafficDataSource implements TrafficDataSource {
   final ServiceRadarApi api;
   final Uri baseUri;
   final ApiAuth auth;
+
+  /// Age after which a cached dimension breakdown is revalidated.
+  static const Duration cacheTtl = Duration(seconds: 60);
+
+  final Map<
+    (TrafficBreakdownDimension, TrafficTimeRange),
+    ({ExtendedTrafficBreakdown breakdown, DateTime fetchedAt})
+  >
+  _cache =
+      <
+        (TrafficBreakdownDimension, TrafficTimeRange),
+        ({ExtendedTrafficBreakdown breakdown, DateTime fetchedAt})
+      >{};
+
+  /// Clears all cached traffic breakdowns (for manual refresh or tests).
+  void clearCache() => _cache.clear();
 
   Future<SrqlResult> _srql(String query) => auth.run(
     (token) =>
@@ -246,30 +250,161 @@ class SrqlTrafficDataSource implements TrafficDataSource {
     required TrafficSplit split,
     required TrafficTimeRange range,
     required DateTime now,
+    bool forceRefresh = false,
   }) => loadDimensionBreakdown(
     dimension: TrafficBreakdownDimension.fromSplit(split),
     range: range,
     now: now,
+    forceRefresh: forceRefresh,
   );
 
-  /// Loads a fine-grained breakdown; yesterday & time-series run best-effort.
+  /// Loads a fine-grained breakdown; yesterday, total & time-series run in
+  /// parallel and best-effort. Results are cached in memory keyed by
+  /// `(dimension, range)`. A cached entry younger than [cacheTtl] is returned
+  /// as-is; an older one is returned immediately while a background fetch
+  /// revalidates it and delivers the fresh breakdown to [onRevalidated]. If
+  /// that revalidation reports StarRocks is required, the entry is evicted and
+  /// [onStarRocksRequired] is called; other revalidation failures keep it.
+  /// [forceRefresh] skips the cache and waits for a fresh fetch (still
+  /// evicting the cached entry if StarRocks is required).
   Future<ExtendedTrafficBreakdown> loadDimensionBreakdown({
     required TrafficBreakdownDimension dimension,
     required TrafficTimeRange range,
     required DateTime now,
+    bool forceRefresh = false,
+    void Function(ExtendedTrafficBreakdown fresh)? onRevalidated,
+    void Function()? onStarRocksRequired,
   }) async {
+    if (!forceRefresh) {
+      final cached = _cache[(dimension, range)];
+      if (cached != null) {
+        final age = now.difference(cached.fetchedAt);
+        if (age.isNegative || age >= cacheTtl) {
+          unawaited(
+            _fetchDimensionBreakdown(
+              dimension: dimension,
+              range: range,
+              now: now,
+            ).then(
+              (fresh) => onRevalidated?.call(fresh),
+              onError: (Object error) {
+                if (error is! TrafficStarRocksRequiredException) return;
+                onStarRocksRequired?.call();
+              },
+            ),
+          );
+        }
+        return cached.breakdown;
+      }
+    }
+    return _fetchDimensionBreakdown(
+      dimension: dimension,
+      range: range,
+      now: now,
+    );
+  }
+
+  Future<ExtendedTrafficBreakdown> _fetchDimensionBreakdown({
+    required TrafficBreakdownDimension dimension,
+    required TrafficTimeRange range,
+    required DateTime now,
+  }) async {
+    final cacheKey = (dimension, range);
     final window = range.windowEndingAtLastWholeMinute(now);
     const limit = 100;
-    final result = await _runTrafficQuery(
-      _queryForDimension(dimension, window.start, window.end, limit),
-      fallbackQuery: _fallbackQueryForDimension(
-        dimension,
-        window.start,
-        window.end,
-        limit,
-      ),
-    );
 
+    final primaryFuture =
+        _runTrafficQuery(
+          _queryForDimension(dimension, window.start, window.end, limit),
+          fallbackQuery: _fallbackQueryForDimension(
+            dimension,
+            window.start,
+            window.end,
+            limit,
+          ),
+        ).then<({SrqlResult? value, Object? error, StackTrace? stack})>(
+          (value) => (value: value, error: null, stack: null),
+          onError: (Object error, StackTrace stack) =>
+              (value: null, error: error, stack: stack),
+        );
+
+    final yesterdayFuture = () async {
+      try {
+        final prevRes = await _runTrafficTotal(
+          window.start.subtract(const Duration(days: 1)),
+          window.end.subtract(const Duration(days: 1)),
+        );
+        final bytes = prevRes.results.isNotEmpty
+            ? _asBytesBigInt(prevRes.results.first['total_bytes'])
+            : null;
+        return (bytes: bytes, starRocksMissing: false);
+      } on TrafficStarRocksRequiredException {
+        return (bytes: null, starRocksMissing: true);
+      } catch (_) {
+        return (bytes: null, starRocksMissing: false);
+      }
+    }();
+
+    final totalFuture = () async {
+      try {
+        final totalRes = await _runTrafficTotal(window.start, window.end);
+        if (totalRes.results.isNotEmpty) {
+          return (
+            bytes: _asBytesBigInt(totalRes.results.first['total_bytes']),
+            exporterCount: asInt(totalRes.results.first['exporters']),
+            starRocksMissing: false,
+          );
+        }
+        return (bytes: null, exporterCount: null, starRocksMissing: false);
+      } on TrafficStarRocksRequiredException {
+        return (bytes: null, exporterCount: null, starRocksMissing: true);
+      } catch (_) {
+        return (bytes: null, exporterCount: null, starRocksMissing: false);
+      }
+    }();
+
+    final seriesFuture = () async {
+      try {
+        final points = await _loadSeriesBestEffort(
+          window.start,
+          window.end,
+          range,
+        );
+        return (points: points, starRocksMissing: false);
+      } on TrafficStarRocksRequiredException {
+        return (points: const <TrafficTimePoint>[], starRocksMissing: true);
+      } catch (_) {
+        return (points: const <TrafficTimePoint>[], starRocksMissing: false);
+      }
+    }();
+
+    await Future.wait<Object?>(<Future<Object?>>[
+      primaryFuture,
+      yesterdayFuture,
+      totalFuture,
+      seriesFuture,
+    ]);
+
+    final primary = await primaryFuture;
+    final yesterday = await yesterdayFuture;
+    final total = await totalFuture;
+    final seriesResult = await seriesFuture;
+
+    if (primary.error is TrafficStarRocksRequiredException ||
+        yesterday.starRocksMissing ||
+        total.starRocksMissing ||
+        seriesResult.starRocksMissing) {
+      _cache.remove(cacheKey);
+      if (primary.error is TrafficStarRocksRequiredException) {
+        Error.throwWithStackTrace(primary.error!, primary.stack!);
+      }
+      throw const TrafficStarRocksRequiredException();
+    }
+    if (primary.error != null) {
+      Error.throwWithStackTrace(primary.error!, primary.stack!);
+    }
+
+    final result = primary.value!;
     final items = <TrafficBarItem>[];
     var summed = BigInt.zero;
     for (var i = 0; i < result.results.length; i++) {
@@ -282,49 +417,28 @@ class SrqlTrafficDataSource implements TrafficDataSource {
       items.add(_barItemFromRow(dimension, row, i, bytes));
     }
 
-    // Yesterday lookback runs independently so failures never hide today.
-    BigInt? yesterdayBytes;
-    try {
-      final prevRes = await _runTrafficTotal(
-        window.start.subtract(const Duration(days: 1)),
-        window.end.subtract(const Duration(days: 1)),
-      );
-      if (prevRes.results.isNotEmpty) {
-        yesterdayBytes = _asBytesBigInt(prevRes.results.first['total_bytes']);
-      }
-    } catch (_) {}
-
-    var totalBytes = summed;
-    int? exporterCount;
-    try {
-      final totalRes = await _runTrafficTotal(window.start, window.end);
-      if (totalRes.results.isNotEmpty) {
-        totalBytes =
-            _asBytesBigInt(totalRes.results.first['total_bytes']) ?? summed;
-        exporterCount = asInt(totalRes.results.first['exporters']);
-      }
-    } catch (_) {}
-
-    final series = await _loadSeriesBestEffort(window.start, window.end, range);
+    final totalBytes = total.bytes ?? summed;
     final hitLimit = result.results.length >= limit;
     final topSum = items.take(10).fold(BigInt.zero, (a, b) => a + b.bytes);
 
-    return ExtendedTrafficBreakdown(
+    final breakdown = ExtendedTrafficBreakdown(
       split: dimension.coarseSplit,
       dimension: dimension,
       windowStart: window.start,
       windowEnd: window.end,
       totalBytes: totalBytes,
-      yesterdayBytes: yesterdayBytes,
+      yesterdayBytes: yesterday.bytes,
       serverHitLimit: hitLimit,
       allOthersBytes: hitLimit && totalBytes > topSum
           ? totalBytes - topSum
           : null,
       items: items,
-      series: series,
+      series: seriesResult.points,
       seriesBucket: _seriesBucketFor(range),
-      exporterCount: exporterCount,
+      exporterCount: total.exporterCount,
     );
+    _cache[cacheKey] = (breakdown: breakdown, fetchedAt: now);
+    return breakdown;
   }
 
   String _queryForDimension(
@@ -504,6 +618,9 @@ class SrqlTrafficDataSource implements TrafficDataSource {
           limit: 500,
         ),
       );
+      if (_hasStarRocksText(res.error)) {
+        throw const TrafficStarRocksRequiredException();
+      }
       if (res.error != null && res.error!.isNotEmpty) return const [];
       final points = <TrafficTimePoint>[];
       for (final row in res.results) {
@@ -522,6 +639,13 @@ class SrqlTrafficDataSource implements TrafficDataSource {
       }
       points.sort((a, b) => a.timestamp.compareTo(b.timestamp));
       return points;
+    } on MobileHttpException catch (err) {
+      if (_isStarRocksHttpError(err)) {
+        throw const TrafficStarRocksRequiredException();
+      }
+      return const [];
+    } on TrafficStarRocksRequiredException {
+      rethrow;
     } catch (_) {
       return const [];
     }
@@ -588,27 +712,66 @@ class SrqlQuestionResultsDataSource implements QuestionResultsDataSource {
   final Uri baseUri;
   final ApiAuth auth;
 
+  SrqlCatalog? _cachedCatalog;
+  Future<SrqlCatalog?>? _inFlightCatalog;
+
+  /// Loads and caches the server's `/api/srql/catalog` metadata for the
+  /// SRQL query builder (best-effort; returns `null` if unavailable).
+  Future<SrqlCatalog?> loadCatalog() {
+    if (_cachedCatalog != null) return Future.value(_cachedCatalog);
+    final existing = _inFlightCatalog;
+    if (existing != null) return existing;
+    final future = () async {
+      try {
+        final catalog = await auth.run(
+          (token) => api.getSrqlCatalog(baseUri: baseUri, accessToken: token),
+        );
+        if (catalog.entities.isNotEmpty) {
+          _cachedCatalog = catalog;
+          return catalog;
+        }
+        return null;
+      } catch (_) {
+        return null;
+      } finally {
+        _inFlightCatalog = null;
+      }
+    }();
+    _inFlightCatalog = future;
+    return future;
+  }
+
+  /// Executes an arbitrary SRQL query string (for entities beyond the 6
+  /// built-in [QuestionKind] values, such as `in:flows` or `in:otel_traces`).
+  Future<QuestionResultsData> runRawSrql(
+    String rawSrql, {
+    required DateTime now,
+    bool grouped = false,
+  }) => _executeSrql(rawSrql, grouped: grouped);
+
   Future<SrqlResult> _srql(String query) => auth.run(
     (token) =>
         api.runSrqlQuery(baseUri: baseUri, accessToken: token, query: query),
   );
 
-  int _extractCount(Map<String, Object?> row) {
-    for (final key in _countKeys) {
-      final v = asInt(row[key]);
-      if (v != null) return v;
-    }
-    return 0;
-  }
-
   @override
   Future<QuestionResultsData> runQuestion(
     SentenceQuestion question, {
     required DateTime now,
-  }) async {
+  }) {
     final srql = question.toSrql();
+    return _executeSrql(
+      srql,
+      grouped: question.view.mode == QuestionViewMode.group,
+    );
+  }
+
+  Future<QuestionResultsData> _executeSrql(
+    String srql, {
+    required bool grouped,
+  }) async {
     final hasLimit = RegExp(r'\blimit:\d+').hasMatch(srql);
-    final query = question.view.mode == QuestionViewMode.list && !hasLimit
+    final query = !grouped && !hasLimit
         ? '$srql limit:$maxExploreListRows'
         : srql;
 
@@ -630,20 +793,15 @@ class SrqlQuestionResultsDataSource implements QuestionResultsDataSource {
         throw QuestionQueryException(result.error!);
       }
 
-      if (question.view.mode == QuestionViewMode.group) {
+      final grouping = srqlCountGrouping(srql);
+      if (grouping != null) {
         var total = 0;
         final groups = [
           for (final row in result.results)
             () {
-              final count = _extractCount(row);
+              final count = asInt(row[grouping.alias]) ?? 0;
               total += count;
-              final label = row.entries
-                  .firstWhere(
-                    (e) => !_countKeys.contains(e.key),
-                    orElse: () => const MapEntry('label', 'Other'),
-                  )
-                  .value
-                  ?.toString();
+              final label = row[grouping.field]?.toString();
               return QuestionGroupBucket(
                 label: (label == null || label.isEmpty) ? 'Unknown' : label,
                 count: count,

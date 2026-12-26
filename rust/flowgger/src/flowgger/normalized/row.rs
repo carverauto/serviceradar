@@ -174,9 +174,9 @@ pub fn resource_logs(record: &Json, received: u64) -> ResourceLogs {
             .and_then(|number| i32::try_from(number).ok())
             .filter(|number| *number > 0)
             .unwrap_or_default(),
-        severity_text: severity_text.unwrap_or_default(),
+        severity_text: without_nul(&severity_text.unwrap_or_default()),
         body: body(record).map(|body| AnyValue {
-            value: Some(any_value::Value::String(body)),
+            value: Some(any_value::Value::String(without_nul(&body))),
         }),
         attributes: key_values(&attributes),
         flags: trace_flags(record).unwrap_or_default(),
@@ -211,11 +211,17 @@ fn first<'a>(record: &'a Json, keys: &[&str]) -> Option<&'a Value> {
     keys.iter().find_map(|key| truthy(record.get(*key)))
 }
 
+/// Text as the telemetry stores keep it. PostgreSQL has no NUL in text, so
+/// U+FFFD stands in for it, as in EventWriter's `FieldParser.replace_nul/1`.
+fn without_nul(text: &str) -> String {
+    text.replace('\0', "\u{FFFD}")
+}
+
 /// A scalar as a text column stores it. A float has no one spelling, so it is
 /// not text.
 fn text(value: &Value) -> Option<String> {
     match value {
-        Value::String(text) => Some(text.clone()),
+        Value::String(text) => Some(without_nul(text)),
         Value::Number(number) if !number.is_f64() => Some(number.to_string()),
         Value::Bool(flag) => Some(flag.to_string()),
         _ => None,
@@ -497,7 +503,7 @@ fn key_values(fields: &Json) -> Vec<KeyValue> {
     fields
         .iter()
         .map(|(key, value)| KeyValue {
-            key: key.clone(),
+            key: without_nul(key),
             value: any_value(value),
         })
         .collect()
@@ -511,7 +517,7 @@ fn any_value(value: &Value) -> Option<AnyValue> {
             Some(integer) => any_value::Value::Int(integer),
             None => any_value::Value::Double(number.as_f64().unwrap_or(f64::NAN)),
         },
-        Value::String(text) => any_value::Value::String(text.clone()),
+        Value::String(text) => any_value::Value::String(without_nul(text)),
         Value::Array(items) => any_value::Value::Array(ArrayValue {
             values: items
                 .iter()

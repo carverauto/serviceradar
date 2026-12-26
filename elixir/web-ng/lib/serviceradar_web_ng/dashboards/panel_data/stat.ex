@@ -2,23 +2,32 @@ defmodule ServiceRadarWebNG.Dashboards.PanelData.Stat do
   @moduledoc "The number, label and trend of a stat or count panel."
 
   alias ServiceRadarWebNG.Dashboards.PanelData.Fields
+  alias ServiceRadarWebNG.Dashboards.PanelData.Thresholds
   alias ServiceRadarWebNG.Dashboards.PanelData.Values
 
   @time_names ~w(time timestamp bucket time_bucket bucket_start bucket_end)
   # Larger epochs are in milliseconds.
   @largest_epoch_seconds 100_000_000_000
 
-  @type stat :: %{value: number() | nil, text: String.t(), label: String.t(), unit: String.t()}
+  @type stat :: %{
+          value: number() | nil,
+          text: String.t(),
+          label: String.t(),
+          unit: String.t(),
+          severity: String.t() | nil
+        }
 
   @spec build(map(), [map()], [map()]) :: stat()
   def build(panel, rows, fields) do
     value = value(rows, panel)
+    thresholds = (Map.get(panel, :display_config) || %{})["thresholds"]
 
     %{
       value: value,
       text: if(is_nil(value), do: Values.label(nil), else: Values.format(value)),
       label: Fields.display(panel, "label", panel.title || Fields.first_of_type(fields, :number) || "value"),
-      unit: Fields.display(panel, "unit", "")
+      unit: Fields.display(panel, "unit", ""),
+      severity: Thresholds.severity(value, thresholds)
     }
   end
 

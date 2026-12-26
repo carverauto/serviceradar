@@ -17,6 +17,7 @@ defmodule ServiceRadarWebNGWeb.AuthLive.LocalSignIn do
   use ServiceRadarWebNGWeb, :live_view
 
   alias ServiceRadar.Security.RateLimiter
+  alias ServiceRadarWebNG.OAuth.AuthorizationRequest
   alias ServiceRadarWebNGWeb.SignInLimits
 
   require Logger
@@ -68,9 +69,11 @@ defmodule ServiceRadarWebNGWeb.AuthLive.LocalSignIn do
         <% else %>
           <.form
             for={@form}
+            id="local-sign-in-form"
             action={~p"/auth/local/sign-in"}
             method="post"
             class="space-y-4"
+            phx-update="ignore"
             data-disable-on-submit="true"
           >
             <div class="grid gap-1.5">
@@ -80,10 +83,14 @@ defmodule ServiceRadarWebNGWeb.AuthLive.LocalSignIn do
                 id="user_email"
                 name="user[email]"
                 value={@form[:email].value}
+                autocomplete="username"
+                autocapitalize="none"
+                autocorrect="off"
+                spellcheck="false"
                 class="w-full min-h-11 rounded-sr-control border border-sr-line bg-sr-control px-3.5 text-sm text-sr-ink shadow-sr-control outline-none transition-[border-color,box-shadow] duration-200 ease-sr-out placeholder:text-sr-muted focus-visible:border-sr-line-hover focus-visible:ring-2 focus-visible:ring-sr-focus"
                 placeholder="admin@example.com"
                 required
-                autofocus
+                autofocus={@form[:email].value in [nil, ""]}
               />
             </div>
 
@@ -93,9 +100,11 @@ defmodule ServiceRadarWebNGWeb.AuthLive.LocalSignIn do
                 type="password"
                 id="user_password"
                 name="user[password]"
+                autocomplete="current-password"
                 class="w-full min-h-11 rounded-sr-control border border-sr-line bg-sr-control px-3.5 text-sm text-sr-ink shadow-sr-control outline-none transition-[border-color,box-shadow] duration-200 ease-sr-out placeholder:text-sr-muted focus-visible:border-sr-line-hover focus-visible:ring-2 focus-visible:ring-sr-focus"
                 placeholder="Enter your password"
                 required
+                autofocus={@form[:email].value not in [nil, ""]}
               />
             </div>
 
@@ -133,7 +142,12 @@ defmodule ServiceRadarWebNGWeb.AuthLive.LocalSignIn do
     {rate_limited, retry_after} =
       if Map.get(session, "may_be_known", false), do: {false, 0}, else: check_rate_limit(client_ip)
 
-    form = to_form(%{"email" => "", "password" => ""}, as: :user)
+    login_hint =
+      session
+      |> Map.get("oauth_login_hint")
+      |> AuthorizationRequest.sanitize_login_hint()
+
+    form = to_form(%{"email" => login_hint || "", "password" => ""}, as: :user)
 
     {:ok,
      assign(socket,

@@ -212,6 +212,30 @@ defmodule ServiceRadar.DeclarativeChecks.PostureEvaluatorsAndLegacyImporterTest 
 
       assert {:ok, %{status: :healthy, verdict: "recording_active"}} =
                eval_silence.(true, nil)
+
+      retired_loaders = %{
+        control_state_loader: fn -> {:ok, %{stopped: false}} end,
+        policies_loader: fn ->
+          {:ok,
+           [
+             %{
+               id: "00000000-0000-0000-0000-000000000498",
+               mode: :continuous,
+               storage: :local_only,
+               camera_source_id: cam_id,
+               stream_profile_id: prof_id,
+               camera_source: %{retired_at: ~U[2026-11-17 00:00:00Z]}
+             }
+           ]}
+        end,
+        catalog_loader: fn -> {:ok, []} end
+      }
+
+      assert {:ok, %{status: :healthy, verdict: "recording_active"}} =
+               DAGEngine.evaluate_target(doc, %{"target_key" => "singleton"},
+                 now: now,
+                 loaders: retired_loaders
+               )
     end
   end
 

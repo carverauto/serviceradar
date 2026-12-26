@@ -34,6 +34,7 @@
       "required": ["title", "visual_type"],
       "properties": {
         "title": {"$ref": "#/$defs/text"},
+        "section": {"type": "string", "minLength": 1, "maxLength": 40},
         "visual_type": {
           "enum": [
             "table",
@@ -47,10 +48,53 @@
             "category",
             "status_list",
             "pivot",
+            "kpi_grid",
             "map"
           ]
         }
       },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "data_binding": {
+                "type": "object",
+                "required": ["series_fields"],
+                "properties": {"series_fields": {"type": "array"}}
+              }
+            },
+            "required": ["data_binding"]
+          },
+          "then": {
+            "properties": {
+              "data_binding": {
+                "required": ["time_field"],
+                "properties": {"time_field": {"type": "string", "minLength": 1}}
+              }
+            }
+          }
+        },
+        {
+          "if": {"properties": {"visual_type": {"const": "kpi_grid"}}, "required": ["visual_type"]},
+          "then": {
+            "required": ["display_config"],
+            "properties": {
+              "display_config": {
+                "type": "object",
+                "required": ["kpi_items"],
+                "properties": {
+                  "kpi_items": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 12,
+                    "items": {"$ref": "#/$defs/kpiItem"}
+                  }
+                }
+              }
+            }
+          }
+        }
+      ],
       "if": {"properties": {"visual_type": {"const": "map"}}, "required": ["visual_type"]},
       "then": {"$ref": "#/$defs/mapPanel"},
       "else": {"$ref": "#/$defs/dataPanel"}
@@ -63,7 +107,8 @@
         "data_binding": {"$ref": "#/$defs/dataBinding"},
         "display_config": {"$ref": "#/$defs/displayConfig"},
         "visual_config": {"$ref": "#/$defs/visualConfig"},
-        "layout": {"$ref": "#/$defs/layout"}
+        "layout": {"$ref": "#/$defs/layout"},
+        "sheet": {"$ref": "#/$defs/sheet"}
       },
       "if": {"required": ["srql_query"]},
       "then": {
@@ -85,6 +130,7 @@
       "additionalProperties": false,
       "properties": {
         "title": true,
+        "section": true,
         "visual_type": true,
         "layers": {
           "type": "array",
@@ -369,9 +415,60 @@
       "type": ["object", "null"],
       "properties": {
         "aggregate": {"type": ["string", "number", "null"]},
-        "empty_value": {"type": ["string", "number", "null"]}
+        "empty_value": {"type": ["string", "number", "null"]},
+        "series_fields": {
+          "type": ["array", "null"],
+          "minItems": 1,
+          "maxItems": 6,
+          "items": {
+            "type": "object",
+            "required": ["field"],
+            "properties": {
+              "field": {"$ref": "#/$defs/text"},
+              "label": {"type": "string"}
+            }
+          }
+        }
       },
       "patternProperties": {"_field$": {"type": ["string", "null"]}}
+    },
+    "thresholdBand": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["warning", "critical"],
+      "properties": {
+        "direction": {"enum": ["lower_is_better", "higher_is_better"]},
+        "warning": {"type": "number"},
+        "critical": {"type": "number"}
+      }
+    },
+    "thresholdRule": {
+      "type": "object",
+      "required": ["value", "tone"],
+      "properties": {
+        "value": {"type": "number"},
+        "tone": {"enum": ["success", "warning", "error", "info", "primary"]},
+        "label": {"type": "string"}
+      }
+    },
+    "thresholds": {
+      "oneOf": [
+        {"type": "array", "items": {"$ref": "#/$defs/thresholdRule"}},
+        {"$ref": "#/$defs/thresholdBand"}
+      ]
+    },
+    "kpiItem": {
+      "type": "object",
+      "required": ["field"],
+      "additionalProperties": false,
+      "properties": {
+        "field": {"$ref": "#/$defs/text"},
+        "label": {"type": "string"},
+        "unit": {"type": "string"},
+        "aggregate": {"enum": ["sum", "avg", "min", "max", "count"]},
+        "caption": {"type": "string"},
+        "thresholds": {"$ref": "#/$defs/thresholdBand"}
+      }
     },
     "displayConfig": {
       "type": ["object", "null"],
@@ -379,6 +476,13 @@
         "label": {"type": ["string", "number", "null"]},
         "unit": {"type": ["string", "number", "null"]},
         "caption": {"type": ["string", "number", "null"]},
+        "thresholds": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/thresholds"}]},
+        "kpi_items": {
+          "type": ["array", "null"],
+          "minItems": 1,
+          "maxItems": 12,
+          "items": {"$ref": "#/$defs/kpiItem"}
+        },
         "table_columns": {
           "type": ["array", "null"],
           "items": {
@@ -390,10 +494,28 @@
                   "null"
                 ]
               },
+              "path": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "label": {
                 "type": [
                   "string",
                   "null"
+                ]
+              },
+              "unit": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "thresholds": {
+                "oneOf": [
+                  {"type": "null"},
+                  {"$ref": "#/$defs/thresholds"}
                 ]
               }
             }

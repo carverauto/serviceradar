@@ -194,21 +194,45 @@ class _StatusListRow extends StatelessWidget {
   }
 }
 
-/// Renders a typed `table` panel with tabular numerals and blank empty cells.
+/// Formats a numeric value with thousands separators for table/KPI display
+/// while preserving scientific notation and trailing-zero stripping.
+String formatTableNumber(num value) {
+  final raw = formatPanelNumber(value);
+  if (!value.isFinite || value.abs() < 1000 || value.abs() >= 1e15) return raw;
+  if (raw.contains('e') || raw.contains('E')) return raw;
+  final parts = raw.split('.');
+  final intPart = parts[0].replaceAllMapped(
+    RegExp(r'(\d)(?=(\d{3})+$)'),
+    (m) => '${m[1]},',
+  );
+  return parts.length > 1 ? '$intPart.${parts[1]}' : intPart;
+}
+
+/// Renders a typed `table` panel with tabular numerals, semantic cell pills,
+/// unit formatting, and a tappable detail bottom sheet per row.
 class TablePanelView extends StatelessWidget {
-  const TablePanelView({super.key, required this.data});
+  const TablePanelView({super.key, required this.data, this.onFeatureLink});
 
   final TablePanelData data;
+  final void Function(String linkType, String linkId)? onFeatureLink;
 
-  String _formatCell(Object? raw, String type) {
+  String _formatCell(Object? raw, TableColumnDef col) {
     if (raw == null) return '';
-    return switch (type.toLowerCase()) {
+    final unit = cleanDisplayCell(col.unit);
+    return switch (col.type.toLowerCase()) {
       'boolean' => raw == true ? 'Yes' : (raw == false ? 'No' : ''),
-      'number' || 'integer' || 'float' =>
-        raw is num ? formatPanelNumber(raw) : (cleanDisplayCell('$raw') ?? ''),
+      'number' || 'integer' || 'float' => _formatNumericWithUnit(raw, unit),
       'datetime' || 'timestamp' => _formatTimestamp('$raw'),
       _ => cleanDisplayCell('$raw') ?? '',
     };
+  }
+
+  static String _formatNumericWithUnit(Object raw, String? unit) {
+    final text = raw is num
+        ? formatTableNumber(raw)
+        : (cleanDisplayCell('$raw') ?? '');
+    if (text.isEmpty || unit == null) return text;
+    return '$text $unit';
   }
 
   static String _formatTimestamp(String raw) {
@@ -216,15 +240,67 @@ class TablePanelView extends StatelessWidget {
     if (cleaned == null) return '';
     final parsed = DateTime.tryParse(cleaned);
     if (parsed == null) return cleaned;
-    final utc = parsed.toLocal();
-    final hh = utc.hour.toString().padLeft(2, '0');
-    final mm = utc.minute.toString().padLeft(2, '0');
-    return '${utc.year}-${utc.month.toString().padLeft(2, '0')}-${utc.day.toString().padLeft(2, '0')} $hh:$mm';
+    final local = parsed.toLocal();
+    final hh = local.hour.toString().padLeft(2, '0');
+    final mm = local.minute.toString().padLeft(2, '0');
+    return '${local.year}-${local.month.toString().padLeft(2, '0')}-${local.day.toString().padLeft(2, '0')} $hh:$mm';
   }
 
   bool _isNumericColumn(String type) {
     final lower = type.toLowerCase();
     return lower == 'number' || lower == 'integer' || lower == 'float';
+  }
+
+  String? _severityFor(int rowIndex, int colIndex) {
+    if (rowIndex >= data.rowSeverities.length) return null;
+    final sevRow = data.rowSeverities[rowIndex];
+    if (colIndex >= sevRow.length) return null;
+    return cleanDisplayCell(sevRow[colIndex]);
+  }
+
+  void _openRowDetail(BuildContext context, int rowIndex) {
+    final row = data.rows[rowIndex];
+    final explicit = rowIndex < data.rowDetails.length
+        ? data.rowDetails[rowIndex]
+        : null;
+    final fallbackTitle = () {
+      for (var c = 0; c < data.columns.length; c++) {
+        final text = _formatCell(
+          c < row.length ? row[c] : null,
+          data.columns[c],
+        );
+        if (text.isNotEmpty) return text;
+      }
+      return 'Row details';
+    }();
+    final title = explicit != null && cleanDisplayCell(explicit.title) != null
+        ? explicit.title.trim()
+        : fallbackTitle;
+    final fields = explicit != null
+        ? explicit.fields
+        : <TableRowDetailField>[
+            for (var c = 0; c < data.columns.length; c++)
+              TableRowDetailField(
+                label: data.columns[c].label,
+                value: _formatCell(
+                  c < row.length ? row[c] : null,
+                  data.columns[c],
+                ),
+              ),
+          ];
+    final link = explicit?.link;
+
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (sheetContext) => _TableRowDetailSheet(
+        title: title,
+        fields: fields,
+        link: link,
+        onFeatureLink: onFeatureLink,
+      ),
+    );
   }
 
   @override
@@ -258,6 +334,7 @@ class TablePanelView extends StatelessWidget {
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           child: DataTable(
+            showCheckboxColumn: false,
             headingRowHeight: 38,
             dataRowMinHeight: 40,
             dataRowMaxHeight: 56,
@@ -272,17 +349,19 @@ class TablePanelView extends StatelessWidget {
                 ),
             ],
             rows: <DataRow>[
-              for (final row in data.rows)
+              for (var r = 0; r < data.rows.length; r++)
                 DataRow(
+                  onSelectChanged: (_) => _openRowDetail(context, r),
                   cells: <DataCell>[
                     for (var c = 0; c < data.columns.length; c++)
                       DataCell(
-                        Text(
-                          _formatCell(
-                            c < row.length ? row[c] : null,
-                            data.columns[c].type,
+                        _TableCellContent(
+                          text: _formatCell(
+                            c < data.rows[r].length ? data.rows[r][c] : null,
+                            data.columns[c],
                           ),
-                          style: cellStyle,
+                          severity: _severityFor(r, c),
+                          baseStyle: cellStyle,
                         ),
                       ),
                   ],
@@ -295,6 +374,151 @@ class TablePanelView extends StatelessWidget {
             message: 'Results were truncated. Narrow the range or open on web.',
           ),
       ],
+    );
+  }
+}
+
+class _TableCellContent extends StatelessWidget {
+  const _TableCellContent({
+    required this.text,
+    required this.severity,
+    required this.baseStyle,
+  });
+
+  final String text;
+  final String? severity;
+  final TextStyle baseStyle;
+
+  @override
+  Widget build(BuildContext context) {
+    if (severity == null || text.isEmpty) {
+      return Text(text, style: baseStyle);
+    }
+    final palette = ShiftPalette.of(context);
+    final token = statusTokenForSeverity(palette, severity);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: token.background,
+        borderRadius: BorderRadius.circular(ShiftRadii.control),
+      ),
+      child: Text(
+        text,
+        style: baseStyle.copyWith(
+          color: token.foreground,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+  }
+}
+
+class _TableRowDetailSheet extends StatelessWidget {
+  const _TableRowDetailSheet({
+    required this.title,
+    required this.fields,
+    this.link,
+    this.onFeatureLink,
+  });
+
+  final String title;
+  final List<TableRowDetailField> fields;
+  final TableRowDetailLink? link;
+  final void Function(String linkType, String linkId)? onFeatureLink;
+
+  String _linkActionLabel(String type) => switch (type.toLowerCase()) {
+    'device' => 'Open device',
+    'alert' => 'Open alert',
+    'dashboard' => 'Open dashboard',
+    _ => 'Open details',
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = ShiftPalette.of(context);
+    final activeLink = link;
+    final showAction =
+        onFeatureLink != null &&
+        activeLink != null &&
+        activeLink.type.trim().isNotEmpty &&
+        activeLink.id.trim().isNotEmpty;
+
+    return SafeArea(
+      top: false,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.72,
+        ),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(
+            ShiftSpacing.side,
+            ShiftSpacing.xsmall,
+            ShiftSpacing.side,
+            ShiftSpacing.large,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Semantics(
+                header: true,
+                child: Text(
+                  title,
+                  style: ShiftTypography.narrow.sheetTitle.toTextStyle(
+                    color: palette.colors.ink,
+                    platform: palette.platform,
+                  ),
+                ),
+              ),
+              const SizedBox(height: ShiftSpacing.medium),
+              for (var i = 0; i < fields.length; i++) ...<Widget>[
+                if (i > 0) const ShiftHairlineDivider(indent: 0),
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 10),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Expanded(
+                        flex: 4,
+                        child: Text(
+                          fields[i].label,
+                          style: ShiftTypography.detail.toTextStyle(
+                            color: palette.colors.muted,
+                            platform: palette.platform,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: ShiftSpacing.medium),
+                      Expanded(
+                        flex: 6,
+                        child: Text(
+                          fields[i].value,
+                          textAlign: TextAlign.right,
+                          style: ShiftTypography.detail.toTextStyle(
+                            color: palette.colors.ink,
+                            platform: palette.platform,
+                            tabularFigures: true,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              if (showAction) ...<Widget>[
+                const SizedBox(height: ShiftSpacing.medium),
+                FilledButton(
+                  onPressed: () {
+                    Navigator.of(context).pop();
+                    onFeatureLink!(activeLink.type, activeLink.id);
+                  },
+                  child: Text(_linkActionLabel(activeLink.type)),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

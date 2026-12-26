@@ -311,6 +311,32 @@ class DeviceRecord {
       tags: asStringMap(json['tags']),
     );
   }
+
+  /// Compact JSON payload that round-trips through [DeviceRecord.fromJson] for
+  /// local fleet caching.
+  Map<String, Object?> toCacheJson() => <String, Object?>{
+    'uid': uid,
+    if (hostname != null) 'hostname': hostname,
+    if (name != null) 'name': name,
+    if (ip != null) 'ip': ip,
+    if (mac != null) 'mac': mac,
+    if (deviceType != null) 'type': deviceType,
+    if (availabilityState != null) 'availability_state': availabilityState,
+    if (isAvailable != null) 'is_available': isAvailable,
+    if (isActive != null) 'is_active': isActive,
+    if (isManaged != null) 'is_managed': isManaged,
+    if (availabilityChangedAt != null)
+      'availability_changed_at': availabilityChangedAt!
+          .toUtc()
+          .toIso8601String(),
+    if (lastSeen != null) 'last_seen': lastSeen!.toUtc().toIso8601String(),
+    if (firstSeen != null) 'first_seen': firstSeen!.toUtc().toIso8601String(),
+    if (agentId != null) 'agent_id': agentId,
+    if (gatewayId != null) 'gateway_id': gatewayId,
+    if (model != null) 'model': model,
+    if (riskLevel != null) 'risk_level': riskLevel,
+    if (tags.isNotEmpty) 'tags': tags,
+  };
 }
 
 const Set<String> importantInterfaceKinds = {'wan', 'uplink', 'trunk'};

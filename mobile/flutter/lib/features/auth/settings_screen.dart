@@ -164,6 +164,8 @@ class SettingsScreen extends ConsumerWidget {
     if (email.isNotEmpty) return email;
     final displayName = user?.displayName.trim() ?? '';
     if (displayName.isNotEmpty) return displayName;
+    final lastUserEmail = active?.lastUserEmail?.trim() ?? '';
+    if (lastUserEmail.isNotEmpty) return lastUserEmail;
     final lastUserId = active?.lastUserId?.trim() ?? '';
     if (lastUserId.isNotEmpty) return lastUserId;
     return active?.displayName ?? 'ServiceRadar account';

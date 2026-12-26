@@ -10,11 +10,29 @@ defmodule ServiceRadarWebNG.OAuth.AuthorizationRequest do
   alias ServiceRadarWebNG.OAuth.Pkce
 
   @max_device_name_length 120
+  @max_login_hint_bytes 254
 
   @type error ::
           {:error, :client_disabled}
           | {:error, :invalid_request, String.t()}
           | {:error, :redirect, String.t(), String.t(), String.t()}
+
+  @doc """
+  Sanitizes an optional OAuth/OIDC `login_hint` parameter for form pre-fill and
+  upstream IdP forwarding. Invalid or oversized values are discarded (`nil`).
+  """
+  @spec sanitize_login_hint(term()) :: String.t() | nil
+  def sanitize_login_hint(value) when is_binary(value) do
+    trimmed = String.trim(value)
+
+    if byte_size(trimmed) in 1..@max_login_hint_bytes and
+         String.printable?(trimmed) and
+         not String.match?(trimmed, ~r/[\s\x00-\x1f\x7f]/u) do
+      trimmed
+    end
+  end
+
+  def sanitize_login_hint(_value), do: nil
 
   @spec validate(map()) :: {:ok, Client.t(), map()} | error()
   def validate(params) do

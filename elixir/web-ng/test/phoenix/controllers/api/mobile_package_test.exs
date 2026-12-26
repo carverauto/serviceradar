@@ -223,6 +223,37 @@ defmodule ServiceRadarWebNGWeb.Api.MobilePackageTest do
     assert {:ok, _manifest} = Manifest.from_map(MobilePackageContract.manifest())
   end
 
+  test "package definition includes section only when set, and kpi_grid and table sheet work end to end" do
+    panels = [
+      %{
+        "title" => "Summary",
+        "section" => "Overview",
+        "visual_type" => "kpi_grid",
+        "frame" => "sites",
+        "display_config" => %{
+          "kpi_items" => [%{"field" => "ap_count", "label" => "APs", "aggregate" => "sum", "unit" => "APs"}]
+        }
+      },
+      %{
+        "title" => "Sites",
+        "visual_type" => "table",
+        "frame" => "sites",
+        "display_config" => %{"table_columns" => [%{"field" => "ap_count", "label" => "APs"}]},
+        "sheet" => %{"title_field" => "ap_count", "fields" => ["ap_count"]}
+      }
+    ]
+
+    opened = open(panels, [])
+    definition = MobileDashboardJSON.package_definition(opened, [], MapSet.new(), nil)
+    [def_kpi, def_table] = definition.panels
+    assert def_kpi.section == "Overview"
+    refute Map.has_key?(def_table, :section)
+
+    [kpi_entry, table_entry] = opened.panels
+    assert %{kind: "kpi_grid", items: [%{label: "APs", value: 60, unit: "APs"}]} = data(opened, kpi_entry)
+    assert %{kind: "table", row_details: [%{title: "10"} | _]} = data(opened, table_entry)
+  end
+
   defp open(panels, opts) do
     frames = Keyword.get(opts, :frames, [frame("in:wifi_sites")])
     instance = MobilePackageContract.instance(nil)

@@ -70,6 +70,69 @@ defmodule ServiceRadarWebNGWeb.Plugs.SecurityHeadersTest do
     end
   end
 
+  describe "always-enforced rules" do
+    @always_enforced [
+      {"frame-ancestors", ["'self'"]},
+      {"base-uri", ["'self'"]},
+      {"object-src", ["'none'"]}
+    ]
+
+    test "in :report_only mode are enforced beside the full report-only policy" do
+      conn =
+        http_conn()
+        |> put_resp_header("content-security-policy", "default-src 'self'; frame-ancestors 'none'")
+        |> run_plug(csp_mode: :report_only, csp_report_uri: "/api/security/csp-report")
+        |> send_resp(200, "ok")
+
+      assert Enum.sort(directives(conn, "content-security-policy")) == Enum.sort(@always_enforced)
+
+      assert directives(conn, "content-security-policy-report-only") == [
+               {"default-src", ["'self'"]},
+               {"frame-ancestors", ["'none'"]},
+               {"report-uri", ["/api/security/csp-report"]}
+             ]
+    end
+
+    test "in :enforce mode are added to a policy that does not set them" do
+      conn =
+        http_conn()
+        |> put_resp_header("content-security-policy", "default-src 'self';")
+        |> run_plug(csp_mode: :enforce)
+        |> send_resp(200, "ok")
+
+      directives = directives(conn, "content-security-policy")
+
+      assert {"default-src", ["'self'"]} in directives
+
+      for {name, value} <- @always_enforced do
+        assert values(directives, name) == [value]
+      end
+    end
+
+    test "in :enforce mode keep the value the policy already sets, without a second copy" do
+      conn =
+        http_conn()
+        |> put_resp_header("content-security-policy", "Frame-Ancestors 'none'; default-src 'self'; base-uri 'none'")
+        |> run_plug(csp_mode: :enforce)
+        |> send_resp(200, "ok")
+
+      directives = directives(conn, "content-security-policy")
+
+      assert values(directives, "frame-ancestors") == [["'none'"]]
+      assert values(directives, "base-uri") == [["'none'"]]
+      assert values(directives, "object-src") == [["'none'"]]
+    end
+
+    test "the frame header is present in both modes, with or without a CSP" do
+      for mode <- [:enforce, :report_only], policy <- [nil, "default-src 'self'"] do
+        conn = if policy, do: put_resp_header(http_conn(), "content-security-policy", policy), else: http_conn()
+        conn = conn |> run_plug(csp_mode: mode) |> send_resp(200, "ok")
+
+        assert get_resp_header(conn, "x-frame-options") == ["SAMEORIGIN"]
+      end
+    end
+  end
+
   describe "CSP mode" do
     test "in :enforce mode the existing CSP header passes through (with report-uri appended)" do
       conn =
@@ -84,14 +147,14 @@ defmodule ServiceRadarWebNGWeb.Plugs.SecurityHeadersTest do
       assert get_resp_header(conn, "content-security-policy-report-only") == []
     end
 
-    test "in :report_only mode the CSP is rewritten to the report-only header" do
+    test "in :report_only mode the CSP is moved to the report-only header" do
       conn =
         http_conn()
         |> put_resp_header("content-security-policy", "default-src 'self'")
         |> run_plug(csp_mode: :report_only, csp_report_uri: "/api/security/csp-report")
         |> send_resp(200, "ok")
 
-      assert get_resp_header(conn, "content-security-policy") == []
+      assert values(directives(conn, "content-security-policy"), "default-src") == []
       assert [report_only] = get_resp_header(conn, "content-security-policy-report-only")
       assert report_only =~ "default-src 'self'"
       assert report_only =~ "report-uri /api/security/csp-report"
@@ -120,7 +183,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.SecurityHeadersTest do
         |> run_plug(csp_mode: :enforce, csp_report_uri: "/plug-opt-uri")
         |> send_resp(200, "ok")
 
-      assert get_resp_header(conn, "content-security-policy") == []
+      assert values(directives(conn, "content-security-policy"), "default-src") == []
       assert [report_only] = get_resp_header(conn, "content-security-policy-report-only")
       assert report_only =~ "report-uri /runtime-uri"
       refute report_only =~ "/plug-opt-uri"
@@ -152,7 +215,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.SecurityHeadersTest do
           |> run_plug(map_tile_origins: true)
           |> send_resp(200, "ok")
 
-        assert get_resp_header(conn, "content-security-policy") == [csp]
+        assert values(directives(conn, "content-security-policy"), "img-src") == [["'self'", "data:"]]
       end
     end
 
@@ -173,14 +236,15 @@ defmodule ServiceRadarWebNGWeb.Plugs.SecurityHeadersTest do
         |> put_resp_header("content-security-policy", csp)
         |> run_plug(map_tile_origins: true)
         |> send_resp(200, "ok")
-        |> get_resp_header("content-security-policy")
+        |> directives("content-security-policy")
+        |> values("img-src")
       end
 
-      assert send_with_scope.(nil) == [csp]
-      assert send_with_scope.(%Scope{user: nil}) == [csp]
+      assert send_with_scope.(nil) == [["'self'", "data:"]]
+      assert send_with_scope.(%Scope{user: nil}) == [["'self'", "data:"]]
 
       assert send_with_scope.(%Scope{user: %{id: "user-1"}}) == [
-               "default-src 'self'; img-src 'self' data: https://tiles.example.com"
+               ["'self'", "data:", "https://tiles.example.com"]
              ]
     end
   end
@@ -215,6 +279,19 @@ defmodule ServiceRadarWebNGWeb.Plugs.SecurityHeadersTest do
   end
 
   ## Helpers
+
+  # The single header's policy as `{name, sources}` in order, duplicates kept.
+  defp directives(conn, header) do
+    assert [policy] = get_resp_header(conn, header)
+
+    for directive <- String.split(policy, ";"), [name | sources] <- [String.split(directive)] do
+      {String.downcase(name), sources}
+    end
+  end
+
+  defp values(directives, name) do
+    for {^name, sources} <- directives, do: sources
+  end
 
   defp run_plug(conn, opts) do
     SecurityHeaders.call(conn, SecurityHeaders.init(opts))

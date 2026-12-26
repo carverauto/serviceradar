@@ -3,15 +3,17 @@ defmodule ServiceRadarWebNGWeb.Plugs.SecurityHeaders do
   Adds defense-in-depth response headers on top of Phoenix's defaults.
 
   Phoenix's `put_secure_browser_headers/2` already sets
-  `x-frame-options`, `x-content-type-options`, `referrer-policy`,
-  `x-permitted-cross-domain-policies`, and friends. This plug fills
-  the gaps:
+  `x-content-type-options`, `referrer-policy` and
+  `x-permitted-cross-domain-policies`. This plug fills the gaps:
 
     * `strict-transport-security` (HSTS) on HTTPS responses.
     * `permissions-policy` denying camera / microphone / geolocation /
       payment / USB / serial / fullscreen-without-gesture by default.
+    * `x-frame-options: SAMEORIGIN`.
     * CSP report-only toggle and `report-uri` injection so the existing
       CSP can roll out enforcement gradually without redeploys.
+    * `frame-ancestors`, `base-uri` and `object-src`, which are enforced in
+      both CSP modes on every response that carries a CSP.
 
   ## Options
 
@@ -24,11 +26,12 @@ defmodule ServiceRadarWebNGWeb.Plugs.SecurityHeaders do
     * `:permissions_policy` — full Permissions-Policy header value.
       Default denies `camera`, `microphone`, `geolocation`, `payment`,
       `usb`, `serial`, `fullscreen`.
-    * `:csp_mode` — `:enforce` (default) or `:report_only`. When
+    * `:csp_mode` — `:enforce` (plug fallback) or `:report_only` (web-ng default). When
       `:report_only`, any `content-security-policy` header already set
-      on the response is rewritten as `content-security-policy-report-only`.
+      on the response is moved to `content-security-policy-report-only`, and
+      the enforced header holds only the three always-enforced directives.
     * `:csp_report_uri` — when set, appended to the CSP body as
-      `; report-uri=<uri>`. Default `nil`.
+      `; report-uri <uri>`. Default `nil`.
     * `:map_tile_origins` — when `true`, appends cached validated map tile
       origins from `ServiceRadarWebNG.Dashboards.MapTileOriginCache` to the
       CSP `img-src` directive for signed-in users. Default `false`.
@@ -53,6 +56,16 @@ defmodule ServiceRadarWebNGWeb.Plugs.SecurityHeaders do
 
   @default_permissions_policy "camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), fullscreen=(self), display-capture=()"
   @default_hsts_max_age 63_072_000
+
+  # Enforced in both CSP modes. `'self'` rather than `'none'`: the mailbox
+  # preview (`/dev/mailbox`, dev routes only) shows a message in a same-origin
+  # frame. A policy that already sets one of these keeps its own value in
+  # enforce mode.
+  @always_enforced_directives [
+    {"frame-ancestors", "'self'"},
+    {"base-uri", "'self'"},
+    {"object-src", "'none'"}
+  ]
 
   @impl true
   def init(opts), do: opts
@@ -87,14 +100,16 @@ defmodule ServiceRadarWebNGWeb.Plugs.SecurityHeaders do
   # already set a product policy (map tiles, and so on) and this plug appends
   # configured map tile origins (when `:map_tile_origins` is enabled for
   # signed-in users), appends `report-uri`, or moves that policy to report-only.
-  # Palisade's own referrer, content-type and frame headers are left off so
-  # Phoenix's `put_secure_browser_headers/2` remains the source for those.
+  # Palisade's own referrer and content-type headers are left off so Phoenix's
+  # `put_secure_browser_headers/2` remains the source for those. Phoenix sets no
+  # frame header, so that one is set here, matching `frame-ancestors` above for
+  # browsers that do not support the directive.
   defp palisade_headers(opts) do
     PalisadeHeaders.init(
       content_security_policy: false,
       referrer_policy: false,
       content_type_options: false,
-      frame_options: false,
+      frame_options: "SAMEORIGIN",
       hsts: :https,
       hsts_max_age: Keyword.get(opts, :hsts_max_age, @default_hsts_max_age),
       hsts_include_subdomains: Keyword.get(opts, :hsts_include_subdomains, true),
@@ -114,24 +129,44 @@ defmodule ServiceRadarWebNGWeb.Plugs.SecurityHeaders do
 
     case get_resp_header(conn, "content-security-policy") do
       [csp | _] ->
-        csp =
-          csp
-          |> append_img_src_origins(map_tile_origins)
-          |> append_report_uri(report_uri)
+        csp = append_img_src_origins(csp, map_tile_origins)
 
         case mode do
           :enforce ->
+            csp = csp |> append_always_enforced() |> append_report_uri(report_uri)
             put_resp_header(conn, "content-security-policy", csp)
 
           :report_only ->
             conn
-            |> delete_resp_header("content-security-policy")
-            |> put_resp_header("content-security-policy-report-only", csp)
+            |> put_resp_header("content-security-policy", always_enforced_policy())
+            |> put_resp_header("content-security-policy-report-only", append_report_uri(csp, report_uri))
         end
 
       [] ->
         conn
     end
+  end
+
+  defp always_enforced_policy, do: join_directives(@always_enforced_directives)
+
+  # Browsers use the first occurrence of a directive and ignore later ones, so
+  # only directives the policy does not set are added.
+  defp append_always_enforced(csp) do
+    present = csp |> String.split(";") |> Enum.map(&directive_name/1)
+
+    case Enum.reject(@always_enforced_directives, fn {name, _value} -> name in present end) do
+      [] -> csp
+      missing -> String.trim_trailing(csp, ";") <> "; " <> join_directives(missing)
+    end
+  end
+
+  defp join_directives(directives) do
+    Enum.map_join(directives, "; ", fn {name, value} -> name <> " " <> value end)
+  end
+
+  # Directive names are case-insensitive.
+  defp directive_name(directive) do
+    directive |> String.split() |> List.first("") |> String.downcase()
   end
 
   @doc false

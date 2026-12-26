@@ -1,0 +1,30 @@
+load("@crates//:defs.bzl", "all_crate_deps")
+load("@rules_rs//rs:rust_library.bzl", "rust_library")
+load("@rules_rs//rs:rust_test.bzl", "rust_test")
+
+package(default_visibility = ["//visibility:public"])
+
+rust_library(
+    name = "snmp_trap",
+    srcs = glob(["src/**/*.rs"]),
+    crate_name = "snmp_trap",
+    crate_root = "src/lib.rs",
+    edition = "2024",
+)
+
+rust_test(
+    name = "lib_tests",
+    srcs = glob(["tests/**/*.rs"]),
+    crate_root = "tests/lib_tests.rs",
+    edition = "2024",
+    env = {
+        # The CI profile keeps no example database, which a test sandbox cannot write,
+        # and fixes the seed, so a run tries the same cases every time.
+        "HEGEL_DEFAULT_PROFILE": "ci",
+        "HEGEL_TEST_CASES": "1000",
+    },
+    deps = all_crate_deps(
+        cargo_only = True,
+        normal_dev = True,
+    ) + [":snmp_trap"],
+)

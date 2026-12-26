@@ -195,7 +195,9 @@ when they are read.
   the finished record once, into the batch.
 - **Decoder.** A small strict decoder replaces `snmp2`, whose varbind iterator stops
   at the first bad varbind as if the list had ended. `snmp2` stays as the comparison
-  in property tests.
+  in property tests. It accepts what SNMP allows for an OID, at most 128 arcs of 32
+  bits, and reads the PDU by its own type, also when the version in the header does
+  not fit that type.
 
 **Order limits how work is spread.** With several `SO_REUSEPORT` sockets the kernel
 hashes the source port as well as the address. A device that uses a new port for
@@ -277,7 +279,8 @@ Rules for the backend:
   first, oldest first, and new batches of that block join the end of its spool.
   Other blocks continue.
 - **Batches** close at 256 records, 256 KiB or 100 ms and are compressed with zstd.
-  The writer limits the decompressed size.
+  A larger record gets a batch of its own, because a record cannot be split and a
+  trap is never thrown away for its size. The writer limits the decompressed size.
 - **Retry** reuses the bytes and the message ID. A long outage outlasts JetStream's
   duplicate window, so the stream may hold a batch twice. The writer derives row IDs
   from the message ID and the position in the batch, never from arrival, so a late
@@ -289,8 +292,12 @@ Rules for the backend:
   persistent volume to survive a pod replacement, and the status page says whether
   it has one. On shutdown, open batches are published or spooled before exit.
 - **Informs** are answered only when the batch is stored in the hub's stream or
-  synced to a persistent spool. A retransmitted inform is recognised by address, port
-  and request ID and stored once.
+  synced to a persistent spool. A retransmitted inform is recognised by address, port,
+  request ID and a hash of the message, and stored once. The hash is needed because a
+  device that restarts can use the same request IDs for other informs. A stored
+  inform is remembered for two minutes. When 65,536 informs are remembered, the one
+  stored longest ago is forgotten first. Only when all of them still wait for their
+  batch, or the held answers reach 16 MiB, is a new inform stored without an answer.
 - **Edge.** An edge trapd waits for the hub's acknowledgement, not the leaf's, because
   nothing copies a leaf's stream to the hub.
 - **No limit per source address.** Addresses can be forged or shared behind NAT.

@@ -146,6 +146,7 @@ const PAYLOAD_SQL: &str = concat!(
     availability_status_sql!(),
     ", \
      'availability_reason', cs.availability_reason, \
+     'ptz_capabilities', cs.ptz_capabilities, \
      'last_activity_at', cs.last_activity_at, \
      'last_event_at', cs.last_event_at, \
      'last_event_type', cs.last_event_type, \
@@ -601,6 +602,15 @@ mod tests {
         ] {
             assert!(sql.contains(key), "missing {key}: {sql}");
         }
+    }
+
+    #[test]
+    fn payload_includes_ptz_capabilities() {
+        let (sql, _) = to_sql_and_params(&plan("in:cameras limit:5")).expect("sql");
+        assert!(
+            sql.contains("'ptz_capabilities', cs.ptz_capabilities"),
+            "{sql}"
+        );
     }
 
     #[test]

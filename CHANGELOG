@@ -1,3 +1,80 @@
+# ServiceRadar v1.15.0
+
+This release hardens device identity and merge fencing across inventory,
+sweep, and topology pipelines, improves StarRocks trace summary and
+PostgreSQL retention performance, adds offline edge spooling resilience,
+and ships the Flutter mobile app foundation and `serviceradar-cli` v0.4.0.
+
+## Highlights since v1.14.0
+
+- **Device identity and merge hardening:** Add a device merge chain
+  resolver, enforce device identity fencing on mapper interface writes,
+  sweep ingestion, and source observation snapshots, declare device table
+  inventory for stranded-row repair, preserve stateful alert state, SNMP
+  anomaly correlation, anomaly lineage, endpoint inventory ownership, and
+  interface settings across merges, invalidate identity caches cross-node,
+  and keep operator-deleted devices deleted (#7822, #7834, #7868, #7886,
+  #7887, #7889, #7891, #7892, #7893, #7894, #7895, #7897, #7898).
+- **Strict device attribution:** Stop resolving cameras, hypervisors,
+  manual/CSV devices, integration IDs, and topology neighbors by ambiguous
+  hostnames; link devices by agent IDs and canonical UIDs, and attribute
+  observed devices with readable target context on declarative check
+  alerts (#7841, #7842, #7844, #7850, #7855, #7864, #7875, #7879, #7885).
+- **Edge agent offline resilience and SNMP:** Keep agent checks running
+  and spooling records while offline, continuously drain the edge record
+  spool while delivery progresses, prefer 64-bit IF-MIB counters with
+  reset anchors, add SNMP GET fallback and rate ceilings, enrich sweep
+  host MACs, and improve netprobe listener inventory and eBPF map sizing
+  (#7808, #7814, #7816, #7818, #7847, #7854, #7882, #7884).
+- **Mobile app and CLI:** Land the Flutter mobile client with Cameras
+  browse, live WebRTC/HLS playback, PTZ controls, dashboard v1.1 + Web RUM
+  view, alert anomaly charts, event details, instant fleet caching, and
+  `serviceradar-cli` v0.4.0 (#7799, #7817, #7828).
+
+## Fixes
+
+- **StarRocks and PostgreSQL retention performance:** Eliminate span-level
+  `ROW_NUMBER()` sorts in StarRocks trace summaries (>2x faster and <50%
+  peak memory, restoring the 512 MiB `sr_background` workload group
+  limit), fix StarRocks address literals, add `inserted_at` indexes for
+  `EdgeLedgerRetentionWorker` (>780x faster retention batch queries), and
+  batch `StatefulEvaluationLedger` pruning on an hourly schedule (#7825,
+  #7848, #7899, #7901).
+- **Alerting, cameras, and pipeline stability:** Ignore retired cameras in
+  `camera.continuous_recording_silence`, fix `ExposureDelivery` and
+  `EventWriter` transient batch redelivery and `FleetKeeper` lock
+  contention, allow collectors to reuse existing JetStream streams when
+  updates are refused, fix offline camera preflight, and preserve
+  dashboard import versions and renderer hash checks (#7803, #7810,
+  #7812, #7833, #7860, #7871, #7880, #7901).
+- **Security and access control:** Deny fleet-wide permissions when role
+  profile lookup fails, cap request bodies before authentication and defer
+  large uploads, enforce anti-framing/base-uri/object-src CSP rules in
+  both modes, bind the GoBGP management API to localhost by default,
+  enforce declarative check test permissions and web-ng action policies,
+  enforce single-use CLI device codes and OAuth token validity, restrict
+  dev routes to admins and disable them in demo values, keep log-ingest
+  subjects server-only, and validate updater unit names (#7839, #7845,
+  #7846, #7849, #7852, #7859, #7870, #7872, #7874, #7878, #7881, #7890).
+- **Observability and UI:** Fix SRQL device boolean filters, dashboard
+  alias visibility, admin jobs execution history, API docs Swagger UI,
+  Discord notification device/rule metadata, API credentials copy buttons,
+  dashboard map fallback tiles, and network health card netflow links
+  (#7800, #7801, #7802, #7805, #7813, #7815, #7819, #7865).
+
+## Upgrade notes
+
+- **Edge ledger retention indexes:** A concurrent PostgreSQL migration
+  (`20261226155000_add_edge_ledger_retention_indexes`) adds `inserted_at`
+  indexes to `platform.event_ledger`, `platform.edge_delivery_slots`, and
+  `platform.edge_sweep_batch_slots` using `CREATE INDEX CONCURRENTLY IF
+  NOT EXISTS` (safe for live upgrades with no write lock; #7899).
+- **Stateful evaluation ledger pruning:** `StatefulEvaluationLedgerPruneWorker`
+  now runs hourly (`37 * * * *`) in bounded 10,000-row batches instead of
+  a single daily unbounded delete (#7901).
+- **Demo dev routes:** `webNg.devRoutes` is now `"false"` in demo values
+  and requires admin privileges when enabled (#7839, #7846).
+
 # ServiceRadar v1.14.0
 
 This release adds interactive PTZ camera control, live AXIS camera and

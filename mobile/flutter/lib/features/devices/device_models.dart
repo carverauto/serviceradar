@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../core/models/alert.dart';
 import '../../core/models/device.dart';
+import '../../core/models/json_helpers.dart';
 import '../../core/queries/query_builder.dart';
 
 export 'device_ports_logic.dart';
@@ -175,6 +176,62 @@ class DeviceGroupSummary {
   final double fraction;
   final List<DeviceRecord> devices;
   final List<String> rawKeys;
+
+  Map<String, Object?> toCacheJson() => <String, Object?>{
+    'id': id,
+    'label': label,
+    'group_by': groupBy.name,
+    'total_count': totalCount,
+    'offline_count': offlineCount,
+    'online_count': onlineCount,
+    'not_seen_30d_count': notSeen30dCount,
+    'unknown_count': unknownCount,
+    'fraction': fraction,
+    if (rawKeys.isNotEmpty) 'raw_keys': rawKeys,
+  };
+
+  static DeviceGroupSummary? fromCacheJson(Map<String, Object?> json) {
+    final id = asString(json['id']);
+    final label = asString(json['label']);
+    final groupByName = asString(json['group_by']);
+    final totalCount = asInt(json['total_count']);
+    final offlineCount = asInt(json['offline_count']);
+    final onlineCount = asInt(json['online_count']);
+    final notSeen30dCount = asInt(json['not_seen_30d_count']);
+    final unknownCount = asInt(json['unknown_count']);
+    final fraction = asDouble(json['fraction']);
+    if (id == null ||
+        label == null ||
+        groupByName == null ||
+        totalCount == null ||
+        offlineCount == null ||
+        onlineCount == null ||
+        notSeen30dCount == null ||
+        unknownCount == null ||
+        fraction == null) {
+      return null;
+    }
+    DeviceGroupBy? groupBy;
+    for (final candidate in DeviceGroupBy.values) {
+      if (candidate.name == groupByName) {
+        groupBy = candidate;
+        break;
+      }
+    }
+    if (groupBy == null) return null;
+    return DeviceGroupSummary(
+      id: id,
+      label: label,
+      groupBy: groupBy,
+      totalCount: totalCount,
+      offlineCount: offlineCount,
+      onlineCount: onlineCount,
+      notSeen30dCount: notSeen30dCount,
+      unknownCount: unknownCount,
+      fraction: fraction,
+      rawKeys: asStringList(json['raw_keys']),
+    );
+  }
 }
 
 /// Formats an integer count with thousands separators (e.g. `1,000`, `50,000`).
@@ -240,6 +297,117 @@ class DeviceFleetSnapshot {
       return '${formatDeviceCount(totalCount)} devices';
     }
     return 'No devices yet';
+  }
+
+  static const int _maxCachedDevices = 200;
+
+  Map<String, Object?> toCacheJson() => <String, Object?>{
+    'total_count': totalCount,
+    'offline_count': offlineCount,
+    'online_count': onlineCount,
+    'not_seen_30d_count': notSeen30dCount,
+    'unknown_count': unknownCount,
+    'went_offline_24h': wentOffline24h,
+    'has_site_tags': hasSiteTags,
+    if (asOf != null) 'as_of': asOf!.toUtc().toIso8601String(),
+    if (serverTotalOverride != null)
+      'server_total_override': serverTotalOverride,
+    if (serverGroups.isNotEmpty)
+      'server_groups': <String, Object?>{
+        for (final entry in serverGroups.entries)
+          entry.key.name: entry.value
+              .map((g) => g.toCacheJson())
+              .toList(growable: false),
+      },
+    if (devices.isNotEmpty)
+      'devices': devices
+          .take(_maxCachedDevices)
+          .map((d) => d.toCacheJson())
+          .toList(growable: false),
+  };
+
+  static DeviceFleetSnapshot? fromCacheJson(Map<String, Object?> json) {
+    final totalCount = asInt(json['total_count']);
+    final offlineCount = asInt(json['offline_count']);
+    final onlineCount = asInt(json['online_count']);
+    final notSeen30dCount = asInt(json['not_seen_30d_count']);
+    final unknownCount = asInt(json['unknown_count']);
+    final hasSiteTags = asBool(json['has_site_tags']);
+    if (totalCount == null ||
+        offlineCount == null ||
+        onlineCount == null ||
+        notSeen30dCount == null ||
+        unknownCount == null ||
+        hasSiteTags == null) {
+      return null;
+    }
+
+    final rawBuckets = json['went_offline_24h'];
+    if (rawBuckets is! List || rawBuckets.length != 24) return null;
+    final wentOffline24h = <int>[];
+    for (final entry in rawBuckets) {
+      final count = asInt(entry);
+      if (count == null) return null;
+      wentOffline24h.add(count);
+    }
+
+    final serverGroups = <DeviceGroupBy, List<DeviceGroupSummary>>{};
+    final rawServerGroups = json['server_groups'];
+    if (rawServerGroups != null) {
+      final groupsMap = asJsonMap(rawServerGroups);
+      if (groupsMap == null) return null;
+      for (final entry in groupsMap.entries) {
+        DeviceGroupBy? groupBy;
+        for (final candidate in DeviceGroupBy.values) {
+          if (candidate.name == entry.key) {
+            groupBy = candidate;
+            break;
+          }
+        }
+        if (groupBy == null) continue;
+        final rawList = entry.value;
+        if (rawList is! List) return null;
+        final parsed = <DeviceGroupSummary>[];
+        for (final item in rawList) {
+          final itemMap = asJsonMap(item);
+          if (itemMap == null) continue;
+          final summary = DeviceGroupSummary.fromCacheJson(itemMap);
+          if (summary != null) parsed.add(summary);
+        }
+        if (parsed.isNotEmpty) {
+          serverGroups[groupBy] = List<DeviceGroupSummary>.unmodifiable(parsed);
+        }
+      }
+    }
+
+    final devices = <DeviceRecord>[];
+    final rawDevices = json['devices'];
+    if (rawDevices != null) {
+      if (rawDevices is! List) return null;
+      for (final item in rawDevices) {
+        if (devices.length >= _maxCachedDevices) break;
+        final itemMap = asJsonMap(item);
+        if (itemMap == null) continue;
+        final device = DeviceRecord.fromJson(itemMap);
+        if (device.uid.isNotEmpty) devices.add(device);
+      }
+    }
+
+    return DeviceFleetSnapshot(
+      totalCount: totalCount,
+      offlineCount: offlineCount,
+      onlineCount: onlineCount,
+      notSeen30dCount: notSeen30dCount,
+      unknownCount: unknownCount,
+      wentOffline24h: List<int>.unmodifiable(wentOffline24h),
+      hasSiteTags: hasSiteTags,
+      devices: List<DeviceRecord>.unmodifiable(devices),
+      asOf: asDateTime(json['as_of']),
+      serverTotalOverride: asInt(json['server_total_override']),
+      serverGroups: Map<DeviceGroupBy, List<DeviceGroupSummary>>.unmodifiable(
+        serverGroups,
+      ),
+    );
   }
 }
 
