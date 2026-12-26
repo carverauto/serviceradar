@@ -9,8 +9,11 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
 
   import Ecto.Query
 
+  alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceIdentifier
+  alias ServiceRadar.Inventory.Identity.Fence
+  alias ServiceRadar.Inventory.Identity.Resolver
   alias ServiceRadar.Inventory.Identity.SourceRetirement
   alias ServiceRadar.Inventory.Identity.SourceRetirementWorker
   alias ServiceRadar.Inventory.Sync.ParameterChunking
@@ -21,6 +24,7 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
   @max_devices 100_000
   @max_metadata_bytes 16 * 1024
   @lookup_chunk_size 5_000
+  @pipeline :device_source_observation_ingestor
   @db_prefix "platform"
   @observations_table "device_source_observations"
   @snapshots_table "device_source_snapshots"
@@ -358,27 +362,30 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
 
   defp resolve_device_ids(source_devices, partition) do
     integration_ids = Enum.map(source_devices, & &1.source_integration_id)
-
-    mappings =
-      integration_ids
-      |> Enum.chunk_every(@lookup_chunk_size)
-      |> Enum.flat_map(fn chunk ->
-        Repo.all(
-          from(identifier in DeviceIdentifier,
-            where:
-              identifier.identifier_type == :integration_id and
-                identifier.identifier_value in ^chunk and identifier.partition == ^partition,
-            select: {identifier.identifier_value, identifier.device_id}
-          )
-        )
-      end)
-      |> Map.new()
-
+    mappings = fetch_integration_id_mappings(integration_ids, partition)
     unresolved = Enum.count(integration_ids, &(not Map.has_key?(mappings, &1)))
 
     if unresolved == 0,
       do: {:ok, mappings},
       else: {:error, {:unresolved_source_identifiers, unresolved}}
+  end
+
+  defp fetch_integration_id_mappings([], _partition), do: %{}
+
+  defp fetch_integration_id_mappings(integration_ids, partition) do
+    integration_ids
+    |> Enum.chunk_every(@lookup_chunk_size)
+    |> Enum.flat_map(fn chunk ->
+      Repo.all(
+        from(identifier in DeviceIdentifier,
+          where:
+            identifier.identifier_type == :integration_id and
+              identifier.identifier_value in ^chunk and identifier.partition == ^partition,
+          select: {identifier.identifier_value, identifier.device_id}
+        )
+      )
+    end)
+    |> Map.new()
   end
 
   defp attach_device_ids(source_devices, device_ids) do
@@ -394,10 +401,105 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
     end
   end
 
-  defp activate_snapshot(snapshot, observations) do
-    case Repo.transaction(fn -> do_activate_snapshot(snapshot, observations) end) do
-      {:ok, stats} -> maybe_enqueue_retirement(snapshot, stats)
-      {:error, reason} -> {:error, reason}
+  defp activate_snapshot(snapshot, observations), do: activate_snapshot(snapshot, observations, 1)
+
+  # Pin every observation device before opening the activation transaction, lock them
+  # FOR NO KEY UPDATE in uid order (matching MergeEngine), and withhold the entire
+  # snapshot if any pin goes stale so absent-marking and retirement stay atomic.
+  # Stale pins are re-resolved and retried once; a second transition abandons the
+  # snapshot activation with telemetry.
+  defp activate_snapshot(snapshot, observations, attempt) do
+    pins =
+      observations
+      |> Enum.map(& &1.device_id)
+      |> Fence.pin_batch()
+
+    run_test_hook(:device_source_observation_after_pin)
+
+    {pins, retained} = Fence.take_retained(pins, @pipeline)
+    observations = Enum.reject(observations, &MapSet.member?(retained, &1.device_id))
+
+    absent =
+      pins
+      |> Enum.filter(fn {_uid, pin} -> pin == :absent end)
+      |> MapSet.new(&elem(&1, 0))
+
+    if MapSet.size(absent) > 0 do
+      Enum.each(absent, &Fence.report_stale(@pipeline, &1, :absent, :absent))
+      handle_stale_pins(snapshot, observations, pins, absent, attempt)
+    else
+      write_fenced_snapshot(snapshot, observations, pins, attempt)
+    end
+  end
+
+  defp write_fenced_snapshot(snapshot, observations, pins, attempt) do
+    case Fence.fenced_write(pins, @pipeline, fn stale ->
+           if MapSet.size(stale) > 0 do
+             {:ok, :withheld}
+           else
+             do_activate_snapshot(snapshot, observations)
+           end
+         end) do
+      {:ok, {:withheld, stale}} ->
+        handle_stale_pins(snapshot, observations, pins, stale, attempt)
+
+      {:ok, {stats, _stale}} ->
+        maybe_enqueue_retirement(snapshot, stats)
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp handle_stale_pins(snapshot, observations, _pins, stale, 1) do
+    updated = re_resolve_observations(observations, stale, snapshot.partition)
+    activate_snapshot(snapshot, updated, 2)
+  end
+
+  defp handle_stale_pins(_snapshot, _observations, pins, stale, _attempt) do
+    pins
+    |> Map.take(MapSet.to_list(stale))
+    |> Fence.abandon(@pipeline)
+
+    {:error, :identity_fence_stale}
+  end
+
+  defp re_resolve_observations(observations, stale, partition) do
+    stale_obs = Enum.filter(observations, &MapSet.member?(stale, &1.device_id))
+
+    integration_map =
+      stale_obs
+      |> Enum.map(& &1.source_integration_id)
+      |> Enum.filter(&(is_binary(&1) and &1 != ""))
+      |> Enum.uniq()
+      |> fetch_integration_id_mappings(partition)
+
+    actor = SystemActor.system(@pipeline)
+
+    canonical_cache =
+      stale_obs
+      |> Enum.map(&Map.get(integration_map, &1.source_integration_id, &1.device_id))
+      |> Enum.uniq()
+      |> Map.new(fn uid -> {uid, Resolver.follow_canonical_device_id(uid, actor)} end)
+
+    Enum.map(observations, fn observation ->
+      if MapSet.member?(stale, observation.device_id) do
+        re_resolved =
+          Map.get(integration_map, observation.source_integration_id, observation.device_id)
+
+        %{observation | device_id: Map.fetch!(canonical_cache, re_resolved)}
+      else
+        observation
+      end
+    end)
+  end
+
+  # Test-only barrier between pinning and the fenced write
+  # (Application env :identity_fence_test_hooks). Production leaves it unset.
+  defp run_test_hook(event) do
+    case Application.get_env(:serviceradar_core, :identity_fence_test_hooks) do
+      %{^event => fun} when is_function(fun, 0) -> fun.()
+      _ -> :ok
     end
   end
 
@@ -496,7 +598,7 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
 
     case snapshot_disposition(current, snapshot) do
       :idempotent ->
-        %{status: :idempotent, absent_count: current.absent_count}
+        {:ok, %{status: :idempotent, absent_count: current.absent_count}}
 
       :activate ->
         records =
@@ -565,16 +667,17 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
           conflict_target: [:partition, :source, :source_instance]
         )
 
-        %{
-          status: :activated,
-          absent_count: absent_count,
-          # Counted under the activation's lock and in its transaction: an exact collection's
-          # absences count only if it activates.
-          source_retirement: SourceRetirement.record_collection(snapshot)
-        }
+        {:ok,
+         %{
+           status: :activated,
+           absent_count: absent_count,
+           # Counted under the activation's lock and in its transaction: an exact collection's
+           # absences count only if it activates.
+           source_retirement: SourceRetirement.record_collection(snapshot)
+         }}
 
       {:reject, reason} ->
-        Repo.rollback(reason)
+        {:error, reason}
     end
   end
 

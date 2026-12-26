@@ -121,11 +121,14 @@ Target roughly ten pinned paths total; below that the fence is decoration.
       merge's own `EndpointInventoryMoves` work on the next scan.
 - [x] 5.6 `inventory/sync_ingestor.ex` -- enforced, not only observed (#4691, task 4.5).
 - [ ] 5.7 `network_discovery/mapper_results_ingestor.ex`
-- [ ] 5.8 `inventory/device_source_observation_ingestor.ex` -- **blocked as written**: its test
-      is `use ExUnit.Case, async: true` with no `DataCase`
-      (`device_source_observation_ingestor_test.exs:2`), so adding a database read to the ingest
-      path breaks the database-free unit tier. Either move the pin outside the unit-tested
-      function or reclassify the test.
+- [x] 5.8 `inventory/device_source_observation_ingestor.ex` -- **enforced** on the default
+      DB-backed `activate_snapshot` path (covering both `ingest/4` and `activate_resolved/3`),
+      leaving `device_source_observation_ingestor_test.exs` database-free (`use ExUnit.Case,
+      async: true`). Pins every observation device with `Fence.pin_batch/1`, withholds retained
+      tombstones via `Fence.take_retained/2`, runs the snapshot activation transaction inside
+      `Fence.fenced_write/3` (`pipeline: :device_source_observation_ingestor`), re-resolves stale
+      or absent UIDs once without committing a partial snapshot, and abandons via
+      `Fence.abandon/2` on a second transition (`{:error, :identity_fence_stale}`).
 
 ## 6. Reassign what the merge currently misses
 
