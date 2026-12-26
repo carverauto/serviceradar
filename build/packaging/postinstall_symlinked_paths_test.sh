@@ -157,7 +157,7 @@ check_installer() {
     for spec in "$@"; do
         rest="${spec#*:}"
         path="$test_root${rest%:*}"
-        prepare_root
+        prepare_recorded_root
         target="$test_root/outside"
         if [[ -f "$path" ]]; then
             target="$test_root/outside/sentinel"
@@ -170,13 +170,16 @@ check_installer() {
             parent="$test_root/var/lib/serviceradar"
         fi
         parent_before="$(describe "$parent")"
-        if run_installer "$installer"; then
+        if root_owner="$root_token" service_owner="$service_token" \
+            rootgroup_owner="$rootgroup_token" run_installer "$installer"; then
             fail "$installer accepted a symlink at $path"
         fi
         outside_unchanged || fail "$installer changed the target of the symlink at $path"
         grep -q 'refusing symlinked' "$test_root/install.log" ||
             fail "$installer failed at $path for another reason"
-        [[ "$(describe "$parent")" == "$parent_before" ]] ||
+        [[ "$parent_before" == "$service_uid:$service_gid:775" &&
+            "$(describe "$parent")" == "$parent_before" &&
+            "$(last_owner "$parent")" != *"$root_token" ]] ||
             fail "$installer did not give $parent back after refusing $path"
     done
 }
