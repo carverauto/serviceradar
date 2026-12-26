@@ -11,6 +11,7 @@ defmodule ServiceRadarWebNGWeb.Api.UserPreferencesController do
 
   use ServiceRadarWebNGWeb, :controller
 
+  alias Ash.Error.Invalid
   alias ServiceRadar.Identity.Constants
   alias ServiceRadar.Identity.Homepage, as: HomepageValue
   alias ServiceRadar.Identity.User
@@ -18,6 +19,7 @@ defmodule ServiceRadarWebNGWeb.Api.UserPreferencesController do
   alias ServiceRadarWebNG.Auth.TokenRevocation
   alias ServiceRadarWebNG.Homepage
   alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNG.Repo
   alias ServiceRadarWebNGWeb.Api.UserSessionAuth
 
   action_fallback ServiceRadarWebNGWeb.Api.FallbackController
@@ -49,9 +51,12 @@ defmodule ServiceRadarWebNGWeb.Api.UserPreferencesController do
       |> json(%{error: "bad_request", message: "Provide timezone, homepage, or homepage_choice"})
     else
       with {:ok, user} <- reload_self(scope),
-           {:ok, user} <- maybe_update_timezone(user, %{scope | user: user}, params, has_timezone?),
-           {:ok, user} <- maybe_update_homepage(%{scope | user: user}, params, has_homepage?) do
-        json(conn, preferences_to_json(user, %{scope | user: user}))
+           user_scope = %{scope | user: user},
+           {:ok, tz_changeset} <- validate_timezone_update(user, user_scope, params, has_timezone?),
+           {:ok, hp_value} <- validate_homepage_update(user, user_scope, params, has_homepage?),
+           {:ok, updated_user} <-
+             apply_preference_updates(user, user_scope, tz_changeset, hp_value, has_homepage?) do
+        json(conn, preferences_to_json(updated_user, %{user_scope | user: updated_user}))
       else
         {:error, message} when is_binary(message) ->
           conn
@@ -163,20 +168,68 @@ defmodule ServiceRadarWebNGWeb.Api.UserPreferencesController do
     User.get_by_id(id, scope: scope)
   end
 
-  defp maybe_update_timezone(user, _scope, _params, false), do: {:ok, user}
+  defp validate_timezone_update(_user, _scope, _params, false), do: {:ok, nil}
 
-  defp maybe_update_timezone(user, scope, params, true) do
-    user
-    |> Ash.Changeset.for_update(:update_timezone_preference, %{timezone: params["timezone"]}, scope: scope)
-    |> Ash.update(scope: scope)
+  defp validate_timezone_update(user, scope, params, true) do
+    changeset =
+      Ash.Changeset.for_update(
+        user,
+        :update_timezone_preference,
+        %{timezone: params["timezone"]},
+        scope: scope
+      )
+
+    if changeset.valid? do
+      {:ok, changeset}
+    else
+      {:error, Invalid.exception(errors: changeset.errors)}
+    end
   end
 
-  defp maybe_update_homepage(scope, _params, false), do: {:ok, scope.user}
+  defp validate_homepage_update(_user, _scope, _params, false), do: {:ok, nil}
 
-  defp maybe_update_homepage(scope, params, true) do
+  defp validate_homepage_update(user, scope, params, true) do
     with {:ok, homepage} <- decode_homepage_param(params) do
-      Homepage.set_user_homepage(scope, homepage)
+      changeset =
+        Ash.Changeset.for_update(
+          user,
+          :update_homepage_preference,
+          %{homepage: homepage},
+          scope: scope
+        )
+
+      if changeset.valid? do
+        {:ok, homepage}
+      else
+        {:error, Invalid.exception(errors: changeset.errors)}
+      end
     end
+  end
+
+  defp apply_preference_updates(user, scope, tz_changeset, homepage_value, has_homepage?) do
+    case Repo.transaction(fn ->
+           with {:ok, user} <- apply_timezone_changeset(user, scope, tz_changeset),
+                {:ok, user} <- apply_homepage_update(user, %{scope | user: user}, homepage_value, has_homepage?) do
+             user
+           else
+             {:error, error} -> Repo.rollback(error)
+           end
+         end) do
+      {:ok, updated_user} -> {:ok, updated_user}
+      {:error, error} -> {:error, error}
+    end
+  end
+
+  defp apply_timezone_changeset(user, _scope, nil), do: {:ok, user}
+
+  defp apply_timezone_changeset(_user, scope, changeset) do
+    Ash.update(changeset, scope: scope)
+  end
+
+  defp apply_homepage_update(user, _scope, _homepage, false), do: {:ok, user}
+
+  defp apply_homepage_update(_user, scope, homepage, true) do
+    Homepage.set_user_homepage(scope, homepage)
   end
 
   defp decode_homepage_param(%{"homepage_choice" => choice}), do: Homepage.decode_choice(choice)

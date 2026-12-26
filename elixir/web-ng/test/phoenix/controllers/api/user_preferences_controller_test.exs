@@ -2,13 +2,13 @@ defmodule ServiceRadarWebNGWeb.Api.UserPreferencesControllerTest do
   use ServiceRadarWebNGWeb.ConnCase, async: false
   use ServiceRadarWebNG.AshTestHelpers
 
+  alias ServiceRadar.Identity.RBAC
   alias ServiceRadar.Identity.RBAC.Catalog
   alias ServiceRadar.Identity.RoleProfile
   alias ServiceRadar.Identity.User
   alias ServiceRadarWebNG.AccountsFixtures
   alias ServiceRadarWebNG.Auth.Guardian
   alias ServiceRadarWebNG.Auth.TokenRevocation
-  alias ServiceRadarWebNG.RBAC
 
   @moduletag :web_ng_shared_fixture_db
 
@@ -56,6 +56,18 @@ defmodule ServiceRadarWebNGWeb.Api.UserPreferencesControllerTest do
     assert conn
            |> patch(~p"/api/v1/user/preferences", %{"timezone" => "Not/A_Zone"})
            |> json_response(422)
+
+    # Atomic validation: invalid homepage fails 422 without persisting timezone
+    assert conn
+           |> patch(~p"/api/v1/user/preferences", %{
+             "timezone" => "America/Los_Angeles",
+             "homepage_choice" => "invalid_choice"
+           })
+           |> json_response(422)
+
+    persisted = conn |> get(~p"/api/v1/user/preferences") |> json_response(200)
+    assert persisted["timezone"] == "America/Chicago"
+    assert persisted["homepage_choice"] == "dashboards_index"
   end
 
   test "update_email requires sudo mode, current_password, and rejects IdP-managed users" do

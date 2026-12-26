@@ -10,6 +10,8 @@ defmodule ServiceRadarWebNGWeb.Api.AuthLockoutController do
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Api.UserSessionAuth
 
+  require Ash.Query
+
   action_fallback ServiceRadarWebNGWeb.Api.FallbackController
 
   @perm_view "settings.audit.view"
@@ -28,17 +30,13 @@ defmodule ServiceRadarWebNGWeb.Api.AuthLockoutController do
       query =
         AuthLockout
         |> Ash.Query.for_read(:read, %{}, scope: refreshed_scope)
+        |> apply_status_filter(status_filter)
         |> Ash.Query.sort(locked_at: :desc)
         |> Ash.Query.limit(limit)
 
       case Ash.read(query, scope: refreshed_scope) do
         {:ok, rows} ->
-          lockouts =
-            rows
-            |> filter_by_status(status_filter)
-            |> Enum.map(&lockout_to_json/1)
-
-          json(conn, %{lockouts: lockouts})
+          json(conn, %{lockouts: Enum.map(rows, &lockout_to_json/1)})
 
         {:error, error} ->
           {:error, error}
@@ -142,8 +140,21 @@ defmodule ServiceRadarWebNGWeb.Api.AuthLockoutController do
 
   defp parse_reason(_), do: {:error, :invalid_reason}
 
-  defp filter_by_status(rows, :all), do: rows
-  defp filter_by_status(rows, status), do: Enum.filter(rows, &(lockout_status(&1) == status))
+  defp apply_status_filter(query, :all), do: query
+
+  defp apply_status_filter(query, :cleared) do
+    Ash.Query.filter(query, not is_nil(cleared_at))
+  end
+
+  defp apply_status_filter(query, :active) do
+    now = DateTime.utc_now()
+    Ash.Query.filter(query, is_nil(cleared_at) and (is_nil(expires_at) or expires_at > ^now))
+  end
+
+  defp apply_status_filter(query, :expired) do
+    now = DateTime.utc_now()
+    Ash.Query.filter(query, is_nil(cleared_at) and not is_nil(expires_at) and expires_at <= ^now)
+  end
 
   defp lockout_status(%AuthLockout{cleared_at: %DateTime{}}), do: :cleared
 

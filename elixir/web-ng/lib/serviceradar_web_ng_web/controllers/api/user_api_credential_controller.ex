@@ -16,6 +16,7 @@ defmodule ServiceRadarWebNGWeb.Api.UserApiCredentialController do
   alias ServiceRadar.Identity.Constants
   alias ServiceRadar.Identity.OAuthClient
   alias ServiceRadar.Identity.OAuthClient.Credentials
+  alias ServiceRadarWebNG.Api.OauthScopes
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Api.UserSessionAuth
   alias ServiceRadarWebNGWeb.BrowserApproval
@@ -374,22 +375,24 @@ defmodule ServiceRadarWebNGWeb.Api.UserApiCredentialController do
   defp parse_scopes(nil), do: {:ok, ["read"]}
 
   defp parse_scopes(scopes) when is_list(scopes) do
-    cleaned =
-      scopes
-      |> Enum.filter(&is_binary/1)
-      |> Enum.map(&String.trim/1)
-      |> Enum.reject(&(&1 == ""))
-      |> Enum.uniq()
+    if Enum.all?(scopes, &(is_binary(&1) and String.trim(&1) != "")) do
+      cleaned =
+        scopes
+        |> Enum.map(&String.trim/1)
+        |> Enum.uniq()
 
-    cond do
-      length(cleaned) != length(scopes) ->
-        {:error, "scopes", "must be a list of non-empty strings"}
+      cond do
+        cleaned == [] ->
+          {:error, "scopes", "at least one scope is required"}
 
-      cleaned == [] ->
-        {:error, "scopes", "at least one scope is required"}
+        Enum.all?(cleaned, &OauthScopes.valid_name?/1) ->
+          {:ok, cleaned}
 
-      true ->
-        {:ok, cleaned}
+        true ->
+          {:error, "scopes", "contains unsupported scope(s); allowed: #{Enum.join(OauthScopes.names(), ", ")}"}
+      end
+    else
+      {:error, "scopes", "must be a list of non-empty strings"}
     end
   end
 

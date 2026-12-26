@@ -3,11 +3,11 @@ defmodule ServiceRadarWebNGWeb.Api.CliAuthPolicyControllerTest do
   use ServiceRadarWebNG.AshTestHelpers
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Identity.RBAC
   alias ServiceRadar.Identity.RBAC.Catalog
   alias ServiceRadar.Identity.RoleProfile
   alias ServiceRadar.Identity.User
   alias ServiceRadarWebNG.Auth.Guardian
-  alias ServiceRadarWebNG.RBAC
 
   @moduletag :web_ng_shared_fixture_db
 

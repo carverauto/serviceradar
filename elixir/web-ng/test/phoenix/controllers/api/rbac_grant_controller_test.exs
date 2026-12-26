@@ -5,11 +5,11 @@ defmodule ServiceRadarWebNGWeb.Api.RbacGrantControllerTest do
   import Ecto.Query
 
   alias ServiceRadar.Dashboards.AuthoredDashboard
+  alias ServiceRadar.Identity.RBAC
   alias ServiceRadar.Identity.RBAC.Catalog
   alias ServiceRadar.Identity.RoleProfile
   alias ServiceRadar.Identity.User
   alias ServiceRadar.Identity.UserGroup
-  alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNG.Repo
 
   @moduletag :web_ng_shared_fixture_db

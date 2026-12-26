@@ -7,7 +7,10 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
         "get" =>
           op("List CLI sessions", "CLI Sessions",
             security: user_bound_security(),
-            parameters: [query_param("user_id", uuid())],
+            parameters: [
+              query_param("user_id", uuid()),
+              query_param("limit", %{"type" => "integer", "minimum" => 1, "maximum" => 500, "default" => 100})
+            ],
             response: "CliSessionList",
             description:
               "Lists CLI device-code sessions. Requires cli.session.read_own (own active sessions) or cli.session.read_any (all sessions). Rejects static API keys."

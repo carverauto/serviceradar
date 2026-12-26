@@ -4,11 +4,11 @@ defmodule ServiceRadarWebNGWeb.Api.UserApiCredentialControllerTest do
 
   alias ServiceRadar.Identity.OAuthClient
   alias ServiceRadar.Identity.OAuthClient.Credentials
+  alias ServiceRadar.Identity.RBAC
   alias ServiceRadar.Identity.RBAC.Catalog
   alias ServiceRadar.Identity.RoleProfile
   alias ServiceRadar.Identity.User
   alias ServiceRadarWebNG.Auth.Guardian
-  alias ServiceRadarWebNG.RBAC
 
   @moduletag :web_ng_shared_fixture_db
 
@@ -97,6 +97,30 @@ defmodule ServiceRadarWebNGWeb.Api.UserApiCredentialControllerTest do
 
     deleted = conn |> delete(~p"/api/v1/user/api-credentials/#{client_id}") |> json_response(200)
     assert deleted["status"] == "deleted"
+
+    # Duplicate valid scopes are deduplicated
+    dedup =
+      conn
+      |> post(~p"/api/v1/user/api-credentials", %{
+        "name" => "Dedup Client",
+        "scopes" => ["read", "read"]
+      })
+      |> json_response(201)
+
+    assert dedup["client"]["scopes"] == ["read"]
+
+    # Reserved, unknown, and blank scopes are rejected with 422 validation_error
+    for bad_scopes <- [["docs.search"], ["rum.session_summary"], ["unknown_scope"], ["read", ""], []] do
+      resp =
+        conn
+        |> post(~p"/api/v1/user/api-credentials", %{
+          "name" => "Invalid Scopes Client",
+          "scopes" => bad_scopes
+        })
+        |> json_response(422)
+
+      assert resp["error"] == "validation_error"
+    end
 
     refute conn
            |> get(~p"/api/v1/user/api-credentials")

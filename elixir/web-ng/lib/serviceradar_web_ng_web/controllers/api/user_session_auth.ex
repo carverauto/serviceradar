@@ -42,7 +42,7 @@ defmodule ServiceRadarWebNGWeb.Api.UserSessionAuth do
   @spec idp_from_conn(Plug.Conn.t()) :: map()
   def idp_from_conn(%Plug.Conn{} = conn) do
     idp =
-      if session_fetched?(conn) do
+      if is_binary(get_session_safe(conn, "user_token")) do
         IdP.from_conn(conn)
       else
         %{

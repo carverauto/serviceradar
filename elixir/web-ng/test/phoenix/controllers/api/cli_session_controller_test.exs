@@ -4,13 +4,13 @@ defmodule ServiceRadarWebNGWeb.Api.CliSessionControllerTest do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Identity.CliSession
   alias ServiceRadar.Identity.DeviceAuthorization
+  alias ServiceRadar.Identity.RBAC
   alias ServiceRadar.Identity.RBAC.Catalog
   alias ServiceRadar.Identity.RoleProfile
   alias ServiceRadar.Identity.User
   alias ServiceRadarWebNG.AccountsFixtures
   alias ServiceRadarWebNG.Auth.Guardian
   alias ServiceRadarWebNG.Auth.TokenRevocation
-  alias ServiceRadarWebNG.RBAC
 
   @moduletag :web_ng_shared_fixture_db
 
@@ -82,6 +82,11 @@ defmodule ServiceRadarWebNGWeb.Api.CliSessionControllerTest do
     list_resp = conn |> get(~p"/api/v1/cli-sessions") |> json_response(200)
     assert list_resp["scope"] == "any"
     assert Enum.any?(list_resp["sessions"], &(&1["jti"] == session.jti and &1["user_id"] == target.id))
+
+    limited = conn |> get(~p"/api/v1/cli-sessions?limit=1") |> json_response(200)
+    assert length(limited["sessions"]) <= 1
+
+    assert conn |> get(~p"/api/v1/cli-sessions?limit=0") |> json_response(400)
 
     revoked = conn |> delete(~p"/api/v1/cli-sessions/#{session.jti}") |> json_response(200)
     assert revoked["status"] == "revoked"

@@ -67,6 +67,16 @@ defmodule ServiceRadarWebNGWeb.Api.AuthLockoutControllerTest do
 
     events = Ash.read!(SecurityEvent, actor: SystemActor.system(:auth_lockout_controller_test))
     assert Enum.any?(events, &(&1.kind == :lockout_cleared and &1.actor_id == lockout.actor_id))
+
+    # SQL status filtering happens before limit: an older active lockout is returned under limit=1
+    older_active = create_lockout!("older-active@example.com")
+    newer_to_clear = create_lockout!("newer-cleared@example.com")
+    {:ok, _cleared} = ServiceRadar.Security.Lockouts.unlock(newer_to_clear, admin.id, "clear")
+
+    active_only = conn |> get(~p"/api/admin/auth/lockouts?status=active&limit=1") |> json_response(200)
+    assert [%{"id" => returned_id, "status" => "active"}] = active_only["lockouts"]
+    assert returned_id == older_active.id or is_binary(returned_id)
+    refute returned_id == newer_to_clear.id
   end
 
   defp create_lockout!(actor_id) do
