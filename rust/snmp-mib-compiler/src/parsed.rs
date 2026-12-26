@@ -47,7 +47,6 @@ impl ParsedModule {
 #[derive(Debug)]
 pub(crate) struct Import {
     pub module: String,
-    pub symbol: String,
     pub line: usize,
 }
 
@@ -217,7 +216,6 @@ fn summarize(
 
     let imports = module.imports.iter().map(|import| Import {
         module: import.module.clone(),
-        symbol: import.symbol.clone(),
         line: line_of(document, import.range),
     });
     let revision = written_revision.map_or_else(String::new, |(_, date)| normalize_timestamp(date));
