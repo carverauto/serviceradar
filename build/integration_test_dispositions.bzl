@@ -320,6 +320,7 @@ SERIAL_INTEGRATION_MODULE_COUNTS = {
     "test/serviceradar/edge/workers/provision_leaf_worker_test.exs": 1,
     "test/serviceradar/event_writer/alert_admission_backlog_test.exs": 1,
     "test/serviceradar/event_writer/device_correlation_cache_test.exs": 1,
+    "test/serviceradar/event_writer/device_correlation_hourly_db_test.exs": 1,
     "test/serviceradar/event_writer/plugin_device_attribution_db_test.exs": 1,
     "test/serviceradar/event_writer/processors/analytics_signals_process_batch_db_test.exs": 1,
     "test/serviceradar/event_writer/processors/analytics_signals_test.exs": 1,
