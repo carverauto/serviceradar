@@ -100,9 +100,10 @@ sh_test(
     timeout = "short",
     srcs = ["test-external-wasm-plugin-release-workflow.sh"],
     data = [
+        "ci/prepare-openbao-cosign-env.sh",
         "install-external-wasm-tinygo.sh",
         "publish-external-wasm-plugin-release.sh",
-        "test-external-wasm-plugin-publish-inputs.py",
+        "test-external-wasm-plugin-release-workflow.py",
         "test-publish-external-wasm-plugin-release.py",
         "test-validate-external-wasm-plugin-bundle.py",
         "validate-external-wasm-plugin-bundle.py",
