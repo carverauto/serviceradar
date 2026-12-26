@@ -504,6 +504,18 @@ identified devices.
     with more than one, and archived refs never block
   - per-pair cooldown (default 24h, either direction) breaks merge
     oscillation; blocked re-merges alert via telemetry
+- Ansible/AWX can block any merge, including a manual merge. Check the
+  `guard_block` decision for the device that would be merged away.
+  - `active_ansible_target_hold` takes precedence. Reconcile and clear the
+    device's target hold before retrying.
+  - `active_ansible_execution` means a target is `pending` or `running`, or its
+    parent execution has yet to reach `succeeded`, `failed`, or `canceled`.
+    Wait for both to finish and check for a new hold before retrying.
+
+  Scheduled sweeps recheck these conditions even when identity evidence
+  stays the same. Once the merge succeeds, AWX host memberships move to the
+  survivor. Cleared holds and completed execution targets remain on the
+  soft-deleted source device.
 - Merges are transactional and audited (`merge_audit`). They move identifiers,
   service checks, alerts, agents, per-agent availability, alias states,
   interfaces, and endpoint inventory to the survivor. When both
@@ -665,7 +677,7 @@ for dry-run review, execution gates, and device/source allowlists.
 | `[:serviceradar, :identity_reconciler, :identifier, :rejected]` | malformed identifier value dropped at the boundary |
 | `[:serviceradar, :identity_reconciler, :identifier, :truncated]` | per-update MAC sanity cap hit |
 | `[:serviceradar, :identity_reconciler, :identifier, :retired]` | per-device cardinality cap enforced |
-| `[:serviceradar, :identity_reconciler, :merge, :guard_blocked]` | a MergeEngine stability guard (such as the distinct-agent or distinct-guest veto, or the cooldown) blocked a merge (oscillation signal) |
+| `[:serviceradar, :identity_reconciler, :merge, :guard_blocked]` | a [merge guard](#merge-policy-and-stability) blocked a merge. Check the guard name before interpreting this as oscillation. |
 | `[:serviceradar, :identity_reconciler, :merge, :blocked]` | evidence policy blocked a merge |
 | `[:serviceradar, :identity_reconciler, :alias, :invalidated]` | IP alias conflicted with agent identity |
 | `[:serviceradar, :identity_reconciler, :source_identity, :source_override]` | a source-authoritative identifier overrode identifier matches on records holding a different one (also persisted as a `source_authoritative_override` conflict) |

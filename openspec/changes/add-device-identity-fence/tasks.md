@@ -123,16 +123,8 @@ Target roughly ten pinned paths total; below that the fence is decoration.
 - [x] 6.2 Reassign stateful alert snapshots on merge. See
       `Reassignments.reassign_stateful_alert_rule_states/2` and the collision and
       resolution routing regression in `identity_reconciler_merge_test.exs`.
-- [x] 6.3 Ansible/AWX execution targets and holds — `MergeEngine` blocks merges under the
-      device locks (for all merge reasons, including manual merges) while `from_device_id` has
-      an active hold (`active = true`) or a non-terminal execution target (`status` in
-      `pending`/`running` or parent execution `state` not in `succeeded`/`failed`/`canceled`).
-      Cleared holds and terminal execution snapshots remain immutable on the tombstoned device
-      behind `ON DELETE RESTRICT` FKs while `ansible_awx_host_memberships` reassigns on merge.
-      Both predicates are read in one statement, so a run failing into a hold cannot slip
-      between them. Launch persistence takes the same device row locks through
-      `ExecutionTargetDeviceFence` and refuses a tombstoned device, a moved membership, or an
-      active hold before writing any execution target.
+- [x] 6.3 Prevent merges from stranding Ansible/AWX holds or in-flight targets. See
+      `MergeEngine.ansible_automation_merge_guard/1` and `ExecutionTargetDeviceFence`.
 - [x] 6.4 Declare the merge inventory in `Reassignments.reassigned_tables/0`. See
       `test/serviceradar/inventory/identity/reassignments_test.exs` for the handler,
       ordering and AshPostgres metadata checks.

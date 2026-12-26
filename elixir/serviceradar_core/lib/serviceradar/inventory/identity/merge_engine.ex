@@ -139,9 +139,9 @@ defmodule ServiceRadar.Inventory.Identity.MergeEngine do
   A source succession (`SourceSuccession`) passes reason `#{@succession_reason}` with
   `succession:`, the pair it merges; neither is accepted without the other.
 
-  `fingerprint:` is the evidence fingerprint of the pair (`BlockFingerprint`). A guard block
-  records it in its decision, so the next scheduled run can skip the pair while the evidence is
-  unchanged (`block_decision_keys/2`).
+  `fingerprint:` is the evidence fingerprint of the pair (`BlockFingerprint`). Only guards
+  listed by `block_decision_keys/2` can suppress a retry on unchanged evidence. Ansible holds
+  and execution states can change independently of that evidence.
 
   `on_merged:` is called with the merge's `MergeAudit` record as the last step of the merge
   transaction; a call that returns `{:error, _}` rolls the merge back. The remediation (design
@@ -687,22 +687,17 @@ defmodule ServiceRadar.Inventory.Identity.MergeEngine do
 
   # The guard's refusal under the locks, before the merge has written anything, is a value, and
   # the transaction commits nothing: an error returned through Ash.transact/3 arrives as an Ash
-  # error, which would hide the reason (a source-authority conflict, a stale succession) from
-  # the caller and from the blocked-merge record.
+  # error, hiding the refusal reason from the caller and the blocked-merge record.
   defp transaction_refusal({:error, {tag, _detail}} = error)
        when tag in [:source_authority_conflict, :succession_stale, :merge_blocked],
        do: {:refused, error}
 
   defp transaction_refusal(result), do: result
 
-  # Checks under the device locks whether the source device has an active
-  # Ansible/AWX quarantine hold or a non-terminal execution target. Applies to
-  # every merge reason (including manual merges) so merging cannot bypass a
-  # device quarantine hold without `ansible.targets.holds.clear`.
-  #
-  # Cleared holds (`active = false`) and terminal execution targets whose parent
-  # execution is also terminal remain immutable on the tombstoned source device
-  # behind ON DELETE RESTRICT FKs.
+  # Soft deletion never triggers ON DELETE RESTRICT. Check both predicates in
+  # one snapshot under the device locks shared with ExecutionTargetDeviceFence.
+  # Otherwise a failed execution could become terminal and create its hold
+  # between reads, letting even a manual merge bypass `ansible.targets.holds.clear`.
   @ansible_automation_merge_guard_sql """
   SELECT
     EXISTS (
