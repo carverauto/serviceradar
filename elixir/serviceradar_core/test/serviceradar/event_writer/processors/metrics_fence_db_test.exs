@@ -1,0 +1,356 @@
+defmodule ServiceRadar.EventWriter.Processors.MetricsFenceDbTest do
+  @moduledoc """
+  Regression coverage for identity fencing on `Metrics.process_batch/1`
+  control-plane mutations (`DeviceSNMPFactWriter` and `HostInterfaceWriter`).
+  """
+
+  use ServiceRadar.DataCase, async: false
+
+  alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.EventWriter.Processors.Metrics
+  alias ServiceRadar.Infrastructure.Agent
+  alias ServiceRadar.Inventory.Device
+  alias ServiceRadar.Inventory.DeviceSNMPFact
+  alias ServiceRadar.Inventory.Identity.MergeEngine
+  alias ServiceRadar.Inventory.Interface
+  alias Serviceradar.Metric.V1.IngestIdentity
+  alias Serviceradar.Metric.V1.Metric
+  alias Serviceradar.Metric.V1.MetricBatch
+  alias Serviceradar.Metric.V1.MetricPoint
+  alias Serviceradar.Metric.V1.MetricResource
+  alias Serviceradar.Metric.V1.StringMapEntry
+
+  require Ash.Query
+
+  @moduletag :integration
+
+  @fence_events [
+    [:serviceradar, :identity_fence, :observed_fresh],
+    [:serviceradar, :identity_fence, :observed_drift],
+    [:serviceradar, :identity_fence, :observed_missing],
+    [:serviceradar, :identity_fence, :stale],
+    [:serviceradar, :identity_fence, :retained],
+    [:serviceradar, :identity_fence, :abandoned]
+  ]
+
+  setup do
+    actor = SystemActor.system(:metrics_fence_db_test)
+    handler_id = "metrics-fence-db-test-#{inspect(make_ref())}"
+    test_pid = self()
+
+    :ok =
+      :telemetry.attach_many(
+        handler_id,
+        @fence_events,
+        fn event, measurements, metadata, _config ->
+          send(test_pid, {:fence_telemetry, event, measurements, metadata})
+        end,
+        nil
+      )
+
+    on_exit(fn ->
+      :telemetry.detach(handler_id)
+      Application.delete_env(:serviceradar_core, :identity_fence_test_hooks)
+    end)
+
+    %{actor: actor}
+  end
+
+  test "healthy batch writes SNMP facts and host interfaces with zero identity_fence telemetry",
+       %{actor: actor} do
+    snmp_dev = create_device!(actor, "192.0.2.10")
+    host_dev = create_device!(actor, "192.0.2.11")
+    agent = register_agent!(actor, host_dev.uid)
+
+    messages = [
+      snmp_message(snmp_dev.ip, "sysDescr", "1.3.6.1.2.1.1.1.0", "router-os-example"),
+      host_if_message(agent.uid, 7, "eth0", "00:00:5e:00:53:10")
+    ]
+
+    assert {:ok, _count} = Metrics.process_batch(messages)
+
+    assert [%{value: "router-os-example"}] = snmp_facts(snmp_dev.uid, actor)
+    assert [%{if_index: 7, if_name: "eth0"}] = interfaces(host_dev.uid, actor)
+
+    refute_receive {:fence_telemetry, _event, _measurements, _metadata}
+  end
+
+  test "concurrent merge between pin and write re-resolves canonical survivor for both writers",
+       %{actor: actor} do
+    source = create_device!(actor, "192.0.2.20")
+    survivor = create_device!(actor, "192.0.2.21")
+    agent = register_agent!(actor, source.uid)
+
+    once_hook(fn ->
+      assert {:ok, _merge} =
+               MergeEngine.merge_devices(source.uid, survivor.uid,
+                 actor: actor,
+                 reason: "manual_merge"
+               )
+    end)
+
+    messages = [
+      snmp_message(source.ip, "sysDescr", "1.3.6.1.2.1.1.1.0", "merged-sysdescr"),
+      host_if_message(agent.uid, 9, "eth1", "00:00:5e:00:53:20")
+    ]
+
+    assert {:ok, _count} = Metrics.process_batch(messages)
+
+    assert snmp_facts(source.uid, actor) == []
+    assert [%{value: "merged-sysdescr"}] = snmp_facts(survivor.uid, actor)
+
+    assert interfaces(source.uid, actor) == []
+    assert [%{if_index: 9, if_name: "eth1"}] = interfaces(survivor.uid, actor)
+
+    assert_receive {:fence_telemetry, [:serviceradar, :identity_fence, :stale], %{count: 1},
+                    %{pipeline: :metrics_processor, device_id: stale_uid}}
+
+    assert stale_uid == source.uid
+  end
+
+  test "non-merge tombstone is withheld without affecting healthy sibling devices",
+       %{actor: actor} do
+    tombstoned = create_device!(actor, "192.0.2.30")
+    healthy = create_device!(actor, "192.0.2.31")
+
+    tombstoned
+    |> Ash.Changeset.for_update(:soft_delete, %{deleted_reason: "cleanup"}, actor: actor)
+    |> Ash.update!(actor: actor)
+
+    messages = [
+      snmp_message(tombstoned.ip, "sysDescr", "1.3.6.1.2.1.1.1.0", "should-drop"),
+      snmp_message(healthy.ip, "sysDescr", "1.3.6.1.2.1.1.1.0", "should-write")
+    ]
+
+    assert {:ok, _count} = Metrics.process_batch(messages)
+
+    assert snmp_facts(tombstoned.uid, actor) == []
+    assert [%{value: "should-write"}] = snmp_facts(healthy.uid, actor)
+
+    assert_receive {:fence_telemetry, [:serviceradar, :identity_fence, :retained], %{count: 1},
+                    %{pipeline: :metrics_processor, device_id: withheld_uid, reason: :tombstoned}}
+
+    assert withheld_uid == tombstoned.uid
+  end
+
+  test "pre-resolved merged IP follows canonical survivor on initial batch resolution",
+       %{actor: actor} do
+    source = create_device!(actor, "192.0.2.35")
+    survivor = create_device!(actor, "192.0.2.36")
+
+    assert {:ok, _merge} =
+             MergeEngine.merge_devices(source.uid, survivor.uid,
+               actor: actor,
+               reason: "manual_merge"
+             )
+
+    # Ensure only the merged tombstone carries the original IP.
+    messages = [
+      snmp_message(source.ip, "sysDescr", "1.3.6.1.2.1.1.1.0", "pre-merged-ip")
+    ]
+
+    assert {:ok, _count} = Metrics.process_batch(messages)
+
+    assert snmp_facts(source.uid, actor) == []
+    assert [%{value: "pre-merged-ip"}] = snmp_facts(survivor.uid, actor)
+  end
+
+  test "second revision bump abandons the affected device with telemetry without aborting the batch",
+       %{actor: actor} do
+    device = create_device!(actor, "192.0.2.40")
+    healthy = create_device!(actor, "192.0.2.41")
+
+    hook(fn ->
+      bump_revision!(device.uid, actor)
+    end)
+
+    messages = [
+      snmp_message(device.ip, "sysDescr", "1.3.6.1.2.1.1.1.0", "storm-drop"),
+      snmp_message(healthy.ip, "sysDescr", "1.3.6.1.2.1.1.1.0", "healthy-kept")
+    ]
+
+    assert {:ok, _count} = Metrics.process_batch(messages)
+
+    assert snmp_facts(device.uid, actor) == []
+    assert [%{value: "healthy-kept"}] = snmp_facts(healthy.uid, actor)
+
+    assert_receive {:fence_telemetry, [:serviceradar, :identity_fence, :abandoned], %{count: 1},
+                    %{pipeline: :metrics_processor, device_id: abandoned_uid}}
+
+    assert abandoned_uid == device.uid
+  end
+
+  defp once_hook(fun) do
+    fired = :atomics.new(1, [])
+
+    hook(fn ->
+      if :atomics.compare_exchange(fired, 1, 0, 1) == :ok, do: fun.()
+    end)
+  end
+
+  defp hook(fun) do
+    Application.put_env(:serviceradar_core, :identity_fence_test_hooks, %{
+      metrics_processor_after_pin: fun
+    })
+  end
+
+  defp bump_revision!(uid, actor) do
+    {:ok, device} = Device.get_by_uid(uid, true, actor: actor)
+
+    device
+    |> Ash.Changeset.for_update(:bump_identity_revision, %{}, actor: actor)
+    |> Ash.update!(actor: actor)
+  end
+
+  defp create_device!(actor, ip) do
+    suffix = System.unique_integer([:positive, :monotonic])
+    uid = "sr:#{Ecto.UUID.generate()}"
+
+    Device
+    |> Ash.Changeset.for_create(
+      :create,
+      %{
+        uid: uid,
+        hostname: "dev-#{suffix}.example.com",
+        name: "dev-#{suffix}.example.com",
+        ip: ip,
+        partition: "default"
+      },
+      actor: actor
+    )
+    |> Ash.create!(actor: actor)
+  end
+
+  defp register_agent!(actor, device_uid) do
+    suffix = System.unique_integer([:positive, :monotonic])
+    agent_id = "agent-fence-#{suffix}"
+
+    Agent
+    |> Ash.Changeset.for_create(
+      :register_connected,
+      %{
+        uid: agent_id,
+        name: agent_id,
+        type_id: 0,
+        device_uid: device_uid
+      },
+      actor: actor
+    )
+    |> Ash.create!(actor: actor)
+  end
+
+  defp snmp_message(target_ip, metric_name, oid, raw_value) do
+    now_ns = System.os_time(:nanosecond)
+
+    data =
+      MetricBatch.encode(%MetricBatch{
+        schema_version: "serviceradar.metric.v1",
+        resource: %MetricResource{
+          agent_id: "snmp-agent-1",
+          gateway_id: "gateway-1",
+          partition: "default",
+          service_name: "snmp",
+          service_type: "snmp",
+          target_device_ip: target_ip
+        },
+        ingest_identity: %IngestIdentity{
+          source: "snmp-metrics",
+          payload_kind: "serviceradar.metric.v1",
+          producer_id: "snmp-agent-1",
+          producer_kind: "agent"
+        },
+        emitted_at_unix_nano: now_ns,
+        metrics: [
+          %Metric{
+            name: metric_name,
+            metric_type: "snmp",
+            kind: :METRIC_KIND_GAUGE,
+            tags: entries(%{"host" => target_ip}),
+            metadata:
+              entries(%{
+                "oid" => oid,
+                "data_type" => "string",
+                "non_numeric" => "true"
+              }),
+            points: [
+              %MetricPoint{
+                value: 0.0,
+                raw_value: raw_value,
+                raw_value_type: :METRIC_VALUE_TYPE_STRING,
+                observed_at_unix_nano: now_ns
+              }
+            ]
+          }
+        ]
+      })
+
+    %{data: data, metadata: %{subject: "metrics.snmp.fact", source: "snmp-metrics"}}
+  end
+
+  defp host_if_message(agent_id, if_index, if_name, mac) do
+    now_ns = System.os_time(:nanosecond)
+
+    data =
+      MetricBatch.encode(%MetricBatch{
+        schema_version: "serviceradar.metric.v1",
+        resource: %MetricResource{
+          agent_id: agent_id,
+          gateway_id: "gateway-1",
+          partition: "default",
+          service_name: "sysmon",
+          service_type: "sysmon"
+        },
+        ingest_identity: %IngestIdentity{
+          source: "sysmon-metrics",
+          payload_kind: "serviceradar.metric.v1",
+          producer_id: agent_id,
+          producer_kind: "agent"
+        },
+        emitted_at_unix_nano: now_ns,
+        metrics: [
+          %Metric{
+            name: "network.bytes_recv",
+            metric_type: "sysmon.network",
+            kind: :METRIC_KIND_SUM,
+            temporality: :METRIC_TEMPORALITY_CUMULATIVE,
+            is_monotonic: true,
+            unit: "By",
+            tags: entries(%{"interface" => if_name}),
+            metadata:
+              entries(%{
+                "interface_kind" => "physical",
+                "oper_state" => "up",
+                "interface_mac" => mac
+              }),
+            points: [
+              %MetricPoint{
+                value: 1024.0,
+                raw_value: "1024",
+                raw_value_type: :METRIC_VALUE_TYPE_UINT64,
+                observed_at_unix_nano: now_ns,
+                if_index: if_index
+              }
+            ]
+          }
+        ]
+      })
+
+    %{data: data, metadata: %{subject: "metrics.sysmon.network", source: "sysmon-metrics"}}
+  end
+
+  defp snmp_facts(device_uid, actor) do
+    DeviceSNMPFact
+    |> Ash.Query.filter(device_uid == ^device_uid)
+    |> Ash.read!(actor: actor)
+  end
+
+  defp interfaces(device_uid, actor) do
+    Interface
+    |> Ash.Query.filter(device_id == ^device_uid)
+    |> Ash.read!(actor: actor)
+  end
+
+  defp entries(map) do
+    Enum.map(map, fn {key, value} -> %StringMapEntry{key: key, value: to_string(value)} end)
+  end
+end

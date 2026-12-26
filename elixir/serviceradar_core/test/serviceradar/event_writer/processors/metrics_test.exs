@@ -570,6 +570,62 @@ defmodule ServiceRadar.EventWriter.Processors.MetricsTest do
     end
   end
 
+  describe "control-plane fence helpers" do
+    test "control_plane_device_ids/2 returns distinct non-empty uids across both writers" do
+      snmp_rows = [
+        %{device_id: "sr:dev-1"},
+        %{device_id: "sr:dev-2"},
+        %{device_id: "sr:dev-1"},
+        %{device_id: nil},
+        %{device_id: ""}
+      ]
+
+      host_devices = %{
+        "agent-1" => "sr:dev-2",
+        "agent-2" => "sr:dev-3",
+        "agent-3" => ""
+      }
+
+      assert Enum.sort(Metrics.control_plane_device_ids(snmp_rows, host_devices)) == [
+               "sr:dev-1",
+               "sr:dev-2",
+               "sr:dev-3"
+             ]
+    end
+
+    test "split_snmp_rows/2 and split_host_devices/2 isolate stale devices from healthy siblings" do
+      excluded = MapSet.new(["sr:stale-1"])
+
+      snmp_rows = [
+        %{device_id: "sr:stale-1", metric_name: "sysDescr"},
+        %{device_id: "sr:live-1", metric_name: "sysDescr"}
+      ]
+
+      assert {[%{device_id: "sr:live-1"}], [%{device_id: "sr:stale-1"}]} =
+               Metrics.split_snmp_rows(snmp_rows, excluded)
+
+      host_devices = %{"agent-stale" => "sr:stale-1", "agent-live" => "sr:live-1"}
+
+      assert {%{"agent-live" => "sr:live-1"}, %{"agent-stale" => "sr:stale-1"}} =
+               Metrics.split_host_devices(host_devices, excluded)
+    end
+
+    test "remap_snmp_rows/2 redirects merged uids, drops nil targets, and preserves unmapped rows" do
+      rows = [
+        %{device_id: "sr:from-1", value: 1.0},
+        %{device_id: "sr:drop-1", value: 2.0},
+        %{device_id: "sr:keep-1", value: 3.0}
+      ]
+
+      redirects = %{"sr:from-1" => "sr:survivor-1", "sr:drop-1" => nil}
+
+      assert Metrics.remap_snmp_rows(rows, redirects) == [
+               %{device_id: "sr:survivor-1", value: 1.0},
+               %{device_id: "sr:keep-1", value: 3.0}
+             ]
+    end
+  end
+
   defp entries(map) do
     Enum.map(map, fn {key, value} -> %StringMapEntry{key: key, value: to_string(value)} end)
   end
