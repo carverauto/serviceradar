@@ -977,7 +977,9 @@ void main() {
         expect(playbackRequests, 2);
 
         // The native item ends: the prefetched window becomes active and
-        // the native PiP player is pointed at it while PiP stays open.
+        // the native PiP player is pointed at it while PiP stays open. The
+        // replacement Dart player is still initializing when PiP is restored.
+        hlsFactory.holdInitialization = true;
         await _emitNativePipEvent(tester, {
           'event': 'ended',
           'inPipWindow': false,
@@ -1008,6 +1010,15 @@ void main() {
           AppLifecycleState.resumed,
         );
         await tester.pump();
+        expect(nextPlayer.seeks, isEmpty);
+        expect(nextPlayer.isPlaying, isFalse);
+
+        // Once initialized, the replacement resumes where native playback
+        // stopped and in the state native playback reported.
+        hlsFactory.holdInitialization = false;
+        nextPlayer.initGate!.complete();
+        await tester.pump();
+        await tester.pump();
 
         expect(nextPlayer.seeks.last, const Duration(seconds: 95));
         expect(nextPlayer.isPlaying, isTrue);
@@ -1018,6 +1029,19 @@ void main() {
           find.byKey(const ValueKey<String>('camera_pip_button')),
         );
         await tester.pump();
+
+        // While AVKit is still entering PiP with the captured position, the
+        // inline controls cannot pause or seek the player underneath it.
+        final seeksWhileEntering = nextPlayer.seeks.length;
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_play_pause_button')),
+        );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_back_10_button')),
+        );
+        await tester.pump();
+        expect(nextPlayer.isPlaying, isTrue);
+        expect(nextPlayer.seeks, hasLength(seeksWhileEntering));
         await _emitNativePipEvent(tester, {
           'event': 'active',
           'inPipWindow': false,
@@ -1685,6 +1709,157 @@ void main() {
           hasLength(1),
           reason: 'When live WebRTC transitions to liveOff mid-PiP, active PiP must exit.',
         );
+      },
+    );
+
+    testWidgets(
+      'a dropped WebRTC connection exits PiP before unreachable viewer and relay close requests finish',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        var relayOpenCount = 0;
+        final peerFactory = _PipFakePeerFactory();
+        final hlsFactory = _PipFakeHlsFactory();
+        final calls = <MethodCall>[];
+
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+              const MethodChannel(MethodChannelCameraPipBridge.channelName),
+              (call) async {
+                calls.add(call);
+                if (call.method == 'isSupported') return true;
+                if (call.method == 'enterPiP') return true;
+                return null;
+              },
+            );
+        addTearDown(() {
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(
+                const MethodChannel(MethodChannelCameraPipBridge.channelName),
+                null,
+              );
+        });
+
+        final hangingClose = Completer<MobileHttpResponse>();
+        final httpClient = _FakeHttpClient((req) {
+          final path = req.uri.path;
+          if (req.method == 'DELETE' || path.endsWith('/close')) {
+            return hangingClose.future;
+          }
+          if (path == '/api/cameras/$_camId/snapshot' ||
+              path.startsWith('/api/cameras/$_camId/timeline/thumbnails/')) {
+            return _png(_fixedNow);
+          }
+          if (path == '/api/camera-relay-sessions' && req.method == 'POST') {
+            relayOpenCount++;
+            return _json(200, {
+              'data': {
+                'id': _relayId,
+                'camera_source_id': _camId,
+                'status': relayOpenCount == 1 ? 'active' : 'closed',
+                'playback_state': relayOpenCount == 1 ? 'ready' : 'closed',
+                'webrtc_enabled': relayOpenCount == 1,
+                'ice_servers': [],
+              },
+            });
+          }
+          if (path == '/api/camera-relay-sessions/$_relayId/webrtc/session' &&
+              req.method == 'POST') {
+            return _json(200, {
+              'data': {
+                'relay_session_id': _relayId,
+                'viewer_session_id': _viewerId,
+                'offer_sdp': 'v=0\r\ns=synthetic-offer\r\n',
+                'ice_servers': [],
+                'remote_ice_candidates': [],
+                'ice_gathering_state': 'complete',
+              },
+            });
+          }
+          if (path.endsWith('/answer')) {
+            return _json(200, {
+              'data': {
+                'relay_session_id': _relayId,
+                'viewer_session_id': _viewerId,
+                'remote_ice_candidates': [],
+                'ice_gathering_state': 'complete',
+              },
+            });
+          }
+          if (path == '/api/cameras/$_camId/timeline') {
+            return _json(200, {
+              'data': {
+                'camera_source_id': _camId,
+                'from_us': _fixedNow
+                    .subtract(const Duration(hours: 2))
+                    .microsecondsSinceEpoch,
+                'to_us': _fixedNow.microsecondsSinceEpoch,
+                'blocks': [],
+                'gaps': [],
+                'buckets': [],
+              },
+            });
+          }
+          return _json(200, {'ok': true});
+        });
+
+        final api = CameraApi(
+          api: ServiceRadarApi(httpClient: httpClient, now: () => _fixedNow),
+          httpClient: httpClient,
+          baseUri: _baseUri,
+          auth: _FakeAuth(),
+          now: () => _fixedNow,
+        );
+        final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
+        addTearDown(queue.dispose);
+        final pipController = CameraPipController();
+        addTearDown(pipController.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildShiftTheme(Brightness.light, TargetPlatform.iOS),
+            home: CameraDetailScreen(
+              camera: _makeCamera(),
+              api: api,
+              snapshotQueue: queue,
+              baseUri: _baseUri,
+              bootstrap: _makeBootstrap(),
+              liveRegistry: CameraLiveSessionRegistry(),
+              peerFactory: peerFactory,
+              hlsPlayerFactory: hlsFactory,
+              pipController: pipController,
+              isMeteredNetwork: () => false,
+              now: _fixedNow,
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        peerFactory.created.first.onConnectionState?.call('connected');
+        peerFactory.created.first.onFirstFrame?.call();
+        await tester.pump();
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_pip_button')),
+        );
+        await tester.pump();
+        await _emitNativePipEvent(tester, {
+          'event': 'active',
+          'inPipWindow': false,
+        });
+        expect(pipController.isPipActive, isTrue);
+
+        peerFactory.created.first.onConnectionState?.call('closed');
+        await tester.pump();
+
+        expect(peerFactory.created.first.disposed, isTrue);
+        expect(pipController.isPipActiveOrEntering, isFalse);
+        expect(calls.where((c) => c.method == 'exitPiP'), hasLength(1));
+        expect(hangingClose.isCompleted, isFalse);
       },
     );
 

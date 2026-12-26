@@ -81,6 +81,7 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
     private var startTimeoutTask: Task<Void, Never>?
     private var hlsTimeObserver: Any?
     private var hlsEndObserver: NSObjectProtocol?
+    private var hlsFailObserver: NSObjectProtocol?
     private var hlsItemStatusObservation: NSKeyValueObservation?
     private var hlsResumeOnReplace = false
 
@@ -407,6 +408,10 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
             NotificationCenter.default.removeObserver(observer)
         }
         hlsEndObserver = nil
+        if let observer = hlsFailObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        hlsFailObserver = nil
         hlsItemStatusObservation?.invalidate()
         hlsItemStatusObservation = nil
         guard let item else { return }
@@ -421,25 +426,41 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
                 self?.emitHlsPlaybackEvent("ended")
             }
         }
+        hlsFailObserver = NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.failedToPlayToEndTimeNotification,
+            object: item,
+            queue: .main
+        ) { [weak self] notification in
+            let error = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError
+            let authError = (notification.object as? AVPlayerItem)
+                .map { Self.isAuthFailure($0, error: error) } ?? false
+            Task { @MainActor [weak self] in
+                self?.reportHlsFailure(authError: authError)
+            }
+        }
         hlsItemStatusObservation = item.observe(\.status, options: [.new]) {
             [weak self] observed, _ in
             guard observed.status == .failed else { return }
-            let authError = Self.isAuthFailure(observed)
+            let authError = Self.isAuthFailure(observed, error: observed.error as NSError?)
             Task { @MainActor [weak self] in
-                self?.hlsResumeOnReplace = authError
-                self?.emitHlsPlaybackEvent("failed", extra: ["authError": authError])
+                self?.reportHlsFailure(authError: authError)
             }
         }
     }
 
-    private nonisolated static func isAuthFailure(_ item: AVPlayerItem) -> Bool {
+    private func reportHlsFailure(authError: Bool) {
+        hlsResumeOnReplace = authError
+        emitHlsPlaybackEvent("failed", extra: ["authError": authError])
+    }
+
+    private nonisolated static func isAuthFailure(_ item: AVPlayerItem, error: NSError?) -> Bool {
         let authStatusCodes = [401, 403, -12660]
         if let events = item.errorLog()?.events,
             events.contains(where: { authStatusCodes.contains($0.errorStatusCode) })
         {
             return true
         }
-        var error = item.error as NSError?
+        var error = error
         while let current = error {
             let text = current.localizedDescription.lowercased()
             if authStatusCodes.contains(current.code)
@@ -478,9 +499,7 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
     }
 
     private func resolveWebRtcTrack(textureId: NSNumber) -> RTCVideoTrack? {
-        let plugin =
-            messenger.flatMap { FlutterWebRTCPlugin.instance(for: $0) }
-            ?? FlutterWebRTCPlugin.sharedSingleton()
+        let plugin = messenger.flatMap { FlutterWebRTCPlugin.instance(for: $0) }
         guard let renders = plugin?.renders,
             let renderer = renders[textureId] as? FlutterRTCVideoRenderer
         else {

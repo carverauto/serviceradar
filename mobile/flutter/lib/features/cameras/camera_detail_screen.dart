@@ -86,6 +86,8 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   bool _pausedDartHlsForNativePip = false;
   bool _isNativeExternalPipActive = false;
   Duration _nativeHlsPosition = Duration.zero;
+  Duration? _pendingDartHlsPosition;
+  bool? _pendingDartHlsPlay;
   bool _isFullscreenOpen = false;
   bool _isStarred = false;
   bool _deferredAuxStarted = false;
@@ -315,23 +317,16 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       case CameraPipEventType.restored:
         _isNativeExternalPipActive = false;
         _isAppInBackground = false;
-        final player = _hlsPlayer;
-        if (_isRecordingMode && player != null) {
-          final shouldPlay = event.isPlaying ?? _pausedDartHlsForNativePip;
-          _applyNativeHlsPosition(player, event);
-          if (shouldPlay && !player.isPlaying && _canStartDartHls) {
-            unawaited(player.play());
-          }
-        }
+        _handOffNativeHls(
+          event,
+          play: event.isPlaying ?? _pausedDartHlsForNativePip,
+        );
         _pausedDartHlsForNativePip = false;
         _pausedByLifecycle = false;
       case CameraPipEventType.stopped:
         _isNativeExternalPipActive = false;
         _pausedDartHlsForNativePip = false;
-        final player = _hlsPlayer;
-        if (_isRecordingMode && player != null) {
-          _applyNativeHlsPosition(player, event);
-        }
+        _handOffNativeHls(event, play: false);
         if (_isAppInBackground) {
           _stopPlaybackForBackground();
         }
@@ -372,10 +367,24 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       !_isNativeExternalPipActive &&
       (!_isAppInBackground || _pipController.isInPipWindow);
 
-  void _applyNativeHlsPosition(CameraHlsPlayer player, CameraPipEvent event) {
+  bool get _dartHlsControlsLocked =>
+      _isNativeExternalPipActive ||
+      (_pipController.isPipActiveOrEntering && !_pipController.isInPipWindow);
+
+  void _handOffNativeHls(CameraPipEvent event, {required bool play}) {
+    final player = _hlsPlayer;
+    if (!_isRecordingMode || player == null) return;
+    if (!player.isInitialized) {
+      _pendingDartHlsPosition = event.position;
+      _pendingDartHlsPlay = play;
+      return;
+    }
     final targetPos = event.position;
     if (targetPos != null && targetPos != player.position) {
       unawaited(player.seekTo(targetPos));
+    }
+    if (play && !player.isPlaying && _canStartDartHls) {
+      unawaited(player.play());
     }
   }
 
@@ -745,8 +754,16 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       if (!mounted || _hlsPlayer != player) return;
       if (_isNativeExternalPipActive) {
         _pausedDartHlsForNativePip = true;
-      } else if (_canStartDartHls) {
-        await player.play();
+      } else {
+        final resumeAt = _pendingDartHlsPosition;
+        final resumePlay = _pendingDartHlsPlay ?? true;
+        _pendingDartHlsPosition = null;
+        _pendingDartHlsPlay = null;
+        if (resumeAt != null) {
+          await player.seekTo(resumeAt);
+          if (!mounted || _hlsPlayer != player) return;
+        }
+        if (resumePlay && _canStartDartHls) await player.play();
       }
       _notifyDetailChanged();
     } on Object {
@@ -826,6 +843,8 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   void _disposeHlsPlayer() {
     final player = _hlsPlayer;
     _hlsPlayer = null;
+    _pendingDartHlsPosition = null;
+    _pendingDartHlsPlay = null;
     _activePlaylistUri = null;
     if (player != null) {
       player.onStateChanged = null;
@@ -835,7 +854,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
 
   Future<void> _togglePlayPause() async {
     final player = _hlsPlayer;
-    if (player == null || _isNativeExternalPipActive) return;
+    if (player == null || _dartHlsControlsLocked) return;
     if (player.isPlaying) {
       await player.pause();
     } else if (_canStartDartHls) {
@@ -846,7 +865,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
 
   Future<void> _seekRelative(Duration delta) async {
     final player = _hlsPlayer;
-    if (player == null || _isNativeExternalPipActive) return;
+    if (player == null || _dartHlsControlsLocked) return;
     await player.seekTo(player.position + delta);
     if (!mounted || _hlsPlayer != player) return;
     if (player.isInitialized) {

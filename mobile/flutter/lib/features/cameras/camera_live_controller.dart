@@ -1185,6 +1185,9 @@ class CameraLiveController extends ChangeNotifier {
     }
 
     if (peer != null) {
+      if (identical(_state.peer, peer)) {
+        _setState(_state.copyWith(clearPeer: true));
+      }
       await peer.dispose();
     }
     await _closeViewer(relayId, viewerId);
