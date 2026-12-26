@@ -7,7 +7,7 @@
   "credential_slots": [],
   "description": "Paused failure alerts for all GitHub webhook endpoints. Subscribe to deployment_status and workflow_run.",
   "files": {
-    "README.md": "c267c5d930c3c4779bbb6a3e60bd6b92ff43293760bcb17b331eb20f253a8130",
+    "README.md": "450b5b706e26e48d80423f24989d5fb9c07c59e3cc65e92c882138be3b6f5bb8",
     "assets/architecture.svg": "f5183dd408ad34686f6245f299274a954955f41dbc661de6a20d0aa5a336099b",
     "rules/github_deployment_status_failure.json": "4f6c3930588f5d2de3e1b46b0d9a9ee2bd9210188ae87b97f2a98f9c089b02dc",
     "rules/github_workflow_run_failure.json": "64342bb14594b88544c61f4957bb70a6cee6da8dd3ea2acd6b7bce2c265d48ed"

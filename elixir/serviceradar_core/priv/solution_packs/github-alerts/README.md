@@ -1,6 +1,7 @@
 # GitHub Alerts
 
-In Settings > Integrations > Webhooks, configure a signed GitHub endpoint.
+Open Inbound webhooks at `/settings/integrations/webhooks` and configure a
+signed GitHub endpoint.
 Subscribe to Deployment statuses and Workflow runs in GitHub and ServiceRadar.
 Confirm the ping and check Events. Install this pack and enable the desired
 rules in Rules. Both start paused and cover every verified GitHub endpoint.

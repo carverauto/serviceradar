@@ -8,7 +8,7 @@ alert logic. A private GitHub Enterprise Server may only reach a local agent.
 
 ## What Changes
 
-- Add Settings > Integrations > Webhooks. An authorized operator selects
+- Add Inbound webhooks to Settings. An authorized operator selects
   GitHub, binds a signing credential, limits sources and event types, copies
   the URL, verifies a ping and follows a delivery into Events.
 - Normalize accepted events once for SRQL and stateful alert evaluation.
