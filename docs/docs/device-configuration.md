@@ -56,7 +56,7 @@ Deleting a device hides it from the inventory. It stays deleted until someone
 restores it, even if a sweep, an integration or an agent finds it again. To see
 deleted devices that are still found, open
 [Deleted, still seen](./network-sweeps.md#deleted-devices-that-a-sweep-still-finds)
-from the **Devices** page.
+or **Kept deleted** from the **Devices** page.
 
 ## Bulk Import Cameras
 

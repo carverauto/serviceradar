@@ -257,24 +257,33 @@ A result recorded without a device still counts toward the run's host totals.
 
 A device that someone deletes stays deleted until someone restores it. When a
 sweep, discovery job, integration, camera plugin or agent finds it again,
-ServiceRadar records what found it and when.
+ServiceRadar records what found it and when. A sweep records a sighting only
+when the address answers.
 
-The **Devices** page then shows **Deleted, still seen** with the number of
-devices. It opens a list with who deleted each device, what still finds it, and
-the reported hostname and MAC when they differ from the device's own. A sweep
-group's page shows how many deleted devices that group still finds, with a link
-to them. A deleted device's own page lists everything that has found it.
+On **Devices**, open **Deleted, still seen** to review devices with at least
+one unacknowledged sighting. Each device counts once. Devices whose reporting
+agent is online appear first, followed by the others in order of most recent
+sighting. Each row shows who deleted the device, what still finds it, and how
+the reported hostname and MAC differ from the device's own.
 
-Each device in the list has these actions:
+A sweep group's page counts devices with an unacknowledged sighting from that
+group. Select a nonzero count to filter the list to those devices. You still
+see reports from all their observers. The deleted device's own page also
+shows every sighting, including acknowledged ones.
 
 | Action | Effect | Permission |
 | --- | --- | --- |
-| **Restore** | Puts the device back in the inventory. | `devices.update` |
+| **Restore** | Returns the device to inventory and clears its sightings. | `devices.update` |
 | **Add as new device** | Adds a separate device at the reported address and acknowledges the deleted device's current sightings. The deleted device stays deleted. Later sweeps update the new device. | `devices.create` |
-| **Keep deleted** | Hides the device from the list and the count. It returns when something else finds it, or when its reported hostname or MAC changes. | `devices.update` |
+| **Keep deleted** | Acknowledges the device's current sightings and leaves it deleted. | `devices.update` |
 
-**Kept deleted** shows the devices that were kept. Viewing the list needs
-`devices.view`. Access to a device group is not enough for these actions.
+**Kept deleted** lists devices whose sightings are all acknowledged, including
+those for which you chose **Add as new device**. If only these devices remain,
+**Devices** links directly to **Kept deleted**. A new observer or a change in
+reported hostname or MAC returns the device to **Still seen** and the count.
+
+Viewing the list requires `devices.view`. The actions require the fleet-wide
+permissions listed above.
 
 ## Running Scans Panel
 

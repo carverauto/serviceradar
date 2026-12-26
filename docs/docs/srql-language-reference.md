@@ -532,7 +532,7 @@ fields; using a field that the entity does not support returns an
 |----------------|---------|-------------|
 | `devices` | `device`, `device_inventory` | Device inventory and current state |
 | `device_availability_history` | `device_availability_transitions`, `availability_history` | Merged device availability changes: each row is `from_state` from `from_since` until `changed_at`, then `to_state`. Row listing only; `stats:`, `rollup_stats:` and `bucket:` are refused. Requires `devices.view`. |
-| `deleted_device_sightings` | — | What still finds a device that an operator deleted, one row per device and observer. Row listing only; `stats:`, `rollup_stats:` and `bucket:` are refused. Requires `devices.view`. See [fields](#deleted_device_sightings). |
+| `deleted_device_sightings` | | What still finds a device that an operator deleted, one row per device and observer. Row listing only; `stats:`, `rollup_stats:` and `bucket:` are refused. Requires `devices.view`. See [fields](#deleted_device_sightings). |
 | `events` | `activity` | Normalized OCSF events and activity |
 | `anomaly_episodes` | | Current and closed detector episodes. Requires `observability.events.view`. |
 | `anomaly_transitions` | | Recorded episode changes and detector evidence. Requires `observability.events.view`. |
@@ -725,8 +725,12 @@ the query works with StarRocks on or off.
 | `acknowledged_by` | | The operator who acknowledged it |
 | `seen_count` | | How often the observer found the device |
 | `first_seen_at` / `acknowledged_at` | | RFC3339 timestamps; accept `>`, `>=`, `<` and `<=` |
-| `last_seen_at` | `time:` | Last time the observer found the device |
+| `last_seen_at` | | Last time the observer found the device. Accepts the same RFC3339 comparisons. The `time:` range applies to this field. |
 | `id` | | Sighting UUID |
+
+The result includes `acknowledged_hostname` and `acknowledged_mac` for comparison
+with the current report. These values reflect the last acknowledgement, even
+if `acknowledged` is now `false`. They cannot be used as filters.
 
 Each row also returns the deleted device's own `device_name`, `device_hostname`,
 `device_ip` and `device_mac`, with `deleted_at`, `deleted_by` and

@@ -639,8 +639,8 @@ for dry-run review, execution gates, and device/source allowlists.
   `live_devices`, and a raised pass `:failed`, which never stops the purge. A returning device
   is restored with a revival audit row: a sweep that finds its address answering restores it
   whatever its discovery sources, and so does a sync that reports it again; a sweep that finds
-  the address down leaves it deleted. A sweep never writes its sighting to a tombstone it does
-  not restore.
+  the address down leaves it deleted. A sweep leaves the device record unchanged if it
+  does not restore it. Sightings of operator-deleted devices are stored separately.
 - Scheduled duplicate reconciliation (`Identity.DuplicateSweep`) is
   bounded (all five candidate scans pushed down into SQL, optional
   `:query_timeout_ms`, capped merges per run) and obeys the same merge policy
