@@ -344,8 +344,9 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageControllerTest do
     end
   end
 
-  # Each document parses, so the pack import answers that it has no pack file.
-  # Without a boundary the parser reads no part and leaves the body unread.
+  # Each document but the last parses, so the pack import answers that it has no
+  # pack file. Without a boundary the parser reads no part and leaves the body
+  # unread. A field past the 1 MiB budget for fields is the parser's refusal.
   defp multipart_cases do
     complete = @part <> "example\r\n--synthetic--\r\n"
 
@@ -353,7 +354,9 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageControllerTest do
       {"complete", @multipart, complete, true, @missing_upload},
       {"short epilogue", @multipart, complete <> "epilogue", true, @missing_upload},
       {"epilogue past the budget", @multipart, complete <> :binary.copy("a", 3 * @ordinary), false, @missing_upload},
-      {"no boundary", "multipart/form-data", @part <> :binary.copy("a", 3 * @ordinary), false, @missing_upload}
+      {"no boundary", "multipart/form-data", @part <> :binary.copy("a", 3 * @ordinary), false, @missing_upload},
+      {"field over its budget", @multipart, @part <> :binary.copy("a", @ordinary + 1) <> "\r\n--synthetic--\r\n",
+       false, {400, "malformed_request"}}
     ]
   end
 

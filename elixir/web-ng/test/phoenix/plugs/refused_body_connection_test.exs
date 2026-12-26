@@ -30,14 +30,18 @@ defmodule ServiceRadarWebNGWeb.Plugs.RefusedBodyConnectionTest do
   @callback_path "/api/v1/automation/callback-grants/example/actions/remote_access.ssh_ca.bundle.read"
 
   # The routes whose limit is smaller than the ordinary one, spelled the way the
-  # router decodes them, with the status and error of a refusal.
+  # router decodes them, with the answer to a refusal and the answer of the route
+  # to a body at the limit. A route that raises on that body (the CSRF check, or
+  # the grant lookup in a tier without a database) ends its connection itself.
   @malformed {400, "malformed_request"}
+  @forbidden {{403, "Forbidden"}, :ended_by_raise}
   @small_limit_routes [
-    {"/%6Fauth/token", @form, @small, @malformed},
-    {"/auth/sign%2Din", @form, @small, @malformed},
-    {"/auth/local/%73ign-in", @form, @small, @malformed},
-    {"/topology/%71uery", @json, @small, @malformed},
-    {@callback_path <> "/", @json, @callback_limit, {401, "callback_denied"}}
+    {"/%6Fauth/token", @form, @small, @malformed, {{400, "invalid_request"}, :open}},
+    {"/auth/sign%2Din", @form, @small, @malformed, @forbidden},
+    {"/auth/local/%73ign-in", @form, @small, @malformed, @forbidden},
+    {"/topology/%71uery", @json, @small, @malformed, @forbidden},
+    {@callback_path <> "/", @json, @callback_limit, {401, "callback_denied"},
+     {{500, "Internal Server Error"}, :ended_by_raise}}
   ]
 
   setup do
@@ -67,35 +71,38 @@ defmodule ServiceRadarWebNGWeb.Plugs.RefusedBodyConnectionTest do
     end
   end
 
-  test "a small-limit route reads a body at its limit and refuses one byte more", %{port: port} do
-    for {path, content_type, limit, expected} <- @small_limit_routes do
-      headers = [{"content-type", content_type}]
-
-      {_status, accepted, _body} =
-        port |> HTTPWire.open_http1() |> HTTPWire.http1("POST", path, headers, body(content_type, limit))
-
-      assert List.keyfind(accepted, "connection", 0) == nil, path
-
+  test "a small-limit route hands a body at its limit to the route", %{port: port} do
+    for {path, content_type, limit, _refusal, {expected, connection}} <- @small_limit_routes do
       socket = HTTPWire.open_http1(port)
-      {status, refused, response} = HTTPWire.http1(socket, "POST", path, headers, body(content_type, limit + 1))
+      request = [{"content-type", content_type}]
+      {status, headers, response} = HTTPWire.http1(socket, "POST", path, request, body(content_type, limit))
+
       assert answer(status, response) == expected, path
-      assert List.keyfind(refused, "connection", 0) == {"connection", "close"}, path
-      assert HTTPWire.await_close(socket) == :closed, path
+      assert List.keyfind(headers, "connection", 0) == nil, path
+
+      if connection == :open do
+        {status, headers, response} = HTTPWire.http1(socket, "POST", path, request, body(content_type, limit))
+        assert answer(status, response) == expected, path
+        assert List.keyfind(headers, "connection", 0) == nil, path
+      else
+        assert HTTPWire.await_close(socket) == :closed, path
+      end
     end
   end
 
   test "an HTTP/2 connection serves every request after a refusal", %{port: port} do
     at_limit =
-      Enum.map(@small_limit_routes, fn {path, content_type, limit, _expected} ->
-        {"at the limit of #{path}", path, content_type, body(content_type, limit), nil}
+      Enum.map(@small_limit_routes, fn {path, content_type, limit, _refusal, {expected, _connection}} ->
+        {"at the limit of #{path}", path, content_type, body(content_type, limit), expected}
       end)
 
     accepted = [{"read to its end", "/api/v1/identity/resolve", @json, json(64), {401, "unauthorized"}} | at_limit]
 
     Enum.reduce(refused() ++ accepted, HTTPWire.open_http2(port), fn {name, path, content_type, body, expected}, conn ->
-      {conn, {status, headers, response}} = HTTPWire.http2(conn, "POST", path, [{"content-type", content_type}], body)
+      request = [{"content-type", content_type}, {"content-length", Integer.to_string(byte_size(body))}]
+      {conn, {status, headers, response}} = HTTPWire.http2(conn, "POST", path, request, body)
 
-      if expected, do: assert(answer(status, response) == expected, name)
+      assert answer(status, response) == expected, name
       assert List.keyfind(headers, "connection", 0) == nil, name
       conn
     end)
@@ -111,12 +118,17 @@ defmodule ServiceRadarWebNGWeb.Plugs.RefusedBodyConnectionTest do
       {"automation callback over its limit", @callback_path, @json, json(@callback_limit + 1), {401, "callback_denied"}},
       {"scan refused before its document is read", "/api/v1/scans", @json, json(64), {401, "unauthorized"}}
     ] ++
-      Enum.map(@small_limit_routes, fn {path, content_type, limit, expected} ->
-        {"over the limit of #{path}", path, content_type, body(content_type, limit + 1), expected}
+      Enum.map(@small_limit_routes, fn {path, content_type, limit, refusal, _at_limit} ->
+        {"over the limit of #{path}", path, content_type, body(content_type, limit + 1), refusal}
       end)
   end
 
-  defp answer(status, body), do: {status, Jason.decode!(body)["error"]}
+  defp answer(status, body) do
+    case Jason.decode(body) do
+      {:ok, %{"error" => error}} -> {status, error}
+      _not_json -> {status, body}
+    end
+  end
 
   # Bodies of exactly `size` bytes.
   defp body(@json, size), do: json(size)
