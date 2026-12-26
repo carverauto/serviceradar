@@ -30,7 +30,8 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
     * Merge chains resolve through
       `ServiceRadar.Inventory.Identity.MergeChainResolver`. Cycles, depth-cap
       breaches, non-live terminal devices (`:tombstoned` or `:purged`), and
-      anchor-blocked `platform.ocsf_agents` links are counted and never
+      anchor-blocked `platform.ocsf_agents`, `platform.device_identifiers`, and
+      `platform.device_identifier_archive` rows are counted and never
       repointed in either dry-run or apply mode.
     * In `"apply"` mode, every repaired `{from_uid, to_uid}` group runs inside a
       transaction that locks every existing `platform.ocsf_devices` row along
@@ -103,7 +104,8 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
     },
     "platform.device_agent_availability" => %{
       key_type: :uuid,
-      unique_col: "agent_id"
+      unique_col: "agent_id",
+      touch_updated_at: true
     },
     "platform.device_availability_evidence" => %{
       key_type: :composite_text
@@ -598,7 +600,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
     dcol = device_col(entry)
 
     extra_select =
-      if entry.table == "platform.device_identifiers" do
+      if identifier_table?(entry.table) do
         ", t.identifier_type, t.identifier_value"
       else
         ""
@@ -686,11 +688,8 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
     {key, nil, %{candidate_uids: candidate_uids}}
   end
 
-  defp decode_candidate_row(
-         [key, uid, identifier_type, identifier_value],
-         "platform.device_identifiers",
-         :bigint
-       ) do
+  defp decode_candidate_row([key, uid, identifier_type, identifier_value], table, :bigint)
+       when table in ["platform.device_identifiers", "platform.device_identifier_archive"] do
     {key, uid, %{identifier_type: identifier_type, identifier_value: identifier_value}}
   end
 
@@ -862,7 +861,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
         if mode == :dry_run and dry_run_anchor_blocked?(entry.table, key, meta, to_uid, actor) do
           {%{acc | skipped_anchor_blocked: acc.skipped_anchor_blocked + 1}, groups}
         else
-          item = if entry.table == "platform.device_identifiers", do: {key, meta}, else: key
+          item = if identifier_table?(entry.table), do: {key, meta}, else: key
           next_acc = %{acc | candidates: acc.candidates + 1}
 
           next_groups =
@@ -879,11 +878,16 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
     AgentAnchor.conflicts_with_anchor?(agent_uid, to_uid, actor)
   end
 
-  defp dry_run_anchor_blocked?("platform.device_identifiers", _id, meta, to_uid, actor) do
+  defp dry_run_anchor_blocked?(table, _id, meta, to_uid, actor)
+       when table in ["platform.device_identifiers", "platform.device_identifier_archive"] do
     anchor_blocked_identifier?(meta, to_uid, actor)
   end
 
   defp dry_run_anchor_blocked?(_table, _key, _meta, _to_uid, _actor), do: false
+
+  defp identifier_table?(table) do
+    table in ["platform.device_identifiers", "platform.device_identifier_archive"]
+  end
 
   defp anchor_blocked_identifier?(
          %{identifier_type: "agent_id", identifier_value: agent_uid},
@@ -905,13 +909,28 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
          actor,
          stats
        ) do
+    classified_ids =
+      Enum.reduce(groups, MapSet.new(), fn {_from_uid, _to_uid, _path, keys}, acc ->
+        Enum.reduce(keys, acc, &MapSet.put(&2, &1))
+      end)
+
     groups
-    |> Enum.reduce_while({:ok, {stats, MapSet.new()}}, fn {from_uid, to_uid, path, keys},
-                                                          {:ok, {acc, repaired_ids}} ->
+    |> Enum.reduce_while({:ok, {stats, MapSet.new(), MapSet.new()}}, fn {from_uid, to_uid, path,
+                                                                         keys},
+                                                                        {:ok,
+                                                                         {acc, repaired_ids,
+                                                                          remaining_candidate_ids}} ->
       case apply_group(entry, spec, from_uid, to_uid, path, keys, actor) do
         {:ok, outcome} ->
           next_repaired_ids =
             Enum.reduce(Map.get(outcome, :repaired_ids, []), repaired_ids, &MapSet.put(&2, &1))
+
+          next_remaining =
+            if outcome.candidate_adjustment == 0 do
+              Enum.reduce(keys, remaining_candidate_ids, &MapSet.put(&2, &1))
+            else
+              remaining_candidate_ids
+            end
 
           next_acc = %{
             acc
@@ -924,15 +943,19 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
               depth_exceeded: acc.depth_exceeded + outcome.depth_exceeded
           }
 
-          {:cont, {:ok, {next_acc, next_repaired_ids}}}
+          {:cont, {:ok, {next_acc, next_repaired_ids, next_remaining}}}
 
         {:error, _} = error ->
           {:halt, error}
       end
     end)
     |> case do
-      {:ok, {final_stats, _repaired_ids}} -> {:ok, final_stats}
-      {:error, _} = error -> error
+      {:ok, {final_stats, _repaired_ids, remaining_candidate_ids}} ->
+        skipped_only_count = MapSet.size(classified_ids) - MapSet.size(remaining_candidate_ids)
+        {:ok, %{final_stats | candidates: max(final_stats.candidates - skipped_only_count, 0)}}
+
+      {:error, _} = error ->
+        error
     end
   end
 
@@ -1055,14 +1078,8 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
 
   defp maybe_lock_availability_rows(_table, _chain_uids), do: :ok
 
-  defp apply_table_strategy(
-         %{table: "platform.device_identifiers"} = entry,
-         spec,
-         from_uid,
-         to_uid,
-         items,
-         actor
-       ) do
+  defp apply_table_strategy(%{table: table} = entry, spec, from_uid, to_uid, items, actor)
+       when table in ["platform.device_identifiers", "platform.device_identifier_archive"] do
     {blocked, allowed} =
       Enum.split_with(items, fn {_id, meta} ->
         anchor_blocked_identifier?(meta, to_uid, actor)
@@ -1117,13 +1134,12 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
       AND #{key_col} = ANY(#{array_expr})
     """
 
-    with {:ok, %{num_rows: count}} <- Repo.query(sql, [from_uid, to_uid, keys]),
-         :ok <-
-           if(entry.table == "platform.device_identifier_archive",
-             do: maybe_bump_identity_revisions(count, from_uid, to_uid),
-             else: :ok
-           ) do
-      {:ok, %{repaired: count, skipped_non_live_terminal: 0, skipped_anchor_blocked: 0}}
+    case Repo.query(sql, [from_uid, to_uid, keys]) do
+      {:ok, %{num_rows: count}} ->
+        {:ok, %{repaired: count, skipped_non_live_terminal: 0, skipped_anchor_blocked: 0}}
+
+      {:error, _} = error ->
+        error
     end
   end
 

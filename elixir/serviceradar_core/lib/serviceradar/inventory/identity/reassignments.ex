@@ -380,26 +380,9 @@ defmodule ServiceRadar.Inventory.Identity.Reassignments do
   `from_id` to `to_id`, reusing the collision-deletion and superseded alert
   retirement semantics of `reassign_stateful_alert_rule_states/2`.
 
-  Returns `{:ok, affected_count}` where `affected_count` is the number of
-  locked candidate rows processed in this batch.
-  """
-  @spec reassign_stateful_alert_rule_states_by_ids(String.t(), String.t(), [String.t()]) ::
-          {:ok, non_neg_integer()} | {:error, term()}
-  def reassign_stateful_alert_rule_states_by_ids(_from_id, _to_id, []), do: {:ok, 0}
-
-  def reassign_stateful_alert_rule_states_by_ids(from_id, to_id, ids)
-      when is_binary(from_id) and is_binary(to_id) and from_id != "" and to_id != "" and
-             from_id != to_id and is_list(ids) do
-    case reassign_stateful_alert_rule_states_with_ids(from_id, to_id, ids) do
-      {:ok, affected_ids} -> {:ok, length(affected_ids)}
-      {:error, _} = error -> error
-    end
-  end
-
-  @doc """
-  Like `reassign_stateful_alert_rule_states_by_ids/3`, but returns the distinct
-  UUID strings of locked source rows processed so callers handling dual-column
-  redirects can deduplicate counts across passes.
+  Returns `{:ok, affected_ids}` with the distinct UUID strings of locked source
+  rows processed so callers handling dual-column redirects can deduplicate
+  counts across passes.
   """
   @spec reassign_stateful_alert_rule_states_with_ids(String.t(), String.t(), [String.t()]) ::
           {:ok, [String.t()]} | {:error, term()}

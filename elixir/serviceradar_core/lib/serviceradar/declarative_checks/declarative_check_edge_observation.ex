@@ -286,10 +286,6 @@ defmodule ServiceRadar.DeclarativeChecks.DeclarativeCheckEdgeObservation do
   end
 
   defp next_target_key(target_key, from_uid, to_uid) do
-    cond do
-      target_key == "device:#{from_uid}" -> "device:#{to_uid}"
-      target_key == from_uid -> to_uid
-      true -> target_key
-    end
+    if target_key == "device:#{from_uid}", do: "device:#{to_uid}", else: target_key
   end
 end

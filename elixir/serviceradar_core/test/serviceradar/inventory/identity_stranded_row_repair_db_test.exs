@@ -343,6 +343,16 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
 
     ident_id = insert_device_identifier(src.uid, "agent_id", agent_uid)
 
+    %{rows: [[archive_id]]} =
+      Repo.query!(
+        """
+        INSERT INTO platform.device_identifier_archive (id, device_id, identifier_type, identifier_value, archive_reason)
+        VALUES (nextval('platform.device_identifiers_id_seq'), $1, 'agent_id', $2, 'synthetic_test')
+        RETURNING id
+        """,
+        [src.uid, agent_uid]
+      )
+
     Repo.query!(
       "INSERT INTO platform.ocsf_agents (uid, device_uid) VALUES ($1, $2)",
       [agent_uid, src.uid]
@@ -362,6 +372,16 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
              1
 
     assert dry_report.tables["platform.device_identifiers"].repaired == 0
+    assert delta(dry_report, baseline, "platform.device_identifier_archive", :candidates) == 0
+
+    assert delta(
+             dry_report,
+             baseline,
+             "platform.device_identifier_archive",
+             :skipped_anchor_blocked
+           ) == 1
+
+    assert dry_report.tables["platform.device_identifier_archive"].repaired == 0
     assert delta(dry_report, baseline, "platform.ocsf_agents", :candidates) == 0
     assert delta(dry_report, baseline, "platform.ocsf_agents", :skipped_anchor_blocked) == 1
     assert dry_report.tables["platform.ocsf_agents"].repaired == 0
@@ -376,11 +396,20 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
              })
 
     assert delta(report, baseline, "platform.device_identifiers", :skipped_anchor_blocked) == 1
+
+    assert delta(report, baseline, "platform.device_identifier_archive", :skipped_anchor_blocked) ==
+             1
+
     assert delta(report, baseline, "platform.ocsf_agents", :skipped_anchor_blocked) == 1
 
     assert fetch_single_value(
              "SELECT device_id FROM platform.device_identifiers WHERE id = $1",
              [ident_id]
+           ) == src.uid
+
+    assert fetch_single_value(
+             "SELECT device_id FROM platform.device_identifier_archive WHERE id = $1",
+             [archive_id]
            ) == src.uid
 
     assert fetch_single_value(
