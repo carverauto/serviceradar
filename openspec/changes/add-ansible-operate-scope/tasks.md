@@ -1,0 +1,3 @@
+- [x] Confine the scope to required methods and paths.
+- [x] Verify explicit selection, opt-in and denial cases.
+- [x] Document tenant opt-in and user sign-in.
