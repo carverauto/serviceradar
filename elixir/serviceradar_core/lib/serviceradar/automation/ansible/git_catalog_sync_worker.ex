@@ -56,6 +56,9 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
   @min_interval_seconds 60
   @max_playbook_bytes 1_048_576
   @git_link_mode "120000"
+  @row_not_written "; row not written: "
+  @ls_files_record ~r/\A([0-7]{6}) [0-9a-f]{40,64} [0-3]\t(.+)\z/s
+  @ls_remote_record ~r/\A[0-9a-f]{40,64}\t(\S+)\z/
 
   # GitSource accepts only HTTPS addresses, so git is held to the same protocol.
   @git_env [
@@ -210,7 +213,10 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
     }
   end
 
-  defp string_or(v, _) when is_binary(v) and v != "", do: v
+  defp string_or(v, fallback) when is_binary(v) do
+    if String.trim(v) == "", do: fallback, else: v
+  end
+
   defp string_or(_, fallback), do: fallback
 
   defp tag_list(v) when is_list(v), do: v |> Enum.filter(&tag?/1) |> Enum.map(&to_string/1)
@@ -313,12 +319,8 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
     candidates = ["refs/heads/" <> ref, "refs/tags/" <> ref]
     ls_remote = ["ls-remote", "--end-of-options", "origin" | candidates]
 
-    with {:ok, output} <- git(git_runner, ls_remote, cd: repo_dir) do
-      advertised =
-        for line <- String.split(output, "\n", trim: true),
-            [_sha, name] <- [String.split(line, "\t", parts: 2)],
-            do: name
-
+    with {:ok, output} <- git(git_runner, ls_remote, cd: repo_dir, data: true),
+         {:ok, advertised} <- parse_records(output, "\n", @ls_remote_record, "ls-remote") do
       case Enum.find(candidates, &(&1 in advertised)) do
         nil -> {:error, {:invalid_git_source, :git_ref, "does not name a branch or tag"}}
         full_ref -> {:ok, full_ref}
@@ -331,19 +333,31 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
   defp tracked_links(repo_dir, opts) do
     git_runner = Keyword.get(opts, :git_runner, &System.cmd/3)
 
-    with {:ok, output} <- git(git_runner, ["ls-files", "--stage", "-z"], cd: repo_dir) do
-      links =
-        for entry <- String.split(output, <<0>>, trim: true),
-            [@git_link_mode <> " " <> _, path] <- [String.split(entry, "\t", parts: 2)],
-            into: MapSet.new(),
-            do: path
+    ls_files = ["ls-files", "--stage", "-z"]
 
-      {:ok, links}
+    with {:ok, output} <- git(git_runner, ls_files, cd: repo_dir, data: true),
+         {:ok, entries} <- parse_records(output, <<0>>, @ls_files_record, "ls-files") do
+      {:ok, for([@git_link_mode, path] <- entries, into: MapSet.new(), do: path)}
     end
   end
 
+  # Every record must have the documented shape; one that does not fails the sync.
+  defp parse_records(output, separator, pattern, command) do
+    output
+    |> String.split(separator, trim: true)
+    |> Enum.reduce_while({:ok, []}, fn record, {:ok, acc} ->
+      case Regex.run(pattern, record, capture: :all_but_first) do
+        nil -> {:halt, {:error, {:git_output, command}}}
+        [single] -> {:cont, {:ok, [single | acc]}}
+        captures -> {:cont, {:ok, [captures | acc]}}
+      end
+    end)
+  end
+
+  # Output read as data is standard output only; git's diagnostics stay out of it.
   defp git(runner, args, opts) do
-    cmd_opts = [stderr_to_stdout: true, env: @git_env]
+    cmd_opts = [env: @git_env]
+    cmd_opts = if opts[:data], do: cmd_opts, else: [{:stderr_to_stdout, true} | cmd_opts]
     cmd_opts = if opts[:cd], do: Keyword.put(cmd_opts, :cd, opts[:cd]), else: cmd_opts
 
     # Links in the repository are checked out as plain files holding the link text.
@@ -362,7 +376,7 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
 
     Enum.reduce(relpaths, %{}, fn relpath, diags ->
       abs = Path.join(repo_dir, relpath)
-      basename = relpath |> Path.basename() |> Path.rootname()
+      basename = fallback_name(relpath)
 
       case load_playbook(abs, basename, relpath in links) do
         {:ok, parsed} ->
@@ -378,19 +392,28 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
 
         {:error, {:parse_error, msg}} ->
           error_args = error_args(repo, relpath, basename, %{"yaml_error" => msg})
-          _ = upsert_fn.(error_args, actor: actor)
-          Map.put(diags, relpath, "yaml parse error: #{msg}")
+          note = error_row_note(upsert_fn.(error_args, actor: actor))
+          Map.put(diags, relpath, "yaml parse error: #{msg}#{note}")
 
         {:skip, reason} ->
           skip_args = error_args(repo, relpath, basename, %{"skipped" => reason})
-          _ = upsert_fn.(skip_args, actor: actor)
-          Map.put(diags, relpath, "skipped: #{reason}")
+          note = error_row_note(upsert_fn.(skip_args, actor: actor))
+          Map.put(diags, relpath, "skipped: #{reason}#{note}")
 
         {:error, reason} ->
           Map.put(diags, relpath, "read failed: #{inspect(reason)}")
       end
     end)
   end
+
+  # The name attribute trims, so a file name that is only whitespace falls back to the path.
+  defp fallback_name(relpath) do
+    name = relpath |> Path.basename() |> Path.rootname()
+    if String.trim(name) == "", do: relpath, else: name
+  end
+
+  defp error_row_note({:ok, _row}), do: ""
+  defp error_row_note({:error, reason}), do: "#{@row_not_written}#{inspect(reason)}"
 
   defp error_args(repo, relpath, name, diagnostics) do
     %{
@@ -436,11 +459,17 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
     synced = "synced #{length(relpaths) - map_size(diagnostics)} of #{length(relpaths)} playbooks"
     skipped = for {path, "skipped: " <> reason} <- diagnostics, do: "#{path}: #{reason}"
 
-    case skipped do
-      [] -> synced
-      skipped -> "#{synced}; skipped #{Enum.join(skipped, ", ")}"
-    end
+    unwritten =
+      for {path, "yaml parse error: " <> _ = message} <- diagnostics,
+          String.contains?(message, @row_not_written),
+          do: "#{path}: #{message}"
+
+    parts = labelled("skipped", skipped) ++ labelled("not recorded", unwritten)
+    Enum.join([synced | parts], "; ")
   end
+
+  defp labelled(_label, []), do: []
+  defp labelled(label, entries), do: ["#{label} #{Enum.join(entries, ", ")}"]
 
   defp record_sync(repo, status, summary, diagnostics, opts) do
     actor = Keyword.fetch!(opts, :actor)
@@ -469,6 +498,9 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
   end
 
   defp sanitize_git_error({:invalid_git_source, field, message}), do: "#{field} #{message}"
+
+  defp sanitize_git_error({:git_output, command}),
+    do: "git #{command} printed a record that is not in its documented format"
 
   defp sanitize_git_error(other), do: other |> inspect() |> String.slice(0, 200)
 

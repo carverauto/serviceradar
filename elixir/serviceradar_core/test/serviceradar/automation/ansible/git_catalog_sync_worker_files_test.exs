@@ -102,6 +102,77 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerFilesTest do
       refute_received {:row, _args}
     end
 
+    test "git's diagnostics never hide a tracked link", %{base: base, repo_dir: repo_dir} do
+      File.write!(Path.join(repo_dir, "linked.yml"), "- name: Linked play\n")
+
+      runner = fn "git", args, opts ->
+        diagnostic = if opts[:stderr_to_stdout], do: "trace: run_command: git\n", else: ""
+
+        cond do
+          "ls-files" in args -> {diagnostic <> "120000 #{@sha} 0\tlinked.yml" <> <<0>>, 0}
+          "ls-remote" in args -> {diagnostic <> "#{@sha}\trefs/heads/main\n", 0}
+          true -> {"", 0}
+        end
+      end
+
+      _result = sync_result(base, runner)
+
+      for {:row, args} <- drain(), do: refute(args.name == "Linked play")
+    end
+
+    test "a git listing record outside its documented format fails the sync", %{base: base} do
+      for {command, output} <- [{"ls-files", "site.yml" <> <<0>>}, {"ls-remote", "main\n"}] do
+        runner = fn "git", args, _opts ->
+          cond do
+            command in args -> {output, 0}
+            "ls-remote" in args -> {"#{@sha}\trefs/heads/main\n", 0}
+            true -> {"", 0}
+          end
+        end
+
+        assert {:error, {:git_output, ^command}} = sync_result(base, runner)
+        assert_received {:sync, %{last_sync_status: :error, last_sync_summary: summary}}
+        assert summary =~ command
+        refute_received {:row, _args}
+        drain()
+      end
+    end
+
+    test "a file name that is only whitespace is named by its path", %{
+      base: base,
+      repo_dir: repo_dir
+    } do
+      File.mkdir_p!(Path.join(repo_dir, "dir"))
+      File.write!(Path.join(repo_dir, " .yml"), "- hosts: all\n")
+      File.write!(Path.join(repo_dir, "dir/ .yaml"), "just a line of text\n")
+
+      {rows, _sync} = sync(base)
+
+      assert %{name: " .yml", parse_status: :ok} = rows[" .yml"]
+      assert %{name: "dir/ .yaml", parse_status: :error} = rows["dir/ .yaml"]
+    end
+
+    test "an error row that cannot be written is reported for its path", %{
+      base: base,
+      repo_dir: repo_dir
+    } do
+      File.write!(Path.join(repo_dir, "note.yml"), "just a line of text\n")
+      File.write!(Path.join(repo_dir, "large.yml"), String.duplicate("#", 1_048_577))
+
+      refuse_error_rows = fn
+        %{parse_status: :error} -> {:error, :refused}
+        args -> {:ok, args}
+      end
+
+      assert :ok = sync_result(base, &on_disk_git/3, refuse_error_rows)
+      assert_received {:sync, %{parse_diagnostics: diagnostics, last_sync_summary: summary}}
+
+      for path <- ["note.yml", "large.yml"] do
+        assert diagnostics[path] =~ ":refused"
+        assert summary =~ ~r/#{Regex.escape(path)}: [^,]*:refused/
+      end
+    end
+
     test "a file too large to be a playbook is reported as skipped", %{
       base: base,
       repo_dir: repo_dir
@@ -214,17 +285,17 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerFilesTest do
     source = new_source!(tmp)
     commit!(source)
 
-    # The clone's own configuration sends the HTTPS address to another protocol.
-    File.mkdir_p!(repo_dir)
-    git!(repo_dir, ["init", "--quiet"])
-    git!(repo_dir, ["remote", "add", "origin", @git_url])
-    git!(repo_dir, ["config", "url.file://#{source}.insteadOf", @git_url])
+    # Configuration sends the HTTPS address to another protocol; the environment is the worker's.
+    rewrite_only = fn "git", args, opts ->
+      System.cmd("git", ["-c", "url.file://#{source}.insteadOf=#{@git_url}" | args], opts)
+    end
 
     assert {:error, {:git_failed, _code, output}} =
              Worker.sync_repo(
                %PlaybookRepository{id: "repo-1", git_url: @git_url, git_ref: "main"},
                actor: nil,
                base_dir: base,
+               git_runner: rewrite_only,
                upsert_fn: fn args, _opts -> {:ok, args} end,
                record_sync_fn: fn _repo, args, _opts -> {:ok, args} end
              )
@@ -281,7 +352,7 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerFilesTest do
 
   # Syncs repo-1 with `runner` and returns the result, forwarding each git call, row
   # and recorded outcome to the test process.
-  defp sync_result(base, runner) do
+  defp sync_result(base, runner, upsert \\ &{:ok, &1}) do
     test_pid = self()
 
     Worker.sync_repo(%PlaybookRepository{id: "repo-1", git_url: @git_url, git_ref: "main"},
@@ -293,13 +364,21 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerFilesTest do
       end,
       upsert_fn: fn args, _opts ->
         send(test_pid, {:row, args})
-        {:ok, args}
+        upsert.(args)
       end,
       record_sync_fn: fn _repo, args, _opts ->
         send(test_pid, {:sync, args})
         {:ok, args}
       end
     )
+  end
+
+  defp drain(acc \\ []) do
+    receive do
+      message -> drain([message | acc])
+    after
+      0 -> Enum.reverse(acc)
+    end
   end
 
   defp received_rows(ref, rows) do
