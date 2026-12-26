@@ -44,7 +44,57 @@ rootgroup_token=held-by-root:held-by-service
 fail() {
     echo "$1" >&2
     cat "$test_root/install.log" >&2
+    if [[ -e "$test_root/landed.log" ]]; then
+        cat "$test_root/landed.log" >&2
+    fi
     exit 1
+}
+
+# Prints the file that changing OPERAND reaches: the directory the command is in
+# for ".", the link itself when NOFOLLOW is set, and otherwise what it resolves to.
+landing_target() {
+    if [[ "$1" == . ]]; then
+        env pwd -P
+    elif [[ -n "$2" && -L "$1" ]]; then
+        printf '%s/%s\n' "$(cd -P "$(dirname "$1")" && pwd)" "$(basename "$1")"
+    else
+        readlink -f -- "$1"
+    fi
+}
+
+# note_landing NAME ARGUMENT...
+# Before a chown or chmod runs, notes each operand that reaches the outside
+# directory or reaches another file than the one it names.
+note_landing() {
+    local name="$1" arg nofollow="" skipped="" target
+    shift
+    for arg; do
+        [[ "$arg" != -*h* ]] || nofollow=1
+    done
+    for arg; do
+        [[ "$arg" != -* ]] || continue
+        if [[ -z "$skipped" ]]; then
+            skipped=1
+            continue
+        fi
+        target="$(landing_target "$arg" "$nofollow")"
+        if [[ "$target" == "$test_root/outside" || "$target" == "$test_root/outside/"* ]] ||
+            [[ "$arg" == /* && -n "$target" && "$target" != "${arg%/}" ]]; then
+            echo "$name $arg -> $target" >> "$test_root/landed.log"
+        fi
+    done
+}
+
+# Puts a stand-in for chown or chmod in the scratch root that notes where each
+# change lands before it makes it.
+write_landing_guard() {
+    {
+        echo '#!/usr/bin/env bash'
+        printf 'test_root=%q\n' "$test_root"
+        declare -f landing_target note_landing
+        printf 'note_landing %q "$@"\nexec %q "$@"\n' "$1" "$(command -v "$1")"
+    } > "$test_root/bin/$1"
+    chmod +x "$test_root/bin/$1"
 }
 
 # Prints the root commands of an installer as a shell script.
@@ -75,6 +125,8 @@ prepare_root() {
     done
     printf '#!/bin/sh\necho Disabled\n' > "$test_root/bin/getenforce"
     chmod +x "$test_root/bin"/*
+    write_landing_guard chown
+    write_landing_guard chmod
     touch "$test_root/usr/bin/nats-server"
     for name in flow-collector log-collector profiler trapd; do
         touch "$test_root/usr/local/bin/serviceradar-$name"
@@ -104,8 +156,7 @@ run_installer() {
         -e "s#/usr/local/#$test_root/usr/local/#g" \
         -e "s#/usr/bin/nats-server#$test_root/usr/bin/nats-server#g" \
         -e "s#/usr/bin/install#install#g" \
-        -e "s#-o serviceradar -g serviceradar#-o $service_uid -g $service_gid#g" \
-        -e "s#-o root -g serviceradar#-o $runner_uid -g $service_gid#g" \
+        -e "s#-o serviceradar -g serviceradar#-o ${service_owner%%:*} -g ${service_owner#*:}#g" \
         -e "s#serviceradar:serviceradar#$service_owner#g" \
         -e "s#nats:nats#$service_uid:$service_gid#g" \
         -e "s#root:serviceradar#$rootgroup_owner#g" \
@@ -123,7 +174,8 @@ describe() {
 }
 
 outside_unchanged() {
-    [[ "$(describe "$test_root/outside")" == "$runner_uid:$runner_gid:700" ]] &&
+    [[ ! -e "$test_root/landed.log" ]] &&
+        [[ "$(describe "$test_root/outside")" == "$runner_uid:$runner_gid:700" ]] &&
         [[ "$(describe "$test_root/outside/sentinel")" == "$runner_uid:$runner_gid:600" ]] &&
         [[ "$(ls -A "$test_root/outside")" == sentinel ]] &&
         [[ "$(cat "$test_root/outside/sentinel")" == protected ]]
@@ -186,27 +238,43 @@ check_installer() {
         grep -q 'refusing symlinked' "$test_root/install.log" ||
             fail "$installer failed at $path for another reason"
         if [[ "$parent" == "$test_root/run/serviceradar" ]]; then
-            check_runtime_parent "$installer"
+            check_runtime_parent "$installer" recorded
             continue
         fi
-        [[ "$parent_before" == "$service_uid:$service_gid:775" &&
-            "$(describe "$parent")" == "$parent_before" ]] ||
-            fail "$installer did not give $parent back after refusing $path"
+        [[ "$parent_before" == "$service_uid:$service_gid:775" ]] ||
+            fail "the refusal case for $path did not start from a group-writable $parent"
         if [[ "${parent_open:-}" == 1 ]]; then
-            [[ -z "$(last_owner "$parent")" ]] ||
-                fail "$installer changed the owner of $parent, which it leaves open"
+            [[ -z "$(last_owner "$parent")" && "$(describe "$parent")" == "$parent_before" ]] ||
+                fail "$installer changed $parent, which it leaves open"
         else
-            [[ "$(last_owner "$parent")" == "$service_uid:$service_gid" ]] ||
-                fail "$installer gave $parent back to '$(last_owner "$parent")', want the saved $service_uid:$service_gid"
+            check_parent_restored "$installer" "$parent"
         fi
     done
 }
 
-# The netprobe setup creates /run/serviceradar for the service account with mode 750.
+# check_runtime_parent INSTALLER [recorded]
+# The netprobe setup creates /run/serviceradar for the service account with mode
+# 750. In a recorded run the owner it names must be the service account's token.
 check_runtime_parent() {
     local parent="$test_root/run/serviceradar"
     [[ ! -L "$parent" && "$(describe "$parent")" == "$service_uid:$service_gid:750" ]] ||
         fail "$1 left $parent as $(describe "$parent"), want $service_uid:$service_gid:750"
+    if [[ "${2:-}" == recorded ]]; then
+        [[ "$(last_owner "$parent")" == "$service_token" ]] ||
+            fail "$1 gave $parent to '$(last_owner "$parent")', want $service_token"
+    fi
+}
+
+# A held parent starts as the service account's with mode 775. stat reports that
+# owner as numbers, which neither a token nor a fixed account name equals, so a
+# restoration that names an account instead of the saved owner fails here.
+check_parent_restored() {
+    local installer="$1" parent="$2" owner
+    owner="$(last_owner "$parent")"
+    [[ "$owner" == "$service_uid:$service_gid" ]] ||
+        fail "$installer gave $parent back to '${owner:-nobody}', want the saved $service_uid:$service_gid"
+    [[ "$(describe "$parent")" == "$service_uid:$service_gid:775" ]] ||
+        fail "$installer left $parent as $(describe "$parent"), want the saved mode 775"
 }
 
 # Prints the owner that the last recorded chown gave a path.
@@ -222,9 +290,13 @@ last_owner() {
 # below a shared directory while the directory that holds the path was not first
 # given to root and closed to others, and the owner that each chown names.
 path_command() {
-    local name="$1" real="$2" arg path shared dir recursive="" nofollow="" owner=""
+    local name="$1" real="$2" arg path shared dir recursive="" nofollow="" owner="" next=""
     local -a args=()
     shift 2
+    echo "$name $*" >> "$test_root/commands.log"
+    case "$name" in
+        chown | chmod) note_landing "$name" "$@" ;;
+    esac
     [[ "$name" != find ]] || recursive=recursive
     for arg; do
         if [[ "$arg" == /* && "$arg" != "$test_root"/* ]]; then
@@ -270,6 +342,36 @@ path_command() {
         fi
         args+=("$arg")
     done
+    if [[ "$name" == install ]]; then
+        for arg; do
+            case "$next" in
+                -o) owner="$arg" ;;
+                -g) owner="$owner:$arg" ;;
+            esac
+            next="$arg"
+        done
+        if [[ -n "$owner" ]]; then
+            echo "$owner ${!#} " >> "$test_root/owners.log"
+            case "$owner" in
+                "$root_token") owner="$root_real" ;;
+                "$service_token") owner="$service_real" ;;
+                "$rootgroup_token") owner="$rootgroup_real" ;;
+            esac
+            args=()
+            next=""
+            for arg; do
+                case "$next" in
+                    -o) arg="${owner%%:*}" ;;
+                    -g) arg="${owner#*:}" ;;
+                esac
+                next="$arg"
+                args+=("$arg")
+            done
+        fi
+    fi
+    if [[ "$name" == "${fail_command:-}" && "${!#}" == "${fail_operand:-}" ]]; then
+        exit 1
+    fi
     exec "$real" "${args[@]}"
 }
 
@@ -287,7 +389,7 @@ prepare_recorded_root() {
                 service_token "$service_token" rootgroup_token "$rootgroup_token" \
                 root_real "$root_owner" service_real "$service_owner" \
                 rootgroup_real "$rootgroup_owner"
-            declare -f last_owner path_command
+            declare -f last_owner landing_target note_landing path_command
             printf 'path_command %q %q "$@"\n' "$command" "$(command -v "$command")"
         } > "$test_root/bin/$command"
     done
@@ -320,8 +422,7 @@ check_shared_dirs_held() {
         owner="$(last_owner "$test_root/$shared")" mode=775
         case "$expect" in
             saved)
-                [[ "$owner" == "$service_uid:$service_gid" ]] ||
-                    fail "$installer gave /$shared back to '$owner', want the saved $service_uid:$service_gid"
+                check_parent_restored "$installer" "$test_root/$shared"
                 ;;
             service:*)
                 mode="${expect#service:}"
@@ -340,7 +441,7 @@ check_shared_dirs_held() {
 # check_final_owners INSTALLER OWNER:PATH...
 # The last recorded chown of each path names the owner the package gives it:
 # service (serviceradar:serviceradar), root (root:root) or rootgroup
-# (root:serviceradar). A path below a shared directory must not be reached
+# (root:serviceradar); none means the package never changes its owner. A path below a shared directory must not be reached
 # through a link.
 check_final_owners() {
     local installer="$1" spec owner path want got
@@ -354,6 +455,7 @@ check_final_owners() {
             service) want="$service_token" ;;
             root) want="$root_token" ;;
             rootgroup) want="$rootgroup_token" ;;
+            none) want="" ;;
         esac
         got="$(last_owner "$path")"
         case "$path" in
@@ -387,43 +489,34 @@ check_setgid_cleared() {
 
 # An installer that stops while it holds /etc/serviceradar gives it back.
 check_given_back_when_stopped() {
-    local installer="$1" shared="$test_root/etc/serviceradar"
+    local installer="$1"
     prepare_recorded_root
     printf '#!/bin/sh\nexit 1\n' > "$test_root/bin/find"
-    if root_owner="$root_token" run_installer "$installer"; then
+    if root_owner="$root_token" service_owner="$service_token" \
+        rootgroup_owner="$rootgroup_token" run_installer "$installer"; then
         fail "$installer ignored a failed command"
     fi
-    [[ "$(last_owner "$shared")" == "$service_uid:$service_gid" &&
-        "$(describe "$shared")" == "$service_uid:$service_gid:775" ]] ||
-        fail "$installer did not give $shared back after it stopped"
+    check_parent_restored "$installer" "$test_root/etc/serviceradar"
 }
 
 # A directory below /etc/serviceradar that cannot be taken over stops the
 # installer before anything below that directory changes.
 check_directory_lock_failure() {
-    local installer="$1" tree="$test_root/etc/serviceradar" failing other
+    local installer="$1" tree="$test_root/etc/serviceradar" failing
     for failing in chown chmod; do
-        prepare_root
-        touch "$tree/certs/entry.pem"
-        for other in chown chmod; do
-            cat > "$test_root/bin/$other" <<EOF
-#!/usr/bin/env bash
-echo "$other \$*" >> "$test_root/changes.log"
-if [[ "$other" == "$failing" && "\${!#}" == "$tree/certs" ]]; then
-    exit 1
-fi
-exec "$(command -v "$other")" "\$@"
-EOF
-        done
-        chmod +x "$test_root/bin"/*
-        if run_installer "$installer"; then
+        prepare_recorded_root
+        if fail_command="$failing" fail_operand="$tree/certs" root_owner="$root_token" \
+            service_owner="$service_token" rootgroup_owner="$rootgroup_token" \
+            run_installer "$installer"; then
             fail "$installer went on after $failing failed on $tree/certs"
         fi
-        if grep -F -e "$tree/certs/" -e " -R " "$test_root/changes.log" >&2; then
+        grep -q -x -F "$failing -h $root_token $tree/certs" "$test_root/commands.log" ||
+            grep -q -x -F "$failing 755 $tree/certs" "$test_root/commands.log" ||
+            fail "$installer never tried $failing on $tree/certs"
+        if grep -F -e "$tree/certs/" -e " -R " "$test_root/commands.log" >&2; then
             fail "$installer changed entries below $tree/certs after $failing failed on it"
         fi
-        [[ "$(describe "$tree")" == "$service_uid:$service_gid:755" ]] ||
-            fail "$installer did not give $tree back after $failing failed"
+        check_parent_restored "$installer" "$tree"
     done
 }
 
@@ -459,14 +552,19 @@ check_replaced_directory() {
     prepare_root
     mkdir -p "$path"
     for command in chown chmod; do
-        cat > "$test_root/bin/$command" <<EOF
-#!/usr/bin/env bash
+        {
+            echo '#!/usr/bin/env bash'
+            printf 'test_root=%q\n' "$test_root"
+            declare -f landing_target note_landing
+            cat <<EOF
 if [[ . -ef "$path" || "\${!#}" == "$path"* ]] && [[ ! -L "$path" ]]; then
     mv "$path" "$test_root/moved"
     ln -s "$test_root/outside" "$path"
 fi
+note_landing $command "\$@"
 exec "$(command -v "$command")" "\$@"
 EOF
+        } > "$test_root/bin/$command"
     done
     chmod +x "$test_root/bin"/*
     run_installer "$installer" || grep -q 'refusing symlinked' "$test_root/install.log" ||
@@ -588,6 +686,7 @@ parent_open=1 check_installer "$nats_spec" unchanged:/etc/serviceradar/certs:750
 check_link_kinds "$nats_spec" /etc/serviceradar/certs
 check_linked_parent "$nats_spec" /etc/serviceradar
 check_replaced_directory "$nats_spec" /etc/serviceradar/certs
+check_final_owners "$nats_spec" none:/etc/serviceradar/certs
 
 parent_open=1 check_installer "$netprobe_unit" \
     service:/run/serviceradar/netprobe:750 service:/var/lib/serviceradar/netprobe:750

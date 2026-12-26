@@ -7,8 +7,52 @@ agent_launcher="$3"
 
 agent_spec="$4"
 
-test_root="${TEST_TMPDIR:-/tmp}/agent_seed_test_$$"
+test_root="$(cd -P "${TEST_TMPDIR:-/tmp}" && pwd)/agent_seed_test_$$"
 trap 'chmod -R u+w "$test_root" 2>/dev/null || true; rm -rf "$test_root"' EXIT
+
+# Prints the file that changing OPERAND reaches: the directory the command is in
+# for ".", the link itself when NOFOLLOW is set, and otherwise what it resolves to.
+landing_target() {
+    if [[ "$1" == . ]]; then
+        env pwd -P
+    elif [[ -n "$2" && -L "$1" ]]; then
+        printf '%s/%s\n' "$(cd -P "$(dirname "$1")" && pwd)" "$(basename "$1")"
+    else
+        readlink -f -- "$1"
+    fi
+}
+
+# note_landing NAME ARGUMENT...
+# Before a chown or chmod runs, notes each operand that reaches the outside
+# directory or reaches another file than the one it names.
+note_landing() {
+    local name="$1" arg nofollow="" skipped="" target
+    shift
+    for arg; do
+        [[ "$arg" != -*h* ]] || nofollow=1
+    done
+    for arg; do
+        [[ "$arg" != -* ]] || continue
+        if [[ -z "$skipped" ]]; then
+            skipped=1
+            continue
+        fi
+        target="$(landing_target "$arg" "$nofollow")"
+        if [[ "$target" == "$test_root/outside" || "$target" == "$test_root/outside/"* ]] ||
+            [[ "$arg" == /* && -n "$target" && "$target" != "${arg%/}" ]]; then
+            echo "$name $arg -> $target" >> "$test_root/landed.log"
+        fi
+    done
+}
+
+# Fails when a chown or chmod of the last run reached a file through a link.
+assert_nothing_landed() {
+    if [[ -e "$test_root/landed.log" ]]; then
+        echo "$1 changed a file through a link:" >&2
+        cat "$test_root/landed.log" >&2
+        exit 1
+    fi
+}
 
 prepare_fixture() {
     chmod -R u+w "$test_root" 2>/dev/null || true
@@ -26,6 +70,15 @@ EOF
     done
     printf '#!/bin/sh\nprintf "Disabled\\n"\n' > "$test_root/bin/getenforce"
     chmod +x "$test_root/bin/getenforce"
+    for command in chown chmod; do
+        {
+            echo '#!/usr/bin/env bash'
+            printf 'test_root=%q\n' "$test_root"
+            declare -f landing_target note_landing
+            printf 'note_landing %q "$@"\nexec %q "$@"\n' "$command" "$(command -v "$command")"
+        } > "$test_root/bin/$command"
+        chmod +x "$test_root/bin/$command"
+    done
 
     # Build a test copy of the launcher mapped to $test_root and the current
     # test runner's seed owner UID while keeping the exact launcher logic intact.
@@ -171,6 +224,7 @@ for rel in agent agent/tmp agent/versions agent/versions/seed-installed; do
     status=$?
     set -e
     [[ "$status" == 77 ]]
+    assert_nothing_landed "postinstall with a symlinked $rel"
     [[ "$(stat -c '%u:%g:%a' "$test_root/outside")" == "$before" ]]
     [[ "$(cat "$test_root/outside/sentinel")" == protected ]]
 done
@@ -203,6 +257,7 @@ prepare_outside_dir() {
 }
 
 assert_outside_dir_unchanged() {
+    assert_nothing_landed "postinstall with a symlinked $1"
     if [[ "$(stat -c '%u:%g:%a' "$test_root/outside")" != "$before" ]] || \
        [[ "$(ls -A "$test_root/outside")" != sentinel ]] || \
        [[ "$(stat -c '%u:%g:%a' "$test_root/outside/sentinel")" != "$sentinel_before" ]] || \
@@ -343,10 +398,10 @@ test ! -L "$agent_config"
 # Once the state root belongs to the service account again, its entries can be
 # replaced at any time. Replace one at that moment: the rest of the script must
 # not reach through it.
-real_chown="$(command -v chown)"
 for rel in cache endpoint-inventory; do
     prepare_fixture
     prepare_outside_dir
+    mv "$test_root/bin/chown" "$test_root/bin/guarded-chown"
     cat > "$test_root/bin/chown" <<EOF
 #!/bin/sh
 set -e
@@ -359,7 +414,7 @@ for arg; do
     fi
     set -- "\$@" "\$arg"
 done
-"$real_chown" "\$@"
+"$test_root/bin/guarded-chown" "\$@"
 if [ "\$releasing" = yes ] && [ "\$arg" = "$state_dir" ]; then
     rm -rf "$state_dir/$rel"
     ln -s "$test_root/outside" "$state_dir/$rel"
@@ -457,6 +512,7 @@ for installer in "$agent_postinstall" "$nats_postinstall" "$agent_spec"; do
         else
             [[ "$status" != 0 ]]
         fi
+        assert_nothing_landed "$installer with link $link"
         for protected in "${protected_paths[@]}"; do
             [[ "$(stat -c '%u:%g:%a' "$protected")" == "$before" ]]
             [[ "$(cat "$protected/sentinel")" == protected ]]
@@ -497,6 +553,7 @@ if run_agent_postinstall "$service_owner" >/dev/null 2>&1; then
     echo "postinstall accepted symlinked host-trust" >&2
     exit 1
 fi
+assert_nothing_landed "postinstall with a symlinked host-trust"
 
 # RPM spec %post must refuse a symlinked /etc/serviceradar or host-trust before
 # enable, start, try-restart, or the systemd transaction hook.
@@ -558,6 +615,7 @@ EOF
             cat "$test_root/service-actions.log" >&2
             exit 1
         fi
+        assert_nothing_landed "spec postinstall with a symlinked $trust_link"
         [[ "$(stat -c '%u:%g:%a' "$test_root/outside")" == "$before" ]]
         [[ "$(cat "$test_root/outside/sentinel")" == protected ]]
         if [[ "$(cat "$test_root/install.log")" != *"refusing symlinked ${test_root}${trust_link}"* ]]; then
