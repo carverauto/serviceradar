@@ -1004,11 +1004,16 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
             ),
           ],
           const SizedBox(width: ShiftSpacing.xsmall),
-          const ShiftCircleButton(
-            icon: Icons.volume_off_rounded,
-            tooltip: 'Audio is muted',
+          ShiftCircleButton(
+            key: const ValueKey<String>('camera_audio_toggle_button'),
+            icon: _liveController.audioMuted
+                ? Icons.volume_off_rounded
+                : Icons.volume_up_rounded,
+            tooltip: _liveController.audioMuted ? 'Unmute audio' : 'Mute audio',
             size: 36,
-            onPressed: null,
+            onPressed: () => unawaited(
+              _liveController.setAudioMuted(!_liveController.audioMuted),
+            ),
           ),
         ],
       ),

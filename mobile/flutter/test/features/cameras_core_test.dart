@@ -91,6 +91,8 @@ class _FakePeer implements CameraWebRtcPeer {
   void Function()? onFirstFrame;
   String? receivedOfferSdp;
   List<CameraIceServer> receivedIceServers = const [];
+  final List<bool> audioMutedCalls = [];
+  bool? audioMutedAtOffer;
 
   @override
   Future<String> acceptOfferAndCreateAnswer({
@@ -102,6 +104,7 @@ class _FakePeer implements CameraWebRtcPeer {
   }) async {
     receivedOfferSdp = offerSdp;
     receivedIceServers = iceServers;
+    audioMutedAtOffer = audioMutedCalls.isEmpty ? null : audioMutedCalls.last;
     this.onLocalCandidate = onLocalCandidate;
     this.onConnectionState = onConnectionState;
     this.onFirstFrame = onFirstFrame;
@@ -111,6 +114,11 @@ class _FakePeer implements CameraWebRtcPeer {
   @override
   Future<void> addRemoteCandidate(CameraIceCandidate candidate) async {
     addedRemoteCandidates.add(candidate);
+  }
+
+  @override
+  Future<void> setAudioMuted(bool muted) async {
+    audioMutedCalls.add(muted);
   }
 
   @override
@@ -3514,6 +3522,71 @@ void main() {
         ],
       });
       expect(source.preferredHighProfileId, 'prof-high');
+    });
+
+    test('CameraLiveController starts muted and keeps the mute choice across replacement peers', () async {
+      final peerFactory = _FakePeerFactory();
+      final http = _FakeHttpClient((request) async {
+        final path = request.uri.path;
+        if (request.method == 'POST' && path == '/api/camera-relay-sessions') {
+          return _jsonResponse(201, {
+            'data': {
+              'id': _relayId,
+              'camera_source_id': _camId,
+              'status': 'active',
+              'playback_state': 'ready',
+              'webrtc_enabled': true,
+              'webrtc_session': {
+                'relay_session_id': _relayId,
+                'viewer_session_id': _viewerId,
+                'offer_sdp': 'v=0\r\ns=preloaded-offer\r\n',
+                'ice_gathering_state': 'complete',
+              },
+            },
+          });
+        }
+        if (request.method == 'POST' && path.endsWith('/answer')) {
+          return _jsonResponse(200, {
+            'data': {'ice_gathering_state': 'complete'},
+          });
+        }
+        return _jsonResponse(200, {'data': {}});
+      });
+
+      final controller = CameraLiveController(
+        api: _makeApi(http),
+        cameraSourceId: _camId,
+        peerFactory: peerFactory,
+        registry: CameraLiveSessionRegistry(),
+      );
+      addTearDown(controller.dispose);
+      var notifications = 0;
+      controller.addListener(() => notifications++);
+
+      expect(controller.audioMuted, isTrue);
+      await controller.start(tileWidth: 1280, tileHeight: 720);
+      final first = peerFactory.created.single;
+      expect(first.audioMutedAtOffer, isTrue);
+
+      notifications = 0;
+      await controller.setAudioMuted(false);
+      expect(controller.audioMuted, isFalse);
+      expect(first.audioMutedCalls.last, isFalse);
+      expect(notifications, 1);
+
+      await controller.retry();
+      expect(peerFactory.created, hasLength(2));
+      expect(first.disposed, isTrue);
+      final second = peerFactory.created.last;
+      expect(second.audioMutedAtOffer, isFalse);
+
+      await controller.setAudioMuted(true);
+      expect(second.audioMutedCalls.last, isTrue);
+      expect(first.audioMutedCalls.last, isFalse);
+
+      await controller.stop();
+      await controller.start(tileWidth: 1280, tileHeight: 720);
+      expect(peerFactory.created.last.audioMutedAtOffer, isTrue);
     });
 
     test('FlutterWebRtcPeerFactory configures non-VoIP media audio on Android before creating renderer', () async {

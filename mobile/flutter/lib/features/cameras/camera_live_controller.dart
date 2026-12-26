@@ -115,6 +115,9 @@ abstract interface class CameraWebRtcPeer {
 
   Future<void> addRemoteCandidate(CameraIceCandidate candidate);
 
+  /// Enables or disables every current and future incoming audio track.
+  Future<void> setAudioMuted(bool muted);
+
   Widget buildVideoView({BoxFit fit = BoxFit.contain});
 
   Future<void> dispose();
@@ -167,6 +170,8 @@ class _FlutterWebRtcPeer implements CameraWebRtcPeer {
   final RTCVideoRenderer _renderer;
   RTCPeerConnection? _pc;
   MediaStream? _fallbackRemoteStream;
+  final List<MediaStreamTrack> _audioTracks = [];
+  bool _audioMuted = true;
   bool _disposed = false;
   bool _firstFrameFired = false;
 
@@ -239,15 +244,12 @@ class _FlutterWebRtcPeer implements CameraWebRtcPeer {
 
     pc.onTrack = (event) {
       if (_disposed) return;
-      // Mute all incoming audio tracks; live tiles are video-only.
       if (event.track.kind == 'audio') {
-        event.track.enabled = false;
+        _adoptAudioTrack(event.track);
       }
       if (event.streams.isNotEmpty) {
         final stream = event.streams.first;
-        for (final audioTrack in stream.getAudioTracks()) {
-          audioTrack.enabled = false;
-        }
+        stream.getAudioTracks().forEach(_adoptAudioTrack);
         _renderer.srcObject = stream;
       } else if (event.track.kind == 'video') {
         unawaited(_attachFallbackVideoTrack(event.track));
@@ -278,6 +280,21 @@ class _FlutterWebRtcPeer implements CameraWebRtcPeer {
   }
 
   @override
+  Future<void> setAudioMuted(bool muted) async {
+    _audioMuted = muted;
+    for (final track in _audioTracks) {
+      track.enabled = !muted;
+    }
+  }
+
+  void _adoptAudioTrack(MediaStreamTrack track) {
+    if (!_audioTracks.any((t) => identical(t, track) || t.id == track.id)) {
+      _audioTracks.add(track);
+    }
+    track.enabled = !_audioMuted;
+  }
+
+  @override
   Widget buildVideoView({BoxFit fit = BoxFit.contain}) {
     final objectFit = fit == BoxFit.cover
         ? RTCVideoViewObjectFit.RTCVideoViewObjectFitCover
@@ -289,6 +306,7 @@ class _FlutterWebRtcPeer implements CameraWebRtcPeer {
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
+    _audioTracks.clear();
     _renderer.onFirstFrameRendered = null;
     _renderer.srcObject = null;
     final fallbackStream = _fallbackRemoteStream;
@@ -463,6 +481,11 @@ class CameraLiveController extends ChangeNotifier {
   int _generation = 0;
   bool _disposed = false;
   int _reconnectAttempt = 0;
+  bool _audioMuted = true;
+
+  /// Whether incoming live audio is muted. Starts muted and persists across
+  /// retries, reconnects, and replacement peers.
+  bool get audioMuted => _audioMuted;
 
   int _lastTileWidth = 640;
   int _lastTileHeight = 360;
@@ -508,6 +531,14 @@ class CameraLiveController extends ChangeNotifier {
     if (!_isCurrent(gen)) return;
 
     await _runAttempt(gen);
+  }
+
+  /// Mutes or unmutes incoming live audio on the current and future peers.
+  Future<void> setAudioMuted(bool muted) async {
+    if (_disposed || _audioMuted == muted) return;
+    _audioMuted = muted;
+    notifyListeners();
+    await _activePeer?.setAudioMuted(muted);
   }
 
   /// Retries live playback after a recoverable error.
@@ -732,6 +763,8 @@ class CameraLiveController extends ChangeNotifier {
       return;
     }
     _activePeer = peer;
+    await peer.setAudioMuted(_audioMuted);
+    if (!_isCurrent(gen)) return;
 
     final iceServers = webrtcSession.iceServers.isNotEmpty
         ? webrtcSession.iceServers
