@@ -73,6 +73,11 @@ fn datagrams_that_are_not_traps_are_refused() {
     }
     let header = [element(2, &[1]), element(2, &[0]), element(2, &[0])].concat();
     assert_eq!(error(&message(1, 0xa2, &header, &[])), Error::NotATrap);
+    assert_eq!(error(&message(0, 0xa6, &header, &[])), Error::NotATrap);
+    assert_eq!(error(&message(0, 0xa7, &header, &[])), Error::NotATrap);
+    let mut v1_in_v2c = trap_v1(&vendor_oid(&[7]), 2, &[0], &[]);
+    v1_in_v2c[4] = 1;
+    assert_eq!(error(&v1_in_v2c), Error::NotATrap);
     assert_eq!(
         error(&message(3, 0xa7, &header, &[])),
         Error::UnsupportedVersion

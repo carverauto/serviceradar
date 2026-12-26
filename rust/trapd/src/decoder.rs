@@ -101,9 +101,9 @@ impl<'a> Trap<'a> {
 
         let pdu = message.element()?;
         let mut body = Reader::new(pdu.content);
-        let pdu = match pdu.tag {
-            TRAP_V1 => Pdu::TrapV1(TrapV1::decode(&mut body)?),
-            TRAP_V2 | INFORM => {
+        let pdu = match (version, pdu.tag) {
+            (Version::V1, TRAP_V1) => Pdu::TrapV1(TrapV1::decode(&mut body)?),
+            (Version::V2c, TRAP_V2 | INFORM) => {
                 let _request_id = body.integer()?;
                 let _error_status = body.integer()?;
                 let _error_index = body.integer()?;
