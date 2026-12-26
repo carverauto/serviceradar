@@ -322,6 +322,32 @@ defmodule ServiceRadar.EventWriter.Processors.LogsTest do
       assert result.attributes["snmp"]["trap_oid"] == "1.3.6.1.6.3.1.1.5.3"
     end
 
+    test "snmp_severity skips the emptied community varbind when choosing the detail" do
+      result =
+        Logs.parse_message(%{
+          data:
+            Jason.encode!(%{
+              "source" => "192.0.2.20:162",
+              "source_ip" => "192.0.2.20",
+              "version" => "V1",
+              "body" => "SNMP trap 1.3.6.1.6.3.1.1.5.3 from 192.0.2.20: Port 7",
+              "varbinds" => [
+                %{"oid" => "1.3.6.1.6.3.18.1.4.0", "value" => "", "type" => "OCTET STRING"},
+                %{
+                  "oid" => "1.3.6.1.2.1.2.2.1.2.7",
+                  "value" => "OCTET STRING: Port 7",
+                  "type" => "OCTET STRING"
+                }
+              ],
+              "attributes" => %{"snmp" => %{"trap" => %{"oid" => "1.3.6.1.6.3.1.1.5.3"}}}
+            }),
+          metadata: %{subject: "logs.snmp"}
+        })
+
+      assert result.body == "SNMP trap 1.3.6.1.6.3.1.1.5.3 from 192.0.2.20: Port 7"
+      assert result.attributes["snmp"]["detail"] == "Port 7"
+    end
+
     test "keeps the trap sender IP when Zen overwrites source with snmp" do
       result =
         Logs.parse_message(%{

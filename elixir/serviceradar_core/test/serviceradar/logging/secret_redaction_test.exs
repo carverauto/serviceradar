@@ -155,6 +155,25 @@ defmodule ServiceRadar.Logging.SecretRedactionTest do
     end
   end
 
+  test "redact_value/1 drops the exact bytes of an SNMP varbind whose text it redacts" do
+    text = "password=synthetic"
+    raw = Base.encode16(text <> <<0>>, case: :lower)
+
+    assert SecretRedaction.redact_value(%{
+             "oid" => "1.3.6.1.4.1.99999.1.1.0",
+             "type" => "OCTET STRING",
+             "value" => "OCTET STRING: " <> text,
+             "raw" => raw
+           }) == %{
+             "oid" => "1.3.6.1.4.1.99999.1.1.0",
+             "type" => "OCTET STRING",
+             "value" => "OCTET STRING: password=[REDACTED]"
+           }
+
+    kept = %{"type" => "OCTET STRING", "value" => "OCTET STRING: host01", "raw" => "686f73743031"}
+    assert SecretRedaction.redact_value(kept) == kept
+  end
+
   describe "redact_text/1" do
     test "removes credentials from every rendering of a credential-holding term" do
       term = {:badmatch, {:ok, turn_client()}}

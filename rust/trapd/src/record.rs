@@ -120,7 +120,8 @@ pub fn readable(value: &Value<'_>) -> String {
 }
 
 /// The bytes of a value that [`readable`] does not show exactly, such as binary
-/// data. Text is left out: a copy of it would not be redacted with the text.
+/// data or text with trailing NULs. Text shown exactly is left out, and core
+/// drops `raw` from a varbind whose text it redacts, so no copy escapes redaction.
 pub fn raw<'a>(value: &Value<'a>) -> Option<&'a [u8]> {
     match value {
         Value::OctetString(octets) if readable_octets(octets).as_bytes() != *octets => Some(octets),
