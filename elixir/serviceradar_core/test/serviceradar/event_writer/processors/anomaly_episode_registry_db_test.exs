@@ -12,8 +12,12 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistryDbTest do
   use ServiceRadar.DataCase, async: false
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.EventWriter.DeviceCorrelationCache
   alias ServiceRadar.EventWriter.Processors.AnalyticsSignals
   alias ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistry
+  alias ServiceRadar.Infrastructure.Agent
+  alias ServiceRadar.Inventory.Device
+  alias ServiceRadar.Inventory.IdentityReconciler
   alias ServiceRadar.Observability.AnomalyEpisode
   alias ServiceRadar.Repo
 
@@ -267,6 +271,247 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistryDbTest do
     assert finding_uid == finding_after
   end
 
+  test "finding lineage records observed re-keys idempotently across multi-hop merges" do
+    series = "sysmon:cpu:sr:episode-lineage-#{System.unique_integer([:positive])}"
+    episode_uid = Ecto.UUID.generate()
+    dev_a = "sr:lineage-dev-a-#{Ecto.UUID.generate()}"
+    dev_b = "sr:lineage-dev-b-#{Ecto.UUID.generate()}"
+    dev_c = "sr:lineage-dev-c-#{Ecto.UUID.generate()}"
+    f_a = "finding-lineage-a-#{Ecto.UUID.generate()}"
+    f_b = "finding-lineage-b-#{Ecto.UUID.generate()}"
+    f_c = "finding-lineage-c-#{Ecto.UUID.generate()}"
+    t0 = ~U[2026-07-13 05:00:00Z]
+    t1 = DateTime.shift(t0, second: 30)
+    t2 = DateTime.shift(t0, minute: 1)
+    t_stale = DateTime.shift(t0, second: 15)
+
+    # Fresh insert records no lineage.
+    assert [_] =
+             AnomalyEpisodeRegistry.transition_rows(
+               [
+                 lineage_row(series, "anomaly_open",
+                   episode_uid: episode_uid,
+                   device_uid: dev_a,
+                   finding_uid: f_a,
+                   at: t0
+                 )
+               ],
+               Repo
+             )
+
+    assert [] == lineage_rows_for(episode_uid)
+
+    # Same finding_uid heartbeat records no lineage.
+    assert [] ==
+             AnomalyEpisodeRegistry.transition_rows(
+               [
+                 lineage_row(series, "anomaly_update",
+                   episode_uid: episode_uid,
+                   device_uid: dev_a,
+                   finding_uid: f_a,
+                   at: DateTime.shift(t0, second: 10)
+                 )
+               ],
+               Repo
+             )
+
+    assert [] == lineage_rows_for(episode_uid)
+
+    # Changed finding_uid (merge A -> B) records (f_a, f_b).
+    assert [] ==
+             AnomalyEpisodeRegistry.transition_rows(
+               [
+                 lineage_row(series, "anomaly_update",
+                   episode_uid: episode_uid,
+                   device_uid: dev_b,
+                   finding_uid: f_b,
+                   at: t1
+                 )
+               ],
+               Repo
+             )
+
+    assert [[^f_a, ^f_b, ^episode_uid, ^dev_a, ^dev_b, observed_at]] =
+             lineage_rows_for(episode_uid)
+
+    assert observed_at == DateTime.to_naive(t1)
+
+    # Repeat observation of f_b is a no-op.
+    assert [] ==
+             AnomalyEpisodeRegistry.transition_rows(
+               [
+                 lineage_row(series, "anomaly_update",
+                   episode_uid: episode_uid,
+                   device_uid: dev_b,
+                   finding_uid: f_b,
+                   at: DateTime.shift(t1, second: 5)
+                 )
+               ],
+               Repo
+             )
+
+    assert length(lineage_rows_for(episode_uid)) == 1
+
+    # Out-of-order stale replay with a different finding_uid is dropped and records no lineage.
+    assert [] ==
+             AnomalyEpisodeRegistry.transition_rows(
+               [
+                 lineage_row(series, "anomaly_update",
+                   episode_uid: episode_uid,
+                   device_uid: dev_c,
+                   finding_uid: f_c,
+                   at: t_stale
+                 )
+               ],
+               Repo
+             )
+
+    assert length(lineage_rows_for(episode_uid)) == 1
+
+    # Multi-hop merge (B -> C) records (f_b, f_c) alongside (f_a, f_b).
+    assert [] ==
+             AnomalyEpisodeRegistry.transition_rows(
+               [
+                 lineage_row(series, "anomaly_update",
+                   episode_uid: episode_uid,
+                   device_uid: dev_c,
+                   finding_uid: f_c,
+                   at: t2
+                 )
+               ],
+               Repo
+             )
+
+    assert [
+             [^f_a, ^f_b, ^episode_uid, ^dev_a, ^dev_b, _],
+             [^f_b, ^f_c, ^episode_uid, ^dev_b, ^dev_c, observed_c]
+           ] = lineage_rows_for(episode_uid)
+
+    assert observed_c == DateTime.to_naive(t2)
+
+    # Orphan clear inserts neither an episode nor a lineage row.
+    orphan_episode = Ecto.UUID.generate()
+    orphan_series = "sysmon:cpu:sr:episode-orphan-lineage-#{System.unique_integer([:positive])}"
+    orphan_finding = "finding-orphan-#{Ecto.UUID.generate()}"
+
+    assert [] ==
+             AnomalyEpisodeRegistry.transition_rows(
+               [
+                 lineage_row(orphan_series, "anomaly_clear",
+                   episode_uid: orphan_episode,
+                   device_uid: dev_c,
+                   finding_uid: orphan_finding,
+                   at: t2
+                 )
+               ],
+               Repo
+             )
+
+    assert [] == lineage_rows_for(orphan_episode)
+    assert [] == episode_counts(orphan_series)
+  end
+
+  test "merging device A into B continues the same episode row and records lineage" do
+    actor = SystemActor.system(:anomaly_episode_registry_db_test)
+    seed = System.unique_integer([:positive, :monotonic])
+    host_a = "merge-a-#{seed}.example.com"
+    host_b = "merge-b-#{seed}.example.com"
+    uid_a = "sr:" <> Ecto.UUID.generate()
+    uid_b = "sr:" <> Ecto.UUID.generate()
+    agent_uid = "merge-cont-agent-#{seed}"
+    episode_uid = Ecto.UUID.generate()
+    series = "sysmon:cpu:#{host_a}:#{seed}"
+    started_at = ~U[2026-07-13 05:00:00Z]
+    expected_opened_at = DateTime.to_naive(started_at)
+
+    DeviceCorrelationCache.clear()
+    on_exit(fn -> DeviceCorrelationCache.clear() end)
+
+    {:ok, _device_a} =
+      Device
+      |> Ash.Changeset.for_create(:create, %{
+        uid: uid_a,
+        hostname: host_a,
+        ip: "192.0.2.#{rem(seed, 250) + 1}"
+      })
+      |> Ash.create(actor: actor)
+
+    {:ok, _device_b} =
+      Device
+      |> Ash.Changeset.for_create(:create, %{
+        uid: uid_b,
+        hostname: host_b,
+        ip: "198.51.100.#{rem(seed, 250) + 1}"
+      })
+      |> Ash.create(actor: actor)
+
+    {:ok, _agent} =
+      Agent
+      |> Ash.Changeset.for_create(
+        :register_connected,
+        %{
+          uid: agent_uid,
+          name: "Merge Continuation Agent #{seed}",
+          host: "192.0.2.#{rem(seed, 250) + 1}",
+          port: 50_051,
+          device_uid: uid_a
+        },
+        actor: actor
+      )
+      |> Ash.create()
+
+    open_row =
+      edge_anomaly_row(series, "anomaly_open",
+        device_uid: host_a,
+        agent_id: agent_uid,
+        episode_uid: episode_uid,
+        started_at: started_at,
+        at: started_at
+      )
+
+    assert open_row.metadata["service_radar"]["device_uid"] == uid_a
+    finding_a = open_row.metadata["service_radar"]["finding_uid"]
+
+    assert [_] = AnomalyEpisodeRegistry.transition_rows([open_row], Repo)
+
+    assert :ok =
+             IdentityReconciler.merge_devices(uid_a, uid_b,
+               actor: actor,
+               reason: "manual_merge"
+             )
+
+    # Task 9.2 tracks automatic correlation cache invalidation on merge.
+    DeviceCorrelationCache.clear()
+
+    update_row =
+      edge_anomaly_row(series, "anomaly_update",
+        device_uid: host_a,
+        agent_id: agent_uid,
+        episode_uid: episode_uid,
+        started_at: started_at,
+        at: DateTime.shift(started_at, second: 30)
+      )
+
+    assert update_row.metadata["service_radar"]["device_uid"] == uid_b
+    finding_b = update_row.metadata["service_radar"]["finding_uid"]
+    assert finding_b != finding_a
+
+    assert [] == AnomalyEpisodeRegistry.transition_rows([update_row], Repo)
+
+    assert [[^episode_uid, ^uid_b, ^finding_b, ^expected_opened_at, 2]] =
+             Repo.query!(
+               """
+               SELECT episode_uid, device_uid, finding_uid, opened_at, occurrence_count
+               FROM platform.anomaly_episodes
+               WHERE series_key = $1
+               """,
+               [series]
+             ).rows
+
+    assert [[^finding_a, ^finding_b, ^episode_uid, ^uid_a, ^uid_b, _observed_at]] =
+             lineage_rows_for(episode_uid)
+  end
+
   test "stale producer states are pruned even when the canonical episode remains open" do
     series = "sysmon:cpu:sr:episode-prune-#{System.unique_integer([:positive])}"
     started_at = ~U[2026-07-13 05:00:00Z]
@@ -486,12 +731,74 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistryDbTest do
     ).rows
   end
 
+  defp lineage_rows_for(episode_uid) do
+    Repo.query!(
+      """
+      SELECT previous_finding_uid, new_finding_uid, episode_uid,
+             previous_device_uid, new_device_uid, observed_at
+      FROM platform.anomaly_finding_lineage
+      WHERE episode_uid = $1
+      ORDER BY observed_at, previous_finding_uid, new_finding_uid
+      """,
+      [episode_uid]
+    ).rows
+  end
+
+  defp lineage_row(series, state, opts) do
+    finding_uid = Keyword.fetch!(opts, :finding_uid)
+    device_uid = Keyword.fetch!(opts, :device_uid)
+
+    series
+    |> anomaly_row(state, Keyword.put(opts, :device_uid, device_uid))
+    |> put_in([:metadata, "service_radar", "finding_uid"], finding_uid)
+    |> put_in([:metadata, "service_radar", "device_uid"], device_uid)
+  end
+
+  defp edge_anomaly_row(series, state, opts) do
+    device_uid = Keyword.fetch!(opts, :device_uid)
+    agent_id = Keyword.fetch!(opts, :agent_id)
+    episode_uid = Keyword.fetch!(opts, :episode_uid)
+    started_at = Keyword.fetch!(opts, :started_at)
+    at = Keyword.fetch!(opts, :at)
+
+    payload = %{
+      "event_id" => "episode-db-edge-#{state}-#{System.unique_integer([:positive])}",
+      "signal_type" => "prediction",
+      "event_type" => "anomaly",
+      "class_uid" => 2004,
+      "timestamp" => DateTime.to_iso8601(at),
+      "severity_id" => 4,
+      "device_uid" => device_uid,
+      "agent_id" => agent_id,
+      "episode_uid" => episode_uid,
+      "verdict_source" => "edge-drift",
+      "producer_version" => "0.2.0",
+      "anomaly" => %{
+        "series_key" => series,
+        "metric_class" => "sysmon.cpu",
+        "metric_name" => "cpu.usage_percent",
+        "state" => state,
+        "score" => 4.5,
+        "episode_started_at_unix_nano" => DateTime.to_unix(started_at, :nanosecond)
+      }
+    }
+
+    AnalyticsSignals.parse_message(%{
+      data: Jason.encode!(payload),
+      metadata: %{
+        subject: "signals.analytics.predictions.#{series}",
+        received_at: at
+      }
+    })
+  end
+
   defp anomaly_row(series, state, opts \\ []) do
     agent_id = Keyword.get(opts, :agent_id)
     severity_id = Keyword.get(opts, :severity_id, 4)
     verdict_source = Keyword.get(opts, :verdict_source, "edge-drift")
     finding_uid = Keyword.get(opts, :finding_uid, "finding:#{series}")
     episode_uid = Keyword.get(opts, :episode_uid)
+    device_uid = Keyword.get(opts, :device_uid, "sr:episode-db-device")
     at = Keyword.get(opts, :at, ~U[2026-07-13 05:00:00Z])
 
     payload = %{
@@ -502,7 +809,7 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistryDbTest do
       "timestamp" => DateTime.to_iso8601(at),
       "finding_uid" => finding_uid,
       "severity_id" => severity_id,
-      "device_uid" => "sr:episode-db-device",
+      "device_uid" => device_uid,
       "verdict_source" => verdict_source,
       "producer_version" => "0.2.0",
       "anomaly" => %{
