@@ -90,7 +90,7 @@ own_runtime_dir /var/lib/serviceradar/cache 0755
 # root after this line, because the service account can replace its entries.
 own_runtime_dir /var/lib/serviceradar 0755
 
-mkdir -p /etc/serviceradar/sidecars
+lock_runtime_dir /etc/serviceradar/sidecars 0750
 
 # Create checkers/sweep directory if it doesnt already exist
 mkdir -p /etc/serviceradar/checkers/sweep
@@ -112,7 +112,6 @@ fi
 chown -R serviceradar:serviceradar /etc/serviceradar/checkers
 chown -R serviceradar:serviceradar /etc/serviceradar/sidecars
 chmod 755 /etc/serviceradar/
-chmod 750 /etc/serviceradar/sidecars
 
 if [ -x /usr/local/bin/serviceradar-agent-updater ]; then
     chown root:serviceradar /usr/local/bin/serviceradar-agent-updater

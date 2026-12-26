@@ -229,6 +229,24 @@ for rel in cache endpoint-inventory endpoint-inventory/profile \
     [[ "$(stat -c '%u:%g' "$state_dir")" == "$service_owner" ]]
 done
 
+# The sidecar configuration directory follows the same rule.
+sidecars_dir="$test_root/etc/serviceradar/sidecars"
+prepare_fixture
+prepare_outside_dir
+mkdir -p "$test_root/etc/serviceradar"
+ln -s "$test_root/outside" "$sidecars_dir"
+if run_agent_postinstall > "$test_root/install.log" 2>&1; then
+    echo "postinstall accepted symlinked sidecars" >&2
+    exit 1
+fi
+assert_outside_dir_unchanged sidecars
+[[ "$(cat "$test_root/install.log")" == *"refusing symlinked $sidecars_dir"* ]]
+rm "$sidecars_dir"
+run_agent_postinstall
+test -d "$sidecars_dir"
+test ! -L "$sidecars_dir"
+[[ "$(stat -c '%u:%g:%a' "$sidecars_dir")" == "$service_owner:750" ]]
+
 # Once the state root belongs to the service account again, its entries can be
 # replaced at any time. Replace one at that moment: the rest of the script must
 # not reach through it.
