@@ -2,7 +2,7 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerPerformDbTest do
   @moduledoc """
   The catalog sync job, run through its Oban callback against a stored repository.
   """
-  use ServiceRadar.DataCase, async: true
+  use ServiceRadar.DataCase, async: false
 
   import Ecto.Query
 
