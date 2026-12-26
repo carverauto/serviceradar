@@ -1,15 +1,20 @@
 defmodule ServiceRadarWebNGWeb.Plugs.RefusedBodyConnectionTest do
   @moduledoc """
-  RFC 9112, section 9.6: a server that will not reuse the connection sends
-  `connection: close`. RFC 9113, section 8.2.2, forbids that header in HTTP/2.
+  The endpoint, seen from the proxy in front of it.
+
+  RFC 9112, section 9.6: a server that will not reuse an HTTP/1.1 connection
+  sends `connection: close` and closes it after the response. A body that was
+  not read to its end leaves the framing of the next request unknown, so such a
+  response must close the connection. RFC 9113, section 8.2.2, forbids the
+  header in HTTP/2, where every request has its own stream.
   """
 
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   import Plug.Conn
   import Plug.Test
 
-  alias ServiceRadarWebNGWeb.Plugs.LargeJsonBody
+  alias ServiceRadarWebNG.Test.HTTPWire
   alias ServiceRadarWebNGWeb.Plugs.SafeParsers
 
   @moduletag :db_free
@@ -26,58 +31,85 @@ defmodule ServiceRadarWebNGWeb.Plugs.RefusedBodyConnectionTest do
 
   @callback_path "/api/v1/automation/callback-grants/example/actions/remote_access.ssh_ca.bundle.read"
 
-  test "a refused body ends an HTTP/1.1 connection and leaves an HTTP/2 connection open" do
-    refused = [
-      {"JSON over the limit", "/api/query", @json, json(@ordinary + 1), 400},
-      {"malformed JSON", "/api/query", @json, ~s({"value":), 400},
-      {"multipart over the limit", "/api/query", @multipart, @note <> :binary.copy("a", @ordinary), 400},
-      {"multipart without a closing boundary", "/api/query", @multipart, @note <> "example", 400},
-      {"malformed JSON for an automation callback", @callback_path, @json, ~s({"value":), 401}
+  # The endpoint's body plugs with the route's `:large_json_body` step, as a
+  # caller that passed authentication reaches them.
+  defmodule AfterAuthentication do
+    @moduledoc false
+    use Plug.Builder, init_mode: :runtime
+
+    plug ServiceRadarWebNGWeb.RefusedRequestBody
+
+    plug ServiceRadarWebNGWeb.Plugs.SafeParsers,
+      parsers: [:urlencoded, :multipart, :json],
+      pass: ["*/*"],
+      json_decoder: Jason,
+      body_reader: {ServiceRadarWebNGWeb.Api.RawBodyReader, :read_body, []},
+      length: 67_108_864
+
+    plug ServiceRadarWebNGWeb.Plugs.LargeJsonBody
+    plug :accept
+
+    def accept(conn, _opts), do: Plug.Conn.send_resp(conn, 200, "accepted")
+  end
+
+  describe "over HTTP/1.1" do
+    setup do
+      %{endpoint: HTTPWire.listen!(ServiceRadarWebNGWeb.Endpoint), signed_in: HTTPWire.listen!(AfterAuthentication)}
+    end
+
+    test "a refused body closes the connection", %{endpoint: endpoint, signed_in: signed_in} do
+      for {name, port, path, content_type, body, status} <- [
+            {"JSON over the limit", endpoint, "/api/query", @json, json(@ordinary + 1), 400},
+            {"malformed JSON", endpoint, "/api/query", @json, ~s({"value":), 400},
+            {"multipart over the limit", endpoint, "/api/query", @multipart, @note <> :binary.copy("a", @ordinary), 400},
+            {"multipart without a closing boundary", endpoint, "/api/query", @multipart, @note <> "example", 400},
+            {"automation callback over its limit", endpoint, @callback_path, @json, json(@callback_limit + 1), 401},
+            {"larger document over its limit", signed_in, "/api/v1/scans", @json, json(@definition + 1), 400},
+            {"malformed larger document", signed_in, "/api/v1/scans", @json, ~s({"value":), 400}
+          ] do
+        assert_closes(port, path, content_type, body, status, name)
+      end
+    end
+
+    test "an answer sent before the body is read closes the connection", %{endpoint: endpoint} do
+      # Authentication refuses this caller before the route reads its document.
+      assert_closes(endpoint, "/api/v1/scans", @json, json(64), 401, "unauthenticated scan")
+    end
+
+    test "a body read to its end leaves the connection open", %{endpoint: endpoint, signed_in: signed_in} do
+      for {port, path, content_type, body, status} <- [
+            {endpoint, "/api/v1/identity/resolve", @json, json(64), 401},
+            {signed_in, "/api/v1/scans", @json, json(@ordinary + 1), 200},
+            {signed_in, "/api/query", @multipart, @note <> "example\r\n--synthetic--\r\n", 200}
+          ] do
+        socket = HTTPWire.open_http1(port)
+
+        for attempt <- [:first, :second] do
+          {got, headers, _body} = HTTPWire.http1(socket, "POST", path, [{"content-type", content_type}], body)
+          assert got == status, "#{path} #{attempt}"
+          assert List.keyfind(headers, "connection", 0) == nil, "#{path} #{attempt}"
+        end
+      end
+    end
+  end
+
+  test "an HTTP/2 connection stays open after every refusal" do
+    conn = ServiceRadarWebNGWeb.Endpoint |> HTTPWire.listen!() |> HTTPWire.open_http2()
+
+    requests = [
+      {"/api/query", ~s({"value":), 400},
+      {@callback_path, json(@callback_limit + 1), 401},
+      {"/api/v1/scans", json(64), 401},
+      {"/api/v1/identity/resolve", json(64), 401}
     ]
 
-    for {name, path, content_type, body, status} <- refused do
-      http_1 = path |> request(content_type, body) |> before_routing()
-      assert {http_1.halted, http_1.status} == {true, status}, name
-      assert get_resp_header(http_1, "connection") == ["close"], name
+    Enum.reduce(requests, conn, fn {path, body, status}, conn ->
+      {conn, {got, headers, _body}} = HTTPWire.http2(conn, "POST", path, [{"content-type", @json}], body)
 
-      http_2 = path |> request(content_type, body) |> put_http_protocol(:"HTTP/2") |> before_routing()
-      assert {http_2.halted, http_2.status} == {true, status}, name
-      assert get_resp_header(http_2, "connection") == [], name
-    end
-  end
-
-  test "a larger document that is refused after authentication follows the same rule" do
-    for body <- [json(@definition + 1), ~s({"value":)] do
-      http_1 = "/api/v1/scans" |> request(@json, body) |> before_routing()
-      refute http_1.halted
-      http_1 = after_authentication(http_1)
-      assert http_1.status == 400
-      assert get_resp_header(http_1, "connection") == ["close"]
-
-      http_2 =
-        "/api/v1/scans"
-        |> request(@json, body)
-        |> put_http_protocol(:"HTTP/2")
-        |> before_routing()
-        |> after_authentication()
-
-      assert http_2.status == 400
-      assert get_resp_header(http_2, "connection") == []
-    end
-  end
-
-  test "an accepted body leaves the connection open" do
-    for {path, content_type, body} <- [
-          {"/api/query", @json, json(@ordinary)},
-          {"/api/query", @multipart, @note <> "example\r\n--synthetic--\r\n"},
-          {"/api/v1/scans", @json, json(@ordinary + 1)}
-        ] do
-      conn = path |> request(content_type, body) |> before_routing() |> after_authentication()
-
-      refute conn.halted
-      assert %{"value" => _value} = conn.body_params
-      assert get_resp_header(conn, "connection") == []
-    end
+      assert got == status, path
+      assert List.keyfind(headers, "connection", 0) == nil, path
+      conn
+    end)
   end
 
   test "an encoded path has the body limit of the route it reaches" do
@@ -125,7 +157,14 @@ defmodule ServiceRadarWebNGWeb.Plugs.RefusedBodyConnectionTest do
     SafeParsers.call(conn, opts)
   end
 
-  defp after_authentication(conn), do: LargeJsonBody.call(conn, LargeJsonBody.init([]))
+  defp assert_closes(port, path, content_type, body, status, name) do
+    socket = HTTPWire.open_http1(port)
+    {got, headers, _body} = HTTPWire.http1(socket, "POST", path, [{"content-type", content_type}], body)
+
+    assert got == status, name
+    assert List.keyfind(headers, "connection", 0) == {"connection", "close"}, name
+    assert HTTPWire.await_close(socket) == :closed, name
+  end
 
   # Bodies of exactly `size` bytes.
   defp body(@json, size), do: json(size)

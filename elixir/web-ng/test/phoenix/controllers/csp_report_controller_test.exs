@@ -4,6 +4,7 @@ defmodule ServiceRadarWebNGWeb.CspReportControllerTest do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Security.Events
   alias ServiceRadar.Security.SecurityEvent
+  alias ServiceRadarWebNG.Test.HTTPWire
 
   require Ash.Query
 
@@ -42,18 +43,43 @@ defmodule ServiceRadarWebNGWeb.CspReportControllerTest do
              reports
   end
 
-  test "a report that cannot be read ends the HTTP/1.1 connection", %{conn: conn} do
-    # The second report is one byte over the 16 KiB that a report may have.
-    for body <- ["not a report", String.duplicate("a", 16_385)] do
-      conn =
-        conn
-        |> put_req_header("content-type", "application/csp-report")
-        |> post("/api/security/csp-report", body)
+  # RFC 9112, section 9.6: a server that does not read a body to its end sends
+  # `connection: close` and closes the connection after the response.
+  test "a report over its limit closes the HTTP/1.1 connection" do
+    socket = ServiceRadarWebNGWeb.Endpoint |> HTTPWire.listen!() |> HTTPWire.open_http1()
 
-      assert conn.status == 204
-      assert get_resp_header(conn, "connection") == ["close"]
+    # One byte over the 16 KiB that a report may have.
+    {status, headers, _body} =
+      HTTPWire.http1(socket, "POST", "/api/security/csp-report", [{"content-type", "application/csp-report"}], String.duplicate("a", 16_385))
+
+    assert status == 204
+    assert List.keyfind(headers, "connection", 0) == {"connection", "close"}
+    assert HTTPWire.await_close(socket) == :closed
+    Events.flush()
+  end
+
+  test "a report posted with a query string is read and leaves the connection open" do
+    socket = ServiceRadarWebNGWeb.Endpoint |> HTTPWire.listen!() |> HTTPWire.open_http1()
+    document = "https://app.example.com/reports/#{System.unique_integer([:positive])}"
+    body = Jason.encode!(%{"csp-report" => %{"document-uri" => document, "violated-directive" => "img-src 'self'"}})
+
+    for attempt <- [:first, :second] do
+      {status, headers, _body} =
+        HTTPWire.http1(socket, "POST", "/api/security/csp-report?source=browser", [{"content-type", "application/csp-report"}], body)
+
+      assert status == 204, attempt
+      assert List.keyfind(headers, "connection", 0) == nil, attempt
     end
 
     Events.flush()
+
+    reports =
+      SecurityEvent
+      |> Ash.Query.filter(kind == :csp_violation)
+      |> Ash.read!(actor: SystemActor.system(:csp_report_test), authorize?: false)
+      |> Enum.map(& &1.details["report"])
+      |> Enum.filter(&(is_map(&1) and &1["document-uri"] == document))
+
+    assert [%{"violated-directive" => "img-src 'self'"}, %{"violated-directive" => "img-src 'self'"}] = reports
   end
 end

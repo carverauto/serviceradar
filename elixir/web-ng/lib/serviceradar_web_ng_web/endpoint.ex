@@ -111,6 +111,7 @@ defmodule ServiceRadarWebNGWeb.Endpoint do
 
   plug Plug.RequestId
   plug Plug.Telemetry, event_prefix: [:phoenix, :endpoint]
+  plug ServiceRadarWebNGWeb.RefusedRequestBody
 
   plug ServiceRadarWebNGWeb.Plugs.SafeParsers,
     parsers: [:urlencoded, :multipart, :json],

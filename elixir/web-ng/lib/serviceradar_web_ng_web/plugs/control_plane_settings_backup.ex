@@ -89,7 +89,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.ControlPlaneSettingsBackup do
     end
   rescue
     _ in [DBConnection.ConnectionError, Postgrex.Error] ->
-      conn |> RefusedRequestBody.close_connection() |> respond(503, %{status: "storage_unavailable"})
+      respond(conn, 503, %{status: "storage_unavailable"})
   end
 
   defp persist_destination(conn, document) when is_map(document) do
@@ -118,18 +118,14 @@ defmodule ServiceRadarWebNGWeb.Plugs.ControlPlaneSettingsBackup do
 
   defp post_export(conn) do
     with {:ok, document, conn} <- read_optional_json_object(conn, @export_body_limit),
-         {:ok, params} <- validate_export_params(document) do
+         {:ok, params} <- with_read_conn(validate_export_params(document), conn) do
       handle_enqueue_export(conn, params)
     else
-      {:error, status, reason, conn} ->
-        respond(conn, status, %{status: reason})
-
-      {:error, :invalid_request} ->
-        respond(conn, 400, %{status: "invalid_request"})
+      {:error, status, reason, conn} -> respond(conn, status, %{status: reason})
     end
   rescue
     _ in [DBConnection.ConnectionError, Postgrex.Error] ->
-      conn |> RefusedRequestBody.close_connection() |> respond(503, %{status: "storage_unavailable"})
+      respond(conn, 503, %{status: "storage_unavailable"})
   end
 
   defp handle_enqueue_export(conn, params) do
@@ -214,18 +210,14 @@ defmodule ServiceRadarWebNGWeb.Plugs.ControlPlaneSettingsBackup do
 
   defp post_restore_token(conn) do
     with {:ok, document, conn} <- read_optional_json_object(conn, @restore_token_body_limit),
-         {:ok, params} <- validate_restore_token_params(document) do
+         {:ok, params} <- with_read_conn(validate_restore_token_params(document), conn) do
       handle_issue_restore_token(conn, params)
     else
-      {:error, status, reason, conn} ->
-        respond(conn, status, %{status: reason})
-
-      {:error, :invalid_request} ->
-        respond(conn, 400, %{status: "invalid_request"})
+      {:error, status, reason, conn} -> respond(conn, status, %{status: reason})
     end
   rescue
     _ in [DBConnection.ConnectionError, Postgrex.Error] ->
-      conn |> RefusedRequestBody.close_connection() |> respond(503, %{status: "storage_unavailable"})
+      respond(conn, 503, %{status: "storage_unavailable"})
   end
 
   defp handle_issue_restore_token(conn, params) do
@@ -323,7 +315,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.ControlPlaneSettingsBackup do
   defp valid_restore_reason?(_), do: false
 
   defp read_optional_json_object(conn, limit) do
-    case read_body(conn, length: limit, read_length: limit, read_timeout: 5_000) do
+    case RefusedRequestBody.read_body(conn, length: limit, read_length: limit, read_timeout: 5_000) do
       {:ok, "", conn} ->
         {:ok, %{}, conn}
 
@@ -331,15 +323,18 @@ defmodule ServiceRadarWebNGWeb.Plugs.ControlPlaneSettingsBackup do
         decode_nonempty_json_object(conn, body, limit)
 
       {:more, _body, conn} ->
-        {:error, 413, :request_too_large, RefusedRequestBody.close_connection(conn)}
+        {:error, 413, :request_too_large, conn}
 
       {:ok, _body, conn} ->
         {:error, 413, :request_too_large, conn}
 
       {:error, _} ->
-        {:error, 400, :invalid_request, RefusedRequestBody.close_connection(conn)}
+        {:error, 400, :invalid_request, conn}
     end
   end
+
+  defp with_read_conn({:error, :invalid_request}, conn), do: {:error, 400, :invalid_request, conn}
+  defp with_read_conn(result, _conn), do: result
 
   defp decode_nonempty_json_object(conn, body, limit) do
     if json_content_type?(conn) do

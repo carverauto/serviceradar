@@ -9,6 +9,7 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageControllerTest do
   alias ServiceRadarWebNG.Plugins.Packages
   alias ServiceRadarWebNG.Plugins.Storage
   alias ServiceRadarWebNG.PluginStorageTestClient
+  alias ServiceRadarWebNG.Test.HTTPWire
   alias ServiceRadarWebNG.TestSupport.PublishedMessages
 
   require Ash.Query
@@ -81,7 +82,9 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageControllerTest do
     assert Storage.blob_exists?(object_key)
   end
 
-  test "PUT /api/plugin-packages/:id/blob over the upload limit ends the HTTP/1.1 connection", %{conn: _conn} do
+  # RFC 9112, section 9.6: a server that does not read a body to its end sends
+  # `connection: close` and closes the connection after the response.
+  test "PUT /api/plugin-packages/:id/blob over the upload limit closes the HTTP/1.1 connection", %{conn: _conn} do
     limit = 16
     storage = Application.get_env(:serviceradar_web_ng, :plugin_storage)
     Application.put_env(:serviceradar_web_ng, :plugin_storage, Keyword.put(storage, :max_upload_bytes, limit))
@@ -95,15 +98,15 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageControllerTest do
     |> Ash.Changeset.for_update(:update, %{wasm_object_key: object_key}, actor: system_actor())
     |> Ash.update!(actor: system_actor())
 
-    conn =
-      "PUT"
-      |> Plug.Test.conn("/api/plugin-packages/#{package.id}/blob", String.duplicate("a", limit + 1))
-      |> Plug.Conn.put_req_header("content-type", "application/wasm")
-      |> Plug.Conn.put_req_header("x-serviceradar-plugin-token", token)
-      |> ServiceRadarWebNGWeb.Endpoint.call([])
+    socket = ServiceRadarWebNGWeb.Endpoint |> HTTPWire.listen!() |> HTTPWire.open_http1()
+    headers = [{"content-type", "application/wasm"}, {"x-serviceradar-plugin-token", token}]
 
-    assert json_response(conn, 413)["error"] == "payload_too_large"
-    assert get_resp_header(conn, "connection") == ["close"]
+    {status, headers, body} =
+      HTTPWire.http1(socket, "PUT", "/api/plugin-packages/#{package.id}/blob", headers, String.duplicate("a", limit + 1))
+
+    assert {status, Jason.decode!(body)["error"]} == {413, "payload_too_large"}
+    assert List.keyfind(headers, "connection", 0) == {"connection", "close"}
+    assert HTTPWire.await_close(socket) == :closed
     refute Storage.blob_exists?(object_key)
   end
 

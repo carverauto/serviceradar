@@ -105,7 +105,6 @@ defmodule ServiceRadarWebNGWeb.Api.FieldSurveyStreamController do
             )
 
             conn
-            |> RefusedRequestBody.close_connection()
             |> put_status(:payload_too_large)
             |> json(%{ok: false, error: "artifact_too_large"})
 
@@ -115,7 +114,6 @@ defmodule ServiceRadarWebNGWeb.Api.FieldSurveyStreamController do
             )
 
             conn
-            |> RefusedRequestBody.close_connection()
             |> put_status(:bad_request)
             |> json(%{ok: false, error: "empty_artifact"})
 
@@ -125,7 +123,6 @@ defmodule ServiceRadarWebNGWeb.Api.FieldSurveyStreamController do
             )
 
             conn
-            |> RefusedRequestBody.close_connection()
             |> put_status(:internal_server_error)
             |> json(%{ok: false, error: "artifact_upload_failed"})
         end
@@ -225,7 +222,7 @@ defmodule ServiceRadarWebNGWeb.Api.FieldSurveyStreamController do
   end
 
   defp read_artifact_body(conn) do
-    case Plug.Conn.read_body(conn,
+    case RefusedRequestBody.read_body(conn,
            length: FieldSurveyArtifactStore.max_upload_bytes(),
            read_length: @artifact_read_length,
            read_timeout: @artifact_read_timeout

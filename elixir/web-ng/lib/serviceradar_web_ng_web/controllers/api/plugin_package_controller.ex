@@ -133,13 +133,12 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageController do
 
         {:error, :payload_too_large} ->
           conn
-          |> RefusedRequestBody.close_connection()
           |> put_status(:request_entity_too_large)
           |> json(%{error: "payload_too_large"})
 
         {:error, reason} ->
           Logger.error("plugin blob API upload failed package_id=#{id} error=#{inspect(reason)}")
-          conn |> RefusedRequestBody.close_connection() |> FallbackController.call({:error, reason})
+          {:error, reason}
       end
     else
       {:error, :missing_token} ->
@@ -586,7 +585,7 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageController do
       {:error, :payload_too_large}
     else
       conn
-      |> read_body(length: max_bytes - size, read_length: min(1_000_000, max_bytes - size))
+      |> RefusedRequestBody.read_body(length: max_bytes - size, read_length: min(1_000_000, max_bytes - size))
       |> handle_read_body_result(max_bytes, io_device, size)
     end
   end

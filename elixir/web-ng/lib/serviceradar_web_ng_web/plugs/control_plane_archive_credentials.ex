@@ -16,7 +16,6 @@ defmodule ServiceRadarWebNGWeb.Plugs.ControlPlaneArchiveCredentials do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Camera.CloudArchiveCredentials
   alias ServiceRadarWebNGWeb.ControlPlaneJSON
-  alias ServiceRadarWebNGWeb.RefusedRequestBody
 
   @body_limit 4_096
   @allowed_roles ~w(writer reader retention)
@@ -98,7 +97,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.ControlPlaneArchiveCredentials do
     end
   rescue
     _ in [DBConnection.ConnectionError, Postgrex.Error] ->
-      conn |> RefusedRequestBody.close_connection() |> respond(503, %{status: "archive_credentials_unavailable"})
+      respond(conn, 503, %{status: "archive_credentials_unavailable"})
   end
 
   defp dispatch_role(%{method: "GET"} = conn, role) do
