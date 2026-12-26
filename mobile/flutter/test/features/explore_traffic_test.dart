@@ -423,6 +423,121 @@ void main() {
       );
       expect(identical(again, first), isTrue);
     });
+
+    test(
+      'forceRefresh evicts the cached entry on StarRocks-required failure',
+      () async {
+        var starRocksGone = false;
+        var calls = 0;
+        final source = _makeSource((query) async {
+          calls++;
+          if (starRocksGone) {
+            return _jsonResponse(409, {'error': 'starrocks_required'});
+          }
+          return _defaultTrafficResponse(query);
+        });
+
+        await source.loadDimensionBreakdown(
+          dimension: TrafficBreakdownDimension.receiver,
+          range: TrafficTimeRange.last1h,
+          now: _fixedNow,
+        );
+
+        starRocksGone = true;
+        await expectLater(
+          source.loadDimensionBreakdown(
+            dimension: TrafficBreakdownDimension.receiver,
+            range: TrafficTimeRange.last1h,
+            now: _fixedNow.add(const Duration(seconds: 10)),
+            forceRefresh: true,
+          ),
+          throwsA(isA<TrafficStarRocksRequiredException>()),
+        );
+
+        final callsBefore = calls;
+        await expectLater(
+          source.loadDimensionBreakdown(
+            dimension: TrafficBreakdownDimension.receiver,
+            range: TrafficTimeRange.last1h,
+            now: _fixedNow.add(const Duration(seconds: 15)),
+          ),
+          throwsA(isA<TrafficStarRocksRequiredException>()),
+        );
+        expect(calls, greaterThan(callsBefore));
+      },
+    );
+
+    test('secondary StarRocks-required beats a transient primary failure and evicts cache', () async {
+      var mode = 'ok';
+      final source = _makeSource((query) async {
+        if (mode == 'ok') return _defaultTrafficResponse(query);
+        if (query.contains('by dst_endpoint_ip')) {
+          if (mode == 'timeout_plus_sr') {
+            throw const MobileHttpException(kind: MobileHttpErrorKind.timeout);
+          }
+          return _jsonResponse(503, {'error': 'service_unavailable'});
+        }
+        if (query.contains('bucket:')) {
+          return _jsonResponse(409, {'error': 'starrocks_required'});
+        }
+        return _defaultTrafficResponse(query);
+      });
+
+      final first = await source.loadDimensionBreakdown(
+        dimension: TrafficBreakdownDimension.receiver,
+        range: TrafficTimeRange.last1h,
+        now: _fixedNow,
+      );
+
+      // Background revalidation: primary 503 + secondary starrocks_required.
+      mode = '503_plus_sr';
+      final unavailable = Completer<void>();
+      final stale = await source.loadDimensionBreakdown(
+        dimension: TrafficBreakdownDimension.receiver,
+        range: TrafficTimeRange.last1h,
+        now: _fixedNow.add(const Duration(seconds: 61)),
+        onStarRocksRequired: unavailable.complete,
+      );
+      expect(identical(stale, first), isTrue);
+      await unavailable.future;
+
+      // Subsequent load inside TTL sees the evicted entry, not stale data.
+      mode = 'timeout_plus_sr';
+      await expectLater(
+        source.loadDimensionBreakdown(
+          dimension: TrafficBreakdownDimension.receiver,
+          range: TrafficTimeRange.last1h,
+          now: _fixedNow.add(const Duration(seconds: 62)),
+        ),
+        throwsA(isA<TrafficStarRocksRequiredException>()),
+      );
+
+      // Re-seed cache, then verify forceRefresh also prioritizes secondary SR.
+      mode = 'ok';
+      await source.loadDimensionBreakdown(
+        dimension: TrafficBreakdownDimension.receiver,
+        range: TrafficTimeRange.last1h,
+        now: _fixedNow.add(const Duration(seconds: 70)),
+      );
+      mode = 'timeout_plus_sr';
+      await expectLater(
+        source.loadDimensionBreakdown(
+          dimension: TrafficBreakdownDimension.receiver,
+          range: TrafficTimeRange.last1h,
+          now: _fixedNow.add(const Duration(seconds: 75)),
+          forceRefresh: true,
+        ),
+        throwsA(isA<TrafficStarRocksRequiredException>()),
+      );
+      await expectLater(
+        source.loadDimensionBreakdown(
+          dimension: TrafficBreakdownDimension.receiver,
+          range: TrafficTimeRange.last1h,
+          now: _fixedNow.add(const Duration(seconds: 76)),
+        ),
+        throwsA(isA<TrafficStarRocksRequiredException>()),
+      );
+    });
   });
 
   group('TrafficStackedAreaChart Y-axis labels', () {
@@ -761,6 +876,89 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byType(ShiftNoStarRocksView), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'TrafficScreen pull-to-refresh evicts cache so next screen sees StarRocks-required',
+    (tester) async {
+      var starRocksGone = false;
+      final clockNow = _fixedNow;
+      final source = _makeSource((query) async {
+        if (starRocksGone) {
+          return _jsonResponse(409, {'error': 'starrocks_required'});
+        }
+        return _defaultTrafficResponse(query);
+      });
+
+      await tester.pumpWidget(
+        _wrap(TrafficScreen(dataSource: source, clock: () => clockNow)),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(ShiftNoStarRocksView), findsNothing);
+
+      starRocksGone = true;
+      await tester.fling(
+        find.byKey(const ValueKey<String>('traffic_breakdown_list')),
+        const Offset(0, 400),
+        1000,
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(ShiftNoStarRocksView), findsOneWidget);
+
+      // Opening a second screen inside the 60s TTL must not leak stale cache.
+      await tester.pumpWidget(
+        _wrap(
+          TrafficScreen(
+            key: const ValueKey<String>('after_forced_refresh'),
+            dataSource: source,
+            clock: () => clockNow.add(const Duration(seconds: 10)),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(ShiftNoStarRocksView), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'ExploreScreen switches to unavailable state when revalidation reports StarRocks-required',
+    (tester) async {
+      var starRocksGone = false;
+      var clockNow = _fixedNow;
+      final source = _makeSource((query) async {
+        if (starRocksGone) {
+          return _jsonResponse(409, {'error': 'starrocks_required'});
+        }
+        return _defaultTrafficResponse(query);
+      });
+
+      await tester.pumpWidget(
+        _wrap(
+          ExploreScreen(
+            flowsStarRocksAvailable: true,
+            trafficDataSource: source,
+            clock: () => clockNow,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Not recorded on this server'), findsNothing);
+
+      starRocksGone = true;
+      clockNow = _fixedNow.add(const Duration(seconds: 61));
+      await tester.pumpWidget(
+        _wrap(
+          ExploreScreen(
+            key: const ValueKey<String>('explore_revalidated'),
+            flowsStarRocksAvailable: true,
+            trafficDataSource: source,
+            clock: () => clockNow,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Not recorded on this server'), findsOneWidget);
     },
   );
 }

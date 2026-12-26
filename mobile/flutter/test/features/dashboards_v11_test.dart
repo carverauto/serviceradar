@@ -204,10 +204,163 @@ void main() {
           .widget<LineChart>(find.byType(LineChart))
           .data
           .lineBarsData;
+      expect(bars[0].dotData.show, isFalse);
       expect(bars[1].spots[0], FlSpot.nullSpot);
       expect(bars[1].spots[1].x, 1);
       expect(bars[1].spots[1].y, 8);
+      expect(bars[1].dotData.show, isTrue);
+      expect(
+        bars[1].dotData.checkToShowDot(bars[1].spots[0], bars[1]),
+        isFalse,
+      );
+      expect(bars[1].dotData.checkToShowDot(bars[1].spots[1], bars[1]), isTrue);
+      final painter = bars[1].dotData.getDotPainter(
+        bars[1].spots[1],
+        100,
+        bars[1],
+        1,
+      );
+      expect(painter, isA<FlDotCirclePainter>());
+      final circle = painter as FlDotCirclePainter;
+      expect(circle.radius, greaterThan(0));
+      expect(circle.color, bars[1].color);
     });
+
+    testWidgets(
+      'draws dots only for isolated finite samples and preserves all-null series',
+      (tester) async {
+        final env = PanelEnvelope(
+          panelId: 'p-isolated',
+          type: 'line',
+          data: SeriesPanelData(
+            style: 'line',
+            series: [
+              PanelSeries(
+                name: 'All Null',
+                points: [
+                  PanelTrendPoint(
+                    timestamp: DateTime.utc(2026, 6, 12, 10, 0),
+                    value: null,
+                  ),
+                  PanelTrendPoint(
+                    timestamp: DateTime.utc(2026, 6, 12, 11, 0),
+                    value: null,
+                  ),
+                  PanelTrendPoint(
+                    timestamp: DateTime.utc(2026, 6, 12, 12, 0),
+                    value: null,
+                  ),
+                  PanelTrendPoint(
+                    timestamp: DateTime.utc(2026, 6, 12, 13, 0),
+                    value: null,
+                  ),
+                ],
+              ),
+              PanelSeries(
+                name: 'Sparse',
+                points: [
+                  PanelTrendPoint(
+                    timestamp: DateTime.utc(2026, 6, 12, 10, 0),
+                    value: null,
+                  ),
+                  PanelTrendPoint(
+                    timestamp: DateTime.utc(2026, 6, 12, 11, 0),
+                    value: 8,
+                  ),
+                  PanelTrendPoint(
+                    timestamp: DateTime.utc(2026, 6, 12, 12, 0),
+                    value: null,
+                  ),
+                  PanelTrendPoint(
+                    timestamp: DateTime.utc(2026, 6, 12, 13, 0),
+                    value: double.nan,
+                  ),
+                ],
+              ),
+              PanelSeries(
+                name: 'Mixed',
+                points: [
+                  PanelTrendPoint(
+                    timestamp: DateTime.utc(2026, 6, 12, 10, 0),
+                    value: 5,
+                  ),
+                  PanelTrendPoint(
+                    timestamp: DateTime.utc(2026, 6, 12, 11, 0),
+                    value: null,
+                  ),
+                  PanelTrendPoint(
+                    timestamp: DateTime.utc(2026, 6, 12, 12, 0),
+                    value: 12,
+                  ),
+                  PanelTrendPoint(
+                    timestamp: DateTime.utc(2026, 6, 12, 13, 0),
+                    value: 14,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        );
+
+        await tester.pumpWidget(
+          _wrap(
+            Scaffold(
+              body: Padding(
+                padding: const EdgeInsets.all(16),
+                child: PanelRenderer(envelope: env),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final chart = tester.widget<LineChart>(find.byType(LineChart));
+        final bars = chart.data.lineBarsData;
+        final palette = ShiftPalette.of(tester.element(find.byType(LineChart)));
+        expect(bars.length, 3);
+        expect(bars[0].color, palette.chart[0]);
+        expect(bars[0].dotData.show, isFalse);
+        expect(find.text('All Null'), findsOneWidget);
+        expect(find.text('Sparse'), findsOneWidget);
+        expect(find.text('Mixed'), findsOneWidget);
+
+        // Sparse: [null, 8, null, NaN] -> dot only at index 1 in series-1 color.
+        expect(bars[1].color, palette.chart[1]);
+        expect(bars[1].dotData.show, isTrue);
+        expect(
+          bars[1].dotData.checkToShowDot(bars[1].spots[1], bars[1]),
+          isTrue,
+        );
+        expect(
+          bars[1].dotData.checkToShowDot(const FlSpot(1.5, 8), bars[1]),
+          isFalse,
+        );
+        final sparsePainter = bars[1].dotData.getDotPainter(
+          bars[1].spots[1],
+          33,
+          bars[1],
+          1,
+        ) as FlDotCirclePainter;
+        expect(sparsePainter.color, palette.chart[1]);
+        expect(sparsePainter.radius, greaterThan(0));
+
+        // Mixed: [5, null, 12, 14] -> dot only at isolated index 0, not 2 or 3.
+        expect(bars[2].color, palette.chart[2]);
+        expect(bars[2].dotData.show, isTrue);
+        expect(
+          bars[2].dotData.checkToShowDot(bars[2].spots[0], bars[2]),
+          isTrue,
+        );
+        expect(
+          bars[2].dotData.checkToShowDot(bars[2].spots[2], bars[2]),
+          isFalse,
+        );
+        expect(
+          bars[2].dotData.checkToShowDot(bars[2].spots[3], bars[2]),
+          isFalse,
+        );
+      },
+    );
 
     testWidgets(
       'configures smooth curves, thresholds, x-axis time labels, and touch tooltip',

@@ -1501,11 +1501,12 @@ void main() {
         final today = DateTime(2026, 12, 25);
         final yesterday = DateTime(2026, 12, 24);
         final todayStartUs = today.toUtc().microsecondsSinceEpoch;
+        var failToday = false;
         final http = _FakeHttpClient((request) async {
           final fromUs = int.parse(
             request.uri.queryParameters['from_us'] ?? '0',
           );
-          if (fromUs != todayStartUs) {
+          if (fromUs != todayStartUs || failToday) {
             return _jsonResponse(503, {'error': 'temporary'});
           }
           return _jsonResponse(200, {
@@ -1539,9 +1540,14 @@ void main() {
         await controller.loadDay(today);
         expect(controller.playableBlocks, hasLength(1));
 
+        // Same-day refresh failure preserves stale coverage while reporting error.
+        failToday = true;
         await controller.loadDay(today);
         expect(controller.playableBlocks, hasLength(1));
+        expect(controller.state.error, isNotNull);
 
+        // Switching to a different day clears coverage immediately on failure.
+        failToday = false;
         await controller.loadDay(yesterday);
         expect(controller.state.selectedDay, yesterday);
         expect(controller.state.coverage, isNull);
@@ -1550,6 +1556,398 @@ void main() {
         controller.dispose();
       },
     );
+
+    test('playFrom clears activeWindow and prefetch on 403 and generic errors', () async {
+      final day = DateTime(2026, 12, 25);
+      final dayStartUs = day.toUtc().microsecondsSinceEpoch;
+      final b1Start = dayStartUs + const Duration(hours: 1).inMicroseconds;
+      final b1End = dayStartUs + const Duration(hours: 2).inMicroseconds;
+      final b2Start = dayStartUs + const Duration(hours: 3).inMicroseconds;
+      final b2End = dayStartUs + const Duration(hours: 4).inMicroseconds;
+      var playbackMode = 'ok';
+
+      final http = _FakeHttpClient((request) async {
+        if (request.method == 'GET' && request.uri.path.endsWith('/timeline')) {
+          return _jsonResponse(200, {
+            'data': {
+              'camera_source_id': _camId,
+              'from_us': dayStartUs,
+              'to_us': DateTime(2026, 12, 26).toUtc().microsecondsSinceEpoch,
+              'blocks': [
+                {
+                  'id': _blockId1,
+                  'camera_source_id': _camId,
+                  'timeline_start_us': b1Start,
+                  'timeline_end_us': b1End,
+                  'playable?': true,
+                },
+                {
+                  'id': _blockId2,
+                  'camera_source_id': _camId,
+                  'timeline_start_us': b2Start,
+                  'timeline_end_us': b2End,
+                  'playable?': true,
+                },
+              ],
+              'gaps': <Object>[],
+              'buckets': <Object>[],
+            },
+          });
+        }
+        if (request.method == 'POST' &&
+            request.uri.path.endsWith('/playback')) {
+          if (playbackMode == '403') {
+            return _jsonResponse(403, {'error': 'forbidden'});
+          }
+          if (playbackMode == 'throw') {
+            throw StateError('synthetic transport failure');
+          }
+          final body = Map<String, Object?>.from(
+            jsonDecode(utf8.decode(request.body!)) as Map,
+          );
+          final fromUs = body['from_us'] as int;
+          return _jsonResponse(201, {
+            'data': {
+              'playlist_path':
+                  '/api/mobile/v1/media/cameras/$_camId/playlist.m3u8?media_token=t-$fromUs',
+              'expires_at': '2026-12-25T19:00:00Z',
+              'from_us': fromUs,
+              'to_us': body['to_us'] as int,
+            },
+          });
+        }
+        return _jsonResponse(404, {});
+      });
+
+      final controller = CameraRecordingsController(
+        api: _makeApi(http),
+        cameraSourceId: _camId,
+        baseUri: Uri.parse(_baseUriString),
+        initialDay: day,
+      );
+      await controller.loadDay(day);
+
+      // 403 replacement clears activeWindow, playlistUri, and prefetch.
+      expect(
+        await controller.playFrom(
+          DateTime.fromMicrosecondsSinceEpoch(b1Start, isUtc: true),
+        ),
+        isNotNull,
+      );
+      await controller.prefetchNextWindowIfNeeded(
+        const Duration(minutes: 9, seconds: 30),
+      );
+      expect(controller.prefetchedWindow, isNotNull);
+
+      playbackMode = '403';
+      expect(
+        await controller.playFrom(
+          DateTime.fromMicrosecondsSinceEpoch(b2Start, isUtc: true),
+        ),
+        isNull,
+      );
+      expect(controller.state.activeWindow, isNull);
+      expect(controller.state.playlistUri, isNull);
+      expect(controller.state.currentBlockIndex, isNull);
+      expect(controller.state.isPlaying, isFalse);
+      expect(controller.state.permissionDenied, isTrue);
+      expect(controller.prefetchedWindow, isNull);
+      expect(controller.activatePrefetchedWindow(), isFalse);
+
+      // Generic exception replacement also clears everything.
+      playbackMode = 'ok';
+      await controller.loadDay(day);
+      expect(
+        await controller.playFrom(
+          DateTime.fromMicrosecondsSinceEpoch(b1Start, isUtc: true),
+        ),
+        isNotNull,
+      );
+      await controller.prefetchNextWindowIfNeeded(
+        const Duration(minutes: 9, seconds: 30),
+      );
+      expect(controller.prefetchedWindow, isNotNull);
+
+      playbackMode = 'throw';
+      expect(
+        await controller.playFrom(
+          DateTime.fromMicrosecondsSinceEpoch(b2Start, isUtc: true),
+        ),
+        isNull,
+      );
+      expect(controller.state.activeWindow, isNull);
+      expect(controller.state.playlistUri, isNull);
+      expect(controller.state.currentBlockIndex, isNull);
+      expect(controller.state.isPlaying, isFalse);
+      expect(controller.state.error, isNotNull);
+      expect(controller.prefetchedWindow, isNull);
+      expect(controller.activatePrefetchedWindow(), isFalse);
+      controller.dispose();
+    });
+
+    test('advancing playback across contiguous blocks updates currentBlockIndex, next/prev, and survives renewal', () async {
+      final day = DateTime(2026, 12, 25);
+      final dayStartUs = day.toUtc().microsecondsSinceEpoch;
+      final minuteUs = const Duration(minutes: 1).inMicroseconds;
+      final baseStart = dayStartUs + const Duration(hours: 1).inMicroseconds;
+      final blocks = [
+        for (var i = 0; i < 10; i++)
+          {
+            'id': 'blk-$i',
+            'camera_source_id': _camId,
+            'timeline_start_us': baseStart + i * minuteUs,
+            'timeline_end_us': baseStart + (i + 1) * minuteUs,
+            'playable?': true,
+          },
+      ];
+
+      final http = _FakeHttpClient((request) async {
+        if (request.method == 'GET' && request.uri.path.endsWith('/timeline')) {
+          return _jsonResponse(200, {
+            'data': {
+              'camera_source_id': _camId,
+              'from_us': dayStartUs,
+              'to_us': DateTime(2026, 12, 26).toUtc().microsecondsSinceEpoch,
+              'blocks': blocks,
+              'gaps': <Object>[],
+              'buckets': <Object>[],
+            },
+          });
+        }
+        if (request.method == 'POST' &&
+            request.uri.path.endsWith('/playback')) {
+          final body = Map<String, Object?>.from(
+            jsonDecode(utf8.decode(request.body!)) as Map,
+          );
+          final fromUs = body['from_us'] as int;
+          return _jsonResponse(201, {
+            'data': {
+              'playlist_path':
+                  '/api/mobile/v1/media/cameras/$_camId/playlist.m3u8?media_token=t-$fromUs',
+              'expires_at': '2026-12-25T19:00:00Z',
+              'from_us': fromUs,
+              'to_us': body['to_us'] as int,
+            },
+          });
+        }
+        return _jsonResponse(404, {});
+      });
+
+      final controller = CameraRecordingsController(
+        api: _makeApi(http),
+        cameraSourceId: _camId,
+        baseUri: Uri.parse(_baseUriString),
+        initialDay: day,
+      );
+      await controller.loadDay(day);
+
+      var notifications = 0;
+      controller.addListener(() => notifications++);
+
+      await controller.playFrom(
+        DateTime.fromMicrosecondsSinceEpoch(baseStart, isUtc: true),
+      );
+      expect(controller.state.currentBlockIndex, 0);
+
+      final notificationsBefore = notifications;
+      await controller.prefetchNextWindowIfNeeded(
+        const Duration(minutes: 3, seconds: 10),
+      );
+      expect(controller.state.currentBlockIndex, 3);
+      expect(notifications, greaterThan(notificationsBefore));
+
+      // Next advances from block 3 -> block 4, not back to block 1.
+      final next = await controller.stepNextBlock();
+      expect(next?.fromUs, baseStart + 4 * minuteUs);
+      expect(controller.state.currentBlockIndex, 4);
+
+      final prev = await controller.stepPreviousBlock();
+      expect(prev?.fromUs, baseStart + 3 * minuteUs);
+      expect(controller.state.currentBlockIndex, 3);
+
+      // Renew ticket at block 5 + 15s and advance into block 6.
+      final renewAt = DateTime.fromMicrosecondsSinceEpoch(
+        baseStart + 5 * minuteUs + const Duration(seconds: 15).inMicroseconds,
+        isUtc: true,
+      );
+      final renewed = await controller.renewExpiredTicket(renewAt);
+      expect(renewed, isNotNull);
+      expect(controller.state.currentBlockIndex, 5);
+      expect(controller.state.currentPosition, Duration.zero);
+
+      await controller.prefetchNextWindowIfNeeded(const Duration(minutes: 1));
+      expect(controller.state.currentBlockIndex, 6);
+      final afterRenewNext = await controller.stepNextBlock();
+      expect(afterRenewNext?.fromUs, baseStart + 7 * minuteUs);
+      expect(controller.state.currentBlockIndex, 7);
+
+      controller.dispose();
+    });
+
+    test('next and previous resolve across a gap inside an active playback window', () async {
+      final day = DateTime(2026, 12, 25);
+      final dayStartUs = day.toUtc().microsecondsSinceEpoch;
+      final minuteUs = const Duration(minutes: 1).inMicroseconds;
+      final baseStart = dayStartUs + const Duration(hours: 1).inMicroseconds;
+      final http = _FakeHttpClient((request) async {
+        if (request.method == 'GET' && request.uri.path.endsWith('/timeline')) {
+          return _jsonResponse(200, {
+            'data': {
+              'camera_source_id': _camId,
+              'from_us': dayStartUs,
+              'to_us': DateTime(2026, 12, 26).toUtc().microsecondsSinceEpoch,
+              'blocks': [
+                {
+                  'id': _blockId1,
+                  'camera_source_id': _camId,
+                  'timeline_start_us': baseStart,
+                  'timeline_end_us': baseStart + minuteUs,
+                  'playable?': true,
+                },
+                {
+                  'id': _blockId2,
+                  'camera_source_id': _camId,
+                  'timeline_start_us': baseStart + 2 * minuteUs,
+                  'timeline_end_us': baseStart + 3 * minuteUs,
+                  'playable?': true,
+                },
+              ],
+              'gaps': <Object>[],
+              'buckets': <Object>[],
+            },
+          });
+        }
+        if (request.method == 'POST' &&
+            request.uri.path.endsWith('/playback')) {
+          final body = Map<String, Object?>.from(
+            jsonDecode(utf8.decode(request.body!)) as Map,
+          );
+          final fromUs = body['from_us'] as int;
+          return _jsonResponse(201, {
+            'data': {
+              'playlist_path':
+                  '/api/mobile/v1/media/cameras/$_camId/playlist.m3u8?media_token=t-$fromUs',
+              'expires_at': '2026-12-25T19:00:00Z',
+              'from_us': fromUs,
+              'to_us': body['to_us'] as int,
+            },
+          });
+        }
+        return _jsonResponse(404, {});
+      });
+
+      final controller = CameraRecordingsController(
+        api: _makeApi(http),
+        cameraSourceId: _camId,
+        baseUri: Uri.parse(_baseUriString),
+        initialDay: day,
+      );
+      await controller.loadDay(day);
+      await controller.playFrom(
+        DateTime.fromMicrosecondsSinceEpoch(baseStart, isUtc: true),
+      );
+      await controller.prefetchNextWindowIfNeeded(
+        const Duration(minutes: 1, seconds: 30),
+      );
+      expect(controller.state.currentBlockIndex, isNull);
+
+      final next = await controller.stepNextBlock();
+      expect(next?.fromUs, baseStart + 2 * minuteUs);
+
+      await controller.playFrom(
+        DateTime.fromMicrosecondsSinceEpoch(baseStart, isUtc: true),
+      );
+      await controller.prefetchNextWindowIfNeeded(
+        const Duration(minutes: 1, seconds: 30),
+      );
+      final prev = await controller.stepPreviousBlock();
+      expect(prev?.fromUs, baseStart);
+      controller.dispose();
+    });
+
+    test('a late prefetch started before ticket renewal cannot publish or activate', () async {
+      final day = DateTime(2026, 12, 25);
+      final dayStartUs = day.toUtc().microsecondsSinceEpoch;
+      final b1Start = dayStartUs + const Duration(hours: 1).inMicroseconds;
+      final b1End = dayStartUs + const Duration(hours: 2).inMicroseconds;
+      final gate = Completer<void>();
+      var playbackCalls = 0;
+
+      final http = _FakeHttpClient((request) async {
+        if (request.method == 'GET' && request.uri.path.endsWith('/timeline')) {
+          return _jsonResponse(200, {
+            'data': {
+              'camera_source_id': _camId,
+              'from_us': dayStartUs,
+              'to_us': DateTime(2026, 12, 26).toUtc().microsecondsSinceEpoch,
+              'blocks': [
+                {
+                  'id': _blockId1,
+                  'camera_source_id': _camId,
+                  'timeline_start_us': b1Start,
+                  'timeline_end_us': b1End,
+                  'playable?': true,
+                },
+              ],
+              'gaps': <Object>[],
+              'buckets': <Object>[],
+            },
+          });
+        }
+        if (request.method == 'POST' &&
+            request.uri.path.endsWith('/playback')) {
+          final call = ++playbackCalls;
+          final body = Map<String, Object?>.from(
+            jsonDecode(utf8.decode(request.body!)) as Map,
+          );
+          final fromUs = body['from_us'] as int;
+          if (call == 2) {
+            await gate.future;
+          }
+          return _jsonResponse(201, {
+            'data': {
+              'playlist_path':
+                  '/api/mobile/v1/media/cameras/$_camId/playlist.m3u8?media_token=t-$call-$fromUs',
+              'expires_at': '2026-12-25T19:00:00Z',
+              'from_us': fromUs,
+              'to_us': body['to_us'] as int,
+            },
+          });
+        }
+        return _jsonResponse(404, {});
+      });
+
+      final controller = CameraRecordingsController(
+        api: _makeApi(http),
+        cameraSourceId: _camId,
+        baseUri: Uri.parse(_baseUriString),
+        initialDay: day,
+      );
+      await controller.loadDay(day);
+      await controller.playFrom(
+        DateTime.fromMicrosecondsSinceEpoch(b1Start, isUtc: true),
+      );
+      final prefetch = controller.prefetchNextWindowIfNeeded(
+        const Duration(minutes: 9, seconds: 30),
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      final renewed = await controller.renewExpiredTicket(
+        DateTime.fromMicrosecondsSinceEpoch(
+          b1Start + const Duration(minutes: 5).inMicroseconds,
+          isUtc: true,
+        ),
+      );
+      expect(renewed, isNotNull);
+
+      gate.complete();
+      await prefetch;
+
+      expect(controller.prefetchedWindow, isNull);
+      expect(controller.activatePrefetchedWindow(), isFalse);
+      expect(controller.state.activeWindow, same(renewed));
+      controller.dispose();
+    });
 
     test('loadDay sets permissionDenied on HTTP 403', () async {
       final http = _FakeHttpClient(

@@ -623,6 +623,7 @@ class _TrafficScreenState extends State<TrafficScreen> {
       if (!mounted || generation != _loadGeneration) return;
       setState(() {
         _loading = false;
+        _breakdown = null;
         _starRocksMissing = true;
       });
     } on TrafficTimeoutException {

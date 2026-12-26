@@ -3,7 +3,7 @@ import test from "node:test"
 
 import {initialVariables, sampleRows} from "../harness/mobile-data.js"
 import {colourOf, mapLayers, pointRadius, prepareMap, sheetFor, startView} from "../harness/mobile-map.js"
-import {panelContent} from "../harness/mobile-panels.js"
+import {drawContent, panelContent} from "../harness/mobile-panels.js"
 
 const SITES = [
   {name: "SITE01", region: "east", longitude: "10.0", latitude: 50, status: "up", aps: 16, uid: "sr:1"},
@@ -249,6 +249,7 @@ test("kpi_grid and multi-series line panels render from rows", () => {
   assert.deepEqual(gapped.series, [
     {name: "A", points: [10, 20, 30]},
     {name: "B", points: [null, 8, 9]},
+    {name: "C", points: [null, null, null]},
   ])
 
   const descending = panelContent({
@@ -352,4 +353,107 @@ test("table rows carry column threshold tones and the panel's detail sheet", () 
     link: {type: "device", target: "sr:device:example-1"},
   })
   assert.equal(table.rows[1].sheet.link, null)
+})
+
+function withFakeDom(fn) {
+  const createNode = (tag, namespaceURI = null) => ({
+    tag,
+    namespaceURI,
+    attributes: {},
+    children: [],
+    setAttribute(name, value) {
+      this.attributes[name] = value
+    },
+    append(...nodes) {
+      this.children.push(...nodes)
+    },
+  })
+  const previous = globalThis.document
+  globalThis.document = {
+    createElement: (tag) => createNode(tag),
+    createElementNS: (ns, tag) => createNode(tag, ns),
+  }
+  try {
+    return fn()
+  } finally {
+    if (previous === undefined) delete globalThis.document
+    else globalThis.document = previous
+  }
+}
+
+const findAll = (node, tag) => {
+  if (!node || typeof node !== "object") return []
+  const matches = node.tag === tag ? [node] : []
+  return matches.concat((node.children || []).flatMap((child) => findAll(child, tag)))
+}
+
+test("line preview preserves all-null configured series order, color, and legend", () => {
+  const panel = {
+    visual_type: "line",
+    data_binding: {
+      time_field: "bucket",
+      series_fields: [{field: "a", label: "A"}, {field: "b", label: "B"}],
+    },
+  }
+  const content = panelContent(panel, [
+    {bucket: "2026-06-12T10:00:00Z", a: null, b: null},
+    {bucket: "2026-06-12T11:00:00Z", a: null, b: 8},
+  ])
+  assert.deepEqual(content, {
+    kind: "line",
+    unit: undefined,
+    series: [
+      {name: "A", points: [null, null]},
+      {name: "B", points: [null, 8]},
+    ],
+    thresholds: [],
+  })
+
+  const empty = panelContent(panel, [
+    {bucket: "2026-06-12T10:00:00Z", a: null, b: null},
+    {bucket: "2026-06-12T11:00:00Z", a: null, b: null},
+  ])
+  assert.deepEqual(empty, {kind: "empty"})
+
+  const root = withFakeDom(() => drawContent(content))
+  const circles = findAll(root, "circle")
+  const polylines = findAll(root, "polyline")
+  assert.equal(polylines.length, 0)
+  assert.equal(circles.length, 1)
+  assert.deepEqual(circles[0].attributes, {cx: "100", cy: "0", r: "1.5", style: "fill: #0ea5e9"})
+
+  const legend = findAll(root, "ul")[0]
+  assert.ok(legend, "legend should stay visible when an earlier series is all-null")
+  const items = findAll(legend, "li")
+  assert.equal(items.length, 2)
+  assert.equal(items[0].children[1], "A")
+  assert.equal(items[0].children[0].attributes.style, "background: var(--brand)")
+  assert.equal(items[1].children[1], "B")
+  assert.equal(items[1].children[0].attributes.style, "background: #0ea5e9")
+})
+
+test("line preview draws circles for isolated finite samples and polylines only for runs", () => {
+  const cases = [
+    {points: [8], circles: [{cx: "0", cy: "0"}], polylines: 0},
+    {points: [null, 8, null], circles: [{cx: "50", cy: "0"}], polylines: 0},
+    {points: [8, null], circles: [{cx: "0", cy: "0"}], polylines: 0},
+    {points: [1, null, 8, Number.NaN, 2, 4], circles: [{cx: "0", cy: "35"}, {cx: "40", cy: "0"}], polylines: 1},
+  ]
+
+  for (const {points, circles: expectedCircles, polylines: expectedPolylines} of cases) {
+    const root = withFakeDom(() => drawContent({kind: "line", series: [{name: "S", points}], thresholds: []}))
+    const circles = findAll(root, "circle")
+    const polylines = findAll(root, "polyline")
+    assert.equal(circles.length, expectedCircles.length, JSON.stringify(points))
+    expectedCircles.forEach((coords, index) => {
+      assert.equal(circles[index].attributes.cx, coords.cx, JSON.stringify(points))
+      assert.equal(circles[index].attributes.cy, coords.cy, JSON.stringify(points))
+      assert.ok(Number(circles[index].attributes.r) > 0)
+      assert.equal(circles[index].attributes.style, "fill: var(--brand)")
+    })
+    assert.equal(polylines.length, expectedPolylines, JSON.stringify(points))
+    for (const line of polylines) {
+      assert.ok(line.attributes.points.split(" ").length >= 2, "polyline must have at least 2 points")
+    }
+  }
 })

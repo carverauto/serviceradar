@@ -64,13 +64,13 @@ export function panelContent(panel, rows) {
           .filter((entry) => !Number.isNaN(entry.at))
           .sort((a, b) => a.at - b.at)
           .map((entry) => entry.row)
-        const series = seriesFields
-          .map((entry) => ({
-            name: entry.label || readableName(entry.field),
-            points: timed.map((row) => toNumber(fieldValue(row, entry.field))),
-          }))
-          .filter((entry) => entry.points.some((value) => value !== null))
-        return series.length > 0 ? {kind: "line", unit, series, thresholds: thresholdLines(thresholds)} : {kind: "empty"}
+        const series = seriesFields.map((entry) => ({
+          name: entry.label || readableName(entry.field),
+          points: timed.map((row) => toNumber(fieldValue(row, entry.field))),
+        }))
+        return series.some((entry) => entry.points.some(isFinitePoint))
+          ? {kind: "line", unit, series, thresholds: thresholdLines(thresholds)}
+          : {kind: "empty"}
       }
       const points = rows.map((row) => toNumber(fieldValue(row, valueField))).filter((value) => value !== null)
       return points.length > 0 ? {kind: "line", unit, points, thresholds: thresholdLines(thresholds)} : {kind: "empty"}
@@ -202,29 +202,43 @@ function thresholdLegend(thresholds) {
 }
 
 const SERIES_COLORS = ["var(--brand)", "#0ea5e9", "#f59e0b", "#ef4444", "#8b5cf6", "#10b981"]
+const isFinitePoint = (value) => typeof value === "number" && Number.isFinite(value)
 
 function drawLine({points, series, unit, thresholds = []}) {
   const lines = Array.isArray(series) && series.length > 0 ? series : [{name: null, points: points || []}]
-  const allPoints = [...lines.flatMap((entry) => entry.points), ...thresholds.map((line) => line.value)].filter((value) => value !== null)
+  const allPoints = [...lines.flatMap((entry) => entry.points), ...thresholds.map((line) => line.value)].filter(isFinitePoint)
   const low = Math.min(...allPoints, 0)
   const high = Math.max(...allPoints, low + 1e-9)
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg")
   svg.setAttribute("viewBox", "0 0 100 40")
   svg.setAttribute("preserveAspectRatio", "none")
   lines.forEach((entry, lineIndex) => {
+    const color = SERIES_COLORS[lineIndex % SERIES_COLORS.length]
     const segments = [[]]
     entry.points.forEach((value, index) => {
-      if (value === null) {
+      if (!isFinitePoint(value)) {
         if (segments[segments.length - 1].length > 0) segments.push([])
         return
       }
-      segments[segments.length - 1].push(`${(index / Math.max(entry.points.length - 1, 1)) * 100},${40 - ((value - low) / (high - low)) * 40}`)
+      const x = (index / Math.max(entry.points.length - 1, 1)) * 100
+      const y = 40 - ((value - low) / (high - low)) * 40
+      segments[segments.length - 1].push({x, y})
     })
-    for (const segment of segments.filter((points) => points.length > 0)) {
-      const line = document.createElementNS(svg.namespaceURI, "polyline")
-      line.setAttribute("points", segment.join(" "))
-      line.setAttribute("style", `stroke: ${SERIES_COLORS[lineIndex % SERIES_COLORS.length]}`)
-      svg.append(line)
+    for (const segment of segments) {
+      if (segment.length === 0) continue
+      if (segment.length === 1) {
+        const dot = document.createElementNS(svg.namespaceURI, "circle")
+        dot.setAttribute("cx", String(segment[0].x))
+        dot.setAttribute("cy", String(segment[0].y))
+        dot.setAttribute("r", "1.5")
+        dot.setAttribute("style", `fill: ${color}`)
+        svg.append(dot)
+      } else {
+        const line = document.createElementNS(svg.namespaceURI, "polyline")
+        line.setAttribute("points", segment.map((point) => `${point.x},${point.y}`).join(" "))
+        line.setAttribute("style", `stroke: ${color}`)
+        svg.append(line)
+      }
     }
   })
   for (const {value, severity} of thresholds) {

@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:serviceradar_mobile/core/core.dart';
 import 'package:serviceradar_mobile/features/cameras/cameras.dart';
@@ -942,6 +943,276 @@ void main() {
       await tester.pumpWidget(_host(const SizedBox.shrink()));
       await tester.pump();
     });
+
+    testWidgets(
+      'changing recording day to a failing day clears old blocks and shows retry error',
+      (tester) async {
+        _usePhoneViewport(tester);
+        final hlsFactory = _FakeHlsPlayerFactory();
+        final base = recordingHandler();
+        final todayLocal = _fixedNow.toLocal();
+        final todayStartUs = DateTime(
+          todayLocal.year,
+          todayLocal.month,
+          todayLocal.day,
+        ).toUtc().microsecondsSinceEpoch;
+        var yesterdayTimelineRequests = 0;
+
+        final client = _FakeHttpClient((req) {
+          if (req.uri.path == '/api/cameras/$_cam1Id/timeline') {
+            final fromUs = int.parse(req.uri.queryParameters['from_us'] ?? '0');
+            if (fromUs != todayStartUs) {
+              yesterdayTimelineRequests++;
+              return _json(503, {'error': 'temporary'});
+            }
+          }
+          return base(req);
+        });
+        final api = _makeApi(client);
+        final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
+        addTearDown(queue.dispose);
+
+        await tester.pumpWidget(recordingScreen(api, queue, hlsFactory));
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 2));
+        expect(find.text('Recorded, 10 min'), findsOneWidget);
+
+        await tester.tap(find.byTooltip('Select recording day'));
+        await tester.pumpAndSettle(const Duration(milliseconds: 50));
+        await tester.tap(find.text('Yesterday').last);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        expect(yesterdayTimelineRequests, 1);
+        expect(find.text('Recorded, 10 min'), findsNothing);
+        expect(find.text('Could not load recordings'), findsOneWidget);
+
+        await tester.tap(find.text('Try again'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(yesterdayTimelineRequests, 2);
+
+        await tester.pumpWidget(_host(const SizedBox.shrink()));
+        await tester.pump();
+      },
+    );
+
+    testWidgets(
+      'selecting a second clip while the first awaits live teardown discards the first selection',
+      (tester) async {
+        _usePhoneViewport(tester);
+        final hlsFactory = _FakeHlsPlayerFactory();
+        final teardownGate = Completer<void>();
+        final base = recordingHandler();
+        final client = _FakeHttpClient((req) async {
+          if (req.method == 'DELETE' &&
+              req.uri.path.contains('/webrtc/session/')) {
+            await teardownGate.future;
+          }
+          return base(req);
+        });
+        final api = _makeApi(client);
+        final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
+        addTearDown(queue.dispose);
+
+        await tester.pumpWidget(recordingScreen(api, queue, hlsFactory));
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 2));
+
+        final expectedSecondFromUs = _fixedNow
+            .subtract(const Duration(minutes: 40))
+            .microsecondsSinceEpoch;
+
+        // Tap clip A while live; teardown hangs on DELETE /webrtc/session.
+        await tester.tap(find.text('Recorded, 10 min'));
+        await tester.pump(const Duration(milliseconds: 20));
+        expect(
+          client.requests.where((r) => r.uri.path.endsWith('/playback')),
+          isEmpty,
+        );
+
+        // Tap clip B while clip A is still awaiting teardown.
+        await tester.ensureVisible(find.text('Recorded, 5 min'));
+        await tester.pump(const Duration(milliseconds: 20));
+        await tester.tap(find.text('Recorded, 5 min'));
+        await tester.pump(const Duration(milliseconds: 20));
+
+        // Release clip A's teardown gate; only clip B should request playback.
+        teardownGate.complete();
+        await tester.pump(const Duration(milliseconds: 50));
+        await tester.pump(const Duration(milliseconds: 50));
+
+        final playbackRequests = client.requests
+            .where((r) => r.uri.path.endsWith('/playback'))
+            .toList();
+        expect(playbackRequests, hasLength(1));
+        expect(
+          decodeBody(playbackRequests.single)['from_us'],
+          expectedSecondFromUs,
+        );
+        expect(hlsFactory.created, hasLength(1));
+
+        await tester.pumpWidget(_host(const SizedBox.shrink()));
+        await tester.pump();
+      },
+    );
+
+    testWidgets(
+      'changing day while entering recorded mode discards the pending clip selection',
+      (tester) async {
+        _usePhoneViewport(tester);
+        final hlsFactory = _FakeHlsPlayerFactory();
+        final teardownGate = Completer<void>();
+        final base = recordingHandler();
+        final client = _FakeHttpClient((req) async {
+          if (req.method == 'DELETE' &&
+              req.uri.path.contains('/webrtc/session/')) {
+            await teardownGate.future;
+          }
+          return base(req);
+        });
+        final api = _makeApi(client);
+        final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
+        addTearDown(queue.dispose);
+
+        await tester.pumpWidget(recordingScreen(api, queue, hlsFactory));
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 2));
+
+        await tester.tap(find.text('Recorded, 10 min'));
+        await tester.pump(const Duration(milliseconds: 20));
+
+        await tester.tap(find.byTooltip('Select recording day'));
+        await tester.pumpAndSettle(const Duration(milliseconds: 50));
+        await tester.tap(find.text('Yesterday').last);
+        await tester.pump(const Duration(milliseconds: 20));
+
+        teardownGate.complete();
+        await tester.pump(const Duration(milliseconds: 50));
+        await tester.pump(const Duration(milliseconds: 50));
+
+        expect(
+          client.requests.where((r) => r.uri.path.endsWith('/playback')),
+          isEmpty,
+        );
+        expect(hlsFactory.created, isEmpty);
+
+        await tester.pumpWidget(_host(const SizedBox.shrink()));
+        await tester.pump();
+      },
+    );
+
+    testWidgets(
+      'advancing playback across contiguous 1-minute blocks updates timeline highlight and Next target',
+      (tester) async {
+        _usePhoneViewport(tester);
+        final hlsFactory = _FakeHlsPlayerFactory();
+        final base = recordingHandler();
+        final windowStart = _fixedNow.subtract(const Duration(minutes: 10));
+        final blocks = [
+          for (var i = 0; i < 6; i++)
+            {
+              'id': 'blk-$i',
+              'recording_block_id': 'rb-$i',
+              'camera_source_id': _cam1Id,
+              'timeline_start_us': windowStart
+                  .add(Duration(minutes: i))
+                  .microsecondsSinceEpoch,
+              'timeline_end_us': windowStart
+                  .add(Duration(minutes: i + 1))
+                  .microsecondsSinceEpoch,
+              'playable?': true,
+            },
+        ];
+
+        final client = _FakeHttpClient((req) {
+          if (req.uri.path == '/api/cameras/$_cam1Id/timeline') {
+            return _json(200, {
+              'data': {
+                'camera_source_id': _cam1Id,
+                'from_us': _fixedNow
+                    .subtract(const Duration(hours: 2))
+                    .microsecondsSinceEpoch,
+                'to_us': _fixedNow.microsecondsSinceEpoch,
+                'blocks': blocks,
+                'gaps': <Object>[],
+                'buckets': <Object>[],
+              },
+            });
+          }
+          return base(req);
+        });
+        final api = _makeApi(client);
+        final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
+        addTearDown(queue.dispose);
+
+        await tester.pumpWidget(recordingScreen(api, queue, hlsFactory));
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 2));
+
+        Finder blockSemantics(int index, {required bool playing}) {
+          final time = DateFormat('HH:mm')
+              .format(windowStart.add(Duration(minutes: index)).toLocal());
+          final expected =
+              'Recording at $time, 1 min${playing ? ', playing' : ''}';
+          return find.byWidgetPredicate(
+            (w) => w is Semantics && w.properties.label == expected,
+          );
+        }
+
+        // Start playback at block 0 (oldest block, at bottom of timeline).
+        final b0Finder = blockSemantics(0, playing: false);
+        final timelineScrollable = find
+            .descendant(
+              of: find.byType(CameraRecordingsTimeline),
+              matching: find.byType(Scrollable),
+            )
+            .first;
+        await tester.scrollUntilVisible(
+          b0Finder,
+          120,
+          scrollable: timelineScrollable,
+        );
+        await tester.pump(const Duration(milliseconds: 20));
+        await tester.tap(b0Finder);
+        await tester.pump(const Duration(milliseconds: 50));
+
+        expect(hlsFactory.created, hasLength(1));
+        final player = hlsFactory.created.first;
+
+        // Advance playback into block 3 and verify highlight moved.
+        player.currentPosition = const Duration(minutes: 3, seconds: 5);
+        player.onStateChanged?.call();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        final b3PlayingFinder = blockSemantics(3, playing: true);
+        await tester.scrollUntilVisible(
+          b3PlayingFinder,
+          -120,
+          scrollable: timelineScrollable,
+        );
+        expect(b3PlayingFinder, findsOneWidget);
+        expect(blockSemantics(0, playing: true), findsNothing);
+
+        // Next jumps to block 4 (not block 1).
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_next_block_button')),
+        );
+        await tester.pump(const Duration(milliseconds: 50));
+
+        final playbackRequests = client.requests
+            .where((r) => r.uri.path.endsWith('/playback'))
+            .toList();
+        expect(playbackRequests, hasLength(2));
+        expect(
+          decodeBody(playbackRequests.last)['from_us'],
+          windowStart.add(const Duration(minutes: 4)).microsecondsSinceEpoch,
+        );
+
+        await tester.pumpWidget(_host(const SizedBox.shrink()));
+        await tester.pump();
+      },
+    );
 
     testWidgets('picks the high profile only on unmetered networks', (
       tester,

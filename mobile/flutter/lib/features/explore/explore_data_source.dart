@@ -265,7 +265,8 @@ class SrqlTrafficDataSource implements TrafficDataSource {
   /// revalidates it and delivers the fresh breakdown to [onRevalidated]. If
   /// that revalidation reports StarRocks is required, the entry is evicted and
   /// [onStarRocksRequired] is called; other revalidation failures keep it.
-  /// [forceRefresh] skips the cache and waits for a fresh fetch.
+  /// [forceRefresh] skips the cache and waits for a fresh fetch (still
+  /// evicting the cached entry if StarRocks is required).
   Future<ExtendedTrafficBreakdown> loadDimensionBreakdown({
     required TrafficBreakdownDimension dimension,
     required TrafficTimeRange range,
@@ -288,7 +289,6 @@ class SrqlTrafficDataSource implements TrafficDataSource {
               (fresh) => onRevalidated?.call(fresh),
               onError: (Object error) {
                 if (error is! TrafficStarRocksRequiredException) return;
-                _cache.remove((dimension, range));
                 onStarRocksRequired?.call();
               },
             ),
@@ -386,18 +386,22 @@ class SrqlTrafficDataSource implements TrafficDataSource {
     ]);
 
     final primary = await primaryFuture;
-    if (primary.error != null) {
-      Error.throwWithStackTrace(primary.error!, primary.stack!);
-    }
-
     final yesterday = await yesterdayFuture;
     final total = await totalFuture;
     final seriesResult = await seriesFuture;
 
-    if (yesterday.starRocksMissing ||
+    if (primary.error is TrafficStarRocksRequiredException ||
+        yesterday.starRocksMissing ||
         total.starRocksMissing ||
         seriesResult.starRocksMissing) {
+      _cache.remove(cacheKey);
+      if (primary.error is TrafficStarRocksRequiredException) {
+        Error.throwWithStackTrace(primary.error!, primary.stack!);
+      }
       throw const TrafficStarRocksRequiredException();
+    }
+    if (primary.error != null) {
+      Error.throwWithStackTrace(primary.error!, primary.stack!);
     }
 
     final result = primary.value!;

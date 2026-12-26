@@ -81,6 +81,13 @@ void main() {
       expect(parsed, isNotNull);
       expect(parsed!.isCustomEntity, isTrue);
       expect(parsed.sourceEntity, 'flows');
+      expect(parsed.time, 'time:last_1h');
+      expect(parsed.sort, 'sort:time:desc');
+      expect(parsed.extra, [
+        'protocol_name:TCP',
+        'dst_endpoint_port:443',
+        'limit:50',
+      ]);
       expect(
         parsed.toSrql(),
         'in:flows protocol_name:TCP dst_endpoint_port:443 time:last_1h sort:time:desc limit:50',
@@ -95,6 +102,200 @@ void main() {
       expect(SentenceQuestion.parseAny('in:logs in:flows'), isNull);
       expect(SentenceQuestion.parseAny('no source here'), isNull);
     });
+
+    test('preserves token order for trailing-limit queries while keeping time and sort editable', () {
+      const query = 'in:logs time:last_24h sort:timestamp:desc limit:50';
+      final parsed = SentenceQuestion.parseAny(query)!;
+
+      expect(parsed.time, 'time:last_24h');
+      expect(parsed.sort, 'sort:timestamp:desc');
+      expect(parsed.extra, <String>['limit:50']);
+      expect(parsed.toSrql(), query);
+
+      expect(
+        parsed.copyWith(clearTime: true).toSrql(),
+        'in:logs sort:timestamp:desc limit:50',
+      );
+      expect(
+        parsed.copyWith(clearSort: true).toSrql(),
+        'in:logs time:last_24h limit:50',
+      );
+      expect(
+        parsed.copyWith(clearTime: true, clearSort: true).toSrql(),
+        'in:logs limit:50',
+      );
+      expect(
+        parsed.copyWith(sort: 'sort:service_name:asc').toSrql(),
+        'in:logs time:last_24h sort:service_name:asc limit:50',
+      );
+      expect(
+        parsed.copyWith(time: 'time:last_1h').toSrql(),
+        'in:logs time:last_1h sort:timestamp:desc limit:50',
+      );
+      expect(
+        parsed.copyWith(extra: const <String>['limit:100']).toSrql(),
+        'in:logs time:last_24h sort:timestamp:desc limit:100',
+      );
+      expect(
+        parsed
+            .copyWith(extra: const <String>['limit:50', 'severity_text:ERROR'])
+            .toSrql(),
+        'in:logs time:last_24h sort:timestamp:desc limit:50 severity_text:ERROR',
+      );
+
+      final statsQuery =
+          'in:logs stats:"count() as hits by service_name" sort:hits:asc limit:5';
+      final parsedStats = SentenceQuestion.parseAny(statsQuery)!;
+      expect(parsedStats.sort, 'sort:hits:asc');
+      expect(
+        parsedStats.copyWith(sort: 'sort:service_name:asc').toSrql(),
+        'in:logs stats:"count() as hits by service_name" sort:service_name:asc limit:5',
+      );
+      expect(
+        parsedStats.copyWith(clearSort: true).toSrql(),
+        'in:logs stats:"count() as hits by service_name" limit:5',
+      );
+
+      // Duplicate time/sort tokens remain verbatim in extra.
+      const dupQuery = 'in:logs time:last_1h time:last_24h limit:50';
+      final parsedDup = SentenceQuestion.parseAny(dupQuery)!;
+      expect(parsedDup.time, isNull);
+      expect(parsedDup.extra, <String>[
+        'time:last_1h',
+        'time:last_24h',
+        'limit:50',
+      ]);
+      expect(parsedDup.toSrql(), dupQuery);
+    });
+
+    test(
+      'reconciles single removal of extra tokens without shifting time or sort',
+      () {
+        const query =
+            'in:logs time:last_24h body:timeout sort:timestamp:desc limit:50';
+        final parsed = SentenceQuestion.parseAny(query)!;
+        expect(
+          parsed.copyWith(extra: const <String>['limit:50']).toSrql(),
+          'in:logs time:last_24h sort:timestamp:desc limit:50',
+        );
+        expect(
+          parsed.copyWith(extra: const <String>['body:timeout']).toSrql(),
+          'in:logs time:last_24h body:timeout sort:timestamp:desc',
+        );
+        expect(
+          parsed.copyWith(extra: const <String>[]).toSrql(),
+          'in:logs time:last_24h sort:timestamp:desc',
+        );
+      },
+    );
+  });
+
+  group('QuestionBuilderSheet trailing-limit queries', () {
+    testWidgets(
+      'displays time and sort, clears both cleanly, and changes sort without duplicating tokens',
+      (tester) async {
+        const initialQuery =
+            'in:logs time:last_24h sort:timestamp:desc limit:50';
+        SentenceQuestion? returned;
+
+        await tester.pumpWidget(
+          _wrap(
+            Builder(
+              builder: (context) => Scaffold(
+                body: TextButton(
+                  onPressed: () async {
+                    returned = await QuestionBuilderSheet.show(
+                      context,
+                      initialQuestion: SentenceQuestion.parseAny(initialQuery)!,
+                      now: _fixedNow,
+                    );
+                  },
+                  child: const Text('Open builder'),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.text('Open builder'));
+        await tester.pumpAndSettle();
+
+        final srqlField = tester.widget<TextField>(
+          find.byKey(const ValueKey<String>('builder_srql_bar')),
+        );
+        expect(srqlField.controller?.text, initialQuery);
+        expect(find.text('24h'), findsOneWidget);
+        expect(find.text('Sort: timestamp desc'), findsOneWidget);
+        expect(find.text('any time'), findsNothing);
+        expect(find.text('Sort: Default'), findsNothing);
+
+        // Change sort without duplicating sort: token.
+        final sortPill = find.byKey(
+          const ValueKey<String>('builder_sort_pill'),
+        );
+        await tester.ensureVisible(sortPill);
+        await tester.tap(sortPill);
+        await tester.pumpAndSettle();
+        final serviceRow = find.byKey(
+          const ValueKey<String>('builder_sort_field_service_name'),
+        );
+        await tester.scrollUntilVisible(
+          serviceRow,
+          120,
+          scrollable: find.byType(Scrollable).last,
+        );
+        await tester.tap(serviceRow);
+        await tester.pumpAndSettle();
+        expect(
+          srqlField.controller?.text,
+          'in:logs time:last_24h sort:service_name:desc limit:50',
+        );
+        expect(
+          RegExp(r'\bsort:').allMatches(srqlField.controller!.text).length,
+          1,
+        );
+
+        // Clear sort.
+        final defaultSortRow = find.byKey(
+          const ValueKey<String>('builder_sort_default'),
+        );
+        await tester.scrollUntilVisible(
+          defaultSortRow,
+          -120,
+          scrollable: find.byType(Scrollable).last,
+        );
+        await tester.tap(defaultSortRow);
+        await tester.pumpAndSettle();
+        expect(srqlField.controller?.text, 'in:logs time:last_24h limit:50');
+        expect(find.text('Sort: Default'), findsOneWidget);
+
+        // Clear time.
+        final timePill = find.byKey(
+          const ValueKey<String>('builder_time_pill'),
+        );
+        await tester.ensureVisible(timePill);
+        await tester.tap(timePill);
+        await tester.pumpAndSettle();
+        final anyTimeRow = find.byKey(
+          const ValueKey<String>('builder_time_any'),
+        );
+        await tester.scrollUntilVisible(
+          anyTimeRow,
+          120,
+          scrollable: find.byType(Scrollable).last,
+        );
+        await tester.tap(anyTimeRow);
+        await tester.pumpAndSettle();
+        expect(srqlField.controller?.text, 'in:logs limit:50');
+        expect(find.text('any time'), findsOneWidget);
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('builder_show_button')),
+        );
+        await tester.pumpAndSettle();
+        expect(returned?.toSrql(), 'in:logs limit:50');
+      },
+    );
   });
 
   group('Rich Logs View & LogDetailScreen', () {

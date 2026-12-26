@@ -130,8 +130,7 @@ class CameraRecordingsController extends ChangeNotifier {
         _state.selectedDay == dayStart &&
         _activeStreamProfileId == streamProfileId;
     _activeStreamProfileId = streamProfileId;
-    _prefetchedWindow = null;
-    _prefetchingFromUs = null;
+    _clearPrefetch();
 
     _setState(
       _state.copyWith(
@@ -203,12 +202,12 @@ class CameraRecordingsController extends ChangeNotifier {
     final targetUs = utc.microsecondsSinceEpoch;
     final blocks = playableBlocks;
     final gen = ++_playbackGeneration;
-    _prefetchedWindow = null;
-    _prefetchingFromUs = null;
+    _clearPrefetch();
     if (_state.activeWindow != null) {
       _setState(
         _state.copyWith(
           clearActiveWindow: true,
+          clearCurrentBlockIndex: true,
           currentPosition: Duration.zero,
           isPlaying: false,
         ),
@@ -223,6 +222,7 @@ class CameraRecordingsController extends ChangeNotifier {
         _state.copyWith(
           clearActiveWindow: true,
           clearCurrentBlockIndex: true,
+          currentPosition: Duration.zero,
           isPlaying: false,
           gapNotice: gap?.humanReason ?? 'No recording at this time',
           nextRecordedAfterGap: nextBlock?.startAt,
@@ -256,11 +256,13 @@ class CameraRecordingsController extends ChangeNotifier {
     } on CameraApiException catch (error) {
       if (!_isPlaybackCurrent(gen)) return null;
       final denied = error.statusCode == 403 || error.code == 'forbidden';
+      _clearPrefetch();
       _setState(
         _state.copyWith(
           permissionDenied: denied,
           clearActiveWindow: true,
           clearCurrentBlockIndex: true,
+          currentPosition: Duration.zero,
           isPlaying: false,
           error: error.userMessage,
         ),
@@ -268,10 +270,12 @@ class CameraRecordingsController extends ChangeNotifier {
       return null;
     } on Object {
       if (!_isPlaybackCurrent(gen)) return null;
+      _clearPrefetch();
       _setState(
         _state.copyWith(
           clearActiveWindow: true,
           clearCurrentBlockIndex: true,
+          currentPosition: Duration.zero,
           isPlaying: false,
           error: 'Could not start playback for this window.',
         ),
@@ -280,22 +284,27 @@ class CameraRecordingsController extends ChangeNotifier {
     }
   }
 
-  /// Prefetches the next <=10 minute playback window when playback is within
-  /// [playbackPrefetchLeadTime] (60s) of the active window's end.
+  /// Syncs playback position and active block index from the active window,
+  /// and prefetches the next <=10 minute playback window when playback is
+  /// within [playbackPrefetchLeadTime] (60s) of the active window's end.
   Future<void> prefetchNextWindowIfNeeded(Duration currentOffset) async {
     if (_disposed) return;
     final active = _state.activeWindow;
     if (active == null) return;
 
-    _state = _state.copyWith(currentPosition: currentOffset);
+    _syncPlaybackPosition(currentOffset);
 
-    final remaining = active.duration - currentOffset;
+    final effectiveOffset = currentOffset < Duration.zero
+        ? Duration.zero
+        : currentOffset;
+    final remaining = active.duration - effectiveOffset;
     if (remaining > playbackPrefetchLeadTime) return;
 
     final nextFromUs = active.toUs;
     final coverageEndUs = _state.coverage?.toUs;
     if (coverageEndUs != null && nextFromUs >= coverageEndUs) return;
-    if (_prefetchedWindow?.fromUs == nextFromUs ||
+    if ((identical(_prefetchedAfter, active) &&
+            _prefetchedWindow?.fromUs == nextFromUs) ||
         _prefetchingFromUs == nextFromUs) {
       return;
     }
@@ -320,7 +329,9 @@ class CameraRecordingsController extends ChangeNotifier {
     } on Object {
       // Prefetch failures are silent so current playback keeps running.
     } finally {
-      if (_prefetchingFromUs == nextFromUs) {
+      if (_isPlaybackCurrent(gen) &&
+          identical(_state.activeWindow, active) &&
+          _prefetchingFromUs == nextFromUs) {
         _prefetchingFromUs = null;
       }
     }
@@ -329,16 +340,27 @@ class CameraRecordingsController extends ChangeNotifier {
   /// Promotes a prefetched window to active playback.
   bool activatePrefetchedWindow() {
     final next = _prefetchedWindow;
+    final origin = _prefetchedAfter;
     final active = _state.activeWindow;
-    if (next == null || _disposed || active == null) return false;
     _prefetchedWindow = null;
-    if (!identical(_prefetchedAfter, active)) return false;
-    final blocks = playableBlocks;
+    _prefetchedAfter = null;
+    if (next == null ||
+        origin == null ||
+        _disposed ||
+        active == null ||
+        !identical(origin, active)) {
+      return false;
+    }
+    final nextBlockIndex = _findPlayableBlockIndexAt(
+      playableBlocks,
+      next.fromUs,
+    );
     _setState(
       _state.copyWith(
         activeWindow: next,
         playlistUri: next.resolvePlaylistUri(baseUri),
-        currentBlockIndex: _findPlayableBlockIndexAt(blocks, next.fromUs),
+        currentBlockIndex: nextBlockIndex,
+        clearCurrentBlockIndex: nextBlockIndex == null,
         currentPosition: Duration.zero,
         isPlaying: true,
         clearGapNotice: true,
@@ -364,11 +386,17 @@ class CameraRecordingsController extends ChangeNotifier {
         streamProfileId: _activeStreamProfileId,
       );
       if (!_isPlaybackCurrent(gen)) return null;
-      _prefetchedWindow = null;
+      _clearPrefetch();
+      final nextBlockIndex = _findPlayableBlockIndexAt(
+        playableBlocks,
+        window.fromUs,
+      );
       _setState(
         _state.copyWith(
           activeWindow: window,
           playlistUri: window.resolvePlaylistUri(baseUri),
+          currentBlockIndex: nextBlockIndex,
+          clearCurrentBlockIndex: nextBlockIndex == null,
           currentPosition: Duration.zero,
           clearError: true,
         ),
@@ -386,8 +414,7 @@ class CameraRecordingsController extends ChangeNotifier {
   void stopPlayback() {
     if (_disposed) return;
     _playbackGeneration++;
-    _prefetchedWindow = null;
-    _prefetchingFromUs = null;
+    _clearPrefetch();
     _setState(
       _state.copyWith(
         clearActiveWindow: true,
@@ -403,8 +430,17 @@ class CameraRecordingsController extends ChangeNotifier {
   Future<CameraPlaybackWindow?> stepPreviousBlock() {
     final blocks = playableBlocks;
     if (blocks.isEmpty) return Future.value(null);
-    final current = _state.currentBlockIndex ?? blocks.length;
-    final prevIndex = (current - 1).clamp(0, blocks.length - 1);
+    final current = _state.currentBlockIndex;
+    final int prevIndex;
+    if (current != null) {
+      prevIndex = (current - 1).clamp(0, blocks.length - 1);
+    } else if (_state.activeWindow != null) {
+      final absUs =
+          _state.activeWindow!.fromUs + _state.currentPosition.inMicroseconds;
+      prevIndex = _findLastBlockIndexBefore(blocks, absUs) ?? 0;
+    } else {
+      prevIndex = blocks.length - 1;
+    }
     return playFrom(blocks[prevIndex].startAt);
   }
 
@@ -412,8 +448,18 @@ class CameraRecordingsController extends ChangeNotifier {
   Future<CameraPlaybackWindow?> stepNextBlock() {
     final blocks = playableBlocks;
     if (blocks.isEmpty) return Future.value(null);
-    final current = _state.currentBlockIndex ?? -1;
-    final nextIndex = (current + 1).clamp(0, blocks.length - 1);
+    final current = _state.currentBlockIndex;
+    final int nextIndex;
+    if (current != null) {
+      nextIndex = (current + 1).clamp(0, blocks.length - 1);
+    } else if (_state.activeWindow != null) {
+      final absUs =
+          _state.activeWindow!.fromUs + _state.currentPosition.inMicroseconds;
+      nextIndex =
+          _findFirstBlockIndexAfter(blocks, absUs) ?? (blocks.length - 1);
+    } else {
+      nextIndex = 0;
+    }
     return playFrom(blocks[nextIndex].startAt);
   }
 
@@ -462,6 +508,53 @@ class CameraRecordingsController extends ChangeNotifier {
       if (targetUs >= block.timelineStartUs && targetUs < block.timelineEndUs) {
         return i;
       }
+    }
+    return null;
+  }
+
+  void _clearPrefetch() {
+    _prefetchedWindow = null;
+    _prefetchedAfter = null;
+    _prefetchingFromUs = null;
+  }
+
+  void _syncPlaybackPosition(Duration currentOffset) {
+    final active = _state.activeWindow;
+    if (active == null) return;
+    final clampedOffset = currentOffset < Duration.zero
+        ? Duration.zero
+        : currentOffset;
+    final absUs = active.fromUs + clampedOffset.inMicroseconds;
+    final nextBlockIndex = _findPlayableBlockIndexAt(playableBlocks, absUs);
+    final blockChanged = nextBlockIndex != _state.currentBlockIndex;
+    final nextState = _state.copyWith(
+      currentPosition: clampedOffset,
+      currentBlockIndex: nextBlockIndex,
+      clearCurrentBlockIndex: nextBlockIndex == null,
+    );
+    if (blockChanged) {
+      _setState(nextState);
+    } else {
+      _state = nextState;
+    }
+  }
+
+  int? _findLastBlockIndexBefore(
+    List<CameraTimelineBlock> blocks,
+    int targetUs,
+  ) {
+    for (var i = blocks.length - 1; i >= 0; i--) {
+      if (blocks[i].timelineStartUs < targetUs) return i;
+    }
+    return null;
+  }
+
+  int? _findFirstBlockIndexAfter(
+    List<CameraTimelineBlock> blocks,
+    int targetUs,
+  ) {
+    for (var i = 0; i < blocks.length; i++) {
+      if (blocks[i].timelineStartUs > targetUs) return i;
     }
     return null;
   }

@@ -631,7 +631,7 @@ class SeriesPanelChart extends StatelessWidget {
           preventCurveOverShooting: true,
           color: color,
           barWidth: 2,
-          dotData: const FlDotData(show: false),
+          dotData: _isolatedDotData(spots, color, palette.colors.surface),
           belowBarData: BarAreaData(
             show: isArea,
             color: color.withValues(alpha: 0.16),
@@ -1114,6 +1114,44 @@ bool _hasUsableTrend(List<PanelTrendPoint> points) {
   return false;
 }
 
+bool _isIsolatedSpot(List<FlSpot> spots, int index) {
+  if (index < 0 || index >= spots.length || spots[index].isNull()) {
+    return false;
+  }
+  final hasPrev = index > 0 && spots[index - 1].isNotNull();
+  final hasNext = index + 1 < spots.length && spots[index + 1].isNotNull();
+  return !hasPrev && !hasNext;
+}
+
+FlDotData _isolatedDotData(
+  List<FlSpot> spots,
+  Color color,
+  Color strokeColor, {
+  double radius = 3.5,
+}) {
+  final isolatedIndices = <int>{
+    for (var i = 0; i < spots.length; i++)
+      if (_isIsolatedSpot(spots, i)) i,
+  };
+  if (isolatedIndices.isEmpty) {
+    return const FlDotData(show: false);
+  }
+  return FlDotData(
+    show: true,
+    checkToShowDot: (spot, _) {
+      if (!spot.x.isFinite) return false;
+      final index = spot.x.round();
+      return spot.x == index.toDouble() && isolatedIndices.contains(index);
+    },
+    getDotPainter: (_, _, _, _) => FlDotCirclePainter(
+      radius: radius,
+      color: color,
+      strokeWidth: 1.5,
+      strokeColor: strokeColor,
+    ),
+  );
+}
+
 class _SparklineChart extends StatelessWidget {
   const _SparklineChart({required this.points, required this.color});
 
@@ -1153,7 +1191,12 @@ class _SparklineChart extends StatelessWidget {
             isCurved: false,
             color: color,
             barWidth: 2,
-            dotData: const FlDotData(show: false),
+            dotData: _isolatedDotData(
+              spots,
+              color,
+              ShiftPalette.of(context).colors.surface,
+              radius: 2.5,
+            ),
             belowBarData: BarAreaData(
               show: true,
               color: color.withValues(alpha: 0.12),

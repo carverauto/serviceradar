@@ -210,6 +210,7 @@ class _ExploreScreenState extends State<ExploreScreen> {
     } on TrafficStarRocksRequiredException {
       if (!isCurrent()) return;
       setState(() {
+        _trafficPreview = null;
         _trafficUnavailable = true;
         _trafficLoading = false;
       });

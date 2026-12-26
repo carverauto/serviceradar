@@ -76,6 +76,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   bool _isFullscreenOpen = false;
   bool _isStarred = false;
   bool _deferredAuxStarted = false;
+  int _recordingTransitionGeneration = 0;
   Timer? _deferredAuxTimer;
   String? _selectedStreamProfileId;
   Uint8List? _posterBytes;
@@ -364,24 +365,67 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   }
 
   Future<void> _enterRecordedMode(DateTime targetUtc) async {
+    final transitionGen = ++_recordingTransitionGeneration;
     _isRecordingMode = true;
     _ptzPanelOpen = false;
     _notifyDetailChanged();
     unawaited(_ptzController.release());
     await _liveController.stop(reason: 'switched_to_recording');
-    if (!mounted || !_isRecordingMode) return;
+    if (!mounted ||
+        !_isRecordingMode ||
+        transitionGen != _recordingTransitionGeneration) {
+      return;
+    }
     final window = await _recordingsController.playFrom(
       targetUtc,
       streamProfileId: _recordingProfileId,
     );
-    if (!mounted || window == null || !_isRecordingMode) return;
+    if (!mounted ||
+        window == null ||
+        !_isRecordingMode ||
+        transitionGen != _recordingTransitionGeneration) {
+      return;
+    }
     final uri = _recordingsController.state.playlistUri;
     if (uri != null && uri != _activePlaylistUri) {
       await _attachHlsPlayer(uri);
     }
   }
 
+  Future<void> _jumpToNextAfter(DateTime atUtc) async {
+    final transitionGen = ++_recordingTransitionGeneration;
+    _isRecordingMode = true;
+    _ptzPanelOpen = false;
+    _notifyDetailChanged();
+    unawaited(_ptzController.release());
+    await _liveController.stop(reason: 'switched_to_recording');
+    if (!mounted ||
+        !_isRecordingMode ||
+        transitionGen != _recordingTransitionGeneration) {
+      return;
+    }
+    final window = await _recordingsController.jumpToNextRecordedAfter(atUtc);
+    if (!mounted ||
+        window == null ||
+        !_isRecordingMode ||
+        transitionGen != _recordingTransitionGeneration) {
+      return;
+    }
+    final uri = _recordingsController.state.playlistUri;
+    if (uri != null && uri != _activePlaylistUri) {
+      await _attachHlsPlayer(uri);
+    }
+  }
+
+  void _selectRecordingDay(DateTime day) {
+    ++_recordingTransitionGeneration;
+    unawaited(
+      _recordingsController.loadDay(day, streamProfileId: _recordingProfileId),
+    );
+  }
+
   Future<void> _backToLive() async {
+    ++_recordingTransitionGeneration;
     _recordingsController.stopPlayback();
     _disposeHlsPlayer();
     _isRecordingMode = false;
@@ -482,24 +526,48 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     final player = _hlsPlayer;
     if (player == null) return;
     await player.seekTo(player.position + delta);
+    if (!mounted || _hlsPlayer != player) return;
+    if (player.isInitialized) {
+      unawaited(
+        _recordingsController.prefetchNextWindowIfNeeded(player.position),
+      );
+    }
     _notifyDetailChanged();
   }
 
   Future<void> _stepPrevious() async {
+    final transitionGen = ++_recordingTransitionGeneration;
     final window = await _recordingsController.stepPreviousBlock();
-    if (!mounted || window == null) return;
+    if (!mounted ||
+        window == null ||
+        transitionGen != _recordingTransitionGeneration) {
+      return;
+    }
     _isRecordingMode = true;
     _ptzPanelOpen = false;
+    final uri = _recordingsController.state.playlistUri;
+    if (uri != null && uri != _activePlaylistUri) {
+      unawaited(_attachHlsPlayer(uri));
+    }
     _notifyDetailChanged();
     unawaited(_ptzController.release());
     await _liveController.stop(reason: 'switched_to_recording');
   }
 
   Future<void> _stepNext() async {
+    final transitionGen = ++_recordingTransitionGeneration;
     final window = await _recordingsController.stepNextBlock();
-    if (!mounted || window == null) return;
+    if (!mounted ||
+        window == null ||
+        transitionGen != _recordingTransitionGeneration) {
+      return;
+    }
     _isRecordingMode = true;
     _ptzPanelOpen = false;
+    final uri = _recordingsController.state.playlistUri;
+    if (uri != null && uri != _activePlaylistUri) {
+      unawaited(_attachHlsPlayer(uri));
+    }
     _notifyDetailChanged();
     unawaited(_ptzController.release());
     await _liveController.stop(reason: 'switched_to_recording');
@@ -643,33 +711,12 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
                       snapshotQueue: widget.snapshotQueue,
                       isLiveMode: !_isRecordingMode,
                       now: widget.now,
-                      onSelectDay: (day) => unawaited(
-                        _recordingsController.loadDay(
-                          day,
-                          streamProfileId: _recordingProfileId,
-                        ),
-                      ),
+                      onSelectDay: _selectRecordingDay,
                       onSelectBlock: (block) =>
                           unawaited(_enterRecordedMode(block.startAt)),
-                      onJumpToNextAfter: (atUtc) async {
-                        _isRecordingMode = true;
-                        _ptzPanelOpen = false;
-                        _notifyDetailChanged();
-                        unawaited(_ptzController.release());
-                        await _liveController.stop(
-                          reason: 'switched_to_recording',
-                        );
-                        if (!mounted || !_isRecordingMode) return;
-                        await _recordingsController.jumpToNextRecordedAfter(
-                          atUtc,
-                        );
-                      },
-                      onRetry: () => unawaited(
-                        _recordingsController.loadDay(
-                          recState.selectedDay,
-                          streamProfileId: _recordingProfileId,
-                        ),
-                      ),
+                      onJumpToNextAfter: (atUtc) =>
+                          unawaited(_jumpToNextAfter(atUtc)),
+                      onRetry: () => _selectRecordingDay(recState.selectedDay),
                     ),
                   )
                 else
