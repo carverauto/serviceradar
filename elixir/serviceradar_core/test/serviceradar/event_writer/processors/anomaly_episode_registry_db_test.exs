@@ -334,7 +334,7 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistryDbTest do
     assert [[^f_a, ^f_b, ^episode_uid, ^dev_a, ^dev_b, observed_at]] =
              lineage_rows_for(episode_uid)
 
-    assert observed_at == DateTime.to_naive(t1)
+    assert NaiveDateTime.compare(observed_at, DateTime.to_naive(t1)) == :eq
 
     # Repeat observation of f_b is a no-op.
     assert [] ==
@@ -387,7 +387,7 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistryDbTest do
              [^f_b, ^f_c, ^episode_uid, ^dev_b, ^dev_c, observed_c]
            ] = lineage_rows_for(episode_uid)
 
-    assert observed_c == DateTime.to_naive(t2)
+    assert NaiveDateTime.compare(observed_c, DateTime.to_naive(t2)) == :eq
 
     # Orphan clear inserts neither an episode nor a lineage row.
     orphan_episode = Ecto.UUID.generate()
@@ -426,6 +426,16 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistryDbTest do
 
     DeviceCorrelationCache.clear()
     on_exit(fn -> DeviceCorrelationCache.clear() end)
+
+    direct_finding_uid = fn canonical_uid ->
+      edge_anomaly_row(series, "anomaly_update",
+        device_uid: canonical_uid,
+        agent_id: "unlinked-agent-#{seed}",
+        episode_uid: Ecto.UUID.generate(),
+        started_at: started_at,
+        at: started_at
+      ).metadata["service_radar"]["finding_uid"]
+    end
 
     {:ok, _device_a} =
       Device
@@ -471,6 +481,7 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistryDbTest do
 
     assert open_row.metadata["service_radar"]["device_uid"] == uid_a
     finding_a = open_row.metadata["service_radar"]["finding_uid"]
+    assert finding_a == direct_finding_uid.(uid_a)
 
     assert [_] = AnomalyEpisodeRegistry.transition_rows([open_row], Repo)
 
@@ -495,10 +506,11 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistryDbTest do
     assert update_row.metadata["service_radar"]["device_uid"] == uid_b
     finding_b = update_row.metadata["service_radar"]["finding_uid"]
     assert finding_b != finding_a
+    assert finding_b == direct_finding_uid.(uid_b)
 
     assert [] == AnomalyEpisodeRegistry.transition_rows([update_row], Repo)
 
-    assert [[^episode_uid, ^uid_b, ^finding_b, ^expected_opened_at, 2]] =
+    assert [[^episode_uid, ^uid_b, ^finding_b, opened_at, 2]] =
              Repo.query!(
                """
                SELECT episode_uid, device_uid, finding_uid, opened_at, occurrence_count
@@ -507,6 +519,8 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistryDbTest do
                """,
                [series]
              ).rows
+
+    assert NaiveDateTime.compare(opened_at, expected_opened_at) == :eq
 
     assert [[^finding_a, ^finding_b, ^episode_uid, ^uid_a, ^uid_b, _observed_at]] =
              lineage_rows_for(episode_uid)

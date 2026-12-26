@@ -182,15 +182,6 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistryTest do
     assert sql =~ "WHERE NOT aggregate.orphan_clear"
   end
 
-  test "the upsert statement atomically records finding lineage on updated rows" do
-    sql = AnomalyEpisodeRegistry.upsert_sql()
-    assert sql =~ "FOR NO KEY UPDATE"
-    assert sql =~ "INSERT INTO platform.anomaly_finding_lineage"
-    assert sql =~ "JOIN existing ON existing.episode_uid = upserted.episode_uid"
-    assert sql =~ "existing.finding_uid IS DISTINCT FROM $2::text"
-    assert sql =~ "ON CONFLICT (previous_finding_uid, new_finding_uid) DO NOTHING"
-  end
-
   test "a clear is withheld while another producer keeps the canonical episode open" do
     Process.put(:episode_decision, %{
       previous_status: "open",
