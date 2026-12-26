@@ -25,6 +25,9 @@ defmodule ServiceRadarWebNG.Auth.Guardian do
   Tokens can be revoked via `ServiceRadarWebNG.Auth.TokenRevocation`.
   Revoked tokens are rejected during verification even if not expired.
 
+  An API token also ends with what it was issued under: its authorization grant,
+  or the OAuth client whose credentials bought it.
+
   ## Password sign-ins
 
   A token from a sign-in with a password carries `password_claims/0`. It is good
@@ -172,6 +175,7 @@ defmodule ServiceRadarWebNG.Auth.Guardian do
   - Checks if token has been revoked
   - Checks if all user tokens have been revoked
   - Checks that the authorization grant behind the token, if any, is active
+  - Checks that the OAuth client behind a client-credentials token is active
   """
   @impl Guardian
   def verify_claims(claims, opts) do
@@ -179,7 +183,8 @@ defmodule ServiceRadarWebNG.Auth.Guardian do
 
     with :ok <- verify_token_type(claims, expected_type),
          :ok <- verify_not_revoked(claims),
-         :ok <- verify_grant(claims) do
+         :ok <- verify_grant(claims),
+         :ok <- verify_client(claims) do
       {:ok, claims}
     end
   end
@@ -202,6 +207,28 @@ defmodule ServiceRadarWebNG.Auth.Guardian do
   defp grant_missing?(%Ash.Error.Query.NotFound{}), do: true
   defp grant_missing?(%{errors: errors}) when is_list(errors), do: Enum.any?(errors, &grant_missing?/1)
   defp grant_missing?(_error), do: false
+
+  # An API token bought with a client's credentials is good only while the client
+  # could still buy one. The client of a grant is no `OAuthClient`; its tokens end
+  # with the grant. A client that cannot be read refuses the token too, but is not
+  # reported as revoked.
+  defp verify_client(%{"grant_id" => _grant_id}), do: :ok
+
+  defp verify_client(%{"typ" => "api", "client_id" => client_id}) when is_binary(client_id) do
+    case OAuthClient.get_by_id(client_id, actor: SystemActor.system(:oauth_token), not_found_error?: false) do
+      {:ok, %OAuthClient{enabled: true, revoked_at: nil, expires_at: expires_at}} -> verify_client_expiry(expires_at)
+      {:ok, _ended_or_missing} -> {:error, :client_revoked}
+      {:error, _reason} -> {:error, :client_unavailable}
+    end
+  end
+
+  defp verify_client(_claims), do: :ok
+
+  defp verify_client_expiry(nil), do: :ok
+
+  defp verify_client_expiry(expires_at) do
+    if DateTime.after?(expires_at, DateTime.utc_now()), do: :ok, else: {:error, :client_revoked}
+  end
 
   @default_allowed_token_types ~w(access api)
 

@@ -22,8 +22,8 @@ load-bearing findings are cited inline below. Two constraints shape every decisi
 
 **Non-Goals**
 
-- Reassigning every device-keyed table. Roughly 43 of 53 are unreassigned; making all of
-  them move is a separate, larger project and for hashed identities it is impossible.
+- Reassigning every device-keyed table. See `Reassignments.reassigned_tables/0` for
+  current coverage. Hashed identities require lineage instead of reassignment.
 - Distributed consensus or a general fencing-token protocol. This is one column and a
   compare-and-set on the paths that need it.
 - Anything that depends on the ontology decision. This is deliberately independent of it.
@@ -141,38 +141,34 @@ The registry's two finding-based fold arms could then miss the row when the edge
 started a new episode, inserting a duplicate and eventually stale-closing the original.
 The synthetic regression is
 `anomaly_episode_registry_db_test.exs`, "a merge-changed finding_uid is adopted by the
-existing episode row". This fix does not implement the remaining lineage, resolver,
-or historical repair tasks.
+existing episode row".
 
 #### What lineage is actually for
 
-The lineage table survives with a different writer and a different purpose. Rewriting
-`finding_uid` in place orphans findings already written under the old hash — the mirror of
-the corrected bug. The remaining lineage work will write **by ingest, on observation**, at the moment the upsert
-sees an incoming `finding_uid` differing from the stored one, recording the previous and new
-identities so historical rows stay joinable.
+Historical findings retain the hash they were written under. Only ingest observes
+which finding identity actually replaces it. Recording lineage at merge time would
+require predicting the next report's identity. See the [episode model](../../../docs/docs/anomaly-engine.md#episode-model)
+for the recording contract.
 
-Lineage keyed on an *observation* is sound. Lineage keyed on a *prediction* about edge
-behaviour — the original design — describes an event that never occurs, and a record that
-looks like a guarantee but can never fire is worse than none.
+#### Merge-aware correlation
 
-#### A dependency this design now rests on
+A merge can leave interface metrics under the source UID. Looking only under the
+survivor could therefore withhold a report from a producer that was still polling.
+Task 7.6 fixes attribution in `DeviceCorrelation.resolve_snmp_interface_metric/1`.
+The [episode model](../../../docs/docs/anomaly-engine.md#episode-model) keeps the
+existing clear reasons.
 
-Core's resolution follows merges only **incidentally**: `DeviceCorrelation` never calls
-`follow_canonical_device_id/2` and never reads `MergeAudit`. It lands on the survivor only
-because the source device is tombstoned *and* its anchors were reassigned. Neither is
-asserted as an invariant of the anomaly path and nothing tests it, so a future merge variant
-that stops tombstoning would silently break continuation. This must be either hardened onto
-the merge-aware resolver or written down and tested.
+Agent and workload references can also retain the source UID. Task 7.8 makes these
+lookups independent of anchor reassignment. IP and hostname lookups still rely on
+the merge tombstoning the source and transferring its identifiers. The task 7.5
+regression covers continuation through a reassigned agent after a cache clear.
 
 **Deliberately not doing:** projecting `Agent.device_uid` onto `MetricResource.device_id` to
 reach a world where the edge does flip. It is independently motivated — the same gap already
 breaks seasonal-baseline delivery for sysmon, since core keys baselines by canonical device
 id while the edge derives `<hostname>|<metric>` — but done now it would be strictly worse.
-The edge would emit `sr:` uids, which `DeviceCorrelation.explicit_device_uid` short-circuits
-with no lookup, switching **off** the incidental merge-following that makes continuation work
-today; and `episode_uid` would become merge-unstable, creating the very need for successor
-lineage that this correction removes. It is deferred with its prerequisite attached (D10).
+Even with explicit UID resolution in place (D10), projecting the canonical UID would
+make `episode_uid` change on merge and require successor lineage.
 
 ### D8: Repair for already-stranded rows
 
@@ -182,16 +178,15 @@ A fence prevents new stale writes and repairs nothing. This addresses the existi
 
 - Walks `merge_audit` transitively to a terminal canonical device, with a depth cap and cycle
   detection (a per-pair merge cooldown exists, but the audit table can still contain chains).
-- For each table in a **declared inventory** of device-keyed columns, repoints rows whose
+- For each table in `StrandedRowInventory.reassignable_entries/0`, repoints rows whose
   device reference is a merged-away tombstone.
 - Batched by keyset with a bounded batch size, idempotent, and safe to re-run.
 - **Dry-run first**: produces a per-table report of what it would change, and does nothing
   until explicitly run in apply mode.
 
-The inventory is explicit rather than reflective. A reflective sweep over every column named
-`device_id` would eventually repoint a column that is deliberately historical, and the tables
-here differ: some must move, some must be left alone (timeseries rows are deliberately not
-re-keyed), and some cannot move (hashed episode identities — those go through D7 instead).
+See `ServiceRadar.Inventory.Identity.StrandedRowInventory` for each table's disposition
+and rationale. For anomaly episodes, D7 explains why device attribution can change
+while `episode_uid` stays stable.
 
 **Rate limiting is mandatory, not optional.** This job rewrites rows across dozens of tables,
 which is exactly the shape that produced the WAL saturation in #3829: a bulk rewrite whose
@@ -207,17 +202,13 @@ cooldown probe, and every chain walk added by D8 sequentially scan it. Not scope
 D7 and D8 both walk this table, and shipping them onto an unindexed table is how a repair job
 becomes an outage.
 
-### D10: The `sr:` short-circuit is a blocking prerequisite, not a cleanup
+### D10: Follow explicit device UIDs before edge projection
 
-`DeviceCorrelation.explicit_device_uid` returns any `"sr:" <> _` uid verbatim with no lookup
-(`device_correlation.ex:219-233`). It is latent today only because nothing on the edge emits
-an `sr:` uid. Any future work that delivers a canonical uid to the edge makes it live and
-harmful in the same change.
-
-Its fix must route through `Resolver.follow_canonical_device_id/2`, not merely add an
-existence check: an existence check returns nil for a tombstoned device, and the anomaly path
-then falls back through the correlation chain, which rescues candidates carrying an agent id
-or IP but not ones anchored only on the uid.
+An existence check alone loses the survivor when the only input is a merged UID.
+`DeviceCorrelation.explicit_device_uid/2` follows redirects through
+`Resolver.resolve_canonical_device_id/2`. This preserves the general explicit UID
+contract, which does not require a live inventory row. See `DeviceCorrelation` for
+the stricter checks on indirect references and SNMP hints.
 
 ### D11: Enforcement locks device rows first, in uid order (#4618)
 
@@ -254,8 +245,8 @@ missing, soft-deleted or merged is withheld and re-resolved like a stale pin
   and a deadlock between a fenced write and a writer that locks in another order aborts one
   transaction; the fenced write retries up to three times, a merge that loses reports
   `merge_failed` and is re-attempted by the next resolution.
-- **Enforcement converts silent misattribution into visible rejected writes** on the ~43
-  stranded tables. That is probably an improvement, but it is a behaviour change with a
+- **Enforcement converts silent misattribution into visible rejected writes** on tables
+  the merge leaves behind. That is probably an improvement, but it is a behaviour change with a
   per-pipeline policy decision attached, not a free win. Hence D6.
 - **The repair job rewrites a lot of rows.** See D8; this is why it is dry-run-first and
   rate-limited.
@@ -285,11 +276,6 @@ automatic rather than rare.
 
 ## Open Questions
 
-- Can a merge transiently push an SNMP series onto the `{:withhold, ...}` drop path in
-  `resolve_snmp_anomaly_device_uid`, where rows are discarded entirely? That is the one
-  plausible way a merge could genuinely silence a producer and orphan an open episode. It is
-  a test to run, not a conclusion — and it is what decides whether a distinct
-  `identity_merged` clear reason is worth building at all.
 - Is episode scope per series, or per series per detector? Core collapses the edge's
   detector-specific finding identities into one recomputed hash, so a drift episode can fold
   onto a spike episode's open row. This is independent of merges and needs an explicit

@@ -14,17 +14,21 @@ clap = { workspace = true, features = ["derive", "env"] }
 config-bootstrap = { path = "../../rust/config-bootstrap" }
 env_logger = { workspace = true }
 futures = { workspace = true }
+hex = { workspace = true }
 log = { workspace = true }
 prost = { workspace = true }
 rustls = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
-snmp2 = { workspace = true, features = ["tokio"] }
 tokio = { workspace = true }
 tonic = { workspace = true, features = ["tls-ring"] }
 tonic-health = { workspace = true }
 tonic-prost = { workspace = true }
 tonic-reflection = { workspace = true }
+
+[dev-dependencies]
+hegeltest = { workspace = true }
+snmp2 = { workspace = true, features = ["tokio"] }
 
 [build-dependencies]
 tonic-prost-build = { workspace = true }

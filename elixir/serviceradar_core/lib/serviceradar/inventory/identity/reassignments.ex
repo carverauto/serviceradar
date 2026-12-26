@@ -1,8 +1,6 @@
 defmodule ServiceRadar.Inventory.Identity.Reassignments do
   @moduledoc """
-  Bulk reassignment of device-linked records (identifiers, archived
-  identifiers, service checks, alerts, agents, alias states, interfaces)
-  to a canonical device during merges.
+  Bulk reassignment of device-linked records to the canonical device during merges.
   """
 
   alias ServiceRadar.CompositeChecks.DeviceCompositeCheckResult
@@ -10,17 +8,156 @@ defmodule ServiceRadar.Inventory.Identity.Reassignments do
   alias ServiceRadar.DeclarativeChecks.DeclarativeCheckInstance
   alias ServiceRadar.Identity.DeviceAliasState
   alias ServiceRadar.Infrastructure.Agent
+  alias ServiceRadar.Inventory.Availability
   alias ServiceRadar.Inventory.DeviceAgentAvailability
   alias ServiceRadar.Inventory.DeviceIdentifier
   alias ServiceRadar.Inventory.DeviceSourceObservation
   alias ServiceRadar.Inventory.Identity.AgentAnchor
+  alias ServiceRadar.Inventory.Identity.EndpointInventoryMoves
   alias ServiceRadar.Inventory.Interface
   alias ServiceRadar.Monitoring.Alert
   alias ServiceRadar.Monitoring.ServiceCheck
+  alias ServiceRadar.Notifications.RoutingWorker
   alias ServiceRadar.Repo
 
   require Ash.Query
   require Logger
+
+  @typedoc "A table reassigned from a merged-away device to the survivor during merges."
+  @type reassigned_table :: %{
+          table: String.t(),
+          columns: [String.t()],
+          handler: {module(), atom(), non_neg_integer()}
+        }
+
+  @reassigned_tables [
+    %{
+      table: "platform.device_identifiers",
+      columns: ["device_id"],
+      handler: {__MODULE__, :reassign_device_identifiers, 3}
+    },
+    %{
+      table: "platform.device_identifier_archive",
+      columns: ["device_id"],
+      handler: {__MODULE__, :reassign_archived_identifiers, 2}
+    },
+    %{
+      table: "platform.device_source_observations",
+      columns: ["device_id"],
+      handler: {__MODULE__, :reassign_source_observations, 3}
+    },
+    %{
+      table: "platform.service_checks",
+      columns: ["device_uid"],
+      handler: {__MODULE__, :reassign_service_checks, 3}
+    },
+    %{
+      table: "platform.stateful_alert_rule_states",
+      columns: ["group_key", "group_values"],
+      handler: {__MODULE__, :reassign_stateful_alert_rule_states, 2}
+    },
+    %{
+      table: "platform.alerts",
+      columns: ["device_uid"],
+      handler: {__MODULE__, :reassign_alerts, 3}
+    },
+    %{
+      table: "platform.ocsf_agents",
+      columns: ["device_uid"],
+      handler: {__MODULE__, :reassign_agents, 3}
+    },
+    %{
+      table: "platform.device_agent_availability",
+      columns: ["device_uid"],
+      handler: {__MODULE__, :reassign_availability, 3}
+    },
+    %{
+      table: "platform.device_availability_evidence",
+      columns: ["device_uid"],
+      handler: {Availability, :move_evidence, 2}
+    },
+    %{
+      table: "platform.device_composite_check_results",
+      columns: ["device_uid"],
+      handler: {__MODULE__, :reassign_composite_results, 3}
+    },
+    %{
+      table: "platform.declarative_check_instances",
+      columns: ["device_uid", "target_key"],
+      handler: {__MODULE__, :reassign_declarative_check_results, 3}
+    },
+    %{
+      table: "platform.declarative_check_edge_observations",
+      columns: ["device_uid", "target_key"],
+      handler: {__MODULE__, :reassign_declarative_check_results, 3}
+    },
+    %{
+      table: "platform.device_alias_states",
+      columns: ["device_id"],
+      handler: {__MODULE__, :reassign_alias_states, 3}
+    },
+    %{
+      table: "platform.discovered_interfaces",
+      columns: ["device_id"],
+      handler: {__MODULE__, :reassign_interfaces, 3}
+    },
+    %{
+      table: "platform.interface_settings",
+      columns: ["device_id"],
+      handler: {__MODULE__, :reassign_interface_settings, 2}
+    },
+    %{
+      table: "platform.anomaly_episodes",
+      columns: ["device_uid"],
+      handler: {__MODULE__, :reassign_anomaly_episodes, 2}
+    },
+    %{
+      table: "platform.endpoint_inventory_scans",
+      columns: ["device_uid"],
+      handler: {EndpointInventoryMoves, :reconcile_endpoint_inventory_device_identity, 2}
+    },
+    %{
+      table: "platform.endpoint_inventory_artifacts",
+      columns: ["device_uid"],
+      handler: {EndpointInventoryMoves, :reconcile_endpoint_inventory_device_identity, 2}
+    },
+    %{
+      table: "platform.endpoint_inventory_packages",
+      columns: ["device_uid"],
+      handler: {EndpointInventoryMoves, :reconcile_endpoint_inventory_device_identity, 2}
+    },
+    %{
+      table: "platform.virtualization_guests",
+      columns: ["device_uid"],
+      handler: {__MODULE__, :reassign_virtualization_and_awx_references, 2}
+    },
+    %{
+      table: "platform.virtualization_hosts",
+      columns: ["device_uid"],
+      handler: {__MODULE__, :reassign_virtualization_and_awx_references, 2}
+    },
+    %{
+      table: "platform.virtualization_network_interfaces",
+      columns: ["device_uid"],
+      handler: {__MODULE__, :reassign_virtualization_and_awx_references, 2}
+    },
+    %{
+      table: "platform.virtualization_host_disks",
+      columns: ["device_uid"],
+      handler: {__MODULE__, :reassign_virtualization_and_awx_references, 2}
+    },
+    %{
+      table: "platform.ansible_awx_host_memberships",
+      columns: ["canonical_device_uid"],
+      handler: {__MODULE__, :reassign_virtualization_and_awx_references, 2}
+    }
+  ]
+
+  @doc """
+  Declared inventory of tables reassigned during `MergeEngine.do_merge_devices/7`.
+  """
+  @spec reassigned_tables() :: [reassigned_table()]
+  def reassigned_tables, do: @reassigned_tables
 
   def reassign_device_identifiers(from_id, to_id, actor) do
     bulk_reassign(
@@ -135,6 +272,197 @@ defmodule ServiceRadar.Inventory.Identity.Reassignments do
   end
 
   def reassign_virtualization_and_awx_references(_from_id, _to_id), do: :ok
+
+  @doc """
+  Repoint interface settings from the merged-away device to the survivor.
+
+  Runs as SQL inside the merge transaction so `InterfaceSettings` save hooks
+  (`SyncSnmpInterfaceConfig`, `ScheduleEgressProjection`, etc.) do not fire and
+  non-colliding rows keep their `id` (preserving `interface_threshold_states`
+  foreign keys). When both devices hold a row for the same `interface_uid`, the
+  survivor's row is kept and the losing duplicate is deleted so workers do not
+  keep evaluating thresholds against a tombstoned device.
+  """
+  @spec reassign_interface_settings(String.t(), String.t()) :: :ok | {:error, term()}
+  def reassign_interface_settings(from_id, to_id)
+      when is_binary(from_id) and is_binary(to_id) and from_id != to_id do
+    statements = [
+      {"""
+       DELETE FROM platform.interface_settings AS src
+       WHERE src.device_id = $1
+         AND EXISTS (
+           SELECT 1
+           FROM platform.interface_settings AS dst
+           WHERE dst.device_id = $2
+             AND dst.interface_uid = src.interface_uid
+         )
+       """, [from_id, to_id]},
+      {"""
+       UPDATE platform.interface_settings
+       SET device_id = $2, updated_at = (now() AT TIME ZONE 'utc')
+       WHERE device_id = $1
+       """, [from_id, to_id]}
+    ]
+
+    Enum.reduce_while(statements, :ok, fn {sql, params}, :ok ->
+      case Repo.query(sql, params) do
+        {:ok, _} -> {:cont, :ok}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
+  end
+
+  @doc """
+  Repoint all anomaly episodes (open, cleared, and stale_closed) from the
+  merged-away device to the survivor.
+
+  `episode_uid` is the sole unique key, so updating `device_uid` in place is
+  conflict-free and leaves `anomaly_transitions` intact.
+  """
+  @spec reassign_anomaly_episodes(String.t(), String.t()) :: :ok | {:error, term()}
+  def reassign_anomaly_episodes(from_id, to_id)
+      when is_binary(from_id) and is_binary(to_id) and from_id != to_id do
+    case Repo.query(
+           """
+           UPDATE platform.anomaly_episodes
+           SET device_uid = $2, updated_at = (now() AT TIME ZONE 'utc')
+           WHERE device_uid = $1
+           """,
+           [from_id, to_id]
+         ) do
+      {:ok, _} -> :ok
+      {:error, _} = error -> error
+    end
+  end
+
+  @doc """
+  Repoint stateful alert rule state snapshots from the merged-away device to
+  the survivor.
+
+  Rows are matched when `group_key` contains an exact `device_id=<from_id>`
+  `|`-delimited segment or `group_values["device_id"]` equals `from_id`.
+  Matching rows are locked in deterministic `id` order, returning early when
+  none exist. Subsequent collision deletion and in-place updates are scoped to
+  those locked `id`s while collision detection still inspects all existing rows
+  so survivor snapshots are preserved. Any still-open alert referenced only by
+  a deleted colliding snapshot is resolved and queued for `:resolve`
+  notification routing in the same transaction. If enqueueing fails, the
+  merge rolls back. External delivery happens asynchronously.
+  """
+  @spec reassign_stateful_alert_rule_states(String.t(), String.t()) :: :ok | {:error, term()}
+  def reassign_stateful_alert_rule_states(from_id, to_id)
+      when is_binary(from_id) and is_binary(to_id) and from_id != "" and to_id != "" and
+             from_id != to_id do
+    lock_sql = """
+    SELECT id
+    FROM platform.stateful_alert_rule_states
+    WHERE 'device_id=' || $1 = ANY(string_to_array(group_key, '|'))
+       OR (group_values ? 'device_id' AND group_values->>'device_id' = $1)
+    ORDER BY id
+    FOR UPDATE
+    """
+
+    case Repo.query(lock_sql, [from_id]) do
+      {:ok, %{rows: []}} ->
+        :ok
+
+      {:ok, %{rows: rows}} ->
+        locked_ids = Enum.map(rows, fn [id] -> id end)
+        delete_and_update_stateful_alert_rule_states(from_id, to_id, locked_ids)
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  defp delete_and_update_stateful_alert_rule_states(from_id, to_id, locked_ids) do
+    delete_sql = """
+    DELETE FROM platform.stateful_alert_rule_states AS src
+    WHERE src.id = ANY($3::uuid[])
+      AND 'device_id=' || $1 = ANY(string_to_array(src.group_key, '|'))
+      AND EXISTS (
+        SELECT 1
+        FROM platform.stateful_alert_rule_states AS dst
+        WHERE dst.rule_id = src.rule_id
+          AND dst.id <> src.id
+          AND dst.group_key = array_to_string(
+            array_replace(
+              string_to_array(src.group_key, '|'),
+              'device_id=' || $1,
+              'device_id=' || $2
+            ),
+            '|'
+          )
+      )
+    RETURNING src.alert_id
+    """
+
+    update_sql = """
+    UPDATE platform.stateful_alert_rule_states
+    SET group_key = array_to_string(
+          array_replace(
+            string_to_array(group_key, '|'),
+            'device_id=' || $1,
+            'device_id=' || $2
+          ),
+          '|'
+        ),
+        group_values = CASE
+          WHEN group_values ? 'device_id' AND group_values->>'device_id' = $1
+            THEN jsonb_set(group_values, '{device_id}', to_jsonb($2::text), false)
+          ELSE group_values
+        END,
+        updated_at = (now() AT TIME ZONE 'utc')
+    WHERE id = ANY($3::uuid[])
+    """
+
+    with {:ok, %{rows: deleted_rows}} <- Repo.query(delete_sql, [from_id, to_id, locked_ids]),
+         {:ok, _} <- Repo.query(update_sql, [from_id, to_id, locked_ids]) do
+      deleted_rows
+      |> Enum.map(fn [alert_id] -> alert_id end)
+      |> Enum.reject(&is_nil/1)
+      |> Enum.uniq()
+      |> retire_superseded_alerts()
+    end
+  end
+
+  defp retire_superseded_alerts([]), do: :ok
+
+  defp retire_superseded_alerts(alert_ids) do
+    sql = """
+    UPDATE platform.alerts AS a
+    SET status = 'resolved',
+        resolved_at = (now() AT TIME ZONE 'utc'),
+        resolved_by = 'system',
+        resolution_note = 'Superseded by survivor snapshot during device merge',
+        updated_at = (now() AT TIME ZONE 'utc')
+    WHERE a.id = ANY($1::uuid[])
+      AND a.status IN ('pending', 'acknowledged', 'escalated')
+      AND NOT EXISTS (
+        SELECT 1
+        FROM platform.stateful_alert_rule_states AS s
+        WHERE s.alert_id = a.id
+      )
+    RETURNING a.id
+    """
+
+    case Repo.query(sql, [alert_ids]) do
+      {:ok, %{rows: resolved_rows}} ->
+        enqueue_resolved_alert_routing(resolved_rows)
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  defp enqueue_resolved_alert_routing(resolved_rows) do
+    Enum.reduce_while(resolved_rows, :ok, fn [alert_id], :ok ->
+      case RoutingWorker.enqueue(Ecto.UUID.cast!(alert_id), :resolve) do
+        {:ok, _job} -> {:cont, :ok}
+        {:error, reason} -> {:halt, {:error, {:routing_enqueue_failed, reason}}}
+      end
+    end)
+  end
 
   def reassign_alerts(from_id, to_id, actor) do
     bulk_reassign(Alert, :reassign_device, :device_uid, from_id, %{device_uid: to_id}, actor)

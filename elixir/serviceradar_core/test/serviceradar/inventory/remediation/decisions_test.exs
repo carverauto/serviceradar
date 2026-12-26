@@ -170,28 +170,81 @@ defmodule ServiceRadar.Inventory.Remediation.DecisionsTest do
       assert Decisions.expected_hostname(%{host: "", name: nil}) == nil
     end
 
-    test "device_matches_host?/2 requires live device with the expected hostname" do
-      live = %{hostname: "k8s-cp2-worker3", deleted_at: nil}
-      tombstone = %{hostname: "k8s-cp2-worker3", deleted_at: ~U[2026-06-04 21:41:01Z]}
+    test "device_carries_agent_id?/2 requires live device exclusively carrying the agent id" do
+      by_column = %{
+        hostname: "other.example.com",
+        agent_id: "agent-3",
+        identifiers: [],
+        deleted_at: nil
+      }
 
-      assert Decisions.device_matches_host?(live, "k8s-cp2-worker3")
-      refute Decisions.device_matches_host?(live, "k8s-cp2-worker1")
-      refute Decisions.device_matches_host?(tombstone, "k8s-cp2-worker3")
-      refute Decisions.device_matches_host?(nil, "k8s-cp2-worker3")
-      refute Decisions.device_matches_host?(live, nil)
+      by_identifier = %{
+        hostname: "other.example.com",
+        agent_id: nil,
+        identifiers: [%{identifier_type: :agent_id, identifier_value: "agent-3"}],
+        deleted_at: nil
+      }
+
+      hostname_only = %{
+        hostname: "worker-3.example.com",
+        agent_id: nil,
+        identifiers: [],
+        deleted_at: nil
+      }
+
+      ambiguous = %{
+        hostname: "worker-3.example.com",
+        agent_id: "agent-3",
+        identifiers: [%{identifier_type: :agent_id, identifier_value: "agent-2"}],
+        deleted_at: nil
+      }
+
+      tombstone = %{by_column | deleted_at: ~U[2026-06-04 21:41:01Z]}
+
+      assert Decisions.device_carries_agent_id?(by_column, "agent-3")
+      assert Decisions.device_carries_agent_id?(by_identifier, "agent-3")
+      refute Decisions.device_carries_agent_id?(by_column, "agent-1")
+      refute Decisions.device_carries_agent_id?(hostname_only, "agent-3")
+      refute Decisions.device_carries_agent_id?(ambiguous, "agent-3")
+      refute Decisions.device_carries_agent_id?(tombstone, "agent-3")
+      refute Decisions.device_carries_agent_id?(nil, "agent-3")
+      refute Decisions.device_carries_agent_id?(by_column, nil)
     end
 
-    test "choose_device_owner/2 picks the hostname-matching agent of a shared device" do
+    test "choose_device_owner/2 picks the sole carried agent id and rejects none or several" do
       agents = [
-        %{uid: "agent-k8s-cp2-worker2", host: "k8s-cp2-worker2"},
-        %{uid: "agent-k8s-cp2-worker3", host: "k8s-cp2-worker3"},
-        %{uid: "agent-k8s-cp2-worker1", host: "k8s-cp2-worker1"}
+        %{uid: "agent-2", host: "worker-2.example.com"},
+        %{uid: "agent-3", host: "worker-3.example.com"},
+        %{uid: "agent-1", host: "worker-1.example.com"}
       ]
 
-      owner = Decisions.choose_device_owner(agents, "k8s-cp2-worker3")
-      assert owner.uid == "agent-k8s-cp2-worker3"
+      owned = %{hostname: "renamed.example.com", agent_id: "agent-3", identifiers: []}
 
-      assert Decisions.choose_device_owner(agents, "elsewhere") == nil
+      owned_by_identifier = %{
+        hostname: "worker-1.example.com",
+        agent_id: nil,
+        identifiers: [%{identifier_type: :agent_id, identifier_value: "agent-3"}]
+      }
+
+      hostname_only = %{hostname: "worker-3.example.com", agent_id: nil, identifiers: []}
+
+      ambiguous = %{
+        hostname: "worker-3.example.com",
+        agent_id: "agent-3",
+        identifiers: [%{identifier_type: :agent_id, identifier_value: "agent-2"}]
+      }
+
+      unscoped_other = %{
+        hostname: "worker-3.example.com",
+        agent_id: "agent-3",
+        identifiers: [%{identifier_type: :agent_id, identifier_value: "agent-other"}]
+      }
+
+      assert Decisions.choose_device_owner(agents, owned).uid == "agent-3"
+      assert Decisions.choose_device_owner(agents, owned_by_identifier).uid == "agent-3"
+      assert Decisions.choose_device_owner(agents, hostname_only) == nil
+      assert Decisions.choose_device_owner(agents, ambiguous) == nil
+      assert Decisions.choose_device_owner(agents, unscoped_other) == nil
       assert Decisions.choose_device_owner(agents, nil) == nil
     end
   end

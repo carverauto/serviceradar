@@ -16,29 +16,20 @@ the survivor only to confirm it exists and discards the result; every write targ
 tables. Any fence built on "the survivor changed" has nothing to observe: no timestamp
 moves, no trigger fires, no CDC event on `ocsf_devices`.
 
-The one forward-follow in the system, `Resolver.follow_canonical_device_id/2`, is reachable
-from three call sites, none of them a write path holding a device id. The helper that looks
-like it re-resolves before a write — `DeviceCorrelation.explicit_device_uid` — short-circuits
-on `"sr:" <> _` and returns the uid verbatim with no existence check
-(`device_correlation.ex:219-233`). Every canonical uid is `sr:<uuid>`, so that guard is a
-no-op in production.
+Before the fence, explicit device UIDs bypassed merge resolution. See
+[design D10](design.md#d10-follow-explicit-device-uids-before-edge-projection)
+for the fix.
 
-There is also no merge event on any bus. `MergeAudit` has no notifier, nothing publishes to
-JetStream, and the only PubSub signal is a generic Device update carrying no `to_device_id`.
-Fencing cannot be added at the messaging layer; it has to be a value the in-flight work
-already pinned.
+A merge notification can arrive after a writer has resolved a device. To detect a
+transition at write time, the writer must pin the identity revision at resolution time.
 
-### Proven consequences today
+### Merge failure modes
 
-- **Interface threshold monitoring stops permanently and silently.** The merge reassigns
-  `Interface` rows but not `InterfaceSettings` (identity `[:device_id, :interface_uid]`);
-  `InterfaceThresholdWorker` keeps querying the stale `device_id` and completes successfully
-  against an empty result set forever.
-- **Stateful alerts double-page, then hang open.** State is keyed on an interpolated string
-  `"device_id=sr:<A>"` with no FK, absent from the merge's resource list. Engine-fired alerts
-  carry `device_uid: nil`, so `reassign_alerts` structurally cannot see them.
-- **Endpoint inventory reverses the merge.** `build_context/5` prefers the agent's cached
-  stale uid over the freshly repointed value, so the next scan undoes `EndpointInventoryMoves`.
+- **Stranded interface settings could stop threshold monitoring.** See
+  [task 6.1](tasks.md#6-reassign-what-the-merge-currently-misses).
+- **Stranded alert state could cause duplicate pages and leave alerts open.** See
+  [task 6.2](tasks.md#6-reassign-what-the-merge-currently-misses).
+- **Endpoint inventory could reverse a merge.** See [task 5.5](tasks.md#5-extend-pinning).
 - **AWX runs keep targeting the dead identity** behind a RESTRICT FK that never fires,
   because the merge soft-deletes.
 
@@ -51,9 +42,8 @@ already pinned.
 - **ADD** a pinned-revision contract: a resolver that returns `{uid, identity_revision}`
   together, a compare-and-set check at write time, and a defined staleness policy
   (re-resolve once, then drop with telemetry — never raise, never silently discard).
-- **ADD** an identity-transition event so caches and subscribers can react. `MergeAudit`
-  gains a notifier and the transition is published; today nothing anywhere says "A folded
-  into B".
+- **ADD (implemented, section 9)** [identity transition events](specs/device-identity-reconciliation/spec.md#requirement-identity-transition-events)
+  for cluster-wide cache invalidation after a merge.
 - **MODIFY** merge to bump the survivor as well as the source, so the fence has something to
   observe on B.
 - **FIX (implemented, task 7.3)** the episode duplicate-and-false-resolve bug.
@@ -63,8 +53,7 @@ already pinned.
   on a prediction — so findings written under the previous hash stay joinable after the
   correction.
 - **ADD** a repair path for rows already stranded by past merges. A fence prevents new stale
-  writes and repairs nothing; roughly 43 of 53 device-keyed tables are stranded by design
-  today.
+  writes but cannot repair existing rows.
 - **ADD** the two missing `merge_audit` indexes. The table has carried only its primary key
   since creation, so every chain walk and cooldown probe sequentially scans it.
 

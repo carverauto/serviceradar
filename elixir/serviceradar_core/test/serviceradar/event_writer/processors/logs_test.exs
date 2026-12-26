@@ -219,7 +219,6 @@ defmodule ServiceRadar.EventWriter.Processors.LogsTest do
               "source" => "192.168.1.10:4161",
               "source_ip" => "192.168.1.10",
               "version" => "V2C",
-              "community" => "public",
               "varbinds" => [
                 %{"oid" => "1.3.6.1.2.1.1.3.0", "value" => "TIMETICKS: 38611538"},
                 %{
@@ -241,7 +240,80 @@ defmodule ServiceRadar.EventWriter.Processors.LogsTest do
 
       assert result.source_ip == "192.168.1.10"
       assert result.attributes["snmp"]["trap_oid"] == "1.3.6.1.4.1.9.9.41.2.0.1"
-      assert result.attributes["snmp"]["community"] == "public"
+    end
+
+    test "stores no SNMP community from a trap daemon that still sends one" do
+      result =
+        Logs.parse_message(%{
+          data:
+            Jason.encode!(%{
+              "source" => "192.0.2.10:4161",
+              "source_ip" => "192.0.2.10",
+              "version" => "V2C",
+              "community" => "example-community",
+              "body" => "SNMP trap from 192.0.2.10",
+              "varbinds" => [
+                %{
+                  "oid" => "1.3.6.1.6.3.1.1.4.1.0",
+                  "value" => "OBJECT IDENTIFIER: 1.3.6.1.6.3.1.1.5.3"
+                },
+                # snmpTrapCommunity.0, in both spellings of a numeric OID.
+                %{
+                  "oid" => "1.3.6.1.6.3.18.1.4.0",
+                  "value" => "OCTET STRING: example-community"
+                },
+                %{
+                  "oid" => ".1.3.6.1.6.3.18.1.4.0",
+                  "value" => "OCTET STRING: example-community"
+                }
+              ]
+            }),
+          metadata: %{subject: "logs.snmp"}
+        })
+
+      assert result.body == "SNMP trap 1.3.6.1.6.3.1.1.5.3 from 192.0.2.10"
+      assert result.attributes["snmp"]["version"] == "V2C"
+      refute Map.has_key?(result.attributes["snmp"], "community")
+      refute inspect(result, limit: :infinity, printable_limit: :infinity) =~ "example-community"
+    end
+
+    test "stores a community that is not joined to snmp as one key unchanged" do
+      for text <- [
+            "community: 64500:100",
+            "ip community-list standard EXAMPLE-LIST permit 64500:100",
+            ~s({"source":"snmp","community":"64500:100"}),
+            "snmp, community: 64500:100",
+            "snmp/community=64500:100",
+            "polled over snmp\ncommunity: 64500:100"
+          ] do
+        result =
+          Logs.parse_message(%{
+            data: Jason.encode!(%{"body" => text, "service_name" => "router"}),
+            metadata: %{subject: "logs.app"}
+          })
+
+        assert result.body == text
+      end
+    end
+
+    test "stores no forwarded SNMP community an older trap daemon put in its body" do
+      result =
+        Logs.parse_message(%{
+          data:
+            Jason.encode!(%{
+              "source" => "192.0.2.10:4161",
+              "source_ip" => "192.0.2.10",
+              "version" => "V2C",
+              "body" => "SNMP trap from 192.0.2.10: example-community",
+              "varbinds" => [
+                %{"oid" => "1.3.6.1.6.3.18.1.4.0", "value" => "OCTET STRING: example-community"}
+              ]
+            }),
+          metadata: %{subject: "logs.snmp"}
+        })
+
+      assert result.body == "SNMP trap from 192.0.2.10: [REDACTED]"
+      refute inspect(result, limit: :infinity, printable_limit: :infinity) =~ "example-community"
     end
 
     test "snmp_severity rebuilds a trap body when the producer copied TimeTicks" do
@@ -264,6 +336,92 @@ defmodule ServiceRadar.EventWriter.Processors.LogsTest do
         })
 
       assert result.body == "SNMP trap 1.3.6.1.6.3.1.1.5.3 from 10.0.0.8"
+    end
+
+    test "stores the trap identity and exact varbind bytes beside what the snmp rule sets" do
+      varbind = %{
+        "oid" => "1.3.6.1.2.1.2.2.1.6.7",
+        "value" => "OCTET STRING: 0x02005e100001",
+        "type" => "OCTET STRING",
+        "raw" => "02005e100001"
+      }
+
+      result =
+        Logs.parse_message(%{
+          data:
+            Jason.encode!(%{
+              "source" => "192.0.2.10:50162",
+              "source_ip" => "192.0.2.10",
+              "version" => "V1",
+              "body" => "SNMP trap 1.3.6.1.6.3.1.1.5.3 from 192.0.2.10: 0x02005e100001",
+              "varbinds" => [varbind],
+              "attributes" => %{
+                "snmp" => %{
+                  "pdu_type" => "trap-v1",
+                  "trap" => %{"oid" => "1.3.6.1.6.3.1.1.5.3"},
+                  "uptime" => 4242,
+                  "enterprise" => "1.3.6.1.4.1.99999.7",
+                  "agent_address" => "192.0.2.7",
+                  "generic_trap" => 2,
+                  "specific_trap" => 0,
+                  "partial" => true,
+                  "undecoded_varbind" => 2,
+                  "undecoded_bytes" => 40
+                }
+              }
+            }),
+          metadata: %{subject: "logs.snmp"}
+        })
+
+      assert %{
+               "source" => "192.0.2.10:50162",
+               "version" => "V1",
+               "varbinds" => [^varbind],
+               "pdu_type" => "trap-v1",
+               "trap" => %{"oid" => "1.3.6.1.6.3.1.1.5.3"},
+               "uptime" => 4242,
+               "enterprise" => "1.3.6.1.4.1.99999.7",
+               "agent_address" => "192.0.2.7",
+               "generic_trap" => 2,
+               "specific_trap" => 0,
+               "partial" => true,
+               "undecoded_varbind" => 2,
+               "undecoded_bytes" => 40
+             } = result.attributes["snmp"]
+
+      # An SNMPv1 trap has no snmpTrapOID.0 varbind, so the rule has only the decoded trap OID.
+      assert result.body == "SNMP trap 1.3.6.1.6.3.1.1.5.3 from 192.0.2.10: 0x02005e100001"
+      assert result.attributes["snmp"]["trap_oid"] == "1.3.6.1.6.3.1.1.5.3"
+    end
+
+    test "snmp_severity skips an empty varbind when choosing the detail" do
+      result =
+        Logs.parse_message(%{
+          data:
+            Jason.encode!(%{
+              "source" => "192.0.2.20:162",
+              "source_ip" => "192.0.2.20",
+              "version" => "V1",
+              "body" => "SNMP trap 1.3.6.1.6.3.1.1.5.3 from 192.0.2.20: Port 7",
+              "varbinds" => [
+                %{
+                  "oid" => "1.3.6.1.2.1.31.1.1.1.18.7",
+                  "value" => "OCTET STRING: ",
+                  "type" => "OCTET STRING"
+                },
+                %{
+                  "oid" => "1.3.6.1.2.1.2.2.1.2.7",
+                  "value" => "OCTET STRING: Port 7",
+                  "type" => "OCTET STRING"
+                }
+              ],
+              "attributes" => %{"snmp" => %{"trap" => %{"oid" => "1.3.6.1.6.3.1.1.5.3"}}}
+            }),
+          metadata: %{subject: "logs.snmp"}
+        })
+
+      assert result.body == "SNMP trap 1.3.6.1.6.3.1.1.5.3 from 192.0.2.20: Port 7"
+      assert result.attributes["snmp"]["detail"] == "Port 7"
     end
 
     test "keeps the trap sender IP when Zen overwrites source with snmp" do

@@ -53,11 +53,8 @@ func (p *PushLoop) controlStreamLoop(ctx context.Context) {
 
 		if !p.gateway.IsConnected() {
 			p.logger.Warn().Msg("Control stream unavailable; reconnecting to gateway")
-
-			if err := p.gateway.ReconnectWithBackoff(ctx); err != nil {
-				p.logger.Warn().Err(err).Msg("Control stream gateway reconnect failed")
-				continue
-			}
+			p.triggerConnectionAndEnrollment(ctx, p.reconnectGateway)
+			continue
 		}
 
 		opened := time.Now()

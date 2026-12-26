@@ -300,6 +300,20 @@ group (see [Group Permission Mapping](./group-permission-mapping.md)) and set th
 homepage. Group memberships sync before the redirect is chosen, so a user's first SSO
 sign-in lands on the group homepage.
 
+## CLI Device Login During Rolling Upgrades
+
+Apply migration `20261225191500` before starting the new Web-NG pods. Older
+pods can still accept a second exchange during a device code's 15-minute
+lifetime. Allow 15 minutes after the last old pod stops serving requests
+for all codes it could have exchanged to expire.
+
+## OAuth Client Credentials
+
+Access tokens issued with `grant_type=client_credentials` last up to one hour.
+Request a new token when the current one expires. If the client is disabled,
+revoked, deleted or expired, API and MCP requests using its tokens immediately
+return HTTP 401. An open WebSocket stream continues until it disconnects.
+
 ## App Sign-Ins
 
 ServiceRadar acts as the OAuth authorization server for

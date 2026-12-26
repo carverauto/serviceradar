@@ -223,6 +223,13 @@ dedicated permissions in `ServiceRadar.Identity.RBAC.Catalog` (see
 | `catalog.repositories.manage` | Add, edit, enable, disable, and remove signed release catalog (`:release_catalog`) and private GitOps (`:gitops_tree`) repository sources. | `admin` |
 | `catalog.gitops.sync` | Push secret-free solution pack trees to connected Git repositories and pull environment promotions (`dev -> staging -> prod`). | `operator`, `admin` |
 
+For both inline and saved checks, **Test Run** checks each `srql_query` against
+the caller's entity permissions after applying input overrides and substituting
+target values. Camera queries use the caller's camera scope. Dashboard queries
+require `analytics.dashboards.view_all`, even for callers who can view their own
+or shared dashboards. If any query is denied, the whole run stops and the API
+returns HTTP 403. Scheduled checks continue to run as the system.
+
 Installing a solution pack with optional Wasm `plugin_dependencies` never
 auto-approves staged Wasm capabilities; staging and approving plugin packages
 still require `plugins.stage` and `plugins.approve`.
@@ -240,6 +247,16 @@ adds that group's profile permissions to the user's base permissions. Membership
 in several profiled groups produces the set union of all those permissions, so a
 permission granted through more than one profile has no additional effect. A
 group profile augments the base profile; it does not replace it.
+
+If ServiceRadar cannot read the base profile, group memberships, or group
+profiles, users with a directly assigned profile receive **no fleet-wide
+permissions** for that check, even if their built-in role is `admin`. Users
+without a directly assigned profile retain only their built-in role's permissions.
+
+For users with a directly assigned profile, ServiceRadar discards the failed
+result and checks again on the next request. If a live page or socket opened
+during the failure, reload the page or reconnect the socket after access
+recovers to refresh its permissions.
 
 Users relying on a built-in profile get personal API credentials
 (`settings.api_credentials.manage`) and MCP (`settings.mcp.manage`) because

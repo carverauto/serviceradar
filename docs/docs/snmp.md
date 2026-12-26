@@ -41,16 +41,32 @@ Traps complement polling by pushing urgent events:
 ## Trap Processing Pipeline
 
 1. `serviceradar-trapd` publishes each decoded trap as JSON to the NATS JetStream
-   stream `events` on the `logs.snmp` subject.
-2. `serviceradar_core` consumes the same raw subject, evaluates the bundled Zen
-   rules through a Rustler NIF, and persists the normalized trap log into CNPG.
+   stream `events` on the `logs.snmp` subject. See the
+   [trapd README](https://github.com/carverauto/serviceradar/blob/staging/rust/trapd/README.md#published-message)
+   for the message fields, partial records and delivery counters. The community
+   string is a device credential, so the JSON omits both the header community and
+   the `snmpTrapCommunity.0` varbind forwarded by proxies.
+2. `serviceradar_core` strips these fields from messages sent by older daemons
+   before evaluating the Zen rules through a Rustler NIF and storing the
+   normalized trap log in the configured telemetry store. Core stores varbinds
+   under `attributes.snmp.varbinds`. When it redacts a varbind's readable
+   `value`, it also removes the corresponding `raw` hex copy.
 3. Keeping raw subjects in one stream lets you replay traps after adjusting code
    or bundled rules.
 
+Saved queries and promotion rules that match on `attributes.snmp.community`
+silently stop matching new traps. Review those filters after upgrading.
+For older traps, the log detail page shows `[REDACTED]` in place of the
+community. The upgrade leaves previously stored rows unchanged.
+
 ## Default Trap Rules
 
-- `snmp_severity` normalizes the severity field to a known value if the trap
-  does not supply one. Review the bundled JSON under
+- `snmp_severity` passes through the supplied severity and uses the decoded
+  `attributes.snmp.trap.oid` for
+  `attributes.snmp.trap_oid` and the log body. If absent, it looks for the
+  `snmpTrapOID.0` varbind, so older receivers still work. It skips the forwarded
+  community and empty values when choosing trap text, using the next useful
+  varbind or the trap OID. Review the bundled JSON under
   `elixir/serviceradar_core/priv/zen/rules/snmp_severity.json`.
 - `passthrough` is available for cases where you only need the `.processed` suffix without transformations; it copies the input event unchanged.
 

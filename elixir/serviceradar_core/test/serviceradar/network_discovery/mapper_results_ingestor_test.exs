@@ -740,7 +740,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
       index = %{
         uid_to_uid: %{"sr:farm01" => "sr:farm01", "sr:uswagg" => "sr:uswagg"},
         ip_to_uid: %{"192.168.1.1" => "sr:farm01"},
-        name_to_uid: %{"uswaggregation" => "sr:uswagg"},
+        name_to_uid: %{{"default", "uswaggregation"} => "sr:uswagg"},
         mac_to_uid: %{"AABBCCDDEEFF" => "sr:uswagg"}
       }
 
@@ -862,7 +862,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
       index = %{
         uid_to_uid: %{},
         ip_to_uid: %{"192.168.1.87" => "sr:uswagg"},
-        name_to_uid: %{"uswaggregation" => "sr:uswagg"},
+        name_to_uid: %{{"default", "uswaggregation"} => "sr:uswagg"},
         mac_to_uid: %{}
       }
 
@@ -1026,7 +1026,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
           "192.168.10.1" => "sr:7fcc84b5-fb2f-4624-9451-23b00bbbe9ea",
           "192.168.10.154" => "sr:aruba-10-154"
         },
-        name_to_uid: %{"aruba-24g-02" => "sr:aruba-10-154"},
+        name_to_uid: %{{"default", "aruba-24g-02"} => "sr:aruba-10-154"},
         mac_to_uid: %{}
       }
 
@@ -1066,7 +1066,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
           "192.168.10.1" => "sr:tonka01",
           "192.168.10.154" => "sr:aruba-10-154"
         },
-        name_to_uid: %{"aruba-24g-02" => "sr:aruba-10-154"},
+        name_to_uid: %{{"default", "aruba-24g-02"} => "sr:aruba-10-154"},
         mac_to_uid: %{}
       }
 
@@ -1436,8 +1436,290 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
 
       assert index.mac_to_uid["AABBCCDDEE56"] == "sr:ocsf-device"
       assert index.ip_to_uid["192.0.2.51"] == "sr:ocsf-device"
-      assert index.name_to_uid["edge-rtr-01.example.com"] == "sr:ocsf-device"
-      assert index.name_to_uid["edge-rtr-01"] == "sr:ocsf-device"
+      assert index.name_to_uid[{"default", "edge-rtr-01.example.com"}] == "sr:ocsf-device"
+      assert index.name_to_uid[{"default", "edge-rtr-01"}] == "sr:ocsf-device"
+    end
+  end
+
+  describe "topology name resolution (partition-scoped uniqueness)" do
+    test "leaves neighbor unresolved with reason on ambiguous short or full name" do
+      devices = [
+        %{
+          uid: "sr:core-01",
+          partition: "site-a",
+          ip: "192.0.2.1",
+          name: "core01.a.example.com",
+          hostname: "core01.a.example.com",
+          mac: "00:00:5e:00:53:01",
+          metadata: %{"identity_state" => "canonical"}
+        },
+        %{
+          uid: "sr:sw01-a",
+          partition: "site-a",
+          ip: "192.0.2.10",
+          name: "sw01.a.example.com",
+          hostname: "sw01.a.example.com",
+          mac: "00:00:5e:00:53:10",
+          metadata: %{"identity_state" => "canonical"}
+        },
+        %{
+          uid: "sr:sw01-b",
+          partition: "site-a",
+          ip: "192.0.2.11",
+          name: "sw01.b.example.com",
+          hostname: "sw01.b.example.com",
+          mac: "00:00:5e:00:53:11",
+          metadata: %{"identity_state" => "canonical"}
+        },
+        %{
+          uid: "sr:dup-1",
+          partition: "site-a",
+          ip: "192.0.2.20",
+          name: "leaf01.a.example.com",
+          hostname: "leaf01.a.example.com",
+          mac: "00:00:5e:00:53:20",
+          metadata: %{"identity_state" => "canonical"}
+        },
+        %{
+          uid: "sr:dup-2",
+          partition: "site-a",
+          ip: "192.0.2.21",
+          name: "leaf01.a.example.com",
+          hostname: "leaf01.a.example.com",
+          mac: "00:00:5e:00:53:21",
+          metadata: %{"identity_state" => "canonical"}
+        }
+      ]
+
+      index = MapperResultsIngestor.build_topology_device_index_maps(devices)
+
+      assert index.name_to_uid[{"site-a", "sw01"}] == :ambiguous
+      assert index.name_to_uid[{"site-a", "sw01.a.example.com"}] == "sr:sw01-a"
+      assert index.name_to_uid[{"site-a", "sw01.b.example.com"}] == "sr:sw01-b"
+      assert index.name_to_uid[{"site-a", "leaf01.a.example.com"}] == :ambiguous
+      assert index.name_to_uid[{"site-a", "leaf01"}] == :ambiguous
+
+      records = [
+        %{
+          local_device_id: "sr:core-01",
+          local_device_ip: "192.0.2.1",
+          neighbor_device_id: nil,
+          neighbor_mgmt_addr: nil,
+          neighbor_system_name: "sw01",
+          neighbor_chassis_id: nil,
+          partition: "site-a",
+          metadata: %{}
+        },
+        %{
+          local_device_id: "sr:core-01",
+          local_device_ip: "192.0.2.1",
+          neighbor_device_id: nil,
+          neighbor_mgmt_addr: nil,
+          neighbor_system_name: "leaf01.a.example.com",
+          neighbor_chassis_id: nil,
+          partition: "site-a",
+          metadata: %{}
+        },
+        %{
+          local_device_id: "sr:core-01",
+          local_device_ip: "192.0.2.1",
+          neighbor_device_id: nil,
+          neighbor_mgmt_addr: nil,
+          neighbor_system_name: "sw01.a.example.com",
+          neighbor_chassis_id: nil,
+          partition: "site-a",
+          metadata: %{}
+        }
+      ]
+
+      [ambiguous_short, ambiguous_full, unique_full] =
+        MapperResultsIngestor.resolve_topology_records(records, index)
+
+      assert ambiguous_short.neighbor_device_id == nil
+      assert ambiguous_short.metadata["neighbor_resolution_reason"] == "ambiguous_name"
+      assert ambiguous_full.neighbor_device_id == nil
+      assert ambiguous_full.metadata["neighbor_resolution_reason"] == "ambiguous_name"
+      assert unique_full.neighbor_device_id == "sr:sw01-a"
+      refute Map.has_key?(unique_full.metadata, "neighbor_resolution_reason")
+    end
+
+    test "keeps same-named devices isolated across partitions and single device unique" do
+      devices = [
+        %{
+          uid: "sr:sw01-a",
+          partition: "site-a",
+          ip: "192.0.2.10",
+          name: "sw01.example.com",
+          hostname: "sw01.example.com",
+          mac: "00:00:5e:00:53:10",
+          metadata: %{"identity_state" => "canonical"}
+        },
+        %{
+          uid: "sr:sw01-b",
+          partition: "site-b",
+          ip: "192.0.2.10",
+          name: "sw01.example.com",
+          hostname: "sw01.example.com",
+          mac: "00:00:5e:00:53:11",
+          metadata: %{"identity_state" => "canonical"}
+        }
+      ]
+
+      index = MapperResultsIngestor.build_topology_device_index_maps(devices)
+
+      assert index.name_to_uid[{"site-a", "sw01.example.com"}] == "sr:sw01-a"
+      assert index.name_to_uid[{"site-a", "sw01"}] == "sr:sw01-a"
+      assert index.name_to_uid[{"site-b", "sw01.example.com"}] == "sr:sw01-b"
+      assert index.name_to_uid[{"site-b", "sw01"}] == "sr:sw01-b"
+
+      records = [
+        %{
+          local_device_id: "sr:core-a",
+          local_device_ip: "192.0.2.1",
+          neighbor_device_id: nil,
+          neighbor_mgmt_addr: nil,
+          neighbor_system_name: "sw01",
+          neighbor_chassis_id: nil,
+          partition: "site-a",
+          metadata: %{}
+        },
+        %{
+          local_device_id: "sr:core-b",
+          local_device_ip: "192.0.2.2",
+          neighbor_device_id: nil,
+          neighbor_mgmt_addr: nil,
+          neighbor_system_name: "sw01",
+          neighbor_chassis_id: nil,
+          partition: "site-b",
+          metadata: %{}
+        },
+        %{
+          local_device_id: "sr:core-c",
+          local_device_ip: "192.0.2.3",
+          neighbor_device_id: nil,
+          neighbor_mgmt_addr: nil,
+          neighbor_system_name: "sw01",
+          neighbor_chassis_id: nil,
+          partition: "site-c",
+          metadata: %{}
+        }
+      ]
+
+      [in_a, in_b, in_c] = MapperResultsIngestor.resolve_topology_records(records, index)
+
+      assert in_a.neighbor_device_id == "sr:sw01-a"
+      assert in_b.neighbor_device_id == "sr:sw01-b"
+      assert in_c.neighbor_device_id == nil
+      refute Map.has_key?(in_c.metadata, "neighbor_resolution_reason")
+    end
+
+    test "chassis MAC still resolves when neighbor system name is ambiguous" do
+      devices = [
+        %{
+          uid: "sr:core-01",
+          partition: "default",
+          ip: "192.0.2.1",
+          name: "core01.example.com",
+          hostname: "core01.example.com",
+          mac: "00:00:5e:00:53:01",
+          metadata: %{"identity_state" => "canonical"}
+        },
+        %{
+          uid: "sr:sw01-a",
+          partition: "default",
+          ip: "192.0.2.10",
+          name: "sw01.a.example.com",
+          hostname: "sw01.a.example.com",
+          mac: "00:00:5e:00:53:10",
+          metadata: %{"identity_state" => "canonical"}
+        },
+        %{
+          uid: "sr:sw01-b",
+          partition: "default",
+          ip: "192.0.2.11",
+          name: "sw01.b.example.com",
+          hostname: "sw01.b.example.com",
+          mac: "00:00:5e:00:53:11",
+          metadata: %{"identity_state" => "canonical"}
+        }
+      ]
+
+      index = MapperResultsIngestor.build_topology_device_index_maps(devices)
+      assert index.name_to_uid[{"default", "sw01"}] == :ambiguous
+
+      [resolved] =
+        MapperResultsIngestor.resolve_topology_records(
+          [
+            %{
+              local_device_id: "sr:core-01",
+              local_device_ip: "192.0.2.1",
+              neighbor_device_id: nil,
+              neighbor_mgmt_addr: nil,
+              neighbor_system_name: "sw01",
+              neighbor_chassis_id: "00:00:5e:00:53:11",
+              partition: "default",
+              metadata: %{"neighbor_resolution_reason" => "ambiguous_name"}
+            }
+          ],
+          index
+        )
+
+      assert resolved.neighbor_device_id == "sr:sw01-b"
+      refute Map.has_key?(resolved.metadata, "neighbor_resolution_reason")
+    end
+
+    test "an ambiguous-name neighbor with an unknown address or MAC is never promoted" do
+      devices =
+        for {uid, name, n} <- [
+              {"sr:core-01", "core01.example.com", 1},
+              {"sr:sw01-a", "sw01.a.example.com", 10},
+              {"sr:sw01-b", "sw01.b.example.com", 11}
+            ] do
+          %{
+            uid: uid,
+            partition: "default",
+            ip: "192.0.2.#{n}",
+            name: name,
+            hostname: name,
+            mac: "00:00:5e:00:53:#{n}",
+            metadata: %{}
+          }
+        end
+
+      index = MapperResultsIngestor.build_topology_device_index_maps(devices)
+
+      sighting = %{
+        local_device_id: "sr:core-01",
+        local_device_ip: "192.0.2.1",
+        neighbor_device_id: nil,
+        neighbor_mgmt_addr: "198.51.100.20",
+        neighbor_system_name: "sw01",
+        neighbor_chassis_id: "00:00:5e:00:53:99",
+        protocol: "LLDP",
+        partition: "default",
+        metadata: %{"source" => "lldp"}
+      }
+
+      unnamed = %{sighting | neighbor_system_name: "rtr09"}
+
+      [ambiguous, unknown] =
+        MapperResultsIngestor.resolve_topology_records([sighting, unnamed], index)
+
+      assert ambiguous.neighbor_device_id == nil
+      assert ambiguous.metadata["neighbor_resolution_reason"] == "ambiguous_name"
+      assert unknown.neighbor_device_id == nil
+
+      assert %{endpoint: [], ip: []} =
+               MapperResultsIngestor.partition_topology_sighting_candidates([ambiguous], true)
+
+      assert %{ip: []} =
+               MapperResultsIngestor.partition_topology_sighting_candidates([ambiguous], false)
+
+      assert %{endpoint: [^unknown]} =
+               MapperResultsIngestor.partition_topology_sighting_candidates([unknown], true)
+
+      assert %{ip: [^unknown]} =
+               MapperResultsIngestor.partition_topology_sighting_candidates([unknown], false)
     end
   end
 
@@ -2201,6 +2483,114 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
                  last_run_status: :success,
                  last_run_error: nil
                }
+    end
+  end
+
+  describe "remap_interface_records/2" do
+    test "rewrites stale device ids and clears prior classification fields on redirect" do
+      records = [
+        %{
+          device_id: "sr:source",
+          interface_uid: "ifindex:1",
+          classifications: ["wan"],
+          classification_meta: %{"rule" => "source-only"},
+          classification_source: "rules"
+        },
+        %{
+          device_id: "sr:sibling",
+          interface_uid: "ifindex:2",
+          classifications: ["lan"],
+          classification_meta: %{"rule" => "keep"},
+          classification_source: "rules"
+        }
+      ]
+
+      remapped =
+        MapperResultsIngestor.remap_interface_records(records, %{
+          "sr:source" => "sr:survivor",
+          "sr:sibling" => "sr:sibling"
+        })
+
+      assert [redirected, untouched] = remapped
+      assert redirected.device_id == "sr:survivor"
+      assert redirected.interface_uid == "ifindex:1"
+      refute Map.has_key?(redirected, :classifications)
+      refute Map.has_key?(redirected, :classification_meta)
+      refute Map.has_key?(redirected, :classification_source)
+
+      assert untouched == Enum.at(records, 1)
+      assert MapperResultsIngestor.remap_interface_records(records, %{}) == records
+    end
+  end
+
+  describe "filter_persisted_interfaces/2" do
+    test "keeps only accepted records confirmed in the bulk result" do
+      accepted = [
+        %{device_id: "sr:a", interface_uid: "ifindex:1", metadata: %{"mapper_job_id" => "j1"}},
+        %{device_id: "sr:b", interface_uid: "ifindex:2", metadata: %{"mapper_job_id" => "j1"}}
+      ]
+
+      bulk_result = %Ash.BulkResult{
+        status: :success,
+        records: [%{device_id: "sr:b", interface_uid: "ifindex:2"}]
+      }
+
+      assert MapperResultsIngestor.filter_persisted_interfaces(accepted, bulk_result) == [
+               Enum.at(accepted, 1)
+             ]
+
+      assert MapperResultsIngestor.filter_persisted_interfaces(accepted, %Ash.BulkResult{
+               status: :success,
+               records: []
+             }) == []
+
+      assert MapperResultsIngestor.filter_persisted_interfaces(accepted, %Ash.BulkResult{
+               status: :error,
+               records: nil
+             }) == []
+    end
+  end
+
+  describe "combine_interface_attempt_results/2" do
+    test "preserves committed attempt-1 records when retry fails" do
+      first = %{
+        written_records: [%{device_id: "sr:a", interface_uid: "ifindex:1"}],
+        grouped_updates: [%{device_id: "sr:a"}]
+      }
+
+      empty = %{written_records: [], grouped_updates: []}
+
+      assert MapperResultsIngestor.combine_interface_attempt_results(first, {:error, :db_down}) ==
+               {:partial_error, first, :db_down}
+
+      assert MapperResultsIngestor.combine_interface_attempt_results(empty, {:error, :db_down}) ==
+               {:error, :db_down}
+    end
+  end
+
+  describe "build_job_run_attrs/4 with prefer_accepted_count_jobs" do
+    test "uses persisted count when a job had withheld records and keeps full count otherwise" do
+      ts = DateTime.truncate(DateTime.utc_now(), :second)
+      job_id = "job-partial"
+      full_job_id = "job-full"
+      summary = %{sweep_only?: false, run_error: nil, run_interface_count: 5, update_ts: ts}
+
+      ctx =
+        MapperResultsIngestor.build_run_context(
+          status: :success,
+          source_kind: :interfaces,
+          accepted_counts: %{job_id => 1, full_job_id => 1},
+          prefer_accepted_count_jobs: MapSet.new([job_id])
+        )
+
+      partial_attrs =
+        MapperResultsIngestor.build_job_run_attrs(%{}, job_id, summary, ctx)
+
+      full_attrs =
+        MapperResultsIngestor.build_job_run_attrs(%{}, full_job_id, summary, ctx)
+
+      assert partial_attrs.last_run_interface_count == 1
+      assert full_attrs.last_run_interface_count == 5
     end
   end
 

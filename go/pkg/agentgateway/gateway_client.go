@@ -47,6 +47,8 @@ import (
 var (
 	// ErrGatewayNotConnected indicates the gateway client is not connected.
 	ErrGatewayNotConnected = errors.New("gateway client not connected")
+	// ErrGatewayNotEnrolled indicates the current connection has not carried an accepted Hello.
+	ErrGatewayNotEnrolled = errors.New("gateway connection not enrolled")
 	// ErrGatewayAddrRequired indicates gateway_addr is required in configuration.
 	ErrGatewayAddrRequired = errors.New("gateway_addr is required for push mode")
 	// ErrEnrollmentRejected indicates the gateway rejected agent enrollment.
@@ -317,6 +319,11 @@ func (g *GatewayClient) Disconnect() error {
 func (g *GatewayClient) IsConnected() bool {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
+	return g.isConnectedLocked()
+}
+
+// isConnectedLocked reports whether the current connection is usable. g.mu must be held.
+func (g *GatewayClient) isConnectedLocked() bool {
 	if !g.connected || g.conn == nil {
 		return false
 	}
@@ -329,15 +336,36 @@ func (g *GatewayClient) IsConnected() bool {
 	return false
 }
 
+// isEnrolledLocked reports whether the current connection is usable and carried
+// an accepted Hello. g.mu must be held.
+func (g *GatewayClient) isEnrolledLocked() bool {
+	return g.isConnectedLocked() && g.recoveryHelloConn == g.conn
+}
+
 // PushStatus sends a batch of service statuses to the gateway.
 func (g *GatewayClient) PushStatus(ctx context.Context, req *proto.GatewayStatusRequest) (*proto.GatewayStatusResponse, error) {
+	return g.pushStatus(ctx, req, false)
+}
+
+// PushEnrolledStatus sends a batch of service statuses only on a connection
+// that carried an accepted Hello, so a replacement connection never receives
+// status before its own enrollment.
+func (g *GatewayClient) PushEnrolledStatus(ctx context.Context, req *proto.GatewayStatusRequest) (*proto.GatewayStatusResponse, error) {
+	return g.pushStatus(ctx, req, true)
+}
+
+func (g *GatewayClient) pushStatus(ctx context.Context, req *proto.GatewayStatusRequest, requireHello bool) (*proto.GatewayStatusResponse, error) {
 	g.mu.RLock()
 	client := g.client
 	connected := g.connected
+	enrolled := g.isEnrolledLocked()
 	g.mu.RUnlock()
 
 	if !connected || client == nil {
 		return nil, ErrGatewayNotConnected
+	}
+	if requireHello && !enrolled {
+		return nil, ErrGatewayNotEnrolled
 	}
 
 	pushCtx, cancel := context.WithTimeout(ctx, defaultPushTimeout)
@@ -496,6 +524,14 @@ func (g *GatewayClient) Hello(ctx context.Context, req *proto.AgentHelloRequest)
 	g.mu.Unlock()
 
 	return resp, nil
+}
+
+// IsEnrolled reports whether the current connection is usable and carried an
+// accepted Hello. A replacement connection is not enrolled until its own Hello.
+func (g *GatewayClient) IsEnrolled() bool {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	return g.isEnrolledLocked()
 }
 
 // EdgeRecoveryProtocolVersion returns the accepted Hello negotiation for the

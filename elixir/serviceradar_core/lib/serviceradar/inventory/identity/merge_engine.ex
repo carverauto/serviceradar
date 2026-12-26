@@ -536,6 +536,10 @@ defmodule ServiceRadar.Inventory.Identity.MergeEngine do
            :ok <-
              Reassignments.reassign_source_observations(from_device_id, to_device_id, actor),
            :ok <- Reassignments.reassign_service_checks(from_device_id, to_device_id, actor),
+           # Lock stateful_alert_rule_states before alerts to match
+           # StatefulAlertEngine.Owner.restore/2 -> AlertLifecycle lock order.
+           :ok <-
+             Reassignments.reassign_stateful_alert_rule_states(from_device_id, to_device_id),
            :ok <- Reassignments.reassign_alerts(from_device_id, to_device_id, actor),
            :ok <- Reassignments.reassign_agents(from_device_id, to_device_id, actor),
            :ok <- Reassignments.reassign_availability(from_device_id, to_device_id, actor),
@@ -552,6 +556,8 @@ defmodule ServiceRadar.Inventory.Identity.MergeEngine do
              ),
            :ok <- Reassignments.reassign_alias_states(from_device_id, to_device_id, actor),
            :ok <- Reassignments.reassign_interfaces(from_device_id, to_device_id, actor),
+           :ok <- Reassignments.reassign_interface_settings(from_device_id, to_device_id),
+           :ok <- Reassignments.reassign_anomaly_episodes(from_device_id, to_device_id),
            :ok <-
              EndpointInventoryMoves.reconcile_endpoint_inventory_device_identity(
                from_device_id,

@@ -9,30 +9,18 @@ defmodule ServiceRadarWebNGWeb.Api.RawBodyReader do
   This reader buffers the untouched bytes on the way past so
   `raw_body/1` can hand back what was actually posted.
 
-  ## Buffering is opt-in, by path prefix
+  ## Buffering is opt-in
 
-  Retaining every request body in `conn.private` would double the memory cost of
-  every upload on the server for the benefit of a handful of routes, so a prefix
-  has to be registered in `@callback_prefixes` to be buffered. Two are registered
-  today:
+  Keeping every body in `conn.private` would duplicate uploads in memory.
+  In addition to literal path prefixes, this reader uses the same callback
+  and webhook predicates as `Plugs.SafeParsers` so percent-encoded routes
+  retain the exact bytes their providers signed.
 
-    * `/api/northbound/action-callbacks/` - the northbound command-result
-      callback, which signs `<timestamp>.<raw_body>` with HMAC-SHA256
-      (`automation/northbound/command_result_handler.ex`).
-    * `/api/notifications/callbacks/` - notification provider callbacks
-      (design D7 Phase 4: Slack interactive components, PagerDuty webhooks,
-      generic webhook acknowledgement), which sign bytes the same way.
-
-  The notification prefix is registered ahead of the routes that use it on
-  purpose. An unregistered prefix does not fail loudly: `raw_body/1` returns
-  `""`, the verifier falls back to a re-encoded body, and signatures break for
-  exactly the providers that sign bytes - a silent verification failure
-  discovered in production rather than in CI.
-
-  Adding a prefix here is the whole registration; there is no second list to
-  keep in step.
+  For a new signed route, check that `raw_body/1` returns the original bytes
+  after parsing. A missed match silently returns an empty string.
   """
 
+  alias ServiceRadarWebNGWeb.NorthboundCallbackBody
   alias ServiceRadarWebNGWeb.NotificationCallbackBody
   alias ServiceRadarWebNGWeb.StreamMetadataWebhookBody
 
@@ -51,8 +39,8 @@ defmodule ServiceRadarWebNGWeb.Api.RawBodyReader do
   def callback_prefixes, do: @callback_prefixes
 
   @doc """
-  Whether a request path is buffered. Exposed so a route can be proven covered
-  by a test rather than by reading the prefix list.
+  Checks only the literal prefix list. A decoded route can still retain the
+  body when this returns false.
   """
   @spec buffered?(term()) :: boolean()
   def buffered?(request_path) when is_binary(request_path) do
@@ -105,7 +93,7 @@ defmodule ServiceRadarWebNGWeb.Api.RawBodyReader do
         true -> nil
       end
 
-    if is_integer(body_limit) or buffered?(request_path) do
+    if is_integer(body_limit) or NorthboundCallbackBody.callback?(conn) or buffered?(request_path) do
       chunks = [body | Map.get(conn.private, @raw_body_private_key, [])]
 
       if is_integer(body_limit) and IO.iodata_length(chunks) > body_limit do

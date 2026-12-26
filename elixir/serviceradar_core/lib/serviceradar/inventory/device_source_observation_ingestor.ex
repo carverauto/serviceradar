@@ -1,18 +1,29 @@
 defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
   @moduledoc """
-  Activates complete plugin inventory snapshots as source observations.
+  Activates complete plugin snapshots and pre-resolved source collections.
 
-  Device reconciliation runs first. This module then resolves each stable
-  source integration identifier to its canonical UID and atomically upserts
-  present rows, marks prior rows absent, and advances source snapshot state.
+  After reconciliation, the default activator excludes observations pinned to
+  retained tombstones. It writes present observations, marks prior rows absent,
+  and advances snapshot state in one transaction.
+
+  If a device is missing, its identity changed, or its identifier points to
+  another owner, the activator re-resolves the affected observations and retries
+  the entire snapshot once. A second fence failure returns
+  `{:error, :identity_fence_stale}` without changing snapshot or observation rows.
   """
 
   import Ecto.Query
 
+  alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Ash.NotificationQueue
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceIdentifier
+  alias ServiceRadar.Inventory.Identity.Fence
+  alias ServiceRadar.Inventory.Identity.Resolver
+  alias ServiceRadar.Inventory.Identity.SourceAuthorityGuard
   alias ServiceRadar.Inventory.Identity.SourceRetirement
   alias ServiceRadar.Inventory.Identity.SourceRetirementWorker
+  alias ServiceRadar.Inventory.IntegrationIdentity
   alias ServiceRadar.Inventory.Sync.ParameterChunking
   alias ServiceRadar.Repo
 
@@ -21,6 +32,7 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
   @max_devices 100_000
   @max_metadata_bytes 16 * 1024
   @lookup_chunk_size 5_000
+  @pipeline :device_source_observation_ingestor
   @db_prefix "platform"
   @observations_table "device_source_observations"
   @snapshots_table "device_source_snapshots"
@@ -69,7 +81,8 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
       resolver = Keyword.get(opts, :resolver, &resolve_device_ids/2)
       activator = Keyword.get(opts, :activator, &activate_snapshot/2)
 
-      with {:ok, snapshot, source_devices} <- normalize_snapshot(envelope, updates, context),
+      with {:ok, snapshot, source_devices} <-
+             normalize_snapshot(envelope, updates, context, false),
            {:ok, device_ids} <- resolver.(source_devices, snapshot.partition),
            {:ok, observations} <- attach_device_ids(source_devices, device_ids) do
         normalize_activation_result(activator.(snapshot, observations))
@@ -118,6 +131,10 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
   The activation transaction repeats this check while holding the per-source
   advisory lock. This preflight handles the normal stale/retry path; the
   activation check remains authoritative for concurrent collectors.
+
+  With `allow_missing_integration_id: true`, a record with no integration id
+  passes validation; every other check, including rejection of a malformed or
+  foreign integration id, still applies. Such a snapshot must not be activated.
   """
   @spec preflight(map(), [map()], map(), keyword()) ::
           {:ok, :process | :idempotent} | {:error, term()}
@@ -127,7 +144,10 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
     if complete_snapshot?(envelope) do
       checker = Keyword.get(opts, :checker, &check_snapshot/1)
 
-      with {:ok, snapshot, _source_devices} <- normalize_snapshot(envelope, updates, context) do
+      allow_missing? = Keyword.get(opts, :allow_missing_integration_id, false)
+
+      with {:ok, snapshot, _source_devices} <-
+             normalize_snapshot(envelope, updates, context, allow_missing?) do
         normalize_preflight_result(checker.(snapshot))
       end
     else
@@ -141,7 +161,7 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
 
   def preflight(_envelope, _updates, _context, _opts), do: {:ok, :process}
 
-  defp normalize_snapshot(envelope, updates, context) do
+  defp normalize_snapshot(envelope, updates, context, allow_missing?) do
     metadata = map_value(envelope, "metadata")
     partition = snapshot_partition(updates, context)
     source = string_value(envelope, "source")
@@ -195,7 +215,7 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
             ])
         }
 
-        with {:ok, devices} <- normalize_source_devices(updates, snapshot),
+        with {:ok, devices} <- normalize_source_devices(updates, snapshot, allow_missing?),
              true <- unique_source_objects?(devices) do
           {:ok, snapshot, devices}
         else
@@ -205,10 +225,10 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
     end
   end
 
-  defp normalize_source_devices(updates, snapshot) do
+  defp normalize_source_devices(updates, snapshot, allow_missing?) do
     updates
     |> Enum.reduce_while({:ok, []}, fn update, {:ok, acc} ->
-      case normalize_source_device(update, snapshot) do
+      case normalize_source_device(update, snapshot, allow_missing?) do
         {:ok, device} -> {:cont, {:ok, [device | acc]}}
         {:error, _} = error -> {:halt, error}
       end
@@ -262,7 +282,7 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
       Map.get(observation, :collection_id) == Map.get(snapshot, :collection_id)
   end
 
-  defp normalize_source_device(update, snapshot) do
+  defp normalize_source_device(update, snapshot, allow_missing?) do
     metadata = map_value(update, "metadata")
     source_object_id = string_value(update, "device_id")
     source_integration_id = string_value(metadata, "integration_id")
@@ -272,8 +292,9 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
       not bounded_string?(source_object_id, 160) ->
         {:error, :invalid_source_object_id}
 
-      not bounded_string?(source_integration_id, 320) or
-          not String.starts_with?(source_integration_id, snapshot.source <> ":") ->
+      not (allow_missing? and blank_integration_id?(Map.get(metadata, "integration_id"))) and
+          (not bounded_string?(source_integration_id, 320) or
+             not String.starts_with?(source_integration_id, snapshot.source <> ":")) ->
         {:error, :invalid_source_integration_id}
 
       source_metadata == :too_large ->
@@ -307,6 +328,10 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
          }}
     end
   end
+
+  defp blank_integration_id?(nil), do: true
+  defp blank_integration_id?(value) when is_binary(value), do: String.trim(value) == ""
+  defp blank_integration_id?(_value), do: false
 
   defp bounded_source_metadata(metadata) do
     bounded = map_value(metadata, "source_metadata")
@@ -345,27 +370,33 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
 
   defp resolve_device_ids(source_devices, partition) do
     integration_ids = Enum.map(source_devices, & &1.source_integration_id)
-
-    mappings =
-      integration_ids
-      |> Enum.chunk_every(@lookup_chunk_size)
-      |> Enum.flat_map(fn chunk ->
-        Repo.all(
-          from(identifier in DeviceIdentifier,
-            where:
-              identifier.identifier_type == :integration_id and
-                identifier.identifier_value in ^chunk and identifier.partition == ^partition,
-            select: {identifier.identifier_value, identifier.device_id}
-          )
-        )
-      end)
-      |> Map.new()
-
+    mappings = fetch_integration_id_mappings(integration_ids, partition)
     unresolved = Enum.count(integration_ids, &(not Map.has_key?(mappings, &1)))
 
     if unresolved == 0,
       do: {:ok, mappings},
       else: {:error, {:unresolved_source_identifiers, unresolved}}
+  end
+
+  defp fetch_integration_id_mappings(integration_ids, partition),
+    do: fetch_identifier_mappings(:integration_id, integration_ids, partition)
+
+  defp fetch_identifier_mappings(_identifier_type, [], _partition), do: %{}
+
+  defp fetch_identifier_mappings(identifier_type, values, partition) do
+    values
+    |> Enum.chunk_every(@lookup_chunk_size)
+    |> Enum.flat_map(fn chunk ->
+      Repo.all(
+        from(identifier in DeviceIdentifier,
+          where:
+            identifier.identifier_type == ^identifier_type and
+              identifier.identifier_value in ^chunk and identifier.partition == ^partition,
+          select: {identifier.identifier_value, identifier.device_id}
+        )
+      )
+    end)
+    |> Map.new()
   end
 
   defp attach_device_ids(source_devices, device_ids) do
@@ -381,10 +412,236 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
     end
   end
 
-  defp activate_snapshot(snapshot, observations) do
-    case Repo.transaction(fn -> do_activate_snapshot(snapshot, observations) end) do
-      {:ok, stats} -> maybe_enqueue_retirement(snapshot, stats)
-      {:error, reason} -> {:error, reason}
+  defp activate_snapshot(snapshot, observations),
+    do: activate_snapshot(snapshot, observations, 1, %{})
+
+  # Pin every observation device before opening the activation transaction, then
+  # acquire the instance advisory lock before Fence.fenced_write locks device rows
+  # FOR NO KEY UPDATE in uid order (matching SourceRetirement.retire_device). Every
+  # absent, merged, stale, and ownership-mismatched pin is collected together on
+  # both attempts before consuming the single retry so absent-marking and
+  # retirement stay atomic. Expected read-only outcomes (withheld, refusal) return
+  # as tagged values so Ash.transact does not wrap them in an Ash error struct
+  # (matching MergeEngine.transaction_refusal/1). On retry, unchanged siblings keep
+  # their original pins; a second transition abandons the snapshot with telemetry.
+  defp activate_snapshot(snapshot, observations, attempt, preserved_pins) do
+    new_pins =
+      observations
+      |> Enum.map(& &1.device_id)
+      |> Enum.reject(&Map.has_key?(preserved_pins, &1))
+      |> Fence.pin_batch()
+
+    pins = Map.merge(new_pins, preserved_pins)
+
+    run_test_hook(:device_source_observation_after_pin)
+
+    {pins, retained} = Fence.take_retained(pins, @pipeline)
+    observations = Enum.reject(observations, &MapSet.member?(retained, &1.device_id))
+
+    absent =
+      pins
+      |> Enum.filter(fn {_uid, pin} -> pin == :absent end)
+      |> MapSet.new(&elem(&1, 0))
+
+    Enum.each(absent, &Fence.report_stale(@pipeline, &1, :absent, :absent))
+
+    write_fenced_snapshot(snapshot, observations, pins, absent, attempt)
+  end
+
+  defp write_fenced_snapshot(snapshot, observations, pins, absent, attempt) do
+    case NotificationQueue.transact([Device], fn ->
+           lock_snapshot_instance(snapshot)
+
+           fenced_result =
+             Fence.fenced_write(pins, @pipeline, fn stale ->
+               mismatched =
+                 observations
+                 |> mismatched_ownership_ids(snapshot)
+                 |> MapSet.difference(stale)
+                 |> MapSet.difference(absent)
+
+               Enum.each(mismatched, &Fence.report_stale_target(@pipeline, &1, Map.get(pins, &1)))
+               all_stale = stale |> MapSet.union(absent) |> MapSet.union(mismatched)
+
+               if MapSet.size(all_stale) > 0 do
+                 {:ok, {:withheld, all_stale}}
+               else
+                 do_activate_snapshot(snapshot, observations)
+               end
+             end)
+
+           case fenced_result do
+             {:ok, {{:withheld, all_stale}, _fenced_stale}} ->
+               {:withheld, all_stale}
+
+             {:ok, {{:refusal, reason}, _fenced_stale}} ->
+               {:refusal, reason}
+
+             {:ok, {{:committed, stats}, _fenced_stale}} ->
+               {:committed, stats}
+
+             {:error, _} = error ->
+               error
+           end
+         end) do
+      {:ok, {:withheld, all_stale}} ->
+        handle_stale_pins(snapshot, observations, pins, all_stale, attempt)
+
+      {:ok, {:refusal, reason}} ->
+        {:error, reason}
+
+      {:ok, {:committed, stats}} ->
+        maybe_enqueue_retirement(snapshot, stats)
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp lock_snapshot_instance(snapshot) do
+    lock_key = Enum.join([snapshot.partition, snapshot.source, snapshot.source_instance], ":")
+    _ = Repo.query!("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [lock_key])
+    :ok
+  end
+
+  defp handle_stale_pins(snapshot, observations, pins, stale, 1) do
+    unchanged_uids =
+      observations
+      |> Enum.reject(&MapSet.member?(stale, &1.device_id))
+      |> Enum.map(& &1.device_id)
+      |> Enum.uniq()
+
+    preserved_pins = Map.take(pins, unchanged_uids)
+    updated = re_resolve_observations(observations, stale, snapshot)
+
+    activate_snapshot(snapshot, updated, 2, preserved_pins)
+  end
+
+  defp handle_stale_pins(_snapshot, _observations, pins, stale, _attempt) do
+    pins
+    |> Map.take(MapSet.to_list(stale))
+    |> Fence.abandon(@pipeline)
+
+    {:error, :identity_fence_stale}
+  end
+
+  defp re_resolve_observations(observations, stale, snapshot) do
+    stale_obs = Enum.filter(observations, &MapSet.member?(stale, &1.device_id))
+    owner_map = resolve_ownership_map(stale_obs, snapshot)
+    actor = SystemActor.system(@pipeline)
+
+    resolved_by_object =
+      Map.new(stale_obs, fn observation ->
+        uid = Map.get(owner_map, observation.source_object_id) || observation.device_id
+        {observation.source_object_id, uid}
+      end)
+
+    canonical_cache =
+      resolved_by_object
+      |> Map.values()
+      |> Enum.uniq()
+      |> Map.new(fn uid -> {uid, Resolver.follow_canonical_device_id(uid, actor)} end)
+
+    Enum.map(observations, fn observation ->
+      if MapSet.member?(stale, observation.device_id) do
+        re_resolved = Map.fetch!(resolved_by_object, observation.source_object_id)
+        %{observation | device_id: Map.fetch!(canonical_cache, re_resolved)}
+      else
+        observation
+      end
+    end)
+  end
+
+  defp mismatched_ownership_ids([], _snapshot), do: MapSet.new()
+
+  defp mismatched_ownership_ids(observations, snapshot) do
+    owner_map = resolve_ownership_map(observations, snapshot)
+
+    observations
+    |> Enum.filter(fn observation ->
+      owner = Map.get(owner_map, observation.source_object_id)
+      is_binary(owner) and owner != observation.device_id
+    end)
+    |> MapSet.new(& &1.device_id)
+  end
+
+  defp resolve_ownership_map(observations, snapshot) do
+    scoped_map = fetch_scoped_identifier_mappings(observations, snapshot)
+
+    integration_map =
+      observations
+      |> Enum.map(& &1.source_integration_id)
+      |> Enum.filter(&(is_binary(&1) and &1 != ""))
+      |> Enum.uniq()
+      |> fetch_integration_id_mappings(snapshot.partition)
+
+    Map.new(observations, fn observation ->
+      owner =
+        Map.get(scoped_map, observation.source_object_id) ||
+          Map.get(integration_map, observation.source_integration_id)
+
+      {observation.source_object_id, owner}
+    end)
+  end
+
+  # Exact source collections (currently Armis) register typed identifiers in a
+  # source-scoped partition (`<partition>:armis:<instance>`) and derive their
+  # integration_id via `IntegrationIdentity.scoped_device_id/3`, while
+  # `ArmisSourceSnapshot` passes `armis:source:<instance>:<object>` as
+  # `source_integration_id`. Look up the authoritative typed identifier first,
+  # then the derived scoped integration_id, before falling back to the raw
+  # `source_integration_id` lookup.
+  defp fetch_scoped_identifier_mappings([], _snapshot), do: %{}
+
+  defp fetch_scoped_identifier_mappings(stale_obs, snapshot) do
+    case SourceAuthorityGuard.collection_scope(snapshot.source, snapshot.source_instance) do
+      {:ok, %{identifier_type: identifier_type, partition_suffix: partition_suffix}} ->
+        scoped_partition = snapshot.partition <> partition_suffix
+        object_ids = stale_obs |> Enum.map(& &1.source_object_id) |> Enum.uniq()
+
+        typed_map = fetch_identifier_mappings(identifier_type, object_ids, scoped_partition)
+        missing_obs = Enum.reject(stale_obs, &Map.has_key?(typed_map, &1.source_object_id))
+
+        missing_obs
+        |> fetch_derived_integration_mappings(snapshot, scoped_partition)
+        |> Map.merge(typed_map)
+
+      :error ->
+        %{}
+    end
+  end
+
+  defp fetch_derived_integration_mappings([], _snapshot, _scoped_partition), do: %{}
+
+  defp fetch_derived_integration_mappings(observations, snapshot, scoped_partition) do
+    id_to_object =
+      observations
+      |> Enum.flat_map(fn observation ->
+        case IntegrationIdentity.scoped_device_id(
+               snapshot.source,
+               snapshot.source_instance,
+               observation.source_object_id
+             ) do
+          value when is_binary(value) and value != "" -> [{value, observation.source_object_id}]
+          _ -> []
+        end
+      end)
+      |> Map.new()
+
+    id_to_object
+    |> Map.keys()
+    |> fetch_integration_id_mappings(scoped_partition)
+    |> Map.new(fn {integration_id, device_id} ->
+      {Map.fetch!(id_to_object, integration_id), device_id}
+    end)
+  end
+
+  # Test-only barrier between pinning and the fenced write
+  # (Application env :identity_fence_test_hooks). Production leaves it unset.
+  defp run_test_hook(event) do
+    case Application.get_env(:serviceradar_core, :identity_fence_test_hooks) do
+      %{^event => fun} when is_function(fun, 0) -> fun.()
+      _ -> :ok
     end
   end
 
@@ -458,8 +715,6 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
 
   defp do_activate_snapshot(snapshot, observations) do
     now = DateTime.truncate(DateTime.utc_now(), :microsecond)
-    lock_key = Enum.join([snapshot.partition, snapshot.source, snapshot.source_instance], ":")
-    _ = Repo.query!("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [lock_key])
 
     current =
       from(source_snapshot in @snapshots_table,
@@ -483,7 +738,7 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
 
     case snapshot_disposition(current, snapshot) do
       :idempotent ->
-        %{status: :idempotent, absent_count: current.absent_count}
+        {:ok, {:committed, %{status: :idempotent, absent_count: current.absent_count}}}
 
       :activate ->
         records =
@@ -552,16 +807,18 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
           conflict_target: [:partition, :source, :source_instance]
         )
 
-        %{
-          status: :activated,
-          absent_count: absent_count,
-          # Counted under the activation's lock and in its transaction: an exact collection's
-          # absences count only if it activates.
-          source_retirement: SourceRetirement.record_collection(snapshot)
-        }
+        {:ok,
+         {:committed,
+          %{
+            status: :activated,
+            absent_count: absent_count,
+            # Counted under the activation's lock and in its transaction: an exact collection's
+            # absences count only if it activates.
+            source_retirement: SourceRetirement.record_collection(snapshot)
+          }}}
 
       {:reject, reason} ->
-        Repo.rollback(reason)
+        {:ok, {:refusal, reason}}
     end
   end
 

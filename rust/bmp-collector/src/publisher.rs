@@ -13,6 +13,7 @@ use async_nats::jetstream::{
     stream::{DiscardPolicy, RetentionPolicy, StorageType},
 };
 use log::{debug, info, warn};
+use serviceradar_cert_policy::nats_stream;
 use std::collections::HashMap;
 use std::future::Future;
 use std::net::IpAddr;
@@ -542,7 +543,11 @@ async fn ensure_stream(config: &Config, js: &jetstream::Context) -> Result<()> {
                     Err(err) if stream_name_exists(&err) => continue,
                     Err(err) => {
                         return Err(err).with_context(|| {
-                            format!("failed creating JetStream stream {}", config.stream_name)
+                            format!(
+                                "failed creating JetStream stream {} for subjects {:?}",
+                                config.stream_name,
+                                config.stream_subjects_resolved()
+                            )
                         });
                     }
                 }
@@ -594,14 +599,30 @@ async fn reconcile_existing_stream(
         config.stream_name, stored_bytes, plan.before, plan.after
     );
 
-    js.update_stream(plan.config)
-        .await
-        .with_context(|| format!("failed updating JetStream stream {}", config.stream_name))?;
-
-    info!(
-        "reconciled JetStream stream {} to {}",
-        config.stream_name, plan.after
-    );
+    match js.update_stream(plan.config).await {
+        Ok(_) => info!(
+            "reconciled JetStream stream {} to {}",
+            config.stream_name, plan.after
+        ),
+        Err(err) if nats_stream::update_refused(&err) => {
+            nats_stream::require_stream_covers(
+                js,
+                &config.stream_name,
+                &config.stream_subjects_resolved(),
+            )
+            .await
+            .map_err(anyhow::Error::from_boxed)?;
+            warn!(
+                "JetStream stream {} configuration is managed elsewhere (update: {err}); using it as it is",
+                config.stream_name
+            );
+        }
+        Err(err) => {
+            return Err(err).with_context(|| {
+                format!("failed updating JetStream stream {}", config.stream_name)
+            });
+        }
+    }
     Ok(())
 }
 

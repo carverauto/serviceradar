@@ -122,6 +122,46 @@ The OAuth password grant refuses a request that carries the `Origin` of another
 site with `400`, so that a web page cannot use up the limits of its visitors.
 Bodies of sign-in and `/oauth` requests are limited to 64 KiB.
 
+## Request body limits
+
+The default limit for a JSON, form or multipart body is 1 MiB. This includes
+writes through the Horizon and dashboard package proxies. For multipart
+requests, files, fields, part headers and boundaries share that limit.
+
+The following routes accept larger JSON documents.
+
+| Route | JSON body limit |
+| --- | --- |
+| `POST /api/v2/catalog/packs/import`, `POST /api/v2/catalog/packs/export`, `POST /api/v2/catalog/repositories/{id}/gitops/push` | A 25 MiB archive in base64 plus 1 MiB |
+| `POST /api/admin/devices/import`, `PATCH /api/devices/metadata/batch`, `POST /api/v1/validation-runs` | 8 MiB |
+| `POST /api/v1/scans` | 4 MiB, which is also the most an agent receives in one scan command. Split a longer target list into several scans. |
+| `POST /api/v2/declarative-checks`, `/import`, `/test-run` and `/{slug}/test-run`, `PUT /api/v2/declarative-checks/{slug}` | 4 MiB |
+| `POST /api/admin/plugin-packages`, `POST /api/admin/plugin-assignments`, `PATCH /api/admin/plugin-assignments/{id}` | 4 MiB |
+| `POST /api/northbound/action-callbacks/{job_id}` | 4 MiB |
+
+For these multipart uploads, all non-file fields share a separate 1 MiB limit.
+
+| Route | Limit for all files in one request |
+| --- | --- |
+| `POST /api/v1/dashboard-packages` | 64 MiB. The manifest can be up to 256 KiB and the renderer up to 50 MiB by default. |
+| `POST /api/v2/catalog/packs/import` | 8 MiB. Send a larger archive as base64 in a JSON body. |
+
+The server reads the northbound callback before authentication to verify the
+signature over the exact request bytes. For all other requests in the tables,
+it authenticates the caller before reading the body. If you use a browser
+session, send the CSRF token in the `x-csrf-token` header. The server checks
+it before it can read a token in the body. Bearer tokens and API keys are
+unaffected.
+
+If the server rejects a request while you are still uploading, your client
+may see a connection reset instead of `401`, `403` or `429`.
+
+If a body exceeds the limit that applies to its route and content type, the
+server normally returns `400` with `error: "malformed_request"`. A JSON
+document made of very many small values can receive the same answer below its byte
+limit, because it needs too much memory to decode. Split a large import into
+several requests. Sign-in and `/oauth` requests have the smaller limit above.
+
 ## Run an SRQL query — `POST /api/query`
 
 The `/api/query` endpoint executes a [ServiceRadar Query Language

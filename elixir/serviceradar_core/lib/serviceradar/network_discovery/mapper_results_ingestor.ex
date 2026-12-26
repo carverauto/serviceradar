@@ -30,6 +30,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   alias ServiceRadar.Inventory.Identity.Ids
   alias ServiceRadar.Inventory.Identity.InterfaceMacs
   alias ServiceRadar.Inventory.Identity.Mac
+  alias ServiceRadar.Inventory.Identity.Resolver
   alias ServiceRadar.Inventory.IdentityReconciler
   alias ServiceRadar.Inventory.Interface
   alias ServiceRadar.Inventory.InterfaceClassifier
@@ -78,64 +79,442 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   def ingest_interfaces(message, _status) do
     actor = SystemActor.system(:mapper_interface_ingestor)
 
-    with {:ok, updates} <- decode_payload(message),
-         records = build_interface_records(updates),
-         resolved_records =
-           records |> resolve_device_ids(actor) |> drop_persisted_broadcast_ips(),
-         :ok <- register_interface_macs(resolved_records, actor),
-         :ok <- process_mapper_alias_updates(resolved_records, actor) do
-      classified_records = InterfaceClassifier.classify_interfaces(resolved_records, actor)
+    case decode_payload(message) do
+      {:ok, updates} ->
+        records = build_interface_records(updates)
 
-      if classified_records == [] do
-        Logger.debug("No interfaces to ingest after device ID resolution")
+        resolved_records =
+          records |> resolve_device_ids(actor) |> drop_persisted_broadcast_ips()
 
+        if resolved_records == [] do
+          Logger.debug("No interfaces to ingest after device ID resolution")
+
+          record_job_runs(updates,
+            status: :error,
+            source_kind: :interfaces,
+            override_interface_count: 0,
+            error: "no interfaces discovered"
+          )
+
+          :ok
+        else
+          ingest_fenced_interfaces(resolved_records, updates, actor)
+        end
+
+      {:error, reason} ->
+        Logger.warning("Mapper interface ingestion failed: #{inspect(reason)}")
+        {:error, reason}
+    end
+  end
+
+  defp ingest_fenced_interfaces(resolved_records, updates, actor) do
+    case write_fenced_interfaces(resolved_records, actor) do
+      {:ok, written} ->
+        dispatch_interface_post_commit(written, updates, resolved_records, actor)
+        :ok
+
+      {:partial_error, written, {:exception, exception, stacktrace}} ->
+        dispatch_interface_post_commit(written, updates, resolved_records, actor)
+        reraise exception, stacktrace
+
+      {:partial_error, written, reason} ->
+        dispatch_interface_post_commit(written, updates, resolved_records, actor)
+        {:error, reason}
+
+      {:error, reason} ->
         record_job_runs(updates,
           status: :error,
           source_kind: :interfaces,
           override_interface_count: 0,
-          error: "no interfaces discovered"
+          error: reason
         )
 
-        :ok
-      else
-        case insert_bulk(classified_records, Interface, actor, "interfaces") do
-          # Per-record isolation: partial rejections are logged by
-          # handle_bulk_result/3 but must not stop the surviving interface
-          # evidence from reaching the graph projection.
-          {:ok, %{accepted: accepted}} ->
-            device_ids =
-              classified_records
-              |> Enum.map(& &1.device_id)
-              |> Enum.uniq()
-
-            DevicePubSub.broadcast_invalidated(device_ids)
-            _ = BmpSessionJoiner.reconcile_for_devices(device_ids)
-
-            TopologyProjectionWorker.enqueue(:interfaces, classified_records)
-
-            record_job_runs(updates,
-              status: :success,
-              source_kind: :interfaces,
-              accepted_counts: extract_job_counts(accepted)
-            )
-
-            :ok
-
-          {:error, reason} ->
-            record_job_runs(updates,
-              status: :error,
-              source_kind: :interfaces,
-              override_interface_count: 0,
-              error: reason
-            )
-
-            {:error, reason}
-        end
-      end
-    else
-      {:error, reason} ->
-        Logger.warning("Mapper interface ingestion failed: #{inspect(reason)}")
         {:error, reason}
+    end
+  end
+
+  defp dispatch_interface_post_commit(
+         %{written_records: written_records, grouped_updates: grouped_updates},
+         updates,
+         resolved_records,
+         actor
+       ) do
+    if written_records != [] do
+      # A record whose row another one superseded still names its observer.
+      ensure_candidate_devices_safe(candidate_entries(grouped_updates), resolved_records, actor)
+
+      device_ids =
+        written_records
+        |> Enum.map(& &1.device_id)
+        |> Enum.uniq()
+
+      DevicePubSub.broadcast_invalidated(device_ids)
+      _ = BmpSessionJoiner.reconcile_for_devices(device_ids)
+
+      TopologyProjectionWorker.enqueue(:interfaces, written_records)
+
+      record_job_runs(written_records,
+        status: :success,
+        source_kind: :interfaces,
+        accepted_counts: extract_job_counts(written_records),
+        prefer_accepted_count_jobs: partial_job_ids(updates, written_records)
+      )
+    end
+  end
+
+  defp partial_job_ids(updates, written_records) do
+    raw_counts = extract_job_counts(updates)
+    persisted_counts = extract_job_counts(written_records)
+
+    persisted_counts
+    |> Enum.filter(fn {job_id, persisted} ->
+      persisted < Map.get(raw_counts, job_id, 0)
+    end)
+    |> MapSet.new(&elem(&1, 0))
+  end
+
+  @doc false
+  @spec remap_interface_records([map()], %{String.t() => String.t()}) :: [map()]
+  def remap_interface_records(records, remap) when is_map(remap) and map_size(remap) == 0,
+    do: records
+
+  def remap_interface_records(records, remap) when is_list(records) and is_map(remap) do
+    Enum.map(records, &remap_interface_record(&1, remap))
+  end
+
+  defp remap_interface_record(record, remap) do
+    case Map.get(remap, record.device_id) do
+      nil ->
+        record
+
+      canonical_id when canonical_id == record.device_id ->
+        record
+
+      canonical_id ->
+        record
+        |> Map.put(:device_id, canonical_id)
+        |> Map.drop([:classifications, :classification_meta, :classification_source])
+    end
+  end
+
+  @doc false
+  @spec filter_persisted_interfaces([map()], Ash.BulkResult.t()) :: [map()]
+  def filter_persisted_interfaces(accepted, %Ash.BulkResult{records: records})
+      when is_list(records) do
+    persisted_keys = MapSet.new(records, &interface_record_key/1)
+    Enum.filter(accepted, &MapSet.member?(persisted_keys, interface_record_key(&1)))
+  end
+
+  def filter_persisted_interfaces(_accepted, %Ash.BulkResult{records: nil}), do: []
+
+  defp interface_record_key(record) do
+    {
+      get_record_value(record, :device_id, "device_id"),
+      get_record_value(record, :interface_uid, "interface_uid")
+    }
+  end
+
+  @doc false
+  @spec combine_interface_attempt_results(map(), {:ok, map()} | {:error, term()}) ::
+          {:ok, map()} | {:error, term()} | {:partial_error, map(), term()}
+  def combine_interface_attempt_results(first, {:ok, second}) do
+    {:ok, merge_written_interface_results(first, second)}
+  end
+
+  def combine_interface_attempt_results(first, {:error, reason}) do
+    if first.written_records == [] do
+      {:error, reason}
+    else
+      {:partial_error, first, reason}
+    end
+  end
+
+  defp merge_written_interface_results(first, second) do
+    %{
+      written_records: first.written_records ++ second.written_records,
+      grouped_updates: first.grouped_updates ++ second.grouped_updates
+    }
+  end
+
+  defp empty_written_interface_result do
+    %{written_records: [], grouped_updates: []}
+  end
+
+  defp write_fenced_interfaces(records, actor) do
+    tagged = Enum.map(records, &{&1.device_id, &1})
+    write_fenced_interfaces_tagged(tagged, actor, 1, %{})
+  end
+
+  defp write_fenced_interfaces_tagged([], _actor, _attempt, _redirect_sources) do
+    {:ok, empty_written_interface_result()}
+  end
+
+  defp write_fenced_interfaces_tagged(tagged_records, actor, attempt, redirect_sources) do
+    pins = Fence.pin_batch(Enum.map(tagged_records, fn {_origin, record} -> record.device_id end))
+    run_test_hook(:mapper_interfaces_after_pin)
+
+    {pins, retained} = Fence.take_retained(pins, :mapper_interfaces)
+    {pins, absent} = take_absent_pins(pins)
+    withheld = MapSet.union(retained, absent)
+
+    live_tagged =
+      Enum.reject(tagged_records, fn {_origin, record} ->
+        MapSet.member?(withheld, record.device_id)
+      end)
+
+    if live_tagged == [] do
+      {:ok, empty_written_interface_result()}
+    else
+      classified_tagged = classify_tagged_interfaces(live_tagged, actor)
+
+      case fenced_interface_write_tagged(pins, classified_tagged, actor, redirect_sources) do
+        {:ok, {written, invalid_redirects, stale_ids}} ->
+          abandon_invalid_redirects(invalid_redirects)
+
+          stale_records =
+            live_tagged
+            |> Enum.filter(fn {_origin, record} ->
+              MapSet.member?(stale_ids, record.device_id)
+            end)
+            |> Enum.map(&elem(&1, 1))
+
+          retry_stale_interfaces(written, stale_records, stale_ids, pins, actor, attempt)
+
+        {:error, _reason} = error ->
+          error
+      end
+    end
+  end
+
+  defp classify_tagged_interfaces(tagged_records, actor) do
+    classified =
+      tagged_records
+      |> Enum.map(&elem(&1, 1))
+      |> InterfaceClassifier.classify_interfaces(actor)
+
+    tagged_records
+    |> Enum.zip(classified)
+    |> Enum.map(fn {{origin_id, _record}, classified_record} ->
+      {origin_id, classified_record}
+    end)
+  end
+
+  defp take_absent_pins(pins) do
+    {absent, rest} = Map.split_with(pins, fn {_device_id, pin} -> pin == :absent end)
+    absent_ids = absent |> Map.keys() |> Enum.sort()
+
+    if absent_ids != [] do
+      Enum.each(absent_ids, &Fence.report_stale_target(:mapper_interfaces, &1, :absent))
+
+      Logger.info(
+        "identity fence: withheld interface write(s) for #{length(absent_ids)} absent " <>
+          "device(s) (pipeline=mapper_interfaces): " <> Enum.join(absent_ids, ", ")
+      )
+    end
+
+    {rest, MapSet.new(absent_ids)}
+  end
+
+  defp fenced_interface_write_tagged(pins, classified_tagged, actor, redirect_sources) do
+    run_write = fn ->
+      lock_redirect_union(pins, redirect_sources)
+
+      Fence.fenced_write(pins, :mapper_interfaces, fn stale ->
+        invalid_redirects = invalid_redirect_sources(redirect_sources, actor)
+
+        fresh_records =
+          classified_tagged
+          |> Enum.reject(fn {origin_id, record} ->
+            MapSet.member?(stale, record.device_id) or
+              MapSet.member?(invalid_redirects, origin_id)
+          end)
+          |> Enum.map(&elem(&1, 1))
+
+        execute_fenced_interface_writes(fresh_records, invalid_redirects, actor)
+      end)
+    end
+
+    result =
+      if map_size(redirect_sources) == 0 do
+        run_write.()
+      else
+        NotificationQueue.transact([Device], fn ->
+          case run_write.() do
+            {:ok, value} -> value
+            {:error, reason} -> Repo.rollback(reason)
+          end
+        end)
+      end
+
+    case result do
+      {:ok, {{written, invalid_redirects}, stale_ids}} ->
+        {:ok, {written, invalid_redirects, stale_ids}}
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  defp lock_redirect_union(_pins, redirect_sources) when map_size(redirect_sources) == 0, do: :ok
+
+  defp lock_redirect_union(pins, redirect_sources) do
+    # Lock target and redirected source rows together in ascending UID order
+    # before Fence.fenced_write runs, matching MergeEngine's lock ordering.
+    uids =
+      (Map.keys(pins) ++ Map.keys(redirect_sources))
+      |> Enum.uniq()
+      |> Enum.sort()
+
+    _ =
+      Repo.all(
+        from(d in Device,
+          where: d.uid in ^uids,
+          order_by: [asc: d.uid],
+          lock: "FOR NO KEY UPDATE",
+          select: d.uid
+        )
+      )
+
+    :ok
+  end
+
+  defp invalid_redirect_sources(redirect_sources, _actor) when map_size(redirect_sources) == 0,
+    do: MapSet.new()
+
+  defp invalid_redirect_sources(redirect_sources, actor) do
+    source_ids = Map.keys(redirect_sources)
+
+    locked_sources =
+      from(d in Device,
+        where: d.uid in ^source_ids,
+        select: {d.uid, d.deleted_at, d.deleted_reason}
+      )
+      |> Repo.all()
+      |> Map.new(fn {uid, deleted_at, deleted_reason} ->
+        {uid, {deleted_at, deleted_reason}}
+      end)
+
+    redirect_sources
+    |> Enum.filter(fn {source_id, target_id} ->
+      not redirect_still_valid?(Map.get(locked_sources, source_id), source_id, target_id, actor)
+    end)
+    |> MapSet.new(&elem(&1, 0))
+  end
+
+  defp redirect_still_valid?({%DateTime{}, "merged"}, source_id, target_id, actor) do
+    Resolver.follow_canonical_device_id(source_id, actor) == target_id
+  end
+
+  defp redirect_still_valid?(_row, _source_id, _target_id, _actor), do: false
+
+  defp abandon_invalid_redirects(invalid_redirects) do
+    if MapSet.size(invalid_redirects) > 0 do
+      invalid_redirects
+      |> Map.new(&{&1, :merged})
+      |> Fence.abandon(:mapper_interfaces)
+    end
+
+    :ok
+  end
+
+  defp execute_fenced_interface_writes([], invalid_redirects, _actor) do
+    {:ok, {empty_written_interface_result(), invalid_redirects}}
+  end
+
+  defp execute_fenced_interface_writes(fresh_records, invalid_redirects, actor) do
+    :ok = register_interface_macs(fresh_records, actor)
+    grouped_updates = grouped_alias_updates(fresh_records)
+    :ok = persist_role_metadata(grouped_updates, actor)
+    :ok = persist_alias_events(grouped_updates, actor)
+
+    # A newer observation can suppress an upsert without a bulk error.
+    # Only rows returned by the database can drive post-commit work.
+    case insert_interfaces_bulk(fresh_records, actor) do
+      {:ok, persisted_records} ->
+        written = %{
+          written_records: persisted_records,
+          grouped_updates: grouped_alias_updates(persisted_records)
+        }
+
+        {:ok, {written, invalid_redirects}}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp insert_interfaces_bulk(records, actor) do
+    {prepared_records, opts} = prepare_bulk_records(records, Interface, actor)
+    bulk_result = Ash.bulk_create(prepared_records, Interface, :observe_mapper, opts)
+
+    case handle_bulk_result(bulk_result, prepared_records, "interfaces") do
+      {:ok, %{accepted: accepted}} ->
+        {:ok, filter_persisted_interfaces(accepted, bulk_result)}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp retry_stale_interfaces(written, [], _stale_ids, _pins, _actor, _attempt),
+    do: {:ok, written}
+
+  defp retry_stale_interfaces(written, stale_records, stale_ids, _pins, actor, 1) do
+    second_result = run_retry_interfaces(stale_records, stale_ids, actor)
+    combine_interface_attempt_results(written, second_result)
+  rescue
+    exception ->
+      if written.written_records == [] do
+        reraise exception, __STACKTRACE__
+      else
+        {:partial_error, written, {:exception, exception, __STACKTRACE__}}
+      end
+  end
+
+  defp retry_stale_interfaces(written, _stale_records, stale_ids, pins, _actor, _attempt) do
+    pins
+    |> Map.take(MapSet.to_list(stale_ids))
+    |> Fence.abandon(:mapper_interfaces)
+
+    {:ok, written}
+  end
+
+  defp run_retry_interfaces(stale_records, stale_ids, actor) do
+    remap =
+      stale_ids
+      |> MapSet.to_list()
+      |> Map.new(&{&1, Resolver.follow_canonical_device_id(&1, actor)})
+
+    redirect_sources =
+      Map.reject(remap, fn {source_id, target_id} -> source_id == target_id end)
+
+    run_test_hook(:mapper_interfaces_before_retry_pin)
+
+    tagged_retried =
+      stale_records
+      |> Enum.map(fn record -> {record.device_id, remap_interface_record(record, remap)} end)
+      |> drop_persisted_broadcast_ips_tagged()
+
+    write_fenced_interfaces_tagged(tagged_retried, actor, 2, redirect_sources)
+  end
+
+  defp drop_persisted_broadcast_ips_tagged(tagged_records) do
+    dropped =
+      tagged_records
+      |> Enum.map(&elem(&1, 1))
+      |> drop_persisted_broadcast_ips()
+
+    tagged_records
+    |> Enum.zip(dropped)
+    |> Enum.map(fn {{origin_id, _record}, record} -> {origin_id, record} end)
+  end
+
+  # Test-only barriers after pinning and before the retry pin
+  # (Application env :identity_fence_test_hooks). Production leaves it unset.
+  defp run_test_hook(event) do
+    case Application.get_env(:serviceradar_core, :identity_fence_test_hooks) do
+      %{^event => fun} when is_function(fun, 0) -> fun.()
+      _ -> :ok
     end
   end
 
@@ -484,7 +863,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
         records
       else
         Enum.map(records, fn record ->
-          if ambiguous_client?(record) or
+          if ambiguous_neighbor?(record) or
                canonical_topology_uid?(normalize_string(record.neighbor_device_id)) do
             record
           else
@@ -516,8 +895,9 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   @doc false
   def partition_topology_sighting_candidates(records, endpoint_promotion_enabled?)
       when is_list(records) do
-    # Neither promotion path can disambiguate clients using a shared MAC.
-    records = Enum.reject(records, &ambiguous_client?/1)
+    # Neither promotion path can disambiguate clients using a shared MAC or
+    # neighbors whose name matches several devices.
+    records = Enum.reject(records, &ambiguous_neighbor?/1)
 
     {endpoint_candidates, remaining} =
       if endpoint_promotion_enabled? do
@@ -693,7 +1073,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
           partition,
           [mac],
           sighting_metadata(metadata, source_device_id),
-          record
+          [record]
         )
 
       # DIRE resolved the sighting onto a known identity (MAC identifier, alias,
@@ -925,7 +1305,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       # merge-audit canonical hit) — reuse it through its lifecycle, never duplicate.
       with :new <-
              retained_mapper_uid(
-               sighting_entry(uid, candidate_ip, partition, [], metadata, record),
+               sighting_entry(uid, candidate_ip, partition, [], metadata, [record]),
                %{},
                %{},
                actor
@@ -1067,20 +1447,15 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     end)
   end
 
-  defp process_mapper_alias_updates([], _actor), do: :ok
+  defp grouped_alias_updates(records) do
+    records
+    |> Enum.group_by(& &1.device_id)
+    |> Enum.map(fn {device_id, grouped} -> build_grouped_alias_update(device_id, grouped) end)
+  end
 
-  defp process_mapper_alias_updates(records, actor) do
-    grouped_updates =
-      records
-      |> Enum.group_by(& &1.device_id)
-      |> Enum.map(fn {device_id, grouped} -> build_grouped_alias_update(device_id, grouped) end)
+  defp persist_alias_events([], _actor), do: :ok
 
-    persist_role_metadata(grouped_updates, actor)
-
-    ensure_candidate_devices(candidate_entries(grouped_updates), actor,
-      reported_by: Map.new(records, &{&1.device_id, &1})
-    )
-
+  defp persist_alias_events(grouped_updates, actor) do
     updates =
       grouped_updates
       |> Enum.reject(&(map_size(&1.metadata) == 0))
@@ -1104,6 +1479,16 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   rescue
     e ->
       Logger.warning("Mapper alias state processing raised: #{inspect(e)}")
+      :ok
+  end
+
+  defp ensure_candidate_devices_safe([], _records, _actor), do: :ok
+
+  defp ensure_candidate_devices_safe(entries, records, actor) do
+    ensure_candidate_devices(entries, actor, records: records)
+  rescue
+    e ->
+      Logger.warning("Mapper candidate device seeding raised: #{inspect(e)}")
       :ok
   end
 
@@ -1640,13 +2025,13 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   # would have found it.
   #
   # `:alias_reader` replaces the batched alias read, so a test can make it fail
-  # and observe the per-address fallback. `:reported_by` maps a source device id
-  # to the record that reported its candidate addresses.
+  # and observe the per-address fallback. `:records` are the interface records the
+  # entries came from; those polled at a candidate address name its observers.
   @spec ensure_candidate_devices([{String.t(), String.t() | nil, String.t()}], term(), keyword()) ::
           :ok
   def ensure_candidate_devices(entries, actor, opts \\ []) do
     alias_reader = Keyword.get(opts, :alias_reader, &alias_rows_by_ip/2)
-    reported_by = Keyword.get(opts, :reported_by, %{})
+    records = Keyword.get(opts, :records, [])
 
     entries =
       Enum.filter(entries, fn {ip, _partition, _source} -> seedable_candidate_address?(ip) end)
@@ -1667,8 +2052,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
               held
 
             _ ->
-              record = Map.get(reported_by, source_device_id)
-              _ = create_candidate_device_for_ip(ip, partition, source_device_id, record, actor)
+              _ = create_candidate_device_for_ip(ip, partition, source_device_id, records, actor)
               MapSet.put(held, ip)
           end
         end
@@ -1683,8 +2067,10 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     |> Enum.reduce(%{}, &Map.merge(&2, lookup_device_uids_by_ip(&1)))
   end
 
-  defp create_candidate_device_for_ip(ip, partition, source_device_id, record, actor) do
+  defp create_candidate_device_for_ip(ip, partition, source_device_id, records, actor) do
     with {:ok, uid} <- resolve_device_uid_via_dire(ip, partition, [], actor) do
+      reported_by = records_for_device_ip(ip, records)
+
       metadata = %{
         "identity_state" => "provisional",
         "identity_source" => "mapper_client_ip_candidate_seed",
@@ -1694,7 +2080,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       # DIRE resolved the candidate IP onto a known identity — reuse it through its lifecycle.
       with :new <-
              retained_mapper_uid(
-               sighting_entry(uid, ip, partition, [], metadata, record),
+               sighting_entry(uid, ip, partition, [], metadata, reported_by),
                %{},
                %{},
                actor
@@ -1828,10 +2214,10 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     partition = partition_for_device_ip(device_ip, records)
 
     with {:ok, device_uid} <- resolve_device_uid_via_dire(device_ip, partition, [], actor) do
-      record = record_for_device_ip(device_ip, records)
+      reported_by = records_for_device_ip(device_ip, records)
 
       entry =
-        sighting_entry(device_uid, device_ip, partition, [], address_seed_metadata(), record)
+        sighting_entry(device_uid, device_ip, partition, [], address_seed_metadata(), reported_by)
 
       with :new <- retained_mapper_uid(entry, parent_ips, ip_to_uid, actor) do
         create_address_seeded_device(device_uid, device_ip, parent_ips, ip_to_uid, actor)
@@ -1844,7 +2230,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
   # Weak (address or sighting) evidence for a resolved uid. It never adopts an
   # address holder or stamps an identity observation the way a polled MAC does.
-  # `reported_by` is the interface or topology record the evidence came from.
+  # `reported_by` holds the interface or topology records the evidence came from.
   defp sighting_entry(uid, device_ip, partition, macs, metadata, reported_by),
     do: %{
       uid: uid,
@@ -1856,8 +2242,11 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       strong: false
     }
 
-  defp record_for_device_ip(device_ip, records),
-    do: Enum.find(records, &(&1.device_ip == device_ip))
+  # Every record polled at the address: a batch can carry several jobs that reached it.
+  defp records_for_device_ip(device_ip, records) do
+    address = normalize_alias_ip(device_ip)
+    Enum.filter(records, &(normalize_alias_ip(&1.device_ip) == address))
+  end
 
   defp sighting_metadata(metadata, source_device_id) do
     metadata
@@ -2118,7 +2507,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
     DeletedDevicePolls.record(
       for entry <- polled, {:skip, blocking_uid} <- [Map.fetch!(states, entry.uid)] do
-        {blocking_uid, entry, record_for_device_ip(entry.device_ip, records)}
+        {blocking_uid, entry, records_for_device_ip(entry.device_ip, records)}
       end
     )
 
@@ -3890,8 +4279,12 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
   defp strong_topology_evidence_record?(_record), do: false
 
-  defp ambiguous_client?(record),
-    do: Map.get(topology_record_metadata(record), "ambiguous_client_mac") == true
+  defp ambiguous_neighbor?(record) do
+    metadata = topology_record_metadata(record)
+
+    Map.get(metadata, "ambiguous_client_mac") == true or
+      Map.get(metadata, "neighbor_resolution_reason") == "ambiguous_name"
+  end
 
   defp maybe_put_neighbor_id(record, :ambiguous) do
     record
@@ -3899,10 +4292,19 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     |> put_in([:metadata, "ambiguous_client_mac"], true)
   end
 
+  defp maybe_put_neighbor_id(record, :ambiguous_name) do
+    record
+    |> Map.put(:neighbor_device_id, nil)
+    |> put_in([:metadata, "neighbor_resolution_reason"], "ambiguous_name")
+  end
+
   defp maybe_put_neighbor_id(record, uid) when is_binary(uid) do
     record
     |> Map.put(:neighbor_device_id, uid)
-    |> Map.update!(:metadata, &Map.delete(&1, "ambiguous_client_mac"))
+    |> Map.update!(
+      :metadata,
+      &Map.drop(&1, ["ambiguous_client_mac", "neighbor_resolution_reason"])
+    )
   end
 
   defp maybe_put_neighbor_id(record, nil) do
@@ -4491,7 +4893,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       canonical_topology_uid_or_nil(uid) ||
       client_owner(index, record, chassis, normalized_ip) ||
       neighbor_mac_or_ip_uid(chassis, mac_uid, ip_uid, alias_ip_uid, record) ||
-      resolve_topology_name_match(candidate_name, index)
+      resolve_topology_name_match(candidate_name, topology_record_partition(record), index)
   end
 
   # An attachment identifies a client within a partition. When a MAC has
@@ -4587,10 +4989,20 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     if is_binary(uid) and canonical_topology_uid?(uid), do: uid
   end
 
-  defp resolve_topology_name_match(candidate_name, index) do
+  defp resolve_topology_name_match(candidate_name, partition, index) do
+    normalized_partition = normalize_partition(partition)
+
     candidate_name
     |> topology_name_candidates()
-    |> Enum.find_value(&canonical_uid_from_index(index.name_to_uid, &1))
+    |> Enum.find_value(fn name ->
+      case Map.get(index.name_to_uid, {normalized_partition, name}) do
+        :ambiguous ->
+          :ambiguous_name
+
+        uid ->
+          canonical_topology_uid_or_nil(normalize_string(uid))
+      end
+    end)
   end
 
   defp preserve_source_endpoint_ids(record) when is_map(record) do
@@ -4647,6 +5059,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     Map.get(record, :partition) || Map.get(record, "partition")
   end
 
+  defp topology_record_partition(_), do: nil
+
   @doc false
   def build_topology_device_index(records) do
     ips =
@@ -4686,20 +5100,49 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
       macs
       |> build_identifier_topology_index(ips, partitions)
-      |> merge_device_topology_index(records, ips, uids, names, macs)
+      |> merge_device_topology_index(records, partitions, ips, uids, names, macs)
     end
   end
 
-  defp merge_device_topology_index(identifier_index, records, ips, uids, names, macs) do
-    partitions = topology_record_partitions(records)
-
+  defp merge_device_topology_index(identifier_index, records, partitions, ips, uids, names, macs) do
     query =
       from(d in Device,
         where: is_nil(d.deleted_at),
+        where: d.partition in ^partitions,
         where:
-          d.ip in ^ips or d.uid in ^uids or fragment("LOWER(COALESCE(?, ''))", d.name) in ^names or
-            fragment("LOWER(COALESCE(?, ''))", d.hostname) in ^names or
-            fragment("LOWER(COALESCE(?->>'sys_name', ''))", d.metadata) in ^names or
+          d.ip in ^ips or d.uid in ^uids or
+            fragment(
+              "LOWER(REGEXP_REPLACE(COALESCE(?, ''), '^\\s+|\\s+$', '', 'g'))",
+              d.name
+            ) in ^names or
+            fragment(
+              "SPLIT_PART(LOWER(REGEXP_REPLACE(COALESCE(?, ''), '^\\s+|\\s+$', '', 'g')), '.', 1)",
+              d.name
+            ) in ^names or
+            fragment(
+              "LOWER(REGEXP_REPLACE(COALESCE(?, ''), '^\\s+|\\s+$', '', 'g'))",
+              d.hostname
+            ) in ^names or
+            fragment(
+              "SPLIT_PART(LOWER(REGEXP_REPLACE(COALESCE(?, ''), '^\\s+|\\s+$', '', 'g')), '.', 1)",
+              d.hostname
+            ) in ^names or
+            fragment(
+              "LOWER(REGEXP_REPLACE(COALESCE(?->>'sys_name', ''), '^\\s+|\\s+$', '', 'g'))",
+              d.metadata
+            ) in ^names or
+            fragment(
+              "SPLIT_PART(LOWER(REGEXP_REPLACE(COALESCE(?->>'sys_name', ''), '^\\s+|\\s+$', '', 'g')), '.', 1)",
+              d.metadata
+            ) in ^names or
+            fragment(
+              "LOWER(REGEXP_REPLACE(COALESCE(?->>'sysName', ''), '^\\s+|\\s+$', '', 'g'))",
+              d.metadata
+            ) in ^names or
+            fragment(
+              "SPLIT_PART(LOWER(REGEXP_REPLACE(COALESCE(?->>'sysName', ''), '^\\s+|\\s+$', '', 'g')), '.', 1)",
+              d.metadata
+            ) in ^names or
             fragment(
               "REPLACE(REPLACE(REPLACE(UPPER(COALESCE(?, '')), ':', ''), '-', ''), '.', '')",
               d.mac
@@ -4838,6 +5281,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     rows
     |> Enum.sort_by(&topology_index_row_rank/1)
     |> Enum.reduce(base_index, fn row, acc ->
+      partition = normalize_partition(Map.get(row, :partition))
       uid = normalize_string(row.uid)
       ip = normalize_string(row.ip)
       mac = normalize_mac(row.mac)
@@ -4857,7 +5301,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
         |> put_topology_index_entry(:uid_to_uid, uid)
         |> put_topology_index_entry(:ip_to_uid, ip, uid)
         |> put_topology_index_entry(:mac_to_uid, mac, uid)
-        |> put_topology_name_entries(name_candidates, uid)
+        |> put_topology_name_entries(partition, name_candidates, uid)
       else
         acc
       end
@@ -5052,9 +5496,18 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     }
   end
 
-  defp put_topology_name_entries(index, names, uid) do
+  defp put_topology_name_entries(index, partition, names, uid) do
     Enum.reduce(names, index, fn name, acc ->
-      put_topology_index_entry(acc, :name_to_uid, name, uid)
+      put_topology_name_entry(acc, {partition, name}, uid)
+    end)
+  end
+
+  defp put_topology_name_entry(index, key, uid) do
+    Map.update(index, :name_to_uid, %{key => uid}, fn entries ->
+      Map.update(entries, key, uid, fn
+        ^uid -> uid
+        _conflict -> :ambiguous
+      end)
     end)
   end
 
@@ -6069,6 +6522,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
      [
        actor: actor,
        return_errors?: true,
+       return_records?: true,
        stop_on_error?: false
      ]}
   end
@@ -6235,8 +6689,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
   # Per-record failure isolation: a partial bulk-create success MUST NOT abort
   # the pipeline. Return the accepted records plus {record, error} rejection
-  # pairs so callers keep the surviving evidence flowing (e.g. into the graph
-  # graph) instead of dropping the whole payload; only a total failure returns
+  # pairs so callers can isolate rejections. Acceptance alone does not prove
+  # persistence (see filter_persisted_interfaces/2). Only a total failure returns
   # {:error, errors}. Public for tests: partial failures cannot be induced
   # through the JSON ingest path once validation accepts real payload shapes.
   @doc false
@@ -6628,6 +7082,9 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
             run_context.override_interface_count != nil ->
               run_context.override_interface_count
 
+            prefer_accepted_count?(run_context, job_id) ->
+              Map.get(run_context.accepted_counts, job_id, 0)
+
             summary.run_interface_count != nil ->
               summary.run_interface_count
 
@@ -6690,8 +7147,15 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       source_kind: Keyword.get(opts, :source_kind, :interfaces),
       error: Keyword.get(opts, :error),
       accepted_counts: Keyword.get(opts, :accepted_counts, %{}),
-      override_interface_count: Keyword.get(opts, :override_interface_count)
+      override_interface_count: Keyword.get(opts, :override_interface_count),
+      prefer_accepted_counts: Keyword.get(opts, :prefer_accepted_counts, false),
+      prefer_accepted_count_jobs: Keyword.get(opts, :prefer_accepted_count_jobs, MapSet.new())
     }
+  end
+
+  defp prefer_accepted_count?(run_context, job_id) do
+    Map.get(run_context, :prefer_accepted_counts, false) == true or
+      MapSet.member?(Map.get(run_context, :prefer_accepted_count_jobs, MapSet.new()), job_id)
   end
 
   defp normalize_trigger_source(nil), do: nil

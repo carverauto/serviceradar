@@ -231,6 +231,11 @@ defmodule ServiceRadar.EventWriter.Processors.Logs do
   defp protobuf_subject?(_subject), do: true
 
   defp normalize_json_log(json, metadata) when is_map(json) do
+    json =
+      if snmp_trap_subject?(metadata[:subject]),
+        do: SecretRedaction.strip_snmp_trap_community(json),
+        else: json
+
     case ZenNormalizer.normalize_json(metadata[:subject], json) do
       {:ok, normalized} when is_map(normalized) -> normalized
       _ -> json
@@ -238,6 +243,11 @@ defmodule ServiceRadar.EventWriter.Processors.Logs do
   end
 
   defp normalize_json_log(json, _metadata), do: json
+
+  defp snmp_trap_subject?(subject) when is_binary(subject),
+    do: subject == "logs.snmp" or String.starts_with?(subject, "logs.snmp.")
+
+  defp snmp_trap_subject?(_subject), do: false
 
   # Every column but the ids, the body and the insertion time is decided by
   # LogRow, the way the log collector decides it for a record it normalized.
@@ -488,16 +498,27 @@ defmodule ServiceRadar.EventWriter.Processors.Logs do
 
   defp extract_body(json) do
     cond do
-      is_binary(json["body"]) -> json["body"]
-      is_map(json["body"]) or is_list(json["body"]) -> FieldParser.encode_json(json["body"])
-      is_binary(json["message"]) -> json["message"]
-      is_binary(json["msg"]) -> json["msg"]
-      is_binary(json["short_message"]) -> json["short_message"]
+      is_binary(json["body"]) ->
+        json["body"]
+
+      is_map(json["body"]) or is_list(json["body"]) ->
+        json["body"] |> SecretRedaction.redact_body() |> FieldParser.encode_json()
+
+      is_binary(json["message"]) ->
+        json["message"]
+
+      is_binary(json["msg"]) ->
+        json["msg"]
+
+      is_binary(json["short_message"]) ->
+        json["short_message"]
+
       # SNMP trap text is assembled by the snmp_severity Zen rule, which knows
       # which varbind carries the message. The old fallback here took
       # varbinds[0], which on a well-formed trap is sysUpTime -- a bare
       # TimeTicks count presented to operators as the log body.
-      true -> nil
+      true ->
+        nil
     end
   end
 
@@ -554,15 +575,15 @@ defmodule ServiceRadar.EventWriter.Processors.Logs do
 
   defp redact_log_row(row) when is_map(row) do
     row
-    |> redact_text_field(:body)
+    |> redact_body_field()
     |> redact_metadata_field(:attributes)
     |> redact_metadata_field(:resource_attributes)
     |> redact_metadata_field(:scope_attributes)
   end
 
-  defp redact_text_field(row, key) do
-    case Map.get(row, key) do
-      value when is_binary(value) -> Map.put(row, key, SecretRedaction.redact_text(value))
+  defp redact_body_field(row) do
+    case Map.get(row, :body) do
+      body when is_binary(body) -> Map.put(row, :body, SecretRedaction.redact_body(body))
       _ -> row
     end
   end
@@ -730,6 +751,10 @@ defmodule ServiceRadar.EventWriter.Processors.Logs do
 
       body when is_binary(body) ->
         body
+
+      body when is_map(body) or is_list(body) ->
+        body = SecretRedaction.redact_body(body)
+        FieldParser.encode_json(body) || inspect(body)
 
       body ->
         case Jason.encode(body) do

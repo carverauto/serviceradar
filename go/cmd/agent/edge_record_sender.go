@@ -35,7 +35,7 @@ import (
 	"github.com/shirou/gopsutil/v3/disk"
 )
 
-// One bounded generation delivery session per lane is attempted each poll.
+// Each poll drains a lane across consecutive bounded generation sessions until empty, failed, or stalled.
 const (
 	defaultEdgeRecordSenderPollInterval  = 30 * time.Second
 	edgeRecordSenderRequestedByteCredits = 8 << 20 // 8 MiB
@@ -185,11 +185,12 @@ func newEdgeRecordSenders(
 	return senders, late, closeAll, nil
 }
 
-// edgeLaneSender visits at most 64 generations of its lane per tick, resuming
-// after the generation it last visited and wrapping to the lane's first
-// generation once per tick, so a lane with one live generation is sent every
-// tick. Independent lane workers keep a stalled bulk stream from holding
-// recovery delivery.
+// edgeLaneSender resumes after the generation it last visited and wraps to the
+// lane's first generation when it reaches the end, so a lane with one live
+// generation is sent every run. A run ends at the first generation with records
+// to send, or with ErrNoUnresolvedRecords after one full pass over the lane.
+// Independent lane workers keep a stalled bulk stream from holding recovery
+// delivery.
 type edgeLaneSender struct {
 	coordinator *agent.RecoveryCoordinator
 	sessions    *edgeSourceSessions
@@ -204,14 +205,14 @@ func (s *edgeLaneSender) RunOnce(ctx context.Context) (edgesender.Result, error)
 	if s.coordinator != nil && !s.coordinator.Ready() {
 		return edgesender.Result{}, agent.ErrRecoveryPending
 	}
-	wrapped := false
-	for visited := 0; visited < spool.MaxGenerationPage; visited++ {
+	start, wrapped := s.ordinal, s.ordinal == 0
+	for {
 		if err := ctx.Err(); err != nil {
 			return edgesender.Result{}, err
 		}
 		source, ok := s.store.NextLaneSource(s.lane, &s.ordinal)
-		if !ok {
-			if wrapped || s.ordinal == 0 {
+		if !ok || (wrapped && start != 0 && source.Identity.Ordinal > start) {
+			if wrapped {
 				s.ordinal = 0
 				return edgesender.Result{}, edgesender.ErrNoUnresolvedRecords
 			}
@@ -228,7 +229,6 @@ func (s *edgeLaneSender) RunOnce(ctx context.Context) (edgesender.Result, error)
 		}
 		return result, err
 	}
-	return edgesender.Result{}, edgesender.ErrNoUnresolvedRecords
 }
 
 func (s *edgeLaneSender) runSource(ctx context.Context, source agent.RecordSpoolSource) (edgesender.Result, error) {
@@ -304,8 +304,9 @@ func (s *edgeLateSender) RunOnce(ctx context.Context) (edgesender.Result, error)
 		return edgesender.Result{}, edgesender.ErrNoUnresolvedRecords
 	}
 	var (
-		last edgesender.Result
-		errs []error
+		last   edgesender.Result
+		failed edgesender.Result
+		errs   []error
 	)
 	for _, source := range s.store.LateSources() {
 		if err := ctx.Err(); err != nil {
@@ -331,15 +332,27 @@ func (s *edgeLateSender) RunOnce(ctx context.Context) (edgesender.Result, error)
 			continue
 		}
 		result, err := sender.RunOnce(ctx)
-		if err != nil && !errors.Is(err, edgesender.ErrNoUnresolvedRecords) {
-			errs = append(errs, fmt.Errorf("late generation %x: %w", source.Identity.SpoolID, err))
+		if errors.Is(err, edgesender.ErrNoUnresolvedRecords) {
+			continue
 		}
-		last = result
+		if err != nil {
+			errs = append(errs, fmt.Errorf("late generation %x: %w", source.Identity.SpoolID, err))
+			failed = result
+			continue
+		}
+		// Preserve a progressing result so an empty or stalled later source
+		// does not hide forward progress made earlier in the same pass.
+		if madeEdgeRecordProgress(result) || !madeEdgeRecordProgress(last) {
+			last = result
+		}
 	}
-	if len(errs) == 0 && len(last.Sent) == 0 {
+	if len(errs) > 0 {
+		return failed, errors.Join(errs...)
+	}
+	if len(last.Sent) == 0 {
 		return last, edgesender.ErrNoUnresolvedRecords
 	}
-	return last, errors.Join(errs...)
+	return last, nil
 }
 
 // gatewayLateGrantIssuer asks the gateway for core's production-time decision
@@ -432,7 +445,9 @@ func (g gatewayGrantRenewer) RenewDeliveryGrants(
 	return granted, nil
 }
 
-func runEdgeRecordSenderOnce(ctx context.Context, s edgeRecordRunner, log logger.Logger) {
+// runEdgeRecordSenderOnce reports progress only after an error-free pass.
+// A lane tries one delivery session, while a late pass can try several sources.
+func runEdgeRecordSenderOnce(ctx context.Context, s edgeRecordRunner, log logger.Logger) bool {
 	runCtx, cancel := context.WithTimeout(ctx, defaultEdgeRecordSenderPollInterval)
 	defer cancel()
 	result, err := s.RunOnce(runCtx)
@@ -442,7 +457,7 @@ func runEdgeRecordSenderOnce(ctx context.Context, s edgeRecordRunner, log logger
 	}
 	if err != nil {
 		if errors.Is(err, edgesender.ErrNoUnresolvedRecords) {
-			return
+			return false
 		}
 		var gap *edgesender.CoverageGapError
 		if errors.As(err, &gap) {
@@ -459,7 +474,7 @@ func runEdgeRecordSenderOnce(ctx context.Context, s edgeRecordRunner, log logger
 			Uint64("remote_resolved_through", result.RemoteResolvedThrough).
 			Msg("Edge record sender run failed")
 		logPermanentRejections(result.Dispositions, log)
-		return
+		return false
 	}
 
 	log.Info().
@@ -469,6 +484,7 @@ func runEdgeRecordSenderOnce(ctx context.Context, s edgeRecordRunner, log logger
 		Uint64("remote_resolved_through", result.RemoteResolvedThrough).
 		Msg("Edge record sender drained spool lane")
 	logPermanentRejections(result.Dispositions, log)
+	return madeEdgeRecordProgress(result)
 }
 
 // logPermanentRejections reports, once per gateway rejection code, the records
@@ -492,6 +508,21 @@ func logPermanentRejections(dispositions []*edgev1.EdgeRecordDisposition, log lo
 			Int("records", counts[code]).
 			Msg("Edge record gateway rejected records permanently; they move to local spool quarantine")
 	}
+}
+
+// lowestSentSequence is the first sequence a run sent, or 0 when it sent
+// none. The sender appends sequences in spool order.
+func lowestSentSequence(result edgesender.Result) uint64 {
+	if len(result.Sent) > 0 {
+		return result.Sent[0]
+	}
+	return 0
+}
+
+// madeEdgeRecordProgress reports whether a run sent at least one record and
+// resolved through at least the first sequence it sent.
+func madeEdgeRecordProgress(result edgesender.Result) bool {
+	return len(result.Sent) > 0 && result.RemoteResolvedThrough >= lowestSentSequence(result)
 }
 
 // highestSentSequence is the last sequence a run sent, or 0 when it sent

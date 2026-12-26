@@ -70,6 +70,12 @@ func (c *capturingTestLogger) WithFields(fields map[string]interface{}) zerolog.
 func (c *capturingTestLogger) SetLevel(level zerolog.Level) { c.log = c.log.Level(level) }
 func (*capturingTestLogger) SetDebug(_ bool)                {}
 
+func (c *capturingTestLogger) contains(message string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return strings.Contains(c.buf.String(), message)
+}
+
 func (c *capturingTestLogger) entriesAtLevel(t *testing.T, level string) []map[string]any {
 	t.Helper()
 	c.mu.Lock()
@@ -111,6 +117,10 @@ type transientPluginGateway struct {
 	mu             sync.Mutex
 	pushCalls      int
 	pushedRequests []*proto.GatewayStatusRequest
+}
+
+func (g *transientPluginGateway) Hello(context.Context, *proto.AgentHelloRequest) (*proto.AgentHelloResponse, error) {
+	return &proto.AgentHelloResponse{Accepted: true, AgentId: "agent-1", GatewayId: "gw-plugin-test"}, nil
 }
 
 func (g *transientPluginGateway) PushStatus(
@@ -176,6 +186,10 @@ func TestPushPluginTelemetryTransientGatewayFailureLogsWarnAndDeliversOnNextCycl
 		gateway: client,
 	}
 
+	if _, err := client.Hello(t.Context(), &proto.AgentHelloRequest{AgentId: "agent-1"}); err != nil {
+		t.Fatalf("hello: %v", err)
+	}
+
 	// Cycle 1: the gateway fails the status push once.
 	if loop.pushPluginTelemetry(t.Context()) {
 		t.Fatal("transient PushStatus failure must not report success")
@@ -190,6 +204,9 @@ func TestPushPluginTelemetryTransientGatewayFailureLogsWarnAndDeliversOnNextCycl
 	// Cycle 2: the gateway recovers and the engine counters arrive.
 	if err := client.Connect(t.Context()); err != nil {
 		t.Fatalf("reconnect for second push cycle: %v", err)
+	}
+	if _, err := client.Hello(t.Context(), &proto.AgentHelloRequest{AgentId: "agent-1"}); err != nil {
+		t.Fatalf("hello on reconnected client: %v", err)
 	}
 	if !loop.pushPluginTelemetry(t.Context()) {
 		t.Fatal("second push cycle must deliver plugin telemetry")

@@ -207,11 +207,21 @@ An OCSF event row represents a lifecycle transition, not a detector evaluation.
 Every emitted row carries deterministic identity:
 
 - `finding_uid`: derived from the canonical device and finding series. If a
-  device merge changes it, the next report for the same `episode_uid` updates
-  the existing episode's finding identity in place.
+  report for the same `episode_uid` resolves to the surviving device after a
+  merge, the writer updates the device and finding IDs in place, preserving
+  the opening time and occurrence history. When an
+  accepted update changes one nonblank `finding_uid` to another, the event
+  writer records the old and new finding IDs in `platform.anomaly_finding_lineage`
+  atomically with the episode update. Each distinct pair is stored once, so
+  earlier findings remain traceable across successive merges.
 - `episode_uid`: stable per open lifecycle.
 - `transition`: `open`, `update`, or `clear`.
 - `producer_version`: anomaly add-on version.
+
+After a merge, Core can attribute an SNMP interface anomaly to the survivor
+even when the stored metric still identifies the merged device. The merge
+does not clear the episode. If Core cannot verify the metric's owner, it
+withholds the report instead of attributing it to the polling agent.
 
 Still-open heartbeats update the episode row (`last_seen_at`, peak fields,
 occurrence count) and do not create new OCSF rows. A re-open inside the flap

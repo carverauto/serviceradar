@@ -1732,9 +1732,9 @@ dependencies = [
 
 [[package]]
 name = "deep_causality"
-version = "0.20.1"
+version = "0.21.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "95a785f1fcffc4a5e9ed7f34371231224d577d4557933055693d5a39f35aaec3"
+checksum = "555ec4643d06fd0661f6c77c2f745fb059c85e6220cf9575d5b35810bd89a431"
 dependencies = [
  "deep_causality_algebra",
  "deep_causality_ast",
@@ -1763,9 +1763,9 @@ checksum = "00b818582fe174c99ba89505052271c4b0f988fa3446c49f9ba3ee1bebd4f2fa"
 
 [[package]]
 name = "deep_causality_context"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "18f60da8a61e3903ca2364f7319bca569fe9c5228017d21d03b188a03809c1c0"
+checksum = "40356d015c221ec8ded811afbb813e8d3fa421fe0ec32618980dec5c6e006375"
 dependencies = [
  "deep_causality_algebra",
  "deep_causality_context_store",
@@ -1779,12 +1779,9 @@ dependencies = [
 
 [[package]]
 name = "deep_causality_context_store"
-version = "0.2.1"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8af1f860ea4fde147682bfdc8107ee6bdd821134175c364dc42d8fc86f458467"
-dependencies = [
- "ultragraph_traits",
-]
+checksum = "7cf2de109f42d713d121057e5738485b13eb84cfd4296fb8759348cb66f33973"
 
 [[package]]
 name = "deep_causality_core"
@@ -1797,9 +1794,9 @@ dependencies = [
 
 [[package]]
 name = "deep_causality_data_structures"
-version = "0.11.0"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "91d2486f55f94d60426814586bfae09d71b29c8ff5cbb52cc2d7671031aba21b"
+checksum = "b4cd937df0a1c1e427256589a330a8017c6a7e922b29d31a68201d05017ed299"
 
 [[package]]
 name = "deep_causality_fft"
@@ -7038,6 +7035,8 @@ dependencies = [
  "config-bootstrap",
  "env_logger",
  "futures",
+ "hegeltest",
+ "hex",
  "log",
  "prost",
  "rustls",
@@ -8587,18 +8586,9 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "ultragraph"
-version = "0.10.0"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2bf1bfa4ef34d14a71fd74935d05dd63267dd94eaaa5a98595598095400c5624"
-dependencies = [
- "ultragraph_traits",
-]
-
-[[package]]
-name = "ultragraph_traits"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0359fbc554dca687f8f04b29d10197cfa9941aeda86fbd90f0c4e73b0e278c0f"
+checksum = "def608411ed4df55820c67b14c3d6b6637e6818b1c2587b16ee1f60828b7d35c"
 
 [[package]]
 name = "unarray"

@@ -344,6 +344,9 @@ normal interval.
 - Sweep results update device availability and discovery metadata. When one
   agent sweeps a device at several addresses, the device is available from that
   agent if any address answered in the sweep, whatever order the results arrive in.
+- If a live device's identity changes before the sweep updates its status, the
+  sweep looks up the address again once. A merge can redirect the result to the
+  surviving device. If the identity changes again, the sweep skips that update.
 - When a device responds as available to an assigned agent on a swept address
   in a strictly stronger address fitness class than its stored primary IP (for
   example, a usable IPv4 address over a stored link-local address or no primary

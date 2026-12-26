@@ -230,12 +230,10 @@ hostname-only record has no address now creates a new device and a review, inste
 the old record.
 
 ### D11. Remediation steps stop using hostnames as ownership or deletion evidence (A12-A14)
-- `agent-links`: an agent owns a device only when the device holds the agent's `agent_id`
-  identifier (or its `agent_id` column names the agent). `device_matches_host?/2` and
-  `choose_device_owner/2` leave the ownership decision: a shared device's owner is the one
-  agent it carries by agent id, and when it carries none or several, every sharing agent
-  relocates. Relocation candidates come from the agent id only; no tombstone is restored because
-  its hostname matches; otherwise the step creates a fresh device as it does today.
+- `agent-links`: use agent ID alone for ownership, relocation and restoration.
+  `Decisions.choose_device_owner/2` selects a sharing agent only when the device
+  carries that agent's ID and no other. See `ServiceRadar.Inventory.Remediation.AgentLinks`
+  for candidate selection and operator-deletion safeguards.
 - `proxmox-dups`: kept. Hostname grouping only narrows candidates; a merge already requires a
   shared MAC or strong host ref, and same-hostname rows without one stay separate (existing
   tests `dire_remediation_test.exs:549` and `:636`). A name here can only prevent a merge.

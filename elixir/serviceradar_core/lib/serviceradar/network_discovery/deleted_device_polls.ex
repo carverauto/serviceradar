@@ -1,37 +1,42 @@
 defmodule ServiceRadar.NetworkDiscovery.DeletedDevicePolls do
   @moduledoc false
   # Discovery evidence that reached a device and left it deleted, recorded as sightings when an
-  # operator deleted that device. The reference is the mapper job; a record without one falls
+  # operator deleted that device. The reference is the mapper job; a report without one falls
   # back to the agent that polled.
 
   alias ServiceRadar.Inventory.DeletedDeviceSightings
 
   @unknown_job "mapper"
 
-  # `entry` is the mapper's polled or sighted device, `record` the interface or topology record
-  # that reported it.
-  @spec record([{String.t(), map(), map() | nil}]) :: :ok
+  # `entry` is the mapper's polled or sighted device, `records` the interface or topology
+  # records that reported it. Each job among them is an observer of its own.
+  @spec record([{String.t(), map(), [map()]}]) :: :ok
   def record(polls) do
     DeletedDeviceSightings.record(
       :mapper,
-      Enum.map(polls, fn {device_uid, entry, record} ->
-        record = record || %{}
-
-        %{
-          device_uid: device_uid,
-          observer_ref: observer_ref(record),
-          address: entry.device_ip,
-          hostname: Map.get(record, :neighbor_system_name),
-          mac: entry.macs
-        }
+      Enum.flat_map(polls, fn {device_uid, entry, records} ->
+        records
+        |> Enum.map(&{observer_ref(Map.get(&1, :metadata), Map.get(&1, :agent_id)), &1})
+        |> Enum.uniq_by(&elem(&1, 0))
+        |> or_unknown_job()
+        |> Enum.map(fn {observer_ref, record} ->
+          %{
+            device_uid: device_uid,
+            observer_ref: observer_ref,
+            address: entry.device_ip,
+            hostname: Map.get(record, :neighbor_system_name),
+            mac: entry.macs
+          }
+        end)
       end)
     )
   end
 
-  defp observer_ref(record) do
-    job_id(Map.get(record, :metadata)) || Map.get(record, :agent_id) || @unknown_job
-  end
+  @doc "The observer reference of a mapper report with `metadata`, polled by `agent_id`."
+  @spec observer_ref(map() | nil, String.t() | nil) :: String.t()
+  def observer_ref(%{"mapper_job_id" => id}, _agent_id) when is_binary(id) and id != "", do: id
+  def observer_ref(_metadata, agent_id), do: agent_id || @unknown_job
 
-  defp job_id(%{"mapper_job_id" => id}) when is_binary(id) and id != "", do: id
-  defp job_id(_metadata), do: nil
+  defp or_unknown_job([]), do: [{@unknown_job, %{}}]
+  defp or_unknown_job(observers), do: observers
 end

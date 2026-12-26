@@ -31,7 +31,7 @@ Four 1-click starter graphs are available when creating a new check:
 3. **Multi-Step Synthetic Journey**
 4. **Multi-Vantage Composite Check**
 
-Clicking **Test Run** (requires `declarative_checks.evaluate`) executes an ephemeral sandbox evaluation and decorates each canvas node with live status, `duration_ms`, extracted fields, redacted inputs (`"[REDACTED]"` for brokered credentials), and the final verdict without mutating `platform.service_state` or opening alert incidents.
+Click **Test Run** to see each node's live status, `duration_ms`, extracted fields, redacted inputs (`"[REDACTED]"` for brokered credentials), and the final verdict on the canvas. See [Test Run permissions](./rbac-and-roles.md#declarative-checks-and-solution-packs) for the required role permissions and SRQL access rules.
 
 Existing `ServiceCheck` and `CompositeCheck` resources continue operating unchanged. Operators can clone legacy checks into `draft` declarative check DAGs via 1-click import adapters, verify parity with **Test Run**, and cut over without dual-alerting.
 
@@ -54,6 +54,10 @@ A single `target_binding` contract handles both singleton posture checks and fle
 - **`service_targets`**: Evaluates across standalone or device-linked `ServiceTarget` records (`target_key: "service:<service_target_id>"`).
 
 Every instance materializes its verdict (`healthy`, `degraded`, `down`, or `unknown`) in `platform.declarative_check_instances`, projects availability into `platform.service_state` (`service_type: "declarative_check"`), and publishes OCSF `health.state_change` events to NATS JetStream for `StatefulAlertRule` incident promotion.
+
+During evaluation, downstream nodes can use full SRQL rows. Use `extract_field` to select a scalar for a comparison or string cast. Passing a whole row to either operation yields `unknown`. A decision table treats a whole-row input as `unknown` with reason `non_scalar_value`.
+
+New **Node Snapshots** can show row counts, scalar values such as timestamps and compared fields, and resolved decision-table inputs. They omit query rows and maps or lists extracted from query results or HTTP bodies. Edge probes and `platform_posture` retain structured output. Upgrading leaves existing snapshots unchanged.
 
 ### Built-in Pack #1: Storage Entitlements & NVR Recording Health
 

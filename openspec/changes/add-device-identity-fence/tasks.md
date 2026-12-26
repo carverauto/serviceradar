@@ -51,15 +51,8 @@
       telemetry. Never raise; never drop silently. Abandon after two observed transitions.
 - [x] 3.4 Telemetry events under `[:serviceradar, :identity_fence, ...]` carrying pipeline,
       device id, pinned revision and observed revision.
-- [x] 3.5 **Fix the re-resolution no-op — BLOCKING PREREQUISITE for any edge-projection
-      work** (see design D10). `DeviceCorrelation.explicit_device_uid`
-      (`device_correlation.ex:219-233`) short-circuits on `"sr:" <> _` and returns the uid with
-      no lookup, so it re-resolves nothing in production. Route it through
-      `Resolver.follow_canonical_device_id/2` — **not** merely an existence check, which
-      returns nil for a tombstoned device and drops the anomaly path into a correlation
-      fallback that cannot rescue a candidate anchored only on the uid. Latent today only
-      because nothing on the edge emits an `sr:` uid; it goes live and harmful the moment
-      anything does.
+- [x] 3.5 Follow merges for explicit `sr:` UIDs before projecting device IDs to the edge.
+      See design D10.
 
 ## 4. Observe-only rollout
 
@@ -99,12 +92,8 @@
 
 Target roughly ten pinned paths total; below that the fence is decoration.
 
-- [ ] 5.1 `sweep_jobs/sweep_results_ingestor.ex` -- **hazard found**: the bracket calls
-      `restore_deleted_devices/2`, and `update :restore` carries `change BumpIdentityRevision`
-      (device.ex:352), so the pipeline bumps revisions inside its own bracket. Pinning through
-      the default read (`include_deleted: false`) excludes those devices automatically, the way
-      `sweep_jobs/sweep_results_ingestor.ex` does on its live read path; do NOT pin with
-      `include_deleted: true`.
+- [x] 5.1 Enforce the identity fence in `sweep_jobs/sweep_results_ingestor.ex`.
+      See `update_device_availability/6` for lock ordering and retry handling.
 - [x] 5.2 ~~`event_writer/processors/sweep.ex`~~ **Historical target only -- unregistered processor removed; active sweep work is `sweep_jobs/sweep_results_ingestor.ex`**
 - [ ] 5.3 `event_writer/processors/metrics.ex` -- highest write volume of the set;
       `observe_many/2` emits one telemetry event per pinned device, so measure the emit cost
@@ -116,27 +105,28 @@ Target roughly ten pinned paths total; below that the fence is decoration.
       bracket nothing and report a constant zero, which is worse than no measurement because it
       reads as evidence of safety. Removing it means the target of ~10 pinned paths is met by
       the other sites plus the two pilots.
-- [ ] 5.5 `inventory/endpoint_inventory_ingestor.ex` — also fix `build_context/5`, which
-      prefers the agent's cached uid over the freshly repointed value and so reverses the
-      merge's own `EndpointInventoryMoves` work on the next scan.
+- [x] 5.5 `inventory/endpoint_inventory_ingestor.ex` -- enforce the fence on endpoint
+      inventory writes and resolve the scan owner before building the ingest context.
 - [x] 5.6 `inventory/sync_ingestor.ex` -- enforced, not only observed (#4691, task 4.5).
-- [ ] 5.7 `network_discovery/mapper_results_ingestor.ex`
-- [ ] 5.8 `inventory/device_source_observation_ingestor.ex` -- **blocked as written**: its test
-      is `use ExUnit.Case, async: true` with no `DataCase`
-      (`device_source_observation_ingestor_test.exs:2`), so adding a database read to the ingest
-      path breaks the database-free unit tier. Either move the pin outside the unit-tested
-      function or reclassify the test.
+- [ ] 5.7 `network_discovery/mapper_results_ingestor.ex` -- interface writes in
+      `ingest_interfaces/2` are fenced. `ingest_topology/2` and the remaining direct
+      device mutations are still pending.
+- [x] 5.8 `inventory/device_source_observation_ingestor.ex` -- enforced in the default
+      database activator shared by `ingest/4` and `activate_resolved/3`. Fence regressions
+      live in `FenceEnforcementTest`, keeping the ingestor unit tests database-free.
 
 ## 6. Reassign what the merge currently misses
 
-- [ ] 6.1 `InterfaceSettings` — identity `[:device_id, :interface_uid]`; not reassigned today,
-      which silently stops interface threshold monitoring forever.
-- [ ] 6.2 Stateful alert rule state — keyed on an interpolated `"device_id=sr:<uid>"` string
-      with no FK. Either reassign it or key it so it can be.
+- [x] 6.1 Reassign `InterfaceSettings` on merge. See the collision and threshold state
+      regression in `identity_reconciler_merge_test.exs`.
+- [x] 6.2 Reassign stateful alert snapshots on merge. See
+      `Reassignments.reassign_stateful_alert_rule_states/2` and the collision and
+      resolution routing regression in `identity_reconciler_merge_test.exs`.
 - [ ] 6.3 Ansible/AWX execution targets and holds — RESTRICT FKs that never fire because the
       merge soft-deletes.
-- [ ] 6.4 Add each newly reassigned table to the declared reassignment inventory, and add a
-      test asserting the inventory matches what the merge actually moves.
+- [x] 6.4 Declare the merge inventory in `Reassignments.reassigned_tables/0`. See
+      `test/serviceradar/inventory/identity/reassignments_test.exs` for the handler,
+      ordering and AshPostgres metadata checks.
 
 ## 7. Episodes
 
@@ -154,10 +144,9 @@ automatic, and the real defect is elsewhere.
       no TTL. Because the edge identity is merge-invariant, `episode_uid` is stable and the
       existing upsert already re-attributes the open episode in place.
 
-- [ ] 7.2 Reassign `anomaly_episodes.device_uid` on merge — **all** episodes on the merged-away
-      device, not only open ones. Closed rows never get another report and would otherwise
-      reference a tombstoned device forever. Register the column in the task 8.1 inventory so
-      the repair fixes history too. Depends on 9.2: without cache invalidation, an in-flight
+- [x] 7.2 Reassign `anomaly_episodes.device_uid` on merge for all existing episodes.
+      See `identity_reconciler_merge_test.exs` for coverage of all three statuses.
+      Depends on 9.2: without cache invalidation, an in-flight
       report resolving from a stale entry can write the merged-away device back via
       `EXCLUDED.device_uid` for the length of the correlation cache TTL. Note the honest
       scope — for a still-reporting series this write is cosmetic, since the upsert self-heals
@@ -172,42 +161,35 @@ automatic, and the real defect is elsewhere.
       existing episode row" fails on the pre-fix code.
       Rationale: [D7's corrected upsert defect](design.md#the-corrected-upsert-defect).
 
-- [ ] 7.4 **Record lineage at ingest, on observation.** When the upsert matches an existing row
-      whose `finding_uid` differs from the incoming one, write the previous and new identities
-      to `platform.anomaly_finding_lineage` before rewriting, so findings already recorded
-      under the old hash stay joinable. Written by ingest when the change is *observed* — never
-      by the merge on a prediction about edge behaviour.
+- [x] 7.4 **Record lineage at ingest, on observation.** See the
+      [episode model](../../../docs/docs/anomaly-engine.md#episode-model) and the
+      `lineage` CTE in `AnomalyEpisodeRegistry.@upsert_sql` (#4867).
 
-- [ ] 7.5 **Pin the continuation that already works.** Regression test: after A is merged into
-      B, the next report from the unchanged edge identity lands on the *same* episode row
-      (matched by `episode_uid`), with device attribution rewritten to B, `opened_at`
-      unchanged, occurrence count incremented, and no second row. This behaviour exists today
-      and is untested, which is why nobody knew it was there.
+- [x] 7.5 **Pin merge continuation.** Covered in `anomaly_episode_registry_db_test.exs`
+      ("merging device A into B continues the same episode row and records lineage", #4867).
+      The test clears `DeviceCorrelationCache` explicitly pending task 9.2.
 
-- [ ] 7.6 **Verify before building a merge-specific clear reason.** In this world a merge
-      cannot silence a still-reporting producer, so `clear_reason: "stale"` is honest and a
-      distinct `identity_merged` state would be a concept operators must learn for a case that
-      does not occur. Test instead whether a merge can transiently push an SNMP series onto the
-      `{:withhold, ...}` drop path in `resolve_snmp_anomaly_device_uid`, where rows are
-      discarded entirely — that is the one plausible merge-caused silence. Build the distinct
-      reason only if that test fails.
+- [x] 7.6 Resolve SNMP anomalies when metrics still carry a merged source UID (#4867).
+      See design D7 and the regressions in `device_correlation_test.exs` and
+      `device_correlation_hourly_db_test.exs`.
 
 - [ ] 7.7 Take an explicit position on episode scope: per series, or per series per detector.
       Core collapses the edge's drift and spike finding identities into one recomputed hash, so
       a drift verdict can fold onto a spike episode's open row. Independent of merges, but it
       is decided by the same upsert this section changes.
 
-- [ ] 7.8 Harden or document the incidental dependency. Core's resolution lands on the survivor
-      only because the source device is tombstoned **and** its anchors were reassigned;
-      `DeviceCorrelation` never calls `follow_canonical_device_id/2` and never reads
-      `MergeAudit`. Either route the anomaly path through the merge-aware resolver, or assert
-      both preconditions in a test so a future merge variant cannot silently break continuation.
+- [x] 7.8 Verify live merge targets for agent, workload and SNMP correlation (#4867).
+      `device_correlation_test.exs` also checks source tombstoning and identifier
+      reassignment for IP and hostname lookups.
 
 ## 8. Repair stranded rows
 
-- [ ] 8.1 Build the declared inventory of device-keyed tables, each marked reassign / leave /
-      cannot-reassign. Explicit, not derived by scanning column names.
-- [ ] 8.2 Chain resolver: walk `merge_audit` to the terminal canonical device, with a depth
+- [x] 8.1 Build the declared inventory of device-keyed tables, each marked reassign / leave /
+      cannot-reassign. Explicit, not derived by scanning column names. Include
+      `anomaly_episodes.device_uid` for historical repair (task 7.2). See
+      `ServiceRadar.Inventory.Identity.StrandedRowInventory` and
+      `test/serviceradar/inventory/identity/stranded_row_inventory_test.exs`.
+- [x] 8.2 Chain resolver: walk `merge_audit` to the terminal canonical device, with a depth
       cap and cycle detection.
 - [ ] 8.3 `IdentityStrandedRowRepair` Oban job: keyset-batched, idempotent, resumable,
       with a bounded batch size and an inter-batch pause.
@@ -220,12 +202,10 @@ automatic, and the real defect is elsewhere.
 
 ## 9. Events and caches
 
-- [ ] 9.1 Give `MergeAudit` a notifier and publish an identity transition naming the previous
+- [x] 9.1 Give `MergeAudit` a notifier and publish an identity transition naming the previous
       and resulting canonical device ids.
-- [ ] 9.2 Invalidate `IdentityCache` and `DeviceCorrelationCache` on that event. Both are
-      node-local with no cluster broadcast today, so a merged-away mapping can be served by
-      other nodes for the length of the TTL.
-- [ ] 9.3 Test that a node not performing the merge stops serving the pre-merge mapping.
+- [x] 9.2 Invalidate `IdentityCache` and `DeviceCorrelationCache` on that event.
+- [x] 9.3 Test that a node not performing the merge stops serving the pre-merge mapping.
 
 ## 10. Deferred, with reasons
 

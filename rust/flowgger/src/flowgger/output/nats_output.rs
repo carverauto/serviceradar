@@ -433,6 +433,8 @@ struct NATSPublisher {
 #[cfg(feature = "nats-output")]
 impl NATSPublisher {
     async fn connect_once(&self) -> Result<NATSConnection, async_nats::Error> {
+        use serviceradar_cert_policy::nats_stream;
+
         // Start with default connect options.
         // The outer worker owns long-lived reconnect policy. Keeping each
         // async-nats client to one automatic reconnect prevents an abandoned
@@ -499,7 +501,20 @@ impl NATSPublisher {
                 }
 
                 if changed {
-                    let _ = js.update_stream(updated_config).await?;
+                    match js.update_stream(updated_config).await {
+                        Ok(_) => {}
+                        Err(err) if nats_stream::update_refused(&err) => {
+                            let published: Vec<String> =
+                                self.cfg.subjects().map(str::to_owned).collect();
+                            nats_stream::require_stream_covers(&js, &self.cfg.stream, &published)
+                                .await?;
+                            eprintln!(
+                                "NATS stream '{}' configuration is managed elsewhere (update: {err}); using it as it is",
+                                self.cfg.stream
+                            );
+                        }
+                        Err(err) => return Err(err.into()),
+                    }
                 }
             }
             Err(_) => {
@@ -510,7 +525,15 @@ impl NATSPublisher {
                     num_replicas: self.cfg.stream_replicas,
                     ..Default::default()
                 };
-                let _ = js.get_or_create_stream(stream_config).await?;
+                let subjects = stream_config.subjects.clone();
+                js.get_or_create_stream(stream_config)
+                    .await
+                    .map_err(|err| {
+                        format!(
+                            "stream '{}' for subject(s) {subjects:?} could not be created: {err}",
+                            self.cfg.stream
+                        )
+                    })?;
             }
         }
 

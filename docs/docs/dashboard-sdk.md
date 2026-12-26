@@ -36,6 +36,20 @@ field, control-token, and operator metadata. Treat that catalog JSON as the
 canonical client-side reference rather than shipping a separate SRQL field map
 inside the package.
 
+## Updating dashboard packages
+
+In **Settings -> Dashboard Packages**, increase the manifest's `version` before
+importing a changed renderer or manifest from GitHub or uploading it manually.
+The new version starts staged and the enabled version stays active. ServiceRadar
+rejects changes to an enabled, revoked, or verified version. Imports and uploads
+are marked verified even while staged, and disabling a package keeps that status.
+
+Re-importing the same renderer and manifest (ignoring the manifest's `source`)
+returns the stored package. A new GitHub commit alone does not refresh the
+recorded commit, ref, signature, or import time. If the package already records
+a renderer object key, retrying the import leaves that object untouched and
+cannot restore a deleted object.
+
 ## Stats frames and row paging
 
 `in:composite_results stats:count() as n by check,verdict` is a GROUP BY, not

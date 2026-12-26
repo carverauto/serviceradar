@@ -50,6 +50,17 @@ unicast values and not reserved.
 Using the classified inventory requires upgraded agents, agent gateways and core;
 an older gateway does not forward it.
 
+An agent's link follows its hardware. The `agent_id` identifier, the device's `agent_id` and
+the agent's own device link are written from one another, so a wrong link would confirm itself.
+Before a check-in is resolved, core therefore compares the device the `agent_id` names with the
+one holding the check-in's globally administered MACs. When they are different devices known to
+be different machines, such as two hypervisor guests, and the linked device holds none of those
+MACs, core moves the link to the MACs' device, releases the old one and records the move in
+`merge_audit` (`Identity.AgentHostRelink`). It changes nothing when the MACs name more than one
+other device, or when a lookup fails. When the MACs' device is already another agent's, it
+records a `policy_block` decision with reason `agent_host_held_by_other_agent` instead. Records
+not known to be different machines go through the merge policy below.
+
 The inventory's addresses and the first label of the agent's hostname are corroboration,
 never identity. When another live device in the agent's partition holds one of the
 agent's addresses (primary or confirmed alias), its hostname's first label equals the
@@ -348,6 +359,13 @@ the MACs identify.
   old address has since been leased to another live device, the restore clears
   it and the device moves to the polled address; the other device keeps its
   address.
+- If a device's identity changes after the mapper pins its revision and before
+  the interface write, the mapper retries that device once. After a merge,
+  the survivor receives interface evidence only if the mapper confirms under
+  lock that the source is still merged into that survivor.
+  If the merge was undone or the target changes again during the retry, the
+  mapper skips the affected evidence. Other devices in the batch keep their
+  committed updates.
 
 ### Hypervisor nodes
 
@@ -483,13 +501,23 @@ identified devices.
     with more than one, and archived refs never block
   - per-pair cooldown (default 24h, either direction) breaks merge
     oscillation; blocked re-merges alert via telemetry
-- Merges are transactional, audited (`merge_audit`), and move every
-  linked record (identifiers, service checks, alerts, agents, per-agent
-  availability, alias states, interfaces, endpoint inventory). When both
+- Merges are transactional and audited (`merge_audit`). They move identifiers,
+  service checks, alerts, agents, per-agent availability, alias states,
+  interfaces, and endpoint inventory to the survivor. When both
   devices hold an alias of one address, the merged device's row stays with
   it, marked `replaced`, and a confirmation it carried confirms the
   survivor's row if that row is pending or stale.
-  `unmerge_device` restores a tombstoned device in place from the audit
+- Saved state for alert rules grouped by `device_id` moves to the survivor.
+  If both devices have state for the same rule and resulting group, the
+  survivor keeps its state. The merge resolves the discarded group's open
+  alert and queues resolution routing only if no remaining group references
+  that alert.
+- Interface settings move with their threshold state. If both devices have
+  settings for the same `interface_uid`, the survivor keeps its settings and
+  threshold state. The merge discards the duplicate and its threshold state.
+- The merge reassigns all existing anomaly episodes to the survivor, including
+  cleared and stale-closed episodes. Episode IDs and statuses stay unchanged.
+- `unmerge_device` restores a tombstoned device in place from the audit
   trail (the original IP is reclaimed only if unheld). Every merge records
   the merged-away device's own identifiers in
   `merge_audit.details.source_identifiers`; an unmerge moves back exactly

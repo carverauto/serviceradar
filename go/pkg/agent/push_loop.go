@@ -106,8 +106,10 @@ type PushLoop struct {
 	configPollInterval         time.Duration // How often to poll for config updates
 	enrolled                   bool          // Whether we've successfully enrolled
 	started                    bool          // Whether Start has been invoked
-	enrollMu                   sync.Mutex
-	enrollInFlight             bool
+	reconnectMu                sync.Mutex
+	reconnectInFlight          bool
+	reconnectPending           bool
+	reconnectWG                sync.WaitGroup
 	sweepResultsSeq            string
 	icmpChecks                 map[string]*icmpCheckConfig
 	icmpLastRun                map[string]time.Time
@@ -551,10 +553,13 @@ func (p *PushLoop) Start(ctx context.Context) error {
 	hbDone := make(chan struct{})
 	hbStarted := false
 	defer func() {
+		p.reconnectMu.Lock()
 		cancel()
+		p.reconnectMu.Unlock()
 		if hbStarted {
 			<-hbDone
 		}
+		p.reconnectWG.Wait()
 	}()
 
 	p.stateMu.Lock()
@@ -563,12 +568,8 @@ func (p *PushLoop) Start(ctx context.Context) error {
 
 	p.logger.Info().Dur("interval", p.getInterval()).Msg("Starting push loop")
 
-	// Initial connection and enrollment attempt
-	if err := p.gateway.Connect(runCtx); err != nil {
-		p.logger.Warn().Err(err).Msg("Initial gateway connection failed, will retry")
-	} else {
-		// Connected, try to enroll
-		p.enroll(runCtx)
+	if p.gateway != nil {
+		p.triggerConnectionAndEnrollment(runCtx, p.gateway.Connect)
 	}
 
 	if p.syncRuntime != nil {
@@ -616,20 +617,14 @@ func (p *PushLoop) Start(ctx context.Context) error {
 			return context.Canceled
 
 		case <-timer.C:
-			if p.isEnrolled() {
-				// Normal operation: push status
-				pushStart := time.Now()
-				p.pushStatus(runCtx)
-				if pushElapsed, interval := time.Since(pushStart), p.getInterval(); interval > 0 && pushElapsed > interval {
-					p.logger.Warn().
-						Dur("push_duration", pushElapsed).
-						Dur("interval", interval).
-						Dur("push_lag", pushElapsed-interval).
-						Msg("Push cycle exceeded heartbeat interval; push path is lagging")
-				}
-			} else {
-				// Not enrolled: attempt to connect and enroll
-				p.attemptConnectionAndEnrollment(runCtx)
+			pushStart := time.Now()
+			p.pushStatus(runCtx)
+			if pushElapsed, interval := time.Since(pushStart), p.getInterval(); interval > 0 && pushElapsed > interval {
+				p.logger.Warn().
+					Dur("push_duration", pushElapsed).
+					Dur("interval", interval).
+					Dur("push_lag", pushElapsed-interval).
+					Msg("Push cycle exceeded heartbeat interval; push path is lagging")
 			}
 			timer.Reset(p.getInterval())
 		}
@@ -669,29 +664,19 @@ func (p *PushLoop) Stop(ctx context.Context) error {
 	}
 }
 
-// pushStatus collects status from all services and pushes to the gateway.
+// pushStatus collects status from all services, pushes status updates when the
+// gateway is connected and enrolled, and runs every local spool-writing
+// producer so checks and metrics keep recording while the gateway is unreachable.
 func (p *PushLoop) pushStatus(ctx context.Context) {
-	// Ensure we're connected
-	if !p.gateway.IsConnected() {
-		if err := p.gateway.ReconnectWithBackoff(ctx); err != nil {
-			p.logger.Warn().Err(err).Msg("Failed to reconnect to gateway")
-			return
-		}
-		// Re-enroll after reconnect
-		p.setEnrolled(false)
-		p.enroll(ctx)
+	if p.gateway != nil && !p.gatewayReady() {
+		p.triggerConnectionAndEnrollment(ctx, p.reconnectGateway)
+		p.logger.Debug().Msg("Gateway unavailable or not enrolled; skipping gateway status push while running local checks")
 	}
 
-	// Skip pushing if not enrolled
-	if !p.isEnrolled() {
-		p.logger.Debug().Msg("Not enrolled, skipping status push")
-		return
-	}
-
-	// Status summaries go out on the status push; every durable data family
-	// is appended to the edge spool by its producer below.
+	// Status summaries go out on the status push when connected and enrolled;
+	// every durable data family is appended to the edge spool by its producer below.
 	statuses, mapperReportAcks := p.collectAllStatusesWithMapperAcks(ctx)
-	if len(statuses) > 0 {
+	if len(statuses) > 0 && p.gatewayReady() {
 		now := time.Now()
 		decision := p.evaluateStatusPush(statuses, now)
 		if decision.shouldPush {
@@ -717,7 +702,9 @@ func (p *PushLoop) pushStatus(ctx context.Context) {
 	p.pushFlowAttribution()
 	p.pushWorkloadIdentity()
 	p.pushPluginResults()
-	p.pushPluginTelemetry(ctx)
+	if p.gatewayReady() {
+		p.pushPluginTelemetry(ctx)
+	}
 	p.pushAddonTelemetry()
 }
 

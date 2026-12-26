@@ -353,7 +353,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
   defp load_log(result, scope) do
     case result do
       {:ok, %{"results" => [log | _]}} when is_map(log) ->
-        {augment_log(log, scope), nil}
+        {log |> augment_log(scope) |> redact_log_record(), nil}
 
       {:ok, %{"results" => []}} ->
         {nil, "Log entry not found."}
@@ -423,7 +423,9 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
     case srql_module().query(strip_embedded_limit(query), opts) do
       {:ok, %{"results" => results} = resp} when is_list(results) ->
         entries =
-          results |> Enum.with_index() |> Enum.map(fn {row, idx} -> stream_entry(row, idx) end)
+          results
+          |> Enum.with_index()
+          |> Enum.map(fn {row, idx} -> row |> redact_log_record() |> stream_entry(idx) end)
 
         entries =
           if is_nil(cursor) and is_map(log) do
@@ -539,6 +541,27 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
 
       {:error, _reason} ->
         Map.merge(srql, %{builder_supported: false, builder_sync: false})
+    end
+  end
+
+  defp redact_log_record(%{} = log) do
+    log = Enum.reduce(["body", "message"], log, &redact_body_field/2)
+
+    case parse_attributes(Map.get(log, "attributes")) do
+      %{} = attributes ->
+        log
+        |> Map.put("attributes", unwrap_nested_attributes(attributes))
+        |> SecretRedaction.redact_snmp_trap()
+
+      _ ->
+        log
+    end
+  end
+
+  defp redact_body_field(key, log) do
+    case Map.get(log, key) do
+      body when is_binary(body) -> Map.put(log, key, SecretRedaction.redact_body(body))
+      _ -> log
     end
   end
 

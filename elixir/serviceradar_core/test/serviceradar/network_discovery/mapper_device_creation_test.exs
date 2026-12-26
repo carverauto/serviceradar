@@ -2054,6 +2054,61 @@ defmodule ServiceRadar.NetworkDiscovery.MapperDeviceCreationTest do
     refute DateTime.before?(polled_at, before)
   end
 
+  test "topology name index sees a short-label sibling known only by sysName metadata", %{
+    actor: actor
+  } do
+    uniq = System.unique_integer([:positive, :monotonic])
+    partition = "name-index-#{uniq}"
+    label = "sw#{uniq}"
+
+    create = fn attrs ->
+      Device
+      |> Ash.Changeset.for_create(
+        :create,
+        Map.merge(%{uid: "sr:" <> Ecto.UUID.generate(), partition: partition}, attrs)
+      )
+      |> Ash.create!(actor: actor)
+    end
+
+    named = create.(%{ip: reserved_test_ip(uniq), name: "#{label}.a.example.com"})
+
+    sys_named =
+      create.(%{
+        ip: "192.0.2.#{rem(uniq, 254) + 1}",
+        metadata: %{"sysName" => "\t#{label}.b.example.com\n"}
+      })
+
+    record = %{
+      local_device_id: nil,
+      local_device_ip: nil,
+      neighbor_device_id: nil,
+      neighbor_mgmt_addr: nil,
+      neighbor_system_name: label,
+      neighbor_chassis_id: nil,
+      protocol: "LLDP",
+      partition: partition,
+      metadata: %{"source" => "lldp"}
+    }
+
+    index = MapperResultsIngestor.build_topology_device_index([record])
+
+    assert index.name_to_uid[{partition, label}] == :ambiguous
+    assert index.name_to_uid[{partition, "#{label}.a.example.com"}] == named.uid
+    assert index.name_to_uid[{partition, "#{label}.b.example.com"}] == sys_named.uid
+
+    full = %{record | neighbor_system_name: "#{label}.b.example.com"}
+
+    other_partition =
+      MapperResultsIngestor.build_topology_device_index([%{record | partition: "#{partition}-x"}])
+
+    refute Map.has_key?(other_partition.name_to_uid, {partition, label})
+
+    local = %{full | local_device_id: named.uid}
+    assert [resolved] = MapperResultsIngestor.resolve_topology_records([local], index)
+
+    assert resolved.neighbor_device_id == sys_named.uid
+  end
+
   defp hard_purge!(%Device{} = device, actor, reason, deleted_by) do
     assert {:ok, _} = Device.soft_delete(device, reason, deleted_by, actor: actor)
     hard_purge_deleted!(device.uid)

@@ -7,22 +7,16 @@ ServiceRadar receives SNMP traps and stores them untranslated. An operator sees
 Issue #3018 described trap enrichment in May 2026 and was closed without being
 built. It left out MIB compilation, a browser and a walker.
 
-The trap daemon (`rust/trapd`) also has defects that no translation can repair:
+[Tasks 2.1 through 2.4](tasks.md#2-stop-losing-data-with-todays-daemon) cover
+the fixes already made to the current daemon. Translation alone cannot address
+the remaining limitations:
 
 - **It handles one trap at a time.** It waits for the JetStream acknowledgement
   before it reads the next datagram. At an assumed 2 ms per acknowledgement that
   is about 500 traps per second per replica.
-- **It loses the identity of every SNMPv1 trap.** The enterprise, generic and
-  specific codes are parsed and then discarded.
-- **It corrupts binary values.** MAC addresses, dates and engine IDs pass
-  through a lossy UTF-8 conversion and cannot be recovered.
-- **It loses traps without saying so.** A failed publish drops the trap or ends
-  the process, a malformed varbind hides every varbind after it, and informs are
-  never answered.
-- **It stores the SNMP community string in plain text** in log attributes, which
-  every role can read by default.
-- **It cannot show that it is working.** A receiver that has had no traps for
-  weeks looks the same as a healthy one.
+- **It does not retry failed publications or acknowledge informs.** See the
+  [trapd counters](../../../rust/trapd/README.md#counters) for how to monitor
+  delivery failures.
 
 ## What Changes
 

@@ -149,6 +149,8 @@ jobs:
             out/security/serviceradar-source-security.tar.gz
 
       - name: Summarize source security outputs
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
         run: |
           set -euo pipefail
           {
@@ -164,9 +166,9 @@ jobs:
             else
               echo "OSV findings: vulnerabilities detected (see JSON artifact)"
             fi
-            if [[ -n "${{ steps.release.outputs.tag }}" ]]; then
+            if [[ -n "${RELEASE_TAG}" ]]; then
               echo
               echo "Uploaded release asset:"
-              echo "- \`serviceradar-source-security.tar.gz\` on \`${{ steps.release.outputs.tag }}\`"
+              echo "- \`serviceradar-source-security.tar.gz\` on \`${RELEASE_TAG}\`"
             fi
           } >> "${GITHUB_STEP_SUMMARY}"

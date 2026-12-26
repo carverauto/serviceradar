@@ -464,16 +464,11 @@ HMAC proves PagerDuty sent it, the token binds the request to *this* subscriptio
   subscribing to an event whose handler silently drops it is how an operator
   concludes an integration works when half of it does not.
 
-`ServiceRadarWebNGWeb.Api.RawBodyReader` buffers raw bodies **only for registered
-path prefixes**. `/api/notifications/callbacks/` is now registered alongside
-`/api/northbound/action-callbacks/` (`raw_body_reader.ex`). Skipping such a
-registration does not fail loudly; it verifies against a re-encoded body and
-breaks signatures for exactly the providers that sign bytes. Two further traps
-follow from that: the prefix match is `String.starts_with?`, so a bare
-`/api/notifications/callbacks` (no trailing slash) is **not** buffered; and a
-verifier that defaults a missing raw body to `""` computes a signature over the
-empty string and returns an indistinguishable 401. The notification verifier
-takes the raw body as a required argument and fails loudly when it is absent.
+See `ServiceRadarWebNGWeb.Api.RawBodyReader` for how signed requests retain
+their bytes. Defaulting a missing body to `""` would compute a signature over
+the empty string and return an indistinguishable 401. The notification
+verifier takes the raw body as a required argument and fails loudly when
+it is absent.
 
 **Actor identity.** `alerts.acknowledged_by` and `resolved_by` are free-text
 strings with no foreign key. This change adds `acknowledged_by_user_id` as a

@@ -83,6 +83,11 @@ rust_library(
 rust_test(
     name = "otel_lib_test",
     crate = ":otel_lib",
+    # The stream permission tests run a real broker.
+    data = ["//third_party/binaries:nats_server_linux_amd64"],
+    env = {
+        "NATS_SERVER_BIN": "$(rootpath //third_party/binaries:nats_server_linux_amd64)",
+    },
 )
 
 rust_test(

@@ -656,7 +656,7 @@ func metricWithPoints(metric *metricpb.Metric, points []*metricpb.MetricPoint) *
 
 // metricEnvelopeContext is the agent identity the metric envelopes are stamped with.
 func (p *PushLoop) metricEnvelopeContext() metricEnvelopeContext {
-	gatewayID := p.gateway.GetGatewayID()
+	gatewayID := gatewayIDFromClient(p.gateway)
 
 	p.server.mu.RLock()
 	defer p.server.mu.RUnlock()
