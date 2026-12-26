@@ -84,6 +84,7 @@ defmodule ServiceRadarWebNG.Diagnostics.MtrRunner do
            ),
          {:ok, tcp_port} <- parse_optional_tcp_port(params["tcp_port"], protocol, strict?),
          {:ok, max_hops} <- parse_optional_max_hops(params["max_hops"], strict?),
+         :ok <- validate_target_selection(params, strict?),
          {:ok, targets} <- resolve_targets(params, selector_limit, refreshed_scope) do
       bus_opts =
         [
@@ -234,7 +235,33 @@ defmodule ServiceRadarWebNG.Diagnostics.MtrRunner do
     parse_bounded_int(port, nil, 1, 65_535, strict?, :invalid_tcp_port)
   end
 
-  defp parse_optional_tcp_port(_port, _protocol, _strict?), do: {:ok, nil}
+  defp parse_optional_tcp_port(port, _protocol, true) do
+    with {:ok, _valid_port} <- parse_bounded_int(port, nil, 1, 65_535, true, :invalid_tcp_port) do
+      {:ok, nil}
+    end
+  end
+
+  defp parse_optional_tcp_port(_port, _protocol, false), do: {:ok, nil}
+
+  defp validate_target_selection(_params, false), do: :ok
+
+  defp validate_target_selection(params, true) do
+    query = Map.get(params, "target_query")
+    targets = Map.get(params, "targets")
+
+    cond do
+      not (is_nil(query) or is_binary(query)) -> {:error, :invalid_target_query}
+      not (is_nil(targets) or valid_target_list?(targets)) -> {:error, :invalid_targets}
+      target_query(params) != nil and targets not in [nil, []] -> {:error, :invalid_targets}
+      true -> :ok
+    end
+  end
+
+  defp valid_target_list?(targets) when is_list(targets) do
+    Enum.all?(targets, &(is_binary(&1) and String.trim(&1) != ""))
+  end
+
+  defp valid_target_list?(_targets), do: false
 
   defp parse_optional_max_hops(nil, _strict?), do: {:ok, nil}
   defp parse_optional_max_hops("", _strict?), do: {:ok, nil}

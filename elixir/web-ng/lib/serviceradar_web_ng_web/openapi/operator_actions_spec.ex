@@ -33,14 +33,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
       },
       "/api/v1/northbound-actions" => %{
         "get" =>
-          op("List launchable northbound actions", "Northbound Actions",
-            params: [
-              query_param(
-                "scope",
-                %{"type" => "string", "enum" => ["all", "device", "interface"]},
-                "Optional action scope filter"
-              )
-            ],
+          op("List active northbound device actions", "Northbound Actions",
             response: "AnyObject",
             description: "Requires northbound.actions.view."
           )
@@ -99,14 +92,6 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
       "/api/admin/jobs" => %{
         "get" =>
           op("List scheduled and manual background jobs", "Jobs",
-            response: "AnyObject",
-            description: "Requires settings.jobs.manage."
-          )
-      },
-      "/api/admin/jobs/{id}" => %{
-        "get" =>
-          op("Get background job details and recent runs", "Jobs",
-            params: [path_param("id", "Job ID or URL-safe base64 encoded ID")],
             response: "AnyObject",
             description: "Requires settings.jobs.manage."
           )
@@ -279,11 +264,17 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
       },
       "NorthboundActionLaunchRequest" => %{
         "type" => "object",
+        "required" => ["device_uids"],
+        "description" => "Provide exactly one of descriptor_id or action_id.",
         "properties" => %{
           "descriptor_id" => %{"type" => "string", "format" => "uuid"},
           "action_id" => %{"type" => "string"},
-          "targets" => %{"type" => "array", "items" => %{"type" => "object", "additionalProperties" => true}},
-          "device_uids" => %{"type" => "array", "items" => %{"type" => "string"}},
+          "device_uids" => %{
+            "type" => "array",
+            "minItems" => 1,
+            "maxItems" => 1_000,
+            "items" => %{"type" => "string", "minLength" => 1}
+          },
           "input" => %{"type" => "object", "additionalProperties" => true},
           "stop_on_error" => %{"type" => "boolean"}
         }
@@ -326,7 +317,13 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
         "properties" => %{
           "alert_ids" => %{"type" => "array", "items" => %{"type" => "string", "format" => "uuid"}},
           "duration" => %{"type" => "string", "enum" => ["15m", "1h", "4h", "24h", "custom"]},
-          "custom_minutes" => %{"type" => "integer", "minimum" => 5, "maximum" => 10_080},
+          "custom_minutes" => %{
+            "description" => "Required when duration is custom. Minutes as an integer or a decimal string.",
+            "oneOf" => [
+              %{"type" => "integer", "minimum" => 5, "maximum" => 10_080},
+              %{"type" => "string", "pattern" => "^[0-9]+$"}
+            ]
+          },
           "note" => %{"type" => "string"}
         }
       },
@@ -350,11 +347,16 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
       },
       "DeadLetterActionRequest" => %{
         "type" => "object",
+        "required" => ["through_sequence"],
         "properties" => %{
           "contract" => %{"type" => "string", "nullable" => true},
           "reason" => %{"type" => "string", "nullable" => true},
           "all" => %{"type" => "boolean"},
-          "through_sequence" => %{"type" => "integer", "minimum" => 1}
+          "through_sequence" => %{
+            "type" => "integer",
+            "minimum" => 1,
+            "description" => "The through_sequence of the inspected inventory; later messages are not selected."
+          }
         }
       },
       "NetperfPolicyRequest" => %{
@@ -464,16 +466,6 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
       "required" => true,
       "description" => description,
       "schema" => %{"type" => "string"}
-    }
-  end
-
-  defp query_param(name, schema, description) do
-    %{
-      "name" => name,
-      "in" => "query",
-      "required" => false,
-      "description" => description,
-      "schema" => schema
     }
   end
 

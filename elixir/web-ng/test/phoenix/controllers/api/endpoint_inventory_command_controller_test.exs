@@ -174,6 +174,24 @@ defmodule ServiceRadarWebNGWeb.Api.EndpointInventoryCommandControllerTest do
       |> json_response(400)
 
     assert bad_agents["error"] == "missing_agent_ids"
+
+    for {body, code} <- [
+          {%{"hosts" => %{"x" => 1}}, "invalid_hosts"},
+          {%{"hosts" => "all", "agent_ids" => [agent_id]}, "invalid_hosts"},
+          {%{"hosts" => "selected"}, "missing_agent_ids"},
+          {%{"agent_ids" => ""}, "missing_agent_ids"},
+          {%{"agent_ids" => [agent_id, ""]}, "missing_agent_ids"},
+          {%{"version" => %{"x" => 1}}, "invalid_package_filter"},
+          {%{"source" => 7}, "invalid_package_filter"},
+          {%{"name" => true}, "invalid_package_filter"}
+        ] do
+      assert conn
+             |> post(~p"/api/v1/endpoint-inventory/cohort-query", Map.merge(%{"name" => "curl"}, body))
+             |> json_response(400)
+             |> Map.get("error") == code
+    end
+
+    refute_received {:ask_hosts, _, _, _}
   end
 
   test "admin can force fresh scan and receives 429 with retry-after when rate limited", %{
@@ -196,6 +214,13 @@ defmodule ServiceRadarWebNGWeb.Api.EndpointInventoryCommandControllerTest do
       :endpoint_inventory_scan_stub_result,
       {:error, {:rate_limited, :endpoint_inventory_force_fresh_scan, 42}}
     )
+
+    for sources <- [[], [""], "os_packages"] do
+      assert conn
+             |> post(~p"/api/v1/devices/#{device.uid}/endpoint-inventory/scan", %{"sources" => sources})
+             |> json_response(400)
+             |> Map.get("error") == "invalid_sources"
+    end
 
     limited = post(conn, ~p"/api/v1/devices/#{device.uid}/endpoint-inventory/scan", %{})
     assert limited.status == 429

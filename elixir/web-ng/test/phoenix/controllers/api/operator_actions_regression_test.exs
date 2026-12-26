@@ -15,7 +15,11 @@ defmodule ServiceRadarWebNGWeb.Api.OperatorActionsRegressionTest do
 
   test "AlertActions.snooze_seconds accepts integer custom_minutes matching AlertBulkSnoozeRequest schema" do
     schema = Map.fetch!(OperatorActionsSpec.schemas(), "AlertBulkSnoozeRequest")
-    assert get_in(schema, ["properties", "custom_minutes", "type"]) == "integer"
+    variants = get_in(schema, ["properties", "custom_minutes", "oneOf"])
+    assert Enum.sort(Enum.map(variants, & &1["type"])) == ["integer", "string"]
+
+    assert {:ok, 900} =
+             AlertActions.snooze_seconds(%{"duration" => "custom", "custom_minutes" => "15"})
 
     assert {:ok, 900} =
              AlertActions.snooze_seconds(%{"duration" => "custom", "custom_minutes" => 15})
@@ -48,7 +52,8 @@ defmodule ServiceRadarWebNGWeb.Api.OperatorActionsRegressionTest do
         "properties" => %{
           "count" => %{"type" => "integer"},
           "reason" => %{"type" => "string"},
-          "tags" => %{"type" => "array"}
+          "tags" => %{"type" => "array"},
+          "force" => %{"type" => "boolean"}
         }
       }
     }
@@ -58,6 +63,11 @@ defmodule ServiceRadarWebNGWeb.Api.OperatorActionsRegressionTest do
 
     assert {:error, {:invalid_string, "reason"}} =
              ActionForm.parse_input(action, %{"input" => %{"reason" => ["not", "a", "string"]}})
+
+    assert {:error, {:invalid_boolean, "force"}} =
+             ActionForm.parse_input(action, %{"input" => %{"force" => %{"nested" => true}}})
+
+    assert {:ok, %{"force" => false}} = ActionForm.parse_input(action, %{"input" => %{"force" => "false"}})
 
     assert {:error, {:invalid_json_type, "tags"}} =
              ActionForm.parse_input(action, %{"input" => %{"tags" => %{"not" => "an array"}}})

@@ -5,9 +5,9 @@ defmodule ServiceRadarWebNGWeb.Api.AlertBulkController do
   * `POST /api/v1/alerts/bulk/acknowledge` (`observability.alerts.manage`)
   * `POST /api/v1/alerts/bulk/snooze` (`observability.alerts.manage`)
   * `POST /api/v1/alerts/bulk/unsnooze` (`observability.alerts.manage`)
-  * `POST /api/mobile/v1/alerts/bulk/acknowledge` (`mobile` scope)
-  * `POST /api/mobile/v1/alerts/bulk/snooze` (`mobile` scope)
-  * `POST /api/mobile/v1/alerts/bulk/unsnooze` (`mobile` scope)
+  * `POST /api/mobile/v1/alerts/bulk/acknowledge` (`mobile` scope, same contract)
+  * `POST /api/mobile/v1/alerts/bulk/snooze` (`mobile` scope, same contract)
+  * `POST /api/mobile/v1/alerts/bulk/unsnooze` (`mobile` scope, same contract)
   """
 
   use ServiceRadarWebNGWeb, :controller
@@ -15,28 +15,20 @@ defmodule ServiceRadarWebNGWeb.Api.AlertBulkController do
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.AlertActions
 
-  @doc "POST /api/v1/alerts/bulk/acknowledge"
-  def acknowledge(conn, params), do: run_bulk(conn, :acknowledge, params, custom_snooze?: true)
+  @doc "POST /api/v1/alerts/bulk/acknowledge and /api/mobile/v1/alerts/bulk/acknowledge"
+  def acknowledge(conn, params), do: run_bulk(conn, :acknowledge, params)
 
-  @doc "POST /api/v1/alerts/bulk/snooze"
-  def snooze(conn, params), do: run_bulk(conn, :snooze, params, custom_snooze?: true)
+  @doc "POST /api/v1/alerts/bulk/snooze and /api/mobile/v1/alerts/bulk/snooze"
+  def snooze(conn, params), do: run_bulk(conn, :snooze, params)
 
-  @doc "POST /api/v1/alerts/bulk/unsnooze"
-  def unsnooze(conn, params), do: run_bulk(conn, :unsnooze, params, custom_snooze?: true)
+  @doc "POST /api/v1/alerts/bulk/unsnooze and /api/mobile/v1/alerts/bulk/unsnooze"
+  def unsnooze(conn, params), do: run_bulk(conn, :unsnooze, params)
 
-  @doc "POST /api/mobile/v1/alerts/bulk/acknowledge"
-  def mobile_acknowledge(conn, params), do: run_bulk(conn, :acknowledge, params, custom_snooze?: false)
-
-  @doc "POST /api/mobile/v1/alerts/bulk/snooze"
-  def mobile_snooze(conn, params), do: run_bulk(conn, :snooze, params, custom_snooze?: false)
-
-  @doc "POST /api/mobile/v1/alerts/bulk/unsnooze"
-  def mobile_unsnooze(conn, params), do: run_bulk(conn, :unsnooze, params, custom_snooze?: false)
-
-  defp run_bulk(conn, action, params, opts) do
+  defp run_bulk(conn, action, params) do
     with {:ok, scope} <- current_user_scope(conn),
          {:ok, ids} <- extract_ids(params),
-         {:ok, action_opts} <- build_action_opts(action, params, opts),
+         {:ok, note} <- extract_note(params),
+         {:ok, action_opts} <- build_action_opts(action, params, note),
          {:ok, result} <- AlertActions.bulk(scope, action, ids, action_opts) do
       json(conn, %{
         "succeeded" => result.succeeded,
@@ -71,7 +63,7 @@ defmodule ServiceRadarWebNGWeb.Api.AlertBulkController do
   end
 
   defp extract_ids(params) when is_map(params) do
-    raw = Map.get(params, "alert_ids") || Map.get(params, "ids")
+    raw = Map.get(params, "alert_ids")
 
     cond do
       not is_list(raw) ->
@@ -87,34 +79,30 @@ defmodule ServiceRadarWebNGWeb.Api.AlertBulkController do
 
   defp extract_ids(_), do: {:error, {:invalid_request, "invalid_request", "Expected a JSON object"}}
 
-  defp build_action_opts(:snooze, params, opts) do
-    snooze_params =
-      if Keyword.get(opts, :custom_snooze?, true) do
-        Map.take(params, ["duration", "custom_minutes"])
-      else
-        Map.take(params, ["duration"])
-      end
+  defp extract_note(%{"note" => note}) when is_binary(note) or is_nil(note), do: {:ok, note}
 
-    case AlertActions.snooze_seconds(snooze_params) do
+  defp extract_note(%{"note" => _}),
+    do: {:error, {:invalid_request, "invalid_note", "note must be a string"}}
+
+  defp extract_note(_params), do: {:ok, nil}
+
+  defp build_action_opts(:snooze, params, note) do
+    case AlertActions.snooze_seconds(Map.take(params, ["duration", "custom_minutes"])) do
       {:ok, seconds} ->
-        {:ok, [source: :api, seconds: seconds, note: params["note"]]}
+        {:ok, [source: :api, seconds: seconds, note: note]}
 
       :error ->
         durations = Enum.map_join(AlertActions.snooze_options(), ", ", & &1.value)
 
         msg =
-          if Keyword.get(opts, :custom_snooze?, true) do
-            "duration must be one of #{durations}, or custom with custom_minutes (#{AlertActions.min_custom_snooze_minutes()}..#{AlertActions.max_custom_snooze_minutes()})"
-          else
-            "duration must be one of #{durations}"
-          end
+          "duration must be one of #{durations}, or custom with custom_minutes (#{AlertActions.min_custom_snooze_minutes()}..#{AlertActions.max_custom_snooze_minutes()})"
 
         {:error, {:invalid_request, "invalid_duration", msg}}
     end
   end
 
-  defp build_action_opts(_action, params, _opts) do
-    {:ok, [source: :api, note: params["note"]]}
+  defp build_action_opts(_action, _params, note) do
+    {:ok, [source: :api, note: note]}
   end
 
   defp send_error(conn, status, code, message) do

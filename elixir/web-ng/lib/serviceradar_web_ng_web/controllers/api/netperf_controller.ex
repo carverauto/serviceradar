@@ -385,26 +385,31 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
     end
   end
 
+  @run_string_keys ~w(sender_agent_id responder_agent_id target_address protocol direction)
+  @run_integer_keys ~w(target_port bandwidth_bps duration_sec omit_sec parallel packet_length)
+
   defp parse_scalar_run_params(params) do
-    scalar_keys =
-      ~w(sender_agent_id responder_agent_id target_address target_port protocol direction bandwidth_bps duration_sec omit_sec parallel packet_length)
-
-    Enum.reduce_while(scalar_keys, {:ok, %{}}, fn key, {:ok, acc} ->
-      case Map.fetch(params, key) do
-        :error ->
-          {:cont, {:ok, acc}}
-
-        {:ok, nil} ->
-          {:cont, {:ok, acc}}
-
-        {:ok, value} when is_binary(value) or is_number(value) or is_boolean(value) ->
-          {:cont, {:ok, Map.put(acc, key, to_string(value))}}
-
-        {:ok, _non_scalar} ->
-          {:halt, {:error, :invalid_request, "#{key} must be a scalar value"}}
+    Enum.reduce_while(@run_string_keys ++ @run_integer_keys, {:ok, %{}}, fn key, {:ok, acc} ->
+      case run_param(key, Map.get(params, key)) do
+        {:ok, nil} -> {:cont, {:ok, acc}}
+        {:ok, value} -> {:cont, {:ok, Map.put(acc, key, value)}}
+        {:error, _, _} = error -> {:halt, error}
       end
     end)
   end
+
+  defp run_param(_key, nil), do: {:ok, nil}
+
+  defp run_param(key, value) when key in @run_string_keys do
+    case parse_nonempty_string(value, key) do
+      {:ok, trimmed} -> {:ok, trimmed}
+      _ -> {:error, :invalid_request, "#{key} must be a non-blank string"}
+    end
+  end
+
+  defp run_param(_key, value) when is_integer(value), do: {:ok, Integer.to_string(value)}
+  defp run_param(_key, value) when is_binary(value), do: {:ok, value}
+  defp run_param(key, _value), do: {:error, :invalid_request, "#{key} must be an integer"}
 
   defp parse_required_string(params, key, true) do
     if Map.has_key?(params, key) do
@@ -502,22 +507,10 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
   end
 
   defp parse_spoke_selector(params) do
-    cond do
-      Map.has_key?(params, "spoke_selector") ->
-        case params["spoke_selector"] do
-          nil -> {:ok, %{}}
-          %{} = map -> {:ok, map}
-          _ -> {:error, :invalid_request, "spoke_selector must be an object"}
-        end
-
-      Enum.any?(
-        ~w(spoke_partition_id spoke_tags_text spoke_srql_query spoke_agent_uids_text),
-        &Map.has_key?(params, &1)
-      ) ->
-        {:ok, NetperfService.build_spoke_selector(params)}
-
-      true ->
-        {:ok, nil}
+    case Map.fetch(params, "spoke_selector") do
+      :error -> {:ok, nil}
+      {:ok, %{} = selector} -> {:ok, selector}
+      {:ok, _} -> {:error, :invalid_request, "spoke_selector must be an object"}
     end
   end
 
@@ -527,8 +520,8 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
         {:ok, nil}
 
       {:ok, ids} when is_list(ids) ->
-        if Enum.all?(ids, &is_binary/1) do
-          {:ok, ids |> Enum.map(&String.trim/1) |> Enum.reject(&(&1 == "")) |> Enum.uniq()}
+        if Enum.all?(ids, &(is_binary(&1) and String.trim(&1) != "")) do
+          {:ok, ids |> Enum.map(&String.trim/1) |> Enum.uniq()}
         else
           {:error, :invalid_request, "responder_ids must be an array of UUID strings"}
         end

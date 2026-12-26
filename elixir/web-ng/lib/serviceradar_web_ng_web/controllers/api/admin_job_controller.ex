@@ -3,7 +3,6 @@ defmodule ServiceRadarWebNGWeb.Api.AdminJobController do
   HTTP/JSON API for inspecting and triggering Oban / AshOban / manual jobs.
 
   * `GET /api/admin/jobs` (`settings.jobs.manage`)
-  * `GET /api/admin/jobs/:id` (`settings.jobs.manage`)
   * `POST /api/admin/jobs/:id/trigger` (`settings.jobs.manage`)
   """
 
@@ -16,12 +15,10 @@ defmodule ServiceRadarWebNGWeb.Api.AdminJobController do
   @permission "settings.jobs.manage"
   @default_per_page 50
   @max_per_page 200
-  @default_hours 24
-  @max_hours 168
 
   @doc "GET /api/admin/jobs"
   def index(conn, params) do
-    with {:ok, _scope} <- authorize_read(conn),
+    with {:ok, _scope} <- authorize_current(conn),
          {:ok, filters} <- parse_list_filters(params) do
       {jobs, filtered_count} = job_catalog().list_jobs(filters)
 
@@ -36,43 +33,6 @@ defmodule ServiceRadarWebNGWeb.Api.AdminJobController do
     else
       {:error, :unauthorized} -> send_error(conn, :unauthorized, "unauthorized", "Authentication required")
       {:error, :forbidden} -> send_error(conn, :forbidden, "forbidden", "Missing settings.jobs.manage permission")
-      {:error, :invalid_request, message} -> send_error(conn, :bad_request, "invalid_request", message)
-    end
-  end
-
-  @doc "GET /api/admin/jobs/:id"
-  def show(conn, %{"id" => raw_id} = params) do
-    with {:ok, _scope} <- authorize_read(conn),
-         {:ok, hours} <- parse_hours(params["hours"]),
-         {:ok, job} <- fetch_job(raw_id) do
-      recent_runs =
-        if job.worker do
-          job_catalog().get_recent_runs(job, limit: 20)
-        else
-          []
-        end
-
-      stats =
-        if job.worker do
-          job
-          |> job_catalog().get_aggregated_stats(hours: hours)
-          |> Map.put_new(:retried, 0)
-        else
-          %{total: 0, completed: 0, failed: 0, retried: 0, success_rate: 0, avg_duration_ms: nil}
-        end
-
-      json(conn, %{
-        "data" =>
-          job
-          |> job_to_json()
-          |> Map.put("recent_runs", Enum.map(recent_runs, &run_to_json/1))
-          |> Map.put("stats", stats)
-          |> Map.put("hours", hours)
-      })
-    else
-      {:error, :unauthorized} -> send_error(conn, :unauthorized, "unauthorized", "Authentication required")
-      {:error, :forbidden} -> send_error(conn, :forbidden, "forbidden", "Missing settings.jobs.manage permission")
-      {:error, :not_found} -> send_error(conn, :not_found, "not_found", "Job not found")
       {:error, :invalid_request, message} -> send_error(conn, :bad_request, "invalid_request", message)
     end
   end
@@ -100,16 +60,6 @@ defmodule ServiceRadarWebNGWeb.Api.AdminJobController do
       {:error, :not_found} -> send_error(conn, :not_found, "not_found", "Job not found")
       {:error, :no_worker} -> send_error(conn, :unprocessable_entity, "no_worker", "Job has no triggerable worker")
       {:error, reason} -> send_error(conn, :unprocessable_entity, "trigger_failed", format_reason(reason))
-    end
-  end
-
-  defp authorize_read(conn) do
-    case conn.assigns[:current_scope] do
-      %Scope{user: user} = scope when not is_nil(user) ->
-        if RBAC.can?(scope, @permission), do: {:ok, scope}, else: {:error, :forbidden}
-
-      _ ->
-        {:error, :unauthorized}
     end
   end
 
@@ -209,10 +159,6 @@ defmodule ServiceRadarWebNGWeb.Api.AdminJobController do
   defp parse_positive_int(_value, _default, _max, field),
     do: {:error, :invalid_request, "#{field} must be a positive integer"}
 
-  defp parse_hours(nil), do: {:ok, @default_hours}
-  defp parse_hours(""), do: {:ok, @default_hours}
-  defp parse_hours(val), do: parse_positive_int(val, @default_hours, @max_hours, "hours")
-
   defp normalize_search(value) when is_binary(value), do: String.trim(value)
   defp normalize_search(_), do: ""
 
@@ -232,19 +178,6 @@ defmodule ServiceRadarWebNGWeb.Api.AdminJobController do
       "last_run_at" => format_datetime(job.last_run_at),
       "next_run_at" => format_datetime(job.next_run_at),
       "integration_source_id" => Map.get(job, :integration_source_id)
-    }
-  end
-
-  defp run_to_json(run) do
-    %{
-      "id" => run.id,
-      "state" => to_string(run.state),
-      "attempt" => run.attempt,
-      "max_attempts" => run.max_attempts,
-      "inserted_at" => format_datetime(run.inserted_at),
-      "attempted_at" => format_datetime(run.attempted_at),
-      "completed_at" => format_datetime(run.completed_at),
-      "errors" => run.errors || []
     }
   end
 

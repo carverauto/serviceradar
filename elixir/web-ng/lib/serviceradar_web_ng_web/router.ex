@@ -851,13 +851,13 @@ defmodule ServiceRadarWebNGWeb.Router do
     post("/dashboards/authored/:id/panels/:panel_id/data", MobileDashboardController, :panel_data)
     get("/dashboards/package/:slug", MobileDashboardController, :show_package)
     post("/dashboards/package/:slug/panels/:panel_id/data", MobileDashboardController, :package_panel_data)
+    post("/alerts/bulk/acknowledge", AlertBulkController, :acknowledge)
+    post("/alerts/bulk/snooze", AlertBulkController, :snooze)
+    post("/alerts/bulk/unsnooze", AlertBulkController, :unsnooze)
     post("/alerts/:id/acknowledge", MobileAlertController, :acknowledge)
     post("/alerts/:id/snooze", MobileAlertController, :snooze)
     post("/alerts/:id/unsnooze", MobileAlertController, :unsnooze)
     post("/alerts/:id/resolve", MobileAlertController, :resolve)
-    post("/alerts/bulk/acknowledge", AlertBulkController, :mobile_acknowledge)
-    post("/alerts/bulk/snooze", AlertBulkController, :mobile_snooze)
-    post("/alerts/bulk/unsnooze", AlertBulkController, :mobile_unsnooze)
     post("/diagnostics/mtr", MtrController, :create)
     post("/diagnostics/mtr/bulk", MtrController, :bulk)
     post("/cameras/:camera_source_id/playback", MobileCameraPlaybackController, :create)
@@ -1178,7 +1178,6 @@ defmodule ServiceRadarWebNGWeb.Router do
 
     # Operator job catalog and edge dead-letter inventory reads
     get("/jobs", AdminJobController, :index)
-    get("/jobs/:id", AdminJobController, :show)
     get("/edge/dead-letters", DeadLetterController, :index)
   end
 

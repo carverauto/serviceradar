@@ -114,64 +114,70 @@ defmodule ServiceRadarWebNG.Inventory.EndpointInventoryRunner do
   @doc "Builds a validated package query payload for `endpoint_inventory.*_cache_query`."
   @spec package_query(map(), String.t(), String.t()) :: {:ok, map()} | {:error, term()}
   def package_query(params, mode, source \\ "api") when is_map(params) do
-    source_param = text(params["source"]) || text(params["package_manager"])
-
-    predicate =
-      [
-        {:name, text(params["name"])},
-        {:version, text(params["version"])},
-        {:package_manager, source_param}
-      ]
-      |> Enum.reject(fn {_k, v} -> is_nil(v) end)
-      |> Map.new()
-
-    with true <- Map.has_key?(predicate, :name) || {:error, :missing_package_name},
+    with {:ok, name} <- package_name(params["name"]),
+         {:ok, version} <- optional_filter(params["version"]),
+         {:ok, package_manager} <- optional_filter(params["source"]),
          {:ok, limit} <- parse_limit(params["limit"]) do
+      predicate =
+        [name: name, version: version, package_manager: package_manager]
+        |> Enum.reject(fn {_k, v} -> is_nil(v) end)
+        |> Map.new()
+
       {:ok, %{mode: mode, predicate: predicate, limit: limit, metadata: command_metadata(source)}}
     end
   end
 
-  @doc "Parses target agent selection (`:all` or a non-empty list of agent IDs)."
-  @spec asked_agents(map()) :: {:ok, :all | [String.t()]} | {:error, :missing_agent_ids}
-  def asked_agents(%{"agent_ids" => ids}) when is_list(ids) do
-    if Enum.all?(ids, &is_binary/1) do
-      cleaned =
-        ids
-        |> Enum.map(&String.trim/1)
-        |> Enum.reject(&(&1 == ""))
-        |> Enum.uniq()
+  @doc """
+  Parses target agent selection (`:all` or a non-empty list of agent IDs).
 
-      if cleaned == [], do: {:error, :missing_agent_ids}, else: {:ok, cleaned}
+  `hosts` may be omitted, `"all"`/`"connected"` (every connected agent), or
+  `"selected"` (requires `agent_ids`). `agent_ids` is an array of non-blank
+  strings and may only accompany an omitted or `"selected"` `hosts`.
+  """
+  @spec asked_agents(map()) :: {:ok, :all | [String.t()]} | {:error, :missing_agent_ids | :invalid_hosts}
+  def asked_agents(params) when is_map(params) do
+    with {:ok, agent_ids} <- parse_agent_ids(params["agent_ids"]) do
+      case {params["hosts"], agent_ids} do
+        {hosts, nil} when hosts in [nil, "all", "connected"] -> {:ok, :all}
+        {"selected", nil} -> {:error, :missing_agent_ids}
+        {hosts, ids} when hosts in [nil, "selected"] -> {:ok, ids}
+        _ -> {:error, :invalid_hosts}
+      end
+    end
+  end
+
+  defp parse_agent_ids(nil), do: {:ok, nil}
+
+  defp parse_agent_ids(ids) when is_list(ids) and ids != [] do
+    if Enum.all?(ids, &(is_binary(&1) and String.trim(&1) != "")) do
+      {:ok, ids |> Enum.map(&String.trim/1) |> Enum.uniq()}
     else
       {:error, :missing_agent_ids}
     end
   end
 
-  def asked_agents(%{"hosts" => "selected"} = params) do
-    case params["agent_ids"] do
-      raw when is_binary(raw) ->
-        case raw |> String.split([",", "\n", "\r", "\t", " "], trim: true) |> Enum.uniq() do
-          [] -> {:error, :missing_agent_ids}
-          agent_ids -> {:ok, agent_ids}
-        end
+  defp parse_agent_ids(_ids), do: {:error, :missing_agent_ids}
 
-      _other ->
-        {:error, :missing_agent_ids}
+  defp package_name(name) when is_binary(name) do
+    case text(name) do
+      nil -> {:error, :missing_package_name}
+      trimmed -> {:ok, trimmed}
     end
   end
 
-  def asked_agents(%{"agent_ids" => nil}), do: {:ok, :all}
+  defp package_name(nil), do: {:error, :missing_package_name}
+  defp package_name(_name), do: {:error, :invalid_package_filter}
 
-  def asked_agents(%{"agent_ids" => raw}) when is_binary(raw) do
-    case raw |> String.split([",", "\n", "\r", "\t", " "], trim: true) |> Enum.uniq() do
-      [] -> {:ok, :all}
-      agent_ids -> {:ok, agent_ids}
+  defp optional_filter(nil), do: {:ok, nil}
+
+  defp optional_filter(value) when is_binary(value) do
+    case text(value) do
+      nil -> {:error, :invalid_package_filter}
+      trimmed -> {:ok, trimmed}
     end
   end
 
-  def asked_agents(%{"agent_ids" => _invalid}), do: {:error, :missing_agent_ids}
-
-  def asked_agents(_params), do: {:ok, :all}
+  defp optional_filter(_value), do: {:error, :invalid_package_filter}
 
   defp authorize(scope, permission) do
     case CurrentUserAuthority.authorize(scope, [permission]) do
@@ -273,23 +279,14 @@ defmodule ServiceRadarWebNG.Inventory.EndpointInventoryRunner do
   defp parse_timeout_ms(_), do: {:error, :invalid_timeout_ms}
 
   defp parse_sources(nil), do: {:ok, @default_sources}
-  defp parse_sources([]), do: {:ok, @default_sources}
 
-  defp parse_sources(sources) when is_list(sources) do
-    if Enum.all?(sources, &is_binary/1) do
-      cleaned =
-        sources
-        |> Enum.map(&String.trim/1)
-        |> Enum.reject(&(&1 == ""))
-        |> Enum.uniq()
+  defp parse_sources(sources) when is_list(sources) and sources != [] do
+    cleaned = if Enum.all?(sources, &is_binary/1), do: sources |> Enum.map(&String.trim/1) |> Enum.uniq(), else: [""]
 
-      cond do
-        cleaned == [] -> {:error, :invalid_sources}
-        length(cleaned) > @max_sources -> {:error, :invalid_sources}
-        true -> {:ok, cleaned}
-      end
-    else
+    if "" in cleaned or length(cleaned) > @max_sources do
       {:error, :invalid_sources}
+    else
+      {:ok, cleaned}
     end
   end
 

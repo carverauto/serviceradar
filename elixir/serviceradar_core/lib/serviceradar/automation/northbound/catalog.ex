@@ -54,6 +54,16 @@ defmodule ServiceRadar.Automation.Northbound.Catalog do
     descriptor_actions(scope, "interface", opts)
   end
 
+  @doc """
+  Lists active device-scoped actions for callers holding
+  `northbound.actions.view`. Uses the view-authorized descriptor and provider
+  reads; dispatch still requires `northbound.actions.launch`.
+  """
+  @spec viewable_device_actions(term(), keyword()) :: [action_summary()]
+  def viewable_device_actions(scope, opts \\ []) do
+    descriptor_actions(scope, "device", Keyword.put(opts, :access, :view))
+  end
+
   @spec launchable_device_actions?(term()) :: boolean()
   def launchable_device_actions?(scope), do: eligible_device_actions(scope) != []
 
@@ -61,8 +71,11 @@ defmodule ServiceRadar.Automation.Northbound.Catalog do
   def launchable_interface_actions?(scope), do: eligible_interface_actions(scope) != []
 
   defp descriptor_actions(scope, action_scope, opts) do
+    read_action =
+      if Keyword.get(opts, :access) == :view, do: :enabled_for_scope, else: :launchable_for_scope
+
     ActionDescriptor
-    |> Ash.Query.for_read(:launchable_for_scope, %{scope: action_scope})
+    |> Ash.Query.for_read(read_action, %{scope: action_scope})
     |> Ash.read(scope: scope)
     |> case do
       {:ok, descriptors} ->
@@ -78,7 +91,7 @@ defmodule ServiceRadar.Automation.Northbound.Catalog do
   defp descriptor_actions_with_providers(descriptors, scope, action_scope, opts) do
     provider_ids = descriptors |> Enum.map(& &1.provider_id) |> Enum.uniq()
 
-    case ActionProvider.list_launch_candidates_by_ids(provider_ids, scope: scope) do
+    case providers_by_ids(provider_ids, scope, Keyword.get(opts, :access)) do
       {:ok, providers} ->
         providers_by_id = Map.new(providers, &{&1.id, &1})
 
@@ -92,6 +105,16 @@ defmodule ServiceRadar.Automation.Northbound.Catalog do
       {:error, _reason} ->
         []
     end
+  end
+
+  defp providers_by_ids(provider_ids, scope, :view) do
+    with {:ok, providers} <- ActionProvider.list_active(scope: scope) do
+      {:ok, Enum.filter(providers, &(&1.id in provider_ids and &1.provider_type != :ansible))}
+    end
+  end
+
+  defp providers_by_ids(provider_ids, scope, _access) do
+    ActionProvider.list_launch_candidates_by_ids(provider_ids, scope: scope)
   end
 
   defp descriptor_summary(descriptor, provider, scope, action_scope, opts) do

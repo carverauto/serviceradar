@@ -21,7 +21,6 @@ defmodule ServiceRadarWebNGWeb.Api.OperatorActionsSpecTest do
     {:post, "/api/v1/alerts/bulk/snooze"},
     {:post, "/api/v1/alerts/bulk/unsnooze"},
     {:get, "/api/admin/jobs"},
-    {:get, "/api/admin/jobs/{id}"},
     {:post, "/api/admin/jobs/{id}/trigger"},
     {:get, "/api/admin/edge/dead-letters"},
     {:post, "/api/admin/edge/dead-letters/replay"},

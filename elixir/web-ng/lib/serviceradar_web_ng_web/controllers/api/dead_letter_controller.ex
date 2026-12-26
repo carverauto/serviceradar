@@ -17,7 +17,7 @@ defmodule ServiceRadarWebNGWeb.Api.DeadLetterController do
 
   @doc "GET /api/admin/edge/dead-letters"
   def index(conn, _params) do
-    with {:ok, _scope} <- authorize_read(conn),
+    with {:ok, _scope} <- authorize_current(conn),
          {:ok, inventory} <- dead_letters_module().inventory() do
       json(conn, %{"data" => inventory})
     else
@@ -44,16 +44,6 @@ defmodule ServiceRadarWebNGWeb.Api.DeadLetterController do
   defp run_action(:replay, group, actor), do: dead_letters_module().replay(group, actor)
   defp run_action(:purge, group, actor), do: dead_letters_module().purge(group, actor)
 
-  defp authorize_read(conn) do
-    case conn.assigns[:current_scope] do
-      %Scope{user: user} = scope when not is_nil(user) ->
-        if RBAC.can?(scope, @permission), do: {:ok, scope}, else: {:error, :forbidden}
-
-      _ ->
-        {:error, :unauthorized}
-    end
-  end
-
   defp authorize_current(conn) do
     case conn.assigns[:current_scope] do
       %Scope{user: user} = scope when not is_nil(user) ->
@@ -70,12 +60,13 @@ defmodule ServiceRadarWebNGWeb.Api.DeadLetterController do
   # Preserves presence of `:contract` and `:reason` keys when explicitly supplied
   # (including JSON `null` -> `nil`, which selects messages missing that header).
   # Passing `all: true` clears contract/reason filters and acts on all held dead
-  # letters (optionally bounded by `through_sequence`).
+  # letters. `through_sequence` (the inventory snapshot boundary) is required so
+  # messages that arrived after the inspected inventory are never selected.
   defp parse_group(params) do
     with {:ok, through_sequence} <- parse_through_sequence(params["through_sequence"]),
          {:ok, all?} <- parse_all(params["all"]) do
       if all? do
-        {:ok, maybe_put_through(%{}, through_sequence)}
+        {:ok, %{through_sequence: through_sequence}}
       else
         with {:ok, contract_opt} <- parse_header_filter(params, "contract"),
              {:ok, reason_opt} <- parse_header_filter(params, "reason") do
@@ -83,7 +74,7 @@ defmodule ServiceRadarWebNGWeb.Api.DeadLetterController do
             %{}
             |> maybe_put_header(:contract, contract_opt)
             |> maybe_put_header(:reason, reason_opt)
-            |> maybe_put_through(through_sequence)
+            |> Map.put(:through_sequence, through_sequence)
 
           if map_size(Map.delete(group, :through_sequence)) == 0 do
             {:error, {:invalid_request, "Specify contract, reason, or all=true to select dead letters"}}
@@ -119,11 +110,6 @@ defmodule ServiceRadarWebNGWeb.Api.DeadLetterController do
 
   defp maybe_put_header(group, _key, :absent), do: group
   defp maybe_put_header(group, key, {:present, value}), do: Map.put(group, key, value)
-
-  defp maybe_put_through(group, nil), do: group
-  defp maybe_put_through(group, seq), do: Map.put(group, :through_sequence, seq)
-
-  defp parse_through_sequence(nil), do: {:ok, nil}
 
   defp parse_through_sequence(seq) when is_integer(seq) and seq > 0, do: {:ok, seq}
 

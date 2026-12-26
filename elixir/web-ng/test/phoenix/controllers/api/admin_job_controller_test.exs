@@ -29,11 +29,6 @@ defmodule ServiceRadarWebNGWeb.Api.AdminJobControllerTest do
     def list_jobs(_filters), do: {[@sample_job], 1}
     def get_job("manual:sample_maintenance"), do: {:ok, @sample_job}
     def get_job(_), do: {:error, :not_found}
-    def get_recent_runs(_job, _opts), do: []
-
-    def get_aggregated_stats(_job, _opts),
-      do: %{total: 0, completed: 0, failed: 0, retried: 0, success_rate: 0, avg_duration_ms: nil}
-
     def trigger_job(@sample_job) do
       if pid = Application.get_env(:serviceradar_web_ng, :admin_job_api_test_pid) do
         send(pid, {:job_triggered, @sample_job.id})
@@ -92,7 +87,7 @@ defmodule ServiceRadarWebNGWeb.Api.AdminJobControllerTest do
            |> json_response(403)
   end
 
-  test "admin lists jobs, inspects a job by encoded id, and triggers a run" do
+  test "admin lists jobs and triggers a run by encoded id" do
     admin = admin_user_fixture()
     conn = log_in_api_user(build_conn(), admin)
 
@@ -101,10 +96,6 @@ defmodule ServiceRadarWebNGWeb.Api.AdminJobControllerTest do
 
     invalid_sort = conn |> get(~p"/api/admin/jobs?sort_by=not_a_column") |> json_response(400)
     assert invalid_sort["error"] == "invalid_request"
-
-    detail = conn |> get(~p"/api/admin/jobs/#{encoded}") |> json_response(200)
-    assert detail["data"]["id"] == "manual:sample_maintenance"
-    assert is_list(detail["data"]["recent_runs"])
 
     triggered = conn |> post(~p"/api/admin/jobs/#{encoded}/trigger", %{}) |> json_response(202)
     assert triggered["data"]["oban_job_id"] == 42

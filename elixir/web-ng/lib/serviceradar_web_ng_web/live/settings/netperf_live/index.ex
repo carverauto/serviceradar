@@ -221,7 +221,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetperfLive.Index do
 
           {:edit_responder, %NetperfResponder{} = editing_record} ->
             attrs = Forms.build_responder_attrs(params, false)
-            NetperfResponder.update_responder(editing_record, attrs, scope: scope)
+            NetperfService.update_responder(scope, editing_record, attrs)
 
           _ ->
             {:error, :invalid_form_state}

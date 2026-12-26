@@ -9,6 +9,8 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionControllerTest do
 
   defmodule CatalogStub do
     @moduledoc false
+    def viewable_device_actions(scope), do: eligible_device_actions(scope)
+
     def eligible_device_actions(_scope) do
       [
         %{
@@ -33,8 +35,6 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionControllerTest do
         }
       ]
     end
-
-    def eligible_interface_actions(_scope), do: []
   end
 
   defmodule InvocationServiceStub do
@@ -87,7 +87,7 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionControllerTest do
     viewer = viewer_user_fixture()
     conn = log_in_api_user(build_conn(), viewer)
 
-    list_resp = conn |> get(~p"/api/v1/northbound-actions?scope=device") |> json_response(200)
+    list_resp = conn |> get(~p"/api/v1/northbound-actions") |> json_response(200)
     assert [%{"descriptor_id" => "00000000-0000-4000-8000-000000000101"}] = list_resp["data"]
 
     denied =
@@ -139,6 +139,27 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionControllerTest do
       |> json_response(422)
 
     assert invalid["error"] == "validation_error"
+
+    for {body, code} <- [
+          {%{"device_uids" => ["sr:dev-1", %{"x" => 1}]}, "invalid_device_uids"},
+          {%{"device_uids" => ["sr:dev-1"], "stop_on_error" => %{}}, "invalid_stop_on_error"},
+          {%{"device_uids" => ["sr:dev-1"], "input" => "reason"}, "invalid_input"},
+          {%{"device_uids" => ["sr:dev-1"], "descriptor_id" => %{}, "action_id" => "x"}, "invalid_action"},
+          {%{"device_uids" => ["sr:dev-1"], "descriptor_id" => 7}, "invalid_action"}
+        ] do
+      body =
+        Map.merge(
+          %{"descriptor_id" => "00000000-0000-4000-8000-000000000101", "input" => %{"reason" => "maintenance"}},
+          body
+        )
+
+      assert conn
+             |> post(~p"/api/v1/northbound-actions/launch", body)
+             |> json_response(400)
+             |> Map.get("error") == code
+    end
+
+    refute_received {:northbound_launch, _, _}
 
     launched =
       conn

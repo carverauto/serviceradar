@@ -1,6 +1,6 @@
 defmodule ServiceRadarWebNGWeb.Api.NorthboundActionController do
   @moduledoc """
-  HTTP/JSON API for listing and launching provider-neutral northbound actions.
+  HTTP/JSON API for listing and launching provider-neutral northbound device actions.
 
   * `GET /api/v1/northbound-actions` (`northbound.actions.view`)
   * `POST /api/v1/northbound-actions/launch` (`northbound.actions.launch`)
@@ -19,34 +19,32 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionController do
   @view_permission "northbound.actions.view"
   @launch_permission "northbound.actions.launch"
   @max_targets 1_000
+  @target_scope "device"
 
   @doc "GET /api/v1/northbound-actions"
-  def index(conn, params) do
-    with {:ok, scope} <- authorize_view(conn),
-         {:ok, action_scope} <- parse_action_scope(params["scope"]) do
-      actions = load_actions(scope, action_scope)
-      json(conn, %{"data" => Enum.map(actions, &serialize_action/1)})
-    else
+  def index(conn, _params) do
+    case authorize(conn, @view_permission) do
+      {:ok, scope} ->
+        actions = catalog_module().viewable_device_actions(scope)
+        json(conn, %{"data" => Enum.map(actions, &serialize_action/1)})
+
       {:error, :unauthorized} ->
         send_error(conn, :unauthorized, "unauthorized", "Authentication required")
 
       {:error, :forbidden} ->
         send_error(conn, :forbidden, "forbidden", "Missing northbound.actions.view permission")
-
-      {:error, :invalid_scope} ->
-        send_error(conn, :bad_request, "invalid_scope", "scope must be device, interface, or all")
     end
   end
 
   @doc "POST /api/v1/northbound-actions/launch"
   def launch(conn, params) when is_map(params) do
-    with {:ok, fresh_scope} <- authorize_launch(conn),
+    with {:ok, fresh_scope} <- authorize(conn, @launch_permission),
          {:ok, targets} <- parse_targets(params),
-         target_scope = infer_target_scope(targets),
-         {:ok, action} <- find_action(fresh_scope, params, target_scope),
-         {:ok, input_values} <- parse_input(action, params, target_scope) do
-      on_error = NorthboundActionForm.on_error_mode(NorthboundActionForm.stop_on_error?(params["stop_on_error"]))
-      dispatch_batches(conn, fresh_scope, action, targets, input_values, on_error, target_scope)
+         {:ok, on_error} <- parse_on_error(params),
+         {:ok, raw_input} <- parse_raw_input(params),
+         {:ok, action} <- find_action(fresh_scope, params),
+         {:ok, input_values} <- parse_input(action, raw_input) do
+      dispatch_batches(conn, fresh_scope, action, targets, input_values, on_error)
     else
       {:error, :unauthorized} ->
         send_error(conn, :unauthorized, "unauthorized", "Authentication required")
@@ -65,7 +63,7 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionController do
     end
   end
 
-  defp dispatch_batches(conn, scope, action, targets, input_values, on_error, target_scope) do
+  defp dispatch_batches(conn, scope, action, targets, input_values, on_error) do
     actor = scope_actor(scope)
 
     {status_tag, summary} =
@@ -105,7 +103,7 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionController do
                 }}}
 
             {:error, reason} ->
-              formatted = NorthboundActionForm.format_launch_error(reason, target_scope)
+              formatted = NorthboundActionForm.format_launch_error(reason, @target_scope)
 
               next_acc = %{
                 acc
@@ -164,20 +162,10 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionController do
     end
   end
 
-  defp authorize_view(conn) do
+  defp authorize(conn, permission) do
     case conn.assigns[:current_scope] do
       %Scope{user: user} = scope when not is_nil(user) ->
-        if RBAC.can?(scope, @view_permission), do: {:ok, scope}, else: {:error, :forbidden}
-
-      _ ->
-        {:error, :unauthorized}
-    end
-  end
-
-  defp authorize_launch(conn) do
-    case conn.assigns[:current_scope] do
-      %Scope{user: user} = scope when not is_nil(user) ->
-        case RBAC.authorize_current(scope, [@launch_permission]) do
+        case RBAC.authorize_current(scope, [permission]) do
           {:ok, fresh_scope} -> {:ok, fresh_scope}
           {:error, _reason} -> {:error, :forbidden}
         end
@@ -187,125 +175,85 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionController do
     end
   end
 
-  defp parse_action_scope(nil), do: {:ok, :all}
-  defp parse_action_scope(""), do: {:ok, :all}
-  defp parse_action_scope("all"), do: {:ok, :all}
-  defp parse_action_scope("device"), do: {:ok, :device}
-  defp parse_action_scope("interface"), do: {:ok, :interface}
-  defp parse_action_scope(_), do: {:error, :invalid_scope}
-
-  defp load_actions(scope, :device), do: catalog_module().eligible_device_actions(scope)
-  defp load_actions(scope, :interface), do: catalog_module().eligible_interface_actions(scope)
-
-  defp load_actions(scope, :all) do
-    catalog_module().eligible_device_actions(scope) ++
-      catalog_module().eligible_interface_actions(scope)
-  end
-
-  defp parse_targets(%{"targets" => targets}) when is_list(targets) and targets != [] do
-    if length(targets) > @max_targets do
-      {:error, {:invalid_request, "too_many_targets", "targets exceeds maximum of #{@max_targets}"}}
-    else
-      targets
-      |> Enum.reduce_while({:ok, []}, fn target, {:ok, acc} ->
-        case normalize_target(target) do
-          {:ok, normalized} -> {:cont, {:ok, [normalized | acc]}}
-          {:error, msg} -> {:halt, {:error, {:invalid_request, "invalid_targets", msg}}}
-        end
-      end)
-      |> case do
-        {:ok, list} -> {:ok, Enum.reverse(list)}
-        error -> error
-      end
-    end
-  end
-
   defp parse_targets(%{"device_uids" => uids}) when is_list(uids) and uids != [] do
-    if length(uids) > @max_targets do
-      {:error, {:invalid_request, "too_many_targets", "device_uids exceeds maximum of #{@max_targets}"}}
-    else
-      cleaned =
-        uids
-        |> Enum.filter(&is_binary/1)
-        |> Enum.map(&String.trim/1)
-        |> Enum.reject(&(&1 == ""))
-        |> Enum.uniq()
+    cond do
+      length(uids) > @max_targets ->
+        {:error, {:invalid_request, "too_many_targets", "device_uids exceeds maximum of #{@max_targets}"}}
 
-      if cleaned == [] do
-        {:error, {:invalid_request, "targets_required", "At least one target is required"}}
-      else
-        {:ok, Enum.map(cleaned, &%{kind: "device", device_uid: &1})}
-      end
+      Enum.all?(uids, &(is_binary(&1) and String.trim(&1) != "")) ->
+        {:ok, uids |> Enum.map(&String.trim/1) |> Enum.uniq() |> Enum.map(&%{kind: "device", device_uid: &1})}
+
+      true ->
+        {:error, {:invalid_request, "invalid_device_uids", "device_uids must contain only non-blank strings"}}
     end
   end
 
   defp parse_targets(_params) do
-    {:error, {:invalid_request, "targets_required", "targets or device_uids must be a non-empty array"}}
+    {:error, {:invalid_request, "targets_required", "device_uids must be a non-empty array of device UIDs"}}
   end
 
-  defp normalize_target(%{"kind" => kind} = target) when kind in ["device", "interface"] do
-    device_uid = trimmed(target["device_uid"])
-    interface_uid = trimmed(target["interface_uid"])
-
-    cond do
-      kind == "device" and is_binary(device_uid) ->
-        {:ok, %{kind: "device", device_uid: device_uid}}
-
-      kind == "interface" and is_binary(device_uid) and is_binary(interface_uid) ->
-        {:ok, %{kind: "interface", device_uid: device_uid, interface_uid: interface_uid}}
-
-      kind == "interface" and is_binary(interface_uid) ->
-        {:ok, %{kind: "interface", interface_uid: interface_uid}}
-
-      true ->
-        {:error, "target of kind '#{kind}' is missing required identifier fields"}
+  defp parse_on_error(params) do
+    case Map.get(params, "stop_on_error", false) do
+      true -> {:ok, :halt}
+      false -> {:ok, :continue}
+      _ -> {:error, {:invalid_request, "invalid_stop_on_error", "stop_on_error must be a boolean"}}
     end
   end
 
-  defp normalize_target(%{} = _target), do: {:error, "each target requires kind ('device' or 'interface')"}
-  defp normalize_target(_), do: {:error, "each target must be an object"}
+  defp parse_raw_input(params) do
+    case Map.fetch(params, "input") do
+      :error -> {:ok, %{}}
+      {:ok, %{} = input} -> {:ok, input}
+      {:ok, _} -> {:error, {:invalid_request, "invalid_input", "input must be a JSON object"}}
+    end
+  end
 
-  defp infer_target_scope([%{kind: "interface"} | _]), do: "interface"
-  defp infer_target_scope(_), do: "device"
-
-  defp find_action(scope, params, target_scope) do
-    raw_id = trimmed(params["descriptor_id"]) || trimmed(params["action_id"])
-
-    if is_nil(raw_id) do
-      {:error, {:invalid_request, "action_required", "descriptor_id or action_id is required"}}
-    else
-      actions =
-        case target_scope do
-          "interface" -> catalog_module().eligible_interface_actions(scope)
-          _ -> catalog_module().eligible_device_actions(scope)
-        end
-
+  defp find_action(scope, params) do
+    with {:ok, raw_id} <- requested_action_id(params) do
       normalized_descriptor_id = String.replace_prefix(raw_id, "northbound:", "")
 
-      case Enum.find(actions, fn a ->
-             a.id == raw_id or a.descriptor_id == raw_id or a.descriptor_id == normalized_descriptor_id
-           end) do
+      scope
+      |> catalog_module().eligible_device_actions()
+      |> Enum.find(fn a ->
+        a.id == raw_id or a.descriptor_id == raw_id or a.descriptor_id == normalized_descriptor_id
+      end)
+      |> case do
         nil -> {:error, :action_not_found}
         action -> {:ok, action}
       end
     end
   end
 
-  defp parse_input(action, params, target_scope) do
-    raw_input =
-      case params["input_values"] || params["input"] do
-        %{} = map -> map
-        nil -> %{}
-        _ -> :invalid
-      end
+  defp requested_action_id(params) do
+    case {Map.fetch(params, "descriptor_id"), Map.fetch(params, "action_id")} do
+      {{:ok, _}, {:ok, _}} ->
+        {:error, {:invalid_request, "invalid_action", "Provide descriptor_id or action_id, not both"}}
 
-    if raw_input == :invalid do
-      {:error, {:invalid_request, "invalid_input", "input must be a JSON object"}}
-    else
-      case NorthboundActionForm.parse_input(action, %{"input" => raw_input}) do
-        {:ok, parsed} -> {:ok, parsed}
-        {:error, reason} -> {:error, {:validation, NorthboundActionForm.format_launch_error(reason, target_scope)}}
-      end
+      {{:ok, value}, :error} ->
+        nonblank_id(value, "descriptor_id")
+
+      {:error, {:ok, value}} ->
+        nonblank_id(value, "action_id")
+
+      {:error, :error} ->
+        {:error, {:invalid_request, "action_required", "descriptor_id or action_id is required"}}
+    end
+  end
+
+  defp nonblank_id(value, field) when is_binary(value) do
+    case String.trim(value) do
+      "" -> {:error, {:invalid_request, "invalid_action", "#{field} must be a non-blank string"}}
+      trimmed -> {:ok, trimmed}
+    end
+  end
+
+  defp nonblank_id(_value, field),
+    do: {:error, {:invalid_request, "invalid_action", "#{field} must be a non-blank string"}}
+
+  defp parse_input(action, raw_input) do
+    case NorthboundActionForm.parse_input(action, %{"input" => raw_input}) do
+      {:ok, parsed} -> {:ok, parsed}
+      {:error, reason} -> {:error, {:validation, NorthboundActionForm.format_launch_error(reason, @target_scope)}}
     end
   end
 
@@ -334,15 +282,6 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionController do
 
   defp scope_actor(%{user: user}) when not is_nil(user), do: user
   defp scope_actor(_scope), do: nil
-
-  defp trimmed(val) when is_binary(val) do
-    case String.trim(val) do
-      "" -> nil
-      s -> s
-    end
-  end
-
-  defp trimmed(_), do: nil
 
   defp catalog_module do
     Application.get_env(:serviceradar_web_ng, :northbound_catalog_module, NorthboundCatalog)

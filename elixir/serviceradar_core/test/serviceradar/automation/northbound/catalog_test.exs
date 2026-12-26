@@ -133,6 +133,31 @@ defmodule ServiceRadar.Automation.Northbound.CatalogTest do
     refute reloaded_descriptor.enabled
   end
 
+  test "view-only catalog lists active non-Ansible device actions without launch permission", %{
+    actor: actor
+  } do
+    view_scope = %{
+      actor: %{
+        id: Ash.UUID.generate(),
+        email: "northbound-view-only@serviceradar.local",
+        role: :viewer,
+        permissions: MapSet.new(["northbound.actions.view"])
+      }
+    }
+
+    {_native_provider, native_descriptor} = create_action(actor, :native, enabled: true)
+    {_ansible_provider, ansible_descriptor} = create_action(actor, :ansible, enabled: true)
+    {_disabled_provider, disabled_descriptor} = create_action(actor, :native, enabled: false)
+
+    assert Catalog.eligible_device_actions(view_scope) == []
+
+    ids = MapSet.new(Catalog.viewable_device_actions(view_scope), & &1.descriptor_id)
+
+    assert MapSet.member?(ids, native_descriptor.id)
+    refute MapSet.member?(ids, ansible_descriptor.id)
+    refute MapSet.member?(ids, disabled_descriptor.id)
+  end
+
   defp create_action(actor, provider_type, opts) do
     unique = System.unique_integer([:positive])
 

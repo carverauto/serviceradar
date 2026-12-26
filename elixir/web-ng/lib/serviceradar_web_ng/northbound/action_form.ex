@@ -10,13 +10,6 @@ defmodule ServiceRadarWebNG.Northbound.ActionForm do
   @spec launch_batch_size() :: pos_integer()
   def launch_batch_size, do: @launch_batch_size
 
-  @spec stop_on_error?(term()) :: boolean()
-  def stop_on_error?(value), do: value in [true, "true", "on", "1", 1]
-
-  @spec on_error_mode(boolean()) :: :halt | :continue
-  def on_error_mode(true), do: :halt
-  def on_error_mode(_), do: :continue
-
   def default_params(action) do
     input =
       action
@@ -207,6 +200,10 @@ defmodule ServiceRadarWebNG.Northbound.ActionForm do
     "#{humanize(field)} must be a number."
   end
 
+  def format_launch_error({:invalid_boolean, field}, _target_label) do
+    "#{humanize(field)} must be true or false."
+  end
+
   def format_launch_error({:invalid_string, field}, _target_label) do
     "#{humanize(field)} must be text."
   end
@@ -285,7 +282,7 @@ defmodule ServiceRadarWebNG.Northbound.ActionForm do
         {:ok, nil}
 
       type == "boolean" ->
-        {:ok, raw in [true, "true", "on", "1", 1]}
+        cast_boolean_value(raw)
 
       type == "integer" ->
         cast_integer_value(raw)
@@ -300,6 +297,10 @@ defmodule ServiceRadarWebNG.Northbound.ActionForm do
         cast_string_value(raw)
     end
   end
+
+  defp cast_boolean_value(raw) when raw in [true, "true", "on", "1", 1], do: {:ok, true}
+  defp cast_boolean_value(raw) when raw in [false, "false", "off", "0", 0], do: {:ok, false}
+  defp cast_boolean_value(_raw), do: {:error, :invalid_boolean}
 
   defp cast_integer_value(raw) when is_integer(raw), do: {:ok, raw}
 

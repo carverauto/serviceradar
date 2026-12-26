@@ -93,7 +93,9 @@ defmodule ServiceRadarWebNGWeb.Api.EndpointInventoryCommandController do
        when reason in [
               :invalid_uid,
               :missing_package_name,
+              :invalid_package_filter,
               :missing_agent_ids,
+              :invalid_hosts,
               :invalid_mode,
               :invalid_limit,
               :invalid_partition_id,
@@ -152,12 +154,17 @@ defmodule ServiceRadarWebNGWeb.Api.EndpointInventoryCommandController do
 
   defp validation_message(:invalid_uid), do: "Invalid device uid"
   defp validation_message(:missing_package_name), do: "name is required"
-  defp validation_message(:missing_agent_ids), do: "agent_ids must contain at least one agent id"
+  defp validation_message(:invalid_package_filter), do: "name, version and source must be non-blank strings"
+  defp validation_message(:missing_agent_ids), do: "agent_ids must be a non-empty array of non-blank agent ids"
+
+  defp validation_message(:invalid_hosts),
+    do: "hosts must be all, connected, or selected; agent_ids requires hosts selected or omitted"
+
   defp validation_message(:invalid_mode), do: "mode must be detail or count"
   defp validation_message(:invalid_limit), do: "limit must be a positive integer"
   defp validation_message(:invalid_partition_id), do: "partition_id must be a string"
   defp validation_message(:invalid_timeout_ms), do: "timeout_ms must be a positive integer"
-  defp validation_message(:invalid_sources), do: "sources must be a non-empty list of strings"
+  defp validation_message(:invalid_sources), do: "sources must be a non-empty list of non-blank strings"
 
   defp sanitize_cohort_answer(answer) when is_map(answer) do
     answer

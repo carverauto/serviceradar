@@ -112,6 +112,16 @@ defmodule ServiceRadarWebNGWeb.Api.DeadLetterControllerTest do
     # Empty selector rejected cleanly
     assert conn |> post(~p"/api/admin/edge/dead-letters/replay", %{}) |> json_response(400)
 
+    for {path, body} <- [
+          {~p"/api/admin/edge/dead-letters/purge", %{"all" => true}},
+          {~p"/api/admin/edge/dead-letters/replay", %{"contract" => nil, "reason" => "decode_failed"}}
+        ] do
+      assert conn |> post(path, body) |> json_response(400) |> Map.get("error") == "invalid_request"
+    end
+
+    refute_received {:purge, _, _}
+    refute_received {:replay, _, _}
+
     # Explicit null contract preserves `:contract => nil` for DeadLetters.filters/1
     replayed =
       conn

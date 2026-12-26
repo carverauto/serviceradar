@@ -50,7 +50,20 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileAlertSpec do
       "MobileAlertBulkSnoozeRequest" => %{
         object(%{
           alert_ids: array(uuid()),
-          duration: one_of(Enum.map(AlertActions.snooze_options(), & &1.value)),
+          duration:
+            one_of(Enum.map(AlertActions.snooze_options(), & &1.value) ++ [AlertActions.custom_snooze_value()]),
+          custom_minutes: %Schema{
+            description:
+              "Required when duration is custom: #{AlertActions.min_custom_snooze_minutes()}..#{AlertActions.max_custom_snooze_minutes()} minutes, as an integer or a decimal string",
+            oneOf: [
+              %Schema{
+                type: :integer,
+                minimum: AlertActions.min_custom_snooze_minutes(),
+                maximum: AlertActions.max_custom_snooze_minutes()
+              },
+              %Schema{type: :string, pattern: "^[0-9]+$"}
+            ]
+          },
           note: string()
         })
         | required: [:alert_ids, :duration]

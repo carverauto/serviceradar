@@ -143,6 +143,23 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfControllerTest do
       |> json_response(200)
 
     assert enabled_resp["data"]["enabled"] == true
+    assert enabled_resp["data"]["authority_epoch"] == 3
+
+    patched_off =
+      conn
+      |> patch(~p"/api/admin/netperf/responders/#{responder_id}", %{"enabled" => false, "max_concurrent_sessions" => 3})
+      |> json_response(200)
+
+    assert patched_off["data"]["enabled"] == false
+    assert patched_off["data"]["authority_epoch"] == 4
+
+    patched_on =
+      conn
+      |> patch(~p"/api/admin/netperf/responders/#{responder_id}", %{"enabled" => true})
+      |> json_response(200)
+
+    assert patched_on["data"]["enabled"] == true
+    assert patched_on["data"]["authority_epoch"] == 4
 
     # 3. Policy create / update / disable / enable + responder link sync
     policy_name = "API Policy #{System.unique_integer([:positive])}"
@@ -161,6 +178,21 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfControllerTest do
 
     policy_id = policy_create["data"]["id"]
     assert policy_create["data"]["responder_ids"] == [responder_id]
+
+    for body <- [
+          %{"responder_ids" => [""]},
+          %{"spoke_selector" => nil},
+          %{"spoke_partition_id" => nil, "spoke_selector" => "default"}
+        ] do
+      assert conn
+             |> patch(~p"/api/admin/netperf/policies/#{policy_id}", body)
+             |> json_response(400)
+             |> Map.get("error") == "invalid_request"
+    end
+
+    unchanged = conn |> get(~p"/api/admin/netperf/policies/#{policy_id}") |> json_response(200)
+    assert unchanged["data"]["responder_ids"] == [responder_id]
+    assert unchanged["data"]["spoke_selector"] == %{"partition_id" => "default"}
 
     policy_disable =
       conn
@@ -232,6 +264,16 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfControllerTest do
            })
            |> json_response(400)
            |> Map.get("error") == "invalid_request"
+
+    assert conn
+           |> post(~p"/api/admin/netperf/runs", %{
+             "sender_agent_id" => spoke_uid,
+             "target_address" => true
+           })
+           |> json_response(400)
+           |> Map.get("error") == "invalid_request"
+
+    refute_received {:netperf_run_dispatched, _, _, _}
 
     # 5. Deletes in dependency order
     assert conn |> delete(~p"/api/admin/netperf/policies/#{policy_id}") |> response(204)

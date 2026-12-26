@@ -134,32 +134,52 @@ defmodule ServiceRadarWebNGWeb.Api.AlertBulkControllerTest do
            |> Map.get("error") == "invalid_duration"
   end
 
-  test "mobile scope reaches /api/mobile/v1/alerts/bulk/*, enforces enumerated snooze, and checks live RBAC",
+  test "rejects the undocumented ids alias and a non-string note", %{a1: a1} do
+    operator = operator_user_fixture()
+    conn = log_in_api_user(build_conn(), operator)
+
+    assert conn
+           |> post(~p"/api/v1/alerts/bulk/acknowledge", %{"ids" => [a1.id]})
+           |> json_response(400)
+           |> Map.get("error") == "invalid_alert_ids"
+
+    assert conn
+           |> post(~p"/api/v1/alerts/bulk/acknowledge", %{"alert_ids" => [a1.id], "note" => %{"x" => 1}})
+           |> json_response(400)
+           |> Map.get("error") == "invalid_note"
+
+    assert acknowledgements(a1) == []
+  end
+
+  test "mobile scope reaches /api/mobile/v1/alerts/bulk/* ahead of /alerts/:id routes, accepts custom snooze, and checks live RBAC",
        %{a1: a1, a2: a2} do
     operator = operator_user_fixture()
     {_grant, tokens} = sign_in(operator, installation())
-
-    # Mobile snooze rejects custom_minutes (enumerated durations only)
-    assert build_conn()
-           |> put_req_header("authorization", "Bearer #{tokens.access_token}")
-           |> post(~p"/api/mobile/v1/alerts/bulk/snooze", %{
-             "alert_ids" => [a1.id],
-             "duration" => "custom",
-             "custom_minutes" => "15"
-           })
-           |> json_response(400)
-           |> Map.get("error") == "invalid_duration"
 
     snoozed =
       build_conn()
       |> put_req_header("authorization", "Bearer #{tokens.access_token}")
       |> post(~p"/api/mobile/v1/alerts/bulk/snooze", %{
-        "alert_ids" => [a1.id, a2.id],
-        "duration" => "1h"
+        "alert_ids" => [a1.id],
+        "duration" => "custom",
+        "custom_minutes" => "15"
       })
       |> json_response(200)
 
-    assert Enum.sort(snoozed["succeeded"]) == Enum.sort([a1.id, a2.id])
+    assert snoozed["succeeded"] == [a1.id]
+    assert stored(a1).snooze_until
+
+    snoozed =
+      build_conn()
+      |> put_req_header("authorization", "Bearer #{tokens.access_token}")
+      |> post(~p"/api/mobile/v1/alerts/bulk/snooze", %{
+        "alert_ids" => [a2.id],
+        "duration" => "custom",
+        "custom_minutes" => 30
+      })
+      |> json_response(200)
+
+    assert snoozed["succeeded"] == [a2.id]
 
     unsnoozed =
       build_conn()

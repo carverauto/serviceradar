@@ -350,12 +350,18 @@ defmodule ServiceRadarWebNG.Monitoring.NetperfService do
     end
   end
 
-  @doc "Updates a Hub Responder."
+  @doc """
+  Updates a Hub Responder. A change of `:enabled` goes through the enable and
+  disable actions, so disabling always bumps the authority epoch.
+  """
   @spec update_responder(map(), NetperfResponder.t() | String.t(), map()) ::
           {:ok, NetperfResponder.t()} | {:error, term()}
   def update_responder(scope, %NetperfResponder{} = responder, attrs) when is_map(attrs) do
+    {enabled, field_attrs} = Map.pop(attrs, :enabled)
+
     with {:ok, _auth} <- authorize(scope),
-         {:ok, updated} <- NetperfResponder.update_responder(responder, attrs, scope: scope) do
+         {:ok, updated} <- NetperfResponder.update_responder(responder, field_attrs, scope: scope),
+         {:ok, updated} <- apply_responder_enabled(scope, updated, enabled) do
       reload_responder(updated.id, scope)
     end
   end
@@ -365,6 +371,11 @@ defmodule ServiceRadarWebNG.Monitoring.NetperfService do
       update_responder(scope, responder, attrs)
     end
   end
+
+  defp apply_responder_enabled(_scope, responder, nil), do: {:ok, responder}
+  defp apply_responder_enabled(_scope, %NetperfResponder{enabled: same} = responder, same), do: {:ok, responder}
+  defp apply_responder_enabled(scope, responder, true), do: NetperfResponder.enable_responder(responder, scope: scope)
+  defp apply_responder_enabled(scope, responder, false), do: NetperfResponder.disable_responder(responder, scope: scope)
 
   @doc "Enables or disables a Hub Responder."
   @spec set_responder_enabled(map(), NetperfResponder.t() | String.t(), boolean()) ::

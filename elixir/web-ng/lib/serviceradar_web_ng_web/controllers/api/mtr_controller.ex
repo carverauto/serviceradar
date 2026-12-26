@@ -64,6 +64,8 @@ defmodule ServiceRadarWebNGWeb.Api.MtrController do
               :missing_agent,
               :missing_target,
               :missing_targets,
+              :invalid_targets,
+              :invalid_target_query,
               :invalid_protocol,
               :invalid_execution_profile,
               :invalid_concurrency,
@@ -110,6 +112,10 @@ defmodule ServiceRadarWebNGWeb.Api.MtrController do
   defp validation_message(:missing_agent), do: "agent_id is required"
   defp validation_message(:missing_target), do: "target is required"
   defp validation_message(:missing_targets), do: "Provide at least one target or a target_query"
+  defp validation_message(:invalid_targets),
+    do: "targets must be an array of non-blank strings and may not be combined with target_query"
+
+  defp validation_message(:invalid_target_query), do: "target_query must be a string"
   defp validation_message(:invalid_protocol), do: "protocol must be icmp, udp, or tcp"
   defp validation_message(:invalid_execution_profile), do: "execution_profile must be fast, balanced, or deep"
   defp validation_message(:invalid_concurrency), do: "concurrency must be an integer between 1 and 256"

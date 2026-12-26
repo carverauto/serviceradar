@@ -120,6 +120,21 @@ defmodule ServiceRadarWebNGWeb.Api.MtrControllerTest do
     assert bulk_opts[:tcp_port] == 443
     assert bulk_opts[:execution_profile] == "balanced"
 
+    for {body, code} <- [
+          {%{"targets" => ["192.0.2.10", %{"x" => 1}]}, "invalid_targets"},
+          {%{"targets" => "192.0.2.10"}, "invalid_targets"},
+          {%{"targets" => ["192.0.2.10"], "target_query" => "ip:192.0.2.10"}, "invalid_targets"},
+          {%{"target_query" => %{"q" => "x"}}, "invalid_target_query"},
+          {%{"targets" => ["192.0.2.10"], "protocol" => "icmp", "tcp_port" => %{}}, "invalid_tcp_port"}
+        ] do
+      assert conn
+             |> post(~p"/api/v1/diagnostics/mtr/bulk", Map.put(body, "agent_id", "agent-01"))
+             |> json_response(400)
+             |> Map.get("error") == code
+    end
+
+    refute_received {:mtr_bulk, _, _, _}
+
     # Operators do not hold observability.cases.view
     forbidden_srql =
       conn
