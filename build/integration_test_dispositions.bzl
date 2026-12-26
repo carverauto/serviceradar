@@ -115,6 +115,7 @@ ASYNC_INTEGRATION_SRCS = [
     "test/serviceradar/inventory/awx_host_identity_db_test.exs",
     "test/serviceradar/inventory/bumblebee_ingestor_test.exs",
     "test/serviceradar/inventory/deleted_device_sighting_acknowledgement_db_test.exs",
+    "test/serviceradar/inventory/deleted_device_sighting_evidence_db_test.exs",
     "test/serviceradar/inventory/deleted_device_sightings_db_test.exs",
     "test/serviceradar/inventory/device_facts_test.exs",
     "test/serviceradar/inventory/device_hostname_rdns_eligible_uids_db_test.exs",

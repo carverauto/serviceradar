@@ -5,13 +5,16 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.View.DeletedDevicesFo
   use ServiceRadarWebNGWeb, :html
 
   alias ServiceRadarWebNG.Devices.DeletedStillSeen
+  alias ServiceRadarWebNG.RBAC
 
   @doc "The number for one sweep group, `:unavailable`, or nil when the user may not view devices."
   @spec load(map(), String.t()) :: non_neg_integer() | :unavailable | nil
   def load(scope, group_id) do
-    case DeletedStillSeen.count(scope, %{observer_kind: "sweep", observer_ref: group_id}) do
-      {:ok, count} -> count
-      {:error, :forbidden} -> nil
+    with {:ok, scope} <- RBAC.authorize_current(scope, ["devices.view"]),
+         {:ok, count} <- DeletedStillSeen.count(scope, %{sweep_group_id: group_id}) do
+      count
+    else
+      {:error, reason} when reason in [:forbidden, :permission_revoked] -> nil
       {:error, _reason} -> :unavailable
     end
   end
@@ -26,7 +29,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.View.DeletedDevicesFo
       <div class="mt-1">
         <.link
           :if={is_integer(@found) and @found > 0}
-          navigate={~p"/devices/deleted-seen?#{[observer_kind: "sweep", observer_ref: @group_id]}"}
+          navigate={~p"/devices/deleted-seen?#{[sweep_group_id: @group_id]}"}
           class="text-sr-brand hover:underline"
           aria-label={"Show the #{@found} deleted devices this job still finds"}
         >

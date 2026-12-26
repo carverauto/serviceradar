@@ -10,7 +10,7 @@ defmodule ServiceRadar.NetworkDiscovery.DeletedDevicePolls do
 
   # `entry` is the mapper's polled or sighted device, `records` the interface or topology
   # records that reported it. Each job among them is an observer of its own. With
-  # `identity_macs`, each job's MAC comes from its own records; without, the entry's MAC is used.
+  # `identity_macs`, each job's MAC comes from its own records; without, the MAC the entry reports.
   @spec record([{String.t(), map(), [map()]}], ([map()] -> [String.t()]) | nil) :: :ok
   def record(polls, identity_macs \\ nil) do
     DeletedDeviceSightings.record(
@@ -24,7 +24,7 @@ defmodule ServiceRadar.NetworkDiscovery.DeletedDevicePolls do
             observer_ref: observer_ref,
             address: entry.device_ip,
             hostname: reported |> List.first(%{}) |> Map.get(:neighbor_system_name),
-            mac: if(identity_macs, do: identity_macs.(reported), else: entry.macs)
+            mac: if(identity_macs, do: identity_macs.(reported), else: entry.reported_macs)
           }
         end)
       end)

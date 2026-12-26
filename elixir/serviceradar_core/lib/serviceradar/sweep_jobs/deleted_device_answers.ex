@@ -17,7 +17,8 @@ defmodule ServiceRadar.SweepJobs.DeletedDeviceAnswers do
           device_uid: device_uid,
           observer_ref: sweep_group_id || @unresolved_group,
           address: result["host_ip"],
-          hostname: result["hostname"]
+          hostname: result["hostname"],
+          mac: result["mac"]
         }
       end)
     )

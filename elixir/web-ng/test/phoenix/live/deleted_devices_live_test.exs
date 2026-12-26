@@ -31,7 +31,7 @@ defmodule ServiceRadarWebNGWeb.DeletedDevicesLiveTest do
       )
       |> Ash.create!()
 
-    %{group: group, filter: %{observer_kind: "sweep", observer_ref: group.id}}
+    %{group: group, filter: %{sweep_group_id: group.id}}
   end
 
   describe "an operator" do
@@ -258,7 +258,7 @@ defmodule ServiceRadarWebNGWeb.DeletedDevicesLiveTest do
     %Scope{user: user, permissions: permissions}
   end
 
-  defp view_path(group), do: ~p"/devices/deleted-seen?#{[observer_kind: "sweep", observer_ref: group.id]}"
+  defp view_path(group), do: ~p"/devices/deleted-seen?#{[sweep_group_id: group.id]}"
 
   defp row(device), do: ~s(#deleted-seen-rows tr[data-device-uid="#{device.uid}"])
 

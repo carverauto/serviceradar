@@ -1305,7 +1305,10 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       # merge-audit canonical hit) — reuse it through its lifecycle, never duplicate.
       with :new <-
              retained_mapper_uid(
-               sighting_entry(uid, candidate_ip, partition, [], metadata, [record]),
+               %{
+                 sighting_entry(uid, candidate_ip, partition, [], metadata, [record])
+                 | reported_macs: reported_neighbor_macs(record)
+               },
                %{},
                %{},
                actor
@@ -2230,17 +2233,25 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
   # Weak (address or sighting) evidence for a resolved uid. It never adopts an
   # address holder or stamps an identity observation the way a polled MAC does.
-  # `reported_by` holds the interface or topology records the evidence came from.
+  # `reported_by` holds the interface or topology records the evidence came from, and
+  # `reported_macs` the MACs they report, which are not identity evidence.
   defp sighting_entry(uid, device_ip, partition, macs, metadata, reported_by),
     do: %{
       uid: uid,
       device_ip: device_ip,
       partition: partition,
       macs: macs,
+      reported_macs: macs,
       metadata: metadata,
       reported_by: reported_by,
       strong: false
     }
+
+  # A neighbor's chassis MAC, where the record's pairing of address and MAC is trusted.
+  defp reported_neighbor_macs(record) do
+    mac = normalize_mac(record.neighbor_chassis_id)
+    if mac && endpoint_ip_mac_bind_allowed?(record.metadata), do: [mac], else: []
+  end
 
   # Every record polled at the address: a batch can carry several jobs that reached it.
   defp records_for_device_ip(device_ip, records) do

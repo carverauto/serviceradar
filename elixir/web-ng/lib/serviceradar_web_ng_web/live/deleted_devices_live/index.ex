@@ -3,8 +3,8 @@ defmodule ServiceRadarWebNGWeb.DeletedDevicesLive.Index do
   "Deleted, still seen": devices an operator deleted that a sweep, discovery job, integration,
   camera plugin or agent still finds.
 
-  `/devices/deleted-seen` takes `observer_kind` and `observer_ref` to show what one observer still
-  finds, `show=kept` for the devices whose sightings were acknowledged, and `page`.
+  `/devices/deleted-seen` takes `sweep_group_id` to show what one sweep job still finds,
+  `show=kept` for the devices whose sightings were acknowledged, and `page`.
 
   Anyone with `devices.view` can read it. Restore and Keep deleted need fleet-wide
   `devices.update`, and Add as new device needs `devices.create`; both are checked on every event.
@@ -16,7 +16,6 @@ defmodule ServiceRadarWebNGWeb.DeletedDevicesLive.Index do
   import ServiceRadarWebNGWeb.DeletedDevicesLive.SightingComponents, only: [observer: 1]
   import ServiceRadarWebNGWeb.DeletedDevicesLive.Table, only: [action_help: 1, device_label: 1, device_table: 1]
 
-  alias ServiceRadar.Inventory.DeletedDeviceSighting
   alias ServiceRadarWebNG.Devices.DeletedStillSeen
   alias ServiceRadarWebNG.Devices.DeletedStillSeen.Decisions
   alias ServiceRadarWebNG.Devices.DeletedStillSeen.Observers
@@ -181,18 +180,16 @@ defmodule ServiceRadarWebNGWeb.DeletedDevicesLive.Index do
     end
   end
 
-  defp name_filter(%{assigns: %{filter: %{observer_kind: kind, observer_ref: ref}}} = socket) do
-    key = {String.to_existing_atom(kind), ref}
+  defp name_filter(%{assigns: %{filter: %{sweep_group_id: group_id}}} = socket) do
+    key = {:sweep, group_id}
     observers = Observers.resolve(socket.assigns.current_scope, [key])
-    assign(socket, :filter_observer, %{kind: elem(key, 0), observer: observers[key]})
+    assign(socket, :filter_observer, %{kind: :sweep, observer: observers[key]})
   end
 
   defp name_filter(socket), do: assign(socket, :filter_observer, nil)
 
-  # A reference means nothing without its kind, so both are needed.
-  defp filter(%{"observer_kind" => kind, "observer_ref" => ref}) when is_binary(kind) and is_binary(ref) and ref != "" do
-    known? = kind in Enum.map(DeletedDeviceSighting.observer_kinds(), &Atom.to_string/1)
-    if known? and not String.contains?(ref, <<0>>), do: %{observer_kind: kind, observer_ref: ref}, else: %{}
+  defp filter(%{"sweep_group_id" => group_id}) when is_binary(group_id) and group_id != "" do
+    if String.contains?(group_id, <<0>>), do: %{}, else: %{sweep_group_id: group_id}
   end
 
   defp filter(_params), do: %{}

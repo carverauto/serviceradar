@@ -9,17 +9,21 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeletionSightingsComponents do
   import ServiceRadarWebNGWeb.DeletedDevicesLive.SightingComponents
 
   alias ServiceRadarWebNG.Devices.DeletedStillSeen
+  alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceStateData
 
   @doc "The device's sightings, `:error`, or nil for a device that is not deleted or was not seen."
   @spec load(map(), String.t(), map() | nil) :: DeletedStillSeen.entry() | :error | nil
   def load(scope, uid, device_row) do
-    if DeviceStateData.deleted?(device_row) do
+    with true <- DeviceStateData.deleted?(device_row),
+         {:ok, scope} <- RBAC.authorize_current(scope, ["devices.view"]) do
       case DeletedStillSeen.entry(scope, uid) do
         {:ok, entry} -> entry
         {:error, :forbidden} -> nil
         {:error, _reason} -> :error
       end
+    else
+      _not_shown -> nil
     end
   end
 

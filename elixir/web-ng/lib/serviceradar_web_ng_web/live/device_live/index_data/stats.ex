@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexData.Stats do
 
   alias ServiceRadar.Inventory.Device
   alias ServiceRadarWebNG.Devices.DeletedStillSeen
+  alias ServiceRadarWebNG.RBAC
 
   require Ash.Query
   require Logger
@@ -16,8 +17,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexData.Stats do
   end
 
   defp count_deleted_still_seen(scope) do
-    case DeletedStillSeen.count(scope) do
-      {:ok, count} -> count
+    with {:ok, scope} <- RBAC.authorize_current(scope, ["devices.view"]),
+         {:ok, count} <- DeletedStillSeen.count(scope) do
+      count
+    else
       {:error, _reason} -> 0
     end
   end

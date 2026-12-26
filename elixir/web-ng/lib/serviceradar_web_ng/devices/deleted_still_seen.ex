@@ -6,8 +6,8 @@ defmodule ServiceRadarWebNG.Devices.DeletedStillSeen do
   `listed/2`, so they agree. A device is listed while it has a sighting nobody has acknowledged,
   and counts once however many observers find it. Paging happens in the database.
 
-  A filter names one observer, such as one sweep job. It decides which devices are listed; each
-  listed device still shows everything that finds it.
+  A filter names one sweep group. It decides which devices are listed; each listed device still
+  shows everything that finds it.
 
   The counts read the tables directly, so each function checks `devices.view` itself.
   """
@@ -35,7 +35,7 @@ defmodule ServiceRadarWebNG.Devices.DeletedStillSeen do
   @page_size 50
   @view_permission "devices.view"
 
-  @type filter :: %{optional(:observer_kind) => String.t(), optional(:observer_ref) => String.t()}
+  @type filter :: %{optional(:sweep_group_id) => String.t()}
 
   @type sighting :: %{
           id: String.t(),
@@ -125,8 +125,7 @@ defmodule ServiceRadarWebNG.Devices.DeletedStillSeen do
 
   # One row per device that is still an operator deletion.
   defp listed(filter, kept?) do
-    kind = Map.get(filter, :observer_kind)
-    ref = Map.get(filter, :observer_ref)
+    group_id = Map.get(filter, :sweep_group_id)
 
     sightings =
       from(s in "deleted_device_sightings",
@@ -149,13 +148,11 @@ defmodule ServiceRadarWebNG.Devices.DeletedStillSeen do
           open: not s.acknowledged,
           matched:
             fragment(
-              "(?::text IS NULL OR ? = ?::text) AND (?::text IS NULL OR ? = ?::text)",
-              ^kind,
+              "?::text IS NULL OR (? = 'sweep' AND ? = ?::text)",
+              ^group_id,
               s.observer_kind,
-              ^kind,
-              ^ref,
               s.observer_ref,
-              ^ref
+              ^group_id
             )
         }
       )
