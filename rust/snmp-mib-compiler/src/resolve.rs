@@ -15,12 +15,17 @@ use std::sync::Arc;
 /// module comes as its own text with the path of its file, so lines count from the start
 /// of the module.
 struct ClosureSource {
-    modules: HashMap<Arc<str>, (Arc<str>, Arc<[u8]>)>,
+    modules: HashMap<Arc<str>, ModuleText>,
+}
+
+struct ModuleText {
+    path: Arc<str>,
+    text: Arc<[u8]>,
 }
 
 impl mib_rs::Source for ClosureSource {
     fn find(&self, name: &str) -> io::Result<Option<SourceCandidate>> {
-        Ok(self.modules.get(name).map(|(path, text)| {
+        Ok(self.modules.get(name).map(|ModuleText { path, text }| {
             let origin = SourceOrigin::memory(path.clone());
             let identity = format!("{path}#{name}");
             SourceCandidate::new(identity, origin, path.clone(), text.clone())
@@ -78,8 +83,11 @@ fn load(library: &Library, closure: &Closure) -> Result<Mib, LoadError> {
     let modules = closure.iter().map(|(name, id)| {
         let module = &library.modules[*id];
         let file = &library.files[module.file];
-        let text = Arc::from(&file.bytes[module.parsed.span.clone()]);
-        (name.clone(), (file.path.clone(), text))
+        let text = ModuleText {
+            path: file.path.clone(),
+            text: Arc::from(&file.bytes[module.parsed.span.clone()]),
+        };
+        (name.clone(), text)
     });
     let source = ClosureSource {
         modules: modules.collect(),
