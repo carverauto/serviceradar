@@ -419,9 +419,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     :ok = persist_role_metadata(grouped_updates, actor)
     :ok = persist_alias_events(grouped_updates, actor)
 
-    # Per-record isolation: partial rejections are logged by
-    # handle_bulk_result/3 but must not stop the surviving interface
-    # evidence from reaching the graph projection.
+    # A newer observation can suppress an upsert without a bulk error.
+    # Only rows returned by the database can drive post-commit work.
     case insert_interfaces_bulk(fresh_records, actor) do
       {:ok, persisted_records} ->
         written = %{
@@ -502,7 +501,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     |> Enum.map(fn {{origin_id, _record}, record} -> {origin_id, record} end)
   end
 
-  # Test-only barrier between pinning and the fenced write
+  # Test-only barriers after pinning and before the retry pin
   # (Application env :identity_fence_test_hooks). Production leaves it unset.
   defp run_test_hook(event) do
     case Application.get_env(:serviceradar_core, :identity_fence_test_hooks) do
@@ -6657,8 +6656,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
   # Per-record failure isolation: a partial bulk-create success MUST NOT abort
   # the pipeline. Return the accepted records plus {record, error} rejection
-  # pairs so callers keep the surviving evidence flowing (e.g. into the graph
-  # graph) instead of dropping the whole payload; only a total failure returns
+  # pairs so callers can isolate rejections. Acceptance alone does not prove
+  # persistence (see filter_persisted_interfaces/2). Only a total failure returns
   # {:error, errors}. Public for tests: partial failures cannot be induced
   # through the JSON ingest path once validation accepts real payload shapes.
   @doc false
