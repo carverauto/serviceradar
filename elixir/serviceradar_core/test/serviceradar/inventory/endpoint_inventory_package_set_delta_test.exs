@@ -380,7 +380,9 @@ defmodule ServiceRadar.Inventory.EndpointInventoryPackageSetDeltaTest do
       "metadata" => %{"scanner_producer_version" => "0.1.5"}
     }
 
-    assert {:ok, raw_full_ctx} = Ingestor.build_scan_context(full_payload)
+    assert {:ok, raw_full_ctx} =
+             Ingestor.build_scan_context(full_payload, device_uid: full_payload["device_uid"])
+
     full_ctx = Ingestor.apply_hash_freshness(raw_full_ctx, nil, 0)
 
     assert full_ctx.package_set_hash_mismatch? == true
@@ -427,7 +429,10 @@ defmodule ServiceRadar.Inventory.EndpointInventoryPackageSetDeltaTest do
       "metadata" => %{"scanner_producer_version" => "0.1.5"}
     }
 
-    assert {:ok, unchanged_ctx} = Ingestor.build_scan_context(unchanged_payload)
+    assert {:ok, unchanged_ctx} =
+             Ingestor.build_scan_context(unchanged_payload,
+               device_uid: unchanged_payload["device_uid"]
+             )
 
     assert {:short_circuit, noop_ctx} = Ingestor.evaluate_hash_noop(unchanged_ctx, current, 1)
     assert noop_ctx.reconcile_floor_due? == false
@@ -438,7 +443,10 @@ defmodule ServiceRadar.Inventory.EndpointInventoryPackageSetDeltaTest do
     changed_artifact_payload =
       Map.put(unchanged_payload, "artifact_hash", String.duplicate("b", 64))
 
-    assert {:ok, changed_artifact_ctx} = Ingestor.build_scan_context(changed_artifact_payload)
+    assert {:ok, changed_artifact_ctx} =
+             Ingestor.build_scan_context(changed_artifact_payload,
+               device_uid: changed_artifact_payload["device_uid"]
+             )
 
     assert {:short_circuit, forced_ctx} =
              Ingestor.evaluate_hash_noop(changed_artifact_ctx, current, 1)
@@ -478,7 +486,8 @@ defmodule ServiceRadar.Inventory.EndpointInventoryPackageSetDeltaTest do
       "metadata" => %{"scanner_producer_version" => "0.1.4"}
     }
 
-    assert {:ok, first_raw_ctx} = Ingestor.build_scan_context(base_payload)
+    assert {:ok, first_raw_ctx} =
+             Ingestor.build_scan_context(base_payload, device_uid: base_payload["device_uid"])
 
     {first_ctx, first_log} =
       with_log(fn ->
@@ -508,7 +517,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryPackageSetDeltaTest do
     assert {:ok, second_raw_ctx} =
              base_payload
              |> Map.put("scan_id", "scan-log-2")
-             |> Ingestor.build_scan_context()
+             |> Ingestor.build_scan_context(device_uid: base_payload["device_uid"])
 
     {second_ctx, second_log} =
       with_log(fn ->
@@ -522,7 +531,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryPackageSetDeltaTest do
              base_payload
              |> Map.put("scan_id", "scan-log-3")
              |> Map.put("package_set_hash", "stale-reported-hash-2")
-             |> Ingestor.build_scan_context()
+             |> Ingestor.build_scan_context(device_uid: base_payload["device_uid"])
 
     {third_ctx, third_log} =
       with_log(fn ->
