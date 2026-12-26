@@ -1,0 +1,352 @@
+defmodule ServiceRadar.NetworkDiscovery.MapperTopologyFenceDbTest do
+  @moduledoc """
+  Identity fence enforcement on `MapperResultsIngestor.ingest_topology/2`,
+  `touch_topology_candidate/4`, and standalone `persist_role_metadata/2`.
+  """
+
+  use ServiceRadar.DataCase, async: false
+
+  alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Inventory.Device
+  alias ServiceRadar.Inventory.DeviceIdentifier
+  alias ServiceRadar.Inventory.IdentityReconciler
+  alias ServiceRadar.Inventory.Interface
+  alias ServiceRadar.Inventory.InterfaceSettings
+  alias ServiceRadar.NetworkDiscovery.MapperResultsIngestor
+  alias ServiceRadar.NetworkDiscovery.TopologyLink
+  alias ServiceRadar.TestSupport
+
+  require Ash.Query
+
+  @moduletag :integration
+
+  setup_all do
+    TestSupport.start_core!()
+    :ok
+  end
+
+  setup do
+    actor = SystemActor.system(:mapper_topology_fence_db_test)
+    test_pid = self()
+    handler_id = "mapper-topology-fence-#{System.unique_integer([:positive])}"
+
+    :ok =
+      :telemetry.attach_many(
+        handler_id,
+        [
+          [:serviceradar, :identity_fence, :stale],
+          [:serviceradar, :identity_fence, :retained],
+          [:serviceradar, :identity_fence, :abandoned]
+        ],
+        fn event, _measurements, metadata, _config ->
+          if metadata[:pipeline] in [
+               :mapper_topology,
+               :mapper_topology_candidate,
+               :mapper_role_metadata
+             ] do
+            send(test_pid, {:fence, List.last(event), metadata})
+          end
+        end,
+        nil
+      )
+
+    on_exit(fn ->
+      :telemetry.detach(handler_id)
+      Application.delete_env(:serviceradar_core, :identity_fence_test_hooks)
+    end)
+
+    {:ok, actor: actor}
+  end
+
+  test "healthy topology batch commits links and interface settings without fence drift", ctx do
+    %{actor: actor} = ctx
+    local = seed_device!(actor, "192.0.2.10", "00:00:5e:00:53:10", "topo-a.example.com")
+    peer = seed_device!(actor, "192.0.2.11", "00:00:5e:00:53:11", "topo-b.example.com")
+    seed_interface!(actor, local.uid, local.ip, 1, "eth1")
+
+    payload = Jason.encode!([topology_entry(local, peer, 1, "eth1")])
+    assert :ok = MapperResultsIngestor.ingest_topology(payload, %{})
+
+    assert [%{local_device_id: local_id, neighbor_device_id: peer_id}] =
+             links_for_local!(local.uid, actor)
+
+    assert local_id == local.uid
+    assert peer_id == peer.uid
+
+    assert {:ok, %InterfaceSettings{metrics_enabled: true}} =
+             InterfaceSettings.get_by_interface(local.uid, "ifindex:1", actor: actor)
+
+    local_uid = local.uid
+    refute_received {:fence, :stale, %{pipeline: :mapper_topology, device_id: ^local_uid}}
+    refute_received {:fence, :retained, %{pipeline: :mapper_topology, device_id: ^local_uid}}
+    refute_received {:fence, :abandoned, %{pipeline: :mapper_topology, device_id: ^local_uid}}
+  end
+
+  test "concurrent merge between pin and write redirects links and interface settings to survivor",
+       ctx do
+    %{actor: actor} = ctx
+    source = seed_device!(actor, "192.0.2.20", "00:00:5e:00:53:20", "topo-src.example.com")
+    survivor = seed_device!(actor, "192.0.2.21", "00:00:5e:00:53:21", "topo-dst.example.com")
+    peer = seed_device!(actor, "192.0.2.22", "00:00:5e:00:53:22", "topo-peer.example.com")
+    seed_interface!(actor, source.uid, source.ip, 2, "eth2")
+
+    once(fn ->
+      assert :ok =
+               IdentityReconciler.merge_devices(source.uid, survivor.uid,
+                 actor: actor,
+                 reason: "manual_merge"
+               )
+    end)
+
+    payload = Jason.encode!([topology_entry(source, peer, 2, "eth2")])
+    assert :ok = MapperResultsIngestor.ingest_topology(payload, %{})
+
+    source_uid = source.uid
+    assert_receive {:fence, :stale, %{pipeline: :mapper_topology, device_id: ^source_uid}}
+    refute_received {:fence, :abandoned, %{pipeline: :mapper_topology, device_id: ^source_uid}}
+
+    assert links_for_local!(source.uid, actor) == []
+
+    assert [%{local_device_id: survivor_id, neighbor_device_id: peer_id}] =
+             links_for_local!(survivor.uid, actor)
+
+    assert survivor_id == survivor.uid
+    assert peer_id == peer.uid
+
+    assert {:ok, %InterfaceSettings{metrics_enabled: true}} =
+             InterfaceSettings.get_by_interface(survivor.uid, "ifindex:2", actor: actor)
+  end
+
+  test "operator deletion between pin and write withholds the tombstoned link without affecting siblings",
+       ctx do
+    %{actor: actor} = ctx
+    healthy = seed_device!(actor, "198.51.100.10", "00:00:5e:00:53:30", "keep.example.com")
+    victim = seed_device!(actor, "198.51.100.11", "00:00:5e:00:53:31", "drop.example.com")
+    peer = seed_device!(actor, "198.51.100.12", "00:00:5e:00:53:32", "peer.example.com")
+
+    once(fn ->
+      {:ok, current} = Device.get_by_uid(victim.uid, false, actor: actor)
+      assert {:ok, _} = Device.soft_delete(current, "ui_delete", "operator", actor: actor)
+    end)
+
+    payload =
+      Jason.encode!([
+        topology_entry(healthy, peer, 1, "eth1"),
+        topology_entry(victim, peer, 1, "eth1")
+      ])
+
+    assert :ok = MapperResultsIngestor.ingest_topology(payload, %{})
+
+    victim_uid = victim.uid
+    healthy_uid = healthy.uid
+    assert_receive {:fence, :stale, %{pipeline: :mapper_topology, device_id: ^victim_uid}}
+    assert_receive {:fence, :retained, %{pipeline: :mapper_topology, device_id: ^victim_uid}}
+    refute_received {:fence, :stale, %{pipeline: :mapper_topology, device_id: ^healthy_uid}}
+
+    assert [_] = links_for_local!(healthy.uid, actor)
+    assert links_for_local!(victim.uid, actor) == []
+  end
+
+  test "unmerge between canonical lookup and retry pin abandons redirected link without writing to survivor",
+       ctx do
+    %{actor: actor} = ctx
+    source = seed_device!(actor, "192.0.2.30", "00:00:5e:00:53:40", "unmerge-src.example.com")
+    survivor = seed_device!(actor, "192.0.2.31", "00:00:5e:00:53:41", "unmerge-dst.example.com")
+    peer = seed_device!(actor, "192.0.2.32", "00:00:5e:00:53:42", "unmerge-peer.example.com")
+
+    Application.put_env(:serviceradar_core, :identity_fence_test_hooks, %{
+      mapper_topology_after_pin:
+        once_fun(fn ->
+          assert :ok =
+                   IdentityReconciler.merge_devices(source.uid, survivor.uid,
+                     actor: actor,
+                     reason: "manual_merge"
+                   )
+        end),
+      mapper_topology_before_retry_pin:
+        once_fun(fn ->
+          assert :ok = IdentityReconciler.unmerge_device(source.uid, actor: actor)
+        end)
+    })
+
+    payload =
+      Jason.encode!([
+        topology_entry(source, peer, 1, "eth1"),
+        topology_entry(survivor, peer, 2, "eth2")
+      ])
+
+    assert :ok = MapperResultsIngestor.ingest_topology(payload, %{})
+
+    source_uid = source.uid
+    assert_receive {:fence, :stale, %{pipeline: :mapper_topology, device_id: ^source_uid}}
+    assert_receive {:fence, :abandoned, %{pipeline: :mapper_topology, device_id: ^source_uid}}
+
+    assert links_for_local!(source.uid, actor) == []
+    assert [%{local_if_index: 2}] = links_for_local!(survivor.uid, actor)
+  end
+
+  test "second revision bump during retry abandons affected link without failing healthy siblings",
+       ctx do
+    %{actor: actor} = ctx
+    healthy = seed_device!(actor, "198.51.100.20", "00:00:5e:00:53:50", "stable.example.com")
+    churning = seed_device!(actor, "198.51.100.21", "00:00:5e:00:53:51", "storm.example.com")
+    peer = seed_device!(actor, "198.51.100.22", "00:00:5e:00:53:52", "peer2.example.com")
+
+    hook(fn ->
+      {:ok, current} = Device.get_by_uid(churning.uid, false, actor: actor)
+      assert {:ok, _} = Device.bump_identity_revision(current, actor: actor)
+    end)
+
+    payload =
+      Jason.encode!([
+        topology_entry(healthy, peer, 1, "eth1"),
+        topology_entry(churning, peer, 1, "eth1")
+      ])
+
+    assert :ok = MapperResultsIngestor.ingest_topology(payload, %{})
+
+    churning_uid = churning.uid
+    assert_receive {:fence, :stale, %{pipeline: :mapper_topology, device_id: ^churning_uid}}
+    assert_receive {:fence, :abandoned, %{pipeline: :mapper_topology, device_id: ^churning_uid}}
+
+    assert [_] = links_for_local!(healthy.uid, actor)
+    assert links_for_local!(churning.uid, actor) == []
+  end
+
+  test "touch_topology_candidate/4 does not mutate retained or merged tombstones", ctx do
+    %{actor: actor} = ctx
+    deleted = seed_device!(actor, "198.51.100.30", "00:00:5e:00:53:60", "deleted.example.com")
+    {:ok, deleted} = Device.soft_delete(deleted, "ui_delete", "operator", actor: actor)
+
+    assert {:error, :retained_tombstone} =
+             MapperResultsIngestor.touch_topology_candidate(
+               deleted.uid,
+               "198.51.100.30",
+               %{"topology_last_seen_at" => "2026-12-26T00:00:00Z"},
+               actor
+             )
+
+    {:ok, reloaded} = Device.get_by_uid(deleted.uid, true, actor: actor)
+    refute Map.has_key?(reloaded.metadata || %{}, "topology_last_seen_at")
+    deleted_uid = deleted.uid
+
+    assert_receive {:fence, :retained,
+                    %{pipeline: :mapper_topology_candidate, device_id: ^deleted_uid}}
+  end
+
+  test "standalone persist_role_metadata/2 withholds tombstoned and merged devices", ctx do
+    %{actor: actor} = ctx
+    live = seed_device!(actor, "198.51.100.40", "00:00:5e:00:53:70", "role-live.example.com")
+    deleted = seed_device!(actor, "198.51.100.41", "00:00:5e:00:53:71", "role-del.example.com")
+    {:ok, deleted} = Device.soft_delete(deleted, "ui_delete", "operator", actor: actor)
+    role = %{role: "switch_l2", confidence: 80, source: "mapper_interfaces"}
+
+    assert :ok =
+             MapperResultsIngestor.persist_role_metadata(
+               [
+                 %{device_id: live.uid, role: role},
+                 %{device_id: deleted.uid, role: role}
+               ],
+               actor
+             )
+
+    {:ok, live_after} = Device.get_by_uid(live.uid, false, actor: actor)
+    {:ok, del_after} = Device.get_by_uid(deleted.uid, true, actor: actor)
+    assert live_after.metadata["device_role"] == "switch_l2"
+    refute Map.has_key?(del_after.metadata || %{}, "device_role")
+  end
+
+  defp seed_device!(actor, ip, mac, hostname) do
+    uid = "sr:" <> Ecto.UUID.generate()
+    normalized_mac = mac |> String.replace(":", "") |> String.upcase()
+
+    {:ok, device} =
+      Device
+      |> Ash.Changeset.for_create(:create, %{
+        uid: uid,
+        ip: ip,
+        hostname: hostname,
+        discovery_sources: ["mapper"]
+      })
+      |> Ash.create(actor: actor)
+
+    {:ok, _identifier} =
+      DeviceIdentifier
+      |> Ash.Changeset.for_create(:register, %{
+        device_id: uid,
+        identifier_type: :mac,
+        identifier_value: normalized_mac,
+        partition: "default"
+      })
+      |> Ash.create(actor: actor)
+
+    device
+  end
+
+  defp seed_interface!(actor, device_id, device_ip, if_index, if_name) do
+    now = DateTime.truncate(DateTime.utc_now(), :microsecond)
+
+    {:ok, _iface} =
+      Interface
+      |> Ash.Changeset.for_create(:create, %{
+        timestamp: now,
+        device_id: device_id,
+        interface_uid: "ifindex:#{if_index}",
+        device_ip: device_ip,
+        if_index: if_index,
+        if_name: if_name,
+        if_type: 6,
+        available_metrics: [
+          %{"name" => "ifInOctets", "oid" => ".1.3.6.1.2.1.2.2.1.10"},
+          %{"name" => "ifInUcastPkts", "oid" => ".1.3.6.1.2.1.2.2.1.11"},
+          %{"name" => "ifOutOctets", "oid" => ".1.3.6.1.2.1.2.2.1.16"},
+          %{"name" => "ifOutUcastPkts", "oid" => ".1.3.6.1.2.1.2.2.1.17"}
+        ],
+        created_at: now
+      })
+      |> Ash.create(actor: actor)
+  end
+
+  defp topology_entry(local, neighbor, if_index, if_name) do
+    now = DateTime.truncate(DateTime.utc_now(), :microsecond)
+
+    %{
+      "timestamp" => DateTime.to_iso8601(now),
+      "protocol" => "LLDP",
+      "agent_id" => "agent-topo-fence",
+      "gateway_id" => "agent-topo-fence",
+      "partition" => "default",
+      "local_device_id" => local.uid,
+      "local_device_ip" => local.ip,
+      "local_if_index" => if_index,
+      "local_if_name" => if_name,
+      "neighbor_device_id" => neighbor.uid,
+      "neighbor_port_id" => "eth0",
+      "neighbor_system_name" => neighbor.hostname,
+      "neighbor_mgmt_addr" => neighbor.ip,
+      "metadata" => %{"source" => "lldp"}
+    }
+  end
+
+  defp links_for_local!(device_id, actor) do
+    TopologyLink
+    |> Ash.Query.filter(local_device_id == ^device_id)
+    |> Ash.read!(actor: actor)
+  end
+
+  defp once(fun), do: hook(once_fun(fun))
+
+  defp once_fun(fun) do
+    fired = :atomics.new(1, [])
+
+    fn ->
+      if :atomics.compare_exchange(fired, 1, 0, 1) == :ok, do: fun.()
+    end
+  end
+
+  defp hook(fun) do
+    Application.put_env(:serviceradar_core, :identity_fence_test_hooks, %{
+      mapper_topology_after_pin: fun
+    })
+  end
+end

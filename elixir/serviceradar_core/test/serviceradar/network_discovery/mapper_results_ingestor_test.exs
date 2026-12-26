@@ -2594,6 +2594,47 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
     end
   end
 
+  describe "topology fence helpers" do
+    test "topology_record_device_ids/1 returns distinct non-empty endpoints" do
+      assert MapperResultsIngestor.topology_record_device_ids(%{
+               local_device_id: "sr:a",
+               neighbor_device_id: "sr:b"
+             }) == ["sr:a", "sr:b"]
+
+      assert MapperResultsIngestor.topology_record_device_ids(%{
+               local_device_id: "sr:a",
+               neighbor_device_id: "sr:a"
+             }) == ["sr:a"]
+
+      assert MapperResultsIngestor.topology_record_device_ids(%{
+               local_device_id: "sr:a",
+               neighbor_device_id: ""
+             }) == ["sr:a"]
+    end
+
+    test "remap_topology_record/2 rewrites local and neighbor endpoints independently" do
+      record = %{local_device_id: "sr:src", neighbor_device_id: "sr:peer"}
+
+      assert MapperResultsIngestor.remap_topology_record(record, %{"sr:src" => "sr:dst"}) == %{
+               local_device_id: "sr:dst",
+               neighbor_device_id: "sr:peer"
+             }
+
+      assert MapperResultsIngestor.remap_topology_record(record, %{}) == record
+    end
+
+    test "combine_topology_attempt_results/2 preserves attempt-1 links when retry fails" do
+      first = %{surviving: [%{local_device_id: "sr:a"}], rejected: []}
+      empty = %{surviving: [], rejected: []}
+
+      assert MapperResultsIngestor.combine_topology_attempt_results(first, {:error, :db_down}) ==
+               {:partial_error, first, :db_down}
+
+      assert MapperResultsIngestor.combine_topology_attempt_results(empty, {:error, :db_down}) ==
+               {:error, :db_down}
+    end
+  end
+
   defp claimed_index(rows, base \\ nil) do
     index =
       if base,

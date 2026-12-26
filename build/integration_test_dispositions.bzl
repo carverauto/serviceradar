@@ -429,6 +429,7 @@ SERIAL_INTEGRATION_MODULE_COUNTS = {
     "test/serviceradar/network_discovery/mapper_job_snmp_credential_backfill_worker_test.exs": 1,
     "test/serviceradar/network_discovery/mapper_job_validation_test.exs": 1,
     "test/serviceradar/network_discovery/mapper_mikrotik_controller_test.exs": 1,
+    "test/serviceradar/network_discovery/mapper_topology_fence_db_test.exs": 1,
     "test/serviceradar/network_discovery/mapper_unifi_controller_test.exs": 1,
     "test/serviceradar/network_discovery/topology_state_cleanup_test.exs": 1,
     "test/serviceradar/network_discovery/world_test.exs": 1,
