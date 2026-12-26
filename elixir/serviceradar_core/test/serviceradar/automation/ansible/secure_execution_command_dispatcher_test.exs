@@ -325,17 +325,19 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcherTest d
   test "a committed pre-send denial cannot be acknowledged as dispatched" do
     {attempt, resources} = launch_attempt(:dispatching, :dispatching)
 
-    assert {:ok, :launch_denied} =
-             Dispatcher.dispatch(attempt,
-               resource_loader: fn _ -> {:ok, resources} end,
-               preflight_evidence_reader: preflight_evidence_reader(resources),
-               current_authorizer: &authorize_current/3,
-               claim: &claim/4,
-               awx_dispatcher: fn _, _, _, _, _ ->
-                 {:error, {:launch_not_sent, :delegation_changed}}
-               end,
-               command_fetcher: fn _ -> flunk("proven denial entered reconciliation") end
-             )
+    for reason <- [:delegation_changed, :awx_preflight_evidence_unavailable] do
+      assert {:ok, :launch_denied} =
+               Dispatcher.dispatch(attempt,
+                 resource_loader: fn _ -> {:ok, resources} end,
+                 preflight_evidence_reader: preflight_evidence_reader(resources),
+                 current_authorizer: &authorize_current/3,
+                 claim: &claim/4,
+                 awx_dispatcher: fn _, _, _, _, _ ->
+                   {:error, {:launch_not_sent, reason}}
+                 end,
+                 command_fetcher: fn _ -> flunk("proven denial entered reconciliation") end
+               )
+    end
   end
 
   test "dispatch crash-window reconciliation accepts only the full persisted command contract" do

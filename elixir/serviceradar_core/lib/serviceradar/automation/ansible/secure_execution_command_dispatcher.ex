@@ -461,11 +461,8 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher do
             {:error, {:secure_execution_current_authority_denied, reason}} ->
               deny_unsent(phase, command_id, token, reason)
 
-            {:error, :delegation_changed} ->
-              deny_unsent(phase, command_id, token, :delegation_changed)
-
-            {:error, _} = error ->
-              error
+            {:error, reason} ->
+              deny_unsent(phase, command_id, token, reason)
 
             _ ->
               deny_unsent(phase, command_id, token, :launch_lease_unavailable)
@@ -484,7 +481,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher do
   defp reauthorize_weekly(%{request_source: "weekly:" <> _}, command_id) do
     with {:ok, attempt} <- required(Attempt.get_by_command_id(command_id, actor: @actor)),
          {:ok, resources} <- load_persisted_resources(attempt),
-         :ok <- authorize_current_attempt(attempt, resources, DateTime.utc_now(), []) do
+         :ok <- SecureExecutionCurrentAuthority.authorize_attempt(attempt, resources, DateTime.utc_now()) do
       verify_controller_boundary(attempt, resources, DateTime.utc_now(), [])
     end
   end

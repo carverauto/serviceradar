@@ -5,6 +5,7 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegationDbTest do
   alias ServiceRadar.Automation.Ansible.AutomationOperation
   alias ServiceRadar.Automation.Ansible.SecureLaunchResolver
   alias ServiceRadar.Automation.Ansible.WeeklyDelegation
+  alias ServiceRadar.Automation.Ansible.WeeklySchedule
   alias ServiceRadar.Repo
   alias ServiceRadar.TestSupport
 
@@ -62,6 +63,36 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegationDbTest do
     end
 
     refute_received {:persisted, _}
+  end
+
+  test "only the owner can read or revoke a reviewed schedule" do
+    owner = %{id: Ecto.UUID.generate()}
+    other = %{id: Ecto.UUID.generate()}
+    now = DateTime.utc_now()
+
+    attrs = %{
+      owner_id: owner.id,
+      group_id: Ecto.UUID.generate(),
+      playbook_id: Ecto.UUID.generate(),
+      weekly: "Sun@03:00",
+      confirmation: "reviewed",
+      next_at: DateTime.shift(now, day: 1),
+      expires_at: DateTime.shift(now, day: 8)
+    }
+
+    assert {:ok, %{id: id}} =
+             Ash.create(WeeklySchedule, attrs,
+               action: :arm,
+               actor: SystemActor.system(:weekly_delegation_test)
+             )
+
+    assert {:ok, %{schedules: [%{id: ^id, state: "armed"} = listed]}} = WeeklyDelegation.list(owner)
+    refute Map.has_key?(listed, :confirmation)
+    assert {:ok, []} = Ash.read(WeeklySchedule, actor: other)
+    assert {:error, :not_found} = WeeklyDelegation.revoke(other, id)
+    assert [["armed", nil, false]] = status(id)
+    assert {:ok, %{state: "revoked"}} = WeeklyDelegation.revoke(owner, id)
+    assert [["revoked", nil, false]] = status(id)
   end
 
   test "only the same owner's exact active schedule is a duplicate" do

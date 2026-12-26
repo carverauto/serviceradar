@@ -4,33 +4,42 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegation do
   Crashes leave the row claimed (manual reconciliation, never automatic retry).
   An expired or changed review must be replaced, never silently refreshed.
   """
+  alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Automation.Ansible.SecureChildLauncher
   alias ServiceRadar.Automation.Ansible.SecureLaunchResolver
   alias ServiceRadar.Automation.Ansible.SecureLaunchService
+  alias ServiceRadar.Automation.Ansible.WeeklySchedule
   alias ServiceRadar.Identity.CurrentUserAuthority
+  alias ServiceRadar.Infrastructure.Agent
+  alias ServiceRadar.Inventory.DeviceGroupMembership
   alias ServiceRadar.Repo
 
+  require Ash.Query
   require Logger
 
   @max_targets ServiceRadar.Automation.Ansible.AwxLaunchContract.max_hosts()
   @permissions ~w(devices.view ansible.runs.launch ansible.schedules.manage)
   @days ~w(Mon Tue Wed Thu Fri Sat Sun)
-  @table "platform.ansible_weekly_delegations"
+  @actor SystemActor.system(:ansible_weekly_delegation)
 
   def agents(actor, ids) when is_list(ids) and length(ids) in 1..@max_targets do
     with {:ok, _} <- CurrentUserAuthority.authorize(actor, ~w(devices.view ansible.runs.launch)),
          true <- Enum.all?(ids, &(is_binary(&1) and byte_size(&1) in 1..1024)) do
-      sql = """
-      SELECT DISTINCT a.device_uid FROM platform.ocsf_agents a
-      JOIN platform.ocsf_devices d ON d.uid=a.device_uid AND d.agent_id=a.uid
-      WHERE a.uid=ANY($1::text[]) AND a.superseded_by IS NULL AND d.deleted_at IS NULL
-      ORDER BY a.device_uid
-      """
+      uids =
+        Agent
+        |> Ash.Query.filter(
+          uid in ^ids and is_nil(superseded_by) and is_nil(device.deleted_at) and
+            device.agent_id == uid
+        )
+        |> Ash.Query.select([:device_uid])
+        |> Ash.read!(actor: @actor, page: false)
+        |> Enum.map(& &1.device_uid)
+        |> Enum.uniq()
+        |> Enum.sort()
 
-      case Repo.query!(sql, [ids]).rows do
-        rows when length(rows) == length(ids) -> {:ok, %{device_uids: List.flatten(rows)}}
-        _ -> {:error, :agent_device_link_required}
-      end
+      if length(uids) == length(ids),
+        do: {:ok, %{device_uids: uids}},
+        else: {:error, :agent_device_link_required}
     else
       _ -> {:error, :forbidden}
     end
@@ -41,20 +50,28 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegation do
   def group(actor, id) do
     with {:ok, _} <- CurrentUserAuthority.authorize(actor, ~w(devices.view ansible.runs.launch)),
          {:ok, uuid} <- Ecto.UUID.dump(id) do
-      sql = """
-      WITH RECURSIVE subtree(id) AS (
-        SELECT id FROM platform.device_groups WHERE id = $1
-        UNION
-        SELECT g.id FROM platform.device_groups g JOIN subtree s ON g.parent_id = s.id
+      DeviceGroupMembership
+      |> Ash.Query.filter(
+        fragment(
+          """
+          ? IN (WITH RECURSIVE subtree(id) AS (
+            SELECT id FROM platform.device_groups WHERE id = ?::uuid
+            UNION SELECT g.id FROM platform.device_groups g JOIN subtree s ON g.parent_id = s.id
+          ) SELECT id FROM subtree)
+          """,
+          device_group_id,
+          ^uuid
+        )
       )
-      SELECT DISTINCT m.device_uid FROM platform.device_group_memberships m
-      JOIN subtree s ON s.id = m.device_group_id ORDER BY m.device_uid LIMIT #{@max_targets + 1}
-      """
-
-      case Repo.query!(sql, [uuid]).rows do
+      |> Ash.Query.select([:device_uid])
+      |> Ash.Query.distinct(:device_uid)
+      |> Ash.Query.sort(:device_uid)
+      |> Ash.Query.limit(@max_targets + 1)
+      |> Ash.read!(actor: @actor)
+      |> case do
         [] -> {:error, :devices_required}
         rows when length(rows) > @max_targets -> {:error, :too_many_devices}
-        rows -> {:ok, %{device_uids: List.flatten(rows)}}
+        rows -> {:ok, %{device_uids: Enum.map(rows, & &1.device_uid)}}
       end
     else
       _ -> {:error, :forbidden}
@@ -127,20 +144,18 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegation do
   def create(actor, params) do
     with {:ok, plan} <- prepare(actor, params),
          true <- plan.confirmation == params["confirmation"] do
-      id = Ecto.UUID.generate()
-      now = DateTime.utc_now()
-      expires = Enum.min([plan.approval_expires_at, DateTime.shift(now, day: 90)], DateTime)
+      expires =
+        Enum.min([plan.approval_expires_at, DateTime.shift(DateTime.utc_now(), day: 90)], DateTime)
 
-      sql = """
-      INSERT INTO #{@table} (id, owner_id, group_id, playbook_id, weekly, confirmation, state, next_at, expires_at, inserted_at)
-      VALUES ($1,$2,$3,$4,$5,$6,'armed',$7,$8,$9) ON CONFLICT DO NOTHING
-      """
+      attrs =
+        plan
+        |> Map.take([:owner_id, :group_id, :playbook_id, :weekly, :confirmation, :next_at])
+        |> Map.put(:expires_at, expires)
 
-      ids = Enum.map([id, plan.owner_id, plan.group_id, plan.playbook_id], &Ecto.UUID.dump!/1)
-
-      case Repo.query!(sql, ids ++ [plan.weekly, plan.confirmation, plan.next_at, expires, now]) do
-        %{num_rows: 1} -> {:ok, %{id: id, next_at: plan.next_at, expires_at: expires}}
-        _ -> {:error, :already_scheduled}
+      case Ash.create(WeeklySchedule, attrs, action: :arm, actor: @actor) do
+        {:ok, row} -> {:ok, Map.take(row, [:id, :next_at, :expires_at])}
+        {:error, %Ash.Error.Invalid{}} -> {:error, :already_scheduled}
+        {:error, _} = error -> error
       end
     else
       false -> {:error, :review_changed}
@@ -149,44 +164,37 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegation do
   end
 
   def list(actor) do
-    sql = """
-    SELECT id::text, group_id::text, playbook_id::text, weekly, state, next_at, expires_at, operation_id::text
-    FROM #{@table} WHERE owner_id=$1 ORDER BY inserted_at DESC
-    """
+    fields = [:id, :group_id, :playbook_id, :weekly, :state, :next_at, :expires_at, :operation_id]
 
-    result = Repo.query!(sql, [Ecto.UUID.dump!(actor.id)])
-    {:ok, %{schedules: Enum.map(result.rows, &Map.new(Enum.zip(result.columns, &1)))}}
+    query =
+      WeeklySchedule
+      |> Ash.Query.filter(owner_id == ^actor.id)
+      |> Ash.Query.sort(inserted_at: :desc)
+      |> Ash.Query.select(fields)
+
+    with {:ok, rows} <- Ash.read(query, actor: actor) do
+      {:ok, %{schedules: Enum.map(rows, &Map.take(&1, fields))}}
+    end
   end
 
   def revoke(actor, id) do
-    with {:ok, uuid} <- Ecto.UUID.dump(id),
-         %{num_rows: 1} <-
-           Repo.query!("UPDATE #{@table} SET state='revoked' WHERE id=$1 AND owner_id=$2", [
-             uuid,
-             Ecto.UUID.dump!(actor.id)
-           ]) do
+    with {:ok, id} <- Ecto.UUID.cast(id),
+         query = Ash.Query.filter(WeeklySchedule, id == ^id and owner_id == ^actor.id),
+         {:ok, %WeeklySchedule{} = row} <- Ash.read_one(query, actor: actor),
+         {:ok, _} <- Ash.update(row, %{}, action: :revoke, actor: actor) do
       {:ok, %{id: id, state: "revoked"}}
     else
       _ -> {:error, :not_found}
     end
   end
 
-  @utc_now "(clock_timestamp() AT TIME ZONE 'utc')"
-  @eligible """
-  d.state='claimed' AND d.expires_at>#{@utc_now}
-  AND d.next_at<=#{@utc_now} AND d.next_at>#{@utc_now}-interval '15 minutes'
-  AND (d.operation_id IS NULL OR EXISTS (
-    SELECT 1 FROM platform.ansible_automation_operations o
-    WHERE o.id=d.operation_id AND o.state='succeeded'))
-  """
-
   def tick(opts \\ []) do
     Enum.reduce_while(1..50, :ok, fn _, _ ->
       case claim() do
-        [] ->
+        nil ->
           {:halt, :ok}
 
-        [row] ->
+        row ->
           fire(row, opts)
           {:cont, :ok}
       end
@@ -199,29 +207,41 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegation do
   end
 
   defp claim do
-    sql = """
-    UPDATE #{@table} SET state='claimed'
-    WHERE id=(SELECT id FROM #{@table} WHERE state='armed' AND next_at<=#{@utc_now}
-              ORDER BY next_at, id LIMIT 1 FOR UPDATE SKIP LOCKED)
-    RETURNING id::text, owner_id::text, group_id::text, playbook_id::text, weekly, confirmation
-    """
+    {:ok, claimed} =
+      Repo.transaction(fn ->
+        WeeklySchedule
+        |> Ash.Query.filter(
+          state == "armed" and next_at <= fragment("clock_timestamp() AT TIME ZONE 'utc'")
+        )
+        |> Ash.Query.sort([:next_at, :id])
+        |> Ash.Query.limit(1)
+        |> Ash.Query.lock("FOR UPDATE SKIP LOCKED")
+        |> Ash.read_one!(actor: @actor)
+        |> case do
+          nil -> nil
+          row -> Ash.update!(row, %{}, action: :claim, actor: @actor)
+        end
+      end)
 
-    Repo.query!(sql, []).rows
+    claimed
   end
 
-  defp fire([id, owner, group, playbook, weekly, digest], opts) do
-    uuid = Ecto.UUID.dump!(id)
-    actor = %{id: owner}
-    params = %{"group_id" => group, "playbook_id" => playbook, "weekly" => weekly}
+  defp params(row) do
+    %{"group_id" => row.group_id, "playbook_id" => row.playbook_id, "weekly" => row.weekly}
+  end
+
+  defp fire(%WeeklySchedule{id: id, confirmation: digest} = row, opts) do
+    actor = %{id: row.owner_id}
+    params = params(row)
     resolve = Keyword.get(opts, :resolve, &resolve/2)
     launch = Keyword.get(opts, :launch, &SecureChildLauncher.launch/2)
 
-    with :ok <- eligible(uuid),
+    with :ok <- eligible(id),
          {:ok, user, %{confirmation: ^digest} = plan} <- resolve.(actor, params) do
       guard = fn state ->
         with :ok <- exact_review(plan, state.binding, state.memberships),
              {:ok, _, ^plan} <- resolve.(actor, params) do
-          eligible(uuid)
+          eligible(id)
         else
           _ -> {:error, :delegation_changed}
         end
@@ -241,14 +261,23 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegation do
       )
     end
 
-    Repo.query!("UPDATE #{@table} SET state='paused' WHERE id=$1 AND state='claimed'", [uuid])
+    WeeklySchedule
+    |> Ash.Query.filter(id == ^id and state == "claimed")
+    |> pause()
   end
 
-  defp eligible(uuid) do
-    case Repo.query!("SELECT 1 FROM #{@table} d WHERE d.id=$1 AND #{@eligible}", [uuid]) do
-      %{rows: [[1]]} -> :ok
-      _ -> {:error, :delegation_changed}
-    end
+  defp eligible(id) do
+    query =
+      Ash.Query.filter(
+        WeeklySchedule,
+        id == ^id and state == "claimed" and
+          expires_at > fragment("clock_timestamp() AT TIME ZONE 'utc'") and
+          next_at <= fragment("clock_timestamp() AT TIME ZONE 'utc'") and
+          next_at > fragment("(clock_timestamp() AT TIME ZONE 'utc') - interval '15 minutes'") and
+          (is_nil(operation_id) or exists(operation, state == :succeeded))
+      )
+
+    if Ash.exists?(query, actor: @actor), do: :ok, else: {:error, :delegation_changed}
   end
 
   defp exact_review(plan, binding, memberships) do
@@ -259,31 +288,19 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegation do
 
   def record_operation(%{request_source: "weekly:" <> id} = operation, targets) do
     devices = targets |> Enum.map(& &1.canonical_device_uid) |> Enum.sort()
-    ids = Enum.map([id, operation.id, operation.initiator_principal_id], &Ecto.UUID.dump!/1)
 
-    locks = """
-    SELECT bool_and(pg_try_advisory_xact_lock(hashtextextended(d.playbook_id::text || ':' || uid, 0)))
-    FROM #{@table} d CROSS JOIN unnest($2::text[]) AS device(uid)
-    WHERE d.id=$1
-    """
+    query =
+      WeeklySchedule
+      |> Ash.Query.filter(
+        id == ^id and owner_id == ^operation.initiator_principal_id and state == "claimed"
+      )
+      |> Ash.Query.lock(:for_update)
 
-    sql = """
-    UPDATE #{@table} d SET state='armed', operation_id=$2, next_at=next_at+interval '168 hours'
-    WHERE d.id=$1 AND d.owner_id=$3 AND #{@eligible}
-      AND NOT EXISTS (
-        SELECT 1 FROM #{@table} other
-        LEFT JOIN platform.ansible_automation_operations o ON o.id=other.operation_id
-        WHERE other.id<>d.id AND other.playbook_id=d.playbook_id
-          AND other.operation_id IS NOT NULL
-          AND ((o.id IS NULL AND other.group_id=d.group_id)
-            OR (o.state NOT IN ('succeeded','failed','canceled') AND EXISTS (
-              SELECT 1 FROM platform.ansible_automation_executions e
-              JOIN platform.ansible_automation_execution_targets t ON t.execution_id=e.id
-              WHERE e.operation_id=o.id AND t.canonical_device_uid=ANY($4::text[])))))
-    """
-
-    with %{rows: [[true]]} <- Repo.query!(locks, [hd(ids), devices]),
-         %{num_rows: 1} <- Repo.query!(sql, ids ++ [devices]) do
+    with {:ok, %WeeklySchedule{} = row} <- Ash.read_one(query, actor: @actor),
+         true <- reserve_devices?(row, devices),
+         :ok <- eligible(id),
+         attrs = %{operation_id: operation.id, next_at: DateTime.shift(row.next_at, week: 1)},
+         {:ok, _} <- Ash.update(row, attrs, action: :reserve, actor: @actor) do
       :ok
     else
       _ -> {:error, :delegation_changed}
@@ -292,23 +309,61 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegation do
 
   def record_operation(_operation, _targets), do: :ok
 
+  defp reserve_devices?(row, devices) do
+    locks =
+      Ash.Query.filter(
+        WeeklySchedule,
+        id == ^row.id and
+          fragment(
+            "(SELECT bool_and(pg_try_advisory_xact_lock(hashtextextended(?::text || ':' || uid, 0))) FROM unnest(?::text[]) AS device(uid))",
+            playbook_id,
+            ^devices
+          )
+      )
+
+    conflicts =
+      Ash.Query.filter(
+        WeeklySchedule,
+        id != ^row.id and playbook_id == ^row.playbook_id and not is_nil(operation_id) and
+          ((group_id == ^row.group_id and not exists(operation, true)) or
+             exists(
+               operation,
+               state not in [:succeeded, :failed, :canceled] and
+                 exists(executions.targets, canonical_device_uid in ^devices)
+             ))
+      )
+
+    Ash.exists?(locks, actor: @actor) and not Ash.exists?(conflicts, actor: @actor)
+  end
+
+  defp armed(id, operation_id, owner) do
+    Ash.Query.filter(
+      WeeklySchedule,
+      id == ^id and operation_id == ^operation_id and owner_id == ^owner and state == "armed" and
+        expires_at > fragment("clock_timestamp() AT TIME ZONE 'utc'") and
+        next_at <= fragment("(clock_timestamp() AT TIME ZONE 'utc') + interval '168 hours'") and
+        next_at >
+          fragment("(clock_timestamp() AT TIME ZONE 'utc') + interval '168 hours' - interval '15 minutes'")
+    )
+  end
+
+  defp cutoff(row) do
+    slot = DateTime.shift(row.next_at, week: -1)
+    limit = Enum.min([row.expires_at, DateTime.shift(slot, minute: 15)], DateTime)
+    now = DateTime.utc_now()
+
+    if not DateTime.before?(now, slot) and DateTime.before?(now, limit),
+      do: {:ok, limit},
+      else: {:error, :delegation_changed}
+  end
+
   def dispatch_deadline(%{request_source: "weekly:" <> id} = operation, deadline) do
-    sql = """
-    SELECT LEAST(expires_at, next_at - interval '168 hours' + interval '15 minutes')
-    FROM #{@table}
-    WHERE id=$1 AND operation_id=$2 AND owner_id=$3 AND state='armed'
-      AND next_at - interval '168 hours' <= #{@utc_now}
-    FOR UPDATE
-    """
+    query = armed(id, operation.id, operation.initiator_principal_id) |> Ash.Query.lock(:for_update)
 
-    ids = Enum.map([id, operation.id, operation.initiator_principal_id], &Ecto.UUID.dump!/1)
-
-    with {:ok, %{rows: [[cutoff]]}} <- Repo.query(sql, ids),
-         limit = DateTime.from_naive!(cutoff, "Etc/UTC"),
-         true <- DateTime.before?(DateTime.utc_now(), limit) do
+    with {:ok, %WeeklySchedule{} = row} <- Ash.read_one(query, actor: @actor),
+         {:ok, limit} <- cutoff(row) do
       {:ok, Enum.min([deadline, limit], DateTime)}
     else
-      {:error, _} = error -> error
       _ -> {:error, :delegation_changed}
     end
   end
@@ -316,21 +371,14 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegation do
   def dispatch_deadline(_operation, deadline), do: {:ok, deadline}
 
   def authorize_dispatch(id, operation_id, owner, binding, memberships, opts \\ []) do
-    sql = """
-    SELECT group_id::text, playbook_id::text, weekly, confirmation FROM #{@table}
-    WHERE id=$1 AND operation_id=$2 AND owner_id=$3 AND state='armed'
-      AND expires_at>#{@utc_now} AND next_at<=#{@utc_now}+interval '168 hours'
-      AND next_at>#{@utc_now}+interval '168 hours'-interval '15 minutes'
-    """
-
-    ids = Enum.map([id, operation_id, owner], &Ecto.UUID.dump!/1)
+    query = armed(id, operation_id, owner)
     resolve = Keyword.get(opts, :resolve, &resolve/2)
 
-    with %{rows: [[group, playbook, weekly, digest]]} = row <- Repo.query!(sql, ids),
-         params = %{"group_id" => group, "playbook_id" => playbook, "weekly" => weekly},
-         {:ok, _, %{confirmation: ^digest} = plan} <- resolve.(%{id: owner}, params),
+    with {:ok, %WeeklySchedule{confirmation: digest} = row} <- Ash.read_one(query, actor: @actor),
+         {:ok, _, %{confirmation: ^digest} = plan} <- resolve.(%{id: owner}, params(row)),
          :ok <- exact_review(plan, binding, memberships),
-         %{rows: rows} when rows == row.rows <- Repo.query!(sql, ids) do
+         {:ok, %WeeklySchedule{} = current} <- Ash.read_one(query, actor: @actor),
+         true <- current.confirmation == digest and params(current) == params(row) do
       :ok
     else
       _ -> {:error, :delegation_changed}
@@ -338,13 +386,15 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegation do
   end
 
   def pause_denied(%{request_source: "weekly:" <> id, id: operation_id}) do
-    Repo.query!(
-      "UPDATE #{@table} SET state='paused' WHERE id=$1 AND operation_id=$2 AND state='armed'",
-      [Ecto.UUID.dump!(id), Ecto.UUID.dump!(operation_id)]
-    )
-
-    :ok
+    WeeklySchedule
+    |> Ash.Query.filter(id == ^id and operation_id == ^operation_id and state == "armed")
+    |> pause()
   end
 
   def pause_denied(_operation), do: :ok
+
+  defp pause(query) do
+    Ash.bulk_update!(query, :pause, %{}, actor: @actor, strategy: :atomic)
+    :ok
+  end
 end

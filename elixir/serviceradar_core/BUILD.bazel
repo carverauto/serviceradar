@@ -25,6 +25,23 @@ exports_files([
 ])
 
 ash_schema(
+    name = "weekly_delegation_schema",
+    outs = ["generated_weekly_delegation/schedule.json"],
+    app = ":erlang_app",
+    generator = "//build:weekly_delegation_schema.exs",
+    tags = ["manual"],
+)
+
+write_source_files(
+    name = "update_weekly_delegation_schema",
+    diff_test = False,
+    files = {
+        "priv/resource_snapshots/repo/platform.ansible_weekly_delegations/20261226160000.json": ":generated_weekly_delegation/schedule.json",
+    },
+    tags = ["manual"],
+)
+
+ash_schema(
     name = "recovery_effect_schema",
     outs = [
         "generated_recovery_effect/span.json",
