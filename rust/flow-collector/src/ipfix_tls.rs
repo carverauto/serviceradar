@@ -274,9 +274,9 @@ mod tests {
             ));
             std::fs::create_dir(&path).unwrap();
             // Entire PKI is invented afresh for this test; no committed private keys.
-            let ca = generated_certificate("test-ca", None);
-            let wrong_ca = generated_certificate("wrong-ca", None);
-            std::fs::write(path.join("test-ca.pem"), ca.serialize_pem().unwrap()).unwrap();
+            let ca = generated_authority("test-ca");
+            let wrong_ca = generated_authority("wrong-ca");
+            std::fs::write(path.join("test-ca.pem"), ca.pem()).unwrap();
             for (name, purpose, issuer) in [
                 ("server", rcgen::ExtendedKeyUsagePurpose::ServerAuth, &ca),
                 (
@@ -296,17 +296,12 @@ mod tests {
                     &wrong_ca,
                 ),
             ] {
-                let certificate = generated_certificate(name, Some(purpose));
-                std::fs::write(
-                    path.join(format!("{name}.pem")),
-                    certificate.serialize_pem_with_signer(issuer).unwrap(),
-                )
-                .unwrap();
-                std::fs::write(
-                    path.join(format!("{name}-key.pem")),
-                    certificate.serialize_private_key_pem(),
-                )
-                .unwrap();
+                let key = rcgen::KeyPair::generate().unwrap();
+                let certificate = certificate_params(name, Some(purpose))
+                    .signed_by(&key, issuer)
+                    .unwrap();
+                std::fs::write(path.join(format!("{name}.pem")), certificate.pem()).unwrap();
+                std::fs::write(path.join(format!("{name}-key.pem")), key.serialize_pem()).unwrap();
             }
             Self(path)
         }
@@ -319,16 +314,21 @@ mod tests {
                 .unwrap()
         }
     }
-    fn generated_certificate(
+    fn generated_authority(name: &str) -> rcgen::CertifiedIssuer<'static, rcgen::KeyPair> {
+        let key = rcgen::KeyPair::generate().unwrap();
+        rcgen::CertifiedIssuer::self_signed(certificate_params(name, None), key).unwrap()
+    }
+
+    fn certificate_params(
         name: &str,
         purpose: Option<rcgen::ExtendedKeyUsagePurpose>,
-    ) -> rcgen::Certificate {
+    ) -> rcgen::CertificateParams {
         let hostname = if name == "server" {
             "host01.example.com".into()
         } else {
             format!("{name}.example.com")
         };
-        let mut params = rcgen::CertificateParams::new(vec![hostname]);
+        let mut params = rcgen::CertificateParams::new(vec![hostname]).unwrap();
         params.distinguished_name = rcgen::DistinguishedName::new();
         params
             .distinguished_name
@@ -344,7 +344,7 @@ mod tests {
             params.key_usages.push(rcgen::KeyUsagePurpose::KeyCertSign);
             params.key_usages.push(rcgen::KeyUsagePurpose::CrlSign);
         }
-        rcgen::Certificate::from_params(params).unwrap()
+        params
     }
 
     impl Drop for Fixtures {

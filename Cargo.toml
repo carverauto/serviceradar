@@ -68,8 +68,9 @@ rust-version = "1.98.0"
 # the features it uses; `std` is hoisted since nothing in this workspace is no_std.
 # Small crates are a bare version. Keep alphabetical.
 anyhow = "1.0"
-# 0.7.6 is the first release on bgpkit-parser 0.20 and declares MSRV 1.93.
-arancini-lib = "=0.7.6"
+# It hands out bgpkit-parser types, so bgpkit-parser below stays on the release that
+# arancini-lib depends on (0.8.0: ^0.26).
+arancini-lib = "=0.8.0"
 arrow-array = "60.1"
 arrow-ipc = "60.1"
 arrow-schema = "60.1"
@@ -81,7 +82,7 @@ axum = "0.8"
 aya-build = "0.2.1"
 base64 = "0.22"
 bb8 = "0.8"
-bgpkit-parser = { version = "0.20", default-features = false }
+bgpkit-parser = { version = "0.26", default-features = false }
 bytes = "1"
 capnp = "0.28"
 capnpc = "0.28"
@@ -159,7 +160,7 @@ phf = "0.14"
 phf_codegen = "0.11"
 # Exact-pinned: it selects the pq-src version that //third_party/rust_patches:pq_src_fortify_patch
 # is written against, and a patch that no longer applies fails the fetch.
-pq-sys = "=0.7.6"
+pq-sys = "=0.7.10"
 pretty_assertions = "1"
 proptest = "1"
 # default = ["protobuf"]: without it prometheus swaps in its own
@@ -183,7 +184,7 @@ protoc-gen-tonic = "0.5"
 quick-xml = "0.42"
 quickcheck = "1"
 rand = "0.10"
-rcgen = "0.12"
+rcgen = "0.14"
 redis = { version = "1.4", default-features = false }
 regex = { version = "1.13", default-features = false, features = ["std", "perf", "unicode"] }
 regex-automata = { version = "0.4", default-features = false, features = ["std"] }

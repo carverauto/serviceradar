@@ -1,7 +1,7 @@
 use crate::{Snapshot, Store, fingerprint, nats};
 use async_nats::ConnectOptions;
 use chrono::{Duration as ChronoDuration, Utc};
-use rcgen::{BasicConstraints, Certificate, CertificateParams, IsCa};
+use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, CertifiedKey, IsCa, KeyPair};
 use rustls::NamedGroup;
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -74,27 +74,43 @@ async fn nats_peer(
     )
 }
 
+/// A self-signed certificate authority with a key of its own.
+pub(crate) fn authority(mut params: CertificateParams) -> CertifiedIssuer<'static, KeyPair> {
+    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    CertifiedIssuer::self_signed(params, KeyPair::generate().unwrap()).unwrap()
+}
+
+/// A certificate that `ca` signed, with a key of its own.
+pub(crate) fn signed_by(
+    ca: &CertifiedIssuer<'_, KeyPair>,
+    params: &CertificateParams,
+) -> CertifiedKey<KeyPair> {
+    let signing_key = KeyPair::generate().unwrap();
+    let cert = params.signed_by(&signing_key, ca).unwrap();
+    CertifiedKey { cert, signing_key }
+}
+
+pub(crate) fn localhost() -> CertificateParams {
+    CertificateParams::new(vec!["localhost".into()]).unwrap()
+}
+
 #[tokio::test]
 async fn direct_nats_tls_prefers_hybrid_and_rereads_pem_on_reconnect() {
     use rustls::{RootCertStore, server::WebPkiClientVerifier};
 
-    let authority = |name| {
+    let named_authority = |name| {
         let mut params = CertificateParams::default();
-        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         params
             .distinguished_name
             .push(rcgen::DnType::CommonName, name);
-        Certificate::from_params(params).unwrap()
+        authority(params)
     };
-    let first_ca = authority("Synthetic NATS CA A");
-    let second_ca = authority("Synthetic NATS CA B");
-    let acceptor = |ca: &Certificate, provider: CryptoProvider| {
-        let server =
-            Certificate::from_params(CertificateParams::new(vec!["localhost".into()])).unwrap();
+    let first_ca = named_authority("Synthetic NATS CA A");
+    let second_ca = named_authority("Synthetic NATS CA B");
+    let acceptor = |ca: &CertifiedIssuer<'_, KeyPair>, provider: CryptoProvider| {
+        let server = signed_by(ca, &localhost());
         let mut roots = RootCertStore::empty();
-        roots
-            .add(CertificateDer::from(ca.serialize_der().unwrap()))
-            .unwrap();
+        roots.add(ca.der().clone()).unwrap();
         let provider = Arc::new(provider);
         let verifier =
             WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone())
@@ -105,10 +121,8 @@ async fn direct_nats_tls_prefers_hybrid_and_rereads_pem_on_reconnect() {
             .unwrap()
             .with_client_cert_verifier(verifier)
             .with_single_cert(
-                vec![CertificateDer::from(
-                    server.serialize_der_with_signer(ca).unwrap(),
-                )],
-                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(server.serialize_private_key_der())),
+                vec![server.cert.der().clone()],
+                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(server.signing_key.serialize_der())),
             )
             .unwrap();
         TlsAcceptor::from(Arc::new(config))
@@ -154,15 +168,12 @@ async fn direct_nats_tls_prefers_hybrid_and_rereads_pem_on_reconnect() {
     let ca_path = files.path().join("ca.pem");
     let cert_path = files.path().join("client.pem");
     let key_path = files.path().join("client-key.pem");
-    let write_credentials = |ca: &Certificate| {
-        let client = Certificate::from_params(CertificateParams::default()).unwrap();
-        std::fs::write(&ca_path, ca.serialize_pem().unwrap()).unwrap();
-        std::fs::write(&cert_path, client.serialize_pem_with_signer(ca).unwrap()).unwrap();
-        std::fs::write(&key_path, client.serialize_private_key_pem()).unwrap();
-        // Read the certificate actually written to disk. rcgen generates the
-        // signature when it serializes, so another serialization may differ.
-        use rustls::pki_types::pem::PemObject;
-        CertificateDer::from_pem_file(&cert_path).unwrap().to_vec()
+    let write_credentials = |ca: &CertifiedIssuer<'_, KeyPair>| {
+        let client = signed_by(ca, &CertificateParams::default());
+        std::fs::write(&ca_path, ca.pem()).unwrap();
+        std::fs::write(&cert_path, client.cert.pem()).unwrap();
+        std::fs::write(&key_path, client.signing_key.serialize_pem()).unwrap();
+        client.cert.der().to_vec()
     };
     let first_cert = write_credentials(&first_ca);
     let options = |root: &std::path::Path| {
@@ -202,7 +213,7 @@ async fn direct_nats_tls_prefers_hybrid_and_rereads_pem_on_reconnect() {
         ))
     ));
     let untrusted_ca = files.path().join("untrusted-ca.pem");
-    std::fs::write(&untrusted_ca, second_ca.serialize_pem().unwrap()).unwrap();
+    std::fs::write(&untrusted_ca, second_ca.pem()).unwrap();
     let rejection = options(&untrusted_ca).connect(&address).await.unwrap_err();
     assert_eq!(
         tls_error(&rejection),
@@ -243,30 +254,28 @@ fn apply(store: &Store, lifetime: ChronoDuration, allowed: &[String]) {
 
 #[tokio::test]
 async fn policy_closes_actual_nats_socket_and_preserves_same_serial_control() {
-    let mut ca_params = CertificateParams::default();
-    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-    let ca = Certificate::from_params(ca_params).unwrap();
+    let ca = authority(CertificateParams::default());
     let certificate = || {
-        let mut params = CertificateParams::new(vec!["localhost".into()]);
+        let mut params = localhost();
         params.serial_number = Some(7_u64.into());
-        Certificate::from_params(params).unwrap()
+        signed_by(&ca, &params)
     };
     let a = certificate();
     let b = certificate();
-    let a_der = a.serialize_der_with_signer(&ca).unwrap();
-    let b_der = b.serialize_der_with_signer(&ca).unwrap();
+    let a_der = a.cert.der().to_vec();
+    let b_der = b.cert.der().to_vec();
     let fp_a = fingerprint(&CertificateDer::from(a_der.clone()));
     let fp_b = fingerprint(&CertificateDer::from(b_der.clone()));
     assert_ne!(fp_a, fp_b);
     let (address_a, group_a, closed_a) = nats_peer(
         a_der,
-        a.serialize_private_key_der(),
+        a.signing_key.serialize_der(),
         rustls::crypto::aws_lc_rs::default_provider(),
     )
     .await;
     let (address_b, _, closed_b) = nats_peer(
         b_der,
-        b.serialize_private_key_der(),
+        b.signing_key.serialize_der(),
         rustls::crypto::ring::default_provider(),
     )
     .await;
@@ -274,9 +283,9 @@ async fn policy_closes_actual_nats_socket_and_preserves_same_serial_control() {
     let ca_path = files.path().join("ca.pem");
     let cert_path = files.path().join("client.pem");
     let key_path = files.path().join("client-key.pem");
-    std::fs::write(&ca_path, ca.serialize_pem().unwrap()).unwrap();
-    std::fs::write(&cert_path, a.serialize_pem_with_signer(&ca).unwrap()).unwrap();
-    std::fs::write(&key_path, a.serialize_private_key_pem()).unwrap();
+    std::fs::write(&ca_path, ca.pem()).unwrap();
+    std::fs::write(&cert_path, a.cert.pem()).unwrap();
+    std::fs::write(&key_path, a.signing_key.serialize_pem()).unwrap();
     let store = Arc::new(Store::default());
     apply(
         &store,
@@ -328,11 +337,8 @@ fn policy_retains_webpki_and_hostname_checks_and_rejects_stale_refresh() {
     use rustls::client::WebPkiServerVerifier;
     use rustls::client::danger::ServerCertVerifier;
     use rustls::pki_types::{ServerName, UnixTime};
-    let mut ca_params = CertificateParams::default();
-    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-    let ca = Certificate::from_params(ca_params).unwrap();
-    let cert = Certificate::from_params(CertificateParams::new(vec!["localhost".into()])).unwrap();
-    let cert = CertificateDer::from(cert.serialize_der_with_signer(&ca).unwrap());
+    let ca = authority(CertificateParams::default());
+    let cert = signed_by(&ca, &localhost()).cert.der().clone();
     let fp = fingerprint(&cert);
     let store = Arc::new(Store::default());
     assert!(store.authorize(&fp).is_err());
@@ -374,9 +380,7 @@ fn policy_retains_webpki_and_hostname_checks_and_rejects_stale_refresh() {
         store.authorize(&fp).unwrap();
     }
     let mut roots = rustls::RootCertStore::empty();
-    roots
-        .add(CertificateDer::from(ca.serialize_der().unwrap()))
-        .unwrap();
+    roots.add(ca.der().clone()).unwrap();
     let base = WebPkiServerVerifier::builder_with_provider(
         Arc::new(roots),
         Arc::new(rustls::crypto::ring::default_provider()),
@@ -407,11 +411,12 @@ fn policy_retains_webpki_and_hostname_checks_and_rejects_stale_refresh() {
             .is_err()
     );
     // Removing trust anchors must fail even though the exact leaf is allowlisted.
-    let unrelated = Certificate::from_params(CertificateParams::default()).unwrap();
-    let mut roots = rustls::RootCertStore::empty();
-    roots
-        .add(CertificateDer::from(unrelated.serialize_der().unwrap()))
+    let unrelated_key = KeyPair::generate().unwrap();
+    let unrelated = CertificateParams::default()
+        .self_signed(&unrelated_key)
         .unwrap();
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(unrelated.der().clone()).unwrap();
     let base = WebPkiServerVerifier::builder_with_provider(
         Arc::new(roots),
         Arc::new(rustls::crypto::ring::default_provider()),
@@ -482,37 +487,35 @@ fn fresh_admission_restores_publishing_after_unconfirmed_only_while_transport_is
 async fn enrolled_local_leaf_survives_stale_policy_but_closes_on_revocation_and_certificate_expiry()
 {
     use chrono::{Datelike, Timelike};
-    let mut ca_params = CertificateParams::default();
-    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-    let ca = Certificate::from_params(ca_params).unwrap();
+    let ca = authority(CertificateParams::default());
     let dns_name = "leaf-synthetic-server.default.serviceradar";
     let certificate = |short_lived: bool| {
-        let mut params = CertificateParams::new(vec!["localhost".into()]);
+        let mut params = localhost();
         params
             .subject_alt_names
-            .push(rcgen::SanType::DnsName(dns_name.to_string()));
+            .push(rcgen::SanType::DnsName(dns_name.try_into().unwrap()));
         if short_lived {
             let now = Utc::now();
             params.not_after = rcgen::date_time_ymd(now.year(), now.month() as u8, now.day() as u8)
                 + Duration::from_secs(u64::from(now.num_seconds_from_midnight()) + 4);
         }
-        Certificate::from_params(params).unwrap()
+        signed_by(&ca, &params)
     };
     let a = certificate(false);
     let b = certificate(true);
-    let a_der = a.serialize_der_with_signer(&ca).unwrap();
-    let b_der = b.serialize_der_with_signer(&ca).unwrap();
+    let a_der = a.cert.der().to_vec();
+    let b_der = b.cert.der().to_vec();
     let fp_a = fingerprint(&CertificateDer::from(a_der.clone()));
     let fp_b = fingerprint(&CertificateDer::from(b_der.clone()));
     let (address_a, _, closed_a) = nats_peer(
         a_der,
-        a.serialize_private_key_der(),
+        a.signing_key.serialize_der(),
         rustls::crypto::ring::default_provider(),
     )
     .await;
     let (address_b, _, closed_b) = nats_peer(
         b_der,
-        b.serialize_private_key_der(),
+        b.signing_key.serialize_der(),
         rustls::crypto::ring::default_provider(),
     )
     .await;
@@ -520,9 +523,9 @@ async fn enrolled_local_leaf_survives_stale_policy_but_closes_on_revocation_and_
     let ca_path = files.path().join("ca.pem");
     let cert_path = files.path().join("client.pem");
     let key_path = files.path().join("key.pem");
-    std::fs::write(&ca_path, ca.serialize_pem().unwrap()).unwrap();
-    std::fs::write(&cert_path, a.serialize_pem_with_signer(&ca).unwrap()).unwrap();
-    std::fs::write(&key_path, a.serialize_private_key_pem()).unwrap();
+    std::fs::write(&ca_path, ca.pem()).unwrap();
+    std::fs::write(&cert_path, a.cert.pem()).unwrap();
+    std::fs::write(&key_path, a.signing_key.serialize_pem()).unwrap();
     let store = Arc::new(Store::default());
     let now = Utc::now();
     // A process restarted during the outage consumes only the already verified
@@ -597,21 +600,16 @@ async fn local_leaf_binding_rejects_another_endpoint_and_another_dns_name() {
     use rustls::client::WebPkiServerVerifier;
     use rustls::client::danger::ServerCertVerifier;
     use rustls::pki_types::{ServerName, UnixTime};
-    let mut ca_params = CertificateParams::default();
-    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-    let ca = Certificate::from_params(ca_params).unwrap();
-    let mut params = CertificateParams::new(vec!["localhost".into()]);
+    let ca = authority(CertificateParams::default());
+    let mut params = localhost();
     params.subject_alt_names.push(rcgen::SanType::DnsName(
-        "other-server.default.serviceradar".to_string(),
+        "other-server.default.serviceradar".try_into().unwrap(),
     ));
-    let leaf = Certificate::from_params(params).unwrap();
-    let der = CertificateDer::from(leaf.serialize_der_with_signer(&ca).unwrap());
+    let der = signed_by(&ca, &params).cert.der().clone();
     let store = Arc::new(Store::default());
     apply(&store, ChronoDuration::seconds(20), &[fingerprint(&der)]);
     let mut roots = rustls::RootCertStore::empty();
-    roots
-        .add(CertificateDer::from(ca.serialize_der().unwrap()))
-        .unwrap();
+    roots.add(ca.der().clone()).unwrap();
     let base = WebPkiServerVerifier::builder_with_provider(
         Arc::new(roots),
         Arc::new(rustls::crypto::ring::default_provider()),
