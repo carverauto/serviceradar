@@ -44,7 +44,10 @@ defmodule ServiceRadar.Logging.SecretRedaction do
   key `snmp_community`, however it is written (`snmp.community`), and in a decoded
   `snmp` map, where a stored trap keeps it. A trap forwarded by a proxy also
   carries it in the snmpTrapCommunity varbind (RFC 3584), so `redact_value/1`
-  redacts the `value` of a decoded map whose `oid` is that object's.
+  redacts the `value` of a decoded map whose `oid` is that object's. An earlier
+  trap rule copied that varbind's text into the trap's `detail` and the end of
+  its body, so a decoded `snmp` map's `detail` and the body passed to
+  `redact_snmp_trap/1` are redacted when they hold it.
   """
 
   @redacted "[REDACTED]"
@@ -134,6 +137,37 @@ defmodule ServiceRadar.Logging.SecretRedaction do
 
   def redact_value(value) when is_binary(value), do: redact_text(value)
   def redact_value(value), do: value
+
+  @doc """
+  Removes the SNMP community from a trap daemon's message before trap rules see
+  it: the `community` field, every snmpTrapCommunity varbind, and that varbind's
+  text where the daemon ended its `body` with it.
+  """
+  @spec strip_snmp_trap_community(map()) :: map()
+  def strip_snmp_trap_community(payload) when is_map(payload) do
+    communities = snmp_trap_communities(payload)
+
+    payload
+    |> Map.delete("community")
+    |> reject_snmp_trap_community_varbinds()
+    |> redact_trap_text("body", communities)
+  end
+
+  @doc """
+  Redacts a stored SNMP trap log record whose `attributes` are decoded: its
+  `snmp` attributes as `redact_value/1` does, and the community where the
+  record's `body` ends with it. Any other record is returned unchanged.
+  """
+  @spec redact_snmp_trap(map()) :: map()
+  def redact_snmp_trap(%{"attributes" => %{"snmp" => snmp} = attributes} = record)
+      when is_map(snmp) do
+    communities = snmp_trap_communities(snmp)
+
+    %{record | "attributes" => %{attributes | "snmp" => redact_value(redact_snmp_map(snmp))}}
+    |> redact_trap_text("body", communities)
+  end
+
+  def redact_snmp_trap(record), do: record
 
   @doc """
   Redacts an arbitrary Erlang term: maps and structs by key, `{key, value}`
@@ -282,10 +316,73 @@ defmodule ServiceRadar.Logging.SecretRedaction do
   defp redact_elements([]), do: []
   defp redact_elements(tail), do: redact_term(tail)
 
-  defp redact_snmp_community("snmp", %{"community" => _} = snmp),
-    do: %{snmp | "community" => @redacted}
-
+  defp redact_snmp_community("snmp", snmp) when is_map(snmp), do: redact_snmp_map(snmp)
   defp redact_snmp_community(_key, nested), do: nested
+
+  defp redact_snmp_map(snmp) do
+    communities = snmp_trap_communities(snmp)
+
+    snmp
+    |> Map.replace("community", @redacted)
+    |> redact_trap_text("detail", communities)
+  end
+
+  # The community values a trap carries, and the text a trap rule extracted from each varbind.
+  defp snmp_trap_communities(snmp) do
+    community = if is_binary(snmp["community"]), do: [snmp["community"]], else: []
+    varbinds = if is_list(snmp["varbinds"]), do: snmp["varbinds"], else: []
+
+    forwarded =
+      for %{"oid" => oid, "value" => value} <- varbinds,
+          oid in @snmp_trap_community_oids and is_binary(value),
+          text <- [value, strip_snmp_value_type(value)],
+          do: text
+
+    (community ++ forwarded)
+    |> Enum.reject(&(String.trim(&1) in ["", @redacted]))
+    |> Enum.uniq()
+  end
+
+  defp strip_snmp_value_type(value) do
+    case String.split(value, ":", parts: 2) do
+      [_type, text] -> String.trim(text)
+      [text] -> text
+    end
+  end
+
+  defp reject_snmp_trap_community_varbinds(%{"varbinds" => varbinds} = payload)
+       when is_list(varbinds) do
+    %{payload | "varbinds" => Enum.reject(varbinds, &snmp_trap_community_varbind?/1)}
+  end
+
+  defp reject_snmp_trap_community_varbinds(payload), do: payload
+
+  defp snmp_trap_community_varbind?(%{"oid" => oid}), do: oid in @snmp_trap_community_oids
+  defp snmp_trap_community_varbind?(_varbind), do: false
+
+  # A trap rule placed the community as the whole text or after the final ": ".
+  defp redact_trap_text(map, key, communities) do
+    case Map.get(map, key) do
+      text when is_binary(text) ->
+        %{map | key => Enum.reduce(communities, text, &redact_trap_suffix/2)}
+
+      _other ->
+        map
+    end
+  end
+
+  defp redact_trap_suffix(community, text) do
+    cond do
+      text == community ->
+        @redacted
+
+      String.ends_with?(text, ": " <> community) ->
+        binary_part(text, 0, byte_size(text) - byte_size(community)) <> @redacted
+
+      true ->
+        text
+    end
+  end
 
   defp redact_snmp_trap_community(%{"oid" => oid, "value" => _} = varbind)
        when oid in @snmp_trap_community_oids,
@@ -369,6 +466,10 @@ defmodule ServiceRadar.Logging.SecretRedaction do
     end
   end
 
+  # `sensitive_key?/1` folds a key's separators; this is the same fold for the SNMP community.
+  defp key_name_pattern("snmp_community"), do: ~S/snmp[._-]community/
+  defp key_name_pattern(name), do: Regex.escape(name)
+
   defp compile_patterns do
     # Erlang binary string, optionally depth-truncated: <<"abc">>, <<"ab"...>>
     binary_string = ~S/<<"(?:[^"\\]|\\.)*"(?:\.\.\.)?>>/
@@ -404,7 +505,7 @@ defmodule ServiceRadar.Logging.SecretRedaction do
     names =
       @sensitive_keys
       |> Enum.sort_by(&byte_size/1, :desc)
-      |> Enum.map_join("|", &Regex.escape/1)
+      |> Enum.map_join("|", &key_name_pattern/1)
       |> then(&(~S/(?:[a-z0-9]+_)*?(?:/ <> &1 <> ")"))
 
     quoted_name = ~S/["']?/ <> names <> ~S/["']?/

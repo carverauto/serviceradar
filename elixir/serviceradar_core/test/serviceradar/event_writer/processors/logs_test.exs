@@ -277,6 +277,26 @@ defmodule ServiceRadar.EventWriter.Processors.LogsTest do
       refute inspect(result, limit: :infinity, printable_limit: :infinity) =~ "example-community"
     end
 
+    test "stores no forwarded SNMP community an older trap daemon put in its body" do
+      result =
+        Logs.parse_message(%{
+          data:
+            Jason.encode!(%{
+              "source" => "192.0.2.10:4161",
+              "source_ip" => "192.0.2.10",
+              "version" => "V2C",
+              "body" => "SNMP trap from 192.0.2.10: example-community",
+              "varbinds" => [
+                %{"oid" => "1.3.6.1.6.3.18.1.4.0", "value" => "OCTET STRING: example-community"}
+              ]
+            }),
+          metadata: %{subject: "logs.snmp"}
+        })
+
+      assert result.body == "SNMP trap from 192.0.2.10: [REDACTED]"
+      refute inspect(result, limit: :infinity, printable_limit: :infinity) =~ "example-community"
+    end
+
     test "snmp_severity rebuilds a trap body when the producer copied TimeTicks" do
       result =
         Logs.parse_message(%{

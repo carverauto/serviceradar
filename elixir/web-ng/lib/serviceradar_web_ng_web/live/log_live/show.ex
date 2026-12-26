@@ -353,7 +353,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
   defp load_log(result, scope) do
     case result do
       {:ok, %{"results" => [log | _]}} when is_map(log) ->
-        {augment_log(log, scope), nil}
+        {log |> augment_log(scope) |> SecretRedaction.redact_snmp_trap(), nil}
 
       {:ok, %{"results" => []}} ->
         {nil, "Log entry not found."}

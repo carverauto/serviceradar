@@ -231,6 +231,11 @@ defmodule ServiceRadar.EventWriter.Processors.Logs do
   defp protobuf_subject?(_subject), do: true
 
   defp normalize_json_log(json, metadata) when is_map(json) do
+    json =
+      if snmp_trap_subject?(metadata[:subject]),
+        do: SecretRedaction.strip_snmp_trap_community(json),
+        else: json
+
     case ZenNormalizer.normalize_json(metadata[:subject], json) do
       {:ok, normalized} when is_map(normalized) -> normalized
       _ -> json
@@ -238,6 +243,11 @@ defmodule ServiceRadar.EventWriter.Processors.Logs do
   end
 
   defp normalize_json_log(json, _metadata), do: json
+
+  defp snmp_trap_subject?(subject) when is_binary(subject),
+    do: subject == "logs.snmp" or String.starts_with?(subject, "logs.snmp.")
+
+  defp snmp_trap_subject?(_subject), do: false
 
   # Every column but the ids, the body and the insertion time is decided by
   # LogRow, the way the log collector decides it for a record it normalized.
