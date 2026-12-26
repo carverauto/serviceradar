@@ -24,4 +24,28 @@ defmodule ServiceRadar.Repo do
   def min_pg_version do
     %Version{major: 15, minor: 0, patch: 0}
   end
+
+  @doc """
+  Runs `fun` inside an explicit PostgreSQL savepoint when already inside a
+  transaction, rolling back and releasing only that savepoint on exception.
+  """
+  @spec within_savepoint(String.t(), (-> result)) :: result when result: var
+  def within_savepoint(name, fun) when is_binary(name) and is_function(fun, 0) do
+    if in_transaction?() do
+      query!("SAVEPOINT " <> name)
+
+      try do
+        result = fun.()
+        query!("RELEASE SAVEPOINT " <> name)
+        result
+      rescue
+        error ->
+          query!("ROLLBACK TO SAVEPOINT " <> name)
+          query!("RELEASE SAVEPOINT " <> name)
+          reraise error, __STACKTRACE__
+      end
+    else
+      fun.()
+    end
+  end
 end

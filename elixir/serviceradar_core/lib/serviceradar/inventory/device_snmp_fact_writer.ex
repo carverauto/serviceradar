@@ -223,7 +223,7 @@ defmodule ServiceRadar.Inventory.DeviceSNMPFactWriter do
   end
 
   defp insert_rows(rows, savepoint_name) do
-    within_savepoint(savepoint_name, fn ->
+    Repo.within_savepoint(savepoint_name, fn ->
       Repo.insert_all(DeviceSNMPFact, rows,
         on_conflict: on_conflict_query(),
         conflict_target: @conflict_target,
@@ -285,25 +285,6 @@ defmodule ServiceRadar.Inventory.DeviceSNMPFactWriter do
     error ->
       log_rejected(attrs, error)
       :ok
-  end
-
-  defp within_savepoint(name, fun) when is_function(fun, 0) do
-    if Repo.in_transaction?() do
-      Repo.query!("SAVEPOINT " <> name)
-
-      try do
-        result = fun.()
-        Repo.query!("RELEASE SAVEPOINT " <> name)
-        result
-      rescue
-        error ->
-          Repo.query!("ROLLBACK TO SAVEPOINT " <> name)
-          Repo.query!("RELEASE SAVEPOINT " <> name)
-          reraise error, __STACKTRACE__
-      end
-    else
-      fun.()
-    end
   end
 
   defp trimmed(value) when is_binary(value), do: String.trim(value)

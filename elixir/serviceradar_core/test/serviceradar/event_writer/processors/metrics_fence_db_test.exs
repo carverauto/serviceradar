@@ -312,6 +312,52 @@ defmodule ServiceRadar.EventWriter.Processors.MetricsFenceDbTest do
     assert [%{if_index: 12, if_name: "eth2"}] = interfaces(host_dev.uid, actor)
   end
 
+  test "partition-scoped IP lookup keeps identical IPs in different partitions isolated",
+       %{actor: actor} do
+    shared_ip = "192.0.2.80"
+    alpha = create_device!(actor, shared_ip, "alpha")
+    beta = create_device!(actor, shared_ip, "beta")
+
+    now_ns = System.os_time(:nanosecond)
+
+    messages = [
+      snmp_message(shared_ip, "sysDescr", "1.3.6.1.2.1.1.1.0", "alpha-fact", now_ns, "alpha"),
+      snmp_message(shared_ip, "sysDescr", "1.3.6.1.2.1.1.1.0", "beta-fact", now_ns, "beta")
+    ]
+
+    assert {:ok, _count} = Metrics.process_batch(messages)
+
+    assert [%{value: "alpha-fact"}] = snmp_facts(alpha.uid, actor)
+    assert [%{value: "beta-fact"}] = snmp_facts(beta.uid, actor)
+  end
+
+  test "soft-deleted device A whose IP moves to live device B before pin redirects SNMP fact to B",
+       %{actor: actor} do
+    shared_ip = "192.0.2.90"
+    device_a = create_device!(actor, shared_ip)
+    device_b = create_device!(actor, "192.0.2.91")
+
+    once_hook(
+      :metrics_processor_before_pin,
+      fn ->
+        device_a
+        |> Ash.Changeset.for_update(:soft_delete, %{deleted_reason: "ui_delete"}, actor: actor)
+        |> Ash.update!(actor: actor)
+
+        device_b
+        |> Ash.Changeset.for_update(:update, %{ip: shared_ip}, actor: actor)
+        |> Ash.update!(actor: actor)
+      end
+    )
+
+    messages = [snmp_message(shared_ip, "sysDescr", "1.3.6.1.2.1.1.1.0", "rescued-to-b")]
+
+    assert {:ok, _count} = Metrics.process_batch(messages)
+
+    assert snmp_facts(device_a.uid, actor) == []
+    assert [%{value: "rescued-to-b"}] = snmp_facts(device_b.uid, actor)
+  end
+
   defp once_hook(fun), do: once_hook(:metrics_processor_after_pin, fun)
 
   defp once_hook(event, fun) do
@@ -336,7 +382,7 @@ defmodule ServiceRadar.EventWriter.Processors.MetricsFenceDbTest do
     |> Ash.update!(actor: actor)
   end
 
-  defp create_device!(actor, ip) do
+  defp create_device!(actor, ip, partition \\ "default") do
     suffix = System.unique_integer([:positive, :monotonic])
     uid = "sr:#{Ecto.UUID.generate()}"
 
@@ -348,7 +394,7 @@ defmodule ServiceRadar.EventWriter.Processors.MetricsFenceDbTest do
         hostname: "dev-#{suffix}.example.com",
         name: "dev-#{suffix}.example.com",
         ip: ip,
-        partition: "default"
+        partition: partition
       },
       actor: actor
     )
@@ -373,14 +419,21 @@ defmodule ServiceRadar.EventWriter.Processors.MetricsFenceDbTest do
     |> Ash.create!(actor: actor)
   end
 
-  defp snmp_message(target_ip, metric_name, oid, raw_value, now_ns \\ System.os_time(:nanosecond)) do
+  defp snmp_message(
+         target_ip,
+         metric_name,
+         oid,
+         raw_value,
+         now_ns \\ System.os_time(:nanosecond),
+         partition \\ "default"
+       ) do
     data =
       MetricBatch.encode(%MetricBatch{
         schema_version: "serviceradar.metric.v1",
         resource: %MetricResource{
           agent_id: "snmp-agent-1",
           gateway_id: "gateway-1",
-          partition: "default",
+          partition: partition,
           service_name: "snmp",
           service_type: "snmp",
           target_device_ip: target_ip

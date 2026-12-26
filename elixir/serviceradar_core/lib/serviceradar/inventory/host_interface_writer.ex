@@ -24,6 +24,18 @@ defmodule ServiceRadar.Inventory.HostInterfaceWriter do
     "lowerlayerdown" => 7
   }
 
+  @doc false
+  @spec eligible_rows([map()], %{String.t() => String.t()}) ::
+          {[map()], %{String.t() => String.t()}}
+  def eligible_rows(_rows, devices) when map_size(devices) == 0, do: {[], %{}}
+
+  def eligible_rows(rows, devices) do
+    now = DateTime.utc_now()
+    eligible = Enum.filter(rows, &(not is_nil(observation(&1, devices, now))))
+    agent_ids = eligible |> Enum.map(& &1.agent_id) |> Enum.uniq()
+    {eligible, Map.take(devices, agent_ids)}
+  end
+
   @doc "Observe original decoded points, before attribution can fill a missing index."
   def write_rows(_rows, devices) when map_size(devices) == 0, do: :ok
 
@@ -146,7 +158,7 @@ defmodule ServiceRadar.Inventory.HostInterfaceWriter do
       )
 
     result =
-      within_savepoint("host_interface_writer", fn ->
+      Repo.within_savepoint("host_interface_writer", fn ->
         Ash.bulk_create(ports, Interface, :observe_host,
           actor: SystemActor.system(:metric_envelope_ingestor),
           batch_size: 250,
@@ -166,25 +178,6 @@ defmodule ServiceRadar.Inventory.HostInterfaceWriter do
         )
 
         :ok
-    end
-  end
-
-  defp within_savepoint(name, fun) when is_function(fun, 0) do
-    if Repo.in_transaction?() do
-      Repo.query!("SAVEPOINT " <> name)
-
-      try do
-        result = fun.()
-        Repo.query!("RELEASE SAVEPOINT " <> name)
-        result
-      rescue
-        error ->
-          Repo.query!("ROLLBACK TO SAVEPOINT " <> name)
-          Repo.query!("RELEASE SAVEPOINT " <> name)
-          reraise error, __STACKTRACE__
-      end
-    else
-      fun.()
     end
   end
 end
