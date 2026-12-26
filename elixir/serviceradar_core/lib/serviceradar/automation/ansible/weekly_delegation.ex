@@ -30,7 +30,7 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegation do
         Agent
         |> Ash.Query.filter(
           uid in ^ids and is_nil(superseded_by) and is_nil(device.deleted_at) and
-            device.agent_id == uid
+            is_nil(device.source_retired_at) and device.agent_id == uid
         )
         |> Ash.Query.select([:device_uid])
         |> Ash.read!(actor: @actor, page: false)

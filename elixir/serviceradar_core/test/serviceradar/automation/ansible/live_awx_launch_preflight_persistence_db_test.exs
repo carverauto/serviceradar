@@ -301,44 +301,53 @@ defmodule ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflightPersistenceDbTes
 
   test "the bus preserves a launch received before disconnect", do: check_disconnect(:after_receipt)
 
-  test "retiring one nested device invalidates the entire group and its approved AWX selection" do
-    fixture = fixture()
-    seed_dependencies(fixture)
-    user = launch_user(["devices.view", "ansible.runs.launch"])
-    actor = Map.put(fixture.actor, :permissions, fixture.authorization.permissions)
-    parent = Ash.Seed.seed!(DeviceGroup, %{name: Ash.UUID.generate()})
-    child = Ash.Seed.seed!(DeviceGroup, %{name: Ash.UUID.generate(), parent_id: parent.id})
-    other = "sr:other-#{Ash.UUID.generate()}"
-    Repo.query!("INSERT INTO platform.ocsf_devices (uid) VALUES ($1)", [other])
+  for field <- [:source_retired_at, :deleted_at] do
+    test "#{field} invalidates the agent, nested group and approved AWX selection" do
+      fixture = fixture()
+      seed_dependencies(fixture)
+      user = launch_user(["devices.view", "ansible.runs.launch"])
+      actor = Map.put(fixture.actor, :permissions, fixture.authorization.permissions)
+      parent = Ash.Seed.seed!(DeviceGroup, %{name: Ash.UUID.generate()})
+      child = Ash.Seed.seed!(DeviceGroup, %{name: Ash.UUID.generate(), parent_id: parent.id})
+      other = "sr:other-#{Ash.UUID.generate()}"
+      Repo.query!("INSERT INTO platform.ocsf_devices (uid) VALUES ($1)", [other])
 
-    for {group, uid} <- [{parent, other}, {child, fixture.device_uid}] do
-      Ash.Seed.seed!(DeviceGroupMembership, %{device_uid: uid, device_group_id: group.id})
+      for {group, uid} <- [{parent, other}, {child, fixture.device_uid}] do
+        Ash.Seed.seed!(DeviceGroupMembership, %{device_uid: uid, device_group_id: group.id})
+      end
+
+      agent = "example-agent-#{Ash.UUID.generate()}"
+      link = [agent, fixture.device_uid]
+      Repo.query!("INSERT INTO platform.ocsf_agents (uid, device_uid) VALUES ($1, $2)", link)
+      Repo.query!("UPDATE platform.ocsf_devices SET agent_id = $1 WHERE uid = $2", link)
+
+      assert WeeklyDelegation.agents(user, [agent]) == {:ok, %{device_uids: [fixture.device_uid]}}
+      assert {:ok, %{device_uids: uids}} = WeeklyDelegation.group(user, parent.id)
+      assert uids == Enum.sort([other, fixture.device_uid])
+      assert {:ok, plan} = SecureLaunchService.prepare(actor, [fixture.device_uid], fixture.playbook.id)
+      retire_device(fixture.device_uid, unquote(field))
+
+      assert {:error, :agent_device_link_required} = WeeklyDelegation.agents(user, [agent])
+      assert {:error, :target_no_longer_authorized} = WeeklyDelegation.group(user, parent.id)
+
+      assert {:error, :target_no_longer_authorized} =
+               SecureLaunchService.prepare(actor, [fixture.device_uid], fixture.playbook.id)
+
+      assert {:error, :target_no_longer_authorized} =
+               SecureChildLauncher.AshAdapter.load_memberships(plan.membership_ids)
     end
 
-    assert {:ok, %{device_uids: uids}} = WeeklyDelegation.group(user, parent.id)
-    assert uids == Enum.sort([other, fixture.device_uid])
-    assert {:ok, plan} = SecureLaunchService.prepare(actor, [fixture.device_uid], fixture.playbook.id)
-    retire_device(fixture.device_uid)
-
-    assert {:error, :target_no_longer_authorized} = WeeklyDelegation.group(user, parent.id)
-
-    assert {:error, :target_no_longer_authorized} =
-             SecureLaunchService.prepare(actor, [fixture.device_uid], fixture.playbook.id)
-
-    assert {:error, :target_no_longer_authorized} =
-             SecureChildLauncher.AshAdapter.load_memberships(plan.membership_ids)
+    test "#{field} after command insertion prevents handoff" do
+      {fixture, leased} = authorized_launch()
+      queue_launch(fixture, leased)
+      retire_device(hd(fixture.targets).canonical_device_uid, unquote(field))
+      assert_unsent(leased, :target_no_longer_authorized)
+    end
   end
 
-  test "retirement after command insertion prevents handoff" do
-    {fixture, leased} = authorized_launch()
-    queue_launch(fixture, leased)
-    retire_device(hd(fixture.targets).canonical_device_uid)
-    assert_unsent(leased, :target_no_longer_authorized)
-  end
-
-  defp retire_device(uid) do
+  defp retire_device(uid, field) when field in [:source_retired_at, :deleted_at] do
     assert %{num_rows: 1} =
-             Repo.query!("UPDATE platform.ocsf_devices SET deleted_at = now() WHERE uid = $1", [uid])
+             Repo.query!("UPDATE platform.ocsf_devices SET #{field} = now() WHERE uid = $1", [uid])
   end
 
   test "changed preflight evidence after insertion fails the queued launch before send" do

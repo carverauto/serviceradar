@@ -14,7 +14,7 @@ defmodule ServiceRadar.Automation.Ansible.LaunchTargets do
     uids = Enum.uniq(device_uids)
 
     Device
-    |> Ash.Query.filter(uid in ^uids and is_nil(deleted_at))
+    |> Ash.Query.filter(uid in ^uids and is_nil(deleted_at) and is_nil(source_retired_at))
     |> Ash.count(actor: @actor)
     |> case do
       {:ok, count} when count == length(uids) -> :ok
