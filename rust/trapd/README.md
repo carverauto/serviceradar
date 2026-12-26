@@ -106,11 +106,13 @@ SNMPv2c inform:
 - For SNMPv2c, trapd sets `attributes.snmp.trap.oid` from `snmpTrapOID.0`
   and `attributes.snmp.uptime` from `sysUpTime.0` when available. Uptime
   is in hundredths of a second for both versions.
-- When a varbind cannot be decoded, the message keeps the preceding varbinds and
-  adds these fields under `attributes.snmp`:
-  `"partial": true`, `undecoded_varbind` (its position in the trap, counted from 1) and
-  `undecoded_bytes` (the size of the rest of the message). The bytes themselves are
-  never published or logged.
+- If a varbind cannot be decoded or bytes remain after the varbind list inside
+  the SNMP message, trapd keeps the varbinds decoded so far and sets
+  `attributes.snmp.partial` to `true`. Under `attributes.snmp`, `undecoded_varbind`
+  gives the one-based position of the failed varbind or the next position after
+  the list. `undecoded_bytes` counts bytes from that point to the end of the
+  message. Trapd never publishes or logs those bytes and ignores datagram
+  padding outside the message.
 
 ## Counters
 

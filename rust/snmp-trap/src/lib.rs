@@ -1,6 +1,7 @@
 //! The parts of the SNMP trap engine that need no I/O.
 //!
-//! A receive worker drives them with the datagrams it receives and the time:
+//! Trapd currently uses only the decoder. A receive worker can drive the full
+//! engine with datagrams and elapsed time:
 //!
 //! 1. [`Trap::decode`] reads a datagram and borrows from it.
 //! 2. The worker writes the trap's record.

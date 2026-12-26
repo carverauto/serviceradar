@@ -48,8 +48,9 @@ pub struct TrapV1<'a> {
 
 /// What it takes to answer an inform.
 ///
-/// It borrows the whole message, community included, so it gives none of those
-/// bytes out of this crate and has no `Debug` form.
+/// The borrowed message includes the community, so it stays private and this
+/// type has no `Debug` form. The response in [`crate::Answer`] repeats the
+/// community and must never be logged or stored.
 pub struct Inform<'a> {
     pub request_id: i64,
     pub(crate) message: &'a [u8],

@@ -19,7 +19,8 @@ pub struct Answer {
 
 /// What an arriving inform is.
 pub enum Arrival {
-    /// Not known. Store it, then call [`InformTracker::wait_for`].
+    /// Add the record to a batch and call [`InformTracker::wait_for`] with
+    /// its ID before reporting the storage outcome.
     New,
     /// A retransmission of an inform whose batch is not stored yet. Drop it: the
     /// inform is answered when the batch is stored.

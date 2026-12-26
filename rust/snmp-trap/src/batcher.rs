@@ -54,7 +54,7 @@ impl Batcher {
         }
     }
 
-    /// Adds a record from this source and returns the batch that holds it. A
+    /// Adds a record from this source and returns the ID of its batch. A
     /// record larger than [`Self::MAX_BYTES`] gets a batch of its own.
     pub fn push(&mut self, source: IpAddr, record: &[u8], now: Duration) -> BatchId {
         let block = Block::of(source);
