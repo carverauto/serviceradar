@@ -6,3 +6,39 @@ helm:
   - name: image.name
     value: registry.carverauto.dev/serviceradar/serviceradar-web-ng
     forcestring: true
+  - name: image.digests.core
+    value: sha256:98a10582c5d9f036890cfe6790574666d7caa69669ce00ac6f0f8dc47760bee9
+    forcestring: true
+  - name: image.digests.webNg
+    value: sha256:55f3840bcdd6b8e06ae9307b202d65faa8c304fe136982ffbc777cdce18d48d2
+    forcestring: true
+  - name: image.digests.agentGateway
+    value: sha256:87430a5b5a9bedb9c7235f934abd9929ac5baf4f33e2685bdcb418b1bb520864
+    forcestring: true
+  - name: image.digests.agent
+    value: sha256:a3b60731ba0292518042b4f73fbdbc78199ebd06f9d4d889d2db40ce56ebe761
+    forcestring: true
+  - name: image.digests.bmpCollector
+    value: sha256:7879e8f47914fec654a404f7d97352bb135dd1e6b37893e3a77ecdabef6b3a15
+    forcestring: true
+  - name: image.digests.datasvc
+    value: sha256:feddb7d01a4ff5f704d5480e35cf9fa1580e5abbfdc164747c4ffd2f48ccf60b
+    forcestring: true
+  - name: image.digests.faker
+    value: sha256:f10c25ef14cedf315e572f1812d925467ef23402e24025b37246f064575093f5
+    forcestring: true
+  - name: image.digests.flowCollector
+    value: sha256:88da6554600d6bee04ecbd460f225ef61a0a87b17224b7a078c9ca079965bc2b
+    forcestring: true
+  - name: image.digests.logCollector
+    value: sha256:15b247f3eba557842b2cca54ecac7997767329d01e7dcd8a4fd66898ca8ee05a
+    forcestring: true
+  - name: image.digests.nvr
+    value: sha256:11c05f903adb1dfc7e8970556857c977a47400f9ecfe1f2df124ddf7d505bfc7
+    forcestring: true
+  - name: image.digests.trapd
+    value: sha256:51fb6878cc8d113a2a5f2d5e370418e0f05a95a3dcbaa602a4f43ec2ea08c56c
+    forcestring: true
+  - name: core.migrations.expectedVersion
+    value: "20261226155000"
+    forcestring: true
