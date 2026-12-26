@@ -124,12 +124,14 @@ Target roughly ten pinned paths total; below that the fence is decoration.
 
 - [x] 6.1 Reassign `InterfaceSettings` on merge. See the collision and threshold state
       regression in `identity_reconciler_merge_test.exs`.
-- [ ] 6.2 Stateful alert rule state — keyed on an interpolated `"device_id=sr:<uid>"` string
-      with no FK. Either reassign it or key it so it can be.
+- [x] 6.2 Reassign stateful alert snapshots on merge. See
+      `Reassignments.reassign_stateful_alert_rule_states/2` and the collision and
+      resolution routing regression in `identity_reconciler_merge_test.exs`.
 - [ ] 6.3 Ansible/AWX execution targets and holds — RESTRICT FKs that never fire because the
       merge soft-deletes.
-- [ ] 6.4 Add each newly reassigned table to the declared reassignment inventory, and add a
-      test asserting the inventory matches what the merge actually moves.
+- [x] 6.4 Declare the merge inventory in `Reassignments.reassigned_tables/0`. See
+      `test/serviceradar/inventory/identity/reassignments_test.exs` for the handler,
+      ordering and AshPostgres metadata checks.
 
 ## 7. Episodes
 
