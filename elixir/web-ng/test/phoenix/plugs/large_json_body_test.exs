@@ -9,6 +9,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.LargeJsonBodyTest do
 
   import Plug.Conn
 
+  alias Plug.Conn.Unfetched
   alias ServiceRadar.Security.RateLimiter
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNGWeb.Api.DeclarativeCheckController
@@ -79,7 +80,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.LargeJsonBodyTest do
     for {method, path, _controller, _action, _limit} <- @routes,
         content_type <- ["application/json", "application/vnd.api+json"] do
       conn = request(method, path, content_type, ~s({"value":"example"}))
-      assert match?(%Plug.Conn.Unfetched{}, conn.body_params), "#{method} #{path}"
+      assert match?(%Unfetched{}, conn.body_params), "#{method} #{path}"
 
       assert Router.call(conn, Router.init([])).status == 401, "#{method} #{path}"
       refute_received :body_read, "#{method} #{path}"
@@ -123,11 +124,11 @@ defmodule ServiceRadarWebNGWeb.Plugs.LargeJsonBodyTest do
   test "an unauthenticated upload is refused without reading its body" do
     for {path, _controller, _action, _file_length, _limit} <- @upload_routes do
       conn = upload(path, file_part("example"))
-      assert match?(%Plug.Conn.Unfetched{}, conn.body_params), path
+      assert match?(%Unfetched{}, conn.body_params), path
 
       refused = Router.call(conn, Router.init([]))
       assert refused.status == 401, path
-      assert match?(%Plug.Conn.Unfetched{}, refused.body_params), path
+      assert match?(%Unfetched{}, refused.body_params), path
     end
   end
 
@@ -137,7 +138,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.LargeJsonBodyTest do
 
     refused = path |> upload(file_part("example")) |> authenticated(pipelines, "write")
     assert refused.status == 403
-    assert match?(%Plug.Conn.Unfetched{}, refused.body_params)
+    assert match?(%Unfetched{}, refused.body_params)
   end
 
   test "an authenticated upload stores files up to the cap of its route" do
