@@ -29,6 +29,8 @@ import (
 	"github.com/carverauto/serviceradar/go/pkg/logger"
 )
 
+var errSyntheticStreamFailure = errors.New("synthetic stream failure")
+
 // timedRunner records when each delivery run started, on the bubble's clock.
 type timedRunner struct {
 	start time.Time
@@ -146,7 +148,7 @@ func TestPollEdgeRecordSenderDrainConditions(t *testing.T) {
 					{result: edgesender.Result{Sent: seqRange(1, 64), RemoteResolvedThrough: 64}},
 					{
 						result: edgesender.Result{Sent: seqRange(65, 66), RemoteResolvedThrough: 66},
-						err:    errors.New("synthetic stream failure"),
+						err:    errSyntheticStreamFailure,
 					},
 					{result: edgesender.Result{Sent: seqRange(67, 70), RemoteResolvedThrough: 70}},
 					{err: edgesender.ErrNoUnresolvedRecords},

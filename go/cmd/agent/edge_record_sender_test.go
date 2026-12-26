@@ -1094,6 +1094,25 @@ func TestPollEdgeRecordSenderDrainsMultiGenerationBacklogUnderCreditCap(t *testi
 	<-pollDone
 
 	counts, frames := gw.snapshot()
+	requireRecordsDeliveredOnce(t, frames, wantBodies)
+	// edgeLaneSender visits generations round-robin per session: gen1 (64), gen2 (64), gen1 (11), gen2 (26).
+	if wantSessions := []int{64, 64, 11, 26}; len(counts) != len(wantSessions) {
+		t.Fatalf("sessions = %v, want %v", counts, wantSessions)
+	} else {
+		for i, want := range wantSessions {
+			if counts[i] != want {
+				t.Fatalf("session %d frames = %d, want %d (all=%v)", i, counts[i], want, counts)
+			}
+		}
+	}
+	if _, err := laneSender.RunOnce(context.Background()); !errors.Is(err, sender.ErrNoUnresolvedRecords) {
+		t.Fatalf("post-drain RunOnce = %v, want ErrNoUnresolvedRecords", err)
+	}
+}
+
+func requireRecordsDeliveredOnce(t *testing.T, frames []*edgev1.EdgeDeliveryFrameV1, wantBodies [][]byte) {
+	t.Helper()
+	total := len(wantBodies)
 	if len(frames) != total {
 		t.Fatalf("delivered %d frames, want %d", len(frames), total)
 	}
@@ -1108,19 +1127,6 @@ func TestPollEdgeRecordSenderDrainsMultiGenerationBacklogUnderCreditCap(t *testi
 	}
 	if len(gotCounts) != total {
 		t.Fatalf("unique delivered records = %d, want %d", len(gotCounts), total)
-	}
-	// edgeLaneSender visits generations round-robin per session: gen1 (64), gen2 (64), gen1 (11), gen2 (26).
-	if wantSessions := []int{64, 64, 11, 26}; len(counts) != len(wantSessions) {
-		t.Fatalf("sessions = %v, want %v", counts, wantSessions)
-	} else {
-		for i, want := range wantSessions {
-			if counts[i] != want {
-				t.Fatalf("session %d frames = %d, want %d (all=%v)", i, counts[i], want, counts)
-			}
-		}
-	}
-	if _, err := laneSender.RunOnce(context.Background()); !errors.Is(err, sender.ErrNoUnresolvedRecords) {
-		t.Fatalf("post-drain RunOnce = %v, want ErrNoUnresolvedRecords", err)
 	}
 }
 
@@ -1235,18 +1241,7 @@ func TestPollEdgeRecordSenderDrainsActiveGenerationBehindResolvedGenerations(t *
 	<-pollDone
 
 	counts, frames := gw.snapshot()
-	gotCounts := make(map[string]int, len(frames))
-	for _, frame := range frames {
-		gotCounts[string(frame.GetRecordBytes())]++
-	}
-	for i, body := range wantBodies {
-		if gotCounts[string(body)] != 1 {
-			t.Fatalf("record %d delivered %d times, want 1", i, gotCounts[string(body)])
-		}
-	}
-	if len(frames) != activeCount {
-		t.Fatalf("delivered %d frames, want %d", len(frames), activeCount)
-	}
+	requireRecordsDeliveredOnce(t, frames, wantBodies)
 	if wantSessions := []int{64, 64, 37}; !slices.Equal(counts, wantSessions) {
 		t.Fatalf("sessions = %v, want %v", counts, wantSessions)
 	}
