@@ -48,7 +48,7 @@ The collector SHALL receive effective rules from the rule store, validate comple
 - **AND** it does not assume the current Watch API provides revision replay
 
 ### Requirement: Binary semantic parity
-The binary path SHALL preserve log fields, normalization, redaction, provenance and stable record identity, and SHALL bound batch bytes, records and age. A batch on `logs.normalized.<kind>` SHALL carry the schema header, and SHALL carry `Sr-Ruleset-Id` with the validated snapshot digest when rules were applied; a batch without `Sr-Ruleset-Id` is built-in-mapping pass-through as `collector-rule-distribution` defines.
+The binary path SHALL preserve log fields, normalization, provenance and stable record identity, and SHALL bound batch bytes, records and age. A batch on `logs.normalized.<kind>` SHALL carry the schema header, and SHALL carry `Sr-Ruleset-Id` with the validated snapshot digest when rules were applied; a batch without `Sr-Ruleset-Id` is built-in-mapping pass-through as `collector-rule-distribution` defines.
 
 #### Scenario: Equivalent legacy and binary input
 - **WHEN** both paths process the same synthetic input with the same rules
@@ -64,7 +64,7 @@ EventWriter SHALL skip Zen for a schema-header batch on `logs.normalized.<kind>`
 
 #### Scenario: An untrusted body claims normalization
 - **WHEN** log content supplies a normalized flag
-- **THEN** that flag cannot bypass normalization or redaction
+- **THEN** that flag cannot bypass normalization
 
 #### Scenario: A sender switches format on a rule-bearing subject
 - **WHEN** a protobuf log batch arrives on a `logs.` subject other than `logs.otel` or `logs.normalized.`

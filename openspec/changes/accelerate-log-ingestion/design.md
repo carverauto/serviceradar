@@ -89,10 +89,11 @@ Generated owned String fields can copy; borrowed encoding is a measured option.
 ### Trust, persistence and replay
 
 Only authenticated collector traffic on the approved binary route may assert
-completed normalization. User-supplied log fields cannot skip Zen/redaction.
+completed normalization. User-supplied log fields cannot skip Zen.
 Replay uses the original normalized result and version; explicit reprocessing
-is a separate operation. Redact protected content before durable publication
-while retaining downstream enforcement.
+is a separate operation. Content is published and stored as received
+(`add-rust-telemetry-writer` D10); an operator who must not store a value
+removes it with a collector rule.
 
 ACK only after persistence succeeds in the selected backend: StarRocks when
 enabled, otherwise CNPG. Preserve current side effects and stable IDs. Do not
@@ -108,5 +109,7 @@ ACL and stream ownership with partition-log-ingestion.
 
 Measure synthetic open-loop durable searchable throughput, tail latency, CPU,
 allocations, copied bytes and memory. Compare equivalent rules and durability.
-Rust consumers and warehouse CSV must win that comparison before replacing
-existing paths. No speed ranking or end-to-end zero-copy claim is approved.
+The consumer choice is decided: the Rust writer of `add-rust-telemetry-writer`
+(owner decision of 2026-12-25). Warehouse CSV must still win its measurement
+against JSON (`add-rust-telemetry-writer` task 3.4) before it replaces JSON
+bodies. No speed ranking or end-to-end zero-copy claim is approved.
