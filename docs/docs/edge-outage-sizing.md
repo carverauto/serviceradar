@@ -188,7 +188,8 @@ limits an earlier OpenTelemetry collector set, even after OpenTelemetry is turne
 off. To control the `events` limits, enable OpenTelemetry in the log collector,
 which sets them from its configuration at start. A site that only has the trap
 collector does not have the log collector: add a managed OpenTelemetry collector
-for that edge site first, then set the limits in its files.
+for that edge site first, then set the limits in its files. Read the warning
+under [After a reinstall](#after-a-reinstall) before you do.
 
 Leave the BMP age at 24 hours. That stream refuses new updates when it is full
 and closes the router's BMP session, so a longer age makes that more likely.
@@ -208,6 +209,14 @@ Package upgrades keep these files. Running
 `serviceradar-cli edge install collector` resets the `[nats]` section of
 `otel.toml`. Set them again afterwards.
 
+:::warning
+A newly installed or reinstalled OpenTelemetry collector starts at once with the
+default 30-minute age, and deletes older messages from `events` before you can
+set your limits. This also applies when you add one to a site. Do not do this
+while the leaf holds messages you still need, for example during or right after
+an outage.
+:::
+
 ## Step 4: Check the result
 
 On the leaf host, each stream's applied limits are in its `meta.inf` file:
@@ -219,12 +228,11 @@ sudo sh -c 'grep -oE "\"(max_bytes|max_age)\":-?[0-9]+" /var/lib/nats/jetstream/
 `max_bytes` is in bytes, and -1 means no limit. `max_age` is in nanoseconds, and
 0 means no limit; four days is 345600000000000.
 
-If the values are not the ones you set, look in the collectors' logs for errors
-(add `-u serviceradar-bmp-collector` at sites that use it):
+If the values are not the ones you set, look in the collectors' log files for
+errors. The files also hold older lines, so look at the newest ones:
 
 ```bash
-sudo journalctl -u serviceradar-log-collector -u serviceradar-flow-collector \
-  --since "10 minutes ago" | grep -iE "insufficient|failed to update stream"
+sudo sh -c 'grep -iE "insufficient|failed to update stream" /var/log/serviceradar/log-collector*.log /var/log/serviceradar/flow-collector*.log /var/log/serviceradar/bmp-collector*.log 2>/dev/null'
 ```
 
 - `insufficient storage resources available` means the stream sizes do not fit in
