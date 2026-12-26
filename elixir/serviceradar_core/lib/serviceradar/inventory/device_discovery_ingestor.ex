@@ -892,10 +892,21 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   defp integration_id(device, envelope) do
     metadata = map_value(device, ["metadata"]) || %{}
 
-    string_value(metadata, ["integration_id", "integrationId"]) ||
-      string_value(device, ["integration_id", "integrationId"]) ||
-      prefixed_identifier(envelope, device)
+    sources = [
+      {metadata, "integration_id"},
+      {metadata, "integrationId"},
+      {device, "integration_id"},
+      {device, "integrationId"}
+    ]
+
+    case Enum.find(sources, fn {map, key} -> present?(Map.get(map, key)) end) do
+      nil -> prefixed_identifier(envelope, device)
+      {map, key} -> explicit_integration_id(Map.get(map, key))
+    end
   end
+
+  defp explicit_integration_id(value) when is_binary(value), do: String.trim(value)
+  defp explicit_integration_id(value), do: value
 
   # Key preference: serial > stable hardware id > normalized universally
   # administered unicast MAC. Names and locally administered or multicast MACs

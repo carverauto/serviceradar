@@ -822,23 +822,29 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestorTest do
     refute_received :snapshot_activated
   end
 
-  test "a complete collection with a non-string integration id is refused" do
-    payload =
-      complete_collection([
-        %{
-          "device_id" => "example-inventory:device:306",
-          "ip" => "192.0.2.36",
-          "metadata" => %{"integration_id" => true}
-        },
-        @identified_record
-      ])
+  test "a complete collection with a non-string integration id is refused under every spelling" do
+    for {field, malformed} <- [
+          {%{"metadata" => %{"integration_id" => true}}, "metadata.integration_id"},
+          {%{"metadata" => %{"integrationId" => %{"id" => 306}}}, "metadata.integrationId"},
+          {%{"integration_id" => false}, "integration_id"},
+          {%{"integrationId" => ["example-inventory:device:306"]}, "integrationId"}
+        ] do
+      record =
+        Map.merge(
+          %{"device_id" => "example-inventory:device:306", "ip" => "192.0.2.36"},
+          field
+        )
 
-    assert {:refused, :invalid_source_integration_id, _meta} =
-             ingest_complete_collection(payload, {:ok, :process})
+      payload = complete_collection([record, @identified_record])
 
-    refute_received :snapshot_checked
-    refute_received {:device_sync, _}
-    refute_received :snapshot_activated
+      assert {:refused, :invalid_source_integration_id, _meta} =
+               ingest_complete_collection(payload, {:ok, :process}),
+             "malformed #{malformed} was not refused"
+
+      refute_received :snapshot_checked
+      refute_received {:device_sync, _}
+      refute_received :snapshot_activated
+    end
   end
 
   test "a complete collection reusing a source object id for an id-less record is refused" do
