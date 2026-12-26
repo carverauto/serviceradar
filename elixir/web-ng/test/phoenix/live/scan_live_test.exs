@@ -2,6 +2,7 @@ defmodule ServiceRadarWebNGWeb.ScanLiveTest do
   use ServiceRadarWebNGWeb.ConnCase, async: false
 
   import Phoenix.LiveViewTest
+  import ServiceRadarWebNG.ScanPolicyHelpers
 
   alias ServiceRadarWebNG.AshTestHelpers
 
@@ -47,5 +48,28 @@ defmodule ServiceRadarWebNGWeb.ScanLiveTest do
       })
 
     assert html =~ "Select at least one scan mode"
+  end
+
+  test "a policy restricted to inventory applies to a user who cannot read it" do
+    restrict_scans_to_inventory!()
+    AshTestHelpers.device_fixture(%{ip: "192.0.2.61"})
+    agent_id = "agent-scan-policy-#{System.unique_integer([:positive])}"
+
+    {:ok, view, _html} = build_conn() |> log_in_user(scan_viewer_fixture()) |> live(~p"/scans")
+
+    html = run_scan(view, agent_id, "192.0.2.61\n198.51.100.61")
+
+    assert html =~ "1 target(s) are not in inventory."
+    assert html =~ "These targets are not in inventory"
+    assert scan_command_targets(agent_id) == []
+    assert scan_runs(agent_id) == []
+
+    # The agent has no live control session, so the command is recorded and not delivered.
+    refute run_scan(view, agent_id, "192.0.2.61") =~ "1 target(s) are not in inventory."
+    assert scan_command_targets(agent_id) == [["192.0.2.61"]]
+  end
+
+  defp run_scan(view, agent_id, targets) do
+    render_submit(view, "run_scan", %{"scan" => %{"targets" => targets, "agent_id" => agent_id}})
   end
 end

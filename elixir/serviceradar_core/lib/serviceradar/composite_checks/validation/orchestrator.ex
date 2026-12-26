@@ -659,7 +659,8 @@ defmodule ServiceRadar.CompositeChecks.Validation.Orchestrator do
                scan_run_id: scan.id,
                modes: modes,
                ports: ports,
-               timeout_ms: Keyword.get(opts, :timeout_ms)
+               timeout_ms: Keyword.get(opts, :timeout_ms),
+               actor: actor
              ) do
         ScanRun.update_status(scan, %{scan_command_id: command_id, status: :running},
           actor: actor
