@@ -811,6 +811,7 @@ NETWORKS_LIVE_DB_SHARD_SRCS = [
         "test/phoenix/live/settings/user_groups_live_test.exs",
         "test/phoenix/live/user_live/api_credentials_test.exs",
         "test/phoenix/mcp_test.exs",
+        "test/phoenix/router/dev_routes_access_db_test.exs",
         "test/phoenix/user_auth_test.exs",
         "test/serviceradar/identity/timezone_preference_test.exs",
         "test/serviceradar/monitoring/alert_test.exs",
