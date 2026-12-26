@@ -2,6 +2,10 @@ defmodule ServiceRadar.Webhooks.IngressDbTest do
   use ServiceRadar.DataCase, async: true
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Catalog.BuiltinPacks
+  alias ServiceRadar.Catalog.PackManifest
+  alias ServiceRadar.Catalog.Reconciler
+  alias ServiceRadar.EventWriter.Processors.Events
   alias ServiceRadar.EventWriter.Processors.WebhookRecords
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Plugins.AddonAssignment
@@ -10,6 +14,7 @@ defmodule ServiceRadar.Webhooks.IngressDbTest do
   alias ServiceRadar.TestSupport.CredentialIntegrationFixtures
   alias ServiceRadar.Webhooks.Edge
   alias ServiceRadar.Webhooks.Endpoint
+  alias ServiceRadar.Webhooks.GitHub
   alias ServiceRadar.Webhooks.Ingress
   alias ServiceRadar.Webhooks.Receipt
 
@@ -81,6 +86,62 @@ defmodule ServiceRadar.Webhooks.IngressDbTest do
       """,
       [Ecto.UUID.dump!(ep.id), Ecto.UUID.dump!(delivery), result, age_days]
     )
+  end
+
+  test "GitHub Alerts upgrade deletes only the selected orphan and preserves webhook history", %{
+    system: system
+  } do
+    ep = endpoint(system, secret("synthetic-pack-key"))
+    now = DateTime.utc_now()
+
+    payload = %{
+      "repository" => %{"id" => 42, "full_name" => "example/widget"},
+      "deployment" => %{"environment" => "blue", "sha" => "abc123"},
+      "deployment_status" => %{"state" => "failure", "created_at" => DateTime.to_iso8601(now)}
+    }
+
+    {:ok, event} = GitHub.normalize(ep, Ecto.UUID.generate(), "deployment_status", payload, now)
+    message = %{data: Jason.encode!(event), metadata: %{subject: "events.internal.webhooks.github"}}
+    assert {:ok, 1} = Events.store_event_rows(Events.build_rows([message]))
+
+    opts = [actor: system]
+    assert {:ok, pack} = BuiltinPacks.get_pack("github-alerts")
+    assert {:ok, %{mode: :install}} = Reconciler.reconcile(pack, %{}, opts)
+
+    deployment = "github_deployment_status_failure"
+    workflow = "github_workflow_run_failure"
+
+    rules = fn ->
+      Repo.query!(
+        "SELECT name, id, enabled FROM platform.stateful_alert_rules WHERE name IN ($1, $2) ORDER BY name",
+        [deployment, workflow]
+      ).rows
+    end
+
+    assert [[^deployment, _, false], [^workflow, workflow_id, false]] = rules.()
+
+    manifest = Map.put(pack.manifest, "version", "0.2.0")
+
+    manifest =
+      update_in(manifest["resources"]["rules"], fn entries ->
+        Enum.reject(entries, &(&1["name"] == deployment))
+      end)
+
+    files = Map.delete(pack.files, "rules/#{deployment}.json")
+    {:ok, _, tree} = PackManifest.refresh_manifest_digests(manifest, files)
+    params = %{decisions: %{"rule:stateful_alert_rule:#{deployment}" => :delete}}
+
+    assert {:ok, %{orphans: [%{name: ^deployment, action: :delete_orphan}]}} =
+             Reconciler.preview(tree, params, opts)
+
+    assert {:ok, %{mode: :upgrade}} = Reconciler.reconcile(tree, params, opts)
+    assert [[^workflow, ^workflow_id, false]] = rules.()
+    assert {:ok, %{enabled: true}} = Ingress.lookup(ep.id)
+
+    assert %{rows: [["github.deployment_status"]]} =
+             Repo.query!("SELECT log_name FROM platform.ocsf_events WHERE id = $1", [
+               Ecto.UUID.dump!(event.id)
+             ])
   end
 
   test "central ingress verifies the exact signed bytes before scope, filters and identity", %{
