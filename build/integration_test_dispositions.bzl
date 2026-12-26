@@ -132,6 +132,7 @@ ASYNC_INTEGRATION_SRCS = [
     "test/serviceradar/inventory/identity/decision_log_test.exs",
     "test/serviceradar/inventory/identity/deduplication_test.exs",
     "test/serviceradar/inventory/identity/identity_revision_sites_test.exs",
+    "test/serviceradar/inventory/identity/merge_chain_resolver_db_test.exs",
     "test/serviceradar/inventory/identity/merge_first_seen_test.exs",
     "test/serviceradar/inventory/identity/merge_identity_revision_test.exs",
     "test/serviceradar/inventory/identity/merge_transaction_rollback_test.exs",
