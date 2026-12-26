@@ -287,6 +287,37 @@ void main() {
       }
     });
 
+    test('every candidate keeps the requested metric name and tags', () {
+      final queries = buildAnomalyMetricQueries(
+        deviceUid: syntheticUuid,
+        metricClass: 'sysmon/memory',
+        metricName: 'memory.used_percent',
+        tags: const <String, String>{'zone': 'z1'},
+        start: baseNow.subtract(const Duration(minutes: 30)),
+        end: baseNow,
+      );
+      expect(queries, isNotEmpty);
+      for (final q in queries) {
+        expect(q, contains('metric_name:"memory.used_percent"'));
+        expect(q, contains('tags.zone:"z1"'));
+      }
+
+      final interfaceQueries = buildAnomalyMetricQueries(
+        deviceUid: syntheticUuid,
+        metricClass: 'snmp',
+        metricName: 'ifInErrors',
+        ifIndex: 3,
+        start: baseNow.subtract(const Duration(minutes: 30)),
+        end: baseNow,
+      );
+      expect(interfaceQueries, isNotEmpty);
+      for (final q in interfaceQueries) {
+        expect(q, contains('device_id:"$syntheticUuid"'));
+        expect(q, contains('metric_name:"ifInErrors"'));
+        expect(q, contains('if_index:3'));
+      }
+    });
+
     test('resolves non-sr hostname when SRQL returns a single match', () async {
       final ctx = AlertAnomalyContext(
         alert: AlertRecord(

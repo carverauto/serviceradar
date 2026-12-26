@@ -88,14 +88,10 @@ class CameraLiveSessionRegistry {
 
   /// Attempts to reserve a live viewer slot for [owner].
   ///
-  /// Enforces `activeCount < min(serverAvailable ?? maxLocalSessions, maxLocalSessions)`.
-  bool tryAcquire(Object owner, {int? serverAvailable}) {
+  /// Enforces `activeCount < maxLocalSessions`.
+  bool tryAcquire(Object owner) {
     if (_activeOwners.contains(owner)) return true;
-    final effectiveCap = serverAvailable == null
-        ? maxLocalSessions
-        : math.min(serverAvailable, maxLocalSessions);
-    if (effectiveCap <= 0) return false;
-    if (_activeOwners.length >= effectiveCap) return false;
+    if (_activeOwners.length >= maxLocalSessions) return false;
     _activeOwners.add(owner);
     return true;
   }
@@ -456,9 +452,6 @@ class CameraLiveController extends ChangeNotifier {
   final Set<String> _seenRemoteCandidates = {};
   final List<CameraIceCandidate> _outboundCandidates = [];
 
-  final Set<String> _closingViewerKeys = {};
-  final Set<String> _closingRelayIds = {};
-
   final Set<Completer<void>> _activeWaits = {};
   final Set<Timer> _activeTimers = {};
   Timer? _candidateFlushTimer;
@@ -520,19 +513,18 @@ class CameraLiveController extends ChangeNotifier {
 
   /// Stops live playback and closes any open viewer and relay sessions.
   Future<void> stop({String reason = 'viewer_closed'}) async {
-    _generation++;
+    final gen = ++_generation;
     _cancelTimers();
     await _teardownCurrentAttempt(reason: reason);
+    if (!_isCurrent(gen)) return;
     registry.release(this);
-    if (!_disposed) {
-      _setState(
-        const CameraLiveState(
-          phase: CameraLivePhase.ended,
-          statusLabel: 'Ended',
-          canRetry: true,
-        ),
-      );
-    }
+    _setState(
+      const CameraLiveState(
+        phase: CameraLivePhase.ended,
+        statusLabel: 'Ended',
+        canRetry: true,
+      ),
+    );
   }
 
   @override
@@ -548,8 +540,8 @@ class CameraLiveController extends ChangeNotifier {
     _activeViewerId = null;
     _activePeer = null;
     registry.release(this);
-    unawaited(_closeViewerOnce(relayId, viewerId));
-    unawaited(_closeRelayOnce(relayId, 'viewer_disposed'));
+    unawaited(_closeViewer(relayId, viewerId));
+    unawaited(_closeRelay(relayId, 'viewer_disposed'));
     if (peer != null) {
       unawaited(peer.dispose());
     }
@@ -661,9 +653,9 @@ class CameraLiveController extends ChangeNotifier {
       unawaited(disposeUnusedPeer());
       final preloaded = relay.preloadedWebRtcSession;
       if (preloaded != null) {
-        await _closeViewerOnce(relay.id, preloaded.viewerSessionId);
+        await _closeViewer(relay.id, preloaded.viewerSessionId);
       }
-      await _closeRelayOnce(relay.id, 'viewer_closed');
+      await _closeRelay(relay.id, 'viewer_closed');
       return;
     }
 
@@ -873,7 +865,7 @@ class CameraLiveController extends ChangeNotifier {
       try {
         final session = await api.createWebRtcSession(relayId);
         if (!_isCurrent(gen)) {
-          await _closeViewerOnce(relayId, session.viewerSessionId);
+          await _closeViewer(relayId, session.viewerSessionId);
           return null;
         }
         _activeViewerId = session.viewerSessionId;
@@ -1116,30 +1108,27 @@ class CameraLiveController extends ChangeNotifier {
     _seenRemoteCandidates.clear();
     _iceGatheringComplete = false;
 
-    await _closeViewerOnce(relayId, viewerId);
-    await _closeRelayOnce(relayId, reason);
+    await _closeViewer(relayId, viewerId);
+    await _closeRelay(relayId, reason);
     if (peer != null) {
       await peer.dispose();
     }
   }
 
-  Future<void> _closeViewerOnce(String? relayId, String? viewerId) async {
+  Future<void> _closeViewer(String? relayId, String? viewerId) async {
     if (relayId == null ||
         relayId.isEmpty ||
         viewerId == null ||
         viewerId.isEmpty) {
       return;
     }
-    final key = '$relayId::$viewerId';
-    if (!_closingViewerKeys.add(key)) return;
     await _runCloseWithOneRetry(
       () => api.closeWebRtcSession(relayId, viewerId),
     );
   }
 
-  Future<void> _closeRelayOnce(String? relayId, String reason) async {
+  Future<void> _closeRelay(String? relayId, String reason) async {
     if (relayId == null || relayId.isEmpty) return;
-    if (!_closingRelayIds.add(relayId)) return;
     await _runCloseWithOneRetry(
       () => api.closeRelaySession(relayId, reason: reason),
     );

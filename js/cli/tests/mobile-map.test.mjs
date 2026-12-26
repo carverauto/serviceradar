@@ -236,4 +236,17 @@ test("kpi_grid and multi-series line panels render from rows", () => {
       {name: "B", points: [4, 8]},
     ],
   })
+
+  const gapped = panelContent({
+    visual_type: "line",
+    data_binding: {series_fields: [{field: "a", label: "A"}, {field: "b", label: "B"}, {field: "c", label: "C"}]},
+  }, [
+    {bucket: "2026-06-12T10:00:00Z", a: 10, b: null, c: null},
+    {bucket: "2026-06-12T11:00:00Z", a: 20, b: 8, c: null},
+    {bucket: "2026-06-12T12:00:00Z", a: 30, b: 9, c: null},
+  ])
+  assert.deepEqual(gapped.series, [
+    {name: "A", points: [10, 20, 30]},
+    {name: "B", points: [null, 8, 9]},
+  ])
 })

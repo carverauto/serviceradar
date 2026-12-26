@@ -120,6 +120,7 @@ defmodule ServiceRadarWebNGWeb.Api.MobileCameraPtzController do
   defp render_ptz_status(conn, scope, actor, target, grant_id, deps) do
     source_id = target.camera_source_id
     snapshot = MobileSession.snapshot(source_id, actor.id, grant_id)
+    owned_by_caller? = match?({:ok, %{owned_by_caller?: true}}, snapshot)
     controller = resolve_controller(snapshot, deps.ptz_session, source_id)
     {presets, capabilities} = resolve_presets_and_caps(snapshot, scope, target, deps)
 
@@ -129,7 +130,7 @@ defmodule ServiceRadarWebNGWeb.Api.MobileCameraPtzController do
         capabilities: normalize_capabilities(capabilities),
         presets: format_presets(presets),
         controller_name: controller && controller.name,
-        is_controlled_by_me: controller != nil and controller.user_id == actor.id
+        is_controlled_by_me: owned_by_caller?
       }
     })
   end
@@ -342,7 +343,7 @@ defmodule ServiceRadarWebNGWeb.Api.MobileCameraPtzController do
   end
 
   defp send_error(conn, :preset_not_found) do
-    conn |> put_status(404) |> json(%{error: "not_found", message: "PTZ preset not found."})
+    conn |> put_status(404) |> json(%{error: "preset_not_found", message: "PTZ preset not found."})
   end
 
   defp send_error(conn, :session_closed) do

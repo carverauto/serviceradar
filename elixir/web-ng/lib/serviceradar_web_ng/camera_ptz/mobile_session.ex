@@ -175,7 +175,7 @@ defmodule ServiceRadarWebNG.CameraPtz.MobileSession do
       if is_nil(state.ptz_pid) do
         {:reply, {:error, :not_ready}, state}
       else
-        state = %{state | waiting_preset: nil}
+        state = cancel_waiting_preset(state)
         handle_ptz_reply(state.ptz_session_mod.move(state.ptz_pid, move_map), state)
       end
     end)
@@ -193,7 +193,7 @@ defmodule ServiceRadarWebNG.CameraPtz.MobileSession do
 
   def handle_call({:stop, actor_id, grant_id}, _from, state) do
     with_owner(state, actor_id, grant_id, fn ->
-      state = %{state | waiting_preset: nil}
+      state = cancel_waiting_preset(state)
 
       if is_nil(state.ptz_pid) do
         {:reply, :ok, state}
@@ -203,17 +203,17 @@ defmodule ServiceRadarWebNG.CameraPtz.MobileSession do
     end)
   end
 
-  def handle_call({:preset, actor_id, grant_id, preset_id}, _from, state) do
+  def handle_call({:preset, actor_id, grant_id, preset_id}, from, state) do
     with_owner(state, actor_id, grant_id, fn ->
       cond do
         is_nil(state.ptz_pid) ->
           {:reply, {:error, :not_ready}, state}
 
         not state.ready? ->
-          {:reply, :ok, %{state | waiting_preset: preset_id}}
+          {:noreply, %{cancel_waiting_preset(state) | waiting_preset: {preset_id, from}}}
 
         true ->
-          state = %{state | waiting_preset: nil}
+          state = cancel_waiting_preset(state)
           handle_ptz_reply(state.ptz_session_mod.preset(state.ptz_pid, preset_id), state)
       end
     end)
@@ -221,7 +221,7 @@ defmodule ServiceRadarWebNG.CameraPtz.MobileSession do
 
   def handle_call({:release, actor_id, grant_id}, _from, state) do
     with_owner(state, actor_id, grant_id, fn ->
-      state = release_ptz(state)
+      state = state |> reply_waiting_preset({:error, :session_closed}) |> release_ptz()
       {:stop, :normal, :ok, free_name(state)}
     end)
   end
@@ -242,10 +242,12 @@ defmodule ServiceRadarWebNG.CameraPtz.MobileSession do
   end
 
   def handle_info({:camera_ptz, id, {:closed, _reason}}, %{camera_source_id: id} = state) do
+    state = reply_waiting_preset(state, {:error, :session_closed})
     {:stop, :normal, state |> demonitor_ptz() |> free_name()}
   end
 
   def handle_info({:DOWN, ref, :process, pid, _reason}, %{ptz_ref: ref, ptz_pid: pid} = state) do
+    state = reply_waiting_preset(state, {:error, :session_closed})
     {:stop, :normal, free_name(%{state | ptz_pid: nil, ptz_ref: nil})}
   end
 
@@ -305,17 +307,28 @@ defmodule ServiceRadarWebNG.CameraPtz.MobileSession do
 
   defp handle_ptz_reply({:error, reason}, state), do: {:reply, {:error, reason}, state}
 
-  defp dispatch_waiting_preset(%{ptz_pid: pid} = state, waiting) when is_binary(waiting) and is_pid(pid) do
-    case state.ptz_session_mod.preset(pid, waiting) do
-      {:error, reason} when reason in @closing_reasons ->
-        {:stop, :normal, state |> demonitor_ptz() |> free_name()}
-
-      _result ->
+  defp dispatch_waiting_preset(%{ptz_pid: pid} = state, {preset_id, from}) when is_pid(pid) do
+    case handle_ptz_reply(state.ptz_session_mod.preset(pid, preset_id), state) do
+      {:reply, result, state} ->
+        GenServer.reply(from, result)
         {:noreply, state}
+
+      {:stop, reason, result, state} ->
+        GenServer.reply(from, result)
+        {:stop, reason, state}
     end
   end
 
   defp dispatch_waiting_preset(state, _waiting), do: {:noreply, state}
+
+  defp cancel_waiting_preset(state), do: reply_waiting_preset(state, {:error, :not_ready})
+
+  defp reply_waiting_preset(%{waiting_preset: {_preset_id, from}} = state, result) do
+    GenServer.reply(from, result)
+    %{state | waiting_preset: nil}
+  end
+
+  defp reply_waiting_preset(state, _result), do: state
 
   defp release_ptz(%{ptz_pid: pid} = state) when is_pid(pid) do
     state = demonitor_ptz(%{state | ptz_pid: nil})

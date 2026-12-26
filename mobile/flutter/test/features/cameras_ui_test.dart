@@ -370,8 +370,30 @@ void main() {
         await tester.tap(find.text('Offline'));
         await tester.tap(find.text('Apply'));
         await tester.pumpAndSettle();
-        expect(queries.last, contains('availability_status:"unavailable"'));
+        expect(
+          queries.last,
+          contains('availability_status:("unavailable","offline",'),
+        );
         expect(find.text('West yard'), findsOneWidget);
+        expect(find.text('Loading bay 2'), findsNothing);
+
+        // Pull-to-refresh keeps the active filter instead of reloading the
+        // unfiltered fleet sample.
+        final queriesBeforeRefresh = queries.length;
+        await tester.fling(
+          find.byType(CustomScrollView).first,
+          const Offset(0, 400),
+          1000,
+        );
+        await tester.pumpAndSettle();
+        final refreshQueries = queries.sublist(queriesBeforeRefresh);
+        expect(refreshQueries, isNotEmpty);
+        expect(
+          refreshQueries,
+          everyElement(contains('availability_status:("unavailable",')),
+        );
+        expect(find.text('West yard'), findsOneWidget);
+        expect(find.text('Loading bay 2'), findsNothing);
       },
     );
 
@@ -570,6 +592,7 @@ void main() {
         await tester.pumpWidget(
           _host(
             CameraDetailScreen(
+              isMeteredNetwork: () => false,
               camera: makeCamera(),
               api: api,
               snapshotQueue: queue,
@@ -665,6 +688,209 @@ void main() {
       },
     );
 
+    CameraSource makeTwoProfileCamera() => CameraSource.fromJson({
+      ..._camJson(_cam1Id, 'North entrance', site: 'North campus'),
+      'stream_profiles': [
+        {'id': 'prof-low', 'profile_name': 'low'},
+        {'id': 'prof-main', 'profile_name': 'main'},
+      ],
+    });
+
+    Map<String, Object?> decodeBody(MobileHttpRequest req) =>
+        (jsonDecode(utf8.decode(req.body!)) as Map).cast<String, Object?>();
+
+    MobileHttpResponse Function(MobileHttpRequest) recordingHandler() {
+      return (req) {
+        final path = req.uri.path;
+        if (path == '/api/cameras/$_cam1Id/snapshot' ||
+            path.startsWith('/api/cameras/$_cam1Id/timeline/thumbnails/')) {
+          return _png(_fixedNow);
+        }
+        if (path == '/api/camera-relay-sessions' && req.method == 'POST') {
+          return _json(200, {
+            'data': {
+              'id': _relay1Id,
+              'camera_source_id': _cam1Id,
+              'status': 'active',
+              'playback_state': 'ready',
+              'webrtc_enabled': true,
+              'ice_servers': [],
+            },
+          });
+        }
+        if (path == '/api/camera-relay-sessions/$_relay1Id/webrtc/session' &&
+            req.method == 'POST') {
+          return _json(200, {
+            'data': {
+              'relay_session_id': _relay1Id,
+              'viewer_session_id': _viewer1Id,
+              'offer_sdp': 'v=0\r\ns=synthetic-offer\r\n',
+              'ice_servers': [],
+              'remote_ice_candidates': [],
+              'ice_gathering_state': 'complete',
+            },
+          });
+        }
+        if (path.endsWith('/answer')) {
+          return _json(200, {
+            'data': {
+              'relay_session_id': _relay1Id,
+              'viewer_session_id': _viewer1Id,
+              'remote_ice_candidates': [],
+              'ice_gathering_state': 'complete',
+            },
+          });
+        }
+        if (path == '/api/cameras/$_cam1Id/timeline') {
+          return _json(200, makeTimelineJson());
+        }
+        if (path == '/api/mobile/v1/cameras/$_cam1Id/playback') {
+          final body = decodeBody(req);
+          final fromUs = body['from_us']! as int;
+          return _json(200, {
+            'data': {
+              'playlist_path': '/api/mobile/v1/hls/ticket-$fromUs/index.m3u8',
+              'expires_at': _fixedNow
+                  .add(const Duration(minutes: 10))
+                  .toIso8601String(),
+              'from_us': fromUs,
+              'to_us': body['to_us'],
+            },
+          });
+        }
+        return _json(200, {'ok': true});
+      };
+    }
+
+    testWidgets(
+      'recorded playback uses one profile, continues into the prefetched window, and stops on day change',
+      (tester) async {
+        _usePhoneViewport(tester);
+        final hlsFactory = _FakeHlsPlayerFactory();
+        final client = _FakeHttpClient(recordingHandler());
+        final api = _makeApi(client);
+        final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
+        addTearDown(queue.dispose);
+
+        await tester.pumpWidget(
+          _host(
+            CameraDetailScreen(
+              camera: makeTwoProfileCamera(),
+              api: api,
+              snapshotQueue: queue,
+              baseUri: _baseUri,
+              bootstrap: _bootstrap(),
+              liveRegistry: CameraLiveSessionRegistry(),
+              peerFactory: _FakeWebRtcPeerFactory(),
+              hlsPlayerFactory: hlsFactory,
+              isMeteredNetwork: () => false,
+              now: _fixedNow,
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 2));
+
+        await tester.tap(find.text('Recorded, 10 min'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(hlsFactory.created, hasLength(1));
+        final first = hlsFactory.created.first;
+
+        first.currentPosition = const Duration(minutes: 9, seconds: 30);
+        first.onStateChanged?.call();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        final playbackRequests = client.requests
+            .where((r) => r.uri.path.endsWith('/playback'))
+            .toList();
+        expect(playbackRequests, hasLength(2));
+        final timelineRequest = client.requests.firstWhere(
+          (r) => r.uri.path == '/api/cameras/$_cam1Id/timeline',
+        );
+        expect(
+          timelineRequest.uri.queryParameters['stream_profile_id'],
+          'prof-main',
+        );
+        for (final req in playbackRequests) {
+          expect(decodeBody(req)['stream_profile_id'], 'prof-main');
+        }
+
+        first.playing = false;
+        first.currentPosition = first.totalDuration;
+        first.onStateChanged?.call();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        expect(first.disposed, isTrue);
+        expect(hlsFactory.created, hasLength(2));
+        final second = hlsFactory.created[1];
+        expect(
+          second.uri.path,
+          '/api/mobile/v1/hls/ticket-${decodeBody(playbackRequests[1])['from_us']}/index.m3u8',
+        );
+        expect(second.isPlaying, isTrue);
+
+        await tester.tap(find.byTooltip('Select recording day'));
+        await tester.pumpAndSettle(const Duration(milliseconds: 50));
+        await tester.tap(find.text('Yesterday').last);
+        await tester.pump(const Duration(milliseconds: 50));
+
+        expect(second.disposed, isTrue);
+        expect(find.byKey(const ValueKey('fake_hls_video')), findsNothing);
+
+        await tester.pumpWidget(_host(const SizedBox.shrink()));
+        await tester.pump();
+      },
+    );
+
+    testWidgets('picks the high profile only on unmetered networks', (
+      tester,
+    ) async {
+      _usePhoneViewport(tester);
+      Future<Map<String, Object?>> openBody({required bool metered}) async {
+        final client = _FakeHttpClient(recordingHandler());
+        final api = _makeApi(client);
+        final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
+        await tester.pumpWidget(
+          _host(
+            CameraDetailScreen(
+              key: ValueKey<bool>(metered),
+              camera: makeTwoProfileCamera(),
+              api: api,
+              snapshotQueue: queue,
+              baseUri: _baseUri,
+              bootstrap: _bootstrap(),
+              liveRegistry: CameraLiveSessionRegistry(),
+              peerFactory: _FakeWebRtcPeerFactory(),
+              hlsPlayerFactory: _FakeHlsPlayerFactory(),
+              isMeteredNetwork: () => metered,
+              now: _fixedNow,
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 2));
+        await tester.pumpWidget(_host(const SizedBox.shrink()));
+        await tester.pump();
+        queue.dispose();
+        return decodeBody(
+          client.requests.firstWhere(
+            (r) =>
+                r.method == 'POST' &&
+                r.uri.path == '/api/camera-relay-sessions',
+          ),
+        );
+      }
+
+      final unmetered = await openBody(metered: false);
+      expect(unmetered['stream_profile_id'], 'prof-main');
+      expect(unmetered.containsKey('tile'), isFalse);
+
+      final metered = await openBody(metered: true);
+      expect(metered.containsKey('stream_profile_id'), isFalse);
+      expect(metered['tile'], {'width': 640, 'height': 360});
+    });
+
     testWidgets(
       'shows live-off message and does not open relay when bootstrap disables live view',
       (tester) async {
@@ -685,6 +911,7 @@ void main() {
         await tester.pumpWidget(
           _host(
             CameraDetailScreen(
+              isMeteredNetwork: () => false,
               camera: makeCamera(),
               api: api,
               snapshotQueue: queue,
@@ -753,6 +980,7 @@ void main() {
       await tester.pumpWidget(
         _host(
           CameraDetailScreen(
+            isMeteredNetwork: () => false,
             camera: makeCamera(),
             api: api,
             snapshotQueue: queue,
@@ -843,6 +1071,7 @@ void main() {
         await tester.pumpWidget(
           _host(
             CameraDetailScreen(
+              isMeteredNetwork: () => false,
               camera: camera,
               api: api,
               snapshotQueue: queue,
@@ -952,6 +1181,7 @@ void main() {
         await tester.pumpWidget(
           _host(
             CameraDetailScreen(
+              isMeteredNetwork: () => false,
               camera: CameraSource.fromJson({
                 ..._camJson(_cam1Id, 'North entrance'),
                 'ptz_capabilities': {'pan_tilt': true, 'zoom': true},
@@ -1033,7 +1263,9 @@ void main() {
           if (path.contains('/ptz')) {
             ptzCalls.add('${req.method} $path');
             if (return404ForPtz) {
-              return _json(404, {'error': 'not_found'});
+              return _json(404, {
+                'errors': {'detail': 'Not Found'},
+              });
             }
             if (req.method == 'GET') {
               return _json(200, {
@@ -1100,6 +1332,7 @@ void main() {
         await tester.pumpWidget(
           _host(
             CameraDetailScreen(
+              isMeteredNetwork: () => false,
               camera: ptzCamera,
               api: api,
               snapshotQueue: queue,
@@ -1156,6 +1389,7 @@ void main() {
         await tester.pumpWidget(
           _host(
             CameraDetailScreen(
+              isMeteredNetwork: () => false,
               camera: ptzCamera,
               api: api,
               snapshotQueue: queue,
@@ -1242,6 +1476,7 @@ void main() {
         await tester.pumpWidget(
           _host(
             CameraDetailScreen(
+              isMeteredNetwork: () => false,
               camera: fixedCam,
               api: api,
               snapshotQueue: queue,
@@ -1354,6 +1589,7 @@ void main() {
         await tester.pumpWidget(
           _host(
             CameraDetailScreen(
+              isMeteredNetwork: () => false,
               camera: cachedCam,
               api: api,
               snapshotQueue: queue,
@@ -1472,6 +1708,7 @@ void main() {
         await tester.pumpWidget(
           _host(
             CameraDetailScreen(
+              isMeteredNetwork: () => false,
               camera: explicitFixedCam,
               api: api,
               snapshotQueue: queue,
@@ -1517,6 +1754,7 @@ void main() {
       await tester.pumpWidget(
         _host(
           CameraDetailScreen(
+            isMeteredNetwork: () => false,
             camera: cam,
             api: api,
             snapshotQueue: queue,
@@ -1611,6 +1849,7 @@ void main() {
         await tester.pumpWidget(
           _host(
             CameraDetailScreen(
+              isMeteredNetwork: () => false,
               camera: makeCamera(),
               api: api,
               snapshotQueue: queue,
@@ -1705,6 +1944,7 @@ void main() {
         await tester.pumpWidget(
           _host(
             CameraDetailScreen(
+              isMeteredNetwork: () => false,
               camera: makeCamera(),
               api: api,
               snapshotQueue: queue,

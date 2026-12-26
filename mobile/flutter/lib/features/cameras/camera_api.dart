@@ -49,7 +49,6 @@ class CameraApi {
   DateTime? cachedFleetAt;
   Future<CameraFleetSnapshot>? _inFlightFleet;
   int _cacheGeneration = 0;
-  bool _liveBudgetUnsupported = false;
   final ValueNotifier<CameraFleetSnapshot?> _fleetNotifier =
       ValueNotifier<CameraFleetSnapshot?>(null);
 
@@ -62,7 +61,6 @@ class CameraApi {
     cachedFleet = null;
     cachedFleetAt = null;
     _inFlightFleet = null;
-    _liveBudgetUnsupported = false;
     _fleetNotifier.value = null;
   }
 
@@ -192,11 +190,12 @@ class CameraApi {
   ///
   /// Phase 1 runs `totals`, a bounded 50-camera sample list, and recent motion
   /// in parallel so small fleets (`<= 25`) finish in a single round-trip.
-  /// Large fleets (`> 25`) follow up with parallel grouped stats queries.
+  /// Large fleets (`> 25`) follow up with parallel grouped stats queries that
+  /// page through every group.
   ///
-  /// Concurrent callers share the same in-flight request. Falls back cleanly
-  /// to [listCameras] when the server rejects `stats:` with HTTP 400 (or
-  /// returns non-stats rows).
+  /// Concurrent callers share the same in-flight request. A failed totals,
+  /// sample, or grouping query fails the whole load so callers keep their
+  /// last good snapshot; only recent motion degrades to an empty strip.
   Future<CameraFleetSnapshot> loadCameraFleetSummary() {
     final existing = _inFlightFleet;
     if (existing != null) return existing;
@@ -218,79 +217,27 @@ class CameraApi {
         'limit:50';
     const sampleQuery =
         'in:camera_sources sort:display_name:asc limit:$kMaxCachedSampleCameras';
-    const regionQuery =
-        'in:camera_sources '
-        'stats:"count() as cameras by region,availability_status" limit:200';
-    const vendorQuery =
-        'in:camera_sources '
-        'stats:"count() as cameras by vendor,availability_status" limit:200';
-    const modelQuery =
-        'in:camera_sources '
-        'stats:"count() as cameras by model,availability_status" limit:200';
     const motionQuery =
         'in:camera_sources last_event_type:"motion" '
         'sort:last_event_at:desc limit:$kMaxRecentMotionCameras';
 
-    Future<List<Map<String, Object?>>> safeRows(String query, int limit) async {
+    Future<({List<Map<String, Object?>>? rows, Object? error})> attempt(
+      Future<List<Map<String, Object?>>> Function() load,
+    ) async {
       try {
-        return await _runSrqlRows(query, limit: limit);
-      } on MobileHttpException {
-        return const <Map<String, Object?>>[];
-      } on Object {
-        return const <Map<String, Object?>>[];
-      }
-    }
-
-    Future<({List<Map<String, Object?>>? rows, Object? error})>
-    runTotals() async {
-      try {
-        return (rows: await _runSrqlRows(totalsQuery, limit: 50), error: null);
+        return (rows: await load(), error: null);
       } on Object catch (error) {
         return (rows: null, error: error);
       }
     }
 
-    final totalsFuture = runTotals();
-    final sampleFuture = safeRows(sampleQuery, kMaxCachedSampleCameras);
-    final motionFuture = safeRows(motionQuery, kMaxRecentMotionCameras);
-
-    final (totalsResult, sampleRows, motionRows) = await (
-      totalsFuture,
-      sampleFuture,
-      motionFuture,
+    final (totalsResult, sampleResult, motionResult) = await (
+      attempt(() => _runSrqlRows(totalsQuery, limit: 50)),
+      attempt(() => _runSrqlRows(sampleQuery, limit: kMaxCachedSampleCameras)),
+      attempt(() => _runSrqlRows(motionQuery, limit: kMaxRecentMotionCameras)),
     ).wait;
 
-    final totalsError = totalsResult.error;
-    if (totalsError != null) {
-      if (totalsError is MobileHttpException) {
-        if (totalsError.statusCode != 400) {
-          throw _mapHttpException(totalsError);
-        }
-        final fallbackPage = await listCameras(limit: 200);
-        final snapshot = CameraFleetSnapshot.fromCameras(
-          fallbackPage.cameras,
-          asOf: now,
-        );
-        _commitFleetCache(snapshot, now, gen);
-        return snapshot;
-      }
-      throw totalsError;
-    }
-
-    final totalRows = totalsResult.rows!;
-
-    // If a server or mock returned raw camera rows instead of stats rows,
-    // gracefully fall back to building the snapshot from listCameras().
-    if (totalRows.isNotEmpty &&
-        totalRows.every((row) => asInt(row['cameras']) == null)) {
-      final fallbackPage = await listCameras(limit: 200);
-      final snapshot = CameraFleetSnapshot.fromCameras(
-        fallbackPage.cameras,
-        asOf: now,
-      );
-      _commitFleetCache(snapshot, now, gen);
-      return snapshot;
-    }
+    final totalRows = _requireRows(totalsResult);
 
     var online = 0;
     var offline = 0;
@@ -310,12 +257,15 @@ class CameraApi {
     final total = online + offline + unknown;
 
     final motionCameras = _toCameraPage(
-      motionRows,
+      motionResult.rows ?? const <Map<String, Object?>>[],
       null,
     ).cameras.take(kMaxRecentMotionCameras).toList(growable: false);
 
     if (total <= kSmallCameraFleetThreshold) {
-      final sampleCameras = _toCameraPage(sampleRows, null).cameras;
+      final sampleCameras = _toCameraPage(
+        _requireRows(sampleResult),
+        null,
+      ).cameras;
       final vendorGroups = CameraFleetSnapshot.vendorGroupsFromCameras(
         sampleCameras,
       );
@@ -333,24 +283,29 @@ class CameraApi {
       return snapshot;
     }
 
-    final extras = await Future.wait<List<Map<String, Object?>>>([
-      safeRows(regionQuery, 200),
-      safeRows(vendorQuery, 200),
-      safeRows(modelQuery, 200),
-    ]);
-
-    final regionGroups = CameraGroupSummary.fromStatsRows(
+    const groupDimensions = [
       CameraGroupBy.region,
-      extras[0],
-    );
-    final vendorGroups = CameraGroupSummary.fromStatsRows(
       CameraGroupBy.vendor,
-      extras[1],
-    );
-    final modelGroups = CameraGroupSummary.fromStatsRows(
       CameraGroupBy.model,
-      extras[2],
-    );
+    ];
+    final groupResults = await Future.wait([
+      for (final groupBy in groupDimensions)
+        attempt(
+          () => _runSrqlAllRows(
+            'in:camera_sources stats:"count() as cameras by '
+            '${groupBy.srqlField},availability_status" limit:200',
+            pageLimit: 200,
+            keyFields: [groupBy.srqlField, 'availability_status'],
+          ),
+        ),
+    ]);
+    final groups = <CameraGroupBy, List<CameraGroupSummary>>{
+      for (var i = 0; i < groupDimensions.length; i++)
+        groupDimensions[i]: CameraGroupSummary.fromStatsRows(
+          groupDimensions[i],
+          _requireRows(groupResults[i]),
+        ),
+    };
 
     final snapshot = CameraFleetSnapshot(
       totalCount: total,
@@ -358,11 +313,7 @@ class CameraApi {
       offlineCount: offline,
       unknownCount: unknown,
       asOf: now,
-      groups: Map.unmodifiable({
-        CameraGroupBy.region: regionGroups,
-        CameraGroupBy.vendor: vendorGroups,
-        CameraGroupBy.model: modelGroups,
-      }),
+      groups: Map.unmodifiable(groups),
       recentMotion: List.unmodifiable(motionCameras),
       sampleCameras: const <CameraSource>[],
     );
@@ -370,8 +321,21 @@ class CameraApi {
     return snapshot;
   }
 
+  List<Map<String, Object?>> _requireRows(
+    ({List<Map<String, Object?>>? rows, Object? error}) result,
+  ) {
+    final error = result.error;
+    if (error is MobileHttpException) throw _mapHttpException(error);
+    if (error != null) throw error;
+    return result.rows!;
+  }
+
   /// Queries a single camera group (`region`, `vendor`, or `model`) with
   /// optional availability and search filters plus cursor pagination.
+  ///
+  /// A null or blank [rawKey] with a non-null [groupBy] selects the cameras
+  /// with no value for that field (the "unassigned" group); a null [groupBy]
+  /// queries the whole fleet.
   Future<CameraPage> listCamerasByGroup(
     CameraGroupBy? groupBy,
     String? rawKey, {
@@ -382,22 +346,37 @@ class CameraApi {
   }) async {
     final clampedLimit = limit.clamp(1, 200);
     final parts = <String>['in:camera_sources'];
-    final trimmedKey = rawKey?.trim();
-    if (groupBy != null && trimmedKey != null && trimmedKey.isNotEmpty) {
-      parts.add('${groupBy.srqlField}:${srqlQuote(trimmedKey)}');
+    if (groupBy != null) {
+      final trimmedKey = rawKey?.trim();
+      parts.add(
+        trimmedKey != null && trimmedKey.isNotEmpty
+            ? '${groupBy.srqlField}:${srqlQuote(trimmedKey)}'
+            : '!${groupBy.srqlField}:%_%',
+      );
     }
     final trimmedSearch = search?.trim();
     if (trimmedSearch != null && trimmedSearch.isNotEmpty) {
       parts.add('display_name:%${_escapeLikeValue(trimmedSearch)}%');
     }
-    final trimmedAvailability = availability?.trim();
-    if (trimmedAvailability != null && trimmedAvailability.isNotEmpty) {
-      parts.add('availability_status:${srqlQuote(trimmedAvailability)}');
-    }
+    final availabilityPredicate = _availabilityPredicate(availability);
+    if (availabilityPredicate != null) parts.add(availabilityPredicate);
     parts.add('sort:display_name:asc');
     parts.add('limit:$clampedLimit');
-    final query = parts.join(' ');
+    return _runCameraPage(parts.join(' '), cursor: cursor, limit: clampedLimit);
+  }
 
+  String? _availabilityPredicate(String? availability) {
+    final trimmed = availability?.trim();
+    if (trimmed == null || trimmed.isEmpty) return null;
+    final statuses = cameraStatusesForAvailability(trimmed);
+    return 'availability_status:(${statuses.map(srqlQuote).join(',')})';
+  }
+
+  Future<CameraPage> _runCameraPage(
+    String query, {
+    String? cursor,
+    required int limit,
+  }) async {
     try {
       final result = await auth.run(
         (token) => api.runSrqlQuery(
@@ -405,35 +384,12 @@ class CameraApi {
           accessToken: token,
           query: query,
           cursor: cursor,
-          limit: clampedLimit,
+          limit: limit,
         ),
       );
       return _toCameraPage(result.results, result.pagination.nextCursor);
     } on MobileHttpException catch (error) {
-      if (error.statusCode != 400) {
-        throw _mapHttpException(error);
-      }
-      final fallbackParts = <String>['in:camera_sources'];
-      if (trimmedAvailability != null && trimmedAvailability.isNotEmpty) {
-        fallbackParts.add(
-          'availability_status:${srqlQuote(trimmedAvailability)}',
-        );
-      }
-      fallbackParts.add('limit:$clampedLimit');
-      try {
-        final result = await auth.run(
-          (token) => api.runSrqlQuery(
-            baseUri: baseUri,
-            accessToken: token,
-            query: fallbackParts.join(' '),
-            cursor: cursor,
-            limit: clampedLimit,
-          ),
-        );
-        return _toCameraPage(result.results, result.pagination.nextCursor);
-      } on MobileHttpException catch (fallbackError) {
-        throw _mapHttpException(fallbackError);
-      }
+      throw _mapHttpException(error);
     }
   }
 
@@ -480,78 +436,46 @@ class CameraApi {
     return result.results;
   }
 
-  /// Queries `in:camera_sources` via SRQL with safe quoting and a minimal
-  /// fallback when the server rejects optional filters with HTTP 400.
+  Future<List<Map<String, Object?>>> _runSrqlAllRows(
+    String query, {
+    required int pageLimit,
+    required List<String> keyFields,
+  }) {
+    return auth.run(
+      (token) => api.queryAllPages(
+        baseUri: baseUri,
+        accessToken: token,
+        query: query,
+        keyOf: (row) => keyFields.map((f) => '${row[f]}').join('\u0000'),
+        maxPages: 50,
+        limit: pageLimit,
+      ),
+    );
+  }
+
+  /// Queries `in:camera_sources` via SRQL with safe quoting.
   Future<CameraPage> listCameras({
     String? search,
     String? availability,
     String? vendor,
     String? cursor,
     int limit = 50,
-  }) async {
-    final clampedLimit = limit.clamp(1, 200);
-    final query = _buildCameraListQuery(
-      search: search,
-      availability: availability,
-      vendor: vendor,
-      limit: clampedLimit,
-    );
-
-    try {
-      final result = await auth.run(
-        (token) => api.runSrqlQuery(
-          baseUri: baseUri,
-          accessToken: token,
-          query: query,
-          cursor: cursor,
-          limit: clampedLimit,
-        ),
-      );
-      return _toCameraPage(result.results, result.pagination.nextCursor);
-    } on MobileHttpException catch (error) {
-      if (error.statusCode != 400) {
-        throw _mapHttpException(error);
-      }
-      final fallback = 'in:camera_sources limit:$clampedLimit';
-      try {
-        final result = await auth.run(
-          (token) => api.runSrqlQuery(
-            baseUri: baseUri,
-            accessToken: token,
-            query: fallback,
-            cursor: cursor,
-            limit: clampedLimit,
-          ),
-        );
-        return _toCameraPage(result.results, result.pagination.nextCursor);
-      } on MobileHttpException catch (fallbackError) {
-        throw _mapHttpException(fallbackError);
-      }
-    }
-  }
-
-  String _buildCameraListQuery({
-    String? search,
-    String? availability,
-    String? vendor,
-    required int limit,
   }) {
+    final clampedLimit = limit.clamp(1, 200);
     final parts = <String>['in:camera_sources'];
     final trimmedSearch = search?.trim();
     if (trimmedSearch != null && trimmedSearch.isNotEmpty) {
       parts.add('display_name:%${_escapeLikeValue(trimmedSearch)}%');
     }
-    final trimmedAvailability = availability?.trim();
-    if (trimmedAvailability != null && trimmedAvailability.isNotEmpty) {
-      parts.add('availability_status:${srqlQuote(trimmedAvailability)}');
-    }
+    final availabilityPredicate = _availabilityPredicate(availability);
+    if (availabilityPredicate != null) parts.add(availabilityPredicate);
     final trimmedVendor = vendor?.trim();
     if (trimmedVendor != null && trimmedVendor.isNotEmpty) {
       parts.add('vendor:${srqlQuote(trimmedVendor)}');
     }
     parts.add('sort:display_name:asc');
-    parts.add('limit:$limit');
-    return parts.join(' ');
+    parts.add('limit:$clampedLimit');
+    return _runCameraPage(parts.join(' '), cursor: cursor, limit: clampedLimit);
   }
 
   String _escapeLikeValue(String value) {
@@ -645,36 +569,6 @@ class CameraApi {
           : 'Could not load camera snapshot.',
       retryAfter: retryAfter ?? const Duration(seconds: 30),
     );
-  }
-
-  /// `GET /api/camera-live-budget` (returns `null` when the route returns 404).
-  Future<CameraLiveBudget?> fetchLiveBudget() async {
-    if (_liveBudgetUnsupported) return null;
-    final MobileHttpResponse response;
-    try {
-      response = await _sendAuthorized(
-        method: 'GET',
-        path: '/api/camera-live-budget',
-      );
-    } on MobileHttpException catch (error) {
-      throw _mapHttpException(error);
-    }
-
-    if (response.statusCode == 404) {
-      _liveBudgetUnsupported = true;
-      return null;
-    }
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw _mapErrorResponse(response);
-    }
-    final map = _decodeJsonMap(response.bodyBytes);
-    if (map == null) {
-      throw const CameraApiException(
-        code: 'invalid_response',
-        userMessage: 'Live budget response could not be read.',
-      );
-    }
-    return CameraLiveBudget.fromJson(map);
   }
 
   /// `POST /api/camera-relay-sessions`.
@@ -1089,7 +983,8 @@ class CameraApi {
     } on MobileHttpException catch (error) {
       throw _mapHttpException(error);
     }
-    if (response.statusCode == 404) {
+    if (response.statusCode == 404 &&
+        asString(_decodeJsonMap(response.bodyBytes)?['error']) == null) {
       throw const CameraApiException(
         code: 'ptz_route_missing',
         statusCode: 404,
@@ -1194,6 +1089,8 @@ class CameraApi {
         'Another operator is controlling this camera.',
       'ptz_route_missing' =>
         'PTZ control from the phone needs a ServiceRadar server update.',
+      'preset_not_found' => 'This PTZ preset no longer exists.',
+      'session_closed' => 'PTZ control session is no longer active.',
       'unauthorized' => 'Your session is no longer valid.',
       'forbidden' => 'You do not have permission for this camera.',
       _ =>

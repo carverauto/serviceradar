@@ -298,7 +298,7 @@ void main() {
       expect(calls, 12);
 
       // forceRefresh bypasses cache.
-      await source.loadDimensionBreakdown(
+      final forced = await source.loadDimensionBreakdown(
         dimension: TrafficBreakdownDimension.receiver,
         range: TrafficTimeRange.last1h,
         now: _fixedNow.add(const Duration(seconds: 40)),
@@ -306,12 +306,27 @@ void main() {
       );
       expect(calls, 16);
 
-      // Past 60s TTL from latest fetch: refetches.
-      await source.loadDimensionBreakdown(
+      // Past 60s TTL from latest fetch: stale entry is served immediately
+      // and revalidated in the background.
+      final revalidated = Completer<ExtendedTrafficBreakdown>();
+      final stale = await source.loadDimensionBreakdown(
         dimension: TrafficBreakdownDimension.receiver,
         range: TrafficTimeRange.last1h,
         now: _fixedNow.add(const Duration(seconds: 101)),
+        onRevalidated: revalidated.complete,
       );
+      expect(identical(stale, forced), isTrue);
+      final fresh = await revalidated.future;
+      expect(identical(fresh, stale), isFalse);
+      expect(calls, 20);
+
+      // The revalidated entry is fresh again: cache hit, no new queries.
+      final cachedFresh = await source.loadDimensionBreakdown(
+        dimension: TrafficBreakdownDimension.receiver,
+        range: TrafficTimeRange.last1h,
+        now: _fixedNow.add(const Duration(seconds: 102)),
+      );
+      expect(identical(cachedFresh, fresh), isTrue);
       expect(calls, 20);
 
       // clearCache forces refetch even within TTL.

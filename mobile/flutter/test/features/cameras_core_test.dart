@@ -197,14 +197,7 @@ void main() {
       expect(fallbackName.isOnline, isFalse);
     });
 
-    test('parses relay, WebRTC, ICE, and budget shapes', () {
-      final budget = CameraLiveBudget.fromJson({
-        'data': {'limit': 8, 'in_use': 3},
-      });
-      expect(budget.limit, 8);
-      expect(budget.inUse, 3);
-      expect(budget.available, 5);
-
+    test('parses relay, WebRTC, and ICE shapes', () {
       final relay = CameraRelaySession.fromJson({
         'data': {
           'id': _relayId,
@@ -329,11 +322,10 @@ void main() {
   });
 
   group('CameraApi', () {
-    test('listCameras quotes SRQL safely and falls back on HTTP 400', () async {
+    test('listCameras quotes SRQL safely and surfaces HTTP 400', () async {
+      var reject = false;
       final http = _FakeHttpClient((request) async {
-        final body = jsonDecode(utf8.decode(request.body!)) as Map;
-        final query = body['query'] as String;
-        if (query.contains('display_name:')) {
+        if (reject) {
           return _jsonResponse(400, {'error': 'bad_query'});
         }
         return _jsonResponse(200, {
@@ -352,18 +344,30 @@ void main() {
       final page = await api.listCameras(
         search: 'Bay "2"',
         vendor: 'Synthetic',
+        availability: 'unavailable',
         limit: 25,
       );
 
-      expect(http.requests.length, 2);
       final firstBody =
-          jsonDecode(utf8.decode(http.requests.first.body!)) as Map;
+          jsonDecode(utf8.decode(http.requests.single.body!)) as Map;
       expect(firstBody['query'], contains(r'display_name:%Bay \"2\"%'));
       expect(firstBody['query'], contains('vendor:"Synthetic"'));
-      final secondBody = jsonDecode(utf8.decode(http.requests[1].body!)) as Map;
-      expect(secondBody['query'], 'in:camera_sources limit:25');
+      expect(
+        firstBody['query'],
+        contains(
+          'availability_status:("unavailable","offline","unreachable",'
+          '"down","error","missing")',
+        ),
+      );
       expect(page.cameras.single.effectiveName, 'Loading bay 2');
       expect(page.nextCursor, 'cursor-2');
+
+      reject = true;
+      await expectLater(
+        api.listCameras(search: 'Bay', limit: 25),
+        throwsA(isA<CameraApiException>()),
+      );
+      expect(http.requests.length, 2);
     });
 
     test('fetchSnapshot parses 200, 404, 409, and 503 responses', () async {
@@ -527,7 +531,13 @@ void main() {
             return _jsonResponse(401, {'error': 'unauthorized'});
           }
           return _jsonResponse(200, {
-            'data': {'limit': 4, 'in_use': 1, 'available': 3},
+            'data': {
+              'id': _relayId,
+              'camera_source_id': _camId,
+              'status': 'active',
+              'playback_state': 'ready',
+              'webrtc_enabled': true,
+            },
           });
         });
 
@@ -539,19 +549,13 @@ void main() {
             return action();
           },
         );
-        final budget = await api.fetchLiveBudget();
+        final relay = await api.getRelaySession(_relayId);
 
         expect(auth.refreshes, 1);
         expect(gateCalls, 2);
-        expect(budget?.available, 3);
+        expect(relay.id, _relayId);
       },
     );
-
-    test('fetchLiveBudget returns null on 404', () async {
-      final http = _FakeHttpClient((_) async => _jsonResponse(404, {}));
-      final api = _makeApi(http);
-      expect(await api.fetchLiveBudget(), isNull);
-    });
 
     test(
       'fetchBlockThumbnail requests .jpg path with image/jpeg accept header',
@@ -933,13 +937,13 @@ void main() {
         (width: 640, height: 360),
       );
 
-      final registry = CameraLiveSessionRegistry(maxLocalSessions: 4);
-      final owners = [Object(), Object(), Object(), Object(), Object()];
-      expect(registry.tryAcquire(owners[0], serverAvailable: 2), isTrue);
-      expect(registry.tryAcquire(owners[1], serverAvailable: 2), isTrue);
-      expect(registry.tryAcquire(owners[2], serverAvailable: 2), isFalse);
+      final registry = CameraLiveSessionRegistry(maxLocalSessions: 2);
+      final owners = [Object(), Object(), Object()];
+      expect(registry.tryAcquire(owners[0]), isTrue);
+      expect(registry.tryAcquire(owners[1]), isTrue);
+      expect(registry.tryAcquire(owners[2]), isFalse);
       registry.release(owners[0]);
-      expect(registry.tryAcquire(owners[2], serverAvailable: 2), isTrue);
+      expect(registry.tryAcquire(owners[2]), isTrue);
     });
 
     test(
@@ -1610,7 +1614,9 @@ void main() {
       'CameraPtzController marks routeMissing cleanly on HTTP 404',
       () async {
         final http = _FakeHttpClient(
-          (_) async => _jsonResponse(404, {'error': 'not_found'}),
+          (_) async => _jsonResponse(404, {
+            'errors': {'detail': 'Not Found'},
+          }),
         );
         final ptz = CameraPtzController(
           api: _makeApi(http),
@@ -1633,10 +1639,130 @@ void main() {
       },
     );
 
+    test(
+      'CameraPtzController sends stop only after an in-flight move settles',
+      () async {
+        final calls = <String>[];
+        final moveResponse = Completer<MobileHttpResponse>();
+        final http = _FakeHttpClient((request) {
+          calls.add(request.uri.path.split('/').last);
+          if (request.uri.path.endsWith('/ptz/move')) {
+            return moveResponse.future;
+          }
+          return Future.value(
+            _jsonResponse(200, {
+              'data': {'ok': true},
+            }),
+          );
+        });
+        final ptz = CameraPtzController(
+          api: _makeApi(http),
+          cameraSourceId: _camId,
+          initialCapabilities: const CameraPtzCapabilities(
+            panTilt: true,
+            zoom: true,
+          ),
+        );
+
+        final move = ptz.startMove(pan: 1);
+        await Future<void>.delayed(Duration.zero);
+        final stop = ptz.stopMove();
+        await Future<void>.delayed(Duration.zero);
+        expect(calls, ['move']);
+
+        moveResponse.complete(
+          _jsonResponse(200, {
+            'data': {'ok': true},
+          }),
+        );
+        await move;
+        await stop;
+        expect(calls, ['move', 'stop']);
+        expect(ptz.isControlledByMe, isTrue);
+        ptz.dispose();
+      },
+    );
+
+    test(
+      'CameraPtzController keeps PTZ usable after a missing preset',
+      () async {
+        final http = _FakeHttpClient((request) async {
+          if (request.uri.path.endsWith('/ptz/preset')) {
+            return _jsonResponse(404, {
+              'error': 'preset_not_found',
+              'message': 'PTZ preset not found.',
+            });
+          }
+          if (request.method == 'GET') {
+            return _jsonResponse(200, {
+              'data': {
+                'supported': true,
+                'capabilities': {
+                  'pan_tilt': true,
+                  'zoom': false,
+                  'presets': true,
+                },
+                'presets': [
+                  {'id': 'gone', 'name': 'Old view'},
+                  {'id': 'home', 'name': 'Home view'},
+                ],
+                'controller_name': null,
+                'is_controlled_by_me': false,
+              },
+            });
+          }
+          return _jsonResponse(200, {
+            'data': {'ok': true},
+          });
+        });
+        final ptz = CameraPtzController(
+          api: _makeApi(http),
+          cameraSourceId: _camId,
+        );
+
+        await ptz.prepare();
+        await ptz.goToPreset('gone');
+        expect(ptz.routeMissing, isFalse);
+        expect(ptz.isControlledByMe, isFalse);
+        expect(ptz.notice, 'This PTZ preset no longer exists.');
+        expect(ptz.presets.map((p) => p.id), ['home']);
+
+        await ptz.startMove(pan: 1);
+        expect(
+          http.requests.map((r) => r.uri.path.split('/').last),
+          contains('move'),
+        );
+        await ptz.stopMove();
+        ptz.dispose();
+      },
+    );
+
+    test('CameraPtzController does not claim control after another operator rejects a move', () async {
+      final http = _FakeHttpClient(
+        (_) async => _jsonResponse(409, {
+          'error': 'ptz_controlled_by_other',
+          'controller_name': 'Blake Operator',
+        }),
+      );
+      final ptz = CameraPtzController(
+        api: _makeApi(http),
+        cameraSourceId: _camId,
+        initialCapabilities: const CameraPtzCapabilities(panTilt: true),
+      );
+
+      await ptz.startMove(tilt: 1);
+      expect(ptz.isControlledByMe, isFalse);
+      expect(ptz.moving, isFalse);
+      expect(ptz.notice, 'Another operator is controlling this camera.');
+      ptz.dispose();
+    });
+
     test('CameraPtzController silent probe handles 404, ptz_unsupported, false, and true status', () async {
       // 404 during silent probe: marks routeMissing with no error notice.
       final missingHttp = _FakeHttpClient(
-        (_) async => _jsonResponse(404, {'error': 'not_found'}),
+        (_) async => _jsonResponse(404, {
+          'errors': {'detail': 'Not Found'},
+        }),
       );
       final missingPtz = CameraPtzController(
         api: _makeApi(missingHttp),
@@ -2260,14 +2386,27 @@ void main() {
       expect(api.cachedFleet?.totalCount, 40);
     });
 
-    test(
-      'CameraApi.loadCameraFleetSummary falls back to listCameras on HTTP 400',
-      () async {
-        final http = _FakeHttpClient((request) async {
-          final body = jsonDecode(utf8.decode(request.body!)) as Map;
-          final query = body['query'] as String;
-          if (query.contains('stats:')) {
+    test('CameraApi.loadCameraFleetSummary fails without replacing the cached snapshot when required data fails', () async {
+      var mode = 'ok';
+      final http = _FakeHttpClient((request) async {
+        final body = jsonDecode(utf8.decode(request.body!)) as Map;
+        final query = body['query'] as String;
+        if (query.contains('by availability_status')) {
+          if (mode == 'stats400') {
             return _jsonResponse(400, {'error': 'unsupported'});
+          }
+          return _jsonResponse(200, {
+            'results': [
+              {
+                'availability_status': 'available',
+                'cameras': mode == 'groups500' ? 30 : 1,
+              },
+            ],
+          });
+        }
+        if (query.contains('sort:display_name:asc')) {
+          if (mode == 'sample500') {
+            return _jsonResponse(500, {'error': 'down'});
           }
           return _jsonResponse(200, {
             'results': [
@@ -2275,31 +2414,107 @@ void main() {
                 'id': _camId,
                 'display_name': 'North entrance',
                 'availability_status': 'available',
-                'vendor': 'Acme Optics',
               },
             ],
-            'pagination': <String, Object?>{},
           });
+        }
+        if (query.contains('by model,availability_status')) {
+          return _jsonResponse(500, {'error': 'down'});
+        }
+        return _jsonResponse(200, {'results': <Object>[]});
+      });
+
+      final api = _makeApi(http);
+      final good = await api.loadCameraFleetSummary();
+      expect(good.sampleCameras.single.effectiveName, 'North entrance');
+
+      for (final failing in ['stats400', 'sample500', 'groups500']) {
+        mode = failing;
+        await expectLater(
+          api.loadCameraFleetSummary(),
+          throwsA(isA<CameraApiException>()),
+          reason: failing,
+        );
+        expect(api.cachedFleet, same(good), reason: failing);
+        expect(api.fleetListenable.value, same(good), reason: failing);
+      }
+    });
+
+    test(
+      'CameraApi.loadCameraFleetSummary pages through every grouped stats row',
+      () async {
+        final groupRequests = <Map>[];
+        final http = _FakeHttpClient((request) async {
+          final body = jsonDecode(utf8.decode(request.body!)) as Map;
+          final query = body['query'] as String;
+          if (query.contains('by availability_status')) {
+            return _jsonResponse(200, {
+              'results': [
+                {'availability_status': 'available', 'cameras': 300},
+                {'availability_status': 'missing', 'cameras': 3},
+              ],
+            });
+          }
+          if (query.contains('by model,availability_status')) {
+            groupRequests.add(body);
+            if (body['cursor'] == null) {
+              return _jsonResponse(200, {
+                'results': [
+                  for (var i = 0; i < 200; i++)
+                    {
+                      'model': 'Model-$i',
+                      'availability_status': 'available',
+                      'cameras': 1,
+                    },
+                ],
+                'pagination': {'next_cursor': 'model-page-2'},
+              });
+            }
+            return _jsonResponse(200, {
+              'results': [
+                for (var i = 200; i < 300; i++)
+                  {
+                    'model': 'Model-$i',
+                    'availability_status': 'available',
+                    'cameras': 1,
+                  },
+                {
+                  'model': 'Model-299',
+                  'availability_status': 'missing',
+                  'cameras': 3,
+                },
+              ],
+              'pagination': <String, Object?>{},
+            });
+          }
+          return _jsonResponse(200, {'results': <Object>[]});
         });
 
-        final api = _makeApi(http);
-        final fleet = await api.loadCameraFleetSummary();
+        final fleet = await _makeApi(http).loadCameraFleetSummary();
 
-        expect(fleet.totalCount, 1);
-        expect(fleet.onlineCount, 1);
-        expect(fleet.isSmallFleet, isTrue);
-        expect(fleet.sampleCameras.single.effectiveName, 'North entrance');
+        expect(fleet.offlineCount, 3);
+        expect(groupRequests.map((b) => b['cursor']), [null, 'model-page-2']);
+        final models = fleet.groups[CameraGroupBy.model]!;
+        expect(models.length, 300);
+        expect(models.first.label, 'Model-299');
+        expect(models.first.offlineCount, 3);
+        expect(
+          models.fold<int>(0, (sum, g) => sum + g.totalCount),
+          fleet.totalCount,
+        );
       },
     );
 
-    test('CameraApi.listCamerasByGroup and fetchCamerasByIds build safe SRQL and fall back on 400', () async {
+    test('CameraApi.listCamerasByGroup builds safe SRQL, selects the unassigned group, and surfaces 400', () async {
       final queries = <String>[];
+      final cursors = <Object?>[];
       var force400 = false;
       final http = _FakeHttpClient((request) async {
         final body = jsonDecode(utf8.decode(request.body!)) as Map;
         final query = body['query'] as String;
         queries.add(query);
-        if (force400 && (query.contains('region:') || query.contains('id:('))) {
+        cursors.add(body['cursor']);
+        if (force400) {
           return _jsonResponse(400, {'error': 'bad_query'});
         }
         return _jsonResponse(200, {
@@ -2307,7 +2522,7 @@ void main() {
             {
               'id': _camId,
               'display_name': 'West yard',
-              'availability_status': 'unavailable',
+              'availability_status': 'missing',
             },
           ],
           'pagination': {'next_cursor': 'c-next'},
@@ -2323,24 +2538,56 @@ void main() {
         limit: 25,
       );
       expect(queries.last, contains(r'region:"Region \"East\""'));
-      expect(queries.last, contains('availability_status:"unavailable"'));
+      expect(
+        queries.last,
+        contains(
+          'availability_status:("unavailable","offline","unreachable",'
+          '"down","error","missing")',
+        ),
+      );
       expect(queries.last, contains('display_name:%Yard%'));
       expect(page.nextCursor, 'c-next');
+      expect(page.cameras.single.isOffline, isTrue);
 
-      force400 = true;
-      final fallbackPage = await api.listCamerasByGroup(
-        CameraGroupBy.region,
-        'Region East',
-        availability: 'unavailable',
+      await api.listCamerasByGroup(
+        CameraGroupBy.vendor,
+        null,
+        availability: 'available',
+        cursor: 'c-next',
         limit: 25,
       );
-      expect(fallbackPage.cameras.single.effectiveName, 'West yard');
+      expect(queries.last, contains('!vendor:%_%'));
+      expect(
+        queries.last,
+        contains(
+          'availability_status:("available","online","active","healthy")',
+        ),
+      );
+      expect(cursors.last, 'c-next');
+
+      await api.listCamerasByGroup(null, null, availability: 'unavailable');
+      expect(queries.last, isNot(contains('vendor')));
+      expect(queries.last, isNot(contains('region')));
 
       final byIds = await api.fetchCamerasByIds({
         _camId,
         '00000000-0000-4000-8000-000000000102',
       });
+      expect(queries.last, contains('id:('));
       expect(byIds.single.id, _camId);
+
+      force400 = true;
+      final before = queries.length;
+      await expectLater(
+        api.listCamerasByGroup(
+          CameraGroupBy.region,
+          'Region East',
+          availability: 'unavailable',
+          limit: 25,
+        ),
+        throwsA(isA<CameraApiException>()),
+      );
+      expect(queries.length, before + 1);
     });
 
     test('CameraLiveController preserves live state when peer connects before answer HTTP returns', () async {

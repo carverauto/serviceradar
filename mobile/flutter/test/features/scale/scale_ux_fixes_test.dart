@@ -142,31 +142,96 @@ void main() {
       expect(queries.first, contains('bucket:1m agg:rate series:metric_name'));
     });
 
-    test('parseAnomalyMetricSeries derives per-second rates from monotonic counters', () {
+    test('parseAnomalyMetricSeries derives per-second rates from raw counter samples', () {
       final t0 = DateTime.utc(2026, 12, 25, 13, 0);
+      Map<String, Object?> row(int seconds, double value) => <String, Object?>{
+        'timestamp': t0.add(Duration(seconds: seconds)).toIso8601String(),
+        'value': value,
+      };
       final rows = <Map<String, Object?>>[
-        <String, Object?>{
-          'timestamp': t0.toIso8601String(),
-          'value': 1000000000.0,
-        },
-        <String, Object?>{
-          'timestamp': t0.add(const Duration(seconds: 60)).toIso8601String(),
-          'value': 1006000000.0, // +100 KB/s
-        },
-        <String, Object?>{
-          'timestamp': t0.add(const Duration(seconds: 120)).toIso8601String(),
-          'value': 1018000000.0, // +200 KB/s
-        },
+        row(0, 1000),
+        row(60, 1600), // +600 B over 60 s = 10 B/s
+        row(120, 400), // counter reset: interval skipped
+        row(180, 1600), // +1200 B over 60 s = 20 B/s
       ];
 
-      final points = parseAnomalyMetricSeries(
+      final octets = parseAnomalyMetricSeries(
         rows,
         metricName: 'ifOutOctets',
-        allowCounterRateFallback: true,
+        rawSamples: true,
       );
-      expect(points, hasLength(2));
-      expect(points[0].value, closeTo(100000.0, 1.0));
-      expect(points[1].value, closeTo(200000.0, 1.0));
+      expect(octets.map((p) => p.value).toList(), <double>[10, 20]);
+      expect(octets.map((p) => p.timestamp).toList(), <DateTime>[
+        t0.add(const Duration(seconds: 60)),
+        t0.add(const Duration(seconds: 180)),
+      ]);
+
+      final packets = parseAnomalyMetricSeries(
+        rows,
+        metricName: 'ifHCInUcastPkts',
+        rawSamples: true,
+      );
+      expect(packets.map((p) => p.value).toList(), <double>[10, 20]);
+
+      final errors = parseAnomalyMetricSeries(
+        rows,
+        metricName: 'ifInErrors',
+        rawSamples: true,
+      );
+      expect(errors.map((p) => p.value).toList(), <double>[10, 20]);
+
+      final aggregatedRates = parseAnomalyMetricSeries(
+        rows,
+        metricName: 'ifOutOctets',
+      );
+      expect(aggregatedRates.map((p) => p.value).toList(), <double>[
+        1000,
+        1600,
+        400,
+        1600,
+      ]);
+
+      final gauge = parseAnomalyMetricSeries(
+        rows,
+        metricName: 'temperature',
+        rawSamples: true,
+      );
+      expect(gauge, hasLength(4));
+    });
+
+    test('loadAnomalyEvidenceWithRunner converts raw interface counter fallback to rates', () async {
+      final t0 = syntheticNow.subtract(const Duration(minutes: 2));
+      final item = ScaleAnomalyItem(
+        episode: AnomalyEpisode(
+          episodeUid: '',
+          status: 'open',
+          deviceUid: syntheticUuid,
+          metricName: 'ifOutOctets',
+          metricClass: 'interface',
+          ifIndex: 7,
+          severityId: 5,
+          openedAt: syntheticNow,
+        ),
+        anomalyAt: syntheticNow,
+      );
+      final enriched = await loadAnomalyEvidenceWithRunner(
+        item,
+        runQuery: (query) async {
+          if (query.contains('agg:rate')) return const <Map<String, Object?>>[];
+          return <Map<String, Object?>>[
+            for (var i = 0; i < 4; i++)
+              <String, Object?>{
+                'timestamp': t0.add(Duration(minutes: i)).toIso8601String(),
+                'value': 1000.0 + 600.0 * i,
+              },
+          ];
+        },
+      );
+      expect(enriched.series.map((p) => p.value).toList(), <double>[
+        10,
+        10,
+        10,
+      ]);
     });
 
     test('inferAnomalyUnit and formatAnomalyValue use compact SI scaling', () {

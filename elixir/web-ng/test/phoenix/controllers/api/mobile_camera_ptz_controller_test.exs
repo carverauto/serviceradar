@@ -213,7 +213,7 @@ defmodule ServiceRadarWebNGWeb.Api.MobileCameraPtzControllerTest do
       refute_received {:ptz_open, _, _}
     end
 
-    test "returns 200 with capabilities, prepared presets, controller_name, and is_controlled_by_me", ctx do
+    test "returns 200 with prepared presets and controller_name but not another client's control", ctx do
       FakePtzSession.put_config(ctx.camera_id, %{
         test_pid: self(),
         controller: %{user_id: @user_a.id, name: @user_a.display_name},
@@ -236,7 +236,7 @@ defmodule ServiceRadarWebNGWeb.Api.MobileCameraPtzControllerTest do
                  "capabilities" => %{"pan_tilt" => true, "zoom" => true, "presets" => true},
                  "presets" => [%{"id" => "home", "name" => "Home"}, %{"id" => "gate", "name" => "Gate"}],
                  "controller_name" => "Alex Operator",
-                 "is_controlled_by_me" => true
+                 "is_controlled_by_me" => false
                }
              } = json_response(conn, 200)
 
@@ -278,22 +278,26 @@ defmodule ServiceRadarWebNGWeb.Api.MobileCameraPtzControllerTest do
       assert %{"data" => %{"ok" => true}} = json_response(conn, 200)
       assert_received {:ptz, :hold, "hold-1"}
 
-      # Preset queued while session is not yet opened
-      conn =
-        ctx
-        |> build_request(@user_a, "grant-1")
-        |> MobileCameraPtzController.preset(%{"camera_source_id" => ctx.camera_id, "preset_id" => " home "})
+      preset_request = build_request(ctx, @user_a, "grant-1")
 
-      assert %{"data" => %{"ok" => true}} = json_response(conn, 200)
+      preset_task =
+        Task.async(fn ->
+          MobileCameraPtzController.preset(preset_request, %{
+            "camera_source_id" => ctx.camera_id,
+            "preset_id" => " home "
+          })
+        end)
+
+      wait_for_waiting_preset(session_pid)
+      refute Task.yield(preset_task, 0)
       refute_received {:ptz, :preset, _}
 
-      # Opening completes and dispatches queued preset
       send(
         session_pid,
         {:camera_ptz, ctx.camera_id, {:opened, %{presets: [%{id: "home", name: "Home"}], capabilities: @all_caps}}}
       )
 
-      _ = :sys.get_state(session_pid)
+      assert %{"data" => %{"ok" => true}} = json_response(Task.await(preset_task), 200)
       assert_received {:ptz, :preset, "home"}
 
       # Subsequent GET /ptz reads cached presets from owned session without calling prepare
@@ -423,6 +427,111 @@ defmodule ServiceRadarWebNGWeb.Api.MobileCameraPtzControllerTest do
       end
 
       refute_received {:ptz_open, _, _}
+    end
+  end
+
+  describe "preset requested while the session is opening" do
+    test "returns the dispatch error once opening completes", ctx do
+      FakePtzServer.set_response(ctx.fake_server, :preset, {:error, :preset_not_found})
+
+      conn =
+        ctx
+        |> build_request(@user_a, "grant-1")
+        |> MobileCameraPtzController.move(%{
+          "camera_source_id" => ctx.camera_id,
+          "hold_id" => "h1",
+          "pan" => 10,
+          "tilt" => 0,
+          "zoom" => 0
+        })
+
+      assert %{"data" => %{"ok" => true}} = json_response(conn, 200)
+      assert_received {:ptz_open, _, session_pid}
+
+      preset_request = build_request(ctx, @user_a, "grant-1")
+
+      preset_task =
+        Task.async(fn ->
+          MobileCameraPtzController.preset(preset_request, %{
+            "camera_source_id" => ctx.camera_id,
+            "preset_id" => "gone"
+          })
+        end)
+
+      wait_for_waiting_preset(session_pid)
+      send(session_pid, {:camera_ptz, ctx.camera_id, {:opened, %{presets: [], capabilities: @all_caps}}})
+
+      assert %{"error" => "preset_not_found"} = json_response(Task.await(preset_task), 404)
+      assert MobileSession.whereis(ctx.camera_id) == session_pid
+    end
+
+    test "a stop before opening completes cancels the preset instead of reporting success", ctx do
+      conn =
+        ctx
+        |> build_request(@user_a, "grant-1")
+        |> MobileCameraPtzController.move(%{
+          "camera_source_id" => ctx.camera_id,
+          "hold_id" => "h1",
+          "pan" => 10,
+          "tilt" => 0,
+          "zoom" => 0
+        })
+
+      assert %{"data" => %{"ok" => true}} = json_response(conn, 200)
+      assert_received {:ptz_open, _, session_pid}
+
+      preset_request = build_request(ctx, @user_a, "grant-1")
+
+      preset_task =
+        Task.async(fn ->
+          MobileCameraPtzController.preset(preset_request, %{
+            "camera_source_id" => ctx.camera_id,
+            "preset_id" => "home"
+          })
+        end)
+
+      wait_for_waiting_preset(session_pid)
+
+      stop_conn =
+        ctx
+        |> build_request(@user_a, "grant-1")
+        |> MobileCameraPtzController.stop(%{"camera_source_id" => ctx.camera_id})
+
+      assert %{"data" => %{"ok" => true}} = json_response(stop_conn, 200)
+      assert %{"error" => "not_ready"} = json_response(Task.await(preset_task), 409)
+      refute_received {:ptz, :preset, _}
+    end
+  end
+
+  describe "status ownership" do
+    test "is_controlled_by_me is true only for the owning user and grant", ctx do
+      conn =
+        ctx
+        |> build_request(@user_a, "grant-a1")
+        |> MobileCameraPtzController.move(%{
+          "camera_source_id" => ctx.camera_id,
+          "hold_id" => "h1",
+          "pan" => 10,
+          "tilt" => 0,
+          "zoom" => 0
+        })
+
+      assert %{"data" => %{"ok" => true}} = json_response(conn, 200)
+
+      owner_status =
+        ctx
+        |> build_request(@user_a, "grant-a1")
+        |> MobileCameraPtzController.show(%{"camera_source_id" => ctx.camera_id})
+
+      assert %{"data" => %{"is_controlled_by_me" => true}} = json_response(owner_status, 200)
+
+      other_grant_status =
+        ctx
+        |> build_request(@user_a, "grant-a2")
+        |> MobileCameraPtzController.show(%{"camera_source_id" => ctx.camera_id})
+
+      assert %{"data" => %{"controller_name" => "Alex Operator", "is_controlled_by_me" => false}} =
+               json_response(other_grant_status, 200)
     end
   end
 
@@ -613,6 +722,20 @@ defmodule ServiceRadarWebNGWeb.Api.MobileCameraPtzControllerTest do
         overrides
       )
     )
+  end
+
+  defp wait_for_waiting_preset(session_pid, attempts \\ 50) do
+    case :sys.get_state(session_pid) do
+      %{waiting_preset: {_preset_id, _from}} ->
+        :ok
+
+      _state when attempts > 0 ->
+        Process.sleep(10)
+        wait_for_waiting_preset(session_pid, attempts - 1)
+
+      _state ->
+        flunk("preset was never queued")
+    end
   end
 
   defp build_request(ctx, user, grant_id, opts \\ []) do

@@ -58,10 +58,10 @@ defmodule ServiceRadarWebNG.Dashboards.PanelData.Thresholds do
   @spec lines(band() | [rule()] | nil) :: [line()]
   def lines(rules) when is_list(rules) do
     for %{} = rule <- rules,
-        at = Values.numeric(rule["value"] || rule["at"] || rule[:value]) do
+        at = Values.numeric(rule["value"] || rule[:value]) do
       %{
         value: Values.whole(at),
-        severity: tone_severity(rule["tone"] || rule["level"] || rule[:tone]),
+        severity: tone_severity(rule["tone"] || rule[:tone]),
         label: rule["label"] || rule[:label]
       }
     end
@@ -100,8 +100,8 @@ defmodule ServiceRadarWebNG.Dashboards.PanelData.Thresholds do
 
   defp parse_rules(rules) do
     for %{} = rule <- rules,
-        at = Values.numeric(rule["value"] || rule["at"] || rule[:value]) do
-      {at, rule["tone"] || rule["level"] || rule[:tone]}
+        at = Values.numeric(rule["value"] || rule[:value]) do
+      {at, rule["tone"] || rule[:tone]}
     end
   end
 end

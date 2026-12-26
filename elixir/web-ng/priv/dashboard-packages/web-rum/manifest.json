@@ -103,6 +103,20 @@
       ]
     },
     {
+      "id": "rum_slowest_routes",
+      "query": "in:rum time:last_24h lcp_ms:>0 stats:\"count() as beacons, p75(lcp_ms) as p75_lcp_ms by canonical_origin, metric_path\" sort:p75_lcp_ms:desc limit:20",
+      "encoding": "json_rows",
+      "limit": 20,
+      "refresh_interval_ms": 30000,
+      "required": false,
+      "fields": [
+        "canonical_origin",
+        "metric_path",
+        "beacons",
+        "p75_lcp_ms"
+      ]
+    },
+    {
       "id": "rum_recent_beacons",
       "query": "in:rum time:last_24h sort:observed_at:desc limit:200",
       "encoding": "json_rows",
@@ -389,7 +403,7 @@
         "title": "Slowest Routes (LCP p75)",
         "section": "Routes",
         "visual_type": "bar",
-        "frame": "rum_route_summary",
+        "frame": "rum_slowest_routes",
         "where": {
           "prefix_tag": "$prefix_tag",
           "cdn_cache_status": "$cdn_cache_status"

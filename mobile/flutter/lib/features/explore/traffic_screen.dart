@@ -595,6 +595,10 @@ class _TrafficScreenState extends State<TrafficScreen> {
           range: _range,
           now: _now,
           forceRefresh: forceRefresh,
+          onRevalidated: (fresh) {
+            if (!mounted || generation != _loadGeneration) return;
+            setState(() => _breakdown = fresh);
+          },
         );
       } else {
         result = await source.loadBreakdown(

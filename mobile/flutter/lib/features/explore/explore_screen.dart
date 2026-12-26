@@ -182,6 +182,10 @@ class _ExploreScreenState extends State<ExploreScreen> {
               dimension: TrafficBreakdownDimension.receiver,
               range: TrafficTimeRange.last1h,
               now: now,
+              onRevalidated: (fresh) {
+                if (!isCurrent()) return;
+                setState(() => _trafficPreview = fresh);
+              },
             )
           : await source.loadBreakdown(
               split: TrafficSplit.talkers,

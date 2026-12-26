@@ -135,6 +135,22 @@ fn implicitly_promotes_device_model_wildcards_to_like() {
 }
 
 #[test]
+fn implicitly_promotes_camera_display_name_and_region_wildcards_to_like() {
+    assert_implicit_wildcard_filter_is_like("display_name");
+    assert_implicit_wildcard_filter_is_like("region");
+}
+
+#[test]
+fn negated_region_wildcard_selects_cameras_without_a_region() {
+    let ast = parse("in:camera_sources !region:%_%").unwrap();
+
+    assert_eq!(ast.filters.len(), 1);
+    assert_eq!(ast.filters[0].field, "region");
+    assert!(matches!(ast.filters[0].op, FilterOp::NotLike));
+    assert_eq!(ast.filters[0].value.as_scalar().unwrap(), "%_%");
+}
+
+#[test]
 fn implicitly_promotes_device_type_wildcards_to_like() {
     for query in ["in:devices type:%kiosk%", "in:devices device_type:%kiosk%"] {
         let ast = parse(query).unwrap();

@@ -341,19 +341,6 @@ List<String> buildAnomalyMetricQueries({
     }
     addQuery('$base bucket:5m agg:avg series:uid sort:timestamp:asc limit:500');
     addQuery('$base sort:timestamp:asc limit:500');
-    // For disk.used_percent, never drop mount_point filter to avoid mixing disks.
-    if (tagFilter.isNotEmpty &&
-        sysmonMetricName != 'disk.used_percent' &&
-        !hasCoreId) {
-      final untaggedBase =
-          'in:timeseries_metrics metric_type:${srqlQuote(metricType)} '
-          'metric_name:${srqlQuote(sysmonMetricName)} '
-          'device_id:$quotedUid $range';
-      addQuery(
-        '$untaggedBase bucket:5m agg:avg series:uid sort:timestamp:asc limit:500',
-      );
-      addQuery('$untaggedBase sort:timestamp:asc limit:500');
-    }
   }
 
   final ifSegment = validIfIndex != null ? 'if_index:$validIfIndex ' : '';
@@ -368,47 +355,18 @@ List<String> buildAnomalyMetricQueries({
       'in:timeseries_metrics device_uid:$quotedUid metric_name:$quotedMetric '
       '$ifSegment$tagSegment$range sort:timestamp:asc limit:500',
     );
-    if (tagFilter.isNotEmpty) {
-      addQuery(
-        'in:timeseries_metrics device_id:$quotedUid metric_name:$quotedMetric '
-        '$ifSegment$range sort:timestamp:asc limit:500',
-      );
-    }
   }
 
-  if (validIfIndex != null) {
-    addQuery(
-      'in:snmp_metrics device_id:$quotedUid $ifSegment$range '
-      'sort:timestamp:asc limit:500',
-    );
-  } else if (sysmonSpec == null) {
-    addQuery(
-      'in:timeseries_metrics device_id:$quotedUid $tagSegment$range '
-      'sort:timestamp:asc limit:500',
-    );
-  }
   return queries;
 }
 
-bool _isMonotonicOctetOrPacketMetric(String? metricName) {
+bool _isCumulativeCounterMetric(String? metricName) {
   final lower = metricName?.trim().toLowerCase() ?? '';
   if (lower.isEmpty) return false;
   return lower.endsWith('octets') ||
       lower.endsWith('pkts') ||
+      isInterfaceCounterMetric(lower) ||
       isSysmonNetworkMetric(lower);
-}
-
-bool _looksLikeRawCumulativeCounter(List<AnomalyEvidencePoint> points) {
-  if (points.length < 2) return false;
-  final firstVal = points.first.value;
-  if (firstVal < 1e7) return false;
-  var maxDelta = 0.0;
-  for (var i = 1; i < points.length; i++) {
-    final delta = points[i].value - points[i - 1].value;
-    if (delta < 0) return false;
-    if (delta > maxDelta) maxDelta = delta;
-  }
-  return maxDelta < firstVal * 0.25;
 }
 
 List<AnomalyEvidencePoint> _deriveCounterRates(
@@ -433,13 +391,14 @@ List<AnomalyEvidencePoint> _deriveCounterRates(
 
 /// Parses metric time-series rows flexibly into ascending evidence points.
 ///
-/// When [allowCounterRateFallback] is `true` and [metricName] is an octet or
-/// packet counter whose rows are huge monotonically-increasing values, derives
-/// per-second rates safely between consecutive samples.
+/// When [rawSamples] is `true` (the rows came from an unaggregated query) and
+/// [metricName] is a cumulative octet or packet counter, returns per-second
+/// rates between consecutive samples, skipping intervals where the counter
+/// reset. Rows from an `agg:rate` query are already rates and pass through.
 List<AnomalyEvidencePoint> parseAnomalyMetricSeries(
   List<Map<String, Object?>> rows, {
   String? metricName,
-  bool allowCounterRateFallback = true,
+  bool rawSamples = false,
 }) {
   final byTimestamp = <DateTime, double>{};
   for (final row in rows) {
@@ -461,11 +420,8 @@ List<AnomalyEvidencePoint> parseAnomalyMetricSeries(
     for (final ts in timestamps)
       AnomalyEvidencePoint(timestamp: ts, value: byTimestamp[ts]!),
   ];
-  if (allowCounterRateFallback &&
-      _isMonotonicOctetOrPacketMetric(metricName) &&
-      _looksLikeRawCumulativeCounter(points)) {
-    final derived = _deriveCounterRates(points);
-    if (derived.isNotEmpty) return derived;
+  if (rawSamples && _isCumulativeCounterMetric(metricName)) {
+    return _deriveCounterRates(points);
   }
   return points;
 }
@@ -650,11 +606,10 @@ Future<ScaleAnomalyItem> loadAnomalyEvidenceWithRunner(
     for (final query in queries) {
       try {
         final rows = await runQuery(query);
-        final usedRateQuery = query.contains('agg:rate');
         final points = parseAnomalyMetricSeries(
           rows,
           metricName: item.episode.metricName,
-          allowCounterRateFallback: !usedRateQuery,
+          rawSamples: !query.contains(' agg:'),
         );
         if (points.isNotEmpty) return points;
       } catch (_) {

@@ -51,9 +51,9 @@ export function panelContent(panel, rows) {
         const series = seriesFields
           .map((entry) => ({
             name: entry.label || readableName(entry.field),
-            points: rows.map((row) => toNumber(fieldValue(row, entry.field))).filter((value) => value !== null),
+            points: rows.map((row) => toNumber(fieldValue(row, entry.field))),
           }))
-          .filter((entry) => entry.points.length > 0)
+          .filter((entry) => entry.points.some((value) => value !== null))
         return series.length > 0 ? {kind: "line", unit, series} : {kind: "empty"}
       }
       const points = rows.map((row) => toNumber(fieldValue(row, valueField))).filter((value) => value !== null)
@@ -132,20 +132,27 @@ const SERIES_COLORS = ["var(--brand)", "#0ea5e9", "#f59e0b", "#ef4444", "#8b5cf6
 
 function drawLine({points, series, unit}) {
   const lines = Array.isArray(series) && series.length > 0 ? series : [{name: null, points: points || []}]
-  const allPoints = lines.flatMap((entry) => entry.points)
+  const allPoints = lines.flatMap((entry) => entry.points).filter((value) => value !== null)
   const low = Math.min(...allPoints, 0)
   const high = Math.max(...allPoints, low + 1e-9)
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg")
   svg.setAttribute("viewBox", "0 0 100 40")
   svg.setAttribute("preserveAspectRatio", "none")
   lines.forEach((entry, lineIndex) => {
-    const path = entry.points
-      .map((value, index) => `${(index / Math.max(entry.points.length - 1, 1)) * 100},${40 - ((value - low) / (high - low)) * 40}`)
-      .join(" ")
-    const line = document.createElementNS(svg.namespaceURI, "polyline")
-    line.setAttribute("points", path)
-    line.setAttribute("style", `stroke: ${SERIES_COLORS[lineIndex % SERIES_COLORS.length]}`)
-    svg.append(line)
+    const segments = [[]]
+    entry.points.forEach((value, index) => {
+      if (value === null) {
+        if (segments[segments.length - 1].length > 0) segments.push([])
+        return
+      }
+      segments[segments.length - 1].push(`${(index / Math.max(entry.points.length - 1, 1)) * 100},${40 - ((value - low) / (high - low)) * 40}`)
+    })
+    for (const segment of segments.filter((points) => points.length > 0)) {
+      const line = document.createElementNS(svg.namespaceURI, "polyline")
+      line.setAttribute("points", segment.join(" "))
+      line.setAttribute("style", `stroke: ${SERIES_COLORS[lineIndex % SERIES_COLORS.length]}`)
+      svg.append(line)
+    }
   })
   const range = [low, high].map(readableValue).join(" to ")
   const legend = lines.length > 1

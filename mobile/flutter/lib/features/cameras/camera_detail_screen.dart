@@ -15,6 +15,7 @@ import 'camera_fullscreen_page.dart';
 import 'camera_hls_player.dart';
 import 'camera_live_controller.dart';
 import 'camera_models.dart';
+import 'camera_network_metering.dart';
 import 'camera_ptz_controller.dart';
 import 'camera_recordings_controller.dart';
 import 'camera_recordings_timeline.dart';
@@ -33,7 +34,7 @@ class CameraDetailScreen extends StatefulWidget {
     this.liveRegistry,
     this.peerFactory,
     this.hlsPlayerFactory,
-    this.isMetered = false,
+    this.isMeteredNetwork = isActiveNetworkMetered,
     this.now,
     this.isStarred = false,
     this.onToggleStar,
@@ -47,7 +48,7 @@ class CameraDetailScreen extends StatefulWidget {
   final CameraLiveSessionRegistry? liveRegistry;
   final CameraWebRtcPeerFactory? peerFactory;
   final CameraHlsPlayerFactory? hlsPlayerFactory;
-  final bool isMetered;
+  final FutureOr<bool> Function() isMeteredNetwork;
   final DateTime? now;
   final bool isStarred;
   final ValueChanged<bool>? onToggleStar;
@@ -97,6 +98,9 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       _ => liveOffMessage,
     };
   }
+
+  String? get _recordingProfileId =>
+      widget.camera.preferredHighProfileId ?? widget.camera.primaryProfileId;
 
   bool get _effectiveSupportsPtz {
     if (widget.camera.ptzCapabilities != null) {
@@ -166,9 +170,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     unawaited(
       _recordingsController.loadDay(
         widget.now ?? DateTime.now(),
-        streamProfileId:
-            widget.camera.preferredHighProfileId ??
-            widget.camera.primaryProfileId,
+        streamProfileId: _recordingProfileId,
       ),
     );
     if (!_isLiveDisabledByBootstrap) {
@@ -240,7 +242,9 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       }
     }
     final uri = _recordingsController.state.playlistUri;
-    if (_isRecordingMode && uri != null && uri != _activePlaylistUri) {
+    if (uri == null) {
+      if (_hlsPlayer != null) _disposeHlsPlayer();
+    } else if (_isRecordingMode && uri != _activePlaylistUri) {
       unawaited(_attachHlsPlayer(uri));
     }
     setState(() {});
@@ -344,14 +348,16 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   }
 
   Future<void> _startLive() async {
-    final autoHighProfileId =
-        (!widget.isMetered && _selectedStreamProfileId == null)
+    final probe = widget.isMeteredNetwork();
+    final isMetered = probe is bool ? probe : await probe;
+    if (!mounted || _isRecordingMode) return;
+    final autoHighProfileId = (!isMetered && _selectedStreamProfileId == null)
         ? widget.camera.preferredHighProfileId
         : null;
     await _liveController.start(
       tileWidth: 1280,
       tileHeight: 720,
-      isMetered: widget.isMetered,
+      isMetered: isMetered,
       fallbackProfileId: widget.camera.primaryProfileId,
       preferredProfileId: _selectedStreamProfileId ?? autoHighProfileId,
     );
@@ -365,7 +371,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     await _liveController.stop(reason: 'switched_to_recording');
     final window = await _recordingsController.playFrom(
       targetUtc,
-      streamProfileId: widget.camera.primaryProfileId,
+      streamProfileId: _recordingProfileId,
     );
     if (!mounted || window == null) return;
     final uri = _recordingsController.state.playlistUri;
@@ -413,11 +419,22 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       return;
     }
     if (player.isInitialized) {
+      if (_hasReachedEnd(player) &&
+          _recordingsController.activatePrefetchedWindow()) {
+        return;
+      }
       unawaited(
         _recordingsController.prefetchNextWindowIfNeeded(player.position),
       );
     }
     _notifyDetailChanged();
+  }
+
+  bool _hasReachedEnd(CameraHlsPlayer player) {
+    final duration = player.duration;
+    return !player.isPlaying &&
+        duration > Duration.zero &&
+        player.position >= duration;
   }
 
   Future<void> _renewExpiredTicket() async {
@@ -628,7 +645,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
                       onSelectDay: (day) => unawaited(
                         _recordingsController.loadDay(
                           day,
-                          streamProfileId: widget.camera.primaryProfileId,
+                          streamProfileId: _recordingProfileId,
                         ),
                       ),
                       onSelectBlock: (block) =>
@@ -649,7 +666,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
                       onRetry: () => unawaited(
                         _recordingsController.loadDay(
                           recState.selectedDay,
-                          streamProfileId: widget.camera.primaryProfileId,
+                          streamProfileId: _recordingProfileId,
                         ),
                       ),
                     ),

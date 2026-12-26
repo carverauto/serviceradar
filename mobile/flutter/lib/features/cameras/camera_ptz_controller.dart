@@ -41,6 +41,7 @@ class CameraPtzController extends ChangeNotifier {
   String? _notice;
 
   Timer? _holdTimer;
+  Future<void> _commandChain = Future<void>.value();
   int _holdGeneration = 0;
   int _holdCounter = 0;
 
@@ -104,9 +105,9 @@ class CameraPtzController extends ChangeNotifier {
     } on CameraApiException catch (error) {
       if (_disposed) return;
       _prepared = true;
-      if (error.code == 'ptz_route_missing' || error.statusCode == 404) {
+      if (_isRouteMissing(error)) {
         _routeMissing = true;
-      } else if (error.code == 'ptz_unsupported') {
+      } else if (error.code == 'ptz_unsupported' || error.code == 'not_found') {
         _unsupported = true;
       }
       if (!silent) {
@@ -137,28 +138,37 @@ class CameraPtzController extends ChangeNotifier {
     final holdId = 'ptz-${++_holdCounter}';
     _activeHoldId = holdId;
     _moving = true;
-    _isControlledByMe = true;
     _activeDirection = _directionLabel(pan: pan, tilt: tilt, zoom: zoom);
     _busy = true;
     _notice = null;
     _notify();
 
     try {
-      await api.ptzMove(
-        cameraSourceId,
-        holdId: holdId,
-        pan: pan,
-        tilt: tilt,
-        zoom: zoom,
-      );
+      final sent = await _enqueue(() async {
+        if (!_isCurrentHold(gen, holdId)) return false;
+        await api.ptzMove(
+          cameraSourceId,
+          holdId: holdId,
+          pan: pan,
+          tilt: tilt,
+          zoom: zoom,
+        );
+        _isControlledByMe = true;
+        return true;
+      });
+      if (!sent) return;
       if (!_isCurrentHold(gen, holdId)) return;
       _holdTimer = Timer.periodic(
         holdInterval,
         (_) => unawaited(_sendHold(gen, holdId)),
       );
     } on CameraApiException catch (error) {
+      _applyOwnershipError(error);
       if (!_isCurrentHold(gen, holdId)) return;
-      _handleHoldFailure(error.userMessage, isRouteMissing: _is404(error));
+      _handleHoldFailure(
+        error.userMessage,
+        isRouteMissing: _isRouteMissing(error),
+      );
     } on Object {
       if (!_isCurrentHold(gen, holdId)) return;
       _handleHoldFailure('Could not move camera.', isRouteMissing: false);
@@ -181,11 +191,15 @@ class CameraPtzController extends ChangeNotifier {
     _busy = false;
     _notify();
 
-    if (!wasMoving || _routeMissing) return;
+    if (!wasMoving) return;
     try {
-      await api.ptzStop(cameraSourceId);
+      await _enqueue(() async {
+        if (_routeMissing) return;
+        await api.ptzStop(cameraSourceId);
+      });
     } on CameraApiException catch (error) {
-      if (_is404(error)) {
+      _applyOwnershipError(error);
+      if (_isRouteMissing(error)) {
         _routeMissing = true;
         _notice = error.userMessage;
         _notify();
@@ -205,15 +219,21 @@ class CameraPtzController extends ChangeNotifier {
     if (_disposed || _routeMissing) return;
 
     _busy = true;
-    _isControlledByMe = true;
     _notice = null;
     _notify();
 
     try {
-      await api.ptzPreset(cameraSourceId, presetId: trimmed);
+      await _enqueue(() async {
+        await api.ptzPreset(cameraSourceId, presetId: trimmed);
+        _isControlledByMe = true;
+      });
     } on CameraApiException catch (error) {
       if (_disposed) return;
-      if (_is404(error)) _routeMissing = true;
+      _applyOwnershipError(error);
+      if (_isRouteMissing(error)) _routeMissing = true;
+      if (error.code == 'preset_not_found') {
+        _presets = _presets.where((preset) => preset.id != trimmed).toList();
+      }
       _notice = error.userMessage;
     } on Object {
       if (_disposed) return;
@@ -238,8 +258,22 @@ class CameraPtzController extends ChangeNotifier {
     _busy = false;
     _notify();
 
-    if (_routeMissing || !hadControl) return;
+    if (!hadControl) return;
     await _sendStopAndRelease(wasMoving: wasMoving);
+  }
+
+  Future<T> _enqueue<T>(Future<T> Function() command) {
+    final result = _commandChain.then((_) => command());
+    _commandChain = result.then<void>((_) {}, onError: (Object _) {});
+    return result;
+  }
+
+  void _applyOwnershipError(CameraApiException error) {
+    if (error.code == 'ptz_controlled_by_other' ||
+        error.code == 'session_closed' ||
+        _isRouteMissing(error)) {
+      _isControlledByMe = false;
+    }
   }
 
   Future<void> _sendHold(int gen, String holdId) async {
@@ -250,8 +284,12 @@ class CameraPtzController extends ChangeNotifier {
     try {
       await api.ptzHold(cameraSourceId, holdId: holdId);
     } on CameraApiException catch (error) {
+      _applyOwnershipError(error);
       if (!_isCurrentHold(gen, holdId)) return;
-      _handleHoldFailure(error.userMessage, isRouteMissing: _is404(error));
+      _handleHoldFailure(
+        error.userMessage,
+        isRouteMissing: _isRouteMissing(error),
+      );
     } on Object {
       if (!_isCurrentHold(gen, holdId)) return;
       _handleHoldFailure('Lost PTZ hold connection.', isRouteMissing: false);
@@ -270,17 +308,23 @@ class CameraPtzController extends ChangeNotifier {
   }
 
   Future<void> _sendStopAndRelease({required bool wasMoving}) async {
-    if (wasMoving) {
-      try {
-        await api.ptzStop(cameraSourceId);
-      } on Object {
-        // Continue to release below.
-      }
-    }
     try {
-      await api.ptzRelease(cameraSourceId);
+      await _enqueue(() async {
+        if (_routeMissing) return;
+        if (wasMoving) {
+          try {
+            await api.ptzStop(cameraSourceId);
+          } on Object {
+            // Continue to release below.
+          }
+        }
+        await api.ptzRelease(cameraSourceId);
+        _isControlledByMe = false;
+        _controllerName = null;
+      });
+      _notify();
     } on CameraApiException catch (error) {
-      if (!_disposed && _is404(error)) {
+      if (!_disposed && _isRouteMissing(error)) {
         _routeMissing = true;
         _notice = error.userMessage;
         _notify();
@@ -293,8 +337,8 @@ class CameraPtzController extends ChangeNotifier {
   bool _isCurrentHold(int gen, String holdId) =>
       !_disposed && _holdGeneration == gen && _activeHoldId == holdId;
 
-  bool _is404(CameraApiException error) =>
-      error.code == 'ptz_route_missing' || error.statusCode == 404;
+  bool _isRouteMissing(CameraApiException error) =>
+      error.code == 'ptz_route_missing';
 
   void _cancelHoldTimer() {
     _holdTimer?.cancel();
@@ -333,7 +377,7 @@ class CameraPtzController extends ChangeNotifier {
     _activeHoldId = null;
     _activeDirection = null;
     _isControlledByMe = false;
-    if (!_routeMissing && hadControl) {
+    if (hadControl) {
       unawaited(_sendStopAndRelease(wasMoving: wasMoving));
     }
     super.dispose();

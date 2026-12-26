@@ -102,12 +102,13 @@ class _CamerasScreenState extends State<CamerasScreen> {
   bool get _hasActiveFilters =>
       _availabilityFilter != null || _vendorFilter != null;
 
+  bool get _hasActiveQuery => _search.isNotEmpty || _hasActiveFilters;
+
   bool get _isLargeFleetMode =>
       widget.initialCameras == null &&
       _fleet != null &&
       !_fleet!.isSmallFleet &&
-      _search.isEmpty &&
-      !_hasActiveFilters;
+      !_hasActiveQuery;
 
   bool get _canStar =>
       widget.onToggleStar != null || widget.initialStarredIds != null;
@@ -170,10 +171,12 @@ class _CamerasScreenState extends State<CamerasScreen> {
       _applyFleet(next);
       _loadingFleet = false;
       _refreshingFleet = false;
-      _loading = false;
       _fleetError = null;
-      _error = null;
       _staleError = null;
+      if (!_hasActiveQuery) {
+        _loading = false;
+        _error = null;
+      }
     });
     unawaited(_resolveMissingStarredCameras());
   }
@@ -279,8 +282,9 @@ class _CamerasScreenState extends State<CamerasScreen> {
     _fleet = snapshot;
     _indexCameras(snapshot.recentMotion);
     _indexCameras(snapshot.sampleCameras);
-    if (snapshot.isSmallFleet) {
+    if (snapshot.isSmallFleet && !_hasActiveQuery) {
       _cameras = _sortCameras(snapshot.sampleCameras);
+      _nextCursor = null;
     }
   }
 
@@ -367,7 +371,6 @@ class _CamerasScreenState extends State<CamerasScreen> {
         _fleetError = null;
         _error = null;
         _staleError = null;
-        _nextCursor = null;
       });
       unawaited(_resolveMissingStarredCameras());
     } on CameraApiException catch (error) {
@@ -489,6 +492,16 @@ class _CamerasScreenState extends State<CamerasScreen> {
     return copy;
   }
 
+  void _showFleetSample() {
+    _loadGeneration++;
+    setState(() {
+      _cameras = _sortCameras(_fleet!.sampleCameras);
+      _nextCursor = null;
+      _loading = false;
+      _error = null;
+    });
+  }
+
   void _onSearchChanged(String raw) {
     _debounce?.cancel();
     final trimmed = raw.trim();
@@ -498,7 +511,7 @@ class _CamerasScreenState extends State<CamerasScreen> {
       setState(() => _search = trimmed);
       if (trimmed.isEmpty && _fleet != null && !_hasActiveFilters) {
         if (_fleet!.isSmallFleet) {
-          setState(() => _cameras = _sortCameras(_fleet!.sampleCameras));
+          _showFleetSample();
         }
         return;
       }
@@ -513,7 +526,7 @@ class _CamerasScreenState extends State<CamerasScreen> {
     setState(() => _search = trimmed);
     if (trimmed.isEmpty && _fleet != null && !_hasActiveFilters) {
       if (_fleet!.isSmallFleet) {
-        setState(() => _cameras = _sortCameras(_fleet!.sampleCameras));
+        _showFleetSample();
       }
       return;
     }
@@ -526,7 +539,7 @@ class _CamerasScreenState extends State<CamerasScreen> {
     setState(() => _search = '');
     if (_fleet != null && !_hasActiveFilters) {
       if (_fleet!.isSmallFleet) {
-        setState(() => _cameras = _sortCameras(_fleet!.sampleCameras));
+        _showFleetSample();
       }
       return;
     }
@@ -657,9 +670,9 @@ class _CamerasScreenState extends State<CamerasScreen> {
       body: SafeArea(
         bottom: false,
         child: RefreshIndicator(
-          onRefresh: () => _isLargeFleetMode || _search.isEmpty
-              ? _loadFleet(silent: _fleet != null, isRefresh: true)
-              : _fetchFirstPage(isRefresh: true),
+          onRefresh: () => _hasActiveQuery
+              ? _fetchFirstPage(isRefresh: true)
+              : _loadFleet(silent: _fleet != null, isRefresh: true),
           child: CustomScrollView(
             physics: const AlwaysScrollableScrollPhysics(),
             slivers: <Widget>[

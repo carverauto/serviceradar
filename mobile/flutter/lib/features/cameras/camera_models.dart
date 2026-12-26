@@ -263,23 +263,9 @@ class CameraSource {
         retiredStates.contains(availability);
   }
 
-  bool get isOnline {
-    if (isRetired) return false;
-    const onlineStates = {'available', 'online', 'active', 'healthy'};
-    return onlineStates.contains(availabilityStatus?.trim().toLowerCase());
-  }
+  bool get isOnline => !isRetired && isCameraOnlineStatus(availabilityStatus);
 
-  bool get isOffline {
-    if (isRetired) return false;
-    const offlineStates = {
-      'unavailable',
-      'offline',
-      'unreachable',
-      'down',
-      'error',
-    };
-    return offlineStates.contains(availabilityStatus?.trim().toLowerCase());
-  }
+  bool get isOffline => !isRetired && isCameraOfflineStatus(availabilityStatus);
 
   String? get primaryProfileId {
     for (final profile in streamProfiles) {
@@ -431,30 +417,6 @@ final class CameraSnapshotError extends CameraSnapshotResult {
 
   final String message;
   final Duration retryAfter;
-}
-
-/// Installation-level concurrency budget for live camera relay sessions.
-class CameraLiveBudget {
-  const CameraLiveBudget({
-    required this.limit,
-    required this.inUse,
-    required this.available,
-  });
-
-  final int limit;
-  final int inUse;
-  final int available;
-
-  factory CameraLiveBudget.fromJson(Map<String, Object?> json) {
-    final map = asJsonMap(json['data']) ?? json;
-    final limit = (asInt(map['limit']) ?? 0).clamp(0, 10000);
-    final inUse = (asInt(map['in_use']) ?? 0).clamp(0, 10000);
-    final parsedAvailable = asInt(map['available']);
-    final available = parsedAvailable != null
-        ? parsedAvailable.clamp(0, 10000)
-        : (limit - inUse).clamp(0, limit);
-    return CameraLiveBudget(limit: limit, inUse: inUse, available: available);
-  }
 }
 
 /// ICE server descriptor returned by relay / WebRTC signaling endpoints.
@@ -951,23 +913,46 @@ String formatCameraCount(int value) {
   return isNegative ? '-${buffer.toString()}' : buffer.toString();
 }
 
-/// Returns `true` when [status] represents an online/available camera.
-bool isCameraOnlineStatus(String? status) => const {
+/// `availability_status` values counted as online.
+const Set<String> kCameraOnlineStatuses = {
   'available',
   'online',
   'active',
   'healthy',
-}.contains(status?.trim().toLowerCase());
+};
 
-/// Returns `true` when [status] represents an offline/unavailable/missing camera.
-bool isCameraOfflineStatus(String? status) => const {
+/// `availability_status` values counted as offline, including SRQL's
+/// `missing` for cameras that stopped reporting.
+const Set<String> kCameraOfflineStatuses = {
   'unavailable',
   'offline',
   'unreachable',
   'down',
   'error',
   'missing',
-}.contains(status?.trim().toLowerCase());
+};
+
+/// Availability filter token selecting [kCameraOnlineStatuses].
+const String kCameraAvailableFilter = 'available';
+
+/// Availability filter token selecting [kCameraOfflineStatuses].
+const String kCameraUnavailableFilter = 'unavailable';
+
+/// Returns the `availability_status` values an availability filter selects.
+Set<String> cameraStatusesForAvailability(String availability) =>
+    switch (availability) {
+      kCameraAvailableFilter => kCameraOnlineStatuses,
+      kCameraUnavailableFilter => kCameraOfflineStatuses,
+      _ => {availability},
+    };
+
+/// Returns `true` when [status] represents an online/available camera.
+bool isCameraOnlineStatus(String? status) =>
+    kCameraOnlineStatuses.contains(status?.trim().toLowerCase());
+
+/// Returns `true` when [status] represents an offline/unavailable/missing camera.
+bool isCameraOfflineStatus(String? status) =>
+    kCameraOfflineStatuses.contains(status?.trim().toLowerCase());
 
 /// Grouping dimensions supported by SRQL `camera_sources` stats queries.
 enum CameraGroupBy {
@@ -1254,8 +1239,7 @@ class CameraFleetSnapshot {
     ]);
   }
 
-  /// Builds a [CameraFleetSnapshot] from a bounded list of camera rows (used
-  /// as fallback when the server rejects `stats:` queries with HTTP 400).
+  /// Builds a [CameraFleetSnapshot] from a bounded list of camera rows.
   factory CameraFleetSnapshot.fromCameras(
     List<CameraSource> cameras, {
     required DateTime asOf,

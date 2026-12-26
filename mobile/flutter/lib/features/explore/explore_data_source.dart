@@ -197,7 +197,7 @@ class SrqlTrafficDataSource implements TrafficDataSource {
   final Uri baseUri;
   final ApiAuth auth;
 
-  /// Time-to-live for cached dimension breakdowns (SWR fast path).
+  /// Age after which a cached dimension breakdown is revalidated.
   static const Duration cacheTtl = Duration(seconds: 60);
 
   final Map<
@@ -271,25 +271,47 @@ class SrqlTrafficDataSource implements TrafficDataSource {
   );
 
   /// Loads a fine-grained breakdown; yesterday, total & time-series run in
-  /// parallel and best-effort. Results are cached in memory for [cacheTtl]
-  /// keyed by `(dimension, range)` unless [forceRefresh] is `true`.
+  /// parallel and best-effort. Results are cached in memory keyed by
+  /// `(dimension, range)`. A cached entry younger than [cacheTtl] is returned
+  /// as-is; an older one is returned immediately while a background fetch
+  /// revalidates it and delivers the fresh breakdown to [onRevalidated].
+  /// [forceRefresh] skips the cache and waits for a fresh fetch.
   Future<ExtendedTrafficBreakdown> loadDimensionBreakdown({
     required TrafficBreakdownDimension dimension,
     required TrafficTimeRange range,
     required DateTime now,
     bool forceRefresh = false,
+    void Function(ExtendedTrafficBreakdown fresh)? onRevalidated,
   }) async {
-    final cacheKey = (dimension, range);
     if (!forceRefresh) {
-      final cached = _cache[cacheKey];
+      final cached = _cache[(dimension, range)];
       if (cached != null) {
         final age = now.difference(cached.fetchedAt);
-        if (!age.isNegative && age < cacheTtl) {
-          return cached.breakdown;
+        if (age.isNegative || age >= cacheTtl) {
+          unawaited(
+            _fetchDimensionBreakdown(
+              dimension: dimension,
+              range: range,
+              now: now,
+            ).then((fresh) => onRevalidated?.call(fresh), onError: (_) {}),
+          );
         }
+        return cached.breakdown;
       }
     }
+    return _fetchDimensionBreakdown(
+      dimension: dimension,
+      range: range,
+      now: now,
+    );
+  }
 
+  Future<ExtendedTrafficBreakdown> _fetchDimensionBreakdown({
+    required TrafficBreakdownDimension dimension,
+    required TrafficTimeRange range,
+    required DateTime now,
+  }) async {
+    final cacheKey = (dimension, range);
     final window = range.windowEndingAtLastWholeMinute(now);
     const limit = 100;
 
