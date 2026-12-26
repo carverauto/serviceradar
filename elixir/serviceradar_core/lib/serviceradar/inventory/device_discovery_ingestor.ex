@@ -23,7 +23,8 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
      variants)
   3. universally administered unicast MAC address — only when no other key
      exists. The MAC component is the first valid universally administered
-     unicast MAC normalized via `Mac.normalize_mac_list/1` (uppercase,
+     unicast MAC, from the primary MAC field and then `metadata.mac_addresses`,
+     normalized via `Mac.normalize_mac_list/1` (uppercase,
      separator-free, 12 hex chars) so payload format variations (`aa:bb…`,
      `AA-BB…`, multi-value blobs) cannot rotate the id.
 
@@ -660,13 +661,24 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
 
   defp device_update(_device, _envelope, _payload, _status), do: :ignore
 
-  defp first_metadata_mac(%{"mac_addresses" => [mac | _]}) when is_binary(mac), do: mac
-  defp first_metadata_mac(_metadata), do: nil
+  defp first_metadata_mac(metadata), do: metadata |> metadata_mac_values() |> List.first()
+
+  defp mac_values(primary, metadata) do
+    Enum.uniq(Mac.normalize_mac_list(primary) ++ metadata_mac_values(metadata))
+  end
+
+  defp metadata_mac_values(%{"mac_addresses" => macs}) when is_list(macs),
+    do: Enum.flat_map(macs, &Mac.normalize_mac_list/1)
+
+  defp metadata_mac_values(%{"mac_addresses" => macs}) when is_binary(macs),
+    do: Mac.normalize_mac_list(macs)
+
+  defp metadata_mac_values(_metadata), do: []
 
   defp strong_enough?(update) do
     present?(update["device_id"]) or
       present?(get_in(update, ["metadata", "integration_id"])) or
-      present?(Mac.normalize_mac(update["mac"])) or
+      mac_values(update["mac"], update["metadata"]) != [] or
       present?(update["ip"])
   end
 
@@ -879,16 +891,19 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
       first_present([
         string_value(device, ["serial", "serial_number", "serialNumber"]),
         stable_hardware_id(device),
-        universal_unicast_mac(string_value(device, ["mac", "mac_address", "macAddress"]))
+        universal_unicast_mac(
+          mac_values(
+            string_value(device, ["mac", "mac_address", "macAddress"]),
+            map_value(device, ["metadata"])
+          )
+        )
       ])
 
     if present?(value), do: "#{source}:#{kind}:#{value}"
   end
 
-  defp universal_unicast_mac(raw) do
-    raw
-    |> Mac.normalize_mac_list()
-    |> Enum.find(&(not Mac.locally_administered_mac?(&1) and not Mac.multicast_mac?(&1)))
+  defp universal_unicast_mac(macs) do
+    Enum.find(macs, &(not Mac.locally_administered_mac?(&1) and not Mac.multicast_mac?(&1)))
   end
 
   defp stable_hardware_id(device) do

@@ -424,6 +424,38 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestorTest do
 
       assert mixed["metadata"]["integration_id"] == "test-source:host:00005E0053A2"
     end
+
+    test "writes a record whose only evidence is a valid locally administered MAC after an invalid metadata entry" do
+      update =
+        ingest_device(%{
+          "type" => "host",
+          "metadata" => %{"mac_addresses" => ["not-a-mac", "02:00:5e:00:53:b1"]}
+        })
+
+      assert update["mac"] == "02005E0053B1"
+      refute Map.has_key?(update["metadata"], "integration_id")
+    end
+
+    test "derives integration_id from a universal metadata MAC after a locally administered one" do
+      update =
+        ingest_device(%{
+          "type" => "host",
+          "metadata" => %{"mac_addresses" => ["02:00:5e:00:53:c1", "00:00:5e:00:53:c2"]}
+        })
+
+      assert update["metadata"]["integration_id"] == "test-source:host:00005E0053C2"
+    end
+
+    test "prefers a universal primary MAC over metadata MACs for the derived integration_id" do
+      update =
+        ingest_device(%{
+          "type" => "host",
+          "mac" => "00:00:5e:00:53:d1",
+          "metadata" => %{"mac_addresses" => ["00:00:5e:00:53:d2"]}
+        })
+
+      assert update["metadata"]["integration_id"] == "test-source:host:00005E0053D1"
+    end
   end
 
   test "ignores plugin results without device discovery envelopes" do
