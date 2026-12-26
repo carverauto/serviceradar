@@ -294,7 +294,8 @@ defmodule ServiceRadar.Identity.DeviceAuthorization do
   @doc """
   Approves a pending, unexpired row for `user_id`.
 
-  Returns `{:error, :state_changed}` when the stored row is not that any more.
+  Returns `{:error, :state_changed}` if the stored row is no longer pending or
+  has expired, even inside a caller's transaction.
   """
   @spec approve(Ash.Resource.record(), String.t(), keyword()) ::
           {:ok, Ash.Resource.record()} | {:error, :state_changed | term()}
@@ -305,7 +306,8 @@ defmodule ServiceRadar.Identity.DeviceAuthorization do
   @doc """
   Denies a pending, unexpired row.
 
-  Returns `{:error, :state_changed}` when the stored row is not that any more.
+  Returns `{:error, :state_changed}` if the stored row is no longer pending or
+  has expired, even inside a caller's transaction.
   """
   @spec deny(Ash.Resource.record(), keyword()) ::
           {:ok, Ash.Resource.record()} | {:error, :state_changed | term()}
@@ -315,7 +317,7 @@ defmodule ServiceRadar.Identity.DeviceAuthorization do
   Consumes an approved, unexpired device code once.
 
   Returns `{:error, :state_changed}` if the stored row is no longer approved,
-  has expired or has already been consumed.
+  has expired or has already been consumed, even inside a caller's transaction.
   """
   @spec consume(Ash.Resource.record(), keyword()) ::
           {:ok, Ash.Resource.record()} | {:error, :state_changed | term()}
@@ -332,7 +334,7 @@ defmodule ServiceRadar.Identity.DeviceAuthorization do
     record
     |> Ash.Changeset.for_update(action, input, actor: Keyword.fetch!(opts, :actor))
     |> Ash.Changeset.filter(state)
-    |> Ash.update()
+    |> Ash.update(rollback_on_error?: false)
     |> case do
       {:ok, updated} -> {:ok, updated}
       {:error, error} -> {:error, if(stale?(error), do: :state_changed, else: error)}
