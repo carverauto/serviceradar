@@ -62,6 +62,10 @@ defmodule ServiceRadar.Identity.RBAC do
   A miss is rebuilt from the user as persisted now, not from `user`, which may
   predate a profile change. Only a user that no longer exists is answered from
   `user`, and that answer is not cached.
+
+  A user with a role profile holds no fleet-wide permissions while their
+  authority cannot be loaded. That answer is not cached either, so the next call
+  loads it again.
   """
   @spec authorization_context(User.t(), keyword()) :: AuthorizationContext.t()
   def authorization_context(%User{} = user, opts \\ []) do
@@ -70,7 +74,7 @@ defmodule ServiceRadar.Identity.RBAC do
 
     case cached do
       {:ok, %AuthorizationContext{} = context} -> context
-      :miss -> publish_context(user.id, opts) || query_context(user, opts)
+      :miss -> publish_context(user.id, opts) || elem(query_context(user, opts), 1)
     end
   end
 
@@ -135,8 +139,8 @@ defmodule ServiceRadar.Identity.RBAC do
 
     case load_user(user_id, opts) do
       %User{} = user ->
-        context = query_context(user, opts)
-        Cache.put(user_id, context, generation)
+        {status, context} = query_context(user, opts)
+        if status == :ok, do: Cache.put(user_id, context, generation)
         context
 
       nil ->
@@ -144,19 +148,34 @@ defmodule ServiceRadar.Identity.RBAC do
     end
   end
 
+  # `:error` marks a context that must not be cached.
   defp query_context(user, opts) do
-    %AuthorizationContext{
-      permissions: query_permissions(user, opts),
-      device_group_ids: query_device_group_ids(user)
-    }
+    {status, permissions} = query_permissions(user, opts)
+
+    {status,
+     %AuthorizationContext{
+       permissions: permissions,
+       device_group_ids: query_device_group_ids(user)
+     }}
   end
 
+  # Fails closed: a role profile can be narrower than the base role, so a user
+  # who has one gets nothing when it cannot be read. Without one, the base role
+  # alone decides, and the catalog defines it.
   defp query_permissions(user, opts) do
     actor = Keyword.get(opts, :actor, SystemActor.system(:rbac))
 
     case effective_authority(user, actor) do
-      {:ok, %{permissions: %MapSet{} = permissions}} -> permissions
-      {:error, _} -> Catalog.permissions_for_role(user.role)
+      {:ok, %{permissions: %MapSet{} = permissions}} ->
+        {:ok, permissions}
+
+      {:error, _reason} when is_nil(user.role_profile_id) ->
+        {:ok, Catalog.permissions_for_role(user.role)}
+
+      {:error, reason} ->
+        Logger.warning("Permissions could not be loaded for user #{user.id}: #{inspect(reason)}")
+
+        {:error, MapSet.new()}
     end
   end
 

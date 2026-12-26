@@ -225,6 +225,53 @@ defmodule ServiceRadar.Identity.EffectivePermissionsDbTest do
     assert {:error, _reason} = RBAC.effective_authority(missing_profile_user, actor)
   end
 
+  test "a role profile that cannot be read grants nothing until it can be read again", %{
+    actor: actor,
+    marker: marker
+  } do
+    user = admin!(actor, marker)
+    profile = profile!(actor, marker, ["devices.view"])
+
+    {:ok, user} = User.update_role_profile(user, %{role_profile_id: profile.id}, actor: actor)
+
+    RBAC.invalidate_user_cache(user.id)
+    # Drain pending invalidation broadcasts: one arriving between the two reads
+    # would hide a cached failure.
+    :sys.get_state(RBAC.Cache)
+
+    assert RBAC.permissions_for_user(user, actor: actor_without_profile_access(user)) ==
+             MapSet.new()
+
+    assert RBAC.permissions_for_user(user, actor: actor) == MapSet.new(["devices.view"])
+  end
+
+  test "a user without a role profile keeps the base role when authority cannot be read", %{
+    actor: actor,
+    marker: marker
+  } do
+    user = admin!(actor, marker)
+    assert is_nil(user.role_profile_id)
+
+    assert RBAC.has_permission?(user, "settings.rbac.manage",
+             actor: actor_without_profile_access(user)
+           )
+  end
+
+  # May read its own user record but no role profile, so the user loads and the
+  # authority lookup that follows returns an error.
+  defp actor_without_profile_access(user) do
+    %{id: user.id, role: :viewer, permissions: MapSet.new()}
+  end
+
+  defp admin!(actor, marker) do
+    {:ok, admin} =
+      actor
+      |> user!(marker)
+      |> User.update_role(%{role: :admin}, actor: actor)
+
+    admin
+  end
+
   defp profile!(actor, marker, permissions) do
     profile =
       RoleProfile
