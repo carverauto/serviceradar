@@ -16,9 +16,9 @@ defmodule ServiceRadar.NetworkDiscovery.MapperInterfacesFenceDbTest do
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceIdentifier
   alias ServiceRadar.Inventory.DeviceInterfaceMac
-  alias ServiceRadar.Inventory.DevicePubSub
   alias ServiceRadar.Inventory.IdentityReconciler
   alias ServiceRadar.Inventory.Interface
+  alias ServiceRadar.NetworkDiscovery.MapperJob
   alias ServiceRadar.NetworkDiscovery.MapperResultsIngestor
   alias ServiceRadar.TestSupport
 
@@ -90,7 +90,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperInterfacesFenceDbTest do
     newer_ts = DateTime.shift(ts, minute: 1)
 
     once(fn ->
-      assert {:ok, _} =
+      assert :ok =
                IdentityReconciler.merge_devices(source.uid, survivor.uid,
                  actor: actor,
                  reason: "manual_merge"
@@ -200,7 +200,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperInterfacesFenceDbTest do
     Application.put_env(:serviceradar_core, :identity_fence_test_hooks, %{
       mapper_interfaces_after_pin:
         once_fun(fn ->
-          assert {:ok, _} =
+          assert :ok =
                    IdentityReconciler.merge_devices(source.uid, survivor.uid,
                      actor: actor,
                      reason: "manual_merge"
@@ -234,32 +234,56 @@ defmodule ServiceRadar.NetworkDiscovery.MapperInterfacesFenceDbTest do
        ctx do
     %{actor: actor} = ctx
     device = seed_device!(actor, "198.51.100.30", "00:00:5e:00:53:60", "older.example.com")
-    device_uid = device.uid
+    suffix = System.unique_integer([:positive])
+
+    newer_job =
+      Ash.create!(MapperJob, %{name: "Fence newer #{suffix}"}, action: :create, actor: actor)
+
+    older_job =
+      Ash.create!(MapperJob, %{name: "Fence older #{suffix}"}, action: :create, actor: actor)
+
     newer_ts = DateTime.truncate(DateTime.utc_now(), :second)
     older_ts = DateTime.shift(newer_ts, minute: -5)
 
-    :ok = Phoenix.PubSub.subscribe(ServiceRadar.PubSub, DevicePubSub.invalidation_topic())
-
     newer_payload =
       Jason.encode!([
-        interface_entry(device.ip, "00:00:5e:00:53:60", 1, "eth1", [device.ip], newer_ts)
+        interface_entry(
+          device.ip,
+          "00:00:5e:00:53:60",
+          1,
+          "eth1",
+          [device.ip],
+          newer_ts,
+          %{"mapper_job_id" => newer_job.id}
+        )
       ])
 
     older_payload =
       Jason.encode!([
-        interface_entry(device.ip, "00:00:5e:00:53:60", 1, "eth1", [device.ip], older_ts)
+        interface_entry(
+          device.ip,
+          "00:00:5e:00:53:60",
+          1,
+          "eth1",
+          [device.ip],
+          older_ts,
+          %{"mapper_job_id" => older_job.id}
+        )
       ])
 
     assert :ok = MapperResultsIngestor.ingest_interfaces(newer_payload, %{})
     assert [%{timestamp: stored_ts}] = interfaces!(device.uid, actor)
     assert DateTime.compare(stored_ts, newer_ts) == :eq
-    assert_receive {:devices_invalidated, ids}
-    assert device_uid in ids
+
+    assert %{last_run_status: :success, last_run_interface_count: 1} =
+             Ash.get!(MapperJob, newer_job.id, actor: actor)
 
     assert :ok = MapperResultsIngestor.ingest_interfaces(older_payload, %{})
     assert [%{timestamp: after_ts}] = interfaces!(device.uid, actor)
     assert DateTime.compare(after_ts, newer_ts) == :eq
-    refute_received {:devices_invalidated, _}
+
+    assert %{last_run_status: nil, last_run_at: nil} =
+             Ash.get!(MapperJob, older_job.id, actor: actor)
   end
 
   defp seed_device!(actor, ip, mac, hostname) do
@@ -289,7 +313,15 @@ defmodule ServiceRadar.NetworkDiscovery.MapperInterfacesFenceDbTest do
     device
   end
 
-  defp interface_entry(device_ip, mac, if_index, if_name, ip_addresses, timestamp \\ nil) do
+  defp interface_entry(
+         device_ip,
+         mac,
+         if_index,
+         if_name,
+         ip_addresses,
+         timestamp \\ nil,
+         metadata \\ %{}
+       ) do
     ts =
       (timestamp || DateTime.utc_now())
       |> DateTime.truncate(:second)
@@ -304,7 +336,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperInterfacesFenceDbTest do
       "if_type" => 6,
       "if_phys_address" => mac,
       "ip_addresses" => ip_addresses,
-      "timestamp" => ts
+      "timestamp" => ts,
+      "metadata" => metadata
     }
   end
 
