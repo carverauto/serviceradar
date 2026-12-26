@@ -160,8 +160,9 @@ password session and from an SSO or gateway session never share a grant (see
 [Local Password Login With SSO](./auth-configuration.md#local-password-login-with-sso)).
 Revoking the grant under **Settings -> MCP Sessions** signs all clients on it
 out. See [App Sign-Ins](./auth-configuration.md#app-sign-ins) for token
-revocation and account changes. Older MCP access tokens issued without a grant
-identifier remain valid until expiry, up to one hour after issuance.
+revocation and account changes. After an upgrade, MCP access tokens issued
+before 1.13.0 without a grant identifier return HTTP 401. The client can use
+its refresh token to obtain a new access token.
 
 ### Codex
 
@@ -269,7 +270,8 @@ curl -X POST https://<host>/oauth/token \
 Authorization: Bearer <access_token>
 ```
 
-Tokens last one hour. Request a new one when the current token expires.
+See [OAuth Client Credentials](./auth-configuration.md#oauth-client-credentials)
+for token lifetime and revocation.
 
 SSO-mandated orgs should disable this for MCP:
 

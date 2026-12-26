@@ -118,6 +118,7 @@ SHARED_FIXTURE_SOURCES = {
     "test/phoenix/controllers/api/network_credential_rule_controller_test.exs",
     "test/phoenix/controllers/api/network_credential_secret_controller_test.exs",
     "test/phoenix/controllers/api/notification_action_controller_test.exs",
+    "test/phoenix/controllers/api/oauth_client_revocation_db_test.exs",
     "test/phoenix/controllers/api/oauth_scope_authorization_db_test.exs",
     "test/phoenix/controllers/api/openapi_controller_test.exs",
     "test/phoenix/controllers/api/plugin_assignment_controller_test.exs",
