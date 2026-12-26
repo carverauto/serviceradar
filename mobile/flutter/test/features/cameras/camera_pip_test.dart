@@ -582,6 +582,9 @@ void main() {
           httpClient: httpClient,
           baseUri: _baseUri,
           auth: _FakeAuth(),
+          requestGate: container
+              .read(appLockControllerProvider)
+              .runWhenUnlocked,
           now: clock.now,
         );
         final queue = CameraSnapshotQueue(api: api, now: clock.now);
@@ -699,14 +702,14 @@ void main() {
         await _emitNativePipEvent(tester, {'event': 'stopped'});
         await tester.pump();
 
-        // WebRTC is torn down cleanly and AppLockController locks immediately
-        // so zero background requests can run and AppLockScreen appears on
-        // the next foreground resume.
-        expect(closeViewerCalls, 1);
-        expect(closeRelayCalls, 1);
-        expect(peerFactory.created.first.disposed, isTrue);
+        // AppLockController locks immediately, so the gated relay/viewer
+        // close requests wait for unlock while the local WebRTC peer is
+        // released right away.
         expect(container.read(appLockControllerProvider).isLocked, isTrue);
         expect(container.read(appLockStateProvider).isLocked, isTrue);
+        expect(peerFactory.created.first.disposed, isTrue);
+        expect(closeViewerCalls, 0);
+        expect(closeRelayCalls, 0);
 
         for (final state in const [
           AppLifecycleState.hidden,
@@ -720,11 +723,20 @@ void main() {
           find.byKey(const ValueKey<String>('app_lock_screen')),
           findsOneWidget,
         );
+        expect(closeViewerCalls, 0);
+        expect(closeRelayCalls, 0);
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('app_lock_unlock_button')),
+        );
+        await tester.pumpAndSettle();
+        expect(closeViewerCalls, 1);
+        expect(closeRelayCalls, 1);
       },
     );
 
     testWidgets(
-      'recorded HLS playback survives background PiP and syncs position/play state on iOS restore',
+      'recorded HLS playback follows native iOS PiP progress into the next window and syncs position on restore and dismissal',
       (tester) async {
         tester.view.physicalSize = const Size(390, 844);
         tester.view.devicePixelRatio = 1.0;
@@ -733,10 +745,13 @@ void main() {
 
         final peerFactory = _PipFakePeerFactory();
         final hlsFactory = _PipFakeHlsFactory();
+        final calls = <MethodCall>[];
+        var playbackRequests = 0;
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(
               const MethodChannel(MethodChannelCameraPipBridge.channelName),
               (call) async {
+                calls.add(call);
                 if (call.method == 'isSupported') return true;
                 if (call.method == 'enterPiP') return true;
                 return null;
@@ -817,15 +832,18 @@ void main() {
             });
           }
           if (path == '/api/mobile/v1/cameras/$_camId/playback') {
+            playbackRequests++;
+            final body =
+                jsonDecode(utf8.decode(req.body!)) as Map<String, Object?>;
             return _json(200, {
               'data': {
                 'playlist_path':
-                    '/api/mobile/v1/hls/synthetic-ticket/index.m3u8',
+                    '/api/mobile/v1/hls/synthetic-ticket-$playbackRequests/index.m3u8',
                 'expires_at': _fixedNow
                     .add(const Duration(minutes: 10))
                     .toIso8601String(),
-                'from_us': blockStart.microsecondsSinceEpoch,
-                'to_us': blockEnd.microsecondsSinceEpoch,
+                'from_us': body['from_us'],
+                'to_us': body['to_us'],
               },
             });
           }
@@ -895,6 +913,39 @@ void main() {
         tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
         await tester.pump();
         expect(find.text('Back to live'), findsOneWidget);
+        expect(playbackRequests, 1);
+
+        // Native AVPlayer reports progress within 60s of the 10-minute
+        // window end, so the next window is prefetched without Dart playback.
+        await _emitNativePipEvent(tester, {
+          'event': 'progress',
+          'inPipWindow': false,
+          'positionMs': const Duration(minutes: 9, seconds: 30).inMilliseconds,
+          'isPlaying': true,
+        });
+        await tester.pump();
+        expect(playbackRequests, 2);
+
+        // The native item ends: the prefetched window becomes active and
+        // the native PiP player is pointed at it while PiP stays open.
+        await _emitNativePipEvent(tester, {
+          'event': 'ended',
+          'inPipWindow': false,
+          'positionMs': const Duration(minutes: 10).inMilliseconds,
+          'isPlaying': false,
+        });
+        await tester.pump();
+        expect(hlsFactory.created, hasLength(2));
+        final nextPlayer = hlsFactory.created.last;
+        expect(nextPlayer.uri.path, contains('synthetic-ticket-2'));
+        expect(nextPlayer.isPlaying, isFalse);
+        final lastUpdate = calls.lastWhere((c) => c.method == 'updatePiPState');
+        expect(
+          (lastUpdate.arguments as Map)['playlistUrl'],
+          contains('synthetic-ticket-2'),
+        );
+        expect(calls.where((c) => c.method == 'exitPiP'), isEmpty);
+        expect(pipController.isPipActive, isTrue);
 
         // Restore from iOS PiP with native playback progress.
         await _emitNativePipEvent(tester, {
@@ -908,8 +959,28 @@ void main() {
         );
         await tester.pump();
 
-        expect(player.seeks.last, const Duration(seconds: 95));
-        expect(player.isPlaying, isTrue);
+        expect(nextPlayer.seeks.last, const Duration(seconds: 95));
+        expect(nextPlayer.isPlaying, isTrue);
+
+        // Closing the PiP window in the foreground (no restore) keeps the
+        // inline player paused at the position native playback reached.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_pip_button')),
+        );
+        await tester.pump();
+        await _emitNativePipEvent(tester, {
+          'event': 'active',
+          'inPipWindow': false,
+        });
+        expect(nextPlayer.isPlaying, isFalse);
+        await _emitNativePipEvent(tester, {
+          'event': 'stopped',
+          'inPipWindow': false,
+          'positionMs': 140000,
+          'isPlaying': true,
+        });
+        expect(nextPlayer.seeks.last, const Duration(seconds: 140));
+        expect(nextPlayer.isPlaying, isFalse);
       },
     );
 
@@ -1293,6 +1364,162 @@ void main() {
           hasLength(1),
           reason: 'When live WebRTC transitions to liveOff mid-PiP, active PiP must exit.',
         );
+      },
+    );
+
+    testWidgets(
+      'PiP entry that fails after the app backgrounds stops live WebRTC like a background pause',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        var closeRelayCalls = 0;
+        final peerFactory = _PipFakePeerFactory();
+        final enterResult = Completer<bool>();
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+              const MethodChannel(MethodChannelCameraPipBridge.channelName),
+              (call) async {
+                if (call.method == 'isSupported') return true;
+                if (call.method == 'enterPiP') return enterResult.future;
+                return null;
+              },
+            );
+        addTearDown(() {
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(
+                const MethodChannel(MethodChannelCameraPipBridge.channelName),
+                null,
+              );
+        });
+
+        final httpClient = _FakeHttpClient((req) {
+          final path = req.uri.path;
+          if (path == '/api/cameras/$_camId/snapshot' ||
+              path.startsWith('/api/cameras/$_camId/timeline/thumbnails/')) {
+            return _png(_fixedNow);
+          }
+          if (path == '/api/camera-relay-sessions' && req.method == 'POST') {
+            return _json(200, {
+              'data': {
+                'id': _relayId,
+                'camera_source_id': _camId,
+                'status': 'active',
+                'playback_state': 'ready',
+                'webrtc_enabled': true,
+                'ice_servers': [],
+              },
+            });
+          }
+          if (path == '/api/camera-relay-sessions/$_relayId/webrtc/session' &&
+              req.method == 'POST') {
+            return _json(200, {
+              'data': {
+                'relay_session_id': _relayId,
+                'viewer_session_id': _viewerId,
+                'offer_sdp': 'v=0\r\ns=synthetic-offer\r\n',
+                'ice_servers': [],
+                'remote_ice_candidates': [],
+                'ice_gathering_state': 'complete',
+              },
+            });
+          }
+          if (path.endsWith('/answer')) {
+            return _json(200, {
+              'data': {
+                'relay_session_id': _relayId,
+                'viewer_session_id': _viewerId,
+                'remote_ice_candidates': [],
+                'ice_gathering_state': 'complete',
+              },
+            });
+          }
+          if (path == '/api/camera-relay-sessions/$_relayId/close') {
+            closeRelayCalls++;
+            return _json(200, {
+              'data': {
+                'id': _relayId,
+                'camera_source_id': _camId,
+                'status': 'closed',
+                'playback_state': 'closed',
+                'webrtc_enabled': true,
+              },
+            });
+          }
+          if (path == '/api/cameras/$_camId/timeline') {
+            return _json(200, {
+              'data': {
+                'camera_source_id': _camId,
+                'from_us': _fixedNow
+                    .subtract(const Duration(hours: 2))
+                    .microsecondsSinceEpoch,
+                'to_us': _fixedNow.microsecondsSinceEpoch,
+                'blocks': [],
+                'gaps': [],
+                'buckets': [],
+              },
+            });
+          }
+          return _json(200, {'ok': true});
+        });
+
+        final api = CameraApi(
+          api: ServiceRadarApi(httpClient: httpClient, now: () => _fixedNow),
+          httpClient: httpClient,
+          baseUri: _baseUri,
+          auth: _FakeAuth(),
+          now: () => _fixedNow,
+        );
+        final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
+        addTearDown(queue.dispose);
+        final pipController = CameraPipController();
+        addTearDown(pipController.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildShiftTheme(Brightness.light, TargetPlatform.iOS),
+            home: CameraDetailScreen(
+              camera: _makeCamera(),
+              api: api,
+              snapshotQueue: queue,
+              baseUri: _baseUri,
+              bootstrap: _makeBootstrap(),
+              liveRegistry: CameraLiveSessionRegistry(),
+              peerFactory: peerFactory,
+              hlsPlayerFactory: _PipFakeHlsFactory(),
+              pipController: pipController,
+              isMeteredNetwork: () => false,
+              now: _fixedNow,
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        peerFactory.created.first.onConnectionState?.call('connected');
+        peerFactory.created.first.onFirstFrame?.call();
+        await tester.pump();
+
+        // iOS waits for PiP to become possible while the app backgrounds.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_pip_button')),
+        );
+        await tester.pump();
+        expect(pipController.isPipActiveOrEntering, isTrue);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await tester.pump();
+        expect(peerFactory.created.first.disposed, isFalse);
+
+        // Native entry times out without ever emitting a stopped event.
+        enterResult.complete(false);
+        await tester.pump();
+        await tester.pump();
+
+        expect(pipController.isPipActiveOrEntering, isFalse);
+        expect(peerFactory.created.first.disposed, isTrue);
+        expect(closeRelayCalls, 1);
       },
     );
 

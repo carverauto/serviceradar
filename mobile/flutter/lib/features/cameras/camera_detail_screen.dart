@@ -37,7 +37,7 @@ class CameraDetailScreen extends StatefulWidget {
     this.liveRegistry,
     this.peerFactory,
     this.hlsPlayerFactory,
-    this.pipController,
+    required this.pipController,
     this.isMeteredNetwork = isActiveNetworkMetered,
     this.now,
     this.isStarred = false,
@@ -53,7 +53,7 @@ class CameraDetailScreen extends StatefulWidget {
   final CameraLiveSessionRegistry? liveRegistry;
   final CameraWebRtcPeerFactory? peerFactory;
   final CameraHlsPlayerFactory? hlsPlayerFactory;
-  final CameraPipController? pipController;
+  final CameraPipController pipController;
   final FutureOr<bool> Function() isMeteredNetwork;
   final DateTime? now;
   final bool isStarred;
@@ -71,7 +71,6 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   late final CameraPtzController _ptzController;
   late final CameraHlsPlayerFactory _hlsFactory;
   late final CameraPipController _pipController;
-  late final bool _ownsPipController;
   final _DetailUiNotifier _uiNotifier = _DetailUiNotifier();
   late final Listenable _fullscreenListenable;
 
@@ -86,6 +85,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   bool _isAppInBackground = false;
   bool _pausedDartHlsForNativePip = false;
   bool _isNativeExternalPipActive = false;
+  Duration _nativeHlsPosition = Duration.zero;
   bool _isFullscreenOpen = false;
   bool _isStarred = false;
   bool _deferredAuxStarted = false;
@@ -142,8 +142,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     WidgetsBinding.instance.addObserver(this);
     _isStarred = widget.isStarred;
     _hlsFactory = widget.hlsPlayerFactory ?? const VideoPlayerHlsFactory();
-    _ownsPipController = widget.pipController == null;
-    _pipController = widget.pipController ?? CameraPipController();
+    _pipController = widget.pipController;
     _pipController
       ..addListener(_onPipControllerChanged)
       ..addEventListener(_onPipEvent);
@@ -246,9 +245,6 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     unawaited(
       _pipController.updatePlaybackContext(null, autoEnterAllowed: false),
     );
-    if (_ownsPipController) {
-      _pipController.dispose();
-    }
     _disposeHlsPlayer();
     _liveController
       ..removeListener(_onControllersChanged)
@@ -272,12 +268,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       if (_pipController.isPipActiveOrEntering) {
         return;
       }
-      _pausedByLifecycle = true;
-      unawaited(_liveController.onBackground());
-      final player = _hlsPlayer;
-      if (player != null && player.isPlaying) {
-        unawaited(player.pause());
-      }
+      _stopPlaybackForBackground();
     } else if (state == AppLifecycleState.resumed) {
       _isAppInBackground = false;
       if (_pausedByLifecycle) {
@@ -295,53 +286,93 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     _notifyDetailChanged();
   }
 
+  void _stopPlaybackForBackground() {
+    _pausedByLifecycle = true;
+    unawaited(_ptzController.release());
+    unawaited(_liveController.onBackground());
+    final player = _hlsPlayer;
+    if (player != null && player.isPlaying) {
+      unawaited(player.pause());
+    }
+  }
+
   void _onPipEvent(CameraPipEvent event) {
     if (!mounted) return;
+    final followsNativeHls = _isNativeExternalPipActive && _isRecordingMode;
     switch (event.type) {
       case CameraPipEventType.active:
         _isNativeExternalPipActive = !event.inPipWindow;
-        if (!event.inPipWindow &&
-            _isRecordingMode &&
-            (_hlsPlayer?.isPlaying ?? false)) {
-          _pausedDartHlsForNativePip = true;
-          unawaited(_hlsPlayer!.pause());
+        if (!event.inPipWindow && _isRecordingMode) {
+          _nativeHlsPosition = _hlsPlayer?.position ?? Duration.zero;
+          if (_hlsPlayer?.isPlaying ?? false) {
+            _pausedDartHlsForNativePip = true;
+            unawaited(_hlsPlayer!.pause());
+          }
         }
       case CameraPipEventType.restored:
         _isNativeExternalPipActive = false;
         final player = _hlsPlayer;
         if (_isRecordingMode && player != null) {
-          final targetPos = event.position;
           final shouldPlay = event.isPlaying ?? _pausedDartHlsForNativePip;
-          _pausedDartHlsForNativePip = false;
-          if (targetPos != null) {
-            unawaited(player.seekTo(targetPos));
-          }
+          _applyNativeHlsPosition(player, event);
           if (shouldPlay && !player.isPlaying) {
             unawaited(player.play());
           }
         }
+        _pausedDartHlsForNativePip = false;
         _pausedByLifecycle = false;
       case CameraPipEventType.stopped:
         _isNativeExternalPipActive = false;
         _pausedDartHlsForNativePip = false;
-        if (_isAppInBackground) {
-          _pausedByLifecycle = true;
-          unawaited(_ptzController.release());
-          unawaited(_liveController.onBackground());
-          final player = _hlsPlayer;
-          if (player != null && player.isPlaying) {
-            unawaited(player.pause());
-          }
+        final player = _hlsPlayer;
+        if (_isRecordingMode && player != null) {
+          _applyNativeHlsPosition(player, event);
         }
+        if (_isAppInBackground) {
+          _stopPlaybackForBackground();
+        }
+      case CameraPipEventType.progress:
+        if (!followsNativeHls) return;
+        final position = event.position;
+        if (position != null) {
+          _nativeHlsPosition = position;
+          unawaited(_recordingsController.prefetchNextWindowIfNeeded(position));
+        }
+        return;
+      case CameraPipEventType.ended:
+        if (followsNativeHls) {
+          _recordingsController.activatePrefetchedWindow();
+        }
+        return;
+      case CameraPipEventType.failed:
+        if (followsNativeHls) {
+          unawaited(_renewExpiredTicket());
+        }
+        return;
     }
     _notifyDetailChanged();
+  }
+
+  void _applyNativeHlsPosition(CameraHlsPlayer player, CameraPipEvent event) {
+    final targetPos = event.position;
+    if (targetPos != null && targetPos != player.position) {
+      unawaited(player.seekTo(targetPos));
+    }
   }
 
   CameraPipPlaybackContext? _currentPipContext() {
     if (_isRecordingMode) {
       final uri = _activePlaylistUri ?? _recordingsController.state.playlistUri;
+      if (uri == null) return null;
+      if (_isNativeExternalPipActive) {
+        return CameraPipPlaybackContext(
+          mode: CameraPipMode.hls,
+          playlistUri: uri,
+          position: _nativeHlsPosition,
+        );
+      }
       final player = _hlsPlayer;
-      if (uri == null || player == null || !player.isInitialized) {
+      if (player == null || !player.isInitialized) {
         return null;
       }
       return CameraPipPlaybackContext(
@@ -376,7 +407,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     final mode = ctx?.mode;
     final textureId = ctx?.textureId;
     final uri = ctx?.playlistUri;
-    final isPlaying = ctx?.isPlaying;
+    final isPlaying = _isNativeExternalPipActive ? null : ctx?.isPlaying;
     if (_lastSyncedMode == mode &&
         _lastSyncedTextureId == textureId &&
         _lastSyncedPlaylistUri == uri &&
@@ -680,6 +711,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   Future<void> _attachHlsPlayer(Uri playlistUri) async {
     _disposeHlsPlayer();
     _activePlaylistUri = playlistUri;
+    _nativeHlsPosition = Duration.zero;
     final player = _hlsFactory.create(playlistUri);
     _hlsPlayer = player;
     player.onStateChanged = () => _handleHlsStateChanged(player);
@@ -733,8 +765,10 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     if (active == null) return;
     _renewingTicket = true;
     try {
-      final resumeUs =
-          active.fromUs + (_hlsPlayer?.position.inMicroseconds ?? 0);
+      final position = _isNativeExternalPipActive
+          ? _nativeHlsPosition
+          : _hlsPlayer?.position ?? Duration.zero;
+      final resumeUs = active.fromUs + position.inMicroseconds;
       final resumeUtc = DateTime.fromMicrosecondsSinceEpoch(
         resumeUs,
         isUtc: true,
@@ -1451,7 +1485,7 @@ class CameraDetailRouteLoader extends StatefulWidget {
     this.liveRegistry,
     this.peerFactory,
     this.hlsPlayerFactory,
-    this.pipController,
+    required this.pipController,
     this.isStarred = false,
     this.onToggleStar,
     this.initialSearchHit,
@@ -1465,7 +1499,7 @@ class CameraDetailRouteLoader extends StatefulWidget {
   final CameraLiveSessionRegistry? liveRegistry;
   final CameraWebRtcPeerFactory? peerFactory;
   final CameraHlsPlayerFactory? hlsPlayerFactory;
-  final CameraPipController? pipController;
+  final CameraPipController pipController;
   final bool isStarred;
   final ValueChanged<bool>? onToggleStar;
   final CameraSemanticSearchHit? initialSearchHit;

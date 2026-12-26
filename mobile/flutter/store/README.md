@@ -35,7 +35,7 @@ Team IDs to git.
    flutter build ipa --release --export-options-plist=ios/ExportOptions.plist
    ```
 4. Upload `build/ios/ipa/*.ipa` to App Store Connect / TestFlight using Apple
-   Transporter or `xcrun altool` / `xcrun notarytool` / App Store Connect API key.
+   Transporter or `xcrun altool`.
 
 ## Android (Google Play Store)
 
@@ -44,8 +44,9 @@ Team IDs to git.
    - Copy `android/key.properties.template` to `android/key.properties`
      (gitignored) and fill in your keystore path, alias, and passwords; OR
    - Export `SERVICERADAR_ANDROID_KEYSTORE_PATH`,
-     `SERVICERADAR_ANDROID_KEYSTORE_PASSWORD`, `SERVICERADAR_ANDROID_KEY_ALIAS`,
-     and `SERVICERADAR_ANDROID_KEY_PASSWORD`.
+     `SERVICERADAR_ANDROID_KEYSTORE_PASSWORD`,
+     `SERVICERADAR_ANDROID_KEYSTORE_KEY_ALIAS`, and
+     `SERVICERADAR_ANDROID_KEYSTORE_KEY_PASSWORD`.
 2. Set `SERVICERADAR_REQUIRE_RELEASE_SIGNING=true` when building store artifacts
    so Gradle fails fast if release credentials are missing:
    ```bash

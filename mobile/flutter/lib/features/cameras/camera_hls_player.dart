@@ -42,13 +42,19 @@ class VideoPlayerHlsFactory implements CameraHlsPlayerFactory {
 ///
 /// Audio is always muted (`setVolume(0.0)`) per the mobile camera contract.
 /// Sensitive playlist paths and media tokens are never surfaced in error
-/// messages or logs.
+/// messages or logs. Background playback is allowed so the owning screen,
+/// not `video_player`, decides when app lifecycle pauses playback (Android
+/// Picture-in-Picture keeps this player rendering while the Activity is
+/// paused).
 class VideoPlayerHlsAdapter implements CameraHlsPlayer {
   VideoPlayerHlsAdapter(Uri playlistUri)
     : _controller = VideoPlayerController.networkUrl(
         playlistUri,
         formatHint: VideoFormat.hls,
-        videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true),
+        videoPlayerOptions: VideoPlayerOptions(
+          mixWithOthers: true,
+          allowBackgroundPlayback: true,
+        ),
       );
 
   final VideoPlayerController _controller;

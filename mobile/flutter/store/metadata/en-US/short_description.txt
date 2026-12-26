@@ -1,1 +1,1 @@
-Monitor infrastructure alerts, devices, SRQL queries, dashboards, and live cameras from your ServiceRadar installation.
+Monitor alerts, devices, dashboards, and live cameras from ServiceRadar.

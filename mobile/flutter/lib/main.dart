@@ -102,6 +102,10 @@ class _ServiceRadarRouterViewState extends ConsumerState<ServiceRadarRouterView>
         _wasPipActiveOrEntering = false;
         _restoringFromPip = false;
         notifier.setPipActive(false, isAppInBackground: _isInBackground);
+      case CameraPipEventType.progress:
+      case CameraPipEventType.ended:
+      case CameraPipEventType.failed:
+        break;
     }
   }
 

@@ -10,7 +10,11 @@ enum CameraPipMode { webrtc, hls }
 enum CameraPipPhase { inactive, entering, active }
 
 /// Native Picture-in-Picture event kinds emitted over `com.serviceradar.mobile/pip`.
-enum CameraPipEventType { active, restored, stopped }
+///
+/// [progress], [ended] and [failed] report native iOS HLS playback while the
+/// floating PiP player drives recorded footage; they do not change the PiP
+/// phase.
+enum CameraPipEventType { active, restored, stopped, progress, ended, failed }
 
 /// Current camera playback metadata forwarded to the native PiP bridge.
 @immutable
@@ -43,29 +47,6 @@ class CameraPipPlaybackContext {
     'aspectRatioHeight': aspectRatioHeight,
     'autoEnterAllowed': ?autoEnterAllowed,
   };
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is CameraPipPlaybackContext &&
-          mode == other.mode &&
-          textureId == other.textureId &&
-          playlistUri == other.playlistUri &&
-          position == other.position &&
-          isPlaying == other.isPlaying &&
-          aspectRatioWidth == other.aspectRatioWidth &&
-          aspectRatioHeight == other.aspectRatioHeight;
-
-  @override
-  int get hashCode => Object.hash(
-    mode,
-    textureId,
-    playlistUri,
-    position,
-    isPlaying,
-    aspectRatioWidth,
-    aspectRatioHeight,
-  );
 }
 
 /// Event emitted from native iOS/Android PiP controllers to Dart.
@@ -93,6 +74,9 @@ class CameraPipEvent {
       'active' => CameraPipEventType.active,
       'restored' => CameraPipEventType.restored,
       'stopped' => CameraPipEventType.stopped,
+      'progress' => CameraPipEventType.progress,
+      'ended' => CameraPipEventType.ended,
+      'failed' => CameraPipEventType.failed,
       _ => null,
     };
     if (type == null) return null;
@@ -235,7 +219,6 @@ class CameraPipController extends ChangeNotifier {
   Future<bool>? _supportCheckInFlight;
   CameraPipPhase _phase = CameraPipPhase.inactive;
   bool _isInPipWindow = false;
-  CameraPipPlaybackContext? _context;
   CameraPipEvent? _lastEvent;
 
   bool get isSupported => _isSupported;
@@ -245,7 +228,6 @@ class CameraPipController extends ChangeNotifier {
   bool get isPipActiveOrEntering =>
       _phase == CameraPipPhase.active || _phase == CameraPipPhase.entering;
   bool get isInPipWindow => _isInPipWindow;
-  CameraPipPlaybackContext? get playbackContext => _context;
   CameraPipEvent? get lastEvent => _lastEvent;
 
   void addEventListener(void Function(CameraPipEvent event) listener) {
@@ -257,9 +239,9 @@ class CameraPipController extends ChangeNotifier {
   }
 
   /// Queries platform PiP availability once and caches the result.
-  Future<bool> checkSupport({bool forceRefresh = false}) {
+  Future<bool> checkSupport() {
     if (_disposed) return Future.value(false);
-    if (_supportChecked && !forceRefresh) return Future.value(_isSupported);
+    if (_supportChecked) return Future.value(_isSupported);
     final existing = _supportCheckInFlight;
     if (existing != null) return existing;
 
@@ -288,16 +270,12 @@ class CameraPipController extends ChangeNotifier {
   /// Keeps the native PiP controller informed of the active camera playback
   /// source so Android `onUserLeaveHint` / `setAutoEnterEnabled` stay current
   /// and active iOS PiP sessions can follow WebRTC track swaps or HLS ticket
-  /// renewals. Note that on iOS, Flutter renders via platform textures rather
-  /// than an inline `AVPlayerLayer`, so PiP entry is triggered explicitly via
-  /// [enterPiP] (after which `canStartPictureInPictureAutomaticallyFromInline`
-  /// applies to the active native layer).
+  /// renewals. iOS PiP is entered only explicitly via [enterPiP].
   Future<void> updatePlaybackContext(
     CameraPipPlaybackContext? context, {
     bool autoEnterAllowed = false,
   }) async {
     if (_disposed) return;
-    _context = context;
     await _bridge.updatePiPState(
       context,
       autoEnterAllowed: autoEnterAllowed && context != null,
@@ -307,7 +285,6 @@ class CameraPipController extends ChangeNotifier {
   /// Requests native Picture-in-Picture entry for [context].
   Future<bool> enterPiP(CameraPipPlaybackContext context) async {
     if (_disposed) return false;
-    _context = context;
     if (_phase == CameraPipPhase.active) return true;
     _lastEvent = null;
     _phase = CameraPipPhase.entering;
@@ -316,9 +293,9 @@ class CameraPipController extends ChangeNotifier {
     final entered = await _bridge.enterPiP(context);
     if (_disposed) return false;
     if (!entered && _phase == CameraPipPhase.entering) {
-      _phase = CameraPipPhase.inactive;
-      _isInPipWindow = false;
-      notifyListeners();
+      _handleNativeEvent(
+        const CameraPipEvent(type: CameraPipEventType.stopped),
+      );
     }
     return entered;
   }
@@ -338,17 +315,23 @@ class CameraPipController extends ChangeNotifier {
 
   void _handleNativeEvent(CameraPipEvent event) {
     if (_disposed) return;
-    _lastEvent = event;
     switch (event.type) {
       case CameraPipEventType.active:
+        _lastEvent = event;
         _phase = CameraPipPhase.active;
         _isInPipWindow = event.inPipWindow;
+        notifyListeners();
       case CameraPipEventType.restored:
       case CameraPipEventType.stopped:
+        _lastEvent = event;
         _phase = CameraPipPhase.inactive;
         _isInPipWindow = false;
+        notifyListeners();
+      case CameraPipEventType.progress:
+      case CameraPipEventType.ended:
+      case CameraPipEventType.failed:
+        break;
     }
-    notifyListeners();
     for (final listener in List<void Function(CameraPipEvent)>.of(
       _eventListeners,
     )) {

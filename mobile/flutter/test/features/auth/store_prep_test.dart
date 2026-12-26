@@ -28,6 +28,8 @@ class _AllowDeviceAuth implements DeviceAuthProvider {
   Future<bool> authenticate({required String reason}) async => true;
 }
 
+const String _requiredPrivacyUrl = 'https://serviceradar.cloud/privacy';
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -160,7 +162,7 @@ void main() {
         await tester.ensureVisible(privacyRow);
         await tester.tap(privacyRow);
         await tester.pumpAndSettle();
-        expect(openedUrls, [serviceRadarPrivacyPolicyUrl]);
+        expect(openedUrls, [_requiredPrivacyUrl]);
         expect(find.text('Privacy Policy'), findsNothing);
 
         // When external browser launch fails, fallback dialog displays the URL.
@@ -168,6 +170,12 @@ void main() {
         await tester.tap(privacyRow);
         await tester.pumpAndSettle();
         expect(find.text('Privacy Policy'), findsOneWidget);
+        expect(
+          find.byWidgetPredicate(
+            (w) => w is SelectableText && w.data == _requiredPrivacyUrl,
+          ),
+          findsOneWidget,
+        );
         await tester.tap(find.text('Close'));
         await tester.pumpAndSettle();
 
@@ -212,9 +220,9 @@ void main() {
         await tester.tap(connectPrivacy);
         await tester.pumpAndSettle();
         expect(openedUrls, [
-          serviceRadarPrivacyPolicyUrl,
-          serviceRadarPrivacyPolicyUrl,
-          serviceRadarPrivacyPolicyUrl,
+          _requiredPrivacyUrl,
+          _requiredPrivacyUrl,
+          _requiredPrivacyUrl,
         ]);
       },
     );

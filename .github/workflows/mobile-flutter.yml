@@ -79,15 +79,16 @@ jobs:
 
       - name: Verify public-repo store config hygiene
         run: |
+          set -euo pipefail
+          aapt2="$(find "$ANDROID_HOME/build-tools" -name aapt2 -type f | sort -V | tail -n 1)"
+          "$aapt2" dump packagename build/app/outputs/flutter-apk/app-debug.apk > build/apk-package.txt
           python3 - <<'PY'
           import pathlib
           import plistlib
-          import re
           import xml.etree.ElementTree as ET
 
-          pbxproj = pathlib.Path("ios/Runner.xcodeproj/project.pbxproj").read_text(encoding="utf-8")
-          assert "DEVELOPMENT_TEAM" not in pbxproj, "DEVELOPMENT_TEAM must not be committed"
-          assert "PRODUCT_BUNDLE_IDENTIFIER = com.serviceradar.mobile;" in pbxproj
+          apk_package = pathlib.Path("build/apk-package.txt").read_text(encoding="utf-8").strip()
+          assert apk_package == "com.serviceradar.mobile", f"Built APK package is {apk_package!r}"
 
           info = plistlib.loads(pathlib.Path("ios/Runner/Info.plist").read_bytes())
           assert info.get("ITSAppUsesNonExemptEncryption") is False
@@ -116,8 +117,6 @@ jobs:
           assert main_act is not None
           assert main_act.get(f"{{{ns['android']}}}supportsPictureInPicture") == "true"
 
-          gradle = pathlib.Path("android/app/build.gradle.kts").read_text(encoding="utf-8")
-          assert re.search(r'applicationId\s*=\s*"com\.serviceradar\.mobile"', gradle)
           assert pathlib.Path("store/metadata/en-US/privacy_url.txt").read_text(encoding="utf-8").strip() == "https://serviceradar.cloud/privacy"
           PY
 
@@ -145,3 +144,22 @@ jobs:
 
       - name: Build iOS app without codesigning
         run: flutter build ios --no-codesign
+
+      - name: Verify resolved iOS bundle identifier and signing team
+        run: |
+          set -euo pipefail
+          for config in Debug Profile Release; do
+            xcodebuild -project ios/Runner.xcodeproj -target Runner -configuration "$config" \
+              -showBuildSettings -json > "build/runner-settings-$config.json"
+          done
+          python3 - <<'PY'
+          import json
+          import pathlib
+
+          for config in ("Debug", "Profile", "Release"):
+              entries = json.loads(pathlib.Path(f"build/runner-settings-{config}.json").read_text(encoding="utf-8"))
+              settings = next(e["buildSettings"] for e in entries if e.get("target") == "Runner")
+              bundle_id = settings.get("PRODUCT_BUNDLE_IDENTIFIER")
+              assert bundle_id == "com.serviceradar.mobile", f"{config} bundle ID is {bundle_id!r}"
+              assert not settings.get("DEVELOPMENT_TEAM"), f"{config} resolves a committed DEVELOPMENT_TEAM"
+          PY

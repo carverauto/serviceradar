@@ -1184,11 +1184,11 @@ class CameraLiveController extends ChangeNotifier {
       await peer.setAudioMuted(true);
     }
 
-    await _closeViewer(relayId, viewerId);
-    await _closeRelay(relayId, reason);
     if (peer != null) {
       await peer.dispose();
     }
+    await _closeViewer(relayId, viewerId);
+    await _closeRelay(relayId, reason);
   }
 
   Future<void> _closeViewer(String? relayId, String? viewerId) async {

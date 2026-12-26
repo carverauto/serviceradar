@@ -16,42 +16,22 @@ val keystoreProperties = Properties().apply {
     }
 }
 
-fun signingValue(propKey: String, vararg envKeys: String): String? {
+fun signingValue(propKey: String, envKey: String): String? {
     val prop = keystoreProperties.getProperty(propKey)?.trim()
     if (!prop.isNullOrEmpty()) return prop
-    for (envKey in envKeys) {
-        val env = System.getenv(envKey)?.trim()
-        if (!env.isNullOrEmpty()) return env
-    }
-    return null
+    return System.getenv(envKey)?.trim()?.takeIf { it.isNotEmpty() }
 }
 
-val releaseStorePath = signingValue(
-    "storeFile",
-    "SERVICERADAR_ANDROID_KEYSTORE_PATH",
-    "ANDROID_KEYSTORE_PATH",
-)
+val releaseStorePath = signingValue("storeFile", "SERVICERADAR_ANDROID_KEYSTORE_PATH")
 val resolvedStoreFile = releaseStorePath
     ?.takeIf { it.isNotEmpty() }
     ?.let { path ->
         val candidate = File(path)
         if (candidate.isAbsolute) candidate else rootProject.file(path)
     }
-val releaseStorePassword = signingValue(
-    "storePassword",
-    "SERVICERADAR_ANDROID_KEYSTORE_PASSWORD",
-    "ANDROID_KEYSTORE_PASSWORD",
-)
-val releaseKeyAlias = signingValue(
-    "keyAlias",
-    "SERVICERADAR_ANDROID_KEY_ALIAS",
-    "ANDROID_KEY_ALIAS",
-)
-val releaseKeyPassword = signingValue(
-    "keyPassword",
-    "SERVICERADAR_ANDROID_KEY_PASSWORD",
-    "ANDROID_KEY_PASSWORD",
-)
+val releaseStorePassword = signingValue("storePassword", "SERVICERADAR_ANDROID_KEYSTORE_PASSWORD")
+val releaseKeyAlias = signingValue("keyAlias", "SERVICERADAR_ANDROID_KEYSTORE_KEY_ALIAS")
+val releaseKeyPassword = signingValue("keyPassword", "SERVICERADAR_ANDROID_KEYSTORE_KEY_PASSWORD")
 val requireReleaseSigning =
     System.getenv("SERVICERADAR_REQUIRE_RELEASE_SIGNING")?.equals("true", ignoreCase = true) == true
 val hasReleaseSigning =

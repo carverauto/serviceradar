@@ -79,6 +79,10 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
     private var hlsPlayerLayer: AVPlayerLayer?
     private var pipPossibleObservation: NSKeyValueObservation?
     private var startTimeoutTask: Task<Void, Never>?
+    private var hlsTimeObserver: Any?
+    private var hlsEndObserver: NSObjectProtocol?
+    private var hlsItemStatusObservation: NSKeyValueObservation?
+    private var hlsResumeOnReplace = false
 
     private var pendingStartResult: FlutterResult?
     private var restoringFromPiP = false
@@ -87,7 +91,6 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
     private var currentMode: String?
     private var currentWebRtcTextureId: Int64?
     private var currentHlsPlaylistUrl: String?
-    private var autoEnterAllowed = false
 
     nonisolated init(channel: FlutterMethodChannel, messenger: FlutterBinaryMessenger) {
         self.channel = channel
@@ -181,7 +184,6 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
             let pip = AVPictureInPictureController(contentSource: contentSource)
             pip.delegate = self
             pip.requiresLinearPlayback = true
-            pip.canStartPictureInPictureAutomaticallyFromInline = autoEnterAllowed
 
             currentWebRtcTextureId = textureNum.int64Value
             displayLayer = layer
@@ -225,12 +227,12 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
                 return
             }
             pip.delegate = self
-            pip.canStartPictureInPictureAutomaticallyFromInline = autoEnterAllowed
 
             currentHlsPlaylistUrl = rawUrl
             hlsPlayer = player
             hlsPlayerLayer = playerLayer
             pipController = pip
+            observeHlsPlayback(player)
             beginStart(pip: pip, result: result)
 
         default:
@@ -240,13 +242,8 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
     }
 
     private func updatePiPState(arguments: [String: Any]?) {
-        // On iOS, Flutter video surfaces use platform textures rather than an
-        // inline AVPlayerLayer, so PiP enters via `enterPiP` and
-        // `canStartPictureInPictureAutomaticallyFromInline` applies while the
-        // native PiP layer is active.
-        autoEnterAllowed = (arguments?["autoEnterAllowed"] as? Bool) ?? false
-        pipController?.canStartPictureInPictureAutomaticallyFromInline = autoEnterAllowed
-
+        // iOS PiP is entered only explicitly via `enterPiP`; this keeps an
+        // existing native session on the current WebRTC track or HLS window.
         guard pipController != nil, let args = arguments else { return }
         switch currentMode {
         case "webrtc":
@@ -278,14 +275,17 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
             else {
                 return
             }
+            let shouldPlay = hlsResumeOnReplace || player.rate > 0
+            hlsResumeOnReplace = false
             currentHlsPlaylistUrl = rawUrl
-            player.replaceCurrentItem(with: AVPlayerItem(url: url))
+            let item = AVPlayerItem(url: url)
+            player.replaceCurrentItem(with: item)
+            observeHlsItem(item)
             let positionMs = (args["positionMs"] as? NSNumber)?.int64Value ?? 0
             if positionMs > 0 {
                 let target = CMTime(value: positionMs, timescale: 1000)
                 player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
             }
-            let shouldPlay = (args["isPlaying"] as? Bool) ?? true
             if shouldPlay {
                 player.play()
             } else {
@@ -387,6 +387,12 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
         displayLayer?.removeFromSuperlayer()
         displayLayer = nil
 
+        observeHlsItem(nil)
+        if let token = hlsTimeObserver {
+            hlsPlayer?.removeTimeObserver(token)
+        }
+        hlsTimeObserver = nil
+        hlsResumeOnReplace = false
         hlsPlayer?.pause()
         hlsPlayer?.replaceCurrentItem(with: nil)
         hlsPlayer = nil
@@ -411,6 +417,56 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
             }
             channel.invokeMethod("onPipEvent", arguments: payload)
         }
+    }
+
+    private func observeHlsPlayback(_ player: AVPlayer) {
+        hlsTimeObserver = player.addPeriodicTimeObserver(
+            forInterval: CMTime(value: 1, timescale: 1),
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.emitHlsPlaybackEvent("progress")
+            }
+        }
+        observeHlsItem(player.currentItem)
+    }
+
+    private func observeHlsItem(_ item: AVPlayerItem?) {
+        if let observer = hlsEndObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        hlsEndObserver = nil
+        hlsItemStatusObservation?.invalidate()
+        hlsItemStatusObservation = nil
+        guard let item else { return }
+
+        hlsEndObserver = NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.didPlayToEndTimeNotification,
+            object: item,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.hlsResumeOnReplace = true
+                self?.emitHlsPlaybackEvent("ended")
+            }
+        }
+        hlsItemStatusObservation = item.observe(\.status, options: [.new]) {
+            [weak self] observed, _ in
+            guard observed.status == .failed else { return }
+            Task { @MainActor [weak self] in
+                self?.hlsResumeOnReplace = true
+                self?.emitHlsPlaybackEvent("failed")
+            }
+        }
+    }
+
+    private func emitHlsPlaybackEvent(_ event: String) {
+        guard currentMode == "hls", hlsPlayer != nil else { return }
+        var payload: [String: Any] = ["event": event, "inPipWindow": false]
+        for (k, v) in currentHlsPlaybackPayload() {
+            payload[k] = v
+        }
+        channel.invokeMethod("onPipEvent", arguments: payload)
     }
 
     private func currentHlsPlaybackPayload() -> [String: Any] {
