@@ -59,37 +59,34 @@ defmodule ServiceRadarWebNGWeb.Api.DeadLetterController do
 
   # Preserves presence of `:contract` and `:reason` keys when explicitly supplied
   # (including JSON `null` -> `nil`, which selects messages missing that header).
-  # Passing `all: true` clears contract/reason filters and acts on all held dead
-  # letters. `through_sequence` (the inventory snapshot boundary) is required so
-  # messages that arrived after the inspected inventory are never selected.
+  # `all: true` selects every held dead letter and may not be combined with a
+  # contract or reason filter. `through_sequence` (the inventory snapshot
+  # boundary) is required so messages that arrived after the inspected inventory
+  # are never selected.
   defp parse_group(params) do
-    with {:ok, through_sequence} <- parse_through_sequence(params["through_sequence"]),
-         {:ok, all?} <- parse_all(params["all"]) do
-      if all? do
-        {:ok, %{through_sequence: through_sequence}}
-      else
-        with {:ok, contract_opt} <- parse_header_filter(params, "contract"),
-             {:ok, reason_opt} <- parse_header_filter(params, "reason") do
-          group =
-            %{}
-            |> maybe_put_header(:contract, contract_opt)
-            |> maybe_put_header(:reason, reason_opt)
-            |> Map.put(:through_sequence, through_sequence)
+    with {:ok, through_sequence} <- parse_through_sequence(Map.get(params, "through_sequence")),
+         {:ok, all?} <- parse_all(Map.get(params, "all", false)),
+         {:ok, contract_opt} <- parse_header_filter(params, "contract"),
+         {:ok, reason_opt} <- parse_header_filter(params, "reason") do
+      filters =
+        %{}
+        |> maybe_put_header(:contract, contract_opt)
+        |> maybe_put_header(:reason, reason_opt)
 
-          if map_size(Map.delete(group, :through_sequence)) == 0 do
-            {:error, {:invalid_request, "Specify contract, reason, or all=true to select dead letters"}}
-          else
-            {:ok, group}
-          end
-        end
+      cond do
+        all? and map_size(filters) > 0 ->
+          {:error, {:invalid_request, "all=true may not be combined with contract or reason"}}
+
+        not all? and map_size(filters) == 0 ->
+          {:error, {:invalid_request, "Specify contract, reason, or all=true to select dead letters"}}
+
+        true ->
+          {:ok, Map.put(filters, :through_sequence, through_sequence)}
       end
     end
   end
 
-  defp parse_all(nil), do: {:ok, false}
   defp parse_all(val) when is_boolean(val), do: {:ok, val}
-  defp parse_all("true"), do: {:ok, true}
-  defp parse_all("false"), do: {:ok, false}
   defp parse_all(_), do: {:error, {:invalid_request, "all must be a boolean"}}
 
   defp parse_header_filter(params, key) do
@@ -112,13 +109,6 @@ defmodule ServiceRadarWebNGWeb.Api.DeadLetterController do
   defp maybe_put_header(group, key, {:present, value}), do: Map.put(group, key, value)
 
   defp parse_through_sequence(seq) when is_integer(seq) and seq > 0, do: {:ok, seq}
-
-  defp parse_through_sequence(seq) when is_binary(seq) do
-    case Integer.parse(String.trim(seq)) do
-      {n, ""} when n > 0 -> {:ok, n}
-      _ -> {:error, {:invalid_request, "through_sequence must be a positive integer"}}
-    end
-  end
 
   defp parse_through_sequence(_), do: {:error, {:invalid_request, "through_sequence must be a positive integer"}}
 

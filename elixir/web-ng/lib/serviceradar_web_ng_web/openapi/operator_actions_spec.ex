@@ -249,7 +249,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
           "name" => %{"type" => "string"},
           "version" => %{"type" => "string"},
           "source" => %{"type" => "string"},
-          "hosts" => %{"type" => "string", "enum" => ["all", "selected", "connected"]},
+          "hosts" => %{"type" => "string", "enum" => ["all", "selected"]},
           "agent_ids" => %{"type" => "array", "minItems" => 1, "items" => %{"type" => "string", "minLength" => 1}},
           "partition_id" => %{"type" => "string", "minLength" => 1},
           "timeout_ms" => %{"type" => "integer", "minimum" => 1000, "maximum" => 15_000}
@@ -259,6 +259,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
         "type" => "object",
         "properties" => %{
           "sources" => %{
+            "description" => "Agent inventory sources to scan, such as dpkg or rpm. Omit to scan every source the agent has enabled.",
             "type" => "array",
             "minItems" => 1,
             "maxItems" => 16,
@@ -356,7 +357,10 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
         "properties" => %{
           "contract" => %{"type" => "string", "nullable" => true},
           "reason" => %{"type" => "string", "nullable" => true},
-          "all" => %{"type" => "boolean"},
+          "all" => %{
+            "type" => "boolean",
+            "description" => "Select every held dead letter. May not be combined with contract or reason."
+          },
           "through_sequence" => %{
             "type" => "integer",
             "minimum" => 1,

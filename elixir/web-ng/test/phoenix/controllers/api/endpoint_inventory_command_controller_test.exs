@@ -211,11 +211,17 @@ defmodule ServiceRadarWebNGWeb.Api.EndpointInventoryCommandControllerTest do
 
     resp =
       conn
-      |> post(~p"/api/v1/devices/#{device.uid}/endpoint-inventory/scan", %{"sources" => ["os_packages"]})
+      |> post(~p"/api/v1/devices/#{device.uid}/endpoint-inventory/scan", %{"sources" => ["dpkg"]})
       |> json_response(202)
 
     assert resp["data"]["command_id"] == "cmd-scan-1"
-    assert_received {:scan, ^agent_id, %{sources: ["os_packages"]}, _opts}
+    assert_received {:scan, ^agent_id, %{sources: ["dpkg"]}, _opts}
+
+    assert conn
+           |> post(~p"/api/v1/devices/#{device.uid}/endpoint-inventory/scan", %{})
+           |> json_response(202)
+
+    assert_received {:scan, ^agent_id, %{sources: []}, _opts}
 
     Application.put_env(
       :serviceradar_web_ng,
@@ -223,7 +229,7 @@ defmodule ServiceRadarWebNGWeb.Api.EndpointInventoryCommandControllerTest do
       {:error, {:rate_limited, :endpoint_inventory_force_fresh_scan, 42}}
     )
 
-    for sources <- [[], [""], "os_packages"] do
+    for sources <- [[], [""], "dpkg", nil] do
       assert conn
              |> post(~p"/api/v1/devices/#{device.uid}/endpoint-inventory/scan", %{"sources" => sources})
              |> json_response(400)

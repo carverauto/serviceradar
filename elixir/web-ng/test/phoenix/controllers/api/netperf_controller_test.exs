@@ -300,6 +300,26 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfControllerTest do
            |> json_response(400)
            |> Map.get("error") == "invalid_request"
 
+    for body <- [
+          Map.put(run_body, "bandwidth_bps", nil),
+          Map.put(run_body, "protocol", nil),
+          Map.put(run_body, "target_port", "5199"),
+          Map.put(run_body, "responder_agent_id", nil),
+          Map.delete(run_body, "target_address")
+        ] do
+      assert conn
+             |> post(~p"/api/admin/netperf/runs", body)
+             |> json_response(400)
+             |> Map.get("error") == "invalid_request"
+    end
+
+    for body <- [%{"enabled" => "false"}, %{"listen_port" => "5199"}] do
+      assert conn
+             |> patch(~p"/api/admin/netperf/responders/#{responder_id}", body)
+             |> json_response(400)
+             |> Map.get("error") == "invalid_request"
+    end
+
     refute_received {:netperf_run_dispatched, _, _, _}
 
     # 5. Deletes in dependency order

@@ -13,27 +13,18 @@ defmodule ServiceRadarWebNGWeb.Api.AdminJobController do
   alias ServiceRadarWebNG.RBAC
 
   @permission "settings.jobs.manage"
-  @default_per_page 50
-  @max_per_page 200
 
   @doc "GET /api/admin/jobs"
-  def index(conn, params) do
-    with {:ok, _scope} <- authorize_current(conn),
-         {:ok, filters} <- parse_list_filters(params) do
-      {jobs, filtered_count} = job_catalog().list_jobs(filters)
+  def index(conn, _params) do
+    case authorize_current(conn) do
+      {:ok, _scope} ->
+        json(conn, %{"data" => Enum.map(job_catalog().list_all_jobs(), &job_to_json/1)})
 
-      json(conn, %{
-        "data" => Enum.map(jobs, &job_to_json/1),
-        "pagination" => %{
-          "page" => filters[:page],
-          "per_page" => filters[:per_page],
-          "total_count" => filtered_count
-        }
-      })
-    else
-      {:error, :unauthorized} -> send_error(conn, :unauthorized, "unauthorized", "Authentication required")
-      {:error, :forbidden} -> send_error(conn, :forbidden, "forbidden", "Missing settings.jobs.manage permission")
-      {:error, :invalid_request, message} -> send_error(conn, :bad_request, "invalid_request", message)
+      {:error, :unauthorized} ->
+        send_error(conn, :unauthorized, "unauthorized", "Authentication required")
+
+      {:error, :forbidden} ->
+        send_error(conn, :forbidden, "forbidden", "Missing settings.jobs.manage permission")
     end
   end
 
@@ -88,79 +79,6 @@ defmodule ServiceRadarWebNGWeb.Api.AdminJobController do
         end
     end
   end
-
-  defp parse_list_filters(params) do
-    with {:ok, source} <- parse_source(params["source"]),
-         {:ok, enabled} <- parse_enabled(params["enabled"]),
-         {:ok, sort_by} <- parse_sort_by(params["sort_by"]),
-         {:ok, sort_dir} <- parse_sort_dir(params["sort_dir"]),
-         {:ok, page} <- parse_positive_int(params["page"], 1, 10_000, "page"),
-         {:ok, per_page} <- parse_positive_int(params["per_page"], @default_per_page, @max_per_page, "per_page") do
-      {:ok,
-       [
-         source: source,
-         search: normalize_search(params["search"]),
-         enabled: enabled,
-         sort_by: sort_by,
-         sort_dir: sort_dir,
-         page: page,
-         per_page: per_page
-       ]}
-    end
-  end
-
-  defp parse_source(nil), do: {:ok, nil}
-  defp parse_source(""), do: {:ok, nil}
-  defp parse_source("cron_plugin"), do: {:ok, :cron_plugin}
-  defp parse_source("ash_oban"), do: {:ok, :ash_oban}
-  defp parse_source("self_scheduling"), do: {:ok, :self_scheduling}
-  defp parse_source("manual"), do: {:ok, :manual}
-
-  defp parse_source(_), do: {:error, :invalid_request, "source must be cron_plugin, ash_oban, self_scheduling, or manual"}
-
-  defp parse_enabled(nil), do: {:ok, nil}
-  defp parse_enabled(""), do: {:ok, nil}
-  defp parse_enabled("true"), do: {:ok, true}
-  defp parse_enabled(true), do: {:ok, true}
-  defp parse_enabled("false"), do: {:ok, false}
-  defp parse_enabled(false), do: {:ok, false}
-  defp parse_enabled(_), do: {:error, :invalid_request, "enabled must be true or false"}
-
-  defp parse_sort_by(nil), do: {:ok, nil}
-  defp parse_sort_by(""), do: {:ok, nil}
-  defp parse_sort_by("name"), do: {:ok, :name}
-  defp parse_sort_by("source"), do: {:ok, :source}
-  defp parse_sort_by("cron"), do: {:ok, :cron}
-  defp parse_sort_by("last_run_at"), do: {:ok, :last_run_at}
-  defp parse_sort_by("next_run_at"), do: {:ok, :next_run_at}
-
-  defp parse_sort_by(_), do: {:error, :invalid_request, "sort_by must be name, source, cron, last_run_at, or next_run_at"}
-
-  defp parse_sort_dir(nil), do: {:ok, :asc}
-  defp parse_sort_dir(""), do: {:ok, :asc}
-  defp parse_sort_dir("asc"), do: {:ok, :asc}
-  defp parse_sort_dir("desc"), do: {:ok, :desc}
-  defp parse_sort_dir(_), do: {:error, :invalid_request, "sort_dir must be asc or desc"}
-
-  defp parse_positive_int(nil, default, _max, _field), do: {:ok, default}
-  defp parse_positive_int("", default, _max, _field), do: {:ok, default}
-
-  defp parse_positive_int(value, _default, max, _field) when is_integer(value) and value > 0 do
-    {:ok, min(value, max)}
-  end
-
-  defp parse_positive_int(value, default, max, field) when is_binary(value) do
-    case Integer.parse(String.trim(value)) do
-      {n, ""} when n > 0 -> parse_positive_int(n, default, max, field)
-      _ -> {:error, :invalid_request, "#{field} must be a positive integer"}
-    end
-  end
-
-  defp parse_positive_int(_value, _default, _max, field),
-    do: {:error, :invalid_request, "#{field} must be a positive integer"}
-
-  defp normalize_search(value) when is_binary(value), do: String.trim(value)
-  defp normalize_search(_), do: ""
 
   defp job_to_json(job) do
     %{

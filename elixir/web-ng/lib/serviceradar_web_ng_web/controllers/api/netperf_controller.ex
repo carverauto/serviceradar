@@ -366,40 +366,34 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
     end
   end
 
-  defp parse_run_request(params) do
-    sender_agent_id =
-      case params["sender_agent_id"] do
-        val when is_binary(val) -> String.trim(val)
-        _ -> ""
-      end
+  @run_required_keys ~w(sender_agent_id responder_agent_id target_address)
+  @run_optional_string_keys ~w(protocol direction)
+  @run_integer_keys ~w(target_port bandwidth_bps duration_sec omit_sec parallel packet_length)
 
-    if sender_agent_id == "" do
-      {:error, :invalid_request, "sender_agent_id is required"}
-    else
-      with {:ok, scalar_params} <- parse_scalar_run_params(params),
-           merged = Map.merge(NetperfService.default_run_params(), scalar_params),
-           {:ok, run_params} <- NetperfService.build_run_params(merged) do
-        {:ok, sender_agent_id, run_params}
-      end
+  defp parse_run_request(params) do
+    with {:ok, scalar_params} <- parse_scalar_run_params(params),
+         merged = Map.merge(NetperfService.default_run_params(), scalar_params),
+         {:ok, run_params} <- NetperfService.build_run_params(merged) do
+      {:ok, scalar_params["sender_agent_id"], run_params}
     end
   end
 
-  @run_string_keys ~w(sender_agent_id responder_agent_id target_address protocol direction)
-  @run_integer_keys ~w(target_port bandwidth_bps duration_sec omit_sec parallel packet_length)
-
   defp parse_scalar_run_params(params) do
-    Enum.reduce_while(@run_string_keys ++ @run_integer_keys, {:ok, %{}}, fn key, {:ok, acc} ->
-      case run_param(key, Map.get(params, key)) do
-        {:ok, nil} -> {:cont, {:ok, acc}}
+    keys = @run_required_keys ++ @run_optional_string_keys ++ @run_integer_keys
+
+    Enum.reduce_while(keys, {:ok, %{}}, fn key, {:ok, acc} ->
+      case run_param(key, Map.get(params, key, :absent)) do
+        {:ok, :absent} -> {:cont, {:ok, acc}}
         {:ok, value} -> {:cont, {:ok, Map.put(acc, key, value)}}
         {:error, _, _} = error -> {:halt, error}
       end
     end)
   end
 
-  defp run_param(_key, nil), do: {:ok, nil}
+  defp run_param(key, :absent) when key in @run_required_keys, do: {:error, :invalid_request, "#{key} is required"}
+  defp run_param(_key, :absent), do: {:ok, :absent}
 
-  defp run_param(key, value) when key in @run_string_keys do
+  defp run_param(key, value) when key in @run_required_keys or key in @run_optional_string_keys do
     case parse_nonempty_string(value, key) do
       {:ok, trimmed} -> {:ok, trimmed}
       _ -> {:error, :invalid_request, "#{key} must be a non-blank string"}
@@ -407,7 +401,6 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
   end
 
   defp run_param(_key, value) when is_integer(value), do: {:ok, Integer.to_string(value)}
-  defp run_param(_key, value) when is_binary(value), do: {:ok, value}
   defp run_param(key, _value), do: {:error, :invalid_request, "#{key} must be an integer"}
 
   defp parse_required_string(params, key, true) do
@@ -452,8 +445,6 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
     case Map.fetch(params, key) do
       :error -> {:ok, nil}
       {:ok, value} when is_boolean(value) -> {:ok, value}
-      {:ok, "true"} -> {:ok, true}
-      {:ok, "false"} -> {:ok, false}
       {:ok, _} -> {:error, :invalid_request, "#{key} must be a boolean"}
     end
   end
@@ -465,12 +456,6 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
 
       {:ok, value} when is_integer(value) ->
         {:ok, value}
-
-      {:ok, value} when is_binary(value) ->
-        case Integer.parse(String.trim(value)) do
-          {n, ""} -> {:ok, n}
-          _ -> {:error, :invalid_request, "#{key} must be an integer"}
-        end
 
       {:ok, _} ->
         {:error, :invalid_request, "#{key} must be an integer"}

@@ -15,7 +15,8 @@ defmodule ServiceRadarWebNG.Diagnostics.MtrRunner do
   @default_concurrency 64
   @max_concurrency 256
   @default_selector_limit 100
-  @max_selector_limit 500
+  @max_api_selector_limit 500
+  @max_form_selector_limit 5_000
   @max_hops_limit 64
 
   @spec protocols() :: [String.t()]
@@ -79,7 +80,7 @@ defmodule ServiceRadarWebNG.Diagnostics.MtrRunner do
              param(params, "selector_limit", strict?),
              @default_selector_limit,
              1,
-             @max_selector_limit,
+             if(strict?, do: @max_api_selector_limit, else: @max_form_selector_limit),
              strict?,
              :invalid_selector_limit
            ),

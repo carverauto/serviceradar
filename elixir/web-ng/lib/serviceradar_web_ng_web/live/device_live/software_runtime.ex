@@ -191,7 +191,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareRuntime do
   end
 
   defp scan(socket) do
-    payload = %{sources: ["os_packages"], query: nil, metadata: command_metadata()}
+    payload = %{sources: [], query: nil, metadata: command_metadata()}
 
     with :ok <- authorize(socket, @scan_permission),
          {:ok, agent_id} <- agent_id(socket),

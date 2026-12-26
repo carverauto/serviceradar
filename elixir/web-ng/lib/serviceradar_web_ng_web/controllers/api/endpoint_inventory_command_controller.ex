@@ -158,7 +158,7 @@ defmodule ServiceRadarWebNGWeb.Api.EndpointInventoryCommandController do
   defp validation_message(:missing_agent_ids), do: "agent_ids must be a non-empty array of non-blank agent ids"
 
   defp validation_message(:invalid_hosts),
-    do: "hosts must be all, connected, or selected; agent_ids requires hosts selected or omitted"
+    do: "hosts must be all or selected; agent_ids requires hosts selected or omitted"
 
   defp validation_message(:invalid_mode), do: "mode must be detail or count"
   defp validation_message(:invalid_limit), do: "limit must be an integer between 1 and 100"

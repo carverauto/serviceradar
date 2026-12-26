@@ -23,7 +23,6 @@ defmodule ServiceRadarWebNG.Inventory.EndpointInventoryRunner do
   @max_timeout_ms 15_000
   @ask_ttl_seconds 30
   @scan_ttl_seconds 120
-  @default_sources ["os_packages"]
   @max_sources 16
   @uid_pattern ~r/^[A-Za-z0-9][A-Za-z0-9:._-]*$/
 
@@ -130,7 +129,7 @@ defmodule ServiceRadarWebNG.Inventory.EndpointInventoryRunner do
   @doc """
   Parses target agent selection (`:all` or a non-empty list of agent IDs).
 
-  `hosts` may be omitted, `"all"`/`"connected"` (every connected agent), or
+  `hosts` may be omitted or `"all"` (every connected agent), or
   `"selected"` (requires `agent_ids`). `agent_ids` is an array of non-blank
   strings and may only accompany an omitted or `"selected"` `hosts`. An
   explicit `null` is rejected rather than treated as omission.
@@ -139,7 +138,7 @@ defmodule ServiceRadarWebNG.Inventory.EndpointInventoryRunner do
   def asked_agents(params) when is_map(params) do
     with {:ok, agent_ids} <- parse_agent_ids(Map.get(params, "agent_ids", :absent)) do
       case {Map.get(params, "hosts", :absent), agent_ids} do
-        {hosts, :absent} when hosts in [:absent, "all", "connected"] -> {:ok, :all}
+        {hosts, :absent} when hosts in [:absent, "all"] -> {:ok, :all}
         {"selected", :absent} -> {:error, :missing_agent_ids}
         {hosts, ids} when hosts in [:absent, "selected"] and is_list(ids) -> {:ok, ids}
         _ -> {:error, :invalid_hosts}
@@ -260,7 +259,7 @@ defmodule ServiceRadarWebNG.Inventory.EndpointInventoryRunner do
 
   defp parse_timeout_ms(_), do: {:error, :invalid_timeout_ms}
 
-  defp parse_sources(:absent), do: {:ok, @default_sources}
+  defp parse_sources(:absent), do: {:ok, []}
 
   defp parse_sources(sources) when is_list(sources) and sources != [] and length(sources) <= @max_sources do
     if Enum.all?(sources, &(is_binary(&1) and String.trim(&1) != "")) do

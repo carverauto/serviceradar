@@ -26,7 +26,7 @@ defmodule ServiceRadarWebNGWeb.Api.AdminJobControllerTest do
       integration_source_id: nil
     }
 
-    def list_jobs(_filters), do: {[@sample_job], 1}
+    def list_all_jobs, do: [@sample_job]
     def get_job("manual:sample_maintenance"), do: {:ok, @sample_job}
     def get_job(_), do: {:error, :not_found}
     def trigger_job(@sample_job) do
@@ -93,9 +93,6 @@ defmodule ServiceRadarWebNGWeb.Api.AdminJobControllerTest do
 
     list = conn |> get(~p"/api/admin/jobs") |> json_response(200)
     assert [%{"id" => "manual:sample_maintenance", "encoded_id" => encoded}] = list["data"]
-
-    invalid_sort = conn |> get(~p"/api/admin/jobs?sort_by=not_a_column") |> json_response(400)
-    assert invalid_sort["error"] == "invalid_request"
 
     triggered = conn |> post(~p"/api/admin/jobs/#{encoded}/trigger", %{}) |> json_response(202)
     assert triggered["data"]["oban_job_id"] == 42

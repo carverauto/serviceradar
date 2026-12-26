@@ -114,7 +114,12 @@ defmodule ServiceRadarWebNGWeb.Api.DeadLetterControllerTest do
 
     for {path, body} <- [
           {~p"/api/admin/edge/dead-letters/purge", %{"all" => true}},
-          {~p"/api/admin/edge/dead-letters/replay", %{"contract" => nil, "reason" => "decode_failed"}}
+          {~p"/api/admin/edge/dead-letters/replay", %{"contract" => nil, "reason" => "decode_failed"}},
+          {~p"/api/admin/edge/dead-letters/purge", %{"all" => "true", "through_sequence" => 100}},
+          {~p"/api/admin/edge/dead-letters/purge", %{"all" => nil, "contract" => "x", "through_sequence" => 100}},
+          {~p"/api/admin/edge/dead-letters/purge", %{"all" => true, "contract" => "x", "through_sequence" => 100}},
+          {~p"/api/admin/edge/dead-letters/replay", %{"all" => false, "through_sequence" => 100}},
+          {~p"/api/admin/edge/dead-letters/replay", %{"reason" => "decode_failed", "through_sequence" => "100"}}
         ] do
       assert conn |> post(path, body) |> json_response(400) |> Map.get("error") == "invalid_request"
     end
