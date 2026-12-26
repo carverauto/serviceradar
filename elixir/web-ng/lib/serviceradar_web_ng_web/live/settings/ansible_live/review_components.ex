@@ -11,10 +11,10 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.ReviewComponents do
 
   use ServiceRadarWebNGWeb, :html
 
+  ## Memberships -------------------------------------------------------------
+  alias Phoenix.HTML.Form
   alias ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview
   alias ServiceRadarWebNGWeb.Settings.AnsibleLive.MembershipReview
-
-  ## Memberships -------------------------------------------------------------
 
   attr :controllers, :list, required: true
   attr :controller_id, :string, default: nil
@@ -597,9 +597,9 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.ReviewComponents do
       </div>
     </.ui_modal>
     """
-  end
 
-  ## Template bindings -------------------------------------------------------
+    ## Template bindings -------------------------------------------------------
+  end
 
   attr :controllers, :list, required: true
   attr :controller_id, :string, default: nil
@@ -622,11 +622,13 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.ReviewComponents do
   attr :timezone, :string, required: true
 
   def bindings_panel(assigns) do
+    selected = Enum.find(assigns.templates, &(&1.job_template_id == assigns.template_id))
+    assigns = assign(assigns, :selected_template, selected)
+
     ~H"""
     <p class="text-sm text-sr-muted">
-      A binding pins one existing AWX job template to reviewed project, revision, inventory,
-      credentials, and execution environment. These actions review existing AWX configuration;
-      they do not create or change anything in AWX.
+      Choose an AWX template to review its settings or see previous approvals.
+      Approving a binding does not run the playbook or change AWX.
     </p>
 
     <datalist id="ansible-binding-template-options">
@@ -666,18 +668,17 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.ReviewComponents do
           </select>
         </label>
         <label class="flex flex-col gap-1.5">
-          <span class="text-sm font-medium text-sr-ink">AWX job template ID</span>
+          <span class="text-sm font-medium text-sr-ink">AWX job template</span>
           <input
             id="ansible-binding-template"
             type="text"
-            inputmode="numeric"
             name="template_id"
             list="ansible-binding-template-options"
             value={@template_id}
             phx-debounce="400"
             disabled={not is_nil(@pending)}
             class={ui_field_class(size: "sm", mono: true)}
-            placeholder="Template ID"
+            placeholder="Choose a template or enter its ID"
           />
         </label>
       </.form>
@@ -696,6 +697,24 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.ReviewComponents do
     </div>
 
     <.ui_alert :if={@notice} variant="warning" id="ansible-binding-notice">{@notice}</.ui_alert>
+
+    <div
+      :if={@selected_template && !@show_form}
+      id="ansible-binding-selection"
+      class="rounded-sr-surface border border-sr-line bg-sr-subtle p-3 text-sm"
+    >
+      <strong>{@selected_template.name}</strong>
+      <p class="text-sr-muted">
+        Template {@template_id} · Project {fmt(@selected_template.project_id)} ·
+        Inventory {fmt(@selected_template.inventory_id)}
+      </p>
+    </div>
+    <p
+      :if={@template_id && !@selected_template && !@notice && !@show_form}
+      class="text-sm text-sr-muted"
+    >
+      Template {@template_id} is missing from the available catalog. Verify the ID in AWX.
+    </p>
 
     <.binding_form
       :if={@show_form}
@@ -733,7 +752,9 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.ReviewComponents do
         <tbody id="ansible-binding-versions" phx-update="stream">
           <tr id="ansible-binding-versions-empty" class="hidden only:table-row">
             <td colspan="8" class="text-center text-sm text-sr-muted">
-              No binding versions for template {@template_id}.
+              <span :if={!@notice}>
+                No saved approvals for template {@template_id}. Choose “Review a binding” to create the first.
+              </span>
             </td>
           </tr>
           <tr :for={{id, binding} <- @versions} id={id}>
@@ -802,15 +823,21 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.ReviewComponents do
       assign(
         assigns,
         :selected_memberships,
-        assigns.form |> Phoenix.HTML.Form.input_value(:membership_ids) |> List.wrap()
+        assigns.form |> Form.input_value(:membership_ids) |> List.wrap()
       )
+
+    has_inputs =
+      Enum.any?([:input_schema, :input_classifications], fn field ->
+        Form.input_value(assigns.form, field) not in [nil, ""]
+      end)
+
+    assigns = assign(assigns, :has_inputs, has_inputs)
 
     ~H"""
     <div class="rounded-lg border border-sr-line bg-sr-subtle/60 p-4">
       <h2 class="text-lg font-medium">Review a binding version</h2>
       <p class="mb-3 text-sm text-sr-muted">
-        Enter the AWX objects to bind. Prepare reads them from AWX and shows what it observed;
-        nothing is approved until you inspect that review and create the binding.
+        Check the IDs against AWX, then prepare a preview. Approval is a separate step.
       </p>
 
       <.form
@@ -834,12 +861,6 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.ReviewComponents do
             list="ansible-binding-inventory-options"
             help="Inventories with current memberships are suggested."
           />
-          <.binding_field
-            form={@form}
-            field={:credential_ids}
-            label="Credential IDs"
-            help="AWX credential IDs, comma separated. IDs only; no secret values."
-          />
           <.binding_field form={@form} field={:machine_credential_id} label="Machine credential ID" />
           <.binding_field
             form={@form}
@@ -847,6 +868,12 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.ReviewComponents do
             label="Execution environment ID"
           />
 
+          <.binding_field
+            form={@form}
+            field={:credential_ids}
+            label="All credential IDs (optional)"
+            help="Leave blank for the machine credential alone. Otherwise list all IDs, comma separated. Never enter secrets."
+          />
           <p class="text-xs text-sr-muted md:col-span-3">
             Picking a job template prefills its project and inventory from the catalog sync when
             known. Prepare re-reads AWX, and its review is what you approve.
@@ -901,28 +928,35 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.ReviewComponents do
             help="60 to 86400. Default 3600."
           />
 
-          <label class="flex flex-col gap-1.5 md:col-span-3">
-            <span class="text-sm font-medium text-sr-ink">Input schema (optional)</span>
-            <span class="text-xs text-sr-muted">
-              JSON object declaring typed, non-secret launch inputs. Declarations only; values are
-              entered at launch and password, raw variable, and transport fields are rejected.
-            </span>
-            <textarea
-              id="ansible-binding-input-schema"
-              name="binding[input_schema]"
-              rows="3"
-              class={ui_field_class(size: "sm", mono: true)}
-            >{Phoenix.HTML.Form.input_value(@form, :input_schema)}</textarea>
-          </label>
-          <label class="flex flex-col gap-1.5 md:col-span-3">
-            <span class="text-sm font-medium text-sr-ink">Input classifications (optional)</span>
-            <textarea
-              id="ansible-binding-input-classifications"
-              name="binding[input_classifications]"
-              rows="2"
-              class={ui_field_class(size: "sm", mono: true)}
-            >{Phoenix.HTML.Form.input_value(@form, :input_classifications)}</textarea>
-          </label>
+          <details
+            id="ansible-binding-advanced"
+            class="md:col-span-3"
+            open={@has_inputs}
+          >
+            <summary class="cursor-pointer text-sm font-medium">Optional launch inputs</summary>
+            <label class="flex flex-col gap-1.5 md:col-span-3">
+              <span class="text-sm font-medium text-sr-ink">Input schema (optional)</span>
+              <span class="text-xs text-sr-muted">
+                JSON object declaring typed, non-secret launch inputs. Declarations only; values are
+                entered at launch and password, raw variable, and transport fields are rejected.
+              </span>
+              <textarea
+                id="ansible-binding-input-schema"
+                name="binding[input_schema]"
+                rows="3"
+                class={ui_field_class(size: "sm", mono: true)}
+              >{Phoenix.HTML.Form.input_value(@form, :input_schema)}</textarea>
+            </label>
+            <label class="flex flex-col gap-1.5 md:col-span-3">
+              <span class="text-sm font-medium text-sr-ink">Input classifications (optional)</span>
+              <textarea
+                id="ansible-binding-input-classifications"
+                name="binding[input_classifications]"
+                rows="2"
+                class={ui_field_class(size: "sm", mono: true)}
+              >{Phoenix.HTML.Form.input_value(@form, :input_classifications)}</textarea>
+            </label>
+          </details>
         </fieldset>
 
         <div class="flex justify-end gap-2 pt-3">
@@ -1001,7 +1035,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.ReviewComponents do
       on_cancel="discard_binding_review"
       data-return-focus="#ansible-binding-prepare"
     >
-      <:title>Broker-observed review</:title>
+      <:title>Approve AWX template {@attrs["job_template_id"]}?</:title>
 
       <.ui_alert :if={@review.changed?} variant="warning" id="ansible-binding-review-changed">
         AWX changed after the previous review, so nothing was created. This is the refreshed
@@ -1009,17 +1043,22 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.ReviewComponents do
       </.ui_alert>
 
       <p class="text-sm text-sr-muted">
-        Read from AWX through the controller's agent. Create repeats these reads and refuses
-        the binding if the result no longer matches this review's digest.
+        ServiceRadar checks AWX again before saving. If anything changes, you’ll review it again.
+        Choose devices separately when launching the playbook.
       </p>
 
+      <div id="ansible-binding-selected-hosts" class="text-sm">
+        <strong>Memberships selected for review ({length(@review.selected_labels)})</strong>
+        <ul class="max-h-24 overflow-y-auto break-words">
+          <li :for={label <- @review.selected_labels}>{label}</li>
+        </ul>
+      </div>
       <dl class="grid grid-cols-1 gap-x-6 gap-y-2 text-sm md:grid-cols-3">
         <.review_row label="Job template" value={@attrs["job_template_id"]} mono />
         <.review_row
           label="Inventory policy"
           value={"#{@attrs["inventory_policy"]}: #{fmt(@attrs["allowed_inventory_ids"])}"}
         />
-        <.review_row label="Inventory groups" value={fmt(@attrs["inventory_group_names"])} />
         <.review_row label="Project" value={@attrs["project_id"]} mono />
         <.review_row label="SCM revision" value={@attrs["scm_revision"]} mono />
         <.review_row label="Update project on launch" value={fmt(@attrs["project_update_on_launch"])} />
@@ -1028,42 +1067,50 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.ReviewComponents do
         <.review_row label="Credentials" value={credentials_label(@attrs["credentials"])} />
         <.review_row label="Run mode" value={fmt(@attrs["run_mode_supported"])} />
         <.review_row label="Check mode" value={fmt(@attrs["check_mode_supported"])} />
-        <.review_row label="AWX principal ID" value={@attrs["awx_created_by_id"]} mono />
-        <.review_row label="Prompt: inventory" value={fmt(@attrs["ask_inventory_on_launch"])} />
-        <.review_row label="Prompt: limit" value={fmt(@attrs["ask_limit_on_launch"])} />
-        <.review_row label="Prompt: credentials" value={fmt(@attrs["ask_credential_on_launch"])} />
-        <.review_row label="Prompt: job type" value={fmt(@attrs["ask_job_type_on_launch"])} />
         <.review_row label="Content SHA-256 (attested)" value={@attrs["content_sha256"]} mono />
         <.review_row label="Review ticket (attested)" value={@metadata["review_ticket"]} />
-        <.review_row
-          label="AWX snapshot digest"
-          value={@attrs["reviewed_launch_snapshot_digest"]}
-          mono
-        />
         <.review_row label="Approval TTL (s)" value={@ttl} mono />
       </dl>
 
-      <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
-        <div>
-          <p class="text-xs text-sr-muted">Input schema</p>
-          <pre class="overflow-x-auto rounded-sr-control bg-sr-subtle p-2 text-xs">{fmt_json(@attrs["input_schema"])}</pre>
+      <details id="ansible-binding-details">
+        <summary class="cursor-pointer text-sm font-medium">
+          Inventory groups, prompts, inputs and verification details
+        </summary>
+        <dl class="mt-3 grid grid-cols-1 gap-3 text-sm md:grid-cols-2">
+          <.review_row label="AWX principal ID" value={@attrs["awx_created_by_id"]} mono />
+          <.review_row label="Prompt: inventory" value={fmt(@attrs["ask_inventory_on_launch"])} />
+          <.review_row label="Prompt: limit" value={fmt(@attrs["ask_limit_on_launch"])} />
+          <.review_row label="Prompt: credentials" value={fmt(@attrs["ask_credential_on_launch"])} />
+          <.review_row label="Prompt: job type" value={fmt(@attrs["ask_job_type_on_launch"])} />
+          <.review_row
+            label="AWX snapshot digest"
+            value={@attrs["reviewed_launch_snapshot_digest"]}
+            mono
+          />
+          <.review_row label="Inventory groups" value={fmt(@attrs["inventory_group_names"])} />
+        </dl>
+        <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
+          <div>
+            <p class="text-xs text-sr-muted">Input schema</p>
+            <pre class="overflow-x-auto rounded-sr-control bg-sr-subtle p-2 text-xs">{fmt_json(@attrs["input_schema"])}</pre>
+          </div>
+          <div>
+            <p class="text-xs text-sr-muted">Input classifications</p>
+            <pre class="overflow-x-auto rounded-sr-control bg-sr-subtle p-2 text-xs">{fmt_json(@attrs["input_classifications"])}</pre>
+          </div>
         </div>
-        <div>
-          <p class="text-xs text-sr-muted">Input classifications</p>
-          <pre class="overflow-x-auto rounded-sr-control bg-sr-subtle p-2 text-xs">{fmt_json(@attrs["input_classifications"])}</pre>
-        </div>
-      </div>
 
-      <p class="text-sm">
-        Review digest:
-        <code id="ansible-binding-review-digest" class="break-all text-xs">{@review.digest}</code>
-      </p>
+        <p class="text-sm">
+          Review digest:
+          <code id="ansible-binding-review-digest" class="break-all text-xs">{@review.digest}</code>
+        </p>
+      </details>
 
       <p :if={@pending == :create} id="ansible-binding-creating" class="text-sm text-sr-muted">
         Repeating the AWX reads and comparing the review digest before creating…
       </p>
 
-      <div class="sr-ui-modal-action">
+      <div class="sr-ui-modal-action sticky bottom-0 border-t border-sr-line bg-sr-surface py-3">
         <.ui_button
           type="button"
           size="sm"
@@ -1087,6 +1134,8 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.ReviewComponents do
       </div>
     </.ui_modal>
     """
+
+    ## Shared ------------------------------------------------------------------
   end
 
   attr :binding, :map, required: true
@@ -1130,8 +1179,6 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.ReviewComponents do
     </.ui_modal>
     """
   end
-
-  ## Shared ------------------------------------------------------------------
 
   attr :label, :string, required: true
   attr :value, :any, default: nil

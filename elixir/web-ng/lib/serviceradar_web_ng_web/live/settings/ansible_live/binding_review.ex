@@ -48,6 +48,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview do
     |> assign(:binding_form, to_form(%{}, as: :binding))
     |> assign(:binding_choice_notice, nil)
     |> assign(:binding_choice_count, 0)
+    |> assign(:binding_host_labels, %{})
     |> assign(:binding_review, nil)
     |> assign(:binding_pending, nil)
     |> assign(:binding_generation, 0)
@@ -254,7 +255,10 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview do
 
   defp apply_prepared(socket, request, {:ok, %{review: review, review_digest: digest}}, changed?)
        when is_map(review) and is_binary(digest) do
+    labels = socket.assigns.binding_host_labels
+
     assign(socket, :binding_review, %{
+      selected_labels: Enum.map(request["membership_ids"], &Map.get(labels, &1, &1)),
       request: request,
       review: review,
       digest: digest,
@@ -401,8 +405,8 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview do
          {:ok, template_id} <- awx_id(params, "template_id", "Template ID"),
          {:ok, project_id} <- awx_id(params, "project_id", "Project ID"),
          {:ok, inventory_id} <- awx_id(params, "inventory_id", "Inventory ID"),
-         {:ok, credential_ids} <- credential_ids(params["credential_ids"]),
          {:ok, machine_id} <- awx_id(params, "machine_credential_id", "Machine credential ID"),
+         {:ok, credential_ids} <- credential_ids(params["credential_ids"], machine_id),
          :ok <- machine_in_credentials(machine_id, credential_ids),
          {:ok, environment_id} <-
            awx_id(params, "execution_environment_id", "Execution environment ID"),
@@ -456,6 +460,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview do
     |> assign(:binding_review, nil)
     |> assign(:binding_pending, nil)
     |> assign(:binding_choice_count, 0)
+    |> assign(:binding_host_labels, %{})
     |> assign(:binding_choice_notice, nil)
     |> stream(:binding_choices, [], reset: true)
   end
@@ -568,6 +573,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview do
 
       socket
       |> assign(:binding_choice_count, length(choices))
+      |> assign(:binding_host_labels, Map.new(choices, &{to_string(&1.id), "#{&1.host_name} (#{&1.awx_host_id})"}))
       |> assign(
         :binding_choice_notice,
         if(choices == [],
@@ -598,6 +604,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview do
   defp put_choices_notice(socket, notice) do
     socket
     |> assign(:binding_choice_count, 0)
+    |> assign(:binding_host_labels, %{})
     |> assign(:binding_choice_notice, notice)
     |> stream(:binding_choices, [], reset: true)
   end
@@ -649,7 +656,9 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview do
 
   defp parse_awx_id(_value), do: :error
 
-  defp credential_ids(value) when is_binary(value) do
+  defp credential_ids("", machine_id), do: {:ok, [machine_id]}
+
+  defp credential_ids(value, _machine_id) when is_binary(value) do
     ids =
       value
       |> String.split([",", " ", "\n", "\t"], trim: true)
@@ -663,7 +672,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview do
     end
   end
 
-  defp credential_ids(_value), do: {:error, "Enter at least one AWX credential ID."}
+  defp credential_ids(_value, _machine_id), do: {:error, "Enter at least one AWX credential ID."}
 
   defp machine_in_credentials(machine_id, credential_ids) do
     if machine_id in credential_ids,
@@ -738,6 +747,10 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview do
       %DateTime{} = expires_at -> DateTime.after?(expires_at, now)
       _ -> false
     end
+  end
+
+  defp format_reason(:controller_provenance_command_failed) do
+    "the agent could not verify the AWX configuration. Check agent connectivity and the execution account’s access to the template, project, inventory and credentials"
   end
 
   defp format_reason(reason) when is_atom(reason), do: reason |> Atom.to_string() |> String.replace("_", " ")

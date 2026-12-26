@@ -259,6 +259,8 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleReviewLiveTest do
     {:ok, view, _html} = live(conn, ~p"/settings/ansible?tab=bindings")
     select_template(view, controller)
 
+    assert has_element?(view, "#ansible-binding-selection", "Patch hosts")
+    assert has_element?(view, "#ansible-binding-selection", "Inventory 7")
     render_click(view, "create_binding", %{})
     refute_receive {:create, _, _}
 
@@ -296,6 +298,9 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleReviewLiveTest do
 
     assert_receive {:prepare, user_id, ^expected_request}
     assert user_id == user.id
+    assert has_element?(view, "#ansible-binding-review", "CHG-0001")
+    assert has_element?(view, "#ansible-binding-selected-hosts", "host03.example.com (103)")
+    assert has_element?(view, "#ansible-binding-details:not([open])", "group01")
     assert has_element?(view, "#ansible-binding-review-digest", @review_digest_1)
     refute_receive {:create, _, _}
 
@@ -325,7 +330,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleReviewLiveTest do
     view
     |> form("#ansible-binding-form",
       binding: %{
-        credential_ids: "5, 6",
+        credential_ids: "",
         machine_credential_id: "5",
         execution_environment_id: "3",
         membership_ids: [@approved_id],
@@ -337,7 +342,8 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleReviewLiveTest do
 
     render_async(view)
 
-    assert_receive {:prepare, _user_id, ^expected_request}
+    single_credential = Map.put(expected_request, "credential_ids", [5])
+    assert_receive {:prepare, _user_id, ^single_credential}
     assert has_element?(view, "#ansible-binding-review-digest", @review_digest_1)
   end
 
