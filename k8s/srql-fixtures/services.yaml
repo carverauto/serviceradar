@@ -12,6 +12,11 @@ metadata:
     external-dns.alpha.kubernetes.io/hostname: srql-fixture.serviceradar.cloud.
 spec:
   type: LoadBalancer
+  # Private sources only. CI reaches the fixture through the in-cluster srql-fixture-rw
+  # Service and workstations through the LAN NodePort; nothing needs the public address.
+  loadBalancerSourceRanges:
+    - 10.0.0.0/8
+    - 192.168.0.0/16
   selector:
     cnpg.io/cluster: srql-fixture
     cnpg.io/instanceRole: primary

@@ -16,7 +16,7 @@ fixture-reachable runners.
 - `ca-bundle.yaml` – Caddy static publisher for only `ca.crt` on the in-cluster ClusterIP `srql-fixture-ca-incluster`. Envoy backend only. Do not put nginx on this path.
 - `httproute-ca.yaml` / `httproute-redirect.yaml` – LAN HTTPS at `https://srql-fixture-ca.carverauto.dev/ca.crt` on `lan-shared-gateway`. Let's Encrypt terminates; the custom CA is the document being served.
 - `services.yaml` – exposes a `LoadBalancer` targeting the CNPG primary. It’s annotated with `metallb.universe.tf/address-pool: k3s-pool` and `metallb.universe.tf/allow-shared-ip: serviceradar-public`, so MetalLB assigns one of the public addresses already used by the demo stack (e.g. `198.51.100.18`). ExternalDNS also sees the `external-dns.alpha.kubernetes.io/hostname: srql-fixture.serviceradar.cloud.` annotation and creates a matching A/AAAA record. In-cluster workloads should continue using the default `srql-fixture-rw` service the operator provisions automatically.
-- No network policy is applied; the LoadBalancer is publicly reachable once MetalLB advertises it. Use the shared secret/DSN guarding to control access.
+- No network policy is applied. `loadBalancerSourceRanges` in `services.yaml` limits the LoadBalancer address to private sources (`10.0.0.0/8`, `192.168.0.0/16`), so it does not accept connections from the internet. CI uses the in-cluster `srql-fixture-rw` Service and workstations use the LAN NodePort; widen the list only for a named source that needs it.
 
 ## Deployment
 
