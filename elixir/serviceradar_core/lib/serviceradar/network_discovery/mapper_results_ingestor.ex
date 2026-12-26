@@ -3874,10 +3874,19 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     |> put_in([:metadata, "ambiguous_client_mac"], true)
   end
 
+  defp maybe_put_neighbor_id(record, :ambiguous_name) do
+    record
+    |> Map.put(:neighbor_device_id, nil)
+    |> put_in([:metadata, "neighbor_resolution_reason"], "ambiguous_name")
+  end
+
   defp maybe_put_neighbor_id(record, uid) when is_binary(uid) do
     record
     |> Map.put(:neighbor_device_id, uid)
-    |> Map.update!(:metadata, &Map.delete(&1, "ambiguous_client_mac"))
+    |> Map.update!(
+      :metadata,
+      &Map.drop(&1, ["ambiguous_client_mac", "neighbor_resolution_reason"])
+    )
   end
 
   defp maybe_put_neighbor_id(record, nil) do
@@ -4466,7 +4475,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       canonical_topology_uid_or_nil(uid) ||
       client_owner(index, record, chassis, normalized_ip) ||
       neighbor_mac_or_ip_uid(chassis, mac_uid, ip_uid, alias_ip_uid, record) ||
-      resolve_topology_name_match(candidate_name, index)
+      resolve_topology_name_match(candidate_name, topology_record_partition(record), index)
   end
 
   # An attachment identifies a client within a partition. When a MAC has
@@ -4562,10 +4571,22 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     if is_binary(uid) and canonical_topology_uid?(uid), do: uid
   end
 
-  defp resolve_topology_name_match(candidate_name, index) do
+  defp resolve_topology_name_match(nil, _partition, _index), do: nil
+
+  defp resolve_topology_name_match(candidate_name, partition, index) do
+    normalized_partition = normalize_partition(partition)
+
     candidate_name
     |> topology_name_candidates()
-    |> Enum.find_value(&canonical_uid_from_index(index.name_to_uid, &1))
+    |> Enum.find_value(fn name ->
+      case Map.get(index.name_to_uid, {normalized_partition, name}) do
+        :ambiguous ->
+          :ambiguous_name
+
+        uid ->
+          canonical_topology_uid_or_nil(normalize_string(uid))
+      end
+    end)
   end
 
   defp preserve_source_endpoint_ids(record) when is_map(record) do
@@ -4622,6 +4643,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     Map.get(record, :partition) || Map.get(record, "partition")
   end
 
+  defp topology_record_partition(_), do: nil
+
   @doc false
   def build_topology_device_index(records) do
     ips =
@@ -4661,20 +4684,25 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
       macs
       |> build_identifier_topology_index(ips, partitions)
-      |> merge_device_topology_index(records, ips, uids, names, macs)
+      |> merge_device_topology_index(records, partitions, ips, uids, names, macs)
     end
   end
 
-  defp merge_device_topology_index(identifier_index, records, ips, uids, names, macs) do
-    partitions = topology_record_partitions(records)
-
+  defp merge_device_topology_index(identifier_index, records, partitions, ips, uids, names, macs) do
     query =
       from(d in Device,
         where: is_nil(d.deleted_at),
+        where: d.partition in ^partitions,
         where:
           d.ip in ^ips or d.uid in ^uids or fragment("LOWER(COALESCE(?, ''))", d.name) in ^names or
+            fragment("SPLIT_PART(LOWER(BTRIM(COALESCE(?, ''))), '.', 1)", d.name) in ^names or
             fragment("LOWER(COALESCE(?, ''))", d.hostname) in ^names or
+            fragment("SPLIT_PART(LOWER(BTRIM(COALESCE(?, ''))), '.', 1)", d.hostname) in ^names or
             fragment("LOWER(COALESCE(?->>'sys_name', ''))", d.metadata) in ^names or
+            fragment(
+              "SPLIT_PART(LOWER(BTRIM(COALESCE(?->>'sys_name', ''))), '.', 1)",
+              d.metadata
+            ) in ^names or
             fragment(
               "REPLACE(REPLACE(REPLACE(UPPER(COALESCE(?, '')), ':', ''), '-', ''), '.', '')",
               d.mac
@@ -4813,6 +4841,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     rows
     |> Enum.sort_by(&topology_index_row_rank/1)
     |> Enum.reduce(base_index, fn row, acc ->
+      partition = normalize_partition(Map.get(row, :partition))
       uid = normalize_string(row.uid)
       ip = normalize_string(row.ip)
       mac = normalize_mac(row.mac)
@@ -4832,7 +4861,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
         |> put_topology_index_entry(:uid_to_uid, uid)
         |> put_topology_index_entry(:ip_to_uid, ip, uid)
         |> put_topology_index_entry(:mac_to_uid, mac, uid)
-        |> put_topology_name_entries(name_candidates, uid)
+        |> put_topology_name_entries(partition, name_candidates, uid)
       else
         acc
       end
@@ -5027,9 +5056,18 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     }
   end
 
-  defp put_topology_name_entries(index, names, uid) do
+  defp put_topology_name_entries(index, partition, names, uid) do
     Enum.reduce(names, index, fn name, acc ->
-      put_topology_index_entry(acc, :name_to_uid, name, uid)
+      put_topology_name_entry(acc, {partition, name}, uid)
+    end)
+  end
+
+  defp put_topology_name_entry(index, key, uid) do
+    Map.update(index, :name_to_uid, %{key => uid}, fn entries ->
+      Map.update(entries, key, uid, fn
+        ^uid -> uid
+        _conflict -> :ambiguous
+      end)
     end)
   end
 
