@@ -165,12 +165,14 @@ defmodule ServiceRadar.Automation.Ansible.PlaybookRepository do
     attribute :git_url, :string do
       allow_nil? false
       public? true
+      constraints trim?: false
       description "HTTPS git remote, e.g. https://github.com/example/playbooks.git"
     end
 
     attribute :git_ref, :string do
       allow_nil? false
       public? true
+      constraints trim?: false
       default "main"
       description "Branch or tag to sync from"
     end

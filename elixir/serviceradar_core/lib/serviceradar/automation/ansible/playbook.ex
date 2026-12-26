@@ -274,6 +274,7 @@ defmodule ServiceRadar.Automation.Ansible.Playbook do
     attribute :path, :string do
       allow_nil? true
       public? true
+      constraints trim?: false
       description "Repo-relative file path for git-sourced entries"
     end
 

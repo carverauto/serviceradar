@@ -72,9 +72,10 @@ defmodule ServiceRadar.Automation.Ansible.Validations.GitSource do
 
   defp check_text(value, max)
        when is_binary(value) and byte_size(value) > 0 and byte_size(value) <= max do
-    if String.trim(value) == value and not String.contains?(value, <<0>>),
-      do: :ok,
-      else: {:error, "must be a non-empty string without surrounding whitespace"}
+    if String.valid?(value) and String.trim(value) == value and
+         not String.contains?(value, <<0>>),
+       do: :ok,
+       else: {:error, "must be a non-empty string without surrounding whitespace"}
   end
 
   defp check_text(_value, max), do: {:error, "must be a non-empty string of at most #{max} bytes"}
@@ -91,7 +92,8 @@ defmodule ServiceRadar.Automation.Ansible.Validations.GitSource do
   end
 
   defp check_format(:git_ref, value) do
-    if value == "@" or Regex.match?(~r/[\s\x00-\x1f\x7f~^:?*\[\\]/, value) or
+    # Stricter than Git, which allows bytes above 0x7f: refuses Unicode spaces and controls.
+    if value == "@" or Regex.match?(~r/[\p{Z}\p{Cc}~^:?*\[\\]/u, value) or
          String.contains?(value, ["..", "@{"]) or String.starts_with?(value, "-") or
          String.ends_with?(value, ".") or
          Enum.any?(String.split(value, "/"), &invalid_ref_component?/1) do

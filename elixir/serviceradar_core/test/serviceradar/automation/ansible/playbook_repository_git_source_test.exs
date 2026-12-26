@@ -15,6 +15,7 @@ defmodule ServiceRadar.Automation.Ansible.PlaybookRepositoryGitSourceTest do
   }
 
   @refused [
+    git_ref: " main ",
     git_ref: "--upload-pack=x",
     git_ref: "refs/../x",
     git_ref: "main x",
@@ -25,7 +26,8 @@ defmodule ServiceRadar.Automation.Ansible.PlaybookRepositoryGitSourceTest do
     git_url: "ssh://git@git.example.com/playbooks.git",
     git_url: "https://user@git.example.com/playbooks.git",
     git_url: "https://git.example.com/playbooks.git?ref=x",
-    git_url: "https://git.example.com/playbooks.git#x"
+    git_url: "https://git.example.com/playbooks.git#x",
+    git_url: "https://git.example.com/playbooks.git "
   ]
 
   @accepted [
@@ -107,7 +109,13 @@ defmodule ServiceRadar.Automation.Ansible.PlaybookRepositoryGitSourceTest do
     {"a?b", :refused},
     {"a*b", :refused},
     {"a[b", :refused},
-    {"a\\b", :refused}
+    {"a\\b", :refused},
+    {"release/ünïcode", :accepted},
+    {"release\u00A0one", :refused},
+    {"release\u2028one", :refused},
+    {"release\u0085one", :refused},
+    {"release\u009Fone", :refused},
+    {"release" <> <<0xFF>> <> "one", :refused}
   ]
 
   test "a ref is held to the rules for a branch or tag name" do
