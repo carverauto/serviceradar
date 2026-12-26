@@ -11,25 +11,29 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
 
   1. Decide whether its `device_uid` is right: an agent on an operator-deleted
      device is skipped (`:operator_deleted`) so remediation does not undo the
-     deletion; otherwise the device must be live and carry the agent's expected
-     hostname, and when several agents share one device (the chimera), only the
-     hostname-matching agent keeps it.
-  2. Mislinked agents are repointed at a per-host device found in this
-     order: a live device already carrying `agent_id == agent.uid` and the
-     expected hostname (adopt), the most recent tombstoned device with the
-     expected hostname and matching/absent `agent_id` (restore — merge-away
-     tombstones carry an audit trail; restoring a live row is respected by
-     `IdentityReconciler.follow_canonical_device_id/2`), else a freshly
-     created device. Explicit reconstruction from agent ground truth is
-     preferred over blind `IdentityReconciler.unmerge_device/2` because the
-     chimera's audit trail resurrects merged-away ids wholesale.
+     deletion; otherwise the device must be live and exclusively carry the
+     agent's `agent_id` (column or `:agent_id` identifier row). Hostname is
+     never ownership evidence. When several agents share one device, only the
+     single agent it carries by `agent_id` keeps it; when it carries none or
+     several, every sharing agent relocates.
+  2. Mislinked agents are repointed at a per-host device found by `agent_id`
+     only (never hostname): a live device exclusively carrying `agent.uid`
+     (adopt), the most recent non-retained, non-merged tombstoned device
+     exclusively carrying `agent.uid` (restore), else a freshly created device.
+     Explicit reconstruction from agent ground truth is preferred over blind
+     `IdentityReconciler.unmerge_device/2` because the chimera's audit trail
+     resurrects merged-away ids wholesale.
   3. Every relocation writes a `merge_audit` row (reason `"unmerge"`, source
      `"dire_remediation"`) — this both documents the split and arms the
      per-pair merge cooldown against an immediate re-collapse.
-  4. The `agent_id` device identifier is repointed (audited
-     `:reassign_device`) or registered onto the agent's device — this also
-     fixes identifiers stranded on unrelated devices (the k8s-agent-on-FAKER
-     pathology) even when the device link itself was correct.
+  4. The `agent_id` device identifier is kept in the target device's own
+     partition, repointed (audited `:reassign_device`), or registered in that
+     partition onto the agent's device — this also fixes identifiers stranded
+     on unrelated devices (the k8s-agent-on-FAKER pathology) even when the
+     device link itself was correct. When the same `agent_id` already exists in
+     multiple partitions, the row in the target device's partition is kept and
+     surplus rows are retired to `platform.device_identifier_archive` with
+     `archive_reason = "duplicate_agent_id_partition"`.
   5. The denormalized `ocsf_devices.agent_id` ownership is made one-to-one:
      the target row carries the agent id and every other live row is cleared.
   6. Active `device_alias_states` rows that claim the agent's IP for a
@@ -44,6 +48,7 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceIdentifier
+  alias ServiceRadar.Inventory.Identity.SourceRetirement
   alias ServiceRadar.Inventory.MergeAudit
   alias ServiceRadar.Inventory.Remediation.Decisions
   alias ServiceRadar.Inventory.Remediation.Manifest
@@ -56,6 +61,7 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
   @step "agent-links"
   @default_statuses [:connected]
   @active_alias_states [:detected, :confirmed, :updated]
+  @duplicate_partition_archive_reason "duplicate_agent_id_partition"
   # A real host carries identity for one machine. Beyond this many MAC
   # identifiers the row is a faker/merge chimera, not a single host.
   @max_plausible_host_macs 32
@@ -76,6 +82,8 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
       create: count_actions(plans, :create),
       skipped: count_actions(plans, :skip),
       identifier_moves: Enum.sum(Enum.map(plans, &length(&1.identifier_move_ids))),
+      identifier_archives: Enum.sum(Enum.map(plans, &length(&1.identifier_archive_ids))),
+      identifier_partition_fixes: Enum.count(plans, & &1.fix_identifier_partition?),
       identifier_registrations: Enum.count(plans, & &1.register_identifier?),
       stale_device_agent_links: Enum.sum(Enum.map(plans, &length(&1.stale_device_agent_uids))),
       target_agent_link_assignments: Enum.count(plans, & &1.assign_target_agent?),
@@ -109,7 +117,7 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
 
     Agent
     |> Ash.Query.filter(status in ^statuses)
-    |> Ash.read!(actor: actor)
+    |> read_all!(actor)
     |> then(fn agents ->
       if uids == [], do: agents, else: Enum.filter(agents, &(&1.uid in uids))
     end)
@@ -151,6 +159,8 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
       action: :skip,
       skip_reason: nil,
       identifier_move_ids: [],
+      identifier_archive_ids: [],
+      fix_identifier_partition?: false,
       register_identifier?: false,
       stale_device_agent_uids: [],
       assign_target_agent?: false,
@@ -165,41 +175,25 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
       Device.operator_deleted?(device) ->
         %{base | skip_reason: :operator_deleted}
 
-      keeps_current_device?(agent, device, expected, sharing) ->
+      keeps_current_device?(agent, device, sharing) ->
         finalize_plan(%{base | action: :keep, target_uid: device.uid}, actor)
 
       true ->
         base
-        |> relocate(agent, expected, claimed, actor)
+        |> relocate(agent, claimed, actor)
         |> finalize_plan(actor)
     end
   end
 
-  # Golden path: the agent keeps its current device when that device is the
-  # agent's own — anchored on the stable agent_id (survives k8s pod renames and
-  # IP churn), with hostname as corroboration only — AND the row is a clean
-  # single host, not a faker/merge chimera carrying foreign strong identity.
-  # The previous hostname-only anchor churned every time a pod was recreated
-  # under a new name, and happily kept agents welded to multi-host chimeras.
-  defp keeps_current_device?(agent, device, expected, sharing) do
+  # Golden path: the agent keeps its current device only when that device is
+  # live, not a faker/merge chimera, exclusively carries this agent's agent_id
+  # (column or identifier row), and — if shared — has this agent as sole owner.
+  # Hostnames are never ownership evidence.
+  defp keeps_current_device?(agent, device, sharing) do
     not is_nil(device) and is_nil(Map.get(device, :deleted_at)) and
       not chimera_device?(device) and
-      agent_owns_device?(agent, device, expected) and
+      Decisions.device_carries_agent_id?(device, agent.uid) and
       rightful_owner_of_shared?(agent, device, sharing)
-  end
-
-  # agent_id is the anchor (the agent declares it; it does not change on pod
-  # rename). Hostname is accepted only as corroboration for devices that do not
-  # yet carry the agent's agent_id identifier row.
-  defp agent_owns_device?(agent, device, expected) do
-    device_carries_agent_id?(device, agent.uid) or
-      Decisions.device_matches_host?(device, expected)
-  end
-
-  defp device_carries_agent_id?(device, agent_uid) do
-    device
-    |> device_identifiers()
-    |> Enum.any?(&(&1.identifier_type == :agent_id and &1.identifier_value == agent_uid))
   end
 
   # A real host carries identity for exactly one machine. Multiple distinct
@@ -234,15 +228,15 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
         true
 
       shared ->
-        owner = Decisions.choose_device_owner(shared, device.hostname)
+        owner = Decisions.choose_device_owner(shared, device)
         owner != nil and owner.uid == agent.uid
     end
   end
 
-  # A retained or merged tombstone is never a restore target: a hostname match is
-  # evidence, and evidence never revives one. The agent gets a fresh device instead.
-  defp relocate(plan, agent, expected, claimed, actor) do
-    candidates = relocation_candidates(agent, expected, claimed, actor)
+  # A retained or merged tombstone is never a restore target, and hostnames are
+  # never relocation or restore evidence. The agent gets a fresh device instead.
+  defp relocate(plan, agent, claimed, actor) do
+    candidates = relocation_candidates(agent, claimed, actor)
 
     live = Enum.filter(candidates, &is_nil(&1.deleted_at))
 
@@ -253,7 +247,7 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
       end)
 
     cond do
-      (adopt = most_recent(Enum.filter(live, &(&1.agent_id == agent.uid)))) != nil ->
+      (adopt = most_recent(live)) != nil ->
         %{plan | action: :adopt, target_uid: adopt.uid, target_device: adopt}
 
       (restore = most_recent(tombstoned)) != nil ->
@@ -264,38 +258,50 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
     end
   end
 
-  # Candidate per-host devices for an agent: anything carrying its agent_id
-  # or its expected hostname, excluding the (wrong) current device and
-  # devices already claimed by another agent's plan. Tombstoned candidates
-  # must not carry a different agent's identity.
-  defp relocation_candidates(agent, expected, claimed, actor) do
+  # Candidate per-host devices for an agent: devices carrying its agent_id
+  # (column or :agent_id identifier row) only — never hostname. Excludes the
+  # current device, devices already claimed by another agent's plan, chimeras,
+  # and any device carrying another agent's id or ambiguous multiple agent ids.
+  defp relocation_candidates(agent, claimed, actor) do
     by_agent_id =
       Device
       |> Ash.Query.for_read(:read, %{include_deleted: true})
       |> Ash.Query.filter(agent_id == ^agent.uid)
       |> read_all!(actor)
 
-    by_hostname =
-      case agent.host do
-        host when is_binary(host) and host != "" ->
+    identifier_device_ids =
+      DeviceIdentifier
+      |> Ash.Query.filter(identifier_type == :agent_id and identifier_value == ^agent.uid)
+      |> read_all!(actor)
+      |> Enum.map(& &1.device_id)
+      |> Enum.reject(&is_nil/1)
+      |> Enum.uniq()
+
+    by_identifier =
+      case identifier_device_ids do
+        [] ->
+          []
+
+        uids ->
           Device
           |> Ash.Query.for_read(:read, %{include_deleted: true})
-          |> Ash.Query.filter(hostname == ^host)
+          |> Ash.Query.filter(uid in ^uids)
           |> read_all!(actor)
-
-        _ ->
-          []
       end
 
-    (by_agent_id ++ by_hostname)
+    (by_agent_id ++ by_identifier)
     |> Enum.uniq_by(& &1.uid)
+    |> load_identifiers(actor)
     |> Enum.filter(fn device ->
       device.uid != agent.device_uid and
         not MapSet.member?(claimed, device.uid) and
-        Decisions.normalize_hostname(device.hostname) == expected and
-        device.agent_id in [agent.uid, nil]
+        not chimera_device?(device) and
+        Decisions.device_exclusively_carries_agent_id?(device, agent.uid)
     end)
   end
+
+  defp load_identifiers([], _actor), do: []
+  defp load_identifiers(devices, actor), do: Ash.load!(devices, [:identifiers], actor: actor)
 
   defp restore_attrs(plan, row) do
     agent = plan.agent
@@ -358,9 +364,20 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
     identifiers =
       DeviceIdentifier
       |> Ash.Query.filter(identifier_type == :agent_id and identifier_value == ^plan.agent_uid)
-      |> Ash.read!(actor: actor)
+      |> read_all!(actor)
 
-    moves = Enum.filter(identifiers, &(&1.device_id != target_uid))
+    target_partition =
+      if plan.action == :create do
+        normalize_partition(plan.create_attrs && Map.get(plan.create_attrs, :partition))
+      else
+        device_partition(target_uid, actor)
+      end
+
+    {keeper, surplus} = select_identifier_keeper(identifiers, target_uid, target_partition)
+    moves = if keeper && keeper.device_id != target_uid, do: [keeper], else: []
+
+    fix_partition? =
+      keeper != nil and normalize_partition(keeper.partition) != target_partition
 
     alias_ids =
       if Decisions.valid_ip?(plan.agent.ip) do
@@ -372,7 +389,7 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
             state in ^@active_alias_states and
             device_id != ^target_uid
         )
-        |> Ash.read!(actor: actor)
+        |> read_all!(actor)
       else
         []
       end
@@ -384,7 +401,9 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
       plan
       | target_uid: target_uid,
         identifier_move_ids: moves,
-        register_identifier?: identifiers == [],
+        identifier_archive_ids: surplus,
+        fix_identifier_partition?: fix_partition?,
+        register_identifier?: is_nil(keeper),
         stale_device_agent_uids: stale_device_agent_uids,
         assign_target_agent?: assign_target_agent?,
         alias_ids: alias_ids
@@ -444,6 +463,8 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
       old_device_uid: plan.old_device_uid,
       target_device_uid: plan.target_uid,
       identifier_moves: Enum.map(plan.identifier_move_ids, & &1.device_id),
+      identifier_archives: Enum.map(plan.identifier_archive_ids, & &1.id),
+      fix_identifier_partition: plan.fix_identifier_partition?,
       register_identifier: plan.register_identifier?,
       stale_device_agent_links: plan.stale_device_agent_uids,
       assign_target_agent: plan.assign_target_agent?,
@@ -727,62 +748,194 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
   end
 
   defp repair_identifiers(plan, target_uid, manifest, actor) do
-    moved =
-      Enum.reduce_while(plan.identifier_move_ids, [], fn identifier, acc ->
-        case identifier
-             |> Ash.Changeset.for_update(:reassign_device, %{device_id: target_uid})
-             |> Ash.update(actor: actor) do
-          {:ok, _} -> {:cont, [identifier.id | acc]}
-          {:error, error} -> {:halt, {:error, error}}
+    target_partition = device_partition(target_uid, actor)
+    now = DateTime.utc_now()
+
+    result =
+      Repo.transaction(fn ->
+        rows = lock_agent_identifier_rows(plan.agent_uid)
+
+        case select_identifier_keeper(rows, target_uid, target_partition) do
+          {nil, []} ->
+            case upsert_agent_identifier(target_uid, plan.agent_uid, target_partition, actor) do
+              {:ok, identifier} ->
+                %{registered: [identifier.id], archived: [], moved: [], partition_fixed: []}
+
+              {:error, error} ->
+                Repo.rollback(error)
+            end
+
+          {keeper, surplus} ->
+            archived =
+              Enum.map(surplus, fn row ->
+                _ =
+                  SourceRetirement.archive_identifiers(
+                    row.device_id,
+                    [row.id],
+                    now,
+                    @duplicate_partition_archive_reason
+                  )
+
+                row.id
+              end)
+
+            moved =
+              if keeper.device_id == target_uid do
+                []
+              else
+                case DeviceIdentifier
+                     |> Ash.Query.filter(id == ^keeper.id)
+                     |> Ash.read_one!(actor: actor)
+                     |> Ash.Changeset.for_update(:reassign_device, %{device_id: target_uid})
+                     |> Ash.update(actor: actor) do
+                  {:ok, _} -> [keeper.id]
+                  {:error, error} -> Repo.rollback(error)
+                end
+              end
+
+            partition_fixed =
+              if normalize_partition(keeper.partition) == target_partition do
+                []
+              else
+                query!(
+                  "UPDATE platform.device_identifiers SET partition = $1, last_seen = $2 WHERE id = $3",
+                  [target_partition, now, keeper.id]
+                )
+
+                [keeper.id]
+              end
+
+            %{
+              registered: [],
+              archived: archived,
+              moved: moved,
+              partition_fixed: partition_fixed
+            }
         end
       end)
 
-    with ids when is_list(ids) <- moved do
-      if ids != [] do
-        Manifest.record(
-          manifest,
-          @step,
-          :reassign_agent_identifier,
-          "platform.device_identifiers",
-          Enum.reverse(ids),
-          %{agent_uid: plan.agent_uid, to: target_uid}
-        )
-      end
-
-      maybe_register_identifier(plan, target_uid, manifest, actor)
-    end
-  end
-
-  defp maybe_register_identifier(%{register_identifier?: false}, _target, _manifest, _actor),
-    do: :ok
-
-  defp maybe_register_identifier(plan, target_uid, manifest, actor) do
-    case DeviceIdentifier
-         |> Ash.Changeset.for_create(:upsert, %{
-           device_id: target_uid,
-           identifier_type: :agent_id,
-           identifier_value: plan.agent_uid,
-           partition: "default",
-           confidence: :strong,
-           source: "dire_remediation"
-         })
-         |> Ash.create(actor: actor) do
-      {:ok, identifier} ->
-        Manifest.record(
-          manifest,
-          @step,
-          :register_agent_identifier,
-          "platform.device_identifiers",
-          [identifier.id],
-          %{agent_uid: plan.agent_uid}
-        )
-
+    case result do
+      {:ok, changes} ->
+        record_identifier_changes(changes, plan.agent_uid, target_uid, target_partition, manifest)
         :ok
 
       {:error, _} = error ->
         error
     end
   end
+
+  defp upsert_agent_identifier(target_uid, agent_uid, partition, actor) do
+    DeviceIdentifier
+    |> Ash.Changeset.for_create(:upsert, %{
+      device_id: target_uid,
+      identifier_type: :agent_id,
+      identifier_value: agent_uid,
+      partition: partition,
+      confidence: :strong,
+      source: "dire_remediation"
+    })
+    |> Ash.create(actor: actor)
+  end
+
+  defp record_identifier_changes(changes, agent_uid, target_uid, target_partition, manifest) do
+    if changes.archived != [] do
+      Manifest.record(
+        manifest,
+        @step,
+        :archive_duplicate_agent_identifier,
+        "platform.device_identifier_archive",
+        changes.archived,
+        %{
+          agent_uid: agent_uid,
+          to: target_uid,
+          partition: target_partition,
+          archive_reason: @duplicate_partition_archive_reason
+        }
+      )
+    end
+
+    if changes.moved != [] do
+      Manifest.record(
+        manifest,
+        @step,
+        :reassign_agent_identifier,
+        "platform.device_identifiers",
+        changes.moved,
+        %{agent_uid: agent_uid, to: target_uid}
+      )
+    end
+
+    if changes.partition_fixed != [] do
+      Manifest.record(
+        manifest,
+        @step,
+        :normalize_agent_identifier_partition,
+        "platform.device_identifiers",
+        changes.partition_fixed,
+        %{agent_uid: agent_uid, to: target_uid, partition: target_partition}
+      )
+    end
+
+    if changes.registered != [] do
+      Manifest.record(
+        manifest,
+        @step,
+        :register_agent_identifier,
+        "platform.device_identifiers",
+        changes.registered,
+        %{agent_uid: agent_uid, partition: target_partition}
+      )
+    end
+  end
+
+  defp lock_agent_identifier_rows(agent_uid) do
+    %{rows: rows} =
+      query!(
+        """
+        SELECT id, device_id, partition
+        FROM platform.device_identifiers
+        WHERE identifier_type = 'agent_id' AND identifier_value = $1
+        ORDER BY id ASC
+        FOR UPDATE
+        """,
+        [agent_uid]
+      )
+
+    Enum.map(rows, fn [id, device_id, partition] ->
+      %{id: id, device_id: device_id, partition: partition}
+    end)
+  end
+
+  defp select_identifier_keeper([], _target_uid, _target_partition), do: {nil, []}
+
+  defp select_identifier_keeper(rows, target_uid, target_partition) do
+    [keeper | surplus] =
+      Enum.sort_by(rows, fn row ->
+        {
+          if(normalize_partition(row.partition) == target_partition, do: 0, else: 1),
+          if(row.device_id == target_uid, do: 0, else: 1),
+          row.id
+        }
+      end)
+
+    {keeper, surplus}
+  end
+
+  defp device_partition(device_uid, actor) do
+    case Device.get_by_uid(device_uid, true, actor: actor) do
+      {:ok, %Device{partition: partition}} -> normalize_partition(partition)
+      _ -> "default"
+    end
+  end
+
+  defp normalize_partition(partition) when is_binary(partition) do
+    case String.trim(partition) do
+      "" -> "default"
+      trimmed -> trimmed
+    end
+  end
+
+  defp normalize_partition(_), do: "default"
 
   defp stale_aliases(plan, manifest, actor) do
     staled =
@@ -839,13 +992,23 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
 
   defp fix_ip_literal(_, _), do: 0
 
-  # Device's primary read paginates by default; unwrap to a plain list.
+  # Device and Agent primary reads paginate by default (250 rows); drain
+  # every page so carrier and agent reads are never silently truncated.
   defp read_all!(query, actor) do
     case Ash.read!(query, actor: actor) do
-      %Ash.Page.Keyset{results: results} -> results
-      %Ash.Page.Offset{results: results} -> results
+      %Ash.Page.Keyset{} = page -> drain_page(page, [])
+      %Ash.Page.Offset{} = page -> drain_page(page, [])
       results when is_list(results) -> results
     end
+  end
+
+  defp drain_page(%{results: results, more?: true} = page, acc) do
+    next = Ash.page!(page, :next)
+    drain_page(next, Enum.reverse(results, acc))
+  end
+
+  defp drain_page(%{results: results}, acc) do
+    results |> Enum.reverse(acc) |> Enum.reverse()
   end
 
   defp fetch_device(uid, actor) do

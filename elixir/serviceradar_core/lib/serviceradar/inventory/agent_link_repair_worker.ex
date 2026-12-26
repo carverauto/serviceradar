@@ -28,8 +28,12 @@ defmodule ServiceRadar.Inventory.AgentLinkRepairWorker do
      the worker only acts on an unambiguous behavioral anchor.
   3. If the `agent_id` device identifier does not point at the same device
      as `ocsf_agents.device_uid`, the identifier is repointed via the
-     audited `DeviceIdentifier` `:reassign_device` action. A missing
-     `agent_id` identifier is re-registered.
+     audited `DeviceIdentifier` `:reassign_device` action and kept in the
+     device's partition. When the same `agent_id` exists in multiple
+     partitions, the row in the device's partition is kept and surplus rows
+     are retired to `platform.device_identifier_archive` with
+     `archive_reason = "duplicate_agent_id_partition"`. A missing `agent_id`
+     identifier is re-registered in the device's partition.
 
   Every repair is logged and emits
   `[:serviceradar, :agent_link_repair, :repaired]`. Each run emits a
@@ -44,11 +48,13 @@ defmodule ServiceRadar.Inventory.AgentLinkRepairWorker do
 
   import Ecto.Query, only: [from: 2]
 
+  alias Ecto.Adapters.SQL
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceIdentifier
   alias ServiceRadar.Inventory.Identity.AgentAnchor
+  alias ServiceRadar.Inventory.Identity.SourceRetirement
   alias ServiceRadar.Inventory.IdentityReconciler
   alias ServiceRadar.Jobs.SelfScheduling
   alias ServiceRadar.Repo
@@ -59,6 +65,7 @@ defmodule ServiceRadar.Inventory.AgentLinkRepairWorker do
 
   @default_reschedule_seconds 900
   @default_batch_size 100
+  @duplicate_partition_archive_reason "duplicate_agent_id_partition"
   # Active states plus the offline states a stale mislink tends to land in.
   # `unavailable`/`disconnected` agents are still re-verified so a row welded
   # to the wrong live device by a bad merge gets repaired even after the agent
@@ -323,48 +330,113 @@ defmodule ServiceRadar.Inventory.AgentLinkRepairWorker do
     end
   end
 
-  # Verify the agent_id device_identifier rows point at the same device the
-  # agent row points at; repoint via the audited :reassign_device action.
+  # Verify the agent_id device_identifier row points at the same device and
+  # partition as the agent's target device. When duplicate rows exist across
+  # partitions, keep the row in the device's partition and archive surplus rows
+  # with provenance so repair never hits a unique-key violation.
   defp repair_identifier(agent, target_device_uid, actor, stats) do
-    identifiers =
-      DeviceIdentifier
-      |> Ash.Query.filter(identifier_type == :agent_id and identifier_value == ^agent.uid)
-      |> Ash.read!(actor: actor)
+    target_partition = device_partition(target_device_uid, actor)
+    now = DateTime.utc_now()
 
-    case identifiers do
-      [] ->
-        register_identifier(agent, target_device_uid, actor, stats)
-
-      identifiers ->
-        Enum.reduce(identifiers, stats, fn identifier, stats ->
-          if identifier.device_id == target_device_uid do
-            stats
-          else
-            reassign_identifier(identifier, agent, target_device_uid, actor, stats)
-          end
-        end)
-    end
-  end
-
-  defp reassign_identifier(identifier, agent, target_device_uid, actor, stats) do
     result =
-      identifier
-      |> Ash.Changeset.for_update(:reassign_device, %{device_id: target_device_uid})
-      |> Ash.update(actor: actor)
+      Repo.transaction(fn ->
+        rows = lock_agent_identifier_rows(agent.uid)
+
+        case select_identifier_keeper(rows, target_device_uid, target_partition) do
+          {nil, []} ->
+            {:register, target_partition}
+
+          {keeper, surplus} ->
+            archived =
+              Enum.map(surplus, fn row ->
+                _ =
+                  SourceRetirement.archive_identifiers(
+                    row.device_id,
+                    [row.id],
+                    now,
+                    @duplicate_partition_archive_reason
+                  )
+
+                row
+              end)
+
+            reassigned? =
+              if keeper.device_id == target_device_uid do
+                false
+              else
+                case DeviceIdentifier
+                     |> Ash.Query.filter(id == ^keeper.id)
+                     |> Ash.read_one!(actor: actor)
+                     |> Ash.Changeset.for_update(:reassign_device, %{device_id: target_device_uid})
+                     |> Ash.update(actor: actor) do
+                  {:ok, _} -> true
+                  {:error, reason} -> Repo.rollback(reason)
+                end
+              end
+
+            partition_fixed? =
+              if normalize_partition(keeper.partition) == target_partition do
+                false
+              else
+                SQL.query!(
+                  Repo,
+                  "UPDATE platform.device_identifiers SET partition = $1, last_seen = $2 WHERE id = $3",
+                  [target_partition, now, keeper.id]
+                )
+
+                true
+              end
+
+            {:reconciled, keeper, archived, reassigned?, partition_fixed?, target_partition}
+        end
+      end)
 
     case result do
-      {:ok, _} ->
-        Logger.info(
-          "AgentLinkRepairWorker: repointed agent_id identifier for #{agent.uid} " <>
-            "#{identifier.device_id} -> #{target_device_uid}"
-        )
+      {:ok, {:register, partition}} ->
+        register_identifier(agent, target_device_uid, partition, actor, stats)
 
-        emit_repair_telemetry(agent.uid, :identifier, identifier.device_id, target_device_uid)
-        %{stats | identifiers_repaired: stats.identifiers_repaired + 1}
+      {:ok, {:reconciled, keeper, archived, reassigned?, partition_fixed?, partition}} ->
+        Enum.each(archived, fn row ->
+          Logger.info(
+            "AgentLinkRepairWorker: archived duplicate agent_id identifier for #{agent.uid} " <>
+              "id=#{row.id} device=#{row.device_id} partition=#{row.partition} " <>
+              "(kept id=#{keeper.id} partition=#{partition})"
+          )
+
+          emit_repair_telemetry(agent.uid, :identifier_archived, row.device_id, target_device_uid)
+        end)
+
+        if reassigned? do
+          Logger.info(
+            "AgentLinkRepairWorker: repointed agent_id identifier for #{agent.uid} " <>
+              "#{keeper.device_id} -> #{target_device_uid}"
+          )
+
+          emit_repair_telemetry(agent.uid, :identifier, keeper.device_id, target_device_uid)
+        end
+
+        if partition_fixed? do
+          Logger.info(
+            "AgentLinkRepairWorker: normalized agent_id identifier partition for #{agent.uid} " <>
+              "#{keeper.partition} -> #{partition}"
+          )
+
+          emit_repair_telemetry(
+            agent.uid,
+            :identifier_partition,
+            keeper.device_id,
+            target_device_uid
+          )
+        end
+
+        repaired_count =
+          length(archived) + if(reassigned? or partition_fixed?, do: 1, else: 0)
+
+        %{stats | identifiers_repaired: stats.identifiers_repaired + repaired_count}
 
       {:error, reason} ->
         Logger.warning(
-          "AgentLinkRepairWorker: failed to reassign agent_id identifier for " <>
+          "AgentLinkRepairWorker: failed to repair agent_id identifier for " <>
             "#{agent.uid}: #{inspect(reason)}"
         )
 
@@ -372,14 +444,64 @@ defmodule ServiceRadar.Inventory.AgentLinkRepairWorker do
     end
   end
 
-  defp register_identifier(agent, target_device_uid, actor, stats) do
+  defp lock_agent_identifier_rows(agent_uid) do
+    %{rows: rows} =
+      SQL.query!(
+        Repo,
+        """
+        SELECT id, device_id, partition
+        FROM platform.device_identifiers
+        WHERE identifier_type = 'agent_id' AND identifier_value = $1
+        ORDER BY id ASC
+        FOR UPDATE
+        """,
+        [agent_uid]
+      )
+
+    Enum.map(rows, fn [id, device_id, partition] ->
+      %{id: id, device_id: device_id, partition: partition}
+    end)
+  end
+
+  defp select_identifier_keeper([], _target_uid, _target_partition), do: {nil, []}
+
+  defp select_identifier_keeper(rows, target_uid, target_partition) do
+    [keeper | surplus] =
+      Enum.sort_by(rows, fn row ->
+        {
+          if(normalize_partition(row.partition) == target_partition, do: 0, else: 1),
+          if(row.device_id == target_uid, do: 0, else: 1),
+          row.id
+        }
+      end)
+
+    {keeper, surplus}
+  end
+
+  defp device_partition(device_uid, actor) do
+    case Device.get_by_uid(device_uid, true, actor: actor) do
+      {:ok, %Device{partition: partition}} -> normalize_partition(partition)
+      _ -> "default"
+    end
+  end
+
+  defp normalize_partition(partition) when is_binary(partition) do
+    case String.trim(partition) do
+      "" -> "default"
+      trimmed -> trimmed
+    end
+  end
+
+  defp normalize_partition(_), do: "default"
+
+  defp register_identifier(agent, target_device_uid, partition, actor, stats) do
     result =
       DeviceIdentifier
       |> Ash.Changeset.for_create(:upsert, %{
         device_id: target_device_uid,
         identifier_type: :agent_id,
         identifier_value: agent.uid,
-        partition: "default",
+        partition: partition,
         confidence: :strong,
         source: "agent_link_repair"
       })
@@ -389,7 +511,7 @@ defmodule ServiceRadar.Inventory.AgentLinkRepairWorker do
       {:ok, _} ->
         Logger.info(
           "AgentLinkRepairWorker: registered missing agent_id identifier for " <>
-            "#{agent.uid} -> #{target_device_uid}"
+            "#{agent.uid} -> #{target_device_uid} (partition=#{partition})"
         )
 
         emit_repair_telemetry(agent.uid, :identifier_registered, nil, target_device_uid)

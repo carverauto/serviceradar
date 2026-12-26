@@ -5,6 +5,7 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinksTest do
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceCleanupWorker
+  alias ServiceRadar.Inventory.DeviceIdentifier
   alias ServiceRadar.Inventory.Remediation.AgentLinks
   alias ServiceRadar.Inventory.Remediation.Manifest
   alias ServiceRadar.Inventory.SyncIngestor
@@ -38,12 +39,14 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinksTest do
     assert {:ok, _} =
              Device.soft_delete(tombstone, "stale", "system:agent_links_test", actor: actor)
 
+    agent_uid = "sr:agent-links-#{seed}"
+
     Repo.query!(
-      "UPDATE platform.ocsf_devices SET hostname = $1, ip = $2, identity_purged_at = NULL, agent_id = NULL WHERE uid = $3",
-      [host, recorded_ip, tombstone.uid]
+      "UPDATE platform.ocsf_devices SET hostname = $1, ip = $2, identity_purged_at = NULL, agent_id = $4 WHERE uid = $3",
+      [host, recorded_ip, tombstone.uid, agent_uid]
     )
 
-    agent = register_agent("sr:agent-links-#{seed}", host, agent_ip, nil, actor)
+    agent = register_agent(agent_uid, host, agent_ip, nil, actor)
     report = execute(agent, tmp_dir, actor)
 
     assert report.errors == 0
@@ -143,18 +146,20 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinksTest do
     assert {:ok, _} =
              Device.soft_delete(tombstone, "stale", "system:agent_links_test", actor: actor)
 
+    agent_uid = "sr:agent-purged-#{seed}"
+
     Repo.query!(
       """
       UPDATE platform.ocsf_devices
-      SET hostname = $1, ip = $2, identity_purged_at = NULL, agent_id = NULL,
+      SET hostname = $1, ip = $2, identity_purged_at = NULL, agent_id = $5,
           metadata = jsonb_build_object('_seed_successor', $4::text),
           attribute_provenance = '{"name": {"source": "hypervisor_enrichment", "strength": 5}}'::jsonb
       WHERE uid = $3
       """,
-      [host, recorded_ip, tombstone.uid, successor_uid]
+      [host, recorded_ip, tombstone.uid, successor_uid, agent_uid]
     )
 
-    agent = register_agent("sr:agent-purged-#{seed}", host, agent_ip, nil, actor)
+    agent = register_agent(agent_uid, host, agent_ip, nil, actor)
     parent = self()
     flag = :agent_links_purge_during_execute
     Process.delete(flag)
@@ -165,9 +170,9 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinksTest do
       :telemetry.attach(
         handler,
         event,
-        fn _event, _measurements, metadata, {flag, host, uid, parent} ->
+        fn _event, _measurements, metadata, {flag, agent_uid, uid, parent} ->
           if self() == parent and Process.get(flag) != true and
-               param_equals?(metadata[:params], host) do
+               param_equals?(metadata[:params], agent_uid) do
             Process.put(flag, true)
             DeviceCleanupWorker.hard_delete_records(%{deleted: 0, errors: 0}, [%{uid: uid}])
 
@@ -181,7 +186,7 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinksTest do
             send(parent, :purged_before_restore)
           end
         end,
-        {flag, host, tombstone.uid, parent}
+        {flag, agent_uid, tombstone.uid, parent}
       )
 
     try do
@@ -231,6 +236,184 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinksTest do
       :telemetry.detach(handler)
       Process.delete(flag)
     end
+  end
+
+  test "relocates an agent whose current device matches only by hostname", %{
+    actor: actor,
+    tmp_dir: tmp_dir
+  } do
+    seed = System.unique_integer([:positive])
+    host = "sr-agent-hostname-only-#{seed}.example.com"
+    ip = TestSupport.unique_device_ip()
+    device = create_device("sr:agent-links-hostname-only-#{seed}", host, ip, actor)
+    agent = register_agent("sr:agent-hostname-only-#{seed}", host, ip, device.uid, actor)
+
+    report = execute(agent, tmp_dir, actor)
+
+    assert report.errors == 0
+    assert report.keep == 0
+    assert report.create == 1
+    assert {:ok, %Agent{device_uid: new_uid}} = Ash.get(Agent, agent.uid, actor: actor)
+    assert new_uid != device.uid
+    assert {:ok, %Device{agent_id: nil}} = Device.get_by_uid(device.uid, false, actor: actor)
+    assert {:ok, %Device{agent_id: owner}} = Device.get_by_uid(new_uid, false, actor: actor)
+    assert owner == agent.uid
+
+    second = execute(Ash.get!(Agent, agent.uid, actor: actor), tmp_dir, actor)
+    assert second.keep == 1
+    assert second.create == 0
+    assert second.identifier_moves == 0
+    assert second.identifier_archives == 0
+    assert second.identifier_registrations == 0
+  end
+
+  test "does not restore a tombstone matched only by hostname", %{
+    actor: actor,
+    tmp_dir: tmp_dir
+  } do
+    seed = System.unique_integer([:positive])
+    host = "sr-agent-tomb-hostname-#{seed}.example.com"
+    ip = TestSupport.unique_device_ip()
+    tombstone = create_device("sr:agent-links-tomb-hostname-#{seed}", host, ip, actor)
+
+    assert {:ok, _} =
+             Device.soft_delete(tombstone, "stale", "system:agent_links_test", actor: actor)
+
+    Repo.query!(
+      "UPDATE platform.ocsf_devices SET hostname = $1, ip = $2, identity_purged_at = NULL, agent_id = NULL WHERE uid = $3",
+      [host, ip, tombstone.uid]
+    )
+
+    agent = register_agent("sr:agent-tomb-hostname-#{seed}", host, ip, nil, actor)
+    report = execute(agent, tmp_dir, actor)
+
+    assert report.errors == 0
+    assert report.restore == 0
+    assert report.create == 1
+
+    assert {:ok, %Device{deleted_at: %DateTime{}}} =
+             Device.get_by_uid(tombstone.uid, true, actor: actor)
+
+    assert {:ok, %Agent{device_uid: new_uid}} = Ash.get(Agent, agent.uid, actor: actor)
+    assert new_uid != tombstone.uid
+  end
+
+  test "skips other-agent and ambiguous carriers when keeping or relocating", %{
+    actor: actor,
+    tmp_dir: tmp_dir
+  } do
+    seed = System.unique_integer([:positive])
+    host = "sr-agent-ambig-#{seed}.example.com"
+    agent_uid = "sr:agent-ambig-#{seed}"
+    other_uid = "sr:agent-other-#{seed}"
+
+    other_device =
+      create_device("sr:agent-links-other-#{seed}", host, TestSupport.unique_device_ip(), actor)
+
+    ambig_device =
+      create_device(
+        "sr:agent-links-ambig-#{seed}",
+        "other-#{seed}.example.com",
+        TestSupport.unique_device_ip(),
+        actor
+      )
+
+    Repo.query!("UPDATE platform.ocsf_devices SET agent_id = $1 WHERE uid = $2", [
+      other_uid,
+      other_device.uid
+    ])
+
+    Repo.query!("UPDATE platform.ocsf_devices SET agent_id = $1 WHERE uid = $2", [
+      agent_uid,
+      ambig_device.uid
+    ])
+
+    seed_agent_id(actor, other_device.uid, other_uid, "default")
+    seed_agent_id(actor, ambig_device.uid, other_uid <> "-b", "default")
+
+    agent =
+      register_agent(agent_uid, host, TestSupport.unique_device_ip(), other_device.uid, actor)
+
+    report = execute(agent, tmp_dir, actor)
+
+    assert report.errors == 0
+    assert report.keep == 0
+    assert report.adopt == 0
+    assert report.create == 1
+    assert {:ok, %Agent{device_uid: new_uid}} = Ash.get(Agent, agent.uid, actor: actor)
+    refute new_uid in [other_device.uid, ambig_device.uid]
+  end
+
+  test "keeps agent_id in the device partition and archives duplicate-partition rows", %{
+    actor: actor,
+    tmp_dir: tmp_dir
+  } do
+    seed = System.unique_integer([:positive])
+    agent_uid = "sr:agent-dup-part-#{seed}"
+    host = "sr-agent-dup-part-#{seed}.example.com"
+    partition = "lab-#{seed}"
+
+    device =
+      create_device(
+        "sr:agent-links-dup-part-#{seed}",
+        host,
+        TestSupport.unique_device_ip(),
+        actor,
+        partition: partition
+      )
+
+    Repo.query!("UPDATE platform.ocsf_devices SET agent_id = $1 WHERE uid = $2", [
+      agent_uid,
+      device.uid
+    ])
+
+    {:ok, default_row} = seed_agent_id(actor, device.uid, agent_uid, "default")
+    {:ok, partition_row} = seed_agent_id(actor, device.uid, agent_uid, partition)
+    agent = register_agent(agent_uid, host, TestSupport.unique_device_ip(), device.uid, actor)
+
+    report = execute(agent, tmp_dir, actor)
+
+    assert report.errors == 0
+    assert report.keep == 1
+    assert report.identifier_archives == 1
+
+    %{rows: live_rows} =
+      Repo.query!(
+        "SELECT id, partition FROM platform.device_identifiers WHERE identifier_type = 'agent_id' AND identifier_value = $1",
+        [agent_uid]
+      )
+
+    assert live_rows == [[partition_row.id, partition]]
+
+    %{rows: archived_rows} =
+      Repo.query!(
+        "SELECT id, device_id, partition, archive_reason, source FROM platform.device_identifier_archive WHERE id = $1",
+        [default_row.id]
+      )
+
+    assert archived_rows == [
+             [default_row.id, device.uid, "default", "duplicate_agent_id_partition", "test"]
+           ]
+
+    # Second run is a no-op.
+    second = execute(Ash.get!(Agent, agent.uid, actor: actor), tmp_dir, actor)
+    assert second.keep == 1
+    assert second.identifier_archives == 0
+    assert second.identifier_moves == 0
+    assert second.identifier_registrations == 0
+  end
+
+  defp seed_agent_id(actor, device_uid, agent_uid, partition) do
+    DeviceIdentifier
+    |> Ash.Changeset.for_create(:upsert, %{
+      device_id: device_uid,
+      identifier_type: :agent_id,
+      identifier_value: agent_uid,
+      partition: partition,
+      confidence: :strong,
+      source: "test"
+    })
+    |> Ash.create(actor: actor)
   end
 
   defp param_equals?(params, host) when is_list(params), do: Enum.any?(params, &(&1 == host))
