@@ -17,7 +17,8 @@ defmodule ServiceRadar.Inventory.MergeAudit do
   use Ash.Resource,
     domain: ServiceRadar.Inventory,
     data_layer: AshPostgres.DataLayer,
-    authorizers: [Ash.Policy.Authorizer]
+    authorizers: [Ash.Policy.Authorizer],
+    notifiers: [ServiceRadar.Inventory.MergeAuditNotifier]
 
   @merge_audit_fields [
     :from_device_id,
