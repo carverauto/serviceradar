@@ -244,7 +244,7 @@ defmodule ServiceRadar.Edge.RemoteAccessFileTransfers do
   defp put_audit_actor(opts, transfer) do
     requested_by = value(transfer, :requested_by)
 
-    if is_nil(Keyword.get(opts, :audit_actor)) and not is_nil(requested_by),
+    if is_nil(audit_actor(opts)) and not is_nil(requested_by),
       do: Keyword.put(opts, :audit_actor, %{id: requested_by}),
       else: opts
   end

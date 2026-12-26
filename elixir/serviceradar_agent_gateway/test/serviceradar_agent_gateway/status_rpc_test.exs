@@ -200,6 +200,21 @@ defmodule ServiceRadarAgentGateway.StatusRpcTest do
     refute_receive {:forwarded, _service_name}, 200
   end
 
+  test "StreamStatus refuses a certificate whose component type is not an agent before reading a chunk",
+       context do
+    addon_id = "addon-#{System.unique_integer([:positive])}"
+    stream = cert_stream(issue_cert_der!(addon_id, context, "default", :addon))
+
+    capture_log(fn ->
+      error =
+        assert_raise GRPC.RPCError, ~r/component_type not authorized/, fn ->
+          AgentGatewayServer.stream_status([], stream)
+        end
+
+      assert error.status == GRPC.Status.permission_denied()
+    end)
+  end
+
   test "StreamStatus applies the same rule across chunks and keeps chunk order", context do
     agent_id = "stream-#{System.unique_integer([:positive])}"
     _handler = start_recording_status_handler(self())
