@@ -154,6 +154,8 @@ pub fn transform_analytics_signals(
         .or_else(|| obj.get("event_time"))
         .or_else(|| obj.get("transition_at"))
         .and_then(parse_value_timestamp_micros)
+        .or_else(|| obj.get("time_bmp_header_ns").and_then(parse_value_timestamp_micros))
+        .or_else(|| obj.get("time_received_ns").and_then(parse_value_timestamp_micros))
         .unwrap_or(msg.received_at_us);
     let raw_json = std::str::from_utf8(msg.payload).unwrap_or("{}");
     let compact_json = payload.to_string();
@@ -309,7 +311,17 @@ pub fn transform_analytics_signals(
         .get("event_type")
         .or_else(|| obj.get("event"))
         .and_then(Value::as_str)
-        .unwrap_or(if is_bmp { "bmp_update" } else { "siem_event" });
+        .unwrap_or_else(|| match (is_bmp, obj.get("announced").and_then(Value::as_bool)) {
+            (false, _) => "siem_event",
+            (_, Some(true)) => "route_update",
+            (_, Some(false)) => "route_withdraw",
+            _ if msg.subject.starts_with("arancini.peers.") => match obj.get("state").and_then(Value::as_str) {
+                Some("up") => "peer_up",
+                Some("down") => "peer_down",
+                _ => "bmp_update",
+            },
+            _ => "bmp_update",
+        });
     let severity_id = obj
         .get("severity_id")
         .and_then(Value::as_i64)
@@ -348,11 +360,14 @@ pub fn transform_analytics_signals(
     };
     let peer_asn = asn("peer_asn");
     let local_asn = asn("local_asn");
+    let cidr = obj.get("prefix_addr").and_then(Value::as_str)
+        .zip(obj.get("prefix_len").and_then(Value::as_u64))
+        .map(|(addr, len)| format!("{addr}/{len}"));
     let prefix = obj
         .get("prefix")
         .or_else(|| obj.get("nlri"))
         .or_else(|| obj.get("announced_prefix"))
-        .and_then(Value::as_str);
+        .and_then(Value::as_str).or(cidr.as_deref());
     let message = obj
         .get("message")
         .or_else(|| obj.get("description"))

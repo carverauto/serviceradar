@@ -29,7 +29,7 @@ use crate::transforms::{
 };
 
 use super::helpers::{
-    EventRowFields, OCSF_ACTIVITY_CREATE, build_event_match_json, emit_event_candidates,
+    EventRowFields, OCSF_ACTIVITY_CREATE, match_row,
     non_empty_trimmed, normalize_raw_utf8, parse_lazy_timestamp_micros, severity_name, sha256_hex,
     sink_for, status_name, write_event_row,
 };
@@ -41,7 +41,7 @@ const OCSF_STATUS_SUCCESS: i32 = 1;
 
 #[derive(Deserialize)]
 struct AxisMqttPayload<'a> {
-    #[serde(borrow, default)]
+    #[serde(borrow, default, deserialize_with = "super::lazy_json::optional_text")]
     topic: Option<Cow<'a, str>>,
     #[serde(borrow, default)]
     timestamp: Option<LazyValue<'a>>,
@@ -419,8 +419,7 @@ pub fn transform_axis_mqtt(
         .load()
         .is_some_and(|s| s.value.index.stats().event_rules > 0)
     {
-        let match_json = build_event_match_json(&row, id_str);
-        emit_event_candidates(ctx, id_str, event_time_us, &match_json, "events", outputs);
+        match_row(ctx, &row, id_str, outputs);
     }
 
     Ok(TransformOutcome::Stored)

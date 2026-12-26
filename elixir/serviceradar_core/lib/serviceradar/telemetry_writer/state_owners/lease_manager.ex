@@ -101,30 +101,13 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.LeaseManager do
   @impl true
   def handle_call({:acquire, family, block, holder, ttl_ms}, _from, state) do
     now_ms = System.system_time(:millisecond)
-    ets_key = {family, block}
-    kv_key = kv_key(family, block)
+    case lookup(family, block, state.table) do
+      %{holder_id: ^holder, expires_at_ms: expiry} = lease when expiry > now_ms + div(ttl_ms, 2) ->
+        {:reply, {:ok, lease}, state}
 
-    result =
-      with {:ok, existing} <- kv_get(state, kv_key),
-           {:ok, expected_seq, new_lease} <-
-             plan_acquire(existing, family, block, holder, now_ms, ttl_ms),
-           {:ok, new_rev} <- kv_put_cas(state, kv_key, Jason.encode!(new_lease), expected_seq) do
-        lease = Map.put(new_lease, :revision, new_rev)
-        :ets.insert(state.table, {ets_key, lease})
-        {:ok, lease}
-      else
-        {:error, :conflict} ->
-          :ets.delete(state.table, ets_key)
-          {:error, :lease_conflict}
-
-        {:error, {:lease_held, _} = held} ->
-          {:error, held}
-
-        {:error, reason} ->
-          {:error, reason}
-      end
-
-    {:reply, result, state}
+      _ ->
+        renew(state, family, block, holder, ttl_ms, now_ms)
+    end
   end
 
   def handle_call({:release, family, block, holder}, _from, state) do
@@ -177,6 +160,33 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.LeaseManager do
       end
 
     {:reply, lease, state}
+  end
+
+  defp renew(state, family, block, holder, ttl_ms, now_ms) do
+    ets_key = {family, block}
+    kv_key = kv_key(family, block)
+
+    result =
+      with {:ok, existing} <- kv_get(state, kv_key),
+           {:ok, expected_seq, new_lease} <-
+             plan_acquire(existing, family, block, holder, now_ms, ttl_ms),
+           {:ok, new_rev} <- kv_put_cas(state, kv_key, Jason.encode!(new_lease), expected_seq) do
+        lease = Map.put(new_lease, :revision, new_rev)
+        :ets.insert(state.table, {ets_key, lease})
+        {:ok, lease}
+      else
+        {:error, :conflict} ->
+          :ets.delete(state.table, ets_key)
+          {:error, :lease_conflict}
+
+        {:error, {:lease_held, _} = held} ->
+          {:error, held}
+
+        {:error, reason} ->
+          {:error, reason}
+      end
+
+    {:reply, result, state}
   end
 
   defp plan_acquire(:not_found, family, block, holder, now_ms, ttl_ms) do

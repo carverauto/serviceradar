@@ -176,7 +176,7 @@ fn arena_formatters_and_ids_zero_alloc_1000_iters() {
 }
 
 #[test]
-fn five_hotpath_datasets_zero_alloc_1000_iters() {
+fn hotpath_datasets_zero_alloc_1000_iters() {
     let snapshots = build_synthetic_snapshots();
     let mut arena = ScratchArena::with_defaults();
     let mut csv_sinks = prealloc_sinks(SinkFormat::StarRocksCsv);
@@ -190,7 +190,7 @@ fn five_hotpath_datasets_zero_alloc_1000_iters() {
     );
     let trap_raw = build_otlp_logs_payload(
         "snmptrapd.example.com",
-        "linkUp on 198.51.100.20",
+        &"accepted connection from 198.51.100.20 ".repeat(40),
         "198.51.100.20",
     );
     let trap_zstd = zstd::encode_all(trap_raw.as_slice(), 3).expect("zstd compress trap");
@@ -201,7 +201,7 @@ fn five_hotpath_datasets_zero_alloc_1000_iters() {
     let traces_payload = build_otel_trace_payload();
     let flows_payload = build_flow_message_payload();
 
-    let messages: [(DatasetId, MessageView<'_>); 5] = [
+    let binary = [
         (
             DatasetId::Logs,
             MessageView {
@@ -299,6 +299,13 @@ fn five_hotpath_datasets_zero_alloc_1000_iters() {
         ),
     ];
 
+    let event = MessageView {
+        subject: "events.ocsf.example",
+        payload: br#"{"id":"example","class_uid":2004,"category_uid":2,"type_uid":200401,"activity_id":1,"message":"accepted connection"}"#,
+        ..binary[0].1
+    };
+    let messages = [binary.as_slice(), &[(DatasetId::Events, event)]].concat();
+
     let sr_ctx = TransformContext {
         snapshots: &snapshots,
         starrocks_enabled: true,
@@ -310,16 +317,23 @@ fn five_hotpath_datasets_zero_alloc_1000_iters() {
         msg_idx: 1,
     };
 
-    let matching = build_otlp_logs_payload(
-        "syslog.example.com", "absent-synthetic-token", "192.0.2.10",
-    );
-    let probe = MessageView { payload: &matching, ..messages[0].1 };
-    dispatch_dataset(
-        DatasetId::Logs, &probe, &sr_ctx, &mut arena, &mut csv_sinks, &mut outputs,
-    ).unwrap();
-    assert_eq!(outputs.candidates.len(), 1);
-    outputs.clear();
-    csv_sinks = prealloc_sinks(SinkFormat::StarRocksCsv);
+    let check_matches = |dataset, outputs: &mut TransformOutputs| {
+        match dataset {
+            DatasetId::Logs | DatasetId::Events => {
+                assert_eq!(outputs.candidates.len(), 1);
+                assert!(!outputs.candidates[0].inline_payload_json.is_empty());
+            }
+            DatasetId::SnmpTraps => {
+                assert_eq!(outputs.deferred_candidates.len(), 1);
+                let reference = &outputs.deferred_candidates[0];
+                assert!(reference.truncated_to_reference && reference.inline_payload_json.is_empty());
+                assert!(!reference.stored_record_ref.is_empty());
+            }
+            DatasetId::Metrics => assert_eq!(outputs.candidates.len(), 100),
+            _ => assert!(outputs.candidates.is_empty()),
+        }
+        outputs.clear();
+    };
 
     let mut csv_coalescers: Vec<TableCoalescer> = TableId::ALL
         .iter()
@@ -413,7 +427,7 @@ fn five_hotpath_datasets_zero_alloc_1000_iters() {
                     &mut outputs,
                 )
                 .unwrap();
-                assert!(outputs.candidates.is_empty() && outputs.deferred_candidates.is_empty());
+                check_matches(*dataset, &mut outputs);
                 black_box(&outcome);
                 let sr_n =
                     handoff_sinks_to_coalescers(msg_idx, &mut csv_sinks, &mut csv_coalescers, now);
@@ -428,6 +442,7 @@ fn five_hotpath_datasets_zero_alloc_1000_iters() {
                         &mut outputs,
                     )
                     .unwrap();
+                    check_matches(*dataset, &mut outputs);
                     black_box(&pg_outcome);
                     let pg_n = handoff_sinks_to_coalescers(
                         msg_idx,
@@ -477,6 +492,6 @@ fn five_hotpath_datasets_zero_alloc_1000_iters() {
     );
     assert_eq!(csv_traces, HOTPATH_ITERATIONS, "otel_traces rows");
     assert_eq!(csv_flows, HOTPATH_ITERATIONS, "ocsf_network_activity rows");
-    assert_eq!(csv_rows, 104 * HOTPATH_ITERATIONS, "total CSV rows");
-    assert_eq!(pg_rows, 103 * HOTPATH_ITERATIONS, "total PGCOPY rows");
+    assert_eq!(csv_rows, 105 * HOTPATH_ITERATIONS, "total CSV rows");
+    assert_eq!(pg_rows, 104 * HOTPATH_ITERATIONS, "total PGCOPY rows");
 }

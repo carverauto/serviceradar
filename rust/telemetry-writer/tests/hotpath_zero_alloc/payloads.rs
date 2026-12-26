@@ -257,11 +257,15 @@ fn manifest_for(name: SnapshotName, payload: &[u8]) -> SnapshotManifest {
 
 pub fn build_synthetic_snapshots() -> SnapshotRegistry {
     let reg = SnapshotRegistry::new();
+    let settings = br#"{"candidate_inline_max_bytes":1024}"#;
+    reg.apply_snapshot_bytes(&manifest_for(SnapshotName::Settings, settings), settings).unwrap();
     let rules = br#"{"stateful_rules":[
+        {"rule_id":"019b1000-0000-7000-8000-000000000013","enabled":true,"signal":"event",
+         "match":{"body_contains":"accepted connection"}},
         {"rule_id":"019b1000-0000-7000-8000-000000000011","enabled":true,"signal":"log",
-         "match":{"body_contains":"absent-synthetic-token"},"group_by":["service_name"]},
+         "match":{"body_contains":"accepted connection"},"group_by":["service_name"]},
         {"rule_id":"019b1000-0000-7000-8000-000000000012","enabled":true,"signal":"metric",
-         "match":{"metric_name":"absent_synthetic_metric"},"group_by":["metric_name"]}
+         "match":{"metric_name":"system.cpu.utilization"},"group_by":["metric_name"]}
     ]}"#;
     reg.apply_snapshot_bytes(&manifest_for(SnapshotName::RuleSet, rules), rules).unwrap();
 

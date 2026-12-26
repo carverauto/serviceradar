@@ -35,6 +35,8 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
     :expires_ms,
     :pull_interval_ms,
     :retry_ms,
+    polling: %{},
+    waiting: [],
     acked: 0,
     nacked: 0
   ]
@@ -95,6 +97,7 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
       opts
       |> Keyword.get_lazy(:durables, &StateStreamSpec.all_durable_specs/0)
       |> Enum.map(&normalize_durable/1)
+      |> Enum.uniq_by(& &1.durable_name)
 
     state = %__MODULE__{
       connect_fun: Keyword.get(opts, :connect_fun, &Connection.get/0),
@@ -128,9 +131,9 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
   def handle_info(:poll, state) do
     case state.connect_fun.() do
       {:ok, conn} ->
-        {acked, nacked} = poll_durables(conn, state)
-        Process.send_after(self(), :poll, state.pull_interval_ms)
-        {:noreply, %{state | acked: state.acked + acked, nacked: state.nacked + nacked}}
+        active = MapSet.new(Map.values(state.polling))
+        waiting = Enum.reject(state.durables, &MapSet.member?(active, &1.durable_name))
+        {:noreply, start_pulls(conn, %{state | waiting: waiting})}
 
       {:error, _reason} ->
         Process.send_after(self(), :poll, state.retry_ms)
@@ -142,13 +145,42 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
       {:noreply, state}
   end
 
+  def handle_info({ref, {conn, acked, nacked}}, state) when is_map_key(state.polling, ref) do
+    Process.demonitor(ref, [:flush])
+    updated = %{state | polling: Map.delete(state.polling, ref),
+                        acked: state.acked + acked, nacked: state.nacked + nacked}
+    if updated.waiting == [] do
+      {:noreply, updated}
+    else
+      {:noreply, start_pulls(conn, updated)}
+    end
+  end
+
   def handle_info(_other, state), do: {:noreply, state}
 
-  defp poll_durables(conn, state) do
-    Enum.reduce(state.durables, {0, 0}, fn durable_spec, {a, n} ->
-      {da, dn} = poll_durable(conn, durable_spec, state)
-      {a + da, n + dn}
+  defp start_pulls(_conn, %{waiting: []} = state) do
+    Process.send_after(self(), :poll, state.pull_interval_ms)
+    state
+  end
+
+  defp start_pulls(_conn, state) when map_size(state.polling) >= 32, do: state
+
+  defp start_pulls(conn, %{waiting: [spec | rest]} = state) do
+    opts = Map.take(state, [:route_fun, :lease_manager, :holder_id, :batch_size, :expires_ms])
+    task = Task.async(fn ->
+      try do
+        {acked, nacked} = poll_durable(conn, spec, opts)
+        {conn, acked, nacked}
+      rescue
+        error ->
+          Logger.warning("State pull failed", durable: spec.durable_name, error: inspect(error))
+          {conn, 0, 0}
+      catch
+        :exit, _ -> {conn, 0, 0}
+      end
     end)
+
+    start_pulls(conn, %{state | waiting: rest, polling: Map.put(state.polling, task.ref, spec.durable_name)})
   end
 
   defp poll_durable(conn, %{mode: :leased_block, family: family, block: block} = spec, state)
@@ -178,7 +210,7 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
   end
 
   defp fetch_batch(conn, durable, state, preacquired_lease, edge) do
-    inbox = "_INBOX.state_v1.#{durable}.#{System.unique_integer([:positive])}"
+    inbox = "_INBOX.state_v1.#{durable}.#{Ash.UUIDv7.generate()}"
     request_subject = "$JS.API.CONSUMER.MSG.NEXT.#{@stream}.#{durable}"
 
     payload =
@@ -188,22 +220,27 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
         no_wait: true
       })
 
-    with {:ok, sid} <- Gnat.sub(conn, self(), inbox),
-         :ok <- Gnat.pub(conn, request_subject, payload, reply_to: inbox) do
+    with {:ok, sid} <- Gnat.sub(conn, self(), inbox) do
       try do
-        if edge do
-          messages = collect_edge(state.batch_size, [])
-          results = Router.route_edge_batch(Enum.map(messages, & &1.body))
+        case Gnat.pub(conn, request_subject, payload, reply_to: inbox) do
+          :ok ->
+            if edge do
+              messages = collect_edge(state.batch_size, [])
+              results = Router.route_edge_batch(Enum.map(messages, & &1.body))
 
-          Enum.zip(messages, results)
-          |> Enum.reduce({0, 0}, fn {msg, ok}, {a, n} ->
-            case Gnat.pub(conn, msg.reply_to, if(ok, do: "+ACK", else: "-NAK")) do
-              :ok when ok -> {a + 1, n}
-              _ -> {a, n + 1}
+              Enum.zip(messages, results)
+              |> Enum.reduce({0, 0}, fn {msg, ok}, {a, n} ->
+                case Gnat.pub(conn, msg.reply_to, if(ok, do: "+ACK", else: "-NAK")) do
+                  :ok when ok -> {a + 1, n}
+                  _ -> {a, n + 1}
+                end
+              end)
+            else
+              drain_messages(conn, state, preacquired_lease, 0, 0)
             end
-          end)
-        else
-          drain_messages(conn, state, preacquired_lease, 0, 0)
+
+          _ ->
+            {0, 0}
         end
       after
         Gnat.unsub(conn, sid)

@@ -223,3 +223,29 @@ fn inventory_package_change_accepts_event_id_and_prediction_envelope_parses() {
         other => panic!("expected AnalyticsPredictionInput, got {other:?}"),
     }
 }
+
+#[test]
+fn collector_route_and_peer_events_preserve_cidr_direction_and_source_time() {
+    let reg = SnapshotRegistry::new();
+    let ctx = TransformContext { snapshots: &reg, starrocks_enabled: true, msg_idx: 0 };
+    let mut arena = ScratchArena::with_defaults();
+    for (subject, fields, expected) in [
+        ("arancini.updates.router.64496.ipv4", r#""announced":true"#, "route_update"),
+        ("arancini.updates.router.64496.ipv4", r#""announced":false"#, "route_withdraw"),
+        ("arancini.peers.router.64496", r#""state":"up""#, "peer_up"),
+        ("arancini.peers.router.64496", r#""state":"down""#, "peer_down"),
+    ] {
+        let payload = format!(r#"{{{fields},"prefix_addr":"192.0.2.0","prefix_len":24,"time_bmp_header_ns":"2026-01-02T03:04:05.123456Z","time_received_ns":"2026-01-02T03:04:06Z"}}"#);
+        let mut sinks = make_sinks();
+        let outcome = transform_analytics_signals(
+            &base_msg(subject, payload.as_bytes()), &ctx, &mut arena, &mut sinks,
+            &mut TransformOutputs::default(),
+        ).unwrap();
+        assert_eq!(outcome, TransformOutcome::Stored);
+        let row: serde_json::Value =
+            serde_json::from_slice(sinks[TableId::BmpRoutingEvents.index()].bytes()).unwrap();
+        assert_eq!(row["time"], "2026-01-02 03:04:05.123456");
+        assert_eq!(row["event_type"], expected);
+        assert_eq!(row["prefix"], "192.0.2.0/24");
+    }
+}

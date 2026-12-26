@@ -30,8 +30,8 @@ use crate::transforms::{
 };
 
 use super::helpers::{
-    EventRowFields, LogRowFields, OCSF_ACTIVITY_CREATE, build_event_match_json,
-    emit_event_candidates, make_state_input, non_empty_trimmed, normalize_raw_utf8,
+    EventRowFields, LogRowFields, OCSF_ACTIVITY_CREATE, match_row,
+    make_state_input, non_empty_trimmed, normalize_raw_utf8,
     parse_lazy_timestamp_micros, parse_uuid_v7_bytes, severity_name, sha256_hex, sink_for,
     status_name, write_event_row, write_log_row,
 };
@@ -56,19 +56,19 @@ fn severity_to_otel_number(severity_id: i32) -> i32 {
 
 #[derive(Deserialize)]
 struct FalcoPayload<'a> {
-    #[serde(borrow, default)]
+    #[serde(borrow, default, deserialize_with = "super::lazy_json::optional_text")]
     uuid: Option<Cow<'a, str>>,
-    #[serde(borrow, default)]
+    #[serde(borrow, default, deserialize_with = "super::lazy_json::optional_text")]
     rule: Option<Cow<'a, str>>,
-    #[serde(borrow, default)]
+    #[serde(borrow, default, deserialize_with = "super::lazy_json::optional_text")]
     priority: Option<Cow<'a, str>>,
-    #[serde(borrow, default)]
+    #[serde(borrow, default, deserialize_with = "super::lazy_json::optional_text")]
     output: Option<Cow<'a, str>>,
     #[serde(borrow, default)]
     output_fields: Option<LazyValue<'a>>,
-    #[serde(borrow, default)]
+    #[serde(borrow, default, deserialize_with = "super::lazy_json::optional_text")]
     hostname: Option<Cow<'a, str>>,
-    #[serde(borrow, default)]
+    #[serde(borrow, default, deserialize_with = "super::lazy_json::optional_text")]
     source: Option<Cow<'a, str>>,
     #[serde(borrow, default)]
     tags: Option<Vec<Cow<'a, str>>>,
@@ -462,15 +462,7 @@ pub fn transform_falco(
         .load()
         .is_some_and(|s| s.value.index.stats().event_rules > 0)
     {
-        let match_json = build_event_match_json(&event_row, event_uuid_str);
-        emit_event_candidates(
-            ctx,
-            event_uuid_str,
-            event_time_us,
-            &match_json,
-            "events",
-            outputs,
-        );
+        match_row(ctx, &event_row, event_uuid_str, outputs);
     }
 
     Ok(TransformOutcome::Stored)

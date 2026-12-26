@@ -51,6 +51,9 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
       assert {:error, {:lease_held, %{holder_id: "core-a", fencing_token: ^t1}}} =
                LeaseManager.acquire(:trivy_report, 7, server: b, holder_id: "core-b")
 
+      assert {:ok, %{revision: ^r1}} =
+               LeaseManager.acquire(:trivy_report, 7, server: a, holder_id: "core-a")
+
       assert :ok = LeaseManager.release(:trivy_report, 7, server: a, holder_id: "core-a")
 
       assert {:ok, %{fencing_token: t2, revision: r2}} =
@@ -153,8 +156,22 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
         assert config["max_msgs_per_subject"] == 1
       end
 
-      assert "logs.snmp" in st.durables["events.serviceradar-event-writer-logs-b000"]["filter_subjects"]
-      assert "events.flow.attribution" in st.durables["events.serviceradar-event-writer-events-b000"]["filter_subjects"]
+      for {stream, family, subject} <- [
+            {"events", "logs", "logs.>"},
+            {"events", "events", "events.>"},
+            {"events", "bmp-causal", "bmp.events.>"},
+            {"events", "siem-causal", "siem.events.>"},
+            {"metrics", "metrics", "metrics.>"},
+            {"analytics_predictions", "analytics-inventory", "signals.analytics.inventory.>"},
+            {"analytics_predictions", "analytics-predictions", "signals.analytics.predictions.>"},
+            {"trivy_reports", "trivy", "trivy.report.>"},
+            {"ARANCINI_CAUSAL", "arancini-causal", "arancini.updates.>"},
+            {"ARANCINI_CAUSAL", "arancini-peers", "arancini.peers.>"}
+          ] do
+        key = "#{stream}.serviceradar-event-writer-#{family}-b000"
+        assert st.durables[key]["filter_subject"] == subject
+      end
+
       assert st.durables["events.serviceradar-event-writer-logs-b017"]["filter_subject"] ==
                "logs.v1.b017.>"
 

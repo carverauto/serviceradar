@@ -17,7 +17,7 @@
 use std::borrow::Cow;
 
 use chrono::DateTime;
-use serde_json::{Map, Value};
+use serde_json::Value;
 use serviceradar_rule_index::RecordView;
 use serviceradar_telemetry_proto::partition::{
     block_for_partition, candidate_id_v1, virtual_partition_for_pair,
@@ -451,47 +451,40 @@ pub(crate) fn make_state_input(
     }
 }
 
-/// Builds a lightweight JSON representation of an OCSF event for rule matching.
-pub(super) fn build_event_match_json(r: &EventRowFields<'_>, id_str: &str) -> Value {
-    let mut obj = Map::new();
-    obj.insert("id".to_owned(), Value::String(id_str.to_owned()));
-    obj.insert("class_uid".to_owned(), Value::from(r.class_uid));
-    obj.insert("category_uid".to_owned(), Value::from(r.category_uid));
-    obj.insert("type_uid".to_owned(), Value::from(r.type_uid));
-    obj.insert("activity_id".to_owned(), Value::from(r.activity_id));
-    obj.insert("severity_id".to_owned(), Value::from(r.severity_id));
-    if let Some(s) = r.severity {
-        obj.insert("severity".to_owned(), Value::String(s.to_owned()));
+pub(super) fn match_row(
+    ctx: &TransformContext<'_>,
+    r: &EventRowFields<'_>,
+    id: &str,
+    outputs: &mut TransformOutputs,
+) {
+    use crate::transforms::candidates::{emit, string_field};
+    use std::fmt::Write as _;
+
+    let Some(snap) = ctx.snapshots.rule_set.load() else { return };
+    let encode = |dst: &mut String| {
+        dst.push('{');
+        string_field(dst, "id", id);
+        write!(dst, ",\"class_uid\":{},\"category_uid\":{},\"type_uid\":{},\"activity_id\":{},\"severity_id\":{}",
+            r.class_uid, r.category_uid, r.type_uid, r.activity_id, r.severity_id).unwrap();
+        for (key, value) in [
+            ("severity", r.severity), ("source", r.source), ("source_type", r.source_type),
+            ("message", r.message), ("log_name", r.log_name), ("log_provider", r.log_provider),
+            ("log_level", r.log_level), ("event_type", r.event_type),
+        ] {
+            if let Some(text) = value {
+                string_field(dst, key, text);
+            }
+        }
+        write!(dst, ",\"metadata\":{},\"device\":{},\"unmapped\":{}}}",
+            r.metadata_json, r.device_json, r.unmapped_json).unwrap();
+    };
+    if !snap.value.index.visit_simple_matches("event", r.message.unwrap_or_default(), |rule, rev, fields, _| {
+        emit(outputs, ctx.candidate_inline_max_bytes(), rule, rev, fields, "event", None, id, r.time_us, encode);
+    }) {
+        let mut json = String::new();
+        encode(&mut json);
+        if let Ok(event) = serde_json::from_str(&json) {
+            emit_event_candidates(ctx, id, r.time_us, &event, "events", outputs);
+        }
     }
-    if let Some(s) = r.source {
-        obj.insert("source".to_owned(), Value::String(s.to_owned()));
-    }
-    if let Some(s) = r.source_type {
-        obj.insert("source_type".to_owned(), Value::String(s.to_owned()));
-    }
-    if let Some(s) = r.message {
-        obj.insert("message".to_owned(), Value::String(s.to_owned()));
-    }
-    if let Some(s) = r.log_name {
-        obj.insert("log_name".to_owned(), Value::String(s.to_owned()));
-    }
-    if let Some(s) = r.log_provider {
-        obj.insert("log_provider".to_owned(), Value::String(s.to_owned()));
-    }
-    if let Some(s) = r.log_level {
-        obj.insert("log_level".to_owned(), Value::String(s.to_owned()));
-    }
-    if let Some(s) = r.event_type {
-        obj.insert("event_type".to_owned(), Value::String(s.to_owned()));
-    }
-    if let Ok(v) = serde_json::from_str::<Value>(r.metadata_json) {
-        obj.insert("metadata".to_owned(), v);
-    }
-    if let Ok(v) = serde_json::from_str::<Value>(r.device_json) {
-        obj.insert("device".to_owned(), v);
-    }
-    if let Ok(v) = serde_json::from_str::<Value>(r.unmapped_json) {
-        obj.insert("unmapped".to_owned(), v);
-    }
-    Value::Object(obj)
 }

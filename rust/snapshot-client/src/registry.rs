@@ -173,10 +173,6 @@ impl SnapshotRegistry {
         }
     }
 
-    pub fn is_ready_for_snapshots(&self, required: &[SnapshotName]) -> bool {
-        required.iter().all(|&name| self.is_snapshot_ready(name))
-    }
-
     pub fn missing_snapshots_for_datasets(&self, enabled_datasets: &[&str]) -> Vec<SnapshotName> {
         let mut required = BTreeSet::new();
         for dataset in enabled_datasets {

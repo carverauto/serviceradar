@@ -1201,8 +1201,6 @@ services:
       - cert-data:/etc/serviceradar/certs:ro
       - cnpg-credentials:/etc/serviceradar/cnpg:ro
       - ${NATS_CREDS_DIR:-nats-creds}:/etc/serviceradar/creds:ro
-      - telemetry-writer-data:/var/lib/serviceradar
-      - ./logs:/var/log/serviceradar
     healthcheck:
       test: ["CMD", "/usr/local/bin/serviceradar-telemetry-writer", "--check-ready"]
       interval: 15s
@@ -1466,7 +1464,6 @@ volumes:
   starrocks-data:
     name: "${SERVICERADAR_VOLUME_PREFIX:-serviceradar}_starrocks-data"
   bmp-data:
-  telemetry-writer-data:
 
 networks:
   serviceradar-net:

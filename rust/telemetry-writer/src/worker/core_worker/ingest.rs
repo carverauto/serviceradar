@@ -50,20 +50,28 @@ impl CoreWorker {
         let message = message.message;
         let mut logical = crate::transforms::logs::wire::StackStr::<1024>::new();
         let subject = message.subject.as_str();
+        let mut covered_by_other_block = false;
         let subject = if let Some((prefix, tail)) = subject.split_once(".v1.b")
+            && matches!(prefix, "logs" | "events" | "metrics" | "pdns.ocsf" | "falco.logs"
+                | "trivy.report" | "bmp.events" | "siem.events" | "arancini.updates"
+                | "arancini.peers" | "signals.analytics.inventory" | "signals.analytics.predictions"
+                | "mqtt.events")
             && let Some((block, source)) = tail.split_once('.')
+            && block.bytes().all(|b| b.is_ascii_digit())
             && block.len() == 3
-            && block.parse::<u16>().ok().is_some_and(|id| self.bindings[bi].lease_block_id == Some(id))
+            && let Ok(id @ 0..=127) = block.parse::<u16>()
+            && let Some(assigned) = self.bindings[bi].lease_block_id
             && logical.push_str(prefix)
             && logical.push_byte(b'.')
             && logical.push_str(source)
         {
+            covered_by_other_block = assigned != id;
             logical.as_str()
         } else {
             subject
         };
         let routed = dataset_for_subject(subject);
-        let dataset = if self.active.contains(&routed) {
+        let dataset = if !covered_by_other_block && self.active.contains(&routed) {
             routed
         } else {
             DatasetId::Default

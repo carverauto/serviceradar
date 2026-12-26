@@ -28,7 +28,7 @@ use crate::transforms::{
 };
 
 use super::helpers::{
-    EventRowFields, build_event_match_json, emit_event_candidates, non_empty_trimmed,
+    EventRowFields, match_row, non_empty_trimmed,
     normalize_raw_utf8, parse_lazy_timestamp_micros, parse_uuid_v7_bytes, severity_name, sink_for,
     write_event_row,
 };
@@ -112,7 +112,7 @@ fn deserialize_double_option<'de, D>(
 where
     D: serde::Deserializer<'de>,
 {
-    Option::<Cow<'de, str>>::deserialize(deserializer).map(Some)
+    super::lazy_json::optional_text(deserializer).map(Some)
 }
 
 fn deserialize_double_option_lazy<'de, D>(
@@ -130,13 +130,13 @@ fn as_str_opt<'a>(opt: &'a Option<Cow<'a, str>>) -> Option<&'a str> {
 
 #[derive(Deserialize)]
 struct OcsfEventPayload<'a> {
-    #[serde(borrow, default)]
+    #[serde(borrow, default, deserialize_with = "super::lazy_json::optional_text")]
     schema: Option<Cow<'a, str>>,
     #[serde(borrow, default)]
     temporality: Option<LazyValue<'a>>,
     #[serde(borrow, default)]
     points: Option<LazyValue<'a>>,
-    #[serde(borrow, default)]
+    #[serde(borrow, default, deserialize_with = "super::lazy_json::optional_text")]
     id: Option<Cow<'a, str>>,
     #[serde(default, deserialize_with = "deserialize_opt_i32")]
     class_uid: Option<i32>,
@@ -148,43 +148,43 @@ struct OcsfEventPayload<'a> {
     activity_id: Option<i32>,
     #[serde(default, deserialize_with = "deserialize_opt_i32")]
     severity_id: Option<i32>,
-    #[serde(borrow, default)]
+    #[serde(borrow, default, deserialize_with = "super::lazy_json::optional_text")]
     severity: Option<Cow<'a, str>>,
-    #[serde(borrow, default)]
+    #[serde(borrow, default, deserialize_with = "super::lazy_json::optional_text")]
     source: Option<Cow<'a, str>>,
-    #[serde(borrow, default)]
+    #[serde(borrow, default, deserialize_with = "super::lazy_json::optional_text")]
     src_endpoint_ip: Option<Cow<'a, str>>,
-    #[serde(borrow, default)]
+    #[serde(borrow, default, deserialize_with = "super::lazy_json::optional_text")]
     firewall_rule_name: Option<Cow<'a, str>>,
-    #[serde(borrow, default)]
+    #[serde(borrow, default, deserialize_with = "super::lazy_json::optional_text")]
     source_type: Option<Cow<'a, str>>,
-    #[serde(borrow, default)]
+    #[serde(borrow, default, deserialize_with = "super::lazy_json::optional_text")]
     message: Option<Cow<'a, str>>,
-    #[serde(borrow, default)]
+    #[serde(borrow, default, deserialize_with = "super::lazy_json::optional_text")]
     activity_name: Option<Cow<'a, str>>,
-    #[serde(borrow, default)]
+    #[serde(borrow, default, deserialize_with = "super::lazy_json::optional_text")]
     status: Option<Cow<'a, str>>,
     #[serde(default, deserialize_with = "deserialize_opt_i32")]
     status_id: Option<i32>,
     #[serde(borrow, default, deserialize_with = "deserialize_double_option")]
     log_name: Option<Option<Cow<'a, str>>>,
-    #[serde(borrow, default)]
+    #[serde(borrow, default, deserialize_with = "super::lazy_json::optional_text")]
     log_provider: Option<Cow<'a, str>>,
     #[serde(borrow, default, alias = "traceId")]
     trace_id: Option<Cow<'a, str>>,
     #[serde(borrow, default, alias = "spanId")]
     span_id: Option<Cow<'a, str>>,
-    #[serde(borrow, default)]
+    #[serde(borrow, default, deserialize_with = "super::lazy_json::optional_text")]
     log_level: Option<Cow<'a, str>>,
-    #[serde(borrow, default)]
+    #[serde(borrow, default, deserialize_with = "super::lazy_json::optional_text")]
     status_code: Option<Cow<'a, str>>,
-    #[serde(borrow, default)]
+    #[serde(borrow, default, deserialize_with = "super::lazy_json::optional_text")]
     status_detail: Option<Cow<'a, str>>,
-    #[serde(borrow, default)]
+    #[serde(borrow, default, deserialize_with = "super::lazy_json::optional_text")]
     log_version: Option<Cow<'a, str>>,
     #[serde(borrow, default, deserialize_with = "deserialize_double_option_lazy")]
     raw_data: Option<Option<LazyValue<'a>>>,
-    #[serde(borrow, default)]
+    #[serde(borrow, default, deserialize_with = "super::lazy_json::optional_text")]
     event_type: Option<Cow<'a, str>>,
     #[serde(borrow, default)]
     time: Option<LazyValue<'a>>,
@@ -393,8 +393,7 @@ pub fn transform_events(
         .load()
         .is_some_and(|s| s.value.index.stats().event_rules > 0)
     {
-        let match_json = build_event_match_json(&row, id_str);
-        emit_event_candidates(ctx, id_str, time_us, &match_json, "events", outputs);
+        match_row(ctx, &row, id_str, outputs);
     }
 
     Ok(TransformOutcome::Stored)

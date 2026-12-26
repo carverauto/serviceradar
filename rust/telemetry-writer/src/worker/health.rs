@@ -24,7 +24,6 @@ use serde::{Deserialize, Serialize};
 use snapshot_client::{SnapshotHealth, SnapshotRegistry};
 use tracing::{debug, info};
 
-use crate::tables::DatasetId;
 
 /// Atomic version epoch bumped whenever any snapshot slot updates.
 ///
@@ -77,16 +76,6 @@ impl CutoverGate {
     #[inline]
     pub fn mark_open(&self) {
         self.open.store(true, Ordering::Release);
-    }
-
-    /// Returns `true` if `dataset` is currently permitted to pull.
-    #[inline]
-    pub fn allows_dataset(&self, dataset: DatasetId) -> bool {
-        if dataset.is_alert_feeding() {
-            self.is_open()
-        } else {
-            true
-        }
     }
 
     /// Checks JetStream KV for the cutover marker key once.

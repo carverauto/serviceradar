@@ -120,8 +120,6 @@ pub enum PullError {
     #[error("lease I/O error: {0}")]
     LeaseIo(String),
 
-    #[error("operation cancelled due to shutdown")]
-    Shutdown,
 }
 
 /// Crate-wide result alias.

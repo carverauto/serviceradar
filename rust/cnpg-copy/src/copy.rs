@@ -28,26 +28,6 @@ pub enum PgColumnType {
     TextArray,
 }
 
-impl PgColumnType {
-    /// Returns the canonical PostgreSQL SQL type name.
-    #[must_use]
-    pub fn as_sql(self) -> &'static str {
-        match self {
-            Self::SmallInt => "smallint",
-            Self::Integer => "integer",
-            Self::BigInt => "bigint",
-            Self::Real => "real",
-            Self::DoublePrecision => "double precision",
-            Self::Boolean => "boolean",
-            Self::Text => "text",
-            Self::Jsonb => "jsonb",
-            Self::Uuid => "uuid",
-            Self::Timestamptz => "timestamptz",
-            Self::Bytea => "bytea",
-            Self::TextArray => "text[]",
-        }
-    }
-}
 
 /// Column definition inside a [`TableCopySpec`].
 #[derive(Debug, Clone, PartialEq, Eq)]

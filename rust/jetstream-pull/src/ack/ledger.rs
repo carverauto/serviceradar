@@ -115,6 +115,7 @@ impl AckLedger {
         self.pending_acks.len() + self.pending_other.len()
     }
 
+    #[cfg(test)]
     pub(crate) fn unsettled(&self) -> impl Iterator<Item = u64> + '_ {
         self.unsettled.iter().copied()
     }

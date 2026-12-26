@@ -142,12 +142,6 @@ impl KvBlockLeaseClient {
         Ok(Self { store, config })
     }
 
-    /// Wraps an already-bound KV [`Store`].
-    pub fn from_store(store: Store, config: LeaseConfig) -> Result<Self> {
-        config.validate()?;
-        Ok(Self { store, config })
-    }
-
     /// Lease configuration.
     pub fn config(&self) -> &LeaseConfig {
         &self.config

@@ -371,14 +371,6 @@ impl TableRowSink {
         }
     }
 
-    #[inline]
-    pub fn push_opt_uuid(&mut self, bytes: Option<&[u8; 16]>) {
-        match bytes {
-            Some(v) => self.push_uuid(v),
-            None => self.push_null(),
-        }
-    }
-
     /// Writes pre-serialized raw JSON (e.g. an attributes or metadata document).
     ///
     /// CSV passes it through unescaped (separator bytes reject the row), NDJSON

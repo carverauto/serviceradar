@@ -309,17 +309,6 @@ impl NatsSnapshotWatcher {
         self
     }
 
-    pub fn with_default_bucket(
-        jetstream: jetstream::Context,
-        registry: Arc<SnapshotRegistry>,
-    ) -> Self {
-        Self::new(
-            jetstream,
-            crate::manifest::DEFAULT_MANIFEST_BUCKET,
-            registry,
-        )
-    }
-
     pub fn registry(&self) -> &Arc<SnapshotRegistry> {
         &self.registry
     }

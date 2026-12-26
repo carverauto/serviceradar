@@ -73,12 +73,6 @@ impl AdaptiveAdmission {
         self.success_streak
     }
 
-    /// Returns `true` when another load may be admitted immediately.
-    #[must_use]
-    pub fn can_acquire(&self) -> bool {
-        self.in_flight < self.current_limit
-    }
-
     /// Acquires one in-flight slot if below `current_limit`.
     pub fn try_acquire(&mut self) -> bool {
         if self.in_flight < self.current_limit {

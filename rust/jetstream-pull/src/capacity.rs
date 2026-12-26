@@ -418,8 +418,4 @@ impl InFlightTracker {
         }
     }
 
-    /// Removes and returns all tracked entries.
-    pub fn take_all(&mut self) -> Vec<InFlightEntry> {
-        std::mem::take(&mut self.entries).into_values().collect()
-    }
 }

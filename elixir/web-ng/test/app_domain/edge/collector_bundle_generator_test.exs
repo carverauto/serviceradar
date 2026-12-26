@@ -129,7 +129,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGeneratorTest do
           unbound_package,
           sample_nats_creds(),
           sample_tls_key(),
-          nats_url: "tls://nats.example:4222"
+          nats_url: "tls://nats.example.com:4222"
         )
 
       unbound_json = unbound_tarball |> extract_files() |> find_file("trapd.json") |> Jason.decode!()
@@ -402,11 +402,11 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGeneratorTest do
     @tag :db_free
     test "a collector with no edge site keeps the platform NATS URL" do
       previous = Application.get_env(:serviceradar_web_ng, :nats_url)
-      Application.put_env(:serviceradar_web_ng, :nats_url, "tls://nats.example:4222")
+      Application.put_env(:serviceradar_web_ng, :nats_url, "tls://nats.example.com:4222")
       on_exit(fn -> restore_nats_url(previous) end)
 
       assert CollectorBundleGenerator.get_nats_url(%CollectorPackage{collector_type: :sflow}) ==
-               "tls://nats.example:4222"
+               "tls://nats.example.com:4222"
     end
   end
 

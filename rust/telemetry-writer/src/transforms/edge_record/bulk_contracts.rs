@@ -16,189 +16,10 @@
 //! and `otlp.relay`. Every decoder validates the whole payload before the
 //! caller writes a row or queues a republish.
 
-use std::rc::Rc;
-
-
-
-use crate::arena::{RowError, TableRowSink};
-use crate::tables::TableId;
-use crate::transforms::events::sink_for;
-use crate::transforms::logs::wire::{
-    WIRE_FIXED64, WIRE_LEN_DELIM, WIRE_VARINT, WireReader, read_string_map_entry,
-};
+use crate::arena::TableRowSink;
+use crate::transforms::logs::wire::{WIRE_LEN_DELIM, WIRE_VARINT, WireReader};
 use crate::transforms::{MessageView, TransformOutputs};
-
-use super::envelope::{DecodeResult, read_u32, wire_err};
-
-const KIND_OCSF_EVENT: u64 = 1;
-const KIND_OTEL_LOG: u64 = 2;
-const KIND_SERVICERADAR_METRICS: u64 = 7;
-
-/// One validated `TimeseriesMetrics` row.
-pub(super) struct MetricRow<'a> {
-    ts_us: i64,
-    gateway_id: &'a str,
-    series_key: &'a str,
-    agent_id: &'a str,
-    metric_name: &'a str,
-    metric_type: &'a str,
-    device_id: Option<&'a str>,
-    value: f64,
-    unit: Option<&'a str>,
-    if_index: Option<i32>,
-    partition: &'a str,
-    scale: Option<f64>,
-    is_delta: bool,
-    counter_width: Option<i32>,
-    target_device_ip: Option<&'a str>,
-    tags_json: Rc<String>,
-}
-
-fn opt(s: &str) -> Option<&str> {
-    (!s.is_empty()).then_some(s)
-}
-
-pub(super) fn decode_metric_batch<'a>(
-    bytes: &'a [u8],
-    received_at_us: i64,
-    default_partition: &'a str,
-) -> DecodeResult<Vec<MetricRow<'a>>> {
-    let (mut agent_id, mut gateway_id, mut partition) = ("", "", default_partition);
-    let (mut device_id, mut target_device_ip) = (None, None);
-    let mut emitted_at_ns = 0u64;
-    let mut metrics: Vec<&'a [u8]> = Vec::new();
-    let mut r = WireReader::new(bytes);
-    while let Some((f, wt)) = r.next_tag().map_err(wire_err)? {
-        match (f, wt) {
-            (2, WIRE_LEN_DELIM) => {
-                let mut res = WireReader::new(r.read_len_delimited().map_err(wire_err)?);
-                while let Some((rf, rw)) = res.next_tag().map_err(wire_err)? {
-                    match (rf, rw) {
-                        (1, WIRE_LEN_DELIM) => agent_id = res.read_str().map_err(wire_err)?,
-                        (2, WIRE_LEN_DELIM) => gateway_id = res.read_str().map_err(wire_err)?,
-                        (3, WIRE_LEN_DELIM) => {
-                            if let Some(p) = opt(res.read_str().map_err(wire_err)?) {
-                                partition = p;
-                            }
-                        }
-                        (8, WIRE_LEN_DELIM) => {
-                            target_device_ip = opt(res.read_str().map_err(wire_err)?)
-                        }
-                        (9, WIRE_LEN_DELIM) => device_id = opt(res.read_str().map_err(wire_err)?),
-                        _ => res.skip(rw).map_err(wire_err)?,
-                    }
-                }
-            }
-            (6, WIRE_VARINT) => emitted_at_ns = r.read_varint().map_err(wire_err)?,
-            (20, WIRE_LEN_DELIM) => metrics.push(r.read_len_delimited().map_err(wire_err)?),
-            _ => r.skip(wt).map_err(wire_err)?,
-        }
-    }
-
-    let mut rows = Vec::new();
-    for metric_bytes in metrics {
-        let mut mc = WireReader::new(metric_bytes);
-        let (mut metric_name, mut metric_type, mut temporality) = ("", "", 0u64);
-        let (mut unit, mut scale, mut counter_width) = (None, None, None);
-        let mut tags = serde_json::Map::new();
-        let mut points: Vec<&'a [u8]> = Vec::new();
-        while let Some((mf, mw)) = mc.next_tag().map_err(wire_err)? {
-            match (mf, mw) {
-                (1, WIRE_LEN_DELIM) => metric_name = mc.read_str().map_err(wire_err)?,
-                (2, WIRE_LEN_DELIM) => metric_type = mc.read_str().map_err(wire_err)?,
-                (4, WIRE_VARINT) => temporality = mc.read_varint().map_err(wire_err)?,
-                (6, WIRE_LEN_DELIM) => unit = opt(mc.read_str().map_err(wire_err)?),
-                (7, WIRE_FIXED64) => scale = Some(mc.read_f64().map_err(wire_err)?),
-                (8, WIRE_VARINT) => {
-                    counter_width = Some(
-                        i32::try_from(read_u32(&mut mc)?).map_err(|_| "counter_width overflow")?,
-                    )
-                }
-                (20, WIRE_LEN_DELIM) => points.push(mc.read_len_delimited().map_err(wire_err)?),
-                (30, WIRE_LEN_DELIM) => {
-                    let (k, v) = read_string_map_entry(mc.read_len_delimited().map_err(wire_err)?)
-                        .map_err(wire_err)?;
-                    tags.insert(k.to_owned(), serde_json::Value::String(v.to_owned()));
-                }
-                _ => mc.skip(mw).map_err(wire_err)?,
-            }
-        }
-        let tags_json = Rc::new(
-            serde_json::to_string(&serde_json::Value::Object(tags))
-                .map_err(|_| "tags encode failed")?,
-        );
-        for pb in points {
-            let mut pc = WireReader::new(pb);
-            let (mut value, mut observed_ns, mut if_index, mut hint) =
-                (0.0f64, emitted_at_ns, None, None);
-            while let Some((pf, pw)) = pc.next_tag().map_err(wire_err)? {
-                match (pf, pw) {
-                    (1, WIRE_FIXED64) => value = pc.read_f64().map_err(wire_err)?,
-                    (4, WIRE_VARINT) => observed_ns = pc.read_varint().map_err(wire_err)?,
-                    (7, WIRE_VARINT) => {
-                        if_index = Some(pc.read_varint().map_err(wire_err)? as i64 as i32)
-                    }
-                    (9, WIRE_LEN_DELIM) => hint = opt(pc.read_str().map_err(wire_err)?),
-                    _ => pc.skip(pw).map_err(wire_err)?,
-                }
-            }
-            rows.push(MetricRow {
-                ts_us: if observed_ns > 0 {
-                    (observed_ns / 1_000) as i64
-                } else {
-                    received_at_us
-                },
-                gateway_id,
-                series_key: hint.unwrap_or(metric_name),
-                agent_id,
-                metric_name,
-                metric_type,
-                device_id,
-                value,
-                unit,
-                if_index,
-                partition,
-                scale,
-                is_delta: temporality == 1,
-                counter_width,
-                target_device_ip,
-                tags_json: Rc::clone(&tags_json),
-            });
-        }
-    }
-    Ok(rows)
-}
-
-pub(super) fn store_metric_rows(
-    rows: &[MetricRow<'_>],
-    msg_idx: u32,
-    sinks: &mut [TableRowSink],
-) -> Result<(), RowError> {
-    let Some(sink) = sink_for(sinks, TableId::TimeseriesMetrics) else {
-        return Ok(());
-    };
-    for m in rows {
-        sink.begin_row(msg_idx);
-        sink.push_timestamp_micros(m.ts_us);
-        sink.push_str(m.gateway_id);
-        sink.push_str(m.series_key);
-        sink.push_str(m.agent_id);
-        sink.push_str(m.metric_name);
-        sink.push_str(m.metric_type);
-        sink.push_opt_str(m.device_id);
-        sink.push_f64(m.value);
-        sink.push_opt_str(m.unit);
-        sink.push_opt_i32(m.if_index);
-        sink.push_str(m.partition);
-        sink.push_opt_f64(m.scale);
-        sink.push_bool(m.is_delta);
-        sink.push_opt_i32(m.counter_width);
-        sink.push_opt_str(m.target_device_ip);
-        sink.push_json_raw(&m.tags_json);
-        sink.end_row()?;
-    }
-    Ok(())
-}
+use super::envelope::{DecodeResult, wire_err};
 
 /// One `TelemetryRecord` of a batch.
 pub(super) struct TelemetryRecord<'a> {
@@ -227,19 +48,13 @@ fn decode_telemetry_record(bytes: &[u8]) -> DecodeResult<TelemetryRecord<'_>> {
 
 /// Decoded `serviceradar.telemetry.batch`, ready to store.
 pub(super) struct TelemetryBatch<'a> {
-    pub(super) metric_rows: Vec<MetricRow<'a>>,
-    pub(super) relays: Vec<TelemetryRecord<'a>>,
+    pub(super) records: Vec<TelemetryRecord<'a>>,
     pub(super) needs_core_state: bool,
 }
 
-pub(super) fn decode_telemetry_batch<'a>(
-    bytes: &'a [u8],
-    received_at_us: i64,
-    partition: &'a str,
-) -> DecodeResult<TelemetryBatch<'a>> {
+pub(super) fn decode_telemetry_batch(bytes: &[u8]) -> DecodeResult<TelemetryBatch<'_>> {
     let mut batch = TelemetryBatch {
-        metric_rows: Vec::new(),
-        relays: Vec::new(),
+        records: Vec::new(),
         needs_core_state: false,
     };
     let mut r = WireReader::new(bytes);
@@ -250,16 +65,8 @@ pub(super) fn decode_telemetry_batch<'a>(
         }
         let rec = decode_telemetry_record(r.read_len_delimited().map_err(wire_err)?)?;
         match rec.kind {
-            KIND_SERVICERADAR_METRICS => batch.metric_rows.extend(decode_metric_batch(
-                rec.payload,
-                received_at_us,
-                partition,
-            )?),
-            3..=6 => batch.relays.push(rec),
+            1..=7 => batch.records.push(rec),
             8 | 9 => batch.needs_core_state = true,
-            KIND_OCSF_EVENT | KIND_OTEL_LOG => {
-                batch.relays.push(rec);
-            }
             _ => return Err("telemetry_batch_unknown_payload_kind"),
         }
     }
@@ -303,12 +110,13 @@ pub(super) fn store_records(
     use crate::transforms::{TransformOutcome, dispatch_dataset};
     for record in records {
         let (dataset, subject) = match record.kind {
-            KIND_OCSF_EVENT => (DatasetId::Events, "events.edge"),
-            KIND_OTEL_LOG => (DatasetId::Logs, "logs.otel"),
+            1 => (DatasetId::Events, "events.edge"),
+            2 => (DatasetId::Logs, "logs.otel"),
             3 => (DatasetId::OtelTraces, "otel.traces.raw"),
             4 => (DatasetId::Logs, "logs.otel"),
             5 => (DatasetId::OtelMetrics, "otel.metrics.raw"),
             6 => (DatasetId::OtelMetrics, "otel.metrics.derived"),
+            7 => (DatasetId::Metrics, "metrics.edge"),
             _ => return Err("unknown_payload_kind"),
         };
         let nested = MessageView {

@@ -166,10 +166,10 @@ impl PendingPublishQueue {
     pub(in crate::worker::core_worker) fn stash_deferred_candidates(
         &mut self,
         msg_idx: u32,
-        candidates: Vec<Candidate>,
+        candidates: &[Candidate],
     ) {
         for candidate in candidates {
-            let mut item = candidate_to_pending(msg_idx, &candidate, Instant::now());
+            let mut item = candidate_to_pending(msg_idx, candidate, Instant::now());
             item.kind = PubKind::Deferred;
             self.push(item);
         }

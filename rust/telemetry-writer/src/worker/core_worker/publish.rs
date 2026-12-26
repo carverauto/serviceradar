@@ -101,6 +101,9 @@ impl CoreWorker {
         for candidate in outputs.candidates.drain(..) {
             self.pending_pubs
                 .push(candidate_to_pending(msg_idx, &candidate, now));
+            if outputs.candidate_pool.len() < outputs.candidate_pool.capacity() {
+                outputs.candidate_pool.push(candidate);
+            }
             cand_acks = cand_acks.saturating_add(1);
         }
         let mut state_acks = 0u32;
@@ -151,7 +154,7 @@ impl CoreWorker {
 
         let mut deferred_acks = 0u32;
         if !outputs.deferred_candidates.is_empty() {
-            let deferred = std::mem::take(&mut outputs.deferred_candidates);
+            let deferred = &outputs.deferred_candidates;
             if table_loads > 0 {
                 deferred_acks = deferred.len() as u32;
                 self.pending_pubs
@@ -163,6 +166,8 @@ impl CoreWorker {
                     "dropping deferred reference-only candidates without table loads"
                 );
             }
+            outputs.candidate_pool.truncate(outputs.candidate_pool.capacity().saturating_sub(deferred.len()));
+            outputs.candidate_pool.append(&mut outputs.deferred_candidates);
         }
         (cand_acks, deferred_acks, state_acks)
     }

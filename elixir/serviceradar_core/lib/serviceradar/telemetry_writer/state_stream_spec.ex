@@ -372,35 +372,23 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
       token = block_token(spec.block)
       family = String.downcase(source.name)
       suffix = String.replace(family, "_", "-")
+      partitioned = "#{prefix}.v1.#{token}.>"
+
+      filters =
+        cond do
+          spec.block != 0 -> partitioned
+          prefix == source.subject -> [source.subject, partitioned]
+          true -> source.subject
+        end
 
       %{spec |
         stream: source.stream_name,
         family: family,
         durable_name: "serviceradar-event-writer-#{suffix}-#{token}",
-        filter_subject: ordered_filters(source.name, prefix, token)
+        filter_subject: filters
       }
     end
   end
-
-  defp ordered_filters(name, prefix, "b000") do
-    subjects =
-      case name do
-        "EVENTS" -> ~w(events.analytics.> events.trivy.transition events.flow.attribution events.internal.>)
-        "LOGS" -> ~w(logs.otel logs.snmp logs.syslog logs.normalized.>)
-        "METRICS" -> ~w(metrics.rum.> metrics.sysmon.> metrics.snmp.> metrics.icmp.>
-                        metrics.rperf.> metrics.mtr.> metrics.sweep.> metrics.timeseries.>)
-        "PDNS_OCSF" -> ["pdns.ocsf"]
-        "FALCO" -> ["falco.logs"]
-        _ -> []
-      end
-
-    case subjects do
-      [] -> "#{prefix}.v1.b000.>"
-      _ -> ["#{prefix}.v1.b000.>" | subjects]
-    end
-  end
-
-  defp ordered_filters(_, prefix, token), do: "#{prefix}.v1.#{token}.>"
 
   @doc "Returns the complete list of durable specs across every `STATE_V1` family."
   @spec all_durable_specs(keyword()) :: [map()]

@@ -242,6 +242,42 @@ pub(super) fn evaluate_metric_rules(
     tags_json: &str,
     outputs: &mut TransformOutputs,
 ) {
+    let mut rec_id_buf = wire::StackStr::<96>::new();
+    let _ = write!(&mut rec_id_buf, "{series_key}:{timestamp_us}");
+    let rec_id = rec_id_buf.as_str();
+
+    use crate::transforms::candidates::{emit, string_field};
+    if !tags_json.contains(r#""metric_name""#)
+        && snap.index.visit_simple_matches("metric", metric_name, |rule, rev, fields, key| {
+            emit(outputs, ctx.candidate_inline_max_bytes(), rule, rev, fields,
+                "metric", key.map(|k| (k, metric_name)), rec_id, timestamp_us, |dst| {
+                    dst.push('{');
+                    string_field(dst, "gateway_id", gateway_id);
+                    if let Some(unit) = unit {
+                        string_field(dst, "unit", unit);
+                    }
+                    string_field(dst, "metric_name", metric_name);
+                    string_field(dst, "metric_type", metric_type);
+                    for (name, text) in [
+                        ("device_id", device_id), ("service_name", service_name),
+                        ("agent_id", agent_id), ("partition", partition),
+                    ] {
+                        if !text.is_empty() {
+                            string_field(dst, name, text);
+                        }
+                    }
+                    string_field(dst, "series_key", series_key);
+                    if value.is_finite() {
+                        write!(dst, ",\"value\":{value}").unwrap();
+                    }
+                    dst.push_str(",\"tags\":");
+                    dst.push_str(tags_json);
+                    dst.push('}');
+                });
+        })
+    {
+        return;
+    }
     let mut rec = Map::new();
     rec.insert("gateway_id".to_owned(), Value::String(gateway_id.to_owned()));
     if let Some(unit) = unit {
@@ -290,10 +326,6 @@ pub(super) fn evaluate_metric_rules(
 
     let max_inline_bytes = ctx.candidate_inline_max_bytes();
     let inline_payload_json = serde_json::to_string(&rec_val).unwrap_or_else(|_| "{}".to_owned());
-    let mut rec_id_buf = wire::StackStr::<96>::new();
-    let _ = write!(&mut rec_id_buf, "{series_key}:{timestamp_us}");
-    let rec_id = rec_id_buf.as_str();
-
     for cand in matches {
         let vp = virtual_partition_for_pair(&cand.rule_id, &cand.group_key);
         let block = block_for_pair(&cand.rule_id, &cand.group_key);

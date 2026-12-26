@@ -62,3 +62,19 @@ pub(super) fn normalize_mac<'a>(raw: &str, out: &'a mut [u8; 12]) -> Option<&'a 
     // Only ASCII hex digits were written.
     (len == 12).then(|| unsafe { std::str::from_utf8_unchecked(&out[..]) })
 }
+
+pub(super) fn optional_text<'de, D>(
+    deserializer: D,
+) -> Result<Option<std::borrow::Cow<'de, str>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::Deserialize;
+    use std::borrow::Cow;
+
+    #[derive(Deserialize)]
+    #[serde(transparent)]
+    struct Text<'a>(#[serde(borrow)] Cow<'a, str>);
+
+    Option::<Text<'de>>::deserialize(deserializer).map(|text| text.map(|t| t.0))
+}

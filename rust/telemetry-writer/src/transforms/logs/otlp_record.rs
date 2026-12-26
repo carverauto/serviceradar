@@ -288,6 +288,52 @@ pub(super) fn process_otlp_log_record(
     if let Some(snap) = env.rule_snap
         && snap.index.may_match_log(service_name, body, severity_number, severity_text)
     {
+        use crate::transforms::candidates::{emit, string_field};
+        use std::fmt::Write as _;
+        let attrs = &s[attrs_range.clone()];
+        let resource = &s[res_range.clone()];
+        if !attrs.contains("serviceradar.ingest")
+            && !attrs.contains(r#""service_name""#)
+            && !resource.contains(r#""service_name""#)
+            && snap.index.visit_simple_matches("log", body.unwrap_or_default(), |rule, rev, fields, key| {
+                if key.is_some() && service_name.is_none() {
+                    return;
+                }
+                let mut buf = [0; 36];
+                crate::transforms::ids::format_uuid_bytes_lower(&row_uuid, &mut buf);
+                let id = std::str::from_utf8(&buf).unwrap();
+                emit(out.outputs, env.ctx.candidate_inline_max_bytes(), rule, rev, fields,
+                    "log", key.zip(service_name), id, timestamp_us, |dst| {
+                        dst.push('{');
+                        string_field(dst, "id", id);
+                        write!(dst, ",\"timestamp_us\":{timestamp_us}").unwrap();
+                        if let Some(n) = severity_number {
+                            write!(dst, ",\"severity_number\":{n}").unwrap();
+                        }
+                        for (name, field) in [
+                            ("severity_text", severity_text), ("body", body),
+                            ("service_name", service_name), ("source", source),
+                            ("source_ip", source_ip), ("device_uid", attributed_device_uid),
+                        ] {
+                            if let Some(text) = field {
+                                string_field(dst, name, text);
+                            }
+                        }
+                        dst.push_str(",\"attributes\":");
+                        dst.push_str(&attrs[..attrs.len() - 1]);
+                        if attrs.len() > 2 {
+                            dst.push(',');
+                        }
+                        dst.push_str("\"serviceradar.ingest\":{\"subject\":");
+                        wire::push_json_str(dst, msg.subject);
+                        dst.push_str("}},\"resource_attributes\":");
+                        dst.push_str(resource);
+                        dst.push('}');
+                    });
+            })
+        {
+            return Ok(());
+        }
         let attrs_val: Value = serde_json::from_str(&s[attrs_range]).unwrap_or(Value::Null);
         let res_val: Value = serde_json::from_str(&s[res_range]).unwrap_or(Value::Null);
         evaluate_log_rules(

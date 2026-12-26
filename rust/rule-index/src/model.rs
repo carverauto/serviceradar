@@ -5,7 +5,6 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use uuid::Uuid;
 
 /// OCSF severity constant for High (4). Matches `OCSF.severity_high/0`.
 pub const OCSF_SEVERITY_HIGH: i64 = 4;
@@ -124,10 +123,6 @@ impl RuleSetSnapshot {
         format!("sha256:{}", hex::encode(hasher.finalize()))
     }
 
-    /// Validates `rule_id` as a UUID when callers need strict UUID enforcement.
-    pub fn validate_rule_uuid(rule_id: &str) -> bool {
-        Uuid::parse_str(rule_id).is_ok()
-    }
 }
 
 /// Errors produced when compiling or validating a [`RuleSetSnapshot`].

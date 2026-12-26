@@ -48,7 +48,7 @@ use crate::transforms::{
 };
 
 use bulk_contracts::{
-    decode_metric_batch, decode_otlp_relay_frame, decode_telemetry_batch, store_records, store_metric_rows,
+    decode_otlp_relay_frame, decode_telemetry_batch, store_records, TelemetryRecord,
 };
 use envelope::{
     LedgerRecord, decode_addon_record, decode_edge_record, emit_ledger, format_bytes_uuid_or_hex,
@@ -261,24 +261,18 @@ pub fn transform(
 
     match rec.contract_id {
         "serviceradar.metrics.batch" => {
-            let rows = match decode_metric_batch(body_bytes, msg.received_at_us, partition) {
-                Ok(rows) => rows,
-                Err(detail) => return Ok(refuse(msg, "invalid_metric_batch", detail)),
-            };
-            if let Err(err) = store_metric_rows(&rows, ctx.msg_idx, sinks) {
-                return Ok(refuse(msg, "row_rejected", err.to_string()));
+            let record = TelemetryRecord { event_id: "", kind: 7, payload: body_bytes };
+            if let Err(reason) = store_records(&[record], msg, ctx, arena, sinks, outputs) {
+                return Ok(refuse(msg, "invalid_metric_batch", reason));
             }
             emit_ledger(msg, &ledger, "", outputs);
         }
         "serviceradar.telemetry.batch" => {
-            let batch = match decode_telemetry_batch(body_bytes, msg.received_at_us, partition) {
+            let batch = match decode_telemetry_batch(body_bytes) {
                 Ok(batch) => batch,
                 Err(detail) => return Ok(refuse(msg, "invalid_telemetry_batch", detail)),
             };
-            if let Err(err) = store_metric_rows(&batch.metric_rows, ctx.msg_idx, sinks) {
-                return Ok(refuse(msg, "row_rejected", err.to_string()));
-            }
-            if let Err(reason) = store_records(&batch.relays, msg, ctx, arena, sinks, outputs) {
+            if let Err(reason) = store_records(&batch.records, msg, ctx, arena, sinks, outputs) {
                 return Ok(refuse(msg, "invalid_telemetry_batch", reason));
             }
             if batch.needs_core_state {

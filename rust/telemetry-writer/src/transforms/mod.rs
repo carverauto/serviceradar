@@ -18,6 +18,7 @@
 //! taking a [`MessageView`], worker-local [`ScratchArena`], table sinks,
 //! snapshot references, and reusable [`TransformOutputs`].
 
+mod candidates;
 pub mod control_signals;
 pub mod edge_record;
 pub mod events;
@@ -98,6 +99,7 @@ pub struct RepublishRequest {
 /// Reusable worker-owned output vectors cleared between messages.
 #[derive(Default)]
 pub struct TransformOutputs {
+    pub(crate) candidate_pool: Vec<Candidate>,
     pub candidates: Vec<Candidate>,
     pub deferred_candidates: Vec<Candidate>,
     pub state_inputs: Vec<StateInput>,
@@ -109,6 +111,7 @@ pub struct TransformOutputs {
 impl TransformOutputs {
     pub fn with_capacity(cap: usize) -> Self {
         Self {
+            candidate_pool: Vec::with_capacity(cap),
             candidates: Vec::with_capacity(cap),
             deferred_candidates: Vec::with_capacity(cap / 4),
             state_inputs: Vec::with_capacity(cap),
@@ -121,8 +124,10 @@ impl TransformOutputs {
     /// Clears all output vectors while preserving heap capacity.
     #[inline]
     pub fn clear(&mut self) {
-        self.candidates.clear();
-        self.deferred_candidates.clear();
+        let used = self.candidates.len() + self.deferred_candidates.len();
+        self.candidate_pool.truncate(self.candidate_pool.capacity().saturating_sub(used));
+        self.candidate_pool.append(&mut self.candidates);
+        self.candidate_pool.append(&mut self.deferred_candidates);
         self.state_inputs.clear();
         self.republishes.clear();
         self.notifications.clear();

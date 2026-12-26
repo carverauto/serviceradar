@@ -9,7 +9,6 @@ use async_nats::jetstream::context::{
     ConsumerInfoError, ConsumerInfoErrorKind, GetStreamErrorKind,
 };
 use async_nats::jetstream::{Context, ErrorCode, Message};
-use tokio::sync::watch;
 use tracing::{debug, warn};
 
 pub use self::session::PullSession;
@@ -208,49 +207,6 @@ impl BindOnlyConsumer {
                     );
                     tokio::time::sleep(backoff).await;
                     backoff = self.config.next_bind_backoff(backoff);
-                }
-            }
-        }
-    }
-
-    /// Same as [`Self::bind_with_retry`], aborting with [`PullError::Shutdown`]
-    /// if the shutdown watch transitions to `true`.
-    pub async fn bind_with_retry_until(
-        &mut self,
-        mut shutdown: watch::Receiver<bool>,
-    ) -> Result<&PullConsumer> {
-        let mut backoff = self.config.bind_retry_initial;
-        loop {
-            if *shutdown.borrow() {
-                return Err(PullError::Shutdown);
-            }
-            match self.try_bind_once().await {
-                Ok(true) => {
-                    return Ok(self
-                        .bound
-                        .as_ref()
-                        .expect("bound consumer must be present after Ok(true)"));
-                }
-                Ok(false) => {}
-                Err(err @ PullError::ConsumerPushBased { .. }) => return Err(err),
-                Err(err) => {
-                    warn!(
-                        stream = %self.stream_name,
-                        consumer = %self.consumer_name,
-                        error = %err,
-                        retry_in = ?backoff,
-                        "bind-only attempt failed; retrying"
-                    );
-                }
-            }
-            tokio::select! {
-                _ = tokio::time::sleep(backoff) => {
-                    backoff = self.config.next_bind_backoff(backoff);
-                }
-                changed = shutdown.changed() => {
-                    if changed.is_err() || *shutdown.borrow() {
-                        return Err(PullError::Shutdown);
-                    }
                 }
             }
         }

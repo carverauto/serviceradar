@@ -41,13 +41,6 @@ impl AckBatcher {
         self.ledger.pending_len()
     }
 
-    /// Stream sequences on an [`AckPolicy::All`] consumer that were sent
-    /// `-NAK` or `+WPI` and have not since been acknowledged or terminated.
-    /// No cumulative `+ACK` is emitted at or past the lowest of them.
-    pub fn unsettled_stream_sequences(&self) -> Vec<u64> {
-        self.ledger.unsettled().collect()
-    }
-
     /// Returns `true` if no acknowledgements are queued.
     pub fn is_empty(&self) -> bool {
         self.pending_len() == 0

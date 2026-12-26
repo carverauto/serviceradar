@@ -239,10 +239,6 @@ spec:
           mountPath: /etc/serviceradar/creds
           readOnly: true
         {{- end }}
-        - name: data
-          mountPath: /var/lib/serviceradar
-        - name: logs
-          mountPath: /var/log/serviceradar
       volumes:
       - name: cert-data
         secret:
@@ -271,10 +267,6 @@ spec:
           - key: {{ default "telemetry-writer.creds" $natsCfg.credsKey | quote }}
             path: {{ default "telemetry-writer.creds" $natsCfg.credsKey | quote }}
       {{- end }}
-      - name: data
-        emptyDir: {}
-      - name: logs
-        emptyDir: {}
 ---
 apiVersion: v1
 kind: Service

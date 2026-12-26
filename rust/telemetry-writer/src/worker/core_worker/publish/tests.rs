@@ -65,7 +65,7 @@ fn deferred_candidate_waits_for_store_commit_and_drops_on_cancel() {
     let mut queue = PendingPublishQueue::new(Duration::from_secs(1));
 
     // Message 1 commits -> deferred candidate moves into queued publishes.
-    queue.stash_deferred_candidates(1, vec![synthetic_candidate("r1", "g1", 1, 8)]);
+    queue.stash_deferred_candidates(1, &[synthetic_candidate("r1", "g1", 1, 8)]);
     assert_eq!(queue.deferred_count(), 1);
     assert_eq!(queue.queued_count(), 0);
     queue.release_deferred_candidates(1, now);
@@ -77,7 +77,7 @@ fn deferred_candidate_waits_for_store_commit_and_drops_on_cancel() {
     );
 
     // Message 2 fails store commit / gets bisected to DLQ -> dropped, never published.
-    queue.stash_deferred_candidates(2, vec![synthetic_candidate("r2", "g2", 2, 16)]);
+    queue.stash_deferred_candidates(2, &[synthetic_candidate("r2", "g2", 2, 16)]);
     queue.cancel_message(2);
     queue.release_deferred_candidates(2, now);
     assert_eq!(queue.deferred_count(), 0);
