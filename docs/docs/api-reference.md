@@ -418,6 +418,10 @@ endpoints, including:
 - `GET /api/devices` and `GET /api/devices/{uid}` — browse the device
   inventory.
 - `GET /api/devices/ocsf/export` — export devices as OCSF Device objects.
+- `GET /api/devices/deleted-seen` and `POST /api/devices/{uid}/deleted-seen/*`:
+  review deleted devices that something still finds, and restore them,
+  keep them deleted or add a separate device. See [Network
+  Sweeps](./network-sweeps.md#deleted-devices-that-a-sweep-still-finds).
 - `GET` and `POST /api/v1/identity/resolve` — turn an address into a device
   UID without probing it. See [Resolve a Device
   Identity](./identity-resolve.md).

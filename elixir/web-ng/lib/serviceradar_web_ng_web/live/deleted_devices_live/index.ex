@@ -21,7 +21,6 @@ defmodule ServiceRadarWebNGWeb.DeletedDevicesLive.Index do
   alias ServiceRadarWebNG.Devices.DeletedStillSeen.Observers
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceActionRuntime
-  alias ServiceRadarWebNGWeb.DeviceLive.DeviceResourceData
 
   require Logger
 
@@ -70,8 +69,7 @@ defmodule ServiceRadarWebNGWeb.DeletedDevicesLive.Index do
 
   def handle_event("restore", %{"uid" => uid}, socket) do
     act(socket, uid, "devices.update", fn scope, entry ->
-      with {:ok, _device} <- Decisions.fetch_deleted(scope, entry.uid),
-           :ok <- DeviceResourceData.restore(scope, entry.uid) do
+      with :ok <- Decisions.restore(scope, entry.uid) do
         {:ok, "Restored #{device_label(entry)}."}
       end
     end)
@@ -79,7 +77,7 @@ defmodule ServiceRadarWebNGWeb.DeletedDevicesLive.Index do
 
   def handle_event("add_as_new", %{"uid" => uid, "address" => address}, socket) do
     act(socket, uid, "devices.create", fn scope, entry ->
-      with {:ok, device} <- Decisions.add_as_new(scope, entry.uid, address, entry.open) do
+      with {:ok, device} <- Decisions.add_as_new(scope, entry.uid, address, entry.reports) do
         {:ok, "Added a new device at #{device.ip}. #{device_label(entry)} stays deleted."}
       end
     end)
@@ -87,7 +85,7 @@ defmodule ServiceRadarWebNGWeb.DeletedDevicesLive.Index do
 
   def handle_event("keep", %{"uid" => uid}, socket) do
     act(socket, uid, "devices.update", fn scope, entry ->
-      with :ok <- Decisions.keep_deleted(scope, entry.uid, entry.open) do
+      with :ok <- Decisions.keep_deleted(scope, entry.uid, entry.reports) do
         {:ok, "#{device_label(entry)} stays deleted."}
       end
     end)

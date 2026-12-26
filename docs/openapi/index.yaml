@@ -309,6 +309,306 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /api/devices/deleted-seen:
+    get:
+      tags:
+        - Devices
+      summary: List deleted devices that something still finds
+      description: |
+        Lists devices an operator deleted that a sweep, discovery job,
+        integration, camera plugin or agent still finds, one entry per device.
+        Devices whose reporting agent is online come first, then the most
+        recently seen. Each entry carries every sighting of the device and a
+        `reports` digest to pass back with Keep deleted or Add as new device.
+        Requires `devices.view`. A page past the end returns the last page.
+      operationId: listDeletedDevicesStillSeen
+      security:
+        - bearerAuth: []
+        - sessionAuth: []
+      parameters:
+        - name: sweep_group_id
+          in: query
+          required: false
+          description: |
+            Only devices with an unacknowledged sighting from this sweep group.
+            `total` is then the count shown on the sweep job's page.
+          schema:
+            type: string
+        - name: kept
+          in: query
+          required: false
+          description: |
+            `true` lists the devices whose sightings are all acknowledged
+            (Kept deleted) instead.
+          schema:
+            type: boolean
+            default: false
+        - name: page
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+      responses:
+        '200':
+          description: One page of deleted devices
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/DeletedDeviceStillSeen'
+                  total:
+                    type: integer
+                  page:
+                    type: integer
+                  page_size:
+                    type: integer
+        '400':
+          description: Invalid query parameter (`invalid_params`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletedDeviceError'
+        '403':
+          description: The caller lacks `devices.view` (`forbidden`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletedDeviceError'
+  /api/devices/deleted-seen/summary:
+    get:
+      tags:
+        - Devices
+      summary: Count deleted devices that something still finds
+      description: |
+        `open` counts the devices with an unacknowledged sighting; `kept`
+        counts those whose sightings are all acknowledged. Requires
+        `devices.view`.
+      operationId: summarizeDeletedDevicesStillSeen
+      security:
+        - bearerAuth: []
+        - sessionAuth: []
+      responses:
+        '200':
+          description: The counts
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      open:
+                        type: integer
+                      kept:
+                        type: integer
+        '403':
+          description: The caller lacks `devices.view` (`forbidden`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletedDeviceError'
+  /api/devices/{uid}/deleted-seen/keep:
+    post:
+      tags:
+        - Devices
+      summary: Keep a deleted device deleted
+      description: |
+        Acknowledges the device's current sightings and leaves it deleted. The
+        device is listed again when a sighting reports a new hostname or MAC,
+        or when something else finds it. Requires fleet-wide `devices.update`;
+        a device group grant is not enough.
+      operationId: keepDeletedDevice
+      security:
+        - bearerAuth: []
+        - sessionAuth: []
+      parameters:
+        - name: uid
+          in: path
+          required: true
+          description: The deleted device's UID.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - reports
+              properties:
+                reports:
+                  type: string
+                  description: The `reports` digest of the entry the caller was shown.
+      responses:
+        '200':
+          description: The sightings were acknowledged
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      uid:
+                        type: string
+        '403':
+          description: The caller lacks fleet-wide `devices.update` (`forbidden`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletedDeviceError'
+        '404':
+          description: No such operator-deleted device (`not_deleted`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletedDeviceError'
+        '409':
+          description: Already kept deleted (`already_kept`), or something new was reported since (`changed`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletedDeviceError'
+        '422':
+          description: "`reports` is missing or not a string (`invalid_reports`)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletedDeviceError'
+  /api/devices/{uid}/deleted-seen/add-as-new:
+    post:
+      tags:
+        - Devices
+      summary: Add a separate device where a deleted device is seen
+      description: |
+        Creates a separate device with a UID of its own at one of the addresses
+        the deleted device was seen at, and acknowledges the deleted device's
+        current sightings. The deleted device stays deleted. Requires
+        `devices.create`.
+      operationId: addDeviceForDeletedDevice
+      security:
+        - bearerAuth: []
+        - sessionAuth: []
+      parameters:
+        - name: uid
+          in: path
+          required: true
+          description: The deleted device's UID.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - address
+                - reports
+              properties:
+                address:
+                  type: string
+                  description: An address a sighting of the deleted device reports.
+                reports:
+                  type: string
+                  description: The `reports` digest of the entry the caller was shown.
+      responses:
+        '201':
+          description: The device was added
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      uid:
+                        type: string
+                        description: The new device's UID.
+                      address:
+                        type: string
+                        description: The new device's address, in canonical form.
+                      deleted_uid:
+                        type: string
+        '403':
+          description: The caller lacks `devices.create` (`forbidden`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletedDeviceError'
+        '404':
+          description: No such operator-deleted device (`not_deleted`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletedDeviceError'
+        '409':
+          description: Something new was reported since (`changed`), or a device already holds the address (`address_in_use`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletedDeviceError'
+        '422':
+          description: The device is not seen at that address (`unknown_address`), or `reports` is missing (`invalid_reports`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletedDeviceError'
+  /api/devices/{uid}/deleted-seen/restore:
+    post:
+      tags:
+        - Devices
+      summary: Restore a deleted device that something still finds
+      description: |
+        Returns an operator-deleted device to inventory and clears its
+        sightings. Requires fleet-wide `devices.update`; a device group grant
+        is not enough.
+      operationId: restoreDeletedDevice
+      security:
+        - bearerAuth: []
+        - sessionAuth: []
+      parameters:
+        - name: uid
+          in: path
+          required: true
+          description: The deleted device's UID.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The device was restored
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      uid:
+                        type: string
+        '403':
+          description: The caller lacks fleet-wide `devices.update` (`forbidden`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletedDeviceError'
+        '404':
+          description: No such operator-deleted device (`not_deleted`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletedDeviceError'
   /health:
     get:
       tags:
@@ -1105,6 +1405,115 @@ components:
         mac_uid:
           type: string
           description: With `mac_ip_conflict`, the device holding the MAC.
+    DeletedDeviceStillSeen:
+      type: object
+      description: A device an operator deleted, and everything that still finds it.
+      properties:
+        uid:
+          type: string
+        name:
+          type: string
+          nullable: true
+        hostname:
+          type: string
+          nullable: true
+        address:
+          type: string
+          nullable: true
+        mac:
+          type: string
+          nullable: true
+        deleted_at:
+          type: string
+          format: date-time
+        deleted_by:
+          type: string
+          nullable: true
+        last_seen_at:
+          type: string
+          format: date-time
+        reports:
+          type: string
+          description: |
+            Opaque digest of the device's unacknowledged sightings. Pass it back
+            with Keep deleted or Add as new device.
+        sightings:
+          type: array
+          description: Every sighting, acknowledged ones included.
+          items:
+            $ref: '#/components/schemas/DeletedDeviceSighting'
+    DeletedDeviceSighting:
+      type: object
+      properties:
+        id:
+          type: string
+        observer_kind:
+          type: string
+          enum: [sweep, mapper, sync, camera, agent]
+        observer:
+          type: object
+          properties:
+            name:
+              type: string
+              nullable: true
+              description: Null when the report did not say which job made it.
+            target_kind:
+              type: string
+              nullable: true
+            target_id:
+              type: string
+              nullable: true
+        address:
+          type: string
+          nullable: true
+        hostname:
+          type: string
+          nullable: true
+        mac:
+          type: string
+          nullable: true
+        other_hostname:
+          type: boolean
+          description: The reported hostname differs from the device's own.
+        other_mac:
+          type: boolean
+          description: The reported MAC differs from the device's own.
+        first_seen_at:
+          type: string
+          format: date-time
+        last_seen_at:
+          type: string
+          format: date-time
+        seen_count:
+          type: integer
+        acknowledged:
+          type: boolean
+        acknowledged_at:
+          type: string
+          format: date-time
+          nullable: true
+        acknowledged_by:
+          type: string
+          nullable: true
+    DeletedDeviceError:
+      type: object
+      properties:
+        error:
+          type: string
+          description: Stable error code.
+          enum:
+            - invalid_params
+            - forbidden
+            - not_deleted
+            - already_kept
+            - changed
+            - address_in_use
+            - unknown_address
+            - invalid_reports
+            - unavailable
+            - request_failed
+        message:
+          type: string
     ErrorResponse:
       type: object
       description: Error payload returned by the API on a failed request.

@@ -1,9 +1,11 @@
 defmodule ServiceRadarWebNG.Devices.DeletedStillSeen.Decisions do
   @moduledoc """
-  What an operator decides about a deleted device that something still finds: keep it deleted, or
-  add a separate device at the address it was seen at. Restoring is the ordinary device restore.
+  What an operator decides about a deleted device that something still finds: restore it, keep it
+  deleted, or add a separate device at the address it was seen at. The "Deleted, still seen" page
+  and the API both call these, and each checks the caller's permission itself.
 
-  Both take the reports the operator was looking at (`DeletedStillSeen.open_reports/1`). When the
+  Keep deleted and Add as new device take the reports the operator was looking at
+  (`DeletedStillSeen.open_reports/1`). When the
   sightings have changed since, nothing is written and `:changed` is returned, so a new hostname
   or MAC is never acknowledged unread. The sightings are locked while they are compared.
   """
@@ -19,11 +21,12 @@ defmodule ServiceRadarWebNG.Devices.DeletedStillSeen.Decisions do
   alias ServiceRadar.Inventory.DeviceIdentifier
   alias ServiceRadar.Inventory.Identity.Mac
   alias ServiceRadarWebNG.Devices.DeletedStillSeen
+  alias ServiceRadarWebNG.Devices.Restore
   alias ServiceRadarWebNG.RBAC
 
   require Ash.Query
 
-  @type reports :: [tuple()]
+  @type reports :: String.t()
   @type reason ::
           :forbidden | :not_deleted | :already_kept | :changed | :unknown_address | :address_in_use | term()
 
@@ -47,6 +50,16 @@ defmodule ServiceRadarWebNG.Devices.DeletedStillSeen.Decisions do
 
       {:error, _reason} = error ->
         error
+    end
+  end
+
+  @doc "Restores the device, while it is still an operator deletion. The restore deletes its sightings."
+  @spec restore(map(), String.t()) :: :ok | {:error, reason()}
+  def restore(scope, uid) do
+    if can_manage?(scope) do
+      with {:ok, _device} <- fetch_deleted(scope, uid), do: Restore.restore(scope, uid)
+    else
+      {:error, :forbidden}
     end
   end
 

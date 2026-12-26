@@ -142,7 +142,8 @@ defmodule ServiceRadarWebNGWeb.DeletedDevicesLiveTest do
       assert {%{canonical_device_id: ^new_uid}, _alias} = resolved[device.ip]
 
       # The same request again adds nothing.
-      assert {:error, :address_in_use} = Decisions.add_as_new(ctx.scope, device.uid, reported, [])
+      assert {:error, :address_in_use} =
+               Decisions.add_as_new(ctx.scope, device.uid, reported, DeletedStillSeen.open_reports([]))
     end
 
     test "adds a device only at an address the deleted one was seen at", ctx do

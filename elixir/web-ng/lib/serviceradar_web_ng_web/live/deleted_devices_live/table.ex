@@ -171,7 +171,7 @@ defmodule ServiceRadarWebNGWeb.DeletedDevicesLive.Table do
         Add as new device{if length(@addresses) > 1, do: " at #{address}"}
       </.ui_button>
       <.ui_button
-        :if={@can_manage and @entry.open != []}
+        :if={@can_manage and Enum.any?(@entry.sightings, &(not &1.acknowledged?))}
         id={"#{row_id(@entry)}-keep"}
         phx-click="keep"
         phx-value-uid={@entry.uid}

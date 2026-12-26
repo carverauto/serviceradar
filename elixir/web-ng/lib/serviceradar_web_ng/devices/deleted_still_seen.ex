@@ -14,7 +14,7 @@ defmodule ServiceRadarWebNG.Devices.DeletedStillSeen do
 
   use Boundary,
     top_level?: true,
-    deps: [ServiceRadarWebNG.RBAC],
+    deps: [ServiceRadarWebNG, ServiceRadarWebNG.RBAC],
     exports: :all
 
   import Ecto.Query
@@ -64,7 +64,7 @@ defmodule ServiceRadarWebNG.Devices.DeletedStillSeen do
           deleted_by: String.t() | nil,
           last_seen_at: DateTime.t(),
           sightings: [sighting()],
-          open: [{String.t(), String.t() | nil, String.t() | nil, String.t() | nil}]
+          reports: String.t()
         }
 
   @type page :: %{entries: [entry()], total: non_neg_integer(), page: pos_integer(), page_size: pos_integer()}
@@ -120,13 +120,20 @@ defmodule ServiceRadarWebNG.Devices.DeletedStillSeen do
     end)
   end
 
-  @doc "What identifies the current reports of a device: its unacknowledged sightings and what they say."
-  @spec open_reports([DeletedDeviceSighting.t()]) :: [tuple()]
+  @doc """
+  What identifies the current reports of a device: an opaque digest of its unacknowledged
+  sightings and what they say. A decision is taken only on the digest of the reports the caller
+  was shown.
+  """
+  @spec open_reports([DeletedDeviceSighting.t()]) :: String.t()
   def open_reports(sightings) do
     sightings
     |> Enum.reject(& &1.acknowledged)
-    |> Enum.map(&{&1.id, &1.address, &1.hostname, &1.mac})
+    |> Enum.map(&[&1.id, &1.address, &1.hostname, &1.mac])
     |> Enum.sort()
+    |> Jason.encode!()
+    |> then(&:crypto.hash(:sha256, &1))
+    |> Base.url_encode64(padding: false)
   end
 
   defp authorized(scope, fun) do
@@ -251,7 +258,7 @@ defmodule ServiceRadarWebNG.Devices.DeletedStillSeen do
       deleted_by: Map.get(people, device.deleted_by, device.deleted_by),
       last_seen_at: sightings |> Enum.map(& &1.last_seen_at) |> Enum.max(DateTime),
       sightings: Enum.map(sightings, &build_sighting(&1, device, observers)),
-      open: open_reports(sightings)
+      reports: open_reports(sightings)
     }
   end
 
