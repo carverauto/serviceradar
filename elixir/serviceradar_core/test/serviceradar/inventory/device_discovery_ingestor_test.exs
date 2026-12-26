@@ -233,6 +233,21 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestorTest do
       update
     end
 
+    test "prefers plugin-supplied integration_id over serial, hardware id, and MAC" do
+      update =
+        ingest_device(%{
+          "type" => "camera",
+          "serial" => "SER123",
+          "uuid" => "9c3f9f2a-0000-4000-8000-000000000001",
+          "hostname" => "cam-01.example.com",
+          "mac" => "00:00:5e:00:53:01",
+          "ip" => "192.0.2.5",
+          "metadata" => %{"integration_id" => "test-source:v2:lab:camera:explicit-1"}
+        })
+
+      assert update["metadata"]["integration_id"] == "test-source:v2:lab:camera:explicit-1"
+    end
+
     test "prefers serial over every other key" do
       update =
         ingest_device(%{
@@ -261,26 +276,30 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestorTest do
                "test-source:camera:9c3f9f2a-0000-4000-8000-000000000001"
     end
 
-    test "prefers hostname over MAC so rotating MACs cannot rotate the id" do
+    # Accepted trade-off: without a plugin-supplied stable id, a rotating MAC
+    # changes the derived integration_id and may create a visible duplicate;
+    # that is preferred over merging distinct same-named devices.
+    test "does not key on the hostname; falls back to the MAC" do
       update =
         ingest_device(%{
           "type" => "camera",
-          "hostname" => "cam-01",
-          "mac" => "00:00:5e:00:53:01",
-          "ip" => "10.0.0.5"
+          "hostname" => "cam-01.example.com",
+          "mac" => "00:00:5e:00:53:11",
+          "ip" => "192.0.2.11"
         })
 
-      assert update["metadata"]["integration_id"] == "test-source:camera:cam-01"
+      assert update["metadata"]["integration_id"] == "test-source:camera:00005E005311"
 
       rotated =
         ingest_device(%{
           "type" => "camera",
-          "hostname" => "cam-01",
-          "mac" => "de:ad:be:ef:00:01",
-          "ip" => "10.0.0.5"
+          "hostname" => "cam-01.example.com",
+          "mac" => "00:00:5e:00:53:12",
+          "ip" => "192.0.2.11"
         })
 
-      assert rotated["metadata"]["integration_id"] == update["metadata"]["integration_id"]
+      assert rotated["metadata"]["integration_id"] == "test-source:camera:00005E005312"
+      refute rotated["metadata"]["integration_id"] == update["metadata"]["integration_id"]
     end
 
     test "uses the first valid normalized MAC when MAC is the only key" do
@@ -301,6 +320,109 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestorTest do
       update = ingest_device(%{"type" => "camera", "mac" => "not-a-mac", "ip" => "10.0.0.9"})
 
       refute Map.has_key?(update["metadata"], "integration_id")
+    end
+
+    test "derives no integration_id when only hostname and address are present" do
+      update =
+        ingest_device(%{
+          "type" => "host",
+          "hostname" => "host03.example.com",
+          "ip" => "198.51.100.30"
+        })
+
+      refute Map.has_key?(update["metadata"], "integration_id")
+      assert update["ip"] == "198.51.100.30"
+    end
+
+    test "skips a hostname-only record and counts no_identity_evidence" do
+      parent = self()
+
+      payload = %{
+        "device_discovery" => [
+          %{
+            "schema" => "serviceradar.device_discovery.v1",
+            "source" => "test-source",
+            "devices" => [
+              %{"type" => "host", "hostname" => "host04.example.com"}
+            ]
+          }
+        ]
+      }
+
+      assert {:settled, :no_identity_evidence, %{no_identity_evidence: 1}} =
+               DeviceDiscoveryIngestor.ingest(payload, %{partition: "local"},
+                 actor: :actor,
+                 device_sync: fn updates, context ->
+                   send(parent, {:device_sync, updates, context})
+                   :ok
+                 end
+               )
+
+      refute_received {:device_sync, _, _}
+    end
+
+    test "syncs valid records and counts skipped no_identity_evidence records in a mixed batch" do
+      parent = self()
+
+      payload = %{
+        "device_discovery" => [
+          %{
+            "schema" => "serviceradar.device_discovery.v1",
+            "source" => "test-source",
+            "devices" => [
+              %{"type" => "host", "hostname" => "host05.example.com"},
+              %{"type" => "host", "mac" => "not-a-mac"},
+              %{
+                "type" => "host",
+                "hostname" => "host06.example.com",
+                "ip" => "198.51.100.36"
+              }
+            ]
+          }
+        ]
+      }
+
+      assert {:settled, :no_identity_evidence, %{no_identity_evidence: 2}} =
+               DeviceDiscoveryIngestor.ingest(payload, %{partition: "local"},
+                 actor: :actor,
+                 device_sync: fn updates, context ->
+                   send(parent, {:device_sync, updates, context})
+                   :ok
+                 end
+               )
+
+      assert_receive {:device_sync, [update], %{actor: :actor}}
+      assert update["ip"] == "198.51.100.36"
+      refute Map.has_key?(update["metadata"], "integration_id")
+    end
+
+    test "derives no integration_id from a locally administered or multicast MAC, and still writes a locally administered MAC without an address" do
+      local_only =
+        ingest_device(%{
+          "type" => "host",
+          "hostname" => "host10.example.com",
+          "mac" => "02:00:5e:00:53:a1"
+        })
+
+      assert local_only["mac"] == "02:00:5e:00:53:a1"
+      refute Map.has_key?(local_only["metadata"], "integration_id")
+
+      multicast =
+        ingest_device(%{
+          "type" => "host",
+          "mac" => "01:00:5e:00:53:01",
+          "ip" => "192.0.2.15"
+        })
+
+      refute Map.has_key?(multicast["metadata"], "integration_id")
+
+      mixed =
+        ingest_device(%{
+          "type" => "host",
+          "mac" => "02:00:5e:00:53:a1,00:00:5e:00:53:a2"
+        })
+
+      assert mixed["metadata"]["integration_id"] == "test-source:host:00005E0053A2"
     end
   end
 
@@ -843,7 +965,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestorTest do
         |> IdentityReconciler.extract_strong_identifiers()
 
       assert ids.ip == "192.168.2.235"
-      assert ids.integration_id == "awx:host:alma-test"
+      assert is_nil(ids.integration_id)
     end
 
     test "recovers ansible_host from the legacy ansible_ssh_host key" do
