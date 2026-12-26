@@ -2623,6 +2623,25 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
       assert MapperResultsIngestor.remap_topology_record(record, %{}) == record
     end
 
+    test "live_topology_retry_ids/3 preserves fresh and redirected live endpoints while ignoring absent peers" do
+      stale_records = [
+        %{local_device_id: "sr:src", neighbor_device_id: "sr:fresh-peer"},
+        %{local_device_id: "sr:local", neighbor_device_id: "sr:absent-peer"}
+      ]
+
+      pins = %{
+        "sr:src" => 1,
+        "sr:fresh-peer" => 1,
+        "sr:local" => 2,
+        "sr:absent-peer" => :absent
+      }
+
+      remap = %{"sr:src" => "sr:survivor"}
+
+      assert MapperResultsIngestor.live_topology_retry_ids(stale_records, pins, remap) ==
+               MapSet.new(["sr:survivor", "sr:fresh-peer", "sr:local"])
+    end
+
     test "combine_topology_attempt_results/2 preserves attempt-1 links when retry fails" do
       first = %{surviving: [%{local_device_id: "sr:a"}], rejected: []}
       empty = %{surviving: [], rejected: []}
