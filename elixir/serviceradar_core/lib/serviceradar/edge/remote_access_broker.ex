@@ -907,7 +907,6 @@ defmodule ServiceRadar.Edge.RemoteAccessBroker do
       session_id: session_id(session),
       agent_id: agent_id(session),
       gateway_id: value(session, "gateway_id"),
-      protocol: session_protocol(session),
       credential_mode:
         string_value(metadata(session), "credential_mode") ||
           string_value(metadata(session), "credential_custody_mode") ||
@@ -1360,7 +1359,9 @@ defmodule ServiceRadar.Edge.RemoteAccessBroker do
       "credential_grant",
       "credential_secret_ref",
       "desktop_allowed_principals",
+      "enhanced_recording_policy",
       "nla",
+      "recording_policy",
       "redirection_policy",
       "screen_policy",
       "ssh",

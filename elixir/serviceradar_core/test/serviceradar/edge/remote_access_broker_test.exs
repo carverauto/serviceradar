@@ -683,7 +683,12 @@ defmodule ServiceRadar.Edge.RemoteAccessBrokerTest do
     for record_protocol <- [:app, :tcp] do
       session =
         session_fixture()
-        |> Map.merge(%{protocol: record_protocol, target_host: "192.0.2.20", target_port: 8443})
+        |> Map.merge(%{
+          id: "session-#{record_protocol}",
+          protocol: record_protocol,
+          target_host: "192.0.2.20",
+          target_port: 8443
+        })
         |> put_in([:metadata, "protocol"], "ssh")
 
       {:ok, pid} =
@@ -709,7 +714,10 @@ defmodule ServiceRadar.Edge.RemoteAccessBrokerTest do
       |> Map.put(:protocol, :rdp)
       |> Map.put(:recording_policy, %{"mode" => "screen_content"})
       |> Map.put(:enhanced_recording_policy, %{"required" => true, "mode" => "keystrokes"})
+      |> Map.merge(%{target_host: "192.0.2.30", target_port: 3389})
+      |> Map.update!(:metadata, &Map.delete(&1, "target"))
       |> put_in([:metadata, "desktop_target_id"], "desktop-target-1")
+      |> put_in([:metadata, "rdp.kerberos_hostname"], "host01.example.com")
       |> put_in([:metadata, "recording_policy"], %{"mode" => "metadata_only"})
       |> put_in([:metadata, "enhanced_recording_policy"], %{"required" => false})
 
@@ -731,6 +739,12 @@ defmodule ServiceRadar.Edge.RemoteAccessBrokerTest do
              "required" => true,
              "mode" => "keystrokes"
            }
+
+    target_metadata = decoded["target"]["metadata"]
+    assert target_metadata["rdp.kerberos_hostname"] == "host01.example.com"
+    assert Enum.all?(target_metadata, fn {_key, value} -> is_binary(value) end)
+    refute Map.has_key?(target_metadata, "recording_policy")
+    refute Map.has_key?(target_metadata, "enhanced_recording_policy")
   end
 
   test "recording hook receives only policy-gated counters and lifecycle state" do
