@@ -248,6 +248,16 @@ in several profiled groups produces the set union of all those permissions, so a
 permission granted through more than one profile has no additional effect. A
 group profile augments the base profile; it does not replace it.
 
+If ServiceRadar cannot read the base profile, group memberships, or group
+profiles, users with a directly assigned profile receive **no fleet-wide
+permissions** for that check, even if their built-in role is `admin`. Users
+without a directly assigned profile retain only their built-in role's permissions.
+
+For users with a directly assigned profile, ServiceRadar discards the failed
+result and checks again on the next request. If a live page or socket opened
+during the failure, reload the page or reconnect the socket after access
+recovers to refresh its permissions.
+
 Users relying on a built-in profile get personal API credentials
 (`settings.api_credentials.manage`) and MCP (`settings.mcp.manage`) because
 those default to every role. Omit them on a directly assigned custom profile to
