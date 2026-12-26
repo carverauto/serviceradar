@@ -43,6 +43,9 @@ pub struct Parser<'src, 'cfg> {
     diag_config: &'cfg DiagnosticConfig,
     eof_token: Token,
     syntax_depth: usize,
+    /// The modules with a lowercase name that the module can write in front of a dot: itself
+    /// and those that it imports from. Other names in front of a dot are steps of an OID.
+    lowercase_modules: HashSet<String>,
 }
 
 /// Deepest type nesting accepted. Published modules nest fewer than ten levels.
@@ -102,6 +105,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
             diag_config,
             eof_token,
             syntax_depth: 0,
+            lowercase_modules: HashSet::new(),
         }
     }
 
@@ -600,6 +604,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
             "parsing module",
         );
 
+        self.lowercase_modules = HashSet::from([module_name.clone()]);
         self.skip_exports();
         while self.skip_stray_mark("expected IMPORTS or a definition") {
             self.skip_exports();
@@ -630,6 +635,9 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
                 }
             }
         }
+
+        let sources = imports.iter().map(|import| import.from_module.name.clone());
+        self.lowercase_modules.extend(sources);
 
         let mut body: Vec<Definition> = Vec::new();
         while !self.at_module_end() && !self.is_eof() {
@@ -2586,7 +2594,9 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
                 let ident = self.make_ident(token);
 
                 // Check for qualified name: Module.name
-                if self.check(SyntaxKind::Dot) && token.kind == SyntaxKind::UppercaseIdent {
+                let is_module = token.kind == SyntaxKind::UppercaseIdent
+                    || self.lowercase_modules.contains(&ident.name);
+                if self.check(SyntaxKind::Dot) && is_module {
                     let next = self.peek_nth(1).kind;
                     if next == SyntaxKind::LowercaseIdent || next == SyntaxKind::UppercaseIdent {
                         self.advance(); // consume dot

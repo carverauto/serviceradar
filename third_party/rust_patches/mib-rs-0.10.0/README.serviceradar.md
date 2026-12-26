@@ -41,7 +41,7 @@ The date that is read once has no test, because it changes only the time a compi
 | Text between two modules of a file, a bad module header or an extra END is reported, and the modules after it are read. Imports without their `;` also end before `Name ::=`. A module header before the END of a module, also after a definition that cannot be read, ends that module with a missing END, and neither an OID, the imports, a module OID nor any other name that is not closed reads past it. Inside a definition no name is read where the next definition starts, and skipped braces stop there too, so a clause that is not closed cannot take the next definition's name or OID. | `src/parser/mod.rs`, `src/lexer/mod.rs` |
 | The END of a MACRO body is found right after a comment. | `src/lexer/mod.rs` |
 | A module without an END reaches to the header of the next module or to the end of the file, also when an EXPORTS list or MACRO body never ends. | `src/lexer/mod.rs`, `src/parser/mod.rs` |
-| Module names that start with a lowercase letter are found by file sources and can be imported. | `src/scan.rs`, `src/parser/mod.rs` |
+| Module names that start with a lowercase letter are found by file sources, can be imported, and can stand in front of a name in an OID. | `src/scan.rs`, `src/parser/mod.rs` |
 
 Four changes are not fixes: `parser::names_longer_than` finds names that the compiler
 refuses (`src/parser/mod.rs`); the home directory comes from the standard library, so

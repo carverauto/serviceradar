@@ -350,6 +350,31 @@ fn an_extra_end_between_definitions_does_not_end_the_module() {
     assert_eq!(compiled.findings("parse_error")[0].1, line_of(&text, "END"));
 }
 
+/// A module can write its own name and those of its imports in front of a dot. The dot after
+/// any other lowercase name is a mistake between two steps.
+#[test]
+fn a_lowercase_module_can_stand_in_front_of_a_name() {
+    let base = "root OBJECT IDENTIFIER ::= { enterprises acme-Base-MIB.base(99999) 1 }\n\
+         tank OBJECT IDENTIFIER ::= { acme-Base-MIB.base 2 }\n";
+    let base = module_text("acme-Base-MIB", base);
+    let reader = "ACME-MIB DEFINITIONS ::= BEGIN\nIMPORTS enterprises FROM SNMPv2-SMI\n\
+        root FROM acme-Base-MIB;\n\
+        level OBJECT IDENTIFIER ::= { acme-Base-MIB.root 3 }\n\
+        pump OBJECT IDENTIFIER ::= { enterprises.pumps(99998) 1 }\nEND\n";
+    let files = [("base.mib", &*base), ("level.mib", reader)];
+    let compiled = Collection::new().pack("acme", "vendor", &files).compile();
+    for (oid, name) in [
+        (&[99999][..], "acme-Base-MIB::base"),
+        (&[99999, 1], "acme-Base-MIB::root"),
+        (&[99999, 2], "acme-Base-MIB::tank"),
+        (&[99999, 1, 3], "ACME-MIB::level"),
+        (&[99998, 1], "ACME-MIB::pump"),
+    ] {
+        assert_eq!(compiled.name(&enterprise(oid)), name);
+    }
+    assert_eq!(compiled.findings("parse_error").len(), 1);
+}
+
 #[test]
 fn a_module_with_a_lowercase_name_is_loaded_and_can_be_imported() {
     let lower = module_text(
