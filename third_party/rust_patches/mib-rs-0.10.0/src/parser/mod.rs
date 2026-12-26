@@ -2632,6 +2632,25 @@ fn strip_string_literal(s: &str) -> &str {
     }
 }
 
+/// Every name in the text, outside comments and strings, that has more than `max` bytes.
+pub fn names_longer_than(document: &SourceDocument, max: usize) -> Vec<SourceRange> {
+    let config = DiagnosticConfig::silent();
+    let mut lexer = Lexer::new(document, &config);
+    let mut long = Vec::new();
+    loop {
+        let token = next_non_comment(&mut lexer);
+        match token.kind {
+            SyntaxKind::EofToken => return long,
+            SyntaxKind::LowercaseIdent | SyntaxKind::UppercaseIdent
+                if token.span.byte_range().len() > max =>
+            {
+                long.push(token.span);
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Parse source bytes into [`ast::Module`](crate::ast::Module) nodes.
 ///
 /// This is the main entry point for parsing. A single source file may

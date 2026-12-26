@@ -157,7 +157,7 @@ fn report_module(
         let mut finding = library.finding(FindingKind::DuplicateName, id, *last);
         finding.name = name.clone();
         finding.reason = format!(
-            "defined {} times, first in line {first}; an OID only comes from the last one",
+            "defined {} times, first in line {first}; only the last one and SMIv1 traps get an OID",
             lines.len()
         );
         findings.push(finding);
@@ -166,13 +166,14 @@ fn report_module(
     // The message belongs to a position inside the definition.
     let mut without_oid = 0;
     for (name, line, start) in &parsed.with_oid {
-        if extracted.has_oid(id, name) {
-            continue;
-        }
-        without_oid += 1;
         let next = parsed.starts.partition_point(|other| other <= start);
         let end = parsed.starts.get(next).copied().unwrap_or(usize::MAX);
         let message = oid_problems.range((id, *start)..(id, end)).next();
+        // A trap and another definition can have one name, so the name alone is not enough.
+        if message.is_none() && extracted.has_oid(id, name) {
+            continue;
+        }
+        without_oid += 1;
         let mut finding = library.finding(FindingKind::UnresolvedObject, id, *line);
         finding.name = name.clone();
         finding.reason = message.map_or_else(

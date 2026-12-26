@@ -286,6 +286,11 @@ impl ResolverContext {
         {
             return Some((*node, false));
         }
+        // The module means its own definition, also when that has no node.
+        let own = self.module_oid_def_names.get(&mod_id);
+        if own.is_some_and(|names| names.contains(name)) {
+            return None;
+        }
         // Check imports (single hop, already transitively resolved)
         if let Some(source) = self
             .module_imports
@@ -641,16 +646,6 @@ impl ResolverContext {
         None
     }
 
-    /// Global node lookup that finds nothing when modules use the name for different nodes.
-    pub fn lookup_only_node_global(&self, name: &str) -> Option<NodeId> {
-        let mut nodes = self.all_modules().filter_map(|(id, _)| {
-            let symbols = self.module_symbol_to_node.get(&id)?;
-            symbols.get(name).copied()
-        });
-        let node = nodes.next()?;
-        nodes.all(|other| other == node).then_some(node)
-    }
-
     /// Look up a node by name across all versions of a named module.
     ///
     /// Checks every IR module registered under `module_name` (there may be
@@ -786,17 +781,19 @@ impl ResolverContext {
             module,
             reason,
         });
-        let code = if reason == UnresolvedReason::DependencyCycle {
-            DiagCode::OidRecursive
-        } else {
-            DiagCode::OidOrphan
+        // The row itself can have an OID when the row that it augments is unknown.
+        let (code, what) = match reason {
+            UnresolvedReason::DependencyCycle => (DiagCode::OidRecursive, "OID"),
+            UnresolvedReason::AugmentsTargetNotFound => (DiagCode::IndexUnresolved, "AUGMENTS"),
+            _ => (DiagCode::OidOrphan, "OID"),
         };
+        let role = if what == "OID" { "parent" } else { "row" };
         self.emit_diagnostic(
             code,
             Some(ir_mod),
             Some(range),
             format!(
-                "unresolved OID: {:?} references unknown parent {:?}",
+                "unresolved {what}: {:?} references unknown {role} {:?}",
                 def_name.as_ref(),
                 component
             ),

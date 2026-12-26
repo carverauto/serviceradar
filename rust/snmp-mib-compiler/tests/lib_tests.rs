@@ -5,6 +5,7 @@ mod limit_tests;
 mod mib_rs_fixes_tests;
 mod mib_rs_parser_tests;
 mod mutation_tests;
+mod oid_step_tests;
 mod pack_tests;
 mod precedence_tests;
 mod process_tests;

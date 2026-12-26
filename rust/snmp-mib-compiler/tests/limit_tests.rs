@@ -194,4 +194,52 @@ fn a_name_that_is_too_long_is_refused() {
     ] {
         assert_eq!(limit(refused), "name length in bytes");
     }
+
+    // These are repeated in findings too.
+    let module = |import: &str, body: &str| {
+        let text = format!(
+            "ACME-MIB DEFINITIONS ::= BEGIN\n\
+             IMPORTS OBJECT-TYPE, enterprises FROM SNMPv2-SMI TRAP-TYPE FROM RFC-1215 {import};\n\
+             {body}\nEND\n"
+        );
+        Collection::single(&text).try_compile()
+    };
+    let tank = "tank OBJECT IDENTIFIER ::= { enterprises 99999 }";
+    let level = |syntax: &str| {
+        format!(
+            "{tank}\nlevel OBJECT-TYPE SYNTAX {syntax} MAX-ACCESS read-only \
+             STATUS current DESCRIPTION \"x\" ::= {{ tank 1 }}"
+        )
+    };
+    for refused in [
+        module(&format!("x FROM A{too_long}"), tank),
+        module(&format!("{too_long} FROM ACME-SMI"), tank),
+        module(
+            "",
+            &format!("tank OBJECT IDENTIFIER ::= {{ {too_long} 1 }}"),
+        ),
+        module(
+            "",
+            &format!("tank OBJECT IDENTIFIER ::= {{ A{too_long}.x 1 }}"),
+        ),
+        module(
+            "",
+            &format!("down TRAP-TYPE ENTERPRISE {too_long} DESCRIPTION \"x\" ::= 1"),
+        ),
+        module("", &level(&format!("INTEGER {{ {too_long}(1) }}"))),
+        module("", &level(&format!("BITS {{ {too_long}(1) }}"))),
+    ] {
+        assert_eq!(limit(refused), "name length in bytes");
+    }
+
+    // Text that is no name can be long.
+    let compiled = module(
+        "",
+        &format!("-- {too_long}\n{}", level("INTEGER"))
+            .replace("\"x\"", &format!("\"{too_long}\"")),
+    );
+    assert_eq!(
+        compiled.unwrap().name(&enterprise(&[99999, 1])),
+        "ACME-MIB::level"
+    );
 }
