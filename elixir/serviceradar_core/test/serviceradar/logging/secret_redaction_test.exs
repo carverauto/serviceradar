@@ -155,6 +155,94 @@ defmodule ServiceRadar.Logging.SecretRedactionTest do
     end
   end
 
+  test "masks a stored trap's SNMP community and keeps a BGP one" do
+    trap = %{"version" => "V2C", "varbinds" => [%{"oid" => "1.3.6.1.2.1.1.1.0", "value" => "up"}]}
+
+    bgp = %{
+      "community" => "64500:100",
+      "bgp_community" => "64500:200",
+      "bgp" => %{"community" => ["64500:300"], "peer" => "192.0.2.1"}
+    }
+
+    stored = Map.put(bgp, "snmp", Map.put(trap, "community", "example-community"))
+
+    assert SecretRedaction.redact_value(%{"attributes" => stored}) == %{
+             "attributes" => Map.put(bgp, "snmp", Map.put(trap, "community", "[REDACTED]"))
+           }
+
+    # The log detail page flattens a stored trap's attributes to dotted keys.
+    assert SecretRedaction.sensitive_key?("snmp.community")
+    refute SecretRedaction.sensitive_key?("bgp.community")
+
+    text = "route from 192.0.2.1 community: 64500:100 bgp_community=64500:200"
+    assert SecretRedaction.redact_text(text) == text
+  end
+
+  @snmp_community_keys [
+    "snmp_community",
+    "snmp.community",
+    "snmp-community",
+    "snmp community",
+    "SNMP.Community",
+    "SNMP community"
+  ]
+
+  @bare_community_texts [
+    "route from 192.0.2.1 community: 64500:100 bgp.community=64500:200",
+    "ip community-list standard EXAMPLE-LIST permit 64500:100",
+    ~s({"source":"snmp","community":"64500:100"}),
+    "snmp, community: 64500:100",
+    "snmp/community=64500:100",
+    "polled over snmp\ncommunity: 64500:100",
+    "snmp  community: 64500:100"
+  ]
+
+  test "masks the SNMP community key in text in each supported spelling" do
+    for key <- @snmp_community_keys do
+      assert SecretRedaction.sensitive_key?(key)
+
+      assert SecretRedaction.redact_text("trap from 192.0.2.10 #{key}=example-community") ==
+               "trap from 192.0.2.10 #{key}=[REDACTED]"
+
+      assert SecretRedaction.redact_text(~s({"#{key}":"example-community"})) ==
+               ~s({"#{key}":"[REDACTED]"})
+
+      assert SecretRedaction.redact_text("{#{key}, example-community}") == "{#{key}, [REDACTED]}"
+    end
+
+    assert SecretRedaction.redact_text("snmp_community=example-community") ==
+             "snmp_community=[REDACTED]"
+
+    assert SecretRedaction.redact_text("snmp.community: example-community") ==
+             "snmp.community: [REDACTED]"
+
+    assert SecretRedaction.redact_text("snmp-community=example-community") ==
+             "snmp-community=[REDACTED]"
+
+    assert SecretRedaction.redact_text("SNMP community: example-community") ==
+             "SNMP community: [REDACTED]"
+  end
+
+  test "keeps a community that is not joined to snmp as one key" do
+    for text <- @bare_community_texts do
+      assert SecretRedaction.redact_text(text) == text
+    end
+  end
+
+  test "masks an unquoted SNMP community that starts with a number sign" do
+    for key <- @snmp_community_keys do
+      assert SecretRedaction.redact_text("trap from 192.0.2.10 #{key}=#example-community") ==
+               "trap from 192.0.2.10 #{key}=[REDACTED]"
+
+      assert SecretRedaction.redact_text("{#{key}, #example-community}") ==
+               "{#{key}, [REDACTED]}"
+    end
+
+    for text <- ["community=#64500", "{community, #64500}", "bgp.community: #64500"] do
+      assert SecretRedaction.redact_text(text) == text
+    end
+  end
+
   describe "redact_text/1" do
     test "removes credentials from every rendering of a credential-holding term" do
       term = {:badmatch, {:ok, turn_client()}}

@@ -78,7 +78,6 @@ struct TrapMessage {
     source: String,
     source_ip: String,
     version: String,
-    community: String,
     body: String,
     varbinds: Vec<Varbind>,
 }
@@ -303,17 +302,23 @@ async fn ensure_stream(js: &async_nats::jetstream::Context, cfg: &Config) -> Res
 
 const SYS_UP_TIME_OID: &str = "1.3.6.1.2.1.1.3.0";
 const SNMP_TRAP_OID: &str = "1.3.6.1.6.3.1.1.4.1.0";
+const SNMP_TRAP_COMMUNITY_OID: &str = "1.3.6.1.6.3.18.1.4.0";
 
+/// The community string is a device credential, so it is never published:
+/// neither the message's own nor the one a proxy forwards as a varbind (RFC 3584).
 fn build_message(pdu: &snmp2::Pdu<'_>, addr: SocketAddr) -> TrapMessage {
     let version = match pdu.version() {
         Ok(v) => format!("{v:?}"),
         Err(_) => "unknown".to_string(),
     };
-    let community = String::from_utf8_lossy(pdu.community).into_owned();
     let mut varbinds = Vec::new();
     for (oid, value) in pdu.varbinds.clone() {
+        let oid = format!("{oid}");
+        if oid_matches(&oid, SNMP_TRAP_COMMUNITY_OID) {
+            continue;
+        }
         varbinds.push(Varbind {
-            oid: format!("{oid}"),
+            oid,
             value: format_snmp_value(&value),
         });
     }
@@ -324,7 +329,6 @@ fn build_message(pdu: &snmp2::Pdu<'_>, addr: SocketAddr) -> TrapMessage {
         source,
         source_ip,
         version,
-        community,
         body,
         varbinds,
     }
@@ -677,6 +681,9 @@ mod tests {
 }
 
 #[cfg(test)]
+mod community_tests;
+
+#[cfg(test)]
 mod trap_body_tests {
     use super::{Varbind, format_trap_body};
 
@@ -721,7 +728,7 @@ mod trap_body_tests {
 mod value_format_tests {
     use super::*;
 
-    fn ber(tag: u8, body: &[u8]) -> Vec<u8> {
+    pub(super) fn ber(tag: u8, body: &[u8]) -> Vec<u8> {
         let mut out = vec![tag];
         if body.len() < 128 {
             out.push(body.len() as u8);
