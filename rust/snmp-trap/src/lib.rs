@@ -10,8 +10,9 @@
 //!
 //! Nothing here opens a socket, reads a clock or takes a lock. Time is a
 //! [`Duration`](std::time::Duration) since any fixed moment that the worker
-//! chooses, and it must not run backwards. Decoding and batching allocate
-//! nothing once the batch buffers exist.
+//! chooses, and it must not run backwards. Decoding allocates nothing. Batching
+//! allocates nothing for records of at most [`Batcher::MAX_BYTES`], once the batch
+//! buffers and queues have grown.
 //!
 //! Community strings are secret. The decoder skips the one in the message header
 //! and withholds the value of `snmpTrapCommunity`. The answer to an inform has to

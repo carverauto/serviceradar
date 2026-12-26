@@ -17,8 +17,9 @@ fn any_oid(tc: &TestCase) -> Vec<u8> {
     oid([1, 3, 6, 1, 4, 1, 99999].into_iter().chain(arcs))
 }
 
-/// A varbind of any type with any valid content, encoded.
-fn any_varbind(tc: &TestCase) -> Vec<u8> {
+/// A varbind of any type with any valid content: the encoded varbind and the
+/// content of its value.
+fn any_varbind(tc: &TestCase) -> (Vec<u8>, Vec<u8>) {
     let (tag, content) = match tc.draw(gs::integers::<u8>().max_value(12)) {
         0 => (0x02, any_bytes(tc, 1, 8)),
         1 => (0x04, any_bytes(tc, 0, 300)),
@@ -34,12 +35,16 @@ fn any_varbind(tc: &TestCase) -> Vec<u8> {
         11 => (0x81, Vec::new()),
         _ => (0x82, Vec::new()),
     };
-    varbind(&any_oid(tc), tag, &content)
+    (varbind(&any_oid(tc), tag, &content), content)
 }
 
-fn any_varbinds(tc: &TestCase) -> Vec<Vec<u8>> {
+fn any_varbinds(tc: &TestCase) -> Vec<(Vec<u8>, Vec<u8>)> {
     let count = tc.draw(gs::integers::<usize>().max_value(8));
     (0..count).map(|_| any_varbind(tc)).collect()
+}
+
+fn encoded(varbinds: &[(Vec<u8>, Vec<u8>)]) -> Vec<u8> {
+    varbinds.iter().flat_map(|(v, _)| v).copied().collect()
 }
 
 /// Changes up to three bytes and cuts the end off.
@@ -126,7 +131,7 @@ fn any_datagram(tc: &TestCase, varbinds: &[u8]) -> Vec<u8> {
 #[hegel::test]
 fn every_valid_trap_is_read_as_snmp2_reads_it(tc: TestCase) {
     let varbinds = any_varbinds(&tc);
-    let datagram = any_datagram(&tc, &varbinds.concat());
+    let datagram = any_datagram(&tc, &encoded(&varbinds));
 
     let ours = Trap::decode(&datagram).unwrap();
     let theirs = snmp2::Pdu::from_bytes(&datagram).unwrap();
@@ -136,9 +141,9 @@ fn every_valid_trap_is_read_as_snmp2_reads_it(tc: TestCase) {
     let theirs: Vec<_> = theirs.varbinds.collect();
     assert_eq!(ours.len(), varbinds.len());
     assert_eq!(theirs.len(), varbinds.len());
-    for ((ours, theirs), sent) in ours.iter().zip(&theirs).zip(&varbinds) {
+    for ((ours, theirs), (_, content)) in ours.iter().zip(&theirs).zip(&varbinds) {
         assert_same_varbind(ours, theirs);
-        assert!(sent.ends_with(ours.content));
+        assert_eq!(ours.content, &content[..]);
     }
 }
 
@@ -165,10 +170,10 @@ fn unreadable_varbind(tc: &TestCase) -> Vec<u8> {
 fn a_damaged_varbind_list_is_read_up_to_the_damage(tc: TestCase) {
     let before = any_varbinds(&tc);
     let damaged = unreadable_varbind(&tc);
-    let after = any_varbinds(&tc).concat();
+    let after = encoded(&any_varbinds(&tc));
     let trailer = any_bytes(&tc, 0, 8);
 
-    let list = [before.concat(), damaged.clone(), after.clone()].concat();
+    let list = [encoded(&before), damaged.clone(), after.clone()].concat();
     let pdu = [
         element(0x02, &[0x10, 0x20]),
         element(0x02, &[0]),
@@ -187,16 +192,16 @@ fn a_damaged_varbind_list_is_read_up_to_the_damage(tc: TestCase) {
         .concat(),
     );
 
-    let prefix = trap_v2c(&before.concat());
+    let prefix = trap_v2c(&encoded(&before));
     let theirs: Vec<_> = snmp2::Pdu::from_bytes(&prefix).unwrap().varbinds.collect();
     assert_eq!(theirs.len(), before.len());
 
     let mut varbinds = Trap::decode(&datagram).unwrap().varbinds;
-    for (sent, theirs) in before.iter().zip(&theirs) {
+    for ((_, content), theirs) in before.iter().zip(&theirs) {
         let ours = varbinds.next().expect("a varbind before the damage");
         let ours = ours.expect("a readable varbind before the damage");
         assert_same_varbind(&ours, theirs);
-        assert!(sent.ends_with(ours.content));
+        assert_eq!(ours.content, &content[..]);
     }
     assert_eq!(
         varbinds.next(),
@@ -211,7 +216,7 @@ fn a_damaged_varbind_list_is_read_up_to_the_damage(tc: TestCase) {
 /// `difference_tests` has the reasons for the differences that are allowed here.
 #[hegel::test]
 fn a_damaged_datagram_is_read_as_snmp2_reads_it_or_refused(tc: TestCase) {
-    let mut datagram = any_datagram(&tc, &any_varbinds(&tc).concat());
+    let mut datagram = any_datagram(&tc, &encoded(&any_varbinds(&tc)));
     damage(&tc, &mut datagram);
 
     match (Trap::decode(&datagram), snmp2::Pdu::from_bytes(&datagram)) {

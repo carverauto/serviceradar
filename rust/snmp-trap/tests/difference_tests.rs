@@ -1,9 +1,10 @@
 //! Where the decoder and `snmp2` differ on purpose, and why.
 
 use crate::wire::{
-    COMMUNITY, INFORM, TRAP_V2, element, message, notification, trap_v2c, varbind, vendor_oid,
+    COMMUNITY, INFORM, TRAP_V2, element, message, notification, oid, trap_v2c, varbind,
+    vendor_oid,
 };
-use snmp_trap::{Pdu, Trap, Undecoded};
+use snmp_trap::{Pdu, Trap, Type, Undecoded, Value};
 
 /// `snmp2` ends the list at a varbind that it cannot read as if the trap held no
 /// more, so nobody learns that the trap is incomplete.
@@ -127,7 +128,12 @@ fn headers_that_only_snmp2_refuses_are_accepted() {
 
     for datagram in [&wide_request_id, &negative_status, &v1_trap_in_v2c] {
         assert!(snmp2::Pdu::from_bytes(datagram).is_err());
-        assert_eq!(Trap::decode(datagram).unwrap().varbinds.count(), 1);
+        let mut varbinds = Trap::decode(datagram).unwrap().varbinds;
+        let varbind = varbinds.next().unwrap().unwrap();
+        assert_eq!(oid(varbind.oid.arcs()), vendor_oid(&[1]));
+        assert_eq!(varbind.value_type, Type::Integer);
+        assert_eq!(varbind.value, Value::Integer(42));
+        assert_eq!(varbinds.next(), None);
     }
     let Pdu::Inform(inform) = Trap::decode(&wide_request_id).unwrap().pdu else {
         panic!("an inform");
