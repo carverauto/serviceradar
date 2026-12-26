@@ -429,24 +429,20 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.P
 
   defp deterministic_uuid_v7(ts_ms, source) when is_integer(ts_ms) and is_binary(source) do
     clamped = ts_ms |> max(0) |> min(0xFFFF_FFFF_FFFF)
-
-    <<_high4::4, rand_a::12, _top2::2, rand_b::62, _rest::bitstring>> =
-      :crypto.hash(:sha256, source)
-
+    <<_::4, rand_a::12, _::2, rand_b::62, _::bitstring>> = :crypto.hash(:sha256, source)
     Ecto.UUID.load!(<<clamped::48-big, 7::4, rand_a::12, 2::2, rand_b::62>>)
   end
 
   defp dt_to_ms(%DateTime{} = dt), do: dt |> DateTime.to_unix(:millisecond) |> max(0)
-
   defp non_neg_int(value) when is_integer(value) and value >= 0, do: value
   defp non_neg_int(_), do: nil
 
-  defp parse_uuid(value) when is_binary(value) do
-    case Ecto.UUID.cast(value) do
-      {:ok, uuid} -> uuid
-      :error -> nil
-    end
-  end
+  defp parse_uuid(value) when is_binary(value),
+    do:
+      (case Ecto.UUID.cast(value) do
+         {:ok, uuid} -> uuid
+         _ -> nil
+       end)
 
   defp parse_uuid(_), do: nil
 
@@ -461,42 +457,34 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.P
   defp ns_time(ns) when is_integer(ns) and ns > 0, do: DateTime.from_unix!(ns, :nanosecond)
   defp ns_time(_), do: DateTime.utc_now()
 
-  defp dump_or_nil(value) do
-    case Ecto.UUID.dump(value || "") do
-      {:ok, bin} -> bin
-      :error -> nil
-    end
-  end
+  defp dump_or_nil(value),
+    do:
+      (case Ecto.UUID.dump(value || "") do
+         {:ok, bin} -> bin
+         _ -> nil
+       end)
 
-  defp decode_json(json) do
-    case decode_json_any(json) do
-      %{} = map -> map
-      _ -> %{}
-    end
-  end
+  defp decode_json(json),
+    do:
+      (case decode_json_any(json) do
+         %{} = map -> map
+         _ -> %{}
+       end)
 
-  defp decode_json_any(json) when is_binary(json) and json != "" do
-    case Jason.decode(json) do
-      {:ok, value} -> value
-      _ -> nil
-    end
-  end
+  defp decode_json_any(json) when is_binary(json) and json != "",
+    do:
+      (case Jason.decode(json) do
+         {:ok, value} -> value
+         _ -> nil
+       end)
 
   defp decode_json_any(_), do: nil
 
   defp blank_to(value, default) when is_binary(value) do
-    case String.trim(value) do
-      "" -> default
-      trimmed -> trimmed
-    end
+    trimmed = String.trim(value)
+    if trimmed == "", do: default, else: trimmed
   end
 
   defp blank_to(_value, default), do: default
-
-  defp field(map, key) do
-    case Map.fetch(map, key) do
-      {:ok, value} -> value
-      :error -> Map.get(map, Atom.to_string(key))
-    end
-  end
+  defp field(map, key), do: Map.get(map, key, Map.get(map, Atom.to_string(key)))
 end
