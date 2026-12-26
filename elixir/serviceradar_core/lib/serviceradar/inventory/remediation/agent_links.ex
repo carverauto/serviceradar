@@ -865,7 +865,6 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
   defp read_all!(query, actor) do
     case Ash.read!(query, actor: actor) do
       %Ash.Page.Keyset{} = page -> drain_page(page, [])
-      %Ash.Page.Offset{} = page -> drain_page(page, [])
       results when is_list(results) -> results
     end
   end
