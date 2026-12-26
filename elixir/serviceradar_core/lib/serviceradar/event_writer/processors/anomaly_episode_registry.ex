@@ -77,7 +77,7 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistry do
 
   @upsert_sql """
   WITH existing AS MATERIALIZED (
-    SELECT episode_uid, status, peak_severity_id, last_payload, last_seen_at, cleared_at
+    SELECT episode_uid, finding_uid, device_uid, status, peak_severity_id, last_payload, last_seen_at, cleared_at
     FROM platform.anomaly_episodes
     WHERE detector = $8::text AND (episode_uid = $1::text
        OR (status = 'open' AND device_uid = $3::text AND series_key = $4::text AND metric_class = $7::text)
@@ -100,6 +100,7 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistry do
       END,
       last_seen_at DESC
     LIMIT 1
+    FOR NO KEY UPDATE
   ),
   resolved AS (
     SELECT
@@ -197,7 +198,10 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistry do
         COALESCE(previous_payload, '{}'::jsonb) || COALESCE($21::jsonb, '{}'::jsonb),
         '{episode_registry}',
         COALESCE($21::jsonb -> 'episode_registry', '{}'::jsonb) ||
-          jsonb_build_object('producer_states', producer_states),
+          jsonb_build_object(
+            'producer_states', producer_states,
+            'finding_device_uid', $3::text
+          ),
         true
       ) AS payload,
       -- A clear that resolves no episode (nothing open, no exact id, nothing
@@ -330,6 +334,38 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistry do
                 AND t.observed_at > $15 - interval '1 hour') < $25::integer
        )
     ON CONFLICT DO NOTHING
+  ),
+  lineage AS (
+    -- Record finding re-keys at ingest when the upsert actually updates an
+    -- existing episode row. existing is locked FOR NO KEY UPDATE so
+    -- previous_finding_uid/previous_device_uid match the overwritten row;
+    -- fresh inserts, orphan clears, and dropped stale replays produce zero rows.
+    -- Prefer episode_registry.finding_device_uid over existing.device_uid:
+    -- merge-time Reassignments.reassign_anomaly_episodes/2 updates device_uid
+    -- to the survivor before the next post-merge report arrives while leaving
+    -- finding_uid and last_payload untouched until ingest records the re-key.
+    -- Fall back to existing.device_uid for rows created before that field existed.
+    INSERT INTO platform.anomaly_finding_lineage
+      (previous_finding_uid, new_finding_uid, episode_uid,
+       previous_device_uid, new_device_uid, observed_at)
+    SELECT
+      existing.finding_uid,
+      $2::text,
+      upserted.episode_uid,
+      CASE
+        WHEN jsonb_typeof(existing.last_payload) = 'object'
+          AND NULLIF(btrim(existing.last_payload #>> '{episode_registry,finding_device_uid}'), '') IS NOT NULL
+          THEN btrim(existing.last_payload #>> '{episode_registry,finding_device_uid}')
+        ELSE existing.device_uid
+      END,
+      $3::text,
+      COALESCE($15::timestamp(6), (now() AT TIME ZONE 'utc'))
+    FROM upserted
+    JOIN existing ON existing.episode_uid = upserted.episode_uid
+    WHERE NULLIF(btrim(existing.finding_uid), '') IS NOT NULL
+      AND NULLIF(btrim($2::text), '') IS NOT NULL
+      AND existing.finding_uid IS DISTINCT FROM $2::text
+    ON CONFLICT (previous_finding_uid, new_finding_uid) DO NOTHING
   )
   SELECT
     (SELECT previous_status FROM aggregate) AS previous_status,

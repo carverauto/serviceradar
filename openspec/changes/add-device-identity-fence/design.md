@@ -141,20 +141,14 @@ The registry's two finding-based fold arms could then miss the row when the edge
 started a new episode, inserting a duplicate and eventually stale-closing the original.
 The synthetic regression is
 `anomaly_episode_registry_db_test.exs`, "a merge-changed finding_uid is adopted by the
-existing episode row". This fix does not implement the remaining lineage or historical
-repair tasks.
+existing episode row".
 
 #### What lineage is actually for
 
-The lineage table survives with a different writer and a different purpose. Rewriting
-`finding_uid` in place orphans findings already written under the old hash — the mirror of
-the corrected bug. The remaining lineage work will write **by ingest, on observation**, at the moment the upsert
-sees an incoming `finding_uid` differing from the stored one, recording the previous and new
-identities so historical rows stay joinable.
-
-Lineage keyed on an *observation* is sound. Lineage keyed on a *prediction* about edge
-behaviour — the original design — describes an event that never occurs, and a record that
-looks like a guarantee but can never fire is worse than none.
+Historical findings retain the hash they were written under. Only ingest observes
+which finding identity actually replaces it. Recording lineage at merge time would
+require predicting the next report's identity. See the [episode model](../../../docs/docs/anomaly-engine.md#episode-model)
+for the recording contract.
 
 #### Merge-aware correlation
 
@@ -166,7 +160,8 @@ existing clear reasons.
 
 Agent and workload references can also retain the source UID. Task 7.8 makes these
 lookups independent of anchor reassignment. IP and hostname lookups still rely on
-the merge tombstoning the source and transferring its identifiers.
+the merge tombstoning the source and transferring its identifiers. The task 7.5
+regression covers continuation through a reassigned agent after a cache clear.
 
 **Deliberately not doing:** projecting `Agent.device_uid` onto `MetricResource.device_id` to
 reach a world where the edge does flip. It is independently motivated — the same gap already
