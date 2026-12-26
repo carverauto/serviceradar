@@ -19,6 +19,7 @@ use x509_cert::ext::pkix::{SubjectAltName, name::GeneralName};
 
 pub mod nats;
 pub mod nats_stream;
+pub mod nats_stream_limit;
 pub mod server;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

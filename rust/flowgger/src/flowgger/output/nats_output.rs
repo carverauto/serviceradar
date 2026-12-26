@@ -18,6 +18,7 @@ use {
         stream::StorageType,
     },
     async_nats::{Client, ConnectOptions, jetstream},
+    serviceradar_cert_policy::nats_stream_limit,
     std::{
         any::Any,
         cmp::{max, min},
@@ -227,6 +228,8 @@ struct NATSConfig {
     subject: String,
     stream: String,
     stream_replicas: usize,
+    /// Size the operator set for the stream, if any.
+    stream_max_bytes: Option<i64>,
     partition: String,
     timeout: Duration,
     tls_cert: Option<PathBuf>,
@@ -302,6 +305,9 @@ impl NATSOutput {
         let stream_replicas = cfg
             .lookup("output.nats_stream_replicas")
             .map_or(1, |v| v.as_integer().unwrap() as usize);
+        let stream_max_bytes =
+            nats_stream_limit::configured_max_bytes(&stream, |name| std::env::var_os(name))
+                .unwrap_or_else(|error| panic!("{error}"));
         let partition = cfg
             .lookup("output.partition")
             .map_or("default".into(), |v| v.as_str().unwrap().to_owned());
@@ -370,6 +376,7 @@ impl NATSOutput {
                 subject,
                 stream,
                 stream_replicas,
+                stream_max_bytes,
                 partition,
                 timeout,
                 tls_cert,
@@ -523,6 +530,10 @@ impl NATSPublisher {
                     subjects: self.cfg.subjects().map(str::to_owned).collect(),
                     storage: StorageType::File,
                     num_replicas: self.cfg.stream_replicas,
+                    max_bytes: self
+                        .cfg
+                        .stream_max_bytes
+                        .unwrap_or(nats_stream_limit::DEFAULT_MAX_BYTES),
                     ..Default::default()
                 };
                 let subjects = stream_config.subjects.clone();
@@ -535,6 +546,14 @@ impl NATSPublisher {
                         )
                     })?;
             }
+        }
+
+        match nats_stream_limit::limit_stream(&js, &self.cfg.stream, self.cfg.stream_max_bytes)
+            .await
+        {
+            Ok(Some(change)) => eprintln!("NATS {change}"),
+            Ok(None) => {}
+            Err(error) => eprintln!("NATS stream size limit not applied: {error}"),
         }
 
         // Read back the server-normalized stream configuration. A zero value in

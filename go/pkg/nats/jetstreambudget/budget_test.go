@@ -64,6 +64,7 @@ const (
 	installedSizesPath = "/etc/serviceradar/jetstream-sizes.env"
 
 	natsService              = "nats"
+	trapdService             = "trapd" // shares the log-collector's events stream
 	natsCredsInitService     = "nats-creds-init"
 	natsAccountLimitsService = "nats-account-limits"
 	natsConfigInitService    = "nats-config-init"
@@ -133,6 +134,7 @@ func packagedUnits() map[string]string {
 		"flow-collector": "build/packaging/flow-collector/systemd/serviceradar-flow-collector.service",
 		"bmp-collector":  "build/packaging/bmp-collector/systemd/serviceradar-bmp-collector.service",
 		"core-elx":       "build/packaging/core-elx/systemd/serviceradar-core-elx.service",
+		trapdService:     "build/packaging/trapd/systemd/serviceradar-trapd.service",
 	}
 }
 
@@ -996,7 +998,7 @@ func TestOldFixedAccountQuotaFailsPresets(t *testing.T) {
 }
 
 func TestPackagedUnitsLoadSizesFile(t *testing.T) {
-	for _, service := range sizeOwningServices() {
+	for _, service := range append(sizeOwningServices(), trapdService) {
 		if _, ok := unpackagedServices()[service]; ok {
 			continue
 		}

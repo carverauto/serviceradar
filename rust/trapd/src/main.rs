@@ -22,7 +22,7 @@ use futures::Stream;
 use log::{info, warn};
 #[cfg(test)]
 use serde::Serialize;
-use serviceradar_cert_policy::nats_stream;
+use serviceradar_cert_policy::{nats_stream, nats_stream_limit};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Once};
@@ -220,12 +220,7 @@ async fn main() -> Result<()> {
         async_nats::jetstream::new(nats_client.clone())
     };
 
-    // Core owns the SNMP_TRAPS stream for otlp-v1; only legacy-json ensures the events stream.
-    if cfg.output_format == OutputFormat::LegacyJson
-        && let Err(e) = ensure_stream(&js, &cfg).await
-    {
-        warn!("failed to ensure stream {}: {e:#}", cfg.stream_name);
-    }
+    prepare_output_stream(&js, &cfg).await?;
 
     if let (Some(kv_bucket), Some(kv_key), Some(obj_bucket)) = (
         cfg.operator_kv_bucket.clone(),
@@ -409,7 +404,26 @@ mod subject_covers_tests {
     }
 }
 
-async fn ensure_stream(js: &async_nats::jetstream::Context, cfg: &Config) -> Result<()> {
+// Only legacy JSON uses the shared events stream. The SNMP_TRAPS stream
+// for otlp-v1 is managed by Core.
+async fn prepare_output_stream(js: &async_nats::jetstream::Context, cfg: &Config) -> Result<()> {
+    if cfg.output_format == OutputFormat::LegacyJson {
+        let size = nats_stream_limit::configured_max_bytes(&cfg.stream_name, |name| std::env::var_os(name))
+            .map_err(anyhow::Error::from_boxed)?;
+        if let Err(e) = ensure_stream(js, cfg, size).await {
+            warn!("failed to ensure stream {}: {e:#}", cfg.stream_name);
+        }
+    }
+    Ok(())
+}
+
+/// Creates the stream or adapts the existing one. `max_bytes` is the size the
+/// operator set for it, if any.
+async fn ensure_stream(
+    js: &async_nats::jetstream::Context,
+    cfg: &Config,
+    max_bytes: Option<i64>,
+) -> Result<()> {
     match js.get_stream(&cfg.stream_name).await {
         Ok(mut stream) => {
             let info = stream.info().await?;
@@ -458,6 +472,7 @@ async fn ensure_stream(js: &async_nats::jetstream::Context, cfg: &Config) -> Res
                 subjects: vec![cfg.subject.clone()],
                 storage: async_nats::jetstream::stream::StorageType::File,
                 num_replicas: cfg.stream_replicas,
+                max_bytes: max_bytes.unwrap_or(nats_stream_limit::DEFAULT_MAX_BYTES),
                 ..Default::default()
             };
             js.get_or_create_stream(stream_config)
@@ -471,8 +486,17 @@ async fn ensure_stream(js: &async_nats::jetstream::Context, cfg: &Config) -> Res
         }
     }
 
+    match nats_stream_limit::limit_stream(js, &cfg.stream_name, max_bytes).await {
+        Ok(Some(change)) => info!("{change}"),
+        Ok(None) => {}
+        Err(e) => warn!("stream size limit not applied: {e}"),
+    }
+
     Ok(())
 }
+
+#[cfg(test)]
+mod stream_tests;
 
 #[cfg(test)]
 const SYS_UP_TIME_OID: &str = "1.3.6.1.2.1.1.3.0";
