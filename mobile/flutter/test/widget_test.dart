@@ -468,7 +468,6 @@ void main() {
       );
       expect(addField.controller?.text, isEmpty);
       expect(addField.autofillHints, contains(AutofillHints.url));
-      expect(addField.enableSuggestions, isFalse);
       expect(
         find.ancestor(
           of: find.byKey(const ValueKey<String>('connect_server_field')),

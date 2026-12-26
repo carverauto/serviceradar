@@ -114,6 +114,9 @@ class _FakeWebRtcPeer implements CameraWebRtcPeer {
   Future<void> addRemoteCandidate(CameraIceCandidate candidate) async {}
 
   @override
+  Future<void> setAudioMuted(bool muted) async {}
+
+  @override
   Widget buildVideoView({BoxFit fit = BoxFit.contain}) =>
       const ColoredBox(key: ValueKey('fake_webrtc_video'), color: Colors.black);
 
