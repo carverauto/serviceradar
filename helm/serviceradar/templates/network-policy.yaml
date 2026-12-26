@@ -265,28 +265,49 @@
 {{- end -}}
 {{- /* The GoBGP API has no authentication, and its port number is also the agent's.
      NetworkPolicies only add grants, so unless gobgp.service.api.enabled opts in, the
-     shared policy leaves that port out and a second policy grants it to every other
-     selected pod. An empty port list means all ports, so the last entry is never
-     taken out. */ -}}
+     shared policy leaves that port out, splitting any range around it, and a second
+     policy grants the removed entries to every other selected pod. An empty port list
+     means all ports, so it is first written out as explicit ranges, and a shared rule
+     left with no ports is omitted rather than rendered without a port list. */ -}}
 {{- $gobgpApiPort := int (default 50051 (default (dict) $gobgp.api).port) -}}
 {{- $gobgpServiceApi := default (dict) (default (dict) $gobgp.service).api -}}
 {{- $gobgpApiPublished := include "serviceradar.strictBool" (dict "name" "gobgp.service.api.enabled" "value" $gobgpServiceApi.enabled "default" false) | eq "true" -}}
 {{- $gobgpExcludedPorts := list -}}
+{{- $sharedIngressPortsRemain := true -}}
 {{- if and $gobgpEnabled (not $gobgpApiPublished) -}}
+  {{- $candidatePorts := $ingressAllowedPorts -}}
+  {{- if not $hasIngressPorts -}}
+    {{- $candidatePorts = list (dict "protocol" "TCP" "port" 1 "endPort" 65535) (dict "protocol" "UDP" "port" 1 "endPort" 65535) (dict "protocol" "SCTP" "port" 1 "endPort" 65535) -}}
+  {{- end -}}
   {{- $remainingPorts := list -}}
-  {{- range $port := $ingressAllowedPorts -}}
-    {{- if and (eq (default "TCP" $port.protocol) "TCP") (eq (int $port.port) $gobgpApiPort) -}}
+  {{- range $port := $candidatePorts -}}
+    {{- $first := int $port.port -}}
+    {{- $last := int (default $port.port $port.endPort) -}}
+    {{- if and (eq (default "TCP" $port.protocol) "TCP") (le $first $gobgpApiPort) (ge $last $gobgpApiPort) -}}
       {{- $gobgpExcludedPorts = append $gobgpExcludedPorts $port -}}
+      {{- if lt $first $gobgpApiPort -}}
+        {{- $below := dict "protocol" "TCP" "port" $first -}}
+        {{- if lt $first (sub $gobgpApiPort 1) -}}
+          {{- $_ := set $below "endPort" (sub $gobgpApiPort 1) -}}
+        {{- end -}}
+        {{- $remainingPorts = append $remainingPorts $below -}}
+      {{- end -}}
+      {{- if gt $last $gobgpApiPort -}}
+        {{- $above := dict "protocol" "TCP" "port" (add $gobgpApiPort 1) -}}
+        {{- if gt $last (add $gobgpApiPort 1) -}}
+          {{- $_ := set $above "endPort" $last -}}
+        {{- end -}}
+        {{- $remainingPorts = append $remainingPorts $above -}}
+      {{- end -}}
     {{- else -}}
       {{- $remainingPorts = append $remainingPorts $port -}}
     {{- end -}}
   {{- end -}}
-  {{- if $remainingPorts -}}
-    {{- $ingressAllowedPorts = $remainingPorts -}}
-  {{- else -}}
-    {{- $gobgpExcludedPorts = list -}}
-  {{- end -}}
+  {{- $ingressAllowedPorts = $remainingPorts -}}
+  {{- $hasIngressPorts = true -}}
+  {{- $sharedIngressPortsRemain = gt (len $remainingPorts) 0 -}}
 {{- end -}}
+{{- $sharedIngressRules := and $sharedIngressPortsRemain (or $allowIngressSameNs $hasIngressNamespaces $hasIngressCIDRs) -}}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -301,7 +322,8 @@ spec:
     - Ingress
     - Egress
   ingress:
-{{- if or $allowIngressSameNs $hasIngressNamespaces $hasIngressCIDRs (and $ingressErlangDistEnabled $hasIngressErlangDistPorts) }}
+{{- if or $sharedIngressRules (and $ingressErlangDistEnabled $hasIngressErlangDistPorts) }}
+{{- if $sharedIngressRules }}
 {{- if $allowIngressSameNs }}
     - from:
         - namespaceSelector:
@@ -330,6 +352,7 @@ spec:
       ports:
 {{- include "serviceradar.networkPolicyPorts" $ingressAllowedPorts | trim | nindent 8 }}
       {{- end }}
+{{- end }}
 {{- end }}
 {{- if and $ingressErlangDistEnabled $hasIngressErlangDistPorts }}
     - from:

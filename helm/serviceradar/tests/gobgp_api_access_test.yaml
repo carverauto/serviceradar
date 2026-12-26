@@ -94,19 +94,106 @@ tests:
               ports:
                 - {protocol: TCP, port: 50051}
 
-  # An empty port list would admit every port.
-  - it: never empties an operator's port list
+  # A rule without a port list admits every port, so a rule left with none is dropped.
+  - it: drops the shared rules when the API port is the only allowed port
+    template: templates/network-policy.yaml
+    set:
+      logCollector.tcpCollector.enabled: false
+      networkPolicy.ingress.allowedNamespaces: [other-namespace]
+      networkPolicy.ingress.allowedCIDRs: [192.0.2.0/24]
+      networkPolicy.ingress.allowedPorts:
+        - {protocol: TCP, port: 50051}
+    documentSelector: {path: metadata.name, value: serviceradar-egress}
+    asserts:
+      - lengthEqual:
+          path: spec.ingress
+          count: 1
+      - exists:
+          path: spec.ingress[0].from[0].podSelector
+      - notContains:
+          path: spec.ingress[0].ports
+          content: {protocol: TCP, port: 50051}
+
+  - it: grants the only allowed port to the other pods when it is dropped from the shared policy
     template: templates/network-policy.yaml
     set:
       logCollector.tcpCollector.enabled: false
       networkPolicy.ingress.allowedPorts:
         - {protocol: TCP, port: 50051}
-    documentSelector: {path: metadata.name, value: serviceradar-egress}
+    documentSelector: {path: metadata.name, value: serviceradar-ingress-except-gobgp}
     asserts:
       - equal:
           path: spec.ingress[0].ports
           value:
             - {protocol: TCP, port: 50051}
+
+  - it: splits an allowed range around the API port
+    template: templates/network-policy.yaml
+    set:
+      logCollector.tcpCollector.enabled: false
+      networkPolicy.ingress.allowedPorts:
+        - {protocol: TCP, port: 50050, endPort: 50052}
+        - {protocol: TCP, port: 50000, endPort: 50100}
+        - {protocol: UDP, port: 50000, endPort: 50100}
+    documentSelector: {path: metadata.name, value: serviceradar-egress}
+    asserts:
+      - equal:
+          path: spec.ingress[0].ports
+          value:
+            - {protocol: TCP, port: 50050}
+            - {protocol: TCP, port: 50052}
+            - {protocol: TCP, port: 50000, endPort: 50050}
+            - {protocol: TCP, port: 50052, endPort: 50100}
+            - {protocol: UDP, port: 50000, endPort: 50100}
+
+  - it: grants a range containing the API port to the other pods
+    template: templates/network-policy.yaml
+    set:
+      logCollector.tcpCollector.enabled: false
+      networkPolicy.ingress.allowedPorts:
+        - {protocol: TCP, port: 50050, endPort: 50052}
+    documentSelector: {path: metadata.name, value: serviceradar-ingress-except-gobgp}
+    asserts:
+      - equal:
+          path: spec.ingress[0].ports
+          value:
+            - {protocol: TCP, port: 50050, endPort: 50052}
+
+  # An empty port list admits every port and protocol.
+  - it: writes an empty port list out as every port except the API port
+    template: templates/network-policy.yaml
+    set:
+      logCollector.tcpCollector.enabled: false
+      networkPolicy.ingress.allowedPorts: []
+    documentSelector: {path: metadata.name, value: serviceradar-egress}
+    asserts:
+      - equal:
+          path: spec.ingress[0].ports
+          value:
+            - {protocol: TCP, port: 1, endPort: 50050}
+            - {protocol: TCP, port: 50052, endPort: 65535}
+            - {protocol: UDP, port: 1, endPort: 65535}
+            - {protocol: SCTP, port: 1, endPort: 65535}
+
+  - it: leaves an allowed range whole when both values opt in
+    template: templates/network-policy.yaml
+    set:
+      gobgp.api.host: "0.0.0.0"
+      gobgp.service.api.enabled: true
+      logCollector.tcpCollector.enabled: false
+      networkPolicy.ingress.allowedPorts:
+        - {protocol: TCP, port: 50050, endPort: 50052}
+    asserts:
+      - equal:
+          path: spec.ingress[0].ports
+          value:
+            - {protocol: TCP, port: 50050, endPort: 50052}
+        documentSelector: {path: metadata.name, value: serviceradar-egress}
+      - containsDocument:
+          kind: NetworkPolicy
+          apiVersion: networking.k8s.io/v1
+          name: serviceradar-ingress-except-gobgp
+        not: true
 
   - it: binds the configured host when both values opt in to remote access
     template: templates/gobgp.yaml
