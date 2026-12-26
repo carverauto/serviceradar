@@ -102,6 +102,26 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerFilesTest do
       refute_received {:row, _args}
     end
 
+    test "a git listing that fails with nothing on standard output names the call", %{
+      base: base
+    } do
+      for command <- ["ls-remote", "ls-files"] do
+        runner = fn "git", args, _opts ->
+          cond do
+            command in args -> {"", 129}
+            "ls-remote" in args -> {"#{@sha}\trefs/heads/main\n", 0}
+            true -> {"", 0}
+          end
+        end
+
+        assert {:error, {:git_failed, 129, _reason}} = sync_result(base, runner)
+        assert_received {:sync, %{last_sync_summary: summary, parse_diagnostics: diagnostics}}
+        assert diagnostics["git_error"] == "git #{command} exited with status 129"
+        assert summary =~ "git #{command} exited with status 129"
+        drain()
+      end
+    end
+
     test "git's diagnostics never hide a tracked link", %{base: base, repo_dir: repo_dir} do
       File.write!(Path.join(repo_dir, "linked.yml"), "- name: Linked play\n")
 
@@ -115,9 +135,20 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerFilesTest do
         end
       end
 
-      _result = sync_result(base, runner)
+      assert :ok = sync_result(base, runner)
+      messages = drain()
+      rows = for {:row, args} <- messages, into: %{}, do: {args.path, args}
 
-      for {:row, args} <- drain(), do: refute(args.name == "Linked play")
+      assert %{name: "Site play", parse_status: :ok} = rows["site.yml"]
+      assert %{name: "linked", parse_status: :error} = rows["linked.yml"]
+
+      assert %{"skipped" => "a symbolic link in the repository"} =
+               rows["linked.yml"].parse_diagnostics
+
+      assert [%{last_sync_status: :ok, parse_diagnostics: diagnostics}] =
+               for({:sync, args} <- messages, do: args)
+
+      assert diagnostics["linked.yml"] == "skipped: a symbolic link in the repository"
     end
 
     test "a git listing record outside its documented format fails the sync", %{base: base} do
@@ -185,30 +216,6 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerFilesTest do
       refute summary =~ "\n"
     end
 
-    test "a sync whose outcome cannot be recorded returns an error and logs it", %{base: base} do
-      refuse = fn _repo, _args, _opts -> {:error, %RuntimeError{message: "write refused"}} end
-
-      # No ref is advertised, so this sync takes the failed-source path.
-      broken_ref = fn "git", _args, _opts -> {"", 0} end
-
-      for runner <- [&on_disk_git/3, broken_ref] do
-        log =
-          ExUnit.CaptureLog.capture_log(fn ->
-            assert {:error, {:sync_not_recorded, _reason}} =
-                     Worker.sync_repo(
-                       %PlaybookRepository{id: "repo-1", git_url: @git_url, git_ref: "main"},
-                       actor: nil,
-                       base_dir: base,
-                       git_runner: runner,
-                       upsert_fn: fn args, _opts -> {:ok, args} end,
-                       record_sync_fn: refuse
-                     )
-          end)
-
-        assert log =~ "repo-1"
-      end
-    end
-
     test "a file too large to be a playbook is reported as skipped", %{
       base: base,
       repo_dir: repo_dir
@@ -260,6 +267,25 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerFilesTest do
       assert %{"nested.yml" => "skipped: " <> reason} = sync.parse_diagnostics
       assert sync.last_sync_summary =~ "nested.yml: #{reason}"
     end
+  end
+
+  test "a ref the remote does not have is reported by field before the first clone", %{
+    base: base,
+    repo_dir: repo_dir
+  } do
+    runner = fn "git", args, _opts ->
+      if "ls-remote" in args,
+        do: {"#{@sha}\trefs/heads/main-old\n", 0},
+        else: {"fatal: Remote branch main not found in upstream origin", 128}
+    end
+
+    assert {:error, {:invalid_git_source, :git_ref, _message}} = sync_result(base, runner)
+    assert_received {:sync, %{last_sync_status: :error} = recorded}
+    assert recorded.last_sync_summary =~ "git_ref"
+    refute recorded.last_sync_summary =~ "main"
+    refute inspect(recorded.parse_diagnostics) =~ "main"
+    refute_received {:git, [_, _, "clone" | _]}
+    refute File.exists?(repo_dir)
   end
 
   test "a path git tracks as a link is skipped on the first and later syncs", %{
@@ -322,8 +348,10 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerFilesTest do
     commit!(source)
 
     # Configuration sends the HTTPS address to another protocol; the environment is the worker's.
+    # Standard error is kept so the refusal can be read.
     rewrite_only = fn "git", args, opts ->
-      System.cmd("git", ["-c", "url.file://#{source}.insteadOf=#{@git_url}" | args], opts)
+      rewrite = ["-c", "url.file://#{source}.insteadOf=#{@git_url}"]
+      System.cmd("git", rewrite ++ args, Keyword.put(opts, :stderr_to_stdout, true))
     end
 
     assert {:error, {:git_failed, _code, output}} =

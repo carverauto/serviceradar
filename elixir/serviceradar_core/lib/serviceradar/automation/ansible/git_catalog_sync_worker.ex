@@ -93,9 +93,7 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
 
     case PlaybookRepository.get_by_id(repository_id, actor: actor) do
       {:ok, repo} ->
-        _ = sync_repo(repo, actor: actor)
-        schedule_next(repo)
-        :ok
+        sync_and_schedule(repo, actor: actor)
 
       {:error, _reason} ->
         :ok
@@ -105,6 +103,26 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
   def perform(%Oban.Job{args: args}) do
     Logger.error("AWX GitCatalogSyncWorker: invalid args", args: inspect(args))
     {:error, :invalid_args}
+  end
+
+  @doc """
+  The job's work once the repository is loaded: sync it, schedule the next run, and
+  fail the job only when the sync's outcome could not be recorded. A source failure
+  that was recorded does not fail the job.
+
+  Takes the `sync_repo/2` options, plus `:available_fun` and `:insert_fun`, which are
+  passed to `ObanSupport.safe_insert/2` when the next run is scheduled.
+  """
+  @spec sync_and_schedule(PlaybookRepository.t(), keyword()) ::
+          :ok | {:error, {:sync_not_recorded, String.t()}}
+  def sync_and_schedule(%PlaybookRepository{} = repo, opts) do
+    result = sync_repo(repo, opts)
+    schedule_next(repo, opts)
+
+    case result do
+      {:error, {:sync_not_recorded, _reason}} = error -> error
+      _recorded -> :ok
+    end
   end
 
   @doc """
@@ -293,7 +311,7 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
       set_url = ["remote", "set-url", "--end-of-options", "origin", url]
 
       with {:ok, _} <- git(git_runner, set_url, cd: repo_dir),
-           {:ok, full_ref} <- resolve_ref(git_runner, ref, repo_dir),
+           {:ok, full_ref} <- resolve_ref(git_runner, ref, "origin", repo_dir),
            fetch = ["fetch", "--depth", "50", "--prune", "--end-of-options", "origin", full_ref],
            {:ok, _} <- git(git_runner, fetch, cd: repo_dir),
            {:ok, _} <- git(git_runner, ["reset", "--hard", "FETCH_HEAD"], cd: repo_dir) do
@@ -302,10 +320,10 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
     else
       File.mkdir_p!(Path.dirname(repo_dir))
 
-      with {:ok, _} <-
-             git(git_runner, ["clone", "--depth", "50", "--branch", ref, "--", url, repo_dir],
-               cd: nil
-             ) do
+      clone = ["clone", "--depth", "50", "--branch", ref, "--", url, repo_dir]
+
+      with {:ok, _full_ref} <- resolve_ref(git_runner, ref, url, nil),
+           {:ok, _} <- git(git_runner, clone, cd: nil) do
         # Touch repo_id so future runs hit the fast path.
         _ = repo
         :ok
@@ -314,12 +332,13 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
   end
 
   # fetch reads its argument as a refspec, so it gets the full name. Branches come
-  # before tags, the order `git clone --branch` uses.
-  defp resolve_ref(git_runner, ref, repo_dir) do
+  # before tags, the order `git clone --branch` uses. A clone checks the ref the same
+  # way first, so a missing ref is reported by field on every path.
+  defp resolve_ref(git_runner, ref, remote, cd) do
     candidates = ["refs/heads/" <> ref, "refs/tags/" <> ref]
-    ls_remote = ["ls-remote", "--end-of-options", "origin" | candidates]
+    ls_remote = ["ls-remote", "--end-of-options", remote | candidates]
 
-    with {:ok, output} <- git(git_runner, ls_remote, cd: repo_dir, data: true),
+    with {:ok, output} <- git(git_runner, ls_remote, cd: cd, data: true),
          {:ok, advertised} <- parse_records(output, "\n", @ls_remote_record, "ls-remote") do
       case Enum.find(candidates, &(&1 in advertised)) do
         nil -> {:error, {:invalid_git_source, :git_ref, "does not name a branch or tag"}}
@@ -363,10 +382,18 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
     # Links in the repository are checked out as plain files holding the link text.
     case runner.("git", ["-c", "core.symlinks=false" | args], cmd_opts) do
       {output, 0} -> {:ok, output}
-      {output, code} -> {:error, {:git_failed, code, String.trim(to_string(output))}}
+      {output, code} -> {:error, {:git_failed, code, failure_reason(args, code, output)}}
     end
   rescue
     err in ErlangError -> {:error, {:git_unavailable, Exception.message(err)}}
+  end
+
+  # A call whose diagnostics went to standard error still reports which call failed.
+  defp failure_reason([subcommand | _], code, output) do
+    case String.trim(to_string(output)) do
+      "" -> "git #{subcommand} exited with status #{code}"
+      reason -> reason
+    end
   end
 
   # Reads and upserts one file at a time; only the paths are held for the whole walk.
@@ -534,13 +561,13 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
     end
   end
 
-  defp schedule_next(%PlaybookRepository{} = repo) do
+  defp schedule_next(%PlaybookRepository{} = repo, opts) do
     seconds = interval_seconds(repo)
 
     _ =
       __MODULE__
       |> SelfScheduling.successor_changeset(%{"repository_id" => repo.id}, seconds)
-      |> ObanSupport.safe_insert()
+      |> ObanSupport.safe_insert(Keyword.take(opts, [:available_fun, :insert_fun]))
 
     :ok
   end

@@ -241,9 +241,13 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerTest do
 
       test_pid = self()
 
-      git_runner = fn _bin, args, _opts ->
-        send(test_pid, {:git_args, args})
-        {"fatal: stubbed", 128}
+      git_runner = fn
+        _bin, [_, _, "ls-remote" | _], _opts ->
+          {"#{@sha}\trefs/heads/main\n", 0}
+
+        _bin, args, _opts ->
+          send(test_pid, {:git_args, args})
+          {"fatal: stubbed", 128}
       end
 
       assert {:error, _} =
@@ -302,7 +306,13 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerTest do
                      catch_throw(
                        Worker.sync_repo(repo,
                          actor: nil,
-                         git_runner: fn "git", args, _opts -> throw({:git_called, args}) end
+                         git_runner: fn
+                           "git", [_, _, "ls-remote" | _], _opts ->
+                             {"#{@sha}\trefs/heads/main\n", 0}
+
+                           "git", args, _opts ->
+                             throw({:git_called, args})
+                         end
                        )
                      )
 
@@ -338,9 +348,13 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerTest do
 
       test_pid = self()
 
-      git_runner = fn _bin, args, _opts ->
-        send(test_pid, {:git_args, args})
-        {"fatal: stubbed", 128}
+      git_runner = fn
+        _bin, [_, _, "ls-remote" | _], _opts ->
+          {"#{@sha}\trefs/heads/main\n", 0}
+
+        _bin, args, _opts ->
+          send(test_pid, {:git_args, args})
+          {"fatal: stubbed", 128}
       end
 
       assert {:error, _} =
