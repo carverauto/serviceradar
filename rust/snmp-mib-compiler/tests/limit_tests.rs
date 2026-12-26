@@ -213,6 +213,14 @@ fn a_name_that_is_too_long_is_refused() {
         ))
         .try_compile(),
         Collection::single(&format!(
+            "ACME-MIB DEFINITIONS ::= BEGIN EXPORTS \"; EXPORTS {too_long}; END"
+        ))
+        .try_compile(),
+        Collection::single(&format!(
+            "ACME-MIB DEFINITIONS ::= BEGIN EXPORTS \" {too_long}; END"
+        ))
+        .try_compile(),
+        Collection::single(&format!(
             "ACME-MIB DEFINITIONS ::= BEGIN EXPORTS \"; {too_long} OBJECT IDENTIFIER ::= {{ iso 3 }} END"
         ))
         .try_compile(),

@@ -2644,32 +2644,67 @@ fn strip_string_literal(s: &str) -> &str {
 }
 
 /// Every name in the text, outside comments and strings, that has more than `max` bytes.
+///
+/// This includes the text that the parser skips, such as EXPORTS lists and MACRO bodies.
 pub fn names_longer_than(document: &SourceDocument, max: usize) -> Vec<SourceRange> {
     let config = DiagnosticConfig::silent();
     let mut long = Vec::new();
-    // A quote inside an EXPORTS body can hide the text after it, so the text is also read
-    // the way the parser does, which skips these bodies.
-    for skip_bodies in [true, false] {
-        let mut lexer = Lexer::new(document, &config);
-        loop {
-            let token = next_non_comment(&mut lexer);
-            match token.kind {
-                SyntaxKind::EofToken => break,
-                SyntaxKind::LowercaseIdent | SyntaxKind::UppercaseIdent
-                    if token.span.byte_range().len() > max =>
+    for token in Lexer::new_lossless(document, &config) {
+        if matches!(
+            token.kind,
+            SyntaxKind::Comment
+                | SyntaxKind::QuotedString
+                | SyntaxKind::HexString
+                | SyntaxKind::BinString
+        ) {
+            continue;
+        }
+        let range = token.span.byte_range();
+        let names = names_in(&document.bytes()[range.clone()]);
+        long.extend(names.filter(|name| name.len() > max).filter_map(|name| {
+            let start = range.start + name.start;
+            document.range(start..range.start + name.end).ok()
+        }));
+    }
+    long
+}
+
+/// The names in a piece of text, outside its comments and closed strings.
+fn names_in(text: &[u8]) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        while at < text.len() {
+            let rest = &text[at..];
+            if rest.starts_with(b"--") {
+                at += 2;
+                while at < text.len()
+                    && !matches!(text[at], b'\n' | b'\r')
+                    && !text[at..].starts_with(b"--")
                 {
-                    long.push(token.span);
+                    at += 1;
                 }
-                _ => {}
-            }
-            if !skip_bodies {
-                lexer.enter_opaque_body();
+                if text[at..].starts_with(b"--") {
+                    at += 2;
+                }
+            } else if rest[0] == b'"' {
+                // A quote without a partner starts no string.
+                let close = rest[1..].iter().position(|byte| *byte == b'"');
+                at += close.map_or(1, |close| close + 2);
+            } else if rest[0].is_ascii_alphabetic() {
+                let start = at;
+                while at < text.len()
+                    && (text[at].is_ascii_alphanumeric() || matches!(text[at], b'_' | b'-'))
+                    && !text[at..].starts_with(b"--")
+                {
+                    at += 1;
+                }
+                return Some(start..at);
+            } else {
+                at += 1;
             }
         }
-    }
-    long.sort_by_key(|span| span.start());
-    long.dedup();
-    long
+        None
+    })
 }
 
 /// Parse source bytes into [`ast::Module`](crate::ast::Module) nodes.

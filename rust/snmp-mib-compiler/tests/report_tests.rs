@@ -386,29 +386,38 @@ fn an_object_of_a_notification_is_the_only_object_with_its_name() {
     }
 }
 
-/// Another object at the OID of an identifier is not the object of that name.
+/// Modules declare objects of other modules again as identifiers. That is the object with the
+/// same name and OID, and no other one.
 #[test]
-fn an_identifier_is_not_an_object_of_a_notification() {
-    let other = "level OBJECT IDENTIFIER ::= { enterprises 99990 1 }\n".to_string()
-        + &scalar("pressure", "enterprises 99990 1");
-    let notification = "up NOTIFICATION-TYPE OBJECTS { level } STATUS current DESCRIPTION \"x\"\n\
+fn an_identifier_stands_for_the_object_with_its_name_and_oid() {
+    let identifier = "level OBJECT IDENTIFIER ::= { enterprises 99990 1 }\n";
+    let up = "up NOTIFICATION-TYPE OBJECTS { level } STATUS current DESCRIPTION \"x\"\n\
          ::= { enterprises 99992 0 1 }\n";
-    let own = other.clone() + notification;
-    for files in [
-        vec![("acme.mib", module_text("ACME-MIB", &own))],
-        vec![
-            ("a.mib", module_text("AAA-MIB", &other)),
-            ("acme.mib", module_text("ACME-MIB", notification)),
-        ],
-    ] {
-        let files: Vec<_> = files
-            .iter()
-            .map(|(name, text)| (*name, text.as_str()))
-            .collect();
-        let compiled = Collection::new().pack("acme", "vendor", &files).compile();
-        let entry = compiled.catalog.get(&enterprise(&[99992, 0, 1])).unwrap();
-        assert_eq!(entry.objects().count(), 0);
-        assert_eq!(compiled.findings("unresolved_reference").len(), 1);
+    let trap = "up TRAP-TYPE ENTERPRISE tank VARIABLES { level } DESCRIPTION \"x\" ::= 1\n\
+         tank OBJECT IDENTIFIER ::= { enterprises 99992 }\n";
+    let header = "ACME-MIB DEFINITIONS ::= BEGIN\nIMPORTS enterprises FROM SNMPv2-SMI";
+    let level = module_text("LEVEL-MIB", identifier);
+    for (object, oid, found) in [("level", 1, 1), ("level", 2, 0), ("pressure", 1, 0)] {
+        let other = scalar(object, &format!("enterprises 99990 {oid}"));
+        let other = module_text("OTHER-MIB", &other);
+        for notification in [up, trap] {
+            for acme in [
+                format!("{header};\n{identifier}{notification}END\n"),
+                format!("{header} level FROM LEVEL-MIB;\n{notification}END\n"),
+                format!("{header} {object} FROM OTHER-MIB;\n{identifier}{notification}END\n"),
+            ] {
+                let files = [
+                    ("other.mib", other.as_str()),
+                    ("level.mib", &level),
+                    ("acme.mib", &acme),
+                ];
+                let compiled = Collection::new().pack("acme", "vendor", &files).compile();
+                let entry = compiled.catalog.get(&enterprise(&[99992, 0, 1])).unwrap();
+                assert_eq!(entry.objects().count(), found, "{object} {oid}: {acme}");
+                let findings = compiled.findings("unresolved_reference");
+                assert_eq!(findings.len(), 1 - found, "{object} {oid}: {acme}");
+            }
+        }
     }
 }
 

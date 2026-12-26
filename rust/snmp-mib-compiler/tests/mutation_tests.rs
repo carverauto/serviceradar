@@ -53,8 +53,9 @@ proptest! {
         prop_assert_eq!(compiled.name(&enterprise(&[99998, 1])), "ACME-PUMP-MIB::pumpSpeed");
     }
 
+    /// The text is too short for a name above the limit, which would be refused.
     #[test]
-    fn any_text_after_a_header_is_accepted(text in "[ -~\n]{0,400}") {
+    fn any_text_after_a_header_is_accepted(text in "[ -~\n]{0,255}") {
         let text = format!("ACME-MIB DEFINITIONS ::= BEGIN\n{text}");
         prop_assert!(Collection::single(&text).try_compile().is_ok());
     }

@@ -1568,36 +1568,43 @@ fn lookup_notification_object(
     ir_mod: IrModuleId,
     name: &str,
 ) -> NotificationObjectLookup {
-    if let Some(obj_id) = lookup_object_in_module_scope(ctx, ir_mod, name) {
-        // An object without an OID is of no use, and no other one takes its place.
-        let has_node = ctx.mib.raw().object(obj_id).node().is_some();
+    // A module that defines or imports the name says which one it means, and its own
+    // definition comes first.
+    let own = ctx.module_oid_def_names.get(&ir_mod);
+    let is_own = own.is_some_and(|names| names.contains(name));
+    let object = ctx
+        .lookup_object_for_module(ir_mod, name)
+        .filter(|(_, used_import)| !(is_own && *used_import));
+    let node = ctx
+        .lookup_node_for_module(ir_mod, name)
+        .filter(|(_, used_import)| !(is_own && *used_import));
+    if object.is_some_and(|(_, used_import)| used_import)
+        || node.is_some_and(|(_, used_import)| used_import)
+    {
+        ctx.mark_import_used(ir_mod, name);
+    }
+    if let Some((object, _)) = object {
+        let has_node = ctx.mib.raw().object(object).node().is_some();
         return NotificationObjectLookup {
-            object: has_node.then_some(obj_id),
+            object: has_node.then_some(object),
             node_found: has_node,
         };
     }
 
-    if let Some((node_id, used_import)) = ctx.lookup_node_for_module(ir_mod, name) {
-        if used_import {
-            ctx.mark_import_used(ir_mod, name);
-        }
+    if let Some((node, _)) = node {
+        // Many modules declare an object of another module again as an identifier, such as
+        // `sysName OBJECT IDENTIFIER ::= { system 5 }`. The same name at the same OID is the
+        // same object, but an object with another name is not.
+        let object = ctx.mib.tree().get(node).object();
         return NotificationObjectLookup {
-            // The node can have an object with another name.
-            object: ctx
-                .mib
-                .tree()
-                .get(node_id)
-                .object()
-                .filter(|object| ctx.mib.raw().object(*object).name() == name),
+            object: object.filter(|object| ctx.mib.raw().object(*object).name() == name),
             node_found: true,
         };
     }
 
-    // A module that defines or imports the name says which one it means.
-    let own = ctx.module_oid_def_names.get(&ir_mod);
+    // No object of another module takes the place of one that has no OID.
     let imports = &ctx.modules[ir_mod.index()].imports;
-    let is_known = own.is_some_and(|names| names.contains(name))
-        || imports.iter().any(|import| import.symbol == name);
+    let is_known = is_own || imports.iter().any(|import| import.symbol == name);
     let fallback =
         super::rules::allows_global_fallback(ResolutionDomain::NotificationObject, ctx.strictness);
     let object = (fallback && !is_known)
