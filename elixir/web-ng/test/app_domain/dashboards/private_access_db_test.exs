@@ -11,8 +11,10 @@ defmodule ServiceRadarWebNG.Dashboards.PrivateAccessDbTest do
   alias ServiceRadar.Identity.UserGroup
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.Dashboards
+  alias ServiceRadarWebNG.Dashboards.FrameRunner
   alias ServiceRadarWebNG.Dashboards.GroupAccess
   alias ServiceRadarWebNG.Homepage
+  alias ServiceRadarWebNG.SRQL
 
   @moduletag :web_ng_shared_fixture_db
 
@@ -189,6 +191,30 @@ defmodule ServiceRadarWebNG.Dashboards.PrivateAccessDbTest do
 
     set_visibility(owner, dashboard, :private)
     assert Homepage.audience_gap?(owner, homepage, group.id)
+  end
+
+  test "every dashboards entity name in SRQL returns only the dashboards the caller may see", %{owner: owner} do
+    dashboard = dashboard!(owner, :private)
+    viewer = scope!(["analytics.view"])
+
+    for entity <- ~w(dashboards dashboard authored_dashboards authored_dashboard) do
+      query = "in:#{entity} id:#{dashboard.id}"
+
+      assert {:ok, %{"results" => [%{"id" => id}]}} = SRQL.query_request(%{"query" => query, "scope" => owner})
+      assert id == dashboard.id
+      assert {:ok, %{"results" => []}} = SRQL.query_request(%{"query" => query, "scope" => viewer})
+
+      # A package frame that asks for Arrow is answered by the same search.
+      frame = %{"id" => "dashboards", "query" => query, "encoding" => "arrow_ipc"}
+
+      assert [%{"status" => "ok", "encoding" => "json_rows", "results" => [%{"id" => ^id}]}] =
+               FrameRunner.run([frame], owner, srql_module: SRQL)
+
+      assert [%{"status" => "ok", "encoding" => "json_rows", "results" => []}] =
+               FrameRunner.run([frame], viewer, srql_module: SRQL)
+
+      assert {:error, _reason} = SRQL.query_arrow(query, %{scope: viewer})
+    end
   end
 
   defp readable?(scope, dashboard) do

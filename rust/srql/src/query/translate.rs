@@ -177,7 +177,9 @@ pub fn translate_request(
             Entity::ServiceAvailability | Entity::MonitoredServices | Entity::SloEvaluations => {
                 dashboard_service_views::to_sql_and_params(&plan)?
             }
-            Entity::Dashboards => dashboards::to_sql_and_params(&plan)?,
+            Entity::Dashboards => {
+                dashboards::to_sql_and_params(&plan, config.dashboard_scope.as_ref())?
+            }
             Entity::TraceSummaries => trace_summaries::to_sql_and_params(&plan)?,
             Entity::Traces => traces::to_sql_and_params(&plan)?,
             Entity::OtelServices => {

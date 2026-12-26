@@ -216,7 +216,10 @@ impl QueryEngine {
                 | Entity::SloEvaluations => {
                     dashboard_service_views::execute(&mut conn, &plan).await?
                 }
-                Entity::Dashboards => dashboards::execute(&mut conn, &plan).await?,
+                Entity::Dashboards => {
+                    dashboards::execute(&mut conn, &plan, self.config.dashboard_scope.as_ref())
+                        .await?
+                }
                 Entity::TraceSummaries => trace_summaries::execute(&mut conn, &plan).await?,
                 Entity::Traces => traces::execute(&mut conn, &plan).await?,
                 Entity::OtelServices => {

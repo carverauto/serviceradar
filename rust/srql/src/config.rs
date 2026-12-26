@@ -35,6 +35,16 @@ pub struct AppConfig {
     /// sets it per translate call, never from the query string; `None` makes
     /// `in:camera_sources` fail closed.
     pub camera_scope: Option<CameraScope>,
+    /// The dashboards the caller may see. The embedding caller sets it per
+    /// translate call, never from the query string, and only when it applies the
+    /// dashboard visibility policy itself; `None` makes `in:dashboards` fail closed.
+    pub dashboard_scope: Option<DashboardScope>,
+}
+
+/// Which dashboards a caller may see.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DashboardScope {
+    All,
 }
 
 /// Which cameras a caller may see, as `ServiceRadar.Camera.Access` decides it.
@@ -172,6 +182,7 @@ impl AppConfig {
             db_statement_timeout: Duration::from_secs(raw.srql_db_statement_timeout_secs.max(1)),
             trace_summary_read: None,
             camera_scope: None,
+            dashboard_scope: None,
         })
     }
 
@@ -193,6 +204,7 @@ impl AppConfig {
             db_statement_timeout: Duration::from_secs(default_db_statement_timeout_secs()),
             trace_summary_read: None,
             camera_scope: None,
+            dashboard_scope: None,
         }
     }
 }

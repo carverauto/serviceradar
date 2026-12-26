@@ -6,6 +6,7 @@ use crate::parser::{self, FilterOp, FilterValue, OrderDirection};
 use std::time::Duration as StdDuration;
 
 mod alert_order;
+mod dashboard_scope;
 mod device_queries;
 mod entity_examples;
 mod keyset;
@@ -128,5 +129,6 @@ fn test_config() -> AppConfig {
         db_statement_timeout: StdDuration::from_secs(30),
         trace_summary_read: None,
         camera_scope: None,
+        dashboard_scope: None,
     }
 }

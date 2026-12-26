@@ -84,7 +84,10 @@ fn otel_stats_aliases_are_bound_as_json_keys() {
 
 #[test]
 fn translate_param_arity_matches_sql_placeholders() {
-    let config = test_config();
+    let config = AppConfig {
+        dashboard_scope: Some(crate::config::DashboardScope::All),
+        ..test_config()
+    };
 
     let cursor = encode_cursor(250, &config.cursor_secret).unwrap();
 

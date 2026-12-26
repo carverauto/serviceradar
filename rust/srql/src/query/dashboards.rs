@@ -1,5 +1,6 @@
 use super::{BindParam, QueryPlan, rewrite_placeholders};
 use crate::{
+    config::DashboardScope,
     error::{Result, ServiceError},
     jsonb::DbJson,
     parser::{Entity, Filter, FilterOp, OrderClause, OrderDirection},
@@ -15,8 +16,13 @@ use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use serde_json::Value;
 use uuid::Uuid as UuidValue;
 
-pub(super) async fn execute(conn: &mut AsyncPgConnection, plan: &QueryPlan) -> Result<Vec<Value>> {
+pub(super) async fn execute(
+    conn: &mut AsyncPgConnection,
+    plan: &QueryPlan,
+    scope: Option<&DashboardScope>,
+) -> Result<Vec<Value>> {
     ensure_entity(plan)?;
+    ensure_scope(scope)?;
     let dashboard_query = build_dashboard_query(plan)?;
     let query = dashboard_query.to_boxed_query();
 
@@ -28,8 +34,12 @@ pub(super) async fn execute(conn: &mut AsyncPgConnection, plan: &QueryPlan) -> R
     Ok(rows.into_iter().map(|row| row.payload.into()).collect())
 }
 
-pub(super) fn to_sql_and_params(plan: &QueryPlan) -> Result<(String, Vec<BindParam>)> {
+pub(super) fn to_sql_and_params(
+    plan: &QueryPlan,
+    scope: Option<&DashboardScope>,
+) -> Result<(String, Vec<BindParam>)> {
     ensure_entity(plan)?;
+    ensure_scope(scope)?;
     let dashboard_query = build_dashboard_query(plan)?;
 
     Ok((
@@ -48,6 +58,17 @@ fn ensure_entity(plan: &QueryPlan) -> Result<()> {
         _ => Err(ServiceError::InvalidRequest(
             "entity not supported by dashboards query".into(),
         )),
+    }
+}
+
+/// This query does not apply the dashboard visibility policy, so one that arrives
+/// without a scope is refused, never run unscoped.
+fn ensure_scope(scope: Option<&DashboardScope>) -> Result<()> {
+    match scope {
+        None => Err(ServiceError::Forbidden(
+            "dashboards requires the caller's dashboard scope".into(),
+        )),
+        Some(DashboardScope::All) => Ok(()),
     }
 }
 
@@ -356,7 +377,8 @@ mod tests {
             keyset: None,
         };
 
-        let (sql, params) = to_sql_and_params(&plan).expect("dashboard SQL should translate");
+        let (sql, params) = to_sql_and_params(&plan, Some(&DashboardScope::All))
+            .expect("dashboard SQL should translate");
 
         assert!(sql.contains("FROM platform.authored_dashboards d"), "{sql}");
         assert!(
@@ -382,7 +404,8 @@ mod tests {
 
     #[test]
     fn defaults_dashboard_ordering() {
-        let (sql, _) = to_sql_and_params(&plan(Vec::new(), Vec::new())).unwrap();
+        let (sql, _) =
+            to_sql_and_params(&plan(Vec::new(), Vec::new()), Some(&DashboardScope::All)).unwrap();
         assert!(
             sql.contains("ORDER BY d.updated_at DESC, d.id ASC"),
             "{sql}"

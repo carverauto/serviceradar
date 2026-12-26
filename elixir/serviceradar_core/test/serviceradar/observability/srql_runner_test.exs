@@ -312,6 +312,18 @@ defmodule ServiceRadar.Observability.SRQLRunnerTest do
              )
   end
 
+  # This runner reads with no caller, so it has no dashboard visibility to apply.
+  test "dashboards are refused under every entity name" do
+    put_warehouse(false)
+
+    query_fn = fn _sql, _params -> flunk("a dashboards query must not reach a backend") end
+
+    for entity <- ~w(dashboards dashboard authored_dashboards authored_dashboard) do
+      assert {:error, "forbidden: " <> _reason} =
+               SRQLRunner.query("in:#{entity} limit:1", limit: 1, query_fn: query_fn)
+    end
+  end
+
   # The compiler strips quotes off the entity token, so a router that cannot
   # read a quoted one resolves a different entity than the query that runs --
   # here, reading flows from CNPG while every other reader refuses them.
