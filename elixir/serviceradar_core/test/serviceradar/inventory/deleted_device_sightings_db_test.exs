@@ -246,7 +246,9 @@ defmodule ServiceRadar.Inventory.DeletedDeviceSightingsDbTest do
                    DeletedDeviceReports.record({:observed_retired, missing}, sighting, ctx.actor)
         end)
 
-      assert log =~ "Could not record camera sightings of deleted devices: camera source #{missing}"
+      assert log =~
+               "Could not record camera sightings of deleted devices: camera source #{missing}"
+
       assert [%{observer_kind: :camera}] = sightings(ctx, device.uid)
     end
   end
