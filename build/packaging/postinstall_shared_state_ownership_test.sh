@@ -6,44 +6,11 @@ nats_postinstall="$2"
 agent_launcher="$3"
 
 agent_spec="$4"
+# shellcheck source=build/packaging/postinstall_test_helpers.sh
+source "$5"
 
 test_root="$(cd -P "${TEST_TMPDIR:-/tmp}" && pwd)/agent_seed_test_$$"
 trap 'chmod -R u+w "$test_root" 2>/dev/null || true; rm -rf "$test_root"' EXIT
-
-# Prints the file that changing OPERAND reaches: the directory the command is in
-# for ".", the link itself when NOFOLLOW is set, and otherwise what it resolves to.
-landing_target() {
-    if [[ "$1" == . ]]; then
-        env pwd -P
-    elif [[ -n "$2" && -L "$1" ]]; then
-        printf '%s/%s\n' "$(cd -P "$(dirname "$1")" && pwd)" "$(basename "$1")"
-    else
-        readlink -f -- "$1"
-    fi
-}
-
-# note_landing NAME ARGUMENT...
-# Before a chown or chmod runs, notes each operand that reaches the outside
-# directory or reaches another file than the one it names.
-note_landing() {
-    local name="$1" arg nofollow="" skipped="" target
-    shift
-    for arg; do
-        [[ "$arg" != -*h* ]] || nofollow=1
-    done
-    for arg; do
-        [[ "$arg" != -* ]] || continue
-        if [[ -z "$skipped" ]]; then
-            skipped=1
-            continue
-        fi
-        target="$(landing_target "$arg" "$nofollow")"
-        if [[ "$target" == "$test_root/outside" || "$target" == "$test_root/outside/"* ]] ||
-            [[ "$arg" == /* && -n "$target" && "$target" != "${arg%/}" ]]; then
-            echo "$name $arg -> $target" >> "$test_root/landed.log"
-        fi
-    done
-}
 
 # Fails when a chown or chmod of the last run reached a file through a link.
 assert_nothing_landed() {
@@ -70,15 +37,8 @@ EOF
     done
     printf '#!/bin/sh\nprintf "Disabled\\n"\n' > "$test_root/bin/getenforce"
     chmod +x "$test_root/bin/getenforce"
-    for command in chown chmod; do
-        {
-            echo '#!/usr/bin/env bash'
-            printf 'test_root=%q\n' "$test_root"
-            declare -f landing_target note_landing
-            printf 'note_landing %q "$@"\nexec %q "$@"\n' "$command" "$(command -v "$command")"
-        } > "$test_root/bin/$command"
-        chmod +x "$test_root/bin/$command"
-    done
+    write_landing_guard chown
+    write_landing_guard chmod
 
     # Build a test copy of the launcher mapped to $test_root and the current
     # test runner's seed owner UID while keeping the exact launcher logic intact.
@@ -437,6 +397,9 @@ status=$?
 set -e
 [[ "$status" == 78 ]]
 
+# State that belongs to another package keeps its owner: no chown, recursive or
+# not, may reach it.
+addon_token=held-by-addon:held-by-addon
 for installer in "$agent_postinstall" "$nats_postinstall" "$agent_spec"; do
     for link in none agent agent/tmp agent/versions agent/versions/seed-installed; do
         if [[ "$installer" != "$agent_postinstall" && "$installer" != "$agent_spec" && "$link" != none ]]; then
@@ -470,6 +433,9 @@ for installer in "$agent_postinstall" "$nats_postinstall" "$agent_spec"; do
                 protected_paths+=("$protected")
             fi
         fi
+        for protected in "${protected_paths[@]}"; do
+            echo "$addon_token $protected " >> "$test_root/owners.log"
+        done
         if [[ "$link" != none ]]; then
             rm -rf "$test_root/var/lib/serviceradar/$link"
             ln -s "$sentinel" "$test_root/var/lib/serviceradar/$link"
@@ -514,6 +480,10 @@ for installer in "$agent_postinstall" "$nats_postinstall" "$agent_spec"; do
         fi
         assert_nothing_landed "$installer with link $link"
         for protected in "${protected_paths[@]}"; do
+            if [[ "$(last_owner "$protected")" != "$addon_token" ]]; then
+                echo "$installer gave $protected to $(last_owner "$protected")" >&2
+                exit 1
+            fi
             [[ "$(stat -c '%u:%g:%a' "$protected")" == "$before" ]]
             [[ "$(cat "$protected/sentinel")" == protected ]]
         done
@@ -667,18 +637,8 @@ run_agent_postinstall
 # runs with tokens for them and stand-ins that record each chown. Every change below
 # a shared directory must happen while root holds the directory it is in, and each
 # prepared path must end with the owner the package gives it.
-root_token=held-by-root:held-by-root
-service_token=held-by-service:held-by-service
-rootgroup_token=held-by-root:held-by-service
 service_real="$service_owner"
 rootgroup_real="$(id -u):${service_owner#*:}"
-
-last_owner() {
-    awk -v path="$1" '
-        $2 == path || ($3 == "recursive" && index(path, $2 "/") == 1) { owner = $1 }
-        END { print owner }
-    ' "$test_root/owners.log"
-}
 
 record_command() {
     local name="$1" real="$2" arg path shared dir recursive="" nofollow="" owner=""

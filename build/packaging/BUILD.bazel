@@ -28,8 +28,10 @@ sh_test(
         "$(rootpath //build/packaging/nats:nats_postinst)",
         "$(rootpath //build/packaging/agent:bin/serviceradar-agent)",
         "$(rootpath :specs/serviceradar-agent.spec)",
+        "$(rootpath :postinstall_test_helpers.sh)",
     ],
     data = [
+        "postinstall_test_helpers.sh",
         "specs/serviceradar-agent.spec",
         "//build/packaging/agent:bin/serviceradar-agent",
         "//build/packaging/agent:scripts/postinstall.sh",
@@ -52,9 +54,11 @@ sh_test(
         "$(rootpath //addons/netprobe:serviceradar-netprobe.service)",
         "$(rootpath //build/packaging/datasvc:datasvc_postinst)",
         "$(rootpath :sync/scripts/postinstall.sh)",
+        "$(rootpath :postinstall_test_helpers.sh)",
     ],
     data = [
         "addon-template/scripts/postinstall.sh",
+        "postinstall_test_helpers.sh",
         "profiler/scripts/postinstall.sh",
         "specs/serviceradar-nats.spec",
         "sync/scripts/postinstall.sh",

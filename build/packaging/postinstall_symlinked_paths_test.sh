@@ -16,6 +16,8 @@ nats_spec="$8"
 netprobe_unit="$9"
 datasvc_postinstall="${10}"
 sync_postinstall="${11}"
+# shellcheck source=build/packaging/postinstall_test_helpers.sh
+source "${12}"
 
 test_root="$(mktemp -d "${TEST_TMPDIR:-/tmp}/postinstall_links.XXXXXX")"
 trap 'rm -rf "$test_root"' EXIT
@@ -30,16 +32,11 @@ if [[ "$runner_uid" == 0 ]]; then
     service_gid=65534
 fi
 
-# What "root:root" becomes in an installer. Without root it is the same account as
-# the service, so a check that has to tell them apart uses a token instead.
+# What "root:root", "serviceradar:serviceradar" and "root:serviceradar" become in
+# an installer; a check that has to tell them apart uses the tokens instead.
 root_owner="$runner_uid:$runner_gid"
-root_token=held-by-root:held-by-root
-# What "serviceradar:serviceradar" and "root:serviceradar" become, with tokens that
-# tell them apart in the recorded chown calls.
 service_owner="$service_uid:$service_gid"
 rootgroup_owner="$runner_uid:$service_gid"
-service_token=held-by-service:held-by-service
-rootgroup_token=held-by-root:held-by-service
 
 fail() {
     echo "$1" >&2
@@ -48,53 +45,6 @@ fail() {
         cat "$test_root/landed.log" >&2
     fi
     exit 1
-}
-
-# Prints the file that changing OPERAND reaches: the directory the command is in
-# for ".", the link itself when NOFOLLOW is set, and otherwise what it resolves to.
-landing_target() {
-    if [[ "$1" == . ]]; then
-        env pwd -P
-    elif [[ -n "$2" && -L "$1" ]]; then
-        printf '%s/%s\n' "$(cd -P "$(dirname "$1")" && pwd)" "$(basename "$1")"
-    else
-        readlink -f -- "$1"
-    fi
-}
-
-# note_landing NAME ARGUMENT...
-# Before a chown or chmod runs, notes each operand that reaches the outside
-# directory or reaches another file than the one it names.
-note_landing() {
-    local name="$1" arg nofollow="" skipped="" target
-    shift
-    for arg; do
-        [[ "$arg" != -*h* ]] || nofollow=1
-    done
-    for arg; do
-        [[ "$arg" != -* ]] || continue
-        if [[ -z "$skipped" ]]; then
-            skipped=1
-            continue
-        fi
-        target="$(landing_target "$arg" "$nofollow")"
-        if [[ "$target" == "$test_root/outside" || "$target" == "$test_root/outside/"* ]] ||
-            [[ "$arg" == /* && -n "$target" && "$target" != "${arg%/}" ]]; then
-            echo "$name $arg -> $target" >> "$test_root/landed.log"
-        fi
-    done
-}
-
-# Puts a stand-in for chown or chmod in the scratch root that notes where each
-# change lands before it makes it.
-write_landing_guard() {
-    {
-        echo '#!/usr/bin/env bash'
-        printf 'test_root=%q\n' "$test_root"
-        declare -f landing_target note_landing
-        printf 'note_landing %q "$@"\nexec %q "$@"\n' "$1" "$(command -v "$1")"
-    } > "$test_root/bin/$1"
-    chmod +x "$test_root/bin/$1"
 }
 
 # Prints the root commands of an installer as a shell script.
@@ -275,14 +225,6 @@ check_parent_restored() {
         fail "$installer gave $parent back to '${owner:-nobody}', want the saved $service_uid:$service_gid"
     [[ "$(describe "$parent")" == "$service_uid:$service_gid:775" ]] ||
         fail "$installer left $parent as $(describe "$parent"), want the saved mode 775"
-}
-
-# Prints the owner that the last recorded chown gave a path.
-last_owner() {
-    awk -v path="$1" '
-        $2 == path || ($3 == "recursive" && index(path, $2 "/") == 1) { owner = $1 }
-        END { print owner }
-    ' "$test_root/owners.log"
 }
 
 # path_command NAME REAL ARGUMENT...
