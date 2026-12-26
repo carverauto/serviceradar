@@ -194,21 +194,20 @@ pub(super) fn finalize_series_key<'a>(
 
     tags[..tag_len].sort_unstable_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
     for &(k, v) in &tags[..tag_len] {
+        let mut header = wire::StackStr::<48>::new();
         if !first {
-            hasher.update(b"|");
+            header.push_byte(b'|');
         }
         first = false;
-        let name_len = 4 + k.len(); // "tag:" + key
-        let mut len_buf = wire::StackStr::<24>::new();
-        let _ = len_buf.push_u64(name_len as u64);
-        hasher.update(len_buf.as_bytes());
-        hasher.update(b":tag:");
+        header.push_u64((4 + k.len()) as u64);
+        header.push_str(":tag:");
+        hasher.update(header.as_bytes());
         hasher.update(k.as_bytes());
-        hasher.update(b"=");
-        let mut vlen_buf = wire::StackStr::<24>::new();
-        let _ = vlen_buf.push_u64(v.len() as u64);
-        hasher.update(vlen_buf.as_bytes());
-        hasher.update(b":");
+        header.clear();
+        header.push_byte(b'=');
+        header.push_u64(v.len() as u64);
+        header.push_byte(b':');
+        hasher.update(header.as_bytes());
         hasher.update(v.as_bytes());
     }
 

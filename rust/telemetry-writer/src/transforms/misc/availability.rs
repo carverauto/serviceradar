@@ -27,23 +27,23 @@ use crate::transforms::{
 
 #[derive(Deserialize)]
 struct AvailabilityTransitionJson<'a> {
-    #[serde(borrow, default)]
+    #[serde(borrow, default, deserialize_with = "crate::transforms::events::optional_text")]
     device_uid: Option<Cow<'a, str>>,
-    #[serde(borrow, default)]
+    #[serde(borrow, default, deserialize_with = "crate::transforms::events::optional_text")]
     from_state: Option<Cow<'a, str>>,
-    #[serde(borrow, default)]
+    #[serde(borrow, default, deserialize_with = "crate::transforms::events::optional_text")]
     to_state: Option<Cow<'a, str>>,
-    #[serde(borrow, default)]
+    #[serde(borrow, default, deserialize_with = "crate::transforms::events::optional_text")]
     changed_at: Option<Cow<'a, str>>,
-    #[serde(borrow, default)]
+    #[serde(borrow, default, deserialize_with = "crate::transforms::events::optional_text")]
     from_since: Option<Cow<'a, str>>,
-    #[serde(borrow, default)]
+    #[serde(borrow, default, deserialize_with = "crate::transforms::events::optional_text")]
     authority_class: Option<Cow<'a, str>>,
-    #[serde(borrow, default)]
+    #[serde(borrow, default, deserialize_with = "crate::transforms::events::optional_text")]
     source_kind: Option<Cow<'a, str>>,
-    #[serde(borrow, default)]
+    #[serde(borrow, default, deserialize_with = "crate::transforms::events::optional_text")]
     reporter_agent_id: Option<Cow<'a, str>>,
-    #[serde(borrow, default)]
+    #[serde(borrow, default, deserialize_with = "crate::transforms::events::optional_text")]
     rule: Option<Cow<'a, str>>,
     #[serde(default)]
     conflict: Option<bool>,
@@ -110,7 +110,7 @@ pub fn transform_availability_transitions(
 
     if let Some(sink) = sink_for(sinks, TableId::DeviceAvailabilityTransitions) {
         sink.begin_row(ctx.msg_idx);
-        outputs.availability_uid.push_str(uid);
+        if !outputs.availability_full { outputs.availability_uid.push_str(uid); }
         sink.push_str(uid); // 0 device_uid
         sink.push_timestamp_micros(changed_at_us); // 1 changed_at
         sink.push_str(to_state); // 2 to_state

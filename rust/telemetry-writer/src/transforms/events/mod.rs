@@ -26,6 +26,7 @@ mod matching;
 pub(crate) use matching::match_row;
 mod horizon;
 mod lazy_json;
+pub(crate) use lazy_json::optional_text;
 mod ocsf;
 
 pub use axis_mqtt::transform_axis_mqtt;

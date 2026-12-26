@@ -52,6 +52,7 @@ services:
       - cnpg-data:/var/lib/postgresql/18/docker:ro
       - ./docker/compose/bootstrap-db-credentials.sh:/bootstrap-db-credentials.sh:ro
     environment:
+      - CNPG_WRITER_PASSWORD=${CNPG_WRITER_PASSWORD:-}
       - CNPG_DATA_DIR=/var/lib/postgresql/18/docker
       - CNPG_SUPERUSER=${CNPG_SUPERUSER:-}
       - CNPG_PASSWORD=${CNPG_PASSWORD:-}
@@ -277,7 +278,6 @@ services:
       - CNPG_SSL_MODE=${CNPG_SSL_MODE:-verify-full}
       - CNPG_CERT_DIR=/etc/serviceradar/certs
       - CNPG_CRED_DIR=/etc/serviceradar/cnpg
-      - CNPG_WRITER_PASSWORD=${CNPG_WRITER_PASSWORD:-}
     volumes:
       - cert-data:/etc/serviceradar/certs:ro
       - cnpg-credentials:/etc/serviceradar/cnpg:ro
@@ -1188,8 +1188,8 @@ services:
       - CNPG_HOST=${CNPG_DOCKER_HOST:-cnpg}
       - CNPG_PORT=${CNPG_DOCKER_PORT:-5432}
       - CNPG_DATABASE=${CNPG_DATABASE:-serviceradar}
-      - CNPG_USERNAME=${CNPG_WRITER_USERNAME:-serviceradar_telemetry_writer}
-      - CNPG_WRITER_PASSWORD=${CNPG_WRITER_PASSWORD:-}
+      - CNPG_USERNAME=serviceradar_telemetry_writer
+      - CNPG_PASSWORD_FILE=/etc/serviceradar/cnpg/telemetry-writer-password
       - CNPG_SSLMODE=${CNPG_SSL_MODE:-verify-full}
       - CNPG_TLS_SERVER_NAME=${CNPG_TLS_SERVER_NAME:-cnpg}
       - CNPG_CA_FILE=/etc/serviceradar/certs/root.pem
@@ -1201,6 +1201,12 @@ services:
       - STARROCKS_USER=${STARROCKS_USER:-root}
       - STARROCKS_PASSWORD=${STARROCKS_ROOT_PASSWORD:-}
     volumes:
+      - type: volume
+        source: cnpg-credentials
+        target: /etc/serviceradar/cnpg
+        read_only: true
+        volume:
+          subpath: writer
       - cert-data:/etc/serviceradar/certs:ro
       - ${NATS_CREDS_DIR:-nats-creds}:/etc/serviceradar/creds:ro
     healthcheck:
@@ -1210,8 +1216,8 @@ services:
       retries: 3
       start_period: 10s
     depends_on:
-      cnpg:
-        condition: service_healthy
+      cnpg-app-bootstrap:
+        condition: service_completed_successfully
       nats:
         condition: service_started
     networks:

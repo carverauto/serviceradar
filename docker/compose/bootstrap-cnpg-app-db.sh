@@ -56,11 +56,12 @@ WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = :'app_db') \gexec
 SELECT format('ALTER DATABASE %I OWNER TO %I', :'app_db', :'app_user') \gexec
 SQL
 
-if [ -n "${CNPG_WRITER_PASSWORD:-}" ]; then
-  psql -v ON_ERROR_STOP=1 <<'SQL'
+CNPG_WRITER_PASSWORD="$(read_trimmed_file "$CRED_DIR/telemetry-writer-password")"
+: "${CNPG_WRITER_PASSWORD:?missing telemetry writer password}"
+export CNPG_WRITER_PASSWORD
+psql -v ON_ERROR_STOP=1 <<'SQL'
 \getenv writer_password CNPG_WRITER_PASSWORD
 SELECT 'CREATE ROLE serviceradar_telemetry_writer NOINHERIT'
 WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'serviceradar_telemetry_writer') \gexec
 ALTER ROLE serviceradar_telemetry_writer LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD :'writer_password';
 SQL
-fi

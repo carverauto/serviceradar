@@ -1,5 +1,7 @@
 suite: telemetry writer
 templates:
+  - templates/cnpg-cluster.yaml
+  - templates/secret-generator-job.yaml
   - templates/telemetry-writer.yaml
   - templates/core.yaml
   - templates/nats.yaml
@@ -154,19 +156,49 @@ tests:
           path: kind
           value: Deployment
 
-  - it: drops EVENT_WRITER_WORKERS and enables TELEMETRY_WRITER_ENABLED on core when telemetryWriter is enabled
+  - it: provisions the login before enabling the writer
+    template: templates/cnpg-cluster.yaml
+    asserts:
+      - contains:
+          path: spec.managed.roles
+          content:
+            name: serviceradar_telemetry_writer
+            ensure: present
+            login: true
+            passwordSecret:
+              name: serviceradar-telemetry-writer-db-credentials
+        documentSelector: {path: kind, value: Cluster}
+
+  - it: provisions credentials before enabling the writer
+    template: templates/secret-generator-job.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: CNPG_WRITER_SECRET_NAME, value: serviceradar-telemetry-writer-db-credentials}
+        documentSelector: {path: kind, value: Job}
+
+  - it: removes the worker budget when Broadway is disabled
     template: templates/core.yaml
     set:
+      core.eventWriter.enabled: false
       telemetryWriter.enabled: true
     asserts:
       - notContains:
           path: spec.template.spec.containers[0].env
-          content:
-            name: EVENT_WRITER_WORKERS
+          content: {name: EVENT_WRITER_WORKERS}
           any: true
-        documentSelector:
-          path: kind
-          value: Deployment
+        documentSelector: {path: kind, value: Deployment}
+
+  - it: preserves the Broadway replica budget during coexistence
+    template: templates/core.yaml
+    set:
+      telemetryWriter.enabled: true
+      core.replicas: 3
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: EVENT_WRITER_WORKERS, value: "3"}
+        documentSelector: {path: kind, value: Deployment}
       - contains:
           path: spec.template.spec.containers[0].env
           content:

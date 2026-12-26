@@ -30,7 +30,7 @@ pub(crate) fn match_row(
         if let Some(status) = r.status_id { write!(dst, ",\"status_id\":{status}").unwrap(); }
         write!(dst, ",\"metadata\":{},\"device\":{}", r.metadata_json, r.device_json).unwrap();
     };
-    if outputs.event_count < crate::coalescer::MAX_EVENT_SUMMARY_ROWS {
+    if outputs.buffered_events + outputs.event_count < crate::coalescer::MAX_EVENT_SUMMARY_ROWS {
         if outputs.event_rows.len() == outputs.event_count {
             outputs.event_rows.push(String::with_capacity(2048));
         }

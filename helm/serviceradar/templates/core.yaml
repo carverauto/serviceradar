@@ -530,14 +530,15 @@ spec:
         # so anomaly findings/alerts surface without per-deployment extraEnv.
         - name: EVENT_WRITER_ENABLED
           value: {{ include "serviceradar.boolDefaultTrue" (list $eventWriter "enabled") | eq "true" | quote }}
-        {{- if not (default false (default (dict) .Values.telemetryWriter).enabled) }}
+        {{- if include "serviceradar.boolDefaultTrue" (list $eventWriter "enabled") | eq "true" }}
         # Every core replica runs EventWriter workers bound to the shared
         # JetStream durables. The count sizes each shared durable's
         # max_ack_pending and splits analytics.starrocks.streamLoad.maxInFlight
         # across the replicas.
         - name: EVENT_WRITER_WORKERS
           value: {{ default 1 $coreVals.replicas | quote }}
-        {{- else }}
+        {{- end }}
+        {{- if .Values.telemetryWriter.enabled }}
         - name: TELEMETRY_WRITER_ENABLED
           value: "true"
         - name: SERVICERADAR_NATS_JETSTREAM_PROFILE

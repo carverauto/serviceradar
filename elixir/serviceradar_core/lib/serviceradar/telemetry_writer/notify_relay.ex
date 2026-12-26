@@ -243,7 +243,7 @@ defmodule ServiceRadar.TelemetryWriter.NotifyRelay do
 
   defp default_broadcast("events", %{row_count: count, summary_json: summary_json}) do
     case decode_summary(summary_json) do
-      %{"rows" => rows} when is_list(rows) ->
+      %{"rows" => rows} when is_list(rows) and rows != [] ->
         EventsPubSub.broadcast_event(%{count: count})
         rows |> atomize_event_rows() |> EventsPubSub.broadcast_event_rows()
 
@@ -282,7 +282,7 @@ defmodule ServiceRadar.TelemetryWriter.NotifyRelay do
     summary = decode_summary(summary_json)
     uids = Map.get(summary, "device_uids", [])
 
-    if is_list(uids) do
+    if is_list(uids) and uids != [] do
       DevicePubSub.broadcast_availability_history_stored(uids)
     end
   end

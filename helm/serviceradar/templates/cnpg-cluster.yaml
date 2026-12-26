@@ -303,13 +303,11 @@ spec:
   {{- end }}
   managed:
     roles:
-      {{- if .Values.telemetryWriter.enabled }}
       - name: {{ .Values.telemetryWriter.cnpg.role | quote }}
         ensure: present
         login: true
         passwordSecret:
           name: {{ .Values.telemetryWriter.cnpg.credentialsSecretName | quote }}
-      {{- end }}
       - name: {{ $appUser | quote }}
         ensure: present
         login: true

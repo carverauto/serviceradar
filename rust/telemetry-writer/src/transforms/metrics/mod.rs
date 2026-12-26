@@ -285,7 +285,7 @@ fn emit_metrics(
             ("metric_name", metric_name),
             ("partition", env.partition),
             ("agent_id", env.agent_id),
-            ("device_id", fixed_device.unwrap_or_default()),
+            ("device_id", linked.unwrap_or(env.resource.device_id)),
             ("target_device_ip", if fixed_device.is_some() { env.target_ip } else { "" }),
         ] {
             feed_md5_component(&mut prefix_hasher, &mut prefix_first, name, value);

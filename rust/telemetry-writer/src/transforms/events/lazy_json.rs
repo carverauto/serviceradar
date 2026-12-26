@@ -63,7 +63,7 @@ pub(super) fn normalize_mac<'a>(raw: &str, out: &'a mut [u8; 12]) -> Option<&'a 
     (len == 12).then(|| unsafe { std::str::from_utf8_unchecked(&out[..]) })
 }
 
-pub(super) fn optional_text<'de, D>(
+pub(crate) fn optional_text<'de, D>(
     deserializer: D,
 ) -> Result<Option<std::borrow::Cow<'de, str>>, D::Error>
 where

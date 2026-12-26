@@ -220,3 +220,25 @@ fn duplicates_settle_without_crediting_the_wrong_dataset() {
     assert_eq!(load.outcome.by_source[DatasetId::Falco as usize], None);
     assert_eq!(load.outcome.by_source[DatasetId::SnmpTraps as usize], Some((DatasetId::SnmpTraps, 1)));
 }
+
+#[test]
+fn only_fully_inserted_healthy_rows_supply_notification_details() {
+    let mut c = TableCoalescer::with_format(TableId::Events, crate::arena::SinkFormat::CnpgBinaryCopy);
+    for id in 1..=3 {
+        c.push(id, 1, Bytes::from_static(b"row"), Instant::now());
+        c.record_text(id, &format!(r#"{{"id":{id}}}"#));
+    }
+    let batch = c.take_batch().unwrap();
+    let mut outcome = BatchOutcome {
+        healthy: vec![0, 2],
+        poison: vec![(1, "bad".into())],
+        ..Default::default()
+    };
+    assert_eq!(notification_summary(&batch, &outcome), None);
+    outcome.stored_rows = 1;
+    assert_eq!(notification_summary(&batch, &outcome), Some(String::new()));
+    outcome.stored_rows = 2;
+    let full = notification_summary(&batch, &outcome).unwrap();
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&full).unwrap(),
+        serde_json::json!({"event_count": 2, "rows": [{"id": 1}, {"id": 3}]}));
+}

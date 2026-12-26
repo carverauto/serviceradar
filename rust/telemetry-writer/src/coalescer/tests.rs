@@ -216,7 +216,7 @@ fn handoff_sinks_appends_directly_and_clears_sinks() {
     sinks[0].end_row().unwrap();
     let expected = sinks[0].bytes().to_vec();
 
-    let added = handoff_sinks_to_coalescers(crate::tables::DatasetId::Logs, 7, &mut sinks, &mut coalescers, Instant::now());
+    let added = handoff_sinks_to_coalescers(crate::tables::DatasetId::Logs, 7, &mut sinks, &mut coalescers, &mut Default::default(), Instant::now());
     assert_eq!(added, 1);
     assert!(sinks[0].is_empty());
 
@@ -236,9 +236,9 @@ fn handoff_sinks_appends_directly_and_clears_sinks() {
 fn batch_summary_filters_out_poison_messages() {
     let mut c = TableCoalescer::new(TableId::DeviceAvailabilityTransitions);
     c.push(1, 1, Bytes::from_static(b"a"), Instant::now());
-    c.record_availability_uid(1, "sr:dev-ok".to_owned());
-    c.record_availability_uid(2, "sr:dev-poison".to_owned());
-    c.record_availability_uid(3, "sr:dev-ok".to_owned());
+    c.record_text(1, "sr:dev-ok");
+    c.record_text(2, "sr:dev-poison");
+    c.record_text(3, "sr:dev-ok");
     let mut healthy = HashSet::new();
     healthy.insert(1);
     healthy.insert(3);

@@ -107,6 +107,8 @@ pub struct TransformOutputs {
     pub(crate) candidate_pool: Vec<Candidate>,
     pub(crate) event_rows: Vec<String>,
     pub(crate) event_count: usize,
+    pub(crate) buffered_events: usize,
+    pub(crate) availability_full: bool,
     pub(crate) availability_uid: String,
     pub(crate) mtr: Option<misc::MtrBroadcast>,
     pub candidates: Vec<Candidate>,
@@ -131,6 +133,8 @@ impl TransformOutputs {
             candidate_pool: Vec::with_capacity(cap),
             event_rows: Vec::new(),
             event_count: 0,
+            buffered_events: 0,
+            availability_full: false,
             availability_uid: String::new(),
             mtr: None,
             candidates: Vec::with_capacity(cap),
@@ -158,9 +162,17 @@ impl TransformOutputs {
         }
     }
 
-    /// Clears all output vectors while preserving heap capacity.
     #[inline]
+    pub fn prepare_summaries(&mut self, batches: &[crate::coalescer::TableCoalescer]) {
+        use crate::tables::TableId;
+        self.buffered_events = batches[TableId::Events.index()].summary_len();
+        self.availability_full = batches[TableId::DeviceAvailabilityTransitions.index()].summary_len()
+            >= crate::coalescer::MAX_AVAILABILITY_SUMMARY_UIDS;
+    }
+
     pub fn clear(&mut self) {
+        self.buffered_events = 0;
+        self.availability_full = false;
         let used = self.candidates.len() + self.deferred_candidates.len();
         self.candidate_pool.truncate(self.candidate_pool.capacity().saturating_sub(used));
         self.candidate_pool.append(&mut self.candidates);

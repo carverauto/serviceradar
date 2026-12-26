@@ -23,7 +23,6 @@ use jetstream_pull::{AckBatcher, PulledMessage};
 use tracing::warn;
 
 use super::dlq::DlqTarget;
-use super::summary::record_batch_summaries;
 use super::{CoreWorker, HeldSource, Io};
 use crate::coalescer::handoff_sinks_to_coalescers;
 use crate::tables::DatasetId;
@@ -82,6 +81,7 @@ impl CoreWorker {
         }
         self.arena.reset_scratch();
         self.outputs.clear();
+        self.outputs.prepare_summaries(&self.coalescers);
         let disposition = {
             let headers = message.headers.as_ref();
             let view = MessageView {
@@ -171,12 +171,6 @@ impl CoreWorker {
             Disposition::Store => {
                 let key = (bi, handle.consumer_sequence);
                 let msg_idx = self.tracker.register(handle);
-                record_batch_summaries(
-                    msg_idx,
-                    &mut self.outputs,
-                    &self.sinks,
-                    &mut self.coalescers,
-                );
                 self.held.insert(key, HeldSource { message, dataset });
                 let now = Instant::now();
                 for idx in 0..self.sinks.len() {
@@ -189,6 +183,7 @@ impl CoreWorker {
                     msg_idx,
                     &mut self.sinks,
                     &mut self.coalescers,
+                    &mut self.outputs,
                     now,
                 );
                 self.tracker.add_table_loads(msg_idx, loads);

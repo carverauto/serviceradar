@@ -1,4 +1,10 @@
 {{- $tw := default (dict) .Values.telemetryWriter -}}
+{{- $cnpg := include "serviceradar.effectiveCNPG" . | fromYaml -}}
+{{- $cnpgCfg := default (dict) $tw.cnpg -}}
+{{- $cnpgSecretName := required "writer credentials required" $cnpgCfg.credentialsSecretName -}}
+{{- if or (eq $cnpgSecretName (default "cnpg-superuser" $cnpg.superuserSecret)) (eq $cnpgCfg.role (default "serviceradar" $cnpg.username)) (ne $cnpgCfg.role "serviceradar_telemetry_writer") (eq $cnpgSecretName (default "serviceradar-db-credentials" $cnpg.credentialsSecret)) -}}
+{{- fail "telemetry writer requires its dedicated database role and credentials" -}}
+{{- end -}}
 {{- if default false $tw.enabled -}}
 {{- $sa := include "serviceradar.componentServiceAccount" (dict "values" .Values "component" "telemetryWriter") -}}
 {{- $saCfg := default (dict) $tw.serviceAccount -}}
@@ -11,14 +17,8 @@
 {{- $natsCfg := default (dict) $tw.nats -}}
 {{- $natsUrl := default (printf "nats://serviceradar-nats.%s.svc.cluster.local:4222" .Release.Namespace) $natsCfg.url -}}
 {{- $natsPort := int (default 4222 (default (dict) $tw.networkPolicy).natsPort) -}}
-{{- $cnpg := include "serviceradar.effectiveCNPG" . | fromYaml -}}
 {{- $cnpgClusterName := include "serviceradar.cnpgClusterName" . -}}
 {{- $cnpgPooler := default (dict) $cnpg.pooler -}}
-{{- $cnpgCfg := default (dict) $tw.cnpg -}}
-{{- $cnpgSecretName := required "writer credentials required" $cnpgCfg.credentialsSecretName -}}
-{{- if or (eq $cnpgSecretName (default "cnpg-superuser" $cnpg.superuserSecret)) (eq $cnpgCfg.role (default "serviceradar" $cnpg.username)) (ne $cnpgCfg.role "serviceradar_telemetry_writer") (eq $cnpgSecretName (default "serviceradar-db-credentials" $cnpg.credentialsSecret)) -}}
-{{- fail "telemetry writer requires its dedicated database role and credentials" -}}
-{{- end -}}
 {{- $cnpgSslMode := default (default "verify-full" $cnpg.sslmode) $cnpgCfg.sslMode -}}
 {{- $cnpgPort := int (default 5432 $cnpg.port) -}}
 {{- $poolerRouted := and (default false $cnpgPooler.enabled) (default false (get (default (dict) $cnpgPooler.route) "telemetryWriter")) -}}

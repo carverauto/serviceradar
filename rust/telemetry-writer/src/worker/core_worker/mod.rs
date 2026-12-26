@@ -28,7 +28,6 @@ mod leases;
 mod publish;
 mod pull;
 mod settings;
-mod summary;
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;

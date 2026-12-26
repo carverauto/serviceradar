@@ -19,7 +19,6 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use bytes::{Bytes, BytesMut};
-use serde_json::{Map, Value};
 use serviceradar_cnpg_copy::{PG_BINARY_COPY_HEADER, PG_BINARY_COPY_TRAILER};
 use serviceradar_telemetry_proto::DatasetFlushSettings;
 
@@ -55,11 +54,10 @@ pub enum BatchSummary {
     Mtr {
         entries: Vec<MtrSummaryEntry>,
     },
-    Availability {
-        device_uids: Vec<(u32, String)>,
-    },
-    Events {
-        rows: Vec<(u32, Value)>,
+    Text {
+        table: TableId,
+        data: String,
+        slots: Vec<(u32, std::ops::Range<usize>)>,
     },
 }
 
@@ -76,35 +74,21 @@ impl BatchSummary {
                     .collect();
                 serde_json::json!({"commands": commands}).to_string()
             }
-            Self::Availability { device_uids } => {
-                let mut seen = HashSet::new();
-                let uids: Vec<Value> = device_uids
-                    .iter()
-                    .filter(|(id, uid)| allowed(*id) && seen.insert(uid.as_str()))
-                    .map(|(_, uid)| Value::String(uid.clone()))
-                    .collect();
-                if uids.is_empty() {
-                    return String::new();
+            Self::Text { table, data, slots } => {
+                let values = slots.iter().filter(|(id, _)| allowed(*id))
+                    .map(|(_, range)| &data[range.clone()]);
+                if *table == TableId::DeviceAvailabilityTransitions {
+                    let mut seen = HashSet::new();
+                    let uids: Vec<_> = values.filter(|uid| seen.insert(*uid)).collect();
+                    return serde_json::to_string(&std::collections::BTreeMap::from([("device_uids", uids)])).unwrap();
                 }
-                let mut map = Map::new();
-                map.insert("device_uids".to_owned(), Value::Array(uids));
-                Value::Object(map).to_string()
-            }
-            Self::Events { rows } => {
-                let filtered: Vec<Value> = rows
-                    .iter()
-                    .filter(|(id, _)| allowed(*id))
-                    .map(|(_, v)| v.clone())
-                    .collect();
-                let mut map = Map::new();
-                map.insert(
-                    "event_count".to_owned(),
-                    Value::from(stored_rows),
-                );
-                if !filtered.is_empty() {
-                    map.insert("rows".to_owned(), Value::Array(filtered));
+                let mut json = format!("{{\"event_count\":{stored_rows},\"rows\":[");
+                for row in values {
+                    if !json.ends_with('[') { json.push(','); }
+                    json.push_str(row);
                 }
-                Value::Object(map).to_string()
+                json.push_str("]}");
+                json
             }
         }
     }
@@ -207,6 +191,8 @@ pub struct TableCoalescer {
     byte_len: usize,
     first_enqueued_at: Option<Instant>,
     summary: BatchSummary,
+    slots: Vec<(u32, std::ops::Range<usize>)>,
+    text: String,
 }
 
 impl TableCoalescer {
@@ -244,6 +230,8 @@ impl TableCoalescer {
             byte_len: 0,
             first_enqueued_at: None,
             summary: BatchSummary::None,
+            slots: Vec::new(),
+            text: String::new(),
         }
     }
 
@@ -333,33 +321,20 @@ impl TableCoalescer {
         }
     }
 
-    /// Records a device UID for an availability-transition batch notification.
-    pub fn record_availability_uid(&mut self, msg_idx: u32, device_uid: String) {
-        if device_uid.is_empty() {
-            return;
-        }
-        match &mut self.summary {
-            BatchSummary::Availability { device_uids } => {
-                if device_uids.len() < MAX_AVAILABILITY_SUMMARY_UIDS {
-                    device_uids.push((msg_idx, device_uid));
-                }
-            }
-            _ => {
-                self.summary = BatchSummary::Availability {
-                    device_uids: vec![(msg_idx, device_uid)],
-                };
-            }
-        }
+    pub(crate) fn summary_len(&self) -> usize {
+        self.slots.len()
     }
 
-    /// Records event count and an optional bounded summary row for `events` notifications.
-    pub fn record_event_summary(&mut self, msg_idx: u32, row: Value) {
-        match &mut self.summary {
-            BatchSummary::Events { rows } => {
-                if rows.len() < MAX_EVENT_SUMMARY_ROWS { rows.push((msg_idx, row)); }
-            }
-            _ => self.summary = BatchSummary::Events { rows: vec![(msg_idx, row)] },
-        }
+    pub(crate) fn record_text(&mut self, msg_idx: u32, text: &str) {
+        let limit = match self.table {
+            TableId::Events => MAX_EVENT_SUMMARY_ROWS,
+            TableId::DeviceAvailabilityTransitions => MAX_AVAILABILITY_SUMMARY_UIDS,
+            _ => return,
+        };
+        if self.slots.len() >= limit || text.is_empty() { return; }
+        let start = self.text.len();
+        self.text.push_str(text);
+        self.slots.push((msg_idx, start..self.text.len()));
     }
 
     /// Returns `true` when any flush threshold (rows, bytes, or max age) is met.
@@ -396,7 +371,17 @@ impl TableCoalescer {
             &mut self.contributions,
             Vec::with_capacity(self.contribution_capacity),
         );
-        let summary = std::mem::take(&mut self.summary);
+        let summary = if self.slots.is_empty() {
+            std::mem::take(&mut self.summary)
+        } else {
+            BatchSummary::Text {
+                table: self.table,
+                data: self.text.clone(),
+                slots: self.slots.clone(),
+            }
+        };
+        self.text.clear();
+        self.slots.clear();
         let row_count = self.row_count;
         let byte_len = self.byte_len;
         self.row_count = 0;
@@ -422,6 +407,8 @@ impl TableCoalescer {
         self.byte_len = 0;
         self.first_enqueued_at = None;
         self.summary = BatchSummary::None;
+        self.text.clear();
+        self.slots.clear();
     }
 }
 
@@ -434,6 +421,7 @@ pub fn handoff_sinks_to_coalescers(
     msg_idx: u32,
     sinks: &mut [TableRowSink],
     coalescers: &mut [TableCoalescer],
+    outputs: &mut crate::transforms::TransformOutputs,
     now: Instant,
 ) -> u32 {
     let mut count = 0u32;
@@ -441,11 +429,29 @@ pub fn handoff_sinks_to_coalescers(
         if !sink.is_empty() && !sink.discards_rows() {
             let idx = sink.table().index();
             if let Some(coalescer) = coalescers.get_mut(idx) {
+                match sink.table() {
+                    TableId::Events => {
+                        for row in &outputs.event_rows[..outputs.event_count] {
+                            coalescer.record_text(msg_idx, row);
+                        }
+                    }
+                    TableId::DeviceAvailabilityTransitions => {
+                        coalescer.record_text(msg_idx, &outputs.availability_uid);
+                    }
+                    TableId::MtrTraces => {
+                        if let Some(m) = outputs.mtr.take() {
+                            coalescer.record_mtr_summary(msg_idx, m.command_id, m.target, m.agent_id);
+                        }
+                    }
+                    _ => {}
+                }
                 coalescer.push_slice(dataset, msg_idx, sink.row_count(), sink.bytes(), now);
                 count += 1;
             }
         }
         sink.clear_reuse();
     }
+    outputs.event_count = 0;
+    outputs.availability_uid.clear();
     count
 }

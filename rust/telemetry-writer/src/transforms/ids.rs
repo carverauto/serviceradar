@@ -309,20 +309,24 @@ impl Md5 {
         let mut b = self.state[1];
         let mut c = self.state[2];
         let mut d = self.state[3];
-        for i in 0..64 {
-            let (f, g) = match i {
-                0..=15 => ((b & c) | ((!b) & d), i),
-                16..=31 => ((d & b) | ((!d) & c), (5 * i + 1) % 16),
-                32..=47 => (b ^ c ^ d, (3 * i + 5) % 16),
-                _ => (c ^ (b | (!d)), (7 * i) % 16),
+        macro_rules! rounds {
+            ($($i:literal),*) => {
+                $({
+                    let (f, g) = match $i {
+                        0..=15 => ((b & c) | ((!b) & d), $i),
+                        16..=31 => ((d & b) | ((!d) & c), (5 * $i + 1) % 16),
+                        32..=47 => (b ^ c ^ d, (3 * $i + 5) % 16),
+                        _ => (c ^ (b | (!d)), (7 * $i) % 16),
+                    };
+                    let sum = a.wrapping_add(f).wrapping_add(MD5_K[$i]).wrapping_add(m[g]);
+                    (a, b, c, d) = (d, b.wrapping_add(sum.rotate_left(MD5_S[$i])), b, c);
+                })*
             };
-            let temp = d;
-            d = c;
-            c = b;
-            let sum = a.wrapping_add(f).wrapping_add(MD5_K[i]).wrapping_add(m[g]);
-            b = b.wrapping_add(sum.rotate_left(MD5_S[i]));
-            a = temp;
         }
+        rounds!(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+        rounds!(16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31);
+        rounds!(32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47);
+        rounds!(48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63);
         self.state[0] = self.state[0].wrapping_add(a);
         self.state[1] = self.state[1].wrapping_add(b);
         self.state[2] = self.state[2].wrapping_add(c);

@@ -400,7 +400,7 @@ impl CoreWorker {
                 self.pending_pubs.cancel_message(*msg_idx);
             }
         }
-        if outcome.stored_rows > 0 {
+        if let Some(summary_json) = notification_summary(batch, &outcome) {
             {
                 let mut counts = self.metrics.per_dataset_rows.lock().unwrap();
                 for (dataset, rows) in outcome.by_source.into_iter().flatten() {
@@ -410,16 +410,6 @@ impl CoreWorker {
             self.metrics
                 .rows_stored
                 .fetch_add(outcome.stored_rows, Ordering::Relaxed);
-            let healthy_set = (!outcome.poison.is_empty()).then(|| {
-                outcome
-                    .healthy
-                    .iter()
-                    .map(|&i| batch.contributions[i].msg_idx)
-                    .collect::<HashSet<u32>>()
-            });
-            let summary_json = batch
-                .summary
-                .to_json(outcome.stored_rows, healthy_set.as_ref());
             let table = batch.table.starrocks_table_name();
             let notification = FlushNotification {
                 dataset: table.to_owned(),
@@ -442,3 +432,19 @@ impl CoreWorker {
 
 #[cfg(test)]
 mod tests;
+
+fn notification_summary(batch: &TableBuffer, outcome: &BatchOutcome) -> Option<String> {
+    if outcome.stored_rows == 0 {
+        return None;
+    }
+    let healthy_rows: u64 = outcome.healthy.iter()
+        .map(|&i| batch.contributions[i].row_count as u64)
+        .sum();
+    if outcome.stored_rows != healthy_rows {
+        return Some(String::new());
+    }
+    let ids = (!outcome.poison.is_empty()).then(|| {
+        outcome.healthy.iter().map(|&i| batch.contributions[i].msg_idx).collect()
+    });
+    Some(batch.summary.to_json(outcome.stored_rows, ids.as_ref()))
+}

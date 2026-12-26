@@ -75,7 +75,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker do
       connect_fun: connect_fun,
       interval_ms: interval_ms,
       publish_opts: publish_opts,
-      loader_fun: Keyword.get(opts, :loader_fun, &Loaders.load_all/0),
+      loader_fun: Keyword.get(opts, :loader_fun, &load_for_sync/0),
       ensure_buckets_fun:
         Keyword.get(opts, :ensure_buckets_fun, fn ->
           SnapshotPublisher.ensure_buckets(connect_fun: connect_fun)
@@ -113,6 +113,15 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker do
   end
 
   def handle_info(_other, state), do: {:noreply, state}
+
+  defp load_for_sync do
+    case ServiceRadar.TelemetryWriter.DbRoleGrants.ensure() do
+      {:ok, _} -> :ok
+      {:error, reason} -> Logger.warning("Writer database grants deferred", reason: inspect(reason))
+    end
+
+    Loaders.load_all()
+  end
 
   defp run_sync(state) do
     with {:ok, state} <- ensure_buckets(state),
