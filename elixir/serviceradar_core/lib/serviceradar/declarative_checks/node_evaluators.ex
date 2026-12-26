@@ -624,7 +624,7 @@ defmodule ServiceRadar.DeclarativeChecks.NodeEvaluators do
   defp member_text(list, text, a) do
     Enum.reduce_while(list, {:ok, false}, fn candidate, acc ->
       case scalar_text(candidate) do
-        {:ok, ^text} -> {:halt, {:ok, true}}
+        {:ok, ^text} -> {:cont, {:ok, true}}
         {:ok, _other} -> {:cont, acc}
         :error -> {:halt, incompatible_comparator("in", a, list)}
       end

@@ -513,6 +513,11 @@ defmodule ServiceRadar.DeclarativeChecks.NodeEvaluatorsAndDagTest do
       assert {:error, ^message} =
                NodeEvaluators.evaluate_threshold_assert(config, %{payload: %{"state" => "down"}})
 
+      for mixed <- [["down", %{"state" => "down"}], [%{"state" => "down"}, "down"]] do
+        assert {:error, "incompatible comparator 'in' for \"down\" and a list"} =
+                 NodeEvaluators.compare_values("in", "down", mixed)
+      end
+
       assert {:ok, true} = NodeEvaluators.compare_values("in", "down", ["up", "down"])
       assert {:ok, false} = NodeEvaluators.compare_values("in", "down", ["up"])
     end
