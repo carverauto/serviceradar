@@ -23,6 +23,8 @@ members = [
     "rust/zen-normalize",
     "rust/dgraph-migrate",
     "rust/network-config-downparser",
+    "rust/snmp-mib",
+    "rust/snmp-mib-compiler",
     "rust/dgraph-topology",
     "rust/topology-atlas",
     "rust/edge-onboarding",
@@ -81,6 +83,7 @@ aya-build = "0.2.1"
 base64 = "0.22"
 bb8 = "0.8"
 bgpkit-parser = { version = "0.20", default-features = false }
+bytemuck = "1"
 bytes = "1"
 capnp = "0.28"
 capnpc = "0.28"
@@ -132,6 +135,8 @@ libc = "0.2"
 log = "0.4"
 longshore_s3 = "0.2.0"
 may = { version = "~0.3", default-features = false }
+# Exact-pinned: the patched copy below carries our fixes for this version.
+mib-rs = { version = "=0.10.0", default-features = false }
 # Test-only: the MySQL-protocol client the SRQL dialect parity harness
 # (//integration_tests/srql_parity) uses to reach a StarRocks FE. "minimal-rust" is the
 # pure-Rust flate2 backend and NO TLS provider: the dropped defaults are zlib (a C build)
@@ -239,10 +244,10 @@ lto = true
 debug-assertions = false
 panic = "abort"
 
-# Security patch rationale and removal instructions:
-# third_party/rust_patches/tonic-0.14.6/README.serviceradar.md
+# Patch rationale and removal instructions: README.serviceradar.md in each directory.
 [patch.crates-io]
 async-nats = { path = "third_party/rust_patches/async-nats-0.53.0" }
+mib-rs = { path = "third_party/rust_patches/mib-rs-0.10.0" }
 tonic = { path = "third_party/rust_patches/tonic-0.14.6" }
 
 # Crate build configuration, read by rules_rs from Cargo's own metadata table.

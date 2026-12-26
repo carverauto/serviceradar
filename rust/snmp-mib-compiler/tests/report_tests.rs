@@ -1,0 +1,309 @@
+use crate::fixtures::{Collection, TANK_MIB, enterprise, line_of, module_text, scalar};
+use serde_json::json;
+
+#[test]
+fn a_missing_module_and_a_missing_symbol_are_reported_where_they_are_imported() {
+    let text = format!(
+        "ACME-MIB DEFINITIONS ::= BEGIN\n\
+         IMPORTS OBJECT-TYPE, Integer32, enterprises FROM SNMPv2-SMI\n\
+         lost FROM ABSENT-MIB\n\
+         nothing FROM ACME-TANK-MIB;\n{}\nEND\n",
+        scalar("found", "enterprises 99998 1")
+    );
+    let compiled = Collection::new()
+        .pack(
+            "acme",
+            "vendor",
+            &[("a.mib", &text), ("tank.mib", TANK_MIB)],
+        )
+        .compile();
+
+    let missing: Vec<_> = compiled
+        .findings("missing_import")
+        .iter()
+        .map(|(file, line, _, reason)| {
+            let module = ["ABSENT-MIB", "nothing"]
+                .into_iter()
+                .find(|name| reason.contains(name));
+            (*file, *line, module)
+        })
+        .collect();
+    assert_eq!(
+        missing,
+        [
+            ("acme/a.mib", 3, Some("ABSENT-MIB")),
+            ("acme/a.mib", 4, Some("nothing")),
+        ]
+    );
+    assert_eq!(compiled.name(&enterprise(&[99998, 1])), "ACME-MIB::found");
+}
+
+#[test]
+fn every_object_without_an_oid_is_reported_with_its_line() {
+    let body = [
+        scalar("orphan", "absent 1"),
+        scalar("child", "orphan 2"),
+        scalar("placed", "enterprises 99999 1"),
+    ];
+    let text = module_text("ACME-MIB", &body.concat());
+    let compiled = Collection::single(&text).compile();
+
+    let objects = compiled.findings("unresolved_object");
+    let places: Vec<_> = objects
+        .iter()
+        .map(|(_, line, name, _)| (*name, *line))
+        .collect();
+    assert_eq!(
+        places,
+        [
+            ("orphan", line_of(&text, "orphan OBJECT-TYPE")),
+            ("child", line_of(&text, "child OBJECT-TYPE")),
+        ]
+    );
+    assert!(objects[0].3.contains("absent"), "{}", objects[0].3);
+    assert_eq!(compiled.name(&enterprise(&[99999, 1])), "ACME-MIB::placed");
+}
+
+#[test]
+fn a_type_that_does_not_exist_is_reported_and_the_object_keeps_its_name() {
+    let body = scalar("level", "enterprises 99999 1").replace("Integer32", "AbsentType");
+    let text = module_text("ACME-MIB", &body);
+    let compiled = Collection::single(&text).compile();
+
+    let [(_, line, _, reason)] = compiled.findings("unresolved_reference")[..] else {
+        panic!("expected one finding");
+    };
+    assert_eq!(line, line_of(&text, "SYNTAX AbsentType"));
+    assert!(reason.contains("AbsentType"), "{reason}");
+    assert_eq!(compiled.name(&enterprise(&[99999, 1])), "ACME-MIB::level");
+}
+
+/// The resolver reads only the first 128 KiB of a text to see whether it is a module, so
+/// a module that starts later in its file must reach it as a text of its own.
+#[test]
+fn a_module_after_a_large_module_in_one_file_is_read_and_reported_at_its_lines() {
+    let comment = format!("-- {}\n", "x".repeat(96)).repeat(1_500);
+    let large = module_text(
+        "ACME-LARGE-MIB",
+        &format!("{comment}{}", scalar("large", "enterprises 99999 1")),
+    );
+    assert!(large.len() > 128 * 1024);
+    let small = module_text(
+        "ACME-SMALL-MIB",
+        &format!(
+            "{}{}",
+            scalar("small", "enterprises 99999 2"),
+            scalar("odd", "enterprises 99999 3").replace("Integer32", "AbsentType")
+        ),
+    );
+    let text = format!("{large}{small}");
+    let compiled = Collection::single(&text).compile();
+
+    assert_eq!(
+        compiled.name(&enterprise(&[99999, 1])),
+        "ACME-LARGE-MIB::large"
+    );
+    assert_eq!(
+        compiled.name(&enterprise(&[99999, 2])),
+        "ACME-SMALL-MIB::small"
+    );
+    assert_eq!(
+        compiled.name(&enterprise(&[99999, 3])),
+        "ACME-SMALL-MIB::odd"
+    );
+    let reported = compiled.findings("unresolved_reference");
+    let lines: Vec<u64> = reported.iter().map(|(_, line, _, _)| *line).collect();
+    assert_eq!(lines, [line_of(&text, "SYNTAX AbsentType")], "{reported:?}");
+}
+
+/// Each definition gets the message about its own OID.
+#[test]
+fn two_definitions_without_an_oid_on_one_line_keep_their_own_reasons() {
+    let body = "a OBJECT IDENTIFIER ::= { missingA 1 } b OBJECT IDENTIFIER ::= { missingB 2 }";
+    let text = module_text("ACME-MIB", body);
+    let compiled = Collection::single(&text).compile();
+
+    let objects = compiled.findings("unresolved_object");
+    let reasons: Vec<(&str, bool)> = objects
+        .iter()
+        .map(|(_, _, name, reason)| {
+            (
+                *name,
+                reason.contains(&format!("missing{}", name.to_uppercase())),
+            )
+        })
+        .collect();
+    assert_eq!(reasons, [("a", true), ("b", true)], "{objects:?}");
+}
+
+/// `x(99999)` inside another OID names a step, but does not give `x` its own OID.
+#[test]
+fn a_label_does_not_hide_a_definition_without_an_oid() {
+    let body = "x OBJECT IDENTIFIER ::= { missing 1 }\n\
+        y OBJECT IDENTIFIER ::= { enterprises x(99999) 2 }";
+    let text = module_text("ACME-MIB", body);
+    let compiled = Collection::single(&text).compile();
+
+    assert_eq!(compiled.name(&enterprise(&[99999, 2])), "ACME-MIB::y");
+    let objects = compiled.findings("unresolved_object");
+    let names: Vec<(u64, &str)> = objects
+        .iter()
+        .map(|(_, line, name, _)| (*line, *name))
+        .collect();
+    assert_eq!(names, [(line_of(&text, "missing"), "x")], "{objects:?}");
+}
+
+#[test]
+fn only_the_last_definition_of_a_name_is_reported_without_an_oid() {
+    let body = "x OBJECT IDENTIFIER ::= { enterprises 99999 }\n\
+        x OBJECT IDENTIFIER ::= { missing 1 }";
+    let text = module_text("ACME-MIB", body);
+    let compiled = Collection::single(&text).compile();
+
+    let objects = compiled.findings("unresolved_object");
+    let names: Vec<(u64, &str)> = objects
+        .iter()
+        .map(|(_, line, name, _)| (*line, *name))
+        .collect();
+    assert_eq!(names, [(line_of(&text, "missing"), "x")], "{objects:?}");
+    let repeated = compiled.findings("duplicate_name");
+    assert_eq!(repeated.len(), 1, "{repeated:?}");
+    assert_eq!(repeated[0].2, "x");
+}
+
+#[test]
+fn a_name_that_is_defined_twice_is_reported_and_has_the_last_oid() {
+    let body = [
+        scalar("level", "enterprises 99999 1"),
+        scalar("level", "enterprises 99999 2"),
+    ];
+    let text = module_text("ACME-MIB", &body.concat());
+    let compiled = Collection::single(&text).compile();
+
+    assert_eq!(compiled.name(&enterprise(&[99999, 2])), "ACME-MIB::level");
+    assert_eq!(
+        compiled.findings("duplicate_name"),
+        [(
+            "acme/module.mib",
+            9,
+            "level",
+            "defined 2 times, first in line 3; an OID only comes from the last one"
+        )]
+    );
+}
+
+#[test]
+fn every_file_that_adds_nothing_is_reported_with_the_reason() {
+    let types = module_text("TYPES-MIB", "Level ::= INTEGER (1..5)");
+    let compiled = Collection::new()
+        .pack(
+            "acme",
+            "vendor",
+            &[
+                ("binary.mib", "ACME-MIB DEFINITIONS ::= BEGIN \0 END"),
+                ("empty.mib", " \n"),
+                ("none.mib", "NONE-MIB DEFINITIONS ::= BEGIN\nEND\n"),
+                ("readme.txt", "These are the modules of Acme."),
+                ("tank.mib", TANK_MIB),
+                ("types.mib", &types),
+            ],
+        )
+        .compile();
+
+    let findings = compiled.findings("nothing_loaded");
+    let reasons: Vec<_> = findings
+        .iter()
+        .map(|(file, _, _, reason)| (*file, *reason))
+        .collect();
+    let [binary, empty, none, readme, .., types] = reasons[..] else {
+        panic!("{reasons:?}");
+    };
+    assert_eq!(binary, ("acme/binary.mib", "the file is not text"));
+    assert_eq!(empty, ("acme/empty.mib", "the file is empty"));
+    assert_eq!(
+        none,
+        (
+            "acme/none.mib",
+            "the module has no definition that can be read"
+        )
+    );
+    assert_eq!(readme.0, "acme/readme.txt");
+    assert_eq!(types, ("acme/types.mib", "the module defines only types"));
+    assert!(!reasons.iter().any(|(file, _)| *file == "acme/tank.mib"));
+}
+
+#[test]
+fn a_file_with_another_module_than_listed_is_reported() {
+    let compiled = Collection::single(TANK_MIB)
+        .with(
+            "files",
+            json!([{"path": "acme/module.mib", "module": "PUMP-MIB"}]),
+        )
+        .compile();
+
+    assert_eq!(
+        compiled.findings("module_mismatch"),
+        [(
+            "acme/module.mib",
+            1,
+            "",
+            "the manifest lists module \"PUMP-MIB\" for this file"
+        )]
+    );
+}
+
+#[test]
+fn a_severity_without_a_notification_is_reported() {
+    let compiled = Collection::single(TANK_MIB)
+        .list(
+            "severities",
+            json!([{"module": "ACME-TANK-MIB", "notification": "tankLwo", "severity": "high"}]),
+        )
+        .compile();
+
+    assert_eq!(
+        compiled.findings("unused_severity"),
+        [("", 0, "tankLwo", "no module defines this notification")]
+    );
+}
+
+/// `tankLevel` is an object, not a notification.
+#[test]
+fn a_severity_for_an_object_is_reported_and_not_used() {
+    let compiled = Collection::single(TANK_MIB)
+        .list(
+            "severities",
+            json!([{"module": "ACME-TANK-MIB", "notification": "tankLevel", "severity": "high"}]),
+        )
+        .compile();
+
+    assert_eq!(
+        compiled.findings("unused_severity"),
+        [("", 0, "tankLevel", "no module defines this notification")]
+    );
+    let level = compiled
+        .catalog
+        .get(&enterprise(&[99999, 2, 1, 1, 2]))
+        .unwrap();
+    assert_eq!((level.name(), level.severity()), ("tankLevel", None));
+}
+
+/// The resolver itself skips an import of macros only.
+#[test]
+fn an_import_of_macros_from_a_module_that_no_pack_has_is_reported() {
+    let text = "ACME-MIB DEFINITIONS ::= BEGIN\n\
+        IMPORTS enterprises FROM SNMPv2-SMI\n\
+        OBJECT-TYPE FROM ABSENT-MIB;\n\
+        acme OBJECT IDENTIFIER ::= { enterprises 99999 }\nEND\n";
+    let compiled = Collection::single(text).compile();
+
+    assert_eq!(
+        compiled.findings("missing_import"),
+        [(
+            "acme/module.mib",
+            3,
+            "ABSENT-MIB",
+            "no pack has the module ABSENT-MIB"
+        )]
+    );
+}
