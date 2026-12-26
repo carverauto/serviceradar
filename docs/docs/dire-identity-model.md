@@ -358,13 +358,13 @@ the MACs identify.
   old address has since been leased to another live device, the restore clears
   it and the device moves to the polled address; the other device keeps its
   address.
-- If a device's identity changes after the mapper pins its revision and before
-  the interface write, the mapper retries that device once. After a merge,
-  the survivor receives interface evidence only if the mapper confirms under
-  lock that the source is still merged into that survivor.
-  If the merge was undone or the target changes again during the retry, the
-  mapper skips the affected evidence. Other devices in the batch keep their
-  committed updates.
+- The mapper checks identity revisions for interface writes and for both
+  endpoints of a topology link. It withholds links to retained or purged
+  devices. If a revision changes before the write, the mapper retries the
+  affected records once. After a merge, it redirects evidence only after
+  confirming under lock that the source is still merged into that survivor.
+  An unmerge or a second transition during retry leaves the affected records
+  unwritten. Other records keep their committed updates.
 
 ### Hypervisor nodes
 
@@ -457,7 +457,11 @@ identified devices.
   the sweep, the sync's batch lookup and address-only mapper polls use the most
   recently deleted holder (`Device.address_holder_order/0`). The mapper's live
   alias lookup ranks by alias state first and, within a state, in the same
-  order. IP attribution (sweep results, ICMP and SNMP metrics) ranks live
+  order. Before reactivating a stale alias, the mapper checks that the same
+  alias still ranks first for the same live device in that partition and
+  that no other device currently owns the address. If either check fails,
+  the alias lookup returns no match. IP attribution (sweep results, ICMP
+  and SNMP metrics) ranks live
   holders by alias state, recency and primary IP first;
   [Network Sweeps](network-sweeps.md#execution-notes) gives that order.
 - When a declarative source (hypervisor enrichment, NetBox, AWX, generic

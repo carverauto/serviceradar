@@ -477,6 +477,27 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
       assert result.metadata["evidence_class"] == "inferred-segment"
     end
 
+    test "provisional endpoint enrichment upgrades mapper relation defaults" do
+      devices = %{"sr:peer" => %{metadata: %{"identity_state" => "provisional"}}}
+
+      for {protocol, source, family} <- [
+            {"LLDP", "lldp", "CONNECTS_TO"},
+            {"CDP", "cdp", "CONNECTS_TO"},
+            {"SNMP-L2", "snmp-arp-fdb", "INFERRED_TO"}
+          ] do
+        record =
+          MapperResultsIngestor.normalize_topology(%{
+            "protocol" => protocol,
+            "neighbor_device_id" => "sr:peer",
+            "metadata" => %{"source" => source, "relation_family" => family}
+          })
+
+        assert record.neighbor_device_id == "sr:peer"
+        [link] = MapperResultsIngestor.enrich_resolved_topology_records([record], devices)
+        assert link.metadata["relation_family"] == "ATTACHED_TO"
+      end
+    end
+
     test "preserves endpoint-attachment evidence for UniFi wireless client topology" do
       result =
         MapperResultsIngestor.normalize_topology(%{
@@ -2591,6 +2612,66 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
 
       assert partial_attrs.last_run_interface_count == 1
       assert full_attrs.last_run_interface_count == 5
+    end
+  end
+
+  describe "topology fence helpers" do
+    test "topology_record_device_ids/1 returns distinct non-empty endpoints" do
+      assert MapperResultsIngestor.topology_record_device_ids(%{
+               local_device_id: "sr:a",
+               neighbor_device_id: "sr:b"
+             }) == ["sr:a", "sr:b"]
+
+      assert MapperResultsIngestor.topology_record_device_ids(%{
+               local_device_id: "sr:a",
+               neighbor_device_id: "sr:a"
+             }) == ["sr:a"]
+
+      assert MapperResultsIngestor.topology_record_device_ids(%{
+               local_device_id: "sr:a",
+               neighbor_device_id: ""
+             }) == ["sr:a"]
+    end
+
+    test "remap_topology_record/2 rewrites local and neighbor endpoints independently" do
+      record = %{local_device_id: "sr:src", neighbor_device_id: "sr:peer"}
+
+      assert MapperResultsIngestor.remap_topology_record(record, %{"sr:src" => "sr:dst"}) == %{
+               local_device_id: "sr:dst",
+               neighbor_device_id: "sr:peer"
+             }
+
+      assert MapperResultsIngestor.remap_topology_record(record, %{}) == record
+    end
+
+    test "live_topology_retry_ids/3 preserves fresh and redirected live endpoints while ignoring absent peers" do
+      stale_records = [
+        %{local_device_id: "sr:src", neighbor_device_id: "sr:fresh-peer"},
+        %{local_device_id: "sr:local", neighbor_device_id: "sr:absent-peer"}
+      ]
+
+      pins = %{
+        "sr:src" => 1,
+        "sr:fresh-peer" => 1,
+        "sr:local" => 2,
+        "sr:absent-peer" => :absent
+      }
+
+      remap = %{"sr:src" => "sr:survivor"}
+
+      assert MapperResultsIngestor.live_topology_retry_ids(stale_records, pins, remap) ==
+               MapSet.new(["sr:survivor", "sr:fresh-peer", "sr:local"])
+    end
+
+    test "combine_topology_attempt_results/2 preserves attempt-1 links when retry fails" do
+      first = %{surviving: [%{local_device_id: "sr:a"}], rejected: []}
+      empty = %{surviving: [], rejected: []}
+
+      assert MapperResultsIngestor.combine_topology_attempt_results(first, {:error, :db_down}) ==
+               {:partial_error, first, :db_down}
+
+      assert MapperResultsIngestor.combine_topology_attempt_results(empty, {:error, :db_down}) ==
+               {:error, :db_down}
     end
   end
 

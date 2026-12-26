@@ -22,19 +22,23 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   alias ServiceRadar.Identity.AliasPolicy
   alias ServiceRadar.Identity.DeviceAliasState
   alias ServiceRadar.Inventory.Device
+  alias ServiceRadar.Inventory.DeviceFleetOrdinal
   alias ServiceRadar.Inventory.DeviceIdentifier
   alias ServiceRadar.Inventory.DevicePubSub
   alias ServiceRadar.Inventory.Identity.Address
+  alias ServiceRadar.Inventory.Identity.BatchResolver
   alias ServiceRadar.Inventory.Identity.DecisionLog
   alias ServiceRadar.Inventory.Identity.Fence
   alias ServiceRadar.Inventory.Identity.Ids
   alias ServiceRadar.Inventory.Identity.InterfaceMacs
   alias ServiceRadar.Inventory.Identity.Mac
+  alias ServiceRadar.Inventory.Identity.Registrar
   alias ServiceRadar.Inventory.Identity.Resolver
   alias ServiceRadar.Inventory.IdentityReconciler
   alias ServiceRadar.Inventory.Interface
   alias ServiceRadar.Inventory.InterfaceClassifier
   alias ServiceRadar.Inventory.InterfaceSettings
+  alias ServiceRadar.Inventory.MergeAudit
   alias ServiceRadar.Inventory.SourceIdentityDrift
   alias ServiceRadar.Inventory.Sync.AttributeStrength
   alias ServiceRadar.Inventory.Sync.DeviceRecords
@@ -251,7 +255,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     run_test_hook(:mapper_interfaces_after_pin)
 
     {pins, retained} = Fence.take_retained(pins, :mapper_interfaces)
-    {pins, absent} = take_absent_pins(pins)
+    {pins, absent} = take_absent_pins(pins, :mapper_interfaces)
     withheld = MapSet.union(retained, absent)
 
     live_tagged =
@@ -266,7 +270,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
       case fenced_interface_write_tagged(pins, classified_tagged, actor, redirect_sources) do
         {:ok, {written, invalid_redirects, stale_ids}} ->
-          abandon_invalid_redirects(invalid_redirects)
+          abandon_invalid_redirects(invalid_redirects, :mapper_interfaces)
 
           stale_records =
             live_tagged
@@ -296,20 +300,59 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     end)
   end
 
-  defp take_absent_pins(pins) do
+  defp take_absent_pins(pins, pipeline) do
     {absent, rest} = Map.split_with(pins, fn {_device_id, pin} -> pin == :absent end)
     absent_ids = absent |> Map.keys() |> Enum.sort()
 
     if absent_ids != [] do
-      Enum.each(absent_ids, &Fence.report_stale_target(:mapper_interfaces, &1, :absent))
+      Enum.each(absent_ids, &Fence.report_stale_target(pipeline, &1, :absent))
 
       Logger.info(
-        "identity fence: withheld interface write(s) for #{length(absent_ids)} absent " <>
-          "device(s) (pipeline=mapper_interfaces): " <> Enum.join(absent_ids, ", ")
+        "identity fence: withheld write(s) for #{length(absent_ids)} absent " <>
+          "device(s) (pipeline=#{pipeline}): " <> Enum.join(absent_ids, ", ")
       )
     end
 
     {rest, MapSet.new(absent_ids)}
+  end
+
+  defp take_purged_pins(pins, previous_live_ids, pipeline, actor) do
+    absent_ids = for {uid, :absent} <- pins, do: uid
+
+    if absent_ids == [] do
+      {pins, MapSet.new()}
+    else
+      known_ids =
+        DeviceFleetOrdinal
+        |> where([ordinal], ordinal.uid in ^absent_ids)
+        |> select([ordinal], ordinal.uid)
+        |> Repo.all()
+        |> Enum.into(previous_live_ids)
+
+      known_ids =
+        absent_ids
+        |> Enum.reject(&MapSet.member?(known_ids, &1))
+        |> BatchResolver.purged_merged_ids(actor)
+        |> Enum.into(known_ids)
+
+      {purged, rest} =
+        Map.split_with(pins, fn {device_id, pin} ->
+          pin == :absent and MapSet.member?(known_ids, device_id)
+        end)
+
+      purged_ids = purged |> Map.keys() |> Enum.sort()
+
+      if purged_ids != [] do
+        Enum.each(purged_ids, &Fence.report_stale_target(pipeline, &1, :absent))
+
+        Logger.info(
+          "identity fence: withheld write(s) for #{length(purged_ids)} purged " <>
+            "device(s) (pipeline=#{pipeline}): " <> Enum.join(purged_ids, ", ")
+        )
+      end
+
+      {rest, MapSet.new(purged_ids)}
+    end
   end
 
   defp fenced_interface_write_tagged(pins, classified_tagged, actor, redirect_sources) do
@@ -331,17 +374,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       end)
     end
 
-    result =
-      if map_size(redirect_sources) == 0 do
-        run_write.()
-      else
-        NotificationQueue.transact([Device], fn ->
-          case run_write.() do
-            {:ok, value} -> value
-            {:error, reason} -> Repo.rollback(reason)
-          end
-        end)
-      end
+    result = run_in_redirect_transaction(redirect_sources, run_write)
 
     case result do
       {:ok, {{written, invalid_redirects}, stale_ids}} ->
@@ -383,13 +416,11 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
     locked_sources =
       from(d in Device,
-        where: d.uid in ^source_ids,
-        select: {d.uid, d.deleted_at, d.deleted_reason}
+        where: d.uid in ^source_ids and is_nil(d.identity_purged_at),
+        select: {d.uid, {d.deleted_at, d.deleted_reason, d.identity_revision}}
       )
       |> Repo.all()
-      |> Map.new(fn {uid, deleted_at, deleted_reason} ->
-        {uid, {deleted_at, deleted_reason}}
-      end)
+      |> Map.new()
 
     redirect_sources
     |> Enum.filter(fn {source_id, target_id} ->
@@ -398,17 +429,35 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     |> MapSet.new(&elem(&1, 0))
   end
 
-  defp redirect_still_valid?({%DateTime{}, "merged"}, source_id, target_id, actor) do
+  defp redirect_still_valid?({%DateTime{}, "merged", rev}, source, {target, rev}, actor) do
+    direct_merge_target(source, actor) == target
+  end
+
+  defp redirect_still_valid?({%DateTime{}, "merged", _}, source_id, target_id, actor)
+       when is_binary(target_id) do
     Resolver.follow_canonical_device_id(source_id, actor) == target_id
   end
 
   defp redirect_still_valid?(_row, _source_id, _target_id, _actor), do: false
 
-  defp abandon_invalid_redirects(invalid_redirects) do
+  defp run_in_redirect_transaction(redirect_sources, run_write) do
+    if map_size(redirect_sources) == 0 do
+      run_write.()
+    else
+      NotificationQueue.transact([Device], fn ->
+        case run_write.() do
+          {:ok, value} -> value
+          {:error, reason} -> Repo.rollback(reason)
+        end
+      end)
+    end
+  end
+
+  defp abandon_invalid_redirects(invalid_redirects, pipeline) do
     if MapSet.size(invalid_redirects) > 0 do
       invalid_redirects
       |> Map.new(&{&1, :merged})
-      |> Fence.abandon(:mapper_interfaces)
+      |> Fence.abandon(pipeline)
     end
 
     :ok
@@ -557,34 +606,14 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
          canonical_seed_records = sanitize_topology_records(records),
          resolved_records = resolve_topology_device_ids(canonical_seed_records),
          {:ok, promoted_records} <- promote_topology_sightings(resolved_records, actor) do
-      final_records =
-        promoted_records
-        |> resolve_topology_device_ids()
-        |> enrich_resolved_topology_records()
+      final_records = resolve_topology_device_ids(promoted_records)
 
-      records_with_wireguard = add_deterministic_wireguard_links(final_records)
-
-      if records_with_wireguard == [] do
+      if final_records == [] do
         Logger.debug("No topology links to ingest after device ID resolution")
         record_job_runs(updates, status: :success, source_kind: :topology)
         :ok
       else
-        case insert_bulk(records_with_wireguard, TopologyLink, actor, "topology") do
-          # Per-record isolation: rejected records are counted into telemetry
-          # and filtered out, but the accepted evidence still reaches the graph
-          # projection instead of freezing the whole payload.
-          {:ok, %{rejected: rejected}} ->
-            emit_topology_ingest_rejections(rejected)
-            surviving = reject_rejected_topology_records(records_with_wireguard, rejected)
-            TopologyProjectionWorker.enqueue(:links, surviving)
-            maybe_bootstrap_topology_interface_metrics(surviving, actor)
-            record_job_runs(updates, status: :success, source_kind: :topology)
-            :ok
-
-          {:error, reason} ->
-            record_job_runs(updates, status: :error, source_kind: :topology, error: reason)
-            {:error, reason}
-        end
+        ingest_fenced_topology(final_records, updates, actor)
       end
     else
       {:error, reason} ->
@@ -592,6 +621,452 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
         {:error, reason}
     end
   end
+
+  defp ingest_fenced_topology(records, updates, actor) do
+    case write_fenced_topology(records, actor) do
+      {:ok, written} ->
+        dispatch_committed_topology_effects(written)
+
+        record_job_runs(updates, status: :success, source_kind: :topology)
+
+        :ok
+
+      {:partial_error, written, {:exception, exception, stacktrace}} ->
+        dispatch_committed_topology_effects(written)
+
+        record_job_runs(updates,
+          status: :error,
+          source_kind: :topology,
+          error: Exception.message(exception)
+        )
+
+        reraise exception, stacktrace
+
+      {:partial_error, written, reason} ->
+        dispatch_committed_topology_effects(written)
+        record_job_runs(updates, status: :error, source_kind: :topology, error: reason)
+        {:error, reason}
+
+      {:error, reason} ->
+        record_job_runs(updates, status: :error, source_kind: :topology, error: reason)
+        {:error, reason}
+    end
+  end
+
+  defp dispatch_committed_topology_effects(%{surviving: surviving, rejected: rejected}) do
+    emit_topology_ingest_rejections(rejected)
+
+    if surviving != [] do
+      TopologyProjectionWorker.enqueue(:links, Enum.map(surviving, &public_topology_record/1))
+    end
+  end
+
+  @doc false
+  @spec topology_record_device_ids(map()) :: [String.t()]
+  def topology_record_device_ids(record) when is_map(record) do
+    [
+      normalize_string(Map.get(record, :local_device_id)),
+      normalize_string(Map.get(record, :neighbor_device_id))
+    ]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.uniq()
+  end
+
+  @doc false
+  @spec remap_topology_record(map(), %{String.t() => String.t()}) :: map()
+  def remap_topology_record(record, remap) when is_map(remap) and map_size(remap) == 0, do: record
+
+  def remap_topology_record(record, remap) when is_map(record) and is_map(remap) do
+    local_id = Map.get(record, :local_device_id)
+    neighbor_id = Map.get(record, :neighbor_device_id)
+
+    record
+    |> Map.put(:local_device_id, Map.get(remap, local_id, local_id))
+    |> Map.put(:neighbor_device_id, Map.get(remap, neighbor_id, neighbor_id))
+  end
+
+  @doc false
+  @spec combine_topology_attempt_results(map(), {:ok, map()} | {:error, term()}) ::
+          {:ok, map()} | {:error, term()} | {:partial_error, map(), term()}
+  def combine_topology_attempt_results(first, {:ok, second}) do
+    {:ok,
+     %{
+       surviving: last_topology_records(first.surviving ++ second.surviving),
+       rejected: first.rejected ++ second.rejected
+     }}
+  end
+
+  def combine_topology_attempt_results(first, {:error, reason}) do
+    if first.surviving == [] do
+      {:error, reason}
+    else
+      {:partial_error, first, reason}
+    end
+  end
+
+  defp empty_written_topology_result, do: %{surviving: [], rejected: []}
+
+  defp write_fenced_topology(payload, actor) do
+    records = payload ++ deterministic_wireguard_links(payload, nil)
+    device_ids = Enum.flat_map(records, &topology_record_device_ids/1)
+    {pins, merged} = Fence.pin_batch_with_merged_revisions(device_ids)
+
+    batch = %{
+      actor: actor,
+      merged: merged,
+      committed: nil,
+      bootstrap?: topology_metric_bootstrap_enabled?(records)
+    }
+
+    tagged =
+      Enum.with_index(records, fn record, index ->
+        {topology_record_origins(record), Map.put(record, :mapper_order, index)}
+      end)
+
+    write_fenced_topology_tagged(tagged, batch, pins, %{}, MapSet.new())
+  end
+
+  defp direct_merge_target(uid, actor) do
+    case MergeAudit.get_merged_to(uid, actor: actor) do
+      {:ok, [%MergeAudit{to_device_id: target} | _]} -> target
+      _ -> nil
+    end
+  end
+
+  defp topology_record_origins(record) do
+    {normalize_string(Map.get(record, :local_device_id)),
+     normalize_string(Map.get(record, :neighbor_device_id))}
+  end
+
+  defp write_fenced_topology_tagged(tagged_records, batch, pins, redirect_sources, purged_ids) do
+    run_test_hook(:mapper_topology_after_pin)
+
+    {pins, retained} = Fence.take_retained(pins, :mapper_topology)
+    {pins, newly_purged} = take_purged_pins(pins, purged_ids, :mapper_topology, batch.actor)
+    withheld = MapSet.union(retained, newly_purged)
+
+    live_tagged =
+      Enum.reject(tagged_records, fn {_origins, record} ->
+        topology_endpoint_in_set?(record, withheld)
+      end)
+
+    if live_tagged == [] or map_size(pins) == 0 do
+      {:ok, empty_written_topology_result()}
+    else
+      run_fenced_topology_attempt(pins, live_tagged, batch, redirect_sources)
+    end
+  end
+
+  defp run_fenced_topology_attempt(pins, live_tagged, batch, redirect_sources) do
+    case fenced_topology_write_tagged(pins, live_tagged, batch, redirect_sources) do
+      {:ok, {{written, invalid_redirects, retry}, stale_ids}} ->
+        abandon_invalid_redirects(invalid_redirects, :mapper_topology)
+
+        case retry do
+          nil ->
+            pins |> Map.take(MapSet.to_list(stale_ids)) |> Fence.abandon(:mapper_topology)
+            {:ok, written}
+
+          {records, retry_pins, redirects} ->
+            retry_stale_topology(written, records, pins, batch, retry_pins, redirects)
+        end
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  defp fenced_topology_write_tagged(pins, live_tagged, batch, redirect_sources) do
+    run_in_redirect_transaction(redirect_sources, fn ->
+      lock_redirect_union(pins, redirect_sources)
+
+      Fence.fenced_write(pins, :mapper_topology, fn stale ->
+        invalid_redirects = invalid_redirect_sources(redirect_sources, batch.actor)
+        scrubbed = scrubbed_topology_ids(pins)
+
+        {stale_records, fresh_records} =
+          live_tagged
+          |> Enum.reject(fn {{local_origin, neighbor_origin}, record} ->
+            topology_endpoint_in_set?(record, scrubbed) or
+              origin_invalid?(local_origin, invalid_redirects) or
+              origin_invalid?(neighbor_origin, invalid_redirects)
+          end)
+          |> Enum.map(&elem(&1, 1))
+          |> Enum.split_with(&topology_endpoint_in_set?(&1, stale))
+
+        retry =
+          if stale_records != [] and is_nil(batch.committed) do
+            topology_retry_snapshot(stale_records, pins, stale, batch)
+          end
+
+        eligible = revalidate_topology_owners(fresh_records, batch.committed || %{})
+
+        case execute_topology_bulk(eligible, pins, batch) do
+          {:ok, written} -> {:ok, {written, invalid_redirects, retry}}
+          {:error, reason} -> {:error, reason}
+        end
+      end)
+    end)
+  end
+
+  defp topology_retry_snapshot(records, pins, stale, batch) do
+    {observed, merged} = Fence.pin_batch_with_merged_revisions(MapSet.to_list(stale))
+
+    redirects =
+      for {uid, revision} <- merged,
+          pin = Map.fetch!(pins, uid),
+          (is_integer(pin) and revision == pin + 1) or batch.merged[uid] == revision,
+          target = direct_merge_target(uid, batch.actor),
+          is_binary(target) and target != uid,
+          into: %{},
+          do: {uid, {target, revision}}
+
+    targets =
+      redirects
+      |> Enum.map(fn {_uid, {target, _revision}} -> target end)
+      |> Enum.reject(&Map.has_key?(pins, &1))
+      |> Fence.pin_batch()
+
+    retry_pins =
+      Map.merge(pins, observed, fn
+        _uid, :merged, _current ->
+          :merged
+
+        _uid, previous, current
+        when is_integer(previous) and is_integer(current) and current > previous + 1 ->
+          previous
+
+        _uid, _previous, current ->
+          current
+      end)
+
+    {records, Map.merge(retry_pins, targets), redirects}
+  end
+
+  defp scrubbed_topology_ids(pins) do
+    ids = Map.keys(pins)
+
+    scrubbed =
+      Device
+      |> where([device], device.uid in ^ids and not is_nil(device.identity_purged_at))
+      |> select([device], device.uid)
+      |> Repo.all()
+
+    Enum.each(scrubbed, &Fence.report_stale_target(:mapper_topology, &1, pins[&1]))
+    MapSet.new(scrubbed)
+  end
+
+  defp revalidate_topology_owners(records, committed) do
+    {inferred, ordinary} = Enum.split_with(records, &(&1[:resolved_fields] == :wireguard))
+
+    ordinary = current_topology_records(ordinary)
+
+    payload =
+      committed
+      |> Map.values()
+      |> Enum.reject(&(&1[:resolved_fields] == :wireguard))
+      |> Enum.concat(ordinary)
+      |> Enum.sort_by(& &1.mapper_order)
+      |> last_topology_records()
+
+    enriched =
+      enrich_resolved_topology_records(ordinary, %{
+        devices_by_uid: topology_enrichment_devices(ordinary),
+        strong_device_ids: strong_topology_device_ids(payload)
+      })
+
+    Enum.filter(enriched ++ revalidate_wireguard_links(inferred, payload), fn record ->
+      previous = committed[normalized_topology_key(record)]
+      is_nil(previous) or record.mapper_order > previous.mapper_order
+    end)
+  end
+
+  defp current_topology_records(ordinary) do
+    evidence =
+      for record <- ordinary, {_, source} <- Map.get(record, :resolved_fields, %{}), do: source
+
+    indexes = topology_indexes(for {original, _} <- evidence, original, do: original)
+    owners = address_owners(for {_, ip} <- evidence, ip, do: ip)
+
+    Enum.filter(ordinary, fn record ->
+      index = indexes[normalize_partition(record.partition)]
+      fields = Map.get(record, :resolved_fields, %{})
+      Enum.all?(fields, &current_topology_owner?(&1, record, index, owners))
+    end)
+  end
+
+  defp revalidate_wireguard_links([], _payload), do: []
+
+  defp revalidate_wireguard_links(inferred, payload) do
+    tunnels =
+      payload
+      |> deterministic_wireguard_links(hd(inferred))
+      |> Map.new(&{wireguard_key(&1), &1})
+
+    for record <- inferred,
+        current = tunnels[wireguard_key(record)],
+        do: Map.put(current, :mapper_order, record.mapper_order)
+  end
+
+  defp current_topology_owner?({field, {nil, ip}}, record, _index, owners) do
+    address_owner(owners, topology_record_partition(record), ip, record[field]) == :current
+  end
+
+  defp current_topology_owner?({field, {original, ip}}, record, index, owners) do
+    uid = record[field]
+
+    (is_nil(ip) or address_owner(owners, topology_record_partition(record), ip, uid) != :displaced) and
+      match?([%{^field => ^uid}], resolve_topology_endpoints([original], index))
+  end
+
+  defp wireguard_key(record) do
+    Enum.sort([
+      {record.local_device_id, record.local_if_name},
+      {record.neighbor_device_id, record.neighbor_port_id}
+    ])
+  end
+
+  defp address_owners([]), do: %{}
+  defp address_owners([nil]), do: %{}
+
+  defp address_owners(ips) do
+    ips = ips |> Enum.map(&normalize_string/1) |> Enum.reject(&is_nil/1) |> Enum.uniq()
+
+    primary =
+      Repo.all(
+        from(d in Device,
+          where: is_nil(d.deleted_at) and d.ip in ^ips,
+          select: {d.partition, d.ip, d.uid, :current}
+        )
+      )
+
+    aliases =
+      Repo.all(
+        from(a in DeviceAliasState,
+          join: d in Device,
+          on: d.uid == a.device_id,
+          where: is_nil(d.deleted_at) and a.alias_type == :ip and a.alias_value in ^ips,
+          select: {a.partition, a.alias_value, a.device_id, a.state}
+        )
+      )
+
+    owners =
+      Enum.reduce(aliases ++ primary, %{}, fn {partition, ip, uid, state}, acc ->
+        key = {normalize_partition(partition), ip}
+        status = if state in [:stale, :replaced, :archived], do: :displaced, else: :current
+        Map.update(acc, key, %{uid => status}, &Map.put(&1, uid, status))
+      end)
+
+    []
+    |> topology_identifiers(ips)
+    |> Repo.all()
+    |> Enum.reduce(owners, fn {_type, ip, device_id, partition}, acc ->
+      uid = normalize_string(device_id)
+
+      if canonical_topology_uid?(uid) do
+        Map.put(acc, {normalize_partition(partition), ip}, %{uid => :current})
+      else
+        acc
+      end
+    end)
+  end
+
+  defp address_owner(_owners, _partition, _ip, nil), do: :unknown
+
+  defp address_owner(owners, partition, ip, uid) do
+    holders = Map.get(owners, {normalize_partition(partition), normalize_string(ip)}, %{})
+
+    case Map.fetch(holders, uid) do
+      {:ok, status} -> status
+      :error -> if :current in Map.values(holders), do: :displaced, else: :unknown
+    end
+  end
+
+  defp execute_topology_bulk([], _pins, _batch), do: {:ok, empty_written_topology_result()}
+
+  defp execute_topology_bulk(fresh_records, pins, %{actor: actor, bootstrap?: bootstrap?}) do
+    # Bootstrap settings only for accepted links in this transaction.
+    # Projection and rejection telemetry run after commit.
+    fresh_records = last_topology_records(fresh_records)
+    rows = Enum.map(fresh_records, &public_topology_record/1)
+
+    case insert_bulk(rows, TopologyLink, actor, "topology") do
+      {:ok, %{rejected: rejected}} ->
+        surviving = reject_rejected_topology_records(fresh_records, rejected)
+
+        if bootstrap? do
+          surviving
+          |> Enum.filter(fn record ->
+            is_integer(Map.get(pins, normalize_string(Map.get(record, :local_device_id))))
+          end)
+          |> bootstrap_topology_interface_metrics(actor)
+        end
+
+        {:ok, %{surviving: surviving, rejected: rejected}}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  @doc false
+  @spec live_topology_retry_ids([map()], %{String.t() => Fence.batch_pin()}, %{
+          String.t() => String.t()
+        }) :: MapSet.t()
+  def live_topology_retry_ids(stale_records, pins, remap) do
+    stale_records
+    |> Enum.flat_map(&topology_record_device_ids/1)
+    |> Enum.filter(fn uid ->
+      pin = Map.get(pins, uid)
+      is_integer(pin) or pin == :merged or Map.get(remap, uid, uid) != uid
+    end)
+    |> MapSet.new(&Map.get(remap, &1, &1))
+  end
+
+  defp retry_stale_topology(written, records, pins, batch, retry_pins, redirects) do
+    remap = Map.new(redirects, fn {uid, {target, _revision}} -> {uid, target} end)
+    live_ids = live_topology_retry_ids(records, pins, remap)
+    committed = Map.new(written.surviving, &{normalized_topology_key(&1), &1})
+
+    tagged =
+      Enum.map(records, fn record ->
+        {topology_record_origins(record), remap_topology_record(record, remap)}
+      end)
+
+    ids = Enum.flat_map(tagged, fn {_, record} -> topology_record_device_ids(record) end)
+    run_test_hook(:mapper_topology_before_retry_pin)
+
+    targets = Map.take(retry_pins, ids)
+
+    retry_batch = %{batch | committed: committed}
+
+    second_result =
+      write_fenced_topology_tagged(tagged, retry_batch, targets, redirects, live_ids)
+
+    combine_topology_attempt_results(written, second_result)
+  rescue
+    exception ->
+      if written.surviving == [] do
+        reraise exception, __STACKTRACE__
+      else
+        {:partial_error, written, {:exception, exception, __STACKTRACE__}}
+      end
+  end
+
+  defp topology_endpoint_in_set?(record, id_set) do
+    if MapSet.size(id_set) == 0 do
+      false
+    else
+      record
+      |> topology_record_device_ids()
+      |> Enum.any?(&MapSet.member?(id_set, &1))
+    end
+  end
+
+  defp origin_invalid?(nil, _invalid_redirects), do: false
+
+  defp origin_invalid?(origin_id, invalid_redirects),
+    do: MapSet.member?(invalid_redirects, origin_id)
 
   @required_topology_metrics ~w(ifInOctets ifInUcastPkts ifOutOctets ifOutUcastPkts)
   @required_topology_metrics_hc ~w(ifHCInOctets ifHCInUcastPkts ifHCOutOctets ifHCOutUcastPkts)
@@ -728,14 +1203,12 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
   defp hc_required_topology_metrics(_), do: []
 
-  defp maybe_bootstrap_topology_interface_metrics(records, actor) when is_list(records) do
-    if topology_metric_bootstrap_enabled?(records) do
-      records
-      |> topology_metric_bootstrap_targets()
-      |> Enum.each(fn {device_id, if_index} ->
-        ensure_topology_interface_metric_settings(device_id, if_index, actor)
-      end)
-    end
+  defp bootstrap_topology_interface_metrics(records, actor) do
+    records
+    |> topology_metric_bootstrap_targets()
+    |> Enum.each(fn {device_id, if_index} ->
+      ensure_topology_interface_metric_settings(device_id, if_index, actor)
+    end)
 
     :ok
   rescue
@@ -848,7 +1321,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       Enum.reduce(candidates, %{}, fn candidate, acc ->
         case promote_topology_sighting(candidate, actor) do
           {:ok, ip, uid} when is_binary(ip) and is_binary(uid) ->
-            Map.put_new(acc, ip, uid)
+            Map.put_new(acc, {normalize_partition(candidate.partition), ip}, uid)
 
           _ ->
             acc
@@ -866,9 +1339,14 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
           else
             ip = normalize_alias_ip(record.neighbor_mgmt_addr)
 
-            case Map.get(promoted_ip_to_uid, ip) do
-              uid when is_binary(uid) -> %{record | neighbor_device_id: uid}
-              _ -> record
+            case Map.get(promoted_ip_to_uid, {normalize_partition(record.partition), ip}) do
+              uid when is_binary(uid) ->
+                record
+                |> Map.put(:neighbor_device_id, uid)
+                |> mark_resolved_field(:neighbor_device_id, {nil, ip})
+
+              _ ->
+                record
             end
           end
         end)
@@ -1033,7 +1511,10 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
            actor
          ) do
       {:ok, uid} ->
-        touch_topology_candidate(uid, candidate_ip, metadata, actor)
+        _ = touch_topology_candidate(uid, candidate_ip, metadata, actor, {:mac, partition})
+
+      {:bound, uid} ->
+        _ = touch_topology_candidate(uid, candidate_ip, metadata, actor, {:ip, partition})
 
       {:error, reason} ->
         Logger.debug(
@@ -1116,8 +1597,27 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       # Cross-subnet / observed-join FDB is excluded: that evidence can
       # pair one chassis MAC with another host's IP, which is how a dead
       # MikroTik CHR absorbed a live vJunos identity.
-      register_mapper_mac_identifiers(existing_uid, [mac], candidate_ip, partition, actor)
-      {:ok, existing_uid}
+      case register_fenced_mapper_mac_identifiers(
+             existing_uid,
+             [mac],
+             candidate_ip,
+             partition,
+             actor
+           ) do
+        {:error, :mac_conflict} ->
+          create_endpoint_topology_device(
+            uid,
+            mac,
+            candidate_ip,
+            partition,
+            source_device_id,
+            metadata,
+            actor
+          )
+
+        other ->
+          other
+      end
     else
       create_endpoint_topology_device(
         uid,
@@ -1134,7 +1634,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   defp find_live_device_uid_by_ip(nil, _partition, _actor), do: nil
 
   defp find_live_device_uid_by_ip(candidate_ip, partition, actor) do
-    case lookup_device_uids_by_ip([candidate_ip]) do
+    case lookup_address_uids([candidate_ip], partition) do
       %{^candidate_ip => uid} when is_binary(uid) ->
         uid
 
@@ -1150,10 +1650,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   # identity at all — empty `mac` column and no registered :mac identifier
   # rows — or one matching the sighting MAC may be bound. A failed check
   # counts as a conflict (do not bind) rather than crashing the promotion.
-  # NOTE: `find_live_device_uid_by_ip` may already have reactivated a stale
-  # :ip alias before this guard rejects; the reactivation lives in the shared
-  # alias helper (`alias_device_uid/2`) used by non-endpoint paths too, so it
-  # is left in place rather than restructured.
+  # Alias reactivation can commit during address lookup even if this
+  # separate MAC binding check rejects the candidate.
   defp bindable_endpoint_ip_device?(device_uid, mac, actor) do
     not device_mac_column_conflict?(device_uid, mac, actor) and
       not registered_mac_identifier_conflict?(device_uid, mac)
@@ -1194,6 +1692,61 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       true
   end
 
+  defp bindable_macs?(device_uid, macs, actor) do
+    Enum.all?(macs, &bindable_endpoint_ip_device?(device_uid, &1, actor))
+  end
+
+  defp register_fenced_mapper_mac_identifiers(uid, macs, ip, partition, actor) do
+    pins = Fence.pin_batch([uid])
+    {pins, retained} = Fence.take_retained(pins, :mapper_topology_candidate)
+    {pins, absent} = take_absent_pins(pins, :mapper_topology_candidate)
+
+    cond do
+      MapSet.member?(retained, uid) ->
+        {:error, :retained_tombstone}
+
+      MapSet.member?(absent, uid) ->
+        {:error, :absent_device}
+
+      true ->
+        execute_fenced_mac_registration(uid, pins, macs, ip, partition, actor)
+    end
+  end
+
+  defp execute_fenced_mac_registration(uid, pins, macs, ip, partition, actor) do
+    case Fence.fenced_write(pins, :mapper_topology_candidate, fn stale ->
+           cond do
+             MapSet.member?(stale, uid) ->
+               {:ok, :stale}
+
+             address_owner(address_owners([ip]), partition, ip, uid) != :current ->
+               {:ok, :stale}
+
+             not bindable_macs?(uid, macs, actor) ->
+               {:ok, :conflict}
+
+             true ->
+               case register_mapper_mac_identifiers(uid, macs, ip, partition, actor, :defer) do
+                 :ok -> {:ok, :written}
+                 {:error, _} = error -> error
+               end
+           end
+         end) do
+      {:ok, {:written, _stale}} ->
+        {:bound, uid}
+
+      {:ok, {:conflict, _stale}} ->
+        {:error, :mac_conflict}
+
+      {:ok, {:stale, _stale}} ->
+        Fence.abandon(pins, :mapper_topology_candidate)
+        {:error, :identity_fence_stale}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
   defp create_endpoint_topology_device(
          uid,
          mac,
@@ -1207,6 +1760,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       maybe_put(
         %{
           uid: uid,
+          partition: partition,
           mac: mac,
           discovery_sources: ["mapper", "sighting"],
           metadata: sighting_metadata(metadata, source_device_id)
@@ -1215,18 +1769,42 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
         candidate_ip
       )
 
-    case Device
-         |> Ash.Changeset.for_create(:create, attrs)
-         |> Ash.create(actor: actor) do
-      {:ok, _device} ->
-        register_mapper_mac_identifiers(uid, [mac], candidate_ip, partition, actor)
+    pins = Fence.pin_batch([uid])
+    {pins, retained} = Fence.take_retained(pins, :mapper_topology_candidate)
+
+    if MapSet.member?(retained, uid) do
+      {:error, :retained_tombstone}
+    else
+      execute_create_endpoint_device(pins, uid, mac, candidate_ip, partition, attrs, actor)
+    end
+  end
+
+  defp execute_create_endpoint_device(pins, uid, mac, candidate_ip, partition, attrs, actor) do
+    case Fence.fenced_write(pins, :mapper_topology_candidate, fn stale ->
+           if MapSet.member?(stale, uid) do
+             {:error, :identity_fence_stale}
+           else
+             create_endpoint_device_and_mac(uid, mac, candidate_ip, partition, attrs, actor)
+           end
+         end) do
+      {:ok, {^uid, _stale}} ->
         {:ok, uid}
 
       {:error, %Invalid{errors: errors}} ->
-        recover_existing_device_uid(uid, candidate_ip, errors, actor)
+        recover_existing_device_uid(uid, candidate_ip, partition, errors, actor)
 
       {:error, reason} ->
         {:error, reason}
+    end
+  end
+
+  defp create_endpoint_device_and_mac(uid, mac, candidate_ip, partition, attrs, actor) do
+    changeset = Ash.Changeset.for_create(Device, :create, attrs)
+
+    with {:ok, _device} <- Ash.create(changeset, actor: actor),
+         :ok <-
+           register_mapper_mac_identifiers(uid, [mac], candidate_ip, partition, actor, :defer) do
+      {:ok, uid}
     end
   end
 
@@ -1257,8 +1835,10 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
            actor
          ) do
       {:ok, uid} ->
-        touch_topology_candidate(uid, candidate_ip, metadata, actor)
-        {:ok, candidate_ip, uid}
+        case touch_topology_candidate(uid, candidate_ip, metadata, actor, {:ip, partition}) do
+          {:ok, touched_uid} -> {:ok, candidate_ip, touched_uid}
+          {:error, _reason} -> :skip
+        end
 
       {:error, reason} ->
         Logger.debug(
@@ -1276,7 +1856,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
          metadata,
          actor
        ) do
-    case lookup_device_uids_by_ip([candidate_ip]) do
+    case lookup_address_uids([candidate_ip], partition) do
       %{^candidate_ip => uid} ->
         {:ok, uid}
 
@@ -1319,47 +1899,123 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
         attrs = %{
           uid: uid,
           ip: candidate_ip,
+          partition: partition,
           discovery_sources: ["mapper", "sighting"],
           metadata: metadata
         }
 
-        case Device
-             |> Ash.Changeset.for_create(:create, attrs)
-             |> Ash.create(actor: actor) do
-          {:ok, _device} ->
-            {:ok, uid}
-
-          {:error, %Invalid{errors: errors}} ->
-            recover_existing_device_uid(uid, candidate_ip, errors, actor)
-
-          {:error, reason} ->
-            {:error, reason}
-        end
+        create_fenced_provisional_device(
+          uid,
+          candidate_ip,
+          attrs,
+          :mapper_topology_candidate,
+          actor
+        )
       end
     end
   end
 
-  defp touch_topology_candidate(uid, candidate_ip, metadata, actor) do
-    with {:ok, %Device{} = device} <- Device.get_by_uid(uid, true, actor: actor) do
+  @doc false
+  def touch_topology_candidate(uid, candidate_ip, metadata, actor) do
+    touch_topology_candidate(uid, candidate_ip, metadata, actor, {:ip, nil})
+  end
+
+  defp touch_topology_candidate(uid, candidate_ip, metadata, actor, evidence) do
+    pins = Fence.pin_batch([uid])
+    {pins, retained} = Fence.take_retained(pins, :mapper_topology_candidate)
+    {pins, absent} = take_absent_pins(pins, :mapper_topology_candidate)
+
+    cond do
+      MapSet.member?(retained, uid) ->
+        {:error, :retained_tombstone}
+
+      MapSet.member?(absent, uid) ->
+        {:error, :absent_device}
+
+      true ->
+        execute_touch_topology_candidate(pins, uid, candidate_ip, metadata, actor, evidence)
+    end
+  rescue
+    e ->
+      Logger.debug("Failed to refresh topology candidate #{uid}: #{inspect(e)}")
+      {:error, e}
+  end
+
+  defp execute_touch_topology_candidate(pins, uid, candidate_ip, metadata, actor, evidence) do
+    case Fence.fenced_write(pins, :mapper_topology_candidate, fn stale ->
+           if MapSet.member?(stale, uid) do
+             {:ok, :stale}
+           else
+             update_live_topology_candidate(uid, candidate_ip, metadata, actor, evidence)
+           end
+         end) do
+      {:ok, {{:updated, ^uid}, _stale}} ->
+        {:ok, uid}
+
+      {:ok, {{:skipped, _}, _stale}} ->
+        {:error, :not_live}
+
+      {:ok, {:stale, _stale}} ->
+        Fence.abandon(pins, :mapper_topology_candidate)
+        {:error, :identity_fence_stale}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp update_live_topology_candidate(uid, candidate_ip, metadata, actor, {source, partition}) do
+    with {:ok, %Device{deleted_at: nil} = device} <- Device.get_by_uid(uid, false, actor: actor),
+         owners = address_owners([candidate_ip]),
+         owner = address_owner(owners, partition || device.partition, candidate_ip, uid),
+         true <- source == :mac or owner != :displaced do
       merged_metadata = Map.merge(Map.new(device.metadata || %{}), metadata)
       merged_sources = merge_topology_discovery_sources(device.discovery_sources)
       attrs = %{metadata: merged_metadata, discovery_sources: merged_sources}
 
       attrs =
-        if present?(device.ip) or is_nil(candidate_ip),
+        if present?(device.ip) or is_nil(candidate_ip) or owner == :displaced,
           do: attrs,
           else: Map.put(attrs, :ip, candidate_ip)
 
-      device
-      |> Ash.Changeset.for_update(:update, attrs)
-      |> Ash.update(actor: actor)
+      case device
+           |> Ash.Changeset.for_update(:update, attrs)
+           |> Ash.update(actor: actor) do
+        {:ok, _updated} -> {:ok, {:updated, uid}}
+        {:error, reason} -> {:error, reason}
+      end
+    else
+      false -> {:ok, :stale}
+      _ -> {:ok, {:skipped, uid}}
     end
+  end
 
-    :ok
-  rescue
-    e ->
-      Logger.debug("Failed to refresh topology candidate #{uid}: #{inspect(e)}")
-      :ok
+  defp create_fenced_provisional_device(uid, ip, attrs, pipeline, actor) do
+    pins = Fence.pin_batch([uid])
+    {pins, retained} = Fence.take_retained(pins, pipeline)
+
+    if MapSet.member?(retained, uid) do
+      {:error, :retained_tombstone}
+    else
+      case Fence.fenced_write(pins, pipeline, fn stale ->
+             if MapSet.member?(stale, uid) do
+               {:error, :identity_fence_stale}
+             else
+               Device
+               |> Ash.Changeset.for_create(:create, attrs)
+               |> Ash.create(actor: actor)
+             end
+           end) do
+        {:ok, {_device, _stale}} ->
+          {:ok, uid}
+
+        {:error, %Invalid{errors: errors}} ->
+          recover_existing_device_uid(uid, ip, attrs.partition, errors, actor)
+
+        {:error, reason} ->
+          {:error, reason}
+      end
+    end
   end
 
   defp merge_topology_discovery_sources(existing_sources) do
@@ -1909,26 +2565,67 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   def persist_role_metadata(updates, actor) do
     current = current_device_metadata(Enum.map(updates, & &1.device_id))
 
-    Enum.each(updates, fn %{device_id: device_id, role: role} ->
-      case Map.fetch(current, device_id) do
-        {:ok, metadata} ->
-          if role_metadata_changed?(metadata, role),
-            do: write_role_metadata(device_id, role, actor)
+    to_write =
+      Enum.filter(updates, fn %{device_id: device_id, role: role} ->
+        case Map.fetch(current, device_id) do
+          {:ok, metadata} -> role_metadata_changed?(metadata, role)
+          :error -> false
+        end
+      end)
 
-        :error ->
-          :ok
-      end
-    end)
+    cond do
+      to_write == [] ->
+        :ok
+
+      Repo.in_transaction?() ->
+        Enum.each(to_write, fn %{device_id: device_id, role: role} ->
+          write_role_metadata(device_id, role, actor)
+        end)
+
+      true ->
+        persist_role_metadata_fenced(to_write, actor)
+    end
   end
 
-  # Deleted devices included, as the per-device read this replaced did.
+  defp persist_role_metadata_fenced(to_write, actor) do
+    run_test_hook(:mapper_role_before_pin)
+    pins = Fence.pin_batch(Enum.map(to_write, & &1.device_id))
+    {pins, retained} = Fence.take_retained(pins, :mapper_role_metadata)
+    {pins, absent} = take_absent_pins(pins, :mapper_role_metadata)
+    withheld = MapSet.union(retained, absent)
+
+    if map_size(pins) > 0 do
+      _ =
+        Fence.fenced_write(pins, :mapper_role_metadata, fn stale ->
+          to_write
+          |> Enum.reject(fn %{device_id: device_id} ->
+            MapSet.member?(withheld, device_id) or MapSet.member?(stale, device_id)
+          end)
+          |> Enum.each(fn %{device_id: device_id, role: role} ->
+            write_role_metadata(device_id, role, actor)
+          end)
+
+          {:ok, :ok}
+        end)
+    end
+
+    :ok
+  rescue
+    e ->
+      Logger.warning("Fenced role metadata persistence failed: #{inspect(e)}")
+      :ok
+  end
+
   defp current_device_metadata(device_ids) do
     device_ids
     |> Enum.reject(&is_nil/1)
     |> Enum.uniq()
     |> Enum.chunk_every(@batch_lookup_chunk_size)
     |> Enum.reduce(%{}, fn chunk, acc ->
-      from(d in Device, where: d.uid in ^chunk, select: {d.uid, d.metadata})
+      from(d in Device,
+        where: d.uid in ^chunk and is_nil(d.deleted_at),
+        select: {d.uid, d.metadata}
+      )
       |> Repo.all()
       |> Map.new(fn {uid, metadata} -> {uid, Map.new(metadata || %{})} end)
       |> Map.merge(acc)
@@ -2038,15 +2735,42 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     alias_reader = Keyword.get(opts, :alias_reader, &alias_rows_by_ip/2)
 
     entries =
-      Enum.filter(entries, fn {ip, _partition, _source} -> seedable_candidate_address?(ip) end)
+      for {ip, partition, source} <- entries,
+          seedable_candidate_address?(ip),
+          do: {ip, normalize_partition(partition), source}
 
-    ips = entries |> Enum.map(&elem(&1, 0)) |> Enum.uniq()
-    held = ips |> lookup_device_uids_by_ip_chunked() |> Map.keys() |> MapSet.new()
-    unheld_ips = Enum.reject(ips, &MapSet.member?(held, &1))
+    chunks =
+      entries
+      |> Enum.map(&elem(&1, 0))
+      |> Enum.uniq()
+      |> Enum.chunk_every(@batch_lookup_chunk_size)
+
+    held =
+      for ips <- chunks,
+          ip <-
+            Repo.all(
+              from(d in Device, where: is_nil(d.deleted_at) and d.ip in ^ips, select: d.ip)
+            ),
+          into: MapSet.new(),
+          do: ip
+
+    registered =
+      for ips <- chunks,
+          {_, ip, uid, partition} <- Repo.all(topology_identifiers([], ips)),
+          canonical_topology_uid?(normalize_string(uid)),
+          into: MapSet.new(),
+          do: {normalize_partition(partition), ip}
+
+    entries =
+      Enum.reject(entries, fn {ip, partition, _} ->
+        MapSet.member?(held, ip) or MapSet.member?(registered, {partition, ip})
+      end)
+
+    unheld_ips = entries |> Enum.map(&elem(&1, 0)) |> Enum.uniq()
     alias_rows = alias_reader.(unheld_ips, actor)
 
     _held =
-      Enum.reduce(entries, held, fn {ip, partition, source_device_id}, held ->
+      Enum.reduce(entries, MapSet.new(), fn {ip, partition, source_device_id}, held ->
         if MapSet.member?(held, ip) do
           held
         else
@@ -2065,12 +2789,6 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     :ok
   end
 
-  defp lookup_device_uids_by_ip_chunked(ips) do
-    ips
-    |> Enum.chunk_every(@batch_lookup_chunk_size)
-    |> Enum.reduce(%{}, &Map.merge(&2, lookup_device_uids_by_ip(&1)))
-  end
-
   defp create_candidate_device_for_ip(ip, partition, source_device_id, actor) do
     with {:ok, uid} <- resolve_device_uid_via_dire(ip, partition, [], actor) do
       metadata = %{
@@ -2087,17 +2805,18 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
                %{},
                actor
              ) do
-        attrs = %{uid: uid, ip: ip, discovery_sources: ["mapper"], metadata: metadata}
+        attrs = %{
+          uid: uid,
+          ip: ip,
+          partition: partition,
+          discovery_sources: ["mapper"],
+          metadata: metadata
+        }
 
-        case Device
-             |> Ash.Changeset.for_create(:create, attrs)
-             |> Ash.create(actor: actor) do
-          {:ok, _device} ->
-            Logger.info("Mapper created candidate device #{uid} for filtered IP #{ip}")
-            {:ok, uid}
-
-          {:error, %Invalid{errors: errors}} ->
-            recover_existing_device_uid(uid, ip, errors, actor)
+        case create_fenced_provisional_device(uid, ip, attrs, :mapper_candidate_seed, actor) do
+          {:ok, created_uid} ->
+            Logger.info("Mapper created candidate device #{created_uid} for filtered IP #{ip}")
+            {:ok, created_uid}
 
           {:error, reason} ->
             Logger.warning(
@@ -2135,22 +2854,31 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   defp resolve_device_ids([], _actor), do: []
 
   defp resolve_device_ids(records, actor) do
+    records
+    |> Enum.group_by(&normalize_partition(&1.partition))
+    |> Enum.flat_map(fn {partition, group} ->
+      resolve_partition_devices(group, partition, actor)
+    end)
+  end
+
+  defp resolve_partition_devices(records, partition, actor) do
     device_ips =
       records
       |> Enum.map(& &1.device_ip)
       |> Enum.reject(&is_nil/1)
       |> Enum.uniq()
 
-    # Live holders of the polled addresses: address evidence, never identity.
-    holders = lookup_device_uids_by_ip(device_ips)
-
     {mac_ips, address_ips} =
       Enum.split_with(device_ips, &(derive_identity_macs(&1, records) != []))
+
+    # Live holders of the polled addresses: address evidence, never identity.
+    holders = lookup_device_uids_by_ip(device_ips, partition)
+    address_holders = Map.merge(holders, registered_ip_uids(address_ips, partition))
 
     ip_to_uid =
       mac_ips
       |> resolve_devices_by_macs(records, holders, actor)
-      |> resolve_devices_by_address(address_ips, records, holders, actor)
+      |> resolve_devices_by_address(address_ips, records, address_holders, actor)
 
     # Update records with resolved device_ids, filtering out those we can't resolve
     records
@@ -2219,7 +2947,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       entry = sighting_entry(device_uid, device_ip, partition, [], address_seed_metadata())
 
       with :new <- retained_mapper_uid(entry, parent_ips, ip_to_uid, actor) do
-        create_address_seeded_device(device_uid, device_ip, parent_ips, ip_to_uid, actor)
+        create_address_seeded_device(entry, parent_ips, ip_to_uid, actor)
       end
     end
   end
@@ -2346,7 +3074,9 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     end
   end
 
-  defp create_address_seeded_device(device_uid, device_ip, parent_ips, ip_to_uid, actor) do
+  defp create_address_seeded_device(entry, parent_ips, ip_to_uid, actor) do
+    %{uid: device_uid, device_ip: device_ip, partition: partition} = entry
+
     # If this IP appears as an interface address on another device, set management_device_id
     management_device_id = find_management_device_uid(device_ip, parent_ips, ip_to_uid)
 
@@ -2355,25 +3085,34 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
         %{
           uid: device_uid,
           ip: device_ip,
+          partition: partition,
           discovery_sources: ["mapper"],
-          metadata: address_seed_metadata()
+          metadata: entry.metadata
         },
         management_device_id
       )
 
-    case Device
-         |> Ash.Changeset.for_create(:create, attrs)
-         |> Ash.create(actor: actor) do
-      {:ok, _device} ->
-        Logger.info("Mapper created device #{device_uid} for IP #{device_ip}")
+    case create_fenced_provisional_device(
+           device_uid,
+           device_ip,
+           attrs,
+           :mapper_address_seed,
+           actor
+         ) do
+      {:ok, created_uid} ->
+        Logger.info("Mapper created device #{created_uid} for IP #{device_ip}")
 
-        if management_device_id,
-          do: TopologyGraph.upsert_managed_by(device_uid, management_device_id)
+        if management_device_id && created_uid == device_uid do
+          if Repo.in_transaction?() do
+            NotificationQueue.after_commit(fn ->
+              publish_stored_management_links([device_uid])
+            end)
+          else
+            publish_stored_management_links([device_uid])
+          end
+        end
 
-        {:ok, device_uid}
-
-      {:error, %Invalid{errors: errors}} ->
-        recover_existing_device_uid(device_uid, device_ip, errors, actor)
+        {:ok, created_uid}
 
       {:error, reason} ->
         {:error, reason}
@@ -2574,7 +3313,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
   # A poll of a device identified by the MACs its own interfaces report is an
   # identity-bearing observation of it (`DeviceWrites.observed_after?/2`), as an agent
-  # check-in is. An address-seeded device (`create_address_seeded_device/5`) is not: nothing
+  # check-in is. An address-seeded device (`create_address_seeded_device/4`) is not: nothing
   # but the address identifies it. The stamp only moves forward.
   defp stamp_identity_observed([], _observed_at), do: :ok
 
@@ -3500,7 +4239,15 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   defp register_unowned_macs(%{macs: macs, partition: partition} = polled, actor) do
     owned = macs |> mac_owner_rows(partition) |> MapSet.new(fn {mac, _uid} -> mac end)
     unowned = Enum.reject(macs, &MapSet.member?(owned, &1))
-    register_mapper_mac_identifiers(polled.uid, unowned, polled.device_ip, partition, actor)
+
+    register_mapper_mac_identifiers(
+      polled.uid,
+      unowned,
+      polled.device_ip,
+      partition,
+      actor,
+      :sync
+    )
   end
 
   # All mapper device creation routes through DIRE: the reconciler decides the
@@ -3536,9 +4283,9 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   # the same device. Confidence is derived per-MAC (IEEE local bit) inside the
   # reconciler. The polling agent's `agent_id` is never registered for the
   # polled device (Polling Agent Exclusion).
-  defp register_mapper_mac_identifiers(_device_uid, [], _ip, _partition, _actor), do: :ok
+  defp register_mapper_mac_identifiers(_device_uid, [], _ip, _partition, _actor, _mode), do: :ok
 
-  defp register_mapper_mac_identifiers(device_uid, macs, ip, partition, actor) do
+  defp register_mapper_mac_identifiers(device_uid, macs, ip, partition, actor, mode) do
     ids =
       IdentityReconciler.extract_strong_identifiers(%{
         device_id: nil,
@@ -3549,9 +4296,33 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
         metadata: %{}
       })
 
-    case IdentityReconciler.register_identifiers(device_uid, ids, actor: actor) do
+    result =
+      case mode do
+        :sync ->
+          Registrar.register_identifiers(device_uid, ids, actor: actor)
+
+        :defer ->
+          {result, deferred} =
+            Registrar.register_identifiers_deferring_merge(device_uid, ids,
+              actor: actor,
+              require_same_device?: true
+            )
+
+          if result == :ok and deferred != [] do
+            NotificationQueue.after_commit(fn ->
+              Registrar.run_deferred_merge(deferred, actor)
+            end)
+          end
+
+          result
+      end
+
+    case result do
       :ok ->
         :ok
+
+      {:error, _} = error when mode == :defer ->
+        error
 
       {:error, reason} ->
         Logger.warning(
@@ -3563,7 +4334,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   rescue
     e ->
       Logger.warning("Mapper identifier registration raised for #{device_uid}: #{inspect(e)}")
-      :ok
+      if mode == :defer, do: {:error, {:identifier_registration_failed, e}}, else: :ok
   end
 
   @doc false
@@ -3599,20 +4370,23 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     alias_partition == requested_partition
   end
 
-  # The best-ranked eligible alias whose device is live wins, and only that alias
-  # is reactivated when stale.
+  # A failed stale-alias recheck invalidates the lookup. Do not fall
+  # through to a lower-ranked holder from the same snapshot.
   defp select_alias_device_uid(aliases, partition, live?, actor) do
+    case ranked_alias(aliases, partition, live?) do
+      nil -> nil
+      row -> maybe_reactivate_alias(row, actor)
+    end
+  end
+
+  defp ranked_alias(aliases, partition, live?) do
     aliases
     |> Enum.filter(&eligible_alias_partition?(&1.partition, partition))
     |> Enum.reject(&(&1.state in [:replaced, :archived]))
+    |> Enum.reject(&match?(%{state: :stale, metadata: %{"stale_reason" => "superseded"}}, &1))
     |> Enum.sort_by(& &1.device_id)
     |> Enum.sort_by(&alias_rank_key/1, :desc)
-    |> Enum.find_value(fn alias_state ->
-      if live?.(alias_state) do
-        maybe_reactivate_alias(alias_state, actor)
-        alias_state.device_id
-      end
-    end)
+    |> Enum.find(live?)
   end
 
   defp live_alias_holder?(alias_state, actor) do
@@ -3703,30 +4477,57 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   end
 
   defp maybe_reactivate_alias(
-         %DeviceAliasState{state: :stale, alias_value: value} = alias_state,
+         %DeviceAliasState{state: :stale, alias_value: value, device_id: device_id} = alias_state,
          actor
        ) do
-    if AliasPolicy.valid_alias_ip?(value) do
-      alias_state
-      |> Ash.Changeset.for_update(:reactivate, %{})
-      |> Ash.update(actor: actor)
-    end
+    pins = Fence.pin_batch([device_id])
+    {pins, _retained} = Fence.take_retained(pins, :mapper_alias_reactivate)
+    {pins, _absent} = take_absent_pins(pins, :mapper_alias_reactivate)
 
-    :ok
+    with true <- AliasPolicy.valid_alias_ip?(value) and is_integer(pins[device_id]),
+         {:ok, {%DeviceAliasState{}, _}} <-
+           Fence.fenced_write(pins, :mapper_alias_reactivate, fn stale ->
+             if MapSet.member?(stale, device_id) do
+               {:ok, :stale}
+             else
+               reactivate_live_alias(alias_state, actor)
+             end
+           end) do
+      device_id
+    else
+      _ -> nil
+    end
   rescue
     e ->
       Logger.warning("Failed to reactivate stale alias #{alias_state.id}: #{inspect(e)}")
-      :ok
+      nil
   end
 
-  defp maybe_reactivate_alias(_alias_state, _actor), do: :ok
+  defp maybe_reactivate_alias(alias_state, _actor), do: alias_state.device_id
+
+  defp reactivate_live_alias(
+         %{id: id, partition: partition, alias_value: ip, device_id: uid},
+         actor
+       ) do
+    with {:ok, aliases} <- DeviceAliasState.lookup_by_value(:ip, ip, actor: actor),
+         %DeviceAliasState{id: ^id, device_id: ^uid, state: :stale} = current <-
+           ranked_alias(aliases, partition, &live_alias_holder?(&1, actor)),
+         holders = Map.get(address_owners([ip]), {normalize_partition(partition), ip}, %{}),
+         false <- Enum.any?(holders, fn {owner, state} -> owner != uid and state == :current end) do
+      current
+      |> Ash.Changeset.for_update(:reactivate, %{})
+      |> Ash.update(actor: actor)
+    else
+      _ -> {:ok, :skipped}
+    end
+  end
 
   defp partition_for_device_ip(device_ip, records) do
     records
     |> Enum.find(fn record -> record.device_ip == device_ip end)
     |> case do
       nil -> "default"
-      record -> record.partition || "default"
+      record -> normalize_partition(record.partition)
     end
   end
 
@@ -3913,10 +4714,10 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   defp maybe_put(map, _key, nil), do: map
   defp maybe_put(map, key, value), do: Map.put(map, key, value)
 
-  defp recover_existing_device_uid(device_uid, device_ip, errors, actor) do
+  defp recover_existing_device_uid(device_uid, device_ip, partition, errors, actor) do
     # Device may have been created concurrently; recover by re-reading by IP.
     if Enum.any?(errors, &recoverable_device_create_conflict?/1) do
-      recover_existing_device_uid_from_conflict(device_uid, device_ip, errors, actor)
+      recover_existing_device_uid_from_conflict(device_uid, device_ip, partition, errors, actor)
     else
       {:error, errors}
     end
@@ -3931,20 +4732,20 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
   defp recoverable_device_create_conflict?(_error), do: false
 
-  defp recover_existing_device_uid_from_conflict(device_uid, device_ip, errors, actor) do
-    if device_exists?(device_uid, actor) do
+  defp recover_existing_device_uid_from_conflict(device_uid, device_ip, partition, errors, actor) do
+    if device_exists?(device_uid, partition, actor) do
       {:ok, device_uid}
     else
-      case lookup_device_uids_by_ip([device_ip]) do
+      case lookup_device_uids_by_ip([device_ip], partition) do
         %{^device_ip => uid} -> {:ok, uid}
         _ -> {:error, errors}
       end
     end
   end
 
-  defp device_exists?(uid, actor) when is_binary(uid) do
+  defp device_exists?(uid, partition, actor) when is_binary(uid) do
     case Device.get_by_uid(uid, false, actor: actor) do
-      {:ok, _device} -> true
+      {:ok, %Device{partition: ^partition, deleted_at: nil}} -> true
       _ -> false
     end
   rescue
@@ -3993,13 +4794,21 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   defp normalize_mac(nil), do: nil
   defp normalize_mac(mac), do: IdentityReconciler.normalize_mac(mac)
 
-  defp lookup_device_uids_by_ip([]), do: %{}
+  defp lookup_address_uids(ips, partition) do
+    Map.merge(lookup_device_uids_by_ip(ips, partition), registered_ip_uids(ips, partition))
+  end
 
-  defp lookup_device_uids_by_ip(ips) do
+  defp registered_ip_uids(ips, partition) do
+    build_identifier_topology_index([], ips, [partition]).ip_to_uid
+  end
+
+  defp lookup_device_uids_by_ip([], _partition), do: %{}
+
+  defp lookup_device_uids_by_ip(ips, partition) do
     query =
       from(d in Device,
         where: is_nil(d.deleted_at),
-        where: d.ip in ^ips,
+        where: d.ip in ^ips and d.partition == ^partition,
         select: {d.ip, d.uid, d.metadata}
       )
 
@@ -4057,11 +4866,18 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   end
 
   # Resolve device IDs for topology records (local_device_id and neighbor_device_id)
-  defp resolve_topology_device_ids([]), do: []
-
   defp resolve_topology_device_ids(records) do
-    device_index = build_topology_device_index(records)
-    resolve_topology_records(records, device_index)
+    indexes = topology_indexes(records)
+
+    Enum.flat_map(records, fn record ->
+      resolve_topology_endpoints([record], indexes[normalize_partition(record.partition)])
+    end)
+  end
+
+  defp topology_indexes(records) do
+    records
+    |> Enum.group_by(&normalize_partition(&1.partition))
+    |> Map.new(fn {partition, group} -> {partition, build_topology_device_index(group)} end)
   end
 
   @doc false
@@ -4070,25 +4886,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   def enrich_resolved_topology_records([], _devices_by_uid), do: []
 
   def enrich_resolved_topology_records(records, nil) when is_list(records) do
-    devices_by_uid =
-      records
-      |> Enum.flat_map(fn record ->
-        [
-          normalize_string(Map.get(record, :local_device_id)),
-          normalize_string(Map.get(record, :neighbor_device_id))
-        ]
-      end)
-      |> Enum.reject(&is_nil/1)
-      |> Enum.uniq()
-      |> lookup_topology_devices_by_uid()
-      |> Map.new(fn device -> {normalize_string(device.uid), device} end)
-
-    strong_device_ids = strong_topology_device_ids(records)
-
-    enrich_resolved_topology_records(records, %{
-      devices_by_uid: devices_by_uid,
-      strong_device_ids: strong_device_ids
-    })
+    enrich_resolved_topology_records(records, topology_enrichment_devices(records))
   end
 
   def enrich_resolved_topology_records(records, %{
@@ -4103,6 +4901,14 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       when is_list(records) and is_map(devices_by_uid) do
     strong_device_ids = strong_topology_device_ids(records)
     Enum.map(records, &enrich_resolved_topology_record(&1, devices_by_uid, strong_device_ids))
+  end
+
+  defp topology_enrichment_devices(records) do
+    records
+    |> Enum.flat_map(&topology_record_device_ids/1)
+    |> Enum.uniq()
+    |> lookup_topology_devices_by_uid()
+    |> Map.new(fn device -> {normalize_string(device.uid), device} end)
   end
 
   defp enrich_resolved_topology_record(record, devices_by_uid, strong_device_ids)
@@ -4152,13 +4958,9 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       metadata_value(Map.get(record, :metadata), "source") == "snmp-arp-fdb"
   end
 
-  defp snmp_arp_fdb_record?(_record), do: false
-
   defp direct_endpoint_attachment_record?(record) when is_map(record) do
     metadata_value(Map.get(record, :metadata), "source") in ["lldp", "cdp"]
   end
-
-  defp direct_endpoint_attachment_record?(_record), do: false
 
   # LLDP/CDP neighbors that resolved to a provisional endpoint-candidate device
   # get the ATTACHED_TO upgrade; infrastructure-resolved (or unresolved)
@@ -4294,16 +5096,14 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   # - same exact tunnel name appears on exactly 2 router devices
   # - each side provides at least one tunnel IP
   # Emits a single derived WireGuard edge for that pair.
-  defp add_deterministic_wireguard_links([]), do: []
-
-  defp add_deterministic_wireguard_links(records) do
-    context = inference_context(records)
+  defp deterministic_wireguard_links(records, inferred) do
+    context = inferred || inference_context(records)
     partition = context.partition
 
     interfaces =
       partition
       |> lookup_recent_wireguard_interfaces_by_partition()
-      |> canonicalize_wireguard_interface_device_ids()
+      |> canonicalize_wireguard_interface_device_ids(partition)
 
     device_uids =
       interfaces
@@ -4313,17 +5113,18 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       |> Enum.reject(&is_nil/1)
       |> Enum.uniq()
 
-    if device_uids == [] do
-      records
-    else
-      devices = lookup_topology_devices_by_uid(device_uids)
-      inferred = infer_wireguard_tunnel_links(records, interfaces, devices)
-      records ++ inferred
-    end
+    devices = lookup_topology_devices_by_uid(device_uids)
+
+    edges =
+      if is_nil(inferred) and devices != [], do: current_topology_records(records), else: records
+
+    edges
+    |> infer_wireguard_tunnel_links(interfaces, devices, context)
+    |> Enum.map(&Map.put(&1, :resolved_fields, :wireguard))
   rescue
     e ->
       Logger.warning("Deterministic WireGuard derivation failed: #{inspect(e)}")
-      records
+      []
   end
 
   defp lookup_recent_wireguard_interfaces_by_partition(partition) do
@@ -4345,9 +5146,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     Repo.all(query)
   end
 
-  defp canonicalize_wireguard_interface_device_ids([]), do: []
-
-  defp canonicalize_wireguard_interface_device_ids(interfaces) do
+  defp canonicalize_wireguard_interface_device_ids(interfaces, partition) do
     ips =
       interfaces
       |> Enum.filter(&wireguard_device_id_needs_resolution?/1)
@@ -4355,7 +5154,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       |> Enum.reject(&is_nil/1)
       |> Enum.uniq()
 
-    ip_to_uid = lookup_device_uids_by_ip(ips)
+    ip_to_uid = lookup_device_uids_by_ip(ips, partition)
     Enum.map(interfaces, &put_canonical_wireguard_device_id(&1, ip_to_uid))
   end
 
@@ -4385,9 +5184,12 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   @doc false
   def infer_wireguard_tunnel_links(records, interfaces, devices)
       when is_list(records) and is_list(interfaces) and is_list(devices) do
+    infer_wireguard_tunnel_links(records, interfaces, devices, inference_context(records))
+  end
+
+  defp infer_wireguard_tunnel_links(records, interfaces, devices, context) do
     devices_by_uid = Map.new(devices, fn d -> {normalize_string(d.uid), d} end)
     existing = existing_topology_edge_set(records)
-    context = inference_context(records)
 
     latest =
       interfaces
@@ -4797,6 +5599,30 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   @doc false
   def resolve_topology_records(records, device_index)
       when is_list(records) and is_map(device_index) do
+    records
+    |> resolve_topology_endpoints(device_index)
+    |> Enum.map(&public_topology_record/1)
+  end
+
+  defp mark_resolved_field(record, field, evidence) do
+    Map.update(record, :resolved_fields, %{field => evidence}, &Map.put(&1, field, evidence))
+  end
+
+  defp resolved_endpoint(record, field, {:address, uid}, ip) do
+    {mark_resolved_field(record, field, {public_topology_record(record), ip}), uid}
+  end
+
+  defp resolved_endpoint(record, field, uid, _ip) when is_binary(uid) do
+    if record[field] == uid do
+      {record, uid}
+    else
+      {mark_resolved_field(record, field, {public_topology_record(record), nil}), uid}
+    end
+  end
+
+  defp resolved_endpoint(record, _field, uid, _ip), do: {record, uid}
+
+  defp resolve_topology_endpoints(records, device_index) do
     # For topology, we keep records even if we can't resolve neighbor (it may be external).
     # Local endpoint must resolve to a canonical active device.
     records
@@ -4810,7 +5636,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
           nil,
           nil,
           device_index
-        )
+        ) || fallback_topology_uid(record.local_device_ip, partition)
 
       neighbor_uid =
         resolve_topology_uid(
@@ -4822,14 +5648,16 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
           record
         )
 
-      resolved_local_uid =
-        local_uid ||
-          fallback_topology_uid(record.local_device_id, record.local_device_ip, partition)
+      {record, local_uid} =
+        resolved_endpoint(record, :local_device_id, local_uid, record.local_device_ip)
 
-      if resolved_local_uid do
+      {record, neighbor_uid} =
+        resolved_endpoint(record, :neighbor_device_id, neighbor_uid, record.neighbor_mgmt_addr)
+
+      if local_uid do
         record
         |> preserve_source_endpoint_ids()
-        |> Map.put(:local_device_id, resolved_local_uid)
+        |> Map.put(:local_device_id, local_uid)
         |> maybe_put_neighbor_id(neighbor_uid)
       else
         Logger.debug(
@@ -4907,7 +5735,10 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
   defp client_pair(claims, partition, ip, metadata) do
     if valid_alias_ip?(ip) and not weak_l2_neighbor_identity?(metadata) do
-      Map.get(claims, {partition, Address.key(ip)}, :ambiguous)
+      case Map.get(claims, {partition, Address.key(ip)}, :ambiguous) do
+        uid when is_binary(uid) -> {:address, uid}
+        other -> other
+      end
     else
       :ambiguous
     end
@@ -4932,21 +5763,22 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
         nil
 
       is_binary(ip_uid) ->
-        ip_uid
+        {:address, ip_uid}
 
       is_binary(chassis) and alias_ip_mac_guarded_source?(metadata) ->
         nil
 
+      is_binary(alias_ip_uid) ->
+        {:address, alias_ip_uid}
+
       true ->
-        alias_ip_uid
+        nil
     end
   end
 
   defp alias_ip_mac_guarded_source?(metadata) when is_map(metadata) do
     metadata_value(metadata, "source") in @alias_ip_mac_guarded_sources
   end
-
-  defp alias_ip_mac_guarded_source?(_), do: false
 
   defp topology_record_metadata(%{metadata: metadata}) when is_map(metadata), do: metadata
   defp topology_record_metadata(%{"metadata" => metadata}) when is_map(metadata), do: metadata
@@ -5003,15 +5835,11 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
   defp canonical_topology_uid?(_uid), do: false
 
-  defp fallback_topology_uid(candidate_uid, candidate_ip, partition) do
-    uid = normalize_string(candidate_uid)
+  defp fallback_topology_uid(candidate_ip, partition) do
     ip = normalize_string(candidate_ip)
 
-    cond do
-      is_binary(uid) and canonical_topology_uid?(uid) ->
-        uid
-
-      is_binary(ip) ->
+    if is_binary(ip) do
+      uid =
         IdentityReconciler.generate_deterministic_device_id(%{
           agent_id: nil,
           armis_id: nil,
@@ -5022,8 +5850,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
           partition: normalize_partition(partition)
         })
 
-      true ->
-        nil
+      {:address, uid}
     end
   end
 
@@ -5190,6 +6017,18 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     |> Enum.uniq()
   end
 
+  defp topology_identifiers(macs, ips) do
+    from(di in DeviceIdentifier,
+      join: d in Device,
+      on: d.uid == di.device_id,
+      where: is_nil(d.deleted_at),
+      where:
+        (di.identifier_type == ^"mac" and di.identifier_value in ^macs) or
+          (di.identifier_type == ^"ip" and di.identifier_value in ^ips),
+      select: {di.identifier_type, di.identifier_value, di.device_id, di.partition}
+    )
+  end
+
   # Identifier-aware neighbor resolution: consult the canonical identity graph
   # (platform.device_identifiers) for the payload's MACs and IPs so a sighting
   # carrying a registered secondary identifier binds to its device. MAC values
@@ -5201,19 +6040,9 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     if macs == [] and ips == [] do
       empty_topology_device_index()
     else
-      query =
-        from(di in DeviceIdentifier,
-          join: d in Device,
-          on: d.uid == di.device_id,
-          where: is_nil(d.deleted_at),
-          where: di.partition in ^partitions,
-          where:
-            (di.identifier_type == ^"mac" and di.identifier_value in ^macs) or
-              (di.identifier_type == ^"ip" and di.identifier_value in ^ips),
-          select: {di.identifier_type, di.identifier_value, di.device_id, di.partition}
-        )
-
-      query
+      macs
+      |> topology_identifiers(ips)
+      |> where([di], di.partition in ^partitions)
       |> Repo.all()
       |> Enum.sort()
       |> Enum.reduce(empty_topology_device_index(), fn {type, value, device_id, partition}, acc ->
@@ -5916,14 +6745,9 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       )
 
     relation_family =
-      classify_topology_relation_family(
-        protocol,
-        source,
-        reason,
-        evidence_class,
-        metadata,
-        observation
-      )
+      preferred_topology_relation_family(observation, metadata) ||
+        protocol_topology_relation_family(protocol, source, reason, evidence_class) ||
+        default_topology_relation_family(protocol, source, reason, evidence_class)
 
     %{
       timestamp: parse_timestamp(get_value(update, ["timestamp", :timestamp])),
@@ -6234,19 +7058,6 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
   defp default_topology_evidence_class(_protocol), do: nil
 
-  defp classify_topology_relation_family(
-         protocol,
-         source,
-         reason,
-         evidence_class,
-         metadata,
-         observation
-       ) do
-    preferred_topology_relation_family(observation, metadata) ||
-      protocol_topology_relation_family(protocol, source, reason, evidence_class) ||
-      default_topology_relation_family(protocol, source, reason, evidence_class)
-  end
-
   defp preferred_topology_relation_family(observation, metadata) do
     [
       get_string(observation, ["relation_family", :relation_family]),
@@ -6470,6 +7281,16 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     end)
   end
 
+  defp public_topology_record(record), do: Map.drop(record, [:mapper_order, :resolved_fields])
+
+  defp normalized_topology_key(record) do
+    record |> normalize_topology_link_key() |> topology_link_identity_key()
+  end
+
+  defp last_topology_records(records) do
+    records |> Enum.reverse() |> Enum.uniq_by(&normalized_topology_key/1) |> Enum.reverse()
+  end
+
   defp insert_bulk(records, resource, actor, label) do
     {prepared_records, opts} = prepare_bulk_records(records, resource, actor)
     action = if resource == Interface, do: :observe_mapper, else: :create
@@ -6504,14 +7325,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     # this appends duplicate rows forever (the 1.5M-row bloat). Normalize the
     # logical-key columns to their non-nil DB defaults, collapse in-batch dups
     # (last-wins), and upsert against the :logical_key identity.
-    deduped =
-      records
-      |> Enum.map(&normalize_topology_link_key/1)
-      |> Enum.reverse()
-      |> Enum.uniq_by(&topology_link_identity_key/1)
-      |> Enum.reverse()
-
-    {deduped,
+    {Enum.map(records, &normalize_topology_link_key/1),
      [
        actor: actor,
        return_errors?: true,
@@ -6601,12 +7415,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       |> MapSet.new(fn {record, _error} -> topology_link_identity_key(record) end)
 
     Enum.reject(records, fn record ->
-      key =
-        record
-        |> normalize_topology_link_key()
-        |> topology_link_identity_key()
-
-      MapSet.member?(rejected_keys, key)
+      MapSet.member?(rejected_keys, normalized_topology_key(record))
     end)
   end
 

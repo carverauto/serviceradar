@@ -108,9 +108,11 @@ Target roughly ten pinned paths total; below that the fence is decoration.
 - [x] 5.5 `inventory/endpoint_inventory_ingestor.ex` -- enforce the fence on endpoint
       inventory writes and resolve the scan owner before building the ingest context.
 - [x] 5.6 `inventory/sync_ingestor.ex` -- enforced, not only observed (#4691, task 4.5).
-- [ ] 5.7 `network_discovery/mapper_results_ingestor.ex` -- interface writes in
-      `ingest_interfaces/2` are fenced. `ingest_topology/2` and the remaining direct
-      device mutations are still pending.
+- [x] 5.7 `network_discovery/mapper_results_ingestor.ex` -- interface writes
+      (`ingest_interfaces/2`), topology link/settings/sighting promotion writes
+      (`ingest_topology/2`, `touch_topology_candidate/4`, provisional device creation,
+      endpoint MAC binding), standalone `persist_role_metadata/2`, and stale alias
+      reactivation (`find_device_uid_by_alias/3`) are all fenced via `Identity.Fence`.
 - [x] 5.8 `inventory/device_source_observation_ingestor.ex` -- enforced in the default
       database activator shared by `ingest/4` and `activate_resolved/3`. Fence regressions
       live in `FenceEnforcementTest`, keeping the ingestor unit tests database-free.
@@ -173,10 +175,9 @@ automatic, and the real defect is elsewhere.
       See design D7 and the regressions in `device_correlation_test.exs` and
       `device_correlation_hourly_db_test.exs`.
 
-- [ ] 7.7 Take an explicit position on episode scope: per series, or per series per detector.
-      Core collapses the edge's drift and spike finding identities into one recomputed hash, so
-      a drift verdict can fold onto a spike episode's open row. Independent of merges, but it
-      is decided by the same upsert this section changes.
+- [x] 7.7 Define [episode scope](specs/anomaly-detection/spec.md#requirement-episode-identity-granularity-is-explicit).
+      See `AnalyticsSignals.anomaly_detection_finding_uid/4` and the matching and
+      disambiguation queries in `AnomalyEpisodeRegistry`.
 
 - [x] 7.8 Verify live merge targets for agent, workload and SNMP correlation (#4867).
       `device_correlation_test.exs` also checks source tombstoning and identifier

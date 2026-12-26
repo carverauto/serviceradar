@@ -86,13 +86,15 @@ defmodule ServiceRadar.NetworkDiscovery.MapperAliasBatchingDbTest do
   test "an unknown address named in two partitions is seeded once", ctx do
     ip = ip(ctx, 150)
 
-    :ok =
-      MapperResultsIngestor.ensure_candidate_devices(
-        [{ip, "default", "sr:first-source"}, {ip, "other", "sr:second-source"}],
-        ctx.actor
-      )
+    entries = [{ip, "default", "sr:first-source"}, {ip, "other", "sr:second-source"}]
 
-    assert [%{metadata: %{"candidate_from_device_id" => "sr:first-source"}}] = devices_at([ip])
+    assert :ok = MapperResultsIngestor.ensure_candidate_devices(entries, ctx.actor)
+
+    assert [%{uid: uid, metadata: %{"candidate_from_device_id" => "sr:first-source"}}] =
+             devices_at([ip])
+
+    assert :ok = MapperResultsIngestor.ensure_candidate_devices(entries, ctx.actor)
+    assert [%{uid: ^uid, partition: "default"}] = devices_at([ip])
   end
 
   test "an alias in another partition does not stand in for the address", ctx do
