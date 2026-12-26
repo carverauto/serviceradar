@@ -239,8 +239,13 @@ defmodule ServiceRadar.Identity.EffectivePermissionsDbTest do
     # would hide a cached failure.
     :sys.get_state(RBAC.Cache)
 
-    assert RBAC.permissions_for_user(user, actor: actor_without_profile_access(user)) ==
-             MapSet.new()
+    # The user record loads; only the authority lookup after it fails.
+    restricted = actor_without_profile_access(user)
+    assert {:ok, %User{}} = User.get_by_id(user.id, actor: restricted)
+    assert {:error, _reason} = RBAC.effective_authority(user, restricted)
+
+    assert RBAC.permissions_for_user(user, actor: restricted) == MapSet.new()
+    assert RBAC.Cache.get(user.id) == :miss
 
     assert RBAC.permissions_for_user(user, actor: actor) == MapSet.new(["devices.view"])
   end

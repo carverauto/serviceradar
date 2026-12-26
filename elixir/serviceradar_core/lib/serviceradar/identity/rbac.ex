@@ -60,12 +60,12 @@ defmodule ServiceRadar.Identity.RBAC do
   cache and refreshes it.
 
   A miss is rebuilt from the user as persisted now, not from `user`, which may
-  predate a profile change. Only a user that no longer exists is answered from
-  `user`, and that answer is not cached.
+  predate a profile change. When the stored record does not exist or cannot be
+  read, the answer comes from `user` as given, and is not cached.
 
-  A user with a role profile holds no fleet-wide permissions while their
-  authority cannot be loaded. That answer is not cached either, so the next call
-  loads it again.
+  A user whose record carries a role profile holds no fleet-wide permissions
+  while their authority cannot be loaded. That answer is not cached either, so
+  the next call loads it again.
   """
   @spec authorization_context(User.t(), keyword()) :: AuthorizationContext.t()
   def authorization_context(%User{} = user, opts \\ []) do
