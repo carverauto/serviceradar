@@ -358,6 +358,13 @@ the MACs identify.
   old address has since been leased to another live device, the restore clears
   it and the device moves to the polled address; the other device keeps its
   address.
+- If a device's identity changes after the mapper pins its revision and before
+  the interface write, the mapper retries that device once. After a merge,
+  the survivor receives interface evidence only if the mapper confirms under
+  lock that the source is still merged into that survivor.
+  If the merge was undone or the target changes again during the retry, the
+  mapper skips the affected evidence. Other devices in the batch keep their
+  committed updates.
 
 ### Hypervisor nodes
 

@@ -108,7 +108,9 @@ Target roughly ten pinned paths total; below that the fence is decoration.
 - [x] 5.5 `inventory/endpoint_inventory_ingestor.ex` -- enforce the fence on endpoint
       inventory writes and resolve the scan owner before building the ingest context.
 - [x] 5.6 `inventory/sync_ingestor.ex` -- enforced, not only observed (#4691, task 4.5).
-- [ ] 5.7 `network_discovery/mapper_results_ingestor.ex`
+- [ ] 5.7 `network_discovery/mapper_results_ingestor.ex` -- interface writes in
+      `ingest_interfaces/2` are fenced. `ingest_topology/2` and the remaining direct
+      device mutations are still pending.
 - [x] 5.8 `inventory/device_source_observation_ingestor.ex` -- enforced in the default
       database activator shared by `ingest/4` and `activate_resolved/3`. Fence regressions
       live in `FenceEnforcementTest`, keeping the ingestor unit tests database-free.
