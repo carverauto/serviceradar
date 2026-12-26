@@ -16,6 +16,8 @@ defmodule ServiceRadar.Credentials.CredentialDestinationAuthorizationDbTest do
   alias ServiceRadar.NetworkDiscovery.MapperSeed
   alias ServiceRadar.NetworkDiscovery.MapperUnifiController
   alias ServiceRadar.Repo
+  alias ServiceRadar.SNMPProfiles.SNMPProfile
+  alias ServiceRadar.SNMPProfiles.SNMPTarget
 
   @moduletag :integration
 
@@ -75,6 +77,18 @@ defmodule ServiceRadar.Credentials.CredentialDestinationAuthorizationDbTest do
 
       assert_refused(update(controller, moved, @operator), :base_url)
       assert reload(controller).base_url == controller.base_url
+    end
+
+    test "clearing the stored credential does not lift the rule while a secret is stored" do
+      controller = controller!(MapperMikrotikController, %{password: "example-password"})
+      bind!(controller, secret!("mikrotik", :username_password))
+      bound = reload(controller)
+
+      moved = %{credential_secret_id: nil, base_url: "https://198.51.100.9/rest"}
+      assert_refused(update(bound, moved, @operator), :base_url)
+
+      stored = [:base_url, :credential_secret_id, :password]
+      assert Map.take(reload(bound), stored) == Map.take(bound, stored)
     end
 
     test "only an administrator can choose a stored credential" do
@@ -219,6 +233,30 @@ defmodule ServiceRadar.Credentials.CredentialDestinationAuthorizationDbTest do
     end
   end
 
+  describe "SNMP profiles and targets" do
+    test "both refuse a credential of another kind, and keep one they already have" do
+      other = secret!("awx", :api_token)
+      choice = %{credential_secret_id: other.id}
+
+      for resource <- [SNMPProfile, SNMPTarget] do
+        attrs = snmp_attrs(resource)
+
+        rejected = create(resource, Map.merge(attrs, choice), @admin)
+        assert message(rejected, :credential_secret_id) == "is not an SNMP credential"
+
+        assert {:ok, record} = create(resource, attrs, @admin)
+        rejected = update(record, choice, @admin)
+        assert message(rejected, :credential_secret_id) == "is not an SNMP credential"
+        assert reload(record).credential_secret_id == nil
+
+        bind!(record, other)
+        name = unique_name()
+        assert {:ok, %{name: ^name}} = update(reload(record), %{name: name}, @admin)
+        assert reload(record).credential_secret_id == other.id
+      end
+    end
+  end
+
   defp assert_refused(result, field), do: assert(message(result, field) =~ "needs permission")
 
   defp message(result, field) do
@@ -253,6 +291,13 @@ defmodule ServiceRadar.Credentials.CredentialDestinationAuthorizationDbTest do
 
   defp controller_attrs(MapperMikrotikController),
     do: %{mapper_job_id: job!(%{}).id, base_url: "https://192.0.2.20", username: "example"}
+
+  defp snmp_attrs(SNMPProfile), do: %{name: unique_name(), enabled: false}
+
+  defp snmp_attrs(SNMPTarget) do
+    {:ok, profile} = create(SNMPProfile, snmp_attrs(SNMPProfile), @system)
+    %{snmp_profile_id: profile.id, name: unique_name(), host: "192.0.2.30"}
+  end
 
   # A binding from before the reference was checked.
   defp bind!(%resource{id: id}, secret) do
