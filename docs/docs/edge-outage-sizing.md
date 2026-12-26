@@ -43,8 +43,8 @@ Three things to know before you plan:
   is full, also while the site is connected, and then blocks the other streams
   too. A stream that already has limits from an earlier OpenTelemetry collector
   keeps them after OpenTelemetry is turned off, and drops old messages at those
-  limits, so a larger store does not help it. In both cases, enable OpenTelemetry
-  in the log collector: it sets the limits from its configuration at start.
+  limits, so a larger store does not help it. Step 3 explains how to set limits
+  in both cases.
 
 ## What leaf storage does not cover
 
@@ -186,7 +186,9 @@ The `events` size and age apply only while OpenTelemetry is enabled in
 limits: a new stream they create has none, and an existing stream keeps the
 limits an earlier OpenTelemetry collector set, even after OpenTelemetry is turned
 off. To control the `events` limits, enable OpenTelemetry in the log collector,
-which sets them from its configuration at start.
+which sets them from its configuration at start. A site that only has the trap
+collector does not have the log collector: add a managed OpenTelemetry collector
+for that edge site first, then set the limits in its files.
 
 Leave the BMP age at 24 hours. That stream refuses new updates when it is full
 and closes the router's BMP session, so a longer age makes that more likely.
