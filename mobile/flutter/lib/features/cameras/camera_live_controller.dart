@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -124,12 +125,36 @@ abstract interface class CameraWebRtcPeerFactory {
   Future<CameraWebRtcPeer> create();
 }
 
+/// Android WebRTC audio configuration for muted-by-default camera monitoring.
+///
+/// `flutter_webrtc`'s Android `AudioSwitchManager` defaults to VoIP call mode
+/// (`MODE_IN_COMMUNICATION`, `STREAM_VOICE_CALL`, and exclusive audio focus).
+/// Using normal media attributes without stealing focus avoids disrupting
+/// background audio or switching device volume keys into call mode.
+AndroidAudioConfiguration cameraAndroidWebRtcAudioConfiguration() =>
+    AndroidAudioConfiguration(
+      manageAudioFocus: false,
+      androidAudioMode: AndroidAudioMode.normal,
+      androidAudioFocusMode: AndroidAudioFocusMode.gain,
+      androidAudioStreamType: AndroidAudioStreamType.music,
+      androidAudioAttributesUsageType: AndroidAudioAttributesUsageType.media,
+      androidAudioAttributesContentType:
+          AndroidAudioAttributesContentType.movie,
+    );
+
 /// Production [CameraWebRtcPeerFactory] backed by `package:flutter_webrtc`.
 class FlutterWebRtcPeerFactory implements CameraWebRtcPeerFactory {
   const FlutterWebRtcPeerFactory();
 
   @override
   Future<CameraWebRtcPeer> create() async {
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      final config = cameraAndroidWebRtcAudioConfiguration();
+      await WebRTC.initialize(
+        options: <String, dynamic>{'androidAudioConfiguration': config.toMap()},
+      );
+      await AndroidNativeAudioManagement.setAndroidAudioConfiguration(config);
+    }
     final renderer = RTCVideoRenderer();
     await renderer.initialize();
     return _FlutterWebRtcPeer(renderer);
