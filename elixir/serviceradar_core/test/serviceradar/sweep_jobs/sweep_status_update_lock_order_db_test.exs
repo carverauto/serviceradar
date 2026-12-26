@@ -112,9 +112,10 @@ defmodule ServiceRadar.SweepJobs.SweepStatusUpdateLockOrderDbTest do
       try do
         waiting_on = await_sweep_blocked_by(sweeper, sweep_backend, holder_backend)
 
-        assert waiting_on =~ "UPDATE ocsf_devices" and
-                 waiting_on =~ "sweep_consecutive_failures",
-               "the sweep must be waiting in a device-status update, got: #{waiting_on}"
+        # The identity fence locks the batch's device rows in uid order before the
+        # status update runs, so the sweep waits on that ordered lock.
+        assert waiting_on =~ "ocsf_devices" and waiting_on =~ "FOR NO KEY UPDATE",
+               "the sweep must be waiting on an ordered ocsf_devices lock, got: #{waiting_on}"
 
         # The fence's next lock, in uid order. It must not find the row already taken.
         send(holder.pid, {:lock_next, ref, context.high_uid})
