@@ -58,6 +58,7 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
   alias ServiceRadar.Inventory.Identity.Address
   alias ServiceRadar.Inventory.Identity.Fence
   alias ServiceRadar.Inventory.Identity.Ids
+  alias ServiceRadar.Inventory.Identity.Resolver
   alias ServiceRadar.Inventory.IdentityReconciler
   alias ServiceRadar.Inventory.MergeAudit
   alias ServiceRadar.Repo
@@ -85,6 +86,7 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
   @seed_uid_collision_table :serviceradar_sweep_seed_uid_collisions
   # How many uids of a seed's chain are tried before the host is left unseeded.
   @max_seed_uid_attempts 8
+  @status_update_attempts 3
   @banner_grab_counter_dropped_event [
     :serviceradar,
     :sweep,
@@ -629,10 +631,19 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
         end
       end)
 
+    {batches_for_availability, pins} =
+      ingested_batches
+      |> Enum.reverse()
+      |> Enum.reduce({[], %{}}, fn {batch_results, batch_devices, batch_pins}, {acc, pin_acc} ->
+        {[{batch_results, batch_devices} | acc],
+         Map.merge(pin_acc, batch_pins, fn _uid, first_pin, _later_pin -> first_pin end)}
+      end)
+
     # Availability for every batch whose host results were written (all of them, unless one
-    # failed), in one pass for the whole ingest: see update_device_availability/4.
+    # failed), in one pass for the whole ingest: see update_device_availability/6.
     update_device_availability(
-      Enum.reverse(ingested_batches),
+      Enum.reverse(batches_for_availability),
+      pins,
       execution_id,
       reporter_context,
       actor
@@ -752,11 +763,16 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
         resolved_ips: known_ips
       )
 
-    # Step 5: Merge all device sources
+    # Step 5: Merge all device sources and pin live devices for the identity fence.
+    # Pinning with `include_deleted: false` excludes tombstones so restoring an
+    # eligible deleted device inside the availability pass (which bumps its
+    # identity_revision) does not trip its own fence.
     all_devices =
       device_map
       |> Map.merge(created_device_map)
       |> Map.drop(stale_failure_ips)
+
+    batch_pins = pin_live_devices(all_devices)
 
     # Step 6: Build host result records
     {host_results, stats} =
@@ -776,7 +792,7 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
           |> Map.put(:aliases_confirmed, aliases_confirmed)
           |> Map.put(:seed_uid_collisions, seed_uid_collisions)
 
-        {:ok, final_stats, {results, all_devices}}
+        {:ok, final_stats, {results, all_devices, batch_pins}}
 
       {:error, reason} ->
         {:error, reason}
@@ -1943,20 +1959,41 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
   # Taking 1 and 2 per batch of @batch_size results instead had two ingests whose overlapping
   # hosts fell into different batches each hold rows the other needed next, and deadlock on the
   # availability unique index.
-  defp update_device_availability([], _execution_id, _reporter_context, _actor), do: :ok
+  defp update_device_availability(
+         batches,
+         pins,
+         execution_id,
+         reporter_context,
+         actor,
+         attempt \\ 1
+       )
 
-  defp update_device_availability(batches, execution_id, reporter_context, actor) do
+  defp update_device_availability([], _pins, _execution_id, _reporter_context, _actor, _attempt),
+    do: :ok
+
+  defp update_device_availability(batches, pins, execution_id, reporter_context, actor, attempt) do
     availability_timestamp = utc_now_usec()
     status_timestamp = DateTime.truncate(availability_timestamp, :second)
     availability_policy = availability_policy(reporter_context)
 
+    run_test_hook(:sweep_results_ingestor_after_pin)
+
+    # Lock-free pre-check before Step 1 so a transition that already committed
+    # between resolution and availability upsert does not write a stale row to
+    # device_agent_availability. No row locks are taken on ocsf_devices here, so
+    # Step 1 (availability rows) still precedes Step 2 (ocsf_devices locks).
+    {fresh_pins, pre_stale_uids} = split_pre_stale_pins(pins, :sweep_results_ingestor)
+    {fresh_batches, pre_stale_entries} = split_batches_by_stale(batches, pre_stale_uids)
+
     accepted_observations =
       upsert_agent_availability(
-        batches,
+        fresh_batches,
         execution_id,
         reporter_context,
         availability_timestamp
       )
+
+    run_test_hook(:sweep_results_ingestor_before_fenced_write)
 
     lock_observed_devices(accepted_observations)
 
@@ -1969,65 +2006,368 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
         availability_policy
       )
 
-    if changed_uids != [] do
-      changed_uid_set = MapSet.new(changed_uids)
-      available_uids = Enum.filter(available_uids, &MapSet.member?(changed_uid_set, &1))
-      unavailable_uids = Enum.filter(unavailable_uids, &MapSet.member?(changed_uid_set, &1))
+    lock_stale =
+      if changed_uids == [] do
+        MapSet.new()
+      else
+        changed_uid_set = MapSet.new(changed_uids)
+        available_uids = Enum.filter(available_uids, &MapSet.member?(changed_uid_set, &1))
+        unavailable_uids = Enum.filter(unavailable_uids, &MapSet.member?(changed_uid_set, &1))
 
-      # Before the status updates, which write only live records: a restored device takes the
-      # sighting, and an unrestored tombstone is left exactly as it was. Only an answer
-      # restores a deleted device: a sweep that finds the address down is no evidence that
-      # the device is back, so it stays deleted.
-      restore_deleted_devices(available_uids, actor)
+        # Before the status updates, which write only live records: a restored device takes the
+        # sighting, and an unrestored tombstone is left exactly as it was. Only an answer
+        # restores a deleted device: a sweep that finds the address down is no evidence that
+        # the device is back, so it stays deleted. Only UIDs that were NOT live at pin time
+        # are candidates for restore, so a device concurrently deleted after pinning is caught
+        # by the fence instead of restored, and a restored device's BumpIdentityRevision cannot
+        # trip its own fence.
+        unpinned_available_uids = Enum.reject(available_uids, &Map.has_key?(pins, &1))
+        restore_deleted_devices(unpinned_available_uids, actor)
+        restored_pins = Fence.pin_batch(unpinned_available_uids, include_deleted: false)
 
-      recovered_rows =
-        update_device_statuses_available(
-          available_uids,
-          status_timestamp,
-          availability_policy
-        )
+        write_pins =
+          fresh_pins
+          |> Map.take(changed_uids)
+          |> Map.merge(restored_pins)
 
-      promoted_ip_uids =
-        promote_swept_primary_ips(
-          batches,
-          available_uids,
-          reporter_context,
-          availability_timestamp,
-          status_timestamp
-        )
-
-      down_rows =
-        update_device_statuses_with_hysteresis(
-          unavailable_uids,
-          status_timestamp,
-          reporter_context.group,
-          availability_policy
-        )
-
-      # Publish the returned identities once the transaction commits; the merged
-      # resolver publishes the availability transitions.
-      invalidated_uids =
-        Enum.uniq(
-          Enum.map(recovered_rows ++ down_rows, fn [uid | _state] -> uid end) ++ promoted_ip_uids
-        )
-
-      if invalidated_uids != [] do
-        NotificationQueue.after_commit(fn ->
-          DevicePubSub.broadcast_invalidated(invalidated_uids)
-        end)
+        if map_size(write_pins) > 0 do
+          fenced_device_availability_write(
+            write_pins,
+            %{
+              batches: fresh_batches,
+              available_uids: available_uids,
+              unavailable_uids: unavailable_uids,
+              changed_uids: changed_uids,
+              reporter_context: reporter_context,
+              availability_timestamp: availability_timestamp,
+              status_timestamp: status_timestamp,
+              availability_policy: availability_policy
+            },
+            Repo.in_transaction?()
+          )
+        else
+          MapSet.new()
+        end
       end
 
-      maybe_add_sweep_source(changed_uids)
-    end
+    {_still_fresh_batches, lock_stale_entries} =
+      split_batches_by_stale(fresh_batches, lock_stale)
 
-    # Merged availability: every device whose per-agent row was accepted is resolved,
-    # whatever this reporter's authorization (an ineligible row still changes the agent
-    # counters). Inside a caller's transaction the resolution runs in it, under the device
-    # locks taken above; otherwise in its own transaction, after the legacy writes above
-    # have committed.
-    _ = Availability.resolve_devices(Enum.map(accepted_observations, & &1.device_uid))
+    # Merged availability: every device whose per-agent row was accepted and stayed
+    # fresh under the fence is resolved, whatever this reporter's authorization.
+    accepted_observations
+    |> Enum.map(& &1.device_uid)
+    |> Enum.reject(&MapSet.member?(lock_stale, &1))
+    |> Availability.resolve_devices()
+
+    retry_stale_availability(
+      pre_stale_entries ++ lock_stale_entries,
+      pins,
+      execution_id,
+      reporter_context,
+      actor,
+      attempt
+    )
 
     :ok
+  end
+
+  defp pin_live_devices(all_devices) when map_size(all_devices) == 0, do: %{}
+
+  defp pin_live_devices(all_devices) do
+    all_devices
+    |> Map.values()
+    |> Enum.map(& &1.canonical_device_id)
+    |> Fence.pin_batch(include_deleted: false)
+  end
+
+  defp split_pre_stale_pins(pins, _pipeline) when map_size(pins) == 0, do: {%{}, MapSet.new()}
+
+  defp split_pre_stale_pins(pins, pipeline) do
+    current = Fence.pin_batch(Map.keys(pins))
+
+    Enum.reduce(pins, {%{}, MapSet.new()}, fn {uid, pinned}, {fresh, stale} ->
+      case Map.get(current, uid, :absent) do
+        ^pinned ->
+          {Map.put(fresh, uid, pinned), stale}
+
+        observed ->
+          Fence.report_stale(pipeline, uid, pinned, observed)
+          {fresh, MapSet.put(stale, uid)}
+      end
+    end)
+  end
+
+  defp split_batches_by_stale(batches, stale_uids) do
+    if MapSet.size(stale_uids) == 0 do
+      {batches, []}
+    else
+      {fresh_batches, stale_entries} =
+        Enum.reduce(batches, {[], []}, fn {results, device_map}, {acc_batches, acc_stale} ->
+          {fresh_results, batch_stale} =
+            Enum.reduce(results, {[], acc_stale}, fn result, {res_acc, stale_acc} ->
+              ip = extract_ip(result)
+              record = Map.get(device_map, ip)
+              uid = record && record.canonical_device_id
+
+              if is_binary(uid) and MapSet.member?(stale_uids, uid) do
+                {res_acc, [{result, record} | stale_acc]}
+              else
+                {[result | res_acc], stale_acc}
+              end
+            end)
+
+          fresh_device_map =
+            Map.reject(device_map, fn {_ip, record} ->
+              MapSet.member?(stale_uids, record.canonical_device_id)
+            end)
+
+          {[{Enum.reverse(fresh_results), fresh_device_map} | acc_batches], batch_stale}
+        end)
+
+      {Enum.reverse(fresh_batches), Enum.reverse(stale_entries)}
+    end
+  end
+
+  defp fenced_device_availability_write(write_pins, ctx, outer_in_transaction?, attempt \\ 1) do
+    case Fence.fenced_write(write_pins, :sweep_results_ingestor, fn stale ->
+           fresh_available_uids = Enum.reject(ctx.available_uids, &MapSet.member?(stale, &1))
+           fresh_unavailable_uids = Enum.reject(ctx.unavailable_uids, &MapSet.member?(stale, &1))
+           fresh_changed_uids = Enum.reject(ctx.changed_uids, &MapSet.member?(stale, &1))
+           {fresh_batches, _} = split_batches_by_stale(ctx.batches, stale)
+
+           if fresh_changed_uids != [] do
+             recovered_rows =
+               update_device_statuses_available(
+                 fresh_available_uids,
+                 ctx.status_timestamp,
+                 ctx.availability_policy
+               )
+
+             promoted_ip_uids =
+               promote_swept_primary_ips(
+                 fresh_batches,
+                 fresh_available_uids,
+                 ctx.reporter_context,
+                 ctx.availability_timestamp,
+                 ctx.status_timestamp
+               )
+
+             down_rows =
+               update_device_statuses_with_hysteresis(
+                 fresh_unavailable_uids,
+                 ctx.status_timestamp,
+                 ctx.reporter_context.group,
+                 ctx.availability_policy
+               )
+
+             # Publish the returned identities once the transaction commits; the merged
+             # resolver publishes the availability transitions.
+             invalidated_uids =
+               Enum.uniq(
+                 Enum.map(recovered_rows ++ down_rows, fn [uid | _state] -> uid end) ++
+                   promoted_ip_uids
+               )
+
+             if invalidated_uids != [] do
+               NotificationQueue.after_commit(fn ->
+                 DevicePubSub.broadcast_invalidated(invalidated_uids)
+               end)
+             end
+
+             maybe_add_sweep_source(fresh_changed_uids)
+           end
+
+           {:ok, :ok}
+         end) do
+      {:ok, {:ok, stale}} ->
+        stale
+
+      {:error, reason} ->
+        if outer_in_transaction? and is_exception(reason) do
+          raise reason
+        end
+
+        Logger.error(
+          "SweepResultsIngestor: Fenced device availability write failed: #{inspect(reason)}"
+        )
+
+        MapSet.new()
+    end
+  rescue
+    error in [Postgrex.Error] ->
+      if not outer_in_transaction? and match?(%{postgres: %{code: :deadlock_detected}}, error) and
+           attempt < @status_update_attempts do
+        Logger.info(
+          "SweepResultsIngestor: fenced device availability write deadlocked; retrying " <>
+            "(attempt #{attempt + 1} of #{@status_update_attempts}): #{inspect(error)}"
+        )
+
+        fenced_device_availability_write(write_pins, ctx, outer_in_transaction?, attempt + 1)
+      else
+        reraise error, __STACKTRACE__
+      end
+  end
+
+  defp retry_stale_availability([], _pins, _execution_id, _reporter_context, _actor, _attempt),
+    do: :ok
+
+  defp retry_stale_availability(stale_entries, _pins, execution_id, reporter_context, actor, 1) do
+    {retry_results, retry_device_map, retry_pins} =
+      re_resolve_stale_entries(stale_entries, reporter_context, actor)
+
+    if retry_results != [] and map_size(retry_device_map) > 0 do
+      update_device_availability(
+        [{retry_results, retry_device_map}],
+        retry_pins,
+        execution_id,
+        reporter_context,
+        actor,
+        2
+      )
+    else
+      :ok
+    end
+  end
+
+  defp retry_stale_availability(
+         stale_entries,
+         pins,
+         _execution_id,
+         _reporter_context,
+         _actor,
+         _attempt
+       ) do
+    stale_entries
+    |> Enum.reduce(%{}, fn {_result, record}, acc ->
+      uid = record.canonical_device_id
+      if is_binary(uid), do: Map.put_new(acc, uid, Map.get(pins, uid, :absent)), else: acc
+    end)
+    |> Fence.abandon(:sweep_results_ingestor)
+  end
+
+  defp re_resolve_stale_entries(stale_entries, reporter_context, actor) do
+    partition = sweep_group_partition(reporter_context.group)
+
+    stale_ips =
+      stale_entries
+      |> Enum.map(fn {result, _record} -> extract_ip(result) end)
+      |> Enum.reject(&is_nil/1)
+      |> Enum.uniq()
+
+    fresh_lookup =
+      DeviceLookup.batch_resolve_by_ip(stale_ips,
+        actor: actor,
+        include_deleted: true,
+        use_cache: false,
+        partition: partition
+      )
+
+    retry_device_map =
+      Enum.reduce(stale_entries, %{}, fn {result, stale_record}, acc ->
+        ip = extract_ip(result)
+
+        if is_nil(ip) or Map.has_key?(acc, ip) do
+          acc
+        else
+          case resolve_stale_ip_record(ip, stale_record, fresh_lookup, partition, actor) do
+            nil -> acc
+            resolved_record -> Map.put(acc, ip, resolved_record)
+          end
+        end
+      end)
+
+    resolved_uids =
+      retry_device_map
+      |> Map.values()
+      |> Enum.map(& &1.canonical_device_id)
+      |> Enum.uniq()
+
+    all_pins = Fence.pin_batch(resolved_uids)
+    {non_retained_pins, retained_uids} = Fence.take_retained(all_pins, :sweep_results_ingestor)
+
+    blocked_uids =
+      non_retained_pins
+      |> Enum.filter(fn {_uid, pin} -> pin in [:merged, :absent] end)
+      |> MapSet.new(&elem(&1, 0))
+      |> MapSet.union(retained_uids)
+
+    retry_device_map =
+      Map.reject(retry_device_map, fn {_ip, record} ->
+        MapSet.member?(blocked_uids, record.canonical_device_id)
+      end)
+
+    retry_live_pins =
+      retry_device_map
+      |> Map.values()
+      |> Enum.map(& &1.canonical_device_id)
+      |> Fence.pin_batch(include_deleted: false)
+
+    retry_results =
+      stale_entries
+      |> Enum.filter(fn {result, _record} ->
+        Map.has_key?(retry_device_map, extract_ip(result))
+      end)
+      |> Enum.map(&elem(&1, 0))
+
+    {retry_results, retry_device_map, retry_live_pins}
+  end
+
+  defp resolve_stale_ip_record(ip, stale_record, fresh_lookup, partition, actor) do
+    case Map.get(fresh_lookup, ip) do
+      {fresh_record, _detected_alias} ->
+        canonical_uid =
+          Resolver.follow_canonical_device_id(fresh_record.canonical_device_id, actor)
+
+        if canonical_uid == fresh_record.canonical_device_id do
+          fresh_record
+        else
+          load_canonical_record(canonical_uid, partition, actor)
+        end
+
+      nil ->
+        canonical_uid =
+          Resolver.follow_canonical_device_id(stale_record.canonical_device_id, actor)
+
+        if canonical_uid == stale_record.canonical_device_id do
+          nil
+        else
+          load_canonical_record(canonical_uid, partition, actor)
+        end
+    end
+  end
+
+  defp load_canonical_record(uid, fallback_partition, actor) do
+    case Device.get_by_uid(uid, true, actor: actor) do
+      {:ok, %Device{} = device} ->
+        partition = device.partition || fallback_partition
+
+        attributes =
+          %{}
+          |> maybe_put_string("ip", device.ip)
+          |> maybe_put_string("partition", partition)
+          |> maybe_put_string("hostname", device.hostname)
+
+        %{
+          canonical_device_id: device.uid,
+          partition: partition,
+          metadata_hash: nil,
+          attributes: attributes,
+          updated_at: DateTime.utc_now()
+        }
+
+      _ ->
+        nil
+    end
+  end
+
+  # Test-only barrier between pinning and the fenced write
+  # (Application env :identity_fence_test_hooks). Production leaves it unset.
+  defp run_test_hook(event) do
+    case Application.get_env(:serviceradar_core, :identity_fence_test_hooks) do
+      %{^event => fun} when is_function(fun, 0) -> fun.()
+      _ -> :ok
+    end
   end
 
   # Step 2 of update_device_availability/4's lock order. Tombstoned rows are locked too: the
@@ -2820,7 +3160,6 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
   # retry a bounded number of times before reporting the error. Inside one (the edge-record
   # ledger transaction) the deadlock aborted the whole transaction, so the error is raised
   # and the record is redelivered (`raise_in_transaction!/2`).
-  @status_update_attempts 3
 
   # One legacy availability statement in its own transaction: the returned legacy values
   # go to the compatibility table in the same transaction. Each returned row is

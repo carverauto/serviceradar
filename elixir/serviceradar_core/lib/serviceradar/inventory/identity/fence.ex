@@ -146,20 +146,32 @@ defmodule ServiceRadar.Inventory.Identity.Fence do
   @doc """
   Pin a batch: read the identity state of every resolved device id at once.
 
-  Tombstones are read too. A tombstone a write may legitimately revive is pinned
-  by revision like a live row. A merged-away one is `:merged`, because the
-  resolver never lands on it except when a merge raced the resolution. A retained
-  one is `:retained`: resolution reached a tombstone no write revives, so the
-  caller withholds the write (see `take_retained/2`). Both are always
-  stale. Unlike the observe-only reads this raises on failure: an enforcing fence
-  that cannot read must not let the batch through unchecked.
-  """
-  @spec pin_batch([String.t()]) :: %{String.t() => batch_pin()}
-  def pin_batch(device_ids) when is_list(device_ids) do
-    ids = device_ids |> Enum.filter(&(is_binary(&1) and &1 != "")) |> Enum.uniq()
-    rows = read_identity_rows(ids, lock?: false)
+  By default (`include_deleted: true`), tombstones are read too. A tombstone a
+  write may legitimately revive is pinned by revision like a live row. A
+  merged-away one is `:merged`, because the resolver never lands on it except
+  when a merge raced the resolution. A retained one is `:retained`: resolution
+  reached a tombstone no write revives, so the caller withholds the write (see
+  `take_retained/2`). Both are always stale.
 
-    Map.new(ids, &{&1, pin_row(Map.get(rows, &1))})
+  With `include_deleted: false`, only live rows are read and returned, omitting
+  missing and soft-deleted devices. Callers that restore eligible tombstones
+  inside the same write bracket (such as sweep ingest) use this so restoring a
+  tombstone does not trip its own fence.
+
+  Unlike the observe-only reads this raises on failure: an enforcing fence that
+  cannot read must not let the batch through unchecked.
+  """
+  @spec pin_batch([String.t()], keyword()) :: %{String.t() => batch_pin()}
+  def pin_batch(device_ids, opts \\ []) when is_list(device_ids) do
+    include_deleted = Keyword.get(opts, :include_deleted, true)
+    ids = device_ids |> Enum.filter(&(is_binary(&1) and &1 != "")) |> Enum.uniq()
+    rows = read_identity_rows(ids, lock?: false, include_deleted: include_deleted)
+
+    if include_deleted do
+      Map.new(ids, &{&1, pin_row(Map.get(rows, &1))})
+    else
+      Map.new(rows, fn {uid, row} -> {uid, pin_row(row)} end)
+    end
   end
 
   defp pin_row(nil), do: :absent
@@ -344,10 +356,11 @@ defmodule ServiceRadar.Inventory.Identity.Fence do
 
   defp read_identity_rows(ids, opts) do
     actor = actor()
+    include_deleted = Keyword.get(opts, :include_deleted, true)
 
     query =
       Device
-      |> Ash.Query.for_read(:read, %{include_deleted: true}, actor: actor)
+      |> Ash.Query.for_read(:read, %{include_deleted: include_deleted}, actor: actor)
       |> Ash.Query.filter(uid in ^ids)
       |> Ash.Query.select([:uid, :identity_revision, :deleted_at, :deleted_reason])
       |> Ash.Query.sort(uid: :asc)
