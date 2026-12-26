@@ -77,7 +77,17 @@ impl OidDefKind {
 /// trap number per RFC 3584. Populates [`ResolverContext::module_symbol_to_node`]
 /// and registers nodes in the [`Mib`](super::super::mib::Mib) tree.
 pub(super) fn resolve_oids(ctx: &mut ResolverContext) {
-    let (oid_defs, trap_defs) = collect_oid_definitions(ctx);
+    let (mut oid_defs, trap_defs) = collect_oid_definitions(ctx);
+    // Only the last definition of a repeated name gives its OID.
+    let mut seen = HashSet::new();
+    let mut last: Vec<bool> = oid_defs
+        .iter()
+        .rev()
+        .map(|od| seen.insert(od.symbol.clone()))
+        .collect();
+    last.reverse();
+    let mut last = last.into_iter();
+    oid_defs.retain(|_| last.next().unwrap_or(false));
 
     // Build dependency graph.
     let mut g = graph::Graph::with_capacity(oid_defs.len());
@@ -958,6 +968,18 @@ fn resolve_trap_type_definitions(ctx: &mut ResolverContext, trap_defs: &[OidDef]
 
         // Determine OID based on RFC 3584 rules.
         let enterprise_oid = ctx.mib.tree().oid_of(enterprise_node).clone();
+        if enterprise_oid.len() + 2 > MAX_OID_ARCS {
+            ctx.emit_diagnostic(
+                DiagCode::OidOrphan,
+                Some(od.ir_mod),
+                Some(range),
+                format!(
+                    "unresolved OID: {:?} has more than {MAX_OID_ARCS} numbers",
+                    od.name()
+                ),
+            );
+            continue;
+        }
         let trap_node = if enterprise_oid.len() == snmp_traps_oid.len()
             && enterprise_oid
                 .iter()
