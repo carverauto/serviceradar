@@ -77,7 +77,8 @@ defmodule ServiceRadar.Inventory.MergeAuditCacheInvalidationTest do
     seed_caches()
 
     publish_from_remote_until(remote, create_notification(%{from_device_ip: @from_ip}), fn ->
-      DeviceCorrelationCache.lookup(mqtt_ip_key(@from_ip)) == :miss
+      DeviceCorrelationCache.lookup(mqtt_ip_key(@from_ip)) == :miss and
+        IdentityCache.get(@from_ip) == nil
     end)
 
     assert IdentityCache.get(@from_ip) == nil
@@ -111,7 +112,8 @@ defmodule ServiceRadar.Inventory.MergeAuditCacheInvalidationTest do
     DeviceCorrelationCache.put(mqtt_ip_key(@other_ip), nil)
 
     publish_from_remote_until(remote, create_notification(%{}), fn ->
-      DeviceCorrelationCache.lookup(uid_key(@from_id)) == :miss
+      DeviceCorrelationCache.lookup(uid_key(@from_id)) == :miss and
+        IdentityCache.get(@alias_ip) == nil
     end)
 
     assert IdentityCache.get(@alias_ip) == nil
@@ -236,7 +238,7 @@ defmodule ServiceRadar.Inventory.MergeAuditCacheInvalidationTest do
         event_id: Keyword.get(opts, :event_id, Ecto.UUID.generate()),
         from_device_id: @from_id,
         to_device_id: @to_id,
-        reason: Keyword.get(opts, :reason, "duplicate_mac"),
+        reason: "duplicate_mac",
         source: "identity_reconciler",
         details: details
       }
