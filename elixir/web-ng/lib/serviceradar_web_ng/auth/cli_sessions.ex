@@ -14,10 +14,12 @@ defmodule ServiceRadarWebNG.Auth.CliSessions do
   resource; revoke obeys `cli.session.revoke_*`.
   """
 
+  alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Identity.CliSession
   alias ServiceRadar.Repo
   alias ServiceRadarWebNG.Auth.TokenRevocation
 
+  require Ash.Query
   require Logger
 
   @doc """
@@ -43,7 +45,8 @@ defmodule ServiceRadarWebNG.Auth.CliSessions do
 
   Flips the metadata row's status + stamps revoked_at/by and writes a
   matching token revocation in one transaction, so the JWT itself is
-  rejected on the next API request. Returns the updated `CliSession`
+  rejected on the next API request. An already revoked session keeps its
+  original revoked_at/by. Returns the updated `CliSession`
   record, or `{:error, :revocation_unavailable}` when the denylist write
   fails; the metadata change is then rolled back and the revoke can be
   retried.
@@ -55,13 +58,34 @@ defmodule ServiceRadarWebNG.Auth.CliSessions do
     revoked_by = revoked_by_label(actor)
 
     Repo.transaction(fn ->
-      with {:ok, updated} <- CliSession.revoke(session, revoked_by, actor: actor),
+      with {:ok, current} <- locked_session(session.jti),
+           {:ok, updated} <- mark_revoked(current, revoked_by, actor),
            :ok <- ensure_jti_revoked(updated) do
         updated
       else
         {:error, reason} -> Repo.rollback(reason)
       end
     end)
+  end
+
+  defp locked_session(jti) do
+    actor = SystemActor.system(:cli_sessions)
+
+    CliSession
+    |> Ash.Query.for_read(:by_jti, %{jti: jti}, actor: actor)
+    |> Ash.Query.lock(:for_update)
+    |> Ash.read_one(actor: actor)
+    |> case do
+      {:ok, %CliSession{} = session} -> {:ok, session}
+      {:ok, nil} -> {:error, :not_found}
+      {:error, error} -> {:error, error}
+    end
+  end
+
+  defp mark_revoked(%CliSession{status: :revoked} = session, _revoked_by, _actor), do: {:ok, session}
+
+  defp mark_revoked(%CliSession{} = session, revoked_by, actor) do
+    CliSession.revoke(session, revoked_by, actor: actor)
   end
 
   defp ensure_jti_revoked(%CliSession{jti: jti, user_id: user_id, expires_at: expires_at}) do

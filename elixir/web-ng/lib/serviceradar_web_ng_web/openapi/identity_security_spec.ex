@@ -453,7 +453,11 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
           %{
             "cli_auth_enabled" => %{"type" => "boolean"},
             "cli_session_ttl_days" => %{"type" => "integer", "minimum" => 1, "maximum" => 365},
-            "cli_allowed_scopes" => %{"type" => "array", "items" => %{"type" => "string"}}
+            "cli_allowed_scopes" => %{
+              "type" => "array",
+              "minItems" => 1,
+              "items" => %{"type" => "string", "pattern" => "^[^\\s,]+$"}
+            }
           },
           []
         ),

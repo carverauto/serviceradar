@@ -65,7 +65,12 @@ defmodule ServiceRadarWebNGWeb.Api.CliAuthPolicyControllerTest do
     for body <- [
           %{"cli_auth_enabled" => "true"},
           %{"cli_session_ttl_days" => "30"},
-          %{"cli_allowed_scopes" => "dashboard.publish,edge.manage"}
+          %{"cli_allowed_scopes" => "dashboard.publish,edge.manage"},
+          %{"cli_allowed_scopes" => []},
+          %{"cli_allowed_scopes" => [" "]},
+          %{"cli_allowed_scopes" => ["dashboard.publish,edge.manage"]},
+          %{"cli_allowed_scopes" => ["dashboard.publish edge.manage"]},
+          %{"cli_allowed_scopes" => [nil]}
         ] do
       assert conn |> put(~p"/api/admin/cli-auth-policy", body) |> json_response(422)
     end

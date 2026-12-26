@@ -55,9 +55,9 @@ defmodule ServiceRadarWebNGWeb.Api.UserApiCredentialController do
     with {:ok, refreshed_scope} <- RBAC.authorize_current(scope, [@api_credentials_permission]),
          :ok <- require_sudo(conn),
          {:ok, name} <- parse_name(params["name"]),
-         {:ok, scopes} <- parse_scopes(params["scopes"]) do
+         {:ok, scopes} <- parse_scopes(Map.fetch(params, "scopes")),
+         {:ok, description} <- parse_description(params["description"]) do
       user = refreshed_scope.user
-      description = trim_or_nil(params["description"])
       idp = IdP.from_conn(conn)
 
       create_fn = fn ->
@@ -189,9 +189,9 @@ defmodule ServiceRadarWebNGWeb.Api.UserApiCredentialController do
 
     with {:ok, refreshed_scope} <- RBAC.authorize_current(scope, [@api_credentials_permission]),
          :ok <- require_sudo(conn),
-         {:ok, name} <- parse_name(params["name"]) do
+         {:ok, name} <- parse_name(params["name"]),
+         {:ok, description} <- parse_description(params["description"]) do
       user = refreshed_scope.user
-      description = trim_or_nil(params["description"])
       idp = IdP.from_conn(conn)
 
       create_fn = fn ->
@@ -382,9 +382,9 @@ defmodule ServiceRadarWebNGWeb.Api.UserApiCredentialController do
 
   defp parse_name(_), do: {:error, "name", "is required"}
 
-  defp parse_scopes(nil), do: {:ok, ["read"]}
+  defp parse_scopes(:error), do: {:ok, ["read"]}
 
-  defp parse_scopes(scopes) when is_list(scopes) do
+  defp parse_scopes({:ok, scopes}) when is_list(scopes) do
     if Enum.all?(scopes, &(is_binary(&1) and String.trim(&1) != "")) do
       cleaned =
         scopes
@@ -406,18 +406,18 @@ defmodule ServiceRadarWebNGWeb.Api.UserApiCredentialController do
     end
   end
 
-  defp parse_scopes(_), do: {:error, "scopes", "must be a list of strings"}
+  defp parse_scopes({:ok, _}), do: {:error, "scopes", "must be a list of strings"}
 
-  defp trim_or_nil(nil), do: nil
+  defp parse_description(nil), do: {:ok, nil}
 
-  defp trim_or_nil(value) when is_binary(value) do
+  defp parse_description(value) when is_binary(value) do
     case String.trim(value) do
-      "" -> nil
-      trimmed -> trimmed
+      "" -> {:ok, nil}
+      trimmed -> {:ok, trimmed}
     end
   end
 
-  defp trim_or_nil(_), do: nil
+  defp parse_description(_), do: {:error, "description", "must be a string"}
 
   defp client_to_json(%OAuthClient{} = client) do
     %{

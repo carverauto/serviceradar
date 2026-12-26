@@ -93,7 +93,17 @@ defmodule ServiceRadarWebNGWeb.Api.CliSessionControllerTest do
 
     revoked = conn |> delete(~p"/api/v1/cli-sessions/#{session.jti}") |> json_response(200)
     assert revoked["status"] == "revoked"
+    assert revoked["revoked_by"] == admin.id
     assert {:error, :revoked} = TokenRevocation.check_revoked(session.jti)
+
+    retried =
+      build_conn()
+      |> log_in_api_user(target)
+      |> delete(~p"/api/v1/cli-sessions/#{session.jti}")
+      |> json_response(200)
+
+    assert retried["revoked_by"] == admin.id
+    assert retried["revoked_at"] == revoked["revoked_at"]
   end
 
   test "a session past expires_at but not yet swept is listed as expired, never active" do

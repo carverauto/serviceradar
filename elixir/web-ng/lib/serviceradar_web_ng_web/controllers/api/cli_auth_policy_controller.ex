@@ -13,6 +13,7 @@ defmodule ServiceRadarWebNGWeb.Api.CliAuthPolicyController do
 
   @policy_permission "cli.policy.manage"
   @policy_fields [:cli_auth_enabled, :cli_session_ttl_days, :cli_allowed_scopes]
+  @scopes_message "must be a non-empty list with one scope per element (no whitespace or commas)"
 
   @doc """
   GET /api/admin/cli-auth-policy
@@ -114,26 +115,22 @@ defmodule ServiceRadarWebNGWeb.Api.CliAuthPolicyController do
   defp parse_scopes(params, default) do
     if Map.has_key?(params, "cli_allowed_scopes") do
       case params["cli_allowed_scopes"] do
-        list when is_list(list) ->
-          if Enum.all?(list, &is_binary/1) do
-            scopes =
-              list
-              |> Enum.map(&String.trim/1)
-              |> Enum.reject(&(&1 == ""))
-              |> Enum.uniq()
-
-            {:ok, scopes}
+        [_ | _] = list ->
+          if Enum.all?(list, &single_scope?/1) do
+            {:ok, Enum.uniq(list)}
           else
-            {:error, "cli_allowed_scopes", "must be a list of strings"}
+            {:error, "cli_allowed_scopes", @scopes_message}
           end
 
         _ ->
-          {:error, "cli_allowed_scopes", "must be a list of strings"}
+          {:error, "cli_allowed_scopes", @scopes_message}
       end
     else
       {:ok, default}
     end
   end
+
+  defp single_scope?(scope), do: is_binary(scope) and String.match?(scope, ~r/\A[^\s,]+\z/)
 
   defp policy_to_json(settings), do: Map.take(settings, @policy_fields)
 

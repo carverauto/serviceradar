@@ -122,6 +122,21 @@ defmodule ServiceRadarWebNGWeb.Api.UserApiCredentialControllerTest do
       assert resp["error"] == "validation_error"
     end
 
+    for body <- [
+          %{"name" => "Null Scopes Client", "scopes" => nil},
+          %{"name" => "Bad Description Client", "scopes" => ["read"], "description" => 42}
+        ] do
+      assert conn
+             |> post(~p"/api/v1/user/api-credentials", body)
+             |> json_response(422)
+             |> Map.fetch!("error") == "validation_error"
+    end
+
+    assert conn
+           |> post(~p"/api/v1/user/docs-search-credentials", %{"name" => "Bad Docs", "description" => ["x"]})
+           |> json_response(422)
+           |> Map.fetch!("error") == "validation_error"
+
     refute conn
            |> get(~p"/api/v1/user/api-credentials")
            |> json_response(200)
