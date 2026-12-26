@@ -122,7 +122,8 @@ The reader also owns its durable. It starts, and starts again after any
 missing-durable or missing-stream error, in this order: create the durable
 (creating an existing one with the same configuration changes nothing), read
 `STREAM.INFO`, store the stream's creation time and starting `last` (D10) in the
-registry if the creation time is new, and only then pull. A replaced store
+registry if the creation time is new or the leaf has not reached step 3 of D8,
+and only then pull. A replaced store
 removes the durable, so pulls fail and the reader goes through this order again
 before it reads a message of the new stream. One process thus owns a leaf
 stream's durable, creation time, `last` and loss total.
@@ -213,7 +214,7 @@ messages create event rows.
 
 ### D7: Leaf streams keep messages long enough
 
-Leaf streams keep the packaged sizes in `jetstream-sizes.env`. Only the age
+Leaf streams keep the packaged sizes of `jetstream-sizes.env`. Only the age
 changes:
 
 | Stream | Size (packaged) | Age limit |
@@ -223,18 +224,20 @@ changes:
 | `ARANCINI_CAUSAL` | 2 GiB | 24 hours, as today |
 
 Together the sizes use about 75% of the leaf's 10 GB store. Generated collector
-configuration for an edge site sets the age, and `jetstream-sizes.env` the size.
-flowgger and trapd, which today create `events` without limits and never update
-them, set and reconcile a size or age limit on `events` only when that limit is
+configuration for an edge site sets both size and age for every collector, so a
+collector on a host without the NATS package has them too. Where
+`jetstream-sizes.env` is installed, it still overrides the size, with the same
+values. flowgger and trapd, which today create `events` without limits and
+never update them, set and reconcile a size or age limit on `events` only when that limit is
 configured for them; without one they leave the stream's limits alone, as today.
 `serviceradar-trapd.service` loads `jetstream-sizes.env` like the other
 collectors. Hub deployments configure neither limit for trapd, so nothing changes
 there.
 
 The CLI's `mergeManagedConfiguration` keeps most installed values when a
-configuration is installed again. It treats the stream age as owned by the
-generated configuration for flow-collector, trapd and flowgger, so the new age
-replaces an installed one.
+configuration is installed again. It treats the stream size and age as owned
+by the generated configuration for flow-collector, trapd and flowgger, so the
+new values replace installed ones.
 
 `ARANCINI_CAUSAL` refuses new messages when it is full, and messages that were
 already read still take up space, so a longer age limit would make it refuse
@@ -310,8 +313,10 @@ running total of lost messages. `last` only moves forward:
   stores `last` and the total together in one update.
 - `last` starts at `max(0, first_seq - 1)` when a leaf is first switched, so
   messages that aged out before the switch are not counted and an empty stream
-  starts at 0; at 0 for a stream created later (new creation time); and after
-  a reader restart at the higher of the stored `last` and the durable's
+  starts at 0. Until step 3 of D8 changes the leaf's grant, every preparation
+  sets it again, because messages still cross live; from step 3 on it is kept.
+  It starts at 0 for a stream created later (new creation time), and after a
+  reader restart at the higher of the stored `last` and the durable's
   `delivered.stream_seq`.
 
 In the tests (2.14.0 hub; leaf 2.12.6 without a hub domain and leaf 2.14.0 with

@@ -16,12 +16,12 @@
 - [ ] 3.4 Test against a real broker that a leaf client cannot add to a hub stream, acknowledge a hub consumer, delete another leaf's stream or durable, or publish to another leaf's inboxes.
 
 ## 4. Switch
-- [ ] 4.1 Switch each eligible leaf in the order of design.md D8, one at a time, resuming after a core restart at any step.
+- [ ] 4.1 Switch each eligible leaf in the order of design.md D8, one at a time, resuming after a core restart at any step. Test a switch that failed before step 3 and is retried after messages expired: they count zero lost.
 - [ ] 4.2 Test a switch under load: every message stored, and none crossing live after the leaf has reconnected.
 - [ ] 4.3 Test that BMP events that crossed live before the switch create no second row when they are read again.
 
 ## 5. Bundles, limits and status
-- [ ] 5.1 Generated collector configuration for an edge site sets a 7-day age for `events` and `flows`; sizes stay as in `jetstream-sizes.env`. flowgger and trapd set and reconcile a size or age limit on `events` only when it is configured for them, and otherwise leave the stream's limits alone; `serviceradar-trapd.service` loads `jetstream-sizes.env`. The CLI's `mergeManagedConfiguration` treats the stream age as owned by the generated configuration for flow-collector, trapd and flowgger; test that an installed 2-hour age becomes 7 days when the configuration is installed again.
+- [ ] 5.1 Generated collector configuration for an edge site sets, for every collector, the packaged sizes (2 GiB `events`, 3 GiB `flows`, 2 GiB `ARANCINI_CAUSAL`) and a 7-day age for `events` and `flows`; `jetstream-sizes.env`, where installed, overrides the size with the same values. flowgger and trapd set and reconcile a size or age limit on `events` only when it is configured for them, and otherwise leave the stream's limits alone; `serviceradar-trapd.service` loads `jetstream-sizes.env`. The CLI's `mergeManagedConfiguration` treats the stream size and age as owned by the generated configuration for flow-collector, trapd and flowgger; test that an installed 2-hour age becomes 7 days when the configuration is installed again.
 - [ ] 5.2 Status, waiting count and expired-unread count on the edge site page and its API, beside the site's connection status; the registry fields and counting rule of design.md D10, with the status check performed by the stream's reader, which stores `last` and the total in one update; status checks with reply inboxes under `sr.leafread.<domain>.`; the two events.
 - [ ] 5.3 Show the waiting count in the revoke confirmation.
 

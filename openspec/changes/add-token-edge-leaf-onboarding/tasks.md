@@ -10,8 +10,7 @@
 - [ ] 2.5 Registration accepts only an enrolled agent with a live gateway session.
 - [ ] 2.6 Authorizer marks leaf servers connected from the hub connection scan, and disconnected only when its last status is `:connected` and a successful complete pass over every server's connection pages shows the certificate absent; a `:pending` leaf with no session yet stays `:pending`; a failed or partial read leaves the last known status; drop `:provisioned`, `:provision` and `:reprovision` from `NatsLeafServer` so its states are `:pending`, `:connected` and `:disconnected`, with `:connect` legal from `:pending` and `:disconnected`; migrate existing `:provisioned` rows to `:pending`; site status takes `:activate` from `:pending`, `:come_online` from `:offline` and `:go_offline` from `:active`.
 - [ ] 2.7 Remove the hard-coded default for the leaf server's `upstream_url`; refuse site creation and token issue without a configured leaf upstream address; refresh the leaf server's `upstream_url` from configuration at token issue; never write `EdgeSite.nats_leaf_url` from hub configuration.
-- [ ] 2.8 Depends on `add-durable-edge-leaf-delivery` for the leaf's hub grant.
-- [ ] 2.9 Remove server-side leaf key issuance, credential minting, the provisioning worker and the bundle modules; drop unused attributes by migration.
+- [ ] 2.8 Remove server-side leaf key issuance, credential minting, the provisioning worker and the bundle modules; drop unused attributes by migration.
 
 ## 3. Web UI
 - [ ] 3.1 Site page: "Deploy leaf" issues a token and shows the one command, the expiry and a revoke action; remove "Download Bundle" and "Regenerate".
@@ -29,8 +28,7 @@
 - [ ] 5.1 Create a site and issue a token in the UI; install the leaf on a lab host with only that token.
 - [ ] 5.2 The site shows connected; stopping the leaf shows disconnected.
 - [ ] 5.3 The token presented from another host after binding is refused and recorded; the same host resumes an interrupted install with it; a revoked token is refused.
-- [ ] 5.4 The leaf is refused a hub subject outside its grant.
-- [ ] 5.5 An edge collector on the site reads its rules through the leaf (task 2.1 of `refactor-collectors-onto-shared-ingest-pipeline`).
+- [ ] 5.4 An edge collector on the site reads its rules through the leaf (task 2.1 of `refactor-collectors-onto-shared-ingest-pipeline`).
 
 ## 6. Documentation
 - [ ] 6.1 Rewrite the edge leaf deployment docs around the token; remove the bundle instructions.

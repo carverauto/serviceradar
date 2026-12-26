@@ -88,7 +88,7 @@ The system SHALL derive the identity of a leaf message without a message ID from
 
 ### Requirement: Leaf streams have bounded retention for outages
 Every telemetry stream created on a leaf SHALL have a positive size limit. A collector SHALL set or reconcile a size or age limit on a leaf stream only when that limit is configured for it, and every collector of an edge site SHALL be configured with the same limits for a shared stream.
-Generated collector configuration for an edge site SHALL keep `events` and `flows` messages for 7 days, within their packaged size limits.
+Generated collector configuration for an edge site SHALL give every collector the packaged size limits, and SHALL keep `events` and `flows` messages for 7 days within them.
 
 #### Scenario: Site offline for a day
 - **GIVEN** less telemetry than the size limits hold

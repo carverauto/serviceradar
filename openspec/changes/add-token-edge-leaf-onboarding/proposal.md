@@ -72,8 +72,9 @@ as a token the CLI consumes, the way agent onboarding works.
   says what is missing. Issuing a token refreshes the site's leaf server
   upstream URL from configuration; the collector-facing site address is not
   touched. Hub readiness comes from `add-zero-touch-hub-certificate-authorization`.
-- **The leaf's hub grant** is replaced by `add-durable-edge-leaf-delivery`,
-  not by this change.
+- **The leaf's hub grant** is owned and tested by
+  `add-durable-edge-leaf-delivery`, not by this change. The two can ship in
+  either order.
 - **Wording.** "SaaS" is removed from the edge site pages, which also serve
   self-hosted installs.
 
