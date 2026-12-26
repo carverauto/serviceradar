@@ -354,6 +354,7 @@ defmodule ServiceRadar.Inventory.Identity.FenceEnforcementTest do
                     %{pipeline: :sync_ingestor, reason: :redirect_target, device_id: ^landed}}
   end
 
+  @tag sandbox: :boxed
   test "an endpoint inventory scan whose device is merged before write lands on the survivor",
        ctx do
     %{actor: actor} = ctx
@@ -363,7 +364,6 @@ defmodule ServiceRadar.Inventory.Identity.FenceEnforcementTest do
     scan_id = "fence-endpoint-scan-#{System.unique_integer([:positive])}"
 
     register_endpoint_agent!(actor, agent_id, source.uid)
-    on_exit(fn -> cleanup_endpoint_inventory!(agent_id) end)
 
     Application.put_env(:serviceradar_core, :identity_fence_test_hooks, %{
       endpoint_inventory_after_pin: once_fun(fn -> merge!(source.uid, survivor.uid, actor) end)
@@ -391,6 +391,7 @@ defmodule ServiceRadar.Inventory.Identity.FenceEnforcementTest do
     assert endpoint_row_count("endpoint_inventory_packages", source.uid) == 0
   end
 
+  @tag sandbox: :boxed
   test "a second transition during endpoint inventory retry abandons the write", ctx do
     %{actor: actor} = ctx
     source = seed!(ctx, "fence-endpoint-storm")
@@ -398,7 +399,6 @@ defmodule ServiceRadar.Inventory.Identity.FenceEnforcementTest do
     scan_id = "fence-endpoint-storm-scan-#{System.unique_integer([:positive])}"
 
     register_endpoint_agent!(actor, agent_id, source.uid)
-    on_exit(fn -> cleanup_endpoint_inventory!(agent_id) end)
 
     Application.put_env(:serviceradar_core, :identity_fence_test_hooks, %{
       endpoint_inventory_after_pin: fn ->
@@ -626,31 +626,6 @@ defmodule ServiceRadar.Inventory.Identity.FenceEnforcementTest do
       Repo.query!("SELECT count(*) FROM platform.#{table} WHERE device_uid = $1", [device_uid])
 
     count
-  end
-
-  defp cleanup_endpoint_inventory!(agent_id) do
-    Repo.query!("DELETE FROM platform.endpoint_inventory_artifacts WHERE agent_id = $1", [
-      agent_id
-    ])
-
-    Repo.query!("DELETE FROM platform.endpoint_inventory_package_events WHERE agent_id = $1", [
-      agent_id
-    ])
-
-    Repo.query!("DELETE FROM platform.endpoint_inventory_scan_history WHERE agent_id = $1", [
-      agent_id
-    ])
-
-    Repo.query!("DELETE FROM platform.endpoint_inventory_packages WHERE agent_id = $1", [agent_id])
-
-    Repo.query!("DELETE FROM platform.endpoint_inventory_scans WHERE agent_id = $1", [agent_id])
-
-    Repo.query!(
-      "DELETE FROM platform.ocsf_events WHERE metadata->'service_radar'->>'agent_id' = $1",
-      [agent_id]
-    )
-
-    Repo.query!("DELETE FROM platform.ocsf_agents WHERE uid = $1", [agent_id])
   end
 
   defp unique_ip do

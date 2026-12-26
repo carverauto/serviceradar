@@ -82,17 +82,22 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
       with {:ok, agent_id} <- Payload.required_string(payload, :agent_id),
            {:ok, scan_id} <- Payload.required_string(payload, :scan_id),
            :continue <- maybe_short_circuit_noop(payload, agent_id, scan_id),
-           {:ok, context} <- build_context(payload, agent_id, scan_id, actor, opts),
-           :continue <- maybe_short_circuit_hash_noop(context),
+           device_uid = resolve_device_uid(payload, agent_id, actor),
+           {:ok, context} <- build_context(payload, agent_id, scan_id, device_uid, opts),
+           :continue <- maybe_short_circuit_hash_noop(context, actor),
            {:ok, artifact} <-
              EndpointInventoryArtifactPersistence.maybe_upload(payload, context, opts) do
         context = EndpointInventoryArtifactPersistence.apply_metadata(context, artifact)
-        ingest_fenced(payload, context, artifact, actor, opts, 1)
+
+        case with_fence(context, actor, &write_scan(&1, artifact, opts)) do
+          {:ok, result} -> {:ok, finalize_ingest_result(result, opts)}
+          error -> error
+        end
       end
 
     case with_result do
       {:ok, %{duplicate_scan?: true}} -> :ok
-      {:ok, %{agent_id: agent_id}} -> store_running_kernel(payload, agent_id)
+      {:ok, %{agent_id: _} = result} -> store_running_kernel(payload, result, actor)
       _not_ingested -> :ok
     end
 
@@ -101,7 +106,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
 
   def ingest_report(_payload, _opts), do: {:error, :invalid_endpoint_inventory_payload}
 
-  defp ingest_fenced(payload, context, artifact, actor, opts, attempt) do
+  defp with_fence(context, actor, write_fun, attempt \\ 1) do
     pins = pin_device(context.device_uid)
     run_test_hook(:endpoint_inventory_after_pin)
 
@@ -110,41 +115,32 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
     if MapSet.size(retained) > 0 do
       {:error, :identity_fence_retained}
     else
-      run_fenced_transaction(payload, context, artifact, pins, actor, opts, attempt)
+      run_fenced_write(context, pins, actor, write_fun, attempt)
     end
   end
 
-  defp run_fenced_transaction(payload, context, artifact, pins, actor, opts, attempt) do
+  defp run_fenced_write(context, pins, actor, write_fun, attempt) do
     fenced_result =
       Fence.fenced_write(
         pins,
         @fenced_pipeline,
         fn stale ->
-          if context.device_uid && MapSet.member?(stale, context.device_uid) do
+          if MapSet.size(stale) > 0 do
             {:ok, :stale}
           else
-            run_test_hook(:endpoint_inventory_in_fenced_write)
-
-            case allocate_device_fleet_ordinal(context, opts) do
-              {:ok, context} ->
-                {:ok, {:written, write_scan_in_transaction(context, artifact)}}
-
-              {:error, _reason} = error ->
-                error
-            end
+            with {:ok, value} <- write_fun.(context), do: {:ok, {:written, value}}
           end
         end,
         timeout: @transaction_timeout_ms
       )
 
     case fenced_result do
-      {:ok, {{:written, result}, _stale}} ->
-        {:ok, finalize_ingest_result(result, opts)}
+      {:ok, {{:written, value}, _stale}} ->
+        {:ok, value}
 
       {:ok, {:stale, _stale}} when attempt < @max_fence_attempts ->
-        re_resolved_uid = resolve_device_uid(payload, context.agent_id, actor)
-        updated_context = %{context | device_uid: re_resolved_uid}
-        ingest_fenced(payload, updated_context, artifact, actor, opts, attempt + 1)
+        device_uid = resolve_device_uid(context.payload, context.agent_id, actor)
+        with_fence(%{context | device_uid: device_uid}, actor, write_fun, attempt + 1)
 
       {:ok, {:stale, _stale}} ->
         :ok = Fence.abandon(pins, @fenced_pipeline)
@@ -152,6 +148,12 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
 
       error ->
         error
+    end
+  end
+
+  defp write_scan(context, artifact, opts) do
+    with {:ok, context} <- allocate_device_fleet_ordinal(context, opts) do
+      {:ok, write_scan_in_transaction(context, artifact)}
     end
   end
 
@@ -226,27 +228,35 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
 
   # A restart changes the running kernel and no package. Reports without a change
   # are not stored otherwise, so the current scan takes the kernel from them too.
-  defp store_running_kernel(payload, agent_id) do
+  defp store_running_kernel(payload, result, actor) do
     case payload |> Payload.metadata() |> Payload.value(:running_kernel) do
       release when is_binary(release) ->
-        Repo.query!(
-          """
-          UPDATE platform.endpoint_inventory_scans
-          SET metadata =
-                COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('running_kernel', $2::text),
-              updated_at = now() AT TIME ZONE 'utc'
-          WHERE agent_id = $1 AND current
-            AND (metadata ->> 'running_kernel') IS DISTINCT FROM $2::text
-          """,
-          [agent_id, release]
-        )
+        context = %{payload: payload, agent_id: result.agent_id, device_uid: result.device_uid}
+
+        with_fence(context, actor, fn context ->
+          {:ok, update_running_kernel(context.agent_id, release)}
+        end)
 
       _not_reported ->
         :ok
     end
   end
 
-  defp maybe_short_circuit_hash_noop(context) do
+  defp update_running_kernel(agent_id, release) do
+    Repo.query!(
+      """
+      UPDATE platform.endpoint_inventory_scans
+      SET metadata =
+            COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('running_kernel', $2::text),
+          updated_at = now() AT TIME ZONE 'utc'
+      WHERE agent_id = $1 AND current
+        AND (metadata ->> 'running_kernel') IS DISTINCT FROM $2::text
+      """,
+      [agent_id, release]
+    )
+  end
+
+  defp maybe_short_circuit_hash_noop(context, actor) do
     if hash_noop_candidate?(context) do
       current = current_scan_snapshot(context.agent_id)
       row_count_loader = fn -> current_package_row_count(context.agent_id) end
@@ -259,7 +269,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
           {:ok, emit_hash_noop_result(result_context, current)}
 
         {:touch_freshness, freshness_context} ->
-          touch_hash_noop_freshness(freshness_context, current)
+          touch_hash_noop_freshness(freshness_context, current, actor)
       end
     else
       :continue
@@ -341,10 +351,10 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
     |> tap(&EndpointInventoryTelemetry.emit_ingest_result/1)
   end
 
-  defp touch_hash_noop_freshness(context, current) do
+  defp touch_hash_noop_freshness(context, current, actor) do
     invoke_before_hash_freshness_touch(context)
 
-    case Repo.transaction(fn ->
+    case with_fence(context, actor, fn context ->
            floor_before = lock_scan_reconcile_floor(current.id)
            {updated_count, _} = update_current_scan_freshness(context, current)
            insert_scan_activity_event(current.id, context)
@@ -359,7 +369,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
              |> freshness_result_context(latest, updated_count)
              |> Map.put(:emit_reconcile_floor?, emit_floor?)
 
-           hash_noop_result(latest, result_context)
+           {:ok, hash_noop_result(latest, result_context)}
          end) do
       {:ok, result} ->
         {:ok, tap(result, &EndpointInventoryTelemetry.emit_ingest_result/1)}
@@ -631,22 +641,15 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
 
   @doc false
   def build_scan_context(payload, opts \\ []) when is_map(payload) do
-    actor = Keyword.get(opts, :actor, SystemActor.system(:endpoint_inventory_ingestor))
-
     with {:ok, agent_id} <- Payload.required_string(payload, :agent_id),
          {:ok, scan_id} <- Payload.required_string(payload, :scan_id) do
-      build_context(payload, agent_id, scan_id, actor, opts)
+      device_uid = canonical_device_uid(Payload.string_value(payload, :device_uid))
+      build_context(payload, agent_id, scan_id, device_uid, opts)
     end
   end
 
-  defp build_context(payload, agent_id, scan_id, actor, opts) do
+  defp build_context(payload, agent_id, scan_id, device_uid, opts) do
     now = DateTime.utc_now()
-
-    device_uid =
-      case Keyword.fetch(opts, :device_uid) do
-        {:ok, uid} -> canonical_device_uid(uid)
-        :error -> resolve_device_uid(payload, agent_id, actor)
-      end
 
     packages = EndpointInventoryPackageSet.normalize_packages(payload)
 
