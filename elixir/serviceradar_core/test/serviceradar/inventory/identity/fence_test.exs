@@ -214,8 +214,8 @@ defmodule ServiceRadar.Inventory.Identity.FenceTest do
     end
 
     # A source snapshot pins tens of thousands of devices in one call. Each query
-    # carries the whole id list, so a second query for the same batch makes the
-    # cost grow with the square of its size.
+    # carries the whole id list, so reading the batch in pages of a fixed size
+    # makes the cost grow with the square of the batch size.
     test "a batch larger than Ash's default page is read with one query", %{actor: actor} do
       uids =
         Enum.map(1..260, fn _ ->
