@@ -103,7 +103,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationCallbackRouteTest do
 
       refute parsed.halted
       assert parsed.body_params == expected
-      assert RawBodyReader.raw_body(parsed) == if(RawBodyReader.buffered?(path), do: body, else: "")
+      assert RawBodyReader.raw_body(parsed) == body
     end
   end
 

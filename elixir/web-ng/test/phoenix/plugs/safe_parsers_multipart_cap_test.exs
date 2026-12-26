@@ -63,6 +63,29 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsersMultipartCapTest do
     assert sign_in_conn.resp_body =~ "malformed_request"
   end
 
+  test "files and other parts each have their own ordinary budget" do
+    part_size = div(@ordinary * 3, 4)
+    file = file_part(:binary.copy("f", part_size))
+    note = note_part(:binary.copy("a", part_size))
+    assert 2 * part_size > @ordinary
+
+    combined = post_multipart_parts("/devices", [file, note])
+    refute combined.halted
+    assert %Plug.Upload{filename: "upload.bin", path: stored} = combined.body_params["file"]
+    assert File.stat!(stored).size == part_size
+    assert byte_size(combined.body_params["note"]) == part_size
+
+    for parts <- [
+          [file_part(:binary.copy("f", @ordinary + 1)), note_part("ok")],
+          [file_part("ok"), note_part(:binary.copy("a", @ordinary))]
+        ] do
+      refused = post_multipart_parts("/devices", parts)
+      assert refused.halted
+      assert refused.status == 400
+      assert refused.resp_body =~ "malformed_request"
+    end
+  end
+
   test "sign-in and token requests take only a small body" do
     for path <- ["/auth/sign-in", "/auth/local/sign-in", "/oauth/token", "/oauth/backchannel-logout"] do
       conn = post_form(path, String.duplicate("a", 8_000))
@@ -78,6 +101,18 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsersMultipartCapTest do
 
   defp post_multipart_file(path, payload),
     do: post_body(path, multipart_file_body(payload), "multipart/form-data; boundary=#{@boundary}")
+
+  defp post_multipart_parts(path, parts) do
+    body = Enum.map_join(parts, &("--#{@boundary}\r\n" <> &1 <> "\r\n")) <> "--#{@boundary}--\r\n"
+    post_body(path, body, "multipart/form-data; boundary=#{@boundary}")
+  end
+
+  defp file_part(content) do
+    ~s(Content-Disposition: form-data; name="file"; filename="upload.bin"\r\n) <>
+      "Content-Type: application/octet-stream\r\n\r\n" <> content
+  end
+
+  defp note_part(content), do: ~s(Content-Disposition: form-data; name="note"\r\n\r\n) <> content
 
   defp post_form(path, value), do: post_body(path, "value=" <> value, "application/x-www-form-urlencoded")
 

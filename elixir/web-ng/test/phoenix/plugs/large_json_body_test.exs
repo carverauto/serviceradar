@@ -9,7 +9,6 @@ defmodule ServiceRadarWebNGWeb.Plugs.LargeJsonBodyTest do
 
   import Plug.Conn
 
-  alias ServiceRadar.Catalog.PackArchive
   alias ServiceRadar.Security.RateLimiter
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNGWeb.Api.DeclarativeCheckController
@@ -31,8 +30,8 @@ defmodule ServiceRadarWebNGWeb.Plugs.LargeJsonBodyTest do
   @ordinary 1_048_576
   @definition 4_194_304
   @device_batch 8_388_608
-  # The largest archive in base64, and 1 MiB for the fields sent with it.
-  @solution_pack div(PackArchive.max_compressed_bytes() + 2, 3) * 4 + 1_048_576
+  # The documented 25 MiB archive in base64, and 1 MiB for the fields sent with it.
+  @solution_pack byte_size(Base.encode64(:binary.copy(<<0>>, 25 * 1_048_576))) + 1_048_576
 
   @routes [
     {"POST", "/api/v2/catalog/packs/import", SolutionPackController, :import_pack, @solution_pack},
