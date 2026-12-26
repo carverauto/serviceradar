@@ -363,16 +363,18 @@ defmodule ServiceRadar.Inventory.Remediation.DireRemediationTest do
     assert {:ok, %{reports: %{"agent-links" => dry}}} = DireRemediation.run(run_opts)
 
     plans = Map.new(dry.plans, &{&1.agent_uid, &1})
-    assert plans[agent_a].action == :keep
-    assert plans[agent_a].target_device_uid == chimera.uid
-    # A merged tombstone is not a restore target. Host B gets a fresh device.
-    assert plans[agent_b].action == :create
-    refute plans[agent_b].target_device_uid in [dev_b.uid, chimera.uid]
-    assert plans[agent_c].action == :create
-    assert plans[agent_b].stale_device_agent_links == [stale_b.uid]
-    assert plans[agent_c].stale_device_agent_links == [stale_c.uid]
+    # The chimera carries both agent A (column) and agent B (identifier), so it
+    # is ambiguous and every sharing agent relocates (D11).
+    assert plans[agent_a].action == :create
+    refute plans[agent_a].target_device_uid == chimera.uid
+    assert plans[agent_a].stale_device_agent_links == [chimera.uid]
+    # Live devices carrying agent_id only are adopted regardless of hostname.
+    assert plans[agent_b].action == :adopt
+    assert plans[agent_b].target_device_uid == stale_b.uid
+    assert plans[agent_c].action == :adopt
+    assert plans[agent_c].target_device_uid == stale_c.uid
     assert dry.ip_literal_devices == [literal_device.uid]
-    assert dry.stale_device_agent_links == 2
+    assert dry.stale_device_agent_links == 1
     assert dry.alias_states_to_stale >= 1
 
     # Dry run mutated nothing.
@@ -391,13 +393,15 @@ defmodule ServiceRadar.Inventory.Remediation.DireRemediationTest do
     assert report.errors == 0
     assert report.ip_literal_fixed == 1
 
-    # Agent A keeps the (rightfully owned) chimera.
+    # Agent A left the ambiguous chimera for a fresh device, and chimera lost agent_a.
     assert {:ok, %Agent{device_uid: agent_a_device}} = Agent.get_by_uid(agent_a, actor: actor)
-    assert agent_a_device == chimera.uid
+    assert agent_a_device != chimera.uid
+    assert {:ok, %Device{agent_id: nil}} = Device.get_by_uid(chimera.uid, false, actor: actor)
+    assert live_device_agent_links(actor, agent_a) == [agent_a_device]
 
-    # Agent B was repointed at a fresh per-host device. The merged tombstone stays deleted.
+    # Agent B adopted stale_b (its live agent_id carrier). The merged tombstone stays deleted.
     assert {:ok, %Agent{device_uid: agent_b_device}} = Agent.get_by_uid(agent_b, actor: actor)
-    refute agent_b_device in [dev_b.uid, chimera.uid]
+    assert agent_b_device == stale_b.uid
 
     assert {:ok, %Device{deleted_at: %DateTime{}, deleted_reason: "merged"}} =
              Device.get_by_uid(dev_b.uid, true, actor: actor)
@@ -411,23 +415,19 @@ defmodule ServiceRadar.Inventory.Remediation.DireRemediationTest do
                [dev_b.uid]
              )
 
-    assert {:ok, %Device{} = created_b} = Device.get_by_uid(agent_b_device, false, actor: actor)
-    assert created_b.hostname == host_b
-    assert created_b.agent_id == agent_b
-    assert {:ok, %Device{agent_id: nil}} = Device.get_by_uid(stale_b.uid, false, actor: actor)
+    assert {:ok, %Device{} = adopted_b} = Device.get_by_uid(agent_b_device, false, actor: actor)
+    assert adopted_b.agent_id == agent_b
 
-    # Agent B's identifier moved off the chimera onto the fresh device.
+    # Agent B's identifier moved off the chimera onto stale_b.
     assert [identifier] = agent_identifiers(actor, agent_b)
     assert identifier.device_id == agent_b_device
     assert live_device_agent_links(actor, agent_b) == [agent_b_device]
 
-    # Agent C got a freshly created per-host device.
+    # Agent C adopted stale_c (its live agent_id carrier).
     assert {:ok, %Agent{device_uid: agent_c_device}} = Agent.get_by_uid(agent_c, actor: actor)
-    assert agent_c_device != chimera.uid
-    assert {:ok, %Device{} = created} = Device.get_by_uid(agent_c_device, false, actor: actor)
-    assert created.hostname == host_c
-    assert created.agent_id == agent_c
-    assert {:ok, %Device{agent_id: nil}} = Device.get_by_uid(stale_c.uid, false, actor: actor)
+    assert agent_c_device == stale_c.uid
+    assert {:ok, %Device{} = adopted_c} = Device.get_by_uid(agent_c_device, false, actor: actor)
+    assert adopted_c.agent_id == agent_c
     assert live_device_agent_links(actor, agent_c) == [agent_c_device]
 
     # Poisoned alias is stale; relocation audit (reason "unmerge") exists.

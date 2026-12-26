@@ -148,36 +148,87 @@ defmodule ServiceRadar.Inventory.Remediation.Decisions do
   end
 
   @doc """
-  Whether a device row is the correct, live host device for the expected
-  hostname.
+  Whether a device carries only the given agent's stable `agent_id`, either on
+  its `agent_id` column or in its loaded `:identifiers`. Devices carrying no
+  agent id or several distinct agent ids return `false`. Hostnames are never
+  ownership evidence.
   """
-  @spec device_matches_host?(map() | nil, String.t() | nil) :: boolean()
-  def device_matches_host?(nil, _expected), do: false
-  def device_matches_host?(_device, nil), do: false
+  @spec device_exclusively_carries_agent_id?(map() | nil, String.t() | nil) :: boolean()
+  def device_exclusively_carries_agent_id?(nil, _agent_uid), do: false
+  def device_exclusively_carries_agent_id?(_device, nil), do: false
 
-  def device_matches_host?(device, expected) when is_map(device) do
+  def device_exclusively_carries_agent_id?(device, agent_uid)
+      when is_map(device) and is_binary(agent_uid) do
+    case String.trim(agent_uid) do
+      "" -> false
+      trimmed -> carried_agent_ids(device) == MapSet.new([trimmed])
+    end
+  end
+
+  def device_exclusively_carries_agent_id?(_device, _agent_uid), do: false
+
+  @doc """
+  Whether a live device is owned by the given agent by `agent_id` only.
+  """
+  @spec device_carries_agent_id?(map() | nil, String.t() | nil) :: boolean()
+  def device_carries_agent_id?(nil, _agent_uid), do: false
+  def device_carries_agent_id?(_device, nil), do: false
+
+  def device_carries_agent_id?(device, agent_uid) when is_map(device) do
     is_nil(Map.get(device, :deleted_at)) and
-      normalize_hostname(Map.get(device, :hostname)) == expected
+      device_exclusively_carries_agent_id?(device, agent_uid)
   end
 
   @doc """
-  When several agents share one device row (the chimera pathology), at most
-  one agent rightfully owns it: the one whose expected hostname matches the
-  device hostname (ties broken deterministically by agent uid). Returns the
-  owning agent or nil.
+  When several agents share one device row (the chimera pathology), the device
+  has an owner only when it carries exactly one agent id (column or identifier)
+  and that agent is in `agents`. When it carries none or several, returns `nil`
+  so every sharing agent relocates.
   """
-  @spec choose_device_owner([map()], term()) :: map() | nil
-  def choose_device_owner(agents, device_hostname) do
-    case normalize_hostname(device_hostname) do
-      nil ->
-        nil
+  @spec choose_device_owner([map()], map() | nil) :: map() | nil
+  def choose_device_owner(_agents, nil), do: nil
 
-      normalized ->
-        agents
-        |> Enum.filter(&(expected_hostname(&1) == normalized))
-        |> Enum.sort_by(&to_string(Map.get(&1, :uid)))
-        |> List.first()
+  def choose_device_owner(agents, device) when is_list(agents) and is_map(device) do
+    carried = carried_agent_ids(device)
+
+    if MapSet.size(carried) == 1 do
+      [owner_uid] = MapSet.to_list(carried)
+
+      case Enum.filter(agents, &(trim(Map.get(&1, :uid)) == owner_uid)) do
+        [owner] -> owner
+        _ -> nil
+      end
     end
+  end
+
+  def choose_device_owner(_agents, _device), do: nil
+
+  defp carried_agent_ids(device) do
+    from_column =
+      case trim(Map.get(device, :agent_id)) do
+        "" -> []
+        uid -> [uid]
+      end
+
+    from_identifiers =
+      device
+      |> Map.get(:identifiers, [])
+      |> case do
+        list when is_list(list) -> list
+        _ -> []
+      end
+      |> Enum.flat_map(fn
+        %{identifier_type: :agent_id, identifier_value: value} ->
+          case trim(value) do
+            "" -> []
+            uid -> [uid]
+          end
+
+        _ ->
+          []
+      end)
+
+    MapSet.new(from_column ++ from_identifiers)
   end
 
   @doc "Whether a string parses as an IP address (rejects literals like \"agent\")."
