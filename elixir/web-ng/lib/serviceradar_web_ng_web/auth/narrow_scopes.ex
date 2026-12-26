@@ -10,7 +10,7 @@ defmodule ServiceRadarWebNGWeb.Auth.NarrowScopes do
       and every machine integration holds one.
 
     * **Narrow** scopes minted for the RFC 8628 CLI device flow --
-      `dashboard.publish`, `plugin.publish`, `plugins.manage`, `edge.manage`
+      `dashboard.publish`, `plugin.publish`, `plugins.manage`, `edge.manage`, `ansible.operate`
       (`AuthorizationSettings` `:cli_allowed_scopes`). Each names one CLI
       operation a developer approved in a browser.
 
@@ -39,7 +39,23 @@ defmodule ServiceRadarWebNGWeb.Auth.NarrowScopes do
 
   # scope => [{method, path matcher}]. Path matchers are compiled regexes so a
   # UUID segment cannot be used to reach a sibling route. Keep these anchored.
+  @uuid_segment "[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}"
   @routes %{
+    # No controller, repository, template, membership approval or grant management.
+    # These routes still require the caller's own RBAC permissions.
+    "ansible.operate" => [
+      {"POST", ~r{\A/api/query\z}},
+      {"GET", ~r{\A/api/admin/ansible-operations\z}},
+      {"GET", ~r{\A/api/admin/ansible-operations/#{@uuid_segment}\z}},
+      {"POST", ~r{\A/api/admin/ansible-operations/prepare\z}},
+      {"POST", ~r{\A/api/admin/ansible-operations\z}},
+      {"GET", ~r{\A/api/admin/ansible-groups/#{@uuid_segment}\z}},
+      {"POST", ~r{\A/api/admin/ansible-agent-targets\z}},
+      {"GET", ~r{\A/api/admin/ansible-weekly\z}},
+      {"POST", ~r{\A/api/admin/ansible-weekly/prepare\z}},
+      {"POST", ~r{\A/api/admin/ansible-weekly\z}},
+      {"DELETE", ~r{\A/api/admin/ansible-weekly/#{@uuid_segment}\z}}
+    ],
     "dashboard.publish" => [
       {"POST", ~r{^/api/v1/dashboard-packages$}},
       {"POST", ~r{^/api/v1/dashboard-packages/[^/]+/enable$}},

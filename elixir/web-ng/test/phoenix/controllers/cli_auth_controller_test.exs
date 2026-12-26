@@ -85,6 +85,31 @@ defmodule ServiceRadarWebNGWeb.CliAuthControllerTest do
       assert body["error"] == "invalid_client"
     end
 
+    test "ansible.operate requires both opt-in and an explicit request", %{conn: conn} do
+      actor = SystemActor.system(:test)
+      settings = ensure_settings(actor)
+      params = %{"client_id" => @client_id, "scope" => "ansible.operate"}
+      path = ~p"/api/v1/cli/auth/device"
+
+      try do
+        {:ok, restricted} =
+          AuthorizationSettings.update_settings(settings, %{cli_allowed_scopes: ["dashboard.publish"]}, actor: actor)
+
+        assert json_response(post_with_ip(conn, path, params), 400)["error"] == "invalid_scope"
+
+        {:ok, _} =
+          AuthorizationSettings.update_settings(restricted, %{cli_allowed_scopes: ["ansible.operate"]}, actor: actor)
+
+        assert json_response(post_with_ip(conn, path, Map.delete(params, "scope")), 400)["error"] == "invalid_scope"
+        assert json_response(post_with_ip(conn, path, params), 200)["user_code"]
+      after
+        {:ok, current} = AuthorizationSettings.get_settings(actor: actor)
+
+        {:ok, _} =
+          AuthorizationSettings.update_settings(current, %{cli_allowed_scopes: settings.cli_allowed_scopes}, actor: actor)
+      end
+    end
+
     test "rejects scope outside cli_allowed_scopes with 400 invalid_scope", %{conn: conn} do
       # Default cli_allowed_scopes is ["dashboard.publish"].
       conn =

@@ -442,8 +442,7 @@ defmodule ServiceRadarWebNGWeb.CliAuthController do
   defp validate_client(client_id) when client_id in @valid_clients, do: {:ok, client_id}
   defp validate_client(_), do: {:error, :invalid_client}
 
-  defp validate_scope(nil, settings), do: {:ok, default_scope(settings)}
-  defp validate_scope("", settings), do: {:ok, default_scope(settings)}
+  defp validate_scope(scope, settings) when scope in [nil, ""], do: default_scope(settings)
 
   defp validate_scope(scope, settings) when is_binary(scope) do
     requested = parse_scopes(scope)
@@ -460,8 +459,9 @@ defmodule ServiceRadarWebNGWeb.CliAuthController do
 
   defp default_scope(settings) do
     case settings[:cli_allowed_scopes] || @fallback_allowed_scopes do
-      [first | _] -> first
-      _ -> "dashboard.publish"
+      ["ansible.operate" | _] -> {:error, :invalid_scope}
+      [first | _] -> {:ok, first}
+      _ -> {:ok, "dashboard.publish"}
     end
   end
 
