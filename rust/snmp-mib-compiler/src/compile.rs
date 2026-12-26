@@ -3,7 +3,7 @@ use crate::library::Library;
 use crate::manifest::Manifest;
 use crate::names::Names;
 use crate::report::Report;
-use crate::{CompileError, chains, closure, detail, resolve};
+use crate::{CompileError, closure, detail, resolve};
 
 const REPORT_VERSION: u32 = 1;
 
@@ -46,7 +46,6 @@ pub fn compile(manifest: &Manifest) -> Result<Output, CompileError> {
             continue;
         }
         let closure = closure::closure(&mut library, pack, &mut findings)?;
-        chains::check(&library, &closure)?;
         let extracted: Extracted = resolve::resolve(&library, pack, closure, &mut findings)?;
         for candidate in extracted.candidates {
             names.add(&library, candidate);

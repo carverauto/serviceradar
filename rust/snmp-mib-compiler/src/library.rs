@@ -5,6 +5,7 @@ use crate::manifest::{Manifest, Pack, PackClass, PackFile, read_file};
 use crate::parsed::{ParsedModule, parse};
 use crate::report::{Finding, FindingKind};
 use crate::{CompileError, parsed::ParsedFile};
+use sha2::{Digest, Sha256};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
@@ -18,6 +19,7 @@ pub(crate) type ModuleId = usize;
 pub(crate) struct SourceFile {
     pub path: Arc<str>,
     pub bytes: Arc<[u8]>,
+    pub sha256: [u8; 32],
 }
 
 #[derive(Debug)]
@@ -164,7 +166,12 @@ impl<'m> Library<'m> {
         let bytes: Arc<[u8]> = read_file(&location, MAX_FILE_BYTES)?.into();
         let ParsedFile { modules, outside } = parse(&path, bytes.clone())?;
         let file = self.files.len();
-        self.files.push(SourceFile { path, bytes });
+        let sha256 = Sha256::digest(&bytes).into();
+        self.files.push(SourceFile {
+            path,
+            bytes,
+            sha256,
+        });
         if self.modules.len() + modules.len() > MAX_MODULES {
             let place = self.files[file].path.to_string();
             return Err(CompileError::limit("module count", MAX_MODULES, place));

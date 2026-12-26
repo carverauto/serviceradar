@@ -286,7 +286,9 @@ fn extract_constraint(constraint: &ir::Constraint, td: &mut TypeData) {
 pub(super) fn resolve_ranges(ranges: &[ir::syntax::Range]) -> Option<Vec<Range>> {
     let ranges: Vec<Range> = ranges.iter().map(resolve_range).collect();
     let read = |bound: &RangeBound| !matches!(bound, RangeBound::Raw(_));
-    let all_read = ranges.iter().all(|range| read(&range.min) && read(&range.max));
+    let all_read = ranges
+        .iter()
+        .all(|range| read(&range.min) && read(&range.max));
     all_read.then_some(ranges)
 }
 
@@ -657,7 +659,7 @@ fn resolve_base_from_chain(types: &[TypeData], type_id: TypeId) -> Option<BaseTy
     let mut current = Some(type_id);
     let mut depth = 0;
     while let Some(id) = current {
-        if depth >= 1000 {
+        if depth >= types.len() {
             break;
         }
         let t = &types[id.index() as usize];
@@ -683,7 +685,7 @@ fn compute_effective_constraints(ctx: &mut ResolverContext) {
     let mut resolved = vec![None; inputs.len()];
 
     for index in 0..inputs.len() {
-        resolve_effective_constraints(index, &inputs, &mut resolved, 0);
+        resolve_effective_constraints(index, &inputs, &mut resolved);
     }
     for (index, constraints) in resolved.into_iter().enumerate() {
         let (sizes, ranges) = constraints.unwrap_or_default();
@@ -701,34 +703,42 @@ struct EffectiveConstraint {
     present: bool,
 }
 
-#[allow(clippy::type_complexity)]
+type TypeInput = (Vec<Range>, Vec<Range>, Option<TypeId>, BaseType);
+type Constraints = (EffectiveConstraint, EffectiveConstraint);
+
+/// Walks up to the first resolved ancestor or the root, then computes downwards. Every
+/// member of a circle is computed as if it had no parent.
 fn resolve_effective_constraints(
     index: usize,
-    inputs: &[(Vec<Range>, Vec<Range>, Option<TypeId>, BaseType)],
-    resolved: &mut [Option<(EffectiveConstraint, EffectiveConstraint)>],
-    depth: usize,
-) -> (EffectiveConstraint, EffectiveConstraint) {
-    if let Some(constraints) = &resolved[index] {
-        return constraints.clone();
+    inputs: &[TypeInput],
+    resolved: &mut [Option<Constraints>],
+) {
+    let mut walk = Vec::new();
+    let mut on_walk = HashMap::new();
+    let mut at = Some(index);
+    while let Some(current) = at.filter(|&current| resolved[current].is_none()) {
+        if let Some(&circle) = on_walk.get(&current) {
+            for &member in &walk[circle..] {
+                resolved[member] = Some(own_effective_constraints(&inputs[member], None));
+            }
+            walk.truncate(circle);
+            break;
+        }
+        on_walk.insert(current, walk.len());
+        walk.push(current);
+        at = inputs[current].2.map(|parent| parent.index() as usize);
     }
-    let (own_sizes, own_ranges, parent, base) = &inputs[index];
-    let (mut parent_sizes, mut parent_ranges) = if depth < 1000 {
-        parent
-            .map(|parent_id| {
-                resolve_effective_constraints(
-                    parent_id.index() as usize,
-                    inputs,
-                    resolved,
-                    depth + 1,
-                )
-            })
-            .unwrap_or_default()
-    } else {
-        (
-            EffectiveConstraint::default(),
-            EffectiveConstraint::default(),
-        )
-    };
+    for &member in walk.iter().rev() {
+        let parent = inputs[member]
+            .2
+            .and_then(|parent| resolved[parent.index() as usize].as_ref());
+        resolved[member] = Some(own_effective_constraints(&inputs[member], parent));
+    }
+}
+
+fn own_effective_constraints(input: &TypeInput, parent: Option<&Constraints>) -> Constraints {
+    let (own_sizes, own_ranges, _, base) = input;
+    let (mut parent_sizes, mut parent_ranges) = parent.cloned().unwrap_or_default();
     if !parent_sizes.present
         && !own_sizes.is_empty()
         && let Some(range) = base_constraint(*base, true)
@@ -747,12 +757,10 @@ fn resolve_effective_constraints(
             present: true,
         };
     }
-    let constraints = (
+    (
         effective_constraints(own_sizes, &parent_sizes),
         effective_constraints(own_ranges, &parent_ranges),
-    );
-    resolved[index] = Some(constraints.clone());
-    constraints
+    )
 }
 
 pub(super) fn base_constraint(base: BaseType, is_size: bool) -> Option<Range> {

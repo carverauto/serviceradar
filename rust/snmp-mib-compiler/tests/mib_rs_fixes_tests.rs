@@ -28,7 +28,6 @@ fn deep_type_nesting_is_a_parse_error() {
     assert_eq!(compiled.name(&enterprise(&[99999, 1])), "ACME-MIB::after");
 }
 
-/// The compiler refuses such a chain, but other users of the library do not.
 #[test]
 fn a_long_import_chain_loads() {
     let length = 5_000;

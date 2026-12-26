@@ -8,12 +8,14 @@ and the examples are left out. The root Cargo patch selects this copy for Cargo
 and Bazel.
 
 Our fixes, each covered by a test in `rust/snmp-mib-compiler/tests/mib_rs_fixes_tests.rs`, or for
-trap OIDs in `compile_tests.rs`:
+trap OIDs in `compile_tests.rs` and for import and type chains in `limit_tests.rs`:
 
 | Fix | File |
 | --- | --- |
 | Type nesting deeper than 32 levels is a parse error instead of a stack overflow. | `src/parser/mod.rs` |
 | Long import chains are loaded with a worklist instead of recursion. | `src/load.rs` |
+| A symbol that modules pass on to each other is followed with an explicit stack instead of recursion. | `src/mib/resolver/imports.rs` |
+| Effective size and range constraints are computed along each type chain without recursion and without a depth limit, and a circle of types gives the same result from every start. Walks up a type chain stop after as many steps as there are types instead of after 1,000. | `src/mib/resolver/types.rs`, `src/mib/typedef.rs`, `src/mib/resolver/checks.rs` |
 | Long definition chains are ordered with a non-recursive algorithm. | `src/graph/mod.rs` |
 | Range alternatives are intersected in one pass over the sorted, joined lists instead of pair by pair. A range or size constraint with a bound that cannot be read is dropped, and its diagnostic says why. | `src/mib/resolver/types.rs`, `src/mib/resolver/semantics.rs` |
 | An OID longer than 128 numbers is reported and dropped. | `src/mib/resolver/oids.rs` |

@@ -2262,7 +2262,7 @@ fn is_derived_from_type(ctx: &ResolverContext, type_id: TypeId, target: TypeId) 
     let mut current = Some(type_id);
     let mut depth = 0usize;
     while let Some(tid) = current {
-        if depth > 1000 {
+        if depth > ctx.mib.types_slice().len() {
             break;
         }
         if tid == target {
