@@ -208,7 +208,7 @@ dedicated permissions in `ServiceRadar.Identity.RBAC.Catalog` (see
 | --- | --- | --- |
 | `declarative_checks.view` | View declarative service and posture checks, target verdicts, and secret-free canonical JSON exports. | `viewer`, `helpdesk`, `operator`, `admin` |
 | `declarative_checks.manage` | Create, update, import, delete, and bind credentials to declarative service and posture checks. | `operator`, `admin` |
-| `declarative_checks.evaluate` | Execute bounded ephemeral **Test Run** evaluations on declarative check graphs without mutating `ServiceState` or opening incidents. | `operator`, `admin` |
+| `declarative_checks.evaluate` | Execute bounded ephemeral **Test Run** evaluations on declarative check graphs without mutating `ServiceState` or opening incidents. SRQL query nodes read only the entities the caller may view; a query on any other entity refuses the run. | `operator`, `admin` |
 | `catalog.view` | Browse built-in, signed release, and GitOps solution packs and inspect installed pack status. | `viewer`, `helpdesk`, `operator`, `admin` |
 | `catalog.packs.install` | Install, upgrade, detach, and uninstall solution packs and bind pack `credential_slots`. | `operator`, `admin` |
 | `catalog.packs.export` | Export secret-free `.srpack` archives and directory trees from authored checks, rules, and dashboards. | `operator`, `admin` |

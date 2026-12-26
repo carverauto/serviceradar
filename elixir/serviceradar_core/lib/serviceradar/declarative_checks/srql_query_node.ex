@@ -6,6 +6,12 @@ defmodule ServiceRadar.DeclarativeChecks.SRQLQueryNode do
   and `ServiceRadar.Observability.SRQLRunner` (SRQL AshAdapter / NIF translator),
   enforcing strict caps (`limit <= 1_000`, `timeout_ms <= 10_000`) and rejecting
   malformed or non-read queries before any SQL is executed.
+
+  A run made for a user passes `:srql_authorizer`, a function that receives the
+  query exactly as it will run and returns `{:ok, camera_scope}`, the cameras that
+  user may see, or `{:error, :forbidden}`. A refused query is not executed and the
+  node returns `{:error, :srql_query_forbidden}`. Without an authorizer the query
+  reads as the system, which is what scheduled evaluation does.
   """
 
   alias ServiceRadar.Observability.SRQLRunner
@@ -32,7 +38,9 @@ defmodule ServiceRadar.DeclarativeChecks.SRQLQueryNode do
     with {:ok, query} <- validate_read_only_query(raw_query, opts),
          {:ok, limit} <- validate_limit(raw_limit),
          {:ok, timeout_ms} <- validate_timeout(raw_timeout),
-         {:ok, page} <- execute_srql(query, limit, timeout_ms, opts) do
+         {:ok, access_opts} <- authorize_query(query, opts),
+         {:ok, page} <-
+           execute_srql(query, [limit: limit, timeout: timeout_ms] ++ access_opts, opts) do
       rows = Enum.take(Map.get(page, :rows, []), limit)
       count = length(rows)
       first_row = List.first(rows)
@@ -122,9 +130,20 @@ defmodule ServiceRadar.DeclarativeChecks.SRQLQueryNode do
 
   defp validate_timeout(_), do: {:error, :invalid_srql_timeout}
 
-  defp execute_srql(query, limit, timeout_ms, opts) do
-    query_opts = [limit: limit, timeout: timeout_ms]
+  defp authorize_query(query, opts) do
+    case Keyword.get(opts, :srql_authorizer) do
+      nil ->
+        {:ok, []}
 
+      authorizer when is_function(authorizer, 1) ->
+        case authorizer.(query) do
+          {:ok, camera_scope} -> {:ok, [camera_scope: camera_scope]}
+          {:error, :forbidden} -> {:error, :srql_query_forbidden}
+        end
+    end
+  end
+
+  defp execute_srql(query, query_opts, opts) do
     case Keyword.get(opts, :srql_runner) do
       fun when is_function(fun, 2) ->
         fun.(query, query_opts)

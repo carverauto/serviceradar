@@ -134,6 +134,27 @@ defmodule ServiceRadar.Observability.SRQLRunnerTest do
     assert Ecto.UUID.dump!(last_id) in params
   end
 
+  test "a camera scope limits the cameras a page reads, and no scope refuses the read" do
+    put_warehouse(false)
+    group_id = "00000000-0000-4000-8000-000000000003"
+    parent = self()
+
+    query_fn = fn sql, params ->
+      send(parent, {:sql, sql, params})
+      {:ok, %Postgrex.Result{columns: ["payload"], rows: []}}
+    end
+
+    page = &SRQLRunner.query_page("in:cameras", camera_scope: &1, query_fn: query_fn)
+
+    assert {:ok, %{rows: []}} = page.({:device_groups, [group_id]})
+    assert_received {:sql, sql, params}
+    assert sql =~ "device_group_memberships"
+    assert [group_id] in params
+
+    assert {:error, "forbidden: " <> _reason} = page.(nil)
+    refute_received {:sql, _sql, _params}
+  end
+
   defp put_warehouse(enabled?) do
     previous = Application.get_env(:serviceradar_core, StarRocks, [])
     Application.put_env(:serviceradar_core, StarRocks, Keyword.put(previous, :enabled, enabled?))

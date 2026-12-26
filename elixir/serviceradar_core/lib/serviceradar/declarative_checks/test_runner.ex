@@ -6,6 +6,11 @@ defmodule ServiceRadar.DeclarativeChecks.TestRunner do
   Requires `declarative_checks.evaluate` RBAC permission (or system actor),
   enforces a hard `<= 15_000ms` timeout, scrubs all secrets (`"[REDACTED]"`),
   and NEVER mutates `DeclarativeCheckInstance`, `ServiceState`, or alerts.
+
+  An `srql_query` node reads what the caller may read. The caller's
+  `:srql_authorizer` option decides that for each query (see `SRQLQueryNode`), and
+  the run is refused with `Ash.Error.Forbidden` when it refuses one. A run for a
+  user that passes no authorizer may not execute SRQL at all.
   """
 
   alias Ash.Error.Forbidden
@@ -74,6 +79,9 @@ defmodule ServiceRadar.DeclarativeChecks.TestRunner do
            "node_traces" => res.node_traces,
            "nodes" => res.node_traces
          }}
+
+      {:ok, {:error, :srql_query_forbidden}} ->
+        {:error, Forbidden.exception([])}
 
       {:ok, {:error, _} = err} ->
         err
@@ -151,6 +159,14 @@ defmodule ServiceRadar.DeclarativeChecks.TestRunner do
     opts
     |> maybe_put_opt(:parameter_overrides, overrides)
     |> maybe_put_opt(:edge_observations, edge_obs)
+    |> require_srql_authorizer()
+  end
+
+  defp require_srql_authorizer(opts) do
+    case extract_actor(opts) do
+      %{role: :system} -> opts
+      _user -> Keyword.put_new(opts, :srql_authorizer, fn _query -> {:error, :forbidden} end)
+    end
   end
 
   defp resolve_timeout_ms(params, opts) do

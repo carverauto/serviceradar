@@ -855,6 +855,7 @@ NETWORKS_LIVE_DB_SHARD_SRCS = [
         "test/phoenix/controllers/api/camera_snapshot_controller_db_test.exs",
         "test/phoenix/controllers/api/configuration_authentication_db_test.exs",
         "test/phoenix/controllers/api/configuration_lifecycle_db_test.exs",
+        "test/phoenix/controllers/api/declarative_check_test_run_access_db_test.exs",
         "test/phoenix/controllers/api/device_batch_facts_controller_test.exs",
         "test/phoenix/controllers/api/edge_site_controller_test.exs",
         "test/phoenix/controllers/api/plugin_assignment_controller_test.exs",
