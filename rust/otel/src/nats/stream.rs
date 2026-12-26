@@ -95,15 +95,11 @@ pub(crate) const OWNER_OTEL_LOG_COLLECTOR: &str = "otel-log-collector";
 
 /// Subjects the collector publishes to and therefore requires on the stream.
 fn required_subjects(config: &NATSConfig) -> Vec<String> {
-    let logs_subject = config
-        .logs_subject
-        .clone()
-        .unwrap_or_else(|| format!("{}.logs", config.subject));
     vec![
         format!("{}.traces.>", config.subject),
         format!("{}.metrics.>", config.subject),
         "rum.beacons.>".to_string(),
-        logs_subject,
+        config.effective_logs_subject().to_owned(),
     ]
 }
 

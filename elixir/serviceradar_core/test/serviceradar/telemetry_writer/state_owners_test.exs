@@ -266,6 +266,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersTest do
     test "matches worked RFC 9562 UUIDv7 vectors for transition IDs and report-to-log links" do
       payload = %{
         report_key: uuid(50),
+        observation_id: uuid(50),
         report_kind: "VulnerabilityReport",
         severity_id: 5,
         finding_count: 3,
@@ -297,7 +298,8 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersTest do
 
     test "advances the digest only after publish and the Critical alert succeed" do
       parent = self()
-      payload = %{report_key: uuid(51), severity_id: 5, finding_count: 2}
+      payload = %{report_key: uuid(51), observation_id: uuid(52), severity_id: 5, finding_count: 2,
+                  observed_at_ns: 1_700_000_000_000_000_000}
 
       opts = fn publish ->
         [
@@ -318,6 +320,24 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersTest do
 
       assert_received :alerted
       assert_received {:advanced, "s5:n2"}
+
+      resolved = %{payload | observation_id: uuid(53), severity_id: 1, finding_count: 0,
+                             observed_at_ns: 1_700_000_100_000_000_000}
+      lookup = fn input, _ ->
+        assert input.report_key == payload.report_key
+        {:ok, %{previous_promoted_digest: "s5:n2"}}
+      end
+
+      publish = fn _, event ->
+        assert event.activity_id == 3
+        assert event.metadata["service_radar"]["source_log_id"] == ReportRows.log_uuid(uuid(53), event.time)
+        :ok
+      end
+
+      assert {:ok, %{transition: :resolved, alert_created?: false}} =
+               TrivyOwner.apply(resolved, Keyword.put(opts.(publish), :upsert_report_fn, lookup))
+
+      assert_received {:advanced, nil}
     end
   end
 

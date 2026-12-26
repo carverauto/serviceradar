@@ -134,17 +134,20 @@ defmodule ServiceRadar.EventWriter.Processors.K8sPublicEndpoints do
     fn ->
       authorize_source!(cluster_id, source)
 
-      if rows != [] do
-        BulkInsert.insert_all(@table, rows,
-          prefix: @prefix,
-          on_conflict: {:replace, @replace_fields},
-          conflict_target: [:endpoint_key]
-        )
-      end
+      if advance_snapshot?(cluster_id, snapshot_at, source) do
+        if rows != [] do
+          BulkInsert.insert_all(@table, rows,
+            prefix: @prefix,
+            on_conflict: {:replace, @replace_fields},
+            conflict_target: [:endpoint_key]
+          )
+        end
 
-      soft_delete_missing!(cluster_id, snapshot_at, keys)
-      record_snapshot!(cluster_id, snapshot_at, source)
-      length(rows)
+        soft_delete_missing!(cluster_id, snapshot_at, keys)
+        length(rows)
+      else
+        0
+      end
     end
     |> Repo.transaction()
     |> case do
@@ -198,14 +201,14 @@ defmodule ServiceRadar.EventWriter.Processors.K8sPublicEndpoints do
     end
   end
 
-  defp record_snapshot!(cluster_id, snapshot_at, source) do
+  defp advance_snapshot?(cluster_id, snapshot_at, source) do
     {source_mode, agent_id, partition_id} =
       case source do
         %{mode: :direct} -> {"direct", nil, nil}
         %{mode: :agent, agent_id: agent, partition_id: partition} -> {"agent", agent, partition}
       end
 
-    Repo.query!(
+    %{num_rows: count} = Repo.query!(
       """
       INSERT INTO #{@prefix}.k8s_public_endpoint_snapshots AS current
         (cluster_id, snapshot_at, source_mode, agent_id, partition_id, updated_at)
@@ -216,9 +219,12 @@ defmodule ServiceRadar.EventWriter.Processors.K8sPublicEndpoints do
           agent_id = EXCLUDED.agent_id,
           partition_id = EXCLUDED.partition_id,
           updated_at = EXCLUDED.updated_at
+      WHERE current.snapshot_at < EXCLUDED.snapshot_at
       """,
       [cluster_id, snapshot_at, source_mode, agent_id, partition_id]
     )
+
+    count == 1
   end
 
   defp soft_delete_missing!(cluster_id, snapshot_at, present_keys) do

@@ -222,6 +222,7 @@ message TrivyReportInput {
   uint32 finding_count = 11;
   int64 observed_at_ns = 12;
   string report_json = 13;
+  string observation_id = 14;
 }
 
 message K8sNodeSnapshotInput {

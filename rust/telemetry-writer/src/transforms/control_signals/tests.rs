@@ -276,6 +276,31 @@ fn assert_is_uuid_v7_with_ts(id: &str, expected_ts_ms: u64) {
 }
 
 #[test]
+fn trivy_resolution_shares_report_and_block_but_has_a_new_observation() {
+    let observe = |version: &str, critical: u32, name: &str| {
+        let json = serde_json::json!({
+            "cluster_id": "cluster-example", "namespace": "default",
+            "report_kind": "VulnerabilityReport", "name": name,
+            "resource_kind": "Deployment", "resource_name": "example",
+            "event_id": format!("report-{version}"), "resource_version": version,
+            "observed_at": format!("2026-01-01T00:00:{version}Z"),
+            "summary": {"criticalCount":critical}
+        });
+        run_trivy(json.to_string().as_bytes()).1
+    };
+    let opened = observe("10", 1, "example-a");
+    let resolved = observe("11", 0, "example-a");
+    let first = trivy_report_input(&opened);
+    let next = trivy_report_input(&resolved);
+    assert!(first.severity_id >= 5 && next.severity_id < 4);
+    assert_eq!(first.report_key, next.report_key);
+    assert_ne!(first.observation_id, next.observation_id);
+    assert_ne!(first.report_key, trivy_report_input(&observe("11", 0, "example-b")).report_key);
+    assert_eq!(opened.state_inputs[1].block, resolved.state_inputs[1].block);
+    assert_ne!(opened.state_inputs[1].idempotency_key, resolved.state_inputs[1].idempotency_key);
+}
+
+#[test]
 fn trivy_preserves_uuid_v7_converts_v4_and_uses_received_at_fallback() {
     let v7 = "019b1000-177b-7e95-84aa-aea84f94fc1f";
     let v7_payload =
@@ -283,7 +308,7 @@ fn trivy_preserves_uuid_v7_converts_v4_and_uses_received_at_fallback() {
     let (res, out) = run_trivy(v7_payload.as_bytes());
     assert_eq!(res, TransformOutcome::Stored);
     let t = trivy_report_input(&out);
-    assert_eq!(t.report_key, v7);
+    assert_eq!(t.observation_id, v7);
     assert_eq!(t.observed_at_ns, 1_750_000_000_000_000_000);
 
     let legacy_a = "00000000-0000-4000-8000-000000000123";
@@ -297,9 +322,9 @@ fn trivy_preserves_uuid_v7_converts_v4_and_uses_received_at_fallback() {
     let (_, out_a1) = run_trivy(payload_a.as_bytes());
     let (_, out_a2) = run_trivy(payload_a.as_bytes());
     let (_, out_b) = run_trivy(payload_b.as_bytes());
-    let key_a1 = trivy_report_input(&out_a1).report_key.clone();
-    let key_a2 = trivy_report_input(&out_a2).report_key.clone();
-    let key_b = trivy_report_input(&out_b).report_key.clone();
+    let key_a1 = trivy_report_input(&out_a1).observation_id.clone();
+    let key_a2 = trivy_report_input(&out_a2).observation_id.clone();
+    let key_b = trivy_report_input(&out_b).observation_id.clone();
     assert_ne!(key_a1, legacy_a);
     assert_eq!(key_a1, key_a2);
     assert_ne!(key_a1, key_b);

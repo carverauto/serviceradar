@@ -92,6 +92,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner do
     advance_digest_fn = Keyword.get(opts, :advance_digest_fn, &default_advance_digest/2)
 
     with {:ok, report_key} <- fetch_required_string(payload, :report_key),
+         {:ok, _} <- fetch_required_string(payload, :observation_id),
          severity_id = get_field(payload, :severity_id) || 0,
          finding_count = get_field(payload, :finding_count) || 0,
          next_digest = promoted_digest(severity_id, finding_count),
@@ -202,7 +203,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner do
       base.metadata
       |> Map.get("service_radar", %{})
       |> Map.merge(%{
-        "source_log_id" => ReportRows.log_uuid(report_key, ns_to_datetime(get_field(payload, :observed_at_ns))),
+        "source_log_id" => ReportRows.log_uuid(get_field(payload, :observation_id), ns_to_datetime(get_field(payload, :observed_at_ns))),
         "transition" => Atom.to_string(kind),
         "promoted_digest" => next_digest,
         "previous_promoted_digest" => prev_digest

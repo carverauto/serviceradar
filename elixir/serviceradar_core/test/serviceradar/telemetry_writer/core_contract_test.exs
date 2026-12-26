@@ -284,6 +284,32 @@ defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
     end
   end
 
+  test "the telemetry writer enforces twelve opens per hour without Broadway" do
+    previous = Application.get_env(:serviceradar_core, :telemetry_writer)
+    env = System.get_env("EVENT_WRITER_ENABLED")
+    on_exit(fn ->
+      restore_env(previous)
+      restore_system_env("EVENT_WRITER_ENABLED", env)
+    end)
+
+    System.put_env("EVENT_WRITER_ENABLED", "false")
+    Application.put_env(:serviceradar_core, :telemetry_writer, enabled: true)
+    refute ServiceRadar.EventWriter.Supervisor.enabled?()
+    start_supervised!(ServiceRadar.EventWriter.AnomalyEpisodeGuardTables.child())
+    opts = [
+      tx_fn: fn fun -> {:ok, fun.()} end,
+      upsert_episode_fn: fn _, _ -> {:ok, %{episode_uid: "episode-example"}} end,
+      insert_transition_fn: fn _, _ -> {:ok, :inserted} end,
+      publish_transition_fn: fn _, _ -> :ok end
+    ]
+
+    for n <- 1..13 do
+      input = %{series_key: "example-series", transition_kind: "open", observed_at_ns: 1_700_000_000_000_000_000 + n * 1_000_000}
+      assert {:ok, result} = ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.apply_prediction(input, opts)
+      assert result.published? == (n <= 12)
+    end
+  end
+
   describe "Supervisor" do
     test "is disabled unless configured and starts its children when it is" do
       previous = Application.get_env(:serviceradar_core, :telemetry_writer)

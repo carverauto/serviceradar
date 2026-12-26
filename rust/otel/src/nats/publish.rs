@@ -245,11 +245,7 @@ impl TelemetryOutput for NATSOutput {
             logs_count
         );
 
-        let logs_subject = self
-            .config
-            .logs_subject
-            .clone()
-            .unwrap_or_else(|| "logs.otel".to_owned());
+        let logs_subject = self.config.effective_logs_subject();
         if self.disabled {
             debug!("NATS output disabled; dropping logs");
             return Ok(PublishOutcome {
@@ -280,7 +276,7 @@ impl TelemetryOutput for NATSOutput {
                 device_ids.len(),
             );
             self.publish_chunk(
-                &logs_subject,
+                logs_subject,
                 payload,
                 "logs",
                 Some(build_headers(ctx.identity.as_deref(), &device_ids)),

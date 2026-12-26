@@ -137,6 +137,7 @@ defmodule ServiceRadar.Application do
         # NATS JetStream connection supervisor (fault-tolerant with auto-reconnect)
         nats_connection_child(),
         managed_certificate_nats_child(),
+        ServiceRadar.EventWriter.AnomalyEpisodeGuardTables.child(),
         ServiceRadar.TelemetryWriter.Supervisor.child(),
 
         # Evaluation workers run on every core, so each node needs its own

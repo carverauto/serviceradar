@@ -260,6 +260,8 @@ pub struct TrivyReportInput {
     pub observed_at_ns: i64,
     #[prost(string, tag = "13")]
     pub report_json: String,
+    #[prost(string, tag = "14")]
+    pub observation_id: String,
 }
 
 #[derive(Clone, PartialEq, Eq, Message, Serialize, Deserialize)]

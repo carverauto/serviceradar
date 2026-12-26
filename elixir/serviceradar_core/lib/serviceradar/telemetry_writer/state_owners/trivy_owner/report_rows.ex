@@ -156,7 +156,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner.ReportRows do
     Map.merge(context_columns(context), %{
       event_uuid: Ecto.UUID.dump!(report_uuid),
       observed_at: observed_at,
-      log_uuid: Ecto.UUID.dump!(log_uuid(report_uuid, observed_at)),
+      log_uuid: Ecto.UUID.dump!(log_uuid(get(input, :observation_id), observed_at)),
       report_kind: str(get(input, :report_kind)) || str(payload["report_kind"]) || "TrivyReport",
       cluster_id: str(get(input, :cluster_id)) || str(payload["cluster_id"]),
       namespace: str(get(input, :namespace)) || str(payload["namespace"]),
@@ -189,7 +189,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner.ReportRows do
       |> context_columns()
       |> Map.merge(%{
         event_uuid: Ecto.UUID.dump!(report_uuid),
-        log_uuid: Ecto.UUID.dump!(log_uuid(report_uuid, observed_at)),
+        log_uuid: Ecto.UUID.dump!(log_uuid(get(input, :observation_id), observed_at)),
         observed_at: observed_at,
         report_kind:
           str(get(input, :report_kind)) || str(payload["report_kind"]) || "TrivyReport",
@@ -403,19 +403,19 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner.ReportRows do
 
   @doc """
   Deterministic RFC 9562 UUIDv7 log link matching Rust `trivy_k8s.rs`
-  (`deterministic_uuid_v7_bytes(observed_ts_ms, "<report_uuid>:log")`).
+  (`deterministic_uuid_v7_bytes(observed_ts_ms, "<observation_id>:log")`).
   """
   @spec log_uuid(String.t(), DateTime.t() | integer()) :: String.t()
-  def log_uuid(report_uuid, %DateTime{} = observed_at) do
-    log_uuid(report_uuid, DateTime.to_unix(observed_at, :millisecond))
+  def log_uuid(observation_id, %DateTime{} = observed_at) do
+    log_uuid(observation_id, DateTime.to_unix(observed_at, :millisecond))
   end
 
-  def log_uuid(report_uuid, observed_ts_ms)
-      when is_binary(report_uuid) and is_integer(observed_ts_ms) do
+  def log_uuid(observation_id, observed_ts_ms)
+      when is_binary(observation_id) and is_integer(observed_ts_ms) do
     ts_ms = clamp_ts_ms(observed_ts_ms)
 
     <<_high4::4, rand_a::12, _top2::2, rand_b::62, _rest::bitstring>> =
-      :crypto.hash(:sha256, "#{String.downcase(report_uuid)}:log")
+      :crypto.hash(:sha256, "#{String.downcase(observation_id)}:log")
 
     Ecto.UUID.load!(<<ts_ms::48-big, 7::4, rand_a::12, 2::2, rand_b::62>>)
   end

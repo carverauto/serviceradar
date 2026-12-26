@@ -20,6 +20,12 @@ defmodule ServiceRadar.EventWriter.AnomalyEpisodeGuardTables do
   @tripwire_table :serviceradar_anomaly_episode_tripwire
   @default_prune_interval_ms to_timeout(minute: 1)
 
+  def child do
+    if ServiceRadar.TelemetryWriter.Supervisor.enabled?() or ServiceRadar.EventWriter.Supervisor.enabled?() do
+      __MODULE__
+    end
+  end
+
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)

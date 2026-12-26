@@ -217,6 +217,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.Wire.TrivyReportInput do
   field :finding_count, 11, type: :uint32
   field :observed_at_ns, 12, type: :int64
   field :report_json, 13, type: :string
+  field :observation_id, 14, type: :string
 end
 
 defmodule ServiceRadar.TelemetryWriter.StateOwners.Wire.K8sNodeSnapshotInput do

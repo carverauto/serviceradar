@@ -35,6 +35,20 @@ defmodule ServiceRadar.EventWriter.Processors.K8sPublicEndpointsBindingTest do
     %{cluster: cluster, agent_a: agent_a, agent_b: agent_b}
   end
 
+  test "older and replayed endpoint snapshots cannot replace or retire current rows", context do
+    assert {:ok, 1} = process(context.cluster, context.agent_a, 3)
+    assert {:ok, 0} = process(context.cluster, context.agent_a, 1, [])
+    assert {:ok, 0} = process(context.cluster, context.agent_a, 2, [endpoint("older")])
+    assert {:ok, 0} = process(context.cluster, context.agent_a, 3, [])
+    assert %{rows: [["service-example"]]} = active_services(context.cluster)
+
+    assert %{rows: [[true]]} =
+             Repo.query!(
+               "SELECT snapshot_at = $2 FROM platform.k8s_public_endpoint_snapshots WHERE cluster_id = $1",
+               [context.cluster, ~U[2026-10-04 12:00:03Z]]
+             )
+  end
+
   test "only the bound authenticated agent can mutate a cluster", context do
     agent_a = context.agent_a
 

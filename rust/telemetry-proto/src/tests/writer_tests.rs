@@ -180,7 +180,7 @@ fn state_input_round_trips_all_families() {
         base_state_input(
             StateFamily::TrivyReport,
             state_input::Payload::TrivyReportInput(TrivyReportInput {
-                report_key: "demo/default/VulnerabilityReport/app".to_owned(),
+                report_key: "00000000-0000-7e95-84aa-aea84f94fc12".to_owned(),
                 report_kind: "VulnerabilityReport".to_owned(),
                 cluster_id: "example-cluster".to_owned(),
                 namespace: "default".to_owned(),
@@ -193,6 +193,7 @@ fn state_input_round_trips_all_families() {
                 finding_count: 3,
                 observed_at_ns: 106,
                 report_json: "{}".to_owned(),
+                observation_id: "019b1000-177b-7e95-84aa-aea84f94fc1f".to_owned(),
             }),
         ),
         base_state_input(

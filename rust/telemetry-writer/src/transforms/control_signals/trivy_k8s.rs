@@ -69,7 +69,7 @@ struct TrivyPayload<'a> {
 }
 
 /// Transforms `trivy.report.>`: writes raw report to `TableId::Logs` and emits
-/// `ServiceCatalogObservation` + `TrivyReportInput` (hashed by `report_uuid`).
+/// `ServiceCatalogObservation` + `TrivyReportInput`.
 /// Core owns the digest gate, finding transitions, and Critical alert creation.
 pub fn transform_trivy(
     msg: &MessageView<'_>,
@@ -120,7 +120,7 @@ pub fn transform_trivy(
 
     let subject = non_empty_trimmed(Some(msg.subject)).unwrap_or("trivy.report");
     arena.reset_scratch();
-    let report_uuid_bytes = if let Some(eid) = non_empty_trimmed(payload.event_id.as_deref()) {
+    let observation_bytes = if let Some(eid) = non_empty_trimmed(payload.event_id.as_deref()) {
         parse_uuid_v7_bytes(eid).unwrap_or_else(|| {
             let _ = write!(
                 arena.scratch_str,
@@ -135,12 +135,12 @@ pub fn transform_trivy(
         let _ = write!(arena.scratch_str, "{subject}:sha256:{hash_str}");
         deterministic_uuid_v7_bytes(observed_ts_ms, arena.scratch_str.as_bytes())
     };
-    let mut report_uuid_buf = [0u8; 36];
-    format_uuid_bytes_lower(&report_uuid_bytes, &mut report_uuid_buf);
-    let report_uuid_str = std::str::from_utf8(&report_uuid_buf).unwrap_or("");
+    let mut observation_buf = [0u8; 36];
+    format_uuid_bytes_lower(&observation_bytes, &mut observation_buf);
+    let observation_id = std::str::from_utf8(&observation_buf).unwrap_or("");
 
     arena.reset_scratch();
-    let _ = write!(arena.scratch_str, "{report_uuid_str}:log");
+    let _ = write!(arena.scratch_str, "{observation_id}:log");
     let log_uuid_bytes = deterministic_uuid_v7_bytes(observed_ts_ms, arena.scratch_str.as_bytes());
 
     let (severity_id, finding_count) = trivy_severity(&document);
@@ -155,6 +155,23 @@ pub fn transform_trivy(
         .unwrap_or("");
     let resource_kind = correlated("resource_kind").or_else(|| non_empty_trimmed(payload.resource_kind.as_deref())).unwrap_or("");
     let device_uid = correlated("device_uid").or_else(|| non_empty_trimmed(payload.device_uid.as_deref())).unwrap_or("");
+
+    let object = correlated("container_name")
+        .or_else(|| non_empty_trimmed(payload.name.as_deref()))
+        .or_else(|| document.get("report_id").and_then(|v| v.as_str()))
+        .unwrap_or_default();
+    let report_key = if object.is_empty() && resource_name.is_empty() {
+        observation_id.to_owned()
+    } else {
+        arena.reset_scratch();
+        for field in [cluster_id, namespace, report_kind, resource_kind, resource_name, object] {
+            write!(arena.scratch_str, "{}:{field}", field.len()).unwrap();
+        }
+        let key = deterministic_uuid_v7_bytes(0, arena.scratch_str.as_bytes());
+        let mut buf = [0; 36];
+        format_uuid_bytes_lower(&key, &mut buf);
+        std::str::from_utf8(&buf).unwrap().to_owned()
+    };
 
     let content_digest = if severity_id >= 4 {
         format!("s{severity_id}:n{finding_count}")
@@ -221,7 +238,7 @@ pub fn transform_trivy(
     outputs.state_inputs.push(make_state_input(
         msg,
         StateFamily::ServiceCatalog,
-        format!("svc:logs:trivy-operator:{report_uuid_str}"),
+        format!("svc:logs:trivy-operator:{observation_id}:{observed_at_us}"),
         0,
         state_input::Payload::ServiceCatalogObservation(ServiceCatalogObservation {
             signal: "logs".to_owned(),
@@ -230,14 +247,15 @@ pub fn transform_trivy(
         }),
     ));
 
-    let block = u32::from(block_for_key(report_uuid_str));
+    let block = u32::from(block_for_key(&report_key));
     outputs.state_inputs.push(make_state_input(
         msg,
         StateFamily::TrivyReport,
-        format!("trivy:{report_uuid_str}"),
+        format!("trivy:{observation_id}:{observed_at_us}"),
         block,
         state_input::Payload::TrivyReportInput(TrivyReportInput {
-            report_key: report_uuid_str.to_owned(),
+            report_key,
+            observation_id: observation_id.to_owned(),
             report_kind: report_kind.to_owned(),
             cluster_id: cluster_id.to_owned(),
             namespace: namespace.to_owned(),

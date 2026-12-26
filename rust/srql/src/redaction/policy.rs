@@ -90,15 +90,6 @@ impl RedactionPolicy {
         redact_text_with_replacement(text, &self.replacement, self.matcher(&extras))
     }
 
-    /// Recursively redacts a JSON value in place when `self.enabled` is `true`.
-    pub fn redact_json_in_place(&self, value: &mut Value) {
-        if !self.enabled {
-            return;
-        }
-        let extras = self.normalized_extras();
-        self.redact_value_inner(value, self.matcher(&extras));
-    }
-
     /// Redacts query result rows in place when `self.enabled` is `true` and
     /// `entity` is a telemetry entity.
     pub fn redact_results_for_entity(&self, entity: &Entity, results: &mut [Value]) {

@@ -293,8 +293,6 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.Defaults do
       [{^key, count}] when is_integer(count) and count >= 0 -> count
       _ -> 0
     end
-  rescue
-    ArgumentError -> 0
   end
 
   @doc "Commits buffered rate-guard reservations to `AnomalyEpisodeGuardTables`."
@@ -309,8 +307,6 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.Defaults do
     end)
 
     :ok
-  rescue
-    ArgumentError -> :ok
   end
 
   defdelegate current_fence(finding_id), to: InventoryDefaults

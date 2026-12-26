@@ -84,7 +84,7 @@ fn existing_events(
             "otel.traces.>".to_string(),
             "otel.metrics.>".to_string(),
             "rum.beacons.>".to_string(),
-            "otel.logs".to_string(),
+            "logs.otel".to_string(),
         ],
         storage: StorageType::File,
         max_bytes,
@@ -97,6 +97,18 @@ fn existing_events(
 
 fn owner_of(config: &jetstream::stream::Config) -> Option<&str> {
     config.metadata.get(OWNER_METADATA_KEY).map(String::as_str)
+}
+
+#[test]
+fn creation_and_reconciliation_cover_default_and_explicit_log_subjects() {
+    for (logs_subject, expected) in [(None, "logs.otel"), (Some("logs.custom".to_owned()), "logs.custom")] {
+        let config = NATSConfig { logs_subject, ..NATSConfig::default() };
+        let created = create_stream_config(&config);
+        assert!(created.subjects.iter().any(|s| s == expected));
+        let mut existing = created;
+        existing.subjects.retain(|s| s != expected);
+        assert_eq!(plan_reconcile(&existing, 0, &config).missing_subjects, vec![expected]);
+    }
 }
 
 #[test]
@@ -190,7 +202,6 @@ fn subjects_other_writers_added_are_kept_while_claiming() {
     existing.subjects = vec![
         "events.ocsf.>".to_string(),
         "logs.>".to_string(),
-        "otel.logs".to_string(),
     ];
 
     let plan = plan_reconcile(&existing, 0, &events_config());
@@ -200,7 +211,6 @@ fn subjects_other_writers_added_are_kept_while_claiming() {
         vec![
             "events.ocsf.>".to_string(),
             "logs.>".to_string(),
-            "otel.logs".to_string(),
             "otel.traces.>".to_string(),
             "otel.metrics.>".to_string(),
             "rum.beacons.>".to_string(),

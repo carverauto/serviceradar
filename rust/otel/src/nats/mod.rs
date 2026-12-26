@@ -132,6 +132,10 @@ where
 }
 
 impl NATSConfig {
+    fn effective_logs_subject(&self) -> &str {
+        self.logs_subject.as_deref().unwrap_or("logs.otel")
+    }
+
     /// Applies the `SERVICERADAR_JS_<STREAM>_MAX_BYTES` and
     /// `SERVICERADAR_JS_<STREAM>_REPLICAS` overrides to the stream size and
     /// replica count, so the precedence is environment, then the TOML value,
