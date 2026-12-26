@@ -562,21 +562,11 @@ defmodule ServiceRadar.Inventory.Identity.Reassignments do
       |> Ash.Query.sort(uid: :asc)
       |> Ash.Query.lock(:for_update)
 
-    case Ash.read(query, actor: actor) do
-      {:ok, []} ->
-        {:ok, %{moved: 0, blocked: 0}}
+    with {:ok, agents} <- Ash.read(query, actor: actor) do
+      {blocked, moving} =
+        Enum.split_with(agents, &AgentAnchor.conflicts_with_anchor?(&1.uid, to_id, actor))
 
-      {:ok, agents} ->
-        reassign_agents_sequentially(agents, from_id, to_id, actor)
-
-      {:error, _} = error ->
-        error
-    end
-  end
-
-  defp reassign_agents_sequentially(agents, from_id, to_id, actor) do
-    Enum.reduce_while(agents, {:ok, %{moved: 0, blocked: 0}}, fn agent, {:ok, acc} ->
-      if AgentAnchor.conflicts_with_anchor?(agent.uid, to_id, actor) do
+      Enum.each(blocked, fn agent ->
         Logger.warning(
           "Reassignments: refusing to repoint agent #{agent.uid} onto #{to_id} " <>
             "during merge of #{from_id} -> #{to_id}: survivor conflicts with the " <>
@@ -588,18 +578,12 @@ defmodule ServiceRadar.Inventory.Identity.Reassignments do
           %{count: 1},
           %{agent_uid: agent.uid, from_device_id: from_id, to_device_id: to_id}
         )
+      end)
 
-        {:cont, {:ok, %{acc | blocked: acc.blocked + 1}}}
-      else
-        case reassign_records([agent], %{device_uid: to_id}, actor: actor) do
-          :ok ->
-            {:cont, {:ok, %{acc | moved: acc.moved + 1}}}
-
-          {:error, _} = error ->
-            {:halt, error}
-        end
+      with :ok <- reassign_records(moving, %{device_uid: to_id}, actor: actor) do
+        {:ok, %{moved: length(moving), blocked: length(blocked)}}
       end
-    end)
+    end
   end
 
   @doc """
@@ -685,34 +669,31 @@ defmodule ServiceRadar.Inventory.Identity.Reassignments do
   # the merge back. That row stays on the merged record, replaced by the survivor's, and an alias it
   # had confirmed confirms the survivor's row.
   def reassign_alias_states(from_id, to_id, actor) do
-    case do_reassign_alias_states(from_id, to_id, actor, nil) do
+    case do_reassign_alias_states(from_id, to_id, actor, nil, :apply) do
       {:ok, _count} -> :ok
       {:error, _} = error -> error
     end
   end
 
-  @active_alias_states [:detected, :confirmed, :updated, :stale]
+  @replaceable_alias_states [:detected, :confirmed, :updated, :stale]
 
   @doc """
-  Returns the alias states considered active when folding or repairing
-  `platform.device_alias_states` rows during device merges.
+  Count or apply bounded alias moves and replacements using the merge rules.
   """
-  @spec active_alias_states() :: [atom()]
-  def active_alias_states, do: @active_alias_states
-
-  @doc """
-  Repoint or fold a bounded set of active `platform.device_alias_states` row
-  IDs from `from_id` onto `to_id`, matching `reassign_alias_states/3`.
-  """
-  @spec reassign_alias_states_by_ids(String.t(), String.t(), [String.t()], term()) ::
+  @spec reassign_alias_states_by_ids(
+          String.t(),
+          String.t(),
+          [String.t()],
+          term(),
+          :dry_run | :apply
+        ) ::
           {:ok, non_neg_integer()} | {:error, term()}
-  def reassign_alias_states_by_ids(_from_id, _to_id, [], _actor), do: {:ok, 0}
-
-  def reassign_alias_states_by_ids(from_id, to_id, ids, actor) when is_list(ids) do
-    do_reassign_alias_states(from_id, to_id, actor, ids)
+  def reassign_alias_states_by_ids(from_id, to_id, ids, actor, mode)
+      when is_list(ids) and mode in [:dry_run, :apply] do
+    do_reassign_alias_states(from_id, to_id, actor, ids, mode)
   end
 
-  defp do_reassign_alias_states(from_id, to_id, actor, ids) do
+  defp do_reassign_alias_states(from_id, to_id, actor, ids, mode) do
     with {:ok, from_rows} <- load_source_alias_states(from_id, actor, ids),
          {:ok, to_rows} <- load_target_alias_states(to_id, actor, from_rows, ids) do
       held = Map.new(to_rows, &{{&1.alias_type, &1.alias_value}, &1})
@@ -720,9 +701,18 @@ defmodule ServiceRadar.Inventory.Identity.Reassignments do
       {colliding, moving} =
         Enum.split_with(from_rows, &Map.has_key?(held, {&1.alias_type, &1.alias_value}))
 
-      with :ok <- fold_alias_rows(colliding, held, actor),
-           :ok <- reassign_records(moving, %{device_id: to_id}, actor: actor, notify?: true) do
-        {:ok, length(colliding) + length(moving)}
+      folding = Enum.filter(colliding, &(&1.state in @replaceable_alias_states))
+      count = length(folding) + length(moving)
+
+      case mode do
+        :dry_run ->
+          {:ok, count}
+
+        :apply ->
+          with :ok <- fold_alias_rows(folding, held, actor),
+               :ok <- reassign_records(moving, %{device_id: to_id}, actor: actor, notify?: true) do
+            {:ok, count}
+          end
       end
     end
   end
@@ -734,10 +724,7 @@ defmodule ServiceRadar.Inventory.Identity.Reassignments do
   defp load_source_alias_states(from_id, actor, ids) do
     DeviceAliasState
     |> Ash.Query.for_read(:read, %{}, actor: actor)
-    |> Ash.Query.filter(
-      device_id == ^from_id and id in ^ids and
-        state in ^@active_alias_states
-    )
+    |> Ash.Query.filter(device_id == ^from_id and id in ^ids)
     |> Ash.read(actor: actor)
   end
 
@@ -781,11 +768,7 @@ defmodule ServiceRadar.Inventory.Identity.Reassignments do
 
   defp fold_alias_row(row, survivor, actor) do
     with :ok <- carry_confirmation(row, survivor, actor) do
-      if row.state in @active_alias_states do
-        row |> DeviceAliasState.replace_alias(survivor.id, actor: actor) |> to_ok()
-      else
-        :ok
-      end
+      row |> DeviceAliasState.replace_alias(survivor.id, actor: actor) |> to_ok()
     end
   end
 

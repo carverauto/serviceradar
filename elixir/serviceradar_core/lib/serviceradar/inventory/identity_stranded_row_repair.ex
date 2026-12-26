@@ -342,14 +342,15 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
   """
   def reduce_batch_groups(entry, rows, resolutions, exhausted?, action, simulation) do
     initial = {:ok, nil, empty_batch_stats(), simulation}
-    dry_run? = match?({:dry_run, _}, action)
+    per_row? =
+      match?({:dry_run, _}, action) or
+        entry.table in ["platform.ocsf_agents", "platform.device_alias_states"]
 
     rows
     |> Stream.chunk_by(fn
-      {key, _, _} when dry_run? -> {:row, key}
+      {key, _, _} when per_row? -> {:row, key}
       {key, _, %{candidate_uids: _}} -> {:row, key}
       {key, _, %{identifier_type: "agent_id"}} -> {:row, key}
-      {key, _, _} when entry.table == "platform.ocsf_agents" -> {:row, key}
       {_, uid, _} -> {:source, uid}
     end)
     |> Enum.reduce_while(initial, fn chunk, {:ok, key, acc, sim} ->
@@ -381,8 +382,18 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
   defp physical_row_counts(_chunk, stats), do: stats
 
   defp process_chunk(entry, chunk, resolutions, {:dry_run, actor}, sim) do
-    {stats, _, next_sim} = classify_batch(entry, chunk, resolutions, :dry_run, actor, sim)
-    {:ok, stats, next_sim}
+    {stats, groups, next_sim} = classify_batch(entry, chunk, resolutions, :dry_run, actor, sim)
+
+    case groups do
+      [] ->
+        {:ok, stats, next_sim}
+
+      [{from, to, _path, keys}] ->
+        with {:ok, count} <-
+               Reassignments.reassign_alias_states_by_ids(from, to, keys, actor, :dry_run) do
+          {:ok, %{stats | candidates: count}, next_sim}
+        end
+    end
   end
 
   defp process_chunk(entry, chunk, resolutions, {:apply, run_group}, sim) do
@@ -745,14 +756,6 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
     {cursor_sql, cursor_params, limit_idx} =
       cursor_clause(entry.keyset_column, spec.key_type, cursor_value, 1)
 
-    {extra_where, extra_params, limit_idx} =
-      if entry.table == "platform.device_alias_states" do
-        states = Enum.map(Reassignments.active_alias_states(), &Atom.to_string/1)
-        {"AND t.state = ANY($#{limit_idx}::text[])", [states], limit_idx + 1}
-      else
-        {"", [], limit_idx}
-      end
-
     dcol = device_col(entry)
 
     extra_select =
@@ -772,13 +775,12 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
         WHERE m.from_device_id = t.#{dcol}
           AND m.reason IS DISTINCT FROM 'unmerge'
       )
-      #{extra_where}
       #{cursor_sql}
     ORDER BY #{order_cols}
     LIMIT $#{limit_idx}
     """
 
-    {sql, cursor_params ++ extra_params ++ [batch_size]}
+    {sql, cursor_params ++ [batch_size]}
   end
 
   defp keyset_select_and_order(col, :uuid) when is_binary(col),
@@ -948,7 +950,8 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
       {:ok, ^from, %{status: :live}} ->
         acc
 
-      {:ok, to, %{status: :live}} when mode == :dry_run ->
+      {:ok, to, %{status: :live}}
+      when mode == :dry_run and table != "platform.device_alias_states" ->
         agent = canonical_anchor_agent_id(table, key, meta)
 
         if agent && AgentAnchor.conflicts_with_anchor?(agent, to, actor, sim) do
@@ -1389,9 +1392,15 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
          keys,
          actor
        ) do
-    case Reassignments.reassign_alias_states_by_ids(from_uid, to_uid, keys, actor) do
+    case Reassignments.reassign_alias_states_by_ids(from_uid, to_uid, keys, actor, :apply) do
       {:ok, count} ->
-        {:ok, %{repaired: count, skipped_non_live_terminal: 0, skipped_anchor_blocked: 0}}
+        {:ok,
+         %{
+           repaired: count,
+           candidate_adjustment: length(keys) - count,
+           skipped_non_live_terminal: 0,
+           skipped_anchor_blocked: 0
+         }}
 
       {:error, _} = error ->
         error

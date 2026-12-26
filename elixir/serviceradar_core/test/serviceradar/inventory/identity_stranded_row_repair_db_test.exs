@@ -61,7 +61,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
     assert delta(report, baseline, "platform.interface_settings", :candidates) == 2
     assert delta(report, baseline, "platform.discovered_interfaces", :candidates) == 2
     assert delta(report, baseline, "platform.stateful_alert_rule_states", :candidates) == 2
-    assert delta(report, baseline, "platform.device_alias_states", :candidates) == 2
+    assert delta(report, baseline, "platform.device_alias_states", :candidates) == 4
     assert delta(report, baseline, "platform.device_availability_evidence", :candidates) == 1
 
     # Confirm zero database mutations occurred.
@@ -71,6 +71,8 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
     assert count_rows("platform.interface_settings", "device_id", fx.dev_a.uid) == 2
     assert count_rows("platform.discovered_interfaces", "device_id", fx.dev_a.uid) == 2
     assert fetch_alert_status(fx.superseded_alert_id) == "pending"
+    assert fetch_alias_state(fx.archived_move_id) == {"archived", fx.dev_a.uid}
+    assert fetch_alias_state(fx.alias_collide_loser_id) == {"confirmed", fx.dev_a.uid}
   end
 
   test "confirmed apply repairs chains, resolves collisions, bumps identity_revision, and skips unsafe merges",
@@ -126,6 +128,9 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
     # device_alias_states: colliding loser marked replaced (stays on A) and non-colliding moved.
     assert fetch_alias_state(fx.alias_collide_loser_id) == {"replaced", fx.dev_a.uid}
     assert fetch_alias_state(fx.alias_move_id) == {"confirmed", fx.dev_c.uid}
+    assert fetch_alias_state(fx.archived_move_id) == {"archived", fx.dev_c.uid}
+    assert fetch_alias_state(fx.replaced_move_id) == {"replaced", fx.dev_c.uid}
+    assert fetch_alias_state(fx.archived_collision_id) == {"archived", fx.dev_a.uid}
 
     # device_availability_evidence: newer observation from A wins on survivor C.
     assert count_rows("platform.device_availability_evidence", "device_uid", fx.dev_a.uid) == 0
@@ -711,6 +716,12 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
     alias_collide_loser_id = insert_alias_state(dev_a.uid, "192.0.2.10", "confirmed")
     _alias_collide_survivor_id = insert_alias_state(dev_c.uid, "192.0.2.10", "detected")
     alias_move_id = insert_alias_state(dev_a.uid, "192.0.2.11", "confirmed")
+    archived_move_id = insert_alias_state(dev_a.uid, "192.0.2.12", "archived")
+    replaced_move_id = insert_alias_state(dev_a.uid, "192.0.2.13", "replaced")
+    archived_collision_id = insert_alias_state(dev_a.uid, "192.0.2.14", "archived")
+    insert_alias_state(dev_c.uid, "192.0.2.14", "detected")
+    insert_alias_state(dev_a.uid, "192.0.2.15", "replaced")
+    insert_alias_state(dev_c.uid, "192.0.2.15", "confirmed")
 
     ev_source_kind = "synthetic_repair_#{System.unique_integer([:positive])}"
     insert_evidence(dev_c.uid, ev_source_kind, "down", ~N[2026-01-01 00:00:00])
@@ -737,6 +748,9 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
       state_collide_survivor_id: state_collide_survivor_id,
       alias_collide_loser_id: alias_collide_loser_id,
       alias_move_id: alias_move_id,
+      archived_move_id: archived_move_id,
+      replaced_move_id: replaced_move_id,
+      archived_collision_id: archived_collision_id,
       ev_source_kind: ev_source_kind
     }
   end

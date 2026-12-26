@@ -400,12 +400,24 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairTest do
       refute_received {:redirect, _, _}
 
       Agent.update(counter, fn _ -> 0 end)
-      dry_rows = [{"row-1", a, nil}, {"row-2", a, nil}]
+      same_source = [{"row-1", a, nil}, {"row-2", a, nil}]
+
+      assert {:ok, {:budget_exhausted, "row-1"}, %{candidates: 1, repaired: 1}, ^simulation} =
+               IdentityStrandedRowRepair.reduce_batch_groups(
+                 %{table: "platform.device_alias_states"},
+                 same_source,
+                 resolutions,
+                 budget_fn,
+                 {:apply, run_fn},
+                 simulation
+               )
+
+      Agent.update(counter, fn _ -> 0 end)
 
       assert {:ok, {:budget_exhausted, "row-1"}, %{candidates: 1, repaired: 0}, ^simulation} =
                IdentityStrandedRowRepair.reduce_batch_groups(
                  entry,
-                 dry_rows,
+                 same_source,
                  resolutions,
                  budget_fn,
                  {:dry_run, nil},
