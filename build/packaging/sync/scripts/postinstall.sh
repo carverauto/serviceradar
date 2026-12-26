@@ -2,8 +2,8 @@
 set -e
 
 # The service account may own a shared directory and can then replace its entries.
-# Hold the directory as root while paths below it change, then give it back with
-# the owner and mode it had, also when this script stops early.
+# Hold it as root during setup. The saved owner and mode are for early exit
+# only. A successful install hands the tree to the service account.
 held_dir=""
 hold_shared_dir() {
     if [ -L "$1" ]; then

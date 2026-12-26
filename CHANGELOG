@@ -1,3 +1,24 @@
+# Unreleased
+
+## Linux package upgrades
+
+- Affected post-install scripts now stop if a shared directory they use
+  (`/var/lib/serviceradar` or `/etc/serviceradar`) or a path they explicitly
+  prepare is a symbolic link. Examples include the agent cache, the
+  endpoint-inventory directory and its subdirectories, `sidecars`,
+  `agent.json`, and collector configuration files. The NATS RPM skips the
+  remaining post-install steps if the configuration directory or its
+  `certs` directory is a link. Datasvc and sync skip link targets within
+  the configuration tree.
+- While an installer holds a shared directory as root, running agents and
+  collectors cannot create or rename entries directly in it. An interrupted
+  install can leave locked directories owned by root. Replace any rejected
+  links with real directories or files and rerun the package installation
+  to finish setting ownership.
+- Netprobe refuses to start if `/run/serviceradar/netprobe` or
+  `/var/lib/serviceradar/netprobe` is a symbolic link. Replace the link
+  with a real directory before restarting the service.
+
 # ServiceRadar v1.15.0
 
 This release hardens device identity and merge fencing across inventory,

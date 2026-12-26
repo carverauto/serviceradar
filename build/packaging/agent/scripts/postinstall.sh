@@ -1,7 +1,7 @@
 #!/bin/sh
 set -e
 
-# Without a mode argument, the directory is closed to group and others while it is
+# Without a mode argument, group and others lose write access while the directory is
 # locked, and the mode it had is saved. restore_saved_modes gives the saved modes
 # back, children first; it also runs when the script stops early, while the
 # directories that hold them are still locked.
