@@ -17,6 +17,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AuditHistoryLiveTest do
   import Phoenix.LiveViewTest
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.Security.AuditHistory
   alias ServiceRadar.Security.AuthLockout
   alias ServiceRadarWebNG.AccountsFixtures
@@ -45,11 +46,11 @@ defmodule ServiceRadarWebNGWeb.Settings.AuditHistoryLiveTest do
     |> Ash.create!()
   end
 
-  defp version_id_for(lockout) do
+  defp version_id_for(%resource{id: source_id}) do
     [entry] =
-      [resource_types: [AuthLockout], actor: system_actor()]
+      [resource_types: [resource], actor: system_actor()]
       |> AuditHistory.list_recent()
-      |> Enum.filter(&(&1.version.version_source_id == lockout.id))
+      |> Enum.filter(&(&1.version.version_source_id == source_id))
 
     entry.version.id
   end
@@ -110,5 +111,26 @@ defmodule ServiceRadarWebNGWeb.Settings.AuditHistoryLiveTest do
     assert html =~ "Changes"
     assert html =~ "Action inputs"
     assert html =~ lockout.reason
+  end
+
+  test "clicking a row whose resource stores no action inputs opens the modal", %{conn: conn} do
+    secret =
+      NetworkCredentialSecret.create_secret!(
+        %{
+          name: "audit-history-secret-#{System.unique_integer([:positive])}",
+          provider: "example-network",
+          credential_kind: :api_token,
+          secret_payload: "invented-token"
+        },
+        actor: system_actor()
+      )
+
+    {:ok, live, _html} = live(conn, @path)
+
+    live
+    |> element("tr[phx-value-id='#{version_id_for(secret)}']")
+    |> render_click()
+
+    assert has_element?(live, "#audit-history-version-modal", secret.name)
   end
 end

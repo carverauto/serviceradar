@@ -200,6 +200,12 @@ defmodule ServiceRadarWebNGWeb.Settings.AuditLive.History do
     truncate_json(json)
   end
 
+  # Version resources with `store_action_inputs? false` have no
+  # `version_action_inputs` field, so their detail shows no inputs.
+  defp action_inputs_json(version) do
+    version |> Map.get(:version_action_inputs) |> truncate_json()
+  end
+
   # Resolves the actor UUIDs on the current page to `%User{}` records so
   # the Actor column can show the login email (linked to the user detail
   # page) instead of a bare UUID. Reads go through the viewer's own actor,
@@ -410,7 +416,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AuditLive.History do
 
             <div>
               <h3 class="mb-1 text-sm text-sr-muted">Action inputs</h3>
-              <pre class="overflow-x-auto rounded bg-sr-subtle/70 p-3 text-xs">{truncate_json(@selected_version.version.version_action_inputs)}</pre>
+              <pre class="overflow-x-auto rounded bg-sr-subtle/70 p-3 text-xs">{action_inputs_json(@selected_version.version)}</pre>
             </div>
           </.ui_modal>
         <% else %>
