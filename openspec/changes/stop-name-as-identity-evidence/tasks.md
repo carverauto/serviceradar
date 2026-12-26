@@ -170,7 +170,7 @@ invented uids and names). Unboxed database tests delete every row they create.
       is not restored.
 - [ ] 8.2 `proxmox-dups`: no code change; **guard**: `dire_remediation_test.exs` lines 549 and
       636 still pass.
-- [ ] 8.3 `test-debris`: drop the `debris_hostnames` arm and the default hostname list; keep the
+- [x] 8.3 `test-debris`: drop the `debris_hostnames` arm and the default hostname list; keep the
       agent-id prefix; accept an explicit `debris_device_uids` list. **Regression**: a device
       named like a former debris hostname, with no debris agent prefix and not in the uid list,
       is not soft-deleted.
