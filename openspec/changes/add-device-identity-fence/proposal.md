@@ -26,15 +26,12 @@ no-op in production.
 A merge notification can arrive after a writer has resolved a device. To detect a
 transition at write time, the writer must pin the identity revision at resolution time.
 
-### Proven consequences today
+### Merge failure modes
 
-- **Interface threshold monitoring stops permanently and silently.** The merge reassigns
-  `Interface` rows but not `InterfaceSettings` (identity `[:device_id, :interface_uid]`);
-  `InterfaceThresholdWorker` keeps querying the stale `device_id` and completes successfully
-  against an empty result set forever.
-- **Stateful alerts double-page, then hang open.** State is keyed on an interpolated string
-  `"device_id=sr:<A>"` with no FK, absent from the merge's resource list. Engine-fired alerts
-  carry `device_uid: nil`, so `reassign_alerts` structurally cannot see them.
+- **Stranded interface settings could stop threshold monitoring.** See
+  [task 6.1](tasks.md#6-reassign-what-the-merge-currently-misses).
+- **Stranded alert state could cause duplicate pages and leave alerts open.** See
+  [task 6.2](tasks.md#6-reassign-what-the-merge-currently-misses).
 - **Endpoint inventory could reverse a merge.** See [task 5.5](tasks.md#5-extend-pinning).
 - **AWX runs keep targeting the dead identity** behind a RESTRICT FK that never fires,
   because the merge soft-deletes.
@@ -59,8 +56,7 @@ transition at write time, the writer must pin the identity revision at resolutio
   on a prediction — so findings written under the previous hash stay joinable after the
   correction.
 - **ADD** a repair path for rows already stranded by past merges. A fence prevents new stale
-  writes and repairs nothing; roughly 43 of 53 device-keyed tables are stranded by design
-  today.
+  writes but cannot repair existing rows.
 - **ADD** the two missing `merge_audit` indexes. The table has carried only its primary key
   since creation, so every chain walk and cooldown probe sequentially scans it.
 

@@ -346,8 +346,8 @@ defmodule ServiceRadar.Inventory.Identity.Reassignments do
   those locked `id`s while collision detection still inspects all existing rows
   so survivor snapshots are preserved. Any still-open alert referenced only by
   a deleted colliding snapshot is resolved and queued for `:resolve`
-  notification routing in the same transaction so the merge does not leave an
-  orphaned open alert on the survivor or external channels.
+  notification routing in the same transaction. If enqueueing fails, the
+  merge rolls back. External delivery happens asynchronously.
   """
   @spec reassign_stateful_alert_rule_states(String.t(), String.t()) :: :ok | {:error, term()}
   def reassign_stateful_alert_rule_states(from_id, to_id)
