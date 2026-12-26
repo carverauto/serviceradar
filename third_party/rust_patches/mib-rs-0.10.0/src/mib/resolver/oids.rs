@@ -1,41 +1,39 @@
 //! Phase 4: OID resolution.
 //!
 //! Builds the OID trie from symbolic OID assignments across all modules.
-//! Uses a dependency graph with topological sort to ensure parent OIDs are
-//! resolved before their children. Handles well-known roots (iso, ccitt,
-//! joint-iso-ccitt), qualified references, named-number components, and
-//! TRAP-TYPE enterprise-based OID derivation (RFC 3584).
+//! What each step of an OID means is in [`oid_steps`](super::oid_steps). This file
+//! collects the definitions, names the nodes, and derives the OIDs of TRAP-TYPEs from
+//! their enterprise (RFC 3584).
 //!
 //! When multiple modules define the same OID, ownership is determined by
 //! [`should_prefer_module`], which prefers base modules, then SMIv2 over
 //! SMIv1, then newer timestamps.
 
-use std::collections::{HashMap, HashSet};
-
-use tracing::trace;
+use std::collections::HashSet;
 
 use crate::graph;
 use crate::ir;
 use crate::lower::base_modules;
 use crate::source::SourceRange;
-use crate::types::{DiagCode, Kind, ResolutionDomain};
+use crate::types::{DiagCode, Kind};
 
 use super::super::types::*;
 use super::super::{ModuleIdentityData, ModuleIdentityKind, OidLabel};
 use super::context::{IrModuleId, ResolverContext, UnresolvedReason};
+use super::oid_steps::{self, Failure, MAX_OID_ARCS, Names, ROOTS, Steps, Target};
 use super::util::{language_rank, normalize_timestamp};
 
 /// An OID definition collected for resolution, linking an IR definition
 /// to its module and graph symbol.
-struct OidDef {
-    ir_mod: IrModuleId,
-    def_idx: usize,
+pub(super) struct OidDef {
+    pub(super) ir_mod: IrModuleId,
+    pub(super) def_idx: usize,
     symbol: graph::Symbol,
     kind: OidDefKind,
 }
 
 impl OidDef {
-    fn name(&self) -> &str {
+    pub(super) fn name(&self) -> &str {
         &self.symbol.name
     }
 }
@@ -69,175 +67,32 @@ impl OidDefKind {
     }
 }
 
-/// What the modules say about the names of labels, `name(number)` inside an OID. It is read
-/// before any OID is resolved, so the order of the definitions does not matter.
-struct Labels {
-    /// Definitions without an OID assignment, such as SMIv1 traps.
-    without_oid: HashSet<(IrModuleId, String)>,
-    /// Symbols that a module imports, also when the import fails.
-    imported: HashSet<(IrModuleId, String)>,
-    /// The first definition of the module that writes a label below another step.
-    first: HashMap<(IrModuleId, String), FirstLabel>,
-    /// Labels that are in [`Mib::oid_labels`](super::super::mib::Mib::oid_labels).
-    recorded: HashSet<(IrModuleId, NodeId, String)>,
-}
-
-#[derive(Clone, Copy)]
-struct FirstLabel {
-    /// Position of the definition among all definitions with an OID.
-    position: usize,
-    def_idx: usize,
-}
-
-impl Labels {
-    fn new(ctx: &ResolverContext, oid_defs: &[OidDef]) -> Self {
-        let mut without_oid = HashSet::new();
-        let mut imported = HashSet::new();
-        for (ir_mod, m) in ctx.all_modules() {
-            for def in &m.definitions {
-                if def.oid().is_none() && !matches!(def, ir::Definition::TypeDef(_)) {
-                    without_oid.insert((ir_mod, def.name().to_string()));
-                }
-            }
-            for import in &m.imports {
-                imported.insert((ir_mod, import.symbol.clone()));
-            }
-        }
-        let mut first = HashMap::new();
-        for (position, od) in oid_defs.iter().enumerate() {
-            let m = &ctx.modules[od.ir_mod.index()];
-            let components = get_oid_assignment(m, od.def_idx).map(|oid| &oid.components[..]);
-            for comp in components.unwrap_or_default().iter().skip(1) {
-                if let ir::OidComponent::NamedNumber { name, .. }
-                | ir::OidComponent::QualifiedNamedNumber { name, .. } = comp
-                {
-                    let def_idx = od.def_idx;
-                    first
-                        .entry((od.ir_mod, name.clone()))
-                        .or_insert(FirstLabel { position, def_idx });
-                }
-            }
-        }
-        Self {
-            without_oid,
-            imported,
-            first,
-            recorded: HashSet::new(),
-        }
-    }
-}
-
 /// Phase 4: Build the OID trie from symbolic OID references.
 ///
-/// Collects all definitions with OID assignments, builds a dependency graph,
-/// and resolves them in topological order. TRAP-TYPE definitions are handled
-/// separately because their OIDs are derived from the ENTERPRISE value and
-/// trap number per RFC 3584. Populates [`ResolverContext::module_symbol_to_node`]
+/// Collects all definitions with OID assignments, finds the node of every step of their
+/// OIDs, and then names the nodes. TRAP-TYPE definitions are handled separately because
+/// their OIDs are derived from the ENTERPRISE value and trap number per RFC 3584.
+/// Populates [`ResolverContext::module_symbol_to_node`]
 /// and registers nodes in the [`Mib`](super::super::mib::Mib) tree.
 pub(super) fn resolve_oids(ctx: &mut ResolverContext) {
     let (oid_defs, trap_defs) = collect_oid_definitions(ctx);
 
-    // Build dependency graph.
-    let mut g = graph::Graph::with_capacity(oid_defs.len());
-    let mut def_to_gn: Vec<graph::NodeIndex> = Vec::with_capacity(oid_defs.len());
-    let mut sym_to_gn_idx: std::collections::HashMap<graph::Symbol, usize> =
-        std::collections::HashMap::with_capacity(oid_defs.len());
+    let names = Names::new(ctx, &oid_defs);
+    let steps = oid_steps::resolve(ctx, &names, &oid_defs);
 
-    for (i, od) in oid_defs.iter().enumerate() {
-        let sym = graph::Symbol {
-            module: od.symbol.module.clone(),
-            name: od.symbol.name.clone(),
-        };
-        let gn = g.add_node(sym.clone());
-        def_to_gn.push(gn);
-        sym_to_gn_idx.insert(sym, i);
-    }
-
-    // Add edges for the components that are looked up by name: the first one, and later
-    // ones without a number.
-    let mut labels = Labels::new(ctx, &oid_defs);
-    for (i, od) in oid_defs.iter().enumerate() {
-        let m = &ctx.modules[od.ir_mod.index()];
-        let components = get_oid_assignment(m, od.def_idx).map(|oid| &oid.components[..]);
-        for (step, comp) in components.unwrap_or_default().iter().enumerate() {
-            let by_name = matches!(
-                comp,
-                ir::OidComponent::Name { .. } | ir::OidComponent::QualifiedName { .. }
-            );
-            if step > 0 && !by_name {
-                continue;
-            }
-            let target = match label_dependency(ctx, &labels, od.ir_mod, comp) {
-                Some(position) => Some(position),
-                None => first_component_dep_symbol(ctx, od.ir_mod, comp)
-                    .and_then(|symbol| sym_to_gn_idx.get(&symbol).copied()),
-            };
-            if let Some(target) = target
-                && (step == 0 || target != i)
-            {
-                g.add_edge(def_to_gn[i], def_to_gn[target]);
-            }
+    name_roots(ctx);
+    let mut labels = HashSet::new();
+    for (position, (od, steps)) in oid_defs.iter().zip(&steps).enumerate() {
+        name_labels(ctx, &names, &mut labels, position, od, steps);
+        match steps.last() {
+            Some(node) => finalize_oid_definition(ctx, od, node),
+            None => record_failure(ctx, od, steps),
         }
-    }
-
-    // Topological sort.
-    let result = g.resolution_order();
-
-    // Record cycle members as unresolved.
-    let cycle_symbols: HashSet<graph::Symbol> = result.cycles.iter().flatten().cloned().collect();
-
-    let cycle_unresolved: Vec<_> = oid_defs
-        .iter()
-        .filter(|od| cycle_symbols.contains(&od.symbol))
-        .map(|od| {
-            let m = &ctx.modules[od.ir_mod.index()];
-            let range = get_def_range(m, od.def_idx);
-            (od.symbol.name.clone(), m.name.clone(), od.ir_mod, range)
-        })
-        .collect();
-    if !result.cycles.is_empty() {
-        trace!(
-            target: "mib_rs::resolver",
-            component = "resolver",
-            phase = "oids",
-            cycle_count = result.cycles.len(),
-            unresolved_oid_count = cycle_unresolved.len(),
-            "detected oid dependency cycles",
-        );
-    }
-    for (name, mod_name, ir_mod, range) in cycle_unresolved {
-        ctx.record_unresolved_oid(
-            &name,
-            &name,
-            &mod_name,
-            UnresolvedReason::DependencyCycle,
-            ir_mod,
-            range,
-        );
-    }
-
-    // Map graph nodes back to OidDef indices.
-    let gn_to_idx: std::collections::HashMap<graph::NodeIndex, usize> = def_to_gn
-        .iter()
-        .enumerate()
-        .map(|(i, &gn)| (gn, i))
-        .collect();
-
-    // Resolve definitions in topological order.
-    for &gn in &result.order_indices {
-        let idx = match gn_to_idx.get(&gn) {
-            Some(&i) => i,
-            None => continue,
-        };
-        let od = &oid_defs[idx];
-        if cycle_symbols.contains(&od.symbol) {
-            continue;
-        }
-        try_resolve_oid_definition(ctx, &mut labels, od);
     }
 
     // Resolve TRAP-TYPE definitions separately.
-    resolve_trap_type_definitions(ctx, &trap_defs);
+    let enterprises = find_enterprises(ctx, &names, &oid_defs, &steps, &trap_defs);
+    resolve_trap_type_definitions(ctx, &trap_defs, &enterprises);
 }
 
 fn collect_oid_definitions(ctx: &mut ResolverContext) -> (Vec<OidDef>, Vec<OidDef>) {
@@ -383,174 +238,87 @@ fn get_oid_assignment(m: &ir::Module, def_idx: usize) -> Option<&ir::OidAssignme
     m.definitions[def_idx].oid()
 }
 
-fn get_def_range(m: &ir::Module, def_idx: usize) -> SourceRange {
-    m.definitions[def_idx].range()
-}
-
-/// The definition whose label gives a name its node, when the module neither defines nor
-/// imports the name.
-fn label_dependency(
-    ctx: &ResolverContext,
-    labels: &Labels,
-    ir_mod: IrModuleId,
-    comp: &ir::OidComponent,
-) -> Option<usize> {
-    let (ir::OidComponent::Name { name, .. } | ir::OidComponent::NamedNumber { name, .. }) = comp
-    else {
-        return None;
+/// Names the roots of the tree as SNMPv2-SMI would, so that no label does.
+fn name_roots(ctx: &mut ResolverContext) {
+    let Some(smi) = ctx.snmpv2_smi else {
+        return;
     };
-    if is_well_known_root(name) || resolve_dep_symbol(ctx, ir_mod, name).is_some() {
-        return None;
-    }
-    let first = labels.first.get(&(ir_mod, name.clone()))?;
-    Some(first.position)
-}
-
-fn first_component_dep_symbol(
-    ctx: &ResolverContext,
-    ir_mod: IrModuleId,
-    comp: &ir::OidComponent,
-) -> Option<graph::Symbol> {
-    match comp {
-        ir::OidComponent::Name { name, .. } => {
-            if is_well_known_root(name) {
-                return None;
-            }
-            if let Some(symbol) = resolve_dep_symbol(ctx, ir_mod, name) {
-                return Some(symbol);
-            }
-            lookup_smi_global_root_symbol(ctx, ir_mod, name)
+    let module = ctx.module_to_resolved[&smi];
+    for (number, name) in (0..).zip(ROOTS) {
+        if defines_with_oid(ctx, smi, name) {
+            continue;
         }
-        ir::OidComponent::NamedNumber { name, .. } => {
-            if is_well_known_root(name) {
-                return None;
-            }
-            // NamedNumber can still resolve by numeric fallback; only add graph edge
-            // when the symbolic parent is resolvable.
-            if let Some(symbol) = resolve_dep_symbol(ctx, ir_mod, name) {
-                return Some(symbol);
-            }
-            lookup_smi_global_root_symbol(ctx, ir_mod, name)
-        }
-        ir::OidComponent::QualifiedName { module, name, .. } => Some(graph::Symbol {
-            module: module.clone(),
-            name: name.clone(),
-        }),
-        ir::OidComponent::QualifiedNamedNumber { module, name, .. } => Some(graph::Symbol {
-            module: module.clone(),
-            name: name.clone(),
-        }),
-        ir::OidComponent::Number { .. } => None,
-    }
-}
-
-fn lookup_smi_global_root_symbol(
-    ctx: &ResolverContext,
-    ir_mod: IrModuleId,
-    name: &str,
-) -> Option<graph::Symbol> {
-    if !super::rules::constrained_foundation_modules(ResolutionDomain::Oid, ctx.strictness)
-        .is_empty()
-        && is_smi_global_root_symbol(ctx, name)
-    {
-        trace!(
-            target: "mib_rs::resolver",
-            component = "resolver",
-            phase = "oids",
-            module = %ctx.modules[ir_mod.index()].name,
-            name = %name,
-            fallback = "smi_global_root_graph_edge",
-            "resolved oid graph edge via constrained fallback",
-        );
-        return Some(graph::Symbol {
-            module: "SNMPv2-SMI".to_string(),
+        let root = ctx.mib.tree().root();
+        let node = ctx.mib.tree.get_or_create_child(root, number);
+        ctx.mib.tree.set_name(node, name.to_string());
+        ctx.mib.tree.set_module(node, module);
+        ctx.mib.tree.set_kind(node, Kind::Node);
+        ctx.mib.module_mut(module).add_node(name, node);
+        ctx.mib.register_node(name, node);
+        let symbols = ctx.module_symbol_to_node.entry(smi).or_default();
+        symbols.insert(name.to_string(), node);
+        ctx.mib.oid_labels.push(OidLabel {
+            module,
             name: name.to_string(),
+            node,
+            range: None,
         });
     }
-    None
 }
 
-fn is_smi_global_root_symbol(ctx: &ResolverContext, name: &str) -> bool {
-    [ctx.snmpv2_smi, ctx.rfc1155_smi]
-        .into_iter()
-        .flatten()
-        .any(|ir_id| {
-            ctx.module_oid_def_names
-                .get(&ir_id)
-                .is_some_and(|defs| defs.contains(name))
-        })
-}
-
-/// Resolve a dependency name to a module-qualified symbol by checking
-/// the defining module's own definitions and imports.
-fn resolve_dep_symbol(
-    ctx: &ResolverContext,
-    ir_mod: IrModuleId,
-    name: &str,
-) -> Option<graph::Symbol> {
-    let m = &ctx.modules[ir_mod.index()];
-    // Check if defined in the same module.
-    if ctx
-        .module_def_names
-        .get(&ir_mod)
-        .is_some_and(|dn| dn.contains(name))
-    {
-        return Some(graph::Symbol {
-            module: m.name.clone(),
-            name: name.to_string(),
-        });
-    }
-    // Check imports.
-    if let Some(&source) = ctx
-        .module_imports
-        .get(&ir_mod)
-        .and_then(|imps| imps.get(name))
-    {
-        return Some(graph::Symbol {
-            module: ctx.modules[source.index()].name.clone(),
-            name: name.to_string(),
-        });
-    }
-    None
-}
-
-fn is_well_known_root(name: &str) -> bool {
-    matches!(name, "iso" | "ccitt" | "joint-iso-ccitt")
-}
-
-fn well_known_root_arc(name: &str) -> Option<u32> {
-    match name {
-        "ccitt" => Some(0),
-        "iso" => Some(1),
-        "joint-iso-ccitt" => Some(2),
-        _ => None,
-    }
-}
-
-/// Longest object identifier SNMP allows (RFC 3416, section 4.1).
-const MAX_OID_ARCS: usize = 128;
-
-fn try_resolve_oid_definition(ctx: &mut ResolverContext, labels: &mut Labels, od: &OidDef) {
-    let m = &ctx.modules[od.ir_mod.index()];
-    let oid_assign = match get_oid_assignment(m, od.def_idx) {
-        Some(oa) => oa.clone(),
-        None => return,
-    };
-    let mut current: Option<NodeId> = None;
-    let component_count = oid_assign.components.len();
-
-    for (i, comp) in oid_assign.components.iter().enumerate() {
-        let is_last = i == component_count - 1;
-        let resolved = resolve_oid_component(ctx, labels, od, current, comp, is_last);
-        match resolved {
-            Some(node_id) => current = Some(node_id),
-            None => return,
+/// Gives nodes the names of the labels that lead to them, and records the labels. A node
+/// keeps one name, so the record is the only place that has every label.
+fn name_labels(
+    ctx: &mut ResolverContext,
+    names: &Names,
+    recorded: &mut HashSet<(IrModuleId, NodeId, String)>,
+    position: usize,
+    od: &OidDef,
+    steps: &Steps,
+) {
+    let components = oid_steps::components(ctx, od).to_vec();
+    for (step, (component, &node)) in components.iter().zip(&steps.nodes).enumerate() {
+        let Some(label) = names.written_label(ctx, od.ir_mod, step, component) else {
+            continue;
+        };
+        let name = label.name;
+        if names.target(ctx, od.ir_mod, name)
+            == Some(Target::Label {
+                definition: position,
+                step,
+            })
+        {
+            let symbols = ctx.module_symbol_to_node.entry(od.ir_mod).or_default();
+            symbols.insert(name.to_string(), node);
         }
-        if current.is_some_and(|node| ctx.mib.tree().oid_of(node).len() > MAX_OID_ARCS) {
+        if recorded.insert((od.ir_mod, node, name.to_string())) {
+            ctx.mib.oid_labels.push(OidLabel {
+                module: ctx.module_to_resolved[&od.ir_mod],
+                name: name.to_string(),
+                node,
+                range: Some(label.range),
+            });
+        }
+        if step + 1 < components.len() {
+            set_intermediate_node(ctx, od, node, name);
+        } else if ctx.mib.tree().get(node).name.is_empty() {
+            ctx.mib.tree.set_name(node, name.to_string());
+        }
+    }
+}
+
+/// Reports why a definition has no OID.
+fn record_failure(ctx: &mut ResolverContext, od: &OidDef, steps: &Steps) {
+    let components = oid_steps::components(ctx, od);
+    let (reason, component) = match steps.failure {
+        Some(Failure::Unknown) => (UnresolvedReason::ComponentNotFound, steps.nodes.len()),
+        Some(Failure::Cycle) => (UnresolvedReason::DependencyCycle, steps.nodes.len()),
+        Some(Failure::TooLong) => {
+            let range = components[steps.nodes.len() - 1].range();
             ctx.emit_diagnostic(
                 DiagCode::OidOrphan,
                 Some(od.ir_mod),
-                Some(comp.range()),
+                Some(range),
                 format!(
                     "unresolved OID: {:?} has more than {MAX_OID_ARCS} numbers",
                     od.name()
@@ -558,192 +326,20 @@ fn try_resolve_oid_definition(ctx: &mut ResolverContext, labels: &mut Labels, od
             );
             return;
         }
-    }
-
-    if let Some(final_node) = current {
-        finalize_oid_definition(ctx, od, final_node);
-    }
-}
-
-fn resolve_oid_component(
-    ctx: &mut ResolverContext,
-    labels: &mut Labels,
-    od: &OidDef,
-    current: Option<NodeId>,
-    comp: &ir::OidComponent,
-    is_last: bool,
-) -> Option<NodeId> {
-    let (node, label) = match comp {
-        ir::OidComponent::Number { value, .. } => {
-            let parent = current.unwrap_or_else(|| ctx.mib.tree().root());
-            return Some(ctx.mib.tree.get_or_create_child(parent, *value));
-        }
-        ir::OidComponent::Name { name, range } => {
-            let node = lookup_name_component(ctx, labels, od, name)
-                .filter(|&node| is_below(ctx, current, node));
-            if node.is_none() {
-                record_unknown_component(ctx, od, name, *range);
-            }
-            return node;
-        }
-        ir::OidComponent::QualifiedName {
-            module,
-            name,
-            range,
-        } => {
-            let node = ctx
-                .lookup_node_in_module(module, name)
-                .filter(|&node| is_below(ctx, current, node));
-            if node.is_none() {
-                record_unknown_component(ctx, od, &format!("{module}.{name}"), *range);
-            }
-            return node;
-        }
-        // Below another step the number gives the node and the name is only a label. A
-        // first step needs its name, because its number says nothing about its parent.
-        ir::OidComponent::NamedNumber {
-            name,
-            number,
-            name_range,
-            range,
-        } => {
-            let node = match current {
-                Some(parent) => ctx.mib.tree.get_or_create_child(parent, *number),
-                None => {
-                    if let Some(node) = lookup_name_component(ctx, labels, od, name) {
-                        return Some(node);
-                    }
-                    let key = (od.ir_mod, name.clone());
-                    if *number > MAX_ROOT_ARC
-                        || defines_with_oid(ctx, od.ir_mod, name)
-                        || labels.imported.contains(&key)
-                    {
-                        record_unknown_component(ctx, od, name, *range);
-                        return None;
-                    }
-                    let root = ctx.mib.tree().root();
-                    ctx.mib.tree.get_or_create_child(root, *number)
-                }
-            };
-            (node, WrittenLabel::new(None, name, *name_range))
-        }
-        ir::OidComponent::QualifiedNamedNumber {
-            module,
-            name,
-            number,
-            name_range,
-            range,
-        } => {
-            let Some(parent) = current else {
-                let node = ctx.lookup_node_in_module(module, name);
-                match node {
-                    Some(node) => bind_label(ctx, labels, od, name, node),
-                    None => record_unknown_component(ctx, od, &format!("{module}.{name}"), *range),
-                }
-                return node;
-            };
-            let node = ctx.mib.tree.get_or_create_child(parent, *number);
-            (node, WrittenLabel::new(Some(module), name, *name_range))
-        }
+        Some(Failure::Empty) | None => return,
     };
-    label_node(ctx, labels, od, label, node, is_last);
-    Some(node)
-}
-
-/// The largest number below the root of all OIDs, joint-iso-ccitt.
-const MAX_ROOT_ARC: u32 = 2;
-
-/// Whether a name at a later step names a node of the branch that the steps before it
-/// lead to.
-fn is_below(ctx: &ResolverContext, parent: Option<NodeId>, node: NodeId) -> bool {
-    parent.is_none_or(|parent| {
-        let tree = ctx.mib.tree();
-        let parent = tree.oid_of(parent);
-        tree.oid_of(node)
-            .iter()
-            .take(parent.len())
-            .eq(parent.iter())
-    })
-}
-
-fn record_unknown_component(
-    ctx: &mut ResolverContext,
-    od: &OidDef,
-    component: &str,
-    range: SourceRange,
-) {
-    let mod_name = ctx.modules[od.ir_mod.index()].name.clone();
-    ctx.record_unresolved_oid(
-        od.name(),
-        component,
-        &mod_name,
-        UnresolvedReason::ComponentNotFound,
-        od.ir_mod,
-        range,
-    );
-}
-
-/// A label `name(number)` or `module.name(number)` as an OID has it.
-struct WrittenLabel<'a> {
-    module: Option<&'a str>,
-    name: &'a str,
-    range: SourceRange,
-}
-
-impl<'a> WrittenLabel<'a> {
-    fn new(module: Option<&'a String>, name: &'a str, range: SourceRange) -> Self {
-        Self {
-            module: module.map(String::as_str),
-            name,
-            range,
+    let component = &components[component];
+    let name = match component {
+        ir::OidComponent::Name { name, .. } | ir::OidComponent::NamedNumber { name, .. } => {
+            name.clone()
         }
-    }
-}
-
-/// Gives a node the name of the label that leads to it, and records the label. The node
-/// keeps one name, so the record is the only place that has every label.
-///
-/// The name of a definition says nothing about a label: the definition has its own OID, or
-/// none when it does not resolve.
-fn label_node(
-    ctx: &mut ResolverContext,
-    labels: &mut Labels,
-    od: &OidDef,
-    label: WrittenLabel<'_>,
-    node: NodeId,
-    is_last: bool,
-) {
-    let WrittenLabel {
-        module,
-        name,
-        range,
-    } = label;
-    let of_module = module.and_then(|module| ctx.module_index.get(module));
-    let qualified = of_module.is_some_and(|versions| {
-        let mut versions = versions.iter();
-        versions.any(|&version| defines_with_oid(ctx, version, name))
-    });
-    if qualified || names_definition(ctx, od.ir_mod, name) {
-        return;
-    }
-    bind_label(ctx, labels, od, name, node);
-    let key = (od.ir_mod, name.to_string());
-    if labels.without_oid.contains(&key) {
-        return;
-    }
-    if labels.recorded.insert((od.ir_mod, node, key.1)) {
-        ctx.mib.oid_labels.push(OidLabel {
-            module: ctx.module_to_resolved[&od.ir_mod],
-            name: name.to_string(),
-            node,
-            range: Some(range),
-        });
-    }
-    if !is_last {
-        set_intermediate_node(ctx, od, node, name);
-    } else if ctx.mib.tree().get(node).name.is_empty() {
-        ctx.mib.tree.set_name(node, name.to_string());
-    }
+        ir::OidComponent::QualifiedName { module, name, .. }
+        | ir::OidComponent::QualifiedNamedNumber { module, name, .. } => format!("{module}.{name}"),
+        ir::OidComponent::Number { value, .. } => value.to_string(),
+    };
+    let range = component.range();
+    let module = ctx.modules[od.ir_mod.index()].name.clone();
+    ctx.record_unresolved_oid(od.name(), name, module, reason, od.ir_mod, range);
 }
 
 /// Whether the module has a definition of `name` with an OID, also one whose OID does
@@ -752,31 +348,6 @@ fn defines_with_oid(ctx: &ResolverContext, ir_mod: IrModuleId, name: &str) -> bo
     ctx.module_oid_def_names
         .get(&ir_mod)
         .is_some_and(|names| names.contains(name))
-}
-
-/// Whether `name` is a definition with an OID, of the module or one that it imports. The
-/// OID need not resolve.
-fn names_definition(ctx: &ResolverContext, ir_mod: IrModuleId, name: &str) -> bool {
-    let imports = ctx.module_imports.get(&ir_mod);
-    let source = imports.and_then(|imports| imports.get(name));
-    defines_with_oid(ctx, ir_mod, name)
-        || source.is_some_and(|&source| defines_with_oid(ctx, source, name))
-}
-
-/// Lets the other definitions of the module use the name of a label for its node. A module
-/// can write one label at several nodes; the first one in the text counts.
-fn bind_label(ctx: &mut ResolverContext, labels: &Labels, od: &OidDef, name: &str, node: NodeId) {
-    let first = labels.first.get(&(od.ir_mod, name.to_string()));
-    if first.is_some_and(|first| first.def_idx != od.def_idx)
-        || names_definition(ctx, od.ir_mod, name)
-    {
-        return;
-    }
-    ctx.module_symbol_to_node
-        .entry(od.ir_mod)
-        .or_default()
-        .entry(name.to_string())
-        .or_insert(node);
 }
 
 /// Set name and module for an intermediate (non-leaf) OID path component,
@@ -797,97 +368,6 @@ fn set_intermediate_node(ctx: &mut ResolverContext, od: &OidDef, child: NodeId, 
     if ctx.mib.tree().get(child).kind == Kind::Internal {
         ctx.mib.tree.set_kind(child, Kind::Node);
     }
-}
-
-fn lookup_name_component(
-    ctx: &mut ResolverContext,
-    labels: &mut Labels,
-    od: &OidDef,
-    name: &str,
-) -> Option<NodeId> {
-    // Well-known roots.
-    if let Some(arc) = well_known_root_arc(name) {
-        let root = ctx.mib.tree().root();
-        let child = ctx.mib.tree.get_or_create_child(root, arc);
-        let Some(smi) = ctx.snmpv2_smi else {
-            if ctx.mib.tree().get(child).name.is_empty() {
-                ctx.mib.tree.set_name(child, name.to_string());
-            }
-            return Some(child);
-        };
-        let resolved = ctx.module_to_resolved[&smi];
-        if ctx.mib.tree().get(child).module.is_none() {
-            ctx.mib.tree.set_name(child, name.to_string());
-            ctx.mib.tree.set_module(child, resolved);
-            ctx.mib.tree.set_kind(child, Kind::Node);
-            ctx.mib.module_mut(resolved).add_node(name, child);
-            ctx.mib.register_node(name, child);
-            ctx.module_symbol_to_node
-                .entry(smi)
-                .or_default()
-                .insert(name.to_string(), child);
-        }
-        // No module defines these names, so they count as names of SNMPv2-SMI, whatever
-        // another module calls the node.
-        if !defines_with_oid(ctx, smi, name)
-            && labels.recorded.insert((smi, child, name.to_string()))
-        {
-            ctx.mib.oid_labels.push(OidLabel {
-                module: resolved,
-                name: name.to_string(),
-                node: child,
-                range: None,
-            });
-        }
-        return Some(child);
-    }
-
-    // Module-scoped lookup.
-    if let Some((node, used_import)) = ctx.lookup_node_for_module(od.ir_mod, name) {
-        if used_import {
-            ctx.mark_import_used(od.ir_mod, name);
-        }
-        return Some(node);
-    }
-
-    // Constrained (Normal+): SMI global OID roots.
-    if !super::rules::constrained_foundation_modules(ResolutionDomain::Oid, ctx.strictness)
-        .is_empty()
-        && let Some(node) = lookup_smi_global_oid_root(ctx, name)
-    {
-        trace!(
-            target: "mib_rs::resolver",
-            component = "resolver",
-            phase = "oids",
-            module = %ctx.modules[od.ir_mod.index()].name,
-            name = %name,
-            fallback = "smi_global_root",
-            "resolved oid name via constrained fallback",
-        );
-        return Some(node);
-    }
-
-    None
-}
-
-fn lookup_smi_global_oid_root(ctx: &ResolverContext, name: &str) -> Option<NodeId> {
-    if let Some(smi) = ctx.snmpv2_smi
-        && let Some(node) = ctx
-            .module_symbol_to_node
-            .get(&smi)
-            .and_then(|syms| syms.get(name))
-    {
-        return Some(*node);
-    }
-    if let Some(rfc) = ctx.rfc1155_smi
-        && let Some(node) = ctx
-            .module_symbol_to_node
-            .get(&rfc)
-            .and_then(|syms| syms.get(name))
-    {
-        return Some(*node);
-    }
-    None
 }
 
 fn finalize_oid_definition(ctx: &mut ResolverContext, od: &OidDef, node_id: NodeId) {
@@ -1123,14 +603,69 @@ fn is_registered_kind(kind: Kind) -> bool {
     )
 }
 
+fn enterprise_of<'a>(ctx: &'a ResolverContext, od: &OidDef) -> Option<&'a str> {
+    match &ctx.modules[od.ir_mod.index()].definitions[od.def_idx] {
+        ir::Definition::Notification(trap) => Some(&trap.trap_info.as_ref()?.enterprise),
+        _ => None,
+    }
+}
+
+/// Finds the node of each trap's enterprise. A trap is never the enterprise of another trap,
+/// so a trap with the name of its enterprise does not hide it. A name that is no definition
+/// of the module, and not one that it imports, may be the one node that other modules give
+/// that name.
+fn find_enterprises(
+    ctx: &mut ResolverContext,
+    names: &Names,
+    oid_defs: &[OidDef],
+    steps: &[Steps],
+    trap_defs: &[OidDef],
+) -> Vec<Option<NodeId>> {
+    let targets = trap_defs.iter().map(|od| {
+        let name = enterprise_of(ctx, od)?;
+        names.target(ctx, od.ir_mod, name)
+    });
+    let targets: Vec<Option<Target>> = targets.collect();
+    let mut wanted = HashSet::new();
+    if super::rules::allows_trap_enterprise_fallback(ctx.strictness) {
+        let unknown = trap_defs.iter().zip(&targets);
+        let unknown = unknown.filter(|(_, target)| target.is_none());
+        wanted.extend(unknown.filter_map(|(od, _)| Some(enterprise_of(ctx, od)?.to_string())));
+    }
+    let elsewhere = names.only_nodes(ctx, oid_defs, steps, &wanted);
+    let mut enterprises = Vec::with_capacity(trap_defs.len());
+    for (od, target) in trap_defs.iter().zip(targets) {
+        let name = enterprise_of(ctx, od).unwrap_or_default().to_string();
+        enterprises.push(match target {
+            None => elsewhere.get(&name).copied().flatten(),
+            Some(Target::Root(number)) => {
+                let root = ctx.mib.tree().root();
+                Some(ctx.mib.tree.get_or_create_child(root, number))
+            }
+            Some(Target::Definition(position)) => {
+                if !defines_with_oid(ctx, od.ir_mod, &name) {
+                    ctx.mark_import_used(od.ir_mod, &name);
+                }
+                steps[position].last()
+            }
+            Some(Target::Label { definition, step }) => steps[definition].node(step),
+        });
+    }
+    enterprises
+}
+
 /// Resolve TRAP-TYPE definitions (OID derived from enterprise + trap number).
-fn resolve_trap_type_definitions(ctx: &mut ResolverContext, trap_defs: &[OidDef]) {
+fn resolve_trap_type_definitions(
+    ctx: &mut ResolverContext,
+    trap_defs: &[OidDef],
+    enterprises: &[Option<NodeId>],
+) {
     // snmpTraps OID: 1.3.6.1.6.3.1.1.5
     let snmp_traps_oid = [1u32, 3, 6, 1, 6, 3, 1, 1, 5];
     // RFC 1215 defines the generic traps 0 to 5 with the enterprise snmp.
     let snmp_oid = [1u32, 3, 6, 1, 2, 1, 11];
 
-    for od in trap_defs {
+    for (od, &enterprise_node) in trap_defs.iter().zip(enterprises) {
         // Extract data from IR before mutable operations.
         let (enterprise_name, trap_number, range) = {
             let m = &ctx.modules[od.ir_mod.index()];
@@ -1148,22 +683,6 @@ fn resolve_trap_type_definitions(ctx: &mut ResolverContext, trap_defs: &[OidDef]
                 trap_info.trap_number,
                 notif.range,
             )
-        };
-
-        // Look up the enterprise node.
-        let enterprise_node = if let Some((node, used_import)) =
-            ctx.lookup_node_for_module(od.ir_mod, &enterprise_name)
-        {
-            if used_import {
-                ctx.mark_import_used(od.ir_mod, &enterprise_name);
-            }
-            Some(node)
-        } else if super::rules::allows_trap_enterprise_fallback(ctx.strictness)
-            && !names_definition(ctx, od.ir_mod, &enterprise_name)
-        {
-            ctx.lookup_only_node_global(&enterprise_name)
-        } else {
-            None
         };
 
         let enterprise_node = match enterprise_node {

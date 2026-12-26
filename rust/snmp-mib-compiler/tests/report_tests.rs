@@ -187,7 +187,7 @@ fn a_name_that_is_defined_twice_is_reported_and_has_the_last_oid() {
             "acme/module.mib",
             9,
             "level",
-            "defined 2 times, first in line 3; an OID only comes from the last one"
+            "defined 2 times, first in line 3; only the last one and SMIv1 traps get an OID"
         )]
     );
 }
@@ -306,4 +306,41 @@ fn an_import_of_macros_from_a_module_that_no_pack_has_is_reported() {
             "no pack has the module ABSENT-MIB"
         )]
     );
+}
+
+/// The row has its own OID, so only the reference is missing.
+#[test]
+fn a_row_that_augments_an_unknown_row_keeps_its_oid() {
+    let table = |name: &str, syntax: &str, oid: &str, rest: &str| {
+        format!(
+            "{name} OBJECT-TYPE SYNTAX {syntax} MAX-ACCESS not-accessible STATUS current \
+             DESCRIPTION \"x\" {rest} ::= {{ {oid} }}\n"
+        )
+    };
+    let body = [
+        table(
+            "tankTable",
+            "SEQUENCE OF TankEntry",
+            "enterprises 99999",
+            "",
+        ),
+        table(
+            "tankEntry",
+            "TankEntry",
+            "tankTable 1",
+            "AUGMENTS { missingEntry }",
+        ),
+        "TankEntry ::= SEQUENCE { tankLevel Integer32 }\n".to_string(),
+        scalar("tankLevel", "tankEntry 1"),
+    ];
+    let compiled = Collection::single(&module_text("ACME-MIB", &body.concat())).compile();
+    assert_eq!(
+        compiled.name(&enterprise(&[99999, 1])),
+        "ACME-MIB::tankEntry"
+    );
+    assert_eq!(compiled.findings("unresolved_object"), []);
+    let findings = compiled.findings("unresolved_reference");
+    let reasons: Vec<&str> = findings.iter().map(|finding| finding.3).collect();
+    let expected = "unresolved AUGMENTS: \"tankEntry\" references unknown row \"missingEntry\"";
+    assert_eq!(reasons, [expected]);
 }

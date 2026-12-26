@@ -87,6 +87,7 @@ pub(crate) fn parse(label: &str, bytes: Arc<[u8]>) -> Result<ParsedFile, Compile
     };
 
     let config = diagnostic_config();
+    let long_names = parser::names_longer_than(document, MAX_NAME_BYTES);
     let mut file = ParsedFile::default();
     for module in parser::parse(document, &config) {
         if module.name.is_none() {
@@ -96,6 +97,20 @@ pub(crate) fn parse(label: &str, bytes: Arc<[u8]>) -> Result<ParsedFile, Compile
             continue;
         }
         let module = lower::lower(module, document, &config);
+        let bytes_of_module = module
+            .range
+            .map_or(0..bytes.len(), |range| range.byte_range());
+        let mut long_names = long_names.iter();
+        if let Some(name) =
+            long_names.find(|name| bytes_of_module.contains(&name.byte_range().start))
+        {
+            let place = format!("{label}, line {}", line_of(document, *name));
+            return Err(CompileError::limit(
+                "name length in bytes",
+                MAX_NAME_BYTES,
+                place,
+            ));
+        }
         file.modules
             .push(summarize(label, document, &bytes, &module)?);
     }
@@ -161,28 +176,6 @@ fn summarize(
         }
     }
 
-    let labels = module.definitions.iter().flat_map(|definition| {
-        let components = definition.oid().map_or(&[][..], |oid| &oid.components);
-        components.iter().filter_map(|component| match component {
-            OidComponent::NamedNumber { name, .. }
-            | OidComponent::QualifiedNamedNumber { name, .. } => Some(name.as_str()),
-            _ => None,
-        })
-    });
-    let names = module.definitions.iter().map(Definition::name);
-    let mut names = names.chain(labels).chain([module.name.as_str()]);
-    if names.any(|name| name.len() > MAX_NAME_BYTES) {
-        let place = format!(
-            "{label}, line {}",
-            module.range.map_or(1, |range| line_of(document, range))
-        );
-        return Err(CompileError::limit(
-            "name length in bytes",
-            MAX_NAME_BYTES,
-            place,
-        ));
-    }
-
     let too_many = |limit| {
         let place = format!("{label}, module {}", module.name);
         Err(CompileError::limit(limit, MAX_REPEATED, place))
@@ -239,8 +232,14 @@ fn summarize(
     })
 }
 
+/// The steps that decide the OID: the number, except at the first step, which goes by name.
 fn written_oid(oid: &OidAssignment) -> String {
-    let parts = oid.components.iter().map(|component| match component {
+    let parts = oid.components.iter().enumerate();
+    let parts = parts.map(|(step, component)| match component {
+        OidComponent::NamedNumber { name, number, .. } if step == 0 => format!("{name}({number})"),
+        OidComponent::QualifiedNamedNumber { module, name, .. } if step == 0 => {
+            format!("{module}.{name}")
+        }
         OidComponent::Name { name, .. } => name.clone(),
         OidComponent::QualifiedName { module, name, .. } => format!("{module}.{name}"),
         OidComponent::Number { value, .. } => value.to_string(),

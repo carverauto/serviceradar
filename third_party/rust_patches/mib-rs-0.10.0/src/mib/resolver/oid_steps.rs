@@ -1,0 +1,493 @@
+//! What the steps of an OID mean.
+//!
+//! Every step gets one node, or none. A step depends on the step before it and, when it is
+//! looked up by name, on one step of one definition. Nothing is tried a second time when that
+//! fails, so the result does not depend on the order in which definitions are resolved.
+
+use std::collections::{HashMap, HashSet};
+
+use crate::ir::{self, OidComponent};
+use crate::types::ResolutionDomain;
+
+use super::super::types::NodeId;
+use super::context::{IrModuleId, ResolverContext};
+use super::oids::OidDef;
+
+/// Longest object identifier SNMP allows (RFC 3416, section 4.1).
+pub(super) const MAX_OID_ARCS: usize = 128;
+
+/// The roots of the tree by number. No module defines them, so they count as names of
+/// SNMPv2-SMI.
+pub(super) const ROOTS: [&str; 3] = ["ccitt", "iso", "joint-iso-ccitt"];
+
+/// What a name inside an OID leads to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Target {
+    /// A number below the root of the tree.
+    Root(u32),
+    /// A definition, by its position among the definitions with an OID.
+    Definition(usize),
+    /// A step `name(number)` of a definition.
+    Label { definition: usize, step: usize },
+}
+
+/// Why the OID of a definition ends early.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Failure {
+    /// The definition has no steps.
+    Empty,
+    /// The next step has no node.
+    Unknown,
+    /// The next step leads back to the definition.
+    Cycle,
+    /// The last step is number 129.
+    TooLong,
+}
+
+/// The nodes of the steps of one definition, as far as they are known.
+#[derive(Default)]
+pub(super) struct Steps {
+    pub nodes: Vec<NodeId>,
+    pub failure: Option<Failure>,
+    /// Waits for a step of another definition.
+    waiting: bool,
+}
+
+type ByName<T> = HashMap<IrModuleId, HashMap<String, T>>;
+
+/// The names that modules use inside OIDs. It is read before any OID is resolved.
+pub(super) struct Names {
+    definitions: ByName<usize>,
+    /// The first step in the text of a module that writes a label.
+    labels: ByName<(usize, usize)>,
+    /// Definitions without an OID assignment, such as SMIv1 traps.
+    without_oid: HashMap<IrModuleId, HashSet<String>>,
+    /// Symbols that a module imports, also when the import fails.
+    imported: HashMap<IrModuleId, HashSet<String>>,
+}
+
+fn get<T: Copy>(names: &ByName<T>, module: IrModuleId, name: &str) -> Option<T> {
+    names.get(&module)?.get(name).copied()
+}
+
+fn has(names: &HashMap<IrModuleId, HashSet<String>>, module: IrModuleId, name: &str) -> bool {
+    names.get(&module).is_some_and(|names| names.contains(name))
+}
+
+pub(super) fn components<'a>(ctx: &'a ResolverContext, od: &OidDef) -> &'a [OidComponent] {
+    let definition = &ctx.modules[od.ir_mod.index()].definitions[od.def_idx];
+    definition.oid().map_or(&[], |oid| &oid.components)
+}
+
+impl Names {
+    pub fn new(ctx: &ResolverContext, oid_defs: &[OidDef]) -> Self {
+        let mut names = Self {
+            definitions: HashMap::new(),
+            labels: HashMap::new(),
+            without_oid: HashMap::new(),
+            imported: HashMap::new(),
+        };
+        for (module, m) in ctx.all_modules() {
+            let without_oid = m.definitions.iter().filter(|definition| {
+                definition.oid().is_none() && !matches!(definition, ir::Definition::TypeDef(_))
+            });
+            let without_oid = without_oid.map(|definition| definition.name().to_string());
+            names.without_oid.insert(module, without_oid.collect());
+            let imported = m.imports.iter().map(|import| import.symbol.clone());
+            names.imported.insert(module, imported.collect());
+        }
+        for (position, od) in oid_defs.iter().enumerate() {
+            let definition = &ctx.modules[od.ir_mod.index()].definitions[od.def_idx];
+            if definition.oid().is_some() {
+                let definitions = names.definitions.entry(od.ir_mod).or_default();
+                definitions.insert(od.name().to_string(), position);
+            }
+        }
+        for (position, od) in oid_defs.iter().enumerate() {
+            let own = &ctx.modules[od.ir_mod.index()].name;
+            for (step, component) in components(ctx, od).iter().enumerate() {
+                let name = match component {
+                    OidComponent::NamedNumber { name, number, .. }
+                        if step > 0
+                            || names
+                                .root_by_number(ctx, od.ir_mod, name, *number)
+                                .is_some() =>
+                    {
+                        name
+                    }
+                    OidComponent::QualifiedNamedNumber { module, name, .. }
+                        if step > 0 && module == own =>
+                    {
+                        name
+                    }
+                    _ => continue,
+                };
+                let labels = names.labels.entry(od.ir_mod).or_default();
+                if !labels.contains_key(name) {
+                    labels.insert(name.clone(), (position, step));
+                }
+            }
+        }
+        names
+    }
+
+    /// The definition that a module means with a name, its own or an imported one.
+    fn definition(&self, ctx: &ResolverContext, module: IrModuleId, name: &str) -> Option<usize> {
+        get(&self.definitions, module, name).or_else(|| {
+            let source = ctx.module_imports.get(&module)?.get(name)?;
+            get(&self.definitions, *source, name)
+        })
+    }
+
+    /// The name of a root, or a definition of SNMPv2-SMI or RFC1155-SMI. Old modules use
+    /// these without an import.
+    fn standard(&self, ctx: &ResolverContext, name: &str) -> Option<Target> {
+        if let Some(number) = ROOTS.iter().position(|root| *root == name) {
+            return Some(Target::Root(number as u32));
+        }
+        let foundation =
+            super::rules::constrained_foundation_modules(ResolutionDomain::Oid, ctx.strictness);
+        if foundation.is_empty() {
+            return None;
+        }
+        let mut modules = [ctx.snmpv2_smi, ctx.rfc1155_smi].into_iter().flatten();
+        let position = modules.find_map(|module| get(&self.definitions, module, name))?;
+        Some(Target::Definition(position))
+    }
+
+    /// Whether the module itself says that a name is something other than a label: a
+    /// definition without an OID, or an import that fails.
+    fn is_reserved(&self, module: IrModuleId, name: &str) -> bool {
+        has(&self.without_oid, module, name) || has(&self.imported, module, name)
+    }
+
+    /// The first of: a definition of the module, one that it imports, a standard name, and
+    /// a label of the module.
+    pub fn target(&self, ctx: &ResolverContext, module: IrModuleId, name: &str) -> Option<Target> {
+        if let Some(position) = self.definition(ctx, module, name) {
+            return Some(Target::Definition(position));
+        }
+        if let Some(target) = self.standard(ctx, name) {
+            return Some(target);
+        }
+        self.label(module, name)
+    }
+
+    fn label(&self, module: IrModuleId, name: &str) -> Option<Target> {
+        if self.is_reserved(module, name) {
+            return None;
+        }
+        let (definition, step) = get(&self.labels, module, name)?;
+        Some(Target::Label { definition, step })
+    }
+
+    /// The root that a first step `name(number)` means. Its name decides when it is a
+    /// definition, an import or a standard name.
+    pub fn root_by_number(
+        &self,
+        ctx: &ResolverContext,
+        module: IrModuleId,
+        name: &str,
+        number: u32,
+    ) -> Option<Target> {
+        let known = self.definition(ctx, module, name).is_some()
+            || self.standard(ctx, name).is_some()
+            || self.is_reserved(module, name);
+        (!known && (number as usize) < ROOTS.len()).then_some(Target::Root(number))
+    }
+
+    /// What `module.name` means: a definition or a label of that module.
+    fn qualified(&self, ctx: &ResolverContext, module: &str, name: &str) -> Option<Target> {
+        let versions = ctx.module_index.get(module)?;
+        versions.iter().find_map(|&version| {
+            if let Some(position) = get(&self.definitions, version, name) {
+                return Some(Target::Definition(position));
+            }
+            if ctx.snmpv2_smi == Some(version)
+                && let Some(number) = ROOTS.iter().position(|root| *root == name)
+            {
+                return Some(Target::Root(number as u32));
+            }
+            self.label(version, name)
+        })
+    }
+
+    fn component(
+        &self,
+        ctx: &ResolverContext,
+        module: IrModuleId,
+        component: &OidComponent,
+    ) -> Option<Target> {
+        match component {
+            OidComponent::Number { value, .. } => Some(Target::Root(*value)),
+            OidComponent::Name { name, .. } => self.target(ctx, module, name),
+            OidComponent::NamedNumber { name, number, .. } => self
+                .root_by_number(ctx, module, name, *number)
+                .or_else(|| self.target(ctx, module, name)),
+            OidComponent::QualifiedName {
+                module: of, name, ..
+            }
+            | OidComponent::QualifiedNamedNumber {
+                module: of, name, ..
+            } => self.qualified(ctx, of, name),
+        }
+    }
+
+    /// Whether a label only names its node. The name of a definition says nothing about a
+    /// label: the definition has its own OID, or none when it does not resolve.
+    pub fn names_node(
+        &self,
+        ctx: &ResolverContext,
+        module: IrModuleId,
+        of_module: Option<&str>,
+        name: &str,
+    ) -> bool {
+        let versions = of_module.and_then(|of| ctx.module_index.get(of));
+        let mut versions = versions.into_iter().flatten();
+        self.definition(ctx, module, name).is_none()
+            && !has(&self.without_oid, module, name)
+            && !versions.any(|&version| get(&self.definitions, version, name).is_some())
+    }
+
+    /// The nodes that all modules give to each of `wanted`. A name with two nodes has none.
+    pub fn only_nodes(
+        &self,
+        ctx: &ResolverContext,
+        oid_defs: &[OidDef],
+        all: &[Steps],
+        wanted: &HashSet<String>,
+    ) -> HashMap<String, Option<NodeId>> {
+        let mut nodes: HashMap<String, Option<NodeId>> = HashMap::new();
+        let mut add = |name: &str, node: NodeId| {
+            if let Some(known) = nodes.get_mut(name) {
+                *known = known.filter(|known| *known == node);
+            } else if wanted.contains(name) {
+                nodes.insert(name.to_string(), Some(node));
+            }
+        };
+        for (od, steps) in oid_defs.iter().zip(all) {
+            if let Some(node) = steps.last() {
+                add(od.name(), node);
+            }
+            for (step, (component, node)) in
+                components(ctx, od).iter().zip(&steps.nodes).enumerate()
+            {
+                if let Some(label) = self.written_label(ctx, od.ir_mod, step, component) {
+                    add(label.name, *node);
+                }
+            }
+        }
+        nodes
+    }
+
+    /// The label of a step that names its node.
+    pub fn written_label<'a>(
+        &self,
+        ctx: &ResolverContext,
+        module: IrModuleId,
+        step: usize,
+        component: &'a OidComponent,
+    ) -> Option<WrittenLabel<'a>> {
+        let (of_module, name, range) = match component {
+            OidComponent::NamedNumber {
+                name,
+                number,
+                name_range,
+                ..
+            } if step > 0 || self.root_by_number(ctx, module, name, *number).is_some() => {
+                (None, name, name_range)
+            }
+            OidComponent::QualifiedNamedNumber {
+                module: of,
+                name,
+                name_range,
+                ..
+            } if step > 0 => (Some(of.as_str()), name, name_range),
+            _ => return None,
+        };
+        let names_node = self.names_node(ctx, module, of_module, name);
+        names_node.then_some(WrittenLabel {
+            name,
+            range: *range,
+        })
+    }
+}
+
+pub(super) struct WrittenLabel<'a> {
+    pub name: &'a str,
+    pub range: crate::source::SourceRange,
+}
+
+impl Steps {
+    /// The node of the definition itself.
+    pub fn last(&self) -> Option<NodeId> {
+        self.nodes
+            .last()
+            .copied()
+            .filter(|_| self.failure.is_none())
+    }
+
+    /// The node of a step. An OID that is too long ends with a step that does not count.
+    pub fn node(&self, step: usize) -> Option<NodeId> {
+        let known = self.nodes.len() - usize::from(self.failure == Some(Failure::TooLong));
+        self.nodes[..known].get(step).copied()
+    }
+}
+
+/// Finds the node of every step of every definition.
+pub(super) fn resolve(ctx: &mut ResolverContext, names: &Names, oid_defs: &[OidDef]) -> Vec<Steps> {
+    let all = oid_defs.iter().map(|od| Steps {
+        failure: components(ctx, od).is_empty().then_some(Failure::Empty),
+        ..Steps::default()
+    });
+    let mut resolver = StepResolver {
+        names,
+        oid_defs,
+        all: all.collect(),
+        standard_is_ready: false,
+    };
+    let standard = [ctx.snmpv2_smi, ctx.rfc1155_smi];
+    let is_standard = |od: &OidDef| standard.contains(&Some(od.ir_mod));
+    for (position, od) in oid_defs.iter().enumerate() {
+        if is_standard(od) {
+            resolver.resolve(ctx, position);
+        }
+    }
+    resolver.standard_is_ready = true;
+    for position in 0..oid_defs.len() {
+        resolver.resolve(ctx, position);
+    }
+    resolver.all
+}
+
+struct StepResolver<'a> {
+    names: &'a Names,
+    oid_defs: &'a [OidDef],
+    all: Vec<Steps>,
+    standard_is_ready: bool,
+}
+
+enum Step {
+    Node(NodeId),
+    /// The step of a definition that has to be resolved first.
+    Needs(usize, usize),
+    Unknown,
+}
+
+impl StepResolver<'_> {
+    /// Resolves a definition. Of the definitions it needs, only the steps that it needs are
+    /// resolved, because their later steps may lead back here.
+    fn resolve(&mut self, ctx: &mut ResolverContext, position: usize) {
+        let last = components(ctx, &self.oid_defs[position]).len();
+        let mut stack = vec![(position, last.saturating_sub(1))];
+        while let Some(&(current, goal)) = stack.last() {
+            let steps = &self.all[current];
+            if steps.failure.is_some() || steps.nodes.len() > goal {
+                self.all[current].waiting = false;
+                stack.pop();
+                continue;
+            }
+            self.all[current].waiting = true;
+            match self.next_step(ctx, current) {
+                Step::Node(node) => {
+                    let too_long = ctx.mib.tree().oid_of(node).len() > MAX_OID_ARCS;
+                    let steps = &mut self.all[current];
+                    steps.nodes.push(node);
+                    steps.failure = too_long.then_some(Failure::TooLong);
+                }
+                Step::Unknown => self.all[current].failure = Some(Failure::Unknown),
+                Step::Needs(needed, _) if self.all[needed].waiting => {
+                    // Each definition from there on waits for the next one.
+                    let start = stack.iter().position(|(waiting, _)| *waiting == needed);
+                    for (member, _) in &stack[start.unwrap_or(0)..] {
+                        self.all[*member].failure = Some(Failure::Cycle);
+                    }
+                }
+                Step::Needs(needed, step) => stack.push((needed, step)),
+            }
+        }
+    }
+
+    fn next_step(&self, ctx: &mut ResolverContext, position: usize) -> Step {
+        let od = &self.oid_defs[position];
+        let step = self.all[position].nodes.len();
+        let component = components(ctx, od)[step].clone();
+        let parent = self.all[position].nodes.last().copied();
+        if let Some(parent) = parent {
+            // Below another step the number gives the node and the name is only a label.
+            if let OidComponent::Number { value: number, .. }
+            | OidComponent::NamedNumber { number, .. }
+            | OidComponent::QualifiedNamedNumber { number, .. } = component
+            {
+                return Step::Node(ctx.mib.tree.get_or_create_child(parent, number));
+            }
+            if let OidComponent::Name { name, .. } = &component
+                && let Some(node) = self.standard_child(ctx, parent, name)
+            {
+                return Step::Node(node);
+            }
+        }
+        if let OidComponent::Name { name, .. } | OidComponent::NamedNumber { name, .. } = &component
+            && get(&self.names.definitions, od.ir_mod, name).is_none()
+            && self.names.definition(ctx, od.ir_mod, name).is_some()
+        {
+            ctx.mark_import_used(od.ir_mod, name);
+        }
+        let node = match self.names.component(ctx, od.ir_mod, &component) {
+            None => return Step::Unknown,
+            Some(Target::Root(number)) => {
+                let root = ctx.mib.tree().root();
+                ctx.mib.tree.get_or_create_child(root, number)
+            }
+            Some(Target::Definition(needed)) => {
+                let last = components(ctx, &self.oid_defs[needed]).len().checked_sub(1);
+                let Some(last) = last else {
+                    return Step::Unknown;
+                };
+                match self.node_or_step(needed, last) {
+                    Step::Node(node) => node,
+                    other => return other,
+                }
+            }
+            Some(Target::Label { definition, step }) => match self.node_or_step(definition, step) {
+                Step::Node(node) => node,
+                other => return other,
+            },
+        };
+        if parent.is_none_or(|parent| is_below(ctx, parent, node)) {
+            Step::Node(node)
+        } else {
+            Step::Unknown
+        }
+    }
+
+    fn node_or_step(&self, definition: usize, step: usize) -> Step {
+        let steps = &self.all[definition];
+        match steps.node(step) {
+            Some(node) => Step::Node(node),
+            None if steps.failure.is_some() => Step::Unknown,
+            None => Step::Needs(definition, step),
+        }
+    }
+
+    /// `{ iso org dod internet private enterprises }` means the standard nodes, also in a
+    /// module that uses one of these names for a node of its own.
+    fn standard_child(&self, ctx: &ResolverContext, parent: NodeId, name: &str) -> Option<NodeId> {
+        if !self.standard_is_ready {
+            return None;
+        }
+        let Some(Target::Definition(position)) = self.names.standard(ctx, name) else {
+            return None;
+        };
+        let node = self.all[position].last()?;
+        (ctx.mib.tree().get(node).parent() == Some(parent)).then_some(node)
+    }
+}
+
+/// Whether a name at a later step names a node of the branch that the steps before it
+/// lead to.
+fn is_below(ctx: &ResolverContext, parent: NodeId, node: NodeId) -> bool {
+    let tree = ctx.mib.tree();
+    let (parent, node) = (tree.oid_of(parent), tree.oid_of(node));
+    node.len() > parent.len() && node.iter().zip(parent.iter()).all(|(a, b)| a == b)
+}

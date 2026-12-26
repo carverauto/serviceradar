@@ -7,7 +7,7 @@ MIT or Apache-2.0; both licence files are here. The command line tool, the tests
 and the examples are left out. The root Cargo patch selects this copy for Cargo
 and Bazel.
 
-Our fixes, covered by tests in `mib_rs_fixes_tests.rs`, `mib_rs_parser_tests.rs` and `label_tests.rs`,
+Our fixes, covered by tests in `mib_rs_fixes_tests.rs`, `mib_rs_parser_tests.rs`, `label_tests.rs` and `oid_step_tests.rs`,
 or for trap OIDs in `compile_tests.rs` and for import and type chains in `limit_tests.rs`.
 The date that is read once has no test, because it changes only the time a compile takes:
 
@@ -19,11 +19,15 @@ The date that is read once has no test, because it changes only the time a compi
 | Effective size and range constraints are computed along each type chain without recursion and without a depth limit, and a circle of types gives the same result from every start. Walks up a type chain stop after as many steps as there are types instead of after 1,000. | `src/mib/resolver/types.rs`, `src/mib/typedef.rs`, `src/mib/resolver/checks.rs` |
 | Long definition chains are ordered with a non-recursive algorithm. | `src/graph/mod.rs` |
 | Range alternatives are intersected in one pass over the sorted, joined lists instead of pair by pair. A range or size constraint with a bound that cannot be read is dropped, and its diagnostic says why. | `src/mib/resolver/types.rs`, `src/mib/resolver/semantics.rs` |
-| An OID longer than 128 numbers, also one made for an SMIv1 trap, is reported and dropped. | `src/mib/resolver/oids.rs` |
+| An OID longer than 128 numbers, also one made for an SMIv1 trap, is reported and dropped. | `src/mib/resolver/oid_steps.rs`, `src/mib/resolver/oids.rs` |
 | Only the last definition with an OID of a repeated name is kept when a module is registered, so an earlier one cannot make it a circle or give it another kind. The module details are read from its MODULE-IDENTITY before that. An SMIv1 trap has no OID, so it neither drops another definition nor is dropped; it keeps its own node and binds its name only when the module has no other definition of that name with an OID, even one whose OID does not resolve, so a NOTIFICATION-TYPE or a node of the same name keeps its OID. | `src/mib/resolver/registration.rs`, `src/mib/resolver/oids.rs`, `src/mib/resolver/semantics.rs`, `src/mib/resolver/context.rs` |
-| Inside an OID, a label `name(number)` or `Module.name(number)` after another step gets its node from that step and its number, not from a lookup of its name, so a label that a module uses at two places, or that has the name of a standard node, cannot move a definition. A label names its node unless its name is a definition that the module has, imports or qualifies, even one whose OID does not resolve. Other definitions can use a label before or after it is written; if a module writes one label at several nodes, the first in the text counts. | `src/mib/resolver/oids.rs` |
-| A first step `name(number)` whose name does not resolve is reported. Its number is used only for a root (0 to 2) whose name the module neither defines nor imports. A name after another step has to lead to a node below it. | `src/mib/resolver/oids.rs` |
-| The enterprise of an SMIv1 trap is looked up in other modules only when its own module neither defines nor imports a definition of that name, and only when all modules that have the name mean one node. | `src/mib/resolver/oids.rs`, `src/mib/resolver/context.rs` |
+| Each step of an OID gets its node by one rule that does not depend on the order of the text or of the modules. A step after the first with a number is that child of the step before it, and its name is only a label. A step with only a name is the standard node (SNMPv2-SMI, RFC1155-SMI) when that is a child of the step before it. Otherwise a name means the first of: a definition of the module, one that it imports, a standard name, a label of the module (the first in the text counts). When the one it means has no OID, the step has none either; nothing else is tried. | `src/mib/resolver/oid_steps.rs`, `src/mib/resolver/oids.rs` |
+| A first step `name(number)` goes by its name. Its number is used only for a root (0 to 2) whose name is not a definition, an import or a standard name. A name after another step has to lead to a node below it. | `src/mib/resolver/oid_steps.rs` |
+| A definition waits only for the steps of another definition that it needs, so two definitions can use each other's labels. Only a real circle is reported as one. | `src/mib/resolver/oid_steps.rs` |
+| A label names its node unless its name is a definition that the module has, imports or qualifies, even one whose OID does not resolve. A label with the name of a trap or of a failed import cannot be used by other definitions, and `Module.name(number)` is a label only of that module. | `src/mib/resolver/oid_steps.rs`, `src/mib/resolver/oids.rs` |
+| The enterprise of an SMIv1 trap is never another trap. It is looked up in other modules only when its own module has no definition of that name and imports none, and only when all modules that have the name mean one node. All names are looked up in one pass. | `src/mib/resolver/oid_steps.rs`, `src/mib/resolver/oids.rs` |
+| A module that defines a name means its own definition, also when that has no node, and not an import of the same name. | `src/mib/resolver/context.rs` |
+| An AUGMENTS clause that names an unknown row is reported as that, not as a missing OID, because the row that has the clause can have one. | `src/mib/resolver/context.rs` |
 | The LAST-UPDATED date of a module is read once instead of for every label. | `src/mib/resolver/context.rs`, `src/mib/resolver/registration.rs` |
 | A generic SMIv1 trap (enterprise `snmp`, numbers 0 to 5) gets its OID below `snmpTraps`, as RFC 3584 says. | `src/mib/resolver/oids.rs` |
 | A stray mark in front of an expected token, an object clause or the imports, or inside an OID, is reported and skipped. | `src/parser/mod.rs` |
@@ -34,7 +38,8 @@ The date that is read once has no test, because it changes only the time a compi
 | Text between two modules of a file, a bad module header or an extra END is reported, and the modules after it are read. Imports without their `;` also end before `Name ::=`. A module header before the END of a module, also after a definition that cannot be read, ends that module with a missing END, and neither an OID, the imports, a module OID nor any other name that is not closed reads past it. Inside a definition no name is read where the next definition starts, and skipped braces stop there too, so a clause that is not closed cannot take the next definition's name or OID. | `src/parser/mod.rs`, `src/lexer/mod.rs` |
 | Module names that start with a lowercase letter are found by file sources and can be imported. | `src/scan.rs`, `src/parser/mod.rs` |
 
-Three changes are not fixes: the home directory comes from the standard library, so
+Four changes are not fixes: `parser::names_longer_than` finds names that the compiler
+refuses (`src/parser/mod.rs`); the home directory comes from the standard library, so
 the `dirs` crate is not needed (`src/searchpath.rs`); `compile` exports the
 resolver's import aliases and revision dates, `base_module_import_alias` and
 `normalize_timestamp`, so that the compiler follows the same rules

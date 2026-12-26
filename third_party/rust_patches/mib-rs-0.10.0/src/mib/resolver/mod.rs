@@ -5,7 +5,7 @@
 //! - **Registration** - Index modules and create resolved module shells.
 //! - **Imports** - Resolve cross-module symbol references, handle forwarding and aliases.
 //! - **Types** - Build type graph, resolve parent chains, inherit base types and constraints.
-//! - **OIDs** - Build OID trie from symbolic references in topological order.
+//! - **OIDs** - Build OID trie from symbolic references, each step after the one it needs.
 //! - **Semantics** - Infer node kinds, create Objects/Notifications/Groups, resolve indexes.
 //! - **Checks** - Post-resolution validation (access rules, naming conventions, etc.).
 //!
@@ -16,6 +16,7 @@ mod checks;
 mod context;
 pub(crate) mod imports;
 mod navigation;
+mod oid_steps;
 mod oids;
 mod registration;
 pub(crate) mod rules;
