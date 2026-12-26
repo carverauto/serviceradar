@@ -4,6 +4,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MetadataData do
   use ServiceRadarWebNGWeb, :verified_routes
 
   alias ServiceRadar.Integrations.IntegrationSource
+  alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.DeviceLive.VisibilityComponents
   alias ServiceRadarWebNGWeb.Helpers.WebAddress
 
@@ -44,7 +45,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MetadataData do
     case IntegrationSource.get_by_id(sync_service_id, scope: scope) do
       {:ok, %IntegrationSource{} = source} ->
         metadata
-        |> Map.put("sync_service_path", ~p"/settings/networks/integrations/#{source.id}")
+        |> maybe_put_sync_service_path(source, scope)
         |> maybe_put_armis_device_url(source)
 
       _ ->
@@ -55,6 +56,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MetadataData do
   end
 
   defp put_integration_links(metadata, _sync_service_id, _scope), do: metadata
+
+  defp maybe_put_sync_service_path(metadata, %IntegrationSource{id: id}, scope) do
+    if RBAC.can?(scope, "settings.integrations.manage") do
+      Map.put(metadata, "sync_service_path", ~p"/settings/networks/integrations/#{id}")
+    else
+      metadata
+    end
+  end
 
   defp maybe_put_armis_device_url(metadata, %IntegrationSource{source_type: :armis, endpoint: endpoint}) do
     armis_id =

@@ -82,6 +82,18 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ArmisDeviceLinkDbTest do
     refute has_element?(discovered, ~s(a[title="agent-example-01"]))
   end
 
+  test "shows the sync service as text to a user who cannot manage integrations", %{conn: conn} do
+    source = create_armis_source!("https://armis.example.com")
+    uid = insert_device!(%{"sync_service_id" => source.id})
+    conn = log_in_user(conn, AshTestHelpers.viewer_user_fixture())
+
+    {:ok, view, _html} = live(conn, ~p"/devices/#{uid}")
+
+    assert has_element?(view, ~s(span[title="#{source.id}"]), source.id)
+    refute has_element?(view, ~s(a[href="/settings/networks/integrations/#{source.id}"]))
+    assert has_element?(view, ~s(a[href="https://armis.example.com/inventory/devices/4242/"]), "4242")
+  end
+
   test "ignores a stored sync service path when no integration matches", %{conn: conn} do
     sync_service_id = Ecto.UUID.generate()
 
