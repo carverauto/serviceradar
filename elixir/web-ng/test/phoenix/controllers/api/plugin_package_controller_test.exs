@@ -20,6 +20,7 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageControllerTest do
   @ordinary 1_048_576
   @definition 4_194_304
   @multipart "multipart/form-data; boundary=synthetic"
+  @pack_import "/api/v2/catalog/packs/import"
   @part ~s(--synthetic\r\nContent-Disposition: form-data; name="value"\r\n\r\n)
 
   @manifest %{
@@ -260,25 +261,34 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageControllerTest do
     test "a larger document over its limit closes an HTTP/1.1 connection and one read to its end does not",
          %{port: port, token: token} do
       headers = [{"authorization", "Bearer " <> token}, {"content-type", "application/json"}]
+      refused = [json(@definition + 1), ~s({"value":)]
 
-      for body <- [json(@definition + 1), ~s({"value":)] do
+      for body <- refused do
         socket = HTTPWire.open_http1(port)
-        {status, response_headers, _body} = HTTPWire.http1(socket, "POST", "/api/v1/scans", headers, body)
+        {status, response_headers, response} = HTTPWire.http1(socket, "POST", "/api/v1/scans", headers, body)
 
-        assert status == 400
+        assert answer(status, response) == {400, "malformed_request"}
         assert List.keyfind(response_headers, "connection", 0) == {"connection", "close"}
         assert HTTPWire.await_close(socket) == :closed
       end
 
       socket = HTTPWire.open_http1(port)
 
-      for attempt <- [:first, :second] do
-        {_status, response_headers, _body} = HTTPWire.http1(socket, "POST", "/api/v1/scans", headers, json(@ordinary + 1))
-        assert List.keyfind(response_headers, "connection", 0) == nil, "#{attempt}"
+      for attempt <- ["first", "second"] do
+        {status, response_headers, response} =
+          HTTPWire.http1(socket, "POST", "/api/v1/scans", headers, json(@ordinary + 1))
+
+        assert_accepted_document(status, response, attempt)
+        assert List.keyfind(response_headers, "connection", 0) == nil, attempt
       end
 
-      Enum.reduce([json(@definition + 1), ~s({"value":), json(@ordinary + 1)], HTTPWire.open_http2(port), fn body, conn ->
-        {conn, {_status, response_headers, _body}} = HTTPWire.http2(conn, "POST", "/api/v1/scans", headers, body)
+      Enum.reduce(refused ++ [json(@ordinary + 1)], HTTPWire.open_http2(port), fn body, conn ->
+        {conn, {status, response_headers, response}} = HTTPWire.http2(conn, "POST", "/api/v1/scans", headers, body)
+
+        if body in refused,
+          do: assert(answer(status, response) == {400, "malformed_request"}),
+          else: assert_accepted_document(status, response, "HTTP/2")
+
         assert List.keyfind(response_headers, "connection", 0) == nil
         conn
       end)
@@ -286,31 +296,60 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageControllerTest do
 
     # RFC 2046, section 5.1.1: bytes after the closing boundary belong to the
     # body. The connection stays open only when the body was read to its end.
+    # Every one of these is answered 400: the pack import has no pack file.
     test "a multipart upload keeps its connection only when its body was read to its end",
          %{port: port, token: token} do
-      complete = @part <> "example\r\n--synthetic--\r\n"
-
-      for {name, content_type, body, open?} <- [
-            {"complete", @multipart, complete, true},
-            {"short epilogue", @multipart, complete <> "epilogue", true},
-            {"epilogue past the budget", @multipart, complete <> :binary.copy("a", 3 * @ordinary), false},
-            {"no boundary", "multipart/form-data", @part <> :binary.copy("a", 3 * @ordinary), false}
-          ] do
+      for {name, content_type, body, open?} <- multipart_cases() do
         socket = HTTPWire.open_http1(port)
         headers = [{"authorization", "Bearer " <> token}, {"content-type", content_type}]
-        {_status, response_headers, _body} = HTTPWire.http1(socket, "POST", "/api/v2/catalog/packs/import", headers, body)
+        {status, response_headers, _body} = HTTPWire.http1(socket, "POST", @pack_import, headers, body)
+        assert status == 400, name
 
         if open? do
           assert List.keyfind(response_headers, "connection", 0) == nil, name
-          {_status, again, _body} = HTTPWire.http1(socket, "POST", "/api/v2/catalog/packs/import", headers, body)
-          assert List.keyfind(again, "connection", 0) == nil, name
+          {again, again_headers, _body} = HTTPWire.http1(socket, "POST", @pack_import, headers, body)
+          assert again == 400, name
+          assert List.keyfind(again_headers, "connection", 0) == nil, name
         else
           assert List.keyfind(response_headers, "connection", 0) == {"connection", "close"}, name
           assert HTTPWire.await_close(socket) == :closed, name
         end
       end
     end
+
+    test "an HTTP/2 connection serves the next request after every multipart upload", %{port: port, token: token} do
+      Enum.reduce(multipart_cases(), HTTPWire.open_http2(port), fn {name, content_type, body, _open?}, conn ->
+        headers = [{"authorization", "Bearer " <> token}, {"content-type", content_type}]
+
+        Enum.reduce(["#{name}, first", "#{name}, second"], conn, fn attempt, conn ->
+          {conn, {status, response_headers, _body}} = HTTPWire.http2(conn, "POST", @pack_import, headers, body)
+          assert status == 400, attempt
+          assert List.keyfind(response_headers, "connection", 0) == nil, attempt
+          conn
+        end)
+      end)
+    end
   end
+
+  defp multipart_cases do
+    complete = @part <> "example\r\n--synthetic--\r\n"
+
+    [
+      {"complete", @multipart, complete, true},
+      {"short epilogue", @multipart, complete <> "epilogue", true},
+      {"epilogue past the budget", @multipart, complete <> :binary.copy("a", 3 * @ordinary), false},
+      {"no boundary", "multipart/form-data", @part <> :binary.copy("a", 3 * @ordinary), false}
+    ]
+  end
+
+  # The scan document was decoded: the controller answers it, not the parser
+  # or the authentication in front of it.
+  defp assert_accepted_document(status, response, attempt) do
+    refute status in [401, 413], attempt
+    refute answer(status, response) == {400, "malformed_request"}, attempt
+  end
+
+  defp answer(status, body), do: {status, Jason.decode!(body)["error"]}
 
   defp json(size), do: ~s({"value":") <> :binary.copy("a", size - byte_size(~s({"value":""}))) <> ~s("})
 

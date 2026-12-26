@@ -1,7 +1,7 @@
 defmodule ServiceRadarWebNG.Test.HTTPWire do
   @moduledoc """
   A loopback listener for a plug, and the two clients a reverse proxy is to it:
-  HTTP/1.1 over a plain socket and HTTP/2 with prior knowledge.
+  HTTP/1.1 and HTTP/2, over plain sockets or TLS.
 
   Every call waits on the socket and gives up after ten seconds, so a server
   that keeps a connection open where it should close it fails the test instead
@@ -21,7 +21,14 @@ defmodule ServiceRadarWebNG.Test.HTTPWire do
   @doc "Opens an HTTP/1.1 connection."
   def open_http1(port) do
     {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false, packet: :raw], @timeout)
-    socket
+    {:gen_tcp, socket}
+  end
+
+  @doc "Opens an HTTP/1.1 connection over TLS with the client options `tls`."
+  def open_https1(port, tls) do
+    options = [:binary, active: false, packet: :raw, alpn_advertised_protocols: ["http/1.1"]] ++ tls
+    {:ok, socket} = :ssl.connect(~c"localhost", port, options, @timeout)
+    {:ssl, socket}
   end
 
   @doc """
@@ -31,7 +38,7 @@ defmodule ServiceRadarWebNG.Test.HTTPWire do
   The body is sent from another process while the response is read, as a proxy
   does, so a server that answers before it has read the body is not blocked.
   """
-  def http1(socket, method, path, headers, body) do
+  def http1({transport, socket} = connection, method, path, headers, body) do
     head = [
       method,
       " ",
@@ -43,16 +50,16 @@ defmodule ServiceRadarWebNG.Test.HTTPWire do
       "\r\n"
     ]
 
-    :ok = :gen_tcp.send(socket, head)
-    sender = Task.async(fn -> :gen_tcp.send(socket, body) end)
-    response = read_head(socket, "")
+    :ok = transport.send(socket, head)
+    sender = Task.async(fn -> transport.send(socket, body) end)
+    response = read_head(connection, "")
     Task.await(sender, @timeout)
     response
   end
 
   @doc "Returns `:closed` once the server closes the connection."
-  def await_close(socket) do
-    case :gen_tcp.recv(socket, 0, @timeout) do
+  def await_close({transport, socket}) do
+    case transport.recv(socket, 0, @timeout) do
       {:error, reason} when reason in [:closed, :econnreset] -> :closed
       other -> other
     end
@@ -61,6 +68,12 @@ defmodule ServiceRadarWebNG.Test.HTTPWire do
   @doc "Opens an HTTP/2 connection with prior knowledge."
   def open_http2(port) do
     {:ok, conn} = Mint.HTTP2.connect(:http, "127.0.0.1", port, mode: :passive)
+    conn
+  end
+
+  @doc "Opens an HTTP/2 connection over TLS with the client options `tls`."
+  def open_https2(port, tls) do
+    {:ok, conn} = Mint.HTTP2.connect(:https, "localhost", port, mode: :passive, transport_opts: tls)
     conn
   end
 
@@ -154,15 +167,16 @@ defmodule ServiceRadarWebNG.Test.HTTPWire do
         end
 
       [_incomplete] ->
-        {:ok, data} = :gen_tcp.recv(socket, 0, @timeout)
-        read_head(socket, buffer <> data)
+        read_head(socket, buffer <> recv!(socket))
     end
   end
 
   defp read_exact(_socket, buffer, length) when byte_size(buffer) >= length, do: buffer
 
-  defp read_exact(socket, buffer, length) do
-    {:ok, data} = :gen_tcp.recv(socket, 0, @timeout)
-    read_exact(socket, buffer <> data, length)
+  defp read_exact(socket, buffer, length), do: read_exact(socket, buffer <> recv!(socket), length)
+
+  defp recv!({transport, socket}) do
+    {:ok, data} = transport.recv(socket, 0, @timeout)
+    data
   end
 end

@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNGWeb.ArchiveStorageRouterTest do
 
   alias ServiceRadarWebNG.ArchiveStorageHTTP
   alias ServiceRadarWebNG.ArchiveStorageListener
+  alias ServiceRadarWebNG.Test.HTTPWire
 
   @moduletag :db_free
   @moduletag :tmp_dir
@@ -167,5 +168,46 @@ defmodule ServiceRadarWebNGWeb.ArchiveStorageRouterTest do
         ArchiveStorageListener.child_spec(installation.opts)
       end
     end
+  end
+
+  # RFC 9112, section 9.6: a server that does not read a body to its end sends
+  # `connection: close` and closes the connection after the response. RFC 9113,
+  # section 8.2.2, forbids that header in HTTP/2.
+  test "a document refused or left unread closes an HTTP/1.1 connection", %{installation: installation} do
+    server = ArchiveStorageHTTP.start!(installation)
+    json = {"content-type", "application/json"}
+    signed_in = [{"authorization", "Bearer " <> server.token}, json]
+
+    refused = [
+      {"unauthenticated", [json], "{}", {401, "unauthorized"}},
+      {"over the document limit", signed_in, String.duplicate("a", 16_385), {413, "request_too_large"}}
+    ]
+
+    for {name, headers, body, expected} <- refused do
+      socket = HTTPWire.open_https1(server.port, server.client)
+      {status, response_headers, response} = HTTPWire.http1(socket, "POST", @path, headers, body)
+
+      assert {status, Jason.decode!(response)["status"]} == expected, name
+      assert List.keyfind(response_headers, "connection", 0) == {"connection", "close"}, name
+      assert HTTPWire.await_close(socket) == :closed, name
+    end
+
+    socket = HTTPWire.open_https1(server.port, server.client)
+
+    for attempt <- ["first", "second"] do
+      {status, response_headers, response} = HTTPWire.http1(socket, "POST", @path, signed_in, "not-json")
+      assert {status, Jason.decode!(response)["status"]} == {400, "invalid_request"}, attempt
+      assert List.keyfind(response_headers, "connection", 0) == nil, attempt
+    end
+
+    read = {"read to its end", signed_in, "not-json", {400, "invalid_request"}}
+
+    Enum.reduce(refused ++ [read], HTTPWire.open_https2(server.port, server.client), fn {name, headers, body, expected},
+                                                                                       conn ->
+      {conn, {status, response_headers, response}} = HTTPWire.http2(conn, "POST", @path, headers, body)
+      assert {status, Jason.decode!(response)["status"]} == expected, name
+      assert List.keyfind(response_headers, "connection", 0) == nil, name
+      conn
+    end)
   end
 end
