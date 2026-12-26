@@ -1,0 +1,307 @@
+defmodule ServiceRadar.Webhooks.IngressDbTest do
+  use ServiceRadar.DataCase, async: true
+
+  alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.EventWriter.Processors.WebhookRecords
+  alias ServiceRadar.Infrastructure.Agent
+  alias ServiceRadar.Plugins.AddonAssignment
+  alias ServiceRadar.Plugins.AddonPackage
+  alias ServiceRadar.Repo
+  alias ServiceRadar.TestSupport.CredentialIntegrationFixtures
+  alias ServiceRadar.Webhooks.Edge
+  alias ServiceRadar.Webhooks.Endpoint
+  alias ServiceRadar.Webhooks.Ingress
+  alias ServiceRadar.Webhooks.Receipt
+
+  require Ash.Query
+
+  @moduletag :integration
+
+  setup_all do
+    ServiceRadar.TestSupport.start_core!()
+    :ok
+  end
+
+  setup do
+    {:ok, system: SystemActor.system(:webhook_ingress_db_test)}
+  end
+
+  defp secret(key) do
+    CredentialIntegrationFixtures.secret!(
+      provider: "github-webhook",
+      credential_kind: :opaque,
+      secret_payload: key
+    )
+  end
+
+  defp endpoint(system, credential, action \\ :create, attrs \\ %{}) do
+    Ash.create!(
+      Endpoint,
+      Map.merge(
+        %{
+          name: "synthetic-#{System.unique_integer([:positive])}",
+          enabled: true,
+          credential_id: credential.id,
+          subscriptions: ["deployment_status"],
+          organizations: ["example"]
+        },
+        attrs
+      ),
+      action: action,
+      actor: system
+    )
+  end
+
+  defp signature(body, key),
+    do: "sha256=" <> Base.encode16(:crypto.mac(:hmac, :sha256, key, body), case: :lower)
+
+  defp ping(org \\ "example"),
+    do: ~s({"hook_id": 9, "repository": {"id": 4242, "full_name": "#{org}/widget"}})
+
+  defp deliver(ep, delivery, kind, body, key) do
+    {:ok, ep} = Ingress.lookup(ep.id)
+    Ingress.receive_github(ep, delivery, kind, signature(body, key), body)
+  end
+
+  defp results(ep, delivery) do
+    %{rows: rows} =
+      Repo.query!(
+        "SELECT result FROM platform.webhook_receipts WHERE endpoint_id=$1 AND delivery_id=$2",
+        [Ecto.UUID.dump!(ep.id), Ecto.UUID.dump!(delivery)]
+      )
+
+    List.flatten(rows)
+  end
+
+  defp put_receipt(ep, delivery, result, age_days) do
+    Repo.query!(
+      """
+      INSERT INTO platform.webhook_receipts(endpoint_id,delivery_id,event_type,result,received_at)
+      VALUES ($1,$2,'ping',$3,now() - make_interval(days => $4))
+      """,
+      [Ecto.UUID.dump!(ep.id), Ecto.UUID.dump!(delivery), result, age_days]
+    )
+  end
+
+  test "central ingress verifies the exact signed bytes before scope, filters and identity", %{
+    system: system
+  } do
+    key = "synthetic-signing-key-#{System.unique_integer([:positive])}"
+    ep = endpoint(system, secret(key))
+    delivery = Ecto.UUID.generate()
+
+    assert :unsigned =
+             Ingress.receive_github(ep, delivery, "ping", signature(ping(), key), ping() <> " ")
+
+    assert :unsigned = deliver(ep, delivery, "ping", ping(), key <> "-other")
+    assert results(ep, delivery) == []
+
+    assert :ping = deliver(ep, delivery, "ping", ping(), key)
+    assert :ping = deliver(ep, delivery, "ping", ping(), key)
+    assert results(ep, delivery) == ["ping"]
+    assert %DateTime{} = Ash.get!(Endpoint, ep.id, actor: system).pinged_at
+
+    other = Ecto.UUID.generate()
+    assert :forbidden = deliver(ep, other, "ping", ping("other"), key)
+    assert results(ep, other) == ["forbidden"]
+
+    release =
+      ~s({"repository": {"id": 4242, "full_name": "example/widget"}, "release": {"tag_name": "v1"}})
+
+    assert :filtered = deliver(ep, Ecto.UUID.generate(), "release", release, key)
+
+    accepted = Ecto.UUID.generate()
+    put_receipt(ep, accepted, "accepted", 0)
+    assert :duplicate = deliver(ep, accepted, "ping", ping(), key)
+
+    expired = Ecto.UUID.generate()
+    put_receipt(ep, expired, "accepted", 9)
+    assert :ping = deliver(ep, expired, "ping", ping(), key)
+    assert results(ep, expired) == ["ping"]
+  end
+
+  test "rotation accepts both keys until the previous key is released", %{system: system} do
+    old_key = "synthetic-old-#{System.unique_integer([:positive])}"
+    new_key = "synthetic-new-#{System.unique_integer([:positive])}"
+    ep = endpoint(system, secret(old_key))
+    replacement = secret(new_key)
+
+    ep = Ash.update!(ep, %{credential_id: replacement.id}, action: :rotate, actor: system)
+    assert :ping = deliver(ep, Ecto.UUID.generate(), "ping", ping(), new_key)
+    assert :ping = deliver(ep, Ecto.UUID.generate(), "ping", ping(), old_key)
+
+    ep = Ash.update!(ep, %{}, action: :finish_rotation, actor: system)
+    assert :unsigned = deliver(ep, Ecto.UUID.generate(), "ping", ping(), old_key)
+    assert :ping = deliver(ep, Ecto.UUID.generate(), "ping", ping(), new_key)
+
+    Ash.update!(ep, %{enabled: false}, action: :update, actor: system)
+    assert :not_found = Ingress.lookup(ep.id)
+  end
+
+  test "configuration and delivery history are read with independent permissions", %{
+    system: system
+  } do
+    key = "synthetic-signing-key-#{System.unique_integer([:positive])}"
+    ep = endpoint(system, secret(key))
+    delivery = Ecto.UUID.generate()
+    assert :ping = deliver(ep, delivery, "ping", ping(), key)
+
+    actor = fn permissions ->
+      %{
+        id: "user:#{System.unique_integer([:positive])}",
+        role: :viewer,
+        permissions: MapSet.new(permissions)
+      }
+    end
+
+    endpoints = fn permissions ->
+      Endpoint |> Ash.Query.filter(id == ^ep.id) |> Ash.read(actor: actor.(permissions))
+    end
+
+    receipts = fn permissions ->
+      Receipt |> Ash.Query.filter(endpoint_id == ^ep.id) |> Ash.read(actor: actor.(permissions))
+    end
+
+    assert {:ok, [%{id: id}]} = endpoints.(["settings.webhooks.view"])
+    assert id == ep.id
+    assert {:ok, [_]} = endpoints.(["settings.webhooks.manage"])
+    refute match?({:ok, [_ | _]}, endpoints.(["settings.webhooks.deliveries.view"]))
+
+    refute match?(
+             {:ok, [_ | _]},
+             receipts.([
+               "settings.webhooks.view",
+               "settings.webhooks.manage",
+               "settings.credentials.manage"
+             ])
+           )
+
+    assert {:ok, [%{delivery_id: ^delivery, result: "ping"}]} =
+             receipts.(["settings.webhooks.deliveries.view"])
+  end
+
+  test "agent relay renews scoped leases and stops publishing after revocation", %{system: system} do
+    unique = System.unique_integer([:positive])
+    agent_uid = "webhook-agent-#{unique}"
+    key = "synthetic-signing-key-#{unique}"
+
+    {:ok, package} =
+      AddonPackage
+      |> Ash.Changeset.for_create(
+        :create,
+        %{
+          addon_id: "webhook",
+          version: "0.0.#{unique}",
+          name: "Synthetic webhook receiver",
+          source_type: :first_party,
+          source_oci_ref: "registry.example/webhook:0.0.#{unique}",
+          source_oci_digest: "sha256:#{unique}",
+          verification_status: "verified",
+          artifacts: %{
+            "linux/amd64" => %{
+              "object_key" => "addons/webhook/#{unique}",
+              "sha256" => "artifact-#{unique}"
+            }
+          },
+          requires: %{"platforms" => ["linux"]},
+          config_schema: %{"type" => "object"}
+        },
+        actor: system
+      )
+      |> Ash.create(actor: system)
+
+    {:ok, package} =
+      package
+      |> Ash.Changeset.for_update(
+        :approve,
+        %{approved_capabilities: [], approved_by: "system:webhook_test"}, actor: system)
+      |> Ash.update(actor: system)
+
+    {:ok, _agent} =
+      Agent
+      |> Ash.Changeset.for_create(
+        :register_connected,
+        %{
+          uid: agent_uid,
+          name: "Synthetic webhook agent",
+          version: "1.4.23",
+          capabilities: [],
+          host: "127.0.0.1",
+          port: 50_051,
+          metadata: %{"os" => "linux", "arch" => "amd64"}
+        },
+        actor: system
+      )
+      |> Ash.create(actor: system)
+
+    {:ok, assignment} =
+      AddonAssignment
+      |> Ash.Changeset.for_create(:create, %{agent_uid: agent_uid, addon_package_id: package.id},
+        actor: system
+      )
+      |> Ash.create(actor: system)
+
+    ep =
+      endpoint(system, secret(key), :create_edge, %{
+        assignment_id: assignment.id,
+        external_base: "https://hooks.example.com"
+      })
+
+    config = Edge.configure(%{addon_id: "webhook", assignment_id: assignment.id}, agent_uid, %{})
+    assert [%{id: id, grant: grant}] = config["endpoints"]
+    assert id == ep.id
+    assert config["revision"] =~ ~r/\A[0-9a-f]{64}\z/
+    renewed = Edge.configure(%{addon_id: "webhook", assignment_id: assignment.id}, agent_uid, %{})
+    assert [%{grant: ^grant}] = renewed["endpoints"]
+
+    relay = fn agent, record ->
+      WebhookRecords.process_batch([
+        %{
+          metadata: %{headers: %{"sr-agent-id" => agent}, subject: "addons.records.webhook.v1"},
+          data: Jason.encode!(record)
+        }
+      ])
+    end
+
+    delivered = fn delivery ->
+      %{
+        "schema" => "github.v1",
+        "endpoint" => ep.id,
+        "assignment" => assignment.id,
+        "delivery" => delivery,
+        "kind" => "ping",
+        "received_at" => DateTime.to_iso8601(DateTime.utc_now()),
+        "payload" => %{
+          "hook_id" => 9,
+          "repository" => %{"id" => 4242, "full_name" => "example/widget"}
+        }
+      }
+    end
+
+    applied = %{
+      "schema" => "applied.v1",
+      "assignment" => assignment.id,
+      "revision" => config["revision"],
+      "received_at" => DateTime.to_iso8601(DateTime.utc_now())
+    }
+
+    assert {:ok, 1} = relay.(agent_uid, applied)
+    assert Ash.get!(Endpoint, ep.id, actor: system).applied_revision == config["revision"]
+
+    first = Ecto.UUID.generate()
+    assert {:ok, 1} = relay.(agent_uid, delivered.(first))
+    assert results(ep, first) == ["ping"]
+
+    spoofed = Ecto.UUID.generate()
+    assert {:ok, 0} = relay.("another-agent-#{unique}", delivered.(spoofed))
+    assert results(ep, spoofed) == []
+
+    assignment
+    |> Ash.Changeset.for_update(:update, %{enabled: false}, actor: system)
+    |> Ash.update!(actor: system)
+
+    revoked = Ecto.UUID.generate()
+    assert {:ok, 0} = relay.(agent_uid, delivered.(revoked))
+    assert results(ep, revoked) == []
+  end
+end

@@ -61,44 +61,45 @@ defmodule ServiceRadar.Webhooks.Ingress do
   def deliver(endpoint, delivery, kind, payload, source_time \\ nil) do
     ids = [Ecto.UUID.dump!(endpoint.id), Ecto.UUID.dump!(delivery)]
 
-    sql = """
-    INSERT INTO platform.webhook_receipts(endpoint_id,delivery_id,event_type,result,received_at)
-    VALUES ($1,$2,$3,'pending',now())
-    ON CONFLICT (endpoint_id,delivery_id) DO NOTHING
-    """
-
-    Repo.query!(sql, ids ++ [kind])
-
-    Repo.query!(
-      "DELETE FROM platform.webhook_receipts WHERE endpoint_id=$1 AND received_at < now() - interval '8 days'",
-      [hd(ids)]
-    )
-
     {:ok, result} =
       Repo.transaction(fn ->
+        Repo.query!(
+          "DELETE FROM platform.webhook_receipts WHERE endpoint_id=$1 AND received_at < now() - interval '8 days'",
+          [hd(ids)]
+        )
+
         %{rows: [[state, time]]} =
           Repo.query!(
-            "SELECT result,received_at FROM platform.webhook_receipts WHERE endpoint_id=$1 AND delivery_id=$2 FOR UPDATE",
-            ids
+            """
+            INSERT INTO platform.webhook_receipts AS r (endpoint_id,delivery_id,event_type,result,received_at)
+            VALUES ($1,$2,$3,'pending',now())
+            ON CONFLICT (endpoint_id,delivery_id) DO UPDATE SET result = r.result
+            RETURNING r.result, r.received_at
+            """,
+            ids ++ [kind]
           )
 
         if state == "accepted" do
           :duplicate
         else
+          received = source_time || DateTime.from_naive!(time, "Etc/UTC")
+
           result =
             endpoint
-            |> GitHub.normalize(
-              delivery,
-              kind,
-              payload,
-              source_time || DateTime.from_naive!(time, "Etc/UTC")
-            )
+            |> GitHub.normalize(delivery, kind, payload, received)
             |> publish()
 
           Repo.query!(
             "UPDATE platform.webhook_receipts SET result=$3 WHERE endpoint_id=$1 AND delivery_id=$2",
             ids ++ [Atom.to_string(result)]
           )
+
+          if result == :ping do
+            Repo.query!(
+              "UPDATE platform.webhook_endpoints SET pinged_at = GREATEST(pinged_at, $2) WHERE id=$1",
+              [hd(ids), DateTime.to_naive(received)]
+            )
+          end
 
           result
         end
@@ -107,13 +108,15 @@ defmodule ServiceRadar.Webhooks.Ingress do
     result
   end
 
-  defp publish({:ok, %{unmapped: %{"log_attributes" => %{"outcome" => "neutral"}}} = event}),
-    do: send_event(event)
+  @terminal ~w(failure success)
 
-  defp publish({:ok, event}) do
+  defp publish(
+         {:ok,
+          %{unmapped: %{"log_attributes" => %{"current" => "true", "outcome" => outcome}}} = event}
+       )
+       when outcome in @terminal do
     attrs = event.unmapped["log_attributes"]
-    group = Enum.map(~w(event_type repository_id environment workflow_id head_branch), &attrs[&1])
-    key = [Ecto.UUID.dump!(attrs["endpoint_id"]), StableId.uuid(Jason.encode!(group))]
+    key = group_key(attrs)
     # Serialize terminal transitions for this group. An offline receiver may
     # deliver yesterday's failure after today's successful deployment.
     Repo.query!(
@@ -142,7 +145,38 @@ defmodule ServiceRadar.Webhooks.Ingress do
     result
   end
 
+  defp publish({:ok, event}), do: send_event(event)
   defp publish(other), do: other
+
+  @doc """
+  Marks terminal GitHub rows older than their group's published watermark as
+  not current, so a redelivered batch cannot evaluate behind a newer outcome.
+  """
+  def demote_superseded(rows) do
+    Enum.map(rows, fn row ->
+      with %{"log_attributes" => %{"current" => "true", "outcome" => outcome} = attrs} <-
+             Map.get(row, :unmapped),
+           true <- outcome in @terminal and Map.get(row, :log_provider) == "github",
+           %DateTime{} = time <- Map.get(row, :time),
+           {:ok, _} <- Ecto.UUID.cast(attrs["endpoint_id"]),
+           %{rows: [[%NaiveDateTime{} = latest]]} <-
+             Repo.query!(
+               "SELECT occurred_at FROM platform.webhook_group_times WHERE endpoint_id=$1 AND group_id=$2",
+               group_key(attrs)
+             ),
+           true <- NaiveDateTime.after?(latest, DateTime.to_naive(time)) do
+        put_in(row, [:unmapped, "log_attributes", "current"], "false")
+      else
+        _ -> row
+      end
+    end)
+  end
+
+  @doc false
+  def group_key(attrs) do
+    group = Enum.map(~w(event_type repository_id environment workflow_id head_branch), &attrs[&1])
+    [Ecto.UUID.dump!(attrs["endpoint_id"]), StableId.uuid(Jason.encode!(group))]
+  end
 
   defp send_event(event) do
     case JetStreamPublish.publish("events.internal.webhooks.github", Jason.encode!(event),

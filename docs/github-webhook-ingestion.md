@@ -29,6 +29,16 @@
    repository, outcome and endpoint fields under `unmapped.log_attributes`.
    The detail link can take a moment to resolve while EventWriter persists it.
 
+A terminal deployment or workflow delivery without a valid provider timestamp
+is still stored, with `source_time` set to `received` and current set to false,
+so it never opens or resolves an incident.
+
+The same operations are available to API clients under
+`/api/admin/webhook-endpoints` with the same permissions and audit records:
+list, create, show, update, delete, `rotate` (body `credential_id`),
+`finish-rotation` and `deliveries`. Responses include credential references
+and the last verified ping, never signing material.
+
 To find recent failed deployments in Events, use
 `in:events source:github event_type:deployment_status outcome:failure time:last_24h`.
 Narrow the query with `repository:example/widget`, `environment:preview`
@@ -45,6 +55,9 @@ Install GitHub Alerts in the Solution Packs catalog with
 rules with `observability.rules.update` and configure notification routing
 separately. They cover all GitHub receivers with distinct groups per endpoint.
 An older terminal result stays visible in Events with current set to false.
+EventWriter re-checks that ordering when it evaluates a redelivered batch, so a
+late older result cannot open or resolve an incident. Each rule in Rules links
+to the webhook subscription it needs.
 The pack can be removed independently of webhook endpoints.
 
 ## Agent placement

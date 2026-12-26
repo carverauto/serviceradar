@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -54,7 +55,10 @@ type receiver struct {
 	queue  *spool
 	server *http.Server
 	routes map[string]*route
+	report []byte
 }
+
+var eventName = regexp.MustCompile(`^[a-z_]{1,64}$`)
 
 type route struct {
 	endpoint
@@ -109,13 +113,29 @@ func (a *receiver) Configure(_ context.Context, data []byte) (addon.ConfigureRes
 		}()
 	}
 	report, err := json.Marshal(map[string]any{"schema": "applied.v1", "revision": cfg.Revision, "assignment": cfg.Assignment, "received_at": time.Now().UTC()})
-	if err != nil || a.queue.enqueue(report) != nil {
+	if err != nil {
 		return addon.ConfigureResult{Error: "webhook revision report unavailable"}, nil
 	}
+	// A full spool keeps the report until an acknowledgement frees capacity,
+	// so the relay can still start and drain earlier deliveries.
+	a.report = report
+	a.flushReportLocked()
 	a.routes = routes
 	public, _ := json.Marshal(cfg)
 	sum := sha256.Sum256(public)
 	return addon.ConfigureResult{ConfigHash: hex.EncodeToString(sum[:]), Accepted: true}, nil
+}
+
+func (a *receiver) flushReport() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.flushReportLocked()
+}
+
+func (a *receiver) flushReportLocked() {
+	if a.report != nil && a.queue.enqueue(a.report) == nil {
+		a.report = nil
+	}
 }
 
 func active(c addon.CredentialMaterial) bool {
@@ -211,6 +231,10 @@ func (a *receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	kind := req.Header.Get("X-GitHub-Event")
+	if !eventName.MatchString(kind) {
+		w.WriteHeader(400)
+		return
+	}
 	payload, status := r.project(kind, body)
 	if status != 200 {
 		w.WriteHeader(status)
@@ -259,6 +283,7 @@ type payload struct {
 		Head struct {
 			SHA string `json:"sha"`
 		} `json:"head"`
+		Updated string `json:"updated_at"`
 	} `json:"pull_request,omitempty"`
 	Ref   string `json:"ref,omitempty"`
 	After string `json:"after,omitempty"`
@@ -272,12 +297,12 @@ func (r *route) project(kind string, body []byte) (payload, int) {
 	var org, repo string
 	if p.Repository != nil && p.Repository.ID > 0 {
 		repo = strings.ToLower(p.Repository.Name)
-		var name string
-		org, name, _ = strings.Cut(repo, "/")
-		if name == "" {
+		parts := strings.Split(repo, "/")
+		if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
 			return p, 400
 		}
-	} else if kind == "ping" && p.Organization != nil {
+		org = parts[0]
+	} else if kind == "ping" && p.Organization != nil && p.Organization.Login != "" {
 		org = strings.ToLower(p.Organization.Login)
 	} else {
 		return p, 403

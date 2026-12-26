@@ -138,6 +138,7 @@ func (a *receiver) RelayRecords(ctx context.Context, acks <-chan uint64) (<-chan
 				if !ok || ack != frame.Seq || a.queue.ack(ack) != nil {
 					return
 				}
+				a.flushReport()
 			}
 		}
 	}()

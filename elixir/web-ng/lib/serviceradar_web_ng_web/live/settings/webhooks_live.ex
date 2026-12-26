@@ -2,30 +2,18 @@ defmodule ServiceRadarWebNGWeb.Settings.WebhooksLive do
   @moduledoc "Manage GitHub webhook endpoints and inspect sanitized delivery receipts."
   use ServiceRadarWebNGWeb, :live_view
 
-  alias ServiceRadar.Credentials.NetworkCredentialSecret
-  alias ServiceRadar.Events.AuditWriter
-  alias ServiceRadar.NetworkDiscovery.BmpSessions.Joiner
-  alias ServiceRadar.Plugins.AddonAssignment
-  alias ServiceRadar.Plugins.AddonStatus
-  alias ServiceRadar.Webhooks.Edge
   alias ServiceRadar.Webhooks.Endpoint
   alias ServiceRadar.Webhooks.GitHub
-  alias ServiceRadar.Webhooks.Receipt
-  alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNG.Webhooks
   alias ServiceRadarWebNGWeb.Settings.Shell
 
-  require Ash.Query
-
   @path "/settings/integrations/webhooks"
-  @manage "settings.webhooks.manage"
-  @credentials "settings.credentials.manage"
-  @history "settings.webhooks.deliveries.view"
 
   @impl true
   def mount(_, _, socket) do
     scope = socket.assigns.current_scope
 
-    if RBAC.can?(scope, @manage) or RBAC.can?(scope, "settings.webhooks.view") do
+    if Webhooks.can_view?(scope) do
       {:ok,
        assign(socket,
          page_title: "Inbound webhooks",
@@ -33,13 +21,14 @@ defmodule ServiceRadarWebNGWeb.Settings.WebhooksLive do
          endpoints: [],
          assignments: [],
          selected: nil,
-         receiver: nil,
+         health: nil,
          credentials: [],
          receipts: [],
+         required: nil,
          editing: false,
-         manage: RBAC.can?(scope, @manage),
-         keys: RBAC.can?(scope, @credentials),
-         history: RBAC.can?(scope, @history)
+         manage: Webhooks.can_manage?(scope),
+         keys: Webhooks.can_manage_keys?(scope),
+         history: Webhooks.can_view_history?(scope)
        )}
     else
       {:ok, redirect(socket, to: ~p"/settings/profile")}
@@ -49,77 +38,37 @@ defmodule ServiceRadarWebNGWeb.Settings.WebhooksLive do
   @impl true
   def handle_params(params, _, socket) do
     if connected?(socket) do
-      {:noreply, load(socket, params["endpoint"])}
+      {:noreply, socket |> assign(required: required(params["subscription"])) |> load(params["endpoint"])}
     else
       {:noreply, socket}
     end
   end
 
+  defp required(event) do
+    if event in GitHub.events(), do: event
+  end
+
   defp load(socket, id) do
     scope = socket.assigns.current_scope
-    endpoints = Endpoint |> Ash.Query.sort(name: :asc) |> Ash.read!(scope: scope)
+    {:ok, endpoints} = Webhooks.list_endpoints(scope)
     selected = Enum.find(endpoints, &(&1.id == id))
 
-    credentials =
-      if socket.assigns.keys and socket.assigns.manage do
-        NetworkCredentialSecret
-        |> Ash.Query.filter(
-          provider == "github-webhook" and credential_kind == :opaque and source_type == :internal_encrypted
-        )
-        |> Ash.read!(scope: scope)
-        |> Enum.map(&{&1.name, &1.id})
-      else
-        []
-      end
-
-    assignments =
-      if socket.assigns.manage and socket.assigns.keys and RBAC.can?(scope, "settings.plugins.manage") do
-        AddonAssignment
-        |> Ash.Query.filter(enabled and addon_id == "webhook")
-        |> Ash.read!(scope: scope)
-        |> Enum.map(&{&1.agent_uid, &1.id})
-      else
-        []
-      end
-
     receipts =
-      if selected && socket.assigns.history do
-        Receipt
-        |> Ash.Query.filter(endpoint_id == ^selected.id)
-        |> Ash.Query.sort(received_at: :desc)
-        |> Ash.Query.limit(25)
-        |> Ash.read!(scope: scope)
-      else
-        []
+      case selected && Webhooks.list_receipts(scope, selected) do
+        {:ok, receipts} -> receipts
+        _ -> []
       end
 
     assign(socket,
       endpoints: endpoints,
-      assignments: assignments,
+      assignments: Webhooks.assignment_options(scope),
       selected: selected,
-      receiver: receiver(selected, endpoints, scope),
-      credentials: credentials,
+      health: selected && Webhooks.health(scope, selected),
+      credentials: Webhooks.credential_options(scope),
       receipts: receipts,
       editing: false
     )
   end
-
-  defp receiver(%{assignment_id: id}, endpoints, scope) when is_binary(id) do
-    desired = Edge.revision(Enum.filter(endpoints, &(&1.enabled and &1.assignment_id == id)))
-
-    status =
-      with {:ok, %{agent_uid: uid}} <- Ash.get(AddonAssignment, id, scope: scope),
-           {:ok, status} <-
-             AddonStatus |> Ash.Query.filter(agent_uid == ^uid and addon_id == "webhook") |> Ash.read_one(scope: scope) do
-        status
-      else
-        _ -> nil
-      end
-
-    %{desired: desired, status: status}
-  end
-
-  defp receiver(_, _, _), do: nil
 
   defp backlog(%{degradation_reason: "queued records: " <> count}) do
     case Integer.parse(count) do
@@ -136,8 +85,8 @@ defmodule ServiceRadarWebNGWeb.Settings.WebhooksLive do
     scope = socket.assigns.current_scope
 
     cond do
-      not RBAC.can?(scope, @manage) -> denied(socket)
-      event in ["rotate", "finish_rotation", "new"] and not RBAC.can?(scope, @credentials) -> denied(socket)
+      not Webhooks.can_manage?(scope) -> denied(socket)
+      event == "new" and not Webhooks.can_manage_keys?(scope) -> denied(socket)
       event not in ["new", "save"] and is_nil(socket.assigns.selected) -> denied(socket)
       true -> manage(event, params, socket)
     end
@@ -149,125 +98,40 @@ defmodule ServiceRadarWebNGWeb.Settings.WebhooksLive do
   defp manage("edit", _, socket), do: {:noreply, assign(socket, editing: true)}
 
   defp manage("save", %{"hook" => params}, socket) do
-    endpoint = socket.assigns.selected
-
-    attrs = %{
-      name: params["name"],
-      enabled: params["enabled"] == "true",
-      organizations: split(params["organizations"]),
-      repositories: split(params["repositories"]),
-      subscriptions: Map.get(params, "subscriptions", []),
-      cidrs: split(params["cidrs"]),
-      rate_limit: params["rate_limit"],
-      max_bytes: params["max_bytes"]
-    }
-
     scope = socket.assigns.current_scope
+    params = Map.put_new(params, "subscriptions", [])
 
-    cond do
-      not Enum.all?(attrs.cidrs, &valid_cidr?/1) ->
-        {:noreply, put_flash(socket, :error, "Enter valid source CIDRs.")}
-
-      endpoint ->
-        result(socket, :update, Ash.update(endpoint, attrs, action: :update, scope: scope))
-
-      RBAC.can?(scope, @credentials) and known?(socket, params["credential_id"]) ->
-        create(socket, params, Map.put(attrs, :credential_id, params["credential_id"]))
-
-      true ->
-        denied(socket)
+    case socket.assigns.selected do
+      nil -> result(socket, :create, Webhooks.create_endpoint(scope, params))
+      endpoint -> result(socket, :update, Webhooks.update_endpoint(scope, endpoint, params))
     end
   end
 
   defp manage("delete", _, socket) do
-    ep = socket.assigns.selected
-
-    case Ash.destroy(ep, scope: socket.assigns.current_scope) do
-      :ok -> result(socket, :delete, {:ok, ep})
-      error -> result(socket, :delete, error)
-    end
+    result(socket, :delete, Webhooks.delete_endpoint(socket.assigns.current_scope, socket.assigns.selected))
   end
 
   defp manage("rotate", %{"key" => key}, socket) do
-    ep = socket.assigns.selected
-
-    if known?(socket, key) and key != ep.credential_id do
-      result(socket, :rotate, Ash.update(ep, %{credential_id: key}, action: :rotate, scope: socket.assigns.current_scope))
-    else
-      {:noreply, put_flash(socket, :error, "Select a different signing credential.")}
-    end
+    result(socket, :rotate, Webhooks.rotate(socket.assigns.current_scope, socket.assigns.selected, key))
   end
 
   defp manage("finish_rotation", _, socket) do
-    result(
-      socket,
-      :finish_rotation,
-      Ash.update(socket.assigns.selected, %{}, action: :finish_rotation, scope: socket.assigns.current_scope)
-    )
+    result(socket, :finish_rotation, Webhooks.finish_rotation(socket.assigns.current_scope, socket.assigns.selected))
   end
 
   defp manage(_, _, socket), do: denied(socket)
 
-  defp create(socket, params, attrs) do
-    scope = socket.assigns.current_scope
-    assignment = params["assignment_id"]
-    base = String.trim_trailing(String.trim(params["external_base"] || ""), "/")
-    edge = assignment not in [nil, ""]
-
-    cond do
-      edge and
-          not (RBAC.can?(scope, "settings.plugins.manage") and
-                   Enum.any?(socket.assigns.assignments, &(elem(&1, 1) == assignment))) ->
-        denied(socket)
-
-      (edge or base != "") and not valid_base?(base) ->
-        {:noreply, put_flash(socket, :error, "Enter the external HTTPS origin for the receiver.")}
-
-      true ->
-        attrs = Map.put(attrs, :external_base, base)
-        {action, attrs} = if edge, do: {:create_edge, Map.put(attrs, :assignment_id, assignment)}, else: {:create, attrs}
-        result(socket, :create, Ash.create(Endpoint, attrs, action: action, scope: scope))
-    end
-  end
-
-  defp valid_base?(base) do
-    case URI.new(base) do
-      {:ok, %URI{scheme: "https", host: host, path: nil, userinfo: nil, query: nil, fragment: nil}} ->
-        is_binary(host) and host != ""
-
-      _ ->
-        false
-    end
-  end
-
   defp result(socket, action, {:ok, endpoint}) do
-    AuditWriter.write_async(
-      actor: socket.assigns.current_scope.user,
-      action: action,
-      resource_type: "webhook_endpoint",
-      resource_id: endpoint.id,
-      details: %{enabled: endpoint.enabled, result: "success"}
-    )
-
     path = if action == :delete, do: @path, else: ~p"/settings/integrations/webhooks?endpoint=#{endpoint.id}"
     {:noreply, socket |> put_flash(:info, "Webhook settings saved") |> push_patch(to: path)}
   end
 
-  defp result(socket, action, _) do
-    AuditWriter.write_async(
-      actor: socket.assigns.current_scope.user,
-      action: action,
-      resource_type: "webhook_endpoint",
-      resource_id: (socket.assigns.selected && socket.assigns.selected.id) || "new",
-      details: %{result: "failed"}
-    )
+  defp result(socket, _, {:error, :forbidden}), do: denied(socket)
+  defp result(socket, _, {:error, {:invalid, message}}), do: {:noreply, put_flash(socket, :error, message)}
 
+  defp result(socket, _, _) do
     {:noreply, put_flash(socket, :error, "Could not save the webhook. Check your permissions, limits and subscriptions.")}
   end
-
-  defp split(text), do: String.split(String.downcase(text || ""), ~r/[,\s]+/, trim: true)
-  defp known?(socket, key), do: Enum.any?(socket.assigns.credentials, fn {_, id} -> id == key end)
-  defp valid_cidr?(value), do: Joiner.cidr_contains_ip?(value, hd(String.split(value, "/")))
 
   defp hook_url(ep) do
     base = ep.external_base || String.replace_prefix(ServiceRadarWebNGWeb.Endpoint.url(), "http://", "https://")
@@ -298,6 +162,17 @@ defmodule ServiceRadarWebNGWeb.Settings.WebhooksLive do
             <.link navigate={~p"/settings/catalog"} class="link">GitHub Alerts pack</.link>
             includes paused deployment and workflow rules for all endpoints.
           </p>
+          <div :if={@required} class="alert alert-info text-sm">
+            <span>
+              This rule needs endpoints subscribed to <code>{@required}</code>.
+              <span :if={missing(@endpoints, @required) != []}>
+                Missing on: {Enum.map_join(missing(@endpoints, @required), ", ", & &1.name)}
+              </span>
+              <span :if={@endpoints != [] and missing(@endpoints, @required) == []}>
+                Every endpoint includes it.
+              </span>
+            </span>
+          </div>
           <p :if={@manage and not @keys}>
             Creating endpoints and rotating keys also requires credential management permission.
           </p>
@@ -319,17 +194,21 @@ defmodule ServiceRadarWebNGWeb.Settings.WebhooksLive do
           />
           <div :if={@selected && !@editing} class="space-y-4 rounded-box border border-base-300 p-5">
             <h2 class="font-semibold">{@selected.name}</h2>
-            <div :if={@receiver} class="space-y-1">
-              <p :if={@receiver.status}>
-                Agent {@receiver.status.state} at {@receiver.status.reported_at} UTC.
-                Queued records at last report: {backlog(@receiver.status)}
+            <p :if={@health.pinged_at} class="text-success">
+              Signed GitHub ping verified at {@health.pinged_at} UTC
+            </p>
+            <p :if={!@health.pinged_at}>Waiting for a signed GitHub ping.</p>
+            <div :if={@health.receiver} class="space-y-1">
+              <p :if={@health.receiver.status}>
+                Agent {@health.receiver.status.state} at {@health.receiver.status.reported_at} UTC.
+                Queued records at last report: {backlog(@health.receiver.status)}
               </p>
-              <p :if={!@receiver.status}>Awaiting agent health report.</p>
+              <p :if={!@health.receiver.status}>Awaiting agent health report.</p>
               <p :if={@selected.applied_revision}>
                 Applied revision {String.slice(@selected.applied_revision, 0, 12)} at {@selected.applied_at} UTC
               </p>
-              <p :if={@selected.applied_revision != @receiver.desired} class="text-warning">
-                Pending revision {String.slice(@receiver.desired, 0, 12)}
+              <p :if={@selected.applied_revision != @health.receiver.desired} class="text-warning">
+                Pending revision {String.slice(@health.receiver.desired, 0, 12)}
               </p>
             </div>
             <p :if={@selected.assignment_id}>
@@ -381,13 +260,7 @@ defmodule ServiceRadarWebNGWeb.Settings.WebhooksLive do
             <div :if={@history} class="overflow-x-auto">
               <h3 class="font-semibold">Recent deliveries</h3>
               <.link class="link" patch={~p"/settings/integrations/webhooks?endpoint=#{@selected.id}"}>Refresh</.link>
-              <p :if={@receipts == []}>Waiting for a signed GitHub ping.</p>
-              <p
-                :for={ping <- Enum.filter(@receipts, &(&1.result == "ping")) |> Enum.take(1)}
-                class="text-success"
-              >
-                Signed GitHub ping verified at {ping.received_at} UTC
-              </p>
+              <p :if={@receipts == []}>No deliveries in the last 8 days.</p>
               <table class="table table-sm">
                 <thead>
                   <tr>
@@ -417,6 +290,8 @@ defmodule ServiceRadarWebNGWeb.Settings.WebhooksLive do
     </Layouts.app>
     """
   end
+
+  defp missing(endpoints, event), do: Enum.reject(endpoints, &(event in &1.subscriptions))
 
   defp default_all(""), do: "All"
   defp default_all(value), do: value

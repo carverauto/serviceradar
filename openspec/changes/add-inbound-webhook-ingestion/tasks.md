@@ -39,7 +39,37 @@ reports, wrong-agent rejection, revocation, replay and independent endpoints.
 The relayed event passed through the EventWriter parser, matched the deployment
 rule and retained its normalized fields in the StarRocks row encoder.
 
-Unchecked items still need integrated verification. Exercise the Settings
+Management now goes through one shared web-ng service used by both the
+Settings LiveView and an authenticated `/api/admin/webhook-endpoints` API, with
+the same permission checks, validation and audit records. Database-free tests
+cover the Ash policy matrix for every mutation action, plus service and API
+denials, before any read. GitHub dispositions are asserted with the same
+synthetic cases on the central normalizer and the agent receiver. That covers
+ping without hook_id, unsupported and unsubscribed events, repository and
+organization shape, and required workflow and deployment fields. A terminal
+delivery without a provider timestamp is stored but never current. The relay
+keeps the pull request provider time. A receiver restarted with a full spool
+at the record or byte limit accepts configuration, drains, then queues its
+revision report.
+EventWriter now re-checks each terminal GitHub row against the published
+group watermark before storage and evaluation. A serial integration test drives
+reordered batches through the Events processor and the real engine. It has not
+yet run in this round because it needs the shared fixture database.
+
+A database-backed async integration test,
+`test/serviceradar/webhooks/ingress_db_test.exs`, covers several cases with
+synthetic credentials. Signed central ingress checks exact bytes, wrong keys,
+scope, filtering, accepted duplicates and expired-receipt redelivery. It also
+covers rotation overlap and release, disablement, and independent endpoint and
+receipt read policies. Through `WebhookRecords` it checks agent lease renewal
+reuse, applied revisions, wrong-agent rejection and revocation. Like the
+ordering test it has not yet run in this round, because it needs the shared
+fixture database lifecycle that CI runs.
+
+Unchecked items still need integrated verification. No committed automated test
+yet publishes a terminal event through a real JetStream stream, or drives the
+supervised add-on process through disconnection and drain. The full Settings
+LiveView permission matrix is also unexercised. Exercise the Settings
 permission matrix, guided install and full incident lifecycle on each storage
 backend. Use the release signing process for the add-on and verify an assigned
 agent through credential renewal, disconnection, revocation and drain.

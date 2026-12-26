@@ -5,7 +5,7 @@
   },
   "bucket_seconds": 60,
   "cooldown_seconds": 300,
-  "description": "GitHub deployment failed. Resolves on success in the same group.",
+  "description": "GitHub deployment failed. Resolves on success in the same group. Requires endpoints subscribed to deployment_status.",
   "event": {
     "log_name": "alert.github.deployment_status",
     "message": "GitHub deployment failed"

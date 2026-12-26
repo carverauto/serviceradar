@@ -144,3 +144,147 @@ func TestAppliedRevisionAndBackpressure(t *testing.T) {
 		t.Fatal("record accepted by full queue")
 	}
 }
+
+// The spec's dispositions: an in-scope ping or an unsubscribed event succeeds,
+// a malformed in-scope delivery is invalid and an unscoped one is forbidden.
+func TestProjectionDispositions(t *testing.T) {
+	r := &route{endpoint: endpoint{Subscriptions: []string{"deployment_status", "workflow_run", "pull_request"}, Organizations: []string{"example"}}}
+	repo := `"repository":{"id":7,"full_name":"Example/Widget"}`
+	cases := []struct {
+		name, kind, body string
+		want             int
+	}{
+		{"ping", "ping", `{"hook_id":9,` + repo + `}`, 200},
+		{"organization ping", "ping", `{"hook_id":9,"organization":{"login":"example"}}`, 200},
+		{"ping without hook", "ping", `{` + repo + `}`, 400},
+		{"ping with empty login", "ping", `{"hook_id":9,"organization":{"login":""}}`, 403},
+		{"unsubscribed event", "release", `{` + repo + `,"release":{"tag_name":"v1"}}`, 204},
+		{"unsupported event", "issues", `{` + repo + `}`, 204},
+		{"nested repository name", "deployment_status", `{"repository":{"id":7,"full_name":"example/widget/extra"}}`, 400},
+		{"missing repository id", "deployment_status", `{"repository":{"full_name":"example/widget"}}`, 403},
+		{"other organization", "deployment_status", `{"repository":{"id":7,"full_name":"other/widget"}}`, 403},
+		{"empty deployment state", "deployment_status", `{` + repo + `,"deployment":{"environment":"blue","sha":"def456"},"deployment_status":{"state":""}}`, 400},
+		{"workflow without action", "workflow_run", `{` + repo + `,"workflow_run":{"workflow_id":5,"head_branch":"main","head_sha":"abc123"}}`, 400},
+		{"workflow without id", "workflow_run", `{` + repo + `,"action":"completed","workflow_run":{"head_branch":"main","head_sha":"abc123"}}`, 400},
+		{"completed workflow", "workflow_run", `{` + repo + `,"action":"completed","workflow_run":{"workflow_id":5,"head_branch":"main","head_sha":"abc123","conclusion":"failure","updated_at":"2026-01-02T03:04:05Z"}}`, 200},
+	}
+	for _, c := range cases {
+		if _, got := r.project(c.kind, []byte(c.body)); got != c.want {
+			t.Errorf("%s: got %d want %d", c.name, got, c.want)
+		}
+	}
+}
+
+func TestPullRequestRelayKeepsProviderTime(t *testing.T) {
+	r := &route{endpoint: endpoint{Subscriptions: []string{"pull_request"}}}
+	p, status := r.project("pull_request", []byte(`{"action":"opened","repository":{"id":7,"full_name":"example/widget"},"pull_request":{"title":"omit-me","updated_at":"2026-01-02T03:04:05Z","head":{"sha":"abc123"}}}`))
+	if status != 200 {
+		t.Fatal(status)
+	}
+	relayed, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded struct {
+		Pull map[string]any `json:"pull_request"`
+	}
+	if err = json.Unmarshal(relayed, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Pull["updated_at"] != "2026-01-02T03:04:05Z" || bytes.Contains(relayed, []byte("omit-me")) {
+		t.Fatalf("relayed pull request %s", relayed)
+	}
+}
+
+func TestMalformedEventHeaderRejected(t *testing.T) {
+	q, err := openSpool(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := addon.CredentialMaterial{Value: "synthetic-signing-key", LeaseExpiresAtUnix: time.Now().Add(time.Hour).Unix()}
+	a := &receiver{queue: q, routes: map[string]*route{"/hook": {endpoint: endpoint{Limit: 30, MaxBytes: 1024, Subscriptions: []string{"push"}}, key: key}}}
+	const body = `{"repository":{"id":3,"full_name":"example/widget"}}`
+	mac := hmac.New(sha256.New, []byte(key.Value))
+	mac.Write([]byte(body))
+	req := httptest.NewRequest("POST", "/hook", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Forwarded-Proto", "https")
+	req.Header.Set("X-GitHub-Delivery", "00000000-0000-4000-8000-000000000012")
+	req.Header.Set("X-GitHub-Event", "Issues; drop")
+	req.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	w := httptest.NewRecorder()
+	a.ServeHTTP(w, req)
+	if w.Code != 400 || q.front() != nil {
+		t.Fatalf("got %d", w.Code)
+	}
+}
+
+// A receiver restarted with a full spool must still accept configuration and
+// drain, with its revision report queued once an acknowledgement frees room.
+func TestRestartWithFullSpoolDrainsBacklog(t *testing.T) {
+	large := []byte(`"` + strings.Repeat("a", 250<<10) + `"`)
+	for name, fill := range map[string]func(*spool) int{
+		"record limit": func(q *spool) int {
+			pending := make([]json.RawMessage, 1024)
+			for i := range pending {
+				pending[i] = json.RawMessage(`{"kind":"push"}`)
+			}
+			if err := q.commit(snapshot{Last: 1024, Pending: pending}); err != nil {
+				t.Fatal(err)
+			}
+			return 1024
+		},
+		"byte limit": func(q *spool) int {
+			n := 0
+			for q.enqueue(large) == nil {
+				n++
+			}
+			if n == 0 || n >= 1024 {
+				t.Fatalf("byte limit not reached by size: %d", n)
+			}
+			return n
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			q, err := openSpool(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			queued := fill(q)
+			restarted, err := openSpool(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a := &receiver{queue: restarted}
+			cfg := []byte(`{"port":9847,"assignment":"00000000-0000-4000-8000-000000000001","revision":"` + strings.Repeat("b", 64) + `","endpoints":[]}`)
+			result, err := a.Configure(t.Context(), cfg)
+			if err != nil || !result.Accepted {
+				t.Fatal("configuration rejected with a full spool", result.Error, err)
+			}
+			if err = restarted.enqueue(large); err == nil {
+				t.Fatal("new ingress accepted while the spool is full")
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			acks := make(chan uint64, 1)
+			stream, err := a.RelayRecords(ctx, acks)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i := 0; i < queued; i++ {
+				frame := <-stream
+				if frame == nil {
+					t.Fatalf("relay stopped after %d of %d records", i, queued)
+				}
+				if bytes.Contains(frame.Payload, []byte("applied.v1")) {
+					t.Fatal("report jumped ahead of earlier deliveries")
+				}
+				acks <- frame.Seq
+			}
+			if report := <-stream; report == nil || !bytes.Contains(report.Payload, []byte("applied.v1")) {
+				t.Fatal("revision report was not queued after capacity returned")
+			}
+		})
+	}
+}

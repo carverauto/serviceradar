@@ -321,6 +321,38 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.AdminSpec do
             etag: true
           )
       },
+      "/api/admin/webhook-endpoints" => %{
+        "get" => op("List inbound webhook endpoints", "Webhooks", response: "AnyArray"),
+        "post" =>
+          op("Create inbound GitHub webhook endpoint", "Webhooks",
+            body: "AnyObject",
+            response: "AnyObject",
+            status: "201",
+            description:
+              "Requires settings.webhooks.manage and settings.credentials.manage; agent placement also requires settings.plugins.manage."
+          )
+      },
+      "/api/admin/webhook-endpoints/{id}" => %{
+        "get" => op("Get inbound webhook endpoint", "Webhooks", params: [:id], response: "AnyObject"),
+        "patch" =>
+          op("Update inbound webhook endpoint", "Webhooks", params: [:id], body: "AnyObject", response: "AnyObject"),
+        "delete" => op("Delete inbound webhook endpoint", "Webhooks", params: [:id], response: nil, status: "204")
+      },
+      "/api/admin/webhook-endpoints/{id}/rotate" => %{
+        "post" =>
+          op("Rotate webhook signing credential", "Webhooks", params: [:id], body: "AnyObject", response: "AnyObject")
+      },
+      "/api/admin/webhook-endpoints/{id}/finish-rotation" => %{
+        "post" => op("Release the previous webhook signing credential", "Webhooks", params: [:id], response: "AnyObject")
+      },
+      "/api/admin/webhook-endpoints/{id}/deliveries" => %{
+        "get" =>
+          op("List sanitized webhook deliveries", "Webhooks",
+            params: [:id],
+            response: "AnyArray",
+            description: "Requires settings.webhooks.deliveries.view."
+          )
+      },
       "/api/admin/network-credential-rules" => %{
         "get" => op("List network credential rules", "Credentials", response: "AnyArray"),
         "post" =>

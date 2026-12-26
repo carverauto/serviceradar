@@ -9,8 +9,8 @@
   "files": {
     "README.md": "c267c5d930c3c4779bbb6a3e60bd6b92ff43293760bcb17b331eb20f253a8130",
     "assets/architecture.svg": "f5183dd408ad34686f6245f299274a954955f41dbc661de6a20d0aa5a336099b",
-    "rules/github_deployment_status_failure.json": "43dce8548675c4abf4a1a2c4244800270848968634326a11acb67f3ee10c8a31",
-    "rules/github_workflow_run_failure.json": "071b95b03e8e5f950ace70bbcb5c3182bd2ed8856df1dbd54172ced43392b14e"
+    "rules/github_deployment_status_failure.json": "4f6c3930588f5d2de3e1b46b0d9a9ee2bd9210188ae87b97f2a98f9c089b02dc",
+    "rules/github_workflow_run_failure.json": "64342bb14594b88544c61f4957bb70a6cee6da8dd3ea2acd6b7bce2c265d48ed"
   },
   "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0OCA0OCI+PHBhdGggZD0iTTEyIDEyIFYzNiBNMTIgMjYgSDI2IFEzNiAyNiAzNiAxNiIgc3Ryb2tlPSIjMjU2M2ViIiBzdHJva2Utd2lkdGg9IjQiIGZpbGw9Im5vbmUiLz48Y2lyY2xlIGN4PSIxMiIgY3k9IjEyIiByPSI2IiBmaWxsPSIjMjU2M2ViIi8+PGNpcmNsZSBjeD0iMTIiIGN5PSIzNiIgcj0iNiIgZmlsbD0iIzI1NjNlYiIvPjxjaXJjbGUgY3g9IjM2IiBjeT0iMTIiIHI9IjYiIGZpbGw9IiMyNTYzZWIiLz48L3N2Zz4=",
   "id": "io.serviceradar.github-alerts",

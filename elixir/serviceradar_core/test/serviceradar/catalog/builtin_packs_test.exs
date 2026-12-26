@@ -138,14 +138,15 @@ defmodule ServiceRadar.Catalog.BuiltinPacksTest do
         "workflow_id" => 5,
         "head_branch" => branch,
         "head_sha" => "abc123",
-        "conclusion" => result
+        "conclusion" => result,
+        "updated_at" => "2026-01-02T03:04:05Z"
       }
     }
 
   defp deployment(state, env),
     do: %{
       "deployment" => %{"environment" => env, "sha" => "def456"},
-      "deployment_status" => %{"state" => state}
+      "deployment_status" => %{"state" => state, "created_at" => "2026-01-02T03:04:05Z"}
     }
 
   describe "built-in gallery" do

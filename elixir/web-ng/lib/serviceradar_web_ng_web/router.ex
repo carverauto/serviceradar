@@ -1057,6 +1057,15 @@ defmodule ServiceRadarWebNGWeb.Router do
     delete("/network-credential-secrets/:id", NetworkCredentialSecretController, :delete)
     post("/network-credential-secrets/:id/rotate", NetworkCredentialSecretController, :rotate)
 
+    get("/webhook-endpoints", WebhookEndpointController, :index)
+    post("/webhook-endpoints", WebhookEndpointController, :create)
+    get("/webhook-endpoints/:id", WebhookEndpointController, :show)
+    patch("/webhook-endpoints/:id", WebhookEndpointController, :update)
+    delete("/webhook-endpoints/:id", WebhookEndpointController, :delete)
+    post("/webhook-endpoints/:id/rotate", WebhookEndpointController, :rotate)
+    post("/webhook-endpoints/:id/finish-rotation", WebhookEndpointController, :finish_rotation)
+    get("/webhook-endpoints/:id/deliveries", WebhookEndpointController, :deliveries)
+
     get("/network-credential-rules", NetworkCredentialRuleController, :index)
     post("/network-credential-rules", NetworkCredentialRuleController, :create)
     get("/network-credential-rules/:id", NetworkCredentialRuleController, :show)

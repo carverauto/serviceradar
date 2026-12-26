@@ -34,7 +34,7 @@ defmodule ServiceRadarWebNGWeb.Api.InboundWebhookController do
          :ok <- throttle(endpoint),
          ["application/json" <> _] <- get_req_header(conn, "content-type"),
          [kind] <- get_req_header(conn, "x-github-event"),
-         true <- kind == "ping" or kind in ServiceRadar.Webhooks.GitHub.events(),
+         true <- Regex.match?(~r/\A[a-z_]{1,64}\z/, kind),
          [delivery] <- get_req_header(conn, "x-github-delivery"),
          {:ok, uuid} <- Ecto.UUID.cast(delivery),
          ["sha256=" <> _ = signature] <- get_req_header(conn, "x-hub-signature-256"),

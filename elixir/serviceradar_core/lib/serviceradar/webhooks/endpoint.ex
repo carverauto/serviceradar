@@ -88,6 +88,7 @@ defmodule ServiceRadar.Webhooks.Endpoint do
     attribute :assignment_id, :uuid
     attribute :applied_revision, :string
     attribute :applied_at, :utc_datetime_usec
+    attribute :pinged_at, :utc_datetime_usec
     attribute :external_base, :string
     attribute :name, :string, allow_nil?: false, constraints: [max_length: 100]
     attribute :enabled, :boolean, default: false, allow_nil?: false

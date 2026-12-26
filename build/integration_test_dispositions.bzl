@@ -244,6 +244,7 @@ ASYNC_INTEGRATION_SRCS = [
     "test/serviceradar/sweep_jobs/producer_assignments_db_test.exs",
     "test/serviceradar/sweep_jobs/sweep_compiler_test.exs",
     "test/serviceradar/sysmon_profiles/sysmon_compiler_test.exs",
+    "test/serviceradar/webhooks/ingress_db_test.exs",
 ]
 
 SERIAL_INTEGRATION_MODULE_COUNTS = {

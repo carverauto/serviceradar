@@ -19,7 +19,7 @@ defmodule ServiceRadar.Webhooks.GitHub do
   def normalize(endpoint, delivery, kind, payload, received_at) when is_map(payload) do
     with :ok <- allowed(endpoint, payload, kind) do
       cond do
-        kind == "ping" and is_integer(payload["hook_id"]) -> :ping
+        kind == "ping" -> ping(payload["hook_id"])
         kind not in endpoint.subscriptions -> :filtered
         true -> project(endpoint.id, delivery, kind, payload, received_at)
       end
@@ -28,14 +28,18 @@ defmodule ServiceRadar.Webhooks.GitHub do
 
   def normalize(_, _, _, _, _), do: :invalid
 
-  defp allowed(endpoint, %{"repository" => %{"full_name" => repo, "id" => id}}, _)
-       when is_binary(repo) and is_integer(id) do
-    case String.split(String.downcase(repo), "/") do
+  defp ping(id) when is_integer(id) and id > 0, do: :ping
+  defp ping(_), do: :invalid
+
+  defp allowed(endpoint, %{"repository" => %{"id" => id} = repository}, _)
+       when is_integer(id) and id > 0 do
+    repo = String.downcase(to_string_or_empty(repository["full_name"]))
+
+    case String.split(repo, "/") do
       [org, name] when org != "" and name != "" ->
-        if permitted?(endpoint.organizations, org) and
-             permitted?(endpoint.repositories, String.downcase(repo)),
-           do: :ok,
-           else: :forbidden
+        if permitted?(endpoint.organizations, org) and permitted?(endpoint.repositories, repo),
+          do: :ok,
+          else: :forbidden
 
       _ ->
         :invalid
@@ -43,13 +47,16 @@ defmodule ServiceRadar.Webhooks.GitHub do
   end
 
   defp allowed(%{repositories: []} = endpoint, %{"organization" => %{"login" => org}}, "ping")
-       when is_binary(org) do
+       when is_binary(org) and org != "" do
     if permitted?(endpoint.organizations, String.downcase(org)), do: :ok, else: :forbidden
   end
 
   defp allowed(_, _, _), do: :forbidden
 
   defp permitted?(values, name), do: values == [] or name in values
+
+  defp to_string_or_empty(value) when is_binary(value), do: value
+  defp to_string_or_empty(_), do: ""
 
   def event_id(id, delivery),
     do: ["github:", id, ":", delivery] |> StableId.uuid() |> Ecto.UUID.load!()
@@ -58,6 +65,8 @@ defmodule ServiceRadar.Webhooks.GitHub do
     with {state, source_time, fields} <- details(kind, payload),
          true <- Enum.all?(fields, fn {_, value} -> is_binary(value) and value != "" end) do
       repo = payload["repository"]
+      occurred = timestamp(source_time)
+      ordered = occurred != nil or outcome(state) == "neutral"
 
       attrs =
         Map.merge(fields, %{
@@ -68,7 +77,8 @@ defmodule ServiceRadar.Webhooks.GitHub do
           "repository" => repo["full_name"],
           "repository_id" => to_string(repo["id"]),
           "outcome" => outcome(state),
-          "current" => "true",
+          "current" => to_string(ordered),
+          "source_time" => if(occurred, do: "provider", else: "received"),
           "action" => if(is_binary(payload["action"]), do: payload["action"], else: kind)
         })
 
@@ -77,7 +87,7 @@ defmodule ServiceRadar.Webhooks.GitHub do
       {:ok,
        %{
          id: event_id,
-         time: timestamp(source_time, received_at),
+         time: occurred || received_at,
          class_uid: 1008,
          category_uid: 1,
          type_uid: 100_801,
@@ -99,7 +109,7 @@ defmodule ServiceRadar.Webhooks.GitHub do
          "deployment_status" => %{"state" => state} = status,
          "deployment" => %{"environment" => env, "sha" => sha}
        })
-       when is_binary(state) do
+       when is_binary(state) and state != "" do
     {state, status["created_at"], %{"environment" => env, "revision" => sha}}
   end
 
@@ -108,7 +118,7 @@ defmodule ServiceRadar.Webhooks.GitHub do
          "workflow_run" =>
            %{"workflow_id" => id, "head_branch" => branch, "head_sha" => sha} = run
        })
-       when is_integer(id) and is_binary(action) do
+       when is_integer(id) and id > 0 and is_binary(action) and action != "" do
     result =
       if action == "completed" and is_binary(run["conclusion"]),
         do: run["conclusion"],
@@ -133,12 +143,12 @@ defmodule ServiceRadar.Webhooks.GitHub do
   defp outcome(state) when state in ~w(error failure timed_out), do: "failure"
   defp outcome(_), do: "neutral"
 
-  defp timestamp(value, fallback) when is_binary(value) do
+  defp timestamp(value) when is_binary(value) do
     case DateTime.from_iso8601(value) do
       {:ok, dt, _} -> dt
-      _ -> fallback
+      _ -> nil
     end
   end
 
-  defp timestamp(_, fallback), do: fallback
+  defp timestamp(_), do: nil
 end
