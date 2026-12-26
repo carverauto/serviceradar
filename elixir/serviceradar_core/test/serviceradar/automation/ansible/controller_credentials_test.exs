@@ -1,6 +1,7 @@
 defmodule ServiceRadar.Automation.Ansible.ControllerCredentialsTest do
   use ExUnit.Case, async: true
 
+  alias ServiceRadar.Automation.Ansible.Changes.SyncLegacyControllerCredential
   alias ServiceRadar.Automation.Ansible.Controller
 
   @legacy "018f3f56-0000-7222-8333-123456789abc"
@@ -10,10 +11,7 @@ defmodule ServiceRadar.Automation.Ansible.ControllerCredentialsTest do
 
   test "new purpose-aware writes mirror sync into the deprecated column only" do
     changeset =
-      Ash.Changeset.for_create(Controller, :create, %{
-        name: "Purpose split",
-        base_url: "https://awx.example.com",
-        agent_id: "agent-a",
+      sync_legacy(%{
         sync_credential_secret_id: @sync,
         execution_credential_secret_id: @execution,
         callback_credential_secret_id: @callback_secret
@@ -28,13 +26,7 @@ defmodule ServiceRadar.Automation.Ansible.ControllerCredentialsTest do
   end
 
   test "one-release legacy writes populate sync but never execution or callback" do
-    changeset =
-      Ash.Changeset.for_create(Controller, :create, %{
-        name: "Rolling upgrade",
-        base_url: "https://awx.example.com",
-        agent_id: "agent-a",
-        credential_secret_id: @legacy
-      })
+    changeset = sync_legacy(%{credential_secret_id: @legacy})
 
     assert Ash.Changeset.get_attribute(changeset, :sync_credential_secret_id) == @legacy
     assert Ash.Changeset.get_attribute(changeset, :execution_credential_secret_id) == nil
@@ -61,5 +53,12 @@ defmodule ServiceRadar.Automation.Ansible.ControllerCredentialsTest do
 
     assert {:error, {:controller_credential_missing, :callback}} =
              Controller.credential_secret_id_for(legacy_only, :callback)
+  end
+
+  defp sync_legacy(references) do
+    Controller
+    |> Ash.Changeset.new()
+    |> Ash.Changeset.change_attributes(references)
+    |> SyncLegacyControllerCredential.change([], %{})
   end
 end
