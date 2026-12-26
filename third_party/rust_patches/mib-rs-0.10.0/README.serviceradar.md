@@ -19,14 +19,14 @@ trap OIDs in `compile_tests.rs` and for import and type chains in `limit_tests.r
 | Long definition chains are ordered with a non-recursive algorithm. | `src/graph/mod.rs` |
 | Range alternatives are intersected in one pass over the sorted, joined lists instead of pair by pair. A range or size constraint with a bound that cannot be read is dropped, and its diagnostic says why. | `src/mib/resolver/types.rs`, `src/mib/resolver/semantics.rs` |
 | An OID longer than 128 numbers, also one made for an SMIv1 trap, is reported and dropped. | `src/mib/resolver/oids.rs` |
-| Only the last definition with an OID of a repeated name is kept when a module is registered, so an earlier one cannot make it a circle or give it another kind. | `src/mib/resolver/registration.rs` |
+| Only the last definition with an OID of a repeated name is kept when a module is registered, so an earlier one cannot make it a circle or give it another kind. The module details are read from its MODULE-IDENTITY before that. An SMIv1 trap has no OID, so it neither drops another definition nor is dropped. | `src/mib/resolver/registration.rs` |
 | A generic SMIv1 trap (enterprise `snmp`, numbers 0 to 5) gets its OID below `snmpTraps`, as RFC 3584 says. | `src/mib/resolver/oids.rs` |
 | A stray mark in front of an expected token, an object clause or the imports, or inside an OID, is reported and skipped. | `src/parser/mod.rs` |
 | A definition that cannot be parsed keeps its name and OID, so the definitions below it still resolve. | `src/parser/mod.rs` |
 | A number that does not fit in an OID or a trap number fails the definition instead of becoming 0, and an enumeration or bit whose number does not fit is dropped from its list. | `src/parser/mod.rs` |
 | A typing error in the imports, or a missing `;` after them, keeps the imports that were read. | `src/parser/mod.rs` |
 | Imports that follow EXPORTS are read. | `src/parser/mod.rs` |
-| Text between two modules of a file, a bad module header or an extra END is reported, and the modules after it are read. A module header before the END of a module, also after a definition that cannot be read, ends that module with a missing END, and neither an OID, the imports nor a module OID that is not closed reads past it. | `src/parser/mod.rs`, `src/lexer/mod.rs` |
+| Text between two modules of a file, a bad module header or an extra END is reported, and the modules after it are read. A module header before the END of a module, also after a definition that cannot be read, ends that module with a missing END, and neither an OID, the imports, a module OID nor any other name that is not closed reads past it. An OID or a list of names in braces that is not closed also ends where the next definition starts, so that definition keeps its name and OID. | `src/parser/mod.rs`, `src/lexer/mod.rs` |
 | Module names that start with a lowercase letter are found by file sources and can be imported. | `src/scan.rs`, `src/parser/mod.rs` |
 
 Two changes are not fixes: the home directory comes from the standard library, so

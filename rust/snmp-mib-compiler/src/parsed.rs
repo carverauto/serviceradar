@@ -7,7 +7,7 @@ use mib_rs::compile::ir::{self, Definition, OidAssignment, OidComponent};
 use mib_rs::compile::{lower, normalize_timestamp, parser};
 use mib_rs::{DiagCode, Diagnostic, DiagnosticConfig, SourceDocument, SourceOrigin, SourceSet};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -28,7 +28,7 @@ pub(crate) struct ParsedModule {
     /// Lines of every definition, by name.
     pub definitions: BTreeMap<Arc<str>, Vec<usize>>,
     /// Name, line and byte position in the module of each definition that should have an
-    /// OID.
+    /// OID: the last one with an OID of each name, and every SMIv1 trap.
     pub with_oid: Vec<(Arc<str>, usize, usize)>,
     /// Byte position in the module of every definition, in order.
     pub starts: Vec<usize>,
@@ -140,21 +140,17 @@ fn summarize(
     module: &ir::Module,
 ) -> Result<ParsedModule, CompileError> {
     let mut definitions: BTreeMap<Arc<str>, Vec<usize>> = BTreeMap::new();
-    let mut with_oid = Vec::new();
     let mut starts = Vec::new();
     let mut labels = HashMap::new();
     let mut oids: HashMap<String, usize> = HashMap::new();
     let mut written_revision = None;
     let module_start = module.range.map_or(0, |range| range.byte_range().start);
+    let start_of = |definition: &Definition| definition.range().byte_range().start - module_start;
     for definition in &module.definitions {
         let name: Arc<str> = definition.name().into();
         let line = line_of(document, definition.range());
-        let start = definition.range().byte_range().start - module_start;
-        definitions.entry(name.clone()).or_default().push(line);
-        starts.push(start);
-        if !matches!(definition, Definition::TypeDef(_)) {
-            with_oid.push((name, line, start));
-        }
+        definitions.entry(name).or_default().push(line);
+        starts.push(start_of(definition));
         for component in definition.oid().map_or(&[][..], |oid| &oid.components) {
             if let OidComponent::NamedNumber {
                 name,
@@ -203,6 +199,21 @@ fn summarize(
     if oids.values().map(|count| count - 1).sum::<usize>() > MAX_REPEATED {
         return too_many("repeated OIDs");
     }
+
+    // Only the last definition of a name with an OID counts. SMIv1 traps have no OID.
+    let mut seen = HashSet::new();
+    let mut with_oid: Vec<_> = module
+        .definitions
+        .iter()
+        .rev()
+        .filter(|definition| !matches!(definition, Definition::TypeDef(_)))
+        .filter(|definition| definition.oid().is_none() || seen.insert(definition.name()))
+        .map(|definition| {
+            let line = line_of(document, definition.range());
+            (definition.name().into(), line, start_of(definition))
+        })
+        .collect();
+    with_oid.reverse();
 
     let imports = module.imports.iter().map(|import| Import {
         module: import.module.clone(),
