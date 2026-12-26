@@ -425,7 +425,6 @@ fn settings_defaults_and_round_trip() {
     assert_eq!(defaults.default_flush_max_rows, 10_000);
     assert_eq!(defaults.default_flush_max_bytes, 8 * 1024 * 1024);
     assert_eq!(defaults.default_flush_max_age_ms, 5_000);
-    assert!(!defaults.starrocks_enabled);
     assert_eq!(defaults.flush_for("logs").max_rows, 10_000);
     assert_eq!(defaults.bucket_count_for("logs"), None);
 
@@ -441,7 +440,6 @@ fn settings_defaults_and_round_trip() {
             max_age_ms: 2_000,
         }],
         bucket_counts,
-        starrocks_enabled: true,
         ..defaults
     };
     let decoded: TelemetryWriterSettings = decode_from_bytes(&encode_to_bytes(&custom)).unwrap();

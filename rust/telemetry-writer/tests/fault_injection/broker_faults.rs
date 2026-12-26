@@ -275,3 +275,58 @@ async fn refused_ordered_delivery_precedes_buffered_recovery() {
         session_ack(&mut session, next.handle).await;
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ordered_workers_share_live_blocks_after_scale_out() {
+    use crate::harness::{launch, seeded_pool};
+    use serviceradar_telemetry_writer::worker::WriterConfig;
+    let nats = start_nats().await;
+    let sr = start_fake_starrocks(|_, _, _| FakeResponse::Success { loaded_rows: 1 }).await;
+    nats.js.create_key_value(async_nats::jetstream::kv::Config {
+        bucket: jetstream_pull::DEFAULT_LEASE_BUCKET.into(), ..Default::default()
+    }).await.unwrap();
+    let stream = nats.js.create_stream(stream::Config {
+        name: "events".into(), subjects: vec!["logs.>".into()], ..Default::default()
+    }).await.unwrap();
+    for block in 0..3 {
+        stream.create_consumer(consumer::pull::Config {
+            durable_name: Some(format!("serviceradar-event-writer-logs-b{block:03}")),
+            filter_subject: format!("logs.v1.b{block:03}.>"),
+            ack_policy: consumer::AckPolicy::Explicit,
+            ..Default::default()
+        }).await.unwrap();
+    }
+    let spawn = |id| {
+        let mut cfg = WriterConfig::default_with_nats(&nats.url);
+        cfg.replica_id = format!("writer-{id}");
+        cfg.worker_count = 1;
+        cfg.pin_cores = false;
+        cfg.require_cutover_marker = false;
+        cfg.enabled_datasets = vec![DatasetId::Logs];
+        cfg.ordered_block_ids = vec![0, 1, 2];
+        cfg.initial_settings.default_flush_max_rows = 1;
+        cfg.starrocks_fe_url = Some(sr.url.clone());
+        launch(seeded_pool(cfg, DatasetId::Logs), stream.clone(), String::new())
+    };
+    let first = spawn(0);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while first.pool.health_state().totals().active_leases != 3 {
+        assert!(Instant::now() < deadline, "initial replica did not acquire all blocks");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let workers = [first, spawn(1), spawn(2)];
+    while !workers.iter().all(|worker| worker.pool.health_state().totals().active_leases == 1) {
+        assert!(Instant::now() < deadline, "leases did not rebalance");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    for block in 0..3 {
+        publish_and_ack(&nats.js, &format!("logs.v1.b{block:03}.example"), serde_json::json!({
+            "timestamp": 1_768_478_400_000_000_000_i64, "severity_text": "INFO",
+            "severity_number": 9, "body": format!("block {block}")
+        }).to_string()).await;
+    }
+    while !workers.iter().all(|worker| worker.pool.health_state().totals().messages_acked == 1) {
+        assert!(Instant::now() < deadline, "each replica must consume its block");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}

@@ -137,9 +137,12 @@ pub fn transform_attribution_observations(
     ctx: &TransformContext<'_>,
     _arena: &mut ScratchArena,
     sinks: &mut [TableRowSink],
-    _outputs: &mut TransformOutputs,
+    outputs: &mut TransformOutputs,
 ) -> Result<TransformOutcome, TransformError> {
     if !ctx.starrocks_enabled {
+        outputs.unstored_records += serde_json::from_slice::<Value>(msg.payload).ok()
+            .and_then(|v| v.get("rows")?.as_array().map(|rows| rows.len() as u64))
+            .unwrap_or(0);
         return Ok(TransformOutcome::AckUnstored);
     }
     let val: Value = match serde_json::from_slice(msg.payload) {
@@ -279,9 +282,10 @@ pub fn transform_attribution_updates(
     ctx: &TransformContext<'_>,
     _arena: &mut ScratchArena,
     sinks: &mut [TableRowSink],
-    _outputs: &mut TransformOutputs,
+    outputs: &mut TransformOutputs,
 ) -> Result<TransformOutcome, TransformError> {
     if !ctx.starrocks_enabled {
+        outputs.unstored_records += 1;
         return Ok(TransformOutcome::AckUnstored);
     }
     let val: Value = match serde_json::from_slice(msg.payload) {

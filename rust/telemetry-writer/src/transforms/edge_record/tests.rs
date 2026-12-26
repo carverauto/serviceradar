@@ -269,9 +269,13 @@ fn enc_uint(field: u32, v: u64, out: &mut Vec<u8>) {
 }
 
 fn run_bulk(frame: &[u8]) -> (TransformOutcome, TransformOutputs, Vec<TableRowSink>) {
+    run_bulk_with_store(frame, true)
+}
+
+fn run_bulk_with_store(frame: &[u8], starrocks_enabled: bool) -> (TransformOutcome, TransformOutputs, Vec<TableRowSink>) {
     let reg = SnapshotRegistry::new();
     crate::transforms::metrics::tests::apply_test_snapshot(&reg, "device_attribution", br#"{"plugin_assignments":[{"assignment_id":"p","agent_id":"ag-1","partition":"default","sources":["example"],"plugin_name":"test"}],"identifiers":{"default":{"example:1":"sr:ok"}},"addresses":[{"partition":"default","ip":"192.0.2.10","confirmed":true,"device_uid":"sr:dev-1"}]}"#);
-    let ctx = TransformContext { snapshots: &reg, starrocks_enabled: true, msg_idx: 0 };
+    let ctx = TransformContext { snapshots: &reg, starrocks_enabled, msg_idx: 0 };
     let mut sinks = make_sinks();
     let mut out = TransformOutputs::default();
     let res = transform(
@@ -318,6 +322,14 @@ fn flow_attribution_maps_transport_and_hashes_socket_identity() {
     assert_eq!(row["attribution_key"], "93587974d61b42275c1a46713eb5ae53");
     assert_eq!(row["uid"], 3_000_000_000i64);
     assert_eq!(row["comm"], "nginx");
+
+    enc_bytes(1, &event, &mut batch);
+    let frame = wrap_edge_record("serviceradar.netprobe.flow_attribution", 1, &batch);
+    let (res, out, sinks) = run_bulk_with_store(&frame, false);
+    assert_eq!(res, TransformOutcome::Stored);
+    assert_eq!(out.state_inputs.len(), 1);
+    assert_eq!(out.unstored_records, 2);
+    assert!(sinks.iter().all(TableRowSink::is_empty));
 }
 
 #[test]

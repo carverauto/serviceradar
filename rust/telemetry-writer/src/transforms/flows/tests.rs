@@ -49,12 +49,23 @@ fn run_with_outputs(
     payload: &[u8],
     outputs: &mut TransformOutputs,
 ) -> (TransformOutcome, Vec<TableRowSink>) {
+    run_with_store(transform, subject, payload, outputs, true)
+}
+
+#[test]
+fn disabled_observations_count_rows_without_writes() {
+    let mut out = TransformOutputs::default();
+    let (result, sinks) = run_with_store(transform_attribution_observations,
+        "flows.attribution.observations", br#"{"rows":[{}, {}, {}]}"#, &mut out, false);
+    assert_eq!(result, TransformOutcome::AckUnstored);
+    assert_eq!(out.unstored_records, 3);
+    assert!(sinks.iter().all(TableRowSink::is_empty));
+}
+
+fn run_with_store(transform: Transform, subject: &str, payload: &[u8], outputs: &mut TransformOutputs,
+                  starrocks_enabled: bool) -> (TransformOutcome, Vec<TableRowSink>) {
     let reg = SnapshotRegistry::new();
-    let ctx = TransformContext {
-        snapshots: &reg,
-        starrocks_enabled: true,
-        msg_idx: 0,
-    };
+    let ctx = TransformContext { snapshots: &reg, starrocks_enabled, msg_idx: 0 };
     let msg = MessageView {
         subject,
         payload,

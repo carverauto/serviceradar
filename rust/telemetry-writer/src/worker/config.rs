@@ -161,7 +161,7 @@ impl WriterConfig {
             starrocks_user: "root".to_owned(),
             starrocks_password: String::new(),
             cnpg: None,
-            worker_count: super::pool::allowed_cpus().len().max(1),
+            worker_count: super::pool::default_worker_count(),
             pin_cores: true,
             require_cutover_marker: true,
             cutover_marker_bucket: CUTOVER_MARKER_BUCKET.to_owned(),

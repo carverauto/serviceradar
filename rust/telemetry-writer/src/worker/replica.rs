@@ -91,7 +91,7 @@ impl ReplicaServices {
         let mut snapshot_tick = tokio::time::interval(Duration::from_millis(500));
         let mut publish_tick = tokio::time::interval(self.config.health_publish_interval);
         publish_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut last_signature = u64::MAX;
+        let mut settings_version = None;
         let mut last_refresh: Option<tokio::time::Instant> = None;
 
         loop {
@@ -108,9 +108,9 @@ impl ReplicaServices {
                         last_refresh = Some(tokio::time::Instant::now());
                         refresh_snapshots(&watcher, &required).await;
                     }
-                    let signature = snapshot_signature(&self.snapshots);
-                    if signature != last_signature {
-                        last_signature = signature;
+                    let version = self.snapshots.settings.version();
+                    if version != settings_version {
+                        settings_version = version;
                         self.epochs.bump();
                     }
                     if !self.cutover_gate.is_open() {
@@ -217,17 +217,6 @@ async fn refresh_snapshots(watcher: &NatsSnapshotWatcher, required: &[SnapshotNa
             debug!(snapshot = name.as_str(), error = %err, "snapshot refresh failed");
         }
     }
-}
-
-fn snapshot_signature(snapshots: &SnapshotRegistry) -> u64 {
-    snapshots
-        .health_report()
-        .iter()
-        .enumerate()
-        .fold(0u64, |acc, (i, h)| {
-            let v = h.version.map_or(0, |v| v.wrapping_add(1));
-            acc.rotate_left(7) ^ v.wrapping_mul(i as u64 * 2 + 1)
-        })
 }
 
 async fn publish_report(js: &async_nats::jetstream::Context, subject: String, payload: Bytes) {

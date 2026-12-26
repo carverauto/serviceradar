@@ -329,7 +329,7 @@ message TelemetryWriterSettings {
   uint64 in_flight_budget_bytes = 10;
   map<string, uint32> bucket_counts = 11;
   uint64 candidate_inline_max_bytes = 12;
-  bool starrocks_enabled = 13;
+  reserved 13;
   uint64 ack_wait_ms = 14;
   uint64 progress_interval_ms = 15;
   uint32 pull_batch_size = 16;

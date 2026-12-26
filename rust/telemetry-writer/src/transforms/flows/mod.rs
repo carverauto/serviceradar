@@ -48,6 +48,7 @@ pub fn transform_flows(
     outputs: &mut TransformOutputs,
 ) -> Result<TransformOutcome, TransformError> {
     if !ctx.starrocks_enabled {
+        outputs.unstored_records += u64::from(!msg.payload.is_empty());
         return Ok(TransformOutcome::AckUnstored);
     }
     if msg.payload.is_empty() {

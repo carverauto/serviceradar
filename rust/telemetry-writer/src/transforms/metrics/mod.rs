@@ -292,6 +292,7 @@ fn emit_metrics(
         }
         let matching = rule_snap.as_ref().filter(|snap| snap.value.index.may_match_metric(metric_name));
         let mut shared_metadata = false;
+        let (mut identity, mut dimensions, mut metadata_span) = (None, None, None);
         let mut mr2 = wire::WireReader::new(m_bytes);
         let mut point_idx: usize = 0;
         while let Some((mtag, mwt)) = mr2.next_tag()? {
@@ -373,8 +374,10 @@ fn emit_metrics(
                 || (!env.resource.host_id.is_empty() && !merged.insert("host_id", env.resource.host_id)) {
                 return Err(MetricFailure::TagLimit);
             }
-            let target = [env.target_ip, merged.get("host"), point_meta.get("target_device_ip"), merged.get("target")]
-                .into_iter().find(|v| !v.is_empty()).unwrap_or_default();
+            let target = if env.target_ip.is_empty() {
+                [merged.get("host"), point_meta.get("target_device_ip"), merged.get("target")]
+                    .into_iter().find(|v| !v.is_empty()).unwrap_or_default()
+            } else { env.target_ip };
             let device = fixed_device.or_else(|| {
                 if host || !merged.get("web_property_id").trim().is_empty() {
                     return None;
@@ -387,7 +390,7 @@ fn emit_metrics(
                 if_index = attribution.as_ref().and_then(|a| a.value.recent_interface(device, merged.get("interface"))).unwrap_or(0);
             }
             let opt_if_index = (if_index > 0).then_some(if_index);
-            let text = point_meta.get("non_numeric") == "true";
+            let text = !point_meta.as_slice().is_empty() && point_meta.get("non_numeric") == "true";
             let interface = !text && host && metric_name == "network.bytes_recv" && if_index > 0 && !device.is_empty()
                 && !point_meta.get("interface_kind").is_empty()
                 && matches!(point_meta.get("oper_state"), "up"|"down"|"testing"|"unknown"|"dormant"|"notpresent"|"lowerlayerdown")
@@ -436,20 +439,26 @@ fn emit_metrics(
                 sink.push_timestamp_micros(timestamp_us); // 0: timestamp
                 sink.push_str(env.gateway_id); // 1: gateway_id
                 sink.push_str(series_key); // 2: series_key
-                sink.push_str(env.agent_id); // 3: agent_id
-                sink.push_str(metric_name); // 4: metric_name
-                sink.push_str(metric_type); // 5: metric_type
-                sink.push_opt_str(non_empty(device)); // 6: device_id
+                sink.repeat_fields(&mut identity, fixed_device.is_some(), |sink| {
+                    sink.push_str(env.agent_id); // 3: agent_id
+                    sink.push_str(metric_name); // 4: metric_name
+                    sink.push_str(metric_type); // 5: metric_type
+                    sink.push_opt_str(non_empty(device)); // 6: device_id
+                });
                 sink.push_f64(value); // 7: value
-                sink.push_opt_str(unit); // 8: unit
-                sink.push_opt_i32(opt_if_index); // 9: if_index
-                sink.push_opt_str(non_empty(env.partition)); // 10: partition
-                sink.push_opt_f64(scale); // 11: scale
-                sink.push_opt_bool(is_delta); // 12: is_delta
-                sink.push_opt_i32(counter_width); // 13: counter_width
-                sink.push_opt_str(non_empty(target)); // 14: target_device_ip
+                sink.repeat_fields(&mut dimensions, opt_if_index.is_none() && !env.target_ip.is_empty(), |sink| {
+                    sink.push_opt_str(unit); // 8: unit
+                    sink.push_opt_i32(opt_if_index); // 9: if_index
+                    sink.push_opt_str(non_empty(env.partition)); // 10: partition
+                    sink.push_opt_f64(scale); // 11: scale
+                    sink.push_opt_bool(is_delta); // 12: is_delta
+                    sink.push_opt_i32(counter_width); // 13: counter_width
+                    sink.push_opt_str(non_empty(target)); // 14: target_device_ip
+                });
                 sink.push_json_raw(&arena.scratch_str);
-                sink.push_json_raw(&arena.metric_metadata);
+                sink.repeat_fields(&mut metadata_span, shared, |sink| {
+                    sink.push_json_raw(&arena.metric_metadata);
+                });
                 sink.end_row().map_err(wire::WireError::from)?;
                 produced = true;
             }

@@ -61,6 +61,12 @@ impl StoreFailure {
     }
 }
 
+#[derive(Debug, Default)]
+pub struct StoreResult {
+    pub rows: u64,
+    pub inserted_keys: Vec<String>,
+}
+
 /// A per-worker telemetry store. Implementations are used from one thread only.
 #[allow(async_fn_in_trait)]
 pub trait TableStore {
@@ -70,7 +76,7 @@ pub trait TableStore {
         table: TableId,
         body: Bytes,
         rows: usize,
-    ) -> Result<u64, StoreFailure>;
+    ) -> Result<StoreResult, StoreFailure>;
 
     /// Returns `true` when the store accepts connections.
     async fn probe(&mut self) -> bool;
@@ -93,7 +99,7 @@ impl StoreHandle {
         table: TableId,
         body: Bytes,
         rows: usize,
-    ) -> Result<u64, StoreFailure> {
+    ) -> Result<StoreResult, StoreFailure> {
         match self {
             Self::StarRocks(s) => s.store_shared(table, body, rows).await,
             Self::Cnpg { config, idle } => {
@@ -182,7 +188,7 @@ impl StarRocksStore {
         table: TableId,
         body: Bytes,
         rows: usize,
-    ) -> Result<u64, StoreFailure> {
+    ) -> Result<StoreResult, StoreFailure> {
         let name = table.starrocks_table_name();
         let digest = hex::encode(Sha256::digest(&body));
         let load = LoadBody {
@@ -193,7 +199,7 @@ impl StarRocksStore {
             format: self.load_format(),
             gzip: false,
         };
-        self.load(table, load, self.options(table)).await
+        self.load(table, load, self.options(table)).await.map(|rows| StoreResult { rows, ..Default::default() })
     }
 
     pub(super) async fn load(
@@ -252,7 +258,7 @@ impl TableStore for StarRocksStore {
         table: TableId,
         body: Bytes,
         rows: usize,
-    ) -> Result<u64, StoreFailure> {
+    ) -> Result<StoreResult, StoreFailure> {
         self.store_shared(table, body, rows).await
     }
 

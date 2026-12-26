@@ -36,7 +36,7 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
     :pull_interval_ms,
     :retry_ms,
     polling: %{},
-    waiting: [],
+    waiting: :queue.new(),
     acked: 0,
     nacked: 0
   ]
@@ -129,58 +129,65 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
 
   @impl true
   def handle_info(:poll, state) do
-    case state.connect_fun.() do
-      {:ok, conn} ->
-        active = MapSet.new(Map.values(state.polling))
-        waiting = Enum.reject(state.durables, &MapSet.member?(active, &1.durable_name))
-        {:noreply, start_pulls(conn, %{state | waiting: waiting})}
-
-      {:error, _reason} ->
-        Process.send_after(self(), :poll, state.retry_ms)
-        {:noreply, state}
-    end
-  catch
-    :exit, _reason ->
-      Process.send_after(self(), :poll, state.retry_ms)
-      {:noreply, state}
+    {:noreply, start_pulls(%{state | waiting: :queue.from_list(state.durables)})}
   end
 
-  def handle_info({ref, {conn, acked, nacked}}, state) when is_map_key(state.polling, ref) do
+  def handle_info({:ready, spec}, state) do
+    {:noreply, start_pulls(%{state | waiting: :queue.in(spec, state.waiting)})}
+  end
+
+  def handle_info({ref, :offline}, state) when is_map_key(state.polling, ref) do
     Process.demonitor(ref, [:flush])
-    updated = %{state | polling: Map.delete(state.polling, ref),
-                        acked: state.acked + acked, nacked: state.nacked + nacked}
-    if updated.waiting == [] do
-      {:noreply, updated}
-    else
-      {:noreply, start_pulls(conn, updated)}
-    end
+    {spec, polling} = Map.pop!(state.polling, ref)
+    Process.send_after(self(), {:ready, spec}, state.retry_ms)
+    {:noreply, start_pulls(%{state | polling: polling})}
+  end
+
+  def handle_info({ref, {acked, nacked}}, state) when is_map_key(state.polling, ref) do
+    Process.demonitor(ref, [:flush])
+    {spec, polling} = Map.pop!(state.polling, ref)
+    waiting =
+      if acked + nacked > 0 do
+        :queue.in(spec, state.waiting)
+      else
+        Process.send_after(self(), {:ready, spec}, state.pull_interval_ms)
+        state.waiting
+      end
+
+    {:noreply, start_pulls(%{state | polling: polling, waiting: waiting,
+                                      acked: state.acked + acked, nacked: state.nacked + nacked})}
   end
 
   def handle_info(_other, state), do: {:noreply, state}
 
-  defp start_pulls(_conn, %{waiting: []} = state) do
-    Process.send_after(self(), :poll, state.pull_interval_ms)
-    state
+  defp start_pulls(state) when map_size(state.polling) >= 32, do: state
+
+  defp start_pulls(state) do
+    case :queue.out(state.waiting) do
+      {:empty, _} -> state
+      {{:value, spec}, rest} -> start_pull(spec, %{state | waiting: rest})
+    end
   end
 
-  defp start_pulls(_conn, state) when map_size(state.polling) >= 32, do: state
-
-  defp start_pulls(conn, %{waiting: [spec | rest]} = state) do
+  defp start_pull(spec, state) do
     opts = Map.take(state, [:route_fun, :lease_manager, :holder_id, :batch_size, :expires_ms])
+    connect = state.connect_fun
     task = Task.async(fn ->
       try do
-        {acked, nacked} = poll_durable(conn, spec, opts)
-        {conn, acked, nacked}
+        case connect.() do
+          {:ok, conn} -> poll_durable(conn, spec, opts)
+          {:error, _} -> :offline
+        end
       rescue
         error ->
           Logger.warning("State pull failed", durable: spec.durable_name, error: inspect(error))
-          {conn, 0, 0}
+          {0, 0}
       catch
-        :exit, _ -> {conn, 0, 0}
+        :exit, _ -> {0, 0}
       end
     end)
 
-    start_pulls(conn, %{state | waiting: rest, polling: Map.put(state.polling, task.ref, spec.durable_name)})
+    start_pulls(%{state | polling: Map.put(state.polling, task.ref, spec)})
   end
 
   defp poll_durable(conn, %{mode: :leased_block, family: family, block: block} = spec, state)
@@ -263,8 +270,8 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
     end
   end
 
-  defp drain_messages(_conn, _state, lease, acked, nacked)
-       when not is_nil(lease) and acked + nacked > 0, do: {acked, nacked}
+  defp drain_messages(_conn, state, lease, acked, nacked)
+       when (not is_nil(lease) and acked + nacked > 0) or acked + nacked >= state.batch_size, do: {acked, nacked}
 
   defp drain_messages(conn, state, lease, acked, nacked) do
     receive do

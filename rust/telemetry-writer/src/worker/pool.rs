@@ -299,3 +299,38 @@ mod tests {
         assert!(!pool.health_state().is_ready());
     }
 }
+
+pub(super) fn default_worker_count() -> usize {
+    let count = allowed_cpus().len().min(thread::available_parallelism().map_or(1, usize::from));
+    #[cfg(target_os = "linux")]
+    let count = count.min(cpu_quota().unwrap_or(count));
+    count.max(1)
+}
+
+#[cfg(target_os = "linux")]
+fn cpu_quota() -> Option<usize> {
+    use std::fs::read_to_string;
+    if let Ok(limit) = read_to_string("/sys/fs/cgroup/cpu.max") {
+        let (quota, period) = limit.split_once(' ')?;
+        return quota_cores(quota, period);
+    }
+    ["cpu", "cpu,cpuacct", "cpuacct,cpu"].into_iter().find_map(|controller| {
+        let read = |key| read_to_string(format!("/sys/fs/cgroup/{controller}/cpu.cfs_{key}_us")).ok();
+        quota_cores(&read("quota")?, &read("period")?)
+    })
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn quota_cores(quota: &str, period: &str) -> Option<usize> {
+    let period = period.trim().parse::<std::num::NonZeroUsize>().ok()?;
+    Some(quota.trim().parse::<usize>().ok()?.div_ceil(period.get()).max(1))
+}
+
+#[test]
+fn cgroup_cpu_limits_round_up_and_ignore_unlimited_quotas() {
+    assert_eq!(quota_cores("150000", "100000\n"), Some(2));
+    assert_eq!(quota_cores("25000\n", "100000\n"), Some(1));
+    assert_eq!(quota_cores("max", "100000"), None);
+    assert_eq!(quota_cores("-1\n", "100000\n"), None);
+    assert_eq!(quota_cores("100000", "0"), None);
+}

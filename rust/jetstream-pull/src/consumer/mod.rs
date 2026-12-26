@@ -100,6 +100,10 @@ impl BindOnlyConsumer {
         &self.config
     }
 
+    pub fn update_pull_config(&mut self, config: PullConfig) {
+        self.config = config;
+    }
+
     /// Cached consumer info if currently bound.
     pub fn consumer_info(&self) -> Option<&consumer::Info> {
         self.bound.as_ref().map(PullConsumer::cached_info)

@@ -93,7 +93,11 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersTest do
 
       assert {:ok, result} =
                EdgeLedgerOwner.apply_batch(
-                 [input(event: conflicted), input(event: uuid(11))],
+                 [input(event: conflicted), input(event: uuid(11), contract: "serviceradar.sweep.observation")],
+                 project_fn: fn _, _ ->
+                   attempt = Process.get(:fake_repo_transactions)
+                   {:after_commit, fn -> send(parent, {:committed, attempt}) end}
+                 end,
                  repo: FakeRepo,
                  slot_ledger_batch_fn: slot_fn,
                  dlq_fn: fn _envelope -> :ok end
@@ -101,10 +105,29 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersTest do
 
       assert_received {:attempt, [^conflicted, _]}
       assert_received {:attempt, [second]}
+      assert_received {:committed, 2}
+      refute_received {:committed, _}
       assert second == uuid(11)
       assert Process.get(:fake_repo_transactions) == 2
       assert result.committed == 1
       assert [{_, {:slot_or_ledger_conflict, :digest}}] = result.refused
+    end
+
+    test "deferred recovery commits with its peers and projects again on replay" do
+      recovery = input(event: uuid(25), contract: "serviceradar.edge.recovery_control")
+      opts = [
+        repo: FakeRepo,
+        project_fn: fn _, :inserted -> {:defer, :pending}
+                       _, :replay -> :ok end
+      ]
+
+      claim = fn outcome, entries -> {:ok, Map.new(entries, &{SlotLedger.ledger_key(&1), outcome})} end
+      assert {:ok, %{committed: 2, retained: [{^recovery, :pending}], refused: []}} =
+               EdgeLedgerOwner.apply_batch([recovery, input(event: uuid(26), sequence: 2)],
+                 Keyword.put(opts, :slot_ledger_batch_fn, &claim.(:inserted, &1)))
+
+      assert {:ok, %{replayed: 1, projected: 1, retained: []}} =
+               EdgeLedgerOwner.apply(recovery, Keyword.put(opts, :slot_ledger_batch_fn, &claim.(:replay, &1)))
     end
 
     test "default projector refuses undecodable state-bearing records and retains DLQ failures" do

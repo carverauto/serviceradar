@@ -134,9 +134,11 @@ impl CoreWorker {
             let cfg = self.pull_config(bi, self.bindings[bi].binding.immediate_retry);
             let state = &mut self.bindings[bi];
             if let Some(session) = &mut state.session {
-                session.update_pull_config(cfg);
+                session.update_pull_config(cfg.clone());
             }
-            state.consumer = None;
+            if let Some(consumer) = &mut state.consumer {
+                consumer.update_pull_config(cfg);
+            }
         }
         let pub_max_ms = match &snap {
             Some(entry) => entry

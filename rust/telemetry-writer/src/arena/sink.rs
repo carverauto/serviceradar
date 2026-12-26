@@ -411,6 +411,22 @@ impl TableRowSink {
         }
     }
 
+    pub(crate) fn repeat_fields(&mut self, span: &mut Option<(usize, usize, usize)>,
+                                reusable: bool, write: impl FnOnce(&mut Self)) {
+        let start = self.buf.len();
+        if reusable && let Some((offset, len, count)) = *span {
+            self.buf.resize(start + len, 0);
+            self.buf.copy_within(offset..offset + len, start);
+            self.active_field_idx += count;
+            return;
+        }
+        let column = self.active_field_idx;
+        write(self);
+        if reusable && self.row_error.is_none() {
+            *span = Some((start, self.buf.len() - start, self.active_field_idx - column));
+        }
+    }
+
     fn reject_active(&mut self, error: RowError) {
         self.buf.truncate(self.active_row_start);
         self.in_row = false;

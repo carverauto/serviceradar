@@ -11,30 +11,24 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-
 //! Shared `nats-server` and programmable fake StarRocks Stream Load harness.
-
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-
 use async_nats::jetstream::consumer::{self, AckPolicy};
 use async_nats::jetstream::stream;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener as TokioTcpListener;
-
 pub struct Proc(Child);
-
 impl Drop for Proc {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
 }
-
 pub fn nats_server_bin() -> PathBuf {
     let raw = std::env::var("NATS_SERVER_BIN")
         .expect("fault_injection tests require NATS_SERVER_BIN to be set");
@@ -410,7 +404,7 @@ use serviceradar_telemetry_writer::worker::{WorkerPool, WriterConfig};
 use snapshot_client::{SnapshotManifest, SnapshotStorage, required_snapshots_for_dataset, sha256_hex};
 
 pub struct RunningWorker {
-    pool: Arc<WorkerPool>,
+    pub pool: Arc<WorkerPool>,
     thread: Option<std::thread::JoinHandle<()>>,
     pub stream: stream::Stream,
     pub durable: String,
@@ -449,6 +443,9 @@ pub fn start_worker(
     url: &str, store_url: &str, dataset: DatasetId, stream: stream::Stream, durable: String,
 ) -> RunningWorker {
     let pool = worker_pool(url, store_url, dataset);
+    launch(pool, stream, durable)
+}
+pub fn launch(pool: Arc<WorkerPool>, stream: stream::Stream, durable: String) -> RunningWorker {
     let runner = Arc::clone(&pool);
     let thread = Some(std::thread::spawn(move || runner.run().unwrap()));
     RunningWorker { pool, thread, stream, durable }
@@ -482,6 +479,9 @@ pub fn worker_pool(url: &str, store_url: &str, dataset: DatasetId) -> Arc<Worker
         cfg.starrocks_fe_url = Some(store_url.to_owned());
     }
     cfg.enabled_datasets = vec![dataset];
+    seeded_pool(cfg, dataset)
+}
+pub fn seeded_pool(cfg: WriterConfig, dataset: DatasetId) -> Arc<WorkerPool> {
     let pool = Arc::new(WorkerPool::new(cfg));
     for name in required_snapshots_for_dataset(dataset.snapshot_key()) {
         let manifest = SnapshotManifest {

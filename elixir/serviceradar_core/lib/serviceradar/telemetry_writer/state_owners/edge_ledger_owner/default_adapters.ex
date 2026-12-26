@@ -20,9 +20,10 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner.DefaultAdapte
   @doc """
   Dispatches a state-bearing ledger entry to its `ContractCatalog` projector.
   """
-  @spec project(map(), :inserted, module()) ::
+  @spec project(map(), :inserted | :replay, module()) ::
+          {:after_commit, (-> term())} | {:defer, atom()} |
           :ok | {:settled, term()} | {:refused, term()} | {:error, term()}
-  def project(entry, :inserted, repo \\ ServiceRadar.Repo) when is_map(entry) do
+  def project(entry, outcome, repo \\ ServiceRadar.Repo) when is_map(entry) do
     contract = entry.contract
 
     with {:ok, record} <- build_record(entry),
@@ -41,7 +42,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner.DefaultAdapte
           decoded
         end
 
-      context = build_context(entry)
+      context = build_context(entry, outcome)
       run_projector(projector, repo, record, decoded, context)
     else
       {:error, :unknown_contract} -> {:refused, {:unknown_contract, contract}}
@@ -134,15 +135,15 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner.DefaultAdapte
       result = maybe_project(projector, repo, record, decoded, context)
 
       case result do
-        :ok ->
-          maybe_committed(projector, record, decoded, context)
-          :ok
+        success when success == :ok or is_tuple(success) and elem(success, 0) == :settled ->
+          if context.primary? and function_exported?(projector, :committed, 3) do
+            {:after_commit, fn -> projector.committed(record, decoded, context) end}
+          else
+            success
+          end
 
-        {:settled, _} = settled ->
-          settled
-
-        {:defer, _} = deferred ->
-          {:error, deferred}
+        {:defer, state} = deferred when state in [:pending, :blocked] ->
+          deferred
 
         {:refused, _} = refused ->
           refused
@@ -183,18 +184,10 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner.DefaultAdapte
     end
   end
 
-  defp maybe_committed(projector, record, decoded, context) do
-    if function_exported?(projector, :committed, 3) do
-      _ = apply(projector, :committed, [record, decoded, context])
-    end
-
-    :ok
-  end
-
-  defp build_context(entry) do
+  defp build_context(entry, outcome) do
     %{
-      ledger: :inserted,
-      primary?: true,
+      ledger: outcome,
+      primary?: outcome == :inserted,
       audit?: false,
       agent_id: entry.agent_id,
       gateway_id: header_value(entry, "Sr-Gateway-Id"),

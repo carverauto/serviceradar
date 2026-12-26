@@ -35,7 +35,7 @@ use super::{CoreWorker, Io};
 use crate::coalescer::{BisectionPlan, BisectionRange, MessageBatchTracker, TableBuffer};
 use crate::tables::DatasetId;
 use crate::worker::health::unix_now_ns;
-use crate::worker::store::StoreFailure;
+use crate::worker::store::{StoreFailure, StoreResult};
 #[cfg(test)]
 use crate::worker::store::TableStore;
 
@@ -64,6 +64,7 @@ impl Backoff {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct BatchOutcome {
     pub(super) stored_rows: u64,
+    inserted_keys: std::collections::HashSet<String>,
     by_source: [Option<(DatasetId, u64)>; DatasetId::Default as usize + 1],
     /// Contribution indices whose rows are stored.
     pub(super) healthy: Vec<usize>,
@@ -110,7 +111,7 @@ impl PendingLoad {
 pub(super) struct InFlightLoad {
     pending: PendingLoad,
     range: BisectionRange,
-    handle: JoinHandle<Result<u64, StoreFailure>>,
+    handle: JoinHandle<Result<StoreResult, StoreFailure>>,
 }
 
 #[cfg(test)]
@@ -158,13 +159,14 @@ pub(super) async fn advance<S: TableStore>(
 fn apply_attempt_result(
     load: &mut PendingLoad,
     range: BisectionRange,
-    result: Result<u64, StoreFailure>,
+    result: Result<StoreResult, StoreFailure>,
     admission: &mut AdaptiveAdmission,
     admission_max: usize,
     backoff: Backoff,
 ) -> Option<Instant> {
     match result {
-        Ok(written) => {
+        Ok(StoreResult { rows: written, inserted_keys }) => {
+            load.outcome.inserted_keys.extend(inserted_keys);
             admission.release_success(true);
             load.plan.record_ok(range);
             load.outcome.stored_rows += written;
@@ -427,14 +429,10 @@ fn notification_summary(batch: &TableBuffer, outcome: &BatchOutcome) -> Option<S
     if outcome.stored_rows == 0 {
         return None;
     }
-    let healthy_rows: u64 = outcome.healthy.iter()
-        .map(|&i| batch.contributions[i].row_count as u64)
-        .sum();
-    if outcome.stored_rows != healthy_rows {
-        return Some(String::new());
-    }
     let ids = (!outcome.poison.is_empty()).then(|| {
         outcome.healthy.iter().map(|&i| batch.contributions[i].msg_idx).collect()
     });
-    Some(batch.summary.to_json(outcome.stored_rows, ids.as_ref()))
+    let keys = (batch.format == crate::arena::SinkFormat::CnpgBinaryCopy)
+        .then_some(&outcome.inserted_keys);
+    Some(batch.summary.to_json(outcome.stored_rows, ids.as_ref(), keys))
 }

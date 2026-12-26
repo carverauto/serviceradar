@@ -18,6 +18,8 @@
 //! renew, fence, and hand off ordered block leases on shutdown.
 
 use std::collections::HashMap;
+
+mod balance;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -59,6 +61,9 @@ const ACQUIRE_RETRY_INTERVAL: Duration = Duration::from_secs(2);
 /// Tracks fenced ordered block leases owned by one worker thread.
 pub(super) struct LeaseManager {
     owner_id: String,
+    replica: String,
+    blocks: Vec<u16>,
+    draining: Vec<u16>,
     bucket: String,
     ttl: Duration,
     renew_interval: Duration,
@@ -83,7 +88,13 @@ impl LeaseManager {
             .collect();
         assigned_blocks.sort_unstable();
         assigned_blocks.dedup();
+        let mut blocks = config.ordered_block_ids.clone();
+        blocks.sort_unstable();
+        blocks.dedup();
         Self {
+            replica: hex::encode(config.replica_id.as_bytes()),
+            blocks,
+            draining: Vec::new(),
             owner_id: format!("{}:core-{worker_id}", config.replica_id),
             bucket: config.lease_bucket.clone(),
             ttl: config.lease_ttl,
@@ -126,6 +137,10 @@ impl LeaseManager {
         let now = Instant::now();
         revoke_blocks(&mut self.held, &expired, bindings, now);
         self.publish_metric(metrics);
+    }
+
+    pub(super) fn has_draining_blocks(&self) -> bool {
+        !self.draining.is_empty()
     }
 
     pub(super) fn generation_size(&self) -> usize {
@@ -213,7 +228,7 @@ impl LeaseManager {
         }
         let due = self
             .last_acquire_attempt
-            .is_none_or(|t| t.elapsed() >= ACQUIRE_RETRY_INTERVAL);
+            .is_none_or(|t| t.elapsed() >= ACQUIRE_RETRY_INTERVAL.min(self.renew_interval));
         if !due {
             self.publish_metric(metrics);
             return self.acquisition_ok;
@@ -224,7 +239,16 @@ impl LeaseManager {
         }
         self.acquisition_ok = true;
         self.last_acquire_attempt = Some(Instant::now());
-        let blocks = self.assigned_blocks.clone();
+        let Some(client) = &self.client else { return false };
+        let active = match client.active_replicas(&self.replica).await {
+            Ok(active) => active,
+            Err(err) => {
+                warn!(error = %err, "lease membership refresh failed");
+                self.acquisition_ok = false;
+                return false;
+            }
+        };
+        let blocks = self.balance(&active);
         for block_id in blocks {
             if self.held.contains_key(&block_id) {
                 continue;

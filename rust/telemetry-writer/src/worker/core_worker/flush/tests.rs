@@ -42,7 +42,7 @@ impl FakeStore {
 }
 
 impl TableStore for FakeStore {
-    async fn store(&mut self, _: TableId, body: Bytes, rows: usize) -> Result<u64, StoreFailure> {
+    async fn store(&mut self, _: TableId, body: Bytes, rows: usize) -> Result<StoreResult, StoreFailure> {
         if let Some(failure) = self.scripted.pop_front() {
             return Err(failure);
         }
@@ -50,7 +50,7 @@ impl TableStore for FakeStore {
             return Err(StoreFailure::Data("value out of range".to_owned()));
         }
         self.stored.push(body);
-        Ok(rows as u64)
+        Ok(StoreResult { rows: rows as u64, ..Default::default() })
     }
 
     async fn probe(&mut self) -> bool {
@@ -211,7 +211,7 @@ fn duplicates_settle_without_crediting_the_wrong_dataset() {
         assert!(adm.try_acquire());
         let range = load.next_range().unwrap();
         assert_eq!(range.len(), 1);
-        assert!(apply_attempt_result(&mut load, range, Ok(inserted), &mut adm, 8, NO_WAIT).is_none());
+        assert!(apply_attempt_result(&mut load, range, Ok(StoreResult { rows: inserted, ..Default::default() }), &mut adm, 8, NO_WAIT).is_none());
     }
     load.outcome.healthy = load.plan.healthy_indices;
     assert!(apply_outcome(&mut tracker, &load.batch, &load.outcome).is_empty());
@@ -222,11 +222,11 @@ fn duplicates_settle_without_crediting_the_wrong_dataset() {
 }
 
 #[test]
-fn only_fully_inserted_healthy_rows_supply_notification_details() {
+fn mixed_inserts_notify_only_new_healthy_rows() {
     let mut c = TableCoalescer::with_format(TableId::Events, crate::arena::SinkFormat::CnpgBinaryCopy);
     for id in 1..=3 {
         c.push(id, 1, Bytes::from_static(b"row"), Instant::now());
-        c.record_text(id, &format!(r#"{{"id":{id}}}"#));
+        c.record_text(id, &format!(r#"{{"id":"{id}"}}"#));
     }
     let batch = c.take_batch().unwrap();
     let mut outcome = BatchOutcome {
@@ -236,9 +236,13 @@ fn only_fully_inserted_healthy_rows_supply_notification_details() {
     };
     assert_eq!(notification_summary(&batch, &outcome), None);
     outcome.stored_rows = 1;
-    assert_eq!(notification_summary(&batch, &outcome), Some(String::new()));
+    outcome.inserted_keys.insert("3".into());
+    let partial = notification_summary(&batch, &outcome).unwrap();
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&partial).unwrap(),
+        serde_json::json!({"event_count": 1, "rows": [{"id": "3"}]}));
+    outcome.inserted_keys.insert("1".into());
     outcome.stored_rows = 2;
     let full = notification_summary(&batch, &outcome).unwrap();
     assert_eq!(serde_json::from_str::<serde_json::Value>(&full).unwrap(),
-        serde_json::json!({"event_count": 2, "rows": [{"id": 1}, {"id": 3}]}));
+        serde_json::json!({"event_count": 2, "rows": [{"id": "1"}, {"id": "3"}]}));
 }

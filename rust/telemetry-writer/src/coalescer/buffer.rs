@@ -39,6 +39,7 @@ pub const MAX_EVENT_SUMMARY_ROWS: usize = 16;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MtrSummaryEntry {
     pub msg_idx: u32,
+    pub trace_ids: Vec<String>,
     pub command_id: Option<String>,
     pub target: Option<String>,
     pub agent_id: Option<String>,
@@ -64,12 +65,16 @@ pub enum BatchSummary {
 impl BatchSummary {
     /// Serializes summary metadata after commit, omitting contributions from
     /// any message excluded by `healthy_ids` (e.g. isolated poison rows).
-    pub fn to_json(&self, stored_rows: u64, healthy_ids: Option<&HashSet<u32>>) -> String {
+    pub fn to_json(&self, stored_rows: u64, healthy_ids: Option<&HashSet<u32>>,
+                   inserted: Option<&HashSet<String>>) -> String {
+        let mut emitted = HashSet::new();
+        let mut take = |key: &str| inserted.is_none_or(|keys| keys.contains(key) && emitted.insert(key.to_owned()));
         let allowed = |id: u32| healthy_ids.is_none_or(|set| set.contains(&id));
         match self {
             Self::None => String::new(),
             Self::Mtr { entries } => {
                 let commands: Vec<_> = entries.iter().filter(|e| allowed(e.msg_idx))
+                    .filter(|e| inserted.is_none() || e.trace_ids.iter().fold(false, |any, id| take(id) || any))
                     .map(|e| serde_json::json!({"command_id":e.command_id,"target":e.target,"agent_id":e.agent_id}))
                     .collect();
                 serde_json::json!({"commands": commands}).to_string()
@@ -79,11 +84,18 @@ impl BatchSummary {
                     .map(|(_, range)| &data[range.clone()]);
                 if *table == TableId::DeviceAvailabilityTransitions {
                     let mut seen = HashSet::new();
-                    let uids: Vec<_> = values.filter(|uid| seen.insert(*uid)).collect();
+                    let uids: Vec<_> = values.filter(|uid| take(uid) && seen.insert(*uid)).collect();
                     return serde_json::to_string(&std::collections::BTreeMap::from([("device_uids", uids)])).unwrap();
                 }
                 let mut json = format!("{{\"event_count\":{stored_rows},\"rows\":[");
                 for row in values {
+                    if inserted.is_some() {
+                        #[derive(serde::Deserialize)]
+                        struct Event<'a> { id: &'a str }
+                        if !serde_json::from_str::<Event>(row).is_ok_and(|event| take(event.id)) {
+                            continue;
+                        }
+                    }
                     if !json.ends_with('[') { json.push(','); }
                     json.push_str(row);
                 }
@@ -296,6 +308,7 @@ impl TableCoalescer {
     pub fn record_mtr_summary(
         &mut self,
         msg_idx: u32,
+        trace_ids: Vec<String>,
         command_id: Option<String>,
         target: Option<String>,
         agent_id: Option<String>,
@@ -305,6 +318,7 @@ impl TableCoalescer {
         }
         let entry = MtrSummaryEntry {
             msg_idx,
+            trace_ids,
             command_id,
             target,
             agent_id,
@@ -440,7 +454,12 @@ pub fn handoff_sinks_to_coalescers(
                     }
                     TableId::MtrTraces => {
                         if let Some(m) = outputs.mtr.take() {
-                            coalescer.record_mtr_summary(msg_idx, m.command_id, m.target, m.agent_id);
+                            use serviceradar_telemetry_proto::state_input::Payload;
+                            let ids = outputs.state_inputs.iter().filter_map(|s| match &s.payload {
+                                Some(Payload::MtrPathObservation(obs)) => Some(obs.trace_id.clone()),
+                                _ => None,
+                            }).collect();
+                            coalescer.record_mtr_summary(msg_idx, ids, m.command_id, m.target, m.agent_id);
                         }
                     }
                     _ => {}

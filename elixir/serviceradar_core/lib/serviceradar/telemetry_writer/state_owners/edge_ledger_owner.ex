@@ -101,7 +101,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner do
 
   A record that is refused and retained (recovery control, or a DLQ delivery
   that failed) returns `{:error, {:edge_record_retained, reason}}` so the
-  delivery is redelivered rather than acknowledged; nothing was committed for it.
+  delivery is redelivered rather than acknowledged.
   """
   @spec apply(map(), keyword()) :: {:ok, map()} | {:error, term()}
   def apply(input, opts \\ []) when is_map(input) do
@@ -189,9 +189,9 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner do
         {dlq_routed, retained} = route_refusals(refused, dlq_fn)
 
         {:ok,
-         Map.merge(summary, %{
+         Map.merge(Map.delete(summary, :deferred), %{
            refused: refused,
-           retained: retained,
+           retained: retained ++ summary.deferred,
            dlq_routed: dlq_routed,
            disposition: :no_term
          })}
@@ -217,7 +217,8 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner do
 
     case result do
       {:ok, summary} ->
-        {:ok, summary |> Map.delete(:refused) |> Map.put(:transaction_count, 1), refused}
+        Enum.each(Enum.reverse(summary.callbacks), fn callback -> callback.() end)
+        {:ok, Map.drop(summary, [:callbacks, :refused]), refused}
 
       {:error, {:refused, new_refused}} ->
         refused_raw = MapSet.new(new_refused, fn {raw, _reason} -> raw end)
@@ -230,7 +231,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner do
   end
 
   defp empty_summary(tx_count) do
-    %{committed: 0, bulk_only: 0, projected: 0, replayed: 0, transaction_count: tx_count}
+    %{committed: 0, bulk_only: 0, projected: 0, replayed: 0, transaction_count: tx_count, deferred: []}
   end
 
   @doc """
@@ -333,7 +334,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner do
       {:ok, outcomes} ->
         Enum.reduce_while(
           entries,
-          {:ok, %{committed: 0, bulk_only: 0, projected: 0, replayed: 0, refused: []}},
+          {:ok, Map.merge(empty_summary(1), %{refused: [], callbacks: []})},
           fn entry, {:ok, acc} ->
             outcome =
               Map.get(
@@ -358,6 +359,10 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner do
     {:ok, %{acc | refused: [{entry.raw, {:slot_or_ledger_conflict, reason}} | acc.refused]}}
   end
 
+  defp apply_entry_outcome(%{contract: @recovery_contract, classification: :state_bearing} = entry, :replay, project_fn, acc) do
+    project_entry(entry, :replay, project_fn, %{acc | replayed: acc.replayed + 1})
+  end
+
   defp apply_entry_outcome(_entry, :replay, _project_fn, acc) do
     {:ok, %{acc | committed: acc.committed + 1, replayed: acc.replayed + 1}}
   end
@@ -367,7 +372,19 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner do
   end
 
   defp apply_entry_outcome(%{classification: :state_bearing} = entry, :inserted, project_fn, acc) do
-    case project_fn.(entry, :inserted) do
+    project_entry(entry, :inserted, project_fn, acc)
+  end
+
+  defp project_entry(entry, outcome, project_fn, acc) do
+    case project_fn.(entry, outcome) do
+      {:after_commit, callback} ->
+        {:ok, %{acc | committed: acc.committed + 1, projected: acc.projected + 1,
+                       callbacks: [callback | acc.callbacks]}}
+
+      {:defer, reason} ->
+        {:ok, %{acc | committed: acc.committed + 1, deferred: [{entry.raw, reason} | acc.deferred]}}
+
+
       :ok ->
         {:ok, %{acc | committed: acc.committed + 1, projected: acc.projected + 1}}
 

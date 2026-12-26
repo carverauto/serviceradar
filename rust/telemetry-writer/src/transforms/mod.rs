@@ -39,7 +39,7 @@ pub use ids::{
 pub use logs::rules_promo::commit_seen_keys;
 
 use bytes::Bytes;
-use serviceradar_telemetry_proto::{Candidate, FlushNotification, StateInput};
+use serviceradar_telemetry_proto::{Candidate, StateInput};
 use snapshot_client::SnapshotRegistry;
 use thiserror::Error;
 
@@ -119,7 +119,7 @@ pub struct TransformOutputs {
     host_pool: Vec<StateInput>,
     pub state_inputs: Vec<StateInput>,
     pub republishes: Vec<RepublishRequest>,
-    pub notifications: Vec<FlushNotification>,
+    pub unstored_records: u64,
     pub pending_seen_keys: Vec<u64>,
 }
 
@@ -145,7 +145,7 @@ impl TransformOutputs {
             host_pool: Vec::new(),
             state_inputs: Vec::with_capacity(cap),
             republishes: Vec::with_capacity(cap / 4),
-            notifications: Vec::with_capacity(4),
+            unstored_records: 0,
             pending_seen_keys: Vec::with_capacity(cap),
         }
     }
@@ -179,7 +179,7 @@ impl TransformOutputs {
         self.candidate_pool.append(&mut self.deferred_candidates);
         self.recycle_inputs();
         self.republishes.clear();
-        self.notifications.clear();
+        self.unstored_records = 0;
         self.event_count = 0;
         self.availability_uid.clear();
         self.mtr = None;
@@ -192,7 +192,6 @@ impl TransformOutputs {
             && self.deferred_candidates.is_empty()
             && self.state_inputs.is_empty()
             && self.republishes.is_empty()
-            && self.notifications.is_empty()
             && self.pending_seen_keys.is_empty()
     }
 }

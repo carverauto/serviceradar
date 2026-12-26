@@ -133,12 +133,19 @@ impl CoreWorker {
                     }
                 }
             }
-            if matches!(&result, Ok(TransformOutcome::AckUnstored)) {
+            let unstored = match &result {
+                Ok(TransformOutcome::AckUnstored) if !matches!(dataset,
+                    DatasetId::Flows | DatasetId::FlowAttributionObservations | DatasetId::FlowAttributionUpdates
+                ) => 1,
+                Ok(TransformOutcome::Stored | TransformOutcome::AckUnstored) => self.outputs.unstored_records,
+                _ => 0,
+            };
+            if unstored > 0 {
                 let mut counts = self.metrics.unstored.lock().unwrap();
                 if let Some(count) = counts.get_mut(dataset.as_str()) {
-                    *count += 1;
+                    *count += unstored;
                 } else {
-                    counts.insert(dataset.as_str().to_owned(), 1);
+                    counts.insert(dataset.as_str().to_owned(), unstored);
                 }
             }
             let disposition = classify(result, self.sinks.iter().any(|s| !s.rejected().is_empty()));
@@ -197,9 +204,6 @@ impl CoreWorker {
                     self.tracker
                         .add_candidate_acks(msg_idx, cand_acks.saturating_add(deferred_acks));
                     self.tracker.add_state_acks(msg_idx, state_acks);
-                    for notification in taken.notifications.drain(..) {
-                        self.notify(io, &notification);
-                    }
                     self.outputs = taken;
                     self.outputs.clear();
                     self.advance_publications(io, self.drain_deadline).await;

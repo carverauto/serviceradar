@@ -308,8 +308,9 @@ pub fn transform(
                 Ok(rows) => rows,
                 Err(detail) => return Ok(refuse(msg, "invalid_flow_attribution", detail)),
             };
-            if ctx.starrocks_enabled
-                && let Err(err) =
+            if !ctx.starrocks_enabled {
+                outputs.unstored_records += rows.len() as u64;
+            } else if let Err(err) =
                     store_flow_attribution(&rows, agent_id, partition, ctx.msg_idx, sinks)
             {
                 return Ok(refuse(msg, "row_rejected", err.to_string()));

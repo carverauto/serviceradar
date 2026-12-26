@@ -110,7 +110,7 @@ async fn overload_responses_halve_aimd_and_recover_after_streak() {
     for _ in 0..4 {
         assert!(aimd.try_acquire());
         let loaded = store.store(TableId::Logs, body.clone(), 1).await.unwrap();
-        assert_eq!(loaded, 1);
+        assert_eq!(loaded.rows, 1);
         aimd.release_success(true);
     }
     assert_eq!(aimd.current_limit(), 4);
@@ -249,6 +249,30 @@ async fn successful_lease_renewal_keeps_the_original_load_alive() {
         "timestamp": 1_768_478_400_000_000_000_i64, "severity_text": "INFO",
         "severity_number": 9, "body": "lease renewal sample"
     }).to_string()).await;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while sr.request_count.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < deadline, "store request never started");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let settings = br#"{"max_in_flight_messages":16}"#;
+    let manifest = snapshot_client::SnapshotManifest {
+        name: "settings".into(),
+        version: 2,
+        sha256: snapshot_client::sha256_hex(settings),
+        published_at_ns: 1_768_478_400_000_000_000,
+        storage: snapshot_client::SnapshotStorage::Kv {
+            bucket: snapshot_client::DEFAULT_MANIFEST_BUCKET.into(), key: "settings".into(),
+        },
+    };
+    let health = worker.pool.health_state();
+    let before = health.worker_snapshots()[0].last_snapshot_epoch;
+    worker.pool.snapshots().apply_snapshot_bytes(&manifest, settings).unwrap();
+    while health.worker_snapshots()[0].last_snapshot_epoch == before {
+        assert!(Instant::now() < deadline, "settings refresh never reached worker");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(health.workers[0].consumer_lag.lock().unwrap().contains_key(&worker.durable));
     wait_until_drained(&nats.client, &worker.stream, &worker.durable, Duration::from_secs(20)).await;
     assert_eq!(sr.request_count.load(Ordering::SeqCst), 1);
     assert!(sr.stored_bodies.lock().unwrap()[0].contains("lease renewal sample"));

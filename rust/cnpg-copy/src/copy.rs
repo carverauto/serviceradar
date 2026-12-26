@@ -198,10 +198,11 @@ impl TableCopySpec {
 }
 
 /// Outcome of a committed binary COPY batch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CopyOutcome {
     pub rows_copied: u64,
     pub rows_inserted: u64,
+    pub inserted_keys: Vec<String>,
 }
 
 /// Errors emitted by [`CnpgCopyClient`].
@@ -310,11 +311,28 @@ impl CnpgCopyClient {
         let copy_sql = spec.copy_staging_sql();
         let rows_copied = stream_binary_copy(&tx, &copy_sql, payload).await?;
         let insert_sql = spec.insert_from_staging_sql();
-        let rows_inserted = tx.execute(&insert_sql, &[]).await.map_err(map_pg_err)?;
+        let returning = match spec.table.as_str() {
+            "ocsf_events" | "mtr_traces" => Some("id"),
+            "device_availability_transitions" => Some("device_uid"),
+            _ => None,
+        };
+        let mut inserted_keys = Vec::new();
+        let rows_inserted = if let Some(column) = returning {
+            let sql = format!("{insert_sql} RETURNING {column}::text");
+            let rows = tx.query(&sql, &[]).await.map_err(map_pg_err)?;
+            inserted_keys.reserve(rows.len());
+            for row in rows {
+                inserted_keys.push(row.try_get(0).map_err(map_pg_err)?);
+            }
+            inserted_keys.len() as u64
+        } else {
+            tx.execute(&insert_sql, &[]).await.map_err(map_pg_err)?
+        };
         tx.commit().await.map_err(map_pg_err)?;
         Ok(CopyOutcome {
             rows_copied,
             rows_inserted,
+            inserted_keys,
         })
     }
 }

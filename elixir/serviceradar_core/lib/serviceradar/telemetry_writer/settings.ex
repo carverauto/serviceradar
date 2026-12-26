@@ -35,7 +35,6 @@ defmodule ServiceRadar.TelemetryWriter.Settings do
     in_flight_budget_bytes: 33_554_432,
     bucket_counts: %{},
     candidate_inline_max_bytes: 524_288,
-    starrocks_enabled: false,
     ack_wait_ms: 15_000,
     progress_interval_ms: 5_000,
     pull_batch_size: 256,
@@ -60,7 +59,6 @@ defmodule ServiceRadar.TelemetryWriter.Settings do
     :in_flight_budget_bytes,
     :bucket_counts,
     :candidate_inline_max_bytes,
-    :starrocks_enabled,
     :ack_wait_ms,
     :progress_interval_ms,
     :pull_batch_size,
@@ -90,7 +88,6 @@ defmodule ServiceRadar.TelemetryWriter.Settings do
     :load_concurrency_increase_after_successes,
     :in_flight_budget_messages,
     :in_flight_budget_bytes,
-    :starrocks_enabled,
     :ack_wait_ms,
     :progress_interval_ms,
     :pull_batch_size,
@@ -140,7 +137,6 @@ defmodule ServiceRadar.TelemetryWriter.Settings do
     field :candidate_inline_max_bytes, :integer,
       default: @default_values.candidate_inline_max_bytes
 
-    field :starrocks_enabled, :boolean, default: @default_values.starrocks_enabled
 
     field :ack_wait_ms, :integer, default: @default_values.ack_wait_ms
     field :progress_interval_ms, :integer, default: @default_values.progress_interval_ms

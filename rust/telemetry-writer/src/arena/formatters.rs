@@ -15,45 +15,12 @@
 //! Zero-allocation stack formatters writing into caller-owned [`BytesMut`]
 //! buffers.
 
-use std::fmt::{self, Write as _};
-
-use bytes::BytesMut;
+use bytes::{BufMut, BytesMut};
 
 use super::CSV_NULL_LITERAL;
 use super::row_error::FieldFault;
 use super::simd_scan;
 use crate::transforms::ids::{encode_hex_lower, format_uuid_bytes_lower};
-
-/// Fixed-capacity stack writer implementing `core::fmt::Write`.
-struct StackFmtBuf<'a> {
-    buf: &'a mut [u8],
-    len: usize,
-}
-
-impl<'a> StackFmtBuf<'a> {
-    #[inline]
-    fn new(buf: &'a mut [u8]) -> Self {
-        Self { buf, len: 0 }
-    }
-
-    #[inline]
-    fn as_bytes(&self) -> &[u8] {
-        &self.buf[..self.len]
-    }
-}
-
-impl fmt::Write for StackFmtBuf<'_> {
-    fn write_str(&mut self, s: &str) -> fmt::Result {
-        let bytes = s.as_bytes();
-        let avail = self.buf.len().saturating_sub(self.len);
-        if bytes.len() > avail {
-            return Err(fmt::Error);
-        }
-        self.buf[self.len..self.len + bytes.len()].copy_from_slice(bytes);
-        self.len += bytes.len();
-        Ok(())
-    }
-}
 
 #[inline]
 fn write_2digits(dst: &mut [u8], offset: usize, value: u32) {
@@ -161,11 +128,6 @@ pub fn write_i64(out: &mut BytesMut, value: i64) {
     write_u64(out, value.unsigned_abs());
 }
 
-/// Writes the shortest round-trip decimal form of `value` into `out` using a
-/// stack buffer (no heap allocation).
-///
-/// Magnitudes in `[1e-5, 1e16)` use plain notation; all others use `1.5e-7`
-/// style exponent notation, which StarRocks, PostgreSQL and JSON all accept.
 /// Non-finite values are written as `null_literal` (`\N` for CSV, `null` for JSON).
 #[inline]
 pub fn write_f64(out: &mut BytesMut, value: f64, null_literal: &[u8]) {
@@ -173,18 +135,10 @@ pub fn write_f64(out: &mut BytesMut, value: f64, null_literal: &[u8]) {
         out.extend_from_slice(null_literal);
         return;
     }
-    let mut raw = [0u8; 64];
-    let mut writer = StackFmtBuf::new(&mut raw);
-    let magnitude = value.abs();
-    let written = if magnitude == 0.0 || (1e-5..1e16).contains(&magnitude) {
-        write!(writer, "{value}")
-    } else {
-        write!(writer, "{value:e}")
-    };
-    if written.is_ok() {
-        out.extend_from_slice(writer.as_bytes());
-    } else {
-        out.extend_from_slice(null_literal);
+    let start = out.len();
+    serde_json::to_writer((&mut *out).writer(), &value).expect("BytesMut write");
+    if out[start..].ends_with(b".0") {
+        out.truncate(out.len() - 2);
     }
 }
 

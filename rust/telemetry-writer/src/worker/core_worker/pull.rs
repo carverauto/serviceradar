@@ -344,6 +344,9 @@ impl CoreWorker {
                 return processed > 0;
             };
             if !session.capacity().has_active_pull() && session.buffered_usage().0 == 0 {
+                if self.bindings[bi].lease_block_id.is_some_and(|id| self.leases.draining(id)) {
+                    return processed > 0;
+                }
                 if self.bindings[bi].consumer.is_none() {
                     if session.capacity().in_flight_messages() == 0 {
                         self.bindings[bi].session = None;

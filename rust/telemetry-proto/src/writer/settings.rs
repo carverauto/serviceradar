@@ -54,7 +54,6 @@ pub struct TelemetryWriterSettings {
     pub in_flight_budget_bytes: u64,
     pub bucket_counts: BTreeMap<String, u32>,
     pub candidate_inline_max_bytes: u64,
-    pub starrocks_enabled: bool,
     pub ack_wait_ms: u64,
     pub progress_interval_ms: u64,
     pub pull_batch_size: u32,
@@ -89,8 +88,6 @@ struct RawTelemetryWriterSettings {
     bucket_counts: BTreeMap<String, u32>,
     #[prost(uint64, tag = "12")]
     candidate_inline_max_bytes: u64,
-    #[prost(bool, tag = "13")]
-    starrocks_enabled: bool,
     #[prost(uint64, tag = "14")]
     ack_wait_ms: u64,
     #[prost(uint64, tag = "15")]
@@ -126,7 +123,6 @@ impl From<TelemetryWriterSettings> for RawTelemetryWriterSettings {
             in_flight_budget_bytes: s.in_flight_budget_bytes,
             bucket_counts: s.bucket_counts,
             candidate_inline_max_bytes: s.candidate_inline_max_bytes,
-            starrocks_enabled: s.starrocks_enabled,
             ack_wait_ms: s.ack_wait_ms,
             progress_interval_ms: s.progress_interval_ms,
             pull_batch_size: s.pull_batch_size,
@@ -152,7 +148,6 @@ impl From<RawTelemetryWriterSettings> for TelemetryWriterSettings {
             in_flight_budget_bytes: r.in_flight_budget_bytes,
             bucket_counts: r.bucket_counts,
             candidate_inline_max_bytes: r.candidate_inline_max_bytes,
-            starrocks_enabled: r.starrocks_enabled,
             ack_wait_ms: r.ack_wait_ms,
             progress_interval_ms: r.progress_interval_ms,
             pull_batch_size: r.pull_batch_size,
@@ -211,7 +206,6 @@ impl Default for TelemetryWriterSettings {
             in_flight_budget_bytes: 32 * 1024 * 1024,
             bucket_counts: BTreeMap::new(),
             candidate_inline_max_bytes: DEFAULT_CANDIDATE_INLINE_MAX_BYTES,
-            starrocks_enabled: false,
             ack_wait_ms: 15_000,
             progress_interval_ms: 5_000,
             pull_batch_size: 256,

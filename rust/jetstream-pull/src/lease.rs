@@ -147,6 +147,35 @@ impl KvBlockLeaseClient {
         &self.config
     }
 
+    pub async fn active_replicas(&self, replica: &str) -> Result<Vec<String>> {
+        use futures::TryStreamExt;
+        let key = format!("presence.{replica}");
+        let expiry = unix_now_ms().saturating_add(self.ttl_ms());
+        self.store.put(&key, expiry.to_be_bytes().to_vec().into()).await
+            .map_err(|err| PullError::LeaseIo(err.to_string()))?;
+        let filter = format!("{}presence.*", self.store.prefix);
+        let mut subjects = self.store.stream.info_with_subjects(filter).await
+            .map_err(|err| PullError::LeaseIo(err.to_string()))?;
+        let mut active = vec![replica.to_owned()];
+        while let Some((subject, _)) = subjects.try_next().await
+            .map_err(|err| PullError::LeaseIo(err.to_string()))?
+        {
+            let Some(other) = subject.strip_prefix(&self.store.prefix)
+                .and_then(|k| k.strip_prefix("presence.")) else { continue };
+            if other != replica
+                && let Some(entry) = self.read_entry(&format!("presence.{other}")).await?
+                && entry.operation == Operation::Put
+                && let Ok(bytes) = entry.value.as_ref().try_into()
+                && u64::from_be_bytes(bytes) > unix_now_ms()
+            {
+                active.push(other.to_owned());
+            }
+        }
+        active.sort_unstable();
+        active.dedup();
+        Ok(active)
+    }
+
     fn ttl_ms(&self) -> u64 {
         u64::try_from(self.config.ttl.as_millis()).unwrap_or(u64::MAX)
     }

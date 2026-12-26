@@ -194,21 +194,31 @@ pub(super) fn finalize_series_key<'a>(
 
     tags[..tag_len].sort_unstable_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
     for &(k, v) in &tags[..tag_len] {
-        let mut header = wire::StackStr::<48>::new();
+        let mut header = wire::StackStr::<64>::new();
         if !first {
             header.push_byte(b'|');
         }
         first = false;
         header.push_u64((4 + k.len()) as u64);
         header.push_str(":tag:");
-        hasher.update(header.as_bytes());
-        hasher.update(k.as_bytes());
-        header.clear();
+        if !header.push_str(k) {
+            hasher.update(header.as_bytes());
+            hasher.update(k.as_bytes());
+            header.clear();
+        }
+        if header.as_bytes().len() > 42 {
+            hasher.update(header.as_bytes());
+            header.clear();
+        }
         header.push_byte(b'=');
         header.push_u64(v.len() as u64);
         header.push_byte(b':');
-        hasher.update(header.as_bytes());
-        hasher.update(v.as_bytes());
+        if header.push_str(v) {
+            hasher.update(header.as_bytes());
+        } else {
+            hasher.update(header.as_bytes());
+            hasher.update(v.as_bytes());
+        }
     }
 
     let digest = hasher.finalize();

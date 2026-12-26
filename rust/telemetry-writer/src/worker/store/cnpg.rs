@@ -73,7 +73,7 @@ impl TableStore for CnpgStore {
         table: TableId,
         body: Bytes,
         _rows: usize,
-    ) -> Result<u64, StoreFailure> {
+    ) -> Result<super::StoreResult, StoreFailure> {
         let Some(spec) = table.cnpg_copy_spec() else {
             return Err(StoreFailure::Data(format!(
                 "table {} has no CNPG store",
@@ -82,7 +82,7 @@ impl TableStore for CnpgStore {
         };
         let client = self.connect().await?;
         match client.copy_batch(&spec, body).await {
-            Ok(outcome) => Ok(outcome.rows_inserted),
+            Ok(outcome) => Ok(super::StoreResult { rows: outcome.rows_inserted, inserted_keys: outcome.inserted_keys }),
             Err(err) => {
                 let failure = classify(&err);
                 if matches!(failure, StoreFailure::Transient(_)) {

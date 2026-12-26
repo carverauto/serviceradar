@@ -65,6 +65,20 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
   end
 
   describe "StateConsumer" do
+    test "a productive durable is polled again before the idle interval" do
+      parent = self()
+      ref = make_ref()
+      state = %StateConsumer{
+        polling: %{ref => %{durable_name: "busy"}},
+        connect_fun: fn -> send(parent, :polled); {:error, :offline} end,
+        retry_ms: 0,
+        pull_interval_ms: 500
+      }
+
+      assert {:noreply, %{acked: 64}} = StateConsumer.handle_info({ref, {64, 0}}, state)
+      assert_receive :polled, 250
+    end
+
     test "defaults to all shared and leased durables and redelivers only on exact -NAK" do
       pid =
         start_supervised!(

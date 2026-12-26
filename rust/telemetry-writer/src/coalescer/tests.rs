@@ -243,15 +243,18 @@ fn batch_summary_filters_out_poison_messages() {
     healthy.insert(1);
     healthy.insert(3);
     let batch = c.take_batch().expect("availability batch");
-    let rendered = batch.summary.to_json(1, Some(&healthy));
+    let rendered = batch.summary.to_json(1, Some(&healthy), None);
     assert_eq!(rendered, r#"{"device_uids":["sr:dev-ok"]}"#);
 
     let mtr = BatchSummary::Mtr {
         entries: vec![super::MtrSummaryEntry {
+            trace_ids: vec!["trace-8".into()],
             msg_idx: 8, command_id: Some("skip".into()), target: None, agent_id: None,
         }, super::MtrSummaryEntry {
+            trace_ids: vec!["trace-7".into()],
             msg_idx: 7, command_id: Some("cmd-2".into()), target: None, agent_id: None,
         }, super::MtrSummaryEntry {
+            trace_ids: vec!["trace-9".into()],
             msg_idx: 9,
             command_id: Some("cmd-1".to_owned()),
             target: Some("192.0.2.10".to_owned()),
@@ -261,7 +264,12 @@ fn batch_summary_filters_out_poison_messages() {
     let mut mtr_ok = HashSet::new();
     mtr_ok.insert(9);
     mtr_ok.insert(7);
-    let rendered = mtr.to_json(2, Some(&mtr_ok));
+    let inserted = HashSet::from(["trace-9".to_owned()]);
+    let partial = mtr.to_json(1, Some(&mtr_ok), Some(&inserted));
+    let commands: serde_json::Value = serde_json::from_str(&partial).unwrap();
+    assert_eq!(commands["commands"].as_array().unwrap().len(), 1);
+    assert_eq!(commands["commands"][0]["command_id"], "cmd-1");
+    let rendered = mtr.to_json(2, Some(&mtr_ok), None);
     let summary: serde_json::Value = serde_json::from_str(&rendered).unwrap();
     assert_eq!(summary["commands"].as_array().unwrap().len(), 2);
     assert_eq!(summary["commands"][0]["command_id"], "cmd-2");

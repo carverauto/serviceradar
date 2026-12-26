@@ -294,8 +294,8 @@ impl<const N: usize> StackStr<N> {
 
     #[inline]
     pub(crate) fn push_u64(&mut self, mut v: u64) -> bool {
-        if v == 0 {
-            return self.push_byte(b'0');
+        if v < 10 {
+            return self.push_byte(b'0' + v as u8);
         }
         let mut tmp = [0u8; 20];
         let mut pos = 20;

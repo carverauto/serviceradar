@@ -260,6 +260,7 @@ impl CoreWorker {
                 self.reset_pending(&mut io).await;
                 continue;
             }
+            self.handoff_drained().await;
             self.refresh_readiness(&mut io).await;
             if self.leases.remaining() == Some(Duration::ZERO) {
                 continue;
@@ -277,7 +278,7 @@ impl CoreWorker {
             if self.leases.remaining() == Some(Duration::ZERO) {
                 continue;
             }
-            self.flush_due(&mut io, false).await;
+            self.flush_due(&mut io, self.leases.has_draining_blocks()).await;
             self.advance_publications(&mut io, None).await;
             self.advance_dlqs(&io, None);
             self.heartbeat_if_due().await;

@@ -31,7 +31,7 @@ defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
   # runtime fields the snapshot struct above has no slot for.
   @runtime_keys ~w(version default_flush_max_rows default_flush_max_bytes
                    default_flush_max_age_ms load_concurrency_increase_after_successes
-                   in_flight_budget_messages in_flight_budget_bytes starrocks_enabled
+                   in_flight_budget_messages in_flight_budget_bytes
                    ack_wait_ms progress_interval_ms pull_batch_size pull_max_bytes
                    pull_expires_ms publish_retry_backoff_max_ms)
 
@@ -96,7 +96,6 @@ defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
       assert snapshot["max_ack_pending"] == 4_096
       assert snapshot["version"] == 7
       assert snapshot["pull_batch_size"] == 512
-      assert snapshot["starrocks_enabled"] == false
     end
 
     test "rule set snapshot always carries every rule family" do
