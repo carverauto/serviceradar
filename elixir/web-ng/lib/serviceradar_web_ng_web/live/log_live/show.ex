@@ -353,7 +353,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
   defp load_log(result, scope) do
     case result do
       {:ok, %{"results" => [log | _]}} when is_map(log) ->
-        {log |> augment_log(scope) |> redact_snmp_trap_row(), nil}
+        {log |> augment_log(scope) |> redact_log_record(), nil}
 
       {:ok, %{"results" => []}} ->
         {nil, "Log entry not found."}
@@ -425,7 +425,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
         entries =
           results
           |> Enum.with_index()
-          |> Enum.map(fn {row, idx} -> row |> redact_snmp_trap_row() |> stream_entry(idx) end)
+          |> Enum.map(fn {row, idx} -> row |> redact_log_record() |> stream_entry(idx) end)
 
         entries =
           if is_nil(cursor) and is_map(log) do
@@ -544,7 +544,9 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
     end
   end
 
-  defp redact_snmp_trap_row(%{} = log) do
+  defp redact_log_record(%{} = log) do
+    log = Enum.reduce(["body", "message"], log, &redact_body_field/2)
+
     case parse_attributes(Map.get(log, "attributes")) do
       %{} = attributes ->
         log
@@ -553,6 +555,13 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
 
       _ ->
         log
+    end
+  end
+
+  defp redact_body_field(key, log) do
+    case Map.get(log, key) do
+      body when is_binary(body) -> Map.put(log, key, SecretRedaction.redact_body(body))
+      _ -> log
     end
   end
 

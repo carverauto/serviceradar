@@ -139,6 +139,18 @@ defmodule ServiceRadar.Logging.SecretRedaction do
   def redact_value(value), do: value
 
   @doc """
+  Redacts a log body or message in whatever form it arrives: a decoded map or list
+  as `redact_value/1` does, and a string as `redact_text/1` does after the SNMP
+  trap redaction of a serialized JSON body (see `ServiceRadar.Logging.SnmpTrapRedaction`).
+  """
+  @spec redact_body(term()) :: term()
+  def redact_body(body) when is_binary(body),
+    do: body |> SnmpTrapRedaction.redact_serialized() |> redact_text()
+
+  def redact_body(body) when is_map(body) or is_list(body), do: redact_value(body)
+  def redact_body(body), do: body
+
+  @doc """
   Removes the SNMP community from a trap daemon's message before trap rules see
   it: the `community` field, every snmpTrapCommunity varbind, and that varbind's
   text where the daemon ended its `body` with it.

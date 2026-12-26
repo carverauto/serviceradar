@@ -212,6 +212,7 @@ SHARED_FIXTURE_SOURCES = {
     "test/phoenix/live/log_live/index_test.exs",
     "test/phoenix/live/log_live/netflows_test.exs",
     "test/phoenix/live/log_live/service_picker_test.exs",
+    "test/phoenix/live/log_live/show_snmp_redaction_test.exs",
     "test/phoenix/live/log_live/show_test.exs",
     "test/phoenix/live/metric_live/show_test.exs",
     "test/phoenix/live/metric_live/timestamp_rendering_test.exs",

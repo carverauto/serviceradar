@@ -9,6 +9,11 @@ defmodule ServiceRadar.Logging.SnmpTrapRedaction do
   is matched in the form that rule extracted (the text after the value's type,
   with its trailing whitespace) and in the trimmed form the trap daemon used.
 
+  A log body may also hold a trap as serialized JSON. `redact_serialized/1`
+  decodes such a body, applies the decoded-value redaction once and re-encodes
+  it only when that changed something. A string inside the decoded structure is
+  redacted as text and is not decoded again.
+
   `ServiceRadar.Logging.SecretRedaction` is the public entry point; this module
   holds the parts that exist only for SNMP traps.
   """
@@ -17,6 +22,27 @@ defmodule ServiceRadar.Logging.SnmpTrapRedaction do
 
   # snmpTrapCommunity.0, in both spellings of a numeric OID.
   @snmp_trap_community_oids ["1.3.6.1.6.3.18.1.4.0", ".1.3.6.1.6.3.18.1.4.0"]
+
+  # A serialized body is decoded only when it holds one of these; the second also finds the
+  # dotted OID spelling.
+  @serialized_markers ["community", "1.3.6.1.6.3.18.1.4.0"]
+
+  @doc false
+  @spec redact_serialized(String.t()) :: String.t()
+  def redact_serialized(text) when is_binary(text) do
+    with true <- serialized_candidate?(text),
+         {:ok, decoded} when is_map(decoded) or is_list(decoded) <- Jason.decode(text),
+         redacted when redacted != decoded <- SecretRedaction.redact_value(decoded) do
+      Jason.encode!(redacted)
+    else
+      _unchanged -> text
+    end
+  end
+
+  defp serialized_candidate?(text) do
+    :binary.match(text, @serialized_markers) != :nomatch and
+      String.starts_with?(String.trim_leading(text), ["{", "["])
+  end
 
   @doc false
   @spec strip(map()) :: map()

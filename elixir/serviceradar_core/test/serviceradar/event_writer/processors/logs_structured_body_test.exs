@@ -81,6 +81,51 @@ defmodule ServiceRadar.EventWriter.Processors.LogsStructuredBodyTest do
     end
   end
 
+  describe "a log whose body is serialized JSON" do
+    test "masks the community of an snmp map in a string body and a message fallback" do
+      text = Jason.encode!(@snmp_body)
+
+      assert text |> stored_json_body() |> Jason.decode!() == @masked_snmp_body
+      assert text |> stored_message() |> Jason.decode!() == @masked_snmp_body
+      assert text |> otlp_body() |> Jason.decode!() == @masked_snmp_body
+    end
+
+    test "masks a forwarded community varbind in a string body and a message fallback" do
+      for varbind <- Enum.take(@varbinds, 2), masked <- [%{varbind | "value" => "[REDACTED]"}] do
+        text = Jason.encode!(%{"varbinds" => [varbind, @other_varbind]})
+        expected = %{"varbinds" => [masked, @other_varbind]}
+
+        assert text |> stored_json_body() |> Jason.decode!() == expected
+        assert text |> stored_message() |> Jason.decode!() == expected
+        assert text |> otlp_body() |> Jason.decode!() == expected
+      end
+    end
+
+    test "keeps any other string body byte for byte" do
+      for text <- [
+            ~s({"community": "64500:100"}),
+            ~s({"peer": "192.0.2.1", "state": "established"}),
+            ~s({"snmp": {"community": "example-community"),
+            "link up on 192.0.2.1",
+            String.duplicate("link up on 192.0.2.1; ", 20_000)
+          ] do
+        assert stored_json_body(text) == text
+        assert stored_message(text) == text
+        assert otlp_body(text) == text
+      end
+    end
+  end
+
+  defp stored_message(text) do
+    result =
+      Logs.parse_message(%{
+        data: Jason.encode!(%{"message" => text, "service_name" => "router"}),
+        metadata: %{subject: "logs.app"}
+      })
+
+    result.body
+  end
+
   defp stored_json_body(body) do
     result =
       Logs.parse_message(%{
