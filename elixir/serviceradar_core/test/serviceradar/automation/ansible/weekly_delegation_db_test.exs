@@ -41,7 +41,8 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegationDbTest do
         initiator_principal_id: request.actor.id
       }
 
-      :ok = WeeklyDelegation.record_operation(operation)
+      :ok =
+        WeeklyDelegation.record_operation(operation, [%{canonical_device_uid: "sr:example-device"}])
       send(self(), {:persisted, operation})
       {:ok, %{operation: operation}}
     end
@@ -108,7 +109,8 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegationDbTest do
       initiator_principal_id: owner
     }
 
-    assert {:error, :delegation_changed} = WeeklyDelegation.record_operation(operation)
+    assert {:error, :delegation_changed} =
+             WeeklyDelegation.record_operation(operation, [%{canonical_device_uid: "sr:example-device"}])
     assert [["claimed", nil, false]] = status(other)
   end
 

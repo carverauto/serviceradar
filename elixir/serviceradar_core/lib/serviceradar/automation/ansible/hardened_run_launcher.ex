@@ -129,6 +129,7 @@ defmodule ServiceRadar.Automation.Ansible.HardenedRunLauncher.AshActions do
   alias ServiceRadar.Automation.Ansible.ExecutionTargetDeviceFence
   alias ServiceRadar.Automation.Ansible.SecureExecutionCommandContract, as: Contract
   alias ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher
+  alias ServiceRadar.Automation.Ansible.WeeklyDelegation
 
   @actor SystemActor.system(:ansible_hardened_run_launcher)
 
@@ -137,7 +138,7 @@ defmodule ServiceRadar.Automation.Ansible.HardenedRunLauncher.AshActions do
     ServiceRadar.Repo.transaction(fn ->
       with :ok <- ExecutionTargetDeviceFence.lock_and_validate(plan.targets),
            {:ok, operation} <- create_operation(plan.operation),
-           :ok <- ServiceRadar.Automation.Ansible.WeeklyDelegation.record_operation(operation),
+           :ok <- WeeklyDelegation.record_operation(operation, plan.targets),
            {:ok, execution} <- create_execution(plan.execution, operation.id),
            {:ok, targets} <- create_targets(plan.targets, execution.id),
            {:ok, attempt} <- create_launch_attempt(operation, execution, controller) do

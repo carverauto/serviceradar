@@ -11,6 +11,11 @@ ServiceRadar SHALL allow an authorized user to delegate a bounded weekly run aga
 - **WHEN** the next weekly slot arrives without evidence of previous success
 - **THEN** the system refuses overlapping execution
 
+#### Scenario: Concurrent weekly maintenance
+- **WHEN** weekly launches of the same playbook share any reviewed device across owners or groups, including nested groups
+- **THEN** only one may proceed while the other is active or unresolved
+- **AND** disjoint device sets or different playbooks may proceed independently
+
 #### Scenario: Deferred launch
 - **WHEN** a weekly command is dispatched initially or during recovery
 - **THEN** it must match the recorded operation and current owner, permissions, binding, inventory host IDs, names and addresses within the original 15-minute window

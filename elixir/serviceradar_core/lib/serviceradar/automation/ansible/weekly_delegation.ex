@@ -257,36 +257,40 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegation do
       else: {:error, :delegation_changed}
   end
 
-  def record_operation(%{request_source: "weekly:" <> id} = operation) do
+  def record_operation(%{request_source: "weekly:" <> id} = operation, targets) do
+    devices = targets |> Enum.map(& &1.canonical_device_uid) |> Enum.sort()
+    ids = Enum.map([id, operation.id, operation.initiator_principal_id], &Ecto.UUID.dump!/1)
+
+    locks = """
+    SELECT bool_and(pg_try_advisory_xact_lock(hashtextextended(d.playbook_id::text || ':' || uid, 0)))
+    FROM #{@table} d CROSS JOIN unnest($2::text[]) AS device(uid)
+    WHERE d.id=$1
+    """
+
     sql = """
     UPDATE #{@table} d SET state='armed', operation_id=$2, next_at=next_at+interval '168 hours'
     WHERE d.id=$1 AND d.owner_id=$3 AND #{@eligible}
       AND NOT EXISTS (
         SELECT 1 FROM #{@table} other
         LEFT JOIN platform.ansible_automation_operations o ON o.id=other.operation_id
-        WHERE other.id<>d.id AND other.group_id=d.group_id AND other.playbook_id=d.playbook_id
+        WHERE other.id<>d.id AND other.playbook_id=d.playbook_id
           AND other.operation_id IS NOT NULL
-          AND (o.id IS NULL OR o.state NOT IN ('succeeded','failed','canceled')))
+          AND ((o.id IS NULL AND other.group_id=d.group_id)
+            OR (o.state NOT IN ('succeeded','failed','canceled') AND EXISTS (
+              SELECT 1 FROM platform.ansible_automation_executions e
+              JOIN platform.ansible_automation_execution_targets t ON t.execution_id=e.id
+              WHERE e.operation_id=o.id AND t.canonical_device_uid=ANY($4::text[])))))
     """
 
-    ids = Enum.map([id, operation.id, operation.initiator_principal_id], &Ecto.UUID.dump!/1)
-
-    Repo.query!(
-      """
-      SELECT other.id FROM #{@table} other JOIN #{@table} d
-        ON other.group_id=d.group_id AND other.playbook_id=d.playbook_id
-      WHERE d.id=$1 ORDER BY other.id FOR UPDATE OF other
-      """,
-      [hd(ids)]
-    )
-
-    case Repo.query!(sql, ids) do
-      %{num_rows: 1} -> :ok
+    with %{rows: [[true]]} <- Repo.query!(locks, [hd(ids), devices]),
+         %{num_rows: 1} <- Repo.query!(sql, ids ++ [devices]) do
+      :ok
+    else
       _ -> {:error, :delegation_changed}
     end
   end
 
-  def record_operation(_operation), do: :ok
+  def record_operation(_operation, _targets), do: :ok
 
   def dispatch_deadline(%{request_source: "weekly:" <> id} = operation, deadline) do
     sql = """

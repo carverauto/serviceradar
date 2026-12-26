@@ -125,6 +125,101 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
     assert target.status == :pending
   end
 
+  test "expired CLI plans and commandless leases fail without holds or further recovery" do
+    for state <- [:planned, :dispatching] do
+      fixture = fixture(:dispatching, "serviceradar_api")
+      now = DateTime.utc_now()
+      {:ok, plan} = Attempt.create_planned(launch_attrs(fixture, now), actor: @actor)
+      attempt = if state == :planned, do: plan, else: claim_launch(plan, now)
+      expired = DateTime.shift(now, minute: 2)
+
+      assert %{attempts: 1} =
+               Recovery.recover_once(
+                 now: expired,
+                 attempt_lister: fn _ -> {:ok, [attempt]} end
+               )
+
+      assert {:ok, %{state: :failed}} = Attempt.get_by_command_id(plan.command_id, actor: @actor)
+      assert {:ok, %{state: :failed}} = AutomationOperation.get_by_id(plan.operation_id, actor: @actor)
+      assert {:ok, %{state: :failed}} = AutomationExecution.get_by_id(plan.execution_id, actor: @actor)
+      assert {:ok, nil} = AutomationTargetHold.get_active_for_device(fixture.device_uid, actor: @actor)
+      assert {:ok, recoverable} = Attempt.list_recoverable(expired, actor: @actor)
+      refute Enum.any?(recoverable, &(&1.id == plan.id))
+    end
+  end
+
+  test "active weekly targets remain reserved across group and owner changes until completion" do
+    {uuid, fixture, _, _} = weekly_launch()
+
+    %{rows: [[playbook]]} =
+      Repo.query!(
+        "UPDATE platform.ansible_weekly_delegations SET state='revoked' WHERE id=$1 RETURNING playbook_id",
+        [uuid]
+      )
+
+    shared = fixture.device_uid
+    assert {:error, :delegation_changed} = reserve(playbook, ["sr:example-parent", shared])
+    assert :ok = reserve(playbook, ["sr:example-disjoint"])
+    assert :ok = reserve(Ecto.UUID.bingenerate(), [shared])
+
+    {:ok, _} = AutomationOperation.record_state(fixture.operation, %{state: :succeeded}, actor: @actor)
+    assert :ok = reserve(playbook, [shared])
+  end
+
+  @tag sandbox: :unboxed
+  test "competing weekly transactions exclude only intersecting devices for the same playbook" do
+    playbook = Ecto.UUID.bingenerate()
+    parent = self()
+    supervisor = start_supervised!(Task.Supervisor)
+
+    first =
+      Task.Supervisor.async_nolink(supervisor, fn ->
+        Repo.transaction(fn ->
+          assert :ok = reserve(playbook, ["sr:example-a", "sr:example-b"])
+          send(parent, :reserved)
+
+          receive do
+            :release -> Repo.rollback(:released)
+          after
+            10_000 -> Repo.rollback(:timeout)
+          end
+        end)
+      end)
+
+    try do
+      assert_receive :reserved, 5_000
+
+      assert {:error, :released} =
+               Repo.transaction(fn ->
+                 assert :ok = reserve(playbook, ["sr:example-c"])
+                 assert :ok = reserve(Ecto.UUID.bingenerate(), ["sr:example-b"])
+                 assert {:error, :delegation_changed} = reserve(playbook, ["sr:example-b"])
+                 Repo.rollback(:released)
+               end)
+    after
+      send(first.pid, :release)
+      assert {:error, :released} = Task.await(first)
+    end
+  end
+
+  defp reserve(playbook, devices) do
+    %{rows: [[id, owner]]} =
+      Repo.query!(
+        """
+        INSERT INTO platform.ansible_weekly_delegations
+          (id, owner_id, group_id, playbook_id, weekly, confirmation, state, next_at, expires_at, inserted_at)
+        VALUES (gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), $1, 'Mon@03:00',
+                'reviewed', 'claimed', now() AT TIME ZONE 'utc',
+                (now() AT TIME ZONE 'utc')+interval '7 days', now() AT TIME ZONE 'utc')
+        RETURNING id::text, owner_id::text
+        """,
+        [playbook]
+      )
+
+    operation = %{id: Ash.UUID.generate(), request_source: "weekly:" <> id, initiator_principal_id: owner}
+    WeeklyDelegation.record_operation(operation, Enum.map(devices, &%{canonical_device_uid: &1}))
+  end
+
   test "weekly recovery pauses a launch missing its attestation" do
     assert_paused_on_recovery(0)
   end
