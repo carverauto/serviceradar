@@ -239,6 +239,17 @@ defmodule ServiceRadar.Inventory.DeletedDeviceSightingsDbTest do
       assert {sighting.seen_count, sighting.address} == {2, ctx.ip}
     end
 
+    test "records nothing for a camera observed before the deletion", ctx do
+      device = deleted_device!(ctx)
+      before = DateTime.shift(DateTime.utc_now(), hour: -1)
+
+      assert :ok = report_camera(ctx, device.uid, "cam-late-#{ctx.n}", observed_at: before)
+      assert sightings(ctx, device.uid) == []
+
+      assert :ok = report_camera(ctx, device.uid, "cam-late-#{ctx.n}")
+      assert [%{observer_kind: :camera, seen_count: 1}] = sightings(ctx, device.uid)
+    end
+
     test "records a camera it reports for the first time", ctx do
       device = deleted_device!(ctx)
 
@@ -269,6 +280,89 @@ defmodule ServiceRadar.Inventory.DeletedDeviceSightingsDbTest do
                "Could not record camera sightings of deleted devices: camera source #{missing}"
 
       assert [%{observer_kind: :camera}] = sightings(ctx, device.uid)
+    end
+  end
+
+  describe "a report dated by its source" do
+    test "records nothing for a time before the deletion, and records the same report undated",
+         ctx do
+      before = DateTime.utc_now() |> DateTime.shift(hour: -1) |> DateTime.to_iso8601()
+      job_id = Ash.UUID.generate()
+      source_id = Ash.UUID.generate()
+      update = netbox_update(ctx, source_id)
+      assert :ok = SyncIngestor.ingest_updates([update], actor: ctx.actor)
+      assert {:ok, [device]} = live_at(ctx)
+      delete!(ctx, device)
+      group = sweep_group!(ctx)
+
+      report_all = fn time ->
+        sweep!(
+          ctx,
+          group,
+          Map.reject(%{"available" => true, "last_sweep_time" => time}, &is_nil(elem(&1, 1)))
+        )
+
+        assert :ok = poll(ctx, job_id, nil, time)
+        SyncIngestor.ingest_updates([Map.put(update, "timestamp", time)], actor: ctx.actor)
+      end
+
+      report_all.(before)
+      assert sightings(ctx, device.uid) == []
+
+      report_all.(nil)
+
+      assert ctx
+             |> sightings(device.uid)
+             |> Enum.map(&{&1.observer_kind, &1.observer_ref})
+             |> Enum.sort() ==
+               Enum.sort([{:mapper, job_id}, {:sweep, group.id}, {:sync, source_id}])
+    end
+
+    test "an older report counts but keeps the newer evidence and its acknowledgement", ctx do
+      device = deleted_device!(ctx)
+      {:ok, %{deleted_at: deleted_at}} = Device.get_by_uid(device.uid, true, actor: ctx.actor)
+      ref = Ash.UUID.generate()
+
+      report = fn hostname, observed_at ->
+        %{
+          device_uid: device.uid,
+          observer_ref: ref,
+          address: ctx.ip,
+          hostname: hostname,
+          observed_at: observed_at
+        }
+      end
+
+      assert :ok = DeletedDeviceSightings.record(:sweep, [report.("new01.example.com", nil)])
+      assert [sighting] = sightings(ctx, device.uid)
+      assert {:ok, _} = DeletedDeviceSighting.acknowledge(sighting, actor: ctx.actor)
+
+      assert :ok =
+               DeletedDeviceSightings.record(:sweep, [report.("old01.example.com", deleted_at)])
+
+      assert [kept] = sightings(ctx, device.uid)
+      assert {kept.hostname, kept.acknowledged, kept.seen_count} == {"new01.example.com", true, 2}
+      assert kept.last_seen_at == sighting.last_seen_at
+      assert DateTime.before?(kept.first_seen_at, sighting.first_seen_at)
+    end
+
+    test "one call merges a device's reports in the order they were observed", ctx do
+      device = deleted_device!(ctx)
+      {:ok, %{deleted_at: deleted_at}} = Device.get_by_uid(device.uid, true, actor: ctx.actor)
+      ref = Ash.UUID.generate()
+
+      assert :ok =
+               DeletedDeviceSightings.record(:mapper, [
+                 %{device_uid: device.uid, observer_ref: ref, hostname: "new01.example.com"},
+                 %{
+                   device_uid: device.uid,
+                   observer_ref: ref,
+                   hostname: "old01.example.com",
+                   observed_at: deleted_at
+                 }
+               ])
+
+      assert [%{hostname: "new01.example.com", seen_count: 1}] = sightings(ctx, device.uid)
     end
   end
 
@@ -424,8 +518,8 @@ defmodule ServiceRadar.Inventory.DeletedDeviceSightingsDbTest do
   defp poll(ctx, job_id), do: poll(ctx, job_id, ctx.mac)
 
   # One interface per job in `job_ids`, all of one device. `mac` is every job's MAC, or a list
-  # with one per job.
-  defp poll(ctx, job_ids, mac) do
+  # with one per job. `timestamp` is when the mapper polled, now by default.
+  defp poll(ctx, job_ids, mac, timestamp \\ nil) do
     job_ids = List.wrap(job_ids)
     macs = if is_list(mac), do: mac, else: List.duplicate(mac, length(job_ids))
 
@@ -438,7 +532,7 @@ defmodule ServiceRadar.Inventory.DeletedDeviceSightingsDbTest do
           "if_index" => index,
           "if_name" => "eth#{index}",
           "if_phys_address" => mac,
-          "timestamp" => DateTime.to_iso8601(DateTime.utc_now()),
+          "timestamp" => timestamp || DateTime.to_iso8601(DateTime.utc_now()),
           "metadata" => %{"mapper_job_id" => job_id}
         }
       end
@@ -457,7 +551,7 @@ defmodule ServiceRadar.Inventory.DeletedDeviceSightingsDbTest do
     }
   end
 
-  defp report_camera(ctx, device_uid, camera_id) do
+  defp report_camera(ctx, device_uid, camera_id, opts \\ []) do
     details = %{
       "camera_descriptors" => [
         %{
@@ -476,8 +570,10 @@ defmodule ServiceRadar.Inventory.DeletedDeviceSightingsDbTest do
         agent_id: "agent-camera-#{ctx.n}",
         plugin_provenance: %{"assignment_id" => ctx.assignment_id}
       },
-      actor: ctx.actor,
-      resolve_device_uid: fn _descriptor, _status, _actor -> {:ok, nil} end
+      Keyword.merge(
+        [actor: ctx.actor, resolve_device_uid: fn _descriptor, _status, _actor -> {:ok, nil} end],
+        opts
+      )
     )
   end
 

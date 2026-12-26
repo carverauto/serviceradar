@@ -43,7 +43,8 @@ defmodule ServiceRadar.Inventory.Sync.DeletedDeviceReports do
           observer_ref: observer_ref.(update),
           address: update.ip,
           hostname: update.hostname,
-          mac: update.mac
+          mac: update.mac,
+          observed_at: Map.get(update, :timestamp)
         }
       end)
     )

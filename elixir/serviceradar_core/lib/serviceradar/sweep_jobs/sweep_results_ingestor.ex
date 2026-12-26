@@ -657,6 +657,7 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
     batches_for_availability
     |> answered_devices()
     |> Kernel.++(withheld)
+    |> Enum.map(fn {device_uid, result} -> {device_uid, result, result_observed_at(result)} end)
     |> DeletedDeviceAnswers.record(reporter_context.resolved_group_id)
 
     case outcome do
@@ -2876,15 +2877,15 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
   end
 
   defp result_checked_at(result, fallback_timestamp) do
-    case result["last_sweep_time"] || result["lastSweepTime"] do
-      value when is_binary(value) ->
-        case DateTime.from_iso8601(value) do
-          {:ok, parsed, _offset} -> to_usec_precision(parsed)
-          _ -> to_usec_precision(fallback_timestamp)
-        end
+    result_observed_at(result) || to_usec_precision(fallback_timestamp)
+  end
 
-      _ ->
-        to_usec_precision(fallback_timestamp)
+  defp result_observed_at(result) do
+    with value when is_binary(value) <- result["last_sweep_time"] || result["lastSweepTime"],
+         {:ok, parsed, _offset} <- DateTime.from_iso8601(value) do
+      to_usec_precision(parsed)
+    else
+      _ -> nil
     end
   end
 

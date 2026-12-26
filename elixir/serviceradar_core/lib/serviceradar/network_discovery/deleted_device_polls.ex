@@ -24,7 +24,8 @@ defmodule ServiceRadar.NetworkDiscovery.DeletedDevicePolls do
             observer_ref: observer_ref,
             address: entry.device_ip,
             hostname: Map.get(first, :neighbor_system_name),
-            mac: reported_macs.(reported)
+            mac: reported_macs.(reported),
+            observed_at: Map.get(first, :timestamp)
           }
         end)
       end)

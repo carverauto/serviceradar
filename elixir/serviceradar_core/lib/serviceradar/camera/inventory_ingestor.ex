@@ -272,12 +272,12 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
         error
 
       withheld ->
-        record_deleted_device(withheld, descriptor, status, actor)
+        record_deleted_device(withheld, descriptor, status, observed_at, actor)
         withheld
     end
   end
 
-  defp record_deleted_device(withheld, descriptor, status, actor) do
+  defp record_deleted_device(withheld, descriptor, status, observed_at, actor) do
     DeletedDeviceReports.record(
       withheld,
       %{
@@ -285,7 +285,8 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
         observer_ref: provenance_assignment_id(status) || status_value(status, :agent_id),
         address: descriptor_ip(descriptor),
         hostname: descriptor_hostname(descriptor),
-        mac: descriptor_mac(descriptor)
+        mac: descriptor_mac(descriptor),
+        observed_at: observed_at
       },
       actor
     )
