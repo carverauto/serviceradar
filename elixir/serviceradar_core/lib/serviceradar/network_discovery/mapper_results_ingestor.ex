@@ -933,20 +933,22 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     ips = ips |> Enum.map(&normalize_string/1) |> Enum.reject(&is_nil/1) |> Enum.uniq()
 
     primary =
-      from(d in Device,
-        where: is_nil(d.deleted_at) and d.ip in ^ips,
-        select: {d.partition, d.ip, d.uid, :current}
+      Repo.all(
+        from(d in Device,
+          where: is_nil(d.deleted_at) and d.ip in ^ips,
+          select: {d.partition, d.ip, d.uid, :current}
+        )
       )
-      |> Repo.all()
 
     aliases =
-      from(a in DeviceAliasState,
-        join: d in Device,
-        on: d.uid == a.device_id,
-        where: is_nil(d.deleted_at) and a.alias_type == :ip and a.alias_value in ^ips,
-        select: {a.partition, a.alias_value, a.device_id, a.state}
+      Repo.all(
+        from(a in DeviceAliasState,
+          join: d in Device,
+          on: d.uid == a.device_id,
+          where: is_nil(d.deleted_at) and a.alias_type == :ip and a.alias_value in ^ips,
+          select: {a.partition, a.alias_value, a.device_id, a.state}
+        )
       )
-      |> Repo.all()
 
     owners =
       Enum.reduce(aliases ++ primary, %{}, fn {partition, ip, uid, state}, acc ->
@@ -955,7 +957,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
         Map.update(acc, key, %{uid => status}, &Map.put(&1, uid, status))
       end)
 
-    topology_identifiers([], ips)
+    []
+    |> topology_identifiers(ips)
     |> Repo.all()
     |> Enum.reduce(owners, fn {_type, ip, device_id, partition}, acc ->
       uid = normalize_string(device_id)
@@ -1036,7 +1039,9 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     targets = Map.take(retry_pins, ids)
 
     retry_batch = %{batch | committed: committed}
-    second_result = write_fenced_topology_tagged(tagged, retry_batch, targets, redirects, live_ids)
+
+    second_result =
+      write_fenced_topology_tagged(tagged, retry_batch, targets, redirects, live_ids)
 
     combine_topology_attempt_results(written, second_result)
   rescue
@@ -2730,8 +2735,9 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     alias_reader = Keyword.get(opts, :alias_reader, &alias_rows_by_ip/2)
 
     entries =
-      for {ip, partition, source} <- entries, seedable_candidate_address?(ip),
-        do: {ip, normalize_partition(partition), source}
+      for {ip, partition, source} <- entries,
+          seedable_candidate_address?(ip),
+          do: {ip, normalize_partition(partition), source}
 
     chunks =
       entries
@@ -2742,7 +2748,9 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     held =
       for ips <- chunks,
           ip <-
-            Repo.all(from(d in Device, where: is_nil(d.deleted_at) and d.ip in ^ips, select: d.ip)),
+            Repo.all(
+              from(d in Device, where: is_nil(d.deleted_at) and d.ip in ^ips, select: d.ip)
+            ),
           into: MapSet.new(),
           do: ip
 
@@ -2848,7 +2856,9 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   defp resolve_device_ids(records, actor) do
     records
     |> Enum.group_by(&normalize_partition(&1.partition))
-    |> Enum.flat_map(fn {partition, group} -> resolve_partition_devices(group, partition, actor) end)
+    |> Enum.flat_map(fn {partition, group} ->
+      resolve_partition_devices(group, partition, actor)
+    end)
   end
 
   defp resolve_partition_devices(records, partition, actor) do
@@ -4229,7 +4239,15 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   defp register_unowned_macs(%{macs: macs, partition: partition} = polled, actor) do
     owned = macs |> mac_owner_rows(partition) |> MapSet.new(fn {mac, _uid} -> mac end)
     unowned = Enum.reject(macs, &MapSet.member?(owned, &1))
-    register_mapper_mac_identifiers(polled.uid, unowned, polled.device_ip, partition, actor, :sync)
+
+    register_mapper_mac_identifiers(
+      polled.uid,
+      unowned,
+      polled.device_ip,
+      partition,
+      actor,
+      :sync
+    )
   end
 
   # All mapper device creation routes through DIRE: the reconciler decides the
@@ -4291,7 +4309,9 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
             )
 
           if result == :ok and deferred != [] do
-            NotificationQueue.after_commit(fn -> Registrar.run_deferred_merge(deferred, actor) end)
+            NotificationQueue.after_commit(fn ->
+              Registrar.run_deferred_merge(deferred, actor)
+            end)
           end
 
           result
@@ -6020,7 +6040,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     if macs == [] and ips == [] do
       empty_topology_device_index()
     else
-      topology_identifiers(macs, ips)
+      macs
+      |> topology_identifiers(ips)
       |> where([di], di.partition in ^partitions)
       |> Repo.all()
       |> Enum.sort()

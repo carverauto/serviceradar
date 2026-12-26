@@ -102,12 +102,14 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTopologyFenceDbTest do
 
   test "a redirected WireGuard tunnel keeps one canonical direction on replay", %{actor: actor} do
     [source, peer, survivor] =
-      [
-        seed_device!(actor, "192.0.2.91", "00:00:5e:00:53:91", "router-d.example.com", 12),
-        seed_device!(actor, "192.0.2.92", "00:00:5e:00:53:92", "router-e.example.com", 12),
-        seed_device!(actor, "192.0.2.93", "00:00:5e:00:53:93", "router-f.example.com", 12)
-      ]
-      |> Enum.sort_by(& &1.uid)
+      Enum.sort_by(
+        [
+          seed_device!(actor, "192.0.2.91", "00:00:5e:00:53:91", "router-d.example.com", 12),
+          seed_device!(actor, "192.0.2.92", "00:00:5e:00:53:92", "router-e.example.com", 12),
+          seed_device!(actor, "192.0.2.93", "00:00:5e:00:53:93", "router-f.example.com", 12)
+        ],
+        & &1.uid
+      )
 
     anchor = seed_device!(actor, "192.0.2.94", "00:00:5e:00:53:94", "switch-a.example.com")
     seed_interface!(actor, source.uid, source.ip, 1, "wg-source", ["198.51.100.92"])
