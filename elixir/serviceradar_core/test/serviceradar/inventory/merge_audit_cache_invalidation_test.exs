@@ -145,6 +145,8 @@ defmodule ServiceRadar.Inventory.MergeAuditCacheInvalidationTest do
   end
 
   defp start_pubsub_if_needed do
+    {:ok, _apps} = Application.ensure_all_started(:phoenix_pubsub)
+
     if is_nil(Process.whereis(ServiceRadar.PubSub)) do
       start_supervised!({Phoenix.PubSub, name: ServiceRadar.PubSub})
     end
