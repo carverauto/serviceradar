@@ -4,7 +4,7 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
   the bulk import Oban worker, and API workflows.
 
   Processes batches in bounded chunks (see `chunk_devices/2`), tracks progress,
-  limits retained error messages, and supports dry-run validation. When
+  limits retained error and warning messages, and supports dry-run validation. When
   reconciliation is enabled and at least one row was written, the importer
   requests one reconciliation after processing the final chunk.
   """
@@ -488,7 +488,6 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
   defp format_row_notice(device_data, {:hostname_collision, %{hostname: hostname, partition: partition, count: count}}) do
     "#{row_label(device_data)}: #{count} other live devices in partition '#{partition}' already share hostname '#{hostname}'; no de-duplication task was opened"
   end
-
 
   defp enqueue_reconcile(reconcile_fn) do
     case reconcile_fn.() do

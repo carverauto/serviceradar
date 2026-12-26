@@ -142,21 +142,21 @@ invented uids and names). Unboxed database tests delete every row they create.
       `fallback_generated_camera_uid/4` and in `resolve_identity_from_hints/3`.
 
 ## 7. Manual add and CSV import (A11, D10)
-- [ ] 7.1 `ManualDeviceCreator`: drop `lookup_by_hostname/3` from `find_existing_matches/3` and
+- [x] 7.1 `ManualDeviceCreator`: drop `lookup_by_hostname/3` from `find_existing_matches/3` and
       `:hostname` from `canonical_rank/1`; never restore or update a tombstone matched only by
       hostname.
-- [ ] 7.2 After writing, look up live same-hostname devices in the partition; record the D1
+- [x] 7.2 After writing, look up live same-hostname devices in the partition; record the D1
       decision (source `manual_device_hostname`) for exactly one; when none is live and exactly
       one soft-deleted device carries the hostname, record the decision against that tombstone
       and leave it deleted; report a collision with its count for several in the LiveView result
       and the CSV import row result.
-- [ ] 7.3 **Regression**: invert `manual_device_creator_test.exs` "updates an existing
+- [x] 7.3 **Regression**: invert `manual_device_creator_test.exs` "updates an existing
       hostname-only manual device after resolving its IP" (line 259): a new device and one
       decision; the old record unchanged.
-- [ ] 7.4 **Regression**: invert "merges active hostname-only duplicate into resolved-IP canonical
+- [x] 7.4 **Regression**: invert "merges active hostname-only duplicate into resolved-IP canonical
       device" (line 419): the resolved-IP device is updated, the hostname-only device is neither
       merged nor changed, and a decision names both.
-- [ ] 7.5 **Regression**: a soft-deleted device matched only by hostname stays deleted, with no
+- [x] 7.5 **Regression**: a soft-deleted device matched only by hostname stays deleted, with no
       revival audit row (spec scenario "A manual re-add matched only by hostname does not
       restore a tombstone"), through both manual add and CSV import, and when no live device
       carries the hostname a decision names the new device and the tombstone.

@@ -574,7 +574,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport do
     "#{row_label(device_data)}: #{count} other live devices in partition '#{partition}' already share hostname '#{hostname}'; no de-duplication task was opened"
   end
 
-
   defp row_label(%{source_line: line}) when is_integer(line), do: "Row #{line}"
   defp row_label(_device_data), do: "Row (unknown)"
 

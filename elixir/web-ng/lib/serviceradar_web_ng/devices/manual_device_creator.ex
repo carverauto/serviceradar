@@ -73,7 +73,7 @@ defmodule ServiceRadarWebNG.Devices.ManualDeviceCreator do
   A match is the deterministic manual UID, the primary IP, or an IP identifier.
   Hostname matches never update, restore, or merge an existing device: after
   writing, if one live device in the partition (or, when none is live, one
-  soft-deleted device) shares the hostname, a `hostname_agreement_not_identity`
+  non-merged soft-deleted device) shares the hostname, a `hostname_agreement_not_identity`
   decision is recorded for operator review; if multiple live devices share it,
   no decision is recorded and a hostname collision notice with the count is
   returned as a fourth element. Tags and metadata merge. A supplied name takes
@@ -245,9 +245,9 @@ defmodule ServiceRadarWebNG.Devices.ManualDeviceCreator do
 
   # After writing by non-name evidence, inspect other devices in the same
   # partition that carry the submitted hostname. One live match, or one
-  # soft-deleted match when no live device carries the hostname, opens a D1
-  # review decision without touching the matched row. Several live matches open
-  # no task and surface a collision notice with the count.
+  # non-merged soft-deleted match when no live device carries the hostname, opens
+  # a D1 review decision without touching the matched row. Several live matches
+  # open no task and surface a collision notice with the count.
   defp review_hostname_collisions(device, device_data) do
     case blank_to_nil(device_data.hostname) do
       nil ->
