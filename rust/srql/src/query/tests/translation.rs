@@ -2126,6 +2126,45 @@ fn datastores_filter_and_sort_by_used_percent() {
         "the threshold must be a bound integer, not SQL text: {:?}",
         response.params
     );
+    assert!(
+        response.sql.contains("'device_uid', h.device_uid"),
+        "datastores payload must project host device_uid so alerts can resolve the host: {}",
+        response.sql
+    );
+}
+
+#[test]
+fn datastores_filter_by_host_device_uid() {
+    let uid = "sr:5f1fc86e-e32c-4e49-981d-5881c013942c";
+    for query in [
+        format!("in:virtualization_datastores device_uid:\"{uid}\" limit:1"),
+        format!("in:virtualization_datastores host_device_uid:\"{uid}\" limit:1"),
+    ] {
+        let response =
+            translate_request(&test_config(), request_for(&query)).expect("datastore uid filter");
+        assert!(
+            response.sql.contains("h.device_uid"),
+            "datastore device_uid filter must target joined host h.device_uid: {}",
+            response.sql
+        );
+        assert!(
+            response
+                .params
+                .iter()
+                .any(|param| matches!(param, BindParam::Text(value) if value == uid)),
+            "device_uid must be bound as text param: {:?}",
+            response.params
+        );
+    }
+
+    let refused = translate_request(
+        &test_config(),
+        request_for("in:virtualization_clusters device_uid:\"sr:1\""),
+    );
+    assert!(
+        matches!(refused, Err(crate::error::ServiceError::InvalidRequest(_))),
+        "clusters have no single device_uid"
+    );
 }
 
 #[test]
