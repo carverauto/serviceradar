@@ -77,17 +77,7 @@ impl OidDefKind {
 /// trap number per RFC 3584. Populates [`ResolverContext::module_symbol_to_node`]
 /// and registers nodes in the [`Mib`](super::super::mib::Mib) tree.
 pub(super) fn resolve_oids(ctx: &mut ResolverContext) {
-    let (mut oid_defs, trap_defs) = collect_oid_definitions(ctx);
-    // Only the last definition of a repeated name gives its OID.
-    let mut seen = HashSet::new();
-    let mut last: Vec<bool> = oid_defs
-        .iter()
-        .rev()
-        .map(|od| seen.insert(od.symbol.clone()))
-        .collect();
-    last.reverse();
-    let mut last = last.into_iter();
-    oid_defs.retain(|_| last.next().unwrap_or(false));
+    let (oid_defs, trap_defs) = collect_oid_definitions(ctx);
 
     // Build dependency graph.
     let mut g = graph::Graph::with_capacity(oid_defs.len());

@@ -136,6 +136,23 @@ fn two_definitions_without_an_oid_on_one_line_keep_their_own_reasons() {
     assert_eq!(reasons, [("a", true), ("b", true)], "{objects:?}");
 }
 
+/// `x(99999)` inside another OID names a step, but does not give `x` its own OID.
+#[test]
+fn a_label_does_not_hide_a_definition_without_an_oid() {
+    let body = "x OBJECT IDENTIFIER ::= { missing 1 }\n\
+        y OBJECT IDENTIFIER ::= { enterprises x(99999) 2 }";
+    let text = module_text("ACME-MIB", body);
+    let compiled = Collection::single(&text).compile();
+
+    assert_eq!(compiled.name(&enterprise(&[99999, 2])), "ACME-MIB::y");
+    let objects = compiled.findings("unresolved_object");
+    let names: Vec<(u64, &str)> = objects
+        .iter()
+        .map(|(_, line, name, _)| (*line, *name))
+        .collect();
+    assert_eq!(names, [(line_of(&text, "missing"), "x")], "{objects:?}");
+}
+
 #[test]
 fn a_name_that_is_defined_twice_is_reported_and_has_the_last_oid() {
     let body = [

@@ -203,12 +203,13 @@ impl Extractor<'_> {
 
     /// Names that only occur inside the OID of another definition.
     fn labels(&mut self) {
+        let mut labelled = HashSet::new();
         for node in self.mib.nodes().filter(|node| !node.name().is_empty()) {
             let Some(&id) = node.module().and_then(|module| self.own.get(module.name())) else {
                 continue;
             };
             let name: Arc<str> = node.name().into();
-            if self.extracted.has_oid(id, &name) {
+            if self.extracted.has_oid(id, &name) || !labelled.insert((id, name.clone())) {
                 continue;
             }
             let detail = Detail::new(mib_rs::Kind::Node, "", "", "");
@@ -219,6 +220,7 @@ impl Extractor<'_> {
                 Place::new(node.module(), node.name(), Some(oid), None),
                 detail,
             );
+            self.extracted.named.remove(&(id, name));
             if let Some(candidate) = self.extracted.candidates.get_mut(known) {
                 candidate.rank.label_only = true;
                 let labels = &self.library.modules[id].parsed.labels;
