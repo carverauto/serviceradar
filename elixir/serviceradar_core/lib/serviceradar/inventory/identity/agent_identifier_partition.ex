@@ -14,12 +14,12 @@ defmodule ServiceRadar.Inventory.Identity.AgentIdentifierPartition do
   device column. See `decide/3` for the repairs permitted in that case.
   """
 
-  require Ash.Query
-
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceIdentifier
   alias ServiceRadar.Inventory.Identity.SourceRetirement
   alias ServiceRadar.Repo
+
+  require Ash.Query
 
   @archive_reason "duplicate_agent_id_partition"
 

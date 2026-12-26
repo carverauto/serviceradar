@@ -452,6 +452,7 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinksTest do
     seed = System.unique_integer([:positive])
     agent_uid = "sr:agent-null-part-#{seed}"
     host = "sr-agent-null-part-#{seed}.example.com"
+
     device =
       create_device(
         "sr:agent-links-null-part-#{seed}",
@@ -749,6 +750,7 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinksTest do
         tmp_dir,
         "agent-links-#{agent.uid}-#{System.unique_integer([:positive, :monotonic])}.jsonl"
       )
+
     manifest = Manifest.open(path, %{test: "agent_links"})
 
     try do

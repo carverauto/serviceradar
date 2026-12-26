@@ -373,7 +373,7 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
           {[], [], false, true}
 
         {:reconcile, keeper, surplus, fix_partition?} ->
-          moves = if keeper.device_id != target_uid, do: [keeper], else: []
+          moves = if keeper.device_id == target_uid, do: [], else: [keeper]
           {moves, surplus, fix_partition?, false}
 
         {:protected, _protected} ->
@@ -415,7 +415,9 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
 
   defp planned_partition(_plan, target_uid, actor) do
     case AgentIdentifierPartition.device_partition(target_uid, actor) do
-      {:ok, partition} -> partition
+      {:ok, partition} ->
+        partition
+
       {:error, error} ->
         raise "AgentLinks: cannot read partition of #{target_uid}: #{inspect(error)}"
     end
@@ -777,44 +779,46 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
     partition = changes.partition
 
     entries =
-      [
-        %{
-          action: :archive_duplicate_agent_identifier,
-          table: "platform.device_identifier_archive",
-          ids: Enum.map(changes.archived, & &1.id),
-          extra: %{
-            agent_uid: agent_uid,
-            to: target_uid,
-            partition: partition,
-            archive_reason: AgentIdentifierPartition.archive_reason()
+      Enum.reject(
+        [
+          %{
+            action: :archive_duplicate_agent_identifier,
+            table: "platform.device_identifier_archive",
+            ids: Enum.map(changes.archived, & &1.id),
+            extra: %{
+              agent_uid: agent_uid,
+              to: target_uid,
+              partition: partition,
+              archive_reason: AgentIdentifierPartition.archive_reason()
+            }
+          },
+          %{
+            action: :reassign_agent_identifier,
+            table: "platform.device_identifiers",
+            ids: Enum.map(changes.moved, & &1.id),
+            extra: %{agent_uid: agent_uid, to: target_uid}
+          },
+          %{
+            action: :normalize_agent_identifier_partition,
+            table: "platform.device_identifiers",
+            ids: Enum.map(changes.partition_fixed, & &1.id),
+            extra: %{agent_uid: agent_uid, to: target_uid, partition: partition}
+          },
+          %{
+            action: :register_agent_identifier,
+            table: "platform.device_identifiers",
+            ids: changes.registered,
+            extra: %{agent_uid: agent_uid, partition: partition}
+          },
+          %{
+            action: :skip_operator_deleted_agent_identifier,
+            table: "platform.device_identifiers",
+            ids: changes.protected |> Enum.map(& &1.id) |> Enum.reject(&is_nil/1),
+            extra: %{agent_uid: agent_uid, to: target_uid}
           }
-        },
-        %{
-          action: :reassign_agent_identifier,
-          table: "platform.device_identifiers",
-          ids: Enum.map(changes.moved, & &1.id),
-          extra: %{agent_uid: agent_uid, to: target_uid}
-        },
-        %{
-          action: :normalize_agent_identifier_partition,
-          table: "platform.device_identifiers",
-          ids: Enum.map(changes.partition_fixed, & &1.id),
-          extra: %{agent_uid: agent_uid, to: target_uid, partition: partition}
-        },
-        %{
-          action: :register_agent_identifier,
-          table: "platform.device_identifiers",
-          ids: changes.registered,
-          extra: %{agent_uid: agent_uid, partition: partition}
-        },
-        %{
-          action: :skip_operator_deleted_agent_identifier,
-          table: "platform.device_identifiers",
-          ids: changes.protected |> Enum.map(& &1.id) |> Enum.reject(&is_nil/1),
-          extra: %{agent_uid: agent_uid, to: target_uid}
-        }
-      ]
-      |> Enum.reject(&(&1.ids == []))
+        ],
+        &(&1.ids == [])
+      )
 
     if entries == [], do: :ok, else: Manifest.record_batch(manifest, @step, entries)
   end
