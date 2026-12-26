@@ -9,6 +9,7 @@ defmodule ServiceRadarWebNG.Devices.DeletedStillSeen.Decisions do
   """
 
   alias Ash.Error.Invalid
+  alias Ash.Error.Query.InvalidArgument
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Ash.NotificationQueue
   alias ServiceRadar.Ash.Page
@@ -96,8 +97,20 @@ defmodule ServiceRadarWebNG.Devices.DeletedStillSeen.Decisions do
   end
 
   defp transact(resources, fun) do
-    case NotificationQueue.transact(resources, fun) do
+    resources
+    |> NotificationQueue.transact(fn ->
+      case fun.() do
+        {:error, reason} when is_atom(reason) ->
+          {:error, InvalidArgument.exception(field: :decision, value: reason, message: "decision refused")}
+
+        result ->
+          result
+      end
+    end)
+    |> case do
       {:ok, :ok} -> :ok
+      {:error, %InvalidArgument{field: :decision, value: reason}} -> {:error, reason}
+      {:error, %Invalid{errors: [%InvalidArgument{field: :decision, value: reason}]}} -> {:error, reason}
       other -> other
     end
   end
