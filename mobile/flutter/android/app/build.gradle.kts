@@ -1,7 +1,71 @@
+import java.io.File
+import java.io.FileInputStream
+import java.util.Properties
+import org.gradle.api.GradleException
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
+}
+
+val keystorePropertiesFile = rootProject.file("key.properties")
+val keystoreProperties = Properties().apply {
+    if (keystorePropertiesFile.exists()) {
+        FileInputStream(keystorePropertiesFile).use { load(it) }
+    }
+}
+
+fun signingValue(propKey: String, vararg envKeys: String): String? {
+    val prop = keystoreProperties.getProperty(propKey)?.trim()
+    if (!prop.isNullOrEmpty()) return prop
+    for (envKey in envKeys) {
+        val env = System.getenv(envKey)?.trim()
+        if (!env.isNullOrEmpty()) return env
+    }
+    return null
+}
+
+val releaseStorePath = signingValue(
+    "storeFile",
+    "SERVICERADAR_ANDROID_KEYSTORE_PATH",
+    "ANDROID_KEYSTORE_PATH",
+)
+val resolvedStoreFile = releaseStorePath
+    ?.takeIf { it.isNotEmpty() }
+    ?.let { path ->
+        val candidate = File(path)
+        if (candidate.isAbsolute) candidate else rootProject.file(path)
+    }
+val releaseStorePassword = signingValue(
+    "storePassword",
+    "SERVICERADAR_ANDROID_KEYSTORE_PASSWORD",
+    "ANDROID_KEYSTORE_PASSWORD",
+)
+val releaseKeyAlias = signingValue(
+    "keyAlias",
+    "SERVICERADAR_ANDROID_KEY_ALIAS",
+    "ANDROID_KEY_ALIAS",
+)
+val releaseKeyPassword = signingValue(
+    "keyPassword",
+    "SERVICERADAR_ANDROID_KEY_PASSWORD",
+    "ANDROID_KEY_PASSWORD",
+)
+val requireReleaseSigning =
+    System.getenv("SERVICERADAR_REQUIRE_RELEASE_SIGNING")?.equals("true", ignoreCase = true) == true
+val hasReleaseSigning =
+    resolvedStoreFile != null &&
+        resolvedStoreFile.exists() &&
+        !releaseStorePassword.isNullOrEmpty() &&
+        !releaseKeyAlias.isNullOrEmpty() &&
+        !releaseKeyPassword.isNullOrEmpty()
+
+if (requireReleaseSigning && !hasReleaseSigning) {
+    throw GradleException(
+        "Release signing is required (SERVICERADAR_REQUIRE_RELEASE_SIGNING=true), " +
+            "but android/key.properties or SERVICERADAR_ANDROID_KEYSTORE_* env vars are missing.",
+    )
 }
 
 android {
@@ -15,25 +79,31 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "com.serviceradar.mobile"
-        // You can update the following values to match your application needs.
-        // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = 24
         targetSdk = flutter.targetSdkVersion
-        // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION
-        // is added automatically by Flutter. (https://developer.android.com/studio/build/configure-apk-splits#configure-APK-versions)
-        // You can force using the value of versionCode by specifying the `-P force-version-code-ignoring-abi=true`
-        // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = resolvedStoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 }

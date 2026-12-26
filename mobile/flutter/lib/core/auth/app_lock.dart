@@ -59,11 +59,13 @@ class AppLockController {
   DateTime? _backgroundedAt;
   bool _isLocked = false;
   bool _isHydrating = false;
+  bool _isPipActive = false;
   final List<Completer<void>> _unlockWaiters = [];
 
   int? get lockAfterSeconds => _timeoutSeconds;
   bool get isLocked => _isLocked;
   bool get isEnabled => _timeoutSeconds != null;
+  bool get isPipActive => _isPipActive;
 
   /// True between [beginHydration] and [completeHydration]; the app is held
   /// locked so no request leaves before the persisted lock setting is known.
@@ -105,15 +107,54 @@ class AppLockController {
     _isLocked = true;
   }
 
+  /// Tracks whether Picture-in-Picture is actively presenting video.
+  ///
+  /// While PiP is active, [onBackground] locking is deferred so Android does
+  /// not render [AppLockScreen] inside the shrunk PiP window and active PiP
+  /// viewing does not accumulate background lock timeout.
+  ///
+  /// When PiP ends while the app remains backgrounded ([isAppInBackground]),
+  /// background lock timing starts from [at] (and locks immediately when
+  /// [lockAfterSeconds] is `0`).
+  void setPipActive(
+    bool active, {
+    bool isAppInBackground = false,
+    DateTime? at,
+  }) {
+    if (_isPipActive == active) {
+      if (!active && isAppInBackground && !_isLocked) {
+        _armBackgroundLock(at);
+      }
+      return;
+    }
+    _isPipActive = active;
+    if (active) {
+      _backgroundedAt = null;
+    } else if (isAppInBackground && !_isLocked) {
+      _armBackgroundLock(at);
+    }
+  }
+
+  void _armBackgroundLock(DateTime? at) {
+    _backgroundedAt ??= (at ?? _clock.now()).toUtc();
+    if (_timeoutSeconds == 0) {
+      _isLocked = true;
+    }
+  }
+
   /// Called when the app moves into the background.
   void onBackground([DateTime? at]) {
-    if (_isLocked) return;
+    if (_isLocked || _isPipActive) return;
     _backgroundedAt ??= (at ?? _clock.now()).toUtc();
   }
 
   /// Evaluates background duration on foregrounding and returns whether the app
   /// is now locked.
   bool onForeground([DateTime? at, Duration? explicitElapsed]) {
+    if (_isPipActive) {
+      _backgroundedAt = null;
+      return _isLocked;
+    }
     final backgroundedAt = _backgroundedAt;
     if (explicitElapsed == null && backgroundedAt == null) return _isLocked;
     final now = (at ?? _clock.now()).toUtc();
@@ -135,6 +176,7 @@ class AppLockController {
   /// Called after process restart; locks immediately when app lock is enabled.
   void onRestart() {
     _backgroundedAt = null;
+    _isPipActive = false;
     if (_timeoutSeconds != null) {
       _isLocked = true;
     }

@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_web_auth_2/flutter_web_auth_2.dart';
 import 'package:serviceradar_mobile/core/core.dart';
 import 'package:serviceradar_mobile/features/cameras/camera_live_controller.dart';
+import 'package:serviceradar_mobile/features/cameras/camera_pip_controller.dart';
 import 'package:serviceradar_mobile/features/devices/device_models.dart'
     show effectiveDevicePresence;
 import 'package:serviceradar_mobile/features/home/home_state_model.dart';
@@ -78,6 +79,20 @@ final deviceAuthProvider = Provider<DeviceAuthProvider>(
 final cameraLiveSessionRegistryProvider = Provider<CameraLiveSessionRegistry>(
   (ref) => CameraLiveSessionRegistry(),
 );
+
+final cameraPipBridgeProvider = Provider<CameraPipBridge>((ref) {
+  final bridge = MethodChannelCameraPipBridge();
+  ref.onDispose(bridge.dispose);
+  return bridge;
+});
+
+final cameraPipControllerProvider = Provider<CameraPipController>((ref) {
+  final controller = CameraPipController(
+    bridge: ref.watch(cameraPipBridgeProvider),
+  );
+  ref.onDispose(controller.dispose);
+  return controller;
+});
 
 final appLockControllerProvider = Provider<AppLockController>((ref) {
   return AppLockController(
@@ -484,6 +499,20 @@ class AppLockStateNotifier extends Notifier<AppLockSnapshot> {
 
   void onBackground([DateTime? at]) {
     ref.read(appLockControllerProvider).onBackground(at);
+  }
+
+  void setPipActive(
+    bool active, {
+    bool isAppInBackground = false,
+    DateTime? at,
+  }) {
+    final controller = ref.read(appLockControllerProvider);
+    controller.setPipActive(
+      active,
+      isAppInBackground: isAppInBackground,
+      at: at,
+    );
+    state = AppLockSnapshot.of(controller);
   }
 
   bool onForeground([DateTime? at, Duration? explicitElapsed]) {

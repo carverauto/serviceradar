@@ -1,0 +1,1413 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:serviceradar_mobile/app/providers.dart';
+import 'package:serviceradar_mobile/app/router.dart';
+import 'package:serviceradar_mobile/core/core.dart';
+import 'package:serviceradar_mobile/features/cameras/cameras.dart';
+import 'package:serviceradar_mobile/main.dart';
+import 'package:serviceradar_mobile/theme/shift_theme.dart';
+
+const _camId = '00000000-0000-4000-8000-000000000011';
+const _relayId = '00000000-0000-4000-8000-000000000111';
+const _viewerId = '00000000-0000-4000-8000-000000000211';
+final _baseUri = Uri.parse('https://cameras.example.com');
+final _fixedNow = DateTime.utc(2026, 6, 15, 14, 30, 0);
+
+final Uint8List _tinyPng = Uint8List.fromList(const <int>[
+  0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, //
+  0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, //
+  0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, //
+  0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, //
+  0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, //
+  0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, //
+  0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, //
+  0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, //
+  0x42, 0x60, 0x82, //
+]);
+
+class _FakeAuth implements ApiAuth {
+  @override
+  Future<T> run<T>(Future<T> Function(String accessToken) action) =>
+      action('synthetic-token');
+}
+
+class _FakeDeviceAuth implements DeviceAuthProvider {
+  const _FakeDeviceAuth();
+
+  @override
+  Future<bool> authenticate({required String reason}) async => true;
+}
+
+class _FakeHttpClient implements MobileHttpClient {
+  _FakeHttpClient(this._handler);
+
+  final FutureOr<MobileHttpResponse> Function(MobileHttpRequest request)
+  _handler;
+
+  @override
+  Future<MobileHttpResponse> send(MobileHttpRequest request) async =>
+      _handler(request);
+
+  @override
+  void close() {}
+}
+
+MobileHttpResponse _json(int status, Object body) => MobileHttpResponse(
+  statusCode: status,
+  headers: const {'content-type': 'application/json'},
+  bodyBytes: Uint8List.fromList(utf8.encode(jsonEncode(body))),
+);
+
+MobileHttpResponse _png(DateTime capturedAt) => MobileHttpResponse(
+  statusCode: 200,
+  headers: {
+    'content-type': 'image/png',
+    'x-camera-captured-at': capturedAt.toIso8601String(),
+    'x-camera-image-source': 'live_cache',
+  },
+  bodyBytes: _tinyPng,
+);
+
+class _PipFakePeer implements CameraWebRtcPeer, PipVideoSource {
+  _PipFakePeer(this._textureId);
+
+  final int _textureId;
+  bool disposed = false;
+  void Function(String)? onConnectionState;
+  void Function()? onFirstFrame;
+
+  @override
+  int? get videoTextureId => disposed ? null : _textureId;
+
+  @override
+  Future<String> acceptOfferAndCreateAnswer({
+    required String offerSdp,
+    required List<CameraIceServer> iceServers,
+    required void Function(CameraIceCandidate) onLocalCandidate,
+    required void Function(String connectionState) onConnectionState,
+    required void Function() onFirstFrame,
+  }) async {
+    this.onConnectionState = onConnectionState;
+    this.onFirstFrame = onFirstFrame;
+    return 'v=0\r\ns=synthetic-answer\r\n';
+  }
+
+  @override
+  Future<void> addRemoteCandidate(CameraIceCandidate candidate) async {}
+
+  @override
+  Widget buildVideoView({BoxFit fit = BoxFit.contain}) =>
+      const ColoredBox(key: ValueKey('pip_fake_webrtc'), color: Colors.black);
+
+  @override
+  Future<void> dispose() async {
+    disposed = true;
+  }
+}
+
+class _PipFakePeerFactory implements CameraWebRtcPeerFactory {
+  final List<_PipFakePeer> created = [];
+  int _nextTextureId = 41;
+
+  @override
+  Future<CameraWebRtcPeer> create() async {
+    final peer = _PipFakePeer(_nextTextureId++);
+    created.add(peer);
+    return peer;
+  }
+}
+
+class _PipFakeHlsPlayer implements CameraHlsPlayer {
+  _PipFakeHlsPlayer(this.uri);
+
+  final Uri uri;
+  bool initialized = false;
+  bool playing = false;
+  bool disposed = false;
+  Duration currentPosition = const Duration(seconds: 15);
+  final Duration totalDuration = const Duration(minutes: 5);
+  final List<Duration> seeks = [];
+  int pauseCount = 0;
+  int playCount = 0;
+
+  @override
+  VoidCallback? onStateChanged;
+
+  @override
+  Future<void> initialize() async {
+    initialized = true;
+    onStateChanged?.call();
+  }
+
+  @override
+  Future<void> play() async {
+    playing = true;
+    playCount++;
+    onStateChanged?.call();
+  }
+
+  @override
+  Future<void> pause() async {
+    playing = false;
+    pauseCount++;
+    onStateChanged?.call();
+  }
+
+  @override
+  Future<void> seekTo(Duration position) async {
+    currentPosition = position;
+    seeks.add(position);
+    onStateChanged?.call();
+  }
+
+  @override
+  Duration get position => currentPosition;
+
+  @override
+  Duration get duration => totalDuration;
+
+  @override
+  bool get isPlaying => playing;
+
+  @override
+  bool get isInitialized => initialized;
+
+  @override
+  bool get hasError => false;
+
+  @override
+  bool get isAuthError => false;
+
+  @override
+  String? get errorDescription => null;
+
+  @override
+  Widget buildView({BoxFit fit = BoxFit.contain}) =>
+      const ColoredBox(key: ValueKey('pip_fake_hls'), color: Colors.blueGrey);
+
+  @override
+  Future<void> dispose() async {
+    disposed = true;
+  }
+}
+
+class _PipFakeHlsFactory implements CameraHlsPlayerFactory {
+  final List<_PipFakeHlsPlayer> created = [];
+
+  @override
+  CameraHlsPlayer create(Uri playlistUri) {
+    final player = _PipFakeHlsPlayer(playlistUri);
+    created.add(player);
+    return player;
+  }
+}
+
+Future<void> _emitNativePipEvent(
+  WidgetTester tester,
+  Map<String, Object?> payload,
+) async {
+  const codec = StandardMethodCodec();
+  await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+      .handlePlatformMessage(
+        MethodChannelCameraPipBridge.channelName,
+        codec.encodeMethodCall(MethodCall('onPipEvent', payload)),
+        (_) {},
+      );
+  await tester.pump();
+}
+
+Future<InMemoryKeyValueStore> _seededStore({int? lockTimeoutSeconds}) async {
+  final store = InMemoryKeyValueStore();
+  final installationStore = InstallationStore(store);
+  final record = await installationStore.upsertInstallation(
+    id: 'inst-synthetic-pip',
+    serverAddress: 'https://cameras.example.com',
+    displayName: 'cameras.example.com',
+  );
+  await installationStore.setActiveInstallationId(record.id);
+  await installationStore.saveTokens(
+    record.id,
+    const StoredTokens(accessToken: 'synthetic-access-token'),
+  );
+  await installationStore.saveLockTimeoutSeconds(lockTimeoutSeconds);
+  return store;
+}
+
+CameraSource _makeCamera() => CameraSource.fromJson({
+  'id': _camId,
+  'display_name': 'North gate',
+  'availability_status': 'available',
+  'vendor': 'ExampleCam',
+  'site': 'North campus',
+  'stream_profiles': [
+    {'id': 'prof-main', 'profile_name': 'main'},
+  ],
+});
+
+BootstrapInfo _makeBootstrap() => const BootstrapInfo(
+  apiLevel: 1,
+  user: MobileUser(
+    id: 'user-synthetic-1',
+    displayName: 'Example Operator',
+    email: 'operator@example.com',
+    role: 'admin',
+  ),
+  permissions: {'cameras.view'},
+  features: {
+    'cameras': FeatureStatus(
+      id: MobileFeatureId.cameras,
+      rawId: 'cameras',
+      available: true,
+    ),
+    'camera_live_view': FeatureStatus(
+      id: MobileFeatureId.cameraLiveView,
+      rawId: 'camera_live_view',
+      available: true,
+    ),
+  },
+);
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  group('CameraPipController & platform channel bridge', () {
+    testWidgets(
+      'queries support, sends WebRTC/HLS enterPiP payloads, and tracks active/restored/stopped events',
+      (tester) async {
+        final calls = <MethodCall>[];
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+              const MethodChannel(MethodChannelCameraPipBridge.channelName),
+              (call) async {
+                calls.add(call);
+                if (call.method == 'isSupported') return true;
+                if (call.method == 'enterPiP') return true;
+                return null;
+              },
+            );
+        addTearDown(() {
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(
+                const MethodChannel(MethodChannelCameraPipBridge.channelName),
+                null,
+              );
+        });
+
+        final controller = CameraPipController();
+        addTearDown(controller.dispose);
+        final events = <CameraPipEvent>[];
+        controller.addEventListener(events.add);
+
+        expect(await controller.checkSupport(), isTrue);
+        expect(controller.isSupported, isTrue);
+
+        const liveContext = CameraPipPlaybackContext(
+          mode: CameraPipMode.webrtc,
+          textureId: 42,
+        );
+        expect(await controller.enterPiP(liveContext), isTrue);
+        expect(controller.phase, CameraPipPhase.entering);
+        expect(calls.last.method, 'enterPiP');
+        expect((calls.last.arguments as Map)['mode'], 'webrtc');
+        expect((calls.last.arguments as Map)['textureId'], 42);
+
+        await _emitNativePipEvent(tester, {
+          'event': 'active',
+          'inPipWindow': true,
+        });
+        expect(controller.isPipActive, isTrue);
+        expect(controller.isInPipWindow, isTrue);
+
+        await _emitNativePipEvent(tester, {'event': 'restored'});
+        expect(controller.isPipActive, isFalse);
+        expect(controller.isInPipWindow, isFalse);
+        expect(events.last.type, CameraPipEventType.restored);
+
+        final hlsContext = CameraPipPlaybackContext(
+          mode: CameraPipMode.hls,
+          playlistUri: Uri.parse(
+            'https://cameras.example.com/api/mobile/v1/hls/t1/index.m3u8',
+          ),
+          position: const Duration(seconds: 32),
+          isPlaying: true,
+        );
+        expect(await controller.enterPiP(hlsContext), isTrue);
+        expect((calls.last.arguments as Map)['mode'], 'hls');
+        expect((calls.last.arguments as Map)['positionMs'], 32000);
+        expect((calls.last.arguments as Map)['isPlaying'], isTrue);
+
+        await _emitNativePipEvent(tester, {
+          'event': 'stopped',
+          'positionMs': 48000,
+          'isPlaying': false,
+        });
+        expect(controller.isPipActive, isFalse);
+        expect(events.last.type, CameraPipEventType.stopped);
+        expect(events.last.position, const Duration(seconds: 48));
+        expect(events.last.isPlaying, isFalse);
+      },
+    );
+
+    test('AppLockController defers background lock while PiP is active', () {
+      final clock = FakeClock(DateTime.utc(2026, 6, 15, 12, 0));
+      final lock = AppLockController(
+        authProvider: const _FakeDeviceAuth(),
+        clock: clock,
+        initialTimeoutSeconds: 0,
+      );
+
+      // Entering PiP suppresses background lock even with immediate timeout (0s).
+      lock.setPipActive(true);
+      lock.onBackground();
+      clock.advance(const Duration(minutes: 10));
+      expect(lock.isLocked, isFalse);
+      expect(lock.onForeground(), isFalse);
+
+      // Restoring PiP directly to foreground stays unlocked.
+      lock.setPipActive(false, isAppInBackground: false);
+      expect(lock.isLocked, isFalse);
+
+      // Closing PiP in background with timeout == 0 locks immediately.
+      lock.setPipActive(true);
+      lock.onBackground();
+      lock.setPipActive(false, isAppInBackground: true);
+      expect(lock.isLocked, isTrue);
+
+      // With timeout > 0, closing PiP in background starts timer from PiP stop.
+      final timedLock = AppLockController(
+        authProvider: const _FakeDeviceAuth(),
+        clock: clock,
+        initialTimeoutSeconds: 60,
+      );
+      timedLock.setPipActive(true);
+      timedLock.onBackground();
+      clock.advance(const Duration(minutes: 5));
+      timedLock.setPipActive(false, isAppInBackground: true);
+      expect(timedLock.isLocked, isFalse);
+      clock.advance(const Duration(seconds: 30));
+      expect(timedLock.onForeground(), isFalse);
+
+      timedLock.setPipActive(true);
+      timedLock.onBackground();
+      timedLock.setPipActive(false, isAppInBackground: true);
+      clock.advance(const Duration(seconds: 61));
+      expect(timedLock.onForeground(), isTrue);
+    });
+  });
+
+  group('CameraDetailScreen + AppLockGate PiP integration', () {
+    testWidgets(
+      'active Android PiP suppresses AppLockScreen, keeps WebRTC alive in background, and tears down cleanly when PiP stops in background',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        var closeRelayCalls = 0;
+        var closeViewerCalls = 0;
+        final peerFactory = _PipFakePeerFactory();
+        final hlsFactory = _PipFakeHlsFactory();
+        final calls = <MethodCall>[];
+
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+              const MethodChannel(MethodChannelCameraPipBridge.channelName),
+              (call) async {
+                calls.add(call);
+                if (call.method == 'isSupported') return true;
+                if (call.method == 'enterPiP') return true;
+                return null;
+              },
+            );
+        addTearDown(() {
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(
+                const MethodChannel(MethodChannelCameraPipBridge.channelName),
+                null,
+              );
+        });
+
+        final httpClient = _FakeHttpClient((req) {
+          final path = req.uri.path;
+          if (path == '/.well-known/serviceradar/mobile') {
+            return _json(200, {
+              'product': 'serviceradar',
+              'api_level': 1,
+              'oauth': {
+                'authorization_path': '/oauth/authorize',
+                'token_path': '/oauth/token',
+                'revocation_path': '/oauth/revoke',
+                'client_id': 'serviceradar-mobile',
+                'redirect_uri': 'com.serviceradar.mobile:/oauth/callback',
+                'scope': 'mobile',
+              },
+              'sign_in': {'available': true},
+            });
+          }
+          if (path == '/api/mobile/v1/bootstrap') {
+            return _json(200, {
+              'api_level': 1,
+              'user': {
+                'id': 'user-synthetic-1',
+                'display_name': 'Example Operator',
+                'email': 'operator@example.com',
+                'role': 'admin',
+              },
+              'permissions': ['cameras.view'],
+              'features': [
+                {'id': 'cameras', 'available': true},
+                {'id': 'camera_live_view', 'available': true},
+              ],
+            });
+          }
+          if (path == '/api/query') {
+            return _json(200, {'results': [], 'pagination': {}});
+          }
+          if (path == '/api/cameras/$_camId/snapshot' ||
+              path.startsWith('/api/cameras/$_camId/timeline/thumbnails/')) {
+            return _png(_fixedNow);
+          }
+          if (path == '/api/camera-relay-sessions' && req.method == 'POST') {
+            return _json(200, {
+              'data': {
+                'id': _relayId,
+                'camera_source_id': _camId,
+                'status': 'active',
+                'playback_state': 'ready',
+                'webrtc_enabled': true,
+                'ice_servers': [],
+              },
+            });
+          }
+          if (path == '/api/camera-relay-sessions/$_relayId/webrtc/session' &&
+              req.method == 'POST') {
+            return _json(200, {
+              'data': {
+                'relay_session_id': _relayId,
+                'viewer_session_id': _viewerId,
+                'offer_sdp': 'v=0\r\ns=synthetic-offer\r\n',
+                'ice_servers': [],
+                'remote_ice_candidates': [],
+                'ice_gathering_state': 'complete',
+              },
+            });
+          }
+          if (path.endsWith('/answer')) {
+            return _json(200, {
+              'data': {
+                'relay_session_id': _relayId,
+                'viewer_session_id': _viewerId,
+                'remote_ice_candidates': [],
+                'ice_gathering_state': 'complete',
+              },
+            });
+          }
+          if (path ==
+                  '/api/camera-relay-sessions/$_relayId/webrtc/session/$_viewerId' &&
+              req.method == 'DELETE') {
+            closeViewerCalls++;
+            return _json(200, {'ok': true});
+          }
+          if (path == '/api/camera-relay-sessions/$_relayId/close') {
+            closeRelayCalls++;
+            return _json(200, {
+              'data': {
+                'id': _relayId,
+                'camera_source_id': _camId,
+                'status': 'closed',
+                'playback_state': 'closed',
+                'webrtc_enabled': true,
+              },
+            });
+          }
+          if (path == '/api/cameras/$_camId/timeline') {
+            return _json(200, {
+              'data': {
+                'camera_source_id': _camId,
+                'from_us': _fixedNow
+                    .subtract(const Duration(hours: 2))
+                    .microsecondsSinceEpoch,
+                'to_us': _fixedNow.microsecondsSinceEpoch,
+                'blocks': [],
+                'gaps': [],
+                'buckets': [],
+              },
+            });
+          }
+          return _json(404, {'error': 'not_found'});
+        });
+
+        final store = await _seededStore(lockTimeoutSeconds: 0);
+        final clock = FakeClock(_fixedNow);
+        final container = ProviderContainer(
+          overrides: [
+            secureKeyValueStoreProvider.overrideWithValue(store),
+            mobileHttpClientProvider.overrideWithValue(httpClient),
+            deviceAuthProvider.overrideWithValue(const _FakeDeviceAuth()),
+            clockProvider.overrideWithValue(clock),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: const ServiceRadarRouterView(),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Hydration completes locked because timeout == 0; unlock first.
+        expect(
+          find.byKey(const ValueKey<String>('app_lock_screen')),
+          findsOneWidget,
+        );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('app_lock_unlock_button')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('app_lock_screen')),
+          findsNothing,
+        );
+
+        final api = CameraApi(
+          api: ServiceRadarApi(httpClient: httpClient, now: clock.now),
+          httpClient: httpClient,
+          baseUri: _baseUri,
+          auth: _FakeAuth(),
+          now: clock.now,
+        );
+        final queue = CameraSnapshotQueue(api: api, now: clock.now);
+        addTearDown(queue.dispose);
+
+        // Push CameraDetailScreen onto the router navigator.
+        final router = container.read(appRouterProvider);
+        unawaited(
+          Navigator.of(router.routerDelegate.navigatorKey.currentContext!).push(
+            MaterialPageRoute<void>(
+              builder: (_) => CameraDetailScreen(
+                camera: _makeCamera(),
+                api: api,
+                snapshotQueue: queue,
+                baseUri: _baseUri,
+                bootstrap: _makeBootstrap(),
+                liveRegistry: CameraLiveSessionRegistry(),
+                peerFactory: peerFactory,
+                hlsPlayerFactory: hlsFactory,
+                pipController: container.read(cameraPipControllerProvider),
+                isMeteredNetwork: () => false,
+                now: _fixedNow,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        expect(peerFactory.created, hasLength(1));
+        peerFactory.created.first.onConnectionState?.call('connected');
+        peerFactory.created.first.onFirstFrame?.call();
+        await tester.pump();
+
+        expect(
+          find.byKey(const ValueKey<String>('camera_pip_button')),
+          findsOneWidget,
+        );
+
+        // Tap PiP button and confirm native PiP entered.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_pip_button')),
+        );
+        await tester.pump();
+        expect(calls.where((c) => c.method == 'enterPiP'), hasLength(1));
+
+        await _emitNativePipEvent(tester, {
+          'event': 'active',
+          'inPipWindow': true,
+        });
+
+        // Android transitions Activity to paused while shrunk in PiP window.
+        for (final state in const [
+          AppLifecycleState.inactive,
+          AppLifecycleState.hidden,
+          AppLifecycleState.paused,
+        ]) {
+          tester.binding.handleAppLifecycleStateChanged(state);
+        }
+        await tester.pump();
+
+        // AppLockScreen MUST NOT cover the PiP video window, and WebRTC MUST
+        // stay connected without closing the relay.
+        expect(
+          find.byKey(const ValueKey<String>('app_lock_screen')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('camera_pip_window_stage')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('pip_fake_webrtc')),
+          findsOneWidget,
+        );
+        expect(closeRelayCalls, 0);
+        expect(closeViewerCalls, 0);
+        expect(peerFactory.created.first.disposed, isFalse);
+
+        // Restoring PiP to foreground keeps the existing peer and stays unlocked.
+        await _emitNativePipEvent(tester, {'event': 'restored'});
+        for (final state in const [
+          AppLifecycleState.hidden,
+          AppLifecycleState.inactive,
+          AppLifecycleState.resumed,
+        ]) {
+          tester.binding.handleAppLifecycleStateChanged(state);
+        }
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey<String>('app_lock_screen')),
+          findsNothing,
+        );
+        expect(peerFactory.created, hasLength(1));
+        expect(peerFactory.created.first.disposed, isFalse);
+
+        // Re-enter PiP, background app, and dismiss PiP without returning to foreground.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_pip_button')),
+        );
+        await tester.pump();
+        await _emitNativePipEvent(tester, {
+          'event': 'active',
+          'inPipWindow': true,
+        });
+        for (final state in const [
+          AppLifecycleState.inactive,
+          AppLifecycleState.hidden,
+          AppLifecycleState.paused,
+        ]) {
+          tester.binding.handleAppLifecycleStateChanged(state);
+        }
+        await tester.pump();
+
+        await _emitNativePipEvent(tester, {'event': 'stopped'});
+        await tester.pump();
+
+        // WebRTC is torn down cleanly and AppLockController locks immediately
+        // so zero background requests can run and AppLockScreen appears on
+        // the next foreground resume.
+        expect(closeViewerCalls, 1);
+        expect(closeRelayCalls, 1);
+        expect(peerFactory.created.first.disposed, isTrue);
+        expect(container.read(appLockControllerProvider).isLocked, isTrue);
+        expect(container.read(appLockStateProvider).isLocked, isTrue);
+
+        for (final state in const [
+          AppLifecycleState.hidden,
+          AppLifecycleState.inactive,
+          AppLifecycleState.resumed,
+        ]) {
+          tester.binding.handleAppLifecycleStateChanged(state);
+        }
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('app_lock_screen')),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'recorded HLS playback survives background PiP and syncs position/play state on iOS restore',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final peerFactory = _PipFakePeerFactory();
+        final hlsFactory = _PipFakeHlsFactory();
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+              const MethodChannel(MethodChannelCameraPipBridge.channelName),
+              (call) async {
+                if (call.method == 'isSupported') return true;
+                if (call.method == 'enterPiP') return true;
+                return null;
+              },
+            );
+        addTearDown(() {
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(
+                const MethodChannel(MethodChannelCameraPipBridge.channelName),
+                null,
+              );
+        });
+
+        final blockStart = _fixedNow.subtract(const Duration(minutes: 15));
+        final blockEnd = _fixedNow.subtract(const Duration(minutes: 5));
+        final httpClient = _FakeHttpClient((req) {
+          final path = req.uri.path;
+          if (path == '/api/cameras/$_camId/snapshot' ||
+              path.startsWith('/api/cameras/$_camId/timeline/thumbnails/')) {
+            return _png(_fixedNow);
+          }
+          if (path == '/api/camera-relay-sessions' && req.method == 'POST') {
+            return _json(200, {
+              'data': {
+                'id': _relayId,
+                'camera_source_id': _camId,
+                'status': 'active',
+                'playback_state': 'ready',
+                'webrtc_enabled': true,
+                'ice_servers': [],
+              },
+            });
+          }
+          if (path == '/api/camera-relay-sessions/$_relayId/webrtc/session' &&
+              req.method == 'POST') {
+            return _json(200, {
+              'data': {
+                'relay_session_id': _relayId,
+                'viewer_session_id': _viewerId,
+                'offer_sdp': 'v=0\r\ns=synthetic-offer\r\n',
+                'ice_servers': [],
+                'remote_ice_candidates': [],
+                'ice_gathering_state': 'complete',
+              },
+            });
+          }
+          if (path.endsWith('/answer')) {
+            return _json(200, {
+              'data': {
+                'relay_session_id': _relayId,
+                'viewer_session_id': _viewerId,
+                'remote_ice_candidates': [],
+                'ice_gathering_state': 'complete',
+              },
+            });
+          }
+          if (path == '/api/cameras/$_camId/timeline') {
+            return _json(200, {
+              'data': {
+                'camera_source_id': _camId,
+                'from_us': _fixedNow
+                    .subtract(const Duration(hours: 2))
+                    .microsecondsSinceEpoch,
+                'to_us': _fixedNow.microsecondsSinceEpoch,
+                'blocks': [
+                  {
+                    'id': 'blk-1',
+                    'recording_block_id': 'rb-1',
+                    'camera_source_id': _camId,
+                    'timeline_start_us': blockStart.microsecondsSinceEpoch,
+                    'timeline_end_us': blockEnd.microsecondsSinceEpoch,
+                    'playable?': true,
+                  },
+                ],
+                'gaps': [],
+                'buckets': [],
+              },
+            });
+          }
+          if (path == '/api/mobile/v1/cameras/$_camId/playback') {
+            return _json(200, {
+              'data': {
+                'playlist_path':
+                    '/api/mobile/v1/hls/synthetic-ticket/index.m3u8',
+                'expires_at': _fixedNow
+                    .add(const Duration(minutes: 10))
+                    .toIso8601String(),
+                'from_us': blockStart.microsecondsSinceEpoch,
+                'to_us': blockEnd.microsecondsSinceEpoch,
+              },
+            });
+          }
+          return _json(200, {'ok': true});
+        });
+
+        final api = CameraApi(
+          api: ServiceRadarApi(httpClient: httpClient, now: () => _fixedNow),
+          httpClient: httpClient,
+          baseUri: _baseUri,
+          auth: _FakeAuth(),
+          now: () => _fixedNow,
+        );
+        final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
+        addTearDown(queue.dispose);
+        final pipController = CameraPipController();
+        addTearDown(pipController.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildShiftTheme(Brightness.light, TargetPlatform.iOS),
+            home: MediaQuery(
+              data: const MediaQueryData(
+                size: Size(390, 844),
+                disableAnimations: true,
+              ),
+              child: CameraDetailScreen(
+                camera: _makeCamera(),
+                api: api,
+                snapshotQueue: queue,
+                baseUri: _baseUri,
+                bootstrap: _makeBootstrap(),
+                liveRegistry: CameraLiveSessionRegistry(),
+                peerFactory: peerFactory,
+                hlsPlayerFactory: hlsFactory,
+                pipController: pipController,
+                isMeteredNetwork: () => false,
+                now: _fixedNow,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 2));
+
+        // Enter recorded HLS playback.
+        await tester.tap(find.text('Recorded, 10 min'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(hlsFactory.created, hasLength(1));
+        final player = hlsFactory.created.first;
+        expect(player.isPlaying, isTrue);
+
+        // Start iOS PiP (floating native overlay, inPipWindow: false).
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_pip_button')),
+        );
+        await tester.pump();
+        await _emitNativePipEvent(tester, {
+          'event': 'active',
+          'inPipWindow': false,
+        });
+        // Dart video_player pauses while native AVPlayer drives iOS PiP.
+        expect(player.isPlaying, isFalse);
+
+        // Background lifecycle during PiP does not exit recording mode.
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await tester.pump();
+        expect(find.text('Back to live'), findsOneWidget);
+
+        // Restore from iOS PiP with native playback progress.
+        await _emitNativePipEvent(tester, {
+          'event': 'restored',
+          'inPipWindow': false,
+          'positionMs': 95000,
+          'isPlaying': true,
+        });
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pump();
+
+        expect(player.seeks.last, const Duration(seconds: 95));
+        expect(player.isPlaying, isTrue);
+      },
+    );
+
+    testWidgets(
+      'disposing CameraDetailScreen while PiP is active exits PiP and restores background AppLock',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final peerFactory = _PipFakePeerFactory();
+        final hlsFactory = _PipFakeHlsFactory();
+        final calls = <MethodCall>[];
+
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+              const MethodChannel(MethodChannelCameraPipBridge.channelName),
+              (call) async {
+                calls.add(call);
+                if (call.method == 'isSupported') return true;
+                if (call.method == 'enterPiP') return true;
+                return null;
+              },
+            );
+        addTearDown(() {
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(
+                const MethodChannel(MethodChannelCameraPipBridge.channelName),
+                null,
+              );
+        });
+
+        final httpClient = _FakeHttpClient((req) {
+          final path = req.uri.path;
+          if (path == '/.well-known/serviceradar/mobile') {
+            return _json(200, {
+              'product': 'serviceradar',
+              'api_level': 1,
+              'oauth': {
+                'authorization_path': '/oauth/authorize',
+                'token_path': '/oauth/token',
+                'revocation_path': '/oauth/revoke',
+                'client_id': 'serviceradar-mobile',
+                'redirect_uri': 'com.serviceradar.mobile:/oauth/callback',
+                'scope': 'mobile',
+              },
+              'sign_in': {'available': true},
+            });
+          }
+          if (path == '/api/mobile/v1/bootstrap') {
+            return _json(200, {
+              'api_level': 1,
+              'user': {
+                'id': 'user-synthetic-1',
+                'display_name': 'Example Operator',
+                'email': 'operator@example.com',
+                'role': 'admin',
+              },
+              'permissions': ['cameras.view'],
+              'features': [
+                {'id': 'cameras', 'available': true},
+                {'id': 'camera_live_view', 'available': true},
+              ],
+            });
+          }
+          if (path == '/api/query') {
+            return _json(200, {'results': [], 'pagination': {}});
+          }
+          if (path == '/api/cameras/$_camId/snapshot' ||
+              path.startsWith('/api/cameras/$_camId/timeline/thumbnails/')) {
+            return _png(_fixedNow);
+          }
+          if (path == '/api/camera-relay-sessions' && req.method == 'POST') {
+            return _json(200, {
+              'data': {
+                'id': _relayId,
+                'camera_source_id': _camId,
+                'status': 'active',
+                'playback_state': 'ready',
+                'webrtc_enabled': true,
+                'ice_servers': [],
+              },
+            });
+          }
+          if (path == '/api/camera-relay-sessions/$_relayId/webrtc/session' &&
+              req.method == 'POST') {
+            return _json(200, {
+              'data': {
+                'relay_session_id': _relayId,
+                'viewer_session_id': _viewerId,
+                'offer_sdp': 'v=0\r\ns=synthetic-offer\r\n',
+                'ice_servers': [],
+                'remote_ice_candidates': [],
+                'ice_gathering_state': 'complete',
+              },
+            });
+          }
+          if (path.endsWith('/answer')) {
+            return _json(200, {
+              'data': {
+                'relay_session_id': _relayId,
+                'viewer_session_id': _viewerId,
+                'remote_ice_candidates': [],
+                'ice_gathering_state': 'complete',
+              },
+            });
+          }
+          if (path == '/api/cameras/$_camId/timeline') {
+            return _json(200, {
+              'data': {
+                'camera_source_id': _camId,
+                'from_us': _fixedNow
+                    .subtract(const Duration(hours: 2))
+                    .microsecondsSinceEpoch,
+                'to_us': _fixedNow.microsecondsSinceEpoch,
+                'blocks': [],
+                'gaps': [],
+                'buckets': [],
+              },
+            });
+          }
+          return _json(200, {'ok': true});
+        });
+
+        final store = await _seededStore(lockTimeoutSeconds: 0);
+        final clock = FakeClock(_fixedNow);
+        final container = ProviderContainer(
+          overrides: [
+            secureKeyValueStoreProvider.overrideWithValue(store),
+            mobileHttpClientProvider.overrideWithValue(httpClient),
+            deviceAuthProvider.overrideWithValue(const _FakeDeviceAuth()),
+            clockProvider.overrideWithValue(clock),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: const ServiceRadarRouterView(),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('app_lock_unlock_button')),
+        );
+        await tester.pumpAndSettle();
+
+        final api = CameraApi(
+          api: ServiceRadarApi(httpClient: httpClient, now: clock.now),
+          httpClient: httpClient,
+          baseUri: _baseUri,
+          auth: _FakeAuth(),
+          now: clock.now,
+        );
+        final queue = CameraSnapshotQueue(api: api, now: clock.now);
+        addTearDown(queue.dispose);
+
+        final router = container.read(appRouterProvider);
+        final nav = Navigator.of(
+          router.routerDelegate.navigatorKey.currentContext!,
+        );
+        unawaited(
+          nav.push(
+            MaterialPageRoute<void>(
+              builder: (_) => CameraDetailScreen(
+                camera: _makeCamera(),
+                api: api,
+                snapshotQueue: queue,
+                baseUri: _baseUri,
+                bootstrap: _makeBootstrap(),
+                liveRegistry: CameraLiveSessionRegistry(),
+                peerFactory: peerFactory,
+                hlsPlayerFactory: hlsFactory,
+                pipController: container.read(cameraPipControllerProvider),
+                isMeteredNetwork: () => false,
+                now: _fixedNow,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        peerFactory.created.first.onConnectionState?.call('connected');
+        peerFactory.created.first.onFirstFrame?.call();
+        await tester.pump();
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_pip_button')),
+        );
+        await tester.pump();
+        await _emitNativePipEvent(tester, {
+          'event': 'active',
+          'inPipWindow': false,
+        });
+        expect(container.read(cameraPipControllerProvider).isPipActive, isTrue);
+
+        // Pop CameraDetailScreen (simulating navigation away or sign-out while
+        // native PiP is active).
+        nav.pop();
+        await tester.pumpAndSettle();
+
+        // Active PiP must be exited when the owning camera screen disposes so
+        // native iOS AVPlayer/WebRTC PiP does not outlive the screen and
+        // AppLock is re-armed for subsequent background transitions.
+        expect(
+          calls.where((c) => c.method == 'exitPiP'),
+          hasLength(1),
+          reason: 'Disposing CameraDetailScreen while PiP is active must invoke exitPiP.',
+        );
+
+        // Even before native finishes emitting stopped, AppLock must not stay
+        // suppressed after leaving CameraDetailScreen.
+        for (final state in const [
+          AppLifecycleState.inactive,
+          AppLifecycleState.hidden,
+          AppLifecycleState.paused,
+          AppLifecycleState.hidden,
+          AppLifecycleState.inactive,
+          AppLifecycleState.resumed,
+        ]) {
+          tester.binding.handleAppLifecycleStateChanged(state);
+        }
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('app_lock_screen')),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'WebRTC stream ending as liveOff mid-PiP exits active PiP cleanly',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        var relayOpenCount = 0;
+        final peerFactory = _PipFakePeerFactory();
+        final hlsFactory = _PipFakeHlsFactory();
+        final calls = <MethodCall>[];
+
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+              const MethodChannel(MethodChannelCameraPipBridge.channelName),
+              (call) async {
+                calls.add(call);
+                if (call.method == 'isSupported') return true;
+                if (call.method == 'enterPiP') return true;
+                return null;
+              },
+            );
+        addTearDown(() {
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(
+                const MethodChannel(MethodChannelCameraPipBridge.channelName),
+                null,
+              );
+        });
+
+        final httpClient = _FakeHttpClient((req) {
+          final path = req.uri.path;
+          if (path == '/api/cameras/$_camId/snapshot' ||
+              path.startsWith('/api/cameras/$_camId/timeline/thumbnails/')) {
+            return _png(_fixedNow);
+          }
+          if (path == '/api/camera-relay-sessions' && req.method == 'POST') {
+            relayOpenCount++;
+            return _json(200, {
+              'data': {
+                'id': _relayId,
+                'camera_source_id': _camId,
+                'status': relayOpenCount == 1 ? 'active' : 'closed',
+                'playback_state': relayOpenCount == 1 ? 'ready' : 'closed',
+                'webrtc_enabled': relayOpenCount == 1,
+                'ice_servers': [],
+              },
+            });
+          }
+          if (path == '/api/camera-relay-sessions/$_relayId/webrtc/session' &&
+              req.method == 'POST') {
+            return _json(200, {
+              'data': {
+                'relay_session_id': _relayId,
+                'viewer_session_id': _viewerId,
+                'offer_sdp': 'v=0\r\ns=synthetic-offer\r\n',
+                'ice_servers': [],
+                'remote_ice_candidates': [],
+                'ice_gathering_state': 'complete',
+              },
+            });
+          }
+          if (path.endsWith('/answer')) {
+            return _json(200, {
+              'data': {
+                'relay_session_id': _relayId,
+                'viewer_session_id': _viewerId,
+                'remote_ice_candidates': [],
+                'ice_gathering_state': 'complete',
+              },
+            });
+          }
+          if (path == '/api/cameras/$_camId/timeline') {
+            return _json(200, {
+              'data': {
+                'camera_source_id': _camId,
+                'from_us': _fixedNow
+                    .subtract(const Duration(hours: 2))
+                    .microsecondsSinceEpoch,
+                'to_us': _fixedNow.microsecondsSinceEpoch,
+                'blocks': [],
+                'gaps': [],
+                'buckets': [],
+              },
+            });
+          }
+          return _json(200, {'ok': true});
+        });
+
+        final api = CameraApi(
+          api: ServiceRadarApi(httpClient: httpClient, now: () => _fixedNow),
+          httpClient: httpClient,
+          baseUri: _baseUri,
+          auth: _FakeAuth(),
+          now: () => _fixedNow,
+        );
+        final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
+        addTearDown(queue.dispose);
+        final pipController = CameraPipController();
+        addTearDown(pipController.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildShiftTheme(Brightness.light, TargetPlatform.iOS),
+            home: CameraDetailScreen(
+              camera: _makeCamera(),
+              api: api,
+              snapshotQueue: queue,
+              baseUri: _baseUri,
+              bootstrap: _makeBootstrap(),
+              liveRegistry: CameraLiveSessionRegistry(),
+              peerFactory: peerFactory,
+              hlsPlayerFactory: hlsFactory,
+              pipController: pipController,
+              isMeteredNetwork: () => false,
+              now: _fixedNow,
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        peerFactory.created.first.onConnectionState?.call('connected');
+        peerFactory.created.first.onFirstFrame?.call();
+        await tester.pump();
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_pip_button')),
+        );
+        await tester.pump();
+        await _emitNativePipEvent(tester, {
+          'event': 'active',
+          'inPipWindow': false,
+        });
+        expect(pipController.isPipActive, isTrue);
+
+        // Simulate WebRTC connection dropping mid-PiP and the server
+        // reporting live view turned off on reconnect.
+        peerFactory.created.first.onConnectionState?.call('closed');
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 2));
+
+        expect(find.text('Live off'), findsOneWidget);
+        expect(
+          calls.where((c) => c.method == 'exitPiP'),
+          hasLength(1),
+          reason: 'When live WebRTC transitions to liveOff mid-PiP, active PiP must exit.',
+        );
+      },
+    );
+
+    testWidgets(
+      'failed second enterPiP after a prior restore clears stale restore state so background AppLock still fires',
+      (tester) async {
+        var allowEnter = true;
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+              const MethodChannel(MethodChannelCameraPipBridge.channelName),
+              (call) async {
+                if (call.method == 'isSupported') return true;
+                if (call.method == 'enterPiP') return allowEnter;
+                return null;
+              },
+            );
+        addTearDown(() {
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(
+                const MethodChannel(MethodChannelCameraPipBridge.channelName),
+                null,
+              );
+        });
+
+        final store = await _seededStore(lockTimeoutSeconds: 0);
+        final clock = FakeClock(_fixedNow);
+        final httpClient = _FakeHttpClient((req) {
+          if (req.uri.path == '/api/mobile/v1/bootstrap') {
+            return _json(200, {
+              'api_level': 1,
+              'user': {
+                'id': 'user-synthetic-1',
+                'display_name': 'Example Operator',
+                'email': 'operator@example.com',
+                'role': 'admin',
+              },
+              'permissions': ['cameras.view'],
+              'features': [
+                {'id': 'cameras', 'available': true},
+                {'id': 'camera_live_view', 'available': true},
+              ],
+            });
+          }
+          if (req.uri.path == '/api/query') {
+            return _json(200, {'results': [], 'pagination': {}});
+          }
+          return _json(404, {'error': 'not_found'});
+        });
+        final container = ProviderContainer(
+          overrides: [
+            secureKeyValueStoreProvider.overrideWithValue(store),
+            mobileHttpClientProvider.overrideWithValue(httpClient),
+            deviceAuthProvider.overrideWithValue(const _FakeDeviceAuth()),
+            clockProvider.overrideWithValue(clock),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: const ServiceRadarRouterView(),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('app_lock_unlock_button')),
+        );
+        await tester.pumpAndSettle();
+
+        final pip = container.read(cameraPipControllerProvider);
+        const ctx = CameraPipPlaybackContext(
+          mode: CameraPipMode.webrtc,
+          textureId: 99,
+        );
+
+        // First PiP cycle succeeds and restores cleanly.
+        expect(await pip.enterPiP(ctx), isTrue);
+        await _emitNativePipEvent(tester, {
+          'event': 'active',
+          'inPipWindow': false,
+        });
+        await _emitNativePipEvent(tester, {'event': 'restored'});
+        expect(container.read(appLockControllerProvider).isPipActive, isFalse);
+
+        // App backgrounds right as a second enterPiP attempt fails synchronously.
+        allowEnter = false;
+        final enterFuture = pip.enterPiP(ctx);
+        for (final state in const [
+          AppLifecycleState.inactive,
+          AppLifecycleState.hidden,
+          AppLifecycleState.paused,
+        ]) {
+          tester.binding.handleAppLifecycleStateChanged(state);
+        }
+        expect(await enterFuture, isFalse);
+        await tester.pump();
+
+        expect(container.read(appLockControllerProvider).isPipActive, isFalse);
+        expect(container.read(appLockControllerProvider).isLocked, isTrue);
+
+        for (final state in const [
+          AppLifecycleState.hidden,
+          AppLifecycleState.inactive,
+          AppLifecycleState.resumed,
+        ]) {
+          tester.binding.handleAppLifecycleStateChanged(state);
+        }
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('app_lock_screen')),
+          findsOneWidget,
+        );
+      },
+    );
+  });
+}

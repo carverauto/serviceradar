@@ -103,6 +103,12 @@ class CameraLiveSessionRegistry {
   }
 }
 
+/// Optional capability implemented by native WebRTC peers exposing their
+/// platform renderer texture ID for Picture-in-Picture frame mirroring.
+abstract interface class PipVideoSource {
+  int? get videoTextureId;
+}
+
 /// Abstract WebRTC peer wrapper so state-machine tests run without native plugins.
 abstract interface class CameraWebRtcPeer {
   Future<String> acceptOfferAndCreateAnswer({
@@ -165,7 +171,7 @@ class FlutterWebRtcPeerFactory implements CameraWebRtcPeerFactory {
   }
 }
 
-class _FlutterWebRtcPeer implements CameraWebRtcPeer {
+class _FlutterWebRtcPeer implements CameraWebRtcPeer, PipVideoSource {
   _FlutterWebRtcPeer(this._renderer);
 
   final RTCVideoRenderer _renderer;
@@ -175,6 +181,9 @@ class _FlutterWebRtcPeer implements CameraWebRtcPeer {
   bool _audioMuted = true;
   bool _disposed = false;
   bool _firstFrameFired = false;
+
+  @override
+  int? get videoTextureId => _disposed ? null : _renderer.textureId;
 
   @override
   Future<String> acceptOfferAndCreateAnswer({

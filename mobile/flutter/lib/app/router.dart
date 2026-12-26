@@ -623,6 +623,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
               }
               final bootstrap = r.watch(bootstrapProvider).value;
               final liveRegistry = r.watch(cameraLiveSessionRegistryProvider);
+              final pipController = r.watch(cameraPipControllerProvider);
               final store = r.read(installationStoreProvider);
               final installationId = s.installation.id;
               final starredIds =
@@ -646,6 +647,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
                   baseUri: s.baseUri,
                   bootstrap: bootstrap,
                   liveRegistry: liveRegistry,
+                  pipController: pipController,
                   initialSearchHit: initialSearchHit,
                   now: r.watch(clockProvider).now(),
                   isStarred: isStarred,
@@ -659,6 +661,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
                 baseUri: s.baseUri,
                 bootstrap: bootstrap,
                 liveRegistry: liveRegistry,
+                pipController: pipController,
                 initialSearchHit: initialSearchHit,
                 isStarred: isStarred,
                 onToggleStar: onToggleStar,

@@ -1,0 +1,62 @@
+# ServiceRadar Mobile Store Release Guide
+
+This directory contains public-safe App Store / TestFlight and Google Play
+Store metadata templates and release packaging instructions for
+`mobile/flutter` (`com.serviceradar.mobile`).
+
+Never commit signing certificates, `.p12`, `.mobileprovision`, `.jks`/`.keystore`,
+`key.properties`, `ExportOptions.plist`, `LocalSigning.xcconfig`, or real Apple
+Team IDs to git.
+
+## Identifiers & Compliance
+
+- **Bundle ID / Application ID**: `com.serviceradar.mobile`
+- **Privacy Policy**: `https://serviceradar.cloud/privacy`
+- **iOS Export Compliance**: `ITSAppUsesNonExemptEncryption` is set to `false` in
+  `ios/Runner/Info.plist` (standard OS HTTPS/TLS + Apple-exempt authentication
+  and Keychain storage only).
+- **iOS Background Modes**: `audio` is declared in `ios/Runner/Info.plist`
+  solely to satisfy Apple Picture-in-Picture background playback requirements;
+  camera streams remain muted.
+
+## iOS (TestFlight / App Store Connect)
+
+1. Copy `ios/ExportOptions.plist.template` to `ios/ExportOptions.plist`
+   (gitignored) and set your Apple Developer Team ID in `teamID`.
+2. Optionally create `ios/Flutter/LocalSigning.xcconfig` (gitignored):
+   ```xcconfig
+   DEVELOPMENT_TEAM = YOUR_APPLE_TEAM_ID
+   ```
+   Or pass `DEVELOPMENT_TEAM=...` via `xcodebuild` / Xcode Signing & Capabilities.
+3. Build the release archive and IPA:
+   ```bash
+   cd mobile/flutter
+   flutter pub get --enforce-lockfile
+   flutter build ipa --release --export-options-plist=ios/ExportOptions.plist
+   ```
+4. Upload `build/ios/ipa/*.ipa` to App Store Connect / TestFlight using Apple
+   Transporter or `xcrun altool` / `xcrun notarytool` / App Store Connect API key.
+
+## Android (Google Play Store)
+
+1. Create an upload keystore outside the repository (or in a gitignored path)
+   and either:
+   - Copy `android/key.properties.template` to `android/key.properties`
+     (gitignored) and fill in your keystore path, alias, and passwords; OR
+   - Export `SERVICERADAR_ANDROID_KEYSTORE_PATH`,
+     `SERVICERADAR_ANDROID_KEYSTORE_PASSWORD`, `SERVICERADAR_ANDROID_KEY_ALIAS`,
+     and `SERVICERADAR_ANDROID_KEY_PASSWORD`.
+2. Set `SERVICERADAR_REQUIRE_RELEASE_SIGNING=true` when building store artifacts
+   so Gradle fails fast if release credentials are missing:
+   ```bash
+   cd mobile/flutter
+   flutter pub get --enforce-lockfile
+   SERVICERADAR_REQUIRE_RELEASE_SIGNING=true flutter build appbundle --release
+   ```
+3. Upload `build/app/outputs/bundle/release/app-release.aab` to Google Play
+   Console (Internal Testing / Production).
+
+## Attributions
+
+See `store/metadata/en-US/attributions.md` for bundled third-party font, icon,
+and map data attributions.

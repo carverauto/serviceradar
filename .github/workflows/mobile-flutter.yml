@@ -76,3 +76,72 @@ jobs:
 
       - name: Build debug Android APK
         run: flutter build apk --debug
+
+      - name: Verify public-repo store config hygiene
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          import plistlib
+          import re
+          import xml.etree.ElementTree as ET
+
+          pbxproj = pathlib.Path("ios/Runner.xcodeproj/project.pbxproj").read_text(encoding="utf-8")
+          assert "DEVELOPMENT_TEAM" not in pbxproj, "DEVELOPMENT_TEAM must not be committed"
+          assert "PRODUCT_BUNDLE_IDENTIFIER = com.serviceradar.mobile;" in pbxproj
+
+          info = plistlib.loads(pathlib.Path("ios/Runner/Info.plist").read_bytes())
+          assert info.get("ITSAppUsesNonExemptEncryption") is False
+          assert "audio" in info.get("UIBackgroundModes", [])
+          for key in (
+              "NSFaceIDUsageDescription",
+              "NSCameraUsageDescription",
+              "NSLocalNetworkUsageDescription",
+              "NSLocationWhenInUseUsageDescription",
+          ):
+              assert info.get(key), f"Missing {key} in Info.plist"
+
+          export_tpl = plistlib.loads(pathlib.Path("ios/ExportOptions.plist.template").read_bytes())
+          assert export_tpl.get("teamID") == "YOUR_APPLE_TEAM_ID"
+
+          ns = {"android": "http://schemas.android.com/apk/res/android"}
+          manifest = ET.parse("android/app/src/main/AndroidManifest.xml").getroot()
+          app = manifest.find("application")
+          assert app is not None
+          assert app.get(f"{{{ns['android']}}}allowBackup") == "false"
+          assert app.get(f"{{{ns['android']}}}networkSecurityConfig") == "@xml/network_security_config"
+          main_act = next(
+              (a for a in app.findall("activity") if a.get(f"{{{ns['android']}}}name") == ".MainActivity"),
+              None,
+          )
+          assert main_act is not None
+          assert main_act.get(f"{{{ns['android']}}}supportsPictureInPicture") == "true"
+
+          gradle = pathlib.Path("android/app/build.gradle.kts").read_text(encoding="utf-8")
+          assert re.search(r'applicationId\s*=\s*"com\.serviceradar\.mobile"', gradle)
+          assert pathlib.Path("store/metadata/en-US/privacy_url.txt").read_text(encoding="utf-8").strip() == "https://serviceradar.cloud/privacy"
+          PY
+
+  verify-ios:
+    runs-on: macos-15
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: mobile/flutter
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@1508160852fb97248640997f7cfb38da241df0ba # subosito/flutter-action@v2.9.1
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Build iOS app without codesigning
+        run: flutter build ios --no-codesign
