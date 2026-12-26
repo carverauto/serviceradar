@@ -199,14 +199,25 @@ fn summarize(
         return too_many("repeated OIDs");
     }
 
-    // Only the last definition of a name with an OID counts. SMIv1 traps have no OID.
+    // Only the last definition of a name with an OID counts, and one whose OID cannot be read
+    // only when no other one can be read. SMIv1 traps have no OID.
+    let has_steps = |definition: &&Definition| {
+        definition
+            .oid()
+            .is_some_and(|oid| !oid.components.is_empty())
+    };
+    let readable = module.definitions.iter().filter(has_steps);
+    let readable: HashSet<&str> = readable.map(Definition::name).collect();
     let mut seen = HashSet::new();
     let mut with_oid: Vec<_> = module
         .definitions
         .iter()
         .rev()
         .filter(|definition| !matches!(definition, Definition::TypeDef(_)))
-        .filter(|definition| definition.oid().is_none() || seen.insert(definition.name()))
+        .filter(|definition| {
+            let counts = has_steps(definition) || !readable.contains(definition.name());
+            definition.oid().is_none() || (counts && seen.insert(definition.name()))
+        })
         .map(|definition| {
             let line = line_of(document, definition.range());
             (definition.name().into(), line, start_of(definition))

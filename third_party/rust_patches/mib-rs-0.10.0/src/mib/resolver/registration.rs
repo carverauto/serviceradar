@@ -139,15 +139,21 @@ pub(super) fn group_imports(ir_mod: &ir::Module) -> Vec<Import> {
         .collect()
 }
 
-/// Only the last definition with an OID of a repeated name is kept. Types and SMIv1 traps
-/// have no OID and stay.
+/// Only the last definition with an OID of a repeated name is kept. One whose OID cannot be
+/// read counts only when no other one can be read. Types and SMIv1 traps have no OID and stay.
 fn keep_last_definitions(module: &mut ir::Module) {
+    let has_steps = |def: &&ir::Definition| def.oid().is_some_and(|oid| !oid.components.is_empty());
+    let readable = module.definitions.iter().filter(has_steps);
+    let readable: HashSet<String> = readable.map(|def| def.name().to_owned()).collect();
     let mut seen = HashSet::new();
     let mut keep: Vec<bool> = module
         .definitions
         .iter()
         .rev()
-        .map(|def| def.oid().is_none() || seen.insert(def.name().to_owned()))
+        .map(|def| {
+            let counts = has_steps(&def) || !readable.contains(def.name());
+            def.oid().is_none() || (counts && seen.insert(def.name().to_owned()))
+        })
         .collect();
     keep.reverse();
     let mut keep = keep.into_iter();

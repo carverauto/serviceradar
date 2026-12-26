@@ -293,8 +293,24 @@ impl Names {
         has(&self.imported, module, name) || get(&self.labels, module, name).is_some()
     }
 
+    /// Whether definitions can use a label, those of the module that writes it or of the one
+    /// that it is written with.
+    fn can_use_label(
+        &self,
+        ctx: &ResolverContext,
+        module: IrModuleId,
+        of_module: Option<&str>,
+        name: &str,
+    ) -> bool {
+        match of_module {
+            Some(of_module) => self.qualified(ctx, of_module, name).is_some(),
+            None => self.definition(ctx, module, name).is_some() || !self.is_reserved(module, name),
+        }
+    }
+
     /// The node that all modules give to each of `wanted`. There is none when one module
-    /// writes the name for another node or for a step without a node.
+    /// writes the name for another node, for a step without a node, or as a label that its
+    /// definitions cannot use.
     pub fn only_nodes(
         &self,
         ctx: &ResolverContext,
@@ -313,8 +329,11 @@ impl Names {
         for (od, steps) in oid_defs.iter().zip(all) {
             add(od.name(), steps.last());
             for (step, component) in components(ctx, od).iter().enumerate() {
-                if let Some((_, label)) = self.written_label(ctx, od.ir_mod, step, component) {
-                    add(label.name, steps.node(step));
+                if let Some((of_module, label)) =
+                    self.written_label(ctx, od.ir_mod, step, component)
+                {
+                    let usable = self.can_use_label(ctx, od.ir_mod, of_module, label.name);
+                    add(label.name, steps.node(step).filter(|_| usable));
                 }
             }
         }
@@ -402,8 +421,8 @@ pub(super) fn resolve(ctx: &mut ResolverContext, names: &Names, oid_defs: &[OidD
     for &position in &standard {
         resolver.resolve(ctx, position);
     }
-    let known = |position: &usize| resolver.all[*position].last().is_some();
-    resolver.standard = Some(standard.into_iter().filter(known).collect());
+    let known = |position: usize| (position, resolver.all[position].nodes.len());
+    resolver.standard = Some(standard.into_iter().map(known).collect());
     for position in 0..oid_defs.len() {
         resolver.resolve(ctx, position);
     }
@@ -418,9 +437,9 @@ struct StepResolver<'a> {
     names: &'a Names,
     oid_defs: &'a [OidDef],
     all: Vec<Steps>,
-    /// The standard definitions that have an OID without the help of another module. `None`
-    /// while these are resolved, and only these.
-    standard: Option<HashSet<usize>>,
+    /// How many steps of each standard definition have a node without the help of another
+    /// module. `None` while these are resolved, and only these.
+    standard: Option<HashMap<usize, usize>>,
 }
 
 enum Step {
@@ -539,15 +558,18 @@ impl StepResolver<'_> {
     /// module that uses one of these names for a node of its own.
     fn standard_child(&self, ctx: &ResolverContext, parent: NodeId, name: &str) -> Option<NodeId> {
         let standard = self.standard.as_ref()?;
-        let node = match self.names.standard(ctx, name)? {
-            Target::Definition(position) if standard.contains(&position) => {
-                self.all[position].last()?
+        let (definition, step) = match self.names.standard(ctx, name)? {
+            Target::Definition(definition) => {
+                let steps = components(ctx, &self.oid_defs[definition]).len();
+                (definition, steps.checked_sub(1)?)
             }
-            Target::Label { definition, step } if standard.contains(&definition) => {
-                self.all[definition].node(step)?
-            }
-            _ => return None,
+            Target::Label { definition, step } => (definition, step),
+            Target::Root(_) => return None,
         };
+        if step >= *standard.get(&definition)? {
+            return None;
+        }
+        let node = self.all[definition].node(step)?;
         (ctx.mib.tree().get(node).parent() == Some(parent)).then_some(node)
     }
 }

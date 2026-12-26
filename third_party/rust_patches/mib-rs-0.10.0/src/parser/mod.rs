@@ -632,7 +632,6 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
         }
 
         let mut body: Vec<Definition> = Vec::new();
-        let mut without_oid = Vec::new();
         while !self.at_module_end() && !self.is_eof() {
             self.skip_exports();
 
@@ -660,20 +659,21 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
                 Ok(def) => body.push(def),
                 Err(diag) => {
                     self.record_parse_error(diag);
-                    // Keep the name and OID, so that definitions below it still resolve.
+                    // Keep the name and OID, so that definitions below it still resolve. An
+                    // empty OID stands for one that cannot be read, so that the name means
+                    // nothing else.
                     let oid = self.recover_to_definition();
                     if named {
                         let name = self.make_ident(name_token);
-                        match oid {
-                            Some(oid) => {
-                                body.push(Definition::ValueAssignment(ValueAssignmentDef {
-                                    name,
-                                    span: cover(name_token.span, oid.span),
-                                    oid,
-                                }))
-                            }
-                            None => without_oid.push(name),
-                        }
+                        let oid = oid.unwrap_or_else(|| OidAssignment {
+                            components: Vec::new(),
+                            span: name.span,
+                        });
+                        body.push(Definition::ValueAssignment(ValueAssignmentDef {
+                            name,
+                            span: cover(name_token.span, oid.span),
+                            oid,
+                        }));
                     }
                     if self.current_span() == pos_before {
                         self.advance();
@@ -681,8 +681,6 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
                 }
             }
         }
-
-        self.keep_names(&mut body, without_oid);
 
         if self.check(SyntaxKind::KwEnd) {
             self.advance();
@@ -714,28 +712,6 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
             span,
             diagnostics,
         }
-    }
-
-    /// A definition whose OID cannot be read becomes one with an empty OID, so that its name
-    /// means nothing else. Another definition of that name counts more.
-    fn keep_names(&self, body: &mut Vec<Definition>, without_oid: Vec<Ident>) {
-        if without_oid.is_empty() {
-            return;
-        }
-        let known = body.iter().filter_map(|def| Some(def.name()?.name.clone()));
-        let mut known: HashSet<String> = known.collect();
-        for name in without_oid {
-            if known.insert(name.name.clone()) {
-                let span = name.span;
-                let components = Vec::new();
-                body.push(Definition::ValueAssignment(ValueAssignmentDef {
-                    name,
-                    oid: OidAssignment { components, span },
-                    span,
-                }));
-            }
-        }
-        body.sort_by_key(|def| def.span().start());
     }
 
     /// The lexer consumes each EXPORTS body, leaving the keyword and

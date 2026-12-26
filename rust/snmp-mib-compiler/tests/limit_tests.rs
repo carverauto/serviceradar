@@ -127,6 +127,10 @@ fn mass_duplicates_are_refused() {
     let refused = Collection::single(&module_text("ACME-MIB", &same_name)).try_compile();
     assert_eq!(limit(refused), "repeated names");
 
+    let unreadable = "x OBJECT IDENTIFIER ::= { enterprises 4294967296 }\n".repeat(1100);
+    let refused = Collection::single(&module_text("ACME-MIB", &unreadable)).try_compile();
+    assert_eq!(limit(refused), "repeated names");
+
     let same_oid: String = (0..1100)
         .map(|number| format!("x{number} OBJECT IDENTIFIER ::= {{ enterprises 1 }}\n"))
         .collect();

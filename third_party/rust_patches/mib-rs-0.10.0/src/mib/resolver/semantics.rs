@@ -1569,9 +1569,11 @@ fn lookup_notification_object(
     name: &str,
 ) -> NotificationObjectLookup {
     if let Some(obj_id) = lookup_object_in_module_scope(ctx, ir_mod, name) {
+        // An object without an OID is of no use, and no other one takes its place.
+        let has_node = ctx.mib.raw().object(obj_id).node().is_some();
         return NotificationObjectLookup {
-            object: Some(obj_id),
-            node_found: true,
+            object: has_node.then_some(obj_id),
+            node_found: has_node,
         };
     }
 
@@ -1591,10 +1593,13 @@ fn lookup_notification_object(
         };
     }
 
-    let object =
-        super::rules::allows_global_fallback(ResolutionDomain::NotificationObject, ctx.strictness)
-            .then(|| only_object(ctx, name))
-            .flatten();
+    let own = ctx.module_oid_def_names.get(&ir_mod);
+    let is_own = own.is_some_and(|names| names.contains(name));
+    let fallback =
+        super::rules::allows_global_fallback(ResolutionDomain::NotificationObject, ctx.strictness);
+    let object = (fallback && !is_own)
+        .then(|| only_object(ctx, name))
+        .flatten();
     NotificationObjectLookup {
         object,
         node_found: object.is_some(),

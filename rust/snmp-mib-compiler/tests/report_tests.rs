@@ -187,7 +187,7 @@ fn a_name_that_is_defined_twice_is_reported_and_has_the_last_oid() {
             "acme/module.mib",
             9,
             "level",
-            "defined 2 times, first in line 3; only the last one and SMIv1 traps get an OID"
+            "defined 2 times, first in line 3; only the last one with an OID that can be read and SMIv1 traps get an OID"
         )]
     );
 }
@@ -409,5 +409,58 @@ fn an_identifier_is_not_an_object_of_a_notification() {
         let entry = compiled.catalog.get(&enterprise(&[99992, 0, 1])).unwrap();
         assert_eq!(entry.objects().count(), 0);
         assert_eq!(compiled.findings("unresolved_reference").len(), 1);
+    }
+}
+
+/// The object of the module it means has no OID, so an object elsewhere is not the one.
+#[test]
+fn an_object_without_an_oid_is_missing_from_its_notification() {
+    let up = "up NOTIFICATION-TYPE OBJECTS { level } STATUS current DESCRIPTION \"x\"\n\
+         ::= { enterprises 99992 0 1 }\n";
+    let import = "ACME-MIB DEFINITIONS ::= BEGIN\nIMPORTS NOTIFICATION-TYPE, enterprises\n\
+         FROM SNMPv2-SMI level FROM LEVEL-MIB;\n"
+        .to_string()
+        + up
+        + "END\n";
+    let failed = scalar("level", "missing 1");
+    let identifier = "level OBJECT IDENTIFIER ::= { missing 1 }\n";
+    for (level, acme) in [
+        (failed.as_str(), import),
+        ("", module_text("ACME-MIB", &(failed.clone() + up))),
+        ("", module_text("ACME-MIB", &(identifier.to_string() + up))),
+    ] {
+        let level = module_text("LEVEL-MIB", level);
+        let other = module_text("OTHER-MIB", &scalar("level", "enterprises 99990 1"));
+        let compiled = Collection::new()
+            .pack(
+                "other",
+                "vendor",
+                &[("other.mib", &other), ("level.mib", &level)],
+            )
+            .pack("acme", "vendor", &[("acme.mib", &acme)])
+            .compile();
+        let entry = compiled.catalog.get(&enterprise(&[99992, 0, 1])).unwrap();
+        assert_eq!(entry.objects().count(), 0, "{acme}");
+        assert_eq!(compiled.findings("unresolved_reference").len(), 1, "{acme}");
+    }
+}
+
+/// A definition with an OID that cannot be read is one of the definitions with its name, but
+/// one that can be read gets the OID.
+#[test]
+fn a_repeated_name_is_reported_when_an_oid_cannot_be_read() {
+    let good = "level OBJECT IDENTIFIER ::= { enterprises 99999 }\n";
+    let bad = "level OBJECT IDENTIFIER ::= { enterprises 4294967296 }\n";
+    for (first, second, name, unresolved) in [
+        (good, bad, "ACME-MIB::level", 0),
+        (bad, good, "ACME-MIB::level", 0),
+        (bad, bad, "", 1),
+    ] {
+        let text = module_text("ACME-MIB", &format!("{first}{second}"));
+        let compiled = Collection::single(&text).compile();
+        assert_eq!(compiled.name(&enterprise(&[99999])), name, "{text}");
+        assert_eq!(compiled.findings("duplicate_name").len(), 1, "{text}");
+        let missing = compiled.findings("unresolved_object").len();
+        assert_eq!(missing, unresolved, "{text}");
     }
 }

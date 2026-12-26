@@ -96,6 +96,23 @@ fn a_standard_module_that_uses_a_vendor_module_does_not_change_it() {
     }
 }
 
+/// The steps before the one that fails are standard nodes.
+#[test]
+fn a_standard_definition_that_fails_still_names_its_first_steps() {
+    let smi = [
+        ("broken", "iso org(3) missing 1"),
+        ("enterprises", "iso 3 6 1 4 1"),
+    ];
+    let acme = [("org", "iso 9"), ("x", "iso org 7")];
+    let modules = [("SNMPv2-SMI", "", &smi[..]), ("ACME-MIB", "", &acme[..])];
+    for reversed in [false, true] {
+        let compiled = compile(&modules, reversed);
+        let names = [&[1, 9][..], &[1, 3, 7], &[1, 9, 7]].map(|oid| compiled.name(oid));
+        let expected = ["ACME-MIB::org", "ACME-MIB::x", ""];
+        assert_eq!(names, expected, "reversed: {reversed}");
+    }
+}
+
 /// SNMPv2-SMI has the names of all roots, also when nothing uses them.
 #[test]
 fn every_root_is_a_name_of_the_standard_module() {

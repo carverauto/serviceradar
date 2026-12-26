@@ -66,28 +66,62 @@ fn a_trap_does_not_guess_between_two_nodes_of_one_module() {
 /// Another module can use the name in a way that gives no node, or that no definition can use.
 #[test]
 fn a_trap_does_not_guess_when_a_module_means_another_or_no_node() {
-    let others: [&[(&str, &str)]; 4] = [
-        &[("acme", "missing 1")],
-        &[("x", "missing acme(5) 1")],
-        &[("x", "enterprises acme(99998) 1"), ("acme", "missing 3")],
-        &[
-            ("x", "enterprises acme(99998) 1"),
-            ("acme", "trap enterprises 3"),
-        ],
+    let failed_import = "enterprises FROM SNMPv2-SMI acme FROM MISSING-MIB";
+    let label = ("x", "enterprises acme(99999) 1");
+    let others: [(&str, &[(&str, &str)]); 7] = [
+        (failed_import, &[label]),
+        (SMI, &[label, ("acme", "trap enterprises 3")]),
+        (SMI, &[("x", "enterprises MISSING-MIB.acme(99999) 1")]),
+        (SMI, &[("acme", "missing 1")]),
+        (SMI, &[("x", "missing acme(5) 1")]),
+        (
+            SMI,
+            &[("x", "enterprises acme(99998) 1"), ("acme", "missing 3")],
+        ),
+        (
+            SMI,
+            &[
+                ("x", "enterprises acme(99998) 1"),
+                ("acme", "trap enterprises 3"),
+            ],
+        ),
     ];
-    for other in others {
+    for (imports, other) in others {
         let modules = [
             ("ACME-MIB", "", &[("down", "trap acme 7")][..]),
-            ("B-MIB", SMI, other),
+            ("B-MIB", imports, other),
             ("C-MIB", SMI, &[("tank", "enterprises acme(99999) 1")]),
         ];
         let compiled = compile(&modules, false);
         let unresolved = compiled.findings("unresolved_object");
         assert!(
             unresolved.iter().any(|finding| finding.2 == "down"),
-            "{other:?}"
+            "{imports}, {other:?}"
         );
     }
+}
+
+/// The uses of the name in other modules agree, also when one of them imports it.
+#[test]
+fn a_trap_can_use_a_name_that_other_modules_share() {
+    let import = "enterprises FROM SNMPv2-SMI acme FROM C-MIB";
+    let label = [
+        ("x", "enterprises acme(99999) 1"),
+        ("y", "enterprises C-MIB.acme(99999) 2"),
+    ];
+    check(
+        &[
+            ("ACME-MIB", "", &[("down", "trap acme 7")]),
+            ("B-MIB", import, &label),
+            ("C-MIB", SMI, &[("acme", "enterprises 99999")]),
+        ],
+        &[
+            ("down", "ACME.0.7"),
+            ("x", "ACME.1"),
+            ("y", "ACME.2"),
+            ("acme", "ACME"),
+        ],
+    );
 }
 
 /// A label that the definitions of the module cannot use is no enterprise either, and an

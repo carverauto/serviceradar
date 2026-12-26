@@ -158,7 +158,8 @@ fn report_module(
         let mut finding = library.finding(FindingKind::DuplicateName, id, *last);
         finding.name = name.clone();
         finding.reason = format!(
-            "defined {} times, first in line {first}; only the last one and SMIv1 traps get an OID",
+            "defined {} times, first in line {first}; only the last one with an OID that can be \
+             read and SMIv1 traps get an OID",
             lines.len()
         );
         findings.push(finding);
