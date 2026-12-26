@@ -90,10 +90,10 @@ clap = "4"
 # Without the default features: no plots, no rayon. The measurements print to the log.
 criterion = { version = "0.8", default-features = false }
 crossbeam-channel = "0.5"
-deep_causality = "0.20"
+deep_causality = "0.21"
 deep_causality_algebra = "0.4"
 deep_causality_core = "0.14"
-deep_causality_data_structures = "0.11"
+deep_causality_data_structures = "0.12"
 deep_causality_linear = "0.2"
 deep_causality_sparse = "0.2"
 deep_causality_tensor = "0.6"
@@ -219,7 +219,7 @@ tower = "0.5"
 tower-http = { version = "0.7", default-features = false }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["std"] }
-ultragraph = "0.10"
+ultragraph = "0.11"
 ureq = "3.3"
 urlencoding = "2"
 uuid = { version = "1", default-features = false, features = ["std"] }
