@@ -23,6 +23,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureChildLauncher do
   alias ServiceRadar.Automation.Ansible.HardenedLaunchPlan
   alias ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflight
   alias ServiceRadar.Automation.Ansible.SecureChildLauncher.AshAdapter
+  alias ServiceRadar.Automation.Ansible.SecureLaunchResolver
   alias ServiceRadar.Automation.Ansible.Targeting
   alias ServiceRadar.Automation.Ansible.VariableSchema
   alias ServiceRadar.Automation.CallbackGrants.ActionContract
@@ -165,6 +166,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureChildLauncher do
              normalized.mode,
              now
            ),
+         :ok <- SecureLaunchResolver.validate_addresses(binding, memberships),
          :ok <- require_action_permissions(authorization, callback_contract),
          {:ok, held_device_uids} <- adapter.active_hold_device_uids(scope.device_uids),
          :ok <- reject_active_holds(held_device_uids, scope.device_uids),

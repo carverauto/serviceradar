@@ -23,6 +23,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureLaunchResolver do
   @type resolution :: %{
           playbook_id: String.t(),
           playbook_name: String.t(),
+          target_review: String.t(),
           membership_ids: [String.t()],
           device_uids: [String.t()],
           controller_id: String.t(),
@@ -62,9 +63,11 @@ defmodule ServiceRadar.Automation.Ansible.SecureLaunchResolver do
            load_memberships(adapter, actor, device_uids, playbook_scope, binding_scope),
          {:ok, inventory_id, memberships} <-
            exact_common_inventory(memberships_by_device, device_uids),
-         :ok <- unique_membership_ids(memberships) do
+         :ok <- unique_membership_ids(memberships),
+         :ok <- validate_addresses(binding, memberships) do
       {:ok,
        %{
+         target_review: target_review(binding, memberships),
          playbook_id: playbook_id,
          playbook_name: value(playbook, :name),
          membership_ids: Enum.map(memberships, &value(&1, :id)),
@@ -85,6 +88,38 @@ defmodule ServiceRadar.Automation.Ansible.SecureLaunchResolver do
 
   def resolve(_actor, _device_uids, _playbook_id, _opts),
     do: {:error, :invalid_secure_launch_resolution}
+
+  def target_review(binding, memberships) do
+    endpoints =
+      memberships
+      |> Enum.map(fn member ->
+        Enum.map(
+          [:id, :canonical_device_uid, :controller_id, :inventory_id, :awx_host_id, :host_name, :ansible_host],
+          &value(member, &1)
+        )
+      end)
+      |> Enum.sort()
+
+    ServiceRadar.Automation.Ansible.Targeting.snapshot_digest(%{
+      binding: value(binding, :id),
+      version: value(binding, :binding_version),
+      endpoints: endpoints
+    })
+  end
+
+  def validate_addresses(binding, memberships) do
+    snapshot = value(binding, :reviewed_launch_snapshot) || %{}
+
+    if get_in(snapshot, ["template", "playbook"]) == "upgrade-linux-packages.yml" and
+         Enum.any?(memberships, fn member ->
+           address = value(member, :ansible_host)
+           not is_binary(address) or String.trim(address) == ""
+         end) do
+      {:error, :ansible_host_required}
+    else
+      :ok
+    end
+  end
 
   defp human_actor(actor) when is_map(actor) do
     actor_id = value(actor, :id)

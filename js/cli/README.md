@@ -646,10 +646,12 @@ Inspect each preview and use its own confirmation digest. Changing from check
 to run requires another preview. A digest confirms a selection, not authority.
 The server resolves current bindings again. Verify operation history before
 retrying an interrupted launch. Read requires `ansible.runs.view`, launch
-requires `ansible.runs.launch`, and group and agent targeting also require
+requires both `ansible.runs.launch` and `ansible.runs.view`, and group and agent targeting also require
 `devices.view`. Each selection must fit one approved controller inventory
 and contain 1–500 devices. Agent rows need a reciprocal device link.
-The CLI refuses partial mappings. Use separate groups per site and separate
+Both `--srql` and `-srql` page all results and reject explicit `limit:` clauses.
+The CLI refuses partial mappings and requires a fresh preview after AWX host
+identity or address changes. Package upgrades require an explicit `ansible_host`. Use separate groups per site and separate
 operations for quorum peers.
 
 Create groups at `/settings/auth/device-groups` and add members from Devices
@@ -666,7 +668,12 @@ serviceradar-cli ansible revoke "$SCHEDULE" --instance "$URL" --yes
 Weekly times are UTC. Scheduling also requires `ansible.schedules.manage`.
 Listing your schedules requires `ansible.schedules.view`. The owner delegates
 only a run with no variables or callback actions. Approval lasts at most 90 days
-and ends by binding expiry. The evaluator pauses on drift, denied authority,
+and ends by binding expiry. Binding reviews default to one hour and normally
+last at most 24 hours. For repeated weekly runs, explicitly request up to
+2592000 seconds (30 days) for `upgrade-linux-packages.yml` with no inputs,
+callbacks or user survey fields. Both preparation and approval require
+`ansible.controllers.manage`, `ansible.schedules.manage` and `ansible.runs.launch`.
+Only the two required dispatch markers may appear in the survey. The evaluator pauses on drift, denied authority,
 missed windows over 15 minutes or lack of prior success. Review a new schedule
 after resolving the cause. Check operation history for a stuck claim before
 revoking and replacing it. Revocation stops future runs and cannot undo a

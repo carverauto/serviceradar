@@ -77,7 +77,8 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCurrentAuthority do
          :ok <- current_binding(operation, execution, binding, now, phase),
          {:ok, current_targets} <- current_targets(operation, execution, targets, memberships),
          {:ok, holds} <- source.active_holds(Enum.map(current_targets, & &1.device_uid)),
-         true <- holds == [] || {:error, :target_policy_changed} do
+         true <- holds == [] || {:error, :target_policy_changed},
+         :ok <- authorize_delegation(phase, operation, binding, memberships) do
       :ok
     else
       false -> {:error, :current_authority_required}
@@ -92,6 +93,24 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCurrentAuthority do
 
   def authorize_attempt(_attempt, _resources, _now, _context),
     do: {:error, :current_authority_required}
+
+  defp authorize_delegation(:launch, operation, binding, memberships) do
+    case value(operation, :request_source) do
+      "weekly:" <> id ->
+        ServiceRadar.Automation.Ansible.WeeklyDelegation.authorize_dispatch(
+          id,
+          value(operation, :id),
+          value(operation, :initiator_principal_id),
+          binding,
+          memberships
+        )
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp authorize_delegation(_, _, _, _), do: :ok
 
   defp current_principal(
          operation,

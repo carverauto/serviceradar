@@ -79,6 +79,31 @@ defmodule ServiceRadar.Automation.Ansible.SecureLaunchResolverTest do
     assert_receive {:list_current_memberships, "sr:two", @actor_id}
   end
 
+  test "a retained membership cannot redirect a confirmed launch" do
+    {:ok, plan} = resolve()
+
+    for change <- [[host_name: "replacement"], [ansible_host: "192.0.2.33"], [awx_host_id: 12]] do
+      put_memberships("sr:one", [membership(@membership_one, "sr:one", 7, change)])
+
+      assert {:error, :review_changed} =
+               SecureLaunchService.launch(actor(), ["sr:one", "sr:two"], @playbook_id, %{},
+                 target_review: plan.target_review,
+                 resolver_adapter: FakeAdapter,
+                 launcher: FakeLauncher,
+                 now: @now
+               )
+    end
+
+    refute_received {:secure_launch, _, _}
+  end
+
+  test "package review refuses missing addresses" do
+    snapshot = %{"template" => %{"playbook" => "upgrade-linux-packages.yml"}}
+    binding = Map.put(template_binding(), :reviewed_launch_snapshot, snapshot)
+    Process.put({FakeAdapter, :binding}, {:ok, binding})
+    assert {:error, :ansible_host_required} = resolve()
+  end
+
   test "requires an active human actor before any catalog lookup" do
     assert {:error, :human_actor_required} =
              SecureLaunchResolver.resolve(

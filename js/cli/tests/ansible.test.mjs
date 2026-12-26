@@ -23,11 +23,12 @@ function fixture(t, reply) {
 }
 
 test("upgrade resolves all pages and confirms only the reviewed device IDs", async t => {
+  let target_review = "a".repeat(64)
   let last = "agent:b"
   const {calls,output} = fixture(t,(path,body) => {
     if (path === "/api/query") return {results:[{uid:body.cursor ? last : "agent:a"}],pagination:{next_cursor:body.cursor ? null : "more"}}
     if (path.endsWith("/ansible-agent-targets")) return {device_uids:body.agent_uids.map(uid => uid.replace("agent:", "sr:"))}
-    if (path === base+"/prepare") return {...body,run_mode_supported:true,variables:[]}
+    if (path === base+"/prepare") return {...body,target_review,run_mode_supported:true,variables:[]}
     return {operation:{id}}
   })
   const args = ["upgrade",id,...instance,"-srql","in:agents"]
@@ -35,7 +36,10 @@ test("upgrade resolves all pages and confirms only the reviewed device IDs", asy
   assert.equal(calls.length,4)
   const confirmed = [...args,"--confirm",output[0].confirmation]
   await dispatchAnsible(confirmed)
-  assert.deepEqual(calls.at(-1),["POST",base,{playbook_id:id,device_uids:["sr:a","sr:b"],mode:"run",inputs:{}}])
+  assert.deepEqual(calls.at(-1),["POST",base,{playbook_id:id,target_review,device_uids:["sr:a","sr:b"],mode:"run",inputs:{}}])
+  target_review = "b".repeat(64)
+  await assert.rejects(dispatchAnsible(confirmed),/stale/)
+  target_review = "a".repeat(64)
   last = "agent:c"
   await assert.rejects(dispatchAnsible(confirmed),/stale/)
   assert.equal(calls.filter(c => c[1]===base).length,1)
@@ -66,4 +70,16 @@ test("weekly schedule is previewed before confirmation and revocation is explici
   await assert.rejects(dispatchAnsible(["revoke",id,...instance]),/--yes/)
   await dispatchAnsible(["revoke",id,...instance,"--yes"])
   assert.deepEqual(calls.map(c=>c[1]),["/api/admin/ansible-weekly/prepare","/api/admin/ansible-weekly","/api/admin/ansible-weekly/"+id])
+})
+
+test("explicit SRQL limits cannot expand into a full maintenance selection", async t => {
+  const {calls} = fixture(t, () => ({}))
+  for (const entity of ["agents", "devices"]) {
+    for (const flag of ["-srql", "--srql"]) {
+      for (const command of ["prepare", "upgrade", "launch"]) {
+        await assert.rejects(dispatchAnsible([command,id,...instance,flag,`in:${entity} LiMiT:1`]), /SRQL limit/)
+      }
+    }
+  }
+  assert.equal(calls.length, 0)
 })

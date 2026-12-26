@@ -10,3 +10,11 @@ The CLI SHALL resolve exact device UIDs, use authenticated ServiceRadar routes, 
 #### Scenario: User lacks launch permission
 - **WHEN** the server denies prepare
 - **THEN** the client exits unsuccessfully without contacting AWX
+
+#### Scenario: Exhaustive selection
+- **WHEN** either SRQL option specifies an explicit limit on agents or devices
+- **THEN** the CLI rejects it before paging or mapping
+
+#### Scenario: Confirmed launch
+- **WHEN** submitting a reviewed launch or upgrade
+- **THEN** the server checks launch and history read access before dispatch and rejects changed binding or host endpoints

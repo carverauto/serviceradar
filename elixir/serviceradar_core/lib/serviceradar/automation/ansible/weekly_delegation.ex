@@ -5,6 +5,7 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegation do
   An expired or changed review must be replaced, never silently refreshed.
   """
   alias ServiceRadar.Automation.Ansible.SecureChildLauncher
+  alias ServiceRadar.Automation.Ansible.SecureLaunchResolver
   alias ServiceRadar.Automation.Ansible.SecureLaunchService
   alias ServiceRadar.Identity.CurrentUserAuthority
   alias ServiceRadar.Repo
@@ -160,26 +161,25 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegation do
     end
   end
 
-  def tick do
-    sql = """
-    UPDATE #{@table} SET state='claimed'
-    WHERE id=(SELECT id FROM #{@table} WHERE state='armed' AND next_at<=now()
-              ORDER BY next_at LIMIT 1 FOR UPDATE SKIP LOCKED)
-    RETURNING id::text, owner_id::text, group_id::text, playbook_id::text, weekly, confirmation
-    """
+  @eligible """
+  d.state='claimed' AND d.expires_at>clock_timestamp()
+  AND d.next_at<=clock_timestamp() AND d.next_at>clock_timestamp()-interval '15 minutes'
+  AND (d.operation_id IS NULL OR EXISTS (
+    SELECT 1 FROM platform.ansible_automation_operations o
+    WHERE o.id=d.operation_id AND o.state='succeeded'))
+  """
 
-    case Repo.query!(sql, []).rows do
-      [] ->
-        :ok
+  def tick(opts \\ []) do
+    Enum.reduce_while(1..50, :ok, fn _, _ ->
+      case claim() do
+        [] ->
+          {:halt, :ok}
 
-      [[id, owner, group, playbook, weekly, digest]] ->
-        fire(
-          id,
-          %{id: owner},
-          %{"group_id" => group, "playbook_id" => playbook, "weekly" => weekly},
-          digest
-        )
-    end
+        [row] ->
+          fire(row, opts)
+          {:cont, :ok}
+      end
+    end)
   rescue
     _ ->
       Logger.error(
@@ -187,50 +187,106 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegation do
       )
   end
 
-  defp fire(id, actor, params, digest) do
-    uuid = Ecto.UUID.dump!(id)
+  defp claim do
+    sql = """
+    UPDATE #{@table} SET state='claimed'
+    WHERE id=(SELECT id FROM #{@table} WHERE state='armed' AND next_at<=clock_timestamp()
+              ORDER BY next_at, id LIMIT 1 FOR UPDATE SKIP LOCKED)
+    RETURNING id::text, owner_id::text, group_id::text, playbook_id::text, weekly, confirmation
+    """
 
-    with {:ok, owner, %{confirmation: ^digest} = plan} <- resolve(actor, params),
-         {:ok, slot} <- next_slot(plan.weekly, DateTime.utc_now()),
-         {:ok, %{operation: %{id: operation}}} <-
-           SecureChildLauncher.launch(
-             %{
-               actor: owner,
-               membership_ids: plan.membership_ids,
-               playbook_id: plan.playbook_id,
-               job_template_id: plan.job_template_id,
-               mode: :run,
-               inputs: %{},
-               request_source: "weekly:" <> id
-             },
-             delegation_guard: fn state -> guard_claim(uuid, actor, params, plan, state) end
-           ) do
-      Repo.query!(
-        "UPDATE #{@table} SET state=CASE WHEN state='claimed' THEN 'armed' ELSE state END, next_at=$2, operation_id=$3 WHERE id=$1",
-        [uuid, slot, Ecto.UUID.dump!(operation)]
+    Repo.query!(sql, []).rows
+  end
+
+  defp fire([id, owner, group, playbook, weekly, digest], opts) do
+    uuid = Ecto.UUID.dump!(id)
+    actor = %{id: owner}
+    params = %{"group_id" => group, "playbook_id" => playbook, "weekly" => weekly}
+    resolve = Keyword.get(opts, :resolve, &resolve/2)
+    launch = Keyword.get(opts, :launch, &SecureChildLauncher.launch/2)
+
+    with :ok <- eligible(uuid),
+         {:ok, user, %{confirmation: ^digest} = plan} <- resolve.(actor, params) do
+      guard = fn state ->
+        with :ok <- exact_review(plan, state.binding, state.memberships),
+             {:ok, _, ^plan} <- resolve.(actor, params) do
+          eligible(uuid)
+        else
+          _ -> {:error, :delegation_changed}
+        end
+      end
+
+      launch.(
+        %{
+          actor: user,
+          membership_ids: plan.membership_ids,
+          playbook_id: plan.playbook_id,
+          job_template_id: plan.job_template_id,
+          mode: :run,
+          inputs: %{},
+          request_source: "weekly:" <> id
+        },
+        delegation_guard: guard
       )
-    else
-      _ ->
-        Repo.query!("UPDATE #{@table} SET state='paused' WHERE id=$1 AND state='claimed'", [uuid])
+    end
+
+    Repo.query!("UPDATE #{@table} SET state='paused' WHERE id=$1 AND state='claimed'", [uuid])
+  end
+
+  defp eligible(uuid) do
+    case Repo.query!("SELECT 1 FROM #{@table} d WHERE d.id=$1 AND #{@eligible}", [uuid]) do
+      %{rows: [[1]]} -> :ok
+      _ -> {:error, :delegation_changed}
     end
   end
 
-  defp guard_claim(uuid, actor, params, plan, state) do
+  defp exact_review(plan, binding, memberships) do
+    if SecureLaunchResolver.target_review(binding, memberships) == plan.target_review,
+      do: :ok,
+      else: {:error, :delegation_changed}
+  end
+
+  def record_operation(%{request_source: "weekly:" <> id} = operation) do
     sql = """
-    SELECT 1 FROM #{@table} d LEFT JOIN platform.ansible_automation_operations o ON o.id=d.operation_id
-    WHERE d.id=$1 AND d.state='claimed' AND d.expires_at>now() AND d.next_at>now()-interval '15 minutes'
-      AND (d.operation_id IS NULL OR o.state='succeeded')
+    UPDATE #{@table} d SET state='armed', operation_id=$2, next_at=next_at+interval '168 hours'
+    WHERE d.id=$1 AND d.owner_id=$3 AND #{@eligible}
     """
 
-    with true <-
-           state.binding.id == plan.binding_id and
-             state.binding.binding_version == plan.binding_version,
-         true <- Enum.sort(state.scope.device_uids) == Enum.sort(plan.device_uids),
-         {:ok, _, ^plan} <- resolve(actor, params),
-         %{rows: [[1]]} <- Repo.query!(sql, [uuid]) do
+    ids = Enum.map([id, operation.id, operation.initiator_principal_id], &Ecto.UUID.dump!/1)
+
+    case Repo.query!(sql, ids) do
+      %{num_rows: 1} -> :ok
+      _ -> {:error, :delegation_changed}
+    end
+  end
+
+  def record_operation(_operation), do: :ok
+
+  def authorize_dispatch(id, operation_id, owner, binding, memberships, opts \\ []) do
+    sql = """
+    SELECT group_id::text, playbook_id::text, weekly, confirmation FROM #{@table}
+    WHERE id=$1 AND operation_id=$2 AND owner_id=$3 AND state='armed'
+      AND expires_at>clock_timestamp() AND next_at<=clock_timestamp()+interval '168 hours'
+      AND next_at>clock_timestamp()+interval '168 hours'-interval '15 minutes'
+    """
+
+    ids = Enum.map([id, operation_id, owner], &Ecto.UUID.dump!/1)
+    resolve = Keyword.get(opts, :resolve, &resolve/2)
+
+    with %{rows: [[group, playbook, weekly, digest]]} = row <- Repo.query!(sql, ids),
+         params = %{"group_id" => group, "playbook_id" => playbook, "weekly" => weekly},
+         {:ok, _, %{confirmation: ^digest} = plan} <- resolve.(%{id: owner}, params),
+         :ok <- exact_review(plan, binding, memberships),
+         %{rows: rows} when rows == row.rows <- Repo.query!(sql, ids) do
       :ok
     else
-      _ -> {:error, :delegation_changed}
+      _ ->
+        Repo.query!(
+          "UPDATE #{@table} SET state='paused' WHERE id=$1 AND operation_id=$2 AND state='armed'",
+          Enum.take(ids, 2)
+        )
+
+        {:error, :delegation_changed}
     end
   end
 end

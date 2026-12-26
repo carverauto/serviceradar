@@ -10,3 +10,17 @@ ServiceRadar SHALL allow an authorized user to delegate a bounded weekly run aga
 #### Scenario: Previous operation unresolved
 - **WHEN** the next weekly slot arrives without evidence of previous success
 - **THEN** the system refuses overlapping execution
+
+#### Scenario: Deferred launch
+- **WHEN** a weekly command is dispatched initially or during recovery
+- **THEN** it must match the recorded operation and current owner, permissions, binding, inventory host IDs, names and addresses within the original 15-minute window
+- **AND** the evaluator handles a bounded batch of individually claimed slots per tick
+
+### Requirement: Restricted package maintenance approval
+Binding review SHALL default to one hour and cap approval at 24 hours except for explicit extended approval of the reviewed upgrade-linux-packages.yml template.
+
+#### Scenario: Extended review
+- **WHEN** approval exceeds 24 hours
+- **THEN** prepare and create require fresh controller management, schedule management and launch authority and a maximum of 30 days
+- **AND** no inputs, callbacks or survey fields beyond mandatory dispatcher markers are allowed
+- **AND** package launches require an explicit Ansible address for each target

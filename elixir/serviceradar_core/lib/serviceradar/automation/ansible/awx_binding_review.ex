@@ -31,8 +31,9 @@ defmodule ServiceRadar.Automation.Ansible.AwxBindingReview do
 
     with :ok <- request_keys(request, @keys),
          {:ok, request} <- normalize_request(request),
-         {:ok, _user} <- current_reviewer(scope, deps),
+         {:ok, _user} <- current_reviewer(scope, deps, request["approval_ttl_seconds"]),
          {:ok, review} <- deps.fetch_review.(request),
+         :ok <- validate_lifetime(review),
          {:ok, digest} <- CanonicalJSON.digest(review) do
       {:ok, %{review: review, review_digest: digest}}
     end
@@ -45,7 +46,7 @@ defmodule ServiceRadar.Automation.Ansible.AwxBindingReview do
          expected when is_binary(expected) <- request["expected_review_digest"],
          {:ok, %{review: review, review_digest: ^expected}} <-
            prepare(Map.delete(request, "expected_review_digest"), scope, opts),
-         {:ok, user} <- current_reviewer(scope, deps) do
+         {:ok, user} <- current_reviewer(scope, deps, review["approval_ttl_seconds"]) do
       deps.persist_review.(review, user)
     else
       {:ok, _changed_review} -> {:error, :binding_review_changed}
@@ -57,7 +58,7 @@ defmodule ServiceRadar.Automation.Ansible.AwxBindingReview do
   def revoke(id, scope, opts \\ []) do
     deps = dependencies(opts)
 
-    with {:ok, user} <- current_reviewer(scope, deps) do
+    with {:ok, user} <- current_reviewer(scope, deps, 0) do
       deps.revoke_binding.(id, user)
     end
   end
@@ -122,7 +123,24 @@ defmodule ServiceRadar.Automation.Ansible.AwxBindingReview do
     )
   end
 
-  defp current_reviewer(scope, deps) do
+  defp validate_lifetime(%{"approval_ttl_seconds" => ttl}) when ttl <= 86_400, do: :ok
+
+  defp validate_lifetime(%{"attributes" => attrs}) do
+    with %{
+           "template" => %{"playbook" => "upgrade-linux-packages.yml"},
+           "survey" => %{"spec" => fields}
+         } <- attrs["reviewed_launch_snapshot"],
+         true <- attrs["input_schema"] == %{} and attrs["input_classifications"] == %{},
+         true <- attrs["callback_actions"] == [],
+         true <- length(fields) == 2,
+         true <- Enum.all?(fields, &DispatchMarkerContract.reserved_name?(&1["variable"])) do
+      :ok
+    else
+      _ -> {:error, :invalid_approval_ttl}
+    end
+  end
+
+  defp current_reviewer(scope, deps, ttl) do
     actor = Map.get(scope, :user, scope)
 
     with %{id: id} when not is_nil(id) <- actor,
@@ -131,7 +149,10 @@ defmodule ServiceRadar.Automation.Ansible.AwxBindingReview do
          {:ok, %{id: ^id, status: :active} = user} <- deps.load_user.(id),
          true <- Map.get(user, :role) not in [:system, "system"],
          {:ok, %{permissions: %MapSet{} = permissions}} <- deps.load_authority.(user),
-         true <- MapSet.member?(permissions, @permission) do
+         true <- MapSet.member?(permissions, @permission),
+         true <-
+           ttl <= 86_400 or
+             Enum.all?(~w(ansible.schedules.manage ansible.runs.launch), &MapSet.member?(permissions, &1)) do
       {:ok, user}
     else
       _ -> {:error, :current_permission_denied}
@@ -391,7 +412,7 @@ defmodule ServiceRadar.Automation.Ansible.AwxBindingReview do
 
   defp request_keys(_, _), do: {:error, :invalid_binding_review_request}
   defp approval_ttl(nil), do: {:ok, 3_600}
-  defp approval_ttl(value) when is_integer(value) and value in 60..86_400, do: {:ok, value}
+  defp approval_ttl(value) when is_integer(value) and value in 60..2_592_000, do: {:ok, value}
   defp approval_ttl(_), do: {:error, :invalid_approval_ttl}
   defp positive_id(value) when is_integer(value) and value in 1..2_147_483_647, do: {:ok, value}
 

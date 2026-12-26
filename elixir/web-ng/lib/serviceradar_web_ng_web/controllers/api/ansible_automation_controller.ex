@@ -52,6 +52,9 @@ defmodule ServiceRadarWebNGWeb.Api.AnsibleAutomationController do
       human_action?(action) and not is_nil(conn.assigns[:oauth_client_id]) ->
         deny(conn, :forbidden, "human_principal_required")
 
+      action == :create and not RBAC.can?(scope(conn), "ansible.runs.view") ->
+        deny(conn, :forbidden, "forbidden")
+
       action in [:weekly_prepare, :weekly_create, :agent_targets, :group] and
           not (RBAC.can?(scope(conn), "ansible.runs.launch") and RBAC.can?(scope(conn), "devices.view")) ->
         deny(conn, :forbidden, "forbidden")

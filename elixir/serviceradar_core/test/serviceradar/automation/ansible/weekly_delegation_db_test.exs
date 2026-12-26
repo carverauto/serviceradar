@@ -1,0 +1,218 @@
+defmodule ServiceRadar.Automation.Ansible.WeeklyDelegationDbTest do
+  use ServiceRadar.DataCase, async: true
+
+  alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Automation.Ansible.AutomationOperation
+  alias ServiceRadar.Automation.Ansible.SecureLaunchResolver
+  alias ServiceRadar.Automation.Ansible.WeeklyDelegation
+  alias ServiceRadar.Repo
+  alias ServiceRadar.TestSupport
+
+  @moduletag :integration
+  @table "platform.ansible_weekly_delegations"
+
+  setup_all do
+    TestSupport.start_core!()
+    :ok
+  end
+
+  setup do
+    binding = %{id: Ecto.UUID.generate(), binding_version: 1}
+    member = %{id: Ecto.UUID.generate(), host_name: "example", ansible_host: "192.0.2.8"}
+    state = %{binding: binding, memberships: [member]}
+
+    resolve = fn actor, params ->
+      {:ok, actor,
+       %{
+         confirmation: "reviewed",
+         target_review: SecureLaunchResolver.target_review(binding, [member]),
+         membership_ids: [member.id],
+         playbook_id: params["playbook_id"],
+         job_template_id: 17
+       }}
+    end
+
+    launch = fn request, opts ->
+      :ok = opts[:delegation_guard].(state)
+
+      operation = %{
+        id: Ecto.UUID.generate(),
+        request_source: request.request_source,
+        initiator_principal_id: request.actor.id
+      }
+
+      :ok = WeeklyDelegation.record_operation(operation)
+      send(self(), {:persisted, operation})
+      {:ok, %{operation: operation}}
+    end
+
+    %{state: state, opts: [resolve: resolve, launch: launch]}
+  end
+
+  test "one tick records sixteen distinct due operations and advances each slot once", c do
+    ids = for _ <- 1..16, do: insert_due()
+    assert :ok = WeeklyDelegation.tick(c.opts)
+    assert :ok = WeeklyDelegation.tick(c.opts)
+
+    for id <- ids do
+      source = "weekly:" <> id
+      assert_received {:persisted, %{request_source: ^source, id: operation}}
+      assert [["armed", ^operation, true]] = status(id)
+    end
+
+    refute_received {:persisted, _}
+  end
+
+  test "only a successful prior operation permits another weekly run", c do
+    actor = SystemActor.system(:weekly_delegation_test)
+
+    for state <- [:running, :failed, :succeeded] do
+      id = insert_due()
+
+      {:ok, op} =
+        AutomationOperation.create_operation(
+          %{
+            tenant_id: "platform",
+            action: "ansible.playbook.run",
+            mutating: true,
+            check_mode: false,
+            initiator_principal_type: :human,
+            initiator_principal_id: Ecto.UUID.generate(),
+            authorization_version: String.duplicate("1", 64),
+            authority_ceiling: %{"target_membership_ids" => [Ecto.UUID.generate()]},
+            approval_snapshot: %{},
+            request_source: "weekly:" <> id,
+            declared_inputs: %{},
+            input_classifications: %{},
+            input_digest: String.duplicate("2", 64),
+            target_digest: String.duplicate("3", 64),
+            callback_actions: [],
+            run_budget: %{},
+            metadata: %{}
+          },
+          actor: actor
+        )
+
+      {:ok, _} = AutomationOperation.record_state(op, %{state: state}, actor: actor)
+      Repo.query!("UPDATE #{@table} SET operation_id=$1 WHERE id=$2", [
+        Ecto.UUID.dump!(op.id),
+        Ecto.UUID.dump!(id)
+      ])
+
+      WeeklyDelegation.tick(c.opts)
+
+      if state == :succeeded do
+        assert_received {:persisted, next}
+        assert next.id != op.id
+        assert [["armed", _, true]] = status(id)
+      else
+        refute_received {:persisted, _}
+        assert [["paused", _, false]] = status(id)
+      end
+    end
+  end
+
+  test "denied claims pause before launch", c do
+    for change <- [
+          "confirmation='stale'",
+          "expires_at=now()-interval '1 minute'",
+          "next_at=now()-interval '16 minutes'",
+          "operation_id=gen_random_uuid()"
+        ] do
+      id = insert_due()
+      update(id, change)
+      WeeklyDelegation.tick(c.opts)
+      assert [["paused", _, _]] = status(id)
+    end
+
+    id = insert_due()
+    WeeklyDelegation.tick(Keyword.put(c.opts, :resolve, &denied/2))
+    assert [["paused", nil, false]] = status(id)
+    refute_received {:persisted, _}
+  end
+
+  test "recovery rechecks owner, operation, approval, slot, endpoint and revocation", c do
+    for change <- [:owner, :operation, :authority, :endpoint, :review, :expired, :late, :revoked] do
+      id = insert_due()
+      WeeklyDelegation.tick(c.opts)
+      assert_received {:persisted, op}
+      assert :ok = authorize(id, op, c)
+
+      result =
+        case change do
+          :owner ->
+            authorize(id, %{op | initiator_principal_id: Ecto.UUID.generate()}, c)
+
+          :operation ->
+            authorize(id, %{op | id: Ecto.UUID.generate()}, c)
+
+          :authority ->
+            authorize(id, op, %{c | opts: [resolve: &denied/2]})
+
+          :endpoint ->
+            member = %{hd(c.state.memberships) | ansible_host: "192.0.2.9"}
+            authorize(id, op, put_in(c, [:state, :memberships], [member]))
+
+          :review ->
+            update(id, "confirmation='changed'")
+            authorize(id, op, c)
+
+          :expired ->
+            update(id, "expires_at=now()")
+            authorize(id, op, c)
+
+          :late ->
+            update(id, "next_at=next_at-interval '20 minutes'")
+            authorize(id, op, c)
+
+          :revoked ->
+            {:ok, _} = WeeklyDelegation.revoke(%{id: op.initiator_principal_id}, id)
+            authorize(id, op, c)
+        end
+
+      assert {:error, :delegation_changed} = result
+      expected = %{revoked: "revoked", operation: "armed"}[change] || "paused"
+      assert [[^expected, _, _]] = status(id)
+    end
+  end
+
+  defp denied(_, _), do: {:error, :current_authority_denied}
+
+  defp authorize(id, op, c) do
+    WeeklyDelegation.authorize_dispatch(
+      id,
+      op.id,
+      op.initiator_principal_id,
+      c.state.binding,
+      c.state.memberships,
+      c.opts
+    )
+  end
+
+  defp insert_due do
+    id = Ecto.UUID.generate()
+
+    sql = """
+    INSERT INTO #{@table}
+      (id, owner_id, group_id, playbook_id, weekly, confirmation, state, next_at, expires_at, inserted_at)
+    VALUES ($1, gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 'Sun@03:00',
+            'reviewed', 'armed', now()-interval '1 minute', now()+interval '20 days', now())
+    """
+
+    Repo.query!(sql, [Ecto.UUID.dump!(id)])
+    id
+  end
+
+  defp update(id, change) do
+    Repo.query!("UPDATE #{@table} SET #{change} WHERE id=$1", [Ecto.UUID.dump!(id)])
+  end
+
+  defp status(id) do
+    sql = """
+    SELECT state, operation_id::text, next_at=inserted_at+interval '168 hours'-interval '1 minute'
+    FROM #{@table} WHERE id=$1
+    """
+
+    Repo.query!(sql, [Ecto.UUID.dump!(id)]).rows
+  end
+end

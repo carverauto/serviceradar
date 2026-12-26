@@ -124,7 +124,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.AnsibleAutomationSpec do
             human: true,
             description:
               human_description(
-                "ansible.runs.launch",
+                "ansible.runs.launch and ansible.runs.view",
                 "Repeats canonical authorization and live preflight. " <>
                   "The response is the persisted operation, not a finished job. " <>
                   "Raw AWX limits, templates, credentials, and extra variables are not launch authority."
@@ -284,6 +284,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.AnsibleAutomationSpec do
           %{
             "device_uids" => device_uids(),
             "playbook_id" => uuid(),
+            "target_review" => %{"type" => "string"},
             "inputs" => %{"type" => "object", "additionalProperties" => true},
             "mode" => %{"type" => "string", "enum" => ["run", "check"]}
           },
@@ -616,6 +617,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.AnsibleAutomationSpec do
     %{
       "playbook_id" => uuid(),
       "playbook_name" => nullable_string(),
+      "target_review" => %{"type" => "string"},
       "membership_ids" => %{"type" => "array", "items" => uuid()},
       "device_uids" => device_uids(),
       "controller_id" => uuid(),
@@ -688,7 +690,16 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.AnsibleAutomationSpec do
   defp decimal_string, do: %{"type" => "string", "pattern" => "^(0|[1-9][0-9]*)$"}
   defp sha256, do: %{"type" => "string", "pattern" => "^[0-9a-f]{64}$"}
   defp digest, do: %{"type" => "string", "minLength" => 1}
-  defp ttl, do: %{"type" => "integer", "minimum" => 60, "maximum" => 86_400, "default" => 3600}
+  defp ttl do
+    %{
+      "type" => "integer",
+      "minimum" => 60,
+      "maximum" => 2_592_000,
+      "default" => 3600,
+      "description" => "Default 3600 seconds, normally 60 to 86400. Up to 2592000 only for upgrade-linux-packages.yml without inputs, user survey fields or callbacks. Requires controller management, schedule management and launch permissions."
+    }
+  end
+
   defp device_uids, do: %{"type" => "array", "items" => %{"type" => "string"}}
   defp free_object, do: %{"type" => "object", "additionalProperties" => true}
   defp diagnostics, do: %{"type" => "array", "items" => ref("AnsibleDiagnosticEntry")}

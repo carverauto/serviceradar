@@ -139,6 +139,7 @@ defmodule ServiceRadar.Automation.Ansible.HardenedRunLauncher.AshActions do
     ServiceRadar.Repo.transaction(fn ->
       with :ok <- ExecutionTargetDeviceFence.lock_and_validate(plan.targets),
            {:ok, operation} <- create_operation(plan.operation),
+           :ok <- ServiceRadar.Automation.Ansible.WeeklyDelegation.record_operation(operation),
            {:ok, execution} <- create_execution(plan.execution, operation.id),
            {:ok, targets} <- create_targets(plan.targets, execution.id),
            {:ok, attempt} <- create_launch_attempt(operation, execution, controller) do

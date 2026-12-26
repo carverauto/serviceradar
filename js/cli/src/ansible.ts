@@ -74,6 +74,7 @@ export async function dispatchAnsible([command, ...args]: string[]) {
     uids = targets((await request("GET", "/api/admin/ansible-groups/" + uuid(v.group))).device_uids)
   } else if (v.srql !== undefined) {
     if (!/^in:(agents|devices)(\s|$)/i.test(v.srql)) throw new Error("Use in:agents or in:devices")
+    if (/(?:^|\s)limit\s*:/i.test(v.srql)) throw new Error("Remove the SRQL limit and narrow the query")
     const rows = []
     const seen = new Set<string>()
     let cursor: string | undefined
@@ -96,7 +97,7 @@ export async function dispatchAnsible([command, ...args]: string[]) {
   } else uids = targets(v.devices?.split(","))
   const selection = {playbook_id: id, device_uids: uids}
   const plan = await request("POST", base + "/prepare", selection)
-  if (plan.playbook_id !== id || JSON.stringify(targets([...plan.device_uids])) !== JSON.stringify(uids) ||
+  if (!/^[a-f0-9]{64}$/.test(plan.target_review) || plan.playbook_id !== id || JSON.stringify(targets([...plan.device_uids])) !== JSON.stringify(uids) ||
       plan[mode + "_mode_supported"] !== true || !Array.isArray(plan.variables) || plan.variables.some(x => x.required)) {
     throw new Error("Prepared targets, mode or required inputs are incompatible")
   }
@@ -104,5 +105,5 @@ export async function dispatchAnsible([command, ...args]: string[]) {
   const confirmation = createHash("sha256").update(JSON.stringify(review)).digest("hex")
   if (!v.confirm && command !== "launch") return print({...review, confirmation})
   if (v.confirm !== confirmation) throw new Error("Missing or stale --confirm digest. Preview again.")
-  print(await request("POST", base, {...selection, mode, inputs: {}}))
+  print(await request("POST", base, {...selection, target_review: plan.target_review, mode, inputs: {}}))
 }
