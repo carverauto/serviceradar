@@ -9,19 +9,27 @@ defmodule ServiceRadarWebNGWeb.NodeLive.Show do
 
   import ServiceRadarWebNGWeb.UIComponents
 
+  alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Settings.Shell
 
   @impl true
   def mount(_params, _session, socket) do
-    {:ok,
-     socket
-     |> assign(:page_title, "Node Details")
-     |> assign(:node_name, nil)
-     |> assign(:node, nil)
-     |> assign(:node_info, nil)
-     |> assign(:node_type, :unknown)
-     |> assign(:error, nil)
-     |> assign(:srql, %{enabled: false, page_path: "/settings/cluster/nodes"})}
+    if RBAC.can?(socket.assigns.current_scope, "settings.view") do
+      {:ok,
+       socket
+       |> assign(:page_title, "Node Details")
+       |> assign(:node_name, nil)
+       |> assign(:node, nil)
+       |> assign(:node_info, nil)
+       |> assign(:node_type, :unknown)
+       |> assign(:error, nil)
+       |> assign(:srql, %{enabled: false, page_path: "/settings/cluster/nodes"})}
+    else
+      {:ok,
+       socket
+       |> put_flash(:error, "You do not have access to Settings")
+       |> push_navigate(to: ~p"/settings/profile")}
+    end
   end
 
   @impl true

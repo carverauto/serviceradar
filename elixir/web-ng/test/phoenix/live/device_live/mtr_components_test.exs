@@ -7,6 +7,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MtrComponentsTest do
 
   @moduletag :db_free
 
+  test "Queue MTR is offered only to a user who may run scans" do
+    for can_run <- [true, false] do
+      html = render_component(&MtrComponents.mtr_tab_content/1, device_uid: "sr:router-1", can_run_mtr: can_run)
+
+      assert html =~ "Queue MTR" == can_run
+    end
+  end
+
   test "tab summary weights destination loss and RTT independently of missing RTT observations" do
     html =
       render_component(&MtrComponents.mtr_tab_content/1,

@@ -34,20 +34,23 @@ type snmpMetricResult struct {
 	// Raw walk-row index; empty for a scalar get. Carried explicitly because
 	// the only other place it survives is InterfaceUID, which folds it together
 	// with a derived ifIndex and cannot be told apart from one downstream.
-	OIDIndex                string
-	Value                   interface{}
-	RawValue                interface{}
-	Timestamp               time.Time
-	DataType                string
-	Scale                   float64
-	Delta                   bool
-	Kind                    string
-	Temporality             string
-	IsMonotonic             bool
-	CounterWidth            int
-	MaxCounterRatePerSecond float64
-	IfIndex                 *int
-	InterfaceUID            string
+	OIDIndex                   string
+	Value                      interface{}
+	RawValue                   interface{}
+	Timestamp                  time.Time
+	DataType                   string
+	Scale                      float64
+	Delta                      bool
+	Kind                       string
+	Temporality                string
+	IsMonotonic                bool
+	CounterWidth               int
+	MaxCounterRatePerSecond    float64
+	ResetAnchor                string
+	SysUpTime                  *uint32
+	IfCounterDiscontinuityTime *uint32
+	IfIndex                    *int
+	InterfaceUID               string
 	// Collecting profile UUID, copied from the pushed SNMPConfig. Metadata
 	// only: device_snmp_facts uses it for provenance, and it must not become a
 	// series-key tag.
@@ -149,30 +152,36 @@ func (p *PushLoop) buildSNMPDrainedResults(
 				pointDelta = false
 			}
 
-			pointOID := instanceOID(oidValue, point.OIDIndex)
+			pointOID := strings.TrimSpace(point.OID)
+			if pointOID == "" {
+				pointOID = instanceOID(oidValue, point.OIDIndex)
+			}
 			ifIndex := ifIndexForSNMPPoint(pointOID, oidValue, point)
 
 			result := snmpMetricResult{
-				Target:                  targetName,
-				Host:                    status.HostIP,
-				HostName:                status.HostName,
-				Metric:                  metricName,
-				OID:                     pointOID,
-				OIDIndex:                point.OIDIndex,
-				Value:                   point.Value,
-				RawValue:                point.RawValue,
-				Timestamp:               point.Timestamp,
-				DataType:                pointDataType,
-				Scale:                   pointScale,
-				Delta:                   pointDelta,
-				Kind:                    point.Kind,
-				Temporality:             point.Temporality,
-				IsMonotonic:             point.IsMonotonic,
-				CounterWidth:            point.CounterWidth,
-				MaxCounterRatePerSecond: point.MaxCounterRatePerSecond,
-				InterfaceUID:            interfaceUIDForSNMPPoint(parsedUID, ifIndex, point.OIDIndex),
-				ProfileID:               profileID,
-				Error:                   point.Error,
+				Target:                     targetName,
+				Host:                       status.HostIP,
+				HostName:                   status.HostName,
+				Metric:                     metricName,
+				OID:                        pointOID,
+				OIDIndex:                   point.OIDIndex,
+				Value:                      point.Value,
+				RawValue:                   point.RawValue,
+				Timestamp:                  point.Timestamp,
+				DataType:                   pointDataType,
+				Scale:                      pointScale,
+				Delta:                      pointDelta,
+				Kind:                       point.Kind,
+				Temporality:                point.Temporality,
+				IsMonotonic:                point.IsMonotonic,
+				CounterWidth:               point.CounterWidth,
+				MaxCounterRatePerSecond:    point.MaxCounterRatePerSecond,
+				ResetAnchor:                point.ResetAnchor,
+				SysUpTime:                  point.SysUpTime,
+				IfCounterDiscontinuityTime: point.IfCounterDiscontinuityTime,
+				InterfaceUID:               interfaceUIDForSNMPPoint(parsedUID, ifIndex, point.OIDIndex),
+				ProfileID:                  profileID,
+				Error:                      point.Error,
 			}
 
 			if ifIndex != nil {

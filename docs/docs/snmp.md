@@ -145,7 +145,10 @@ series.
   ifOperStatus. Polled by the default profile. SNMPv1-only devices have no
   64-bit counters; use Interface Statistics for them.
 - Interface Statistics (32-bit): ifInOctets, ifOutOctets, ifOperStatus,
-  ifSpeed, ifAdminStatus, ifInErrors, ifOutErrors
+  ifSpeed, ifAdminStatus, ifInErrors, ifOutErrors. On SNMPv2c/v3 targets, the
+  agent automatically upgrades configured 32-bit IF-MIB interface counters to
+  their 64-bit `ifXTable` equivalents when supported and falls back to 32-bit
+  otherwise.
 - High-Capacity Interface Statistics: ifHCInOctets, ifHCOutOctets,
   ifHCInUcastPkts, ifHCOutUcastPkts, ifHighSpeed
 - System Information: sysDescr, sysUpTime, sysName, sysLocation, sysContact

@@ -115,16 +115,6 @@ fn translate_param_arity_matches_sql_placeholders() {
                 permitted_signals: None,
             },
             QueryRequest {
-                query:
-                    "in:dashboards status:active srql_query:%cpu_metrics% sort:updated_at:desc"
-                        .to_string(),
-                limit: Some(25),
-                cursor: None,
-                direction: QueryDirection::Next,
-                mode: None,
-                permitted_signals: None,
-            },
-            QueryRequest {
                 query: "in:devices time:last_7d sort:last_seen:desc is_available:true discovery_sources:(sweep,armis)".to_string(),
                 limit: Some(20),
                 cursor: Some(cursor.clone()),
@@ -2125,6 +2115,45 @@ fn datastores_filter_and_sort_by_used_percent() {
             .any(|param| matches!(param, BindParam::Int(90))),
         "the threshold must be a bound integer, not SQL text: {:?}",
         response.params
+    );
+    assert!(
+        response.sql.contains("'device_uid', h.device_uid"),
+        "datastores payload must project host device_uid so alerts can resolve the host: {}",
+        response.sql
+    );
+}
+
+#[test]
+fn datastores_filter_by_host_device_uid() {
+    let uid = "sr:5f1fc86e-e32c-4e49-981d-5881c013942c";
+    for query in [
+        format!("in:virtualization_datastores device_uid:\"{uid}\" limit:1"),
+        format!("in:virtualization_datastores host_device_uid:\"{uid}\" limit:1"),
+    ] {
+        let response =
+            translate_request(&test_config(), request_for(&query)).expect("datastore uid filter");
+        assert!(
+            response.sql.contains("h.device_uid"),
+            "datastore device_uid filter must target joined host h.device_uid: {}",
+            response.sql
+        );
+        assert!(
+            response
+                .params
+                .iter()
+                .any(|param| matches!(param, BindParam::Text(value) if value == uid)),
+            "device_uid must be bound as text param: {:?}",
+            response.params
+        );
+    }
+
+    let refused = translate_request(
+        &test_config(),
+        request_for("in:virtualization_clusters device_uid:\"sr:1\""),
+    );
+    assert!(
+        matches!(refused, Err(crate::error::ServiceError::InvalidRequest(_))),
+        "clusters have no single device_uid"
     );
 }
 

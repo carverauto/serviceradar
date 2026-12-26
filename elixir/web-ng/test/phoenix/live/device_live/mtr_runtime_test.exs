@@ -28,6 +28,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MtrRuntimeTest do
 
     test "falls back to the first connected agent when no policy dispatches" do
       test_pid = self()
+      user = %{id: "00000000-0000-4000-8000-000000000001"}
 
       dispatch_command = fn agent_id, "mtr.run", payload, opts ->
         send(test_pid, {:dispatched, agent_id, payload, opts})
@@ -39,7 +40,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MtrRuntimeTest do
                  list_policies: fn -> {:ok, [@policy]} end,
                  dispatch_policy: fn _ctx, _policy, :baseline -> {:error, :cooldown_active} end,
                  list_agents: fn -> [%{agent_id: "agent-01"}, %{agent_id: "agent-02"}] end,
-                 dispatch_command: dispatch_command
+                 dispatch_command: dispatch_command,
+                 actor: user
                )
 
       assert_received {:dispatched, "agent-01", %{"target" => @device_ip, "protocol" => "icmp"}, opts}
@@ -48,6 +50,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MtrRuntimeTest do
                "device_uid" => "sr:00000000-0000-0000-0000-000000000001",
                "target_ip" => @device_ip
              }
+
+      assert opts[:actor] == user
     end
 
     test "returns the first agent a policy dispatched to without a direct dispatch" do
@@ -58,6 +62,30 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MtrRuntimeTest do
                  list_agents: direct_dispatch_probe()
                )
 
+      refute_received :direct_dispatch_attempted
+    end
+
+    test "passes the caller actor through the default policy dispatch closure" do
+      test_pid = self()
+      user = %{id: "00000000-0000-4000-8000-000000000002"}
+
+      dispatch_policy_fun = fn target_ctx, policy, mode, incident_id, opts ->
+        send(test_pid, {:policy_dispatched, target_ctx, policy, mode, incident_id, opts})
+        {:ok, ["agent-09"]}
+      end
+
+      assert {:ok, "agent-09"} =
+               MtrRuntime.queue_trace(socket(), @device_ip,
+                 list_policies: fn -> {:ok, [@policy]} end,
+                 dispatch_policy_fun: dispatch_policy_fun,
+                 list_agents: direct_dispatch_probe(),
+                 actor: user
+               )
+
+      assert_received {:policy_dispatched, target_ctx, policy, :baseline, nil, opts}
+      assert target_ctx.target_ip == @device_ip
+      assert policy.id == @policy.id
+      assert opts[:actor] == user
       refute_received :direct_dispatch_attempted
     end
 

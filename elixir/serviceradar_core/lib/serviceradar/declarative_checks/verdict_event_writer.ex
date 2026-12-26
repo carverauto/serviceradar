@@ -134,23 +134,26 @@ defmodule ServiceRadar.DeclarativeChecks.VerdictEventWriter do
     target_key =
       Map.get(transition, :target_key) || Map.get(transition, "target_key") || "singleton"
 
+    target_label = format_target_label(transition, target_key)
     from_v = Map.get(transition, :from_verdict) || Map.get(transition, "from_verdict") || "none"
     to_v = Map.get(transition, :to_verdict) || Map.get(transition, "to_verdict") || "unknown"
+    summary = format_summary(transition, to_v)
 
-    "Declarative check #{name} (#{target_key}) changed from #{from_v} to #{to_v}"
+    base = "Declarative check #{name} (#{target_label}) changed from #{from_v} to #{to_v}"
+    if is_binary(summary), do: "#{base}: #{summary}", else: base
   end
 
   defp build_unmapped(check, transition, to_status) do
     from_status = Map.get(transition, :from_status) || Map.get(transition, "from_status")
 
-    CredentialRedactor.redact(%{
+    %{
       "event_family" => "health.state_change",
       "check_id" => to_string(Map.get(check, :id) || Map.get(check, "id") || ""),
       "check_slug" => Map.get(check, :slug) || Map.get(check, "slug"),
       "check_name" => Map.get(check, :name) || Map.get(check, "name"),
       "target_key" =>
         Map.get(transition, :target_key) || Map.get(transition, "target_key") || "singleton",
-      "device_uid" => Map.get(transition, :device_uid) || Map.get(transition, "device_uid"),
+      "device_uid" => transition_device_uid(transition),
       "service_target_id" =>
         Map.get(transition, :service_target_id) || Map.get(transition, "service_target_id"),
       "from_verdict" => Map.get(transition, :from_verdict) || Map.get(transition, "from_verdict"),
@@ -158,15 +161,96 @@ defmodule ServiceRadar.DeclarativeChecks.VerdictEventWriter do
       "from_status" => from_status && to_string(from_status),
       "to_status" => Atom.to_string(to_status),
       "summary" => Map.get(transition, :summary) || Map.get(transition, "summary")
-    })
+    }
+    |> maybe_put("observed_host", context_value(transition, :hostname))
+    |> maybe_put("observed_ip", context_value(transition, :ip))
+    |> maybe_put("observed_cluster", context_value(transition, :cluster_name))
+    |> maybe_put("observed_resource", context_value(transition, :resource_name))
+    |> CredentialRedactor.redact()
   end
 
   defp build_device(transition) do
-    case Map.get(transition, :device_uid) || Map.get(transition, "device_uid") do
-      uid when is_binary(uid) and uid != "" -> %{"uid" => uid}
-      _ -> %{}
+    case transition_device_uid(transition) do
+      uid when is_binary(uid) and uid != "" ->
+        %{"uid" => uid}
+        |> maybe_put("hostname", context_value(transition, :hostname))
+        |> maybe_put("ip", context_value(transition, :ip))
+
+      _ ->
+        %{}
     end
   end
+
+  defp transition_device_uid(transition) do
+    non_empty_str(
+      Map.get(transition, :device_uid) ||
+        Map.get(transition, "device_uid") ||
+        Map.get(transition, :observed_device_uid) ||
+        Map.get(transition, "observed_device_uid")
+    )
+  end
+
+  defp format_target_label(transition, target_key) do
+    hostname = context_value(transition, :hostname)
+    resource = context_value(transition, :resource_name)
+    cluster = context_value(transition, :cluster_name)
+    ip = context_value(transition, :ip)
+
+    primary =
+      case {hostname, resource} do
+        {h, r} when is_binary(h) and is_binary(r) and h != r -> "#{h} · #{r}"
+        {h, _} when is_binary(h) -> h
+        {nil, r} when is_binary(r) -> r
+        _ -> nil
+      end
+
+    qualifier =
+      cond do
+        is_binary(cluster) and cluster != primary -> cluster
+        is_binary(ip) and ip != hostname -> ip
+        true -> nil
+      end
+
+    case {primary, qualifier} do
+      {p, q} when is_binary(p) and is_binary(q) -> "#{p}, #{q}"
+      {p, nil} when is_binary(p) -> p
+      _ -> target_key
+    end
+  end
+
+  defp format_summary(transition, to_v) do
+    raw = non_empty_str(Map.get(transition, :summary) || Map.get(transition, "summary"))
+    to_status = Map.get(transition, :to_status) || Map.get(transition, "to_status")
+
+    cleaned =
+      case raw do
+        nil -> nil
+        text -> String.replace(text, "first_row.payload.", "")
+      end
+
+    if is_binary(cleaned) and cleaned != to_string(to_v) and
+         cleaned != (to_status && to_string(to_status)) do
+      cleaned
+    end
+  end
+
+  defp context_value(transition, key) do
+    ctx = Map.get(transition, :target_context) || Map.get(transition, "target_context") || %{}
+
+    if is_map(ctx) do
+      non_empty_str(Map.get(ctx, key) || Map.get(ctx, Atom.to_string(key)))
+    end
+  end
+
+  defp maybe_put(map, _key, nil), do: map
+  defp maybe_put(map, key, value), do: Map.put(map, key, value)
+
+  defp non_empty_str(value) when is_binary(value) do
+    trimmed = String.trim(value)
+    if trimmed == "", do: nil, else: trimmed
+  end
+
+  defp non_empty_str(_), do: nil
 
   defp severity_for(:down), do: OCSF.severity_high()
   defp severity_for(:degraded), do: OCSF.severity_medium()

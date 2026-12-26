@@ -366,12 +366,10 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   defp open_tile(%{missing: %{}} = tile, _scope), do: tile
 
   defp open_tile(candidate, scope) do
-    opts = maybe_put_insecure_skip_verify([scope: scope], candidate)
-
     case relay_session_manager().request_open(
            candidate.camera_source_id,
            candidate.stream_profile_id,
-           opts
+           scope: scope
          ) do
       {:ok, session} ->
         playing_tile(candidate, session)
@@ -479,7 +477,6 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
           label: camera_label(source),
           detail: profile_label(profile),
           source_status: Map.get(source, :availability_status),
-          insecure_skip_verify: insecure_skip_verify?(profile) or insecure_skip_verify?(source),
           session: nil,
           error: nil
         }
@@ -665,12 +662,6 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   defp present?(nil), do: false
   defp present?(_value), do: true
 
-  defp maybe_put_insecure_skip_verify(opts, %{insecure_skip_verify: true}) do
-    Keyword.put(opts, :insecure_skip_verify, true)
-  end
-
-  defp maybe_put_insecure_skip_verify(opts, _candidate), do: opts
-
   defp stale_pending_session?(%{status: status, media_ingest_id: media_ingest_id} = session)
        when status in [:requested, :opening, "requested", "opening"] do
     not present?(media_ingest_id) and older_than?(Map.get(session, :updated_at), 45)
@@ -687,20 +678,6 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   end
 
   defp older_than?(_value, _seconds), do: false
-
-  defp insecure_skip_verify?(value) do
-    truthy?(Map.get(value, :insecure_skip_verify)) or
-      truthy?(metadata_value(value, "insecure_skip_verify"))
-  end
-
-  defp metadata_value(value, key) do
-    value
-    |> Map.get(:metadata)
-    |> case do
-      metadata when is_map(metadata) -> Map.get(metadata, key) || Map.get(metadata, :insecure_skip_verify)
-      _metadata -> nil
-    end
-  end
 
   @doc """
   Normalizes camera event-ingestion metadata (`event_mode`,
@@ -821,10 +798,4 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
 
   defp normalize_lower(nil), do: nil
   defp normalize_lower(value) when is_binary(value), do: String.downcase(value)
-
-  defp truthy?(true), do: true
-  defp truthy?("true"), do: true
-  defp truthy?("1"), do: true
-  defp truthy?(1), do: true
-  defp truthy?(_value), do: false
 end

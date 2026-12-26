@@ -213,5 +213,24 @@ defmodule ServiceRadar.Observability.NetflowCacheRefreshWorkerTest do
 
       assert {:ok, ["192.0.2.1"]} = Worker.collect_sampler_addresses(since, 1, query: query)
     end
+
+    test "resumes after a sampler name holding a backslash and a quote" do
+      name = ~S(edge\'01)
+
+      query = fn sql ->
+        if sql =~ "sampler_address >" do
+          send(self(), {:next_page, sql})
+          {:ok, %{rows: []}}
+        else
+          {:ok, %{rows: [[name]]}}
+        end
+      end
+
+      assert {:ok, [name]} ==
+               Worker.collect_sampler_addresses(DateTime.utc_now(), 1, query: query)
+
+      assert_received {:next_page, sql}
+      assert sql =~ ~S(AND sampler_address > 'edge\\\'01' ORDER BY)
+    end
   end
 end

@@ -7,6 +7,7 @@ defmodule ServiceRadar.DeclarativeChecks.NodeEvaluatorsAndDagTest do
   alias ServiceRadar.DeclarativeChecks.NodeEvaluators
   alias ServiceRadar.DeclarativeChecks.SRQLQueryNode
   alias ServiceRadar.DeclarativeChecks.TestRunner
+  alias ServiceRadar.DeclarativeChecks.VerdictEventWriter
 
   describe "NodeEvaluators pure transforms and verdict logic (2.1)" do
     test "interpolate preserves scalar types on exact placeholders and blocks URL/host injection" do
@@ -453,6 +454,247 @@ defmodule ServiceRadar.DeclarativeChecks.NodeEvaluatorsAndDagTest do
       assert ocsf_attrs.unmapped["target_key"] == "device:sr:new-down"
       assert ocsf_attrs.unmapped["to_status"] == "down"
       refute_received {:ocsf_published, _, _}
+    end
+
+    test "singleton first_row srql_query attributes observed host device and readable summary" do
+      uid = "sr:5f1fc86e-e32c-4e49-981d-5881c013942c"
+
+      check = %{
+        id: "chk-proxmox-ds",
+        slug: "proxmox-datastore-capacity",
+        name: "Proxmox Datastore Capacity",
+        target_binding: %{"mode" => "singleton"},
+        nodes: [
+          %{
+            "id" => "fullest_datastore",
+            "kind" => "srql_query",
+            "config" => %{
+              "query" =>
+                "in:virtualization_datastores time:last_1h sort:used_percent:desc limit:1",
+              "limit" => 1,
+              "result_mode" => "first_row"
+            }
+          },
+          %{
+            "id" => "assert_used",
+            "kind" => "threshold_assert",
+            "config" => %{
+              "field" => "first_row.payload.used_percent",
+              "warn" => %{"op" => ">=", "value" => 80},
+              "crit" => %{"op" => ">=", "value" => 90}
+            }
+          },
+          %{
+            "id" => "out_1",
+            "kind" => "alert_output",
+            "config" => %{
+              "verdict_map" => %{
+                "degraded" => "datastore_filling",
+                "down" => "datastore_nearly_full",
+                "healthy" => "datastores_have_headroom"
+              }
+            }
+          }
+        ],
+        edges: [
+          %{"source" => "fullest_datastore", "target" => "assert_used"},
+          %{"source" => "assert_used", "target" => "out_1"}
+        ]
+      }
+
+      row = %{
+        "payload" => %{
+          "device_uid" => uid,
+          "host_device_uid" => uid,
+          "host_name" => "pve02",
+          "cluster_name" => "farm01",
+          "storage" => "local-zfs",
+          "used_percent" => 90
+        }
+      }
+
+      assert {:ok, res} =
+               DAGEngine.evaluate_target(
+                 check,
+                 %{"target_key" => "singleton"},
+                 srql_runner: fn _q, _opts -> {:ok, %{rows: [row]}} end
+               )
+
+      assert res.status == :down
+      assert res.verdict == "datastore_nearly_full"
+      # Bound device_uid stays nil on :singleton so DIRE merges never rewrite target_key.
+      assert is_nil(res.device_uid)
+      assert res.observed_device_uid == uid
+
+      assert res.target_context == %{
+               hostname: "pve02",
+               cluster_name: "farm01",
+               resource_name: "local-zfs"
+             }
+
+      transition = %{
+        target_key: res.target_key,
+        device_uid: res.device_uid || res.observed_device_uid,
+        target_context: res.target_context,
+        from_verdict: "datastore_filling",
+        to_verdict: res.verdict,
+        from_status: :degraded,
+        to_status: res.status,
+        summary: res.summary
+      }
+
+      attrs = VerdictEventWriter.event_attrs(check, transition)
+      assert attrs.device == %{"uid" => uid, "hostname" => "pve02"}
+      assert attrs.unmapped["device_uid"] == uid
+      assert attrs.unmapped["target_key"] == "singleton"
+      assert attrs.unmapped["observed_host"] == "pve02"
+      assert attrs.unmapped["observed_cluster"] == "farm01"
+      assert attrs.unmapped["observed_resource"] == "local-zfs"
+
+      assert attrs.message =~
+               "Declarative check Proxmox Datastore Capacity (pve02 · local-zfs, farm01) changed from datastore_filling to datastore_nearly_full"
+
+      assert attrs.message =~ "used_percent=90 matched critical threshold"
+    end
+
+    test "multi-query singleton attributes only the unhealthy query and withholds ambiguous devices" do
+      guest_uid = "sr:11111111-2222-3333-4444-555555555555"
+      other_uid = "sr:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+
+      check = %{
+        id: "chk-paused",
+        slug: "proxmox-paused-guests",
+        name: "Proxmox Paused Guests",
+        target_binding: %{"mode" => "singleton"},
+        nodes: [
+          %{
+            "id" => "fresh_guests",
+            "kind" => "srql_query",
+            "config" => %{
+              "query" => "in:virtualization_guests time:last_1h limit:1",
+              "limit" => 1,
+              "result_mode" => "count"
+            }
+          },
+          %{
+            "id" => "paused_guests",
+            "kind" => "srql_query",
+            "config" => %{
+              "query" => "in:virtualization_guests status:paused time:last_1h",
+              "limit" => 100,
+              "result_mode" => "count"
+            }
+          },
+          %{
+            "id" => "assert_fresh",
+            "kind" => "threshold_assert",
+            "config" => %{"field" => "count", "crit" => %{"op" => "<", "value" => 1}}
+          },
+          %{
+            "id" => "assert_paused",
+            "kind" => "threshold_assert",
+            "config" => %{"field" => "count", "crit" => %{"op" => ">=", "value" => 1}}
+          },
+          %{
+            "id" => "decide",
+            "kind" => "decision_table",
+            "config" => %{
+              "inputs" => [
+                %{"key" => "fresh", "field" => "status"},
+                %{"key" => "paused", "field" => "status"}
+              ],
+              "rules" => [
+                %{
+                  "id" => "paused",
+                  "match" => %{"paused" => "down"},
+                  "status" => "down",
+                  "verdict" => "guests_paused",
+                  "summary" => "Paused guest detected"
+                },
+                %{
+                  "id" => "ok",
+                  "match" => %{"fresh" => "healthy", "paused" => "healthy"},
+                  "status" => "healthy",
+                  "verdict" => "no_paused_guests",
+                  "summary" => "Healthy"
+                }
+              ]
+            }
+          },
+          %{"id" => "out_1", "kind" => "alert_output", "config" => %{}}
+        ],
+        edges: [
+          %{"source" => "fresh_guests", "target" => "assert_fresh"},
+          %{"source" => "paused_guests", "target" => "assert_paused"},
+          %{"source" => "assert_fresh", "target" => "decide", "target_handle" => "in:fresh"},
+          %{"source" => "assert_paused", "target" => "decide", "target_handle" => "in:paused"},
+          %{"source" => "decide", "target" => "out_1"}
+        ]
+      }
+
+      one_paused_runner = fn q, _opts ->
+        if String.contains?(q, "status:paused") do
+          {:ok,
+           %{
+             rows: [
+               %{
+                 "payload" => %{
+                   "device_uid" => guest_uid,
+                   "host_name" => "pve02",
+                   "name" => "k8s-cp2-worker1"
+                 }
+               }
+             ]
+           }}
+        else
+          {:ok,
+           %{
+             rows: [
+               %{
+                 "payload" => %{
+                   "device_uid" => other_uid,
+                   "host_name" => "pve01",
+                   "name" => "unrelated-vm"
+                 }
+               }
+             ]
+           }}
+        end
+      end
+
+      assert {:ok, single_res} =
+               DAGEngine.evaluate_target(
+                 check,
+                 %{"target_key" => "singleton"},
+                 srql_runner: one_paused_runner
+               )
+
+      assert single_res.observed_device_uid == guest_uid
+      assert single_res.target_context == %{hostname: "pve02", resource_name: "k8s-cp2-worker1"}
+
+      two_paused_runner = fn q, _opts ->
+        if String.contains?(q, "status:paused") do
+          {:ok,
+           %{
+             rows: [
+               %{"payload" => %{"device_uid" => guest_uid, "host_name" => "pve02"}},
+               %{"payload" => %{"device_uid" => other_uid, "host_name" => "pve03"}}
+             ]
+           }}
+        else
+          {:ok, %{rows: [%{"payload" => %{"device_uid" => other_uid}}]}}
+        end
+      end
+
+      assert {:ok, multi_res} =
+               DAGEngine.evaluate_target(
+                 check,
+                 %{"target_key" => "singleton"},
+                 srql_runner: two_paused_runner
+               )
+
+      assert is_nil(multi_res.observed_device_uid)
+      assert multi_res.target_context == %{}
     end
   end
 end

@@ -146,17 +146,242 @@ defmodule ServiceRadarAgentGateway.StatusRpcTest do
     stream = cert_stream(issue_cert_der!(agent_id, context, "site-a"))
 
     spoofed = %{summary("spoofed") | partition: "site-b"}
+    also_spoofed = %{summary("also-spoofed") | partition: "site-b"}
     blank = %{summary("blank") | partition: ""}
 
-    assert %Monitoring.GatewayStatusResponse{received: true} =
-             AgentGatewayServer.push_status(push_request(agent_id, [spoofed, blank]), stream)
+    # Two statuses with another partition are one push, so they are logged once.
+    log =
+      capture_log(fn ->
+        assert %Monitoring.GatewayStatusResponse{received: true} =
+                 AgentGatewayServer.push_status(push_request(agent_id, [spoofed, also_spoofed, blank]), stream)
+      end)
 
+    assert [_before, _after] = String.split(log, "Agent #{agent_id} reported partition \"site-b\"")
+    for _status <- 1..3, do: assert_receive({:forwarded, "site-a"}, 1_000)
+
+    log =
+      capture_log(fn ->
+        assert %Monitoring.GatewayStatusResponse{received: true} =
+                 AgentGatewayServer.stream_status([status_chunk(agent_id, 0, 1, [spoofed], true)], stream)
+      end)
+
+    assert log =~ "Agent #{agent_id} reported partition"
+    assert_receive {:forwarded, "site-a"}, 1_000
+    refute_receive {:forwarded, _partition}, 200
+
+    matching = %{summary("matching") | partition: "site-a"}
+
+    log =
+      capture_log(fn ->
+        assert %Monitoring.GatewayStatusResponse{received: true} =
+                 AgentGatewayServer.push_status(push_request(agent_id, [matching, blank]), stream)
+      end)
+
+    refute log =~ "reported partition"
+  end
+
+  test "a certificate that names no agent identity is refused on both status RPCs", context do
+    component_id = "leaf-#{System.unique_integer([:positive])}"
+    _handler = start_recording_status_handler(self())
+    # A leaf certificate carries DNS names only.
+    stream = cert_stream(issue_cert_der!(component_id, context, "default", :nats_leaf))
+    chunk = status_chunk(component_id, 0, 1, [summary("streamed")], true)
+
+    capture_log(fn ->
+      for status_rpc <- [
+            fn -> AgentGatewayServer.push_status(push_request(component_id, [summary("pushed")]), stream) end,
+            fn -> AgentGatewayServer.stream_status([chunk], stream) end
+          ] do
+        error = assert_raise GRPC.RPCError, ~r/component_type missing/, status_rpc
+        assert error.status == GRPC.Status.permission_denied()
+      end
+    end)
+
+    refute_receive {:forwarded, _service_name}, 200
+  end
+
+  test "non-agent certificates are refused on both status RPCs before StreamStatus reads a chunk",
+       context do
+    addon_id = "addon-#{System.unique_integer([:positive])}"
+    _handler = start_recording_status_handler(self())
+    stream = cert_stream(issue_cert_der!(addon_id, context, "default", :addon))
+    parent = self()
+
+    sentinel_stream =
+      Stream.map([:sentinel], fn :sentinel ->
+        send(parent, :non_agent_chunk_consumed)
+        status_chunk(addon_id, 0, 1, [summary("streamed")], true)
+      end)
+
+    capture_log(fn ->
+      for status_rpc <- [
+            fn -> AgentGatewayServer.push_status(push_request(addon_id, [summary("pushed")]), stream) end,
+            fn -> AgentGatewayServer.stream_status([], stream) end,
+            fn -> AgentGatewayServer.stream_status(sentinel_stream, stream) end
+          ] do
+        error = assert_raise GRPC.RPCError, ~r/component_type not authorized/, status_rpc
+        assert error.status == GRPC.Status.permission_denied()
+      end
+    end)
+
+    refute_receive :non_agent_chunk_consumed
+    refute_receive {:forwarded, _service_name}, 200
+  end
+
+  test "StreamStatus refuses a chunk whose agent_id does not match the agent certificate", context do
+    agent_id = "stream-owner-#{System.unique_integer([:positive])}"
+    _handler = start_recording_status_handler(self())
+    stream = cert_stream(issue_cert_der!(agent_id, context))
+    spoofed_chunk = status_chunk("agent-other", 0, 1, [summary("spoofed")], true)
+
+    capture_log(fn ->
+      error =
+        assert_raise GRPC.RPCError, ~r/component_id mismatch/, fn ->
+          AgentGatewayServer.stream_status([spoofed_chunk], stream)
+        end
+
+      assert error.status == GRPC.Status.permission_denied()
+    end)
+
+    refute_receive {:forwarded, _service_name}, 200
+  end
+
+  test "live mTLS gRPC endpoint enforces certificate identity and logs partition mismatch once",
+       context do
+    {:ok, _apps} = Application.ensure_all_started(:grpc)
+    {:ok, _apps} = Application.ensure_all_started(:cowboy)
+    {:ok, _apps} = Application.ensure_all_started(:gun)
+
+    _handler = start_recording_status_handler(self(), :partition)
+
+    server_id = "gw-mtls-#{System.unique_integer([:positive])}"
+    {server_cert, server_key} = write_bundle_files!(server_id, context, "default", :agent)
+
+    {:ok, socket} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
+    {:ok, port} = :inet.port(socket)
+    :ok = :gen_tcp.close(socket)
+
+    server_credential =
+      GRPC.Credential.new(
+        ssl: [
+          certfile: server_cert,
+          keyfile: server_key,
+          cacertfile: context.ca_cert,
+          verify: :verify_peer,
+          fail_if_no_peer_cert: true
+        ]
+      )
+
+    start_supervised!(
+      {GRPC.Server.Supervisor,
+       endpoint: ServiceRadarAgentGateway.Endpoint,
+       port: port,
+       start_server: true,
+       adapter_opts: [ip: {127, 0, 0, 1}, cred: server_credential]}
+    )
+
+    connect = fn component_id, partition_id, component_type ->
+      {cert_path, key_path} = write_bundle_files!(component_id, context, partition_id, component_type)
+
+      client_credential =
+        GRPC.Credential.new(
+          ssl: [
+            certfile: cert_path,
+            keyfile: key_path,
+            cacertfile: context.ca_cert,
+            verify: :verify_peer,
+            server_name_indication: String.to_charlist("#{server_id}.default.serviceradar")
+          ]
+        )
+
+      {:ok, channel} = GRPC.Stub.connect("127.0.0.1:#{port}", cred: client_credential)
+      on_exit(fn -> GRPC.Stub.disconnect(channel) end)
+      channel
+    end
+
+    stub = Monitoring.AgentGatewayService.Stub
+    permission_denied = GRPC.Status.permission_denied()
+
+    leaf_id = "mtls-leaf-#{System.unique_integer([:positive])}"
+    leaf_channel = connect.(leaf_id, "default", :nats_leaf)
+
+    addon_id = "mtls-addon-#{System.unique_integer([:positive])}"
+    addon_channel = connect.(addon_id, "default", :addon)
+
+    agent_id = "mtls-agent-#{System.unique_integer([:positive])}"
+    agent_channel = connect.(agent_id, "site-a", :agent)
+
+    capture_log(fn ->
+      assert {:error, %GRPC.RPCError{status: ^permission_denied, message: leaf_push_msg}} =
+               stub.push_status(leaf_channel, push_request(leaf_id, [summary("pushed")]))
+
+      assert leaf_push_msg =~ "component_type missing"
+
+      leaf_stream = stub.stream_status(leaf_channel)
+      GRPC.Stub.send_request(leaf_stream, status_chunk(leaf_id, 0, 1, [summary("streamed")], true), end_stream: true)
+
+      assert {:error, %GRPC.RPCError{status: ^permission_denied, message: leaf_stream_msg}} =
+               GRPC.Stub.recv(leaf_stream)
+
+      assert leaf_stream_msg =~ "component_type missing"
+
+      assert {:error, %GRPC.RPCError{status: ^permission_denied, message: addon_push_msg}} =
+               stub.push_status(addon_channel, push_request(addon_id, [summary("pushed")]))
+
+      assert addon_push_msg =~ "component_type not authorized"
+
+      addon_stream = stub.stream_status(addon_channel)
+      GRPC.Stub.end_stream(addon_stream)
+
+      assert {:error, %GRPC.RPCError{status: ^permission_denied, message: addon_stream_msg}} =
+               GRPC.Stub.recv(addon_stream)
+
+      assert addon_stream_msg =~ "component_type not authorized"
+
+      spoofed_agent_stream = stub.stream_status(agent_channel)
+
+      GRPC.Stub.send_request(
+        spoofed_agent_stream,
+        status_chunk("agent-other", 0, 1, [summary("spoofed")], true),
+        end_stream: true
+      )
+
+      assert {:error, %GRPC.RPCError{status: ^permission_denied, message: mismatch_msg}} =
+               GRPC.Stub.recv(spoofed_agent_stream)
+
+      assert mismatch_msg =~ "component_id mismatch"
+    end)
+
+    refute_receive {:forwarded, _partition}, 200
+
+    spoofed = %{summary("spoofed") | partition: "site-b"}
+    also_spoofed = %{summary("also-spoofed") | partition: "site-b"}
+
+    push_log =
+      capture_log(fn ->
+        assert {:ok, %Monitoring.GatewayStatusResponse{received: true}} =
+                 stub.push_status(agent_channel, push_request(agent_id, [spoofed, also_spoofed]))
+      end)
+
+    assert [_before, _after] = String.split(push_log, "Agent #{agent_id} reported partition \"site-b\"")
     assert_receive {:forwarded, "site-a"}, 1_000
     assert_receive {:forwarded, "site-a"}, 1_000
 
-    assert %Monitoring.GatewayStatusResponse{received: true} =
-             AgentGatewayServer.stream_status([status_chunk(agent_id, 0, 1, [spoofed], true)], stream)
+    stream_log =
+      capture_log(fn ->
+        agent_stream = stub.stream_status(agent_channel)
 
+        GRPC.Stub.send_request(
+          agent_stream,
+          status_chunk(agent_id, 0, 1, [spoofed], true),
+          end_stream: true
+        )
+
+        assert {:ok, %Monitoring.GatewayStatusResponse{received: true}} =
+                 GRPC.Stub.recv(agent_stream)
+      end)
+
+    assert stream_log =~ "Agent #{agent_id} reported partition \"site-b\""
     assert_receive {:forwarded, "site-a"}, 1_000
     refute_receive {:forwarded, _partition}, 200
   end
@@ -516,17 +741,31 @@ defmodule ServiceRadarAgentGateway.StatusRpcTest do
     %GRPC.Server.Stream{adapter: PeerCertAdapter, payload: {:cert, cert_der}}
   end
 
-  defp issue_cert_der!(component_id, context, partition_id \\ "default") do
+  defp issue_cert_der!(component_id, context, partition_id \\ "default", component_type \\ :agent) do
+    bundle = issue_cert_bundle!(component_id, context, partition_id, component_type)
+    CertificateTestHelpers.certificate_der!(bundle.certificate_pem)
+  end
+
+  defp issue_cert_bundle!(component_id, context, partition_id, component_type) do
     {:ok, bundle} =
       CertIssuer.issue_agent_bundle(
         component_id,
         partition_id,
-        :agent,
+        component_type,
         ca_cert_file: context.ca_cert,
         ca_key_file: context.ca_key,
         temp_parent_dir: context.parent_dir
       )
 
-    CertificateTestHelpers.certificate_der!(bundle.certificate_pem)
+    bundle
+  end
+
+  defp write_bundle_files!(component_id, context, partition_id, component_type) do
+    bundle = issue_cert_bundle!(component_id, context, partition_id, component_type)
+    cert_path = Path.join(context.parent_dir, "#{component_id}.pem")
+    key_path = Path.join(context.parent_dir, "#{component_id}-key.pem")
+    File.write!(cert_path, bundle.certificate_pem)
+    File.write!(key_path, bundle.private_key_pem)
+    {cert_path, key_path}
   end
 end

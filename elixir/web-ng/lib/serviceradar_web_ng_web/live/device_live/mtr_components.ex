@@ -20,6 +20,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MtrComponents do
   attr(:page, :integer, default: 1)
   attr(:page_size, :integer, default: 50)
   attr(:timezone, :string, default: "Etc/UTC")
+  attr(:can_run_mtr, :boolean, default: false)
 
   def mtr_tab_content(assigns) do
     dashboard = mtr_trace_dashboard(assigns.recent_traces, assigns.pending_jobs)
@@ -36,7 +37,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MtrComponents do
       <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <h3 class="text-lg font-semibold">MTR Traces</h3>
         <div class="flex flex-wrap gap-2 sm:justify-end">
-          <.ui_button type="button" phx-click="run_mtr" size="sm" variant="primary">
+          <.ui_button
+            :if={@can_run_mtr}
+            type="button"
+            phx-click="run_mtr"
+            size="sm"
+            variant="primary"
+          >
             <.icon name="hero-bolt" class="size-4" /> Queue MTR
           </.ui_button>
           <.ui_button navigate={~p"/diagnostics/mtr"} size="sm" variant="ghost">

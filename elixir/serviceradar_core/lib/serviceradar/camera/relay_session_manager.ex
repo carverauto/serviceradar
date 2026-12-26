@@ -287,11 +287,6 @@ defmodule ServiceRadar.Camera.RelaySessionManager do
     payload = Map.take(session, [:camera_source_id, :stream_profile_id, :lease_token])
     payload = Map.put(payload, :relay_session_id, session.id)
 
-    payload =
-      if opts[:insecure_skip_verify] == true,
-        do: Map.put(payload, :insecure_skip_verify, true),
-        else: payload
-
     case dispatch.(
            session.agent_id,
            payload,

@@ -292,7 +292,7 @@ defmodule ServiceRadar.Inventory.Remediation.DireRemediation do
     * `:actor` — Ash actor (default `SystemActor.system(:dire_remediation)`)
     * step-specific options: `:debris_date`, `:debris_null_patterns`,
       `:debris_sim_patterns`, `:debris_device_agent_prefix`,
-      `:debris_hostnames`, `:stale_agent_uids`, `:stale_agent_prefixes`,
+      `:debris_device_uids`, `:stale_agent_uids`, `:stale_agent_prefixes`,
       `:stale_agent_before`, `:agent_uids`, `:agent_statuses`, `:ip_literal`,
       `:proxmox_source`, `:hostname_denylist`, `:armis_plan_sample_limit`,
       `:armis_unmerge_candidate_limit`, `:armis_unmerge_plan_sample_limit`,

@@ -136,31 +136,31 @@ fn entity_spec(entity: &Entity) -> Result<EntitySpec> {
         Entity::VirtualizationGuests => Ok(EntitySpec {
             table: "virtualization_guests",
             joins: "LEFT JOIN virtualization_hosts h ON h.id = t.host_id LEFT JOIN virtualization_clusters c ON c.id = h.cluster_id",
-            payload_extra: "jsonb_build_object('host_name', h.name, 'node', h.name, 'cluster_name', c.name, 'runtime_state', t.metadata->>'runtime_state')",
+            payload_extra: "jsonb_build_object('host_name', h.name, 'node', h.name, 'host_device_uid', h.device_uid, 'cluster_name', c.name, 'runtime_state', t.metadata->>'runtime_state')",
             default_order: "t.observed_at DESC NULLS LAST, t.name ASC",
         }),
         Entity::VirtualizationDatastores => Ok(EntitySpec {
             table: "virtualization_datastores",
             joins: "LEFT JOIN virtualization_hosts h ON h.id = t.host_id LEFT JOIN virtualization_clusters c ON c.id = COALESCE(t.cluster_id, h.cluster_id)",
-            payload_extra: "jsonb_build_object('host_name', h.name, 'node', h.name, 'cluster_name', c.name, 'storage', t.name, 'used_percent', CASE WHEN t.total_bytes > 0 THEN (t.used_bytes * 100) / t.total_bytes END)",
+            payload_extra: "jsonb_build_object('host_name', h.name, 'node', h.name, 'device_uid', h.device_uid, 'host_device_uid', h.device_uid, 'cluster_name', c.name, 'storage', t.name, 'used_percent', CASE WHEN t.total_bytes > 0 THEN (t.used_bytes * 100) / t.total_bytes END)",
             default_order: "t.observed_at DESC NULLS LAST, t.name ASC",
         }),
         Entity::VirtualizationHostDisks => Ok(EntitySpec {
             table: "virtualization_host_disks",
             joins: "LEFT JOIN virtualization_hosts h ON h.id = t.host_id LEFT JOIN virtualization_clusters c ON c.id = h.cluster_id",
-            payload_extra: "jsonb_build_object('host_name', h.name, 'node', h.name, 'cluster_name', c.name)",
+            payload_extra: "jsonb_build_object('host_name', h.name, 'node', h.name, 'device_uid', h.device_uid, 'host_device_uid', h.device_uid, 'cluster_name', c.name)",
             default_order: "t.observed_at DESC NULLS LAST, t.path ASC NULLS LAST",
         }),
         Entity::VirtualizationNetworkInterfaces => Ok(EntitySpec {
             table: "virtualization_network_interfaces",
             joins: "LEFT JOIN virtualization_hosts h ON h.id = t.host_id LEFT JOIN virtualization_clusters c ON c.id = h.cluster_id LEFT JOIN virtualization_guests g ON g.id = t.guest_id",
-            payload_extra: "jsonb_build_object('host_name', h.name, 'node', h.name, 'cluster_name', c.name, 'guest_name', g.name, 'guest_type', g.guest_type)",
+            payload_extra: "jsonb_build_object('host_name', h.name, 'node', h.name, 'host_device_uid', h.device_uid, 'cluster_name', c.name, 'guest_name', g.name, 'guest_type', g.guest_type)",
             default_order: "t.observed_at DESC NULLS LAST, t.name ASC",
         }),
         Entity::VirtualizationStorageSystems => Ok(EntitySpec {
             table: "virtualization_storage_systems",
             joins: "LEFT JOIN virtualization_hosts h ON h.id = t.host_id LEFT JOIN virtualization_clusters c ON c.id = COALESCE(t.cluster_id, h.cluster_id)",
-            payload_extra: "jsonb_build_object('host_name', h.name, 'node', h.name, 'cluster_name', c.name, 'ceph_health', t.health)",
+            payload_extra: "jsonb_build_object('host_name', h.name, 'node', h.name, 'device_uid', h.device_uid, 'host_device_uid', h.device_uid, 'cluster_name', c.name, 'ceph_health', t.health)",
             default_order: "t.observed_at DESC NULLS LAST, t.name ASC",
         }),
         _ => Err(ServiceError::InvalidRequest(
@@ -265,7 +265,27 @@ fn filter_predicate(
         },
         "name" => text_filter(filter, "t.name", params),
         "status" => text_filter(filter, "t.status", params),
-        "device_uid" | "device_id" | "uid" => text_filter(filter, "t.device_uid", params),
+        "device_uid" | "device_id" | "uid" => match entity {
+            Entity::VirtualizationHosts | Entity::VirtualizationGuests => {
+                text_filter(filter, "t.device_uid", params)
+            }
+            Entity::VirtualizationDatastores
+            | Entity::VirtualizationHostDisks
+            | Entity::VirtualizationStorageSystems => text_filter(filter, "h.device_uid", params),
+            Entity::VirtualizationNetworkInterfaces => {
+                text_filter(filter, "COALESCE(g.device_uid, h.device_uid)", params)
+            }
+            _ => unsupported_field(entity, &field),
+        },
+        "host_device_uid" => match entity {
+            Entity::VirtualizationHosts => text_filter(filter, "t.device_uid", params),
+            Entity::VirtualizationGuests
+            | Entity::VirtualizationDatastores
+            | Entity::VirtualizationHostDisks
+            | Entity::VirtualizationNetworkInterfaces
+            | Entity::VirtualizationStorageSystems => text_filter(filter, "h.device_uid", params),
+            _ => unsupported_field(entity, &field),
+        },
         "observed_at" | "freshness" | "last_enriched" | "enrichment_freshness" => {
             timestamp_filter(filter, "t.observed_at", params)
         }

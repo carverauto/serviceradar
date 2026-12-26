@@ -1,6 +1,9 @@
 defmodule ServiceRadar.Edge.RemoteAccessFileTransfersTest do
   use ExUnit.Case, async: true
 
+  alias Ash.Error.Changes.StaleRecord
+  alias Ash.Error.Invalid
+  alias ServiceRadar.Edge.RemoteAccessFileTransfer
   alias ServiceRadar.Edge.RemoteAccessFileTransfers
   alias ServiceRadar.Edge.RemoteAccessSession
 
@@ -52,9 +55,15 @@ defmodule ServiceRadar.Edge.RemoteAccessFileTransfersTest do
       do: update_transfer(transfer, attrs, :quota_exhausted)
 
     defp update_transfer(transfer, attrs, status) do
-      updated = transfer |> Map.merge(attrs) |> Map.put(:status, status)
-      send(Process.get(:remote_access_file_transfer_owner), {:update_transfer, status, attrs})
-      {:ok, updated}
+      case Process.get(:remote_access_file_transfer_update_error) do
+        nil ->
+          updated = transfer |> Map.merge(attrs) |> Map.put(:status, status)
+          send(Process.get(:remote_access_file_transfer_owner), {:update_transfer, status, attrs})
+          {:ok, updated}
+
+        error ->
+          {:error, error}
+      end
     end
   end
 
@@ -462,6 +471,7 @@ defmodule ServiceRadar.Edge.RemoteAccessFileTransfersTest do
 
     frame = %{
       session_id: session_id,
+      agent_id: transfer.agent_id,
       frame_type: "file_transfer_outcome",
       data:
         Jason.encode!(%{
@@ -495,6 +505,44 @@ defmodule ServiceRadar.Edge.RemoteAccessFileTransfersTest do
     refute Map.has_key?(audit_opts[:details], :content_artifact_ref)
   end
 
+  test "a terminal frame's audit event names the requesting user when no actor is given" do
+    session_id = Ecto.UUID.generate()
+    %{requested_by: requested_by} = transfer = transfer_fixture(session_id)
+    Process.put(:remote_access_file_transfer_lookup, transfer)
+
+    opts = [
+      transfer_resource: TransferResourceStub,
+      recordings: RecordingsStub,
+      recording: recording_fixture(session_id),
+      audit_writer: AuditWriterStub
+    ]
+
+    frame = %{
+      session_id: session_id,
+      agent_id: transfer.agent_id,
+      frame_type: "file_transfer_outcome",
+      data: Jason.encode!(%{transfer_id: transfer.id, status: "completed"})
+    }
+
+    for no_actor <- [[], [audit_actor: nil]] do
+      assert {:ok, _transfer} =
+               RemoteAccessFileTransfers.handle_agent_frame(frame, opts ++ no_actor)
+
+      assert_receive {:audit, audit_opts}
+      assert %{id: ^requested_by} = audit_opts[:actor]
+    end
+
+    named = %{id: Ecto.UUID.generate(), email: "operator@example.com"}
+
+    for caller_actor <- [[audit_actor: named], [actor: named], [scope: %{user: named}]] do
+      assert {:ok, _transfer} =
+               RemoteAccessFileTransfers.handle_agent_frame(frame, opts ++ caller_actor)
+
+      assert_receive {:audit, audit_opts}
+      assert audit_opts[:actor] == named
+    end
+  end
+
   test "terminal agent outcome frames must echo and revalidate approval id" do
     session_id = Ecto.UUID.generate()
     approval_id = Ecto.UUID.generate()
@@ -511,6 +559,7 @@ defmodule ServiceRadar.Edge.RemoteAccessFileTransfersTest do
 
     missing_approval_frame = %{
       session_id: session_id,
+      agent_id: transfer.agent_id,
       frame_type: "file_transfer_outcome",
       data: Jason.encode!(%{transfer_id: transfer.id, status: "completed"})
     }
@@ -525,6 +574,7 @@ defmodule ServiceRadar.Edge.RemoteAccessFileTransfersTest do
 
     denied_frame = %{
       session_id: session_id,
+      agent_id: transfer.agent_id,
       frame_type: "file_transfer_outcome",
       data:
         Jason.encode!(%{
@@ -548,22 +598,100 @@ defmodule ServiceRadar.Edge.RemoteAccessFileTransfersTest do
     refute_receive {:update_transfer, :completed, _attrs}
   end
 
-  test "rejects agent file transfer frames for the wrong session" do
+  test "rejects agent file transfer frames for wrong or missing session or agent" do
     transfer = transfer_fixture(Ecto.UUID.generate())
     Process.put(:remote_access_file_transfer_lookup, transfer)
 
-    frame = %{
-      session_id: Ecto.UUID.generate(),
+    base_frame = %{
+      session_id: transfer.session_id,
+      agent_id: transfer.agent_id,
       frame_type: "file_transfer_outcome",
       data: Jason.encode!(%{transfer_id: transfer.id, status: "completed"})
     }
 
-    assert {:error, :file_transfer_session_mismatch} =
-             RemoteAccessFileTransfers.handle_agent_frame(frame,
-               transfer_resource: TransferResourceStub
-             )
+    for {frame, expected_error} <- [
+          {%{base_frame | session_id: Ecto.UUID.generate()}, :file_transfer_session_mismatch},
+          {Map.delete(base_frame, :session_id), :file_transfer_session_mismatch},
+          {%{base_frame | agent_id: "agent-other"}, :file_transfer_agent_mismatch},
+          {Map.delete(base_frame, :agent_id), :file_transfer_agent_mismatch}
+        ] do
+      assert {:error, ^expected_error} =
+               RemoteAccessFileTransfers.handle_agent_frame(frame,
+                 transfer_resource: TransferResourceStub
+               )
+    end
 
     refute_receive {:update_transfer, _status, _attrs}
+  end
+
+  test "settles stale terminal updates idempotently and refuses conflicting late frames" do
+    session_id = Ecto.UUID.generate()
+    finished = %{transfer_fixture(session_id) | status: :completed}
+    Process.put(:remote_access_file_transfer_lookup, finished)
+
+    stale_error =
+      Invalid.exception(
+        errors: [StaleRecord.exception(resource: RemoteAccessFileTransfer, filter: %{})]
+      )
+
+    Process.put(:remote_access_file_transfer_update_error, stale_error)
+
+    opts = [
+      transfer_resource: TransferResourceStub,
+      recordings: RecordingsStub,
+      recording: recording_fixture(session_id),
+      audit_writer: AuditWriterStub
+    ]
+
+    same_outcome = %{
+      session_id: session_id,
+      agent_id: finished.agent_id,
+      frame_type: "file_transfer_outcome",
+      data: Jason.encode!(%{transfer_id: finished.id, status: "completed"})
+    }
+
+    assert {:ok, ^finished} = RemoteAccessFileTransfers.handle_agent_frame(same_outcome, opts)
+    refute_receive {:record_event, _recording, _event, _opts}
+    refute_receive {:audit, _audit_opts}
+
+    for conflicting <- [
+          %{
+            same_outcome
+            | data: Jason.encode!(%{transfer_id: finished.id, status: "failed"})
+          },
+          %{
+            same_outcome
+            | frame_type: "file_transfer_progress",
+              data: Jason.encode!(%{transfer_id: finished.id, status: "started"})
+          },
+          %{
+            same_outcome
+            | frame_type: "file_transfer_progress",
+              data:
+                Jason.encode!(%{
+                  transfer_id: finished.id,
+                  status: "in_progress",
+                  bytes_transferred: 1
+                })
+          }
+        ] do
+      assert {:error, :file_transfer_already_finished} =
+               RemoteAccessFileTransfers.handle_agent_frame(conflicting, opts)
+    end
+
+    failed = %{finished | status: :failed}
+    Process.put(:remote_access_file_transfer_lookup, failed)
+
+    same_error_frame = %{
+      session_id: session_id,
+      agent_id: failed.agent_id,
+      frame_type: "file_transfer_error",
+      data: Jason.encode!(%{transfer_id: failed.id, message: "disk full"})
+    }
+
+    assert {:ok, ^failed} = RemoteAccessFileTransfers.handle_agent_frame(same_error_frame, opts)
+    refute_receive {:record_event, _recording, _event, _opts}
+    refute_receive {:audit, _audit_opts}
   end
 
   test "rechecks approval before accepting terminal agent frames" do
@@ -574,6 +702,7 @@ defmodule ServiceRadar.Edge.RemoteAccessFileTransfersTest do
 
     frame = %{
       session_id: session_id,
+      agent_id: transfer.agent_id,
       frame_type: "file_transfer_outcome",
       data: Jason.encode!(%{transfer_id: transfer.id, status: "completed"})
     }

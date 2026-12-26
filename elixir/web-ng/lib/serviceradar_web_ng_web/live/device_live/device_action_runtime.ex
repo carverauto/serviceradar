@@ -149,9 +149,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceActionRuntime do
     end
   end
 
-  def open_camera_relay(socket, camera_source_id, stream_profile_id, params) do
+  def open_camera_relay(socket, camera_source_id, stream_profile_id) do
     scope = socket.assigns.current_scope
-    insecure_skip_verify = DeviceFormData.parse_bool(params["insecure_skip_verify"]) == true
 
     cond do
       not CameraAccess.can_view?(scope) ->
@@ -161,7 +160,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceActionRuntime do
         put_flash(socket, :error, "Close the current camera relay before starting another")
 
       true ->
-        case CameraRelayRuntime.request_open(camera_source_id, stream_profile_id, scope, insecure_skip_verify) do
+        case CameraRelayRuntime.request_open(camera_source_id, stream_profile_id, scope) do
           {:ok, session} ->
             socket
             |> clear_flash(:error)

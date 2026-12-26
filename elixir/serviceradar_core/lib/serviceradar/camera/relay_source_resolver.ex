@@ -9,6 +9,10 @@ defmodule ServiceRadar.Camera.RelaySourceResolver do
   the address when the stream opens. A `source_url` a caller passes in is
   dropped, never forwarded.
 
+  Whether the agent verifies the camera's TLS certificate also comes only from
+  the stored profile or source. An `insecure_skip_verify` a caller passes in is
+  dropped.
+
   A source no plugin assignment is recorded as discovering cannot be resolved
   at the edge and fails with the relay failure class `source_resolver_missing`
   (design D5), before anything is dispatched.
@@ -27,7 +31,7 @@ defmodule ServiceRadar.Camera.RelaySourceResolver do
   @spec resolve_start_payload(relay_payload(), keyword()) ::
           {:ok, relay_payload()} | {:error, String.t()}
   def resolve_start_payload(payload, opts \\ []) when is_map(payload) do
-    payload = Map.delete(payload, :source_url)
+    payload = Map.drop(payload, [:source_url, :insecure_skip_verify])
 
     with {:ok, camera_source_id} <- require_uuid(payload, :camera_source_id),
          {:ok, stream_profile_id} <- require_uuid(payload, :stream_profile_id),

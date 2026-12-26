@@ -162,11 +162,6 @@ defmodule ServiceRadarWebNG.Topology.Native do
   def bitmap_query_close(_query), do: :erlang.nif_error(:nif_not_loaded)
 
   @doc """
-  Decode Apache Arrow IPC frames into Elixir maps.
-  """
-  def decode_arrow_payload(_binary), do: :erlang.nif_error(:nif_not_loaded)
-
-  @doc """
   Decode FieldSurvey Sidekick raw RF Apache Arrow IPC frames into Elixir maps.
   """
   def decode_fieldsurvey_rf_payload(_binary), do: :erlang.nif_error(:nif_not_loaded)
