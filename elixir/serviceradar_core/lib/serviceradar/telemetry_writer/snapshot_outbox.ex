@@ -1,6 +1,6 @@
 defmodule ServiceRadar.TelemetryWriter.SnapshotOutbox do
   @moduledoc false
-  use Oban.Worker, queue: :events, max_attempts: 10
+  use Oban.Worker, queue: :monitoring, max_attempts: 10
 
   alias ServiceRadar.Repo
   alias ServiceRadar.TelemetryWriter.SnapshotPublisher
@@ -17,9 +17,13 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotOutbox do
 
   @impl Oban.Worker
   def perform(%Oban.Job{}) do
-    case SnapshotSyncWorker.sync() do
-      {:ok, _} -> :ok
-      {:error, _} = error -> error
+    if ServiceRadar.TelemetryWriter.Supervisor.enabled?() && Process.whereis(SnapshotSyncWorker) do
+      case SnapshotSyncWorker.sync() do
+        {:ok, _} -> :ok
+        {:error, _} = error -> error
+      end
+    else
+      :ok
     end
   end
 end

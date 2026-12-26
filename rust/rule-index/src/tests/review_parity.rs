@@ -213,7 +213,7 @@ fn metric_default_matches_all_and_compound_requires_metadata() {
         let raw = json!({"metric_name":"counter","metric_type":"snmp","metadata":{"oid":oid},"value":5});
         let view = RecordView::from_metric(&raw);
         let mut ids = Vec::new();
-        assert!(index.visit_matches(crate::Signal::Metric, &view, &mut scratch, |id, _, _, _, violated| {
+        assert!(index.visit_matches(crate::Signal::Metric, &view, &mut scratch, |id, _, _, _, violated, _| {
             assert!(violated);
             ids.push(id.to_owned());
         }));

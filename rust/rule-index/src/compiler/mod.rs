@@ -135,13 +135,7 @@ impl CompiledRuleIndex {
             let compiled = &self.event_rules[idx];
             let rule = &compiled.rule;
             let is_match = compiled.matches(Signal::Event, record.raw);
-            let is_recovery = match (
-                rule.match_clause.get("recovery").and_then(Value::as_object),
-                compiled.recovery_predicates.as_ref(),
-            ) {
-                (Some(recovery), pred) => event_matches_with(record.raw, recovery, pred),
-                _ => false,
-            };
+            let is_recovery = compiled.recovers(record.raw);
             let is_anomaly_candidate =
                 compiled.anomaly_open && match_subject_prefix(record.subject, &rule.match_clause);
 
@@ -349,6 +343,7 @@ fn compile_promotion_rules(
             catch_all_count += 1;
         }
         let prepared = rule.event.get("severity_id").and_then(Value::as_i64)
+            .or_else(|| (rule.event.get("alert") == Some(&Value::Bool(false))).then_some(0))
             .map(|id| promotion(&rule, &read_fields, id))
             .filter(|pm| !pm.should_create_promotion_alert);
         compiled.push(CompiledPromotionRule {

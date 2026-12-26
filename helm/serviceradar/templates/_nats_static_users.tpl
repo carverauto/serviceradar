@@ -317,6 +317,7 @@ _INBOX.media-worker
       - "serviceradar.horizon.>"
       - "notify.v1.>"
       - "serviceradar.telemetry_writer.health"
+      - "serviceradar.telemetry_writer.seasonal"
       {{- /* Recording event replay requests
            (Camera.RecordingEventReplay). Core answers on the requester's
            inbox; only the recording-event forwarder may send them. */}}
@@ -513,6 +514,7 @@ _INBOX.media-worker
       - "metrics.event_writer.>"
       - "metrics.ingestion_lanes"
       - "serviceradar.telemetry_writer.health"
+      - "serviceradar.telemetry_writer.seasonal"
       - "_INBOX.>"
       - "$KV.telemetry_block_leases.>"
       - "$JS.API.STREAM.INFO.>"

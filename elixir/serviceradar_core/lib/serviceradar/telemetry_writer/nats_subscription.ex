@@ -34,7 +34,7 @@ defmodule ServiceRadar.TelemetryWriter.NatsSubscription do
   end
 
   def start(%{conn: conn} = state, subject) when not is_nil(conn) do
-    case Gnat.sub(conn, self(), subject) do
+    case subscribe(conn, subject, state) do
       {:ok, sid} -> %{state | sid: sid}
       {:error, reason} -> log_failure(subject, reason, state)
     end
@@ -51,7 +51,7 @@ defmodule ServiceRadar.TelemetryWriter.NatsSubscription do
   @spec handle_subscribe(map(), String.t()) :: map()
   def handle_subscribe(%{connect_fun: fun} = state, subject) when is_function(fun, 0) do
     with {:ok, conn} <- fun.(),
-         {:ok, sid} <- Gnat.sub(conn, self(), subject) do
+         {:ok, sid} <- subscribe(conn, subject, state) do
       Process.monitor(conn)
       %{state | conn: conn, sid: sid}
     else
@@ -86,6 +86,21 @@ defmodule ServiceRadar.TelemetryWriter.NatsSubscription do
   end
 
   def handle_down(state, _pid, _subject), do: state
+
+  defp subscribe(conn, subject, state) do
+    with {:ok, sid} <- Gnat.sub(conn, self(), subject) do
+      case Map.get(state, :rpc_subject) do
+        nil -> {:ok, sid}
+        rpc ->
+          case Gnat.sub(conn, self(), rpc, queue_group: "writer-seasonal") do
+            {:ok, _} -> {:ok, sid}
+            error ->
+              Gnat.unsub(conn, sid)
+              error
+          end
+      end
+    end
+  end
 
   defp log_failure(subject, reason, state) do
     Logger.warning("Telemetry writer NATS subscribe failed",

@@ -29,12 +29,15 @@ defmodule ServiceRadar.TelemetryWriter.HealthRegistry do
   @default_stale_after_ms 90_000
   @default_prune_interval_ms 30_000
 
+  @seasonal "serviceradar.telemetry_writer.seasonal"
+
   defstruct [
     :conn,
     :sid,
     :subscribe_fun,
     :connect_fun,
     :clock_fun,
+    rpc_subject: @seasonal,
     required_streams: [],
     stale_after_ms: @default_stale_after_ms,
     prune_interval_ms: @default_prune_interval_ms,
@@ -209,6 +212,13 @@ defmodule ServiceRadar.TelemetryWriter.HealthRegistry do
   end
 
   @impl true
+  def handle_info({:msg, %{topic: @seasonal, reply_to: "_INBOX." <> _ = reply, body: body}}, state) do
+    Gnat.pub(state.conn, reply, ServiceRadar.TelemetryWriter.SeasonalLookup.answer(body))
+    {:noreply, state}
+  end
+
+  def handle_info({:msg, %{topic: @seasonal}}, state), do: {:noreply, state}
+
   def handle_info({:msg, %{body: body}}, state) do
     with {:ok, %{} = payload} <- Jason.decode(body),
          id when is_binary(id) and id != "" <- fetch(payload, :replica_id, nil) do

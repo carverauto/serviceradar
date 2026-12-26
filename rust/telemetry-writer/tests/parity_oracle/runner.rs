@@ -279,7 +279,9 @@ pub fn build_oracle_snapshots(case: &OracleCase) -> SnapshotRegistry {
     }
     let rule_set_raw = serde_json::to_vec(&serde_json::json!({
         "version": 1,
-        "stateful_rules": case.rules,
+        "event_rules": case.rules.iter().filter(|r| r["signal"] == "event").collect::<Vec<_>>(),
+        "log_rules": case.rules.iter().filter(|r| r["signal"] == "log").collect::<Vec<_>>(),
+        "metric_rules": case.rules.iter().filter(|r| r["signal"] == "metric").collect::<Vec<_>>(),
         "promotion_rules": [
             {
                 "rule_id": "rule-promo-auth-fail-01",

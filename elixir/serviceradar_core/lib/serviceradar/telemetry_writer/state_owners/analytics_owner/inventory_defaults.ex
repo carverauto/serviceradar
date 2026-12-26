@@ -97,11 +97,13 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.InventoryDefau
       {class_uid, category_uid, type_uid, activity_id, activity_name, status, message} =
         finding_ocsf_fields(kind, entity_key, meta)
 
-      device_uid = non_empty(meta["device_uid"]) || entity_key
+      device_uid = non_empty(get_in(meta, ["device", "uid"])) || non_empty(meta["device_uid"]) ||
+          non_empty(meta["device_id"]) || entity_key
       severity_id = parse_severity_id(meta["severity"], meta["severity_id"])
 
       unmapped =
         meta
+        |> unmapped()
         |> Map.put("finding_id", finding_id)
         |> Map.put("entity_key", entity_key)
         |> Map.put("finding_version", version_fence)
@@ -129,6 +131,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.InventoryDefau
            %{
              finding_id: finding_id,
              id: event_uuid,
+             log_name: non_empty(meta["log_name"]) || get_field(payload, :source_subject),
              time: observed_at,
              class_uid: class_uid,
              category_uid: category_uid,
@@ -170,6 +173,11 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.InventoryDefau
 
     Ecto.UUID.load!(<<clamped::48-big, 7::4, rand_a::12, 2::2, rand_b::62>>)
   end
+
+  def unmapped(%{"unmapped" => fields} = meta) when is_map(fields),
+    do: Map.merge(Map.delete(meta, "unmapped"), fields)
+
+  def unmapped(meta), do: meta
 
   defp producer_kind(meta) do
     explicit = non_empty(meta["producer_kind"])

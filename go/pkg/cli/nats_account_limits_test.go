@@ -317,7 +317,7 @@ func TestPlatformBootstrapCredsPublishCanonicalSubjectsAndDenyForbidden(t *testi
 		}
 
 		for _, subject := range []string{
-			"serviceradar.telemetry_writer.health", "notify.v1.example", "state.v1.example.b001",
+			"serviceradar.telemetry_writer.health", "serviceradar.telemetry_writer.seasonal", "notify.v1.example", "state.v1.example.b001",
 			"alerts.candidates.v1.b001.v0001", "$O.SERVICERADAR_WRITER_PAYLOADS.C.example",
 			"$O.SERVICERADAR_WRITER_PAYLOADS.M.example", "telemetry.writer.exposure.load",
 			"telemetry.dlq.v1.example", "telemetry.edge-record-dlq.v1.example",

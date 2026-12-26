@@ -129,7 +129,7 @@ class TelemetryWriterPermissionsTest(unittest.TestCase):
                 "$JS.FC.OBJ_SERVICERADAR_WRITER_PAYLOADS.example",
             ):
                 self.assertTrue(may_publish(core, subject), subject)
-            for subject in ("notify.v1.example", "serviceradar.telemetry_writer.health"):
+            for subject in ("notify.v1.example", "serviceradar.telemetry_writer.health", "serviceradar.telemetry_writer.seasonal"):
                 self.assertTrue(may(core, "subscribe", subject), subject)
             writer = users[identity]
             for subject in ("_INBOX.example", "telemetry.writer.exposure.load"):
@@ -141,7 +141,7 @@ class TelemetryWriterPermissionsTest(unittest.TestCase):
                 "$JS.FC.OBJ_SERVICERADAR_WRITER_PAYLOADS.example",
                 "$JS.FC.KV_SERVICERADAR_WRITER_SNAPSHOTS.example",
                 "$JS.API.CONSUMER.MSG.NEXT.events.example", "$KV.telemetry_block_leases.b001",
-                "metrics.event_writer.warehouse", "serviceradar.telemetry_writer.health",
+                "metrics.event_writer.warehouse", "serviceradar.telemetry_writer.health", "serviceradar.telemetry_writer.seasonal",
                 "metrics.ingestion_lanes", "telemetry.edge-record-dlq.v1.example",
                 "addons.records.example.v1", "otel.traces.raw", "logs.otel",
                 "otel.metrics.raw", "otel.metrics.derived", "serviceradar.horizon.outages.example",

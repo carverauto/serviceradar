@@ -52,7 +52,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorkerTest do
              ] =
                rule_set["event_rules"]
 
-      assert [%{"rule_id" => "sr-1"}] = rule_set["stateful_rules"]
+      refute Map.has_key?(rule_set, "stateful_rules")
 
       assert [%{"rule_id" => "pr-1", "match" => %{"body_contains" => "denied"}}] =
                rule_set["promotion_rules"]

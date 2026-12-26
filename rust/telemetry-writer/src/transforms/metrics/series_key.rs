@@ -162,11 +162,12 @@ pub(super) fn feed_md5_component(hasher: &mut Md5, first: &mut bool, name: &str,
 /// Computes `TimeseriesSeriesKey` MD5 from a pre-hashed metric prefix plus
 /// the merged metric/point tag map (point attributes already override metric
 /// tags), excluding volatile keys and values that trim to empty.
-pub(super) fn finalize_series_key(
+pub(super) fn finalize_series_key<'a>(
     prefix_hasher: Md5,
     prefix_first: bool,
     if_index: Option<i32>,
-    merged_tags: &[(&str, &str)],
+    merged_tags: &[(&'a str, &'a str)],
+    tags: &mut [(&'a str, &'a str); MAX_STACK_TAGS],
     out_hex: &mut [u8; 32],
 ) {
     let mut hasher = prefix_hasher;
@@ -179,7 +180,6 @@ pub(super) fn finalize_series_key(
         feed_md5_component(&mut hasher, &mut first, "if_index", idx_buf.as_str());
     }
 
-    let mut tags = [("", ""); MAX_STACK_TAGS];
     let mut tag_len = 0usize;
     for &(k, v) in merged_tags {
         let trimmed = v.trim();

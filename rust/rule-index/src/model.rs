@@ -69,7 +69,9 @@ fn default_priority() -> i64 {
 
 /// Versioned immutable snapshot of all active stateful and promotion rules.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RuleSetSnapshot {
+    #[serde(default)]
     pub version: u64,
     #[serde(default)]
     pub digest: Option<String>,

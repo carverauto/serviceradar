@@ -103,15 +103,10 @@ pub fn resolve_promotion_severity(log: &Value, event_overrides: &Map<String, Val
 }
 
 fn severity_from_text(text: &str) -> i64 {
-    match text.to_ascii_lowercase().as_str() {
-        "fatal" => 6,
-        "critical" => 5,
-        "high" | "error" => 4,
-        "warn" | "warning" => 3,
-        "info" => 1,
-        "debug" | "trace" => 2,
-        _ => 0,
-    }
+    [
+        ("fatal", 6), ("critical", 5), ("high", 4), ("error", 4), ("warn", 3),
+        ("warning", 3), ("info", 1), ("debug", 2), ("trace", 2),
+    ].into_iter().find_map(|(name, id)| text.eq_ignore_ascii_case(name).then_some(id)).unwrap_or(0)
 }
 
 fn severity_from_otel_number(number: f64) -> i64 {

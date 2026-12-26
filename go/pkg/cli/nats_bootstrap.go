@@ -654,6 +654,7 @@ func generatePlatformAccount(
 		"otel.>",
 		"metrics.>",
 		"serviceradar.telemetry_writer.health",
+		"serviceradar.telemetry_writer.seasonal",
 		"notify.v1.>",
 		"state.v1.>",
 		"alerts.candidates.v1.>",

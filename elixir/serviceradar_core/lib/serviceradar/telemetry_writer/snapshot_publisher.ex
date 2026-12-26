@@ -26,7 +26,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotPublisher do
   @default_obj_max_bytes 536_870_912
   @default_timeout_ms 5_000
 
-  @rule_set_lists [:stateful_rules, :promotion_rules, :event_rules, :metric_rules, :log_rules]
+  @rule_set_lists [:promotion_rules, :event_rules, :metric_rules, :log_rules]
 
   @snapshot_names ~w(
     settings
@@ -321,7 +321,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotPublisher do
   end
 
   @doc """
-  Encodes the `rule_set` snapshot: `revision`, `stateful_rules`,
+  Encodes the `rule_set` snapshot: `version`,
   `promotion_rules`, `event_rules`, `metric_rules` and `log_rules`. Every
   rule list is always present (empty when absent) so the writer can tell an
   empty rule family from one it was not sent.

@@ -287,11 +287,11 @@ pub fn build_synthetic_snapshots() -> SnapshotRegistry {
     let reg = SnapshotRegistry::new();
     let settings = br#"{"candidate_inline_max_bytes":1024}"#;
     reg.apply_snapshot_bytes(&manifest_for(SnapshotName::Settings, settings), settings).unwrap();
-    let rules = br#"{"stateful_rules":[
+    let rules = br#"{"event_rules":[
         {"rule_id":"019b1000-0000-7000-8000-000000000013","enabled":true,"signal":"event",
-         "match":{"body_contains":"accepted connection","subject_prefix":"events."}},
+         "match":{"body_contains":"accepted connection","subject_prefix":"events."}}],"log_rules":[
         {"rule_id":"019b1000-0000-7000-8000-000000000011","enabled":true,"signal":"log",
-         "match":{"severity_number_min":9,"attribute_equals":{"region":"example"},"service_name":["syslog.example.com","snmptrapd.example.com"],"body_contains":"accepted connection"},"group_by":["service_name"]},
+         "match":{"severity_number_min":9,"attribute_equals":{"region":"example"},"service_name":["syslog.example.com","snmptrapd.example.com"],"body_contains":"accepted connection"},"group_by":["service_name"]}],"metric_rules":[
         {"rule_id":"019b1000-0000-7000-8000-000000000012","enabled":true,"signal":"metric",
          "match":{"metric_name":"system.cpu.utilization","metric_type":"gauge","unit":["1",null],
                   "attribute_equals":{"tags.host":"host01.example.com"},

@@ -113,7 +113,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.Defaults do
 
     device_uid =
       string_or(
-        meta["device_uid"] || get_in(meta, ["source_identity", "entity_uid"]),
+        device_uid(meta),
         "unknown"
       )
 
@@ -180,7 +180,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.Defaults do
       device_uid:
         Map.get(decision, :device_uid) ||
           string_or(
-            meta["device_uid"] || get_in(meta, ["source_identity", "entity_uid"]),
+            device_uid(meta),
             "unknown"
           ),
       detector:
@@ -227,6 +227,9 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.Defaults do
 
     %{
       id: event_id,
+      log_name: non_empty(meta["log_name"]) || Map.get(ctx, :source_subject),
+      device: %{uid: record.device_uid},
+      unmapped: InventoryDefaults.unmapped(meta),
       time: record.observed_at,
       class_uid: 2004,
       category_uid: 2,
@@ -343,6 +346,11 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.Defaults do
 
   defp non_neg_int(value) when is_integer(value) and value >= 0, do: value
   defp non_neg_int(_), do: nil
+
+  defp device_uid(meta) do
+    non_empty(get_in(meta, ["device", "uid"])) || non_empty(meta["device_uid"]) ||
+      non_empty(meta["device_id"]) || get_in(meta, ["source_identity", "entity_uid"])
+  end
 
   defp decode_json(json) when is_binary(json) and json != "" do
     case Jason.decode(json) do

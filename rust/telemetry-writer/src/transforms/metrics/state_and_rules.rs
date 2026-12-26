@@ -288,9 +288,9 @@ pub(super) fn evaluate_metric_rules(
     let matched = loaded && !tags_json.contains(r#""metric_name""#)
         && !metadata_json.contains(r#""metric_name""#)
         && snap.index.visit_matches(serviceradar_rule_index::Signal::Metric, &view,
-            &mut scratch.indexes, |rule, rev, fields, key, violated| {
-                emit(outputs, ctx.candidate_inline_max_bytes(), rule, rev, fields, violated,
-                    "metric", key.map(|k| (k, metric_name)), rec_id, timestamp_us,
+            &mut scratch.indexes, |rule, rev, fields, group, violated, recovery| {
+                emit(outputs, ctx.candidate_inline_max_bytes(), rule, rev, fields, violated, recovery,
+                    "metric", group, rec_id, timestamp_us,
                     |dst| dst.push_str(&scratch.json));
             });
     outputs.rule_records[slot] = scratch;

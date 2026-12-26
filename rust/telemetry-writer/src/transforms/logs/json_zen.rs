@@ -250,6 +250,7 @@ pub(super) fn transform_json_log(
             trace_id.as_deref(),
             span_id.as_deref(),
             None,
+            (&attrs_json, &res_json),
             Value::Object(attrs),
             Value::Object(resource_attrs),
         )

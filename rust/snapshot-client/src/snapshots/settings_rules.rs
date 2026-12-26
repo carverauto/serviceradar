@@ -110,22 +110,6 @@ impl TelemetryWriterSettingsSnapshot {
 // 2. RuleSetSnapshot
 // ---------------------------------------------------------------------------
 
-#[derive(Deserialize)]
-struct RawRuleSetSnapshot {
-    #[serde(default)]
-    version: u64,
-    #[serde(default)]
-    stateful_rules: Vec<serviceradar_rule_index::StatefulRule>,
-    #[serde(default)]
-    promotion_rules: Vec<serviceradar_rule_index::PromotionRule>,
-    #[serde(default)]
-    event_rules: Vec<serviceradar_rule_index::StatefulRule>,
-    #[serde(default)]
-    metric_rules: Vec<serviceradar_rule_index::StatefulRule>,
-    #[serde(default)]
-    log_rules: Vec<serviceradar_rule_index::StatefulRule>,
-}
-
 #[derive(Clone)]
 pub struct RuleSetSnapshot {
     pub index: Arc<serviceradar_rule_index::CompiledRuleIndex>,
@@ -145,32 +129,15 @@ impl RuleSetSnapshot {
             version: 0,
             reason,
         };
-        let raw: RawRuleSetSnapshot = serde_json::from_slice(payload)
+        let rules: serviceradar_rule_index::RuleSetSnapshot = serde_json::from_slice(payload)
             .map_err(|err| invalid(err.to_string()))?;
-        let mut rules = serviceradar_rule_index::RuleSetSnapshot {
-            version: raw.version,
-            promotion_rules: raw.promotion_rules,
-            ..Default::default()
-        };
-        for rule in raw.stateful_rules {
-            match rule.signal {
-                Signal::Log => rules.log_rules.push(rule),
-                Signal::Metric => rules.metric_rules.push(rule),
-                Signal::Event => rules.event_rules.push(rule),
-            }
-        }
-        for (slot, typed, signal) in [
-            (&mut rules.event_rules, raw.event_rules, Signal::Event),
-            (&mut rules.metric_rules, raw.metric_rules, Signal::Metric),
-            (&mut rules.log_rules, raw.log_rules, Signal::Log),
+        for (typed, signal) in [
+            (&rules.event_rules, Signal::Event),
+            (&rules.metric_rules, Signal::Metric),
+            (&rules.log_rules, Signal::Log),
         ] {
-            if typed.iter().any(|r| r.signal != signal)
-                || (!slot.is_empty() && !typed.is_empty() && *slot != typed)
-            {
+            if typed.iter().any(|r| r.signal != signal) {
                 return Err(invalid("inconsistent signal rules".to_owned()));
-            }
-            if slot.is_empty() {
-                *slot = typed;
             }
         }
         if rules.log_rules.iter().chain(&rules.metric_rules).chain(&rules.event_rules)

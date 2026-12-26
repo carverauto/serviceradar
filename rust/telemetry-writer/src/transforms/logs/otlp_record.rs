@@ -321,21 +321,21 @@ pub(super) fn process_otlp_log_record(
         let promotion = loaded.then(|| snap.index.borrowed_promotion(&view, &mut scratch.indexes)).flatten();
         let matched = promotion.is_some() && snap.index.visit_matches(
             serviceradar_rule_index::Signal::Log, &view, &mut scratch.indexes,
-            |rule, rev, fields, key, violated| {
-                if key.is_none() || service_name.is_some() {
-                    emit(out.outputs, env.ctx.candidate_inline_max_bytes(), rule, rev, fields, violated,
-                        "log", key.zip(service_name), id, timestamp_us, |dst| dst.push_str(&scratch.json));
-                }
+            |rule, rev, fields, group, violated, recovery| {
+                    emit(out.outputs, env.ctx.candidate_inline_max_bytes(), rule, rev, fields, violated, recovery,
+                        "log", group, id, timestamp_us, |dst| dst.push_str(&scratch.json));
             });
-        out.outputs.rule_records[slot] = scratch;
         if matched {
             if let Some(pm) = promotion.flatten() {
                 super::rules_promo::emit_promoted_event(msg, env.ctx, out.sinks, out.outputs,
                     pm, id, timestamp_us, body, service_name,
-                    source, source_ip, trace_id, span_id, attributed_device_uid, &Value::Null)?;
+                    source, source_ip, trace_id, span_id, attributed_device_uid,
+                    &scratch.value, (attrs, resource))?;
             }
+            out.outputs.rule_records[slot] = scratch;
             return Ok(());
         }
+        out.outputs.rule_records[slot] = scratch;
         let attrs_val: Value = serde_json::from_str(&s[attrs_range]).unwrap_or(Value::Null);
         let res_val: Value = serde_json::from_str(&s[res_range]).unwrap_or(Value::Null);
         evaluate_log_rules(
@@ -355,6 +355,7 @@ pub(super) fn process_otlp_log_record(
             trace_id,
             span_id,
             attributed_device_uid,
+            (attrs, resource),
             attrs_val,
             res_val,
         )?;

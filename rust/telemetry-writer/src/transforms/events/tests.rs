@@ -419,7 +419,7 @@ fn event_candidates_honor_inline_max_bytes_populate_read_fields_and_defer() {
     apply_test_snapshot(&reg, "settings", br#"{"candidate_inline_max_bytes":400}"#);
 
     let rule_json = serde_json::json!({
-        "stateful_rules": [{
+        "event_rules": [{
             "rule_id": "evt-rule-1",
             "rule_revision": 1,
             "name": "evt-rule-1",

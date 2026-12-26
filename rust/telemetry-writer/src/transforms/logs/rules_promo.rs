@@ -124,6 +124,7 @@ pub(super) fn evaluate_log_rules(
     trace_id: Option<&str>,
     span_id: Option<&str>,
     device_uid: Option<&str>,
+    original: (&str, &str),
     mut attrs: Value,
     resource_attrs: Value,
 ) -> Result<(), RowError> {
@@ -231,6 +232,7 @@ pub(super) fn evaluate_log_rules(
             span_id,
             device_uid,
             &rec_val,
+            original,
         )?;
     }
     Ok(())
@@ -253,6 +255,7 @@ pub(super) fn emit_promoted_event(
     span_id: Option<&str>,
     device_uid: Option<&str>,
     log_val: &Value,
+    (attrs, resource): (&str, &str),
 ) -> Result<(), RowError> {
     let ts_ms = timestamp_ms_from_micros(timestamp_us);
     use std::fmt::Write as _;
@@ -269,7 +272,7 @@ pub(super) fn emit_promoted_event(
     let category_uid = ov.get("category_uid").and_then(Value::as_i64).unwrap_or(1) as i32;
     let activity_id = ov.get("activity_id").and_then(Value::as_i64).unwrap_or(1) as i32;
     let type_uid = class_uid.saturating_mul(100).saturating_add(activity_id);
-    let severity_id = pm.resolved_severity_id.clamp(0, 6) as i32;
+    let severity_id = serviceradar_rule_index::resolve_promotion_severity(log_val, ov).clamp(0, 6) as i32;
     let severity = match severity_id {
         1 => "Informational",
         2 => "Low",
@@ -300,6 +303,9 @@ pub(super) fn emit_promoted_event(
     super::super::candidates::string_field(meta_json, "log_id", log_id);
     meta_json.push('}');
 
+    let mut unmapped = std::mem::take(&mut outputs.promotion_unmapped);
+    unmapped.clear();
+    write!(unmapped, "{{\"log_attributes\":{attrs},\"log_resource_attributes\":{resource}}}").unwrap();
     let metadata = std::mem::take(meta_json);
     let device = std::mem::take(device_json);
     let row = crate::transforms::events::EventRowFields {
@@ -307,8 +313,8 @@ pub(super) fn emit_promoted_event(
         severity_id, severity: Some(severity), source, src_endpoint_ip: source_ip,
         firewall_rule_name: None, source_type: Some("log"), message: Some(message),
         activity_name: Some("Create"), status: None, status_id: None,
-        log_name: Some(msg.subject), log_provider: service_name, trace_id, span_id,
-        log_level: Some(severity), metadata_json: &metadata, unmapped_json: "{}",
+        log_name: ov.get("log_name").and_then(Value::as_str).filter(|v| !v.is_empty()).or(Some(msg.subject)), log_provider: service_name, trace_id, span_id,
+        log_level: Some(severity), metadata_json: &metadata, unmapped_json: &unmapped,
         device_json: &device, observables_json: "[]", status_code: None, status_detail: None,
         log_version: None, actor_json: "{}", src_endpoint_json: "{}", dst_endpoint_json: "{}",
         raw_data: body, created_at_us: msg.received_at_us, event_type,
@@ -317,6 +323,7 @@ pub(super) fn emit_promoted_event(
         crate::transforms::events::write_event_row(sink, ctx.msg_idx, &row)?;
         crate::transforms::events::match_row(ctx, &row, event_id, outputs);
     }
+    outputs.promotion_unmapped = unmapped;
     outputs.promotion_metadata = metadata;
     outputs.promotion_device = device;
 

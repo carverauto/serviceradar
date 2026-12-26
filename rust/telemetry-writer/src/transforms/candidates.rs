@@ -23,6 +23,7 @@ pub(super) fn emit(
     revision: u64,
     fields: &[String],
     violated: bool,
+    recovery: bool,
     signal: &str,
     group: Option<(&str, &str)>,
     id: &str,
@@ -39,7 +40,8 @@ pub(super) fn emit(
     }
     c.inline_payload_json.reserve(4096);
     c.stored_table.reserve(24);
-    let kind = CandidateKind::Match;
+    c.recovery_match = recovery;
+    let kind = if recovery { CandidateKind::RecoveryMatch } else { CandidateKind::Match };
     c.candidate_id.extend_from_slice(&candidate_id_v1(rule, id, kind));
     c.rule_id.push_str(rule);
     c.rule_revision = revision;

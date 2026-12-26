@@ -276,3 +276,21 @@ fn binary_arancini_withdrawal_preserves_prefix_and_header_time() {
     assert_eq!(row["event_type"],"route_withdraw");
     assert_eq!(row["time"],"2025-01-01 00:00:00.000000");
 }
+
+#[test]
+fn nested_prediction_clear_reaches_the_episode_owner_as_a_clear() {
+    let reg = SnapshotRegistry::new();
+    let ctx = TransformContext { snapshots: &reg, starrocks_enabled: true, msg_idx: 0 };
+    let mut out = TransformOutputs::default();
+    let json = br#"{"event_type":"anomaly","anomaly":{"state":"anomaly_clear","series_key":"cpu-a"}}"#;
+    let msg = base_msg("signals.analytics.predictions.example", json);
+    let result = transform_analytics_signals(
+        &msg, &ctx, &mut ScratchArena::with_defaults(), &mut make_sinks(), &mut out,
+    ).unwrap();
+    assert_eq!(result, TransformOutcome::Stored);
+    let input = &out.state_inputs[0];
+    assert_eq!(input.source_subject, "signals.analytics.predictions.example");
+    let Some(Payload::AnalyticsPredictionInput(pred)) = &input.payload else { panic!() };
+    assert_eq!(pred.series_key, "cpu-a");
+    assert_eq!(pred.transition_kind, "anomaly_clear");
+}

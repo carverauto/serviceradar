@@ -82,10 +82,17 @@ defmodule ServiceRadarWebNG.SRQLRedactionTest do
 
     test "redacts rows under an enabled policy after building pagination", %{result: result, translation: translation} do
       enabled = policy(%{read_time_redaction_enabled: true, read_time_redaction_extra_keys: ["uid"]})
-      translation = Map.put(translation, "_redaction_policy", enabled)
+      keyset = %{"entity" => "agents", "column" => "uid", "direction" => "desc"}
+      translation = Map.merge(translation, %{
+        "_redaction_policy" => enabled,
+        "pagination" => %{"limit" => 1, "keyset" => keyset}
+      })
 
-      assert {:ok, %{"results" => [row], "pagination" => %{"next_cursor" => "cursor-0001"}}} =
+      assert {:ok, %{"results" => [row], "pagination" => %{"next_cursor" => cursor}}} =
                SRQL.build_response(translation, result)
+
+      assert %{"key" => "row-0001", "col" => "uid"} =
+               cursor |> Base.url_decode64!(padding: false) |> Jason.decode!()
 
       assert row["body"] == "login failed password=[REDACTED]"
       assert row["uid"] == "[REDACTED]"

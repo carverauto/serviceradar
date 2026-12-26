@@ -204,6 +204,13 @@ fn emit_metrics(
     let mut produced = false;
     let mut metric_tags = TagSet::new();
     let mut merged = TagSet::new();
+    let mut point_meta = TagSet::new();
+    let mut sorted_tags = [("", ""); series_key::MAX_STACK_TAGS];
+    let attribution = env.ctx.snapshots.device_attribution.load();
+    let [source, _, assignment, _, attestor] = env.header.identity;
+    let host = source == "sysmon-metrics";
+    let linked = attribution.as_ref().filter(|_| host).and_then(|a| a.value.device_by_agent_id(env.agent_id));
+    let fixed_device = linked.or(non_empty(env.resource.device_id));
     let mut metric_idx: usize = 0;
 
     while let Some((tag, wt)) = batch.next_tag()? {
@@ -264,6 +271,18 @@ fn emit_metrics(
         }
         let is_delta = (temporality != 0).then_some(temporality == TEMPORALITY_DELTA);
 
+        let mut prefix_hasher = Md5::new();
+        let mut prefix_first = true;
+        for (name, value) in [
+            ("metric_type", metric_type),
+            ("metric_name", metric_name),
+            ("partition", env.partition),
+            ("agent_id", env.agent_id),
+            ("device_id", fixed_device.unwrap_or_default()),
+            ("target_device_ip", if fixed_device.is_some() { env.target_ip } else { "" }),
+        ] {
+            feed_md5_component(&mut prefix_hasher, &mut prefix_first, name, value);
+        }
         let mut mr2 = wire::WireReader::new(m_bytes);
         let mut point_idx: usize = 0;
         while let Some((mtag, mwt)) = mr2.next_tag()? {
@@ -278,7 +297,6 @@ fn emit_metrics(
             let mut observed_ns: u64 = 0;
             let mut if_index: i32 = 0;
             let mut interface_uid: &str = "";
-            let mut point_meta = TagSet::new();
             point_meta.reset_from(&metadata);
             let mut raw_type = 0;
             let mut start_ns = 0;
@@ -345,10 +363,6 @@ fn emit_metrics(
             }
             let target = [env.target_ip, merged.get("host"), point_meta.get("target_device_ip"), merged.get("target")]
                 .into_iter().find(|v| !v.is_empty()).unwrap_or_default();
-            let attribution = env.ctx.snapshots.device_attribution.load();
-            let [source, _, assignment, _, attestor] = env.header.identity;
-            let host = source == "sysmon-metrics";
-            let linked = attribution.as_ref().filter(|_| host).and_then(|a| a.value.device_by_agent_id(env.agent_id));
             let device = linked.or_else(|| non_empty(env.resource.device_id).map(|reference| {
                 if source == "wasm-plugin" && !attestor.trim().is_empty() && !assignment.trim().is_empty() {
                     attribution.as_ref().and_then(|index| index.value.plugin_device(
@@ -382,25 +396,21 @@ fn emit_metrics(
             if text { continue; }
             projection::metadata(&mut point_meta, &mut arena.metric_metadata, &env.header,
                 kind, temporality, monotonic, counter_width, raw_value, raw_type, start_ns, reset)?;
-            let mut prefix_hasher = Md5::new();
-            let mut prefix_first = true;
-            for (name, value) in [
-                ("metric_type", metric_type),
-                ("metric_name", metric_name),
-                ("partition", env.partition),
-                ("agent_id", env.agent_id),
-                ("device_id", linked.or(non_empty(env.resource.device_id)).unwrap_or(device)),
-                ("target_device_ip", target),
-            ] {
-                feed_md5_component(&mut prefix_hasher, &mut prefix_first, name, value);
+            let mut hasher = prefix_hasher;
+            let mut first = prefix_first;
+            if fixed_device.is_none() {
+                feed_md5_component(&mut hasher, &mut first, "device_id", device);
             }
-
+            if fixed_device.is_none() || env.target_ip.is_empty() {
+                feed_md5_component(&mut hasher, &mut first, "target_device_ip", target);
+            }
             let mut series_key_hex = [0u8; 32];
             finalize_series_key(
-                prefix_hasher,
-                prefix_first,
+                hasher,
+                first,
                 opt_if_index,
                 merged.as_slice(),
+                &mut sorted_tags,
                 &mut series_key_hex,
             );
             // SAFETY: hex digits are strictly ASCII.

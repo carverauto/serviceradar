@@ -15,6 +15,13 @@ defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
 
   @moduletag :db_free
 
+  test "disabled writer drains snapshot jobs on the Core monitoring queue" do
+    refute WriterSupervisor.enabled?()
+    job = ServiceRadar.TelemetryWriter.SnapshotOutbox.new(%{}) |> Ecto.Changeset.apply_changes()
+    assert job.queue == "monitoring"
+    assert :ok = ServiceRadar.TelemetryWriter.SnapshotOutbox.perform(job)
+  end
+
   # Field names of `TelemetryWriterSettingsSnapshot`
   # (rust/snapshot-client/src/snapshots/settings_rules.rs).
   @snapshot_keys ~w(flush_rows flush_bytes flush_age_ms load_concurrency_min
@@ -100,7 +107,6 @@ defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
 
       assert decoded == %{
                "version" => 3,
-               "stateful_rules" => [],
                "promotion_rules" => [],
                "event_rules" => [%{"id" => "r1"}],
                "metric_rules" => [],
@@ -374,4 +380,20 @@ defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
 
   defp restore_system_env(var, nil), do: System.delete_env(var)
   defp restore_system_env(var, value), do: System.put_env(var, value)
+
+  test "seasonal RPC distinguishes authoritative actions from missing windows and failed reads" do
+    body = Jason.encode!(["cpu_seasonal", "series", 1_700_000_000_000_000_000])
+    for {result, action} <- [
+          {{:ok, %{status: nil, disposition: "normal"}}, "suppress"},
+          {{:ok, %{status: nil, disposition: "breach"}}, "escalate"},
+          {{:ok, nil}, "pass"},
+          {{:error, :unavailable}, "error"}
+        ] do
+      assert ServiceRadar.TelemetryWriter.SeasonalLookup.answer(body, fn
+               "cpu_seasonal", "series", time ->
+                 assert DateTime.to_unix(time) == 1_700_000_000
+                 result
+             end) == action
+    end
+  end
 end

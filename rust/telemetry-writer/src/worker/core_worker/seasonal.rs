@@ -1,25 +1,23 @@
-use super::{CnpgStore, TransformOutputs};
+use super::TransformOutputs;
 use crate::transforms::push_candidate_with_limit;
 use serde_json::Value;
 use std::time::Duration;
 
 pub(super) trait Lookup {
-    async fn window(&mut self, source: &str, series: &str, timestamp_ns: i64) -> Option<(String, String)>;
+    async fn window(&self, source: &str, series: &str, timestamp_ns: i64) -> Result<&'static str, ()>;
 }
 
-impl Lookup for Option<CnpgStore> {
-    async fn window(&mut self, source: &str, series: &str, timestamp_ns: i64) -> Option<(String, String)> {
-        let client = self.as_mut()?.connect().await.ok()?;
-        let row = client.client().query_opt(
-            "SELECT COALESCE(last_disposition, ''), COALESCE(last_status, '')
-             FROM platform.seasonal_disposition_chronological_states
-             WHERE source = $1 AND series_key = $2 AND expires_at > now() AT TIME ZONE 'utc'
-               AND last_bucket_started_at <= (to_timestamp($3::bigint / 1000000000.0) AT TIME ZONE 'utc')
-               AND last_bucket_ended_at > (to_timestamp($3::bigint / 1000000000.0) AT TIME ZONE 'utc')
-             ORDER BY last_evaluated_at DESC NULLS LAST, updated_at DESC LIMIT 1",
-            &[&source, &series, &timestamp_ns],
-        ).await.map_err(|err| tracing::warn!(%err, "seasonal lookup failed")).ok()??;
-        Some((row.get(0), row.get(1)))
+impl Lookup for async_nats::Client {
+    async fn window(&self, source: &str, series: &str, timestamp_ns: i64) -> Result<&'static str, ()> {
+        let request = serde_json::to_vec(&(source, series, timestamp_ns)).map_err(|_| ())?;
+        let reply = self.request("serviceradar.telemetry_writer.seasonal", request.into())
+            .await.map_err(|_| ())?;
+        match reply.payload.as_ref() {
+            b"pass" => Ok("pass"),
+            b"suppress" => Ok("suppress"),
+            b"escalate" => Ok("escalate"),
+            _ => Err(()),
+        }
     }
 }
 
@@ -52,26 +50,21 @@ pub(super) fn needed(out: &TransformOutputs) -> bool {
     out.candidates.iter().chain(&out.deferred_candidates).any(|c| c.seasonal_disposition == "pending")
 }
 
-pub(super) async fn resolve(out: &mut TransformOutputs, lookup: &mut impl Lookup, limit: usize) {
+pub(super) async fn resolve(out: &mut TransformOutputs, lookup: &impl Lookup, limit: usize) -> Result<(), ()> {
     let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
     let inline = std::mem::take(&mut out.candidates);
     let deferred = std::mem::take(&mut out.deferred_candidates);
     for mut c in inline.into_iter().chain(deferred) {
         if c.seasonal_disposition == "pending" {
-            let event: Value = serde_json::from_str(&c.inline_payload_json).unwrap_or_default();
+            let event: Value = serde_json::from_str(&c.inline_payload_json).map_err(|_| ())?;
             c.seasonal_disposition = "pass".into();
-            if let Some((source, series)) = target(&event)
-                && let Ok(Some((action, status))) = tokio::time::timeout_at(deadline,
-                    lookup.window(source, series, c.record_timestamp_ns)).await
-            {
-                if matches!(action.as_str(), "normal" | "suppress")
-                    || matches!(status.as_str(), "normal" | "suppressed") {
+            if let Some((source, series)) = target(&event) {
+                let action = tokio::time::timeout_at(deadline,
+                    lookup.window(source, series, c.record_timestamp_ns)).await.map_err(|_| ())??;
+                if action == "suppress" {
                     continue;
                 }
-                if matches!(action.as_str(), "seasonal_breach" | "breach" | "off_baseline" | "anomalous")
-                    || matches!(status.as_str(), "breach" | "anomaly_open" | "anomalous" | "off_baseline") {
-                    c.seasonal_disposition = "escalate".into();
-                }
+                c.seasonal_disposition = action.into();
             }
         }
         if c.truncated_to_reference {
@@ -80,18 +73,19 @@ pub(super) async fn resolve(out: &mut TransformOutputs, lookup: &mut impl Lookup
             push_candidate_with_limit(out, c, limit);
         }
     }
+    Ok(())
 }
 
 #[tokio::test]
 async fn current_window_overrides_spoofed_disposition_before_truncation() {
     struct Window(&'static str);
     impl Lookup for Window {
-        async fn window(&mut self, source: &str, series: &str, ns: i64) -> Option<(String, String)> {
+        async fn window(&self, source: &str, series: &str, ns: i64) -> Result<&'static str, ()> {
             assert_eq!((source, series, ns), ("cpu_seasonal", "cpu-a", 42));
-            Some((self.0.into(), String::new()))
+            if self.0 == "error" { Err(()) } else { Ok(self.0) }
         }
     }
-    for (action, expected) in [("normal", None), ("breach", Some("escalate")), ("unknown", Some("pass"))] {
+    for (action, expected) in [("suppress", None), ("escalate", Some("escalate")), ("pass", Some("pass")), ("error", None)] {
         let mut out = TransformOutputs::default();
         out.candidates.push(serviceradar_telemetry_proto::Candidate {
             seasonal_disposition: "pending".into(), record_timestamp_ns: 42, kind: 1,
@@ -99,7 +93,7 @@ async fn current_window_overrides_spoofed_disposition_before_truncation() {
                 "anomaly":{"state":"open","series_key":"cpu-a","metric_class":"cpu","seasonal_disposition":"suppress"}}}).to_string(),
             ..Default::default()
         });
-        resolve(&mut out, &mut Window(action), 10).await;
+        assert_eq!(resolve(&mut out, &Window(action), 10).await.is_err(), action == "error");
         assert!(out.candidates.is_empty());
         assert_eq!(out.deferred_candidates.first().map(|c| c.seasonal_disposition.as_str()), expected);
     }

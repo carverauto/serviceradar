@@ -478,8 +478,8 @@ fn malformed_rule_update_keeps_the_compiled_log_matcher() {
     let good = br#"{"log_rules":[{"rule_id":"one","signal":"log","match":{"body_regex":"alert"}}]}"#;
     reg.apply_snapshot_bytes(&manifest_for(name, 1, good), good).unwrap();
     for bad in [
-        br#"{"stateful_rules":[{"rule_id":"bad","signal":"log","match":{"body_regex":"["}}]}"#.as_slice(),
-        br#"{"stateful_rules":[null]}"#.as_slice(),
+        br#"{"log_rules":[{"rule_id":"bad","signal":"log","match":{"body_regex":"["}}]}"#.as_slice(),
+        br#"{"log_rules":[null]}"#.as_slice(),
         br#"{"promotion_rules":[false]}"#.as_slice(),
     ] {
         assert!(reg.apply_snapshot_bytes(&manifest_for(name, 2, bad), bad).is_err());

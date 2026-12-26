@@ -177,6 +177,7 @@ pub fn transform_analytics_signals(
             .filter(|s| !s.is_empty());
         let series_key = obj
             .get("series_key")
+            .or_else(|| payload.pointer("/anomaly/series_key"))
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -198,6 +199,8 @@ pub fn transform_analytics_signals(
         let transition_kind = obj
             .get("state")
             .or_else(|| obj.get("transition_kind"))
+            .or_else(|| payload.pointer("/anomaly/state"))
+            .or_else(|| payload.pointer("/capacity_forecast/status"))
             .or_else(|| obj.get("event_type"))
             .and_then(Value::as_str)
             .unwrap_or("unknown");
@@ -238,6 +241,7 @@ pub fn transform_analytics_signals(
     if msg.subject.starts_with("signals.analytics.inventory.") {
         let entity_key = obj
             .get("entity_key")
+            .or_else(|| payload.pointer("/device/uid"))
             .or_else(|| obj.get("device_uid"))
             .or_else(|| obj.get("device_id"))
             .and_then(Value::as_str)

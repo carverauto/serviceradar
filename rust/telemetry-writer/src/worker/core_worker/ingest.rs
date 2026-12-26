@@ -143,7 +143,15 @@ impl CoreWorker {
                     counts.insert(dataset.as_str().to_owned(), 1);
                 }
             }
-            classify(result, self.sinks.iter().any(|s| !s.rejected().is_empty()))
+            let disposition = classify(result, self.sinks.iter().any(|s| !s.rejected().is_empty()));
+            if matches!(disposition, Disposition::Store) && super::seasonal::needed(&self.outputs)
+                && super::seasonal::resolve(&mut self.outputs, &io.client, ctx.candidate_inline_max_bytes()).await.is_err()
+            {
+                tracing::warn!("seasonal lookup unavailable, retrying delivery");
+                Disposition::Retry
+            } else {
+                disposition
+            }
         };
 
         match disposition {
@@ -161,13 +169,6 @@ impl CoreWorker {
                 self.dead_letter(msg_idx, target, &reason, &detail);
             }
             Disposition::Store => {
-                if super::seasonal::needed(&self.outputs) {
-                    if self.seasonal.is_none() {
-                        self.seasonal = self.config.cnpg.clone().and_then(|cfg| super::CnpgStore::new(cfg).ok());
-                    }
-                    let ctx = TransformContext { snapshots: &self.snapshots, starrocks_enabled: self.starrocks, msg_idx: 0 };
-                    super::seasonal::resolve(&mut self.outputs, &mut self.seasonal, ctx.candidate_inline_max_bytes()).await;
-                }
                 let key = (bi, handle.consumer_sequence);
                 let msg_idx = self.tracker.register(handle);
                 let ingest_agent_id = header(message.headers.as_ref(), "Sr-Agent-Id").unwrap_or("");

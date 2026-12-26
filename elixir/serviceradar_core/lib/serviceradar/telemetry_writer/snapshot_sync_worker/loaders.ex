@@ -125,7 +125,6 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.Loaders do
       payload =
         SnapshotPublisher.encode_rule_set_snapshot(%{
           revision: revision,
-          stateful_rules: stateful,
           promotion_rules: promotions,
           event_rules: Enum.filter(stateful, &(&1["signal"] == "event")),
           metric_rules: Enum.filter(stateful, &(&1["signal"] == "metric")),

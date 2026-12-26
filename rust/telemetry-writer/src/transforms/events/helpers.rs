@@ -467,9 +467,9 @@ pub(crate) fn match_row(
     let mut scratch = std::mem::take(&mut outputs.rule_records[slot]);
     let matched = scratch.load(encode) && snap.value.index.visit_matches(
         serviceradar_rule_index::Signal::Event, &RecordView::from_event(&scratch.value),
-        &mut scratch.indexes, |rule, rev, fields, _, violated| {
-            emit(outputs, ctx.candidate_inline_max_bytes(), rule, rev, fields, violated,
-                "event", None, id, r.time_us, |dst| dst.push_str(&scratch.json));
+        &mut scratch.indexes, |rule, rev, fields, group, violated, recovery| {
+            emit(outputs, ctx.candidate_inline_max_bytes(), rule, rev, fields, violated, recovery,
+                "event", group, id, r.time_us, |dst| dst.push_str(&scratch.json));
         });
     if !matched {
         if let Ok(event) = serde_json::from_str(&scratch.json) {

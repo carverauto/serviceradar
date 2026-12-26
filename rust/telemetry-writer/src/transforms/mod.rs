@@ -101,6 +101,7 @@ pub struct RepublishRequest {
 #[derive(Default)]
 pub struct TransformOutputs {
     rule_records: [rule_record::RuleRecord; 6],
+    promotion_unmapped: String,
     promotion_device: String,
     promotion_metadata: String,
     pub(crate) candidate_pool: Vec<Candidate>,
@@ -118,6 +119,7 @@ impl TransformOutputs {
     pub fn with_capacity(cap: usize) -> Self {
         Self {
             rule_records: Default::default(),
+            promotion_unmapped: String::new(),
             promotion_device: String::new(),
             promotion_metadata: String::new(),
             candidate_pool: Vec::with_capacity(cap),

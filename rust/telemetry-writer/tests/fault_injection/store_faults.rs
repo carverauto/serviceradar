@@ -194,7 +194,7 @@ async fn crash_mid_flush_redelivers_to_new_worker() {
     let binding = active_bindings(&[dataset])[0];
     let durable = durable_name(DEFAULT_CONSUMER_BASE, binding.consumer);
     let stream = create_stream_and_durable(
-        &nats.js, binding.stream, "availability.transitions.>", &durable, Duration::from_secs(3),
+        &nats.js, binding.stream, "availability.transitions.>", &durable, Duration::from_secs(10),
     ).await;
     let sr = start_fake_starrocks(|idx, _, _| {
         if idx == 0 {

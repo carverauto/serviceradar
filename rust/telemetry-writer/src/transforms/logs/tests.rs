@@ -448,7 +448,7 @@ fn log_candidates_honor_inline_max_bytes_and_defer_oversized() {
     apply_test_snapshot(&reg, "settings", br#"{"candidate_inline_max_bytes":32}"#);
 
     let rule_json = serde_json::json!({
-        "stateful_rules": [{
+        "log_rules": [{
             "rule_id": "log-rule-1",
             "rule_revision": 1,
             "name": "log-rule-1",
@@ -492,3 +492,5 @@ fn log_candidates_honor_inline_max_bytes_and_defer_oversized() {
     assert!(out.deferred_candidates[0].truncated_to_reference);
     assert!(out.deferred_candidates[0].inline_payload_json.is_empty());
 }
+
+mod promotions;

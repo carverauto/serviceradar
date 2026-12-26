@@ -1,6 +1,11 @@
 use super::*;
 
 impl CompiledStatefulRule {
+    pub(super) fn recovers(&self, raw: &Value) -> bool {
+        self.rule.match_clause.get("recovery").and_then(Value::as_object)
+            .is_some_and(|clause| event_matches_with(raw, clause, self.recovery_predicates.as_ref()))
+    }
+
     pub(super) fn matches(&self, signal: Signal, raw: &Value) -> bool {
         let clause = &self.rule.match_clause;
         let predicates = Some(&self.predicates);
@@ -35,30 +40,37 @@ impl CompiledRuleIndex {
 
     pub fn visit_matches(
         &self, signal: Signal, record: &RecordView<'_>, scratch: &mut Vec<usize>,
-        mut emit: impl FnMut(&str, u64, &[String], Option<&str>, bool),
+        mut emit: impl FnMut(&str, u64, &[String], Option<(&str, &str)>, bool, bool),
     ) -> bool {
-        let (rules, buckets, group) = match signal {
-            Signal::Log => (&self.log_rules, &self.log_buckets, Some("service_name")),
-            Signal::Event => (&self.event_rules, &self.event_buckets, None),
-            Signal::Metric => (&self.metric_rules, &self.metric_buckets, Some("metric_name")),
+        let (rules, buckets) = match signal {
+            Signal::Log => (&self.log_rules, &self.log_buckets),
+            Signal::Event => (&self.event_rules, &self.event_buckets),
+            Signal::Metric => (&self.metric_rules, &self.metric_buckets),
+        };
+        let value = |key: &str| {
+            crate::matcher::group_scalar(record.raw, key).or_else(|| match (signal, key) {
+                (Signal::Log, "service_name") | (Signal::Metric, "metric_name") => record.raw.get(key),
+                _ => None,
+            }).and_then(Value::as_str)
         };
         buckets.collect_candidates(record, rules.len(), scratch);
         if scratch.iter().any(|&idx| {
             let r = &rules[idx];
             r.rule.group_by.len() > 1
-                || r.rule.group_by.first().is_some_and(|k| Some(k.as_str()) != group)
-                || (signal == Signal::Event && (r.anomaly_open || r.rule.match_clause.contains_key("recovery")))
+                || r.rule.group_by.first().is_some_and(|k| value(k).is_none())
+                || (signal == Signal::Event && r.anomaly_open)
         }) {
             return false;
         }
         for &idx in scratch.iter() {
             let compiled = &rules[idx];
-            if compiled.matches(signal, record.raw) {
+            let recovery = signal == Signal::Event && compiled.recovers(record.raw);
+            if recovery || compiled.matches(signal, record.raw) {
                 let rule = &compiled.rule;
                 let violated = signal == Signal::Metric &&
                     crate::matcher::metric::evaluate_condition(record.raw, &rule.match_clause, false).0;
-                emit(&rule.rule_id, rule.rule_revision, &compiled.read_fields,
-                    rule.group_by.first().map(String::as_str), violated);
+                let group = rule.group_by.first().map(|k| (k.as_str(), value(k).unwrap()));
+                emit(&rule.rule_id, rule.rule_revision, &compiled.read_fields, group, violated, recovery);
             }
         }
         true

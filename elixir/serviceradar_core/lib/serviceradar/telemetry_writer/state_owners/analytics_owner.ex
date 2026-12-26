@@ -124,6 +124,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner do
 
       ctx = %{
         series_key: series_key,
+        source_subject: get_in(opts, [:envelope, :source_subject]),
         transition: transition,
         flap_window_seconds: @flap_window_seconds,
         idempotency_key: get_in(opts, [:envelope, :idempotency_key])
@@ -295,6 +296,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner do
             if is_integer(current_fence) and incoming_fence < current_fence do
               {:ok, {:stale_fence, current_fence}}
             else
+              payload = Map.put(payload, :source_subject, get_in(opts, [:envelope, :source_subject]))
               with {:ok, finding} <- upsert_fn.(payload), do: {:ok, {:applied, finding}}
             end
           end
@@ -374,6 +376,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner do
              "resolved",
              "closed",
              "inactive",
+             "skipped",
              "anomaly_clear",
              "anomaly_drift_clear"
            ] ->

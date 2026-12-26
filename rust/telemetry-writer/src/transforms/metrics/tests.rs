@@ -303,7 +303,7 @@ fn metric_candidates_honor_inline_max_bytes_and_defer_oversized() {
     let reg = SnapshotRegistry::new();
     apply_test_snapshot(&reg, "settings", br#"{"candidate_inline_max_bytes":32}"#);
     let rule_json = serde_json::json!({
-        "stateful_rules": [{
+        "metric_rules": [{
             "rule_id": "m-rule-1",
             "rule_revision": 1,
             "name": "m-rule-1",

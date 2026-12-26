@@ -241,6 +241,23 @@ fn event_match_sources<'a>(
     (attrs, res_attrs)
 }
 
+pub(crate) fn group_scalar<'a>(record: &'a Value, key: &str) -> Option<&'a Value> {
+    let unmapped = record.get("unmapped");
+    [
+        record.get("attributes"),
+        record.get("resource_attributes"),
+        unmapped.and_then(|m| m.get("log_attributes")),
+        unmapped.and_then(|m| m.get("log_resource_attributes")),
+        record.get("device"),
+        unmapped,
+        record.get("tags"),
+        record.get("metadata"),
+    ].into_iter().flatten().find_map(|source| {
+        get_nested_value(source.as_object()?, key)
+            .filter(|v| v.is_string() || v.is_boolean() || v.is_number())
+    })
+}
+
 /// Builds a group key and map of resolved group values matching `Record.build_group/2`.
 pub fn build_group(keys: &[String], record: &Value) -> Option<(String, BTreeMap<String, String>)> {
     if keys.is_empty() {
@@ -256,48 +273,11 @@ pub fn build_group(keys: &[String], record: &Value) -> Option<(String, BTreeMap<
         .get("log_attributes")
         .and_then(Value::as_object)
         .unwrap_or(&empty);
-    let log_resource_attributes = unmapped
-        .get("log_resource_attributes")
-        .and_then(Value::as_object)
-        .unwrap_or(&empty);
-    let attributes = obj
-        .get("attributes")
-        .and_then(Value::as_object)
-        .unwrap_or(&empty);
-    let resource_attributes = obj
-        .get("resource_attributes")
-        .and_then(Value::as_object)
-        .unwrap_or(&empty);
-    let device = obj
-        .get("device")
-        .and_then(Value::as_object)
-        .unwrap_or(&empty);
-    let tags = obj.get("tags").and_then(Value::as_object).unwrap_or(&empty);
-    let metadata = obj
-        .get("metadata")
-        .and_then(Value::as_object)
-        .unwrap_or(&empty);
-
-    let sources = [
-        attributes,
-        resource_attributes,
-        log_attributes,
-        log_resource_attributes,
-        device,
-        unmapped,
-        tags,
-        metadata,
-    ];
-
+    let metadata = obj.get("metadata").and_then(Value::as_object).unwrap_or(&empty);
     let mut values = BTreeMap::new();
     if keys.len() == 1 {
         let key = &keys[0];
-        let val_str = sources
-            .iter()
-            .find_map(|source| {
-                let val = get_nested_value(source, key)?;
-                scalar_to_string(val)
-            })
+        let val_str = group_scalar(record, key).and_then(scalar_to_string)
             .or_else(|| record_field_value(obj, key, log_attributes, unmapped, metadata))?;
         let group_key = format!("{key}={val_str}");
         values.insert(key.clone(), val_str);
@@ -307,12 +287,7 @@ pub fn build_group(keys: &[String], record: &Value) -> Option<(String, BTreeMap<
     let mut parts = Vec::with_capacity(keys.len());
 
     for key in keys {
-        let resolved = sources
-            .iter()
-            .find_map(|source| {
-                let val = get_nested_value(source, key)?;
-                scalar_to_string(val)
-            })
+        let resolved = group_scalar(record, key).and_then(scalar_to_string)
             .or_else(|| record_field_value(obj, key, log_attributes, unmapped, metadata));
 
         let val_str = resolved?;
