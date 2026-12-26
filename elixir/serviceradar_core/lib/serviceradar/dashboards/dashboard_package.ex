@@ -77,7 +77,7 @@ defmodule ServiceRadar.Dashboards.DashboardPackage do
       upsert_fields List.delete(@package_fields, :dashboard_id) ++ [:updated_at]
 
       upsert_condition expr(
-                         not (status in [:enabled, :revoked]) and
+                         status not in [:enabled, :revoked] and
                            (is_nil(verification_status) or verification_status != "verified")
                        )
 
