@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"golang.org/x/sys/windows"
 )
@@ -27,7 +28,12 @@ var ErrUntrustedOwner = errors.New("file is not owned by SYSTEM or Administrator
 // to files and directories, and ID marks an entry as inherited. ARAI makes
 // Windows record the list as inheritance-aware, so later changes to a parent
 // still reach its children; it reads back as AI.
+//
+// startedDescriptor grants the same access as rootDescriptor in another order.
+// The root carries it until every entry below is done, so EnsureTree can tell an
+// unfinished run from a finished one.
 const (
+	startedDescriptor   = "O:BAD:PARAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)"
 	rootDescriptor      = "O:BAD:PARAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
 	rootAccess          = "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
 	fileAccess          = "D:PAI(A;;FA;;;SY)(A;;FA;;;BA)"
@@ -39,13 +45,25 @@ const (
 	readOnlyOwnerRule = "(A;;RC;;;S-1-3-4)"
 )
 
+// addonDir is where the agent keeps the add-ons it runs, below the root. It must
+// match the add-on root in go/pkg/agent.
+const addonDir = `data\agent\addons`
+
 // RestrictTree creates root if it is missing and limits it, and everything
 // already in it, to SYSTEM and Administrators. Entries created later inherit
 // the same access. Access granted to anyone else inside the tree is removed.
 //
-// Links inside the tree are restricted themselves but not followed. Entries
-// keep their owner, because ReadAdminFile relies on it.
+// Entries keep their owner, because ReadAdminFile relies on it. Links inside the
+// tree are never followed.
+//
+// Any account may have created what is found under a root that was not restricted
+// yet. The agent writes through links and runs add-ons as SYSTEM, so all links and
+// add-ons found there are removed, without touching a link's target. The agent
+// stages its assigned add-ons again. Under a restricted root add-ons stay, and so
+// do links that SYSTEM or Administrators own.
 func RestrictTree(root string) error {
+	restricted := rootRestricted(root)
+
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return err
 	}
@@ -53,20 +71,43 @@ func RestrictTree(root string) error {
 		return fmt.Errorf("enable restore privilege: %w", err)
 	}
 	// The root comes first, so nothing can be added while its children are done.
-	if err := restrictRoot(root); err != nil {
+	if err := restrictRoot(root, startedDescriptor); err != nil {
 		return err
 	}
 
-	var failed []error
+	addons, err := restrictChildren(root, restricted)
+	if err != nil {
+		return err
+	}
+	if !restricted && addons != "" {
+		if err := os.RemoveAll(addons); err != nil {
+			return fmt.Errorf("remove earlier add-ons: %w", err)
+		}
+	}
+
+	return restrictRoot(root, rootDescriptor)
+}
+
+// restrictChildren restricts every entry below root and returns the add-on
+// directory's path if there is one. An entry that fails does not stop the others.
+func restrictChildren(root string, keepLinks bool) (string, error) {
+	var (
+		failed []error
+		addons string
+	)
 
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		descend := true
 		if err == nil && path != root {
-			descend, err = restrictChild(path)
+			descend, err = restrictChild(path, keepLinks)
 		}
 		// A running agent can remove its own files during the walk.
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			failed = append(failed, err)
+		}
+		// Windows file names ignore case.
+		if strings.EqualFold(path, filepath.Join(root, addonDir)) {
+			addons = path
 		}
 		if !descend && entry.IsDir() {
 			return fs.SkipDir
@@ -75,10 +116,10 @@ func RestrictTree(root string) error {
 		return nil
 	})
 
-	return errors.Join(append(failed, err)...)
+	return addons, errors.Join(append(failed, err)...)
 }
 
-// EnsureTree calls RestrictTree unless root is already restricted. Access an
+// EnsureTree calls RestrictTree unless an earlier run finished on root. Access an
 // administrator granted on entries below a restricted root is left alone.
 func EnsureTree(root string) error {
 	if rootRestricted(root) {
@@ -135,7 +176,7 @@ func rootRestricted(root string) bool {
 	return err == nil && access.String() == rootAccess
 }
 
-func restrictRoot(root string) error {
+func restrictRoot(root, descriptor string) error {
 	handle, attributes, err := open(root, windows.WRITE_DAC|windows.WRITE_OWNER)
 	if err != nil {
 		return err
@@ -146,12 +187,13 @@ func restrictRoot(root string) error {
 		return fmt.Errorf("%w: %s", ErrNotDirectory, root)
 	}
 
-	return setSecurity(handle, root, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION, rootDescriptor)
+	return setSecurity(handle, root, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION, descriptor)
 }
 
 // restrictChild restricts one entry below the root and reports whether it is a
-// directory to descend into.
-func restrictChild(path string) (bool, error) {
+// directory to descend into. It removes a link unless keepLinks is set and SYSTEM
+// or Administrators own the link.
+func restrictChild(path string, keepLinks bool) (bool, error) {
 	handle, attributes, err := open(path, windows.READ_CONTROL|windows.WRITE_DAC)
 	if err != nil {
 		return false, err
@@ -161,6 +203,10 @@ func restrictChild(path string) (bool, error) {
 	trusted, err := adminOwned(handle)
 	if err != nil {
 		return false, fmt.Errorf("read owner of %s: %w", path, err)
+	}
+
+	if attributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 && (!keepLinks || !trusted) {
+		return false, os.Remove(path)
 	}
 
 	access := childAccessPrefix

@@ -40,6 +40,7 @@ import (
 
 	srgrpc "github.com/carverauto/serviceradar/go/pkg/grpc"
 	"github.com/carverauto/serviceradar/go/pkg/logger"
+	"github.com/carverauto/serviceradar/go/pkg/winacl"
 	"github.com/carverauto/serviceradar/proto"
 )
 
@@ -496,9 +497,24 @@ func formatComponentBundlePEM(certPEM, keyPEM, caChainPEM []byte) []byte {
 }
 
 func writeAndSyncTempFile(tmpPath string, data []byte, perm os.FileMode) error {
-	f, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
+	// A leftover file is replaced, not reused: another process may have it open.
+	if err := os.Remove(tmpPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+
+	f, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
 	if err != nil {
 		return err
+	}
+
+	// Windows ignores an owner-only mode, so the file gets an access list before
+	// it holds any data.
+	if perm&0o077 == 0 {
+		if err := winacl.RestrictFile(tmpPath); err != nil {
+			_ = f.Close()
+			_ = os.Remove(tmpPath)
+			return err
+		}
 	}
 
 	if _, err := f.Write(data); err != nil {

@@ -496,6 +496,7 @@ go_test(
         "camera_relay_upload_test.go",
         "camera_snapshot_test.go",
         "camera_rtsp_synthetic_server_test.go",
+        "cert_renewal_temp_file_test.go",
         "cert_renewal_test.go",
         "config_section_state_test.go",
         "control_stream_config_push_test.go",

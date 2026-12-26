@@ -22,6 +22,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -37,6 +38,7 @@ import (
 	"github.com/carverauto/serviceradar/go/pkg/certpolicy"
 	"github.com/carverauto/serviceradar/go/pkg/logger"
 	"github.com/carverauto/serviceradar/go/pkg/models"
+	"github.com/carverauto/serviceradar/go/pkg/winacl"
 )
 
 const (
@@ -616,9 +618,24 @@ func writeAtomicFile(destPath string, data []byte, perm os.FileMode) error {
 	dir := filepath.Dir(destPath)
 	tmpPath := filepath.Join(dir, "."+filepath.Base(destPath)+".tmp")
 
-	f, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
+	// A leftover file is replaced, not reused: another process may have it open.
+	if err := os.Remove(tmpPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+
+	f, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
 	if err != nil {
 		return err
+	}
+
+	// Windows ignores an owner-only mode, so the file gets an access list before
+	// it holds any data.
+	if perm&0o077 == 0 {
+		if err := winacl.RestrictFile(tmpPath); err != nil {
+			_ = f.Close()
+			_ = os.Remove(tmpPath)
+			return err
+		}
 	}
 
 	if _, err := f.Write(data); err != nil {

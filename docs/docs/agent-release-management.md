@@ -163,6 +163,18 @@ itself: the agent resets the whole directory at its next start. The agent reads
 `addons.local.json` only when Administrators or SYSTEM own it. Create the file from an elevated
 prompt; a file moved there from a user's folder keeps its owner and is ignored.
 
+The first install or upgrade that restricts the directory removes every junction and symbolic link
+inside it and leaves their targets alone. If you moved part of the directory to another volume with a
+link, create the link again from an elevated prompt after that upgrade. Later upgrades keep links that
+Administrators or SYSTEM own, unless the access on `C:\ProgramData\ServiceRadar` itself was changed;
+the agent then resets the whole directory and removes its links again.
+
+On Windows the agent stages pushed add-ons in `C:\ProgramData\ServiceRadar\data\agent\addons`. Earlier
+versions used `C:\var\lib\serviceradar\agent`. Nothing is copied from there: after the upgrade the agent
+downloads and verifies its assigned add-ons again, and add-on state such as anomaly checkpoints starts
+over. Delete `C:\var\lib\serviceradar` after the upgrade. Add-ons are also staged again whenever the agent
+resets the whole directory.
+
 Upgrading means installing a newer MSI. It replaces the binary, keeps `agent.json`, and starts the
 service again. Uninstalling (`msiexec /x <msi> /qn`) removes the binary and the service and keeps
 everything under `C:\ProgramData\ServiceRadar\`. Managed release rollouts do not update Windows

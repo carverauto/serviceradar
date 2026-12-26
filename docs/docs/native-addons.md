@@ -291,7 +291,9 @@ with that promotion; until then, use `in:events class_uid:4003`.
 
 Pushed-artifact add-ons are downloaded into a staging tree under the agent runtime
 root. That tree is writable by the non-root agent. It is not where a
-systemd-supervised add-on executes.
+systemd-supervised add-on executes. On Windows the tree is
+`C:\ProgramData\ServiceRadar\data\agent\addons`, which only SYSTEM and
+Administrators can access.
 
 ```text
 /var/lib/serviceradar/agent/addons/

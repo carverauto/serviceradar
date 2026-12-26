@@ -2,6 +2,24 @@ package agent
 
 import "testing"
 
+func TestReleaseRuntimeRootStaysInTheStateDirectory(t *testing.T) {
+	t.Parallel()
+
+	getenv := func(key string) string {
+		return map[string]string{"ProgramData": `D:\ProgramData`}[key]
+	}
+
+	for goos, want := range map[string]string{
+		"linux":   "/var/lib/serviceradar/agent",
+		"darwin":  "/var/lib/serviceradar/agent",
+		"windows": `D:\ProgramData\ServiceRadar\data\agent`,
+	} {
+		if got := releaseRuntimeRootFor(goos, getenv); got != want {
+			t.Errorf("releaseRuntimeRootFor(%q) = %q, want %q", goos, got, want)
+		}
+	}
+}
+
 func TestPlatformDefaultDirs(t *testing.T) {
 	t.Parallel()
 

@@ -807,7 +807,7 @@ func resolveReleaseRuntimeRoot(configured string) string {
 	if runtimeRoot := strings.TrimSpace(configured); runtimeRoot != "" {
 		return runtimeRoot
 	}
-	return defaultReleaseRuntimeRoot
+	return releaseRuntimeRootFor(runtime.GOOS, os.Getenv)
 }
 
 func releaseVersionDir(runtimeRoot, version string) (string, error) {

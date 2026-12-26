@@ -25,7 +25,9 @@ type wxsValues struct{ MSIVersion, UpgradeCode, AgentPath, SrctlPath, ConfigPath
 // Only SYSTEM and Administrators may access the data folder. PermissionEx covers
 // a folder the installer creates. RestrictDataFolder runs the installed agent to
 // apply the same access to a folder that already exists and to everything in it,
-// before any service starts. Its argument must match go/cmd/agent.
+// before any service starts. Its argument must match go/cmd/agent. The entries in
+// PermissionEx are in the order of startedDescriptor in go/pkg/winacl, so the
+// folder counts as unfinished until RestrictDataFolder succeeds.
 var wxsTemplate = template.Must(template.New("agent.wxs").Parse(`<?xml version="1.0" encoding="utf-8"?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
   <Package Name="ServiceRadar Agent" Manufacturer="Carver Automation" Version="{{.MSIVersion}}" UpgradeCode="{{.UpgradeCode}}" Scope="perMachine">
@@ -73,7 +75,7 @@ var wxsTemplate = template.Must(template.New("agent.wxs").Parse(`<?xml version="
       </Component>
       <Component Id="AgentDataDir" Directory="DATAFOLDER" Permanent="yes">
         <CreateFolder>
-          <PermissionEx Id="DataFolderAccess" Sddl="D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" />
+          <PermissionEx Id="DataFolderAccess" Sddl="D:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)" />
         </CreateFolder>
         <RegistryValue Root="HKLM" Key="Software\ServiceRadar\Agent" Name="DataDir" Type="integer" Value="1" KeyPath="yes" />
       </Component>

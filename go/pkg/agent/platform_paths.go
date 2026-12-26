@@ -69,6 +69,18 @@ func logDirFor(goos string, getenv func(string) string) string {
 	return unixLogDir
 }
 
+// releaseRuntimeRootFor is the agent runtime root used when none is configured. On
+// Windows it is inside the data directory that go/pkg/winacl restricts, because
+// the service runs the add-ons staged there as SYSTEM. addonDir in that package
+// must match it.
+func releaseRuntimeRootFor(goos string, getenv func(string) string) string {
+	if goos == goosWindows {
+		return stateDirFor(goos, getenv) + `\agent`
+	}
+
+	return defaultReleaseRuntimeRoot
+}
+
 // windowsServiceRadarDir builds the path with explicit backslashes so it is the
 // same whichever platform computes it.
 func windowsServiceRadarDir(getenv func(string) string, leaf string) string {

@@ -18,6 +18,7 @@ import (
 
 const (
 	usersSID    = "*S-1-5-32-545"
+	adminsSID   = "*S-1-5-32-544"
 	system      = "SY"
 	admins      = "BA"
 	users       = "BU"
@@ -120,22 +121,143 @@ func TestRestrictTreeCreatesMissingRoot(t *testing.T) {
 	requireTrustees(t, root, system, admins)
 }
 
-func TestRestrictTreeDoesNotFollowLinks(t *testing.T) {
+// linkTo creates a junction at link that points to target and belongs to owner.
+func linkTo(t *testing.T, link, target, owner string) {
+	t.Helper()
+
+	command(t, "cmd", "/c", "mklink", "/J", link, target)
+	command(t, "icacls", link, "/setowner", owner, "/L")
+}
+
+func requireUnchangedTarget(t *testing.T, file string) {
+	t.Helper()
+
+	if !slices.Contains(trustees(t, file), users) {
+		t.Fatal("a file outside the tree was changed through a link")
+	}
+}
+
+func TestRestrictTreeRemovesUntrustedLinks(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		restricted bool
+		owner      string
+	}{
+		{name: "owned by Users", restricted: true, owner: usersSID},
+		{name: "older than the restriction", restricted: false, owner: adminsSID},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			root, _ := openTree(t)
+			outside, outsideFile := openTree(t)
+			if tt.restricted {
+				if err := RestrictTree(root); err != nil {
+					t.Fatal(err)
+				}
+			}
+			link := filepath.Join(root, "link")
+			linkTo(t, link, outside, tt.owner)
+
+			if err := RestrictTree(root); err != nil {
+				t.Fatal(err)
+			}
+
+			if _, err := os.Lstat(link); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("the link is still there: %v", err)
+			}
+			requireUnchangedTarget(t, outsideFile)
+		})
+	}
+}
+
+func TestRestrictTreeKeepsAdministratorsLinksWithoutFollowingThem(t *testing.T) {
 	root, _ := openTree(t)
 	outside, outsideFile := openTree(t)
+	if err := RestrictTree(root); err != nil {
+		t.Fatal(err)
+	}
 	link := filepath.Join(root, "link")
-	command(t, "cmd", "/c", "mklink", "/J", link, outside)
+	linkTo(t, link, outside, adminsSID)
 
 	if err := RestrictTree(root); err != nil {
 		t.Fatal(err)
 	}
 
-	if !slices.Contains(trustees(t, outsideFile), users) {
-		t.Fatal("a file outside the tree was changed through a link")
+	if _, err := os.Stat(filepath.Join(link, "config", "certs", filepath.Base(outsideFile))); err != nil {
+		t.Fatalf("the link no longer leads to its target: %v", err)
 	}
+	requireUnchangedTarget(t, outsideFile)
 
 	if err := RestrictTree(link); !errors.Is(err, ErrNotDirectory) {
 		t.Fatalf("RestrictTree on a link = %v, want ErrNotDirectory", err)
+	}
+}
+
+// blockOpen makes every attempt to open path fail until the returned function is
+// called, by marking the file for deletion and then taking the mark back.
+func blockOpen(t *testing.T, path string) func() {
+	t.Helper()
+
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err := windows.CreateFile(name, windows.DELETE,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = windows.CloseHandle(handle) })
+
+	mark := func(deleted byte) {
+		if err := windows.SetFileInformationByHandle(handle, windows.FileDispositionInfo, &deleted, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mark(1)
+
+	return func() { mark(0) }
+}
+
+func TestEnsureTreeRepeatsAnUnfinishedRun(t *testing.T) {
+	root, file := openTree(t)
+	unblock := blockOpen(t, file)
+
+	if err := RestrictTree(root); err == nil {
+		t.Fatal("RestrictTree reported success for a file it could not open")
+	}
+	if err := EnsureTree(root); err == nil {
+		t.Fatal("EnsureTree reported an unfinished tree as restricted")
+	}
+
+	unblock()
+
+	if err := EnsureTree(root); err != nil {
+		t.Fatal(err)
+	}
+	requireTrustees(t, file, system, admins)
+}
+
+func TestRestrictTreeKeepsOnlyAddonsStagedInARestrictedTree(t *testing.T) {
+	root, file := openTree(t)
+	addon := filepath.Join(root, "Data", "agent", "addons", "sample", "versions", "1.0.0", "sample.exe")
+	writeFile(t, addon)
+
+	if err := RestrictTree(root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(addon); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("an add-on from before the restriction is still there: %v", err)
+	}
+	if _, err := os.Stat(file); err != nil {
+		t.Fatalf("a file that is not an add-on was removed: %v", err)
+	}
+
+	writeFile(t, addon)
+	if err := RestrictTree(root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(addon); err != nil {
+		t.Fatalf("an add-on staged in the restricted tree was removed: %v", err)
 	}
 }
 
@@ -143,7 +265,7 @@ func TestReadAdminFileRefusesOtherOwnersAfterRestrictTree(t *testing.T) {
 	root, file := openTree(t)
 	foreign := filepath.Join(root, "config", "addons.local.json")
 	writeFile(t, foreign)
-	command(t, "icacls", file, "/setowner", "*S-1-5-32-544")
+	command(t, "icacls", file, "/setowner", adminsSID)
 	command(t, "icacls", foreign, "/setowner", usersSID)
 
 	if err := RestrictTree(root); err != nil {

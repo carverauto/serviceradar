@@ -53,6 +53,7 @@ go_test(
     name = "agent_test",
     size = "medium",
     srcs = [
+        "cert_renewal_windows_test.go",
         "edge_delivery_grant_live_test.go",
         "edge_legacy_flat_live_test.go",
         "edge_producer_grant_live_test.go",
@@ -94,6 +95,7 @@ go_test(
         "@org_golang_google_protobuf//proto",
     ] + select({
         "@io_bazel_rules_go//go/platform:windows": [
+            "@org_golang_x_sys//windows",
             "@org_golang_x_sys//windows/svc",
         ],
         "//conditions:default": [],
