@@ -335,7 +335,12 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       if map_size(redirect_sources) == 0 do
         run_write.()
       else
-        NotificationQueue.transact([Device], run_write)
+        NotificationQueue.transact([Device], fn ->
+          case run_write.() do
+            {:ok, value} -> value
+            {:error, reason} -> Repo.rollback(reason)
+          end
+        end)
       end
 
     case result do
