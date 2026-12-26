@@ -706,12 +706,12 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
   defp write_fenced_topology(records, actor) do
     device_ids = Enum.flat_map(records, &topology_record_device_ids/1)
-    pins = Fence.pin_batch(device_ids)
+    {pins, merged} = Fence.pin_batch_with_merged_revisions(device_ids)
 
     batch = %{
       actor: actor,
       attempt: 1,
-      merged: merged_revisions(pins),
+      merged: merged,
       bootstrap?: topology_metric_bootstrap_enabled?(records)
     }
 
@@ -721,17 +721,6 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       end)
 
     write_fenced_topology_tagged(tagged, batch, pins, %{}, MapSet.new())
-  end
-
-  defp merged_revisions(pins) do
-    ids = for {uid, :merged} <- pins, do: uid
-
-    from(d in Device,
-      where: d.uid in ^ids and not is_nil(d.deleted_at) and d.deleted_reason == "merged",
-      select: {d.uid, d.identity_revision}
-    )
-    |> Repo.all()
-    |> Map.new()
   end
 
   defp direct_merge_target(uid, actor) do
@@ -818,10 +807,10 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   end
 
   defp topology_retry_snapshot(records, pins, stale, batch) do
-    observed = Fence.pin_batch(MapSet.to_list(stale))
+    {observed, merged} = Fence.pin_batch_with_merged_revisions(MapSet.to_list(stale))
 
     redirects =
-      for {uid, revision} <- merged_revisions(observed),
+      for {uid, revision} <- merged,
           pin = Map.fetch!(pins, uid),
           (is_integer(pin) and revision == pin + 1) or batch.merged[uid] == revision,
           target = direct_merge_target(uid, batch.actor),
@@ -1663,8 +1652,10 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
                {:ok, :conflict}
 
              true ->
-               register_mapper_mac_identifiers(uid, macs, ip, partition, actor, :defer)
-               {:ok, :written}
+               case register_mapper_mac_identifiers(uid, macs, ip, partition, actor, :defer) do
+                 :ok -> {:ok, :written}
+                 {:error, _} = error -> error
+               end
            end
          end) do
       {:ok, {:written, _stale}} ->
@@ -1733,15 +1724,12 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   end
 
   defp create_endpoint_device_and_mac(uid, mac, candidate_ip, partition, attrs, actor) do
-    case Device
-         |> Ash.Changeset.for_create(:create, attrs)
-         |> Ash.create(actor: actor) do
-      {:ok, _device} ->
-        register_mapper_mac_identifiers(uid, [mac], candidate_ip, partition, actor, :defer)
-        {:ok, uid}
+    changeset = Ash.Changeset.for_create(Device, :create, attrs)
 
-      {:error, reason} ->
-        {:error, reason}
+    with {:ok, _device} <- Ash.create(changeset, actor: actor),
+         :ok <-
+           register_mapper_mac_identifiers(uid, [mac], candidate_ip, partition, actor, :defer) do
+      {:ok, uid}
     end
   end
 
@@ -4191,7 +4179,10 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
         :defer ->
           {result, deferred} =
-            Registrar.register_identifiers_deferring_merge(device_uid, ids, actor: actor)
+            Registrar.register_identifiers_deferring_merge(device_uid, ids,
+              actor: actor,
+              require_same_device?: true
+            )
 
           if deferred != [] do
             NotificationQueue.after_commit(fn -> Registrar.run_deferred_merge(deferred, actor) end)
@@ -4203,6 +4194,9 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     case result do
       :ok ->
         :ok
+
+      {:error, :identity_fence_stale} = error ->
+        error
 
       {:error, reason} ->
         Logger.warning(
@@ -5503,7 +5497,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
           nil,
           nil,
           device_index
-        )
+        ) || fallback_topology_uid(record.local_device_ip, partition)
 
       neighbor_uid =
         resolve_topology_uid(
@@ -5521,14 +5515,10 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       {record, neighbor_uid} =
         resolved_endpoint(record, :neighbor_device_id, neighbor_uid, record.neighbor_mgmt_addr)
 
-      resolved_local_uid =
-        local_uid ||
-          fallback_topology_uid(record.local_device_id, record.local_device_ip, partition)
-
-      if resolved_local_uid do
+      if local_uid do
         record
         |> preserve_source_endpoint_ids()
-        |> Map.put(:local_device_id, resolved_local_uid)
+        |> Map.put(:local_device_id, local_uid)
         |> maybe_put_neighbor_id(neighbor_uid)
       else
         Logger.debug(
@@ -5708,15 +5698,11 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
   defp canonical_topology_uid?(_uid), do: false
 
-  defp fallback_topology_uid(candidate_uid, candidate_ip, partition) do
-    uid = normalize_string(candidate_uid)
+  defp fallback_topology_uid(candidate_ip, partition) do
     ip = normalize_string(candidate_ip)
 
-    cond do
-      is_binary(uid) and canonical_topology_uid?(uid) ->
-        uid
-
-      is_binary(ip) ->
+    if is_binary(ip) do
+      uid =
         IdentityReconciler.generate_deterministic_device_id(%{
           agent_id: nil,
           armis_id: nil,
@@ -5727,8 +5713,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
           partition: normalize_partition(partition)
         })
 
-      true ->
-        nil
+      {:address, uid}
     end
   end
 

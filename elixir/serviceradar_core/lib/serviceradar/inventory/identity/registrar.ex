@@ -71,8 +71,13 @@ defmodule ServiceRadar.Inventory.Identity.Registrar do
   def register_identifiers_deferring_merge(device_id, ids, opts \\ []) do
     actor = Keyword.get(opts, :actor)
     {canonical_id, conflict_merges} = resolve_identifier_conflicts(device_id, ids, actor)
-    deferred = conflict_merges ++ register_time_merge(device_id, canonical_id, ids, actor)
-    {do_register_identifiers(canonical_id, ids, actor), deferred}
+
+    if canonical_id != device_id and Keyword.get(opts, :require_same_device?, false) do
+      {{:error, :identity_fence_stale}, []}
+    else
+      deferred = conflict_merges ++ register_time_merge(device_id, canonical_id, ids, actor)
+      {do_register_identifiers(canonical_id, ids, actor), deferred}
+    end
   end
 
   @doc "Run merges deferred by `register_identifiers_deferring_merge/3`. Best effort, as before."

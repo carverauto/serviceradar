@@ -162,15 +162,24 @@ defmodule ServiceRadar.Inventory.Identity.Fence do
   """
   @spec pin_batch([String.t()], keyword()) :: %{String.t() => batch_pin()}
   def pin_batch(device_ids, opts \\ []) when is_list(device_ids) do
-    include_deleted = Keyword.get(opts, :include_deleted, true)
+    {pins, _rows} = batch_snapshot(device_ids, Keyword.get(opts, :include_deleted, true))
+    pins
+  end
+
+  @doc false
+  @spec pin_batch_with_merged_revisions([String.t()]) ::
+          {%{String.t() => batch_pin()}, %{String.t() => integer()}}
+  def pin_batch_with_merged_revisions(device_ids) do
+    {pins, rows} = batch_snapshot(device_ids, true)
+    merged = for {uid, :merged} <- pins, into: %{}, do: {uid, rows[uid].identity_revision}
+    {pins, merged}
+  end
+
+  defp batch_snapshot(device_ids, include_deleted) do
     ids = device_ids |> Enum.filter(&(is_binary(&1) and &1 != "")) |> Enum.uniq()
     rows = read_identity_rows(ids, lock?: false, include_deleted: include_deleted)
-
-    if include_deleted do
-      Map.new(ids, &{&1, pin_row(Map.get(rows, &1))})
-    else
-      Map.new(rows, fn {uid, row} -> {uid, pin_row(row)} end)
-    end
+    keys = if include_deleted, do: ids, else: Map.keys(rows)
+    {Map.new(keys, &{&1, pin_row(Map.get(rows, &1))}), rows}
   end
 
   defp pin_row(nil), do: :absent
