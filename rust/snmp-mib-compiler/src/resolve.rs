@@ -3,7 +3,7 @@
 use crate::CompileError;
 use crate::candidates::{Extracted, extract};
 use crate::closure::Closure;
-use crate::library::{Library, ModuleId, SourceFile};
+use crate::library::{Library, ModuleId};
 use crate::parsed::{diagnostic_config, is_syntax, line_of};
 use crate::report::{Finding, FindingKind};
 use mib_rs::{DiagCode, LoadError, Loader, Mib, ResolverStrictness, SourceCandidate, SourceOrigin};
@@ -12,23 +12,23 @@ use std::io;
 use std::sync::Arc;
 
 /// The modules of a closure, so that `mib-rs` never has to choose between copies. Each
-/// module comes as its file with every other byte blanked, so that offsets and lines stay.
+/// module comes as its own text with the path of its file, so lines count from the start
+/// of the module.
 struct ClosureSource {
-    files: HashMap<Arc<str>, SourceFile>,
+    modules: HashMap<Arc<str>, (Arc<str>, Arc<[u8]>)>,
 }
 
 impl mib_rs::Source for ClosureSource {
     fn find(&self, name: &str) -> io::Result<Option<SourceCandidate>> {
-        Ok(self.files.get(name).map(|file| {
-            let path = file.path.clone();
+        Ok(self.modules.get(name).map(|(path, text)| {
             let origin = SourceOrigin::memory(path.clone());
             let identity = format!("{path}#{name}");
-            SourceCandidate::new(identity, origin, path, file.bytes.clone())
+            SourceCandidate::new(identity, origin, path.clone(), text.clone())
         }))
     }
 
     fn list_modules(&self) -> io::Result<Vec<String>> {
-        Ok(self.files.keys().map(ToString::to_string).collect())
+        Ok(self.modules.keys().map(ToString::to_string).collect())
     }
 }
 
@@ -75,25 +75,14 @@ pub(crate) fn resolve(
 }
 
 fn load(library: &Library, closure: &Closure) -> Result<Mib, LoadError> {
-    let files = closure.iter().map(|(name, id)| {
+    let modules = closure.iter().map(|(name, id)| {
         let module = &library.modules[*id];
         let file = &library.files[module.file];
-        let span = &module.parsed.span;
-        let bytes = file.bytes.iter().enumerate().map(|(at, &byte)| {
-            let kept = span.contains(&at) || matches!(byte, b'\n' | b'\r');
-            if kept { byte } else { b' ' }
-        });
-        let path = file.path.clone();
-        (
-            name.clone(),
-            SourceFile {
-                path,
-                bytes: bytes.collect(),
-            },
-        )
+        let text = Arc::from(&file.bytes[module.parsed.span.clone()]);
+        (name.clone(), (file.path.clone(), text))
     });
     let source = ClosureSource {
-        files: files.collect(),
+        modules: modules.collect(),
     };
     Loader::new()
         .source(Box::new(source))
@@ -117,10 +106,11 @@ fn report_diagnostics(
         let Some(&id) = module.and_then(|name| own.get(name)) else {
             continue;
         };
+        let parsed = &library.modules[id].parsed;
         let line = diagnostic
             .range
             .and_then(|range| Some(line_of(mib.source(range.source())?, range)))
-            .unwrap_or(1);
+            .map_or(parsed.line, |line| parsed.file_line(line));
         let kind = match diagnostic.code {
             DiagCode::OidOrphan | DiagCode::OidRecursive | DiagCode::TrapNumberOverflow => {
                 oid_problems.insert((id, line), diagnostic.message.clone());

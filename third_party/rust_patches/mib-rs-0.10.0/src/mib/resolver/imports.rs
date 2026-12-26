@@ -426,18 +426,8 @@ fn traverse_import_candidate(
     symbol: &str,
     stage: ImportResolutionStage,
 ) -> ImportTraversal {
-    let mut visited = HashSet::new();
-    let mut path = Vec::new();
     let mut attempts = Vec::new();
-    let resolved = explore_import_candidate(
-        ctx,
-        candidate,
-        symbol,
-        &mut visited,
-        &mut path,
-        &mut attempts,
-        stage,
-    );
+    let resolved = explore_import_candidate(ctx, candidate, symbol, &mut attempts, stage);
     ImportTraversal { resolved, attempts }
 }
 
@@ -653,78 +643,75 @@ fn explore_import_candidate(
     ctx: &ResolverContext,
     candidate: IrModuleId,
     symbol: &str,
-    active: &mut HashSet<IrModuleId>,
-    path: &mut Vec<IrModuleId>,
     attempts: &mut Vec<ImportAttemptInternal>,
     stage: ImportResolutionStage,
 ) -> Option<(IrModuleId, Vec<IrModuleId>)> {
-    path.push(candidate);
-    if ctx
-        .module_def_names
-        .get(&candidate)
-        .is_some_and(|definitions| definitions.contains(symbol))
-    {
-        attempts.push(ImportAttemptInternal {
-            stage,
-            path: path.clone(),
-            missing_module: None,
-            outcome: ImportAttemptOutcome::Resolved,
-            selected: false,
-        });
-        let resolved = Some((candidate, path.clone()));
-        path.pop();
-        return resolved;
-    }
-    if !active.insert(candidate) {
-        attempts.push(ImportAttemptInternal {
-            stage,
-            path: path.clone(),
-            missing_module: None,
-            outcome: ImportAttemptOutcome::Cycle,
-            selected: false,
-        });
-        path.pop();
-        return None;
-    }
-
-    let result = match candidate_import_source_module(ctx, candidate, symbol) {
-        Some(source_name) => {
-            let source_candidates = ctx
-                .module_index
-                .get(source_name)
-                .cloned()
-                .unwrap_or_default();
-            if source_candidates.is_empty() {
-                attempts.push(ImportAttemptInternal {
-                    stage,
-                    path: path.clone(),
-                    missing_module: Some(source_name.to_owned()),
-                    outcome: ImportAttemptOutcome::ModuleNotFound,
-                    selected: false,
-                });
-                None
-            } else {
-                ordered_import_candidates(ctx, &source_candidates)
-                    .into_iter()
-                    .find_map(|next| {
-                        explore_import_candidate(ctx, next, symbol, active, path, attempts, stage)
-                    })
-            }
-        }
-        None => {
-            attempts.push(ImportAttemptInternal {
+    let mut active = HashSet::new();
+    let mut path = Vec::new();
+    // The candidates still to try below each module of `path` that is being explored.
+    let mut remaining: Vec<std::vec::IntoIter<IrModuleId>> = Vec::new();
+    let mut next = Some(candidate);
+    loop {
+        if let Some(candidate) = next.take() {
+            path.push(candidate);
+            let attempt = |path: &Vec<IrModuleId>, missing_module, outcome| ImportAttemptInternal {
                 stage,
                 path: path.clone(),
-                missing_module: None,
-                outcome: ImportAttemptOutcome::SymbolNotDefined,
+                missing_module,
+                outcome,
                 selected: false,
-            });
-            None
+            };
+            if ctx
+                .module_def_names
+                .get(&candidate)
+                .is_some_and(|definitions| definitions.contains(symbol))
+            {
+                attempts.push(attempt(&path, None, ImportAttemptOutcome::Resolved));
+                return Some((candidate, path));
+            }
+            if !active.insert(candidate) {
+                attempts.push(attempt(&path, None, ImportAttemptOutcome::Cycle));
+                path.pop();
+            } else {
+                let source_candidates =
+                    candidate_import_source_module(ctx, candidate, symbol).map(|source_name| {
+                        let found = ctx.module_index.get(source_name);
+                        (source_name, found.cloned().unwrap_or_default())
+                    });
+                match source_candidates {
+                    Some((_, source_candidates)) if !source_candidates.is_empty() => {
+                        let ordered = ordered_import_candidates(ctx, &source_candidates);
+                        remaining.push(ordered.into_iter());
+                    }
+                    Some((source_name, _)) => {
+                        let missing = Some(source_name.to_owned());
+                        attempts.push(attempt(
+                            &path,
+                            missing,
+                            ImportAttemptOutcome::ModuleNotFound,
+                        ));
+                        active.remove(&candidate);
+                        path.pop();
+                    }
+                    None => {
+                        attempts.push(attempt(&path, None, ImportAttemptOutcome::SymbolNotDefined));
+                        active.remove(&candidate);
+                        path.pop();
+                    }
+                }
+            }
         }
-    };
-    active.remove(&candidate);
-    path.pop();
-    result
+        let candidates = remaining.last_mut()?;
+        match candidates.next() {
+            Some(candidate) => next = Some(candidate),
+            None => {
+                remaining.pop();
+                if let Some(explored) = path.pop() {
+                    active.remove(&explored);
+                }
+            }
+        }
+    }
 }
 
 /// Collapse multi-hop import chains to point directly at the defining module.

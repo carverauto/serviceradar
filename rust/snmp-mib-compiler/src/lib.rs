@@ -9,7 +9,6 @@
 //! this crate into the BEAM.
 
 mod candidates;
-mod chains;
 mod closure;
 mod compile;
 mod detail;

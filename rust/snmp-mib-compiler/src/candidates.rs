@@ -241,7 +241,7 @@ impl Extractor<'_> {
         let line = place
             .range
             .and_then(|range| Some(line_of(self.mib.source(range.source())?, range)))
-            .unwrap_or(module.parsed.line);
+            .map_or(module.parsed.line, |line| module.parsed.file_line(line));
         let name: Arc<str> = place.name.into();
         let rank = Rank {
             label_only: false,

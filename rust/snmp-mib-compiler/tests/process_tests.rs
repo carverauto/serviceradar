@@ -1,6 +1,6 @@
 //! Runs the program, because only a process can have limits.
 
-use crate::fixtures::{Collection, TANK_MIB, module_text};
+use crate::fixtures::{Collection, TANK_MIB, enterprise, module_text};
 use snmp_mib::Catalog;
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::ExitStatusExt;
@@ -61,6 +61,30 @@ fn the_program_writes_the_three_files() {
     assert_eq!(files.count(), 3);
 }
 
+/// The resolver gets the text of each module alone, never a copy of the whole file for
+/// each module.
+#[test]
+fn many_modules_in_one_file_fit_in_the_default_memory() {
+    let comment = format!("-- {}\n", "x".repeat(96)).repeat(100);
+    let text: String = (0..400)
+        .map(|number| {
+            let oid = format!("x{number} OBJECT IDENTIFIER ::= {{ enterprises 99999 {number} }}");
+            module_text(&format!("ACME{number}-MIB"), &format!("{comment}{oid}"))
+        })
+        .collect();
+    assert!(text.len() > 4_000_000);
+    let collection = Collection::single(&text);
+    let output = run(&collection, &[]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let catalog = Catalog::open(&collection.path().join("out/catalog.bin")).unwrap();
+    let last = catalog.get(&enterprise(&[99999, 399])).unwrap();
+    assert_eq!((last.module(), last.name()), ("ACME399-MIB", "x399"));
+}
+
 #[test]
 fn too_much_memory_is_a_clear_error() {
     let message = refusal(
@@ -100,14 +124,14 @@ fn too_much_output_is_a_clear_error() {
 
 #[test]
 fn a_refused_module_is_named() {
-    let types: String = (1..200)
-        .map(|number| format!("Type{number} ::= Type{}\n", number + 1))
+    let same_name: String = (0..1100)
+        .map(|number| format!("x OBJECT IDENTIFIER ::= {{ enterprises {number} }}\n"))
         .collect();
-    let text = module_text("ACME-MIB", &types);
+    let text = module_text("ACME-MIB", &same_name);
     let message = refusal(&Collection::single(&text), &[]);
     assert_eq!(
         message,
-        "error: acme/module.mib, module ACME-MIB: the limit for type chain length is 64\n"
+        "error: acme/module.mib, module ACME-MIB: the limit for repeated names is 1000\n"
     );
 }
 

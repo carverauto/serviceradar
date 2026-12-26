@@ -1,4 +1,4 @@
-use crate::fixtures::{Collection, module_text, scalar_module};
+use crate::fixtures::{Collection, enterprise, line_of, module_text, scalar, scalar_module};
 use snmp_mib_compiler::{CompileError, CompileErrorKind};
 
 /// The limit that stopped a compile.
@@ -24,11 +24,38 @@ fn import_chain(length: usize) -> String {
     modules.chain([last]).collect()
 }
 
+/// Every module passes `base` on from the next one, so the resolver follows thousands of
+/// modules for each import.
 #[test]
-fn a_long_import_chain_is_refused() {
-    assert!(Collection::single(&import_chain(50)).try_compile().is_ok());
-    let refused = Collection::single(&import_chain(300)).try_compile();
-    assert_eq!(limit(refused), "import chain length");
+fn a_long_import_chain_compiles() {
+    let length = 3_000;
+    let compiled = Collection::single(&import_chain(length)).compile();
+    assert_eq!(compiled.name(&enterprise(&[99999, 0])), "CHAIN0-MIB::x0");
+    let last = format!("CHAIN{}-MIB::x{}", length - 1, length - 1);
+    assert_eq!(
+        compiled.name(&enterprise(&[99999, length as u32 - 1])),
+        last
+    );
+    assert_eq!(compiled.findings("missing_import"), []);
+}
+
+/// Neither module defines `base`, which each imports from the other.
+#[test]
+fn a_circle_of_imports_is_reported() {
+    let text = "A-MIB DEFINITIONS ::= BEGIN\nIMPORTS base FROM B-MIB enterprises FROM SNMPv2-SMI;\n\
+        a OBJECT IDENTIFIER ::= { base 1 }\nfine OBJECT IDENTIFIER ::= { enterprises 99999 }\nEND\n\
+        B-MIB DEFINITIONS ::= BEGIN\nIMPORTS base FROM A-MIB;\n\
+        b OBJECT IDENTIFIER ::= { base 2 }\nEND\n";
+    let compiled = Collection::single(text).compile();
+    assert_eq!(compiled.name(&enterprise(&[99999])), "A-MIB::fine");
+    let missing = compiled.findings("missing_import");
+    let lines: Vec<u64> = missing.iter().map(|(_, line, _, _)| *line).collect();
+    assert_eq!(lines, [2, 7], "{missing:?}");
+    assert!(
+        missing
+            .iter()
+            .all(|(_, _, _, reason)| reason.contains("\"base\""))
+    );
 }
 
 /// Two modules that import from each other are common. Only the chain counts.
@@ -39,21 +66,57 @@ fn modules_that_import_from_each_other_are_accepted() {
         B-MIB DEFINITIONS ::= BEGIN\nIMPORTS a FROM A-MIB;\n\
         b OBJECT IDENTIFIER ::= { a 1 }\nEND\n";
     let compiled = Collection::single(text).compile();
-    let oid = crate::fixtures::enterprise(&[99999, 1, 2]);
+    let oid = enterprise(&[99999, 1, 2]);
     assert_eq!(compiled.name(&oid), "A-MIB::a2");
 }
 
+/// The enumeration comes from the last type of the chain.
 #[test]
-fn a_long_type_chain_is_refused() {
-    let chain = |length: usize| {
-        let types: String = (1..length)
-            .map(|number| format!("Type{number} ::= Type{}\n", number + 1))
-            .collect();
-        module_text("ACME-MIB", &format!("{types}Type{length} ::= INTEGER"))
-    };
-    assert!(Collection::single(&chain(30)).try_compile().is_ok());
-    let refused = Collection::single(&chain(100)).try_compile();
-    assert_eq!(limit(refused), "type chain length");
+fn a_long_type_chain_compiles() {
+    let length = 3_000;
+    let types: String = (1..length)
+        .map(|number| format!("Type{number} ::= Type{}\n", number + 1))
+        .collect();
+    let body = format!(
+        "{types}Type{length} ::= INTEGER {{ up(1), down(2) }}\n{}",
+        scalar("level", "enterprises 99999 1").replace("Integer32", "Type1")
+    );
+    let compiled = Collection::single(&module_text("ACME-MIB", &body)).compile();
+    let entry = compiled.catalog.get(&enterprise(&[99999, 1])).unwrap();
+    let values: Vec<(i64, &str)> = entry.enumeration().unwrap().iter().collect();
+    assert_eq!(values, [(1, "up"), (2, "down")]);
+    assert_eq!(compiled.findings("unresolved_reference"), []);
+}
+
+/// Types in a circle, and a chain of types that leads into it. Every type of the circle is
+/// reported, and the result does not depend on the order in which types are visited.
+#[test]
+fn a_circle_of_types_is_reported() {
+    let circle: String = (0..40)
+        .map(|number| format!("Circle{number} ::= Circle{}\n", (number + 1) % 40))
+        .collect();
+    let chain: String = (0..30)
+        .map(|number| format!("Tail{number} ::= Tail{}\n", number + 1))
+        .collect();
+    let body = format!(
+        "{circle}{chain}Tail30 ::= Circle0\n{}{}",
+        scalar("level", "enterprises 99999 1"),
+        scalar("tail", "enterprises 99999 2").replace("Integer32", "Tail0")
+    );
+    let text = module_text("ACME-MIB", &body);
+    let compiled = Collection::single(&text).compile();
+    assert_eq!(compiled.name(&enterprise(&[99999, 1])), "ACME-MIB::level");
+    let reported = compiled.findings("unresolved_reference");
+    let circle_lines: Vec<u64> = (0..40)
+        .map(|number| line_of(&text, &format!("Circle{number} ::=")))
+        .collect();
+    for line in &circle_lines {
+        assert!(
+            reported.iter().any(|(_, at, _, _)| at == line),
+            "line {line}: {reported:?}"
+        );
+    }
+    assert_eq!(Collection::single(&text).compile().output, compiled.output);
 }
 
 #[test]
@@ -107,64 +170,4 @@ fn mass_traps_with_one_number_are_refused() {
     );
     let refused = Collection::single(&text).try_compile();
     assert_eq!(limit(refused), "repeated OIDs");
-}
-
-/// `RFC-1213` is an old name of RFC1213-MIB, which the resolver then reads, so the chain
-/// goes on there.
-#[test]
-fn an_import_chain_through_an_old_module_name_counts() {
-    // 256 modules in a row, the longest chain that is accepted.
-    let chain = import_chain(255).replacen("CHAIN0-MIB", "RFC1213-MIB", 1);
-    assert!(Collection::single(&chain).try_compile().is_ok());
-
-    let top = "ACME-MIB DEFINITIONS ::= BEGIN\nIMPORTS x0 FROM RFC-1213;\n\
-        top OBJECT IDENTIFIER ::= { x0 1 }\nEND\n";
-    let refused = Collection::single(&format!("{top}{chain}")).try_compile();
-    assert_eq!(limit(refused), "import chain length");
-}
-
-/// Types in a circle, and a chain of types that leads into it. The length must not depend
-/// on where the search starts, which differs from compile to compile.
-#[test]
-fn a_chain_into_a_circle_of_types_counts_the_whole_circle() {
-    let types = |tail: usize| {
-        let circle: String = (0..40)
-            .map(|number| format!("Circle{number} ::= Circle{}\n", (number + 1) % 40))
-            .collect();
-        let chain: String = (0..tail)
-            .map(|number| format!("Tail{number} ::= Tail{}\n", number + 1))
-            .collect();
-        let end = format!("Tail{tail} ::= Circle0\n");
-        module_text("ACME-MIB", &format!("{circle}{chain}{end}"))
-    };
-    for _ in 0..10 {
-        assert!(Collection::single(&types(20)).try_compile().is_ok());
-        let refused = Collection::single(&types(30)).try_compile();
-        assert_eq!(limit(refused), "type chain length");
-    }
-}
-
-/// `Base` comes to A-MIB from B-MIB, which only passes it on from C-MIB, where the chain
-/// goes on.
-#[test]
-fn a_type_chain_follows_a_type_that_is_passed_on() {
-    let text = |length: usize| {
-        let chain = |prefix: &str, last: &str| -> String {
-            let types =
-                (1..length).map(|number| format!("{prefix}{number} ::= {prefix}{}\n", number + 1));
-            types
-                .chain([format!("{prefix}{length} ::= {last}\n")])
-                .collect()
-        };
-        format!(
-            "C-MIB DEFINITIONS ::= BEGIN\nBase ::= C1\n{}END\n\
-             B-MIB DEFINITIONS ::= BEGIN\nIMPORTS Base FROM C-MIB;\nEND\n\
-             A-MIB DEFINITIONS ::= BEGIN\nIMPORTS Base FROM B-MIB;\n{}END\n",
-            chain("C", "INTEGER"),
-            chain("A", "Base")
-        )
-    };
-    assert!(Collection::single(&text(10)).try_compile().is_ok());
-    let refused = Collection::single(&text(40)).try_compile();
-    assert_eq!(limit(refused), "type chain length");
 }

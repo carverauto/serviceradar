@@ -16,8 +16,6 @@ use crate::types::{BaseType, Status};
 
 use super::types::*;
 
-const MAX_TYPE_CHAIN_DEPTH: usize = 1000;
-
 /// A named type definition, either a TEXTUAL-CONVENTION or an inline type
 /// refinement.
 ///
@@ -179,7 +177,7 @@ impl TypeData {
         let mut current_id = self.parent;
         let mut depth = 1;
         while let Some(id) = current_id {
-            if depth >= MAX_TYPE_CHAIN_DEPTH {
+            if depth >= types.len() {
                 break;
             }
             let t = &types[id.0 as usize];
@@ -309,7 +307,7 @@ fn walk_type_chain_ref<'a, T: ?Sized>(
     let mut current_id = start.parent;
     let mut depth = 1;
     while let Some(id) = current_id {
-        if depth >= MAX_TYPE_CHAIN_DEPTH {
+        if depth >= types.len() {
             break;
         }
         let t = &types[id.0 as usize];

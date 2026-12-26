@@ -15,7 +15,7 @@ pub enum CompileErrorKind {
     Io(String),
     /// The input is larger or more tangled than the compiler accepts.
     Limit {
-        /// What is limited, for example "import chain length".
+        /// What is limited, for example "module count".
         limit: &'static str,
         max: u64,
         /// The file or module that goes over the limit.

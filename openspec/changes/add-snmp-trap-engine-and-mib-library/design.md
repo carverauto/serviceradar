@@ -97,7 +97,8 @@ It has weaknesses that we must handle:
 
 We carry a pinned copy with fixes for nesting depth, range expansion, OID length,
 recovery after a stray token and lowercase names, and offer them upstream. Long
-import chains, long type chains and mass duplicates are refused before compiling.
+import chains and long type chains are followed without recursion, and mass
+duplicates are refused before compiling.
 The project is young and has one main author, so we plan to maintain this copy.
 
 ## Decision 4: The catalog
