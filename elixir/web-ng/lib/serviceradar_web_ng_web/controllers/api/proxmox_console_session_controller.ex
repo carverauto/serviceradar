@@ -126,7 +126,7 @@ defmodule ServiceRadarWebNGWeb.Api.ProxmoxConsoleSessionController do
          :ok <- require_permissions(conn),
          {:ok, normalized_id} <- normalize_uuid(id, "id"),
          {:ok, %ProxmoxConsoleSession{} = session} <-
-           ProxmoxConsoleSession.get_by_id(normalized_id, scope: get_scope(conn)) do
+           console_session_manager().get_session(normalized_id, scope: get_scope(conn)) do
       json(conn, %{data: session_json(session)})
     else
       {:error, :invalid_request, message} ->
@@ -134,12 +134,7 @@ defmodule ServiceRadarWebNGWeb.Api.ProxmoxConsoleSessionController do
         |> put_status(:bad_request)
         |> json(%{error: "invalid_request", message: message})
 
-      {:ok, nil} ->
-        conn
-        |> put_status(:not_found)
-        |> json(%{error: "console_session_not_found", message: "console session was not found"})
-
-      {:error, %Ash.Error.Query.NotFound{}} ->
+      {:error, :not_found} ->
         conn
         |> put_status(:not_found)
         |> json(%{error: "console_session_not_found", message: "console session was not found"})

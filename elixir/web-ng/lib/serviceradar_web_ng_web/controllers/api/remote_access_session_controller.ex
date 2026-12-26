@@ -19,6 +19,8 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionController do
   @remote_access_ssh_permission "devices.remote_access.ssh.open"
   @remote_access_ssh_target_override_permission "devices.remote_access.ssh.target.override"
   @remote_access_rdp_permission "devices.remote_access.rdp.open"
+  @remote_access_app_permission "devices.remote_access.app.open"
+  @remote_access_tcp_permission "devices.remote_access.tcp.open"
   @base_ssh_host_key_policies ~w(known_hosts trust_on_first_use)
   @browser_selectable_ssh_custody_modes ~w(ssh_certificate user_present)
   @min_target_port 1
@@ -27,6 +29,7 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionController do
   @max_terminal_cols 500
   @min_terminal_rows 1
   @max_terminal_rows 200
+  @ssh_host_key_approval_fields ~w(target fingerprint)
   @client_controlled_metadata_denylist ~w(
     accounts
     allowed_methods
@@ -440,8 +443,6 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionController do
   end
 
   defp normalize_create_request(params, scope) when is_map(params) do
-    metadata = normalize_metadata(Map.get(params, "metadata"))
-    raw_ssh_host_key_policy = Map.get(params, "ssh_host_key_policy", metadata_value(metadata, "ssh_host_key_policy"))
     target_host = normalize_optional_string(Map.get(params, "target_host"))
 
     with {:ok, device_uid} <- normalize_required_string(Map.get(params, "device_uid"), "device_uid"),
@@ -455,11 +456,10 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionController do
          {:ok, target_port} <- normalize_target_port(Map.get(params, "target_port"), scope),
          {:ok, terminal} <- normalize_terminal(Map.get(params, "terminal")),
          {:ok, approval_id} <- normalize_optional_uuid(Map.get(params, "approval_id"), "approval_id"),
-         {:ok, ssh_host_key_policy} <- normalize_ssh_host_key_policy(raw_ssh_host_key_policy) do
+         {:ok, ssh_host_key_policy} <- normalize_ssh_host_key_policy(Map.get(params, "ssh_host_key_policy")) do
       metadata =
-        metadata
-        |> drop_metadata_key("ssh_host_key_policy")
-        |> drop_client_controlled_metadata()
+        params
+        |> browser_metadata()
         |> put_optional("ssh_host_key_policy", ssh_host_key_policy)
 
       {:ok,
@@ -488,8 +488,6 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionController do
   defp normalize_create_request(_params, _scope), do: {:error, :invalid_request, "request body is required"}
 
   defp normalize_rdp_create_request(params, scope) when is_map(params) do
-    metadata = normalize_metadata(Map.get(params, "metadata"))
-
     with {:ok, launch_device_uid} <-
            normalize_required_string(Map.get(params, "device_uid"), "device_uid"),
          {:ok, desktop_target_id} <-
@@ -525,7 +523,7 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionController do
          approval_id: approval_id,
          cols: nil,
          rows: nil,
-         metadata: rdp_target_metadata(desktop_target_id, target, desktop_policy, metadata),
+         metadata: rdp_target_metadata(desktop_target_id, target, desktop_policy),
          recording_policy: Map.get(target, "recording_policy", %{}),
          enhanced_recording_policy: %{}
        }}
@@ -565,11 +563,11 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionController do
     end
   end
 
-  defp rdp_target_metadata(desktop_target_id, target, desktop_policy, browser_metadata) do
-    target_metadata = Map.get(target, "metadata", %{})
-
-    target_metadata
-    |> Map.merge(drop_client_controlled_metadata(browser_metadata))
+  # The RDP console sends no metadata, so an RDP session's metadata comes only
+  # from the registered target.
+  defp rdp_target_metadata(desktop_target_id, target, desktop_policy) do
+    target
+    |> Map.get("metadata", %{})
     |> Map.put("desktop_target_id", desktop_target_id)
     |> Map.put("desktop_allowed_principals", Map.get(target, "allowed_principals", []))
     |> put_optional("target_display_name", Map.get(target, "label"))
@@ -890,6 +888,18 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionController do
     end
   end
 
+  # The SSH console sends one metadata key: the host key the operator reviewed.
+  # The server writes everything else in a session's metadata.
+  defp browser_metadata(params) do
+    case Map.get(params, "metadata") do
+      %{"ssh_host_key_approval" => %{} = approval} ->
+        %{"ssh_host_key_approval" => Map.take(approval, @ssh_host_key_approval_fields)}
+
+      _metadata ->
+        %{}
+    end
+  end
+
   defp normalize_metadata(value) when is_map(value), do: value
   defp normalize_metadata(_value), do: %{}
 
@@ -902,51 +912,6 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionController do
   end
 
   defp metadata_value(_map, _key), do: nil
-
-  defp drop_metadata_key(map, "ssh_host_key_policy") do
-    map
-    |> Map.delete("ssh_host_key_policy")
-    |> Map.delete(:ssh_host_key_policy)
-  end
-
-  defp drop_metadata_key(map, key) when is_binary(key) do
-    map
-    |> Map.delete(key)
-    |> then(fn map ->
-      case safe_existing_atom(key) do
-        nil -> map
-        atom_key -> Map.delete(map, atom_key)
-      end
-    end)
-  end
-
-  defp drop_client_controlled_metadata(map) do
-    Enum.reduce(map, %{}, fn {key, value}, acc ->
-      if client_controlled_metadata_key?(key) do
-        acc
-      else
-        Map.put(acc, key, drop_client_controlled_metadata_value(value))
-      end
-    end)
-  end
-
-  defp drop_client_controlled_metadata_value(value) when is_map(value), do: drop_client_controlled_metadata(value)
-
-  defp drop_client_controlled_metadata_value(value) when is_list(value),
-    do: Enum.map(value, &drop_client_controlled_metadata_value/1)
-
-  defp drop_client_controlled_metadata_value(value), do: value
-
-  defp client_controlled_metadata_key?(key) when is_atom(key), do: client_controlled_metadata_key?(Atom.to_string(key))
-
-  defp client_controlled_metadata_key?(key) when is_binary(key) do
-    normalized = String.downcase(key)
-
-    normalized in @client_controlled_metadata_denylist or
-      Enum.any?(@client_controlled_metadata_suffixes, &String.ends_with?(normalized, &1))
-  end
-
-  defp client_controlled_metadata_key?(_key), do: false
 
   defp put_optional(map, _key, nil), do: map
   defp put_optional(map, key, value), do: Map.put(map, key, value)
@@ -1229,6 +1194,8 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionController do
   defp permission_for_session(%RemoteAccessSession{} = session) do
     case format_value(session.protocol) do
       "rdp" -> @remote_access_rdp_permission
+      "app" -> @remote_access_app_permission
+      "tcp" -> @remote_access_tcp_permission
       _protocol -> @remote_access_ssh_permission
     end
   end

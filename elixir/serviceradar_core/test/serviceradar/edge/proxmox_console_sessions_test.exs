@@ -464,6 +464,53 @@ defmodule ServiceRadar.Edge.ProxmoxConsoleSessionsTest do
              ProxmoxConsoleSession.get_by_id(session.id, actor: actor)
   end
 
+  test "a console session is shown and closed only for its requester or a system actor" do
+    uid = unique_uid("owner")
+    secret = create_secret!("owner")
+    rule = create_rule!(secret, scope_value: "agent-owner")
+    insert_device!(uid, agent_id: "agent-owner", gateway_id: "gateway-owner", source_rule: rule)
+    Process.put(:proxmox_console_test_device_uid, uid)
+
+    [first, second] =
+      for _index <- 1..2 do
+        {:ok, %{session: session}} =
+          ProxmoxConsoleSessions.request_open(
+            uid,
+            %{},
+            previewer: Previewer,
+            assignment_resolver: AssignmentResolver,
+            actor: @console_actor
+          )
+
+        session
+      end
+
+    other_actor = %{@console_actor | id: Ecto.UUID.generate(), email: "other@example.test"}
+
+    # The other user can read console sessions in general, so the denials below
+    # come from the requester check.
+    assert {:ok, %ProxmoxConsoleSession{}} =
+             ProxmoxConsoleSession.get_by_id(first.id, actor: other_actor)
+
+    assert {:error, :not_found} =
+             ProxmoxConsoleSessions.get_session(first.id, actor: other_actor)
+
+    assert {:error, :not_found} =
+             ProxmoxConsoleSessions.request_close(first.id, actor: other_actor)
+
+    assert {:ok, %ProxmoxConsoleSession{status: :requested}} =
+             ProxmoxConsoleSessions.get_session(first.id, actor: @console_actor)
+
+    assert {:ok, %ProxmoxConsoleSession{status: :closing}} =
+             ProxmoxConsoleSessions.request_close(first.id, actor: @console_actor)
+
+    assert {:ok, %ProxmoxConsoleSession{status: :requested}} =
+             ProxmoxConsoleSessions.get_session(second.id, actor: @system_actor)
+
+    assert {:ok, %ProxmoxConsoleSession{status: :closing}} =
+             ProxmoxConsoleSessions.request_close(second.id, actor: @system_actor)
+  end
+
   test "console rule using gateway scope still requires an agent route for the target device" do
     uid = unique_uid("missing-agent")
     secret = create_secret!("missing-agent")
