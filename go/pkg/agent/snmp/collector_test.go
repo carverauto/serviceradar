@@ -1821,10 +1821,12 @@ func TestCollectorProcessValue_DeltaResetOnAnchorChange(t *testing.T) {
 		}
 
 		c.beginPollResetState()
-		c.recordSysUpTime(uint32(200), time.Now())
-		require.NoError(t, c.processValue(context.Background(), &baseOID, baseOID.OID, baseOID.Name, "", uint64(50), nil))
+		rebootObservedAt := time.Now()
+		c.recordSysUpTime(uint32(200), rebootObservedAt)
+		require.NoError(t, c.processValue(context.Background(), &baseOID, baseOID.OID, baseOID.Name, "", uint64(2000), nil))
 		require.Empty(t, drainDataPoints(c))
-		require.Equal(t, float64(50), c.status.OIDStatus[baseOID.Name].LastValue)
+		require.Equal(t, float64(2000), c.status.OIDStatus[baseOID.Name].LastValue)
+		require.Equal(t, fmt.Sprintf("sysUpTime:%d", rebootObservedAt.Unix()-2), c.status.OIDStatus[baseOID.Name].ResetAnchor)
 	})
 
 	t.Run("ifCounterDiscontinuityTime advance drops interval and re-baselines", func(t *testing.T) {

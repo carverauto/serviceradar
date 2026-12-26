@@ -459,6 +459,7 @@ func (c *SNMPCollector) fetchGetOIDs(
 
 	if len(overrides) > 0 && (err == nil || len(results) > 0 || onlyGetPDUErrors(err)) && !c.speedProbeInterrupted(ctx) {
 		fallbackOIDs := make([]string, 0)
+		fellBack := make(map[string]bool)
 		for hcOID, origCfg := range overrides {
 			val, present := results[hcOID]
 			if present && isCounter64Value(val) {
@@ -469,6 +470,7 @@ func (c *SNMPCollector) fetchGetOIDs(
 				delete(results, hcOID)
 			}
 			fallbackOIDs = append(fallbackOIDs, origCfg.OID)
+			fellBack[hcOID] = true
 			c.markHCFallback(origCfg.OID, now)
 		}
 
@@ -479,8 +481,8 @@ func (c *SNMPCollector) fetchGetOIDs(
 				results[oid] = val
 			}
 			resolved := make(map[string]bool)
-			for hcOID, origCfg := range overrides {
-				if _, ok := fallbackResults[origCfg.OID]; ok {
+			for hcOID := range fellBack {
+				if _, ok := fallbackResults[overrides[hcOID].OID]; ok || fallbackErr == nil {
 					resolved[hcOID] = true
 				}
 			}
@@ -1746,32 +1748,28 @@ func (c *SNMPCollector) counterResetState(ifIndex int) (anchor string, sysUpTime
 	var parts []string
 	missing := false
 	if c.hasSysUpTime {
+		parts = append(parts, "sysUpTime:"+strconv.FormatInt(c.sysUpTimeAnchor, 10))
 		if c.sysUpTimeObserved {
 			val := c.lastSysUpTime
 			sysUpTimePtr = &val
-			parts = append(parts, "sysUpTime:"+strconv.FormatInt(c.sysUpTimeAnchor, 10))
-			if c.sysUpTimeReset {
-				resetDetected = true
-			}
+			resetDetected = c.sysUpTimeReset
 		} else {
 			missing = true
 		}
 	}
 	if ifIndex > 0 {
 		if val, ok := c.discontinuityTimes[ifIndex]; ok {
+			parts = append(parts, "ifCounterDiscontinuityTime:"+strconv.FormatUint(uint64(val), 10))
 			if c.discontinuityObserved[ifIndex] {
 				v := val
 				discontPtr = &v
-				parts = append(parts, "ifCounterDiscontinuityTime:"+strconv.FormatUint(uint64(val), 10))
-				if c.discontinuityResets[ifIndex] {
-					resetDetected = true
-				}
+				resetDetected = resetDetected || c.discontinuityResets[ifIndex]
 			} else {
 				missing = true
 			}
 		}
 	}
-	if len(parts) > 0 && !missing {
+	if len(parts) > 0 && (!missing || resetDetected) {
 		anchor = strings.Join(parts, ";")
 	}
 	return anchor, sysUpTimePtr, discontPtr, resetDetected

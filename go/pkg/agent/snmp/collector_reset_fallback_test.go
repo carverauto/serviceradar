@@ -223,3 +223,68 @@ func TestCollector_HCGetPDUErrorClearedByFallback(t *testing.T) {
 		require.ErrorIs(t, err, errTestTransportTimeout)
 	})
 }
+
+// A reboot observed through sysUpTime on a poll where the interface's
+// ifCounterDiscontinuityTime probe was missed must still change the anchor,
+// and the anchor must settle once the discontinuity value is seen unchanged.
+func TestCounterResetState_ObservedResetWithMissedComponent(t *testing.T) {
+	c := &SNMPCollector{}
+	bootAt := time.Now().Add(-time.Minute)
+	c.beginPollResetState()
+	require.True(t, c.recordSysUpTime(uint32(10_000), bootAt))
+	require.True(t, c.recordDiscontinuityTime(4, uint32(0)))
+	before, _, _, _ := c.counterResetState(4)
+	require.Equal(t, fmt.Sprintf("sysUpTime:%d;ifCounterDiscontinuityTime:0", bootAt.Unix()-100), before)
+
+	c.beginPollResetState()
+	rebootSeenAt := time.Now()
+	require.True(t, c.recordSysUpTime(uint32(500), rebootSeenAt))
+	during, sysUp, discont, reset := c.counterResetState(4)
+	require.True(t, reset)
+	require.Nil(t, discont, "ifCounterDiscontinuityTime was not observed this poll")
+	require.NotNil(t, sysUp)
+	require.Equal(t, fmt.Sprintf("sysUpTime:%d;ifCounterDiscontinuityTime:0", rebootSeenAt.Unix()-5), during)
+
+	c.beginPollResetState()
+	require.True(t, c.recordSysUpTime(uint32(1_500), rebootSeenAt.Add(10*time.Second)))
+	require.True(t, c.recordDiscontinuityTime(4, uint32(0)))
+	after, _, _, reset := c.counterResetState(4)
+	require.False(t, reset)
+	require.Equal(t, during, after)
+}
+
+// A 32-bit fallback that succeeds without error resolves the opportunistic HC
+// probe errors even for an interface the device reports as NoSuchInstance.
+func TestCollector_HCGetFallbackResolvesAbsentInstance(t *testing.T) {
+	const (
+		low4  = ".1.3.6.1.2.1.2.2.1.10.4"
+		low99 = ".1.3.6.1.2.1.2.2.1.10.99"
+		hc4   = ".1.3.6.1.2.1.31.1.1.1.6.4"
+		hc99  = ".1.3.6.1.2.1.31.1.1.1.6.99"
+	)
+	pduErr := func(oid string) error {
+		return &SNMPError{
+			Op:      "get",
+			Target:  "192.0.2.10",
+			OID:     oid,
+			Wrapped: fmt.Errorf("%w: NoAccess (index 1) for %s", ErrSNMPGet, oid),
+		}
+	}
+
+	ctrl := gomock.NewController(t)
+	client := NewMockSNMPClient(ctrl)
+	gomock.InOrder(
+		client.EXPECT().Get([]string{hc4, hc99}).Return(nil, errors.Join(pduErr(hc4), pduErr(hc99))),
+		client.EXPECT().Get([]string{low4, low99}).
+			Return(map[string]interface{}{low4: CounterValue{Value: 42, Width: 32}}, nil),
+	)
+
+	collector := newTestCollector(client, []OIDConfig{
+		{OID: low4, Name: "ifInOctets::ifindex:4", DataType: TypeCounter, Scale: 1},
+		{OID: low99, Name: "ifInOctets::ifindex:99", DataType: TypeCounter, Scale: 1},
+	})
+	cfgs, _ := collector.partitionOIDs()
+	pending, err := collector.fetchGetOIDs(context.Background(), cfgs)
+	require.NoError(t, err)
+	require.Contains(t, pending.results, low4)
+}
