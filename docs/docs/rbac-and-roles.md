@@ -208,12 +208,19 @@ dedicated permissions in `ServiceRadar.Identity.RBAC.Catalog` (see
 | --- | --- | --- |
 | `declarative_checks.view` | View declarative service and posture checks, target verdicts, and secret-free canonical JSON exports. | `viewer`, `helpdesk`, `operator`, `admin` |
 | `declarative_checks.manage` | Create, update, import, delete, and bind credentials to declarative service and posture checks. | `operator`, `admin` |
-| `declarative_checks.evaluate` | Execute bounded ephemeral **Test Run** evaluations on declarative check graphs without mutating `ServiceState` or opening incidents. SRQL query nodes read only the entities the caller may view; a query on any other entity refuses the run. | `operator`, `admin` |
+| `declarative_checks.evaluate` | Execute bounded ephemeral **Test Run** evaluations on declarative check graphs without mutating `ServiceState` or opening incidents. | `operator`, `admin` |
 | `catalog.view` | Browse built-in, signed release, and GitOps solution packs and inspect installed pack status. | `viewer`, `helpdesk`, `operator`, `admin` |
 | `catalog.packs.install` | Install, upgrade, detach, and uninstall solution packs and bind pack `credential_slots`. | `operator`, `admin` |
 | `catalog.packs.export` | Export secret-free `.srpack` archives and directory trees from authored checks, rules, and dashboards. | `operator`, `admin` |
 | `catalog.repositories.manage` | Add, edit, enable, disable, and remove signed release catalog (`:release_catalog`) and private GitOps (`:gitops_tree`) repository sources. | `admin` |
 | `catalog.gitops.sync` | Push secret-free solution pack trees to connected Git repositories and pull environment promotions (`dev -> staging -> prod`). | `operator`, `admin` |
+
+For both inline and saved checks, **Test Run** checks each `srql_query` against
+the caller's entity permissions after applying input overrides and substituting
+target values. Camera queries use the caller's camera scope. Dashboard queries
+require `analytics.dashboards.view_all`, even for callers who can view their own
+or shared dashboards. If any query is denied, the whole run stops and the API
+returns HTTP 403. Scheduled checks continue to run as the system.
 
 Installing a solution pack with optional Wasm `plugin_dependencies` never
 auto-approves staged Wasm capabilities; staging and approving plugin packages
