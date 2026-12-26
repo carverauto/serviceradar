@@ -759,7 +759,6 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
          ) do
       {:ok, changes} ->
         record_identifier_changes(changes, plan.agent_uid, target_uid, manifest)
-        :ok
 
       {:error, _} = error ->
         error
@@ -767,56 +766,43 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
   end
 
   defp record_identifier_changes(changes, agent_uid, target_uid, manifest) do
-    target_partition = changes.partition
+    partition = changes.partition
 
-    if changes.archived != [] do
-      Manifest.record(
-        manifest,
-        @step,
-        :archive_duplicate_agent_identifier,
-        "platform.device_identifier_archive",
-        Enum.map(changes.archived, & &1.id),
+    entries =
+      [
         %{
-          agent_uid: agent_uid,
-          to: target_uid,
-          partition: target_partition,
-          archive_reason: AgentIdentifierPartition.archive_reason()
+          action: :archive_duplicate_agent_identifier,
+          table: "platform.device_identifier_archive",
+          ids: Enum.map(changes.archived, & &1.id),
+          extra: %{
+            agent_uid: agent_uid,
+            to: target_uid,
+            partition: partition,
+            archive_reason: AgentIdentifierPartition.archive_reason()
+          }
+        },
+        %{
+          action: :reassign_agent_identifier,
+          table: "platform.device_identifiers",
+          ids: Enum.map(changes.moved, & &1.id),
+          extra: %{agent_uid: agent_uid, to: target_uid}
+        },
+        %{
+          action: :normalize_agent_identifier_partition,
+          table: "platform.device_identifiers",
+          ids: Enum.map(changes.partition_fixed, & &1.id),
+          extra: %{agent_uid: agent_uid, to: target_uid, partition: partition}
+        },
+        %{
+          action: :register_agent_identifier,
+          table: "platform.device_identifiers",
+          ids: changes.registered,
+          extra: %{agent_uid: agent_uid, partition: partition}
         }
-      )
-    end
+      ]
+      |> Enum.reject(&(&1.ids == []))
 
-    if changes.moved != [] do
-      Manifest.record(
-        manifest,
-        @step,
-        :reassign_agent_identifier,
-        "platform.device_identifiers",
-        Enum.map(changes.moved, & &1.id),
-        %{agent_uid: agent_uid, to: target_uid}
-      )
-    end
-
-    if changes.partition_fixed != [] do
-      Manifest.record(
-        manifest,
-        @step,
-        :normalize_agent_identifier_partition,
-        "platform.device_identifiers",
-        Enum.map(changes.partition_fixed, & &1.id),
-        %{agent_uid: agent_uid, to: target_uid, partition: target_partition}
-      )
-    end
-
-    if changes.registered != [] do
-      Manifest.record(
-        manifest,
-        @step,
-        :register_agent_identifier,
-        "platform.device_identifiers",
-        changes.registered,
-        %{agent_uid: agent_uid, partition: target_partition}
-      )
-    end
+    if entries == [], do: :ok, else: Manifest.record_batch(manifest, @step, entries)
   end
 
   defp stale_aliases(plan, manifest, actor) do
@@ -896,15 +882,22 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
   defp fetch_device(uid, actor) do
     case Device.get_by_uid(uid, true, actor: actor) do
       {:ok, %Device{} = device} ->
-        case Ash.load(device, [:identifiers], actor: actor) do
-          {:ok, loaded} -> loaded
-          _ -> device
-        end
+        Ash.load!(device, [:identifiers], actor: actor)
 
-      _ ->
-        nil
+      {:error, error} ->
+        if not_found_error?(error),
+          do: nil,
+          else: raise("AgentLinks: cannot read device #{uid}: #{inspect(error)}")
     end
   end
+
+  defp not_found_error?(%Ash.Error.Query.NotFound{}), do: true
+
+  defp not_found_error?(%Ash.Error.Invalid{errors: errors}) when is_list(errors) do
+    Enum.any?(errors, &not_found_error?/1)
+  end
+
+  defp not_found_error?(_), do: false
 
   defp query!(sql, params), do: Ecto.Adapters.SQL.query!(Repo, sql, params)
 end

@@ -519,7 +519,11 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinksTest do
   defp param_equals?(_params, _host), do: false
 
   defp execute(agent, tmp_dir, actor) do
-    path = Path.join(tmp_dir, "agent-links-#{agent.uid}.jsonl")
+    path =
+      Path.join(
+        tmp_dir,
+        "agent-links-#{agent.uid}-#{System.unique_integer([:positive, :monotonic])}.jsonl"
+      )
     manifest = Manifest.open(path, %{test: "agent_links"})
 
     try do
