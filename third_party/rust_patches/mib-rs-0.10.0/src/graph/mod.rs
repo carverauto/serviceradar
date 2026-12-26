@@ -114,7 +114,7 @@ impl Graph {
             };
         }
 
-        let sccs = petgraph::algo::tarjan_scc(&self.inner);
+        let sccs = petgraph::algo::kosaraju_scc(&self.inner);
 
         let mut order = Vec::with_capacity(self.inner.node_count());
         let mut order_indices = Vec::with_capacity(self.inner.node_count());

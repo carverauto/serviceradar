@@ -1031,6 +1031,7 @@ fn load_modules_by_name(
     let mut document_cache: HashMap<CandidateKey, Vec<ir::Module>> = HashMap::new();
     let mut source_registry = SourceRegistry::default();
 
+    /// Loads one module and returns the names of the modules it imports.
     fn load_one(
         name: &str,
         sources: &[Box<dyn Source>],
@@ -1038,9 +1039,9 @@ fn load_modules_by_name(
         document_cache: &mut HashMap<CandidateKey, Vec<ir::Module>>,
         source_registry: &mut SourceRegistry,
         diag_config: &DiagnosticConfig,
-    ) -> Result<(), LoadError> {
+    ) -> Result<Vec<String>, LoadError> {
         if modules.contains_key(name) {
-            return Ok(());
+            return Ok(Vec::new());
         }
 
         // A Source::find result is only a candidate until decoding confirms
@@ -1080,7 +1081,7 @@ fn load_modules_by_name(
                     reason = "not_found",
                     "module not found",
                 );
-                return Ok(());
+                return Ok(Vec::new());
             }
         };
 
@@ -1094,31 +1095,20 @@ fn load_modules_by_name(
             .collect();
 
         modules.insert(name.to_string(), target);
-
-        // Recursively load dependencies.
-        for dep in import_modules {
-            load_one(
-                &dep,
-                sources,
-                modules,
-                document_cache,
-                source_registry,
-                diag_config,
-            )?;
-        }
-
-        Ok(())
+        Ok(import_modules)
     }
 
-    for name in names {
-        load_one(
-            name,
+    // A worklist, not recursion: a long import chain must not exhaust the stack.
+    let mut pending = names.to_vec();
+    while let Some(name) = pending.pop() {
+        pending.extend(load_one(
+            &name,
             sources,
             &mut modules,
             &mut document_cache,
             &mut source_registry,
             diag_config,
-        )?;
+        )?);
     }
 
     // Foundation modules are always present, with configured sources taking

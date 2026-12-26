@@ -789,6 +789,31 @@ fn effective_constraints(own: &[Range], parent: &EffectiveConstraint) -> Effecti
     }
 }
 
+/// Most alternative pairs compared for one type. Published modules stay far below it.
+const MAX_INTERSECTION_PAIRS: usize = 65_536;
+
+/// Join overlapping alternatives. The set of accepted values does not change.
+fn merge_alternatives(ranges: &[Range]) -> Vec<Range> {
+    let (mut sorted, mut merged): (Vec<Range>, Vec<Range>) = ranges
+        .iter()
+        .cloned()
+        .partition(|range| range.min.cmp_value(&range.max).is_some_and(|c| c.is_le()));
+    sorted.sort_by(|a, b| a.min.cmp_value(&b.min).unwrap_or(std::cmp::Ordering::Equal));
+    // Alternatives with a symbolic bound stay as they are, ahead of the joined ones.
+    let symbolic = merged.len();
+    for range in sorted {
+        match merged[symbolic..].last_mut() {
+            Some(last) if range.min.cmp_value(&last.max).is_some_and(|c| c.is_le()) => {
+                if range.max.cmp_value(&last.max).is_some_and(|c| c.is_gt()) {
+                    last.max = range.max;
+                }
+            }
+            _ => merged.push(range),
+        }
+    }
+    merged
+}
+
 pub(super) fn intersect_constraints(own: &[Range], parent: &[Range]) -> Vec<Range> {
     if own.is_empty() {
         return Vec::new();
@@ -797,7 +822,18 @@ pub(super) fn intersect_constraints(own: &[Range], parent: &[Range]) -> Vec<Rang
         return own.to_vec();
     }
 
-    let mut result = Vec::with_capacity(own.len() * parent.len());
+    let too_many = |own: &[Range], parent: &[Range]| {
+        own.len().saturating_mul(parent.len()) > MAX_INTERSECTION_PAIRS
+    };
+    if too_many(own, parent) {
+        let (own, parent) = (merge_alternatives(own), merge_alternatives(parent));
+        if too_many(&own, &parent) {
+            return own;
+        }
+        return intersect_constraints(&own, &parent);
+    }
+
+    let mut result = Vec::new();
     for child in own {
         for (index, parent_alternative) in parent.iter().enumerate() {
             let Some(child_min) =

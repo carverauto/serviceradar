@@ -1,0 +1,240 @@
+//! Every module of the manifest, and which copy of a module each pack uses.
+
+use crate::limits::{MAX_FILE_BYTES, MAX_MODULES};
+use crate::manifest::{Manifest, Pack, PackClass, PackFile, read_file};
+use crate::parsed::{ParsedModule, parse};
+use crate::report::{Finding, FindingKind};
+use crate::{CompileError, parsed::ParsedFile};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, HashMap, hash_map};
+use std::ops::Range;
+use std::path::Path;
+use std::sync::Arc;
+
+/// Position in [`Library::modules`].
+pub(crate) type ModuleId = usize;
+
+#[derive(Debug, Clone)]
+pub(crate) struct SourceFile {
+    pub path: Arc<str>,
+    pub bytes: Arc<[u8]>,
+}
+
+#[derive(Debug)]
+pub(crate) struct LibraryModule {
+    /// Position in the manifest.
+    pub pack: usize,
+    pub file: usize,
+    pub parsed: ParsedModule,
+}
+
+#[derive(Debug)]
+pub(crate) struct Library<'m> {
+    manifest: &'m Manifest,
+    names: Vec<Arc<str>>,
+    pub files: Vec<SourceFile>,
+    pub modules: Vec<LibraryModule>,
+    /// For each pack, the copy of a module that it uses.
+    index: Vec<BTreeMap<Arc<str>, ModuleId>>,
+    /// For each import-only pack, the files that were not read yet.
+    unread: Vec<BTreeMap<&'m str, &'m PackFile>>,
+    /// The files that were read, by pack and listed path. A file with several modules can
+    /// be listed once for each.
+    read: HashMap<(usize, &'m Path), Range<ModuleId>>,
+    pub findings: Vec<Finding>,
+}
+
+impl<'m> Library<'m> {
+    /// Reads every file, except those of import-only packs.
+    pub fn read(manifest: &'m Manifest) -> Result<Self, CompileError> {
+        let packs = &manifest.packs;
+        let mut library = Self {
+            manifest,
+            names: packs.iter().map(|pack| pack.name.as_str().into()).collect(),
+            files: Vec::new(),
+            modules: Vec::new(),
+            index: vec![BTreeMap::new(); packs.len()],
+            unread: vec![BTreeMap::new(); packs.len()],
+            read: HashMap::new(),
+            findings: Vec::new(),
+        };
+        for (number, pack) in packs.iter().enumerate() {
+            // The order in the manifest must not matter.
+            let mut files: Vec<&PackFile> = pack.files.iter().collect();
+            files.sort_by_key(|file| &file.path);
+            for file in files {
+                match &file.module {
+                    Some(module) if pack.import_only => {
+                        library.unread[number].entry(module).or_insert(file);
+                    }
+                    _ => library.add(number, file)?,
+                }
+            }
+        }
+        Ok(library)
+    }
+
+    pub fn pack(&self, number: usize) -> &'m Pack {
+        &self.manifest.packs[number]
+    }
+
+    pub fn has_import_only_pack(&self) -> bool {
+        self.manifest.packs.iter().any(|pack| pack.import_only)
+    }
+
+    pub fn pack_name(&self, number: usize) -> &Arc<str> {
+        &self.names[number]
+    }
+
+    /// The modules that a pack contributes, by name.
+    pub fn modules_of(&self, pack: usize) -> impl Iterator<Item = ModuleId> {
+        self.index[pack].values().copied()
+    }
+
+    /// The copy of a module in one pack.
+    pub fn in_pack(&mut self, pack: usize, module: &str) -> Result<Option<ModuleId>, CompileError> {
+        if let Some(file) = self.unread[pack].remove(module) {
+            self.add(pack, file)?;
+        }
+        Ok(self.index[pack].get(module).copied())
+    }
+
+    /// Packs in the order in which an import is looked up after the own pack.
+    pub fn other_packs(&self, own: usize) -> impl Iterator<Item = (usize, PackClass)> + use<> {
+        let packs = self.manifest.packs.iter().enumerate();
+        let mut packs: Vec<_> = packs
+            .map(|(number, pack)| (number, pack.class))
+            .filter(|(number, _)| *number != own)
+            .collect();
+        packs.sort_by_key(|(_, class)| *class != PackClass::Standard);
+        packs.into_iter()
+    }
+
+    pub fn finding(&self, kind: FindingKind, module: ModuleId, line: usize) -> Finding {
+        let module = &self.modules[module];
+        Finding {
+            kind,
+            pack: self.names[module.pack].clone(),
+            file: self.files[module.file].path.clone(),
+            line,
+            module: module.parsed.name.clone(),
+            name: Arc::default(),
+            reason: String::new(),
+        }
+    }
+
+    fn add(&mut self, pack: usize, listed: &'m PackFile) -> Result<(), CompileError> {
+        let key = (pack, listed.path.as_path());
+        let modules = match self.read.get(&key) {
+            Some(modules) => modules.clone(),
+            None => {
+                let modules = self.add_file(pack, listed)?;
+                self.read.insert(key, modules.clone());
+                modules
+            }
+        };
+        if let Some(wanted) = &listed.module
+            && !self.modules[modules]
+                .iter()
+                .any(|module| **wanted == *module.parsed.name)
+        {
+            self.findings.push(Finding {
+                kind: FindingKind::ModuleMismatch,
+                pack: self.names[pack].clone(),
+                file: listed.path.to_string_lossy().into(),
+                line: 1,
+                module: Arc::default(),
+                name: Arc::default(),
+                reason: format!("the manifest lists module {wanted:?} for this file"),
+            });
+        }
+        Ok(())
+    }
+
+    fn add_file(
+        &mut self,
+        pack: usize,
+        listed: &PackFile,
+    ) -> Result<Range<ModuleId>, CompileError> {
+        let path: Arc<str> = listed.path.to_string_lossy().into();
+        let location = self.manifest.locate(&listed.path)?;
+        let bytes: Arc<[u8]> = read_file(&location, MAX_FILE_BYTES)?.into();
+        let ParsedFile { modules, outside } = parse(&path, bytes.clone())?;
+        let file = self.files.len();
+        self.files.push(SourceFile { path, bytes });
+        if self.modules.len() + modules.len() > MAX_MODULES {
+            let place = self.files[file].path.to_string();
+            return Err(CompileError::limit("module count", MAX_MODULES, place));
+        }
+
+        let kind = if modules.is_empty() {
+            FindingKind::NothingLoaded
+        } else {
+            FindingKind::ParseError
+        };
+        for (line, reason) in outside {
+            self.report_file(kind, pack, file, line, reason);
+        }
+        let first = self.modules.len();
+        let mut first_copies = HashMap::new();
+        for parsed in modules {
+            let added = self.modules.len();
+            let name = parsed.name.clone();
+            self.modules.push(LibraryModule { pack, file, parsed });
+            // `mib-rs` only reads the first copy in a file.
+            match first_copies.entry(name) {
+                hash_map::Entry::Vacant(entry) => {
+                    entry.insert(added);
+                    self.choose_copy(pack, added);
+                }
+                hash_map::Entry::Occupied(first) => self.report_copy(added, *first.get()),
+            }
+        }
+        Ok(first..self.modules.len())
+    }
+
+    /// Keeps the newest copy of a module in a pack, or the first by path.
+    fn choose_copy(&mut self, pack: usize, added: ModuleId) {
+        let name = self.modules[added].parsed.name.clone();
+        let Some(&current) = self.index[pack].get(&name) else {
+            self.index[pack].insert(name, added);
+            return;
+        };
+        let rank = |id: ModuleId| (Reverse(&self.modules[id].parsed.revision), id);
+        let (used, unused) = if rank(added) < rank(current) {
+            (added, current)
+        } else {
+            (current, added)
+        };
+        self.report_copy(unused, used);
+        self.index[pack].insert(name, used);
+    }
+
+    fn report_copy(&mut self, unused: ModuleId, used: ModuleId) {
+        let line = self.modules[unused].parsed.line;
+        let mut finding = self.finding(FindingKind::DuplicateModule, unused, line);
+        let copy = &self.modules[used];
+        let (path, line) = (&self.files[copy.file].path, copy.parsed.line);
+        finding.reason = format!("the copy in {path}, line {line} is used");
+        self.findings.push(finding);
+    }
+
+    fn report_file(
+        &mut self,
+        kind: FindingKind,
+        pack: usize,
+        file: usize,
+        line: usize,
+        reason: String,
+    ) {
+        self.findings.push(Finding {
+            kind,
+            pack: self.names[pack].clone(),
+            file: self.files[file].path.clone(),
+            line,
+            module: Arc::default(),
+            name: Arc::default(),
+            reason,
+        });
+    }
+}
