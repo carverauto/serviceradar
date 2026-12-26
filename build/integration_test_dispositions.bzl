@@ -344,6 +344,7 @@ SERIAL_INTEGRATION_MODULE_COUNTS = {
     "test/serviceradar/event_writer/processors/flows_warehouse_only_db_test.exs": 1,
     "test/serviceradar/event_writer/processors/k8s_nodes_ordering_test.exs": 1,
     "test/serviceradar/event_writer/processors/logs_events_single_store_db_test.exs": 1,
+    "test/serviceradar/event_writer/processors/metrics_fence_db_test.exs": 1,
     "test/serviceradar/event_writer/processors/k8s_public_endpoints_binding_test.exs": 1,
     "test/serviceradar/event_writer/processors/trivy_reports_integration_test.exs": 1,
     "test/serviceradar/events/health_state_change_pipeline_test.exs": 1,

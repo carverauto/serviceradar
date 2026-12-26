@@ -2,14 +2,9 @@ defmodule ServiceRadar.Inventory.DeviceSNMPFactWriter do
   @moduledoc """
   Records the latest value of every SNMP reading against the device it came from.
 
-  This runs alongside the timeseries write, not instead of it. Numeric readings
-  continue to `timeseries_metrics` exactly as before; this adds the current-state
-  surface beside it, and exists because `timeseries_metrics.value` is a
-  non-nullable float while `string` is a legal SNMP data type. A software
-  version, a node role, a service name can be polled successfully and then have
-  nowhere to land.
-
-  Everything needed is already on the decoded metric row:
+  See `ServiceRadar.Inventory.DeviceSNMPFact` for the snapshot model.
+  The metrics processor supplies the resolved device UID and the decoded
+  reading supplies the following metadata.
 
     * `metadata["oid"]` is the *instance* OID - the configured OID with the walk
       index already appended (`instanceOID/2` in `go/pkg/agent/push_loop_snmp.go`)
@@ -25,8 +20,6 @@ defmodule ServiceRadar.Inventory.DeviceSNMPFactWriter do
   falls through to `parseIfIndexFromOID` and yields `"ifindex:<last arc>"`. That
   would record an index for a reading that has none - silently, stably, and
   wrongly.
-    * `device_id` is the canonical device uid, resolved upstream by
-      `backfill_device_ids/1`.
 
   A reading whose device could not be resolved is skipped before it reaches the
   database. `device_uid` is a foreign key to `ocsf_devices.uid`, so such a row
@@ -38,6 +31,8 @@ defmodule ServiceRadar.Inventory.DeviceSNMPFactWriter do
   flight, say) is retried row by row, so one bad reading still costs only
   itself.
   """
+
+  import Ecto.Query, only: [from: 2]
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Inventory.DeviceSNMPFact
@@ -53,21 +48,12 @@ defmodule ServiceRadar.Inventory.DeviceSNMPFactWriter do
   # PostgreSQL parameter limit.
   @chunk_size 1_000
 
-  # The `:create` action's upsert identity and upsert fields, plus the update
-  # timestamp an upsert through the action also refreshes.
   @conflict_target [:device_uid, :oid, :oid_index]
-  @replace_fields [
-    :oid_name,
-    :value,
-    :data_type,
-    :snmp_profile_id,
-    :plugin_package_id,
-    :collected_at,
-    :updated_at
-  ]
 
   @doc """
-  Writes one fact per SNMP reading in the batch.
+  Selects the newest valid reading per device, OID and index in the batch.
+  PostgreSQL updates an existing fact only if the incoming `collected_at`
+  is strictly later, so retries cannot overwrite an equal or newer reading.
 
   Always returns `:ok`. Fact storage is a secondary surface: a failure here
   must not affect the timeseries write the same batch already performed, because
@@ -76,17 +62,17 @@ defmodule ServiceRadar.Inventory.DeviceSNMPFactWriter do
   """
   @spec write_rows([map()]) :: :ok
   def write_rows(rows) when is_list(rows) do
-    case snmp_facts(rows) do
+    actor = SystemActor.system(:device_snmp_fact_writer)
+
+    case valid_snmp_facts(rows, actor) do
       [] ->
         :ok
 
-      facts ->
-        actor = SystemActor.system(:device_snmp_fact_writer)
-
-        facts
+      pairs ->
+        pairs
         |> attach_plugin_package_ids(actor)
         |> Enum.chunk_every(@chunk_size)
-        |> Enum.each(&upsert_chunk(&1, actor))
+        |> Enum.each(&insert_chunk/1)
     end
   rescue
     error ->
@@ -96,20 +82,44 @@ defmodule ServiceRadar.Inventory.DeviceSNMPFactWriter do
 
   def write_rows(_rows), do: :ok
 
-  # Deduplicates within the batch before writing. One drained batch can carry
-  # several polls of the same OID; without this they would upsert over each
-  # other in arbitrary order and could leave the older reading stored.
-  defp snmp_facts(rows) do
-    rows
-    |> Enum.filter(&snmp_row?/1)
-    |> Enum.map(&fact_attrs/1)
-    |> Enum.reject(&is_nil/1)
-    |> Enum.group_by(&{&1.device_uid, &1.oid, &1.oid_index})
-    |> Enum.map(fn {_key, candidates} -> Enum.max_by(candidates, & &1.collected_at, DateTime) end)
+  @doc false
+  @spec eligible_row?(term()) :: boolean()
+  def eligible_row?(%{metric_type: @snmp_metric_type} = row) do
+    case row[:device_id] do
+      device_id when is_binary(device_id) and device_id != "" ->
+        metadata = row[:metadata] || %{}
+        metadata |> Map.get("oid") |> trimmed() != ""
+
+      _ ->
+        false
+    end
   end
 
-  defp snmp_row?(%{metric_type: @snmp_metric_type} = row), do: is_binary(row[:device_id])
-  defp snmp_row?(_row), do: false
+  def eligible_row?(_row), do: false
+
+  defp valid_snmp_facts(rows, actor) do
+    now = DateTime.utc_now()
+
+    rows
+    |> Enum.filter(&eligible_row?/1)
+    |> Enum.map(&fact_attrs/1)
+    |> Enum.reject(&is_nil/1)
+    |> Enum.reduce([], fn attrs, acc ->
+      case validated_row(attrs, actor, now) do
+        {:ok, row} ->
+          [{row, attrs} | acc]
+
+        {:error, error} ->
+          log_rejected(attrs, error)
+          acc
+      end
+    end)
+    |> Enum.reverse()
+    |> Enum.group_by(fn {row, _attrs} -> {row.device_uid, row.oid, row.oid_index} end)
+    |> Enum.map(fn {_key, candidates} ->
+      Enum.max_by(candidates, fn {row, _attrs} -> row.collected_at end, DateTime)
+    end)
+  end
 
   defp fact_attrs(row) do
     metadata = row[:metadata] || %{}
@@ -132,19 +142,19 @@ defmodule ServiceRadar.Inventory.DeviceSNMPFactWriter do
     end
   end
 
-  defp attach_plugin_package_ids(facts, actor) do
+  defp attach_plugin_package_ids(pairs, actor) do
     profile_ids =
-      facts
-      |> Enum.map(& &1.snmp_profile_id)
+      pairs
+      |> Enum.map(fn {row, _attrs} -> row.snmp_profile_id end)
       |> Enum.reject(&is_nil/1)
       |> Enum.uniq()
 
     package_by_profile = plugin_package_ids(profile_ids, actor)
 
-    Enum.map(facts, fn fact ->
-      case {fact.plugin_package_id, Map.get(package_by_profile, fact.snmp_profile_id)} do
-        {nil, package_id} -> Map.put(fact, :plugin_package_id, package_id)
-        {_present, _} -> fact
+    Enum.map(pairs, fn {row, attrs} ->
+      case {row.plugin_package_id, Map.get(package_by_profile, row.snmp_profile_id)} do
+        {nil, package_id} -> {Map.put(row, :plugin_package_id, package_id), attrs}
+        {_present, _} -> {row, attrs}
       end
     end)
   end
@@ -193,42 +203,47 @@ defmodule ServiceRadar.Inventory.DeviceSNMPFactWriter do
     end
   end
 
-  defp upsert_chunk(facts, actor) do
-    now = DateTime.utc_now()
+  defp insert_chunk([]), do: :ok
 
-    {rows, valid_attrs} =
-      Enum.reduce(facts, {[], []}, fn attrs, {rows_acc, valid_acc} ->
-        case validated_row(attrs, actor, now) do
-          {:ok, row} ->
-            {[row | rows_acc], [attrs | valid_acc]}
-
-          {:error, error} ->
-            log_rejected(attrs, error)
-            {rows_acc, valid_acc}
-        end
-      end)
-
-    insert_chunk(Enum.reverse(rows), valid_attrs, actor)
-  end
-
-  defp insert_chunk([], _valid_attrs, _actor), do: :ok
-
-  defp insert_chunk(rows, valid_attrs, actor) do
-    Repo.insert_all(DeviceSNMPFact, rows,
-      on_conflict: {:replace, @replace_fields},
-      conflict_target: @conflict_target,
-      returning: false
-    )
-
+  defp insert_chunk(pairs) do
+    rows = Enum.map(pairs, &elem(&1, 0))
+    insert_rows(rows, "device_snmp_fact_chunk")
     :ok
   rescue
     error ->
       Logger.debug("device SNMP fact chunk upsert failed; retrying row by row",
-        rows: length(rows),
+        rows: length(pairs),
         error: inspect(error)
       )
 
-      Enum.each(valid_attrs, &upsert(&1, actor))
+      Enum.each(pairs, fn {row, attrs} -> upsert_row(row, attrs) end)
+  end
+
+  defp insert_rows(rows, savepoint_name) do
+    Repo.within_savepoint(savepoint_name, fn ->
+      Repo.insert_all(DeviceSNMPFact, rows,
+        on_conflict: on_conflict_query(),
+        conflict_target: @conflict_target,
+        returning: false
+      )
+    end)
+  end
+
+  defp on_conflict_query do
+    from(f in DeviceSNMPFact,
+      where: fragment("? < EXCLUDED.collected_at", f.collected_at),
+      update: [
+        set: [
+          oid_name: fragment("EXCLUDED.oid_name"),
+          value: fragment("EXCLUDED.value"),
+          data_type: fragment("EXCLUDED.data_type"),
+          snmp_profile_id: fragment("EXCLUDED.snmp_profile_id"),
+          plugin_package_id: fragment("EXCLUDED.plugin_package_id"),
+          collected_at: fragment("EXCLUDED.collected_at"),
+          updated_at: fragment("EXCLUDED.updated_at")
+        ]
+      ]
+    )
   end
 
   # The row the action would insert, after its casts, constraints and
@@ -257,18 +272,13 @@ defmodule ServiceRadar.Inventory.DeviceSNMPFactWriter do
     )
   end
 
-  defp upsert(attrs, actor) do
-    DeviceSNMPFact
-    |> Ash.Changeset.for_create(:create, attrs)
-    |> Ash.create(actor: actor)
-    |> case do
-      {:ok, _fact} ->
-        :ok
-
-      {:error, error} ->
-        log_rejected(attrs, error)
-        :ok
-    end
+  defp upsert_row(row, attrs) do
+    insert_rows([row], "device_snmp_fact_row")
+    :ok
+  rescue
+    error ->
+      log_rejected(attrs, error)
+      :ok
   end
 
   defp trimmed(value) when is_binary(value), do: String.trim(value)

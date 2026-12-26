@@ -168,7 +168,7 @@ defmodule ServiceRadar.EventWriter.PluginDeviceAttributionDbTest do
 
   test "a metric with no device id is still backfilled by target IP", ctx do
     ip = unique_ip()
-    polled = create_device!(ctx.actor, "default", ip: ip)
+    polled = create_device!(ctx.actor, ctx.partition, ip: ip)
 
     [row] =
       ctx
@@ -210,7 +210,8 @@ defmodule ServiceRadar.EventWriter.PluginDeviceAttributionDbTest do
           producer_kind: "agent",
           attested_by: "gateway-attr"
         },
-        target_device_ip: ip
+        target_device_ip: ip,
+        partition: "default"
       )
       |> List.wrap()
       |> Metrics.decode_batch()
@@ -597,7 +598,7 @@ defmodule ServiceRadar.EventWriter.PluginDeviceAttributionDbTest do
       resource: %MetricResource{
         agent_id: ctx.agent_id,
         gateway_id: "gateway-attr",
-        partition: ctx.partition,
+        partition: Keyword.get(opts, :partition, ctx.partition),
         service_name: "plugin-telemetry",
         service_type: "plugin",
         device_id: device_id || "",

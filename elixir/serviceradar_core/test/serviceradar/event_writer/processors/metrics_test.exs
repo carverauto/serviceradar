@@ -2,6 +2,7 @@ defmodule ServiceRadar.EventWriter.Processors.MetricsTest do
   use ExUnit.Case, async: true
 
   alias ServiceRadar.EventWriter.Processors.Metrics
+  alias ServiceRadar.Inventory.DeviceSNMPFactWriter
   alias Serviceradar.Metric.V1.IngestIdentity
   alias Serviceradar.Metric.V1.Metric
   alias Serviceradar.Metric.V1.MetricBatch
@@ -567,6 +568,112 @@ defmodule ServiceRadar.EventWriter.Processors.MetricsTest do
       assert Metrics.numeric_row?(%{})
       assert Metrics.numeric_row?(%{metadata: nil})
       assert Metrics.numeric_row?(%{metadata: %{}})
+    end
+  end
+
+  describe "control-plane fence helpers" do
+    test "control_plane_device_ids/2 returns distinct non-empty uids across both writers" do
+      snmp_rows = [
+        %{device_id: "sr:dev-1"},
+        %{device_id: "sr:dev-2"},
+        %{device_id: "sr:dev-1"},
+        %{device_id: nil},
+        %{device_id: ""}
+      ]
+
+      host_devices = %{
+        "agent-1" => "sr:dev-2",
+        "agent-2" => "sr:dev-3",
+        "agent-3" => ""
+      }
+
+      assert Enum.sort(Metrics.control_plane_device_ids(snmp_rows, host_devices)) == [
+               "sr:dev-1",
+               "sr:dev-2",
+               "sr:dev-3"
+             ]
+    end
+
+    test "split_snmp_entries/2 and split_host_devices/2 isolate stale devices from healthy siblings" do
+      excluded = MapSet.new(["sr:stale-1"])
+
+      snmp_entries = [
+        {%{device_id: "sr:stale-1", metric_name: "sysDescr"}, {:ip, {"default", "192.0.2.10"}}},
+        {%{device_id: "sr:live-1", metric_name: "sysDescr"}, :explicit}
+      ]
+
+      assert {[{%{device_id: "sr:live-1"}, :explicit}],
+              [{%{device_id: "sr:stale-1"}, {:ip, {"default", "192.0.2.10"}}}]} =
+               Metrics.split_snmp_entries(snmp_entries, excluded)
+
+      host_devices = %{"agent-stale" => "sr:stale-1", "agent-live" => "sr:live-1"}
+
+      assert {%{"agent-live" => "sr:live-1"}, %{"agent-stale" => "sr:stale-1"}} =
+               Metrics.split_host_devices(host_devices, excluded)
+    end
+
+    test "apply_stale_snmp_redirects/3 keeps partition-scoped IP redirects isolated" do
+      stale_entries = [
+        {%{device_id: "sr:old-alpha", value: 1.0}, {:ip, {"alpha", "192.0.2.10"}}},
+        {%{device_id: "sr:old-beta", value: 2.0}, {:ip, {"beta", "192.0.2.10"}}},
+        {%{device_id: "sr:dropped-ip", value: 3.0}, {:ip, {"alpha", "192.0.2.11"}}},
+        {%{device_id: "sr:merged-explicit", value: 4.0}, :explicit}
+      ]
+
+      ip_redirects = %{
+        {"alpha", "192.0.2.10"} => "sr:new-alpha",
+        {"beta", "192.0.2.10"} => "sr:new-beta"
+      }
+
+      explicit_redirects = %{"sr:merged-explicit" => "sr:survivor"}
+
+      assert Metrics.apply_stale_snmp_redirects(stale_entries, ip_redirects, explicit_redirects) ==
+               [
+                 {%{device_id: "sr:new-alpha", value: 1.0}, {:ip, {"alpha", "192.0.2.10"}}},
+                 {%{device_id: "sr:new-beta", value: 2.0}, {:ip, {"beta", "192.0.2.10"}}},
+                 {%{device_id: "sr:survivor", value: 4.0}, :explicit}
+               ]
+    end
+
+    test "HostInterfaceWriter.eligible_rows/2 excludes bridge-only counters missing interface metadata" do
+      bridge_row = %{
+        agent_host_metric: true,
+        agent_id: "agent-1",
+        device_id: nil,
+        gateway_id: "gateway-1",
+        partition: "default",
+        if_index: 4,
+        metric_type: "sysmon.network",
+        metric_name: "network.bytes_recv",
+        timestamp: DateTime.utc_now(),
+        tags: %{"interface" => "br0"},
+        metadata: %{"kind" => "sum", "temporality" => "cumulative"}
+      }
+
+      assert ServiceRadar.Inventory.HostInterfaceWriter.eligible_rows(
+               [bridge_row],
+               %{"agent-1" => "sr:dev-1"}
+             ) == {[], %{}}
+    end
+
+    test "DeviceSNMPFactWriter.eligible_row?/1 requires a non-empty device_id and OID" do
+      assert DeviceSNMPFactWriter.eligible_row?(%{
+               metric_type: "snmp",
+               device_id: "sr:dev-1",
+               metadata: %{"oid" => " 1.3.6.1.2.1.1.1.0 "}
+             })
+
+      refute DeviceSNMPFactWriter.eligible_row?(%{
+               metric_type: "snmp",
+               device_id: "",
+               metadata: %{"oid" => "1.3.6.1.2.1.1.1.0"}
+             })
+
+      refute DeviceSNMPFactWriter.eligible_row?(%{
+               metric_type: "snmp",
+               device_id: "sr:dev-1",
+               metadata: %{"oid" => "   "}
+             })
     end
   end
 
