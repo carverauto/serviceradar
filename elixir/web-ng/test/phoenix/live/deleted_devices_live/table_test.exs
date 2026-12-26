@@ -43,6 +43,11 @@ defmodule ServiceRadarWebNGWeb.DeletedDevicesLive.TableTest do
 
     assert ["Hostname host02.example.com was host01.example.com", "MAC 00005E005302 was 00:00:5E:00:53:01"] =
              reported(other)
+
+    # The display name stands in for a hostname only when the device has none.
+    renamed = entry([sighting(hostname: "printer")], name: "printer")
+    assert ["Hostname printer was host01.example.com"] = reported(renamed)
+    assert reported(entry([sighting(hostname: "printer")], name: "printer", hostname: nil)) == []
   end
 
   test "text a device reports is never markup" do
@@ -120,16 +125,20 @@ defmodule ServiceRadarWebNGWeb.DeletedDevicesLive.TableTest do
 
   defp scope(permissions), do: %Scope{user: %{id: "user-1"}, permissions: MapSet.new(permissions)}
 
-  defp entry(sightings) do
-    device = %{
-      uid: "sr:device-1",
-      name: "host01.example.com",
-      hostname: "host01.example.com",
-      ip: "192.0.2.10",
-      mac: "00:00:5E:00:53:01",
-      deleted_at: @seen,
-      deleted_by: "op@example.com"
-    }
+  defp entry(sightings, device_attrs \\ []) do
+    device =
+      Map.merge(
+        %{
+          uid: "sr:device-1",
+          name: "host01.example.com",
+          hostname: "host01.example.com",
+          ip: "192.0.2.10",
+          mac: "00:00:5E:00:53:01",
+          deleted_at: @seen,
+          deleted_by: "op@example.com"
+        },
+        Map.new(device_attrs)
+      )
 
     observers = %{{:sweep, "group-1"} => %{name: "Branch sweep", target: {:sweep, "group-1"}}}
     DeletedStillSeen.build_entry(device, sightings, observers, %{})

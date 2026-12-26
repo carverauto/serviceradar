@@ -262,8 +262,8 @@ defmodule ServiceRadarWebNG.Devices.DeletedStillSeen do
   defp other_hostname?(reported, _device) when reported in [nil, ""], do: false
 
   defp other_hostname?(reported, device) do
-    own = for name <- [device.hostname, device.name], is_binary(name), do: String.downcase(name)
-    String.downcase(reported) not in own
+    own = if device.hostname in [nil, ""], do: device.name, else: device.hostname
+    not is_binary(own) or String.downcase(reported) != String.downcase(own)
   end
 
   defp other_mac?(reported, _own) when reported in [nil, ""], do: false

@@ -430,7 +430,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "deleted_device_sightings",
       label: "Deleted Device Sightings",
-      route: "/devices",
+      route: "/dashboard",
       default_time: "",
       default_sort_field: "last_seen_at",
       default_sort_dir: "desc",

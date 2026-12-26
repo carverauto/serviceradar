@@ -80,6 +80,24 @@ defmodule ServiceRadar.Inventory.DeletedDeviceSightingAcknowledgementDbTest do
       see(ctx, "group-1", change)
       assert [%{acknowledged: false}] = view(ctx)
     end
+
+    # One batch from the same observer, with the acknowledged hostname and then a new one.
+    see(ctx, "group-1")
+    acknowledge_all!(ctx)
+
+    batch =
+      for hostname <- ["kept-deleted.example.com", "batched.example.com"] do
+        %{
+          device_uid: ctx.device.uid,
+          observer_ref: "group-1",
+          address: ctx.device.ip,
+          hostname: hostname,
+          mac: @mac
+        }
+      end
+
+    assert :ok = DeletedDeviceSightings.record(:sweep, batch)
+    assert [%{acknowledged: false, hostname: "batched.example.com"}] = view(ctx)
   end
 
   test "a report without a hostname or MAC is not a change", ctx do

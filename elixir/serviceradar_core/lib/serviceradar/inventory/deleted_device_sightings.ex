@@ -83,8 +83,13 @@ defmodule ServiceRadar.Inventory.DeletedDeviceSightings do
       }
     end)
     |> Enum.filter(&(&1.device_uid && &1.observer_ref))
-    |> Enum.uniq_by(&{&1.device_uid, &1.observer_ref})
+    |> Enum.group_by(&{&1.device_uid, &1.observer_ref})
+    |> Enum.map(fn {_key, reports} -> Enum.reduce(reports, &latest_evidence/2) end)
   end
+
+  # One row per observer: what it reported last, field by field, in report order.
+  defp latest_evidence(report, row),
+    do: Map.merge(row, report, fn _key, old, new -> new || old end)
 
   defp write(kind, rows) do
     column = fn key -> Enum.map(rows, &Map.fetch!(&1, key)) end
