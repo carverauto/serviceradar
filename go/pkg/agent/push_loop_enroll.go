@@ -40,7 +40,8 @@ func (p *PushLoop) triggerConnectionAndEnrollment(ctx context.Context, connect f
 
 // startConnectionOwner runs the single-flight owner. When an owner is already in
 // flight, rerunIfBusy asks it to enroll once more after it finishes, for a
-// connection replaced without the owner observing a disconnect.
+// connection replaced without the owner observing a disconnect. A disconnect
+// that invalidates an existing enrollment makes the same request.
 func (p *PushLoop) startConnectionOwner(ctx context.Context, connect func(context.Context) error, rerunIfBusy bool) {
 	if p.gateway == nil {
 		return
@@ -53,6 +54,7 @@ func (p *PushLoop) startConnectionOwner(ctx context.Context, connect func(contex
 		}
 	}
 	if !p.gateway.IsConnected() {
+		rerunIfBusy = rerunIfBusy || p.isEnrolled()
 		p.setEnrolled(false)
 	}
 

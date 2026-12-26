@@ -99,14 +99,9 @@ func startOfflineTestGatewayServer(t *testing.T, gw *offlineTestGateway) string 
 
 type repeatingSysmonCollector struct {
 	sysmon.Collector
-	mu      sync.Mutex
-	emitted int
 }
 
 func (c *repeatingSysmonCollector) Drain() []*sysmon.MetricSample {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.emitted++
 	return syntheticSysmonSamples(1)
 }
 
@@ -505,5 +500,52 @@ func TestDisconnectDuringInitialConfigReconnectsAndReenrolls(t *testing.T) {
 		defer loop.reconnectMu.Unlock()
 		return loop.gatewayReady() && !loop.reconnectInFlight
 	}, 15*time.Second, 20*time.Millisecond, "the owner must reconnect and re-enroll after a disconnect during its own enrollment")
+	require.Equal(t, int32(2), gw.helloCalls.Load())
+}
+
+func TestTransientDisconnectDuringInitialConfigStillReenrolls(t *testing.T) {
+	gw := &offlineTestGateway{}
+	addr := startOfflineTestGatewayServer(t, gw)
+
+	clientLog := newCapturingTestLogger()
+	client := agentgateway.NewGatewayClient(addr, nil, clientLog)
+	require.NoError(t, client.Connect(t.Context()))
+	t.Cleanup(func() { _ = client.Disconnect() })
+
+	loop, _, _ := newOfflineTestLoop(t, client, &fakeSysmonCollector{}, 30*time.Second)
+
+	runCtx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(func() {
+		cancel()
+		loop.reconnectWG.Wait()
+	})
+
+	loop.configApplyMu.Lock()
+	applyHeld := true
+	t.Cleanup(func() {
+		if applyHeld {
+			loop.configApplyMu.Unlock()
+		}
+	})
+
+	loop.triggerConnectionAndEnrollment(runCtx, loop.reconnectGateway)
+	require.Eventually(t, func() bool { return clientLog.contains("Agent config not modified") }, 2*time.Second, 10*time.Millisecond)
+	require.Equal(t, int32(1), gw.helloCalls.Load())
+
+	// A tick observes a disconnect, then transport recovers before the owner
+	// finishes its initial config apply.
+	require.NoError(t, client.Disconnect())
+	loop.pushStatus(runCtx)
+	require.False(t, loop.isEnrolled())
+	require.NoError(t, client.Connect(t.Context()))
+
+	applyHeld = false
+	loop.configApplyMu.Unlock()
+
+	require.Eventually(t, func() bool {
+		loop.reconnectMu.Lock()
+		defer loop.reconnectMu.Unlock()
+		return loop.gatewayReady() && !loop.reconnectInFlight
+	}, 5*time.Second, 10*time.Millisecond, "the recovered connection must carry a fresh Hello")
 	require.Equal(t, int32(2), gw.helloCalls.Load())
 }
