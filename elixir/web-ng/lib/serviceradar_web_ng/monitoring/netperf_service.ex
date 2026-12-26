@@ -7,9 +7,6 @@ defmodule ServiceRadarWebNG.Monitoring.NetperfService do
   `ServiceRadarWebNGWeb.Settings.NetperfLive.Index`.
   """
 
-  import Ash.Expr
-
-  alias ServiceRadar.Edge.AgentCommand
   alias ServiceRadar.Edge.AgentCommandBus
   alias ServiceRadar.Identity.CurrentUserAuthority
   alias ServiceRadar.Monitoring.NetperfPolicy
@@ -17,12 +14,7 @@ defmodule ServiceRadarWebNG.Monitoring.NetperfService do
   alias ServiceRadar.Monitoring.NetperfResponder
   alias ServiceRadar.Repo
 
-  require Ash.Query
-
   @manage_permission "settings.networks.manage"
-  @netperf_command_type "netperf.run"
-  @default_runs_limit 20
-  @max_runs_limit 100
 
   @default_run_params %{
     "sender_agent_id" => "",
@@ -359,10 +351,16 @@ defmodule ServiceRadarWebNG.Monitoring.NetperfService do
   def update_responder(scope, %NetperfResponder{} = responder, attrs) when is_map(attrs) do
     {enabled, field_attrs} = Map.pop(attrs, :enabled)
 
-    with {:ok, _auth} <- authorize(scope),
-         {:ok, updated} <- NetperfResponder.update_responder(responder, field_attrs, scope: scope),
-         {:ok, updated} <- apply_responder_enabled(scope, updated, enabled) do
-      reload_responder(updated.id, scope)
+    with {:ok, _auth} <- authorize(scope) do
+      Repo.transaction(fn ->
+        with {:ok, updated} <- NetperfResponder.update_responder(responder, field_attrs, scope: scope),
+             {:ok, updated} <- apply_responder_enabled(scope, updated, enabled),
+             {:ok, loaded} <- reload_responder(updated.id, scope) do
+          loaded
+        else
+          {:error, reason} -> Repo.rollback(reason)
+        end
+      end)
     end
   end
 
@@ -500,22 +498,6 @@ defmodule ServiceRadarWebNG.Monitoring.NetperfService do
   def delete_profile(scope, id) when is_binary(id) do
     with {:ok, profile} <- get_profile(scope, id) do
       delete_profile(scope, profile)
-    end
-  end
-
-  @doc "Lists recent `netperf.run` commands."
-  @spec list_recent_runs(map(), pos_integer()) :: {:ok, [AgentCommand.t()]} | {:error, term()}
-  def list_recent_runs(scope, limit \\ @default_runs_limit) do
-    clamped = limit |> max(1) |> min(@max_runs_limit)
-
-    with {:ok, _auth} <- authorize(scope) do
-      AgentCommand
-      |> Ash.Query.for_read(:read, %{})
-      |> Ash.Query.filter(expr(command_type == @netperf_command_type))
-      |> Ash.Query.sort(inserted_at: :desc)
-      |> Ash.Query.limit(clamped)
-      |> Ash.read(scope: scope)
-      |> unwrap_list()
     end
   end
 

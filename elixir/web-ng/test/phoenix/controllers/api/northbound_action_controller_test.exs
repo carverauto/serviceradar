@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionControllerTest do
   use ServiceRadarWebNG.AshTestHelpers
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Automation.Northbound.ActionInvocation
   alias ServiceRadar.Identity.ApiToken
 
   @moduletag :web_ng_shared_fixture_db
@@ -45,11 +46,11 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionControllerTest do
       end
 
       {:ok,
-       %{
+       %ActionInvocation{
          id: "00000000-0000-4000-8000-000000000999",
          descriptor_id: attrs.descriptor_id,
          action_id: "sync_device",
-         status: :queued
+         state: :dispatching
        }}
     end
   end
@@ -145,7 +146,9 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionControllerTest do
           {%{"device_uids" => ["sr:dev-1"], "stop_on_error" => %{}}, "invalid_stop_on_error"},
           {%{"device_uids" => ["sr:dev-1"], "input" => "reason"}, "invalid_input"},
           {%{"device_uids" => ["sr:dev-1"], "descriptor_id" => %{}, "action_id" => "x"}, "invalid_action"},
-          {%{"device_uids" => ["sr:dev-1"], "descriptor_id" => 7}, "invalid_action"}
+          {%{"device_uids" => ["sr:dev-1"], "descriptor_id" => 7}, "invalid_action"},
+          {%{"device_uids" => ["sr:dev-1"], "descriptor_id" => "northbound:00000000-0000-4000-8000-000000000101"},
+           "invalid_action"}
         ] do
       body =
         Map.merge(
@@ -171,7 +174,8 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionControllerTest do
       |> json_response(202)
 
     assert launched["data"]["applied"] == 2
-    assert [%{"id" => "00000000-0000-4000-8000-000000000999"}] = launched["data"]["invocations"]
+    assert [%{"id" => "00000000-0000-4000-8000-000000000999", "state" => "dispatching"}] =
+             launched["data"]["invocations"]
 
     assert_received {:northbound_launch, attrs, opts}
     assert attrs.descriptor_id == "00000000-0000-4000-8000-000000000101"

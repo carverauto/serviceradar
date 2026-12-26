@@ -35,7 +35,7 @@ defmodule ServiceRadarWebNG.Inventory.EndpointInventoryRunner do
     with {:ok, actor} <- authorize(scope, @ask_permission),
          {:ok, uid} <- validate_uid(device_uid),
          {:ok, target} <- resolve_device_agent(scope, uid),
-         {:ok, mode} <- parse_mode(params["mode"], "detail"),
+         {:ok, mode} <- parse_mode(Map.get(params, "mode", :absent)),
          {:ok, query} <- package_query(params, mode, source),
          {:ok, command_id} <-
            command_bus().dispatch_endpoint_inventory_cache_query(
@@ -63,8 +63,8 @@ defmodule ServiceRadarWebNG.Inventory.EndpointInventoryRunner do
     with {:ok, actor} <- authorize(scope, @ask_permission),
          {:ok, query} <- package_query(params, "count", source),
          {:ok, agent_ids} <- asked_agents(params),
-         {:ok, partition_id} <- parse_partition_id(params["partition_id"]),
-         {:ok, timeout_ms} <- parse_timeout_ms(params["timeout_ms"]) do
+         {:ok, partition_id} <- parse_partition_id(Map.get(params, "partition_id", :absent)),
+         {:ok, timeout_ms} <- parse_timeout_ms(Map.get(params, "timeout_ms", :absent)) do
       bus_opts =
         actor
         |> command_opts(nil, partition_id, @ask_ttl_seconds, source)
@@ -91,7 +91,7 @@ defmodule ServiceRadarWebNG.Inventory.EndpointInventoryRunner do
     with {:ok, actor} <- authorize(scope, @scan_permission),
          {:ok, uid} <- validate_uid(device_uid),
          {:ok, target} <- resolve_device_agent(scope, uid),
-         {:ok, sources} <- parse_sources(params["sources"]),
+         {:ok, sources} <- parse_sources(Map.get(params, "sources", :absent)),
          payload = %{sources: sources, query: nil, metadata: command_metadata(source)},
          {:ok, command_id} <-
            command_bus().dispatch_endpoint_inventory_force_fresh_scan(
@@ -114,10 +114,10 @@ defmodule ServiceRadarWebNG.Inventory.EndpointInventoryRunner do
   @doc "Builds a validated package query payload for `endpoint_inventory.*_cache_query`."
   @spec package_query(map(), String.t(), String.t()) :: {:ok, map()} | {:error, term()}
   def package_query(params, mode, source \\ "api") when is_map(params) do
-    with {:ok, name} <- package_name(params["name"]),
-         {:ok, version} <- optional_filter(params["version"]),
-         {:ok, package_manager} <- optional_filter(params["source"]),
-         {:ok, limit} <- parse_limit(params["limit"]) do
+    with {:ok, name} <- package_name(Map.get(params, "name", :absent)),
+         {:ok, version} <- optional_filter(Map.get(params, "version", :absent)),
+         {:ok, package_manager} <- optional_filter(Map.get(params, "source", :absent)),
+         {:ok, limit} <- parse_limit(Map.get(params, "limit", :absent)) do
       predicate =
         [name: name, version: version, package_manager: package_manager]
         |> Enum.reject(fn {_k, v} -> is_nil(v) end)
@@ -132,21 +132,22 @@ defmodule ServiceRadarWebNG.Inventory.EndpointInventoryRunner do
 
   `hosts` may be omitted, `"all"`/`"connected"` (every connected agent), or
   `"selected"` (requires `agent_ids`). `agent_ids` is an array of non-blank
-  strings and may only accompany an omitted or `"selected"` `hosts`.
+  strings and may only accompany an omitted or `"selected"` `hosts`. An
+  explicit `null` is rejected rather than treated as omission.
   """
   @spec asked_agents(map()) :: {:ok, :all | [String.t()]} | {:error, :missing_agent_ids | :invalid_hosts}
   def asked_agents(params) when is_map(params) do
-    with {:ok, agent_ids} <- parse_agent_ids(params["agent_ids"]) do
-      case {params["hosts"], agent_ids} do
-        {hosts, nil} when hosts in [nil, "all", "connected"] -> {:ok, :all}
-        {"selected", nil} -> {:error, :missing_agent_ids}
-        {hosts, ids} when hosts in [nil, "selected"] -> {:ok, ids}
+    with {:ok, agent_ids} <- parse_agent_ids(Map.get(params, "agent_ids", :absent)) do
+      case {Map.get(params, "hosts", :absent), agent_ids} do
+        {hosts, :absent} when hosts in [:absent, "all", "connected"] -> {:ok, :all}
+        {"selected", :absent} -> {:error, :missing_agent_ids}
+        {hosts, ids} when hosts in [:absent, "selected"] and is_list(ids) -> {:ok, ids}
         _ -> {:error, :invalid_hosts}
       end
     end
   end
 
-  defp parse_agent_ids(nil), do: {:ok, nil}
+  defp parse_agent_ids(:absent), do: {:ok, :absent}
 
   defp parse_agent_ids(ids) when is_list(ids) and ids != [] do
     if Enum.all?(ids, &(is_binary(&1) and String.trim(&1) != "")) do
@@ -165,10 +166,10 @@ defmodule ServiceRadarWebNG.Inventory.EndpointInventoryRunner do
     end
   end
 
-  defp package_name(nil), do: {:error, :missing_package_name}
+  defp package_name(value) when value in [:absent, nil], do: {:error, :missing_package_name}
   defp package_name(_name), do: {:error, :invalid_package_filter}
 
-  defp optional_filter(nil), do: {:ok, nil}
+  defp optional_filter(:absent), do: {:ok, nil}
 
   defp optional_filter(value) when is_binary(value) do
     case text(value) do
@@ -233,60 +234,39 @@ defmodule ServiceRadarWebNG.Inventory.EndpointInventoryRunner do
 
   defp validate_uid(_), do: {:error, :invalid_uid}
 
-  defp parse_mode(nil, default), do: {:ok, default}
-  defp parse_mode("", default), do: {:ok, default}
+  defp parse_mode(:absent), do: {:ok, "detail"}
+  defp parse_mode(mode) when mode in ["detail", "count"], do: {:ok, mode}
+  defp parse_mode(_), do: {:error, :invalid_mode}
 
-  defp parse_mode(mode, _default) when is_binary(mode) do
-    case mode |> String.trim() |> String.downcase() do
-      m when m in ["detail", "count"] -> {:ok, m}
-      _ -> {:error, :invalid_mode}
-    end
-  end
-
-  defp parse_mode(_, _), do: {:error, :invalid_mode}
-
-  defp parse_limit(nil), do: {:ok, @default_limit}
-  defp parse_limit(""), do: {:ok, @default_limit}
-  defp parse_limit(n) when is_integer(n) and n > 0, do: {:ok, min(n, @max_limit)}
-
-  defp parse_limit(s) when is_binary(s) do
-    case Integer.parse(String.trim(s)) do
-      {n, ""} when n > 0 -> {:ok, min(n, @max_limit)}
-      _ -> {:error, :invalid_limit}
-    end
-  end
-
+  defp parse_limit(:absent), do: {:ok, @default_limit}
+  defp parse_limit(n) when is_integer(n) and n >= 1 and n <= @max_limit, do: {:ok, n}
   defp parse_limit(_), do: {:error, :invalid_limit}
 
-  defp parse_partition_id(nil), do: {:ok, "default"}
-  defp parse_partition_id(""), do: {:ok, "default"}
-  defp parse_partition_id(val) when is_binary(val), do: {:ok, text(val) || "default"}
-  defp parse_partition_id(_), do: {:error, :invalid_partition_id}
+  defp parse_partition_id(:absent), do: {:ok, "default"}
 
-  defp parse_timeout_ms(nil), do: {:ok, @default_timeout_ms}
-
-  defp parse_timeout_ms(ms) when is_integer(ms) and ms > 0 do
-    {:ok, ms |> max(@min_timeout_ms) |> min(@max_timeout_ms)}
-  end
-
-  defp parse_timeout_ms(raw) when is_binary(raw) do
-    case Integer.parse(String.trim(raw)) do
-      {ms, ""} when ms > 0 -> parse_timeout_ms(ms)
-      _ -> {:error, :invalid_timeout_ms}
+  defp parse_partition_id(val) when is_binary(val) do
+    case text(val) do
+      nil -> {:error, :invalid_partition_id}
+      trimmed -> {:ok, trimmed}
     end
   end
+
+  defp parse_partition_id(_), do: {:error, :invalid_partition_id}
+
+  defp parse_timeout_ms(:absent), do: {:ok, @default_timeout_ms}
+
+  defp parse_timeout_ms(ms) when is_integer(ms) and ms >= @min_timeout_ms and ms <= @max_timeout_ms,
+    do: {:ok, ms}
 
   defp parse_timeout_ms(_), do: {:error, :invalid_timeout_ms}
 
-  defp parse_sources(nil), do: {:ok, @default_sources}
+  defp parse_sources(:absent), do: {:ok, @default_sources}
 
-  defp parse_sources(sources) when is_list(sources) and sources != [] do
-    cleaned = if Enum.all?(sources, &is_binary/1), do: sources |> Enum.map(&String.trim/1) |> Enum.uniq(), else: [""]
-
-    if "" in cleaned or length(cleaned) > @max_sources do
-      {:error, :invalid_sources}
+  defp parse_sources(sources) when is_list(sources) and sources != [] and length(sources) <= @max_sources do
+    if Enum.all?(sources, &(is_binary(&1) and String.trim(&1) != "")) do
+      {:ok, sources |> Enum.map(&String.trim/1) |> Enum.uniq()}
     else
-      {:ok, cleaned}
+      {:error, :invalid_sources}
     end
   end
 

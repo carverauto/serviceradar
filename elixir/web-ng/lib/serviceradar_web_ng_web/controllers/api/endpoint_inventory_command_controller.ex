@@ -161,10 +161,10 @@ defmodule ServiceRadarWebNGWeb.Api.EndpointInventoryCommandController do
     do: "hosts must be all, connected, or selected; agent_ids requires hosts selected or omitted"
 
   defp validation_message(:invalid_mode), do: "mode must be detail or count"
-  defp validation_message(:invalid_limit), do: "limit must be a positive integer"
-  defp validation_message(:invalid_partition_id), do: "partition_id must be a string"
-  defp validation_message(:invalid_timeout_ms), do: "timeout_ms must be a positive integer"
-  defp validation_message(:invalid_sources), do: "sources must be a non-empty list of non-blank strings"
+  defp validation_message(:invalid_limit), do: "limit must be an integer between 1 and 100"
+  defp validation_message(:invalid_partition_id), do: "partition_id must be a non-blank string"
+  defp validation_message(:invalid_timeout_ms), do: "timeout_ms must be an integer between 1000 and 15000"
+  defp validation_message(:invalid_sources), do: "sources must be a list of 1 to 16 non-blank strings"
 
   defp sanitize_cohort_answer(answer) when is_map(answer) do
     answer

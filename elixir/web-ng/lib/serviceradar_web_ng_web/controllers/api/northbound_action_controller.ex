@@ -90,7 +90,7 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionController do
                 "id" => invocation.id,
                 "descriptor_id" => invocation.descriptor_id,
                 "action_id" => invocation.action_id,
-                "status" => to_string(invocation.status),
+                "state" => to_string(invocation.state),
                 "target_count" => length(batch)
               }
 
@@ -209,14 +209,10 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionController do
   end
 
   defp find_action(scope, params) do
-    with {:ok, raw_id} <- requested_action_id(params) do
-      normalized_descriptor_id = String.replace_prefix(raw_id, "northbound:", "")
-
+    with {:ok, field, value} <- requested_action_id(params) do
       scope
       |> catalog_module().eligible_device_actions()
-      |> Enum.find(fn a ->
-        a.id == raw_id or a.descriptor_id == raw_id or a.descriptor_id == normalized_descriptor_id
-      end)
+      |> Enum.find(&(Map.get(&1, field) == value))
       |> case do
         nil -> {:error, :action_not_found}
         action -> {:ok, action}
@@ -230,15 +226,24 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionController do
         {:error, {:invalid_request, "invalid_action", "Provide descriptor_id or action_id, not both"}}
 
       {{:ok, value}, :error} ->
-        nonblank_id(value, "descriptor_id")
+        descriptor_uuid(value)
 
       {:error, {:ok, value}} ->
-        nonblank_id(value, "action_id")
+        with {:ok, id} <- nonblank_id(value, "action_id"), do: {:ok, :id, id}
 
       {:error, :error} ->
         {:error, {:invalid_request, "action_required", "descriptor_id or action_id is required"}}
     end
   end
+
+  defp descriptor_uuid(value) when is_binary(value) do
+    case Ecto.UUID.cast(value) do
+      {:ok, uuid} -> {:ok, :descriptor_id, uuid}
+      :error -> {:error, {:invalid_request, "invalid_action", "descriptor_id must be a UUID"}}
+    end
+  end
+
+  defp descriptor_uuid(_value), do: {:error, {:invalid_request, "invalid_action", "descriptor_id must be a UUID"}}
 
   defp nonblank_id(value, field) when is_binary(value) do
     case String.trim(value) do

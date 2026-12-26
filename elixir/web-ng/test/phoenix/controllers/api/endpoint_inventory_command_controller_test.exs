@@ -164,6 +164,7 @@ defmodule ServiceRadarWebNGWeb.Api.EndpointInventoryCommandControllerTest do
       |> json_response(422)
 
     assert too_large["error"] == "cohort_too_large"
+    assert_received {:ask_hosts, :all, %{mode: "count"}, _opts}
 
     bad_agents =
       conn
@@ -183,7 +184,14 @@ defmodule ServiceRadarWebNGWeb.Api.EndpointInventoryCommandControllerTest do
           {%{"agent_ids" => [agent_id, ""]}, "missing_agent_ids"},
           {%{"version" => %{"x" => 1}}, "invalid_package_filter"},
           {%{"source" => 7}, "invalid_package_filter"},
-          {%{"name" => true}, "invalid_package_filter"}
+          {%{"name" => true}, "invalid_package_filter"},
+          {%{"agent_ids" => nil}, "missing_agent_ids"},
+          {%{"hosts" => nil}, "invalid_hosts"},
+          {%{"version" => nil}, "invalid_package_filter"},
+          {%{"limit" => 101}, "invalid_limit"},
+          {%{"timeout_ms" => 20_000}, "invalid_timeout_ms"},
+          {%{"timeout_ms" => nil}, "invalid_timeout_ms"},
+          {%{"partition_id" => ""}, "invalid_partition_id"}
         ] do
       assert conn
              |> post(~p"/api/v1/endpoint-inventory/cohort-query", Map.merge(%{"name" => "curl"}, body))

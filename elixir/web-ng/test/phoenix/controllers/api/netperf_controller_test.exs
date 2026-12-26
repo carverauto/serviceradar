@@ -18,7 +18,7 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfControllerTest do
         send(pid, {:netperf_run_dispatched, sender_agent_id, params, opts})
       end
 
-      {:ok, Application.get_env(:serviceradar_web_ng, :netperf_api_cmd_id, "cmd-netperf-1")}
+      Application.get_env(:serviceradar_web_ng, :netperf_api_dispatch_result, {:ok, "cmd-netperf-1"})
     end
   end
 
@@ -30,6 +30,7 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfControllerTest do
     on_exit(fn ->
       restore_env(:netperf_command_bus, prev_bus)
       Application.delete_env(:serviceradar_web_ng, :netperf_api_test_pid)
+      Application.delete_env(:serviceradar_web_ng, :netperf_api_dispatch_result)
     end)
 
     :ok
@@ -161,6 +162,13 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfControllerTest do
     assert patched_on["data"]["enabled"] == true
     assert patched_on["data"]["authority_epoch"] == 4
 
+    rejected_agent_change =
+      conn
+      |> patch(~p"/api/admin/netperf/responders/#{responder_id}", %{"agent_uid" => "other-agent", "name" => "x"})
+      |> json_response(400)
+
+    assert rejected_agent_change["error"] == "invalid_request"
+
     # 3. Policy create / update / disable / enable + responder link sync
     policy_name = "API Policy #{System.unique_integer([:positive])}"
 
@@ -241,8 +249,27 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfControllerTest do
     assert dispatch_params.responder_agent_id == hub_uid
     assert dispatch_params.protocol == "udp"
 
-    assert %{"data" => runs} = conn |> get(~p"/api/admin/netperf/runs") |> json_response(200)
-    assert is_list(runs)
+    run_body = %{
+      "sender_agent_id" => spoke_uid,
+      "responder_agent_id" => hub_uid,
+      "target_address" => "198.51.100.41"
+    }
+
+    for {result, status, code} <- [
+          {{:error, {:agent_partition_ambiguous, spoke_uid}}, 409, "agent_partition_ambiguous"},
+          {{:error, {:control_session_exit, {:timeout, :call}}}, 502, "dispatch_failed"}
+        ] do
+      Application.put_env(:serviceradar_web_ng, :netperf_api_dispatch_result, result)
+
+      assert conn
+             |> post(~p"/api/admin/netperf/runs", run_body)
+             |> json_response(status)
+             |> Map.get("error") == code
+
+      assert_received {:netperf_run_dispatched, ^spoke_uid, _, _}
+    end
+
+    Application.delete_env(:serviceradar_web_ng, :netperf_api_dispatch_result)
 
     # Non-scalar JSON parameters in run payload return 400 invalid_request, never 500
     assert conn

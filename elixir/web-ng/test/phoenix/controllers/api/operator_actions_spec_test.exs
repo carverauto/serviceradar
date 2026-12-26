@@ -45,7 +45,6 @@ defmodule ServiceRadarWebNGWeb.Api.OperatorActionsSpecTest do
     {:get, "/api/admin/netperf/profiles/{id}"},
     {:patch, "/api/admin/netperf/profiles/{id}"},
     {:delete, "/api/admin/netperf/profiles/{id}"},
-    {:get, "/api/admin/netperf/runs"},
     {:post, "/api/admin/netperf/runs"}
   ]
 

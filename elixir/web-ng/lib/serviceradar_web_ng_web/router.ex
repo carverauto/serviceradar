@@ -1136,7 +1136,6 @@ defmodule ServiceRadarWebNGWeb.Router do
     patch("/netperf/profiles/:id", NetperfController, :update_profile)
     delete("/netperf/profiles/:id", NetperfController, :delete_profile)
 
-    get("/netperf/runs", NetperfController, :list_runs)
     post("/netperf/runs", NetperfController, :create_run)
   end
 

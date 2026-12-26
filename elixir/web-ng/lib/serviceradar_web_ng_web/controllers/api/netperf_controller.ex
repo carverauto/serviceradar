@@ -207,17 +207,6 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
 
   # --- On-Demand Runs ---------------------------------------------------------
 
-  def list_runs(conn, params) do
-    with {:ok, scope} <- authorize(conn),
-         {:ok, limit} <- parse_limit(params["limit"]),
-         {:ok, commands} <- NetperfService.list_recent_runs(scope, limit) do
-      json(conn, %{"data" => Enum.map(commands, &command_to_json/1)})
-    else
-      {:error, :invalid_request, message} -> bad_request(conn, message)
-      other -> other
-    end
-  end
-
   def create_run(conn, params) when is_map(params) do
     with {:ok, scope} <- authorize(conn),
          {:ok, sender_agent_id, run_params} <- parse_run_request(params),
@@ -272,8 +261,14 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
       {:error, reason} when reason in [:registry_unavailable, :control_session_unavailable] ->
         send_dispatch_error(conn, :service_unavailable, Atom.to_string(reason), reason)
 
-      other ->
-        other
+      {:error, {:agent_partition_ambiguous, _} = reason} ->
+        send_dispatch_error(conn, :conflict, "agent_partition_ambiguous", reason)
+
+      {:error, reason} when reason in [:unauthorized, :forbidden] ->
+        {:error, reason}
+
+      {:error, reason} ->
+        send_dispatch_error(conn, :bad_gateway, "dispatch_failed", reason)
     end
   end
 
@@ -315,6 +310,10 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
     end
   end
 
+  defp parse_responder_params(%{"agent_uid" => _}, true) do
+    {:error, :invalid_request, "agent_uid cannot be changed; create a new responder instead"}
+  end
+
   defp parse_responder_params(params, partial?) do
     with {:ok, agent_uid} <- parse_required_string(params, "agent_uid", partial?),
          {:ok, name} <- parse_required_string(params, "name", partial?),
@@ -326,7 +325,7 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
          {:ok, max_total_bandwidth_bps} <- parse_optional_int(params, "max_total_bandwidth_bps") do
       attrs =
         %{}
-        |> then(fn acc -> if partial?, do: acc, else: put_if_present(acc, :agent_uid, agent_uid) end)
+        |> put_if_present(:agent_uid, agent_uid)
         |> put_if_present(:name, name)
         |> put_if_present(:enabled, enabled)
         |> put_if_key(params, "advertise_address", :advertise_address, advertise_address)
@@ -531,18 +530,6 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
     end
   end
 
-  defp parse_limit(nil), do: {:ok, 20}
-  defp parse_limit(""), do: {:ok, 20}
-
-  defp parse_limit(value) when is_binary(value) do
-    case Integer.parse(String.trim(value)) do
-      {n, ""} when n > 0 -> {:ok, min(n, 100)}
-      _ -> {:error, :invalid_request, "limit must be a positive integer"}
-    end
-  end
-
-  defp parse_limit(_), do: {:error, :invalid_request, "limit must be a positive integer"}
-
   defp put_if_present(map, _key, nil), do: map
   defp put_if_present(map, key, value), do: Map.put(map, key, value)
 
@@ -625,21 +612,6 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
       "interval_seconds" => profile.interval_seconds,
       "inserted_at" => format_datetime(profile.inserted_at),
       "updated_at" => format_datetime(profile.updated_at)
-    }
-  end
-
-  defp command_to_json(command) do
-    %{
-      "id" => command.id,
-      "command_type" => command.command_type,
-      "agent_id" => command.agent_id,
-      "partition_id" => command.partition_id,
-      "status" => to_string(command.status),
-      "payload" => command.payload,
-      "result_payload" => command.result_payload,
-      "failure_reason" => command.failure_reason,
-      "inserted_at" => format_datetime(command.inserted_at),
-      "updated_at" => format_datetime(command.updated_at)
     }
   end
 

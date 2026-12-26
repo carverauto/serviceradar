@@ -132,7 +132,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
         "get" => op("List Netperf policies", "Netperf", response: "AnyObject"),
         "post" =>
           op("Create Netperf policy", "Netperf",
-            body: "NetperfPolicyRequest",
+            body: "NetperfPolicyCreateRequest",
             response: "AnyObject",
             status: "201"
           )
@@ -142,7 +142,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
         "patch" =>
           op("Update Netperf policy", "Netperf",
             params: [id_param()],
-            body: "NetperfPolicyRequest",
+            body: "NetperfPolicyUpdateRequest",
             response: "AnyObject"
           ),
         "delete" => op("Delete Netperf policy", "Netperf", params: [id_param()], response: nil, status: "204")
@@ -157,7 +157,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
         "get" => op("List Netperf Hub Responders", "Netperf", response: "AnyObject"),
         "post" =>
           op("Create Netperf Hub Responder", "Netperf",
-            body: "NetperfResponderRequest",
+            body: "NetperfResponderCreateRequest",
             response: "AnyObject",
             status: "201"
           )
@@ -167,7 +167,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
         "patch" =>
           op("Update Netperf Hub Responder", "Netperf",
             params: [id_param()],
-            body: "NetperfResponderRequest",
+            body: "NetperfResponderUpdateRequest",
             response: "AnyObject"
           ),
         "delete" =>
@@ -198,7 +198,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
         "get" => op("List Netperf profiles", "Netperf", response: "AnyObject"),
         "post" =>
           op("Create Netperf profile", "Netperf",
-            body: "NetperfProfileRequest",
+            body: "NetperfProfileCreateRequest",
             response: "AnyObject",
             status: "201"
           )
@@ -208,7 +208,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
         "patch" =>
           op("Update Netperf profile", "Netperf",
             params: [id_param()],
-            body: "NetperfProfileRequest",
+            body: "NetperfProfileUpdateRequest",
             response: "AnyObject"
           ),
         "delete" =>
@@ -219,7 +219,6 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
           )
       },
       "/api/admin/netperf/runs" => %{
-        "get" => op("List recent on-demand Netperf runs", "Netperf", response: "AnyObject"),
         "post" =>
           op("Dispatch an on-demand netperf.run command", "Netperf",
             body: "NetperfRunRequest",
@@ -251,15 +250,20 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
           "version" => %{"type" => "string"},
           "source" => %{"type" => "string"},
           "hosts" => %{"type" => "string", "enum" => ["all", "selected", "connected"]},
-          "agent_ids" => %{"type" => "array", "items" => %{"type" => "string"}},
-          "partition_id" => %{"type" => "string"},
+          "agent_ids" => %{"type" => "array", "minItems" => 1, "items" => %{"type" => "string", "minLength" => 1}},
+          "partition_id" => %{"type" => "string", "minLength" => 1},
           "timeout_ms" => %{"type" => "integer", "minimum" => 1000, "maximum" => 15_000}
         }
       },
       "EndpointInventoryScanRequest" => %{
         "type" => "object",
         "properties" => %{
-          "sources" => %{"type" => "array", "items" => %{"type" => "string"}}
+          "sources" => %{
+            "type" => "array",
+            "minItems" => 1,
+            "maxItems" => 16,
+            "items" => %{"type" => "string", "minLength" => 1}
+          }
         }
       },
       "NorthboundActionLaunchRequest" => %{
@@ -268,7 +272,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
         "description" => "Provide exactly one of descriptor_id or action_id.",
         "properties" => %{
           "descriptor_id" => %{"type" => "string", "format" => "uuid"},
-          "action_id" => %{"type" => "string"},
+          "action_id" => %{"type" => "string", "description" => "The catalog action id returned by the list endpoint"},
           "device_uids" => %{
             "type" => "array",
             "minItems" => 1,
@@ -290,6 +294,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
       },
       "MtrBulkRunRequest" => %{
         "type" => "object",
+        "description" => "Provide exactly one of targets or target_query.",
         "required" => ["agent_id"],
         "properties" => %{
           "agent_id" => %{"type" => "string"},
@@ -359,46 +364,15 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
           }
         }
       },
-      "NetperfPolicyRequest" => %{
-        "type" => "object",
-        "properties" => %{
-          "name" => %{"type" => "string"},
-          "description" => %{"type" => "string", "nullable" => true},
-          "enabled" => %{"type" => "boolean"},
-          "mode" => %{"type" => "string", "enum" => ["hub_and_spoke", "hub_mesh"]},
-          "profile_id" => %{"type" => "string", "format" => "uuid"},
-          "responder_ids" => %{"type" => "array", "items" => %{"type" => "string", "format" => "uuid"}},
-          "spoke_selector" => %{"type" => "object", "additionalProperties" => true}
-        }
-      },
-      "NetperfResponderRequest" => %{
-        "type" => "object",
-        "properties" => %{
-          "agent_uid" => %{"type" => "string"},
-          "name" => %{"type" => "string"},
-          "enabled" => %{"type" => "boolean"},
-          "advertise_address" => %{"type" => "string", "nullable" => true},
-          "listen_port" => %{"type" => "integer", "minimum" => 1, "maximum" => 65_535},
-          "udp_enabled" => %{"type" => "boolean"},
-          "max_concurrent_sessions" => %{"type" => "integer", "minimum" => 1, "maximum" => 64},
-          "max_total_bandwidth_bps" => %{"type" => "integer", "minimum" => 100_000}
-        }
-      },
-      "NetperfProfileRequest" => %{
-        "type" => "object",
-        "properties" => %{
-          "name" => %{"type" => "string"},
-          "description" => %{"type" => "string", "nullable" => true},
-          "protocol" => %{"type" => "string", "enum" => ["tcp", "udp"]},
-          "direction" => %{"type" => "string", "enum" => ["upload", "download", "bidirectional"]},
-          "bandwidth_bps" => %{"type" => "integer", "minimum" => 100_000},
-          "duration_sec" => %{"type" => "integer", "minimum" => 1, "maximum" => 30},
-          "omit_sec" => %{"type" => "integer", "minimum" => 0, "maximum" => 5},
-          "parallel" => %{"type" => "integer", "minimum" => 1, "maximum" => 8},
-          "packet_length" => %{"type" => "integer", "minimum" => 64, "maximum" => 65_507},
-          "interval_seconds" => %{"type" => "integer", "minimum" => 60, "maximum" => 86_400}
-        }
-      },
+      "NetperfPolicyCreateRequest" => Map.put(netperf_policy_request(), "required", ["name", "profile_id"]),
+      "NetperfPolicyUpdateRequest" => netperf_policy_request(),
+      "NetperfResponderCreateRequest" =>
+        netperf_responder_request()
+        |> put_in(["properties", "agent_uid"], %{"type" => "string", "minLength" => 1})
+        |> Map.put("required", ["agent_uid", "name"]),
+      "NetperfResponderUpdateRequest" => netperf_responder_request(),
+      "NetperfProfileCreateRequest" => Map.put(netperf_profile_request(), "required", ["name"]),
+      "NetperfProfileUpdateRequest" => netperf_profile_request(),
       "NetperfRunRequest" => %{
         "type" => "object",
         "required" => ["sender_agent_id", "responder_agent_id", "target_address"],
@@ -415,6 +389,55 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
           "parallel" => %{"type" => "integer", "minimum" => 1, "maximum" => 8},
           "packet_length" => %{"type" => "integer", "minimum" => 64, "maximum" => 65_507}
         }
+      }
+    }
+  end
+
+
+  defp netperf_policy_request do
+    %{
+      "type" => "object",
+      "properties" => %{
+        "name" => %{"type" => "string"},
+        "description" => %{"type" => "string", "nullable" => true},
+        "enabled" => %{"type" => "boolean"},
+        "mode" => %{"type" => "string", "enum" => ["hub_and_spoke", "hub_mesh"]},
+        "profile_id" => %{"type" => "string", "format" => "uuid"},
+        "responder_ids" => %{"type" => "array", "items" => %{"type" => "string", "format" => "uuid"}},
+        "spoke_selector" => %{"type" => "object", "additionalProperties" => true}
+      }
+    }
+  end
+
+  defp netperf_responder_request do
+    %{
+      "type" => "object",
+      "properties" => %{
+        "name" => %{"type" => "string"},
+        "enabled" => %{"type" => "boolean"},
+        "advertise_address" => %{"type" => "string", "nullable" => true},
+        "listen_port" => %{"type" => "integer", "minimum" => 1, "maximum" => 65_535},
+        "udp_enabled" => %{"type" => "boolean"},
+        "max_concurrent_sessions" => %{"type" => "integer", "minimum" => 1, "maximum" => 64},
+        "max_total_bandwidth_bps" => %{"type" => "integer", "minimum" => 100_000}
+      }
+    }
+  end
+
+  defp netperf_profile_request do
+    %{
+      "type" => "object",
+      "properties" => %{
+        "name" => %{"type" => "string"},
+        "description" => %{"type" => "string", "nullable" => true},
+        "protocol" => %{"type" => "string", "enum" => ["tcp", "udp"]},
+        "direction" => %{"type" => "string", "enum" => ["upload", "download", "bidirectional"]},
+        "bandwidth_bps" => %{"type" => "integer", "minimum" => 100_000},
+        "duration_sec" => %{"type" => "integer", "minimum" => 1, "maximum" => 30},
+        "omit_sec" => %{"type" => "integer", "minimum" => 0, "maximum" => 5},
+        "parallel" => %{"type" => "integer", "minimum" => 1, "maximum" => 8},
+        "packet_length" => %{"type" => "integer", "minimum" => 64, "maximum" => 65_507},
+        "interval_seconds" => %{"type" => "integer", "minimum" => 60, "maximum" => 86_400}
       }
     }
   end

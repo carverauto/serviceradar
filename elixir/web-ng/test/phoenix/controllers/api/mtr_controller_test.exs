@@ -125,7 +125,15 @@ defmodule ServiceRadarWebNGWeb.Api.MtrControllerTest do
           {%{"targets" => "192.0.2.10"}, "invalid_targets"},
           {%{"targets" => ["192.0.2.10"], "target_query" => "ip:192.0.2.10"}, "invalid_targets"},
           {%{"target_query" => %{"q" => "x"}}, "invalid_target_query"},
-          {%{"targets" => ["192.0.2.10"], "protocol" => "icmp", "tcp_port" => %{}}, "invalid_tcp_port"}
+          {%{"targets" => ["192.0.2.10"], "protocol" => "icmp", "tcp_port" => %{}}, "invalid_tcp_port"},
+          {%{"targets" => ["192.0.2.10"], "protocol" => ""}, "invalid_protocol"},
+          {%{"targets" => ["192.0.2.10"], "execution_profile" => nil}, "invalid_execution_profile"},
+          {%{"targets" => ["192.0.2.10"], "concurrency" => ""}, "invalid_concurrency"},
+          {%{"targets" => ["192.0.2.10"], "concurrency" => 1_000}, "invalid_concurrency"},
+          {%{"targets" => ["192.0.2.10"], "max_hops" => nil}, "invalid_max_hops"},
+          {%{"targets" => nil}, "invalid_targets"},
+          {%{"target_query" => ""}, "invalid_target_query"},
+          {%{}, "missing_targets"}
         ] do
       assert conn
              |> post(~p"/api/v1/diagnostics/mtr/bulk", Map.put(body, "agent_id", "agent-01"))

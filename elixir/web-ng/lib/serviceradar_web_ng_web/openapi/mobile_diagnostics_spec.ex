@@ -54,7 +54,8 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileDiagnosticsSpec do
           tcp_port: %Schema{type: :integer, minimum: 1, maximum: 65_535},
           max_hops: %Schema{type: :integer, minimum: 1, maximum: 64}
         })
-        | required: [:agent_id]
+        | required: [:agent_id],
+          description: "Provide exactly one of targets or target_query."
       },
       "MobileMtrDispatchResponse" =>
         object(%{

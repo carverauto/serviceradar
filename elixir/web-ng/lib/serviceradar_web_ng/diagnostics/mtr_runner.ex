@@ -32,7 +32,7 @@ defmodule ServiceRadarWebNG.Diagnostics.MtrRunner do
     with {:ok, _refreshed_scope, actor} <- authorize(scope),
          {:ok, agent_id} <- validate_agent(params["agent_id"]),
          {:ok, target} <- validate_target(params["target"]),
-         {:ok, protocol} <- parse_protocol(params["protocol"], strict?) do
+         {:ok, protocol} <- parse_protocol(param(params, "protocol", strict?), strict?) do
       payload = %{"target" => target, "protocol" => protocol}
 
       case command_bus().dispatch(agent_id, "mtr.run", payload,
@@ -62,11 +62,12 @@ defmodule ServiceRadarWebNG.Diagnostics.MtrRunner do
 
     with {:ok, refreshed_scope, actor} <- authorize(scope),
          {:ok, agent_id} <- validate_agent(params["agent_id"]),
-         {:ok, protocol} <- parse_protocol(params["protocol"], strict?),
-         {:ok, execution_profile} <- parse_execution_profile(params["execution_profile"], strict?),
+         {:ok, protocol} <- parse_protocol(param(params, "protocol", strict?), strict?),
+         {:ok, execution_profile} <-
+           parse_execution_profile(param(params, "execution_profile", strict?), strict?),
          {:ok, concurrency} <-
            parse_bounded_int(
-             params["concurrency"],
+             param(params, "concurrency", strict?),
              @default_concurrency,
              1,
              @max_concurrency,
@@ -75,15 +76,15 @@ defmodule ServiceRadarWebNG.Diagnostics.MtrRunner do
            ),
          {:ok, selector_limit} <-
            parse_bounded_int(
-             params["selector_limit"],
+             param(params, "selector_limit", strict?),
              @default_selector_limit,
              1,
              @max_selector_limit,
              strict?,
              :invalid_selector_limit
            ),
-         {:ok, tcp_port} <- parse_optional_tcp_port(params["tcp_port"], protocol, strict?),
-         {:ok, max_hops} <- parse_optional_max_hops(params["max_hops"], strict?),
+         {:ok, tcp_port} <- parse_optional_tcp_port(param(params, "tcp_port", strict?), protocol, strict?),
+         {:ok, max_hops} <- parse_optional_max_hops(param(params, "max_hops", strict?), strict?),
          :ok <- validate_target_selection(params, strict?),
          {:ok, targets} <- resolve_targets(params, selector_limit, refreshed_scope) do
       bus_opts =
@@ -184,91 +185,74 @@ defmodule ServiceRadarWebNG.Diagnostics.MtrRunner do
 
   defp validate_target(_), do: {:error, :missing_target}
 
-  defp parse_protocol(nil, _strict?), do: {:ok, "icmp"}
-  defp parse_protocol("", _strict?), do: {:ok, "icmp"}
+  defp param(params, key, true), do: Map.get(params, key, :absent)
+  defp param(params, key, false), do: Map.get(params, key)
 
-  defp parse_protocol(value, true) when is_binary(value) do
-    normalized = value |> String.trim() |> String.downcase()
-    if normalized in @protocols, do: {:ok, normalized}, else: {:error, :invalid_protocol}
-  end
-
+  defp parse_protocol(:absent, true), do: {:ok, "icmp"}
+  defp parse_protocol(value, true) when value in @protocols, do: {:ok, value}
   defp parse_protocol(_value, true), do: {:error, :invalid_protocol}
+  defp parse_protocol(value, false) when value in [nil, ""], do: {:ok, "icmp"}
   defp parse_protocol(value, false), do: {:ok, normalize_protocol(value)}
 
-  defp parse_execution_profile(nil, _strict?), do: {:ok, "fast"}
-  defp parse_execution_profile("", _strict?), do: {:ok, "fast"}
-
-  defp parse_execution_profile(value, true) when is_binary(value) do
-    normalized = value |> String.trim() |> String.downcase()
-    if normalized in @execution_profiles, do: {:ok, normalized}, else: {:error, :invalid_execution_profile}
-  end
-
+  defp parse_execution_profile(:absent, true), do: {:ok, "fast"}
+  defp parse_execution_profile(value, true) when value in @execution_profiles, do: {:ok, value}
   defp parse_execution_profile(_value, true), do: {:error, :invalid_execution_profile}
+  defp parse_execution_profile(value, false) when value in [nil, ""], do: {:ok, "fast"}
   defp parse_execution_profile(value, false), do: {:ok, normalize_execution_profile(value)}
 
-  defp parse_bounded_int(nil, default, _min, _max, _strict?, _err), do: {:ok, default}
-  defp parse_bounded_int("", default, _min, _max, _strict?, _err), do: {:ok, default}
+  defp parse_bounded_int(:absent, default, _min, _max, true, _err), do: {:ok, default}
 
-  defp parse_bounded_int(value, _default, min_val, max_val, strict?, err) when is_integer(value) do
-    cond do
-      value >= min_val and value <= max_val -> {:ok, value}
-      strict? -> {:error, err}
-      true -> {:ok, min(max(value, min_val), max_val)}
-    end
+  defp parse_bounded_int(value, _default, min_val, max_val, true, err) do
+    if is_integer(value) and value >= min_val and value <= max_val, do: {:ok, value}, else: {:error, err}
   end
 
-  defp parse_bounded_int(value, default, min_val, max_val, strict?, err) when is_binary(value) do
+  defp parse_bounded_int(value, default, _min, _max, false, _err) when value in [nil, ""], do: {:ok, default}
+
+  defp parse_bounded_int(value, _default, min_val, max_val, false, _err) when is_integer(value) do
+    {:ok, min(max(value, min_val), max_val)}
+  end
+
+  defp parse_bounded_int(value, default, min_val, max_val, false, err) when is_binary(value) do
     case Integer.parse(String.trim(value)) do
-      {parsed, ""} -> parse_bounded_int(parsed, default, min_val, max_val, strict?, err)
-      _ -> if strict?, do: {:error, err}, else: {:ok, default}
+      {parsed, ""} -> parse_bounded_int(parsed, default, min_val, max_val, false, err)
+      _ -> {:ok, default}
     end
   end
 
-  defp parse_bounded_int(_value, default, _min, _max, strict?, err) do
-    if strict?, do: {:error, err}, else: {:ok, default}
-  end
+  defp parse_bounded_int(_value, default, _min, _max, false, _err), do: {:ok, default}
 
-  defp parse_optional_tcp_port(nil, _protocol, _strict?), do: {:ok, nil}
-  defp parse_optional_tcp_port("", _protocol, _strict?), do: {:ok, nil}
-
-  defp parse_optional_tcp_port(port, "tcp", strict?) do
-    parse_bounded_int(port, nil, 1, 65_535, strict?, :invalid_tcp_port)
-  end
-
-  defp parse_optional_tcp_port(port, _protocol, true) do
-    with {:ok, _valid_port} <- parse_bounded_int(port, nil, 1, 65_535, true, :invalid_tcp_port) do
-      {:ok, nil}
+  defp parse_optional_tcp_port(port, protocol, strict?) do
+    with {:ok, valid_port} <- parse_bounded_int(port, nil, 1, 65_535, strict?, :invalid_tcp_port) do
+      if protocol == "tcp", do: {:ok, valid_port}, else: {:ok, nil}
     end
   end
-
-  defp parse_optional_tcp_port(_port, _protocol, false), do: {:ok, nil}
-
-  defp validate_target_selection(_params, false), do: :ok
-
-  defp validate_target_selection(params, true) do
-    query = Map.get(params, "target_query")
-    targets = Map.get(params, "targets")
-
-    cond do
-      not (is_nil(query) or is_binary(query)) -> {:error, :invalid_target_query}
-      not (is_nil(targets) or valid_target_list?(targets)) -> {:error, :invalid_targets}
-      target_query(params) != nil and targets not in [nil, []] -> {:error, :invalid_targets}
-      true -> :ok
-    end
-  end
-
-  defp valid_target_list?(targets) when is_list(targets) do
-    Enum.all?(targets, &(is_binary(&1) and String.trim(&1) != ""))
-  end
-
-  defp valid_target_list?(_targets), do: false
-
-  defp parse_optional_max_hops(nil, _strict?), do: {:ok, nil}
-  defp parse_optional_max_hops("", _strict?), do: {:ok, nil}
 
   defp parse_optional_max_hops(hops, strict?) do
     parse_bounded_int(hops, nil, 1, @max_hops_limit, strict?, :invalid_max_hops)
   end
+
+  defp validate_target_selection(_params, false), do: :ok
+
+  defp validate_target_selection(params, true) do
+    query = Map.get(params, "target_query", :absent)
+    targets = Map.get(params, "targets", :absent)
+
+    cond do
+      query != :absent and not nonblank_string?(query) -> {:error, :invalid_target_query}
+      targets != :absent and not valid_target_list?(targets) -> {:error, :invalid_targets}
+      query != :absent and targets != :absent -> {:error, :invalid_targets}
+      query == :absent and targets == :absent -> {:error, :missing_targets}
+      true -> :ok
+    end
+  end
+
+  defp nonblank_string?(value), do: is_binary(value) and String.trim(value) != ""
+
+  defp valid_target_list?(targets) when is_list(targets) and targets != [] do
+    Enum.all?(targets, &nonblank_string?/1)
+  end
+
+  defp valid_target_list?(_targets), do: false
 
   defp manual_targets(%{"targets" => targets}) when is_list(targets) do
     targets
