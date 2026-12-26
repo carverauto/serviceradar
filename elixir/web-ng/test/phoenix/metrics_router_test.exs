@@ -4,6 +4,7 @@ defmodule ServiceRadarWebNGWeb.MetricsRouterTest do
   import Plug.Conn
   import Plug.Test
 
+  alias ServiceRadarWebNG.Test.HTTPWire
   alias ServiceRadarWebNGWeb.MetricsRouter
 
   @moduletag :db_free
@@ -33,5 +34,32 @@ defmodule ServiceRadarWebNGWeb.MetricsRouterTest do
 
     assert conn.status == 404
     assert conn.resp_body == "not found"
+  end
+
+  # RFC 9112, section 9.6: a server that does not read a body to its end sends
+  # `connection: close` and closes the connection after the response.
+  test "an answer to an unread body closes an HTTP/1.1 connection, and one without a body does not" do
+    port = HTTPWire.listen!(MetricsRouter)
+    socket = HTTPWire.open_http1(port)
+
+    for attempt <- ["first", "second"] do
+      {status, headers, body} = HTTPWire.http1(socket, "GET", "/unknown", [], "")
+      assert {status, body} == {404, "not found"}, attempt
+      assert List.keyfind(headers, "connection", 0) == nil, attempt
+    end
+
+    {status, headers, body} = HTTPWire.http1(socket, "POST", "/unknown", [{"content-type", "text/plain"}], "example")
+    assert {status, body} == {404, "not found"}
+    assert List.keyfind(headers, "connection", 0) == {"connection", "close"}
+    assert HTTPWire.await_close(socket) == :closed
+
+    Enum.reduce(["first", "second"], HTTPWire.open_http2(port), fn attempt, conn ->
+      {conn, {status, headers, body}} =
+        HTTPWire.http2(conn, "POST", "/unknown", [{"content-type", "text/plain"}], "example")
+
+      assert {status, body} == {404, "not found"}, attempt
+      assert List.keyfind(headers, "connection", 0) == nil, attempt
+      conn
+    end)
   end
 end

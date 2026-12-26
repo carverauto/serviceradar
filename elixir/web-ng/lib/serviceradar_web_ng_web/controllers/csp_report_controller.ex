@@ -12,6 +12,7 @@ defmodule ServiceRadarWebNGWeb.CspReportController do
 
   alias ServiceRadar.Security.Events
   alias ServiceRadarWebNGWeb.ClientIP
+  alias ServiceRadarWebNGWeb.RefusedRequestBody
 
   @max_detail_bytes 4_096
   @max_body_bytes 16_384
@@ -35,11 +36,12 @@ defmodule ServiceRadarWebNGWeb.CspReportController do
 
   # Browsers post a `report-uri` violation as `application/csp-report`, which the
   # endpoint's JSON parser does not claim, so the body arrives unread and the
-  # params are empty. Read and decode it here, bounded by @max_body_bytes.
-  defp report_params(conn, params) when map_size(params) > 0, do: {conn, params}
+  # body params are empty. Read and decode it here, bounded by @max_body_bytes.
+  defp report_params(%{body_params: body_params} = conn, params)
+       when not is_struct(body_params) and map_size(body_params) > 0, do: {conn, params}
 
   defp report_params(conn, _params) do
-    with {:ok, body, conn} <- Plug.Conn.read_body(conn, length: @max_body_bytes),
+    with {:ok, body, conn} <- RefusedRequestBody.read_body(conn, length: @max_body_bytes),
          {:ok, decoded} when is_map(decoded) <- Jason.decode(body) do
       {conn, decoded}
     else

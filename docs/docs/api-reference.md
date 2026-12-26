@@ -153,14 +153,23 @@ session, send the CSRF token in the `x-csrf-token` header. The server checks
 it before it can read a token in the body. Bearer tokens and API keys are
 unaffected.
 
-If the server rejects a request while you are still uploading, your client
-may see a connection reset instead of `401`, `403` or `429`.
+Topology filter POSTs have a 64 KiB limit. The automation callback for
+`remote_access.ssh_ca.bundle.read` has a 4 KiB limit and returns `401` with
+`callback_denied` if the body exceeds it. These limits and the sign-in and
+`/oauth` limits above apply even when the path contains percent-encoded
+characters or ends in a slash.
 
 If a body exceeds the limit that applies to its route and content type, the
 server normally returns `400` with `error: "malformed_request"`. A JSON
 document made of very many small values can receive the same answer below its byte
 limit, because it needs too much memory to decode. Split a large import into
-several requests. Sign-in and `/oauth` requests have the smaller limit above.
+several requests.
+
+Over HTTP/1.1, if the server refuses the body or responds before it finishes
+reading it, the response carries `connection: close`. Open a new connection
+for the next request. If you are still uploading, your client may see a
+connection reset instead of the response, including a `401`, `403` or `429`.
+HTTP/2 connections stay open.
 
 ## Run an SRQL query — `POST /api/query`
 

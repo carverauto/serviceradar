@@ -22,6 +22,7 @@ defmodule ServiceRadarWebNGWeb.Api.RawBodyReader do
 
   alias ServiceRadarWebNGWeb.NorthboundCallbackBody
   alias ServiceRadarWebNGWeb.NotificationCallbackBody
+  alias ServiceRadarWebNGWeb.RefusedRequestBody
   alias ServiceRadarWebNGWeb.StreamMetadataWebhookBody
 
   @callback_prefixes [
@@ -70,7 +71,7 @@ defmodule ServiceRadarWebNGWeb.Api.RawBodyReader do
           opts
       end
 
-    case Plug.Conn.read_body(conn, opts) do
+    case RefusedRequestBody.read_body(conn, opts) do
       {:ok, body, conn} -> {:ok, body, maybe_store_raw_body(conn, body)}
       {:more, body, conn} -> {:more, body, maybe_store_raw_body(conn, body)}
       other -> other

@@ -13,13 +13,15 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageController do
   alias ServiceRadarWebNG.Plugins.Packages
   alias ServiceRadarWebNG.Plugins.Storage
   alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.Api.FallbackController
+  alias ServiceRadarWebNGWeb.RefusedRequestBody
 
   require Ash.Query
   require Logger
 
   Module.register_attribute(__MODULE__, :sobelow_skip, accumulate: true)
 
-  action_fallback(ServiceRadarWebNGWeb.Api.FallbackController)
+  action_fallback(FallbackController)
 
   def index(conn, params) do
     with :ok <- require_authenticated(conn),
@@ -121,7 +123,9 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageController do
               {:error, reason} ->
                 Logger.error("plugin blob API upload failed package_id=#{id} error=#{inspect(reason)}")
 
-                {:error, reason}
+                # `action_fallback` answers from the `conn` that this action was
+                # given. This one has the body read to its end.
+                FallbackController.call(conn, {:error, reason})
             end
           after
             File.rm(upload_path)
@@ -581,7 +585,7 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageController do
       {:error, :payload_too_large}
     else
       conn
-      |> read_body(length: max_bytes - size, read_length: min(1_000_000, max_bytes - size))
+      |> RefusedRequestBody.read_body(length: max_bytes - size, read_length: min(1_000_000, max_bytes - size))
       |> handle_read_body_result(max_bytes, io_device, size)
     end
   end

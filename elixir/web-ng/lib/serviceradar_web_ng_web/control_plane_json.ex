@@ -9,11 +9,12 @@ defmodule ServiceRadarWebNGWeb.ControlPlaneJSON do
   import Plug.Conn
 
   alias ServiceRadar.JSONDocument
+  alias ServiceRadarWebNGWeb.RefusedRequestBody
 
   def read(conn, limit) do
     with true <- json_content_type?(conn),
          {:ok, body, conn} when byte_size(body) <= limit <-
-           read_body(conn, length: limit, read_length: limit, read_timeout: 5_000) do
+           RefusedRequestBody.read_body(conn, length: limit, read_length: limit, read_timeout: 5_000) do
       case JSONDocument.decode_object(body, limit) do
         {:ok, document} -> {:ok, document, conn}
         {:error, :invalid_request} -> {:error, 400, :invalid_request, conn}

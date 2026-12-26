@@ -2,18 +2,28 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageControllerTest do
   use ServiceRadarWebNGWeb.ConnCase, async: false
 
   import Ash.Expr
-  import ServiceRadarWebNG.AshTestHelpers, only: [system_actor: 0]
+  import ServiceRadarWebNG.AshTestHelpers, only: [admin_user_fixture: 0, system_actor: 0]
 
   alias ServiceRadar.Plugins.Plugin
   alias ServiceRadar.Plugins.PluginPackage
+  alias ServiceRadarWebNG.Auth.Guardian
   alias ServiceRadarWebNG.Plugins.Packages
   alias ServiceRadarWebNG.Plugins.Storage
   alias ServiceRadarWebNG.PluginStorageTestClient
+  alias ServiceRadarWebNG.Test.HTTPWire
   alias ServiceRadarWebNG.TestSupport.PublishedMessages
 
   require Ash.Query
 
   @moduletag :web_ng_shared_fixture_db
+
+  @ordinary 1_048_576
+  @definition 4_194_304
+  @multipart "multipart/form-data; boundary=synthetic"
+  @pack_import "/api/v2/catalog/packs/import"
+  @part ~s(--synthetic\r\nContent-Disposition: form-data; name="value"\r\n\r\n)
+  @missing_upload {400, "import requires a file upload, archive_base64, or files map"}
+  @invalid_agent {400, "invalid_agent"}
 
   @manifest %{
     "id" => "unifi-protect-camera",
@@ -79,6 +89,44 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageControllerTest do
     assert updated.content_hash == Storage.sha256(payload)
     assert updated.wasm_object_key == object_key
     assert Storage.blob_exists?(object_key)
+  end
+
+  # RFC 9112, section 9.6: a server that does not read a body to its end sends
+  # `connection: close` and closes the connection after the response.
+  test "PUT /api/plugin-packages/:id/blob over the upload limit closes the HTTP/1.1 connection", %{conn: _conn} do
+    limit = 16
+    storage = Application.get_env(:serviceradar_web_ng, :plugin_storage)
+    Application.put_env(:serviceradar_web_ng, :plugin_storage, Keyword.put(storage, :max_upload_bytes, limit))
+
+    _plugin = create_plugin()
+    package = create_package()
+    object_key = Storage.object_key_for(package)
+    {token, _expires_at} = Storage.sign_token(:upload, package.id, object_key, 300)
+
+    package
+    |> Ash.Changeset.for_update(:update, %{wasm_object_key: object_key}, actor: system_actor())
+    |> Ash.update!(actor: system_actor())
+
+    port = HTTPWire.listen!(ServiceRadarWebNGWeb.Endpoint)
+    socket = HTTPWire.open_http1(port)
+    path = "/api/plugin-packages/#{package.id}/blob"
+    headers = [{"content-type", "application/wasm"}, {"x-serviceradar-plugin-token", token}]
+    body = String.duplicate("a", limit + 1)
+
+    {status, response_headers, response} = HTTPWire.http1(socket, "PUT", path, headers, body)
+
+    assert {status, Jason.decode!(response)["error"]} == {413, "payload_too_large"}
+    assert List.keyfind(response_headers, "connection", 0) == {"connection", "close"}
+    assert HTTPWire.await_close(socket) == :closed
+
+    Enum.reduce([:first, :second], HTTPWire.open_http2(port), fn attempt, conn ->
+      {conn, {status, response_headers, response}} = HTTPWire.http2(conn, "PUT", path, headers, body)
+      assert {status, Jason.decode!(response)["error"]} == {413, "payload_too_large"}, "#{attempt}"
+      assert List.keyfind(response_headers, "connection", 0) == nil, "#{attempt}"
+      conn
+    end)
+
+    refute Storage.blob_exists?(object_key)
   end
 
   test "PUT /api/plugin-packages/:id/blob rejects a token after the package is approved", %{
@@ -205,6 +253,116 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageControllerTest do
 
     assert conn.status == 401
   end
+
+  describe "a body behind authentication, over the wire" do
+    setup do
+      {:ok, token, _claims} = Guardian.create_access_token(admin_user_fixture())
+      %{port: HTTPWire.listen!(ServiceRadarWebNGWeb.Endpoint), token: token}
+    end
+
+    test "a larger document over its limit closes an HTTP/1.1 connection and one read to its end does not",
+         %{port: port, token: token} do
+      headers = [{"authorization", "Bearer " <> token}, {"content-type", "application/json"}]
+      refused = [json(@definition + 1), ~s({"value":)]
+
+      for body <- refused do
+        socket = HTTPWire.open_http1(port)
+        {status, response_headers, response} = HTTPWire.http1(socket, "POST", "/api/v1/scans", headers, body)
+
+        assert answer(status, response) == {400, "malformed_request"}
+        assert List.keyfind(response_headers, "connection", 0) == {"connection", "close"}
+        assert HTTPWire.await_close(socket) == :closed
+      end
+
+      socket = HTTPWire.open_http1(port)
+
+      for attempt <- ["first", "second"] do
+        {status, response_headers, response} =
+          HTTPWire.http1(socket, "POST", "/api/v1/scans", headers, json(@ordinary + 1))
+
+        assert answer(status, response) == @invalid_agent, attempt
+        assert List.keyfind(response_headers, "connection", 0) == nil, attempt
+      end
+
+      Enum.reduce(refused ++ [json(@ordinary + 1)], HTTPWire.open_http2(port), fn body, conn ->
+        {conn, {status, response_headers, response}} = HTTPWire.http2(conn, "POST", "/api/v1/scans", headers, body)
+
+        expected = if body in refused, do: {400, "malformed_request"}, else: @invalid_agent
+        assert answer(status, response) == expected
+
+        assert List.keyfind(response_headers, "connection", 0) == nil
+        conn
+      end)
+    end
+
+    # RFC 2046, section 5.1.1: bytes after the closing boundary belong to the
+    # body. The connection stays open only when the body was read to its end.
+    test "a multipart upload keeps its connection only when its body was read to its end",
+         %{port: port, token: token} do
+      for {name, content_type, body, open?, expected} <- multipart_cases() do
+        socket = HTTPWire.open_http1(port)
+        headers = [{"authorization", "Bearer " <> token}, {"content-type", content_type}]
+        {status, response_headers, response} = HTTPWire.http1(socket, "POST", @pack_import, headers, body)
+        assert answer(status, response) == expected, name
+
+        if open? do
+          assert List.keyfind(response_headers, "connection", 0) == nil, name
+          {again, again_headers, response} = HTTPWire.http1(socket, "POST", @pack_import, headers, body)
+          assert answer(again, response) == expected, name
+          assert List.keyfind(again_headers, "connection", 0) == nil, name
+        else
+          assert List.keyfind(response_headers, "connection", 0) == {"connection", "close"}, name
+          assert HTTPWire.await_close(socket) == :closed, name
+        end
+      end
+    end
+
+    test "an HTTP/2 connection serves the next request after every multipart upload", %{port: port, token: token} do
+      Enum.reduce(multipart_cases(), HTTPWire.open_http2(port), fn {name, content_type, body, _open?, expected}, conn ->
+        headers = [{"authorization", "Bearer " <> token}, {"content-type", content_type}]
+
+        Enum.reduce(["#{name}, first", "#{name}, second"], conn, fn attempt, conn ->
+          {conn, {status, response_headers, response}} = HTTPWire.http2(conn, "POST", @pack_import, headers, body)
+          assert answer(status, response) == expected, attempt
+          assert List.keyfind(response_headers, "connection", 0) == nil, attempt
+          conn
+        end)
+      end)
+    end
+
+    # RFC 9113, section 8.1: an HTTP/2 request ends with its own stream, so the
+    # server answers at the closing boundary without waiting for the stream end.
+    test "an HTTP/2 multipart upload is answered at its closing boundary", %{port: port, token: token} do
+      headers = [{"authorization", "Bearer " <> token}, {"content-type", @multipart}]
+      body = @part <> "example\r\n--synthetic--\r\n"
+
+      {_conn, {status, response_headers, response}} =
+        HTTPWire.http2(HTTPWire.open_http2(port), "POST", @pack_import, headers, body, false)
+
+      assert answer(status, response) == @missing_upload
+      assert List.keyfind(response_headers, "connection", 0) == nil
+    end
+  end
+
+  # Each document but the last parses, so the pack import answers that it has no
+  # pack file. Without a boundary the parser reads no part and leaves the body
+  # unread. A field past the 1 MiB budget for fields is the parser's refusal.
+  defp multipart_cases do
+    complete = @part <> "example\r\n--synthetic--\r\n"
+
+    [
+      {"complete", @multipart, complete, true, @missing_upload},
+      {"short epilogue", @multipart, complete <> "epilogue", true, @missing_upload},
+      {"epilogue past the budget", @multipart, complete <> :binary.copy("a", 3 * @ordinary), false, @missing_upload},
+      {"no boundary", "multipart/form-data", @part <> :binary.copy("a", 3 * @ordinary), false, @missing_upload},
+      {"field over its budget", @multipart, @part <> :binary.copy("a", @ordinary + 1) <> "\r\n--synthetic--\r\n", false,
+       {400, "malformed_request"}}
+    ]
+  end
+
+  defp answer(status, body), do: {status, Jason.decode!(body)["error"]}
+
+  defp json(size), do: ~s({"value":") <> :binary.copy("a", size - byte_size(~s({"value":""}))) <> ~s("})
 
   defp reload_package(id) do
     PluginPackage
