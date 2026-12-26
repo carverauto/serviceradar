@@ -338,6 +338,92 @@ defmodule ServiceRadar.EventWriter.Processors.LogsTest do
       assert result.body == "SNMP trap 1.3.6.1.6.3.1.1.5.3 from 10.0.0.8"
     end
 
+    test "stores the trap identity and exact varbind bytes beside what the snmp rule sets" do
+      varbind = %{
+        "oid" => "1.3.6.1.2.1.2.2.1.6.7",
+        "value" => "OCTET STRING: 0x02005e100001",
+        "type" => "OCTET STRING",
+        "raw" => "02005e100001"
+      }
+
+      result =
+        Logs.parse_message(%{
+          data:
+            Jason.encode!(%{
+              "source" => "192.0.2.10:50162",
+              "source_ip" => "192.0.2.10",
+              "version" => "V1",
+              "body" => "SNMP trap 1.3.6.1.6.3.1.1.5.3 from 192.0.2.10: 0x02005e100001",
+              "varbinds" => [varbind],
+              "attributes" => %{
+                "snmp" => %{
+                  "pdu_type" => "trap-v1",
+                  "trap" => %{"oid" => "1.3.6.1.6.3.1.1.5.3"},
+                  "uptime" => 4242,
+                  "enterprise" => "1.3.6.1.4.1.99999.7",
+                  "agent_address" => "192.0.2.7",
+                  "generic_trap" => 2,
+                  "specific_trap" => 0,
+                  "partial" => true,
+                  "undecoded_varbind" => 2,
+                  "undecoded_bytes" => 40
+                }
+              }
+            }),
+          metadata: %{subject: "logs.snmp"}
+        })
+
+      assert %{
+               "source" => "192.0.2.10:50162",
+               "version" => "V1",
+               "varbinds" => [^varbind],
+               "pdu_type" => "trap-v1",
+               "trap" => %{"oid" => "1.3.6.1.6.3.1.1.5.3"},
+               "uptime" => 4242,
+               "enterprise" => "1.3.6.1.4.1.99999.7",
+               "agent_address" => "192.0.2.7",
+               "generic_trap" => 2,
+               "specific_trap" => 0,
+               "partial" => true,
+               "undecoded_varbind" => 2,
+               "undecoded_bytes" => 40
+             } = result.attributes["snmp"]
+
+      # An SNMPv1 trap has no snmpTrapOID.0 varbind, so the rule has only the decoded trap OID.
+      assert result.body == "SNMP trap 1.3.6.1.6.3.1.1.5.3 from 192.0.2.10: 0x02005e100001"
+      assert result.attributes["snmp"]["trap_oid"] == "1.3.6.1.6.3.1.1.5.3"
+    end
+
+    test "snmp_severity skips an empty varbind when choosing the detail" do
+      result =
+        Logs.parse_message(%{
+          data:
+            Jason.encode!(%{
+              "source" => "192.0.2.20:162",
+              "source_ip" => "192.0.2.20",
+              "version" => "V1",
+              "body" => "SNMP trap 1.3.6.1.6.3.1.1.5.3 from 192.0.2.20: Port 7",
+              "varbinds" => [
+                %{
+                  "oid" => "1.3.6.1.2.1.31.1.1.1.18.7",
+                  "value" => "OCTET STRING: ",
+                  "type" => "OCTET STRING"
+                },
+                %{
+                  "oid" => "1.3.6.1.2.1.2.2.1.2.7",
+                  "value" => "OCTET STRING: Port 7",
+                  "type" => "OCTET STRING"
+                }
+              ],
+              "attributes" => %{"snmp" => %{"trap" => %{"oid" => "1.3.6.1.6.3.1.1.5.3"}}}
+            }),
+          metadata: %{subject: "logs.snmp"}
+        })
+
+      assert result.body == "SNMP trap 1.3.6.1.6.3.1.1.5.3 from 192.0.2.20: Port 7"
+      assert result.attributes["snmp"]["detail"] == "Port 7"
+    end
+
     test "keeps the trap sender IP when Zen overwrites source with snmp" do
       result =
         Logs.parse_message(%{

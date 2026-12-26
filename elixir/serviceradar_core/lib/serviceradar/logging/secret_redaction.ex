@@ -18,7 +18,9 @@ defmodule ServiceRadar.Logging.SecretRedaction do
       whole value in each rendering, including binaries that span lines.
     * **Decoded attributes.** Stored log attributes are JSON maps.
       `redact_value/1` replaces the value of each sensitive key and redacts
-      the text of every other string.
+      the text of every other string. For SNMP varbinds (maps with an
+      `"oid"` key and string `"value"` and `"raw"` fields), changing
+      `"value"` also removes `"raw"` so the hex copy cannot reveal the text.
 
   Every pass is idempotent: a value that already reads `[REDACTED]` is left as
   it is. Text that an earlier version of this redaction mangled, where the
@@ -110,13 +112,23 @@ defmodule ServiceRadar.Logging.SecretRedaction do
   """
   @spec redact_value(term()) :: term()
   def redact_value(value) when is_map(value) and not is_struct(value) do
-    value
-    |> SnmpTrapRedaction.redact_varbind()
-    |> Map.new(fn {key, nested} ->
-      if sensitive_entry?(key, nested),
-        do: {key, @redacted},
-        else: {key, key |> redact_snmp_community(nested) |> redact_value()}
-    end)
+    redacted =
+      value
+      |> SnmpTrapRedaction.redact_varbind()
+      |> Map.new(fn {key, nested} ->
+        if sensitive_entry?(key, nested),
+          do: {key, @redacted},
+          else: {key, key |> redact_snmp_community(nested) |> redact_value()}
+      end)
+
+    case {value, redacted} do
+      {%{"oid" => _oid, "value" => text, "raw" => raw}, %{"value" => redacted_text}}
+      when is_binary(text) and is_binary(raw) and redacted_text != text ->
+        Map.delete(redacted, "raw")
+
+      _unchanged ->
+        redacted
+    end
   end
 
   def redact_value(value) when is_list(value) do

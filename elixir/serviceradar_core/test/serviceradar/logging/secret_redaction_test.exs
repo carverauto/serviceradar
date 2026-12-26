@@ -155,6 +155,44 @@ defmodule ServiceRadar.Logging.SecretRedactionTest do
     end
   end
 
+  test "redact_value/1 drops the exact bytes of an SNMP varbind whose text it redacts" do
+    text = "password=synthetic"
+    raw = Base.encode16(text <> <<0>>, case: :lower)
+
+    assert SecretRedaction.redact_value(%{
+             "oid" => "1.3.6.1.4.1.99999.1.1.0",
+             "type" => "OCTET STRING",
+             "value" => "OCTET STRING: " <> text,
+             "raw" => raw
+           }) == %{
+             "oid" => "1.3.6.1.4.1.99999.1.1.0",
+             "type" => "OCTET STRING",
+             "value" => "OCTET STRING: password=[REDACTED]"
+           }
+
+    kept = %{
+      "oid" => "1.3.6.1.4.1.99999.1.2.0",
+      "type" => "OCTET STRING",
+      "value" => "OCTET STRING: host01",
+      "raw" => "686f73743031"
+    }
+
+    assert SecretRedaction.redact_value(kept) == kept
+
+    assert SecretRedaction.redact_value(%{
+             "oid" => "1.3.6.1.4.1.99999.1.3.0",
+             "value" => "password=synthetic",
+             "raw" => 42
+           }) == %{
+             "oid" => "1.3.6.1.4.1.99999.1.3.0",
+             "value" => "password=[REDACTED]",
+             "raw" => 42
+           }
+
+    assert SecretRedaction.redact_value(%{"value" => "password=synthetic", "raw" => raw}) ==
+             %{"value" => "password=[REDACTED]", "raw" => raw}
+  end
+
   test "masks a stored trap's SNMP community and keeps a BGP one" do
     trap = %{"version" => "V2C", "varbinds" => [%{"oid" => "1.3.6.1.2.1.1.1.0", "value" => "up"}]}
 
