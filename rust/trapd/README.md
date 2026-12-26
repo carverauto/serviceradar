@@ -63,7 +63,8 @@ serviceradar-trapd --config trapd.json
 
 ## Published message
 
-Each SNMPv1 or SNMPv2c trap or inform becomes one JSON message:
+Trapd publishes one JSON message per decoded SNMPv1 trap, SNMPv2c trap or
+SNMPv2c inform. This example omits the top-level `community` field.
 
 ```json
 {
@@ -101,9 +102,12 @@ Each SNMPv1 or SNMPv2c trap or inform becomes one JSON message:
 - `pdu_type` is `trap-v1`, `trap-v2` or `inform`. Only SNMPv1 traps have
   `enterprise`, `agent_address`, `generic_trap` and `specific_trap`. Their trap
   OID follows RFC 3584 section 3.1.
-- `uptime` is in hundredths of a second.
-- When a varbind cannot be decoded, the message holds the varbinds before it and
-  adds `"partial": true`, `undecoded_varbind` (its position, counted from 1) and
+- For SNMPv2c, trapd sets `attributes.snmp.trap.oid` from `snmpTrapOID.0`
+  and `attributes.snmp.uptime` from `sysUpTime.0` when available. Uptime
+  is in hundredths of a second for both versions.
+- When a varbind cannot be decoded, the message keeps the preceding varbinds and
+  adds these fields under `attributes.snmp`:
+  `"partial": true`, `undecoded_varbind` (its position, counted from 1) and
   `undecoded_bytes` (the size of the rest of the list). The bytes themselves are
   never published or logged.
 
@@ -115,5 +119,7 @@ The log shows the totals since start every 30 seconds:
 SNMP traps: received: 5, malformed: 2, published: 2, failed: 1
 ```
 
-A datagram that is not a valid trap counts as malformed, also when it is empty.
-A publish error counts as failed. Neither stops reception.
+Every datagram counts as `received`. Empty or rejected datagrams count as
+`malformed`. Complete and partial records count as `published` once JetStream
+acknowledges them. Trapd logs serialization and publication errors, counts
+them as `failed` and continues receiving without retrying the record.

@@ -77,7 +77,7 @@ impl Attributes {
     }
 }
 
-/// Whether the value is a community string, which is never published.
+/// Suppress both representations of the snmpTrapCommunity varbind.
 pub fn is_secret(varbind: &Varbind<'_>) -> bool {
     varbind.oid.starts_with(Oid::SNMP_TRAP_COMMUNITY)
 }

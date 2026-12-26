@@ -41,16 +41,22 @@ Traps complement polling by pushing urgent events:
 ## Trap Processing Pipeline
 
 1. `serviceradar-trapd` publishes each decoded trap as JSON to the NATS JetStream
-   stream `events` on the `logs.snmp` subject.
+   stream `events` on the `logs.snmp` subject. See the
+   [trapd README](https://github.com/carverauto/serviceradar/blob/staging/rust/trapd/README.md#published-message)
+   for the message fields, partial records and delivery counters.
 2. `serviceradar_core` consumes the same raw subject, evaluates the bundled Zen
-   rules through a Rustler NIF, and persists the normalized trap log into CNPG.
+   rules through a Rustler NIF, and persists the normalized trap log in the
+   configured telemetry store.
 3. Keeping raw subjects in one stream lets you replay traps after adjusting code
    or bundled rules.
 
 ## Default Trap Rules
 
-- `snmp_severity` normalizes the severity field to a known value if the trap
-  does not supply one. Review the bundled JSON under
+- `snmp_severity` passes through the supplied severity and uses the decoded
+  `attributes.snmp.trap.oid` for
+  `attributes.snmp.trap_oid` and the log body. If absent, it looks for the
+  `snmpTrapOID.0` varbind, so older receivers still work. It skips empty
+  values when choosing the detail. Review the bundled JSON under
   `elixir/serviceradar_core/priv/zen/rules/snmp_severity.json`.
 - `passthrough` is available for cases where you only need the `.processed` suffix without transformations; it copies the input event unchanged.
 

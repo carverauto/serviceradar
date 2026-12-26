@@ -18,9 +18,9 @@ defmodule ServiceRadar.Logging.SecretRedaction do
       whole value in each rendering, including binaries that span lines.
     * **Decoded attributes.** Stored log attributes are JSON maps.
       `redact_value/1` replaces the value of each sensitive key and redacts
-      the text of every other string. An SNMP varbind (a map with `"oid"`,
-      `"value"` and `"raw"`) whose redacted `"value"` changed loses its
-      `"raw"` entry, the exact bytes of that text.
+      the text of every other string. For SNMP varbinds (maps with an
+      `"oid"` key and string `"value"` and `"raw"` fields), changing
+      `"value"` also removes `"raw"` so the hex copy cannot reveal the text.
 
   Every pass is idempotent: a value that already reads `[REDACTED]` is left as
   it is. Text that an earlier version of this redaction mangled, where the
