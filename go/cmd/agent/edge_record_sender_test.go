@@ -27,6 +27,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -901,10 +902,11 @@ func TestRecoverySuspendsAndJoinsAnInflightSourceSession(t *testing.T) {
 	}
 }
 
+const creditCappedGatewayFrames uint32 = 64
+
 type creditCappedGateway struct {
 	edgev1.UnimplementedEdgeRecordIngestServiceServer
-	maxFrameCredits uint32
-	onSessionAck    func(sessionIndex int, open *edgev1.EdgeRecordLaneOpen)
+	onSessionAck func(sessionIndex int, open *edgev1.EdgeRecordLaneOpen)
 
 	mu            sync.Mutex
 	sessionCounts []int
@@ -920,10 +922,7 @@ func (g *creditCappedGateway) Stream(stream grpc.BidiStreamingServer[edgev1.Edge
 	if open == nil {
 		return status.Error(codes.InvalidArgument, "expected lane_open")
 	}
-	grantedFrames := open.GetRequestedFrameCredits()
-	if g.maxFrameCredits > 0 && grantedFrames > g.maxFrameCredits {
-		grantedFrames = g.maxFrameCredits
-	}
+	grantedFrames := min(open.GetRequestedFrameCredits(), creditCappedGatewayFrames)
 	if err := stream.Send(&edgev1.EdgeRecordServerMessage{
 		Payload: &edgev1.EdgeRecordServerMessage_LaneOpenAck{LaneOpenAck: &edgev1.EdgeRecordLaneOpenAck{
 			SpoolId:             open.GetSpoolId(),
@@ -954,15 +953,13 @@ func (g *creditCappedGateway) Stream(stream grpc.BidiStreamingServer[edgev1.Edge
 			return status.Error(codes.InvalidArgument, "expected delivery_frame")
 		}
 		sessionFrames++
-		var eventID []byte
-		if record, err := edgerecord.DecodeRecord(frame.GetRecordBytes()); err == nil {
-			eventID = record.GetEventId()
-		} else {
-			eventID = frame.GetRecordBytes()
+		record, err := edgerecord.DecodeRecord(frame.GetRecordBytes())
+		if err != nil {
+			return status.Errorf(codes.InvalidArgument, "decode record: %v", err)
 		}
 		disps = append(disps, &edgev1.EdgeRecordDisposition{
 			Sequence: frame.GetSequence(),
-			EventId:  eventID,
+			EventId:  record.GetEventId(),
 			Kind:     edgev1.EdgeRecordDispositionKind_EDGE_RECORD_DISPOSITION_KIND_ACCEPTED_AUTHORITATIVE,
 		})
 		resolvedThrough = frame.GetSequence()
@@ -1011,7 +1008,6 @@ func listenCreditCappedGateway(t *testing.T, gw *creditCappedGateway) string {
 
 func TestPollEdgeRecordSenderDrainsMultiGenerationBacklogUnderCreditCap(t *testing.T) {
 	const (
-		frameCap  = 64
 		gen1Count = 75
 		gen2Count = 90
 		total     = gen1Count + gen2Count
@@ -1047,9 +1043,7 @@ func TestPollEdgeRecordSenderDrainsMultiGenerationBacklogUnderCreditCap(t *testi
 	}
 	defer func() { _ = store.Close() }()
 
-	gw := &creditCappedGateway{
-		maxFrameCredits: frameCap,
-	}
+	gw := &creditCappedGateway{}
 	address := listenCreditCappedGateway(t, gw)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -1127,6 +1121,140 @@ func TestPollEdgeRecordSenderDrainsMultiGenerationBacklogUnderCreditCap(t *testi
 	}
 	if _, err := laneSender.RunOnce(context.Background()); !errors.Is(err, sender.ErrNoUnresolvedRecords) {
 		t.Fatalf("post-drain RunOnce = %v, want ErrNoUnresolvedRecords", err)
+	}
+}
+
+func TestPollEdgeRecordSenderDrainsActiveGenerationBehindResolvedGenerations(t *testing.T) {
+	const (
+		resolvedGenerations = 70
+		activeCount         = 165
+	)
+	dir := t.TempDir()
+	lanes, identity, bulk := testTransportLanes(t, dir)
+	expires := time.Now().Add(time.Hour)
+	for i := 0; i < resolvedGenerations; i++ {
+		rec := spooledEdgeRecord(t, expires)
+		if _, err := lanes.Append(bulk, identity, rec.eventID, rec.body); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := lanes.Rotate(bulk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var ordinal uint64
+	for resolved := 0; resolved < resolvedGenerations; {
+		page := lanes.GenerationsPage(bulk, ordinal, spool.MaxGenerationPage)
+		if len(page) == 0 {
+			t.Fatalf("resolved %d generations, want %d", resolved, resolvedGenerations)
+		}
+		for _, generation := range page {
+			if resolved == resolvedGenerations {
+				break
+			}
+			if err := generation.Resolve(1); err != nil {
+				t.Fatal(err)
+			}
+			ordinal = generation.Identity().Ordinal
+			resolved++
+		}
+	}
+	wantBodies := make([][]byte, 0, activeCount)
+	for i := 0; i < activeCount; i++ {
+		rec := spooledEdgeRecord(t, expires)
+		if _, err := lanes.Append(bulk, identity, rec.eventID, rec.body); err != nil {
+			t.Fatal(err)
+		}
+		wantBodies = append(wantBodies, rec.body)
+	}
+	if err := lanes.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	store, _, _, err := openEdgeRecordSpool(&agent.ServerConfig{EdgeRecordSender: &agent.EdgeRecordSenderConfig{SpoolDir: dir}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	var retained uint64
+	for cursor := uint64(0); ; retained++ {
+		if _, ok := store.NextLaneSource(bulk, &cursor); !ok {
+			break
+		}
+	}
+	if retained != resolvedGenerations+1 {
+		t.Fatalf("retained generations = %d, want %d", retained, resolvedGenerations+1)
+	}
+
+	gw := &creditCappedGateway{}
+	address := listenCreditCappedGateway(t, gw)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	senders, _, closeAll, err := newEdgeRecordSenders(ctx, address, &models.SecurityConfig{Mode: models.SecurityModeNone}, store, logger.NewTestLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeAll()
+	var laneSender *edgeLaneSender
+	for _, candidate := range senders {
+		if candidate.lane == bulk {
+			laneSender = candidate
+		}
+	}
+	if laneSender == nil {
+		t.Fatal("no sender for bulk lane")
+	}
+
+	requested := make(chan struct{}, 1)
+	pollDone := make(chan struct{})
+	go func() {
+		defer close(pollDone)
+		pollEdgeRecordSender(ctx, laneSender, edgeRecordPoll{
+			interval:  time.Hour,
+			requested: requested,
+			spacing:   time.Second,
+		}, logger.NewTestLogger())
+	}()
+	requested <- struct{}{}
+
+	for {
+		health, _, _, err := sampleRecordSpool(store, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if health.UnresolvedCount == 0 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			counts, frames := gw.snapshot()
+			t.Fatalf("timed out draining active generation: unresolved=%d got %d/%d frames across sessions %v", health.UnresolvedCount, len(frames), activeCount, counts)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	cancel()
+	<-pollDone
+
+	counts, frames := gw.snapshot()
+	gotCounts := make(map[string]int, len(frames))
+	for _, frame := range frames {
+		gotCounts[string(frame.GetRecordBytes())]++
+	}
+	for i, body := range wantBodies {
+		if gotCounts[string(body)] != 1 {
+			t.Fatalf("record %d delivered %d times, want 1", i, gotCounts[string(body)])
+		}
+	}
+	if len(frames) != activeCount {
+		t.Fatalf("delivered %d frames, want %d", len(frames), activeCount)
+	}
+	if wantSessions := []int{64, 64, 37}; !slices.Equal(counts, wantSessions) {
+		t.Fatalf("sessions = %v, want %v", counts, wantSessions)
+	}
+	if _, err := laneSender.RunOnce(context.Background()); !errors.Is(err, errEdgeLaneScanIncomplete) {
+		t.Fatalf("first post-drain RunOnce = %v, want errEdgeLaneScanIncomplete", err)
+	}
+	if _, err := laneSender.RunOnce(context.Background()); !errors.Is(err, sender.ErrNoUnresolvedRecords) {
+		t.Fatalf("second post-drain RunOnce = %v, want ErrNoUnresolvedRecords", err)
 	}
 }
 

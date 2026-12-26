@@ -185,10 +185,12 @@ func newEdgeRecordSenders(
 	return senders, late, closeAll, nil
 }
 
-// edgeLaneSender visits at most 64 generations of its lane per tick, resuming
+// edgeLaneSender visits at most 64 generations of its lane per run, resuming
 // after the generation it last visited and wrapping to the lane's first
-// generation once per tick, so a lane with one live generation is sent every
-// tick. Independent lane workers keep a stalled bulk stream from holding
+// generation when it reaches the end, so a lane with one live generation is
+// sent every run. A run that exhausts its visits before completing a fruitless
+// pass over the lane returns errEdgeLaneScanIncomplete; the next run continues
+// the pass. Independent lane workers keep a stalled bulk stream from holding
 // recovery delivery.
 type edgeLaneSender struct {
 	coordinator *agent.RecoveryCoordinator
@@ -198,37 +200,44 @@ type edgeLaneSender struct {
 	grants      gatewayGrantRenewer
 	lane        spool.LaneKey
 	ordinal     uint64
+	fullPass    bool
 }
+
+var errEdgeLaneScanIncomplete = errors.New("edge lane scan incomplete")
 
 func (s *edgeLaneSender) RunOnce(ctx context.Context) (edgesender.Result, error) {
 	if s.coordinator != nil && !s.coordinator.Ready() {
 		return edgesender.Result{}, agent.ErrRecoveryPending
 	}
-	wrapped := false
-	for visited := 0; visited < spool.MaxGenerationPage; visited++ {
+	for visited := 0; visited < spool.MaxGenerationPage; {
 		if err := ctx.Err(); err != nil {
 			return edgesender.Result{}, err
 		}
+		if s.ordinal == 0 {
+			s.fullPass = true
+		}
 		source, ok := s.store.NextLaneSource(s.lane, &s.ordinal)
 		if !ok {
-			if wrapped || s.ordinal == 0 {
-				s.ordinal = 0
+			if s.fullPass {
+				s.ordinal, s.fullPass = 0, false
 				return edgesender.Result{}, edgesender.ErrNoUnresolvedRecords
 			}
-			s.ordinal, wrapped = 0, true
+			s.ordinal = 0
 			continue
 		}
+		visited++
 		result, err := s.runSource(ctx, source)
 		if errors.Is(err, edgesender.ErrNoUnresolvedRecords) {
 			continue
 		}
+		s.fullPass = false
 		if err != nil {
 			err = fmt.Errorf("generation %x lane %s/%s: %w", source.Identity.SpoolID,
 				source.Identity.Lane.RouteProfile, source.Identity.Lane.TrafficClass, err)
 		}
 		return result, err
 	}
-	return edgesender.Result{}, edgesender.ErrNoUnresolvedRecords
+	return edgesender.Result{}, errEdgeLaneScanIncomplete
 }
 
 func (s *edgeLaneSender) runSource(ctx context.Context, source agent.RecordSpoolSource) (edgesender.Result, error) {
@@ -304,8 +313,9 @@ func (s *edgeLateSender) RunOnce(ctx context.Context) (edgesender.Result, error)
 		return edgesender.Result{}, edgesender.ErrNoUnresolvedRecords
 	}
 	var (
-		last edgesender.Result
-		errs []error
+		last   edgesender.Result
+		failed edgesender.Result
+		errs   []error
 	)
 	for _, source := range s.store.LateSources() {
 		if err := ctx.Err(); err != nil {
@@ -336,6 +346,8 @@ func (s *edgeLateSender) RunOnce(ctx context.Context) (edgesender.Result, error)
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("late generation %x: %w", source.Identity.SpoolID, err))
+			failed = result
+			continue
 		}
 		// Preserve a progressing result so an empty or stalled later source
 		// does not hide forward progress made earlier in the same pass.
@@ -343,10 +355,13 @@ func (s *edgeLateSender) RunOnce(ctx context.Context) (edgesender.Result, error)
 			last = result
 		}
 	}
-	if len(errs) == 0 && len(last.Sent) == 0 {
+	if len(errs) > 0 {
+		return failed, errors.Join(errs...)
+	}
+	if len(last.Sent) == 0 {
 		return last, edgesender.ErrNoUnresolvedRecords
 	}
-	return last, errors.Join(errs...)
+	return last, nil
 }
 
 // gatewayLateGrantIssuer asks the gateway for core's production-time decision
@@ -440,11 +455,15 @@ func (g gatewayGrantRenewer) RenewDeliveryGrants(
 }
 
 // runEdgeRecordSenderOnce executes one bounded delivery session and reports
-// whether it finished without error and made forward progress.
+// whether it finished without error and made forward progress, or stopped at its
+// visit bound before completing a lane pass.
 func runEdgeRecordSenderOnce(ctx context.Context, s edgeRecordRunner, log logger.Logger) bool {
 	runCtx, cancel := context.WithTimeout(ctx, defaultEdgeRecordSenderPollInterval)
 	defer cancel()
 	result, err := s.RunOnce(runCtx)
+	if errors.Is(err, errEdgeLaneScanIncomplete) {
+		return true
+	}
 	if result.GrantRenewal != nil {
 		log.Warn().Err(result.GrantRenewal).
 			Msg("Edge record sender could not obtain delivery grants; records under lapsed authority stay unresolved")
