@@ -445,18 +445,22 @@ defmodule ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflightPersistenceDbTes
              end)
            end)
 
-    if disconnect == :before_call, do: stop_at_partition_bind(pid, id)
+    handler = if disconnect == :before_call, do: stop_at_partition_bind(pid, id)
 
     result =
-      AgentCommandBus.dispatch(agent, leased.command_type, %{},
-        required_partition: partition,
-        required_control_session_pid: pid,
-        command_id: id,
-        launch_lease_token: leased.lease_token,
-        secure_execution_attempt: true,
-        source: :automation,
-        context: Contract.context(leased, fixture.execution)
-      )
+      try do
+        AgentCommandBus.dispatch(agent, leased.command_type, %{},
+          required_partition: partition,
+          required_control_session_pid: pid,
+          command_id: id,
+          launch_lease_token: leased.lease_token,
+          secure_execution_attempt: true,
+          source: :automation,
+          context: Contract.context(leased, fixture.execution)
+        )
+      after
+        if handler, do: :telemetry.detach(handler)
+      end
 
     assert {:ok, command} = AgentCommand.get_by_id(id, actor: @actor)
     assert command.ttl_seconds in 1..10
@@ -499,7 +503,7 @@ defmodule ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflightPersistenceDbTes
         nil
       )
 
-    on_exit(fn -> :telemetry.detach(handler) end)
+    handler
   end
 
   defp launch_user(permissions) do
