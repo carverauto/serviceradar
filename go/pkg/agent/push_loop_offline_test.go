@@ -119,28 +119,18 @@ func decodeSpooledMetricAndTelemetrySources(t require.TestingT, sp *RecordSpool)
 		case edgerecord.MetricsBatchContractID:
 			require.NoError(t, edgerecord.ValidateMetricBatchRecord(record))
 			batch := &metricpb.MetricBatch{}
-			require.NoError(t, gproto.Unmarshal(decodeOfflineRecordBody(t, record), batch))
+			require.NoError(t, gproto.Unmarshal(recordBody(t, record), batch))
 			metricSources = append(metricSources, batch.GetIngestIdentity().GetSource())
 		case edgerecord.TelemetryBatchContractID:
 			require.NoError(t, edgerecord.ValidateTelemetryBatchRecord(record))
 			batch := &addonpb.TelemetryBatch{}
-			require.NoError(t, gproto.Unmarshal(decodeOfflineRecordBody(t, record), batch))
+			require.NoError(t, gproto.Unmarshal(recordBody(t, record), batch))
 			if _, producerID, ok := edgerecord.TelemetryBatchProducer(batch); ok {
 				telemetryProducers = append(telemetryProducers, producerID)
 			}
 		}
 	}
 	return metricSources, telemetryProducers
-}
-
-func decodeOfflineRecordBody(t require.TestingT, record *edgev1.EdgeRecordV1) []byte {
-	if record.GetCompression() == edgev1.EdgeRecordCompression_EDGE_RECORD_COMPRESSION_ZSTD {
-		body, err := edgerecord.DecompressZstdPayload(record.GetPayload(), record.GetUncompressedSize())
-		require.NoError(t, err)
-		return body
-	}
-	require.Equal(t, edgev1.EdgeRecordCompression_EDGE_RECORD_COMPRESSION_NONE, record.GetCompression())
-	return record.GetPayload()
 }
 
 func countSysmonBatches(metricSources []string) int {
@@ -389,4 +379,48 @@ func TestControlStreamReconnectRequiresFreshEnrollmentBeforeStatusPush(t *testin
 
 	loop.pushStatus(runCtx)
 	require.Equal(t, int32(1), gw.pushCalls.Load())
+}
+
+func TestPushStatusRequiresHelloOnReplacementConnection(t *testing.T) {
+	gw := &offlineTestGateway{releaseHello: make(chan struct{}, 2)}
+	addr := startOfflineTestGatewayServer(t, gw)
+
+	client := agentgateway.NewGatewayClient(addr, nil, logger.NewTestLogger())
+	require.NoError(t, client.Connect(t.Context()))
+	t.Cleanup(func() { _ = client.Disconnect() })
+
+	collector := &fakeSysmonCollector{queued: syntheticSysmonSamples(1)}
+	loop, _, _ := newOfflineTestLoop(t, client, collector, 30*time.Second)
+	gw.releaseHello <- struct{}{}
+	require.NoError(t, loop.enrollOnce(t.Context()))
+	require.True(t, loop.gatewayReady())
+
+	runCtx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(func() {
+		cancel()
+		loop.reconnectWG.Wait()
+	})
+
+	// The connection is replaced between ticks, as a certificate renewal does,
+	// while the agent-side enrolled flag is still set.
+	require.NoError(t, client.ReloadAndReconnect(t.Context()))
+	require.True(t, client.IsConnected())
+	require.True(t, loop.isEnrolled())
+
+	loop.pushStatus(runCtx)
+	require.Zero(t, gw.pushCalls.Load(), "a replacement connection must not carry status before its own Hello")
+
+	require.Eventually(t, func() bool { return gw.helloCalls.Load() == 2 }, 2*time.Second, 10*time.Millisecond,
+		"the replacement connection must be re-enrolled with a fresh Hello")
+	require.False(t, loop.gatewayReady(), "readiness must wait for the pending Hello")
+
+	gw.releaseHello <- struct{}{}
+	require.Eventually(t, func() bool {
+		loop.reconnectMu.Lock()
+		defer loop.reconnectMu.Unlock()
+		return loop.gatewayReady() && !loop.reconnectInFlight
+	}, 2*time.Second, 10*time.Millisecond)
+
+	loop.pushStatus(runCtx)
+	require.Equal(t, int32(1), gw.pushCalls.Load(), "status resumes once the replacement connection is enrolled")
 }

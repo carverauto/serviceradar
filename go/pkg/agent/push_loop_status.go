@@ -75,7 +75,7 @@ func (p *PushLoop) heartbeatLoop(ctx context.Context) {
 		}
 
 		wait := interval
-		if p.isEnrolled() && p.gateway != nil && p.gateway.IsConnected() {
+		if p.gatewayReady() {
 			lastPush := p.getLastGatewayPush()
 			if lastPush.IsZero() {
 				wait = 0
@@ -117,7 +117,7 @@ func (p *PushLoop) waitHeartbeat(ctx context.Context, d time.Duration) bool {
 }
 
 func (p *PushLoop) sendLivenessHeartbeat(ctx context.Context) {
-	if !p.isEnrolled() || p.gateway == nil || !p.gateway.IsConnected() {
+	if !p.gatewayReady() {
 		return
 	}
 

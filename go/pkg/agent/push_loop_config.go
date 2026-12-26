@@ -88,7 +88,7 @@ func (p *PushLoop) configPollLoop(ctx context.Context) {
 			p.logger.Debug().Msg("Config poll loop stopping due to Stop()")
 			return
 		case <-timer.C:
-			if p.gateway.IsConnected() && p.isEnrolled() {
+			if p.gatewayReady() {
 				p.fetchAndApplyConfig(ctx)
 			}
 			timer.Reset(p.getConfigPollInterval())

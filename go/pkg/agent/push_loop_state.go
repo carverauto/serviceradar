@@ -150,6 +150,12 @@ func (p *PushLoop) isEnrolled() bool {
 	return p.enrolled
 }
 
+// gatewayReady reports whether gateway RPCs may be sent: the agent is enrolled
+// and the gateway's current connection is the one that carried the accepted Hello.
+func (p *PushLoop) gatewayReady() bool {
+	return p.gateway != nil && p.isEnrolled() && p.gateway.IsEnrolled()
+}
+
 func (p *PushLoop) setEnrolled(v bool) {
 	p.stateMu.Lock()
 	p.enrolled = v

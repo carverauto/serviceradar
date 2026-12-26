@@ -402,6 +402,8 @@ func TestCertRenewalNearExpiryRenewsHotReloadsAndKeepsConnection(t *testing.T) {
 		configVersion: "synthetic-config",
 		stopCh:        make(chan struct{}),
 	}
+	require.NoError(t, loop.enrollOnce(ctx))
+	require.True(t, loop.gatewayReady(), "the agent starts enrolled on the predecessor connection")
 	renewCtx, stopRenewal := context.WithCancel(ctx)
 	defer stopRenewal()
 	done := make(chan struct{})
@@ -420,7 +422,7 @@ func TestCertRenewalNearExpiryRenewsHotReloadsAndKeepsConnection(t *testing.T) {
 		loop.reconnectMu.Lock()
 		inFlight := loop.reconnectInFlight
 		loop.reconnectMu.Unlock()
-		return loop.isEnrolled() && !inFlight
+		return loop.gatewayReady() && !inFlight
 	}, 10*time.Second, 10*time.Millisecond)
 	stopRenewal()
 	<-done

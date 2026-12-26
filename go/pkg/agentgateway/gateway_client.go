@@ -498,6 +498,18 @@ func (g *GatewayClient) Hello(ctx context.Context, req *proto.AgentHelloRequest)
 	return resp, nil
 }
 
+// IsEnrolled reports whether the current connection is usable and carried an
+// accepted Hello. A replacement connection is not enrolled until its own Hello.
+func (g *GatewayClient) IsEnrolled() bool {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	if !g.connected || g.conn == nil || g.recoveryHelloConn != g.conn {
+		return false
+	}
+	state := g.conn.GetState()
+	return state == connectivity.Ready || state == connectivity.Idle
+}
+
 // EdgeRecoveryProtocolVersion returns the accepted Hello negotiation for the
 // current managed gRPC connection. A replacement connection or failed Hello
 // requires a new negotiation; gRPC transport retries retain this feature snapshot.

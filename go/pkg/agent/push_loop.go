@@ -667,8 +667,7 @@ func (p *PushLoop) Stop(ctx context.Context) error {
 // gateway is connected and enrolled, and runs every local spool-writing
 // producer so checks and metrics keep recording while the gateway is unreachable.
 func (p *PushLoop) pushStatus(ctx context.Context) {
-	gatewayReady := p.gateway != nil && p.gateway.IsConnected() && p.isEnrolled()
-	if !gatewayReady && p.gateway != nil {
+	if p.gateway != nil && !p.gatewayReady() {
 		p.triggerConnectionAndEnrollment(ctx, p.reconnectGateway)
 		p.logger.Debug().Msg("Gateway unavailable or not enrolled; skipping gateway status push while running local checks")
 	}
@@ -676,7 +675,7 @@ func (p *PushLoop) pushStatus(ctx context.Context) {
 	// Status summaries go out on the status push when connected and enrolled;
 	// every durable data family is appended to the edge spool by its producer below.
 	statuses, mapperReportAcks := p.collectAllStatusesWithMapperAcks(ctx)
-	if gatewayReady && len(statuses) > 0 {
+	if len(statuses) > 0 && p.gatewayReady() {
 		now := time.Now()
 		decision := p.evaluateStatusPush(statuses, now)
 		if decision.shouldPush {
@@ -702,7 +701,7 @@ func (p *PushLoop) pushStatus(ctx context.Context) {
 	p.pushFlowAttribution()
 	p.pushWorkloadIdentity()
 	p.pushPluginResults()
-	if gatewayReady && p.gateway.IsConnected() && p.isEnrolled() {
+	if p.gatewayReady() {
 		p.pushPluginTelemetry(ctx)
 	}
 	p.pushAddonTelemetry()

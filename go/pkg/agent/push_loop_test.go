@@ -679,6 +679,10 @@ type mapperRunReportTestGateway struct {
 	pushedReqs []*proto.GatewayStatusRequest
 }
 
+func (g *mapperRunReportTestGateway) Hello(context.Context, *proto.AgentHelloRequest) (*proto.AgentHelloResponse, error) {
+	return &proto.AgentHelloResponse{Accepted: true, AgentId: "agent-1", GatewayId: "gw-ack-test"}, nil
+}
+
 func (g *mapperRunReportTestGateway) PushStatus(
 	_ context.Context,
 	req *proto.GatewayStatusRequest,
@@ -741,7 +745,9 @@ func TestPushStatusAcksMapperRunReportsOnlyAfterConfirmedDelivery(t *testing.T) 
 		config:        &ServerConfig{AgentID: "agent-1", Partition: "default", HostIP: "192.0.2.10"},
 		mapperService: mapperSvc,
 	}, client, 30*time.Second, logger.NewTestLogger())
-	pl.setEnrolled(true)
+	if err := pl.enrollOnce(t.Context()); err != nil {
+		t.Fatalf("enroll: %v", err)
+	}
 
 	// Cycle 1: PushStatus fails -> report must stay unacked.
 	pl.pushStatus(t.Context())
@@ -752,6 +758,9 @@ func TestPushStatusAcksMapperRunReportsOnlyAfterConfirmedDelivery(t *testing.T) 
 	// Cycle 2: PushStatus returns Received: false -> report must stay unacked.
 	if err := client.Connect(t.Context()); err != nil {
 		t.Fatalf("reconnect: %v", err)
+	}
+	if err := pl.enrollOnce(t.Context()); err != nil {
+		t.Fatalf("re-enroll: %v", err)
 	}
 	gw.mu.Lock()
 	gw.failNext = false

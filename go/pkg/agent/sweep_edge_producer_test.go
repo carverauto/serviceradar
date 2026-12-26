@@ -137,8 +137,10 @@ func resignSweepFixtureChecks(slot *edgev1.SweepLeaseSlotV1, checkHash []byte) {
 
 // recordBody is the inner contract body a record carries under its declared
 // compression.
-func recordBody(t *testing.T, record *edgev1.EdgeRecordV1) []byte {
-	t.Helper()
+func recordBody(t require.TestingT, record *edgev1.EdgeRecordV1) []byte {
+	if h, ok := t.(interface{ Helper() }); ok {
+		h.Helper()
+	}
 	if record.Compression == edgev1.EdgeRecordCompression_EDGE_RECORD_COMPRESSION_ZSTD {
 		body, err := edgerecord.DecompressZstdPayload(record.Payload, record.UncompressedSize)
 		require.NoError(t, err)
