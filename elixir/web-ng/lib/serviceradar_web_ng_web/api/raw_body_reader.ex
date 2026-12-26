@@ -33,6 +33,7 @@ defmodule ServiceRadarWebNGWeb.Api.RawBodyReader do
   keep in step.
   """
 
+  alias ServiceRadarWebNGWeb.NorthboundCallbackBody
   alias ServiceRadarWebNGWeb.NotificationCallbackBody
   alias ServiceRadarWebNGWeb.StreamMetadataWebhookBody
 
@@ -105,7 +106,7 @@ defmodule ServiceRadarWebNGWeb.Api.RawBodyReader do
         true -> nil
       end
 
-    if is_integer(body_limit) or buffered?(request_path) do
+    if is_integer(body_limit) or NorthboundCallbackBody.callback?(conn) or buffered?(request_path) do
       chunks = [body | Map.get(conn.private, @raw_body_private_key, [])]
 
       if is_integer(body_limit) and IO.iodata_length(chunks) > body_limit do

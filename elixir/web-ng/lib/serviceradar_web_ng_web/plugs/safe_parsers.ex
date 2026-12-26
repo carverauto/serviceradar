@@ -4,6 +4,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsers do
   @behaviour Plug
 
   alias ServiceRadar.Catalog.PackArchive
+  alias ServiceRadarWebNGWeb.NorthboundCallbackBody
   alias ServiceRadarWebNGWeb.NotificationCallbackBody
   alias ServiceRadarWebNGWeb.StreamMetadataWebhookBody
 
@@ -161,11 +162,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsers do
 
   # The provider signs the exact bytes, so this body is read before the
   # controller can check who sent it.
-  defp northbound_callback?(%{method: "POST"} = conn) do
-    match?(["api", "northbound", "action-callbacks", _job_id], decoded_path(conn)) and json?(conn)
-  end
-
-  defp northbound_callback?(_conn), do: false
+  defp northbound_callback?(conn), do: NorthboundCallbackBody.callback?(conn) and json?(conn)
 
   # A route gets a larger cap only for the content type that it documents. Each
   # route in the two tables below has a pipeline that ends in `:large_json_body`.

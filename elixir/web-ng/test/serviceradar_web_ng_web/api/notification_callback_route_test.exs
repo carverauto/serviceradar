@@ -93,7 +93,10 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationCallbackRouteTest do
            ~s({ "event" : {} }) <> String.duplicate(" ", 1_048_560), %{"event" => %{}}},
           {"/api/northbound/action-callbacks/example-job", "application/json",
            Jason.encode!(%{"padding" => String.duplicate("x", 1_048_577)}),
-           %{"padding" => String.duplicate("x", 1_048_577)}}
+           %{"padding" => String.duplicate("x", 1_048_577)}},
+          {"/api/northbound/%61ction-callbacks/example-job", "application/json",
+           Jason.encode!(%{"padding" => String.duplicate("y", 1_048_577)}),
+           %{"padding" => String.duplicate("y", 1_048_577)}}
         ] do
       parsed =
         :post

@@ -4,6 +4,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsersBodyCapTest do
   import Plug.Conn
   import Plug.Test
 
+  alias ServiceRadarWebNGWeb.Api.RawBodyReader
   alias ServiceRadarWebNGWeb.Endpoint
   alias ServiceRadarWebNGWeb.Plugs.SafeParsers
 
@@ -95,7 +96,10 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsersBodyCapTest do
     json = "application/json"
 
     for path <- [@northbound_path, "/api/northbound/%61ction-callbacks/example-job"] do
-      assert_parsed(request("POST", path, json, body(json, @northbound)))
+      signed = body(json, @northbound)
+      parsed = request("POST", path, json, signed)
+      assert_parsed(parsed)
+      assert RawBodyReader.raw_body(parsed) == signed
       assert_refused(request("POST", path, json, body(json, @northbound + 1)))
     end
   end
@@ -155,6 +159,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsersBodyCapTest do
       parsers: [:urlencoded, :multipart, :json],
       pass: ["*/*"],
       json_decoder: Jason,
+      body_reader: {RawBodyReader, :read_body, []},
       length: @envelope,
       file_length: @envelope
     )
