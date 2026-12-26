@@ -27,8 +27,6 @@ class PiPPlugin(
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var autoEnterAllowed = false
-    private var aspectWidth = 16
-    private var aspectHeight = 9
     private var inPipMode = false
     private var pendingPipExit = false
     private var pendingExitTimeoutRunnable: Runnable? = null
@@ -43,9 +41,8 @@ class PiPPlugin(
     fun shouldAutoEnterOnUserLeave(): Boolean =
         isSupported() && autoEnterAllowed && !inPipMode
 
-    fun enterPiP(width: Int = aspectWidth, height: Int = aspectHeight): Boolean {
+    fun enterPiP(): Boolean {
         if (!isSupported()) return false
-        updateAspectRatio(width, height)
         val params = buildParams() ?: return false
         return try {
             activity.enterPictureInPictureMode(params)
@@ -102,18 +99,10 @@ class PiPPlugin(
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "isSupported" -> result.success(isSupported())
-            "enterPiP" -> {
-                val args = call.arguments as? Map<*, *>
-                val width = (args?.get("aspectRatioWidth") as? Number)?.toInt() ?: aspectWidth
-                val height = (args?.get("aspectRatioHeight") as? Number)?.toInt() ?: aspectHeight
-                result.success(enterPiP(width, height))
-            }
+            "enterPiP" -> result.success(enterPiP())
             "updatePiPState" -> {
                 val args = call.arguments as? Map<*, *>
                 autoEnterAllowed = (args?.get("autoEnterAllowed") as? Boolean) ?: false
-                val width = (args?.get("aspectRatioWidth") as? Number)?.toInt() ?: aspectWidth
-                val height = (args?.get("aspectRatioHeight") as? Number)?.toInt() ?: aspectHeight
-                updateAspectRatio(width, height)
                 syncPictureInPictureParams()
                 result.success(null)
             }
@@ -132,13 +121,6 @@ class PiPPlugin(
         channel.setMethodCallHandler(null)
     }
 
-    private fun updateAspectRatio(width: Int, height: Int) {
-        if (width > 0 && height > 0) {
-            aspectWidth = width
-            aspectHeight = height
-        }
-    }
-
     private fun syncPictureInPictureParams() {
         if (!isSupported()) return
         val params = buildParams() ?: return
@@ -146,31 +128,18 @@ class PiPPlugin(
             activity.setPictureInPictureParams(params)
         } catch (_: IllegalStateException) {
             // Activity not yet attached / resuming.
-        } catch (_: IllegalArgumentException) {
-            // Ignore invalid aspect ratio edge cases.
         }
     }
 
     private fun buildParams(): PictureInPictureParams? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
         val builder = PictureInPictureParams.Builder()
-            .setAspectRatio(clampedRational(aspectWidth, aspectHeight))
+            .setAspectRatio(Rational(16, 9))
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setAutoEnterEnabled(autoEnterAllowed)
             builder.setSeamlessResizeEnabled(true)
         }
         return builder.build()
-    }
-
-    private fun clampedRational(width: Int, height: Int): Rational {
-        val safeW = width.coerceAtLeast(1)
-        val safeH = height.coerceAtLeast(1)
-        val ratio = safeW.toDouble() / safeH.toDouble()
-        return when {
-            ratio > MAX_ASPECT_RATIO -> Rational(239, 100)
-            ratio < MIN_ASPECT_RATIO -> Rational(100, 239)
-            else -> Rational(safeW, safeH)
-        }
     }
 
     private fun schedulePendingExitFallback() {
@@ -204,8 +173,6 @@ class PiPPlugin(
 
     companion object {
         const val CHANNEL_NAME = "com.serviceradar.mobile/pip"
-        private const val MIN_ASPECT_RATIO = 1.0 / 2.39
-        private const val MAX_ASPECT_RATIO = 2.39
         private const val EXIT_CLASSIFICATION_DELAY_MS = 350L
     }
 }

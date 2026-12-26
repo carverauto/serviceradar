@@ -143,10 +143,8 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
         cleanupSession(emitStoppedIfActive: false)
         configureAudioSession()
 
-        let aspectW = max(1, (args["aspectRatioWidth"] as? NSNumber)?.intValue ?? 16)
-        let aspectH = max(1, (args["aspectRatioHeight"] as? NSNumber)?.intValue ?? 9)
         let hostHeight = 90.0
-        let hostWidth = hostHeight * Double(aspectW) / Double(aspectH)
+        let hostWidth = hostHeight * 16.0 / 9.0
         let container = UIView(
             frame: CGRect(x: 0, y: 0, width: hostWidth, height: hostHeight)
         )
@@ -453,16 +451,40 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
         hlsItemStatusObservation = item.observe(\.status, options: [.new]) {
             [weak self] observed, _ in
             guard observed.status == .failed else { return }
+            let authError = Self.isAuthFailure(observed)
             Task { @MainActor [weak self] in
-                self?.hlsResumeOnReplace = true
-                self?.emitHlsPlaybackEvent("failed")
+                self?.hlsResumeOnReplace = authError
+                self?.emitHlsPlaybackEvent("failed", extra: ["authError": authError])
             }
         }
     }
 
-    private func emitHlsPlaybackEvent(_ event: String) {
+    private nonisolated static func isAuthFailure(_ item: AVPlayerItem) -> Bool {
+        let authStatusCodes = [401, 403, -12660]
+        if let events = item.errorLog()?.events,
+            events.contains(where: { authStatusCodes.contains($0.errorStatusCode) })
+        {
+            return true
+        }
+        var error = item.error as NSError?
+        while let current = error {
+            let text = current.localizedDescription.lowercased()
+            if authStatusCodes.contains(current.code)
+                || ["401", "403", "forbidden", "unauthorized", "expired"].contains(where: text.contains)
+            {
+                return true
+            }
+            error = current.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return false
+    }
+
+    private func emitHlsPlaybackEvent(_ event: String, extra: [String: Any] = [:]) {
         guard currentMode == "hls", hlsPlayer != nil else { return }
         var payload: [String: Any] = ["event": event, "inPipWindow": false]
+        for (k, v) in extra {
+            payload[k] = v
+        }
         for (k, v) in currentHlsPlaybackPayload() {
             payload[k] = v
         }

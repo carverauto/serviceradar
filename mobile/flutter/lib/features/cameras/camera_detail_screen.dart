@@ -302,6 +302,9 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     switch (event.type) {
       case CameraPipEventType.active:
         _isNativeExternalPipActive = !event.inPipWindow;
+        if (event.inPipWindow) {
+          Navigator.of(context).popUntil((route) => route is! PopupRoute);
+        }
         if (!event.inPipWindow && _isRecordingMode) {
           _nativeHlsPosition = _hlsPlayer?.position ?? Duration.zero;
           if (_hlsPlayer?.isPlaying ?? false) {
@@ -311,11 +314,12 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
         }
       case CameraPipEventType.restored:
         _isNativeExternalPipActive = false;
+        _isAppInBackground = false;
         final player = _hlsPlayer;
         if (_isRecordingMode && player != null) {
           final shouldPlay = event.isPlaying ?? _pausedDartHlsForNativePip;
           _applyNativeHlsPosition(player, event);
-          if (shouldPlay && !player.isPlaying) {
+          if (shouldPlay && !player.isPlaying && _canStartDartHls) {
             unawaited(player.play());
           }
         }
@@ -346,12 +350,20 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
         return;
       case CameraPipEventType.failed:
         if (followsNativeHls) {
-          unawaited(_renewExpiredTicket());
+          if (event.isAuthError) {
+            unawaited(_renewExpiredTicket());
+          } else {
+            unawaited(_pipController.exitPiP());
+          }
         }
         return;
     }
     _notifyDetailChanged();
   }
+
+  bool get _canStartDartHls =>
+      !_isNativeExternalPipActive &&
+      (!_isAppInBackground || _pipController.isInPipWindow);
 
   void _applyNativeHlsPosition(CameraHlsPlayer player, CameraPipEvent event) {
     final targetPos = event.position;
@@ -372,15 +384,21 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
         );
       }
       final player = _hlsPlayer;
-      if (player == null || !player.isInitialized) {
-        return null;
+      if (player == null) return null;
+      if (player.isInitialized) {
+        return CameraPipPlaybackContext(
+          mode: CameraPipMode.hls,
+          playlistUri: uri,
+          position: player.position,
+          isPlaying: player.isPlaying,
+        );
       }
-      return CameraPipPlaybackContext(
-        mode: CameraPipMode.hls,
-        playlistUri: uri,
-        position: player.position,
-        isPlaying: player.isPlaying,
-      );
+      final replacingDuringPip =
+          _pipController.isPipActiveOrEntering &&
+          (!player.hasError || (player.isAuthError && _renewingTicket));
+      return replacingDuringPip
+          ? CameraPipPlaybackContext(mode: CameraPipMode.hls, playlistUri: uri)
+          : null;
     }
     final liveState = _liveController.state;
     final peer = liveState.peer;
@@ -403,7 +421,8 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     if (ctx == null && _pipController.isPipActiveOrEntering) {
       unawaited(_pipController.exitPiP());
     }
-    final autoEnter = ctx != null;
+    final autoEnter =
+        ctx != null && (ctx.mode == CameraPipMode.webrtc || ctx.isPlaying);
     final mode = ctx?.mode;
     final textureId = ctx?.textureId;
     final uri = ctx?.playlistUri;
@@ -720,7 +739,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       if (!mounted || _hlsPlayer != player) return;
       if (_isNativeExternalPipActive) {
         _pausedDartHlsForNativePip = true;
-      } else {
+      } else if (_canStartDartHls) {
         await player.play();
       }
       _notifyDetailChanged();

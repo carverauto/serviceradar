@@ -134,12 +134,14 @@ class _PipFakeHlsPlayer implements CameraHlsPlayer {
   final List<Duration> seeks = [];
   int pauseCount = 0;
   int playCount = 0;
+  Completer<void>? initGate;
 
   @override
   VoidCallback? onStateChanged;
 
   @override
   Future<void> initialize() async {
+    await initGate?.future;
     initialized = true;
     onStateChanged?.call();
   }
@@ -198,10 +200,12 @@ class _PipFakeHlsPlayer implements CameraHlsPlayer {
 
 class _PipFakeHlsFactory implements CameraHlsPlayerFactory {
   final List<_PipFakeHlsPlayer> created = [];
+  bool holdInitialization = false;
 
   @override
   CameraHlsPlayer create(Uri playlistUri) {
-    final player = _PipFakeHlsPlayer(playlistUri);
+    final player = _PipFakeHlsPlayer(playlistUri)
+      ..initGate = holdInitialization ? Completer<void>() : null;
     created.add(player);
     return player;
   }
@@ -352,6 +356,43 @@ void main() {
         expect(events.last.isPlaying, isFalse);
       },
     );
+
+    test('a second enterPiP while the first is still entering is rejected without touching the native request', () async {
+      final pending = Completer<bool>();
+      var enterCalls = 0;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            const MethodChannel(MethodChannelCameraPipBridge.channelName),
+            (call) async {
+              if (call.method == 'enterPiP') {
+                enterCalls++;
+                return pending.future;
+              }
+              return null;
+            },
+          );
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+              const MethodChannel(MethodChannelCameraPipBridge.channelName),
+              null,
+            );
+      });
+      final controller = CameraPipController();
+      addTearDown(controller.dispose);
+      const ctx = CameraPipPlaybackContext(
+        mode: CameraPipMode.webrtc,
+        textureId: 7,
+      );
+
+      final first = controller.enterPiP(ctx);
+      expect(await controller.enterPiP(ctx), isFalse);
+      expect(controller.phase, CameraPipPhase.entering);
+      pending.complete(true);
+      expect(await first, isTrue);
+      expect(enterCalls, 1);
+      expect(controller.phase, CameraPipPhase.entering);
+    });
 
     test('AppLockController defers background lock while PiP is active', () {
       final clock = FakeClock(DateTime.utc(2026, 6, 15, 12, 0));
@@ -631,10 +672,20 @@ void main() {
         await tester.pump();
         expect(calls.where((c) => c.method == 'enterPiP'), hasLength(1));
 
+        // A quality sheet left open over the camera is dismissed when the
+        // activity shrinks into the PiP window.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_quality_button')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byType(BottomSheet), findsOneWidget);
+
         await _emitNativePipEvent(tester, {
           'event': 'active',
           'inPipWindow': true,
         });
+        await tester.pumpAndSettle();
+        expect(find.byType(BottomSheet), findsNothing);
 
         // Android transitions Activity to paused while shrunk in PiP window.
         for (final state in const [
@@ -980,6 +1031,237 @@ void main() {
           'isPlaying': true,
         });
         expect(nextPlayer.seeks.last, const Duration(seconds: 140));
+        expect(nextPlayer.isPlaying, isFalse);
+
+        // Native playback refused with an expired ticket renews the window;
+        // any other native failure ends PiP instead of renewing forever.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_pip_button')),
+        );
+        await tester.pump();
+        await _emitNativePipEvent(tester, {
+          'event': 'active',
+          'inPipWindow': false,
+        });
+        final requestsBeforeFailure = playbackRequests;
+        await _emitNativePipEvent(tester, {
+          'event': 'failed',
+          'inPipWindow': false,
+          'positionMs': 30000,
+          'authError': true,
+        });
+        await tester.pump();
+        expect(playbackRequests, requestsBeforeFailure + 1);
+        expect(calls.where((c) => c.method == 'exitPiP'), isEmpty);
+
+        await _emitNativePipEvent(tester, {
+          'event': 'failed',
+          'inPipWindow': false,
+          'positionMs': 0,
+          'authError': false,
+        });
+        await tester.pump();
+        expect(playbackRequests, requestsBeforeFailure + 1);
+        expect(calls.where((c) => c.method == 'exitPiP'), hasLength(1));
+      },
+    );
+
+    testWidgets(
+      'Android in-window PiP keeps recorded playback across window rollover and a dismissed PiP never restarts a background player',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final peerFactory = _PipFakePeerFactory();
+        final hlsFactory = _PipFakeHlsFactory();
+        final calls = <MethodCall>[];
+        var playbackRequests = 0;
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+              const MethodChannel(MethodChannelCameraPipBridge.channelName),
+              (call) async {
+                calls.add(call);
+                if (call.method == 'isSupported') return true;
+                if (call.method == 'enterPiP') return true;
+                return null;
+              },
+            );
+        addTearDown(() {
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(
+                const MethodChannel(MethodChannelCameraPipBridge.channelName),
+                null,
+              );
+        });
+
+        final blockStart = _fixedNow.subtract(const Duration(minutes: 15));
+        final blockEnd = _fixedNow.subtract(const Duration(minutes: 5));
+        final httpClient = _FakeHttpClient((req) {
+          final path = req.uri.path;
+          if (path == '/api/cameras/$_camId/snapshot' ||
+              path.startsWith('/api/cameras/$_camId/timeline/thumbnails/')) {
+            return _png(_fixedNow);
+          }
+          if (path == '/api/camera-relay-sessions' && req.method == 'POST') {
+            return _json(200, {
+              'data': {
+                'id': _relayId,
+                'camera_source_id': _camId,
+                'status': 'active',
+                'playback_state': 'ready',
+                'webrtc_enabled': true,
+                'ice_servers': [],
+              },
+            });
+          }
+          if (path == '/api/camera-relay-sessions/$_relayId/webrtc/session' &&
+              req.method == 'POST') {
+            return _json(200, {
+              'data': {
+                'relay_session_id': _relayId,
+                'viewer_session_id': _viewerId,
+                'offer_sdp': 'v=0\r\ns=synthetic-offer\r\n',
+                'ice_servers': [],
+                'remote_ice_candidates': [],
+                'ice_gathering_state': 'complete',
+              },
+            });
+          }
+          if (path.endsWith('/answer')) {
+            return _json(200, {
+              'data': {
+                'relay_session_id': _relayId,
+                'viewer_session_id': _viewerId,
+                'remote_ice_candidates': [],
+                'ice_gathering_state': 'complete',
+              },
+            });
+          }
+          if (path == '/api/cameras/$_camId/timeline') {
+            return _json(200, {
+              'data': {
+                'camera_source_id': _camId,
+                'from_us': _fixedNow
+                    .subtract(const Duration(hours: 2))
+                    .microsecondsSinceEpoch,
+                'to_us': _fixedNow.microsecondsSinceEpoch,
+                'blocks': [
+                  {
+                    'id': 'blk-1',
+                    'recording_block_id': 'rb-1',
+                    'camera_source_id': _camId,
+                    'timeline_start_us': blockStart.microsecondsSinceEpoch,
+                    'timeline_end_us': blockEnd.microsecondsSinceEpoch,
+                    'playable?': true,
+                  },
+                ],
+                'gaps': [],
+                'buckets': [],
+              },
+            });
+          }
+          if (path == '/api/mobile/v1/cameras/$_camId/playback') {
+            playbackRequests++;
+            final body =
+                jsonDecode(utf8.decode(req.body!)) as Map<String, Object?>;
+            return _json(200, {
+              'data': {
+                'playlist_path':
+                    '/api/mobile/v1/hls/synthetic-ticket-$playbackRequests/index.m3u8',
+                'expires_at': _fixedNow
+                    .add(const Duration(minutes: 10))
+                    .toIso8601String(),
+                'from_us': body['from_us'],
+                'to_us': body['to_us'],
+              },
+            });
+          }
+          return _json(200, {'ok': true});
+        });
+
+        final api = CameraApi(
+          api: ServiceRadarApi(httpClient: httpClient, now: () => _fixedNow),
+          httpClient: httpClient,
+          baseUri: _baseUri,
+          auth: _FakeAuth(),
+          now: () => _fixedNow,
+        );
+        final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
+        addTearDown(queue.dispose);
+        final pipController = CameraPipController();
+        addTearDown(pipController.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildShiftTheme(Brightness.light, TargetPlatform.android),
+            home: MediaQuery(
+              data: const MediaQueryData(
+                size: Size(390, 844),
+                disableAnimations: true,
+              ),
+              child: CameraDetailScreen(
+                camera: _makeCamera(),
+                api: api,
+                snapshotQueue: queue,
+                baseUri: _baseUri,
+                bootstrap: _makeBootstrap(),
+                liveRegistry: CameraLiveSessionRegistry(),
+                peerFactory: peerFactory,
+                hlsPlayerFactory: hlsFactory,
+                pipController: pipController,
+                isMeteredNetwork: () => false,
+                now: _fixedNow,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 2));
+
+        await tester.tap(find.text('Recorded, 10 min'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        final player = hlsFactory.created.single;
+        expect(player.isPlaying, isTrue);
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_pip_button')),
+        );
+        await tester.pump();
+        await _emitNativePipEvent(tester, {
+          'event': 'active',
+          'inPipWindow': true,
+        });
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await tester.pump();
+        expect(player.isPlaying, isTrue);
+
+        // Dart playback nears the end of the 10-minute window, prefetches the
+        // next one, then finishes; the replacement player initializes slowly.
+        hlsFactory.holdInitialization = true;
+        player
+          ..currentPosition = const Duration(minutes: 9, seconds: 30)
+          ..playing = false;
+        player.onStateChanged!();
+        await tester.pump();
+        expect(playbackRequests, 2);
+        player.onStateChanged!();
+        await tester.pump();
+        expect(hlsFactory.created, hasLength(2));
+        final nextPlayer = hlsFactory.created.last;
+        expect(nextPlayer.isInitialized, isFalse);
+        expect(calls.where((c) => c.method == 'exitPiP'), isEmpty);
+        expect(pipController.isPipActive, isTrue);
+
+        // The PiP window is dismissed while the app stays in the background,
+        // before the replacement finishes initializing.
+        await _emitNativePipEvent(tester, {'event': 'stopped'});
+        nextPlayer.initGate!.complete();
+        await tester.pump();
+        await tester.pump();
+        expect(nextPlayer.isInitialized, isTrue);
         expect(nextPlayer.isPlaying, isFalse);
       },
     );

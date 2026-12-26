@@ -25,8 +25,6 @@ class CameraPipPlaybackContext {
     this.playlistUri,
     this.position = Duration.zero,
     this.isPlaying = true,
-    this.aspectRatioWidth = 16,
-    this.aspectRatioHeight = 9,
   });
 
   final CameraPipMode mode;
@@ -34,8 +32,6 @@ class CameraPipPlaybackContext {
   final Uri? playlistUri;
   final Duration position;
   final bool isPlaying;
-  final int aspectRatioWidth;
-  final int aspectRatioHeight;
 
   Map<String, Object?> toWireMap({bool? autoEnterAllowed}) => <String, Object?>{
     'mode': mode.name,
@@ -43,8 +39,6 @@ class CameraPipPlaybackContext {
     if (playlistUri != null) 'playlistUrl': playlistUri.toString(),
     'positionMs': position.inMilliseconds,
     'isPlaying': isPlaying,
-    'aspectRatioWidth': aspectRatioWidth,
-    'aspectRatioHeight': aspectRatioHeight,
     'autoEnterAllowed': ?autoEnterAllowed,
   };
 }
@@ -57,6 +51,7 @@ class CameraPipEvent {
     this.inPipWindow = false,
     this.position,
     this.isPlaying,
+    this.isAuthError = false,
   });
 
   final CameraPipEventType type;
@@ -67,6 +62,10 @@ class CameraPipEvent {
   final bool inPipWindow;
   final Duration? position;
   final bool? isPlaying;
+
+  /// For [CameraPipEventType.failed]: true when the native player was refused
+  /// by the server (expired or revoked ticket), so the window is renewable.
+  final bool isAuthError;
 
   static CameraPipEvent? fromChannelArgs(Object? raw) {
     if (raw is! Map) return null;
@@ -92,6 +91,7 @@ class CameraPipEvent {
       inPipWindow: inPipWindow,
       position: position,
       isPlaying: isPlaying,
+      isAuthError: raw['authError'] == true,
     );
   }
 }
@@ -286,6 +286,7 @@ class CameraPipController extends ChangeNotifier {
   Future<bool> enterPiP(CameraPipPlaybackContext context) async {
     if (_disposed) return false;
     if (_phase == CameraPipPhase.active) return true;
+    if (_phase == CameraPipPhase.entering) return false;
     _lastEvent = null;
     _phase = CameraPipPhase.entering;
     notifyListeners();
