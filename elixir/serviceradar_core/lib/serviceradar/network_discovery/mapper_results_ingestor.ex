@@ -982,9 +982,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   defp execute_topology_bulk([], _pins, _batch), do: {:ok, empty_written_topology_result()}
 
   defp execute_topology_bulk(fresh_records, pins, %{actor: actor, bootstrap?: bootstrap?}) do
-    # Per-record isolation: rejected records are counted into telemetry and
-    # filtered out, while surviving evidence continues to projection and
-    # metric bootstrap inside the same fenced transaction.
+    # Bootstrap settings only for accepted links in this transaction.
+    # Projection and rejection telemetry run after commit.
     fresh_records = last_topology_records(fresh_records)
     rows = Enum.map(fresh_records, &public_topology_record/1)
 
@@ -1646,10 +1645,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   # identity at all — empty `mac` column and no registered :mac identifier
   # rows — or one matching the sighting MAC may be bound. A failed check
   # counts as a conflict (do not bind) rather than crashing the promotion.
-  # NOTE: `find_live_device_uid_by_ip` may already have reactivated a stale
-  # :ip alias before this guard rejects; the reactivation lives in the shared
-  # alias helper (`alias_device_uid/2`) used by non-endpoint paths too, so it
-  # is left in place rather than restructured.
+  # Alias reactivation can commit during address lookup even if this
+  # separate MAC binding check rejects the candidate.
   defp bindable_endpoint_ip_device?(device_uid, mac, actor) do
     not device_mac_column_conflict?(device_uid, mac, actor) and
       not registered_mac_identifier_conflict?(device_uid, mac)
@@ -4353,8 +4350,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     alias_partition == requested_partition
   end
 
-  # The best-ranked eligible alias whose device is live wins, and only that alias
-  # is reactivated when stale.
+  # A failed stale-alias recheck invalidates the lookup. Do not fall
+  # through to a lower-ranked holder from the same snapshot.
   defp select_alias_device_uid(aliases, partition, live?, actor) do
     case ranked_alias(aliases, partition, live?) do
       nil -> nil

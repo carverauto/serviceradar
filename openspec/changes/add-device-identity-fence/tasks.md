@@ -175,11 +175,9 @@ automatic, and the real defect is elsewhere.
       See design D7 and the regressions in `device_correlation_test.exs` and
       `device_correlation_hourly_db_test.exs`.
 
-- [x] 7.7 Take an explicit position on episode scope: per series per detector (already
-      implemented in `event_writer/processors/analytics_signals.ex` via
-      `anomaly_detection_finding_uid/4` including `detector` and in
-      `event_writer/processors/anomaly_episode_registry.ex` scoping episode matching and
-      disambiguation by `detector`).
+- [x] 7.7 Define [episode scope](specs/anomaly-detection/spec.md#requirement-episode-identity-granularity-is-explicit).
+      See `AnalyticsSignals.anomaly_detection_finding_uid/4` and the matching and
+      disambiguation queries in `AnomalyEpisodeRegistry`.
 
 - [x] 7.8 Verify live merge targets for agent, workload and SNMP correlation (#4867).
       `device_correlation_test.exs` also checks source tombstoning and identifier
