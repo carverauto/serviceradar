@@ -231,15 +231,15 @@ defmodule ServiceRadar.Inventory.IdentityReconcilerMergeTest do
     collision_rule_id = Ecto.UUID.generate()
     values_only_rule_id = Ecto.UUID.generate()
 
-    standalone_alert_id = Ecto.UUID.generate()
-    survivor_alert_id = Ecto.UUID.generate()
-    losing_alert_id = Ecto.UUID.generate()
-
     assert {:ok, _} =
              create_device(actor, from_uid, "alert-state-from.example.com", %{ip: "192.0.2.30"})
 
     assert {:ok, _} =
              create_device(actor, to_uid, "alert-state-to.example.com", %{ip: "192.0.2.31"})
+
+    standalone_alert_id = insert_alert!(from_uid, "Standalone open alert")
+    survivor_alert_id = insert_alert!(to_uid, "Survivor open alert")
+    losing_alert_id = insert_alert!(from_uid, "Losing colliding open alert")
 
     standalone_id =
       insert_stateful_alert_rule_state!(
@@ -413,6 +413,54 @@ defmodule ServiceRadar.Inventory.IdentityReconcilerMergeTest do
            } = Map.fetch!(by_id, unrelated_id)
 
     assert unrelated_key == "device_id=#{third_uid}"
+
+    assert %{rows: alert_rows} =
+             Repo.query!(
+               """
+               SELECT id, device_uid, status, resolved_at, resolved_by, resolution_note
+               FROM platform.alerts
+               WHERE id = ANY($1::uuid[])
+               """,
+               [
+                 Enum.map(
+                   [standalone_alert_id, survivor_alert_id, losing_alert_id],
+                   &Ecto.UUID.dump!/1
+                 )
+               ]
+             )
+
+    alerts_by_id =
+      Map.new(alert_rows, fn [id, device_uid, status, resolved_at, resolved_by, resolution_note] ->
+        {Ecto.UUID.cast!(id),
+         %{
+           device_uid: device_uid,
+           status: status,
+           resolved_at: resolved_at,
+           resolved_by: resolved_by,
+           resolution_note: resolution_note
+         }}
+      end)
+
+    assert %{
+             status: "resolved",
+             resolved_by: "system",
+             resolved_at: losing_resolved_at,
+             resolution_note: "Superseded by survivor snapshot during device merge"
+           } = Map.fetch!(alerts_by_id, losing_alert_id)
+
+    assert losing_resolved_at
+
+    assert %{
+             device_uid: ^to_uid,
+             status: "pending",
+             resolved_at: nil
+           } = Map.fetch!(alerts_by_id, survivor_alert_id)
+
+    assert %{
+             device_uid: ^to_uid,
+             status: "pending",
+             resolved_at: nil
+           } = Map.fetch!(alerts_by_id, standalone_alert_id)
   end
 
   test "merge preserves manual classification before combining provenance", %{actor: actor} do
@@ -950,6 +998,20 @@ defmodule ServiceRadar.Inventory.IdentityReconcilerMergeTest do
     )
 
     episode_uid
+  end
+
+  defp insert_alert!(device_uid, title) do
+    %{rows: [[id]]} =
+      Repo.query!(
+        """
+        INSERT INTO platform.alerts (title, severity, status, device_uid)
+        VALUES ($1, 'warning', 'pending', $2)
+        RETURNING id
+        """,
+        [title, device_uid]
+      )
+
+    Ecto.UUID.cast!(id)
   end
 
   defp insert_stateful_alert_rule_state!(rule_id, group_key, group_values, attrs) do

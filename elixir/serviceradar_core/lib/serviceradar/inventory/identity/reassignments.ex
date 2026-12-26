@@ -343,7 +343,9 @@ defmodule ServiceRadar.Inventory.Identity.Reassignments do
   Matching rows are locked in deterministic `id` order, returning early when
   none exist. Subsequent collision deletion and in-place updates are scoped to
   those locked `id`s while collision detection still inspects all existing rows
-  so survivor snapshots are preserved.
+  so survivor snapshots are preserved. Any still-open alert referenced only by
+  a deleted colliding snapshot is resolved so the merge does not leave an
+  orphaned open alert on the survivor.
   """
   @spec reassign_stateful_alert_rule_states(String.t(), String.t()) :: :ok | {:error, term()}
   def reassign_stateful_alert_rule_states(from_id, to_id)
@@ -390,6 +392,7 @@ defmodule ServiceRadar.Inventory.Identity.Reassignments do
             '|'
           )
       )
+    RETURNING src.alert_id
     """
 
     update_sql = """
@@ -411,9 +414,38 @@ defmodule ServiceRadar.Inventory.Identity.Reassignments do
     WHERE id = ANY($3::uuid[])
     """
 
-    with {:ok, _} <- Repo.query(delete_sql, [from_id, to_id, locked_ids]),
+    with {:ok, %{rows: deleted_rows}} <- Repo.query(delete_sql, [from_id, to_id, locked_ids]),
          {:ok, _} <- Repo.query(update_sql, [from_id, to_id, locked_ids]) do
-      :ok
+      deleted_rows
+      |> Enum.map(fn [alert_id] -> alert_id end)
+      |> Enum.reject(&is_nil/1)
+      |> Enum.uniq()
+      |> retire_superseded_alerts()
+    end
+  end
+
+  defp retire_superseded_alerts([]), do: :ok
+
+  defp retire_superseded_alerts(alert_ids) do
+    sql = """
+    UPDATE platform.alerts AS a
+    SET status = 'resolved',
+        resolved_at = (now() AT TIME ZONE 'utc'),
+        resolved_by = 'system',
+        resolution_note = 'Superseded by survivor snapshot during device merge',
+        updated_at = (now() AT TIME ZONE 'utc')
+    WHERE a.id = ANY($1::uuid[])
+      AND a.status IN ('pending', 'acknowledged', 'escalated')
+      AND NOT EXISTS (
+        SELECT 1
+        FROM platform.stateful_alert_rule_states AS s
+        WHERE s.alert_id = a.id
+      )
+    """
+
+    case Repo.query(sql, [alert_ids]) do
+      {:ok, _} -> :ok
+      {:error, _} = error -> error
     end
   end
 

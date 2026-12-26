@@ -7,20 +7,31 @@ defmodule ServiceRadar.Inventory.Identity.ReassignmentsTest do
   use ExUnit.Case, async: true
 
   alias AshPostgres.DataLayer.Info
+  alias ServiceRadar.Automation.Ansible.AwxHostMembership
   alias ServiceRadar.CompositeChecks.DeviceCompositeCheckResult
   alias ServiceRadar.DeclarativeChecks.DeclarativeCheckEdgeObservation
   alias ServiceRadar.DeclarativeChecks.DeclarativeCheckInstance
   alias ServiceRadar.Identity.DeviceAliasState
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Inventory.Availability
+  alias ServiceRadar.Inventory.Availability.DeviceEvidence
   alias ServiceRadar.Inventory.DeviceAgentAvailability
   alias ServiceRadar.Inventory.DeviceIdentifier
   alias ServiceRadar.Inventory.DeviceSourceObservation
+  alias ServiceRadar.Inventory.EndpointInventoryArtifact
+  alias ServiceRadar.Inventory.EndpointInventoryPackage
+  alias ServiceRadar.Inventory.EndpointInventoryScan
   alias ServiceRadar.Inventory.Identity.EndpointInventoryMoves
   alias ServiceRadar.Inventory.Identity.Reassignments
   alias ServiceRadar.Inventory.Interface
+  alias ServiceRadar.Inventory.InterfaceSettings
+  alias ServiceRadar.Inventory.VirtualizationGuest
+  alias ServiceRadar.Inventory.VirtualizationHost
+  alias ServiceRadar.Inventory.VirtualizationHostDisk
+  alias ServiceRadar.Inventory.VirtualizationNetworkInterface
   alias ServiceRadar.Monitoring.Alert
   alias ServiceRadar.Monitoring.ServiceCheck
+  alias ServiceRadar.Observability.AnomalyEpisode
   alias ServiceRadar.Observability.StatefulAlertRuleState
 
   @expected_entries [
@@ -154,12 +165,25 @@ defmodule ServiceRadar.Inventory.Identity.ReassignmentsTest do
     Alert,
     Agent,
     DeviceAgentAvailability,
+    DeviceEvidence,
     DeviceCompositeCheckResult,
     DeclarativeCheckInstance,
     DeclarativeCheckEdgeObservation,
     DeviceAliasState,
-    Interface
+    Interface,
+    InterfaceSettings,
+    AnomalyEpisode,
+    EndpointInventoryScan,
+    EndpointInventoryArtifact,
+    EndpointInventoryPackage,
+    VirtualizationGuest,
+    VirtualizationHost,
+    VirtualizationNetworkInterface,
+    VirtualizationHostDisk,
+    AwxHostMembership
   ]
+
+  @sql_only_tables MapSet.new(["platform.device_identifier_archive"])
 
   describe "reassigned_tables/0" do
     test "entries are well-formed, unique, and point to exported handlers" do
@@ -196,11 +220,14 @@ defmodule ServiceRadar.Inventory.Identity.ReassignmentsTest do
     test "Ash-backed entries match compiled AshPostgres schema and table metadata" do
       declared_tables = MapSet.new(Reassignments.reassigned_tables(), & &1.table)
 
-      Enum.each(@ash_resources, fn resource ->
-        assert Code.ensure_loaded?(resource)
-        expected_table = "#{Info.schema(resource)}.#{Info.table(resource)}"
-        assert MapSet.member?(declared_tables, expected_table)
-      end)
+      ash_tables =
+        MapSet.new(@ash_resources, fn resource ->
+          assert Code.ensure_loaded?(resource)
+          "#{Info.schema(resource)}.#{Info.table(resource)}"
+        end)
+
+      assert MapSet.subset?(ash_tables, declared_tables)
+      assert MapSet.difference(declared_tables, ash_tables) == @sql_only_tables
     end
   end
 
