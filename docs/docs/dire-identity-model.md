@@ -326,10 +326,15 @@ linking and the conditions that open a de-duplication task, see
 This step never binds by node name alone, because two clusters can share node names.
 It never binds a node to a device that holds another node's integration id, so a
 node of a second cluster at an address the first cluster's node already holds
-does not bind there. The sync's hostname-agreement rule (above) is a separate
-path. When two nodes of one result report the same address, neither node
-resolves through it. Exactly one device must qualify across the remaining
-addresses; two qualifying devices leave the node unresolved by this step.
+does not bind there. Hypervisor enrichment never resolves a host or guest by name
+or hostname: when a newly created host or guest device carries a hostname matching
+exactly one other live, non-retired device in its partition, it records a
+`policy_block` identity decision (`hostname_agreement_not_identity`, source
+`hypervisor_name`) naming both devices and opening a de-duplication task. The
+sync's hostname-agreement rule (above) is a separate path. When two nodes of one
+result report the same address, neither node resolves through it. Exactly one
+device must qualify across the remaining addresses; two qualifying devices leave
+the node unresolved by this step.
 
 A node found this way that already has a record holding nothing but its own
 integration ids and no agent can merge that record into the fingerprinted device
@@ -500,9 +505,10 @@ for dry-run review, execution gates, and device/source allowlists.
   records. A first pass over a controller whose records are mostly stale is therefore refused
   until the override admits it. Hypervisor enrichment's guest-candidate query excludes a
   `source_retired` record, whatever retired it, on address, MAC, an identifier it still holds
-  and an AWX hint, and the name index skips one. A batch that already names the record by uid
-  still returns it. The identifier-row lookup stays unfiltered; the DIRE lifecycle note
-  (`formal/dire/README.md`) says why.
+  and an AWX hint; hypervisor enrichment does not resolve devices by name, and its
+  `hypervisor_name` review lookup also skips `source_retired` records. A batch that already
+  names the record by uid still returns it. The identifier-row lookup stays unfiltered; the
+  DIRE lifecycle note (`formal/dire/README.md`) says why.
 - Retired-only records (`Identity.SourceRetirement`): a retirement that leaves a live record
   with no source-authoritative id and no agent id, no identity-bearing observation within T,
   and not created by an operator marks it `source_retired` in the same transaction

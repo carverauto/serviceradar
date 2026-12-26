@@ -118,19 +118,19 @@ invented uids and names). Unboxed database tests delete every row they create.
       record ahead of the MAC.
 
 ## 5. Hypervisor enrichment and Proxmox (A8, A9, D7, D8)
-- [ ] 5.1 `HypervisorEnrichmentIngestor`: remove the name collection, the name arms of
+- [x] 5.1 `HypervisorEnrichmentIngestor`: remove the name collection, the name arms of
       `device_lookup_sql/0`, `by_name`, and `maybe_lookup_device_by_record_name/2` /
       `lookup_device_by_record_name/2`.
-- [ ] 5.2 Record the D1 decision (source `hypervisor_name`) when a host or guest is written as
+- [x] 5.2 Record the D1 decision (source `hypervisor_name`) when a host or guest is written as
       its own device while exactly one live device in its partition carries its name.
-- [ ] 5.3 **Regression**: a host or guest record whose only link to a live device is its name is
+- [x] 5.3 **Regression**: a host or guest record whose only link to a live device is its name is
       not resolved to that device; replace `awx_source_retirement_test.exs` line 230, whose
       premise (hostname-only guest lookup) no longer exists.
 - [ ] 5.4 If OC3 shows the no-source-scope path of `ProxmoxEnrichmentIngestor.device_uid_for_node/3`
       is reachable: derive the node's uid seed from its cluster-scoped id instead of
       `proxmox:pve:<node>`. **Regression**: two same-named nodes of different clusters without a
       source scope get different devices.
-- [ ] 5.5 **Guard**: a scoped v2/v3 node id still resolves its node; an unscoped `proxmox:` value
+- [x] 5.5 **Guard**: a scoped v2/v3 node id still resolves its node; an unscoped `proxmox:` value
       is still rejected by `ambiguous_name_keyed?/1`.
 
 ## 6. Camera inventory (A10, D9)
