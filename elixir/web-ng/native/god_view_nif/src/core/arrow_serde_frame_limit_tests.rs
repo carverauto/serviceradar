@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use arrow_array::{
     builder::{Float64Builder, ListBuilder},
+    new_null_array,
     types::Int32Type,
     Array, ArrayRef, DictionaryArray, Float64Array, Int32Array, Int64Array, RecordBatch,
     StringArray, StructArray,
@@ -68,7 +69,7 @@ fn spectrum_batch(bins: usize) -> RecordBatch {
 
 fn with_column(batch: &RecordBatch, name: &str, column: ArrayRef) -> RecordBatch {
     let mut fields = batch.schema().fields().to_vec();
-    fields.push(Arc::new(required(name, column.data_type().clone())));
+    fields.push(Arc::new(Field::new(name, column.data_type().clone(), true)));
     let mut columns = batch.columns().to_vec();
     columns.push(column);
     RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap()
@@ -142,16 +143,85 @@ fn decodes_a_stream_up_to_the_field_limit_and_refuses_one_field_more() {
     let over_limit = with_extra_columns(&pose, spare + 1);
     let result = decode_fieldsurvey_pose_payload(&encode_stream(&[&over_limit]));
     assert!(matches!(result, Err(rustler::Error::BadArg)));
+
+    // Positive control: a small List<Struct<...>> stays under the 64-field limit and decodes.
+    let small_nested: Vec<Arc<Field>> = (0..3)
+        .map(|i| Arc::new(Field::new(format!("nested_{i}"), DataType::Float64, true)))
+        .collect();
+    let list_of_small_struct = new_null_array(
+        &DataType::List(Arc::new(Field::new(
+            "item",
+            DataType::Struct(small_nested.into()),
+            true,
+        ))),
+        1,
+    );
+    let nested_under_limit = with_column(&pose, "nested_small", list_of_small_struct);
+    let rows = decode_fieldsurvey_pose_payload(&encode_stream(&[&nested_under_limit])).unwrap();
+    assert_eq!(rows.len(), 1);
+
+    // Fields nested inside a List<Struct<...>> also count toward the 64-field limit.
+    let nested_fields: Vec<Arc<Field>> = (0..65)
+        .map(|i| Arc::new(Field::new(format!("nested_{i}"), DataType::Float64, true)))
+        .collect();
+    let list_of_wide_struct = new_null_array(
+        &DataType::List(Arc::new(Field::new(
+            "item",
+            DataType::Struct(nested_fields.into()),
+            true,
+        ))),
+        1,
+    );
+    let nested_over_limit = with_column(&pose, "nested_wide", list_of_wide_struct);
+    let result = decode_fieldsurvey_pose_payload(&encode_stream(&[&nested_over_limit]));
+    assert!(matches!(result, Err(rustler::Error::BadArg)));
 }
 
 #[test]
 fn refuses_a_stream_with_a_dictionary_column_at_any_depth() {
+    let plain_list = new_null_array(
+        &DataType::List(Arc::new(Field::new("item", DataType::Utf8, true))),
+        1,
+    );
+    let ok_batch = with_column(&pose_batch(1), "extra", plain_list);
+    assert_eq!(
+        decode_fieldsurvey_pose_payload(&encode_stream(&[&ok_batch]))
+            .unwrap()
+            .len(),
+        1
+    );
+
     let labels: DictionaryArray<Int32Type> = ["label"].into_iter().collect();
     let labels: ArrayRef = Arc::new(labels);
     let label_field = Arc::new(required("label", labels.data_type().clone()));
-    let nested: ArrayRef = Arc::new(StructArray::from(vec![(label_field, labels.clone())]));
+    let nested_struct: ArrayRef = Arc::new(StructArray::from(vec![(label_field, labels.clone())]));
+    let nested_list = new_null_array(
+        &DataType::List(Arc::new(Field::new(
+            "item",
+            labels.data_type().clone(),
+            true,
+        ))),
+        1,
+    );
+    let nested_map = new_null_array(
+        &DataType::Map(
+            Arc::new(Field::new(
+                "entries",
+                DataType::Struct(
+                    vec![
+                        Arc::new(Field::new("keys", DataType::Utf8, false)),
+                        Arc::new(Field::new("values", labels.data_type().clone(), true)),
+                    ]
+                    .into(),
+                ),
+                false,
+            )),
+            false,
+        ),
+        1,
+    );
 
-    for column in [labels, nested] {
+    for column in [labels, nested_struct, nested_list, nested_map] {
         let batch = with_column(&pose_batch(1), "extra", column);
 
         let result = decode_fieldsurvey_pose_payload(&encode_stream(&[&batch]));

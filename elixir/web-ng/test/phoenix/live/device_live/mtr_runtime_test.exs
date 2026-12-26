@@ -65,6 +65,30 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MtrRuntimeTest do
       refute_received :direct_dispatch_attempted
     end
 
+    test "passes the caller actor through the default policy dispatch closure" do
+      test_pid = self()
+      user = %{id: "00000000-0000-4000-8000-000000000002"}
+
+      dispatch_policy_fun = fn target_ctx, policy, mode, incident_id, opts ->
+        send(test_pid, {:policy_dispatched, target_ctx, policy, mode, incident_id, opts})
+        {:ok, ["agent-09"]}
+      end
+
+      assert {:ok, "agent-09"} =
+               MtrRuntime.queue_trace(socket(), @device_ip,
+                 list_policies: fn -> {:ok, [@policy]} end,
+                 dispatch_policy_fun: dispatch_policy_fun,
+                 list_agents: direct_dispatch_probe(),
+                 actor: user
+               )
+
+      assert_received {:policy_dispatched, target_ctx, policy, :baseline, nil, opts}
+      assert target_ctx.target_ip == @device_ip
+      assert policy.id == @policy.id
+      assert opts[:actor] == user
+      refute_received :direct_dispatch_attempted
+    end
+
     test "does not dispatch again when the policy dispatched but the cooldown row failed" do
       log =
         capture_log(fn ->

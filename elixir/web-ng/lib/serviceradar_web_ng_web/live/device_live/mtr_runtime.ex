@@ -252,9 +252,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MtrRuntime do
 
   defp dispatch_deps(opts) do
     actor = Keyword.get(opts, :actor)
+    dispatch_policy_fun = Keyword.get(opts, :dispatch_policy_fun, &MtrAutomationDispatcher.dispatch_for_mode/5)
 
     dispatch_for_mode = fn target_ctx, policy, mode ->
-      MtrAutomationDispatcher.dispatch_for_mode(target_ctx, policy, mode, nil, actor: actor)
+      dispatch_policy_fun.(target_ctx, policy, mode, nil, actor: actor)
     end
 
     %{

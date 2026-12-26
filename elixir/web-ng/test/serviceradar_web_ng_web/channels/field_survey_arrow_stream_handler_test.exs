@@ -153,6 +153,38 @@ defmodule ServiceRadarWebNGWeb.Channels.FieldSurveyArrowStreamHandlerTest do
                     }}
   end
 
+  test "rejects Arrow file format frames through the real NIF decoder without crashing the socket" do
+    parent = self()
+    arrow_file_magic = "ARROW1\0\0" <> :binary.copy(<<0>>, 32)
+
+    {:ok, state} =
+      init_handler(
+        session_id: "survey-file-format",
+        user_id: "user-1",
+        stream_type: :pose_samples,
+        bulk_insert_pose: fn _session_id, _samples -> flunk("bulk insert should not run") end,
+        archive_frame: fn payload, metadata ->
+          send(parent, {:archive_frame, payload, metadata})
+          true
+        end
+      )
+
+    assert {:ok, state} =
+             FieldSurveyArrowStreamHandler.handle_in({arrow_file_magic, [opcode: :binary]}, state)
+
+    assert state.message_count == 1
+    assert state.rows_received == 0
+    assert state.frames_archived == 1
+
+    assert_receive {:archive_frame, ^arrow_file_magic,
+                    %{
+                      session_id: "survey-file-format",
+                      stream_type: :pose_samples,
+                      row_count: 0,
+                      decode_status: :error
+                    }}
+  end
+
   test "ignores text frames" do
     {:ok, state} =
       init_handler(
