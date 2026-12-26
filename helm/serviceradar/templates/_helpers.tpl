@@ -2580,3 +2580,42 @@ dnsConfig:
       - key: {{ printf "%s.conf" . | quote }}
         path: ssl_dist.conf
 {{- end -}}
+
+{{- define "serviceradar.extraFlowEnv" -}}
+        {{- /* Exact EventWriter flow consumer subjects: concrete flows.raw.* only. */ -}}
+        {{- /* flow.host-slice.* is attribution intermediate (joiner), not ocsf consumers. */ -}}
+        {{- /* Whole-token wildcards that cover the raw-flow namespace fail closed. */ -}}
+        {{- $extraFlowSubjects := list -}}
+        {{- $fcConfig := dict -}}
+        {{- if and .Values.flowCollector .Values.flowCollector.config }}
+          {{- $fcConfig = .Values.flowCollector.config -}}
+        {{- end }}
+        {{- range (default list (get $fcConfig "stream_subjects")) }}
+          {{- $subj := . | toString -}}
+          {{- if $subj }}
+            {{- /* Reject any whole-token wildcard filter: *.>, *.raw.>, flows.>, > all cover flows.raw.*. Binary Config::validate is the source of truth for NATS-pattern overlap. */ -}}
+            {{- if regexMatch "(^|\\.)(\\*|\\>)(\\.|$)" $subj }}
+              {{- fail (printf "flowCollector.config.stream_subjects entry %q uses a whole-token NATS wildcard. Use concrete flows.raw.<name> leaves; ownership filters (including *.> / flows.>) leave extensions unconsumed and can overlap events." $subj) -}}
+            {{- end }}
+            {{- if and (ne $subj "flows.raw.netflow") (ne $subj "flows.raw.sflow") (hasPrefix "flows.raw." $subj) }}
+              {{- $extraFlowSubjects = append $extraFlowSubjects $subj -}}
+            {{- end }}
+          {{- end }}
+        {{- end }}
+        {{- range (default list (get $fcConfig "listeners")) }}
+          {{- $subj := default "" .subject -}}
+          {{- if $subj }}
+            {{- /* Publish subjects must always be concrete — unconditional wildcard reject. */ -}}
+            {{- if regexMatch "(^|\\.)(\\*|\\>)(\\.|$)" $subj }}
+              {{- fail (printf "flowCollector.config.listeners subject %q uses a whole-token NATS wildcard. Listener publish subjects must be concrete." $subj) -}}
+            {{- end }}
+            {{- if and (ne $subj "flows.raw.netflow") (ne $subj "flows.raw.sflow") (hasPrefix "flows.raw." $subj) }}
+              {{- $extraFlowSubjects = append $extraFlowSubjects $subj -}}
+            {{- end }}
+          {{- end }}
+        {{- end }}
+        {{- if $extraFlowSubjects }}
+        - name: EVENT_WRITER_FLOW_EXTRA_SUBJECTS
+          value: {{ $extraFlowSubjects | uniq | join "," | quote }}
+        {{- end }}
+{{- end -}}

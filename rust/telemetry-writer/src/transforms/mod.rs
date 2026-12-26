@@ -236,13 +236,13 @@ pub fn dispatch_dataset(
         DatasetId::Mtr => misc::transform_mtr(msg, ctx, arena, sinks, outputs),
         DatasetId::AdhocScan => misc::transform_adhoc_scan(msg, ctx, arena, sinks, outputs),
         DatasetId::ExposureTransitions => {
-            exposure::transform_transitions(msg, ctx, arena, &mut [], outputs)
+            exposure::transform_transitions(msg, ctx, outputs)
         }
         DatasetId::ExposureDimensions => {
-            exposure::transform_dimensions(msg, ctx, arena, &mut [], outputs)
+            exposure::transform_dimensions(msg, ctx, outputs)
         }
         DatasetId::ExposureSnapshots => {
-            exposure::transform_snapshots(msg, ctx, arena, &mut [], outputs)
+            exposure::transform_snapshots(msg, ctx, outputs)
         }
         DatasetId::Trivy => control_signals::transform_trivy(msg, ctx, arena, sinks, outputs),
         DatasetId::K8sNodes => {

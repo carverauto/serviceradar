@@ -33,6 +33,7 @@ use crate::worker::nats::prost_encode_bytes;
 pub(in crate::worker::core_worker) enum PubKind {
     Candidate,
     Deferred,
+    Ledger { waiting_store: bool },
     StateInput,
     Republish,
 }
@@ -175,14 +176,18 @@ impl PendingPublishQueue {
         }
     }
 
-    pub(in crate::worker::core_worker) fn release_deferred_candidates(
+    pub(in crate::worker::core_worker) fn release_deferred_publications(
         &mut self,
         msg_idx: u32,
         now: Instant,
     ) {
         for item in &mut self.queued {
-            if item.msg_idx == msg_idx && item.kind == PubKind::Deferred {
-                item.kind = PubKind::Candidate;
+            if item.msg_idx == msg_idx {
+                item.kind = match item.kind {
+                    PubKind::Deferred => PubKind::Candidate,
+                    PubKind::Ledger { waiting_store: true } => PubKind::Ledger { waiting_store: false },
+                    _ => continue,
+                };
                 item.next_attempt_at = now;
             }
         }
@@ -217,7 +222,7 @@ impl PendingPublishQueue {
             PubKind::Republish => {
                 report.acked_republishes.push(item.msg_idx);
             }
-            PubKind::StateInput => {
+            PubKind::StateInput | PubKind::Ledger { .. } => {
                 report.state_inputs_published += 1;
                 report.acked_state_inputs.push(item.msg_idx);
                 if let Some(state) = self.msg_states.get_mut(&item.msg_idx) {
@@ -301,6 +306,16 @@ impl PendingPublishQueue {
         report
     }
 
+    pub(super) fn waiting_on_dependencies(&self, item: &PendingPublish) -> bool {
+        match item.kind {
+                PubKind::Deferred | PubKind::Ledger { waiting_store: true } => true,
+                PubKind::Ledger { waiting_store: false } => self.queued.iter()
+                    .chain(self.in_flight.iter().map(|active| &active.item))
+                    .any(|p| p.msg_idx == item.msg_idx && p.kind == PubKind::Republish),
+                _ => false,
+            }
+    }
+
     pub(in crate::worker::core_worker) fn spawn_due(
         &mut self,
         js: &async_nats::jetstream::Context,
@@ -327,7 +342,7 @@ impl PendingPublishQueue {
                 self.queued.push_back(item);
                 continue;
             }
-            if item.kind == PubKind::Deferred || item.next_attempt_at > now {
+            if self.waiting_on_dependencies(&item) || item.next_attempt_at > now {
                 if let Some(key) = &item.order_key {
                     blocked_keys.insert(key.clone());
                 }

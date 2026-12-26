@@ -103,6 +103,11 @@ pub(in crate::worker::core_worker) fn build_bindings(
         } else {
             let durable = durable_name(DEFAULT_CONSUMER_BASE, binding.consumer);
             out.push(BindingState::new(binding, durable, None));
+            if binding.consumer == "NETFLOW_RAW" {
+                for extra in crate::worker::routing::extra_flow_durables() {
+                    out.push(BindingState::new(binding, extra, None));
+                }
+            }
         }
     }
     out
@@ -111,6 +116,7 @@ pub(in crate::worker::core_worker) fn build_bindings(
 /// Worker-wide pull budget usage summed across all bindings.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(super) struct PullBudgetUsage {
+    pub(super) reservation_shares: usize,
     pub(super) in_flight_messages: usize,
     pub(super) pending_pull_messages: usize,
     pub(super) in_flight_bytes: usize,
@@ -139,13 +145,14 @@ pub(super) fn pull_grant_for_binding(
     binding_in_flight_msgs: usize,
     binding_in_flight_bytes: usize,
 ) -> (usize, usize) {
+    let shares = worker_usage.reservation_shares.max(1);
     let worker_free_msgs = worker_max_msgs.saturating_sub(worker_usage.total_messages());
     let worker_free_bytes = worker_max_bytes.saturating_sub(worker_usage.total_bytes());
     let binding_free_msgs = binding_max_msgs.saturating_sub(binding_in_flight_msgs);
     let binding_free_bytes = binding_max_bytes.saturating_sub(binding_in_flight_bytes);
     (
-        worker_free_msgs.min(binding_free_msgs),
-        worker_free_bytes.min(binding_free_bytes),
+        worker_free_msgs.min(binding_free_msgs).min((worker_max_msgs / shares).max(1)),
+        worker_free_bytes.min(binding_free_bytes).min((worker_max_bytes / shares).max(1)),
     )
 }
 

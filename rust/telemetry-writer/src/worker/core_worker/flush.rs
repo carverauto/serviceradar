@@ -367,7 +367,7 @@ impl CoreWorker {
                 .get(msg_idx)
                 .is_some_and(|s| s.sealed && !s.dead_lettered && s.pending_table_loads == 0);
             if all_loads_committed {
-                self.pending_pubs.release_deferred_candidates(msg_idx, now);
+                self.pending_pubs.release_deferred_publications(msg_idx, now);
             }
         }
         if !poison.is_empty() {

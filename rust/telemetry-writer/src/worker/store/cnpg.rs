@@ -54,8 +54,8 @@ impl CnpgStore {
         &self.config
     }
 
-    async fn connect(&mut self) -> Result<&mut CnpgCopyClient, StoreFailure> {
-        if self.client.is_none() {
+    pub(super) async fn connect(&mut self) -> Result<&mut CnpgCopyClient, StoreFailure> {
+        if self.client.as_ref().is_none_or(CnpgCopyClient::is_closed) {
             let dsn = build_dsn(&self.config)
                 .await
                 .map_err(|err| StoreFailure::Transient(format!("{err:#}")))?;

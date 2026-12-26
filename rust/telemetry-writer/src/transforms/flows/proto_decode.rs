@@ -338,40 +338,8 @@ pub(super) fn transform_flow_protobuf(
         }
     }
 
-    // Emit NetFlow interface cache entries for non-zero input_snmp / output_snmp.
-    if let Some((_, exporter_ip)) = sampler_ip {
-        for if_idx in [flow.in_if, flow.out_if] {
-            if if_idx > 0 {
-                let mut key_buf = wire::StackStr::<128>::new();
-                let fits = write!(&mut key_buf, "nfif:{partition}:{exporter_ip}:{if_idx}").is_ok();
-                let key_str = key_buf.as_str();
-                if fits && !wire::mark_state_input_seen(key_str, outputs) {
-                    continue;
-                }
-                outputs.state_inputs.push(StateInput {
-                    family: StateFamily::NetflowInterfaceCache as i32,
-                    contract_version: 1,
-                    idempotency_key: key_str.to_owned(),
-                    block: u32::from(block_for_key(key_str)),
-                    source_stream: msg.stream.to_owned(),
-                    source_sequence: msg.stream_seq,
-                    source_subject: msg.subject.to_owned(),
-                    received_at_ns: msg.received_at_us.saturating_mul(1_000),
-                    payload: Some(state_input::Payload::NetflowInterfaceCacheEntry(
-                        NetflowInterfaceCacheEntry {
-                            exporter_ip: exporter_ip.to_owned(),
-                            if_index: if_idx as i32,
-                            interface_name: String::new(),
-                            interface_alias: String::new(),
-                            device_uid: String::new(),
-                            partition: partition.to_owned(),
-                            observed_at_ns: time_us.saturating_mul(1_000),
-                            metadata_json: "{}".to_owned(),
-                        },
-                    )),
-                });
-            }
-        }
+    if let Some((_, exporter)) = sampler_ip {
+        emit_interfaces(msg, partition, exporter, [flow.in_if as i32, flow.out_if as i32], time_us, outputs);
     }
 
     // Emit idempotent BGP routing observation when AS path is present.
@@ -425,4 +393,48 @@ pub(super) fn transform_flow_protobuf(
     }
 
     Ok(TransformOutcome::Stored)
+}
+
+pub(super) fn emit_interfaces(
+    msg: &MessageView<'_>, partition: &str, exporter_ip: &str,
+    indexes: [i32; 2], time_us: i64, outputs: &mut TransformOutputs,
+) {
+    for if_idx in indexes {
+        if if_idx > 0 {
+            let mut key_buf = wire::StackStr::<128>::new();
+            let fits = write!(&mut key_buf, "nfif:{partition}:{exporter_ip}:{if_idx}").is_ok();
+            let full;
+            let key_str = if fits {
+                key_buf.as_str()
+            } else {
+                full = format!("nfif:{partition}:{exporter_ip}:{if_idx}");
+                &full
+            };
+            if !wire::mark_state_input_seen(key_str, outputs) {
+                continue;
+            }
+            outputs.state_inputs.push(StateInput {
+                family: StateFamily::NetflowInterfaceCache as i32,
+                contract_version: 1,
+                idempotency_key: key_str.to_owned(),
+                block: u32::from(block_for_key(key_str)),
+                source_stream: msg.stream.to_owned(),
+                source_sequence: msg.stream_seq,
+                source_subject: msg.subject.to_owned(),
+                received_at_ns: msg.received_at_us.saturating_mul(1_000),
+                payload: Some(state_input::Payload::NetflowInterfaceCacheEntry(
+                    NetflowInterfaceCacheEntry {
+                        exporter_ip: exporter_ip.to_owned(),
+                        if_index: if_idx,
+                        interface_name: String::new(),
+                        interface_alias: String::new(),
+                        device_uid: String::new(),
+                        partition: partition.to_owned(),
+                        observed_at_ns: time_us.saturating_mul(1_000),
+                        metadata_json: "{}".to_owned(),
+                    },
+                )),
+            });
+        }
+    }
 }

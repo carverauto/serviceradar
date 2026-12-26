@@ -142,3 +142,18 @@ fn four_bindings_sharing_budget_of_ten_never_exceed_ten_permits() {
     );
     assert_eq!(grant_msgs, 1);
 }
+
+#[test]
+fn four_idle_reservations_leave_room_for_a_fifth_binding() {
+    let mut usage = PullBudgetUsage { reservation_shares: 5, ..Default::default() };
+    for _ in 0..4 {
+        let (messages, bytes) = pull_grant_for_binding(1024, 32 << 20, usage, 1024, 8 << 20, 0, 0);
+        assert!(messages > 0 && bytes > 0);
+        usage.pending_pull_messages += messages;
+        usage.pending_pull_bytes += bytes;
+    }
+    usage.reservation_shares = 1;
+    let (messages, bytes) = pull_grant_for_binding(1024, 32 << 20, usage, 1024, 8 << 20, 0, 0);
+    assert!(messages > 0 && bytes >= 1 << 20);
+    assert!(usage.total_bytes() + bytes <= 32 << 20);
+}

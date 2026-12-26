@@ -68,7 +68,7 @@ fn deferred_candidate_waits_for_store_commit_and_drops_on_cancel() {
     queue.stash_deferred_candidates(1, &[synthetic_candidate("r1", "g1", 1, 8)]);
     assert_eq!(queue.deferred_count(), 1);
     assert_eq!(queue.queued_count(), 0);
-    queue.release_deferred_candidates(1, now);
+    queue.release_deferred_publications(1, now);
     assert_eq!(queue.deferred_count(), 0);
     assert_eq!(queue.queued_count(), 1);
     assert_eq!(
@@ -79,7 +79,7 @@ fn deferred_candidate_waits_for_store_commit_and_drops_on_cancel() {
     // Message 2 fails store commit / gets bisected to DLQ -> dropped, never published.
     queue.stash_deferred_candidates(2, &[synthetic_candidate("r2", "g2", 2, 16)]);
     queue.cancel_message(2);
-    queue.release_deferred_candidates(2, now);
+    queue.release_deferred_publications(2, now);
     assert_eq!(queue.deferred_count(), 0);
     assert_eq!(queue.queued_count(), 1);
 }
@@ -148,4 +148,23 @@ fn seen_keys_commit_only_when_every_state_input_is_acked() {
     queue.record_acked(state_pub(7, "state.v1.b.b000", now), &mut r2);
     assert_eq!(r2.commit_seen_keys, vec![42, 99]);
     assert_eq!(r2.state_inputs_published, 1);
+}
+
+#[test]
+fn ledger_requires_store_commit_and_successful_addon_publication() {
+    let now = Instant::now();
+    let mut queue = PendingPublishQueue::new(Duration::from_secs(1));
+    let mut ledger = state_pub(4, "state.v1.edge_record_ledger.b000", now);
+    ledger.kind = PubKind::Ledger { waiting_store: true };
+    assert!(queue.waiting_on_dependencies(&ledger));
+    queue.push(ledger);
+    queue.release_deferred_publications(4, now);
+    let ledger = queue.queued.pop_front().unwrap();
+    let mut addon = state_pub(4, "addons.records.example.v1", now);
+    addon.kind = PubKind::Republish;
+    queue.push(addon);
+    assert!(queue.waiting_on_dependencies(&ledger));
+    let addon = queue.queued.pop_front().unwrap();
+    queue.record_acked(addon, &mut ReapReport::default());
+    assert!(!queue.waiting_on_dependencies(&ledger));
 }

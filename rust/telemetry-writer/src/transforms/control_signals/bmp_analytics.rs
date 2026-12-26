@@ -27,7 +27,7 @@ use serviceradar_telemetry_proto::{
 use crate::arena::{ScratchArena, TableRowSink};
 use crate::tables::TableId;
 use crate::transforms::events::{
-    EventRowFields, emit_event_candidates, make_state_input, non_empty_trimmed,
+    EventRowFields, match_row, make_state_input, non_empty_trimmed,
     parse_uuid_v7_bytes, parse_value_timestamp_micros, severity_name, sink_for, write_event_row,
 };
 use crate::transforms::ids::{
@@ -139,6 +139,14 @@ pub fn transform_analytics_signals(
                 detail: msg.subject.to_owned(),
             });
         }
+        Err(_) if msg.subject.starts_with("arancini.updates.") => {
+            match crate::arancini::decode_capnp_payload(msg.payload) {
+                Ok(update) => update,
+                Err(err) => return Ok(TransformOutcome::DeadLetter {
+                    reason: "invalid_capnp".to_owned(), detail: err.to_string(),
+                }),
+            }
+        }
         Err(err) => {
             return Ok(TransformOutcome::DeadLetter {
                 reason: "invalid_json".to_owned(),
@@ -157,8 +165,8 @@ pub fn transform_analytics_signals(
         .or_else(|| obj.get("time_bmp_header_ns").and_then(parse_value_timestamp_micros))
         .or_else(|| obj.get("time_received_ns").and_then(parse_value_timestamp_micros))
         .unwrap_or(msg.received_at_us);
-    let raw_json = std::str::from_utf8(msg.payload).unwrap_or("{}");
     let compact_json = payload.to_string();
+    let raw_json = std::str::from_utf8(msg.payload).ok().filter(|s| s.trim_start().starts_with('{')).unwrap_or(&compact_json);
 
     // Lifecycle stream: anomaly predictions -> Core owns episodes.
     if msg.subject.starts_with("signals.analytics.predictions.") {
@@ -447,14 +455,7 @@ pub fn transform_analytics_signals(
         });
     }
 
-    if ctx
-        .snapshots
-        .rule_set
-        .load()
-        .is_some_and(|s| s.value.index.stats().event_rules > 0)
-    {
-        emit_event_candidates(ctx, id_str, observed_at_us, &payload, "events", outputs);
-    }
+    match_row(ctx, &event_row, id_str, outputs);
 
     // For `arancini.peers.>`, also emit `BmpPeerSessionInput` state input.
     if msg.subject.starts_with("arancini.peers.")

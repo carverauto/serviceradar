@@ -118,7 +118,11 @@ impl CoreWorker {
             let subject = state_input_subject(family, input.block as u8);
             self.pending_pubs.push(PendingPublish {
                 msg_idx,
-                kind: PubKind::StateInput,
+                kind: if family == StateFamily::EdgeRecordLedger {
+                    PubKind::Ledger { waiting_store: table_loads > 0 }
+                } else {
+                    PubKind::StateInput
+                },
                 subject: subject.clone(),
                 headers: msg_id_headers(&input.idempotency_key),
                 payload: prost_encode_bytes(&input),

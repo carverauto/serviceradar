@@ -168,6 +168,7 @@ impl StoreHandle {
 
 /// StarRocks Stream Load adapter (delimited CSV is the sole production format).
 pub struct StarRocksStore {
+    pub(crate) trace_gate: Option<tokio::sync::Mutex<Box<CnpgStore>>>,
     client: StreamLoadClient,
     fe_authority: String,
     columns: Vec<LoadOptions>,
@@ -196,6 +197,7 @@ impl StarRocksStore {
             .collect();
         Ok(Self {
             client,
+            trace_gate: None,
             fe_authority,
             columns,
         })
@@ -238,6 +240,16 @@ impl StarRocksStore {
         load: LoadBody,
         opts: &LoadOptions,
     ) -> Result<u64, StoreFailure> {
+        let mut guard;
+        let _trace_lock = if table == TableId::OtelTraces {
+            guard = self.trace_gate.as_ref().ok_or_else(||
+                StoreFailure::Transient("trace write gate requires CNPG".into()))?.lock().await;
+            Some(guard.connect().await?.try_shared_lock(7_203_950_116).await
+                .map_err(|err| StoreFailure::Transient(err.to_string()))?
+                .ok_or_else(|| StoreFailure::Transient("trace migration paused writes".into()))?)
+        } else {
+            None
+        };
         match self.client.load(table.starrocks_table_name(), &load, opts).await {
             Ok(LoadOutcome::Committed { loaded_rows, .. }) => Ok(loaded_rows),
             Ok(LoadOutcome::DataRejected { message, .. }) => Err(StoreFailure::Data(message)),

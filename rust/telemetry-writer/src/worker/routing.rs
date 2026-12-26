@@ -273,10 +273,41 @@ fn has_child(subject: &str, token: &str) -> bool {
         && subject.as_bytes()[token.len()] == b'.'
 }
 
+pub(crate) fn extra_flow_durables() -> Vec<String> {
+    let raw = std::env::var("EVENT_WRITER_FLOW_EXTRA_SUBJECTS")
+        .or_else(|_| std::env::var("EVENT_WRITER_FLOW_DRAIN_EXTRA_SUBJECTS"))
+        .unwrap_or_default();
+    flow_durables(&raw)
+}
+
+fn flow_durables(raw: &str) -> Vec<String> {
+    use sha2::{Digest, Sha256};
+    let mut seen = std::collections::HashSet::new();
+    raw.split(',').map(str::trim).filter_map(|subject| {
+        let name = subject.strip_prefix("flows.raw.")?;
+        if matches!(name, "netflow" | "sflow") || name.contains(char::is_whitespace)
+            || name.split('.').any(|s| matches!(s, "" | "*" | ">")) || !seen.insert(subject) {
+            return None;
+        }
+        let mut readable = name.to_uppercase().split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|s| !s.is_empty()).collect::<Vec<_>>().join("_");
+        readable.truncate(24);
+        let hash = hex::encode(&Sha256::digest(subject.as_bytes())[..4]);
+        Some(durable_name(DEFAULT_CONSUMER_BASE, &format!("FLOW_{readable}_{hash}")))
+    }).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::worker::config::{default_enabled_datasets, is_exposure};
+
+    #[test]
+    fn concrete_extra_flow_subjects_match_core_durables() {
+        let raw = "flows.raw.example, flows.raw.netflow,flows.raw.example,flows.raw.>";
+        assert_eq!(flow_durables(raw), ["serviceradar-event-writer-flow-example-4a301c4f"]);
+        assert_eq!(dataset_for_subject("flows.raw.example"), DatasetId::Flows);
+    }
 
     #[test]
     fn durable_names_match_event_writer_form() {

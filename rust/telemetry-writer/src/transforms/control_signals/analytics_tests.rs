@@ -249,3 +249,30 @@ fn collector_route_and_peer_events_preserve_cidr_direction_and_source_time() {
         assert_eq!(row["prefix"], "192.0.2.0/24");
     }
 }
+
+#[test]
+fn binary_arancini_withdrawal_preserves_prefix_and_header_time() {
+    let mut message = capnp::message::Builder::new_default();
+    let mut update = message.init_root::<crate::update_capnp::update::Builder>();
+    update.set_router_addr(&[192, 0, 2, 1]);
+    update.set_peer_addr(&[192, 0, 2, 2]);
+    update.set_peer_asn(64496);
+    update.set_prefix_addr(&[198, 51, 100, 0]);
+    update.set_prefix_len(24);
+    update.set_time_bmp_header_ns(1_735_689_600_000_000_000);
+    update.set_announced(false);
+    let payload = capnp::serialize::write_message_to_words(&message);
+    let reg = SnapshotRegistry::new();
+    let ctx = TransformContext { snapshots: &reg, starrocks_enabled: true, msg_idx: 0 };
+    let mut sinks = make_sinks();
+    let result = transform_analytics_signals(
+        &base_msg("arancini.updates.router.64496.ipv4",&payload),
+        &ctx, &mut ScratchArena::with_defaults(), &mut sinks, &mut TransformOutputs::default()
+    ).unwrap();
+    assert_eq!(result,TransformOutcome::Stored);
+    let row: serde_json::Value =
+        serde_json::from_slice(sinks[TableId::BmpRoutingEvents.index()].bytes()).unwrap();
+    assert_eq!(row["prefix"],"198.51.100.0/24");
+    assert_eq!(row["event_type"],"route_withdraw");
+    assert_eq!(row["time"],"2025-01-01 00:00:00.000000");
+}

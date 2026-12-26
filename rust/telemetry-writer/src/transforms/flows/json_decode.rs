@@ -44,7 +44,7 @@ pub(super) fn transform_flow_json(
     ctx: &TransformContext<'_>,
     arena: &mut ScratchArena,
     sinks: &mut [TableRowSink],
-    _outputs: &mut TransformOutputs,
+    outputs: &mut TransformOutputs,
 ) -> Result<TransformOutcome, TransformError> {
     let val: Value = match serde_json::from_slice(msg.payload) {
         Ok(v) => v,
@@ -272,5 +272,10 @@ pub(super) fn transform_flow_json(
         }
     }
 
+    if let Some(exporter) = sampler.and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        super::proto_decode::emit_interfaces(msg, partition, exporter,
+            [fit_i32(input_snmp).unwrap_or_default(), fit_i32(output_snmp).unwrap_or_default()],
+            time_us, outputs);
+    }
     Ok(TransformOutcome::Stored)
 }

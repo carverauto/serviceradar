@@ -329,7 +329,6 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
       when is_integer(block) and block >= 0 and block < @block_count do
     ack_wait = positive_or(Keyword.get(opts, :ack_wait_ns), @default_ack_wait_ns)
     backoff = Keyword.get(opts, :backoff_ns, @default_backoff_ns)
-    max_ack_pending = positive_or(Keyword.get(opts, :max_ack_pending), 1_024)
     token = block_token(block)
 
     {:ok,
@@ -345,7 +344,7 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
        ack_wait: ack_wait,
        max_deliver: -1,
        backoff: backoff,
-       max_ack_pending: max_ack_pending
+       max_ack_pending: 1
      }}
   end
 

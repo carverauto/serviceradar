@@ -40,6 +40,15 @@ fn run(
     subject: &str,
     payload: &[u8],
 ) -> (TransformOutcome, Vec<TableRowSink>) {
+    run_with_outputs(transform, subject, payload, &mut TransformOutputs::default())
+}
+
+fn run_with_outputs(
+    transform: Transform,
+    subject: &str,
+    payload: &[u8],
+    outputs: &mut TransformOutputs,
+) -> (TransformOutcome, Vec<TableRowSink>) {
     let reg = SnapshotRegistry::new();
     let ctx = TransformContext {
         snapshots: &reg,
@@ -67,7 +76,7 @@ fn run(
         &ctx,
         &mut ScratchArena::with_defaults(),
         &mut sinks,
-        &mut TransformOutputs::default(),
+        outputs,
     )
     .unwrap();
     (res, sinks)
@@ -267,4 +276,20 @@ fn bgp_observation_preserves_bytes_zero_packets_communities_and_leaf_domain() {
         meta["bgp_communities"],
         serde_json::json!([64500u64 * 65536 + 1, 64500u64 * 65536 + 2])
     );
+}
+
+#[test]
+fn json_flow_reports_both_exporter_interfaces() {
+    use serviceradar_telemetry_proto::state_input::Payload;
+    let mut outputs = TransformOutputs::default();
+    let payload = br#"{"timestamp":1750000000,"src_addr":"192.0.2.10","dst_addr":"198.51.100.20","protocol":6,"bytes":1000,"packets":10,"sampler_address":"203.0.113.5","input_snmp":7,"outputSnmp":8}"#;
+    let (result, _) = run_with_outputs(transform_flows, "flows.raw.example", payload, &mut outputs);
+    assert_eq!(result, TransformOutcome::Stored);
+    assert_eq!(outputs.state_inputs.len(), 2);
+    for (state, expected) in outputs.state_inputs.iter().zip([7, 8]) {
+        let Some(Payload::NetflowInterfaceCacheEntry(entry)) = &state.payload else { panic!() };
+        assert_eq!(entry.if_index, expected);
+        assert_eq!(entry.exporter_ip, "203.0.113.5");
+        assert_eq!(entry.observed_at_ns, 1_750_000_000_000_000_000);
+    }
 }

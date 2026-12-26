@@ -32,6 +32,10 @@ rust_library(
         ["src/**/*.rs"],
         exclude = ["src/main.rs"],
     ),
+    compile_data = [
+        "//elixir/serviceradar_srql/native/srql_nif:schemas/update_capnp.rs",
+        "//elixir/serviceradar_srql/native/srql_nif:src/arancini.rs",
+    ],
     crate_name = "serviceradar_telemetry_writer",
     crate_root = "src/lib.rs",
     deps = all_crate_deps(

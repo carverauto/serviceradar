@@ -399,8 +399,10 @@ impl CoreWorker {
 
     fn build_store(&self) -> Result<StoreHandle> {
         if let Some(cfg) = self.config.stream_load_config() {
-            let store = StarRocksStore::new(cfg, self.config.effective_sink_format())
+            let mut store = StarRocksStore::new(cfg, self.config.effective_sink_format())
                 .context("invalid StarRocks configuration")?;
+            store.trace_gate = self.config.cnpg.clone().map(CnpgStore::new)
+                .transpose()?.map(Box::new).map(tokio::sync::Mutex::new);
             return Ok(StoreHandle::from_worker_store(WorkerStore::StarRocks(
                 store,
             )));

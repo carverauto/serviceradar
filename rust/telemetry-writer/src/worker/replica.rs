@@ -171,6 +171,9 @@ impl ReplicaServices {
                     block_durable_name(DEFAULT_CONSUMER_BASE, binding.consumer, block)
                 }));
             } else {
+                if binding.consumer == "NETFLOW_RAW" {
+                    report.required_streams.extend(super::routing::extra_flow_durables());
+                }
                 report.required_streams.push(durable_name(DEFAULT_CONSUMER_BASE, binding.consumer));
             }
         }

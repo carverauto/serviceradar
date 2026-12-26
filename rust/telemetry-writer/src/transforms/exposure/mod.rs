@@ -41,29 +41,6 @@ pub(super) const MAX_DEVICE_ORD: u64 = 4_294_967_295;
 pub(super) const CVE_LANE: u32 = 16;
 pub(super) const PACKAGE_LANE: u32 = 17;
 
-pub(super) fn severity_rank(raw: Option<&str>) -> Option<i32> {
-    let s = raw?.trim();
-    match s.to_ascii_lowercase().as_str() {
-        "none" | "unknown" => Some(0),
-        "low" => Some(1),
-        "medium" => Some(2),
-        "high" => Some(3),
-        "critical" => Some(4),
-        _ => None,
-    }
-}
-
-pub(super) fn row_rejected(err: &crate::arena::RowError) -> crate::transforms::TransformOutcome {
-    crate::transforms::TransformOutcome::DeadLetter {
-        reason: "row_rejected".to_owned(),
-        detail: err.to_string(),
-    }
-}
-
-pub(super) fn truncate_to_second_micros(us: i64) -> i64 {
-    us.div_euclid(1_000_000) * 1_000_000
-}
-
 #[derive(Deserialize)]
 pub(super) struct ExposureTransitionPayload<'a> {
     #[serde(default)]
@@ -97,15 +74,20 @@ pub(super) struct ExposureTransitionPayload<'a> {
     #[serde(default)]
     pub(super) cvss_score: Option<f64>,
     #[serde(default)]
-    pub(super) kev: Option<bool>,
+    #[serde(rename = "kev")]
+    _kev: Option<bool>,
     #[serde(default)]
-    pub(super) exploit_available: Option<bool>,
+    #[serde(rename = "exploit_available")]
+    _exploit_available: Option<bool>,
     #[serde(default)]
-    pub(super) fix_available: Option<bool>,
+    #[serde(rename = "fix_available")]
+    _fix_available: Option<bool>,
     #[serde(borrow, default)]
-    pub(super) first_exposed_at: Option<Cow<'a, str>>,
+    #[serde(rename = "first_exposed_at")]
+    _first_exposed_at: Option<Cow<'a, str>>,
     #[serde(borrow, default)]
-    pub(super) resolved_at: Option<Cow<'a, str>>,
+    #[serde(rename = "resolved_at")]
+    _resolved_at: Option<Cow<'a, str>>,
     #[serde(borrow, default)]
     pub(super) changed_at: Option<Cow<'a, str>>,
     #[serde(borrow, default)]

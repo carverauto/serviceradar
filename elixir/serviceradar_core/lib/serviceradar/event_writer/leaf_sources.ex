@@ -27,7 +27,7 @@ defmodule ServiceRadar.EventWriter.LeafSources do
   require Logger
 
   @leaf_sourced_streams ["events", "flows", "metrics", "SNMP_TRAPS", "ARANCINI_CAUSAL"]
-  @leaf_api_prefix "$JS.edge_"
+  @leaf_api ~r/\A\$JS\.(edge_[0-9a-f]{32})\.API\z/
 
   @type lag_state :: %{optional({String.t(), String.t(), String.t() | nil}) => map()}
 
@@ -95,10 +95,7 @@ defmodule ServiceRadar.EventWriter.LeafSources do
   @doc "Whether a stream source entry is one this module manages."
   @spec leaf_managed?(map()) :: boolean()
   def leaf_managed?(source) when is_map(source) do
-    case source_api(source) do
-      @leaf_api_prefix <> _rest -> true
-      _ -> false
-    end
+    not is_nil(source_domain(source))
   end
 
   def leaf_managed?(_source), do: false
@@ -109,15 +106,9 @@ defmodule ServiceRadar.EventWriter.LeafSources do
   """
   @spec source_domain(map()) :: String.t() | nil
   def source_domain(source) when is_map(source) do
-    case source_api(source) do
-      "$JS." <> rest ->
-        case String.split(rest, ".API", parts: 2) do
-          [domain, _] when domain != "" -> domain
-          _ -> nil
-        end
-
-      _ ->
-        nil
+    case Regex.run(@leaf_api, source_api(source) || "") do
+      [_, domain] -> domain
+      _ -> nil
     end
   end
 

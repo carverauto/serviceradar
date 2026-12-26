@@ -79,6 +79,15 @@ impl PullSession {
         caller_free_messages: usize,
         caller_free_bytes: usize,
     ) -> Result<Option<EffectivePull>> {
+        self.request_pull(caller_free_messages, caller_free_bytes, false).await
+    }
+
+    pub async fn request_pull(
+        &mut self,
+        caller_free_messages: usize,
+        caller_free_bytes: usize,
+        no_wait: bool,
+    ) -> Result<Option<EffectivePull>> {
         if self.capacity.has_active_pull() {
             return Ok(None);
         }
@@ -87,7 +96,7 @@ impl PullSession {
         let free_messages = self.capacity.free_messages().min(caller_free_messages);
         let free_bytes = self.capacity.free_bytes().min(caller_free_bytes);
 
-        let Some(effective) = self.config.effective_pull_params(
+        let Some(mut effective) = self.config.effective_pull_params(
             free_messages,
             free_bytes,
             info.config.max_batch,
@@ -113,10 +122,13 @@ impl PullSession {
             .await
             .map_err(|err| PullError::Subscribe(err.to_string()))?;
 
+        if no_wait {
+            effective.idle_heartbeat = Duration::ZERO;
+        }
         let batch_config = BatchConfig {
             batch: effective.batch,
             expires: Some(effective.expires),
-            no_wait: false,
+            no_wait,
             max_bytes: effective.max_bytes,
             idle_heartbeat: effective.idle_heartbeat,
             ..Default::default()

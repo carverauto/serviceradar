@@ -19,11 +19,11 @@ use std::borrow::Cow;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::arena::{RowError, TableRowSink};
+
 use crate::transforms::TransformOutcome;
 use crate::transforms::events::{non_empty_trimmed, parse_timestamp_micros};
 
-use super::{ExposureTransitionPayload, MAX_DEVICE_ORD, severity_rank, truncate_to_second_micros};
+use super::{ExposureTransitionPayload, MAX_DEVICE_ORD};
 
 pub(super) type Invalid = (&'static str, String);
 
@@ -38,50 +38,27 @@ fn invalid(reason: &'static str, detail: impl Into<String>) -> Invalid {
     (reason, detail.into())
 }
 
-fn second_micros(raw: Option<&str>) -> Option<i64> {
-    raw.and_then(parse_timestamp_micros)
-        .map(truncate_to_second_micros)
-}
-
 pub(super) struct LifecycleRow {
     pub(super) device_ord: u64,
     pub(super) transition_seq: i64,
     pub(super) transition_xid: i64,
-    pub(super) state: i32,
-    pub(super) updated_at_us: i64,
-    pub(super) retired_seq: i64,
-    pub(super) retired_xid: i64,
-    pub(super) retired_at_us: i64,
 }
 
-pub(super) struct FactRow<'a> {
+pub(super) struct FactRow {
     pub(super) device_ord: u64,
     pub(super) cve_ord: i64,
     pub(super) pkg_ord: i64,
-    pub(super) pkgver_ord: i64,
-    pub(super) state: i32,
-    pub(super) source_scope: Option<&'a str>,
-    pub(super) severity_rank: Option<i32>,
-    pub(super) cvss_score: Option<f64>,
-    pub(super) kev: Option<bool>,
-    pub(super) exploit_available: Option<bool>,
-    pub(super) fix_available: Option<bool>,
-    pub(super) first_exposed_us: Option<i64>,
-    pub(super) resolved_us: Option<i64>,
-    pub(super) updated_at_us: i64,
     pub(super) transition_seq: i64,
-    pub(super) transition_xid: i64,
-    pub(super) lifecycle_seq: i64,
 }
 
-pub(super) enum TransitionRow<'a> {
+pub(super) enum TransitionRow {
     Lifecycle(LifecycleRow),
-    Fact(FactRow<'a>),
+    Fact(FactRow),
 }
 
 pub(super) fn parse_transition<'a>(
     p: &'a ExposureTransitionPayload<'a>,
-) -> Result<TransitionRow<'a>, Invalid> {
+) -> Result<TransitionRow, Invalid> {
     if p.schema_version != Some(1) {
         return Err(invalid(
             "unsupported_schema_version",
@@ -97,7 +74,7 @@ pub(super) fn parse_transition<'a>(
             format!("device_ord out of range: {device_ord}"),
         ));
     }
-    let changed_at_us = second_micros(p.changed_at.as_deref())
+    p.changed_at.as_deref().and_then(parse_timestamp_micros)
         .ok_or_else(|| invalid("invalid_changed_at", "changed_at timestamp required"))?;
     let (Some(transition_seq), Some(transition_xid)) = (
         p.transition_seq.filter(|&v| v > 0),
@@ -111,7 +88,7 @@ pub(super) fn parse_transition<'a>(
 
     if let Some(kind @ ("device_retired" | "device_restored")) = p.event_type.as_deref() {
         let is_retired = kind == "device_retired";
-        let (Some(retired_seq), Some(retired_xid)) = (
+        let (Some(retired_seq), Some(_)) = (
             p.retired_seq.filter(|&v| v > 0),
             p.retired_xid.filter(|&v| v > 0),
         ) else {
@@ -138,17 +115,12 @@ pub(super) fn parse_transition<'a>(
                 ),
             ));
         }
-        let retired_at_us = second_micros(p.retired_at.as_deref())
+        p.retired_at.as_deref().and_then(parse_timestamp_micros)
             .ok_or_else(|| invalid("invalid_retired_at", "retired_at timestamp required"))?;
         return Ok(TransitionRow::Lifecycle(LifecycleRow {
             device_ord,
             transition_seq,
             transition_xid,
-            state: if is_retired { 2 } else { 1 },
-            updated_at_us: changed_at_us,
-            retired_seq,
-            retired_xid,
-            retired_at_us,
         }));
     }
 
@@ -159,7 +131,7 @@ pub(super) fn parse_transition<'a>(
             format!("lifecycle_seq={lifecycle_seq} must be < transition_seq={transition_seq}"),
         ));
     }
-    let (Some(cve_ord), Some(pkg_ord), Some(pkgver_ord)) = (
+    let (Some(cve_ord), Some(pkg_ord), Some(_)) = (
         p.cve_ord.filter(|&v| v > 0),
         p.pkg_ord.filter(|&v| v > 0),
         p.pkgver_ord.filter(|&v| v > 0),
@@ -169,9 +141,8 @@ pub(super) fn parse_transition<'a>(
             "cve_ord, pkg_ord, pkgver_ord must be positive bigint",
         ));
     };
-    let state = match p.state.as_deref() {
-        Some("active") => 1,
-        Some("resolved") => 0,
+    match p.state.as_deref() {
+        Some("active" | "resolved") => {},
         other => {
             return Err(invalid(
                 "invalid_fact_state",
@@ -193,81 +164,12 @@ pub(super) fn parse_transition<'a>(
             format!("cvss_score out of [0, 10]: {score}"),
         ));
     }
-    let severity_rank = match p.severity.as_ref() {
-        None | Some(Value::Null) => None,
-        Some(Value::String(s)) => severity_rank(Some(s.as_str())),
-        Some(_) => {
-            return Err(invalid(
-                "invalid_severity",
-                "severity must be null or string",
-            ));
-        }
-    };
+    if !matches!(p.severity, None | Some(Value::Null | Value::String(_))) {
+        return Err(invalid("invalid_severity", "severity must be null or string"));
+    }
     Ok(TransitionRow::Fact(FactRow {
-        device_ord,
-        cve_ord,
-        pkg_ord,
-        pkgver_ord,
-        state,
-        source_scope: p.source_scope.as_deref(),
-        severity_rank,
-        cvss_score: p.cvss_score,
-        kev: p.kev,
-        exploit_available: p.exploit_available,
-        fix_available: p.fix_available,
-        first_exposed_us: second_micros(p.first_exposed_at.as_deref()),
-        resolved_us: second_micros(p.resolved_at.as_deref()),
-        updated_at_us: changed_at_us,
-        transition_seq,
-        transition_xid,
-        lifecycle_seq,
+        device_ord, cve_ord, pkg_ord, transition_seq,
     }))
-}
-
-pub(super) fn write_lifecycle(
-    sink: &mut TableRowSink,
-    msg_idx: u32,
-    r: &LifecycleRow,
-) -> Result<(), RowError> {
-    sink.begin_row(msg_idx);
-    sink.push_u64(r.device_ord);
-    sink.push_i64(r.transition_seq);
-    sink.push_i64(r.transition_xid);
-    sink.push_i32(r.state);
-    sink.push_timestamp_micros(r.updated_at_us);
-    sink.push_i64(r.retired_seq);
-    sink.push_i64(r.retired_xid);
-    sink.push_timestamp_micros(r.retired_at_us);
-    sink.end_row()
-}
-
-pub(super) fn write_fact(
-    sink: &mut TableRowSink,
-    msg_idx: u32,
-    r: &FactRow<'_>,
-    snapshot_generation: i64,
-) -> Result<(), RowError> {
-    sink.begin_row(msg_idx);
-    sink.push_u64(r.device_ord);
-    sink.push_i64(r.cve_ord);
-    sink.push_i64(r.pkg_ord);
-    sink.push_i64(r.pkgver_ord);
-    sink.push_i32(r.state);
-    sink.push_opt_str(r.source_scope);
-    sink.push_opt_i32(r.severity_rank);
-    sink.push_opt_f64(r.cvss_score);
-    sink.push_opt_bool(r.kev);
-    sink.push_opt_bool(r.exploit_available);
-    sink.push_opt_bool(r.fix_available);
-    sink.push_opt_timestamp_micros(r.first_exposed_us);
-    sink.push_opt_timestamp_micros(r.resolved_us);
-    sink.push_timestamp_micros(r.updated_at_us);
-    sink.push_i64(r.transition_seq);
-    sink.push_i64(r.transition_xid);
-    sink.push_i64(snapshot_generation);
-    sink.push_i64(r.lifecycle_seq);
-    sink.push_bool(false);
-    sink.end_row()
 }
 
 #[derive(Deserialize)]
@@ -298,28 +200,14 @@ pub(super) struct ExposureDimensionPayload<'a> {
     installed_version: Option<Cow<'a, str>>,
 }
 
-pub(super) enum DimensionRow<'a> {
-    Cve {
-        cve_ord: i64,
-        cve_id: &'a str,
-        epss_score: Option<f64>,
-        updated_at_us: i64,
-        seq: i64,
-    },
-    Package {
-        pkgver_ord: i64,
-        pkg_ord: i64,
-        identity_key: &'a str,
-        name: &'a str,
-        version: &'a str,
-        updated_at_us: i64,
-        seq: i64,
-    },
+pub(super) enum DimensionRow {
+    Cve { cve_ord: i64, seq: i64 },
+    Package { pkgver_ord: i64, seq: i64 },
 }
 
 pub(super) fn parse_dimension<'a>(
     p: &'a ExposureDimensionPayload<'a>,
-) -> Result<DimensionRow<'a>, Invalid> {
+) -> Result<DimensionRow, Invalid> {
     if p.schema_version != Some(1) {
         return Err(invalid(
             "unsupported_schema_version",
@@ -330,11 +218,11 @@ pub(super) fn parse_dimension<'a>(
         .transition_seq
         .filter(|&v| v > 0)
         .ok_or_else(|| invalid("invalid_transition_seq", "positive transition_seq required"))?;
-    let updated_at_us = second_micros(p.updated_at.as_deref())
+    p.updated_at.as_deref().and_then(parse_timestamp_micros)
         .ok_or_else(|| invalid("invalid_updated_at", "updated_at timestamp required"))?;
     match p.dimension.as_deref() {
         Some("cve") => {
-            let (Some(cve_ord), Some(cve_id)) = (
+            let (Some(cve_ord), Some(_)) = (
                 p.cve_ord.filter(|&v| v > 0),
                 p.cve_id
                     .as_deref()
@@ -355,14 +243,11 @@ pub(super) fn parse_dimension<'a>(
             }
             Ok(DimensionRow::Cve {
                 cve_ord,
-                cve_id,
-                epss_score: p.epss_score,
-                updated_at_us,
                 seq,
             })
         }
         Some("package") => {
-            let (Some(pkgver_ord), Some(pkg_ord), Some(identity_key), Some(name), Some(version)) = (
+            let (Some(pkgver_ord), Some(_), Some(_), Some(_), Some(_)) = (
                 p.pkgver_ord.filter(|&v| v > 0),
                 p.pkg_ord.filter(|&v| v > 0),
                 non_empty_trimmed(p.package_identity_key.as_deref()),
@@ -376,11 +261,6 @@ pub(super) fn parse_dimension<'a>(
             };
             Ok(DimensionRow::Package {
                 pkgver_ord,
-                pkg_ord,
-                identity_key,
-                name,
-                version,
-                updated_at_us,
                 seq,
             })
         }
@@ -389,45 +269,4 @@ pub(super) fn parse_dimension<'a>(
             format!("expected cve|package, got {other:?}"),
         )),
     }
-}
-
-pub(super) fn write_dimension(
-    sink: &mut TableRowSink,
-    msg_idx: u32,
-    row: &DimensionRow<'_>,
-) -> Result<(), RowError> {
-    sink.begin_row(msg_idx);
-    match *row {
-        DimensionRow::Cve {
-            cve_ord,
-            cve_id,
-            epss_score,
-            updated_at_us,
-            seq,
-        } => {
-            sink.push_i64(cve_ord);
-            sink.push_str(cve_id);
-            sink.push_opt_f64(epss_score);
-            sink.push_timestamp_micros(updated_at_us);
-            sink.push_i64(seq);
-        }
-        DimensionRow::Package {
-            pkgver_ord,
-            pkg_ord,
-            identity_key,
-            name,
-            version,
-            updated_at_us,
-            seq,
-        } => {
-            sink.push_i64(pkgver_ord);
-            sink.push_i64(pkg_ord);
-            sink.push_str(identity_key);
-            sink.push_str(name);
-            sink.push_str(version);
-            sink.push_timestamp_micros(updated_at_us);
-            sink.push_i64(seq);
-        }
-    }
-    sink.end_row()
 }

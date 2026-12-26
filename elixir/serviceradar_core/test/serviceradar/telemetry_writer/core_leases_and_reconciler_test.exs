@@ -169,6 +169,7 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
             {"ARANCINI_CAUSAL", "arancini-peers", "arancini.peers.>"}
           ] do
         key = "#{stream}.serviceradar-event-writer-#{family}-b000"
+        assert st.durables[key]["max_ack_pending"] == 1
         assert st.durables[key]["filter_subject"] == subject
       end
 

@@ -21,7 +21,7 @@ pub(super) async fn start(
             let Some(reply) = msg.reply.filter(|r| r.starts_with("_INBOX.")) else {
                 continue;
             };
-            let result = match prepare(&store, &msg.payload) {
+            let result = match prepare(store.load_format(), &msg.payload) {
                 Some((table, load, opts)) => {
                     let count = load.row_count as u64;
                     matches!(store.load(table, load, &opts).await, Ok(n) if n == count)
@@ -34,7 +34,7 @@ pub(super) async fn start(
     }))
 }
 
-fn prepare(store: &StarRocksStore, payload: &[u8]) -> Option<(TableId, LoadBody, LoadOptions)> {
+fn prepare(format: serviceradar_starrocks_load::LoadFormat, payload: &[u8]) -> Option<(TableId, LoadBody, LoadOptions)> {
     let request: Value = serde_json::from_slice(payload).ok()?;
     let name = request["table"].as_str()?;
     let table = [
@@ -80,7 +80,7 @@ fn prepare(store: &StarRocksStore, payload: &[u8]) -> Option<(TableId, LoadBody,
         bytes: body.freeze(),
         label,
         row_count: rows.len(),
-        format: store.load_format(),
+        format,
         gzip: false,
     };
     let opts = LoadOptions {
@@ -90,4 +90,19 @@ fn prepare(store: &StarRocksStore, payload: &[u8]) -> Option<(TableId, LoadBody,
         ..LoadOptions::default()
     };
     Some((table, load, opts))
+}
+
+#[test]
+fn authorized_facts_use_warehouse_order_and_sequence_fencing() {
+    let format = serviceradar_starrocks_load::LoadFormat::Csv {
+        column_separator: "\x1f".into(), row_delimiter: "\x1e".into(),
+    };
+    let (table, load, opts) = prepare(format,
+        br#"{"table":"exposure_facts","rows":[{"transition_seq":9,"device_ord":7,"cve_ord":3}]}"#
+    ).unwrap();
+    assert_eq!(table, TableId::ExposureFacts);
+    assert_eq!(load.bytes.as_ref(), b"7\x1f3\x1f9\x1e");
+    assert_eq!(opts.columns.unwrap(), ["device_ord", "cve_ord", "transition_seq"]);
+    assert!(opts.partial_update);
+    assert_eq!(opts.merge_condition.as_deref(), Some("transition_seq"));
 }

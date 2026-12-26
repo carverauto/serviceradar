@@ -305,6 +305,20 @@ impl CnpgCopyClient {
         Ok(Self { client, mode })
     }
 
+    pub fn is_closed(&self) -> bool {
+        self.client.is_closed()
+    }
+
+    pub async fn try_shared_lock(
+        &mut self,
+        key: i64,
+    ) -> Result<Option<tokio_postgres::Transaction<'_>>, CopyError> {
+        let tx = self.client.transaction().await.map_err(map_pg_err)?;
+        let held: bool = tx.query_one("SELECT pg_try_advisory_xact_lock_shared($1)", &[&key])
+            .await.map_err(map_pg_err)?.get(0);
+        Ok(held.then_some(tx))
+    }
+
     /// Returns the configured [`CopyMode`].
     #[must_use]
     pub fn mode(&self) -> CopyMode {

@@ -16,25 +16,18 @@
 
 use serviceradar_telemetry_proto::ExposureDeliveryKind;
 
-use crate::arena::{ScratchArena, TableRowSink};
-use crate::tables::TableId;
-use crate::transforms::events::sink_for;
 use crate::transforms::{
     MessageView, TransformContext, TransformError, TransformOutcome, TransformOutputs,
 };
 
 use super::rows::{
-    DimensionRow, ExposureDimensionPayload, dead_letter, parse_dimension, write_dimension,
+    DimensionRow, ExposureDimensionPayload, dead_letter, parse_dimension,
 };
-use super::{CVE_LANE, PACKAGE_LANE, emit_exposure_state_input, row_rejected};
+use super::{CVE_LANE, PACKAGE_LANE, emit_exposure_state_input};
 
-/// Transforms `exposure.dimensions.*` into `ExposureCveDim` (lane 16) or
-/// `ExposurePackageDim` (lane 17) plus an `ExposureDeliveryInput` state input.
 pub fn transform_dimensions(
     msg: &MessageView<'_>,
     ctx: &TransformContext<'_>,
-    _arena: &mut ScratchArena,
-    sinks: &mut [TableRowSink],
     outputs: &mut TransformOutputs,
 ) -> Result<TransformOutcome, TransformError> {
     if !ctx.starrocks_enabled {
@@ -62,25 +55,18 @@ pub fn transform_dimensions(
         Ok(row) => row,
         Err(invalid) => return Ok(dead_letter(invalid)),
     };
-    let (table, lane, batch_id) = match row {
-        DimensionRow::Cve { cve_ord, seq, .. } => (
-            TableId::ExposureCveDim,
+    let (lane, batch_id) = match row {
+        DimensionRow::Cve { cve_ord, seq } => (
             CVE_LANE,
             format!("exp:dim:cve:{cve_ord}:{seq}"),
         ),
         DimensionRow::Package {
-            pkgver_ord, seq, ..
+            pkgver_ord, seq
         } => (
-            TableId::ExposurePackageDim,
             PACKAGE_LANE,
             format!("exp:dim:pkg:{pkgver_ord}:{seq}"),
         ),
     };
-    if let Some(sink) = sink_for(sinks, table)
-        && let Err(err) = write_dimension(sink, ctx.msg_idx, &row)
-    {
-        return Ok(row_rejected(&err));
-    }
     emit_exposure_state_input(
         msg,
         ExposureDeliveryKind::Dimensions,

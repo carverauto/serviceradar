@@ -92,6 +92,7 @@ impl CoreWorker {
         }
         for (bi, b) in self.bindings.iter().enumerate() {
             let Some(session) = &b.session else { continue };
+            usage.reservation_shares += 1;
             let (count, size) = session.buffered_usage();
             usage.in_flight_messages += count;
             usage.in_flight_bytes += size;
@@ -279,7 +280,11 @@ impl CoreWorker {
                     }
                     return processed > 0;
                 }
-                let (usage, in_flight_msgs, in_flight_bytes) = self.worker_pull_budget_usage(bi);
+                let (mut usage, in_flight_msgs, in_flight_bytes) = self.worker_pull_budget_usage(bi);
+                let idle = self.bindings[bi].pending == 0;
+                if !idle || session.capacity().oversize_floor().is_some() {
+                    usage.reservation_shares = 1;
+                }
                 let (grant_msgs, grant_bytes) = pull_grant_for_binding(
                     self.worker_max_in_flight_messages,
                     self.worker_max_in_flight_bytes,
@@ -296,7 +301,7 @@ impl CoreWorker {
                 let Some(session) = state.session.as_mut() else {
                     return processed > 0;
                 };
-                match session.pull(grant_msgs, grant_bytes).await {
+                match session.request_pull(grant_msgs, grant_bytes, idle).await {
                     Ok(_) => {}
                     Err(err @ PullError::MessageExceedsMaxBytes { .. }) => {
                         warn!(consumer = %state.durable, error = %err, "pending message exceeds the pull byte budget");

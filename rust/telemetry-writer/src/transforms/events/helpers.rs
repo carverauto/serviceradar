@@ -354,7 +354,7 @@ pub(crate) fn write_log_row(
 /// Evaluates stateful alert event rules from the loaded `rule_set` snapshot and
 /// pushes matching `Candidate`s into `outputs.candidates` (or
 /// `outputs.deferred_candidates` when exceeding `candidate_inline_max_bytes`).
-pub(crate) fn emit_event_candidates(
+fn emit_event_candidates(
     ctx: &TransformContext<'_>,
     event_id_str: &str,
     event_time_us: i64,
@@ -451,7 +451,7 @@ pub(crate) fn make_state_input(
     }
 }
 
-pub(super) fn match_row(
+pub(crate) fn match_row(
     ctx: &TransformContext<'_>,
     r: &EventRowFields<'_>,
     id: &str,

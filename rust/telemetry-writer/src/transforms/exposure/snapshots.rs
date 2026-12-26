@@ -20,18 +20,16 @@ use serviceradar_telemetry_proto::{
     ExposureDeliveryInput, ExposureDeliveryKind, StateFamily, state_input,
 };
 
-use crate::arena::{ScratchArena, TableRowSink};
-use crate::tables::TableId;
-use crate::transforms::events::{make_state_input, sha256_hex, sink_for};
+use crate::transforms::events::{make_state_input, sha256_hex};
 use crate::transforms::{
     MessageView, TransformContext, TransformError, TransformOutcome, TransformOutputs,
 };
 
 use super::rows::{
-    DimensionRow, ExposureDimensionPayload, FactRow, LifecycleRow, TransitionRow, dead_letter,
-    parse_dimension, parse_transition, write_dimension, write_fact, write_lifecycle,
+    DimensionRow, ExposureDimensionPayload, TransitionRow, dead_letter,
+    parse_dimension, parse_transition,
 };
-use super::{CVE_LANE, ExposureTransitionPayload, PACKAGE_LANE, row_rejected};
+use super::{CVE_LANE, ExposureTransitionPayload, PACKAGE_LANE};
 
 fn refuse(reason: &str, detail: impl Into<String>) -> TransformOutcome {
     TransformOutcome::DeadLetter {
@@ -52,22 +50,6 @@ pub(super) fn lane_bucket(lane: &str) -> Option<u32> {
                 return None;
             }
             n.parse::<u32>().ok().filter(|&b| b < 16)
-        }
-    }
-}
-
-enum PageRows<'a> {
-    Facts(Vec<FactRow<'a>>),
-    Lifecycle(Vec<LifecycleRow>),
-    Dimensions(Vec<DimensionRow<'a>>),
-}
-
-impl PageRows<'_> {
-    fn len(&self) -> usize {
-        match self {
-            PageRows::Facts(r) => r.len(),
-            PageRows::Lifecycle(r) => r.len(),
-            PageRows::Dimensions(r) => r.len(),
         }
     }
 }
@@ -104,92 +86,28 @@ fn validate_page<'a>(
     phase: &str,
     bucket: u32,
     decoded: &'a [Decoded<'a>],
-) -> Result<PageRows<'a>, TransformOutcome> {
+) -> Result<(), TransformOutcome> {
     let conflict = |idx: usize| {
         refuse(
             "exposure_snapshot_phase_conflict",
             format!("records[{idx}] does not belong to phase {phase} on lane bucket {bucket}"),
         )
     };
-    let mut rows = match phase {
-        "facts" => PageRows::Facts(Vec::with_capacity(decoded.len())),
-        "lifecycle" => PageRows::Lifecycle(Vec::with_capacity(decoded.len())),
-        _ => PageRows::Dimensions(Vec::with_capacity(decoded.len())),
-    };
-    for (idx, d) in decoded.iter().enumerate() {
-        match (d, &mut rows) {
-            (Decoded::Transition(p), PageRows::Facts(out)) => match parse_transition(p) {
-                Ok(TransitionRow::Fact(f)) => out.push(f),
-                Ok(TransitionRow::Lifecycle(_)) => return Err(conflict(idx)),
-                Err(invalid) => return Err(dead_letter(invalid)),
-            },
-            (Decoded::Transition(p), PageRows::Lifecycle(out)) => match parse_transition(p) {
-                Ok(TransitionRow::Lifecycle(l)) => out.push(l),
-                Ok(TransitionRow::Fact(_)) => return Err(conflict(idx)),
-                Err(invalid) => return Err(dead_letter(invalid)),
-            },
-            (Decoded::Dimension(p), PageRows::Dimensions(out)) => match parse_dimension(p) {
-                Ok(row @ DimensionRow::Cve { .. }) if bucket == CVE_LANE => out.push(row),
-                Ok(row @ DimensionRow::Package { .. }) if bucket == PACKAGE_LANE => out.push(row),
-                Ok(_) => return Err(conflict(idx)),
-                Err(invalid) => return Err(dead_letter(invalid)),
-            },
-            _ => return Err(conflict(idx)),
-        }
-    }
-    Ok(rows)
-}
-
-fn write_page(
-    rows: &PageRows<'_>,
-    generation: i64,
-    bucket: u32,
-    msg_idx: u32,
-    sinks: &mut [TableRowSink],
-) -> Result<(), TransformOutcome> {
-    let rejected = |err| row_rejected(&err);
-    match rows {
-        PageRows::Facts(facts) => {
-            if let Some(sink) = sink_for(sinks, TableId::ExposureFacts) {
-                for f in facts {
-                    write_fact(sink, msg_idx, f, generation).map_err(rejected)?;
-                }
-            }
-        }
-        PageRows::Lifecycle(events) => {
-            if let Some(sink) = sink_for(sinks, TableId::ExposureRetiredOrdinals) {
-                for l in events {
-                    write_lifecycle(sink, msg_idx, l).map_err(rejected)?;
-                }
-            }
-        }
-        PageRows::Dimensions(dims) => {
-            let table = if bucket == CVE_LANE {
-                TableId::ExposureCveDim
-            } else {
-                TableId::ExposurePackageDim
-            };
-            if let Some(sink) = sink_for(sinks, table) {
-                for d in dims {
-                    write_dimension(sink, msg_idx, d).map_err(rejected)?;
-                }
-            }
-        }
+    for (idx, record) in decoded.iter().enumerate() {
+        let valid = match record {
+            Decoded::Transition(p) => matches!((phase, parse_transition(p).map_err(dead_letter)?),
+                ("facts", TransitionRow::Fact(_)) | ("lifecycle", TransitionRow::Lifecycle(_))),
+            Decoded::Dimension(p) => matches!((bucket, parse_dimension(p).map_err(dead_letter)?),
+                (CVE_LANE, DimensionRow::Cve { .. }) | (PACKAGE_LANE, DimensionRow::Package { .. })),
+        };
+        if !valid { return Err(conflict(idx)); }
     }
     Ok(())
 }
 
-/// Transforms `exposure.>` retained snapshot envelopes (`start`/`page`/`end`).
-/// A page's records are validated as a whole before any row is written:
-/// `facts` pages write `ExposureFacts` tagged with the generation, `lifecycle`
-/// pages write `ExposureRetiredOrdinals`, and `dimensions` pages write the CVE
-/// or package dimension of their lane. Every envelope also emits an
-/// `ExposureDeliveryInput` so core owns the generation/finalizer journal.
 pub fn transform_snapshots(
     msg: &MessageView<'_>,
     ctx: &TransformContext<'_>,
-    _arena: &mut ScratchArena,
-    sinks: &mut [TableRowSink],
     outputs: &mut TransformOutputs,
 ) -> Result<TransformOutcome, TransformError> {
     if !ctx.starrocks_enabled {
@@ -263,14 +181,10 @@ pub fn transform_snapshots(
             Ok(d) => d,
             Err(outcome) => return Ok(outcome),
         };
-        let rows = match validate_page(phase, bucket, &decoded) {
-            Ok(rows) => rows,
-            Err(outcome) => return Ok(outcome),
-        };
-        if let Err(outcome) = write_page(&rows, generation, bucket, ctx.msg_idx, sinks) {
+        if let Err(outcome) = validate_page(phase, bucket, &decoded) {
             return Ok(outcome);
         }
-        (bucket, rows.len() as u64)
+        (bucket, decoded.len() as u64)
     } else {
         (0, 0)
     };

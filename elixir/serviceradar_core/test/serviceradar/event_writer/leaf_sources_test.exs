@@ -296,7 +296,7 @@ defmodule ServiceRadar.EventWriter.LeafSourcesTest do
        %{config: config} do
     operator_source = %{
       "name" => "ops_events",
-      "external" => %{"api" => "$JS.ops.API", "deliver" => "ops.deliver"},
+      "external" => %{"api" => "$JS.edge_archive.API", "deliver" => "ops.deliver"},
       "opt_start_time" => "2026-01-01T00:00:00Z",
       "subject_transforms" => [%{"src" => "ops.>", "dest" => "events.ops.>"}],
       "filter_subject" => "ops.>"
