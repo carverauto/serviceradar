@@ -216,6 +216,25 @@ defmodule ServiceRadarWebNGWeb.Settings.DeviceEnrichmentRulesLiveTest do
     assert render(lv) =~ "Downloading import-export.yaml"
   end
 
+  test "a rule file that decodes past the size limit is reported, not opened", %{conn: conn, tmp_dir: tmp_dir} do
+    text = String.duplicate("x", 60_000)
+    repeats = String.duplicate("  - *text\n", 80)
+
+    File.write!(
+      Path.join(tmp_dir, "large.yaml"),
+      "rules:\n  - id: large-file-rule\nnotes: &text #{text}\nmore:\n#{repeats}"
+    )
+
+    {:ok, lv, _html} = live(conn, ~p"/settings/networks/device-enrichment")
+
+    lv
+    |> element("button[phx-click='select_file'][phx-value-file='large.yaml']")
+    |> render_click()
+
+    assert render(lv) =~ "Could not parse large.yaml"
+    refute render(lv) =~ "large-file-rule"
+  end
+
   test "can deactivate, activate, and delete an override rule file", %{
     conn: conn,
     tmp_dir: tmp_dir

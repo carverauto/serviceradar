@@ -19,6 +19,9 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
   "Configure environment variables". Each pod has its own cache; sharing
   across pods isn't required since the upsert is idempotent.
 
+  The stored address and ref are checked again before git runs. A repository
+  that fails the check records a sync error and is not fetched.
+
   v1 limitations:
     * Only HTTPS git remotes (no SSH key configuration yet).
     * No credential support -- public repos only. Private repos via
@@ -41,6 +44,7 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Automation.Ansible.Playbook
   alias ServiceRadar.Automation.Ansible.PlaybookRepository
+  alias ServiceRadar.Automation.Ansible.Validations.GitSource
   alias ServiceRadar.Jobs.SelfScheduling
   alias ServiceRadar.SweepJobs.ObanSupport
   alias ServiceRadar.YAMLDocument
@@ -51,6 +55,13 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
   @min_interval_seconds 60
   @max_playbook_bytes 1_048_576
   @max_summary_skips 5
+
+  # GitSource accepts only HTTPS addresses, so git is held to the same protocol.
+  @git_env [
+    {"GIT_ALLOW_PROTOCOL", "https"},
+    {"GIT_TERMINAL_PROMPT", "0"},
+    {"GIT_CONFIG_NOSYSTEM", "1"}
+  ]
 
   # An ordinary file of @max_playbook_bytes stays well inside each of these. Without
   # aliases a decoded file cannot reach :max_decoded_bytes.
@@ -255,13 +266,28 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
 
   ## Internals -----------------------------------------------------------------
 
-  defp ensure_clone(%PlaybookRepository{git_url: url, git_ref: ref} = repo, repo_dir, opts) do
+  defp ensure_clone(%PlaybookRepository{} = repo, repo_dir, opts) do
+    with :ok <- check_source(:git_url, repo.git_url),
+         :ok <- check_source(:git_ref, repo.git_ref) do
+      clone_or_fetch(repo, repo_dir, opts)
+    end
+  end
+
+  # Rows stored before the resource checked these values can still hold others.
+  defp check_source(field, value) do
+    with {:error, message} <- GitSource.check(field, value),
+         do: {:error, {:invalid_git_source, field, message}}
+  end
+
+  defp clone_or_fetch(%PlaybookRepository{git_url: url, git_ref: ref} = repo, repo_dir, opts) do
     git_runner = Keyword.get(opts, :git_runner, &System.cmd/3)
 
     if File.dir?(Path.join(repo_dir, ".git")) do
-      with {:ok, _} <- git(git_runner, ["remote", "set-url", "origin", url], cd: repo_dir),
-           {:ok, _} <-
-             git(git_runner, ["fetch", "--depth", "50", "--prune", "origin", ref], cd: repo_dir),
+      set_url = ["remote", "set-url", "--end-of-options", "origin", url]
+      fetch = ["fetch", "--depth", "50", "--prune", "--end-of-options", "origin", ref]
+
+      with {:ok, _} <- git(git_runner, set_url, cd: repo_dir),
+           {:ok, _} <- git(git_runner, fetch, cd: repo_dir),
            {:ok, _} <- git(git_runner, ["reset", "--hard", "FETCH_HEAD"], cd: repo_dir) do
         :ok
       end
@@ -280,7 +306,7 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
   end
 
   defp git(runner, args, opts) do
-    cmd_opts = [stderr_to_stdout: true]
+    cmd_opts = [stderr_to_stdout: true, env: @git_env]
     cmd_opts = if opts[:cd], do: Keyword.put(cmd_opts, :cd, opts[:cd]), else: cmd_opts
 
     # Links in the repository are checked out as plain files holding the link text.
@@ -403,6 +429,8 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
     |> String.replace(~r/https?:\/\/[^@\s]+@/, "<credentials>@")
     |> String.slice(0, 200)
   end
+
+  defp sanitize_git_error({:invalid_git_source, field, message}), do: "#{field} #{message}"
 
   defp sanitize_git_error(other), do: other |> inspect() |> String.slice(0, 200)
 

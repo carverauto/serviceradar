@@ -9,6 +9,7 @@ defmodule ServiceRadarWebNGWeb.Api.AnsibleRepositoryController do
 
   use ServiceRadarWebNGWeb, :controller
 
+  alias ServiceRadar.Automation.Ansible.Validations.GitSource
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.AnsibleRepositories
   alias ServiceRadarWebNG.ConfigurationRequest
@@ -100,8 +101,8 @@ defmodule ServiceRadarWebNGWeb.Api.AnsibleRepositoryController do
     with :ok <- known_fields(params),
          :ok <- required_fields(params, partial?),
          :ok <- valid_strings(params),
-         :ok <- valid_url(params),
-         :ok <- valid_ref(params),
+         :ok <- valid_git_source(params, "git_url", :git_url),
+         :ok <- valid_git_source(params, "git_ref", :git_ref),
          :ok <- public_repository(params),
          {:ok, interval} <- sync_interval(params) do
       attrs =
@@ -133,8 +134,7 @@ defmodule ServiceRadarWebNGWeb.Api.AnsibleRepositoryController do
   end
 
   defp valid_strings(params) do
-    Enum.reduce_while([{"name", 255}, {"git_url", 4096}, {"git_ref", 255}, {"description", 4096}], :ok, fn {key, max},
-                                                                                                           :ok ->
+    Enum.reduce_while([{"name", 255}, {"description", 4096}], :ok, fn {key, max}, :ok ->
       case Map.fetch(params, key) do
         :error ->
           {:cont, :ok}
@@ -153,31 +153,14 @@ defmodule ServiceRadarWebNGWeb.Api.AnsibleRepositoryController do
     end)
   end
 
-  defp valid_url(%{"git_url" => value}) do
-    case URI.new(value) do
-      {:ok, %URI{scheme: "https", host: host, userinfo: nil, query: nil, fragment: nil}}
-      when is_binary(host) and host != "" ->
-        :ok
-
-      _ ->
-        invalid("git_url must be HTTPS without credentials, query parameters, or a fragment")
-    end
-  end
-
-  defp valid_url(_), do: :ok
-
-  defp valid_ref(%{"git_ref" => value}) do
-    if Regex.match?(~r/[\s\x00-\x1f\x7f~^:?*\[\\]/, value) or
-         String.contains?(value, ["..", "@{", "//"]) or
-         String.starts_with?(value, ["-", "/", "."]) or
-         String.ends_with?(value, ["/", ".", ".lock"]) do
-      invalid("git_ref must be a Git branch or tag name")
+  defp valid_git_source(params, key, attribute) do
+    with {:ok, value} <- Map.fetch(params, key),
+         {:error, message} <- GitSource.check(attribute, value) do
+      invalid("#{key} #{message}")
     else
-      :ok
+      _absent_or_valid -> :ok
     end
   end
-
-  defp valid_ref(_), do: :ok
 
   defp public_repository(%{"credential_secret_id" => value}) when not is_nil(value),
     do: invalid("private Git repository authentication is not supported by the catalog worker")

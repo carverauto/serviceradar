@@ -379,12 +379,12 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerTest do
                  record_sync_fn: fn _, _, _ -> {:ok, %{}} end
                )
 
-      assert_received {:git, [_, _, "remote", "set-url", "origin", remote_url], ^repo_dir}
+      assert_received {:git, [_, _, "remote", "set-url" | set_url_args], ^repo_dir}
+      assert ["--end-of-options", "origin", remote_url] = set_url_args
       assert remote_url == "https://git.example.com/new-catalog.git"
 
-      assert_received {:git, [_, _, "fetch", "--depth", "50", "--prune", "origin", fetched_ref],
-                       ^repo_dir}
-
+      assert_received {:git, [_, _, "fetch", "--depth", "50", "--prune" | fetch_args], ^repo_dir}
+      assert ["--end-of-options", "origin", fetched_ref] = fetch_args
       assert fetched_ref == "release-example"
 
       assert_received {:git, [_, _, "reset", "--hard", "FETCH_HEAD"], ^repo_dir}
@@ -412,9 +412,51 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerTest do
                  record_sync_fn: fn _, _, _ -> {:ok, %{}} end
                )
 
-      assert_received {:git, [_, _, "remote", "set-url", "origin", _]}
+      assert_received {:git, [_, _, "remote", "set-url" | _]}
       refute_received {:git, [_, _, "fetch" | _]}
       refute_received :unexpected_upsert
+    end
+
+    test "a stored address or ref the resource refuses records an error without running git", %{
+      base_dir: base
+    } do
+      valid = %{git_url: "https://git.example.com/playbooks.git", git_ref: "main"}
+      test_pid = self()
+
+      for id <- ["repo-uuid-1", "repo-not-cloned"],
+          {field, value} <- [
+            git_ref: "--upload-pack=x",
+            git_url: ".",
+            git_url: "file:///x",
+            git_url: "http://x.example"
+          ] do
+        repo = struct!(PlaybookRepository, valid |> Map.put(:id, id) |> Map.put(field, value))
+
+        assert {:error, {:invalid_git_source, ^field, _message}} =
+                 Worker.sync_repo(repo,
+                   actor: nil,
+                   base_dir: base,
+                   git_runner: fn _bin, args, _opts ->
+                     send(test_pid, {:unexpected_git, args})
+                     {"", 0}
+                   end,
+                   upsert_fn: fn args, _opts ->
+                     send(test_pid, {:unexpected_upsert, args})
+                     {:ok, args}
+                   end,
+                   record_sync_fn: fn _repo, args, _opts ->
+                     send(test_pid, {:recorded, args})
+                     {:ok, args}
+                   end
+                 )
+
+        assert_received {:recorded, %{last_sync_status: :error} = recorded}
+        assert recorded.last_sync_summary =~ "#{field} must be"
+        refute recorded.last_sync_summary =~ value
+        assert %{"git_error" => "" <> _} = recorded.parse_diagnostics
+        refute_received {:unexpected_git, _args}
+        refute_received {:unexpected_upsert, _args}
+      end
     end
 
     test "records error sync when git fails", %{base_dir: base} do

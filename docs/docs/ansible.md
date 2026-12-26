@@ -258,9 +258,9 @@ Navigate to **Settings → Ansible → Repositories** and click **+ Add reposito
 | Field | Notes |
 |---|---|
 | Name | Unique. |
-| Ref | Branch or tag. Default `main`. |
+| Ref | Branch or tag name. Default `main`. |
 | Description | Optional. |
-| Git URL | HTTPS only. SSH is a v2 feature. |
+| Git URL | HTTPS only, without credentials, query parameters or a fragment. SSH is a v2 feature. |
 | Deploy token secret ID | Leave blank. See the supported repository constraints in the [provisioning API](./ansible-provisioning-api.md#configuration-lifecycle). |
 | Sync interval (s) | `GitCatalogSyncWorker` cadence. Min 60s; default 600s. |
 
@@ -461,7 +461,7 @@ Services page keeps the last failed card are in
 ### No playbooks appear in `/ansible/catalog`
 
 - **AWX-sourced**: `AwxCatalogSyncWorker` ticks every 600s by default. The first sync after registering a controller can take that long. Lower `catalog_sync_interval_seconds` on the controller if you want faster turnaround for setup.
-- **Git-sourced**: `GitCatalogSyncWorker` ticks every 600s by default. Confirm core has the Git runtime and writable storage described in [Configure environment variables](#configure-environment-variables). Look for `[warning] AWX GitCatalogSyncWorker: git sync failed` in logs; the `PlaybookRepository.last_sync_summary` field surfaces the sanitized error.
+- **Git-sourced**: `GitCatalogSyncWorker` ticks every 600s by default. Confirm core has the Git runtime and writable storage described in [Configure environment variables](#configure-environment-variables). Look for `[warning] AWX GitCatalogSyncWorker: git sync failed` in logs; the `PlaybookRepository.last_sync_summary` field surfaces the sanitized error. A repository saved earlier with a Git URL or ref that the form no longer accepts is not fetched, and the summary names the field to correct.
 
 ### Devices don't flip to `ansible_managed: true`
 

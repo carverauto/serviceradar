@@ -1,6 +1,6 @@
 defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerFilesTest do
   @moduledoc """
-  Which files of a synced repository reach the playbook catalog.
+  Which files of a synced repository reach the playbook catalog, and how git fetches them.
   """
 
   use ExUnit.Case, async: true
@@ -10,6 +10,7 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerFilesTest do
 
   @moduletag :tmp_dir
 
+  @git_url "https://git.example.com/playbooks.git"
   @site_playbook "- name: Site play\n  hosts: all\n"
   @outside_playbook "- name: Outside play\n  hosts: outside\n"
 
@@ -112,15 +113,11 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerFilesTest do
     repo_dir: repo_dir,
     outside: outside
   } do
-    source = Path.join(tmp, "source")
-    File.mkdir_p!(source)
-    git!(source, ["init", "--quiet"])
-    git!(source, ["checkout", "--quiet", "-b", "main"])
-    File.write!(Path.join(source, "site.yml"), @site_playbook)
+    source = new_source!(tmp)
     File.ln_s!(Path.join(outside, "outside.yml"), Path.join(source, "first.yml"))
     commit!(source)
 
-    {rows, _sync} = sync(base, git_url: "file://" <> source)
+    {rows, _sync} = sync(base, git_runner: git_from(source))
 
     assert {:ok, %File.Stat{type: :regular}} = File.lstat(Path.join(repo_dir, "first.yml"))
     assert %{name: "Site play", parse_status: :ok} = rows["site.yml"]
@@ -129,42 +126,70 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerFilesTest do
     File.ln_s!(Path.join(outside, "outside.yml"), Path.join(source, "second.yml"))
     commit!(source)
 
-    {rows, _sync} = sync(base, git_url: "file://" <> source)
+    {rows, _sync} = sync(base, git_runner: git_from(source))
 
     assert {:ok, %File.Stat{type: :regular}} = File.lstat(Path.join(repo_dir, "second.yml"))
     assert %{name: "second", parse_status: :error} = rows["second.yml"]
   end
 
+  test "git reaches a repository only over HTTPS", %{
+    tmp_dir: tmp,
+    base: base,
+    repo_dir: repo_dir
+  } do
+    source = new_source!(tmp)
+    commit!(source)
+
+    # The clone's own configuration sends the HTTPS address to another protocol.
+    File.mkdir_p!(repo_dir)
+    git!(repo_dir, ["init", "--quiet"])
+    git!(repo_dir, ["remote", "add", "origin", @git_url])
+    git!(repo_dir, ["config", "url.file://#{source}.insteadOf", @git_url])
+
+    assert {:error, {:git_failed, _code, output}} =
+             Worker.sync_repo(
+               %PlaybookRepository{id: "repo-1", git_url: @git_url, git_ref: "main"},
+               actor: nil,
+               base_dir: base,
+               upsert_fn: fn args, _opts -> {:ok, args} end,
+               record_sync_fn: fn _repo, args, _opts -> {:ok, args} end
+             )
+
+    assert output =~ "'file' not allowed"
+    refute File.exists?(Path.join(repo_dir, "site.yml"))
+  end
+
+  # Runs git as the worker asks, with the repository's HTTPS address answered by `source`.
+  defp git_from(source) do
+    fn "git", args, opts ->
+      allow_file = &List.keystore(&1, "GIT_ALLOW_PROTOCOL", 0, {"GIT_ALLOW_PROTOCOL", "file"})
+      rewrite = ["-c", "url.file://#{source}.insteadOf=#{@git_url}"]
+
+      System.cmd("git", rewrite ++ args, Keyword.update!(opts, :env, allow_file))
+    end
+  end
+
   # Syncs repo-1 and returns the upserted rows by path and the recorded outcome. Without a
-  # `:git_url` the clone on disk is used as it is.
+  # `:git_runner` the clone on disk is used as it is.
   defp sync(base, opts \\ []) do
     test_pid = self()
     ref = make_ref()
 
-    git_opts =
-      if opts[:git_url], do: [], else: [git_runner: fn "git", _args, _opts -> {"", 0} end]
-
-    repo = %PlaybookRepository{
-      id: "repo-1",
-      git_url: opts[:git_url] || "https://git.example.com/playbooks.git",
-      git_ref: "main"
-    }
+    repo = %PlaybookRepository{id: "repo-1", git_url: @git_url, git_ref: "main"}
 
     assert :ok =
-             Worker.sync_repo(
-               repo,
-               [
-                 actor: nil,
-                 base_dir: base,
-                 upsert_fn: fn args, _opts ->
-                   send(test_pid, {ref, :row, args})
-                   {:ok, args}
-                 end,
-                 record_sync_fn: fn _repo, args, _opts ->
-                   send(test_pid, {ref, :sync, args})
-                   {:ok, args}
-                 end
-               ] ++ git_opts
+             Worker.sync_repo(repo,
+               actor: nil,
+               base_dir: base,
+               git_runner: opts[:git_runner] || fn "git", _args, _opts -> {"", 0} end,
+               upsert_fn: fn args, _opts ->
+                 send(test_pid, {ref, :row, args})
+                 {:ok, args}
+               end,
+               record_sync_fn: fn _repo, args, _opts ->
+                 send(test_pid, {ref, :sync, args})
+                 {:ok, args}
+               end
              )
 
     assert_received {^ref, :sync, sync}
@@ -177,6 +202,16 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerFilesTest do
     after
       0 -> rows
     end
+  end
+
+  # A repository on branch main with one playbook that is not committed yet.
+  defp new_source!(tmp) do
+    source = Path.join(tmp, "source")
+    File.mkdir_p!(source)
+    git!(source, ["init", "--quiet"])
+    git!(source, ["checkout", "--quiet", "-b", "main"])
+    File.write!(Path.join(source, "site.yml"), @site_playbook)
+    source
   end
 
   defp commit!(dir) do
