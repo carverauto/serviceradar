@@ -146,19 +146,58 @@ defmodule ServiceRadarAgentGateway.StatusRpcTest do
     stream = cert_stream(issue_cert_der!(agent_id, context, "site-a"))
 
     spoofed = %{summary("spoofed") | partition: "site-b"}
+    also_spoofed = %{summary("also-spoofed") | partition: "site-b"}
     blank = %{summary("blank") | partition: ""}
 
-    assert %Monitoring.GatewayStatusResponse{received: true} =
-             AgentGatewayServer.push_status(push_request(agent_id, [spoofed, blank]), stream)
+    # Two statuses with another partition are one push, so they are logged once.
+    log =
+      capture_log(fn ->
+        assert %Monitoring.GatewayStatusResponse{received: true} =
+                 AgentGatewayServer.push_status(push_request(agent_id, [spoofed, also_spoofed, blank]), stream)
+      end)
 
-    assert_receive {:forwarded, "site-a"}, 1_000
-    assert_receive {:forwarded, "site-a"}, 1_000
+    assert [_before, _after] = String.split(log, "Agent #{agent_id} reported partition \"site-b\"")
+    for _status <- 1..3, do: assert_receive({:forwarded, "site-a"}, 1_000)
 
-    assert %Monitoring.GatewayStatusResponse{received: true} =
-             AgentGatewayServer.stream_status([status_chunk(agent_id, 0, 1, [spoofed], true)], stream)
+    log =
+      capture_log(fn ->
+        assert %Monitoring.GatewayStatusResponse{received: true} =
+                 AgentGatewayServer.stream_status([status_chunk(agent_id, 0, 1, [spoofed], true)], stream)
+      end)
 
+    assert log =~ "Agent #{agent_id} reported partition"
     assert_receive {:forwarded, "site-a"}, 1_000
     refute_receive {:forwarded, _partition}, 200
+
+    matching = %{summary("matching") | partition: "site-a"}
+
+    log =
+      capture_log(fn ->
+        assert %Monitoring.GatewayStatusResponse{received: true} =
+                 AgentGatewayServer.push_status(push_request(agent_id, [matching, blank]), stream)
+      end)
+
+    refute log =~ "reported partition"
+  end
+
+  test "a certificate that names no agent identity is refused on both status RPCs", context do
+    component_id = "leaf-#{System.unique_integer([:positive])}"
+    _handler = start_recording_status_handler(self())
+    # A leaf certificate carries DNS names only.
+    stream = cert_stream(issue_cert_der!(component_id, context, "default", :nats_leaf))
+    chunk = status_chunk(component_id, 0, 1, [summary("streamed")], true)
+
+    capture_log(fn ->
+      for status_rpc <- [
+            fn -> AgentGatewayServer.push_status(push_request(component_id, [summary("pushed")]), stream) end,
+            fn -> AgentGatewayServer.stream_status([chunk], stream) end
+          ] do
+        error = assert_raise GRPC.RPCError, ~r/component_type missing/, status_rpc
+        assert error.status == GRPC.Status.permission_denied()
+      end
+    end)
+
+    refute_receive {:forwarded, _service_name}, 200
   end
 
   test "StreamStatus applies the same rule across chunks and keeps chunk order", context do
@@ -516,12 +555,12 @@ defmodule ServiceRadarAgentGateway.StatusRpcTest do
     %GRPC.Server.Stream{adapter: PeerCertAdapter, payload: {:cert, cert_der}}
   end
 
-  defp issue_cert_der!(component_id, context, partition_id \\ "default") do
+  defp issue_cert_der!(component_id, context, partition_id \\ "default", component_type \\ :agent) do
     {:ok, bundle} =
       CertIssuer.issue_agent_bundle(
         component_id,
         partition_id,
-        :agent,
+        component_type,
         ca_cert_file: context.ca_cert,
         ca_key_file: context.ca_key,
         temp_parent_dir: context.parent_dir

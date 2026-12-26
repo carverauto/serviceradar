@@ -608,6 +608,7 @@ defmodule ServiceRadarAgentGateway.AgentGatewayServer do
 
     # Extract identity from mTLS certificate (secure source of truth)
     identity = extract_identity_from_stream(stream)
+    {identity, _component_type} = resolve_component_type!(identity, agent_id)
     enforce_component_identity!(identity, agent_id, @agent_gateway_component_types)
     partition = resolve_partition(identity)
 
@@ -651,6 +652,7 @@ defmodule ServiceRadarAgentGateway.AgentGatewayServer do
 
     # Extract identity from mTLS certificate once for all chunks
     identity = extract_identity_from_stream(stream)
+    {identity, _component_type} = resolve_component_type!(identity, identity.component_id)
     peer_ip = get_peer_ip(stream)
 
     state =
@@ -762,6 +764,8 @@ defmodule ServiceRadarAgentGateway.AgentGatewayServer do
   # connection and its control stream with it, and that stream is how the agent receives the
   # upgrade it needs.
   defp accept_statuses(entries, agent_id) when is_list(entries) do
+    log_partition_mismatch(entries, agent_id)
+
     {ephemeral, refused} =
       Enum.split_with(entries, fn {service, _metadata} -> RetiredStatusSources.refusal_family(service) == nil end)
 
@@ -772,6 +776,24 @@ defmodule ServiceRadarAgentGateway.AgentGatewayServer do
     received = (entries == [] or accepted_count > 0) and not Enum.any?(refused_statuses, &RetiredStatusSources.durable?/1)
 
     {accepted_count, %Monitoring.GatewayStatusResponse{received: received}}
+  end
+
+  # Statuses are recorded under the certificate's partition, whatever partition the agent
+  # reports. Logged once per push or stream, not once per status.
+  defp log_partition_mismatch(entries, agent_id) do
+    mismatch =
+      Enum.find(entries, fn {service, metadata} -> service.partition not in [nil, "", metadata.partition] end)
+
+    case mismatch do
+      nil ->
+        :ok
+
+      {service, metadata} ->
+        Logger.warning(
+          "Agent #{agent_id} reported partition #{inspect(service.partition, printable_limit: 128)}; " <>
+            "recording its statuses under its certificate's partition #{inspect(metadata.partition)}"
+        )
+    end
   end
 
   defp accept_status(service, metadata) do
@@ -977,19 +999,14 @@ defmodule ServiceRadarAgentGateway.AgentGatewayServer do
 
     component_type = Map.get(identity, :component_type)
 
-    cond do
-      is_nil(component_type) ->
-        :ok
+    if component_type in allowed_types do
+      :ok
+    else
+      Logger.warning(
+        "Component type not authorized: component_type=#{inspect(component_type)} allowed=#{inspect(allowed_types)}"
+      )
 
-      component_type in allowed_types ->
-        :ok
-
-      true ->
-        Logger.warning(
-          "Component type not authorized: component_type=#{inspect(component_type)} allowed=#{inspect(allowed_types)}"
-        )
-
-        raise GRPC.RPCError, status: :permission_denied, message: "component_type not authorized"
+      raise GRPC.RPCError, status: :permission_denied, message: "component_type not authorized"
     end
   end
 

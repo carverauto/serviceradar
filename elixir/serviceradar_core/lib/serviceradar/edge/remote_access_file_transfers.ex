@@ -8,6 +8,7 @@ defmodule ServiceRadar.Edge.RemoteAccessFileTransfers do
   session state and policy.
   """
 
+  alias Ash.Error.Changes.StaleRecord
   alias Ash.Error.Query.NotFound
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Credentials.CredentialRedactor
@@ -72,6 +73,10 @@ defmodule ServiceRadar.Edge.RemoteAccessFileTransfers do
   @doc """
   Applies a file-transfer progress, outcome, or error frame to its transfer.
 
+  The frame must carry the `agent_id` and `session_id` the transfer belongs to. A finished
+  transfer is never changed: a repeat of its outcome returns the stored transfer, and any
+  other frame returns `{:error, :file_transfer_already_finished}`.
+
   Unrelated frame types return `:ignore`. With the default transfer resource,
   recognized frames return `{:error, :repo_unavailable}` before reading transfer
   state if `ServiceRadar.Repo` is disabled or not running.
@@ -94,7 +99,7 @@ defmodule ServiceRadar.Edge.RemoteAccessFileTransfers do
              {:ok, transfer} <-
                transfer_resource(opts).get_by_id(transfer_id, actor: system_actor(:read)),
              :ok <- ensure_agent_frame_matches_transfer(frame, transfer) do
-          apply_agent_frame(frame_type, transfer, payload, opts)
+          apply_agent_frame_once(frame_type, transfer, payload, opts)
         else
           {:error, %NotFound{}} -> {:error, :not_found}
           {:error, reason} -> {:error, reason}
@@ -232,6 +237,41 @@ defmodule ServiceRadar.Edge.RemoteAccessFileTransfers do
     end
   end
 
+  # A frame normally arrives twice, from the session broker and from the agent gateway, so a
+  # finished transfer sees its own outcome again. Only the first one is applied and recorded.
+  defp apply_agent_frame_once(frame_type, transfer, payload, opts) do
+    case apply_agent_frame(frame_type, transfer, payload, opts) do
+      {:error, error} ->
+        if stale_record?(error),
+          do: settle_finished_transfer(frame_type, transfer, payload, opts),
+          else: {:error, error}
+
+      result ->
+        result
+    end
+  end
+
+  defp settle_finished_transfer(frame_type, transfer, payload, opts) do
+    with {:ok, finished} <-
+           transfer_resource(opts).get_by_id(value(transfer, :id), actor: system_actor(:read)) do
+      if frame_outcome(frame_type, payload) == value(finished, :status),
+        do: {:ok, finished},
+        else: {:error, :file_transfer_already_finished}
+    end
+  end
+
+  defp frame_outcome("file_transfer_progress", _payload), do: nil
+
+  defp frame_outcome(_frame_type, payload),
+    do: normalize_transfer_status(value(payload, :status)) || :failed
+
+  defp stale_record?(%StaleRecord{}), do: true
+
+  defp stale_record?(%{errors: errors}) when is_list(errors),
+    do: Enum.any?(errors, &stale_record?/1)
+
+  defp stale_record?(_error), do: false
+
   defp apply_agent_frame("file_transfer_progress", transfer, payload, opts) do
     case normalize_transfer_status(value(payload, :status)) do
       :started -> mark_started(transfer, opts)
@@ -300,13 +340,15 @@ defmodule ServiceRadar.Edge.RemoteAccessFileTransfers do
   end
 
   defp ensure_agent_frame_matches_transfer(frame, transfer) do
-    frame_session_id = string_value(frame, :session_id)
-    transfer_session_id = string_value(transfer, :session_id)
+    cond do
+      string_value(frame, :session_id) != string_value(transfer, :session_id) ->
+        {:error, :file_transfer_session_mismatch}
 
-    if frame_session_id in [nil, transfer_session_id] do
-      :ok
-    else
-      {:error, :file_transfer_session_mismatch}
+      string_value(frame, :agent_id) != string_value(transfer, :agent_id) ->
+        {:error, :file_transfer_agent_mismatch}
+
+      true ->
+        :ok
     end
   end
 

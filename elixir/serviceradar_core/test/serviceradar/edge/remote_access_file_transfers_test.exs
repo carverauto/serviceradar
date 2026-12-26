@@ -462,6 +462,7 @@ defmodule ServiceRadar.Edge.RemoteAccessFileTransfersTest do
 
     frame = %{
       session_id: session_id,
+      agent_id: transfer.agent_id,
       frame_type: "file_transfer_outcome",
       data:
         Jason.encode!(%{
@@ -511,6 +512,7 @@ defmodule ServiceRadar.Edge.RemoteAccessFileTransfersTest do
 
     missing_approval_frame = %{
       session_id: session_id,
+      agent_id: transfer.agent_id,
       frame_type: "file_transfer_outcome",
       data: Jason.encode!(%{transfer_id: transfer.id, status: "completed"})
     }
@@ -525,6 +527,7 @@ defmodule ServiceRadar.Edge.RemoteAccessFileTransfersTest do
 
     denied_frame = %{
       session_id: session_id,
+      agent_id: transfer.agent_id,
       frame_type: "file_transfer_outcome",
       data:
         Jason.encode!(%{
@@ -574,6 +577,7 @@ defmodule ServiceRadar.Edge.RemoteAccessFileTransfersTest do
 
     frame = %{
       session_id: session_id,
+      agent_id: transfer.agent_id,
       frame_type: "file_transfer_outcome",
       data: Jason.encode!(%{transfer_id: transfer.id, status: "completed"})
     }
