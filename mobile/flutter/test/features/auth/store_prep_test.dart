@@ -33,104 +33,17 @@ const String _requiredPrivacyUrl = 'https://serviceradar.cloud/privacy';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  group('openExternalHttpsUrl', () {
-    test(
-      'accepts HTTPS URLs with a host and invokes platform channel',
-      () async {
-        final calls = <MethodCall>[];
-        var channelResult = true;
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-            .setMockMethodCallHandler(platformLinksChannel, (call) async {
-              calls.add(call);
-              return channelResult;
-            });
-        addTearDown(() {
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-              .setMockMethodCallHandler(platformLinksChannel, null);
-        });
-
-        expect(
-          await openExternalHttpsUrl(Uri.parse(serviceRadarPrivacyPolicyUrl)),
-          isTrue,
-        );
-        expect(calls, hasLength(1));
-        expect(calls.single.method, 'openExternalUrl');
-        expect(
-          (calls.single.arguments as Map)['url'],
-          serviceRadarPrivacyPolicyUrl,
-        );
-
-        channelResult = false;
-        expect(
-          await openExternalHttpsUrl(Uri.parse(serviceRadarPrivacyPolicyUrl)),
-          isFalse,
-        );
-      },
-    );
-
-    test(
-      'rejects non-HTTPS or hostless URIs before touching platform channel',
-      () async {
-        final calls = <MethodCall>[];
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-            .setMockMethodCallHandler(platformLinksChannel, (call) async {
-              calls.add(call);
-              return true;
-            });
-        addTearDown(() {
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-              .setMockMethodCallHandler(platformLinksChannel, null);
-        });
-
-        for (final rejected in <Uri>[
-          Uri.parse('http://serviceradar.cloud/privacy'),
-          Uri.parse('https://'),
-          Uri.parse('javascript:alert(1)'),
-          Uri.parse('file:///etc/passwd'),
-        ]) {
-          expect(await openExternalHttpsUrl(rejected), isFalse);
-        }
-        expect(calls, isEmpty);
-      },
-    );
-
-    test(
-      'returns false on MissingPluginException and PlatformException',
-      () async {
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-            .setMockMethodCallHandler(platformLinksChannel, null);
-        expect(
-          await openExternalHttpsUrl(Uri.parse(serviceRadarPrivacyPolicyUrl)),
-          isFalse,
-        );
-
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-            .setMockMethodCallHandler(platformLinksChannel, (call) async {
-              throw PlatformException(code: 'unavailable');
-            });
-        addTearDown(() {
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-              .setMockMethodCallHandler(platformLinksChannel, null);
-        });
-        expect(
-          await openExternalHttpsUrl(Uri.parse(serviceRadarPrivacyPolicyUrl)),
-          isFalse,
-        );
-      },
-    );
-  });
-
   group('Privacy policy & attributions UI', () {
     testWidgets(
       'SettingsScreen and ConnectScreen open https://serviceradar.cloud/privacy externally and fall back to dialog when unavailable',
       (tester) async {
-        final openedUrls = <String>[];
+        var privacyLaunches = 0;
         var allowExternalOpen = true;
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(platformLinksChannel, (call) async {
-              if (call.method == 'openExternalUrl') {
-                final args = call.arguments as Map<Object?, Object?>;
-                openedUrls.add(args['url']! as String);
+              if (call.method == 'openPrivacyPolicy') {
+                expect(call.arguments, isNull);
+                privacyLaunches++;
                 return allowExternalOpen;
               }
               return null;
@@ -162,7 +75,7 @@ void main() {
         await tester.ensureVisible(privacyRow);
         await tester.tap(privacyRow);
         await tester.pumpAndSettle();
-        expect(openedUrls, [_requiredPrivacyUrl]);
+        expect(privacyLaunches, 1);
         expect(find.text('Privacy Policy'), findsNothing);
 
         // When external browser launch fails, fallback dialog displays the URL.
@@ -219,11 +132,7 @@ void main() {
         await tester.ensureVisible(connectPrivacy);
         await tester.tap(connectPrivacy);
         await tester.pumpAndSettle();
-        expect(openedUrls, [
-          _requiredPrivacyUrl,
-          _requiredPrivacyUrl,
-          _requiredPrivacyUrl,
-        ]);
+        expect(privacyLaunches, 3);
       },
     );
   });

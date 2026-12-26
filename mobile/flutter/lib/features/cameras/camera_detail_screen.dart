@@ -84,6 +84,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   bool _renewingTicket = false;
   int _ticketRenewalsWithoutPlayback = 0;
   Duration? _playbackSinceRenewal;
+  Uri? _failedPlaylistUri;
   bool _pausedByLifecycle = false;
   int _liveStartGeneration = 0;
   bool _isAppInBackground = false;
@@ -360,7 +361,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
           if (event.isAuthError) {
             unawaited(_renewExpiredTicket());
           } else {
-            unawaited(_pipController.exitPiP());
+            _markRecordingFailed();
           }
         }
         return;
@@ -392,7 +393,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     final player = _hlsPlayer;
     if (player == null) return;
     if (player.hasError && player.isAuthError) {
-      unawaited(_renewExpiredTicket());
+      unawaited(_renewExpiredTicket(at: event.position ?? _nativeHlsPosition));
       return;
     }
     if (!_isHlsPlayerReady) {
@@ -411,7 +412,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   CameraPipPlaybackContext? _currentPipContext() {
     if (_isRecordingMode) {
       final uri = _activePlaylistUri ?? _recordingsController.state.playlistUri;
-      if (uri == null) return null;
+      if (uri == null || uri == _failedPlaylistUri) return null;
       if (_isNativeExternalPipActive) {
         return CameraPipPlaybackContext(
           mode: CameraPipMode.hls,
@@ -851,24 +852,29 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     }
   }
 
-  Future<void> _renewExpiredTicket() async {
+  void _markRecordingFailed() {
+    _failedPlaylistUri =
+        _activePlaylistUri ?? _recordingsController.state.playlistUri;
+    _notifyDetailChanged();
+  }
+
+  Future<void> _renewExpiredTicket({Duration? at}) async {
     if (_renewingTicket || !_isRecordingMode) return;
     final active = _recordingsController.state.activeWindow;
     if (active == null) return;
     if (_ticketRenewalsWithoutPlayback >= _maxTicketRenewalsWithoutPlayback) {
-      if (_pipController.isPipActiveOrEntering) {
-        unawaited(_pipController.exitPiP());
-      }
-      _notifyDetailChanged();
+      _markRecordingFailed();
       return;
     }
     _ticketRenewalsWithoutPlayback++;
     _playbackSinceRenewal = null;
     _renewingTicket = true;
     try {
-      final position = _isNativeExternalPipActive
-          ? _nativeHlsPosition
-          : _hlsPlayer?.position ?? Duration.zero;
+      final position =
+          at ??
+          (_isNativeExternalPipActive
+              ? _nativeHlsPosition
+              : _hlsPlayer?.position ?? Duration.zero);
       final resumeUs = active.fromUs + position.inMicroseconds;
       final resumeUtc = DateTime.fromMicrosecondsSinceEpoch(
         resumeUs,
@@ -877,9 +883,9 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       final window = await _recordingsController.renewExpiredTicket(resumeUtc);
       if (window == null &&
           mounted &&
-          identical(_recordingsController.state.activeWindow, active) &&
-          _pipController.isPipActiveOrEntering) {
-        unawaited(_pipController.exitPiP());
+          identical(_recordingsController.state.activeWindow, active)) {
+        _failedPlaylistUri =
+            _activePlaylistUri ?? _recordingsController.state.playlistUri;
       }
     } finally {
       _renewingTicket = false;

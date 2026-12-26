@@ -28,9 +28,10 @@ import UIKit
     }
 }
 
-/// Bridges `com.serviceradar.mobile/platform` for external HTTPS link opening.
+/// Bridges `com.serviceradar.mobile/platform` for opening the privacy policy.
 final class PlatformLinksPlugin: NSObject, FlutterPlugin, @unchecked Sendable {
     static let channelName = "com.serviceradar.mobile/platform"
+    static let privacyPolicyUrl = "https://serviceradar.cloud/privacy"
 
     nonisolated static func register(with registrar: FlutterPluginRegistrar) {
         let channel = FlutterMethodChannel(
@@ -42,14 +43,8 @@ final class PlatformLinksPlugin: NSObject, FlutterPlugin, @unchecked Sendable {
 
     nonisolated func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
         switch call.method {
-        case "openExternalUrl":
-            guard
-                let args = call.arguments as? [String: Any],
-                let rawUrl = args["url"] as? String,
-                let url = URL(string: rawUrl),
-                url.scheme?.lowercased() == "https",
-                url.host != nil
-            else {
+        case "openPrivacyPolicy":
+            guard let url = URL(string: Self.privacyPolicyUrl) else {
                 result(false)
                 return
             }

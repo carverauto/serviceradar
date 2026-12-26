@@ -33,10 +33,7 @@ class MainActivity : FlutterFragmentActivity() {
         MethodChannel(messenger, PLATFORM_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
-                    "openExternalUrl" -> {
-                        val rawUrl = call.argument<String>("url")
-                        result.success(openExternalHttpsUrl(rawUrl))
-                    }
+                    "openPrivacyPolicy" -> result.success(openPrivacyPolicy())
                     else -> result.notImplemented()
                 }
             }
@@ -74,12 +71,8 @@ class MainActivity : FlutterFragmentActivity() {
         super.onDestroy()
     }
 
-    private fun openExternalHttpsUrl(rawUrl: String?): Boolean {
-        val parsed = rawUrl?.let { Uri.parse(it) } ?: return false
-        if (!parsed.scheme.equals("https", ignoreCase = true) || parsed.host.isNullOrEmpty()) {
-            return false
-        }
-        val intent = Intent(Intent.ACTION_VIEW, parsed).apply {
+    private fun openPrivacyPolicy(): Boolean {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(PRIVACY_POLICY_URL)).apply {
             addCategory(Intent.CATEGORY_BROWSABLE)
         }
         return try {
@@ -93,5 +86,6 @@ class MainActivity : FlutterFragmentActivity() {
     companion object {
         private const val NETWORK_CHANNEL = "com.serviceradar.mobile/network"
         private const val PLATFORM_CHANNEL = "com.serviceradar.mobile/platform"
+        private const val PRIVACY_POLICY_URL = "https://serviceradar.cloud/privacy"
     }
 }

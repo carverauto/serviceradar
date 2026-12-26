@@ -526,7 +526,11 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
         }
         let seconds = CMTimeGetSeconds(player.currentTime())
         let positionMs = seconds.isFinite && seconds >= 0 ? Int(seconds * 1000.0) : 0
-        let isPlaying = player.timeControlStatus != .paused && player.rate > 0
+        let awaitingRenewal =
+            hlsResumeOnReplace
+            && player.currentItem.map(ObjectIdentifier.init) == hlsFailureReportedItem
+        let isPlaying =
+            awaitingRenewal ? hlsPlayIntent : player.timeControlStatus != .paused && player.rate > 0
         return [
             "positionMs": positionMs,
             "isPlaying": isPlaying,
