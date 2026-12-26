@@ -17,13 +17,13 @@ defmodule ServiceRadar.NetworkDiscovery.DeletedDevicePolls do
       :mapper,
       Enum.flat_map(polls, fn {device_uid, entry, records} ->
         records
-        |> by_observer()
-        |> Enum.map(fn {observer_ref, reported} ->
+        |> Enum.group_by(&observer_ref(Map.get(&1, :metadata), Map.get(&1, :agent_id)))
+        |> Enum.map(fn {observer_ref, [first | _] = reported} ->
           %{
             device_uid: device_uid,
             observer_ref: observer_ref,
             address: entry.device_ip,
-            hostname: reported |> List.first(%{}) |> Map.get(:neighbor_system_name),
+            hostname: Map.get(first, :neighbor_system_name),
             mac: reported_macs.(reported)
           }
         end)
@@ -35,10 +35,4 @@ defmodule ServiceRadar.NetworkDiscovery.DeletedDevicePolls do
   @spec observer_ref(map() | nil, String.t() | nil) :: String.t()
   def observer_ref(%{"mapper_job_id" => id}, _agent_id) when is_binary(id) and id != "", do: id
   def observer_ref(_metadata, agent_id), do: agent_id || @unknown_job
-
-  defp by_observer([]), do: [{@unknown_job, []}]
-
-  defp by_observer(records) do
-    Enum.group_by(records, &observer_ref(Map.get(&1, :metadata), Map.get(&1, :agent_id)))
-  end
 end
