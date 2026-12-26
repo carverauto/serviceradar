@@ -1186,7 +1186,8 @@ impl Publisher {
             .await
             {
                 Ok((subjects, held)) => {
-                    self.pending_rehome.retain(|s| !held.contains(s));
+                    self.pending_rehome
+                        .retain(|s| !held.iter().any(|h| nats_filters_intersect(h, s)));
                     for subject in subjects {
                         if !self.pending_rehome.iter().any(|s| s == &subject) {
                             self.pending_rehome.push(subject);
@@ -1220,7 +1221,9 @@ impl Publisher {
                 && inv.stream == self.config.stream_name
             {
                 for s in inv.subjects {
-                    if !held_by_events.contains(&s) && !target_subjects.iter().any(|x| x == &s) {
+                    if !held_by_events.iter().any(|h| nats_filters_intersect(h, &s))
+                        && !target_subjects.iter().any(|x| x == &s)
+                    {
                         target_subjects.push(s);
                     }
                 }
@@ -1414,6 +1417,19 @@ async fn rehome_subjects_from_events(
         // The update was applied and only its answer was lost.
         return Ok((removed, held));
     }
+    // The marker lists only subjects that are off events.
+    removed.retain(|s| !held.iter().any(|h| nats_filters_intersect(h, s)));
+    if removed.is_empty() {
+        clear_rehome_marker(rehome_path);
+    } else {
+        write_rehome_marker(
+            rehome_path,
+            &RehomeMarker {
+                target_stream: target_stream.to_string(),
+                subjects: removed.clone(),
+            },
+        )?;
+    }
     if required_subjects
         .iter()
         .any(|required| held.iter().any(|s| subject_covers(s, required)))
@@ -1427,19 +1443,6 @@ async fn rehome_subjects_from_events(
         "stream 'events' keeps flow subject(s) {held:?} (update: {refused}); \
          this collector does not publish to them and continues"
     );
-    // The marker lists only subjects that are off events.
-    removed.retain(|s| !held.contains(s));
-    if removed.is_empty() {
-        clear_rehome_marker(rehome_path);
-    } else {
-        write_rehome_marker(
-            rehome_path,
-            &RehomeMarker {
-                target_stream: target_stream.to_string(),
-                subjects: removed.clone(),
-            },
-        )?;
-    }
     Ok((removed, held))
 }
 

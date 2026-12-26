@@ -22,7 +22,7 @@ pub fn update_refused(err: &UpdateStreamError) -> bool {
 }
 
 /// The `published` subjects that a stream storing `stored` would not store.
-pub fn uncovered_subjects(stored: &[String], published: &[String]) -> Vec<String> {
+fn uncovered_subjects(stored: &[String], published: &[String]) -> Vec<String> {
     published
         .iter()
         .filter(|subject| !stored.iter().any(|pattern| covers(pattern, subject)))

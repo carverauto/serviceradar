@@ -358,16 +358,9 @@ pub(super) async fn ensure_stream(
             Ok(())
         }
         Err(e) if nats_stream::update_refused(&e) => {
-            let uncovered = nats_stream::uncovered_subjects(
-                &stream_info.config.subjects,
-                &required_subjects(config),
-            );
-            if !uncovered.is_empty() {
-                return Err(anyhow!(
-                    "Stream '{}' does not cover subject(s) {uncovered:?} and could not be updated: {e}",
-                    config.stream
-                ));
-            }
+            nats_stream::require_stream_covers(jetstream, &config.stream, &required_subjects(config))
+                .await
+                .map_err(anyhow::Error::from_boxed)?;
             warn!(
                 "Stream '{}' configuration is managed elsewhere (update: {e}); using it as it is",
                 config.stream

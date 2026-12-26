@@ -87,13 +87,30 @@ authorization {{
         }
     }
 
-    async fn create_stream(&self, name: &str, subjects: &[&str]) {
+    async fn owner(&self) -> jetstream::Context {
         let owner = ConnectOptions::with_user_and_password("owner".into(), "synthetic".into())
             .connect(&self.url)
             .await
             .unwrap();
         jetstream::new(owner)
+    }
+
+    async fn create_stream(&self, name: &str, subjects: &[&str]) {
+        self.owner()
+            .await
             .create_stream(jetstream::stream::Config {
+                name: name.into(),
+                subjects: subjects.iter().map(ToString::to_string).collect(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+    }
+
+    async fn update_stream(&self, name: &str, subjects: &[&str]) {
+        self.owner()
+            .await
+            .update_stream(jetstream::stream::Config {
                 name: name.into(),
                 subjects: subjects.iter().map(ToString::to_string).collect(),
                 ..Default::default()
@@ -192,16 +209,76 @@ async fn refused_rehome_is_accepted_only_for_subjects_the_collector_does_not_pub
 
     let blocking = Broker::start();
     blocking
-        .create_stream("events", &["logs.example", "flows.raw.netflow"])
+        .create_stream(
+            "events",
+            &["logs.example", "flows.raw.netflow", "flows.raw.ipfix.>"],
+        )
         .await;
     let marker = blocking.storage.join("rehome.json");
+    write_rehome_marker(
+        &marker,
+        &RehomeMarker {
+            target_stream: "flows".into(),
+            subjects: subjects(&["flows.raw.detached", "flows.raw.ipfix.v9"]),
+        },
+    )
+    .unwrap();
     let error = rehome(&blocking, marker.as_path())
         .await
         .unwrap_err()
         .to_string();
     assert!(error.contains("flows.raw.netflow"), "{error}");
+    // Only the subject that already left events stays recorded.
     let recorded = load_rehome_marker(&marker).unwrap().unwrap();
-    assert_eq!(recorded.subjects, subjects(&["flows.raw.netflow"]));
+    assert_eq!(recorded.subjects, subjects(&["flows.raw.detached"]));
+}
+
+/// A start that fails because events keeps a published subject must not leave
+/// subjects in the marker that a later start would require of the flows stream.
+#[tokio::test]
+async fn a_start_after_a_refused_rehome_does_not_require_subjects_that_never_left_events() {
+    let broker = Broker::start();
+    broker
+        .create_stream(
+            "events",
+            &["logs.example", "flows.raw.netflow", "flows.raw.ipfix"],
+        )
+        .await;
+    let config: Arc<Config> = Arc::new(
+        serde_json::from_value(serde_json::json!({
+            "nats_url": broker.url,
+            "stream_name": "flows",
+            "stream_subjects": ["flows.raw.netflow"],
+            "stream_max_bytes": 1024 * 1024,
+            "stream_replicas": 1,
+            "rehome_state_path": broker.storage.join("rehome.json"),
+            "listeners": []
+        }))
+        .unwrap(),
+    );
+    let start = async || {
+        let (_flows, rx) = mpsc::channel(1);
+        Publisher::new(
+            config.clone(),
+            rx,
+            Arc::new(HostSliceMetricsRegistry::new(vec![])),
+        )
+        .connect_once()
+        .await
+        .map(|_| ())
+    };
+
+    let error = start().await.unwrap_err().to_string();
+    assert!(error.contains("flows.raw.netflow"), "{error}");
+    assert!(load_rehome_marker(&rehome_state_path(&config)).unwrap().is_none());
+
+    // The owner moves the published subject and drops the unused one.
+    broker.update_stream("events", &["logs.example"]).await;
+    broker.create_stream("flows", &["flows.raw.netflow"]).await;
+
+    start()
+        .await
+        .expect("the flows stream covers every subject this collector publishes to");
 }
 
 /// The collector may change its own stream but not `events`, which holds a
