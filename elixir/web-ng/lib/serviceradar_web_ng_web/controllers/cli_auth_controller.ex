@@ -320,8 +320,10 @@ defmodule ServiceRadarWebNGWeb.CliAuthController do
   defp issue_token(conn, row, settings, actor) do
     ttl_days = settings[:cli_session_ttl_days] || @fallback_session_ttl_days
 
-    with {:ok, user} <- load_user(row.user_id, actor),
-         scopes = parse_scopes(row.scope),
+    scopes = parse_scopes(row.scope)
+
+    with :ok <- grant_check(grant_allowed?(row, scopes, settings)),
+         {:ok, user} <- load_user(row.user_id, actor),
          {:ok, jwt, claims} <-
            Guardian.create_api_token(user,
              scopes: scopes,
@@ -354,6 +356,9 @@ defmodule ServiceRadarWebNGWeb.CliAuthController do
         })
       )
     else
+      {:error, :invalid_grant} ->
+        error_response(conn, 400, "invalid_grant", "Scope is not allowed for this grant")
+
       {:error, :user_not_found} ->
         Logger.error("CLI token issue failed: approving user #{row.user_id} not found")
         error_response(conn, 400, "invalid_grant", "Approving user no longer exists")
@@ -428,6 +433,12 @@ defmodule ServiceRadarWebNGWeb.CliAuthController do
     end
   end
 
+  defp grant_allowed?(%CliAuthorizationCode{}, scopes, _settings), do: CliPkce.supports_scopes?(scopes)
+
+  defp grant_allowed?(%DeviceAuthorization{}, scopes, settings) do
+    "ansible.operate" not in scopes or "ansible.operate" in (settings[:cli_allowed_scopes] || [])
+  end
+
   defp grant_check(true), do: :ok
   defp grant_check(false), do: {:error, :invalid_grant}
 
@@ -459,9 +470,11 @@ defmodule ServiceRadarWebNGWeb.CliAuthController do
 
   defp default_scope(settings) do
     case settings[:cli_allowed_scopes] || @fallback_allowed_scopes do
-      ["ansible.operate" | _] -> {:error, :invalid_scope}
-      [first | _] -> {:ok, first}
-      _ -> {:ok, "dashboard.publish"}
+      [first | _] ->
+        if "ansible.operate" in parse_scopes(first), do: {:error, :invalid_scope}, else: {:ok, first}
+
+      _ ->
+        {:ok, "dashboard.publish"}
     end
   end
 

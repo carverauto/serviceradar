@@ -358,12 +358,14 @@ SSO redirect URIs are built from the configured web-ng base URL.
 
 If your IdP redirect URI is wrong, verify `PHX_HOST` (Helm/Docker Compose set this) matches the externally reachable hostname.
 
-### Ansible CLI consent
+## Ansible CLI consent
 
 An administrator can append `ansible.operate` to the allowed scopes under
-[CLI authentication](/settings/cli-auth). This grant is off by default.
+CLI authentication at `/settings/cli-auth` on their instance. This grant is off by default.
 Keep the existing default scope first. Users must request Ansible access
-explicitly and approve it in their signed-in browser.
+explicitly using device login and approve it in their signed-in browser.
+The `--web` login flow does not accept this scope. The scope must still be
+allowed when the CLI exchanges the device code for a token.
 
 ```sh
 serviceradar-cli auth login --instance https://serviceradar.example.com --scope ansible.operate
