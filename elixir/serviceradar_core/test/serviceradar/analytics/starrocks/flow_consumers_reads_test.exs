@@ -152,7 +152,20 @@ defmodule ServiceRadar.Analytics.StarRocks.FlowConsumersReadsTest do
   test "anything that is not an address matches no flow and never reaches the warehouse" do
     never = fn _sql -> flunk("a value that is not an address was sent to the warehouse") end
 
-    for value <- ["192.0.2.10' OR '1'='1", "host01.example.com", "", "192.0.2.0/24", nil, 42] do
+    for value <- [
+          "192.0.2.10' OR '1'='1",
+          "host01.example.com",
+          "",
+          "192.0.2.0/24",
+          "192.0.2",
+          " 192.0.2.10",
+          "192.0.2.10\n",
+          "fe80::1%eth0",
+          "fe80::1%eth0'",
+          "fe80::1%eth0\\",
+          nil,
+          42
+        ] do
       assert {:ok, false} = FlowConsumers.seen_for_ip?(value, @cutoff, query: never)
       assert {:ok, false} = FlowConsumers.seen_for_sampler?(value, @cutoff, query: never)
     end

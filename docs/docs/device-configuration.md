@@ -76,8 +76,12 @@ on Devices.
    **Dry run only** unchecked and select **Import**. More than 250 parsed
    rows run in the background. Keep the dialog open to follow progress.
 4. Check the created, updated, failed and skipped counts. Valid rows can
-   commit even if others fail. Review group errors separately, since a camera
-   can import successfully without its requested memberships.
+   commit even if others fail. Rows match existing inventory only by UID, IP
+   or IP identifier; hostname matches never merge or restore devices (see the
+   [DIRE identity model](./dire-identity-model.md)). Review **Warnings**
+   (shown with a **Completed with warnings** badge when no errors occurred)
+   for multi-device hostname collisions, and review group errors separately,
+   since a camera can import successfully without its requested memberships.
    After the last chunk, the importer requests
    one credential rule reconciliation if any rows were written.
 

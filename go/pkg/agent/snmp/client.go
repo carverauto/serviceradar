@@ -51,6 +51,7 @@ type SNMPClientImpl struct {
 type SNMPError struct {
 	Op      string
 	Target  string
+	OID     string
 	Wrapped error
 }
 
@@ -270,6 +271,7 @@ func (s *SNMPClientImpl) getChunkWithFallback(
 		*errs = append(*errs, &SNMPError{
 			Op:      "get",
 			Target:  s.target.Host,
+			OID:     chunk[0],
 			Wrapped: err,
 		})
 
@@ -296,6 +298,7 @@ func (s *SNMPClientImpl) getChunkWithFallback(
 		*errs = append(*errs, &SNMPError{
 			Op:      "get",
 			Target:  s.target.Host,
+			OID:     chunk[0],
 			Wrapped: fmt.Errorf("%w: empty SNMP response for %s", ErrSNMPGet, chunk[0]),
 		})
 
@@ -313,6 +316,7 @@ func (s *SNMPClientImpl) getChunkWithFallback(
 		*errs = append(*errs, &SNMPError{
 			Op:      "get",
 			Target:  s.target.Host,
+			OID:     chunk[0],
 			Wrapped: fmt.Errorf("%w: %s (index %d) for %s", ErrSNMPGet, result.Error.String(), result.ErrorIndex, chunk[0]),
 		})
 
@@ -330,6 +334,7 @@ func (s *SNMPClientImpl) getChunkWithFallback(
 		*errs = append(*errs, &SNMPError{
 			Op:      "convert",
 			Target:  s.target.Host,
+			OID:     chunk[0],
 			Wrapped: err,
 		})
 

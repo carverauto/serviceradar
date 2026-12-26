@@ -101,6 +101,13 @@ func TestValidateAddonUnitName(t *testing.T) {
 		"serviceradar-netprobe", // no unit suffix
 		"serviceradar.conf",     // wrong suffix
 		"",                      // empty
+		"example.service",       // not an add-on unit
+		"--example=serviceradar-x.service",
+		"serviceradar-*.service",
+		"serviceradar-[ab].service",
+		"serviceradar-example unit.service",
+		"serviceradar-example@1.service",
+		"serviceradar-example.service\n",
 	}
 	for _, name := range bad {
 		if err := validateAddonUnitName(name); !errors.Is(err, ErrAddonUnitNameUnsafe) {
@@ -405,15 +412,13 @@ func TestInstallAddonSystemdUnitsRestoresStateBeforeReenable(t *testing.T) {
 
 	captured := filepath.Join(root, "captured-state")
 	mockDir := t.TempDir()
-	script := "#!/bin/sh\nset -eu\ncmd=\"${1:-}\"\nif [ \"$cmd\" = \"enable\" ]; then\n  if [ ! -f \"$ENABLE_ONCE\" ]; then\n    touch \"$ENABLE_ONCE\"\n    exit 1\n  fi\n  cp \"$STATE_FILE\" \"$CAPTURED_STATE\"\nfi\nexit 0\n"
+	script := "#!/bin/sh\nset -eu\nENABLE_ONCE='" + filepath.Join(root, "enabled-once") + "'\nSTATE_FILE='" + statePath + "'\nCAPTURED_STATE='" + captured + "'\n" +
+		"cmd=\"${1:-}\"\nif [ \"$cmd\" = \"enable\" ]; then\n  if [ ! -f \"$ENABLE_ONCE\" ]; then\n    touch \"$ENABLE_ONCE\"\n    exit 1\n  fi\n  cp \"$STATE_FILE\" \"$CAPTURED_STATE\"\nfi\nexit 0\n"
 	if err := os.WriteFile(filepath.Join(mockDir, "systemctl"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", mockDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	host.systemctlPath = filepath.Join(mockDir, "systemctl")
-	t.Setenv("ENABLE_ONCE", filepath.Join(root, "enabled-once"))
-	t.Setenv("STATE_FILE", statePath)
-	t.Setenv("CAPTURED_STATE", captured)
 
 	artPath, sha, sig, signingKey := createTestSignedAddonTarball(t, "serviceradar-np", map[string][]byte{
 		"serviceradar-np.service": []byte("[Service]\nExecStart=/bin/true\n"),
@@ -474,13 +479,12 @@ func TestInstallAddonSystemdUnitsDoesNotReenableWhenStateRestoreFails(t *testing
 
 	logPath := filepath.Join(root, "systemctl.log")
 	mockDir := t.TempDir()
-	script := "#!/bin/sh\nset -eu\nprintf '%s\\n' \"$*\" >> \"$SYSTEMCTL_LOG\"\nif [ \"${1:-}\" = \"enable\" ]; then\n  exit 1\nfi\nexit 0\n"
+	script := "#!/bin/sh\nset -eu\nprintf '%s\\n' \"$*\" >> '" + logPath + "'\nif [ \"${1:-}\" = \"enable\" ]; then\n  exit 1\nfi\nexit 0\n"
 	if err := os.WriteFile(filepath.Join(mockDir, "systemctl"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", mockDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	host.systemctlPath = filepath.Join(mockDir, "systemctl")
-	t.Setenv("SYSTEMCTL_LOG", logPath)
 
 	artPath, sha, sig, signingKey := createTestSignedAddonTarball(t, "serviceradar-np", map[string][]byte{
 		"serviceradar-np.service": []byte("[Service]\nExecStart=/bin/true\n"),
@@ -650,14 +654,12 @@ func TestInstallAddonSystemdUnitsRestoresPreviousUnitWhenActivationFails(t *test
 	logPath := filepath.Join(root, "systemctl.log")
 	failOnce := filepath.Join(root, "fail-once")
 	mockDir := t.TempDir()
-	script := "#!/bin/sh\nset -eu\nprintf '%s\\n' \"$*\" >> \"$SYSTEMCTL_LOG\"\ncmd=\"${1:-}\"\nif [ \"$cmd\" = \"enable\" ] && [ ! -f \"$SYSTEMCTL_FAIL_ONCE\" ]; then\n  touch \"$SYSTEMCTL_FAIL_ONCE\"\n  exit 1\nfi\nexit 0\n"
+	script := "#!/bin/sh\nset -eu\nSYSTEMCTL_FAIL_ONCE='" + failOnce + "'\nprintf '%s\\n' \"$*\" >> '" + logPath + "'\ncmd=\"${1:-}\"\nif [ \"$cmd\" = \"enable\" ] && [ ! -f \"$SYSTEMCTL_FAIL_ONCE\" ]; then\n  touch \"$SYSTEMCTL_FAIL_ONCE\"\n  exit 1\nfi\nexit 0\n"
 	if err := os.WriteFile(filepath.Join(mockDir, "systemctl"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", mockDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	host.systemctlPath = filepath.Join(mockDir, "systemctl")
-	t.Setenv("SYSTEMCTL_LOG", logPath)
-	t.Setenv("SYSTEMCTL_FAIL_ONCE", failOnce)
 
 	previous := []byte("[Service]\nExecStart=/usr/lib/serviceradar/addons/np/current/serviceradar-np\n")
 	if err := os.WriteFile(filepath.Join(unitDir, "serviceradar-np.service"), previous, 0o644); err != nil {
@@ -724,13 +726,12 @@ func TestInstallAddonSystemdUnitsSetcapTargetsPrivilegedBinary(t *testing.T) {
 
 	setcapLog := filepath.Join(root, "setcap.log")
 	setcapDir := t.TempDir()
-	setcapScript := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$SETCAP_LOG\"\nexit 0\n"
+	setcapScript := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + setcapLog + "'\nexit 0\n"
 	if err := os.WriteFile(filepath.Join(setcapDir, "setcap"), []byte(setcapScript), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", setcapDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	host.setcapPath = filepath.Join(setcapDir, "setcap")
-	t.Setenv("SETCAP_LOG", setcapLog)
 
 	writableBin := filepath.Join(resolveAddonArtifactRoot(root), "np", addonCurrentLink, "serviceradar-np")
 	if err := os.MkdirAll(filepath.Dir(writableBin), 0o755); err != nil {
@@ -804,11 +805,19 @@ func createTestSignedAddonTarball(t *testing.T, binName string, files map[string
 }
 
 // installMockSystemctl writes a permissive systemctl fixture into dir and returns
-// its path.
+// its path. It has no unit directory, so every timer starts the service of its name.
 func installMockSystemctl(t *testing.T, dir string) string {
+	t.Helper()
+	return installUnitDirSystemctl(t, dir, "/nonexistent")
+}
+
+// installUnitDirSystemctl is installMockSystemctl resolving a timer's Unit= from
+// unitDir.
+func installUnitDirSystemctl(t *testing.T, dir, unitDir string) string {
 	t.Helper()
 	script := `#!/bin/sh
 set -eu
+unit_dir='` + unitDir + `'
 cmd="${1:-}"
 case "$cmd" in
   daemon-reload|enable|disable|start|stop|restart|reset-failed)
@@ -816,8 +825,8 @@ case "$cmd" in
     ;;
   show)
     if [ "${2:-}" = "--property=Unit" ]; then
-      timer="${4:-}"
-      target=$(cat "${SYSTEMCTL_UNIT_DIR:-/nonexistent}/$timer" "${SYSTEMCTL_UNIT_DIR:-/nonexistent}/$timer.d/"*.conf 2>/dev/null | sed -n 's/^Unit=//p' | head -n 1)
+      for timer in "$@"; do :; done
+      target=$(cat "$unit_dir/$timer" "$unit_dir/$timer.d/"*.conf 2>/dev/null | sed -n 's/^Unit=//p' | head -n 1)
       printf '%s\n' "${target:-${timer%.timer}.service}"
       exit 0
     fi
@@ -1179,7 +1188,7 @@ func TestTimerCandidateActivationReevaluatesBackingServiceHealth(t *testing.T) {
 			if err := os.WriteFile(state, []byte("failed"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			host := systemHost{systemctlPath: installTimerSystemctlFixture(t, root, state, run, tc.service)}
+			host := systemHost{systemctlPath: installTimerSystemctlFixture(t, root, state, run, tc.service, "")}
 			units := []string{"serviceradar-np.timer", tc.service}
 			service, err := timerUnitService([]byte(tc.timerContent), units[0], units)
 			if err != nil {
@@ -1235,7 +1244,7 @@ func TestTimerCandidateActivationRejectsUnbundledServiceBeforeInstallation(t *te
 	host.systemctlPath = installMockSystemctl(t, mockDir)
 
 	artPath, sha, sig, signingKey := createTestSignedAddonTarball(t, "serviceradar-np", map[string][]byte{
-		"serviceradar-np.timer": []byte("[Timer]\nUnit=unrelated-host.service\n"),
+		"serviceradar-np.timer": []byte("[Timer]\nUnit=serviceradar-unrelated.service\n"),
 	})
 
 	err := host.installUnits(context.Background(), AddonSystemdInstallRequest{
@@ -1268,7 +1277,7 @@ func TestTimerCandidateFirstInstallQueuesUnloadedService(t *testing.T) {
 	root := t.TempDir()
 	state := filepath.Join(root, "service-state")
 	run := filepath.Join(root, "candidate-run")
-	host := systemHost{systemctlPath: installTimerSystemctlFixture(t, root, state, run, "serviceradar-np.service")}
+	host := systemHost{systemctlPath: installTimerSystemctlFixture(t, root, state, run, "serviceradar-np.service", "")}
 
 	if err := host.activateAddonSystemdUnits(context.Background(), "serviceradar-np.timer",
 		"serviceradar-np.service"); err != nil {
@@ -1288,8 +1297,7 @@ func TestTimerCandidateActivationPropagatesResetAndQueueFailures(t *testing.T) {
 			if err := os.WriteFile(state, []byte("failed"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			host := systemHost{systemctlPath: installTimerSystemctlFixture(t, root, state, run, "serviceradar-np.service")}
-			t.Setenv("TIMER_FIXTURE_FAIL", fail)
+			host := systemHost{systemctlPath: installTimerSystemctlFixture(t, root, state, run, "serviceradar-np.service", fail)}
 			if err := host.activateAddonSystemdUnits(context.Background(), "serviceradar-np.timer",
 				"serviceradar-np.service"); err == nil {
 				t.Fatal("a failed fresh activation must not be reported as successful")
@@ -1302,8 +1310,8 @@ func TestTimerCandidateActivationPropagatesResetAndQueueFailures(t *testing.T) {
 }
 
 // installTimerSystemctlFixture writes a stateful timer systemctl fixture into dir
-// and returns its path.
-func installTimerSystemctlFixture(t *testing.T, dir, state, run, service string) string {
+// and returns its path. fail names the operation it refuses, if any.
+func installTimerSystemctlFixture(t *testing.T, dir, state, run, service, fail string) string {
 	t.Helper()
 	// This executable supplies only the external systemctl protocol. Production
 	// command execution and health parsing run unchanged, without host systemd.
@@ -1312,34 +1320,38 @@ func installTimerSystemctlFixture(t *testing.T, dir, state, run, service string)
 	// the failed state of such a unit and reports it as not failed.
 	script := `#!/bin/sh
 set -eu
+TIMER_FIXTURE_STATE='` + state + `'
+TIMER_FIXTURE_RUN='` + run + `'
+TIMER_FIXTURE_SERVICE='` + service + `'
+TIMER_FIXTURE_FAIL='` + fail + `'
 state() { cat "$TIMER_FIXTURE_STATE" 2>/dev/null || printf unloaded; }
 command=$1
 shift
+for unit in "$@"; do :; done
 case "$command" in
   is-failed)
     [ "$(state)" = failed ]
     ;;
   reset-failed)
     if [ "$(state)" = unloaded ]; then
-      echo "Failed to reset failed state of unit $1: Unit $1 not loaded." >&2
+      echo "Failed to reset failed state of unit $unit: Unit $unit not loaded." >&2
       exit 1
     fi
-    [ "${TIMER_FIXTURE_FAIL:-}" != reset-failed ] || exit 1
+    [ "$TIMER_FIXTURE_FAIL" != reset-failed ] || exit 1
     printf inactive > "$TIMER_FIXTURE_STATE"
     ;;
   enable) ;;
   daemon-reload) ;;
   restart)
     if [ "$1" = --no-block ]; then
-      [ "${TIMER_FIXTURE_FAIL:-}" != queue ] || exit 1
-      [ "$2" = "$TIMER_FIXTURE_SERVICE" ] || exit 2
+      [ "$TIMER_FIXTURE_FAIL" != queue ] || exit 1
+      [ "$unit" = "$TIMER_FIXTURE_SERVICE" ] || exit 2
       case "$(state)" in inactive|unloaded) ;; *) exit 3 ;; esac
       printf active > "$TIMER_FIXTURE_STATE"
-      printf '%s' "$2" > "$TIMER_FIXTURE_RUN"
+      printf '%s' "$unit" > "$TIMER_FIXTURE_RUN"
     fi
     ;;
   show)
-    for unit in "$@"; do :; done
     case "$unit" in
       *.timer) printf 'ActiveState=active\nSubState=waiting\nNextElapseUSecMonotonic=123456\n' ;;
       *.service)
@@ -1358,9 +1370,6 @@ esac
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("TIMER_FIXTURE_STATE", state)
-	t.Setenv("TIMER_FIXTURE_RUN", run)
-	t.Setenv("TIMER_FIXTURE_SERVICE", service)
 	return filepath.Join(dir, "systemctl")
 }
 
@@ -1688,6 +1697,7 @@ func installServiceSystemctlFixture(t *testing.T, dir, state string) string {
 	t.Helper()
 	script := `#!/bin/sh
 set -eu
+SERVICE_FIXTURE_STATE='` + state + `'
 state() { cat "$SERVICE_FIXTURE_STATE"; }
 command=$1
 shift
@@ -1712,8 +1722,6 @@ esac
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("SERVICE_FIXTURE_STATE", state)
-
 	return path
 }
 
@@ -1741,6 +1749,9 @@ func TestUninstallReportsAUnitThatWouldNotStop(t *testing.T) {
 		if err := os.WriteFile(path, []byte("[Service]\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := host.writeSystemdOwnerMarker(installed, "ref"); err != nil {
+		t.Fatal(err)
 	}
 	if err := host.uninstallUnits(context.Background(), []string{installed}); err == nil || !strings.Contains(err.Error(), "stop refused") {
 		t.Fatalf("uninstall = %v, want the stop failure", err)

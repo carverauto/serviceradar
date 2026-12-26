@@ -312,7 +312,7 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccess do
   @spec permission_for_entity(String.t()) :: entity_permission()
   def permission_for_entity(entity) when is_binary(entity) do
     cond do
-      MapSet.member?(@dashboards, entity) ->
+      dashboards?(entity) ->
         :passthrough
 
       signal_permissions = Map.get(@signal_scoped_entities, entity) ->
@@ -325,6 +325,14 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccess do
         :unknown
     end
   end
+
+  @doc """
+  Whether `entity` is one of the names SRQL accepts for dashboards. Such a query
+  is answered only by the Ash-backed dashboard search, which applies the
+  dashboard visibility policy; SRQL refuses to compile it.
+  """
+  @spec dashboards?(String.t()) :: boolean()
+  def dashboards?(entity) when is_binary(entity), do: MapSet.member?(@dashboards, entity)
 
   # Mirrors rust/srql/src/parser.rs, which tokenizes on whitespace, lowercases
   # each token's key before matching it against "in", and assigns

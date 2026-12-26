@@ -10,9 +10,9 @@
 
 ## 3. SNMP Counters
 - [x] 3.1 Preserve raw counter values and PDU width from Counter32/Counter64.
-- [ ] 3.2 Poll and attach `sysUpTime` and `ifCounterDiscontinuityTime` where available.
+- [x] 3.2 Poll and attach `sysUpTime` and `ifCounterDiscontinuityTime` where available.
 - [x] 3.3 Replace edge `calculateDelta` wrap-default behavior with reset-default logic.
-- [ ] 3.4 Prefer 64-bit IF-MIB counters when available.
+- [x] 3.4 Prefer 64-bit IF-MIB counters when available.
 
 ## 4. Consumer Normalization
 - [x] 4.1 Implement a counter normalizer that computes rates/deltas from raw values and anchors.

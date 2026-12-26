@@ -109,7 +109,7 @@ pub fn meta_for_plan(plan: &QueryPlan) -> Option<VizMeta> {
     }
 
     Some(match plan.entity {
-        Entity::Cases | Entity::Recommendations => return None,
+        Entity::Cases | Entity::Recommendations | Entity::Dashboards => return None,
         Entity::Agents => inventory::agents(),
         Entity::AddonFleet | Entity::PluginFleet => inventory::fleet(&plan.entity),
         Entity::AddonStatuses => inventory::addon_statuses(),
@@ -139,7 +139,6 @@ pub fn meta_for_plan(plan: &QueryPlan) -> Option<VizMeta> {
         Entity::ServiceAvailability => services::service_availability(),
         Entity::MonitoredServices => services::monitored_services(),
         Entity::SloEvaluations => services::slo_evaluations(),
-        Entity::Dashboards => services::dashboards(),
         Entity::Interfaces => network::interfaces(),
         Entity::Events => events::events(),
         Entity::SecurityFindings => events::security_findings(),

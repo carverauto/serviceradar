@@ -23,7 +23,6 @@ mod camera_sources;
 mod capacity_forecasts;
 mod composite_results;
 mod dashboard_service_views;
-mod dashboards;
 mod declarative_check_results;
 mod device_availability_history;
 mod device_graph;

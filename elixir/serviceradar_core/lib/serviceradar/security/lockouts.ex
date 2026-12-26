@@ -6,14 +6,17 @@ defmodule ServiceRadar.Security.Lockouts do
   Auth controllers / LiveViews call `record_failed_login/2` after each
   failed credential exchange. The helper:
 
-    1. Emits a `:login_failed` `SecurityEvent` so the audit stream
+    1. Counts the actor's previously stored `:login_failed` events over
+       the trailing window (which survive a restart) before queueing the
+       new one, so the current failure is counted once.
+    2. Emits a `:login_failed` `SecurityEvent` so the audit stream
        reflects the attempt regardless of whether it crosses the
        lockout threshold.
-    2. Counts the actor's failures over the trailing window, in the
-       rate limiter at once and in the stored `:login_failed` events,
-       which survive a restart. If either count reaches the threshold
-       and the actor is not already locked, opens a new `AuthLockout`
-       row with a default expiration.
+    3. Records the failure in the rate limiter at once and compares both
+       the limiter count and the prior stored count plus this failure
+       against the threshold. If either reaches the threshold and the
+       actor is not already locked, opens a new `AuthLockout` row with
+       a default expiration.
 
   Failures from before the actor's last unlock do not count, and neither do those
   of a known browser (`record_known_browser_failure/2`).
@@ -81,9 +84,21 @@ defmodule ServiceRadar.Security.Lockouts do
   @spec record_failed_login(String.t(), map()) :: :ok | {:locked, AuthLockout.t()}
   def record_failed_login(actor_id, metadata \\ %{}) when is_binary(actor_id) do
     actor_id = account_key(actor_id)
+    {threshold, window_seconds} = failure_limit()
 
+    # Read before this failure is recorded: it is stored at some later moment, and
+    # must not be counted both there and as the 1 added below.
+    stored = recent_failed_login_count(actor_id, window_seconds)
     record_failure_event(actor_id, metadata)
-    maybe_trigger_lockout(actor_id, metadata)
+
+    # Events are stored later, or dropped while their queue is full. The limiter
+    # counts at once, so neither a burst nor a flood of other events hides failures.
+    if count_failure(actor_id, threshold, window_seconds) >= threshold or
+         stored + 1 >= threshold do
+      lock_if_not_already_locked(actor_id, metadata)
+    else
+      :ok
+    end
   end
 
   @doc """
@@ -155,28 +170,15 @@ defmodule ServiceRadar.Security.Lockouts do
     })
   end
 
-  defp maybe_trigger_lockout(actor_id, metadata) do
-    config = config()
-    lock_seconds = Keyword.get(config, :lock_seconds, @default_lock_seconds)
-
+  defp failure_limit do
     overrides =
-      Enum.flat_map(config, fn
+      Enum.flat_map(config(), fn
         {:threshold, threshold} -> [limit: threshold]
         {:window_seconds, window_seconds} -> [window_seconds: window_seconds]
         _other -> []
       end)
 
-    {threshold, window_seconds} = RateLimiter.resolve_bucket(@failure_bucket, overrides)
-
-    # Events are stored later, or dropped while their queue is full. The limiter
-    # counts at once, so neither a burst nor a flood of other events hides failures.
-    # The stored count adds 1 for the failure recorded just now.
-    if count_failure(actor_id, threshold, window_seconds) >= threshold or
-         recent_failed_login_count(actor_id, window_seconds) + 1 >= threshold do
-      lock_if_not_already_locked(actor_id, lock_seconds, metadata)
-    else
-      :ok
-    end
+    RateLimiter.resolve_bucket(@failure_bucket, overrides)
   end
 
   defp count_failure(actor_id, threshold, window_seconds) do
@@ -226,13 +228,14 @@ defmodule ServiceRadar.Security.Lockouts do
     |> Enum.map(&DateTime.shift(&1.cleared_at, second: 1))
   end
 
-  defp lock_if_not_already_locked(actor_id, lock_seconds, metadata) do
+  defp lock_if_not_already_locked(actor_id, metadata) do
     case active_lockout(actor_id) do
       %AuthLockout{} = existing ->
         {:locked, existing}
 
       nil ->
         actor = SystemActor.system(:lockouts)
+        lock_seconds = Keyword.get(config(), :lock_seconds, @default_lock_seconds)
         expires_at = DateTime.shift(DateTime.utc_now(), second: lock_seconds)
 
         result =

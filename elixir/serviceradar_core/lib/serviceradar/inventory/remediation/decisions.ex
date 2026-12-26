@@ -30,14 +30,12 @@ defmodule ServiceRadar.Inventory.Remediation.Decisions do
     "agent-active-ip-owner-"
   ]
   @default_debris_device_agent_prefix "agent-reip-"
-  @default_debris_hostnames ["k8s-pod-a", "k8s-pod-b"]
   @default_hostname_denylist ["localhost", "unknown"]
 
   def default_debris_date, do: @default_debris_date
   def default_null_device_patterns, do: @default_null_device_patterns
   def default_sim_patterns, do: @default_sim_patterns
   def default_debris_device_agent_prefix, do: @default_debris_device_agent_prefix
-  def default_debris_hostnames, do: @default_debris_hostnames
   def default_hostname_denylist, do: @default_hostname_denylist
 
   # ---------------------------------------------------------------------------
@@ -107,18 +105,20 @@ defmodule ServiceRadar.Inventory.Remediation.Decisions do
 
   @doc """
   Whether an `ocsf_devices` row is reip-simulation debris: its `agent_id`
-  carries the simulation prefix (default `agent-reip-`) or its hostname is one
-  of the known fake pod hostnames (default k8s-pod-a/k8s-pod-b).
+  carries the simulation prefix (default `agent-reip-`) or its `uid` is in
+  the operator-supplied `device_uids` list (taken from a reviewed dry-run
+  manifest). A hostname never classifies a device as debris.
   """
   @spec debris_device?(map(), keyword()) :: boolean()
   def debris_device?(device, opts \\ []) when is_map(device) do
     prefix = Keyword.get(opts, :agent_id_prefix, @default_debris_device_agent_prefix)
-    hostnames = Keyword.get(opts, :hostnames, @default_debris_hostnames)
+    device_uids = Keyword.get(opts, :device_uids, [])
     agent_id = Map.get(device, :agent_id)
-    hostname = normalize_hostname(Map.get(device, :hostname))
+    uid = Map.get(device, :uid)
 
-    (is_binary(agent_id) and prefix != "" and String.starts_with?(agent_id, prefix)) or
-      (not is_nil(hostname) and hostname in Enum.map(hostnames, &normalize_hostname/1))
+    (is_binary(agent_id) and is_binary(prefix) and prefix != "" and
+       String.starts_with?(agent_id, prefix)) or
+      (is_binary(uid) and uid != "" and uid in device_uids)
   end
 
   # ---------------------------------------------------------------------------

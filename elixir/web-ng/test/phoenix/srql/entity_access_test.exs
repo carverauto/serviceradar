@@ -357,9 +357,54 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccessTest do
   test "dashboard discovery refuses a top-level context modifier before reading" do
     scope = %Scope{user: nil, permissions: MapSet.new()}
 
-    for query <- ["in:dashboards context:resource title:%ZZC%", "in:dashboards title:%ZZC% Context:Resource"] do
+    for entity <- ~w(dashboards dashboard authored_dashboards authored_dashboard),
+        query <- [
+          "in:#{entity} context:resource title:%ZZC%",
+          "in:#{entity} title:%ZZC% Context:Resource"
+        ] do
       assert {:error, "context:resource requires a logs, events or alerts row query"} =
                ServiceRadarWebNG.SRQL.query(query, %{scope: scope})
+
+      assert {:error, "context:resource requires a logs, events or alerts row query"} =
+               ServiceRadarWebNG.SRQL.query_request(%{"query" => query, "scope" => scope})
+    end
+  end
+
+  test "every dashboards entity name matches dashboards?/1, refuses Arrow and NIF translation, and still parses" do
+    scope = %Scope{user: nil, permissions: MapSet.new()}
+
+    for entity <- ~w(dashboards dashboard authored_dashboards authored_dashboard) do
+      assert EntityAccess.dashboards?(entity)
+      assert :passthrough = EntityAccess.permission_for_entity(entity)
+      assert :ok = EntityAccess.authorize("in:#{entity} limit:5", scope)
+      assert :ok = EntityAccess.authorize("in:#{entity} limit:5", nil)
+
+      assert {:ok, ast_json} = Native.parse_ast("in:#{entity} limit:5")
+      assert %{"entity" => "dashboards"} = Jason.decode!(ast_json)
+
+      for {query, mode} <- [
+            {"in:#{entity} limit:5", nil},
+            {"in:#{entity} bucket:5m agg:avg", nil},
+            {"in:#{entity} limit:5", "starrocks"},
+            {"in:#{entity} limit:5", "starrocks_raw"}
+          ] do
+        nif_result = Native.translate(query, 5, nil, nil, mode)
+        assert {:error, "forbidden: " <> _reason} = nif_result
+        assert {:error, :forbidden} = ServiceRadarWebNG.SRQL.decode_translation(nif_result)
+      end
+
+      for query <- [
+            "in:#{entity} limit:5",
+            ~s|IN:"#{entity}" limit:5|,
+            "in:devices in:#{entity} limit:5"
+          ] do
+        assert {:error, :arrow_not_supported} =
+                 ServiceRadarWebNG.SRQL.query_arrow(query, %{scope: scope})
+      end
+    end
+
+    for non_dashboard <- ["devices", "dashboards_extra", "authored_dashboard_panels", ""] do
+      refute EntityAccess.dashboards?(non_dashboard)
     end
   end
 

@@ -79,6 +79,14 @@ Gateway details require `devices.view` for both live registry information and
 stored records. Users without it are redirected to the dashboard with a
 permission error.
 
+Cluster node details (`/settings/cluster/nodes/:node_name`) require
+`settings.view`, matching the Cluster Status page. Users without it are
+redirected to `/settings/profile` with a permission error.
+
+Running interactive MTR traces (single, run again, bulk, or from a device page)
+requires `scans.execute`, checked on each event. Bulk MTR SRQL target queries
+also require the caller's view permission for the queried entity.
+
 Optional scoped SRQL reads for `in:cases` and `in:recommendations` are gated by
 `observability.cases.view` and `observability.recommendations.view`,
 respectively. Neither permission is assigned to any built-in role; grant each

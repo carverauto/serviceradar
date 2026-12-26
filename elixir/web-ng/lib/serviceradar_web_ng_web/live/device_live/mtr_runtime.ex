@@ -24,6 +24,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MtrRuntime do
   message, and never raises: a fault anywhere in policy lookup or dispatch is
   logged and reported as an error, so it cannot take the device LiveView down.
 
+  `:actor` is the user who asked for the trace; the command records it.
+
   The collaborators are injectable for tests (`:list_policies`,
   `:dispatch_policy`, `:list_agents`, `:dispatch_command`); each defaults to
   the real function.
@@ -249,9 +251,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MtrRuntime do
   defp validate_device_ip(_), do: {:error, "No device IP available for MTR"}
 
   defp dispatch_deps(opts) do
+    actor = Keyword.get(opts, :actor)
+    dispatch_policy_fun = Keyword.get(opts, :dispatch_policy_fun, &MtrAutomationDispatcher.dispatch_for_mode/5)
+
+    dispatch_for_mode = fn target_ctx, policy, mode ->
+      dispatch_policy_fun.(target_ctx, policy, mode, nil, actor: actor)
+    end
+
     %{
+      actor: actor,
       list_policies: Keyword.get(opts, :list_policies, &MtrPolicy.list_enabled/0),
-      dispatch_policy: Keyword.get(opts, :dispatch_policy, &MtrAutomationDispatcher.dispatch_for_mode/3),
+      dispatch_policy: Keyword.get(opts, :dispatch_policy, dispatch_for_mode),
       list_agents: Keyword.get(opts, :list_agents, &AgentCommandBus.list_online_agents/0),
       dispatch_command: Keyword.get(opts, :dispatch_command, &AgentCommandBus.dispatch/4)
     }
@@ -309,7 +319,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MtrRuntime do
     payload = %{"target" => device_ip, "protocol" => "icmp"}
     context = %{"device_uid" => socket.assigns.device_uid, "target_ip" => device_ip}
 
-    case deps.dispatch_command.(agent_id, "mtr.run", payload, context: context) do
+    case deps.dispatch_command.(agent_id, "mtr.run", payload, context: context, actor: deps.actor) do
       {:ok, _command_id} -> {:ok, agent_id}
       {:error, reason} -> {:error, dispatch_error_message(reason)}
     end

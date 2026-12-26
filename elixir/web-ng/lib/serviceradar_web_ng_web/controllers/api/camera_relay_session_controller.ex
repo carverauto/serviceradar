@@ -24,8 +24,7 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelaySessionController do
            relay_session_manager().request_open(
              request.camera_source_id,
              stream_profile_id,
-             scope: get_scope(conn),
-             insecure_skip_verify: request.insecure_skip_verify
+             scope: get_scope(conn)
            ) do
       conn
       |> put_status(:created)
@@ -217,8 +216,7 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelaySessionController do
       {:ok,
        %{
          camera_source_id: camera_source_id,
-         profile: profile,
-         insecure_skip_verify: parse_boolean_param(Map.get(params, "insecure_skip_verify")) == true
+         profile: profile
        }}
     end
   end
@@ -242,14 +240,6 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelaySessionController do
   end
 
   defp normalize_optional_string(_value), do: nil
-
-  defp parse_boolean_param(value) when value in [true, false], do: value
-  defp parse_boolean_param("true"), do: true
-  defp parse_boolean_param("false"), do: false
-  defp parse_boolean_param("on"), do: true
-  defp parse_boolean_param("1"), do: true
-  defp parse_boolean_param("0"), do: false
-  defp parse_boolean_param(_value), do: nil
 
   @doc "A relay session as clients get it."
   def relay_session_json(session, conn) do

@@ -812,6 +812,7 @@ NETWORKS_LIVE_DB_SHARD_SRCS = [
         "test/phoenix/live/settings/user_groups_live_test.exs",
         "test/phoenix/live/user_live/api_credentials_test.exs",
         "test/phoenix/mcp_test.exs",
+        "test/phoenix/router/dev_routes_access_db_test.exs",
         "test/phoenix/user_auth_test.exs",
         "test/serviceradar/identity/timezone_preference_test.exs",
         "test/serviceradar/monitoring/alert_test.exs",
@@ -820,6 +821,7 @@ NETWORKS_LIVE_DB_SHARD_SRCS = [
         "test/serviceradar/observability/service_state_registry_consistency_test.exs",
         "test/serviceradar_web_ng_web/channels/camera_relay_stream_handler_test.exs",
         "test/serviceradar_web_ng_web/live/diagnostics_live/mtr_compare_test.exs",
+        "test/serviceradar_web_ng_web/live/diagnostics_live/mtr_run_permission_test.exs",
         "test/serviceradar_web_ng_web/live/flows/attributed_live_test.exs",
     ],
     [

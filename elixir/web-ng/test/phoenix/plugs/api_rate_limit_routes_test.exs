@@ -26,7 +26,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.ApiRateLimitRoutesTest do
   @signed_in [:api_auth, :archive_media_api, :archive_playlist_api, :api_auth_any_format, :session_keepalive]
 
   # Signed-in API routes that have no request limit.
-  @unlimited ["/api/admin/", "/v1/stream/"]
+  @unlimited ["/api/admin/"]
 
   # Per-user buckets: the API limit, and camera snapshots keyed the same way.
   @per_user_buckets [:api_user, :camera_snapshot]

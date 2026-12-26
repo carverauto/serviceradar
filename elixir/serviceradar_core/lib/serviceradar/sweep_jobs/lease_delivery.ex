@@ -550,7 +550,11 @@ defmodule ServiceRadar.SweepJobs.LeaseDelivery do
           window_start_unix_nano: nanos(push.window_start),
           window_end_unix_nano: nanos(push.window_end),
           slots: slots,
-          check_sets: if(slots == [], do: [], else: [push.check_set])
+          check_sets: if(slots == [], do: [], else: [push.check_set]),
+          # The capability names a contract bundle this release holds, and a registry epoch
+          # activates only once every live core node holds its bundles, so each core that
+          # can receive these records decodes `mac`.
+          accepts_host_mac: capability != nil
         })
 
       fingerprint = authority_fingerprint(authority, push.issued_at)

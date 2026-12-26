@@ -316,7 +316,7 @@ defmodule ServiceRadarWebNGWeb.Router do
   end
 
   pipeline :dev_routes do
-    plug(:ensure_dev_routes_enabled)
+    plug(:require_dev_tools_access)
   end
 
   pipeline :admin_basic_auth do
@@ -642,13 +642,6 @@ defmodule ServiceRadarWebNGWeb.Router do
     pipe_through(:browser)
 
     get("/", PageController, :home)
-  end
-
-  # Mobile God-View Streaming Scope
-  scope "/v1", ServiceRadarWebNGWeb.Api do
-    pipe_through(:api_auth)
-
-    get("/stream/:session_id", StreamController, :connect)
   end
 
   # FieldSurvey mobile clients authenticate with OAuth/API bearer tokens and
@@ -1239,10 +1232,13 @@ defmodule ServiceRadarWebNGWeb.Router do
     forward("/", ServiceRadarWebNGWeb.AshJsonApiRouter)
   end
 
+  # The pipeline covers HTTP requests. The LiveViews repeat its checks in
+  # `on_mount`, because a websocket mount does not run router pipelines.
   scope "/dev" do
     pipe_through([:browser, :dev_routes])
 
     live_dashboard("/dashboard",
+      on_mount: [{ServiceRadarWebNGWeb.UserAuth, :require_dev_tools_access}],
       metrics: ServiceRadarWebNGWeb.Telemetry,
       additional_pages: [
         # EventWriter runs one pipeline per consumer group; list whichever are running.
@@ -1252,23 +1248,9 @@ defmodule ServiceRadarWebNGWeb.Router do
 
     forward("/mailbox", Plug.Swoosh.MailboxPreview)
 
-    # AshAdmin for Ash resource management (dev/staging only)
-    ash_admin("/ash",
-      domains: [
-        ServiceRadar.Identity,
-        ServiceRadar.Inventory,
-        ServiceRadar.Infrastructure,
-        ServiceRadar.Monitoring,
-        ServiceRadar.Edge
-      ],
-      actor: fn conn ->
-        # Get actor from session for AshAdmin
-        case conn.assigns[:current_scope] do
-          %{user: user} when not is_nil(user) -> user
-          _ -> nil
-        end
-      end
-    )
+    # AshAdmin shows every domain in `:ash_domains` that uses `AshAdmin.Domain`.
+    # Its actor comes from ServiceRadarWebNGWeb.AshAdminActorPlug (config/config.exs).
+    ash_admin("/ash", on_mount: [{ServiceRadarWebNGWeb.UserAuth, :require_dev_tools_access}])
   end
 
   scope "/admin", ServiceRadarWebNGWeb do
@@ -1565,7 +1547,7 @@ defmodule ServiceRadarWebNGWeb.Router do
       live("/settings/audit/history", Settings.AuditLive.History, :index)
       live("/users/settings/confirm-email/:token", UserLive.Settings, :confirm_email)
 
-      # Cluster visibility for all authenticated users
+      # Cluster visibility; each page requires settings.view
       live("/settings/cluster", Settings.ClusterLive.Index, :index)
       live("/settings/cluster/nodes/:node_name", NodeLive.Show, :show)
       live("/settings/rules", Settings.RulesLive.Index, :index)
@@ -1795,16 +1777,6 @@ defmodule ServiceRadarWebNGWeb.Router do
     conn
     |> assign(:csp_nonce, nonce)
     |> put_secure_browser_headers(%{"content-security-policy" => csp})
-  end
-
-  defp ensure_dev_routes_enabled(conn, _opts) do
-    if Application.get_env(:serviceradar_web_ng, :dev_routes, false) do
-      conn
-    else
-      conn
-      |> Plug.Conn.send_resp(:not_found, "Not Found")
-      |> Plug.Conn.halt()
-    end
   end
 
   defp skip_csrf_protection_for_bearer_auth(conn, _opts) do

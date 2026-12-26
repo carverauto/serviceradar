@@ -17,7 +17,11 @@ defmodule ServiceRadar.Inventory.IdentityDecision do
       one candidate, and it opens a de-duplication task. Sources: `sync_ip_hostname_agreement`,
       a strong-identified sync record at an address a live device with the same hostname holds;
       `hypervisor_name`, a newly created hypervisor host or guest device whose hostname matches
-      exactly one other live, non-retired device in its partition.
+      exactly one other live, non-retired device in its partition; `camera_hostname`, a new
+      camera device whose descriptor hostname matches a single other live device in its
+      partition; `manual_device_hostname`, a manual device add or CSV import matching one live
+      device (or, when none is live, one non-merged soft-deleted device) in the partition by
+      hostname.
     * `:guard_block` - a `MergeEngine` guard refused an automatic merge (distinct agent
       identities, provisional topology, the per-pair cooldown).
     * `:source_block` - two records hold different identifiers from one source-authoritative

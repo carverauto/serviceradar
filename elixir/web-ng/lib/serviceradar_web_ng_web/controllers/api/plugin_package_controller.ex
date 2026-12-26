@@ -6,6 +6,7 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageController do
   use ServiceRadarWebNGWeb, :controller
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Events.AuditWriter
   alias ServiceRadar.Plugins.PluginPackage
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.Plugins
@@ -154,7 +155,7 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageController do
          true <- token_id == id,
          {:ok, package} <- fetch_package_for_blob(id),
          true <- same_object_key?(object_key, package.wasm_object_key),
-         {:ok, blob} <- Storage.fetch_blob(object_key) do
+         {:ok, blob} <- Storage.fetch_verified_blob(object_key, package.content_hash) do
       case blob do
         {:file, path} ->
           conn
@@ -176,10 +177,12 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageController do
       false ->
         unauthorized(conn)
 
+      {:error, reason} when reason in [:hash_missing, :hash_mismatch] ->
+        record_refused_blob(id, reason)
+        blob_not_found(conn)
+
       {:error, :not_found} ->
-        conn
-        |> put_status(:not_found)
-        |> json(%{error: "not_found"})
+        blob_not_found(conn)
 
       {:error, reason} ->
         {:error, reason}
@@ -481,6 +484,21 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageController do
       {:ok, package} -> {:ok, package}
       {:error, error} -> {:error, error}
     end
+  end
+
+  defp record_refused_blob(package_id, reason) do
+    AuditWriter.write_async(
+      action: :read,
+      resource_type: "plugin_package_blob",
+      resource_id: package_id,
+      details: %{result: :not_found, reason: "blob_#{reason}"}
+    )
+  end
+
+  defp blob_not_found(conn) do
+    conn
+    |> put_status(:not_found)
+    |> json(%{error: "not_found"})
   end
 
   defp extract_blob_token(conn, action) do

@@ -286,7 +286,7 @@ defmodule ServiceRadar.EventWriter.Processors.FalcoEvents do
          message: message
        }) do
     device_hostname = falco_device_hostname(payload, output_fields)
-    agent_id = falco_agent_id(payload, output_fields, device_hostname)
+    agent_id = falco_agent_id(payload, output_fields)
     device_uid = falco_device_uid(payload, output_fields, device_hostname)
     class_uid = FalcoDecomposition.class_uid(payload, output_fields)
 
@@ -496,7 +496,7 @@ defmodule ServiceRadar.EventWriter.Processors.FalcoEvents do
 
     DeviceCorrelation.resolve(%{
       device_uid: explicit,
-      agent_id: falco_agent_id(payload, output_fields, hostname),
+      agent_id: falco_agent_id(payload, output_fields),
       pod_namespace: normalize_string(output_fields["k8s.ns.name"]),
       pod_name: normalize_string(output_fields["k8s.pod.name"]),
       container_id: normalize_string(output_fields["container.id"]),
@@ -516,17 +516,12 @@ defmodule ServiceRadar.EventWriter.Processors.FalcoEvents do
     })
   end
 
-  defp falco_agent_id(payload, output_fields, hostname) do
+  defp falco_agent_id(payload, output_fields) do
     normalize_string(payload["agent_id"]) ||
       normalize_string(output_fields["service_radar.agent_id"]) ||
       normalize_string(output_fields["serviceradar.agent_id"]) ||
-      normalize_string(output_fields["agent_id"]) ||
-      inferred_agent_id(normalize_string(output_fields["k8s.node.name"]) || hostname)
+      normalize_string(output_fields["agent_id"])
   end
-
-  defp inferred_agent_id(nil), do: nil
-  defp inferred_agent_id("agent-" <> _ = agent_id), do: agent_id
-  defp inferred_agent_id(hostname), do: "agent-#{hostname}"
 
   defp resolve_event_id(payload, subject, raw_data) do
     uuid = normalize_string(payload["uuid"])

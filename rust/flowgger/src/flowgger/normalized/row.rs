@@ -12,7 +12,8 @@
 //! resource. Those travel as record attributes under [`COLUMN_PREFIX`], which
 //! EventWriter moves into the columns and does not store as attributes. A
 //! record cannot set them itself: attributes it carries under that prefix are
-//! dropped.
+//! dropped. So are those under [`INGEST_KEY`], where EventWriter records how
+//! it received the record.
 //!
 //! What OTLP cannot carry is left out, not approximated: a severity number
 //! outside 1 to `i32::MAX`, attributes or resource attributes that are not an
@@ -33,6 +34,9 @@ type Json = Map<String, Value>;
 
 /// Record attributes that carry a stored column, not an attribute.
 pub const COLUMN_PREFIX: &str = "serviceradar.column.";
+/// The attribute that holds EventWriter's own ingest metadata. The keys below
+/// it, `serviceradar.ingest.*`, are reserved with it.
+const INGEST_KEY: &str = "serviceradar.ingest";
 
 const NANOS_PER_SECOND: i128 = 1_000_000_000;
 /// How far, in seconds, an RFC 3164 timestamp may be from the receive time.
@@ -57,6 +61,14 @@ fn implausible_syslog_time(format: Option<&str>, ahead: i128) -> bool {
     }
 }
 
+/// Whether only the collector or EventWriter may write the attribute `key`.
+fn reserved(key: &str) -> bool {
+    key.starts_with(COLUMN_PREFIX)
+        || key
+            .strip_prefix(INGEST_KEY)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+}
+
 /// `record` is the normalized record and `received` the Unix time in
 /// nanoseconds at which the collector took it from the socket.
 pub fn resource_logs(record: &Json, received: u64) -> ResourceLogs {
@@ -69,7 +81,7 @@ pub fn resource_logs(record: &Json, received: u64) -> ResourceLogs {
     let mut attributes = object(record.get("attributes"))
         .map(|attributes| prune_object(&attributes))
         .unwrap_or_default();
-    attributes.retain(|key, _| !key.starts_with(COLUMN_PREFIX));
+    attributes.retain(|key, _| !reserved(key));
     for key in ["_remote_addr", "_syslog_format", "_syslog_parse_fallback"] {
         if let Some(value) = record.get(key).and_then(prune) {
             attributes.insert(key.to_owned(), value);

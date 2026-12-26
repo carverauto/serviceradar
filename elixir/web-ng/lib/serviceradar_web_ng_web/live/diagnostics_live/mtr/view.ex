@@ -35,7 +35,13 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.View do
               </svg>
               Compare
             </.ui_button>
-            <.ui_button type="button" phx-click="open_mtr_modal" size="sm" variant="primary">
+            <.ui_button
+              :if={@can_run_mtr}
+              type="button"
+              phx-click="open_mtr_modal"
+              size="sm"
+              variant="primary"
+            >
               <svg
                 xmlns="http://www.w3.org/2000/svg"
                 class="h-4 w-4"
@@ -52,7 +58,13 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.View do
               </svg>
               Run MTR
             </.ui_button>
-            <.ui_button type="button" phx-click="open_bulk_mtr_modal" size="sm" variant="soft">
+            <.ui_button
+              :if={@can_run_mtr}
+              type="button"
+              phx-click="open_bulk_mtr_modal"
+              size="sm"
+              variant="soft"
+            >
               Bulk MTR
             </.ui_button>
           </div>
@@ -73,6 +85,7 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.View do
           pending_jobs={@pending_jobs}
           filter_target={@filter_target}
           filter_agent={@filter_agent}
+          can_run_mtr={@can_run_mtr}
           timezone={@current_scope.user.timezone || "Etc/UTC"}
         />
         <div class="pt-1">
@@ -86,13 +99,13 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.View do
           />
         </div>
         <Modals.mtr_modal
-          show={@show_mtr_modal}
+          show={@can_run_mtr and @show_mtr_modal}
           mtr_error={@mtr_error}
           mtr_form={@mtr_form}
           mtr_agents={@mtr_agents}
         />
         <Modals.bulk_mtr_modal
-          show={@show_bulk_mtr_modal}
+          show={@can_run_mtr and @show_bulk_mtr_modal}
           bulk_mtr_error={@bulk_mtr_error}
           bulk_mtr_form={@bulk_mtr_form}
           mtr_agents={@mtr_agents}

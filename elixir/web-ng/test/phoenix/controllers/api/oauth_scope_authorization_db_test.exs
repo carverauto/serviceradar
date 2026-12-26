@@ -102,7 +102,7 @@ defmodule ServiceRadarWebNGWeb.Api.OAuthScopeAuthorizationDbTest do
       assert get_resp_header(denied, "location") == []
 
       if scopes != ["mcp"] do
-        for path <- ["/v1/stream/synthetic-session", "/topology/snapshot/latest", "/topology/tiles/search"] do
+        for path <- ["/topology/snapshot/latest", "/topology/tiles/search"] do
           authenticated =
             :get
             |> build_conn(path)

@@ -3602,7 +3602,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
     end
 
     @tag :web_ng_shared_fixture_db
-    test "passes insecure skip verify when opening a relay from device details", %{
+    test "opening a relay from device details takes no TLS verification choice from the event", %{
       conn: conn,
       device_uid: device_uid,
       source: source,
@@ -3626,7 +3626,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
 
       # Invented address: the path alias works as a bearer token, so no socket assign
       # may hold it, even while a row stored before the cleanup still has it in the
-      # unmapped relay column. The TLS-bypass control comes from the profile's origin.
+      # unmapped relay column.
       ServiceRadar.Repo.query!(
         "UPDATE platform.camera_sources SET source_url = $2 WHERE id = $1::text::uuid",
         [source.id, "rtsps://192.0.2.10:7441/InventedAliasXyz01"]
@@ -3643,10 +3643,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
 
       view
       |> element(
-        "button[phx-click='open_camera_relay'][phx-value-camera_source_id='#{source.id}'][phx-value-stream_profile_id='#{profile.id}'][phx-value-insecure_skip_verify='true']",
-        "Skip TLS Verify"
+        "button[phx-click='open_camera_relay'][phx-value-camera_source_id='#{source.id}'][phx-value-stream_profile_id='#{profile.id}']"
       )
-      |> render_click()
+      |> render_click(%{"insecure_skip_verify" => "true"})
 
       assigns = :erlang.term_to_binary(:sys.get_state(view.pid).socket.assigns)
       assert :binary.match(assigns, "InventedAliasXyz01") == :nomatch
@@ -3655,7 +3654,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
       profile_id = profile.id
 
       assert_receive {:open_session, ^source_id, ^profile_id, opts}
-      assert opts[:insecure_skip_verify] == true
+      refute Keyword.has_key?(opts, :insecure_skip_verify)
     end
 
     @tag :web_ng_shared_fixture_db

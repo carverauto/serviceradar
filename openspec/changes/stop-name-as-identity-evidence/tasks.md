@@ -134,29 +134,29 @@ invented uids and names). Unboxed database tests delete every row they create.
       is still rejected by `ambiguous_name_keyed?/1`.
 
 ## 6. Camera inventory (A10, D9)
-- [ ] 6.1 Remove every `lookup_device_by_hostname/2` fallback from `Camera.InventoryIngestor`.
-- [ ] 6.2 Record the D1 decision (source `camera_hostname`) when the camera's device is written
+- [x] 6.1 Remove every `lookup_device_by_hostname/2` fallback from `Camera.InventoryIngestor`.
+- [x] 6.2 Record the D1 decision (source `camera_hostname`) when the camera's device is written
       while exactly one live device in its partition carries its hostname.
-- [ ] 6.3 **Regression** (the fallback has no tests today): a camera descriptor whose only link
+- [x] 6.3 **Regression** (the fallback has no tests today): a camera descriptor whose only link
       to a live device is its hostname is not attached to that device, both in
       `fallback_generated_camera_uid/4` and in `resolve_identity_from_hints/3`.
 
 ## 7. Manual add and CSV import (A11, D10)
-- [ ] 7.1 `ManualDeviceCreator`: drop `lookup_by_hostname/3` from `find_existing_matches/3` and
+- [x] 7.1 `ManualDeviceCreator`: drop `lookup_by_hostname/3` from `find_existing_matches/3` and
       `:hostname` from `canonical_rank/1`; never restore or update a tombstone matched only by
       hostname.
-- [ ] 7.2 After writing, look up live same-hostname devices in the partition; record the D1
+- [x] 7.2 After writing, look up live same-hostname devices in the partition; record the D1
       decision (source `manual_device_hostname`) for exactly one; when none is live and exactly
       one soft-deleted device carries the hostname, record the decision against that tombstone
       and leave it deleted; report a collision with its count for several in the LiveView result
       and the CSV import row result.
-- [ ] 7.3 **Regression**: invert `manual_device_creator_test.exs` "updates an existing
+- [x] 7.3 **Regression**: invert `manual_device_creator_test.exs` "updates an existing
       hostname-only manual device after resolving its IP" (line 259): a new device and one
       decision; the old record unchanged.
-- [ ] 7.4 **Regression**: invert "merges active hostname-only duplicate into resolved-IP canonical
+- [x] 7.4 **Regression**: invert "merges active hostname-only duplicate into resolved-IP canonical
       device" (line 419): the resolved-IP device is updated, the hostname-only device is neither
       merged nor changed, and a decision names both.
-- [ ] 7.5 **Regression**: a soft-deleted device matched only by hostname stays deleted, with no
+- [x] 7.5 **Regression**: a soft-deleted device matched only by hostname stays deleted, with no
       revival audit row (spec scenario "A manual re-add matched only by hostname does not
       restore a tombstone"), through both manual add and CSV import, and when no live device
       carries the hostname a decision names the new device and the tombstone.
@@ -170,22 +170,22 @@ invented uids and names). Unboxed database tests delete every row they create.
       is not restored.
 - [ ] 8.2 `proxmox-dups`: no code change; **guard**: `dire_remediation_test.exs` lines 549 and
       636 still pass.
-- [ ] 8.3 `test-debris`: drop the `debris_hostnames` arm and the default hostname list; keep the
+- [x] 8.3 `test-debris`: drop the `debris_hostnames` arm and the default hostname list; keep the
       agent-id prefix; accept an explicit `debris_device_uids` list. **Regression**: a device
       named like a former debris hostname, with no debris agent prefix and not in the uid list,
       is not soft-deleted.
 
 ## 9. Attribution by name (T1-T5, D12)
-- [ ] 9.1 `DeviceCorrelation`: scope the hostname and name lookups to the candidate's partition
+- [x] 9.1 `DeviceCorrelation`: scope the hostname and name lookups to the candidate's partition
       when present, read at most two rows, attribute only on one; emit `ambiguous_name`
       telemetry and cache the miss. **Regression**: two live same-named devices leave the event
       unattributed. **Guard**: one attaches; an address is used before a name.
-- [ ] 9.2 Falco and Trivy: delete `inferred_agent_id/1`; store and correlate only a supplied
+- [x] 9.2 Falco and Trivy: delete `inferred_agent_id/1`; store and correlate only a supplied
       agent id. **Regression**: a payload without an agent id stores no `agent-<host>` id and is
       not correlated through one. Re-check `falco_events_test.exs` line 145.
-- [ ] 9.3 `K8sNodes.lookup_device_uid/1`: exactly one live match, else nil. **Regression**: two
+- [x] 9.3 `K8sNodes.lookup_device_uid/1`: exactly one live match, else nil. **Regression**: two
       same-named devices leave the readiness event without a device.
-- [ ] 9.4 `CredentialResolver`: the `:hostname` and `:name` arms attach only on one live match.
+- [x] 9.4 `CredentialResolver`: the `:hostname` and `:name` arms attach only on one live match.
       **Regression**: two devices with one hostname yield `:device_not_found` instead of the
       lowest uid.
 - [ ] 9.5 Mapper: partition-scope `build_topology_device_index/1` and mark names (full and short

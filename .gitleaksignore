@@ -87,3 +87,9 @@ elixir/serviceradar_core/test/fixtures/vulnerability_data/conformance/assess/ori
 elixir/serviceradar_core/test/fixtures/vulnerability_data/conformance/assess/origin_rules.json:generic-api-key:2804
 elixir/serviceradar_core/test/fixtures/vulnerability_data/conformance/assess/origin_rules.json:generic-api-key:3768
 elixir/serviceradar_core/test/fixtures/vulnerability_data/conformance/assess/origin_rules.json:generic-api-key:3858
+
+# Public SHA-256 digest of a test payload in storage_test.exs, matched by
+# generic-api-key only because it appeared beside the `key` variable. Replaced
+# at the tip; retained in PR history.
+e4672c8eb00abfc48ca844547ef0cef7417b143f:elixir/web-ng/test/app_domain/plugins/storage_test.exs:generic-api-key:113
+c357a82cca991df3ad81b3e0366c6717c34bcb38:elixir/web-ng/test/app_domain/plugins/storage_test.exs:generic-api-key:114

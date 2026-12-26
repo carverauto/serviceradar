@@ -2,10 +2,17 @@
 
 package agent
 
-import "fmt"
+import (
+	"fmt"
+	"os"
+)
 
 func restoreAddonStateForCaller(runtimeRoot, addonID, snapshotPath string) error {
 	return restoreAddonStateFromRollback(runtimeRoot, addonID, snapshotPath)
+}
+
+func readAddonArtifactForCaller(path string) ([]byte, error) {
+	return os.ReadFile(path)
 }
 
 func writeAddonStateFileNoFollow(dir, name string, data []byte) error {

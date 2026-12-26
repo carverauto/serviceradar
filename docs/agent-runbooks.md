@@ -108,6 +108,9 @@ CNPG_HOST=localhost CNPG_PORT=5455 CNPG_SSL_MODE=verify-full \
 - Dev Mailbox: http://localhost:4000/dev/mailbox (for testing auth emails)
 - Live Dashboard: http://localhost:4000/dev/dashboard
 
+The `/dev` pages need a signed-in administrator (`settings.rbac.manage`). Docker Compose
+leaves them off; set `SERVICERADAR_DEV_ROUTES=true` in `.env` to turn them on.
+
 ### Troubleshooting
 
 - **Port 4000 already in use**: Kill any stale beam processes with `pkill -f beam.smp`

@@ -368,6 +368,8 @@ func TestCollectorPollTarget_Modes(t *testing.T) {
 			client.EXPECT().Close().Return(nil).Times(1)
 
 			collector := newTestCollector(client, tt.oids)
+			collector.sysUpTimeProbeAfter = time.Now().Add(time.Hour)
+			collector.discontinuityProbeAfter = time.Now().Add(time.Hour)
 
 			err := collector.pollTarget(context.Background())
 			if tt.wantErr != nil {

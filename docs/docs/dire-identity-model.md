@@ -225,6 +225,32 @@ only corroborates an exact `ansible_host` address match with the device
 holding that address; it is never identity on its own (see
 [Ansible](./ansible.md)).
 
+Manual device add and CSV import (`ManualDeviceCreator`) match existing
+inventory only by deterministic manual UID, primary IP, or IP identifier,
+never by hostname, and never update, merge, or restore a device or tombstone
+on hostname alone. After writing, if exactly one other live device in the
+partition (or, when none is live, one non-merged soft-deleted device) carries
+the submitted hostname, the pair is recorded as a `policy_block` identity
+decision (reason `hostname_agreement_not_identity`, source
+`manual_device_hostname`) with the submitted IP, leaving any matched
+tombstone deleted. When multiple live devices share the hostname, no decision
+or de-duplication task is opened and the collision count is surfaced to the
+operator.
+
+Camera inventory (`Camera.InventoryIngestor`) never resolves a camera
+descriptor by hostname: it resolves through an existing camera source, strong
+identifiers, or `IdentityReconciler.resolve_device_id/2` (or leaves the
+descriptor unresolved). Creating a new camera device and claiming a
+conflicting IP address run in one transaction, so a blocked or failed claim
+rolls back the device creation without recording identifiers or review
+decisions. After that transaction commits, if the descriptor's own hostname
+(before MAC-peer enrichment) matches exactly one other live device in the
+same partition, the pair is recorded as a `policy_block` identity decision
+(reason `hostname_agreement_not_identity`, source `camera_hostname`) with
+the descriptor's IP, opening a de-duplication task. When zero or multiple
+live devices match, or only devices in another partition match, no decision
+is recorded.
+
 A sweep seed that releases its address is soft-deleted in the same
 transaction, with `deleted_reason` `seed_released`, when the address is all it
 is: it has no identifier row, current or archived, no discovery source but the

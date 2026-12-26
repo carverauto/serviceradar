@@ -560,4 +560,55 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexHelpersTest do
              %{partition: "branch", ip: "192.0.2.51"}
            ] = IndexCsvImport.apply_import_partition(devices, "lab")
   end
+
+  test "import_devices surfaces hostname collision warnings without failing rows" do
+    devices = [
+      %{hostname: "dup-a.example.com", ip: "192.0.2.60", partition: "lab", source_line: 2},
+      %{hostname: "dup-b.example.com", ip: "192.0.2.61", partition: "default", source_line: 3}
+    ]
+
+    persist = fn _scope, device ->
+      case device.source_line do
+        2 ->
+          {:ok, :created, %{}, {:hostname_collision, %{hostname: "dup-a.example.com", partition: "lab", count: 2}}}
+
+        3 ->
+          {:ok, :updated, %{}, {:hostname_collision, %{hostname: "dup-b.example.com", partition: "default", count: 4}}}
+      end
+    end
+
+    assert {:ok, %{created: 1, updated: 1, failed: 0, errors: [], warnings: [first, second]}} =
+             IndexCsvImport.import_devices(:scope, devices, persist)
+
+    assert first ==
+             "Row 2: 2 other live devices in partition 'lab' already share hostname 'dup-a.example.com'; no de-duplication task was opened"
+
+    assert second ==
+             "Row 3: 4 other live devices in partition 'default' already share hostname 'dup-b.example.com'; no de-duplication task was opened"
+  end
+
+  test "import_devices keeps hostname collision warnings alongside row errors" do
+    devices = [
+      %{hostname: "dup-c.example.com", ip: "192.0.2.62", partition: "default", source_line: 2},
+      %{hostname: "bad.example.com", ip: "192.0.2.63", partition: "default", source_line: 3}
+    ]
+
+    persist = fn _scope, device ->
+      case device.source_line do
+        2 ->
+          {:ok, :created, %{}, {:hostname_collision, %{hostname: "dup-c.example.com", partition: "default", count: 3}}}
+
+        3 ->
+          {:error, :already_exists}
+      end
+    end
+
+    assert {:error, %{created: 1, updated: 0, errors: [error], warnings: [warning]}} =
+             IndexCsvImport.import_devices(:scope, devices, persist)
+
+    assert error == "Row 3: device already exists and could not be updated"
+
+    assert warning ==
+             "Row 2: 3 other live devices in partition 'default' already share hostname 'dup-c.example.com'; no de-duplication task was opened"
+  end
 end

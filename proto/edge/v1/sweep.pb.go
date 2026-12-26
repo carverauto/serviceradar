@@ -902,8 +902,12 @@ type SweepHostObservationV1 struct {
 	OpenPorts           []*SweepOpenPortV1     `protobuf:"bytes,10,rep,name=open_ports,json=openPorts,proto3" json:"open_ports,omitempty"`
 	PortErrors          []*SweepPortErrorV1    `protobuf:"bytes,11,rep,name=port_errors,json=portErrors,proto3" json:"port_errors,omitempty"`
 	Mtr                 *SweepMtrSummaryV1     `protobuf:"bytes,12,opt,name=mtr,proto3,oneof" json:"mtr,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	// Hardware address of a host that answered on a network directly attached to
+	// the agent, from the agent's neighbor table: exactly 6 bytes, or empty when it
+	// is not known for certain. Sent only under a lease with `accepts_host_mac`.
+	Mac           []byte `protobuf:"bytes,13,opt,name=mac,proto3" json:"mac,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *SweepHostObservationV1) Reset() {
@@ -1016,6 +1020,13 @@ func (x *SweepHostObservationV1) GetPortErrors() []*SweepPortErrorV1 {
 func (x *SweepHostObservationV1) GetMtr() *SweepMtrSummaryV1 {
 	if x != nil {
 		return x.Mtr
+	}
+	return nil
+}
+
+func (x *SweepHostObservationV1) GetMac() []byte {
+	if x != nil {
+		return x.Mac
 	}
 	return nil
 }
@@ -3586,8 +3597,13 @@ type SweepLeaseV1 struct {
 	Slots                []*SweepLeaseSlotV1     `protobuf:"bytes,9,rep,name=slots,proto3" json:"slots,omitempty"`                                                       // ascending slot_start, inside the window
 	Revoked              bool                    `protobuf:"varint,10,opt,name=revoked,proto3" json:"revoked,omitempty"`
 	CheckSets            []*SweepCheckSetV1      `protobuf:"bytes,11,rep,name=check_sets,json=checkSets,proto3" json:"check_sets,omitempty"` // keyed by check_set_sha256
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	// Every core that can receive this lease's records decodes
+	// SweepHostObservationV1.mac. A core without that field refuses the record as
+	// carrying an unknown field, so the agent sends none unless this is set. It
+	// describes the contract `production_capability` is signed under.
+	AcceptsHostMac bool `protobuf:"varint,12,opt,name=accepts_host_mac,json=acceptsHostMac,proto3" json:"accepts_host_mac,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *SweepLeaseV1) Reset() {
@@ -3697,6 +3713,13 @@ func (x *SweepLeaseV1) GetCheckSets() []*SweepCheckSetV1 {
 	return nil
 }
 
+func (x *SweepLeaseV1) GetAcceptsHostMac() bool {
+	if x != nil {
+		return x.AcceptsHostMac
+	}
+	return false
+}
+
 var File_edge_v1_sweep_proto protoreflect.FileDescriptor
 
 const file_edge_v1_sweep_proto_rawDesc = "" +
@@ -3723,7 +3746,7 @@ const file_edge_v1_sweep_proto_rawDesc = "" +
 	"\x16availability_policy_id\x18\r \x01(\fR\x14availabilityPolicyId\x12B\n" +
 	"\x06source\x18\x0e \x01(\x0e2*.serviceradar.edge.v1.SweepExecutionSourceR\x06source\x12\"\n" +
 	"\rsource_run_id\x18\x0f \x01(\fR\vsourceRunId\x12B\n" +
-	"\x05hosts\x18\x10 \x03(\v2,.serviceradar.edge.v1.SweepHostObservationV1R\x05hosts\"\xde\x05\n" +
+	"\x05hosts\x18\x10 \x03(\v2,.serviceradar.edge.v1.SweepHostObservationV1R\x05hosts\"\xf0\x05\n" +
 	"\x16SweepHostObservationV1\x12\x18\n" +
 	"\aaddress\x18\x01 \x01(\fR\aaddress\x12\x1a\n" +
 	"\bhostname\x18\x02 \x01(\tR\bhostname\x123\n" +
@@ -3739,7 +3762,8 @@ const file_edge_v1_sweep_proto_rawDesc = "" +
 	" \x03(\v2%.serviceradar.edge.v1.SweepOpenPortV1R\topenPorts\x12G\n" +
 	"\vport_errors\x18\v \x03(\v2&.serviceradar.edge.v1.SweepPortErrorV1R\n" +
 	"portErrors\x12>\n" +
-	"\x03mtr\x18\f \x01(\v2'.serviceradar.edge.v1.SweepMtrSummaryV1H\x04R\x03mtr\x88\x01\x01B\x18\n" +
+	"\x03mtr\x18\f \x01(\v2'.serviceradar.edge.v1.SweepMtrSummaryV1H\x04R\x03mtr\x88\x01\x01\x12\x10\n" +
+	"\x03mac\x18\r \x01(\fR\x03macB\x18\n" +
 	"\x16_first_seen_delta_nanoB\x17\n" +
 	"\x15_last_seen_delta_nanoB\a\n" +
 	"\x05_icmpB\x06\n" +
@@ -3997,7 +4021,7 @@ const file_edge_v1_sweep_proto_rawDesc = "" +
 	"\x0fSweepCheckSetV1\x12(\n" +
 	"\x10check_set_sha256\x18\x01 \x01(\fR\x0echeckSetSha256\x12%\n" +
 	"\x0edigest_version\x18\x02 \x01(\rR\rdigestVersion\x129\n" +
-	"\x06checks\x18\x03 \x03(\v2!.serviceradar.edge.v1.SweepTestV1R\x06checks\"\xba\x04\n" +
+	"\x06checks\x18\x03 \x03(\v2!.serviceradar.edge.v1.SweepTestV1R\x06checks\"\xe4\x04\n" +
 	"\fSweepLeaseV1\x12#\n" +
 	"\rlease_version\x18\x01 \x01(\rR\fleaseVersion\x12$\n" +
 	"\x0esweep_group_id\x18\x02 \x01(\fR\fsweepGroupId\x12\x19\n" +
@@ -4011,7 +4035,8 @@ const file_edge_v1_sweep_proto_rawDesc = "" +
 	"\arevoked\x18\n" +
 	" \x01(\bR\arevoked\x12D\n" +
 	"\n" +
-	"check_sets\x18\v \x03(\v2%.serviceradar.edge.v1.SweepCheckSetV1R\tcheckSets*\x84\x01\n" +
+	"check_sets\x18\v \x03(\v2%.serviceradar.edge.v1.SweepCheckSetV1R\tcheckSets\x12(\n" +
+	"\x10accepts_host_mac\x18\f \x01(\bR\x0eacceptsHostMac*\x84\x01\n" +
 	"\tSweepMode\x12\x1a\n" +
 	"\x16SWEEP_MODE_UNSPECIFIED\x10\x00\x12\x13\n" +
 	"\x0fSWEEP_MODE_ICMP\x10\x01\x12\x16\n" +
