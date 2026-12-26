@@ -70,13 +70,9 @@ pub(super) fn transform_flow_json(
         .and_then(Value::as_str);
     let src_ip_parsed = src_ip_str.and_then(|s| s.parse::<IpAddr>().ok());
     let dst_ip_parsed = dst_ip_str.and_then(|s| s.parse::<IpAddr>().ok());
-    let as_u32 = |v: Option<&Value>| {
-        v.and_then(Value::as_u64)
-            .and_then(|v| u32::try_from(v).ok())
-            .unwrap_or(0)
-    };
-    let proto = as_u32(obj.get("protocol"));
-    let dst_port = as_u32(obj.get("dst_port").or_else(|| obj.get("dstPort")));
+    let number = |v: &Value| v.as_i64().or_else(|| v.as_str()?.trim().parse().ok());
+    let protocol = obj.get("protocol").and_then(number);
+    let proto = protocol.and_then(|v| u32::try_from(v).ok()).unwrap_or_default();
     let src_mac = obj
         .get("src_mac")
         .or_else(|| obj.get("srcMac"))
@@ -93,10 +89,6 @@ pub(super) fn transform_flow_json(
         .as_deref()
         .and_then(|t| dst_mac.and_then(|m| t.value.vendor_for_mac(m)));
     let app_snap = ctx.snapshots.flow_app_rules.load();
-    let app = match (app_snap.as_deref(), src_ip_parsed, dst_ip_parsed) {
-        (Some(rules), Some(s), Some(d)) => rules.value.classify(proto as u8, s, d, dst_port as u16),
-        _ => None,
-    };
     let trie_snap = ctx.snapshots.network_tries.load();
     let src_prov = trie_snap
         .as_deref()
@@ -142,13 +134,18 @@ pub(super) fn transform_flow_json(
         .filter(|&v| v > 0)
         .and_then(|v| i32::try_from(v).ok())
         .unwrap_or(1);
-    let partition = "default";
+    let partition = obj.get("partition").and_then(Value::as_str).filter(|v| !v.is_empty()).unwrap_or("default");
     let sampler = first(&["sampler_address", "samplerAddress"]);
     let tcp_flags = obj.get("tcp_flags");
     let input_snmp = first(&["input_snmp", "inputSnmp"]);
     let output_snmp = first(&["output_snmp", "outputSnmp"]);
-    let src_port_v = first(&["src_port", "srcPort", "sourcePort"]).and_then(Value::as_i64);
-    let dst_port_v = first(&["dst_port", "dstPort", "destinationPort"]).and_then(Value::as_i64);
+    let src_port_v = first(&["src_port", "srcPort", "sourcePort"]).and_then(number);
+    let dst_port_v = first(&["dst_port", "dstPort", "destinationPort"]).and_then(number);
+    let fallback = snapshot_client::FlowAppRulesSnapshot::default();
+    let rules = app_snap.as_deref().map_or(&fallback, |r| &r.value);
+    let dst_port = dst_port_v.and_then(|p| u32::try_from(p).ok()).unwrap_or_default();
+    let app = rules.classify(partition, protocol.and_then(|n| n.try_into().ok()),
+        src_ip_parsed, dst_ip_parsed, src_port_v.and_then(|n| n.try_into().ok()), dst_port_v.and_then(|n| n.try_into().ok()));
     let parts = [
         Part::Time(time),
         opt_json(timestamp),
@@ -216,11 +213,11 @@ pub(super) fn transform_flow_json(
         sink.push_opt_str(dst_ip_str); // 10
         sink.push_opt_i32(src_port_v.and_then(|v| i32::try_from(v).ok())); // 11
         sink.push_opt_i32(dst_port_v.and_then(|v| i32::try_from(v).ok())); // 12
-        sink.push_opt_i32(fit_i32(obj.get("protocol"))); // 13
+        sink.push_opt_i32(protocol.and_then(|v| v.try_into().ok())); // 13
         sink.push_str(ocsf_protocol_name(proto)); // 14
         sink.push_opt_str(direction_label); // 15
         sink.push_opt_str(well_known_service(proto, dst_port)); // 16
-        sink.push_opt_str(app); // 17
+        sink.push_str(app); // 17
         sink.push_i64(bytes_i64); // 18
         sink.push_i64(packets_i64); // 19
         sink.push_opt_timestamp_micros(start.map(|t| t.unix_us)); // 20

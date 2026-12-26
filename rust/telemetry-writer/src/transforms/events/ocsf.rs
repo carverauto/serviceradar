@@ -27,8 +27,9 @@ use crate::transforms::{
     MessageView, TransformContext, TransformError, TransformOutcome, TransformOutputs,
 };
 
+use super::match_row;
 use super::helpers::{
-    EventRowFields, match_row, non_empty_trimmed,
+    EventRowFields,  non_empty_trimmed,
     normalize_raw_utf8, parse_lazy_timestamp_micros, parse_uuid_v7_bytes, severity_name, sink_for,
     write_event_row,
 };
@@ -386,15 +387,7 @@ pub fn transform_events(
         return Ok(row_rejected(&err));
     }
 
-    // Stateful alert rule evaluation (fast-path skip when no rule set loaded).
-    if ctx
-        .snapshots
-        .rule_set
-        .load()
-        .is_some_and(|s| s.value.index.stats().event_rules > 0)
-    {
-        match_row(ctx, &row, id_str, outputs);
-    }
+    match_row(ctx, &row, id_str, outputs);
 
     Ok(TransformOutcome::Stored)
 }

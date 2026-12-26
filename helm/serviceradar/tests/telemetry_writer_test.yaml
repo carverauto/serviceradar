@@ -249,6 +249,9 @@ tests:
           content: {name: NATS_KEY_FILE, value: /etc/serviceradar/certs/telemetry-writer-key.pem}
       - contains:
           path: spec.template.spec.containers[0].env
+          content: {name: CNPG_USERNAME, value: serviceradar_telemetry_writer}
+      - contains:
+          path: spec.template.spec.containers[0].env
           content: {name: CNPG_PASSWORD_FILE, value: /etc/serviceradar/cnpg-credentials/password}
       - contains:
           path: spec.template.spec.containers[0].env
@@ -269,7 +272,7 @@ tests:
           content:
             name: cnpg-credentials
             secret:
-              secretName: serviceradar-db-credentials
+              secretName: serviceradar-telemetry-writer-db-credentials
               items:
                 - {key: password, path: password}
       - notContains:

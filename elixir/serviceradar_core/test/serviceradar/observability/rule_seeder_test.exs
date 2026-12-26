@@ -53,6 +53,33 @@ defmodule ServiceRadar.Observability.RuleSeederTest do
     assert count.() == before_update + 1
   end
 
+  test "rule snapshots distinguish edits within the same second" do
+    assert :ok = RuleSeeder.seed_all()
+
+    for timestamp <- [~N[2026-01-01 00:00:00.100000], ~N[2026-01-01 00:00:00.200000]] do
+      rules = [
+        {"stateful_alert_rules", "event_rules", "core_health_check_unhealthy"},
+        {"event_rules", "promotion_rules", "core_health_state_change_events"}
+      ]
+
+      for {table, _, name} <- rules do
+        assert %{num_rows: 1} = ServiceRadar.Repo.query!(
+          "UPDATE platform.#{table} SET updated_at = $1::timestamp WHERE name = $2",
+          [timestamp, name]
+        )
+      end
+
+      assert {:ok, %{results: %{"rule_set" => {:ok, bytes}}}} =
+               ServiceRadar.TelemetryWriter.SnapshotSyncWorker.Loaders.load_all()
+
+      snapshot = Jason.decode!(bytes)
+      for {_, family, name} <- rules do
+        rule = Enum.find(snapshot[family], &(&1["name"] == name))
+        assert rule["rule_revision"] == NaiveDateTime.diff(timestamp, ~N[1970-01-01 00:00:00], :microsecond)
+      end
+    end
+  end
+
   test "seeds the endpoint inventory vulnerability stateful alert rule" do
     actor = SystemActor.system(:test)
 

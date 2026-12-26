@@ -7,7 +7,8 @@ fn seeded_core_health_promotion_fires_and_recovers_for_json_and_otlp() {
         "promotion_rules": [{
             "rule_id": "core_health_state_change_events",
             "match": {"subject_prefix":"logs.", "attribute_equals":{"health.entity_type":"core"}},
-            "event": {"log_name":"health.core.state_change", "alert":false}
+            "event": {"log_name":"health.core.state_change", "alert":false,
+                      "log_provider":"policy","type_uid":"100802"}
         }],
         "event_rules": [{
             "rule_id":"core_health_check_unhealthy", "signal":"event",
@@ -24,7 +25,9 @@ fn seeded_core_health_promotion_fires_and_recovers_for_json_and_otlp() {
     let ctx = TransformContext { snapshots: &reg, starrocks_enabled: true, msg_idx: 0 };
     for (state, kind) in [("unhealthy", CandidateKind::Match), ("healthy", CandidateKind::RecoveryMatch)] {
         let attrs = serde_json::json!({
-            "health.entity_type":"core","health.entity_id":"check-a","health.new_state":state
+            "health.entity_type":"core","health.entity_id":"check-a","health.new_state":state,
+            "event_type":"waf.finding","waf.client_ip":"192.0.2.4","waf.rule_id":"example",
+            "waf.request_path":"/example","waf.request_id":"req-example"
         });
         let json = serde_json::to_vec(&serde_json::json!({
             "body":"change", "attributes":attrs, "resource_attributes":{"service.name":"svc-swapped"}
@@ -41,6 +44,16 @@ fn seeded_core_health_promotion_fires_and_recovers_for_json_and_otlp() {
             assert_eq!(transform(&m, &ctx, &mut ScratchArena::with_defaults(), &mut sinks, &mut out)
                 .unwrap(), TransformOutcome::Stored);
             let stored = &rows(&sinks, TableId::Events)[0];
+            assert_eq!(stored["log_provider"], "policy");
+            assert_eq!(stored["type_uid"], 100802);
+            assert_eq!(stored["src_endpoint"]["ip"], "192.0.2.4");
+            assert_eq!(stored["observables"][1]["name"], "example");
+            assert_eq!(stored["metadata"]["security_signal"]["request_id"], "req-example");
+            assert_eq!(stored["unmapped"]["waf"]["request_path"], "/example");
+            let summary: Value = serde_json::from_str(&out.event_rows[0]).unwrap();
+            assert_eq!(summary["id"], stored["id"]);
+            assert_eq!(summary["id"].as_str().unwrap().as_bytes()[14], b'7');
+            assert!(summary["time"].as_str().unwrap().ends_with('Z'));
             assert_eq!(stored["log_name"], "health.core.state_change");
             assert_eq!(stored["unmapped"]["log_attributes"]["health.new_state"], state);
             assert_eq!(out.candidates.len(), 1);
@@ -52,4 +65,14 @@ fn seeded_core_health_promotion_fires_and_recovers_for_json_and_otlp() {
             assert_eq!(event["unmapped"]["log_resource_attributes"]["service.name"], "svc-swapped");
         }
     }
+}
+
+#[test]
+fn long_source_identities_preserve_the_entire_message_id() {
+    let mut m = msg("logs.otel", b"");
+    let id = "a".repeat(300);
+    let mut buf = wire::StackStr::new();
+    m.nats_msg_id = Some(&id);
+    assert_eq!(wire::format_msg_identity(&m, &mut buf),
+        Some("sha256:ed5b7fcbac9890a801636a0800a8d1603bb641e7ef8fa94f63eb50defb8e91c4"));
 }

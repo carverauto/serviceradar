@@ -269,7 +269,15 @@ pub(crate) fn row_rejected(err: &RowError) -> TransformOutcome {
 }
 
 #[derive(Deserialize)]
+pub(crate) struct MtrBroadcast {
+    pub command_id: Option<String>,
+    pub target: Option<String>,
+    pub agent_id: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct MtrEnvelope {
+    broadcast: Option<MtrBroadcast>,
     #[serde(default)]
     payload: Option<Value>,
     #[serde(default)]
@@ -340,6 +348,7 @@ pub fn transform_mtr(
             detail: "MTR payload had no valid target_ip".to_owned(),
         });
     }
+    outputs.mtr = env.broadcast;
     Ok(TransformOutcome::Stored)
 }
 

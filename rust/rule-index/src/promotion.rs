@@ -85,6 +85,9 @@ fn match_event_type(attrs: &Map<String, Value>, match_clause: &Map<String, Value
 ///
 /// Mirrors `LogPromotion.resolve_severity/2`.
 pub fn resolve_promotion_severity(log: &Value, event_overrides: &Map<String, Value>) -> i64 {
+    if let Some(id) = event_overrides.get("severity_id").and_then(Value::as_str).and_then(|v| v.parse().ok()) {
+        return id;
+    }
     if let Some(id) = event_overrides.get("severity_id").and_then(Value::as_f64) {
         return id as i64;
     }

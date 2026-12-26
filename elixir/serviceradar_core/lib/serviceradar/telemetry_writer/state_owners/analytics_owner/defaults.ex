@@ -295,18 +295,19 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.Defaults do
     end
   end
 
-  @doc "Commits buffered rate-guard reservations to `AnomalyEpisodeGuardTables`."
-  @spec commit_rate_guard(map()) :: :ok
-  def commit_rate_guard(reservations) when is_map(reservations) do
+  @spec commit_rate_guard(map()) :: :ok | :duplicate
+  def commit_rate_guard(reservations) do
+    [{series_key, event_id}] = Map.to_list(reservations)
     table = AnomalyEpisodeGuardTables.rate_guard_table()
     bucket = hour_bucket()
+    key = {series_key, bucket}
 
-    Enum.each(reservations, fn {series_key, count} ->
-      key = {series_key, bucket}
-      :ets.update_counter(table, key, {2, count}, {key, 0})
-    end)
-
-    :ok
+    if :ets.insert_new(table, {{{series_key, event_id}, bucket}, 1}) do
+      :ets.update_counter(table, key, {2, 1}, {key, 0})
+      :ok
+    else
+      :duplicate
+    end
   end
 
   defdelegate current_fence(finding_id), to: InventoryDefaults

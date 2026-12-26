@@ -31,42 +31,29 @@ pub(crate) fn format_msg_identity<'a>(
     msg: &MessageView<'_>,
     out: &'a mut StackStr<256>,
 ) -> Option<&'a str> {
-    if let Some(id) = msg.nats_msg_id_nonempty() {
-        if out.push_str("msg:") && out.push_str(id) {
-            return Some(out.as_str());
+    use sha2::{Digest, Sha256};
+    let mut render = |args: std::fmt::Arguments<'_>| {
+        if out.write_fmt(args).is_err() {
+            let digest = Sha256::digest(args.to_string().as_bytes());
+            out.clear();
+            let mut hex = [0; 64];
+            encode_hex_lower(&digest, &mut hex);
+            write!(out, "sha256:{}", std::str::from_utf8(&hex).unwrap()).unwrap();
         }
+    };
+    if let Some(id) = msg.nats_msg_id_nonempty() {
+        render(format_args!("msg:{id}"));
+    } else if let Some(leaf) = msg.leaf_source && let Some(seq) = leaf.sequence {
+        match leaf.domain {
+            Some(domain) => render(format_args!("seq:{domain}:{}:{seq}", leaf.stream)),
+            None => render(format_args!("seq:{}:{seq}", leaf.stream)),
+        }
+    } else if !msg.stream.is_empty() {
+        render(format_args!("seq:{}:{}", msg.stream, msg.stream_seq));
+    } else {
         return None;
     }
-    if let Some(leaf) = msg.leaf_source
-        && let Some(seq) = leaf.sequence
-    {
-        let ok = match leaf.domain {
-            Some(domain) => {
-                out.push_str("seq:")
-                    && out.push_str(domain)
-                    && out.push_byte(b':')
-                    && out.push_str(leaf.stream)
-                    && out.push_byte(b':')
-                    && out.push_u64(seq)
-            }
-            None => {
-                out.push_str("seq:")
-                    && out.push_str(leaf.stream)
-                    && out.push_byte(b':')
-                    && out.push_u64(seq)
-            }
-        };
-        return ok.then_some(out.as_str());
-    }
-    if !msg.stream.is_empty()
-        && out.push_str("seq:")
-        && out.push_str(msg.stream)
-        && out.push_byte(b':')
-        && out.push_u64(msg.stream_seq)
-    {
-        return Some(out.as_str());
-    }
-    None
+    Some(out.as_str())
 }
 
 /// Formats 4-byte IPv4 or 16-byte IPv6 address bytes into stack storage.

@@ -16,7 +16,7 @@ pub(super) fn string_field(dst: &mut String, key: &str, value: &str) {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn emit(
+pub(super) fn emit<'k, 'v>(
     outputs: &mut TransformOutputs,
     limit: usize,
     rule: &str,
@@ -25,7 +25,7 @@ pub(super) fn emit(
     violated: bool,
     recovery: bool,
     signal: &str,
-    group: Option<(&str, &str)>,
+    group: &mut dyn Iterator<Item = (&'k str, &'v str)>,
     id: &str,
     timestamp_us: i64,
     payload: impl FnOnce(&mut String),
@@ -47,10 +47,12 @@ pub(super) fn emit(
     c.rule_revision = revision;
     c.kind = kind as i32;
     c.group_values_json.push('{');
-    if let Some((key, value)) = group {
+    for (key, value) in group {
+        if !c.group_key.is_empty() { c.group_key.push('|'); }
         write!(c.group_key, "{key}={value}").unwrap();
         string_field(&mut c.group_values_json, key, value);
-    } else {
+    }
+    if c.group_key.is_empty() {
         c.group_key.push_str("global");
     }
     c.group_values_json.push('}');

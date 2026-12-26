@@ -171,11 +171,9 @@ impl CoreWorker {
             Disposition::Store => {
                 let key = (bi, handle.consumer_sequence);
                 let msg_idx = self.tracker.register(handle);
-                let ingest_agent_id = header(message.headers.as_ref(), "Sr-Agent-Id").unwrap_or("");
                 record_batch_summaries(
                     msg_idx,
-                    &message.payload,
-                    ingest_agent_id,
+                    &mut self.outputs,
                     &self.sinks,
                     &mut self.coalescers,
                 );

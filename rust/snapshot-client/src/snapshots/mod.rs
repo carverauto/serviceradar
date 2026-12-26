@@ -103,9 +103,10 @@ pub struct RawFlowAppRule {
     #[serde(default)]
     pub protocol: Option<u8>,
     #[serde(default)]
-    pub port_start: Option<u16>,
+    pub dst_port: Option<u16>,
     #[serde(default)]
-    pub port_end: Option<u16>,
+    pub src_port: Option<u16>,
+    pub partition: Option<String>,
     #[serde(default)]
     pub src_cidr: Option<String>,
     #[serde(default)]
@@ -124,40 +125,18 @@ pub struct FlowAppRule {
     pub app_name: String,
     pub priority: i32,
     pub protocol: Option<u8>,
-    pub port_start: Option<u16>,
-    pub port_end: Option<u16>,
+    pub dst_port: Option<u16>,
+    pub src_port: Option<u16>,
+    pub partition: Option<String>,
     pub src_cidr: Option<CidrPrefix>,
     pub dst_cidr: Option<CidrPrefix>,
 }
 
 impl FlowAppRule {
-    pub fn matches(&self, protocol: u8, src_ip: IpAddr, dst_ip: IpAddr, dst_port: u16) -> bool {
-        if let Some(expected_proto) = self.protocol
-            && protocol != expected_proto
-        {
-            return false;
-        }
-        if let Some(start) = self.port_start {
-            let end = self.port_end.unwrap_or(start);
-            if dst_port < start || dst_port > end {
-                return false;
-            }
-        } else if let Some(end) = self.port_end
-            && dst_port > end
-        {
-            return false;
-        }
-        if let Some(cidr) = &self.src_cidr
-            && !cidr.matches(src_ip)
-        {
-            return false;
-        }
-        if let Some(cidr) = &self.dst_cidr
-            && !cidr.matches(dst_ip)
-        {
-            return false;
-        }
-        true
+    fn rank(&self) -> (i32, usize) {
+        let fields = [self.protocol.is_some(), self.src_port.is_some(), self.dst_port.is_some(),
+            self.src_cidr.is_some(), self.dst_cidr.is_some()];
+        (self.priority, fields.into_iter().filter(|v| *v).count())
     }
 }
 
@@ -198,14 +177,14 @@ impl FlowAppRulesSnapshot {
                 app_name: rule.app_name,
                 priority: rule.priority,
                 protocol: rule.protocol,
-                port_start: rule.port_start,
-                port_end: rule.port_end,
+                dst_port: rule.dst_port,
+                src_port: rule.src_port,
+                partition: rule.partition,
                 src_cidr,
                 dst_cidr,
             });
         }
-        // Higher priority wins; preserve input order on ties.
-        rules.sort_by_key(|a| std::cmp::Reverse(a.priority));
+        rules.sort_by(|a, b| b.rank().cmp(&a.rank()).then_with(|| a.name.cmp(&b.name)));
         Ok(Self { rules })
     }
 
@@ -214,15 +193,39 @@ impl FlowAppRulesSnapshot {
     }
 
     pub fn classify(
-        &self,
-        protocol: u8,
-        src_ip: IpAddr,
-        dst_ip: IpAddr,
-        dst_port: u16,
-    ) -> Option<&str> {
-        self.rules
-            .iter()
-            .find(|rule| rule.matches(protocol, src_ip, dst_ip, dst_port))
-            .map(|rule| rule.app_name.as_str())
+        &self, partition: &str, protocol: Option<u8>, src_ip: Option<IpAddr>,
+        dst_ip: Option<IpAddr>, src_port: Option<u16>, dst_port: Option<u16>,
+    ) -> &str {
+        if let Some(rule) = self.rules.iter().find(|r| {
+            r.partition.as_deref().is_none_or(|p| p == partition)
+                && r.protocol.is_none_or(|p| Some(p) == protocol)
+                && r.src_port.is_none_or(|p| Some(p) == src_port)
+                && r.dst_port.is_none_or(|p| Some(p) == dst_port)
+                && r.src_cidr.as_ref().is_none_or(|c| src_ip.is_some_and(|ip| c.matches(ip)))
+                && r.dst_cidr.as_ref().is_none_or(|c| dst_ip.is_some_and(|ip| c.matches(ip)))
+        }).filter(|r| !r.app_name.is_empty()) {
+            return &rule.app_name;
+        }
+        match (protocol, dst_port) {
+            (Some(6), Some(443)) => "https",
+            (Some(6), Some(80)) => "http",
+            (Some(6), Some(22)) => "ssh",
+            (_, Some(53)) => "dns",
+            (_, Some(123)) => "ntp",
+            (Some(6), Some(25)) => "smtp",
+            (Some(6), Some(465)) => "smtp",
+            (Some(6), Some(587)) => "smtp",
+            (Some(6), Some(143)) => "imap",
+            (Some(6), Some(993)) => "imap",
+            (Some(6), Some(110)) => "pop3",
+            (Some(6), Some(995)) => "pop3",
+            (Some(6), Some(3389)) => "rdp",
+            (Some(6), Some(5432)) => "postgres",
+            (Some(6), Some(3306)) => "mysql",
+            (Some(6), Some(6379)) => "redis",
+            (Some(6), Some(27_017)) => "mongodb",
+            (Some(6), Some(9200)) => "elasticsearch",
+            _ => "unknown",
+        }
     }
 }

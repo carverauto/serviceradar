@@ -68,7 +68,6 @@ pub struct TableRowSink {
     columns: &'static [&'static str],
     cnpg: Option<CnpgPlan>,
     buf: BytesMut,
-    hasher: Sha256,
     slices: Vec<RowSlice>,
     rejected: Vec<RejectedRow>,
     row_count: usize,
@@ -91,7 +90,6 @@ impl TableRowSink {
             columns,
             cnpg,
             buf: BytesMut::with_capacity(capacity),
-            hasher: Sha256::new(),
             slices: Vec::with_capacity(row_capacity),
             rejected: Vec::with_capacity(16),
             row_count: 0,
@@ -423,8 +421,6 @@ impl TableRowSink {
         });
     }
 
-    /// Finalizes the active row, records its byte slice for bisection, and
-    /// updates the incremental SHA-256 content hasher.
     ///
     /// On a field fault or a column count other than
     /// [`expected_columns`](Self::expected_columns), the row's bytes are
@@ -454,7 +450,6 @@ impl TableRowSink {
             SinkFormat::CnpgBinaryCopy => {}
         }
         let end = self.buf.len();
-        self.hasher.update(&self.buf[self.active_row_start..end]);
         self.slices.push(RowSlice {
             msg_idx: self.active_msg_idx,
             start: self.active_row_start,
@@ -466,16 +461,16 @@ impl TableRowSink {
 
     /// Writes the current lowercase SHA-256 content digest into `out`.
     pub fn digest_hex(&self, out: &mut [u8; 64]) {
-        let digest = self.hasher.clone().finalize();
+        let end = if self.in_row { self.active_row_start } else { self.buf.len() };
+        let digest = Sha256::digest(&self.buf[..end]);
         encode_hex_lower(&digest, out);
     }
 
-    /// Clears rows, byte buffer, slices, rejections, and hasher while retaining capacity.
+    /// Clears rows, byte buffer, slices and rejections while retaining capacity.
     pub fn clear_reuse(&mut self) {
         self.buf.clear();
         self.slices.clear();
         self.rejected.clear();
-        self.hasher = Sha256::new();
         self.row_count = 0;
         self.active_msg_idx = 0;
         self.active_row_start = 0;

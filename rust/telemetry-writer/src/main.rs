@@ -67,7 +67,7 @@ struct Cli {
     cnpg_tls_server_name: Option<String>,
     #[arg(long, env = "CNPG_DATABASE", default_value = "serviceradar")]
     cnpg_database: String,
-    #[arg(long, env = "CNPG_USERNAME", default_value = "serviceradar")]
+    #[arg(long, env = "CNPG_USERNAME", default_value = "serviceradar_telemetry_writer")]
     cnpg_username: String,
     /// File holding the CNPG password.
     #[arg(long, env = "CNPG_PASSWORD_FILE")]
@@ -171,7 +171,7 @@ fn build_config(cli: Cli) -> Result<WriterConfig> {
                     .with_context(|| format!("failed to read CNPG_PASSWORD_FILE {path}"))?
                     .trim_end_matches(['\r', '\n'])
                     .to_owned(),
-                None => String::new(),
+                None => std::env::var("CNPG_WRITER_PASSWORD").unwrap_or_default(),
             };
             Some(CnpgConfig {
                 host,

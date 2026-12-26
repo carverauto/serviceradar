@@ -526,7 +526,7 @@ defmodule ServiceRadarWebNG.SRQL do
   end
 
   defp redact(rows, translation) do
-    policy = Map.get(translation, "_redaction_policy", default_redaction_policy())
+    policy = default_redaction_policy()
     Redaction.redact_rows(rows, Map.get(translation, "_query"), policy)
   end
 

@@ -27,7 +27,6 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner do
   @inventory_lifecycle_subject "events.analytics.inventory.lifecycle"
   @prediction_transition_subject "events.analytics.prediction.transition"
 
-  @rate_reservations_key {__MODULE__, :rate_reservations}
 
   @doc "Flap window in seconds used when resolving cleared anomaly episodes."
   @spec flap_window_seconds() :: pos_integer()
@@ -130,26 +129,17 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner do
         idempotency_key: get_in(opts, [:envelope, :idempotency_key])
       }
 
-      prior = Process.get(@rate_reservations_key)
-      Process.put(@rate_reservations_key, %{})
-
-      try do
-        run_prediction(
-          payload,
-          ctx,
-          tx_fn,
-          upsert_fn,
-          insert_tx_fn,
-          publish_tx_fn,
-          rate_count_fn,
-          commit_rate_fn,
-          limit
-        )
-      after
-        if is_nil(prior),
-          do: Process.delete(@rate_reservations_key),
-          else: Process.put(@rate_reservations_key, prior)
-      end
+      run_prediction(
+        payload,
+        ctx,
+        tx_fn,
+        upsert_fn,
+        insert_tx_fn,
+        publish_tx_fn,
+        rate_count_fn,
+        commit_rate_fn,
+        limit
+      )
     end
   end
 
@@ -181,9 +171,6 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner do
             record = Defaults.build_transition_record(payload, ctx, decision)
 
             with {:ok, inserted?} <- insert_transition(insert_tx_fn, record, decision) do
-              if ctx.transition != "clear" and not replayed?,
-                do: reserve_rate_guard(ctx.series_key)
-
               %{
                 series_key: ctx.series_key,
                 transition: ctx.transition,
@@ -230,9 +217,8 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner do
              event,
              :prediction_publish_failed
            ) do
-      reservations = Process.get(@rate_reservations_key, %{})
-      committed? = map_size(reservations) > 0
-      if committed?, do: commit_rate_fn.(reservations)
+      committed? = result.transition != "clear" and
+        commit_rate_fn.(%{result.series_key => event.id}) != :duplicate
 
       {:ok,
        result
@@ -347,13 +333,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner do
   defp allow_rate_guard?(_series_key, _rate_count_fn, limit) when limit <= 0, do: true
 
   defp allow_rate_guard?(series_key, rate_count_fn, limit) do
-    reserved = @rate_reservations_key |> Process.get(%{}) |> Map.get(series_key, 0)
-    rate_count_fn.(series_key) + reserved < limit
-  end
-
-  defp reserve_rate_guard(series_key) do
-    reservations = Process.get(@rate_reservations_key, %{})
-    Process.put(@rate_reservations_key, Map.update(reservations, series_key, 1, &(&1 + 1)))
+    rate_count_fn.(series_key) < limit
   end
 
   defp publish_with_ack(publish_fn, subject, event, error_tag) do

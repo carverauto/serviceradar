@@ -296,11 +296,11 @@ pub fn build_synthetic_snapshots() -> SnapshotRegistry {
          "match":{"metric_name":"system.cpu.utilization","metric_type":"gauge","unit":["1",null],
                   "attribute_equals":{"tags.host":"host01.example.com"},
                   "device_id":"00000000-0000-4000-8000-000000000001","metadata_equals":{"region":"example"},
-                  "condition":{"threshold":0,"comparison":"gt"}},"group_by":["metric_name"]}
+                  "condition":{"threshold":0,"comparison":"gt"}},"group_by":["metric_name","device_id"]}
     ],"promotion_rules":[
         {"rule_id":"019b1000-0000-7000-8000-000000000014",
          "match":{"severity_number_min":9,"attribute_equals":{"region":"example"},"service_name":"syslog.example.com","body_contains":"accepted connection"},
-         "event":{"severity_id":2,"alert":false}}
+         "event":{"severity_id":2,"alert":true}}
     ]}"#;
     reg.apply_snapshot_bytes(&manifest_for(SnapshotName::RuleSet, rules), rules).unwrap();
 
@@ -348,8 +348,9 @@ pub fn build_synthetic_snapshots() -> SnapshotRegistry {
             app_name: "https".to_owned(),
             priority: 100,
             protocol: Some(6),
-            port_start: Some(443),
-            port_end: Some(443),
+            dst_port: Some(443),
+            src_port: None,
+            partition: None,
             src_cidr: Some("192.0.2.0/24".to_owned()),
             dst_cidr: Some("198.51.100.0/24".to_owned()),
         }],

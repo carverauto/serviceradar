@@ -168,6 +168,7 @@ fn mtr_keeps_hop_time_equal_to_trace_time() {
                 "hops":[{"hop_number":1,"addr":"192.0.2.1","sent":5,"received":5,"time":"2026-01-01T00:00:00Z"}]
             }
         },
+        "broadcast":{"command_id":"example-command","target":"example.com","agent_id":"example-agent"},
         "status":{"agent_id":"ag-1","partition":"default"}
     }"#;
     let res = transform_mtr(
@@ -179,6 +180,10 @@ fn mtr_keeps_hop_time_equal_to_trace_time() {
     )
     .unwrap();
     assert_eq!(res, TransformOutcome::Stored);
+    let broadcast = out.mtr.as_ref().unwrap();
+    assert_eq!(broadcast.command_id.as_deref(), Some("example-command"));
+    assert_eq!(broadcast.target.as_deref(), Some("example.com"));
+    assert_eq!(broadcast.agent_id.as_deref(), Some("example-agent"));
     let trace_row: Value =
         serde_json::from_slice(sink_for(&mut sinks, TableId::MtrTraces).unwrap().bytes()).unwrap();
     let hop_row: Value =

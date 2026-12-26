@@ -344,8 +344,7 @@ fn compile_promotion_rules(
         }
         let prepared = rule.event.get("severity_id").and_then(Value::as_i64)
             .or_else(|| (rule.event.get("alert") == Some(&Value::Bool(false))).then_some(0))
-            .map(|id| promotion(&rule, &read_fields, id))
-            .filter(|pm| !pm.should_create_promotion_alert);
+            .map(|id| promotion(&rule, &read_fields, id));
         compiled.push(CompiledPromotionRule {
             prepared,
             rule,

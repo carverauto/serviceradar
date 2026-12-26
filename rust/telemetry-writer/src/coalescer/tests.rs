@@ -248,6 +248,10 @@ fn batch_summary_filters_out_poison_messages() {
 
     let mtr = BatchSummary::Mtr {
         entries: vec![super::MtrSummaryEntry {
+            msg_idx: 8, command_id: Some("skip".into()), target: None, agent_id: None,
+        }, super::MtrSummaryEntry {
+            msg_idx: 7, command_id: Some("cmd-2".into()), target: None, agent_id: None,
+        }, super::MtrSummaryEntry {
             msg_idx: 9,
             command_id: Some("cmd-1".to_owned()),
             target: Some("192.0.2.10".to_owned()),
@@ -256,7 +260,11 @@ fn batch_summary_filters_out_poison_messages() {
     };
     let mut mtr_ok = HashSet::new();
     mtr_ok.insert(9);
-    let rendered = mtr.to_json(1, Some(&mtr_ok));
+    mtr_ok.insert(7);
+    let rendered = mtr.to_json(2, Some(&mtr_ok));
+    let summary: serde_json::Value = serde_json::from_str(&rendered).unwrap();
+    assert_eq!(summary["commands"].as_array().unwrap().len(), 2);
+    assert_eq!(summary["commands"][0]["command_id"], "cmd-2");
     assert!(rendered.contains("\"command_id\":\"cmd-1\""), "{rendered}");
     assert!(rendered.contains("\"target\":\"192.0.2.10\""), "{rendered}");
     assert!(rendered.contains("\"agent_id\":\"agent-01\""), "{rendered}");

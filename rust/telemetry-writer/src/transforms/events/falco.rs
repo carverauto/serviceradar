@@ -29,8 +29,9 @@ use crate::transforms::{
     MessageView, TransformContext, TransformError, TransformOutcome, TransformOutputs,
 };
 
+use super::match_row;
 use super::helpers::{
-    EventRowFields, LogRowFields, OCSF_ACTIVITY_CREATE, match_row,
+    EventRowFields, LogRowFields, OCSF_ACTIVITY_CREATE,
     make_state_input, non_empty_trimmed, normalize_raw_utf8,
     parse_lazy_timestamp_micros, parse_uuid_v7_bytes, severity_name, sha256_hex, sink_for,
     status_name, write_event_row, write_log_row,
@@ -337,8 +338,8 @@ pub fn transform_falco(
         return Ok(row_rejected(&err));
     }
 
-    // Auto-promote ALL Falco records to OCSF `TableId::Events` (Detection Finding 2004).
-    let class_uid = 2004i32;
+    let (class_uid, device_json, event_meta_json, observables) =
+        super::finding::project(msg, ctx, hostname, log_uuid_str, event_ts_ms);
     let type_uid = class_uid * 100 + OCSF_ACTIVITY_CREATE;
     let mut actor_json = String::with_capacity(96);
     actor_json.push_str(r#"{"app_name":"falco""#);
@@ -353,49 +354,6 @@ pub fn transform_falco(
         actor_json.push('}');
     }
     actor_json.push('}');
-
-    let mut device_json = String::with_capacity(96);
-    device_json.push('{');
-    if let Some(h) = hostname {
-        let mut d_first = true;
-        push_kv_str(&mut device_json, &mut d_first, "hostname", h);
-        push_kv_str(&mut device_json, &mut d_first, "name", h);
-        push_kv_str(&mut device_json, &mut d_first, "uid", h);
-    }
-    device_json.push('}');
-
-    let mut event_meta_json =
-        String::with_capacity(512 + output_fields_raw.len() + tags_json.len());
-    event_meta_json.push_str(r#"{"version":"1.9.0-dev","product":{"name":"Falco","vendor_name":"The Falco Authors"},"source":"falco","subject":"#);
-    push_json_str(&mut event_meta_json, subject);
-    event_meta_json.push_str(r#","uuid":"#);
-    push_json_opt_str(&mut event_meta_json, payload_uuid);
-    event_meta_json.push_str(r#","rule":"#);
-    push_json_opt_str(&mut event_meta_json, rule_name);
-    event_meta_json.push_str(r#","priority":"#);
-    push_json_opt_str(&mut event_meta_json, priority);
-    event_meta_json.push_str(r#","hostname":"#);
-    push_json_opt_str(&mut event_meta_json, payload_hostname);
-    event_meta_json.push_str(r#","tags":"#);
-    event_meta_json.push_str(&tags_json);
-    event_meta_json.push_str(r#","output_fields":"#);
-    event_meta_json.push_str(output_fields_raw);
-    event_meta_json.push_str(r#","service_radar":{"source_log_id":"#);
-    push_json_str(&mut event_meta_json, log_uuid_str);
-    event_meta_json
-        .push_str(r#","promotion":"falco_priority_auto","source_type":"falco","device_hostname":"#);
-    push_json_opt_str(&mut event_meta_json, hostname);
-    event_meta_json.push_str(r#","node_name":"#);
-    push_json_opt_str(&mut event_meta_json, k8s_node_name);
-    event_meta_json.push_str(r#","container_id":"#);
-    push_json_opt_str(&mut event_meta_json, container_id);
-    event_meta_json.push_str(r#","container_name":"#);
-    push_json_opt_str(&mut event_meta_json, container_name);
-    event_meta_json.push_str(r#","pod_name":"#);
-    push_json_opt_str(&mut event_meta_json, k8s_pod);
-    event_meta_json.push_str(r#","namespace":"#);
-    push_json_opt_str(&mut event_meta_json, k8s_ns);
-    event_meta_json.push_str("}}");
 
     let raw_utf8 = normalize_raw_utf8(msg.payload);
     // The payload is a sonic-validated JSON object, so its text is the `unmapped` document.
@@ -425,7 +383,7 @@ pub fn transform_falco(
         metadata_json: &event_meta_json,
         unmapped_json,
         device_json: &device_json,
-        observables_json: "[]",
+        observables_json: &observables,
         status_code: None,
         status_detail: None,
         log_version: Some("1.0"),
@@ -456,14 +414,7 @@ pub fn transform_falco(
         }),
     ));
 
-    if ctx
-        .snapshots
-        .rule_set
-        .load()
-        .is_some_and(|s| s.value.index.stats().event_rules > 0)
-    {
-        match_row(ctx, &event_row, event_uuid_str, outputs);
-    }
+    match_row(ctx, &event_row, event_uuid_str, outputs);
 
     Ok(TransformOutcome::Stored)
 }

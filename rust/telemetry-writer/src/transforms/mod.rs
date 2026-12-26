@@ -105,8 +105,14 @@ pub struct TransformOutputs {
     promotion_device: String,
     promotion_metadata: String,
     pub(crate) candidate_pool: Vec<Candidate>,
+    pub(crate) event_rows: Vec<String>,
+    pub(crate) event_count: usize,
+    pub(crate) availability_uid: String,
+    pub(crate) mtr: Option<misc::MtrBroadcast>,
     pub candidates: Vec<Candidate>,
     pub deferred_candidates: Vec<Candidate>,
+    promotion_docs: [String; 4],
+    alert_pool: Vec<StateInput>,
     fact_pool: Vec<StateInput>,
     host_pool: Vec<StateInput>,
     pub state_inputs: Vec<StateInput>,
@@ -123,8 +129,14 @@ impl TransformOutputs {
             promotion_device: String::new(),
             promotion_metadata: String::new(),
             candidate_pool: Vec::with_capacity(cap),
+            event_rows: Vec::new(),
+            event_count: 0,
+            availability_uid: String::new(),
+            mtr: None,
             candidates: Vec::with_capacity(cap),
             deferred_candidates: Vec::with_capacity(cap / 4),
+            promotion_docs: Default::default(),
+            alert_pool: Vec::new(),
             fact_pool: Vec::new(),
             host_pool: Vec::new(),
             state_inputs: Vec::with_capacity(cap),
@@ -138,6 +150,7 @@ impl TransformOutputs {
         use serviceradar_telemetry_proto::state_input::Payload;
         for input in self.state_inputs.drain(..) {
             match &input.payload {
+                Some(Payload::PromotionAlertRequest(_)) => self.alert_pool.push(input),
                 Some(Payload::DeviceSnmpFact(_)) => self.fact_pool.push(input),
                 Some(Payload::InterfaceHostObservation(_)) => self.host_pool.push(input),
                 _ => {}
@@ -155,6 +168,9 @@ impl TransformOutputs {
         self.recycle_inputs();
         self.republishes.clear();
         self.notifications.clear();
+        self.event_count = 0;
+        self.availability_uid.clear();
+        self.mtr = None;
         self.pending_seen_keys.clear();
     }
 

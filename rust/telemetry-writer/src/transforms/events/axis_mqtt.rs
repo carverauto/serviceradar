@@ -28,8 +28,9 @@ use crate::transforms::{
     MessageView, TransformContext, TransformError, TransformOutcome, TransformOutputs,
 };
 
+use super::match_row;
 use super::helpers::{
-    EventRowFields, OCSF_ACTIVITY_CREATE, match_row,
+    EventRowFields, OCSF_ACTIVITY_CREATE,
     non_empty_trimmed, normalize_raw_utf8, parse_lazy_timestamp_micros, severity_name, sha256_hex,
     sink_for, status_name, write_event_row,
 };
@@ -413,14 +414,7 @@ pub fn transform_axis_mqtt(
         return Ok(row_rejected(&err));
     }
 
-    if ctx
-        .snapshots
-        .rule_set
-        .load()
-        .is_some_and(|s| s.value.index.stats().event_rules > 0)
-    {
-        match_row(ctx, &row, id_str, outputs);
-    }
+    match_row(ctx, &row, id_str, outputs);
 
     Ok(TransformOutcome::Stored)
 }

@@ -277,6 +277,7 @@ services:
       - CNPG_SSL_MODE=${CNPG_SSL_MODE:-verify-full}
       - CNPG_CERT_DIR=/etc/serviceradar/certs
       - CNPG_CRED_DIR=/etc/serviceradar/cnpg
+      - CNPG_WRITER_PASSWORD=${CNPG_WRITER_PASSWORD:-}
     volumes:
       - cert-data:/etc/serviceradar/certs:ro
       - cnpg-credentials:/etc/serviceradar/cnpg:ro
@@ -1187,8 +1188,8 @@ services:
       - CNPG_HOST=${CNPG_DOCKER_HOST:-cnpg}
       - CNPG_PORT=${CNPG_DOCKER_PORT:-5432}
       - CNPG_DATABASE=${CNPG_DATABASE:-serviceradar}
-      - CNPG_USERNAME=${CNPG_USERNAME:-serviceradar}
-      - CNPG_PASSWORD_FILE=/etc/serviceradar/cnpg/serviceradar-password
+      - CNPG_USERNAME=${CNPG_WRITER_USERNAME:-serviceradar_telemetry_writer}
+      - CNPG_WRITER_PASSWORD=${CNPG_WRITER_PASSWORD:-}
       - CNPG_SSLMODE=${CNPG_SSL_MODE:-verify-full}
       - CNPG_TLS_SERVER_NAME=${CNPG_TLS_SERVER_NAME:-cnpg}
       - CNPG_CA_FILE=/etc/serviceradar/certs/root.pem
@@ -1201,7 +1202,6 @@ services:
       - STARROCKS_PASSWORD=${STARROCKS_ROOT_PASSWORD:-}
     volumes:
       - cert-data:/etc/serviceradar/certs:ro
-      - cnpg-credentials:/etc/serviceradar/cnpg:ro
       - ${NATS_CREDS_DIR:-nats-creds}:/etc/serviceradar/creds:ro
     healthcheck:
       test: ["CMD", "/usr/local/bin/serviceradar-telemetry-writer", "--check-ready"]

@@ -120,6 +120,7 @@ fn classify(err: &CopyError) -> StoreFailure {
 /// Builds a key/value DSN. With `tls_server_name`, `host` carries the name to
 /// verify and `hostaddr` the resolved address of the configured host.
 async fn build_dsn(cfg: &CnpgConfig) -> Result<String> {
+    anyhow::ensure!(!cfg.username.trim().is_empty(), "writer login required");
     let mut dsn = String::new();
     match cfg
         .tls_server_name

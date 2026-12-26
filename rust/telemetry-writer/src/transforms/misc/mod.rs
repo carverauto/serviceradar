@@ -18,6 +18,7 @@
 mod availability;
 mod mtr_fields;
 mod mtr_scans;
+pub(crate) use mtr_scans::MtrBroadcast;
 mod rum;
 mod rum_proto;
 

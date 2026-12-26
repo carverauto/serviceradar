@@ -40,7 +40,7 @@ impl CompiledRuleIndex {
 
     pub fn visit_matches(
         &self, signal: Signal, record: &RecordView<'_>, scratch: &mut Vec<usize>,
-        mut emit: impl FnMut(&str, u64, &[String], Option<(&str, &str)>, bool, bool),
+        mut emit: impl for<'k, 'v> FnMut(&str, u64, &[String], &mut dyn Iterator<Item = (&'k str, &'v str)>, bool, bool),
     ) -> bool {
         let (rules, buckets) = match signal {
             Signal::Log => (&self.log_rules, &self.log_buckets),
@@ -49,15 +49,14 @@ impl CompiledRuleIndex {
         };
         let value = |key: &str| {
             crate::matcher::group_scalar(record.raw, key).or_else(|| match (signal, key) {
-                (Signal::Log, "service_name") | (Signal::Metric, "metric_name") => record.raw.get(key),
+                (Signal::Log, "service_name") | (Signal::Metric, "metric_name" | "device_id") => record.raw.get(key),
                 _ => None,
             }).and_then(Value::as_str)
         };
         buckets.collect_candidates(record, rules.len(), scratch);
         if scratch.iter().any(|&idx| {
             let r = &rules[idx];
-            r.rule.group_by.len() > 1
-                || r.rule.group_by.first().is_some_and(|k| value(k).is_none())
+            r.rule.group_by.iter().any(|k| value(k).is_none())
                 || (signal == Signal::Event && r.anomaly_open)
         }) {
             return false;
@@ -69,8 +68,8 @@ impl CompiledRuleIndex {
                 let rule = &compiled.rule;
                 let violated = signal == Signal::Metric &&
                     crate::matcher::metric::evaluate_condition(record.raw, &rule.match_clause, false).0;
-                let group = rule.group_by.first().map(|k| (k.as_str(), value(k).unwrap()));
-                emit(&rule.rule_id, rule.rule_revision, &compiled.read_fields, group, violated, recovery);
+                let mut group = rule.group_by.iter().map(|k| (k.as_str(), value(k).unwrap()));
+                emit(&rule.rule_id, rule.rule_revision, &compiled.read_fields, &mut group, violated, recovery);
             }
         }
         true

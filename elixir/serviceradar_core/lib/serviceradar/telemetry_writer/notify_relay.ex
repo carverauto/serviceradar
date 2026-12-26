@@ -267,11 +267,15 @@ defmodule ServiceRadar.TelemetryWriter.NotifyRelay do
   defp default_broadcast("mtr", %{summary_json: summary_json}) do
     summary = decode_summary(summary_json)
 
-    MtrPubSub.broadcast_ingest(%{
-      command_id: Map.get(summary, "command_id"),
-      target: Map.get(summary, "target"),
-      agent_id: Map.get(summary, "agent_id")
-    })
+    for command when is_map(command) <- Map.get(summary, "commands", []) do
+      MtrPubSub.broadcast_ingest(%{
+        command_id: command["command_id"],
+        target: command["target"],
+        agent_id: command["agent_id"]
+      })
+    end
+
+    :ok
   end
 
   defp default_broadcast("availability", %{summary_json: summary_json}) do

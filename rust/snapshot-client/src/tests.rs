@@ -272,18 +272,20 @@ fn flow_app_rules_match_preparsed_cidr_port_and_protocol_by_priority() {
                 app_name: "https".into(),
                 priority: 10,
                 protocol: Some(6),
-                port_start: Some(443),
-                port_end: Some(443),
+                dst_port: Some(443),
+                src_port: None,
+                partition: None,
                 src_cidr: None,
                 dst_cidr: None,
             },
             RawFlowAppRule {
                 name: "api-v4".into(),
                 app_name: "example-api".into(),
-                priority: 50,
+                priority: 10,
                 protocol: Some(6),
-                port_start: Some(440),
-                port_end: Some(450),
+                dst_port: Some(443),
+                src_port: Some(8443),
+                partition: Some("default".into()),
                 src_cidr: Some("192.0.2.0/24".into()),
                 dst_cidr: Some("198.51.100.0/24".into()),
             },
@@ -292,8 +294,9 @@ fn flow_app_rules_match_preparsed_cidr_port_and_protocol_by_priority() {
                 app_name: "dns".into(),
                 priority: 20,
                 protocol: Some(17),
-                port_start: Some(53),
-                port_end: Some(53),
+                dst_port: Some(53),
+                src_port: None,
+                partition: None,
                 src_cidr: None,
                 dst_cidr: Some("2001:db8::/32".into()),
             },
@@ -301,16 +304,19 @@ fn flow_app_rules_match_preparsed_cidr_port_and_protocol_by_priority() {
     })
     .expect("builds");
 
+    assert_eq!(FlowAppRulesSnapshot::default().classify("default", Some(6), None, None, None, Some(443)), "https");
     let v4_src: IpAddr = "192.0.2.42".parse().unwrap();
     let v4_dst: IpAddr = "198.51.100.7".parse().unwrap();
     let other_dst: IpAddr = "203.0.113.7".parse().unwrap();
-    assert_eq!(rules.classify(6, v4_src, v4_dst, 443), Some("example-api"));
-    assert_eq!(rules.classify(6, v4_src, other_dst, 443), Some("https"));
-    assert_eq!(rules.classify(17, v4_src, other_dst, 443), None);
+    assert_eq!(rules.classify("default", Some(6), Some(v4_src), Some(v4_dst), Some(8443), Some(443)), "example-api");
+    assert_eq!(rules.classify("other", Some(6), Some(v4_src), Some(v4_dst), Some(8443), Some(443)), "https");
+    assert_eq!(rules.classify("default", Some(6), Some(v4_src), Some(v4_dst), Some(1234), Some(443)), "https");
+    assert_eq!(rules.classify("default", Some(6), Some(v4_src), Some(other_dst), None, Some(443)), "https");
+    assert_eq!(rules.classify("default", Some(17), Some(v4_src), Some(other_dst), None, Some(443)), "unknown");
 
     let v6_src: IpAddr = "2001:db8::1".parse().unwrap();
     let v6_dst: IpAddr = "2001:db8::53".parse().unwrap();
-    assert_eq!(rules.classify(17, v6_src, v6_dst, 53), Some("dns"));
+    assert_eq!(rules.classify("default", Some(17), Some(v6_src), Some(v6_dst), None, Some(53)), "dns");
 }
 
 #[test]

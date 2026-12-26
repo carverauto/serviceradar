@@ -251,6 +251,7 @@ impl Md5 {
         }
     }
 
+    #[inline]
     pub fn update(&mut self, mut data: &[u8]) {
         self.count_bytes = self.count_bytes.wrapping_add(data.len() as u64);
         if self.buf_len > 0 {

@@ -61,6 +61,16 @@ defmodule ServiceRadarWebNG.SRQLRedactionTest do
 
   describe "build_response" do
     setup do
+      prev = Application.get_env(:serviceradar_web_ng, :srql_redaction_policy)
+
+      on_exit(fn ->
+        if is_nil(prev) do
+          Application.delete_env(:serviceradar_web_ng, :srql_redaction_policy)
+        else
+          Application.put_env(:serviceradar_web_ng, :srql_redaction_policy, prev)
+        end
+      end)
+
       %{
         result: %Postgrex.Result{
           columns: ["body", "uid"],
@@ -72,7 +82,7 @@ defmodule ServiceRadarWebNG.SRQLRedactionTest do
     end
 
     test "returns rows unchanged under a disabled policy", %{result: result, translation: translation} do
-      translation = Map.put(translation, "_redaction_policy", policy(%{}))
+      Application.put_env(:serviceradar_web_ng, :srql_redaction_policy, policy(%{}))
 
       assert {:ok, %{"results" => [row], "pagination" => %{"next_cursor" => "cursor-0001"}}} =
                SRQL.build_response(translation, result)
@@ -82,9 +92,9 @@ defmodule ServiceRadarWebNG.SRQLRedactionTest do
 
     test "redacts rows under an enabled policy after building pagination", %{result: result, translation: translation} do
       enabled = policy(%{read_time_redaction_enabled: true, read_time_redaction_extra_keys: ["uid"]})
+      Application.put_env(:serviceradar_web_ng, :srql_redaction_policy, enabled)
       keyset = %{"entity" => "agents", "column" => "uid", "direction" => "desc"}
       translation = Map.merge(translation, %{
-        "_redaction_policy" => enabled,
         "pagination" => %{"limit" => 1, "keyset" => keyset}
       })
 
@@ -99,16 +109,6 @@ defmodule ServiceRadarWebNG.SRQLRedactionTest do
     end
 
     test "fails closed when the stored policy cannot be read", %{result: result, translation: translation} do
-      prev = Application.get_env(:serviceradar_web_ng, :srql_redaction_policy)
-
-      on_exit(fn ->
-        if is_nil(prev) do
-          Application.delete_env(:serviceradar_web_ng, :srql_redaction_policy)
-        else
-          Application.put_env(:serviceradar_web_ng, :srql_redaction_policy, prev)
-        end
-      end)
-
       Application.delete_env(:serviceradar_web_ng, :srql_redaction_policy)
 
       assert {:error, {:redaction_policy_unavailable, :repo_unavailable}} =
@@ -117,7 +117,7 @@ defmodule ServiceRadarWebNG.SRQLRedactionTest do
 
     test "returns rows unchanged when the settings row is genuinely absent", %{result: result, translation: translation} do
       absent_policy = Settings.fetch_redaction_policy(fn -> {:ok, :not_found} end)
-      translation = Map.put(translation, "_redaction_policy", absent_policy)
+      Application.put_env(:serviceradar_web_ng, :srql_redaction_policy, absent_policy)
 
       assert {:ok, %{"results" => [%{"body" => "login failed password=example-pass-01"}]}} =
                SRQL.build_response(translation, result)

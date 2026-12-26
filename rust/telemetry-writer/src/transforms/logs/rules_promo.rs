@@ -268,10 +268,17 @@ pub(super) fn emit_promoted_event(
     let event_id = std::str::from_utf8(&event_id_buf).unwrap_or("");
 
     let ov = &pm.event_overrides;
-    let class_uid = ov.get("class_uid").and_then(Value::as_i64).unwrap_or(1008) as i32;
-    let category_uid = ov.get("category_uid").and_then(Value::as_i64).unwrap_or(1) as i32;
-    let activity_id = ov.get("activity_id").and_then(Value::as_i64).unwrap_or(1) as i32;
-    let type_uid = class_uid.saturating_mul(100).saturating_add(activity_id);
+    let text = |key: &str| ov.get(key).and_then(Value::as_str);
+    let number = |key: &str| ov.get(key).and_then(|v| v.as_i64().and_then(|n| i32::try_from(n).ok())
+        .or_else(|| v.as_str()?.parse::<i32>().ok()));
+    let class_uid = number("class_uid").unwrap_or(1008);
+    let category_uid = number("category_uid").unwrap_or(1);
+    let activity_id = number("activity_id").unwrap_or(1);
+    let activity = match activity_id {
+        1 => "Create", 2 => "Read", 3 => "Update", 4 => "Delete", _ => "Unknown",
+    };
+    let type_uid = number("type_uid").unwrap_or_else(|| class_uid.saturating_mul(100).saturating_add(activity_id));
+    let status_id = number("status_id").unwrap_or(1);
     let severity_id = serviceradar_rule_index::resolve_promotion_severity(log_val, ov).clamp(0, 6) as i32;
     let severity = match severity_id {
         1 => "Informational",
@@ -282,20 +289,24 @@ pub(super) fn emit_promoted_event(
         6 => "Fatal",
         _ => "Unknown",
     };
-    let message = ov
-        .get("message")
-        .and_then(Value::as_str)
-        .or(body)
-        .unwrap_or("");
-    let event_type = ov.get("event_type").and_then(Value::as_str);
-
+    let message = text("message").or(body).unwrap_or("Log promotion event");
+    let attributes = log_val.get("attributes").unwrap_or(&Value::Null);
+    let event_type = text("event_type").or_else(|| attributes.get("event_type")?.as_str());
+    let device_override = ov.get("device").or_else(|| attributes.get("device")).filter(|v| v.is_object());
+    let device_uid = device_override.and_then(|v| v.get("uid")?.as_str())
+        .or_else(|| attributes.get("device_uid")?.as_str())
+        .or_else(|| attributes.get("device.uid")?.as_str()).or(device_uid);
     let device_json = &mut outputs.promotion_device;
     device_json.clear();
-    device_json.push('{');
-    if let Some(uid) = device_uid {
-        super::super::candidates::string_field(device_json, "uid", uid);
+    if let Some(device) = device_override {
+        write!(device_json, "{device}").unwrap();
+    } else {
+        device_json.push('{');
+        if let Some(uid) = device_uid {
+            super::super::candidates::string_field(device_json, "uid", uid);
+        }
+        device_json.push('}');
     }
-    device_json.push('}');
     let meta_json = &mut outputs.promotion_metadata;
     meta_json.clear();
     meta_json.push('{');
@@ -306,62 +317,121 @@ pub(super) fn emit_promoted_event(
     let mut unmapped = std::mem::take(&mut outputs.promotion_unmapped);
     unmapped.clear();
     write!(unmapped, "{{\"log_attributes\":{attrs},\"log_resource_attributes\":{resource}}}").unwrap();
+    let mut docs = std::mem::take(&mut outputs.promotion_docs);
+    let [actor, src, dst, observables] = &mut docs;
+    for (field, key, default) in [
+        (&mut *actor, "actor", "{}"), (&mut *src, "src_endpoint", "{}"),
+        (&mut *dst, "dst_endpoint", "{}"), (&mut *observables, "observables", "[]"),
+    ] {
+        field.clear();
+        if let Some(value) = ov.get(key).filter(|v| !v.is_null()) {
+            write!(field, "{value}").unwrap();
+        } else {
+            field.push_str(default);
+        }
+    }
+    if !ov.contains_key("actor") && let Some(name) = service_name {
+        actor.pop();
+        super::super::candidates::string_field(actor, "app_name", name);
+        actor.push('}');
+    }
+    if let Some(extra) = ov.get("metadata").and_then(Value::as_object) {
+        let mut meta: Value = serde_json::from_str(meta_json).unwrap();
+        meta.as_object_mut().unwrap().extend(extra.clone());
+        *meta_json = meta.to_string();
+    }
+    let mut source_ip = ov.get("src_endpoint").and_then(|v| v.get("ip")?.as_str()).or(source_ip);
+    if attributes.get("event_type").and_then(Value::as_str) == Some("waf.finding") {
+        use serde_json::json;
+        let mut waf = attributes.get("waf").and_then(Value::as_object).cloned().unwrap_or_default();
+        if let Some(map) = attributes.as_object() {
+            for (k, v) in map {
+                if let Some(key) = k.strip_prefix("waf.") { waf.insert(key.to_owned(), v.clone()); }
+            }
+        }
+        source_ip = attributes.get("waf").and_then(|w| w.get("client_ip"))
+            .or_else(|| attributes.get("waf.client_ip")).and_then(Value::as_str);
+        *src = source_ip.map_or_else(|| "{}".into(), |ip| json!({"ip":ip}).to_string());
+        let mut obs = Vec::new();
+        for (key, kind, id) in [("client_ip","IP Address",2), ("rule_id","WAF Rule ID",99), ("request_path","URL Path",99)] {
+            if let Some(name) = waf.get(key).filter(|v| !v.is_null() && *v != "") {
+                obs.push(json!({"name":name,"type":kind,"type_id":id}));
+            }
+        }
+        *observables = Value::Array(obs).to_string();
+        let mut signal = json!({"kind":"waf"});
+        for (k, value) in [("source", waf.get("source").or_else(|| attributes.get("security.signal.source"))),
+            ("request_id", waf.get("request_id"))] {
+            if let Some(v) = value.filter(|v| !v.is_null() && *v != "") { signal[k] = v.clone(); }
+        }
+        let mut meta: Value = serde_json::from_str(meta_json).unwrap();
+        meta["security_signal"] = signal;
+        *meta_json = meta.to_string();
+        unmapped.pop();
+        write!(unmapped, ",\"waf\":{}}}", Value::Object(waf)).unwrap();
+    }
     let metadata = std::mem::take(meta_json);
     let device = std::mem::take(device_json);
     let row = crate::transforms::events::EventRowFields {
         id: event_uuid, time_us: timestamp_us, class_uid, category_uid, type_uid, activity_id,
         severity_id, severity: Some(severity), source, src_endpoint_ip: source_ip,
         firewall_rule_name: None, source_type: Some("log"), message: Some(message),
-        activity_name: Some("Create"), status: None, status_id: None,
-        log_name: ov.get("log_name").and_then(Value::as_str).filter(|v| !v.is_empty()).or(Some(msg.subject)), log_provider: service_name, trace_id, span_id,
-        log_level: Some(severity), metadata_json: &metadata, unmapped_json: &unmapped,
-        device_json: &device, observables_json: "[]", status_code: None, status_detail: None,
-        log_version: None, actor_json: "{}", src_endpoint_json: "{}", dst_endpoint_json: "{}",
+        activity_name: text("activity_name").or(Some(activity)),
+        status: text("status").or(Some(crate::transforms::events::status_name(status_id))), status_id: Some(status_id),
+        log_name: ov.get("log_name").and_then(Value::as_str).filter(|v| !v.is_empty()).or(Some(msg.subject)), log_provider: text("log_provider").or(service_name).or(Some("unknown")), trace_id, span_id,
+        log_level: text("log_level").or_else(|| log_val.get("severity_text")?.as_str()), metadata_json: &metadata, unmapped_json: &unmapped,
+        device_json: &device, observables_json: observables, status_code: text("status_code"), status_detail: text("status_detail"),
+        log_version: text("log_version"), actor_json: actor, src_endpoint_json: src, dst_endpoint_json: dst,
         raw_data: body, created_at_us: msg.received_at_us, event_type,
     };
     if let Some(sink) = wire::find_sink(sinks, TableId::Events) {
         crate::transforms::events::write_event_row(sink, ctx.msg_idx, &row)?;
         crate::transforms::events::match_row(ctx, &row, event_id, outputs);
     }
+    outputs.promotion_docs = docs;
     outputs.promotion_unmapped = unmapped;
     outputs.promotion_metadata = metadata;
     outputs.promotion_device = device;
 
     if pm.should_create_promotion_alert {
-        let fire_key = fire_key_uuidv7(ts_ms, &pm.rule_id, event_id).to_string();
-        let block = u32::from(block_for_key(&fire_key));
-        let alert_config_json = pm
-            .alert_config
-            .as_ref()
-            .and_then(|c| serde_json::to_string(c).ok())
-            .unwrap_or_else(|| "{}".to_owned());
-        let event_summary_json = serde_json::to_string(log_val).unwrap_or_else(|_| "{}".to_owned());
-        outputs.state_inputs.push(StateInput {
+        let mut input = outputs.alert_pool.pop().unwrap_or_else(|| StateInput {
             family: StateFamily::PromotionAlert as i32,
             contract_version: 1,
-            idempotency_key: fire_key.clone(),
-            block,
-            source_stream: msg.stream.to_owned(),
-            source_sequence: msg.stream_seq,
-            source_subject: msg.subject.to_owned(),
-            received_at_ns: msg.received_at_us.saturating_mul(1_000),
-            payload: Some(state_input::Payload::PromotionAlertRequest(
-                PromotionAlertRequest {
-                    promotion_rule_id: pm.rule_id.clone(),
-                    event_id: event_id.to_owned(),
-                    fire_key,
-                    alert_config_json,
-                    title: pm.rule_name.clone(),
-                    description: message.to_owned(),
-                    severity: severity.to_owned(),
-                    severity_id,
-                    device_uid: device_uid.unwrap_or("").to_owned(),
-                    service_name: service_name.unwrap_or("").to_owned(),
-                    event_timestamp_ns: timestamp_us.saturating_mul(1_000),
-                    event_summary_json,
-                },
-            )),
+            payload: Some(state_input::Payload::PromotionAlertRequest(PromotionAlertRequest::default())),
+            ..Default::default()
         });
+        let Some(state_input::Payload::PromotionAlertRequest(req)) = input.payload.as_mut() else {
+            unreachable!()
+        };
+        req.fire_key.clear();
+        write!(req.fire_key, "{}", fire_key_uuidv7(ts_ms, &pm.rule_id, event_id)).unwrap();
+        input.block = u32::from(block_for_key(&req.fire_key));
+        input.idempotency_key.clone_from(&req.fire_key);
+        input.source_sequence = msg.stream_seq;
+        input.received_at_ns = msg.received_at_us.saturating_mul(1_000);
+        for (dst, value) in [
+            (&mut input.source_stream, msg.stream), (&mut input.source_subject, msg.subject),
+            (&mut req.promotion_rule_id, pm.rule_id.as_str()), (&mut req.event_id, event_id),
+            (&mut req.title, pm.rule_name.as_str()), (&mut req.description, message),
+            (&mut req.severity, severity), (&mut req.device_uid, device_uid.unwrap_or("")),
+            (&mut req.service_name, service_name.unwrap_or("")),
+        ] {
+            dst.clear();
+            dst.push_str(value);
+        }
+        req.severity_id = severity_id;
+        req.event_timestamp_ns = timestamp_us.saturating_mul(1_000);
+        req.alert_config_json.clear();
+        if let Some(config) = &pm.alert_config {
+            let mut bytes = std::mem::take(&mut req.alert_config_json).into_bytes();
+            serde_json::to_writer(&mut bytes, config).unwrap();
+            req.alert_config_json = String::from_utf8(bytes).unwrap();
+        } else {
+            req.alert_config_json.push_str("{}");
+        }
+        req.event_summary_json.clear();
+        write!(req.event_summary_json, "{log_val}").unwrap();
+        outputs.state_inputs.push(input);
     }
     Ok(())
 }

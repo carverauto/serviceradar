@@ -2519,10 +2519,8 @@ telemetryWriter:
     credsKey: "telemetry-writer.creds"
     tlsFirst: false
   cnpg:
-    # Optional dedicated telemetry-writer PostgreSQL role. When empty, reads
-    # username from credentialsSecretName (default cnpg.credentialsSecret).
-    role: ""
-    credentialsSecretName: ""
+    role: "serviceradar_telemetry_writer"
+    credentialsSecretName: "serviceradar-telemetry-writer-db-credentials"
     sslMode: "verify-full"
   resources:
     requests:

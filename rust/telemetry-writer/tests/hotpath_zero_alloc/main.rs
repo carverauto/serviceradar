@@ -22,10 +22,8 @@
 //! `example.com` / `host01.example.com`, synthetic UUIDs).
 
 mod payloads;
-
 use std::hint::black_box;
 use std::time::Instant;
-
 use bytes::BytesMut;
 use serviceradar_telemetry_writer::alloc_guard::{AllocGuard, sealed};
 use serviceradar_telemetry_writer::arena::{
@@ -45,7 +43,6 @@ use serviceradar_telemetry_writer::transforms::{
     LeafSourceInfo, MessageView, TransformContext, TransformOutcome, TransformOutputs,
     dispatch_dataset,
 };
-
 use payloads::{
     SYNTHETIC_SPAN_ID, SYNTHETIC_TRACE_ID, SYNTHETIC_TS_MICROS, SYNTHETIC_UUID,
     build_flow_message_payload, build_metric_batch_payload, build_otel_trace_payload,
@@ -67,7 +64,6 @@ fn arena_formatters_and_ids_zero_alloc_1000_iters() {
     let mut buf = BytesMut::with_capacity(4096);
     let mut csv_sink = TableRowSink::new(TableId::Logs, SinkFormat::StarRocksCsv, 64 * 1024, 128);
     let mut pg_sink = TableRowSink::new(TableId::Logs, SinkFormat::CnpgBinaryCopy, 64 * 1024, 128);
-
     let trap_raw = build_otlp_logs_payload(
         "snmptrapd.example.com",
         "linkDown interface eth0 on host01.example.com",
@@ -81,7 +77,6 @@ fn arena_formatters_and_ids_zero_alloc_1000_iters() {
     arena.reset_scratch();
     csv_sink.clear_reuse();
     pg_sink.clear_reuse();
-
     let mut uuid_out = [0u8; 36];
     let mut v4_out = [0u8; 36];
     let mut key_out = [0u8; 64];
@@ -89,7 +84,6 @@ fn arena_formatters_and_ids_zero_alloc_1000_iters() {
     let mut trace_hex = [0u8; 32];
     let mut span_hex = [0u8; 16];
     let mut digest_hex = [0u8; 64];
-
     let rows_written = sealed(|| {
         let mut total_rows = 0usize;
         for i in 0..HOTPATH_ITERATIONS {
@@ -182,7 +176,6 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
     let mut csv_sinks = prealloc_sinks(SinkFormat::StarRocksCsv);
     let mut pg_sinks = prealloc_sinks(SinkFormat::CnpgBinaryCopy);
     let mut outputs = TransformOutputs::with_capacity(256);
-
     let logs_payload = build_otlp_logs_payload(
         "syslog.example.com",
         "accepted connection from 192.0.2.10",
@@ -200,7 +193,6 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
     let metrics_payload = &metric_batches[0];
     let traces_payload = build_otel_trace_payload();
     let flows_payload = build_flow_message_payload();
-
     let binary = [
         (
             DatasetId::Logs,
@@ -298,14 +290,12 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
             },
         ),
     ];
-
     let event = MessageView {
         subject: "events.ocsf.example",
         payload: br#"{"id":"example","log_name":"events.ocsf.example","class_uid":2004,"category_uid":2,"type_uid":200401,"activity_id":1,"message":"accepted connection"}"#,
         ..binary[0].1
     };
     let messages = [binary.as_slice(), &[(DatasetId::Events, event)]].concat();
-
     let sr_ctx = TransformContext {
         snapshots: &snapshots,
         starrocks_enabled: true,
@@ -316,10 +306,13 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
         starrocks_enabled: false,
         msg_idx: 1,
     };
-
     let check_matches = |dataset, outputs: &mut TransformOutputs| {
         match dataset {
             DatasetId::Logs | DatasetId::Events => {
+                if dataset == DatasetId::Logs {
+                    assert!(outputs.state_inputs.iter().any(|v| matches!(&v.payload,
+                        Some(serviceradar_telemetry_proto::state_input::Payload::PromotionAlertRequest(_)))));
+                }
                 assert_eq!(outputs.candidates.len(), 1);
                 assert!(!outputs.candidates[0].inline_payload_json.is_empty());
             }
@@ -335,13 +328,14 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
                     if matches!(&a.payload, Some(Payload::DeviceSnmpFact(_)))
                     && matches!(&b.payload, Some(Payload::InterfaceHostObservation(_)))));
                 assert_eq!(outputs.candidates.len(), 100);
+                assert_eq!(outputs.candidates[0].group_key,
+                    "metric_name=system.cpu.utilization|device_id=00000000-0000-4000-8000-000000000001");
                 assert!(outputs.candidates.iter().all(|c| c.metric_violation_increment == 1));
             }
             _ => assert!(outputs.candidates.is_empty()),
         }
         outputs.clear();
     };
-
     let mut csv_coalescers: Vec<TableCoalescer> = TableId::ALL
         .iter()
         .map(|&t| {
@@ -404,7 +398,6 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
     serviceradar_telemetry_writer::transforms::commit_seen_keys(&outputs.pending_seen_keys);
     outputs.clear();
     arena.reset_scratch();
-
     let (csv_rows, pg_rows, csv_logs, csv_metrics, csv_traces, csv_flows) = sealed(|| {
         let mut csv_total = 0usize;
         let mut pg_total = 0usize;

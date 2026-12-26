@@ -59,7 +59,6 @@ pub enum BatchSummary {
         device_uids: Vec<(u32, String)>,
     },
     Events {
-        event_count: u64,
         rows: Vec<(u32, Value)>,
     },
 }
@@ -72,20 +71,10 @@ impl BatchSummary {
         match self {
             Self::None => String::new(),
             Self::Mtr { entries } => {
-                let Some(entry) = entries.iter().rev().find(|e| allowed(e.msg_idx)) else {
-                    return String::new();
-                };
-                let mut map = Map::new();
-                if let Some(v) = &entry.command_id {
-                    map.insert("command_id".to_owned(), Value::String(v.clone()));
-                }
-                if let Some(v) = &entry.target {
-                    map.insert("target".to_owned(), Value::String(v.clone()));
-                }
-                if let Some(v) = &entry.agent_id {
-                    map.insert("agent_id".to_owned(), Value::String(v.clone()));
-                }
-                Value::Object(map).to_string()
+                let commands: Vec<_> = entries.iter().filter(|e| allowed(e.msg_idx))
+                    .map(|e| serde_json::json!({"command_id":e.command_id,"target":e.target,"agent_id":e.agent_id}))
+                    .collect();
+                serde_json::json!({"commands": commands}).to_string()
             }
             Self::Availability { device_uids } => {
                 let mut seen = HashSet::new();
@@ -101,7 +90,7 @@ impl BatchSummary {
                 map.insert("device_uids".to_owned(), Value::Array(uids));
                 Value::Object(map).to_string()
             }
-            Self::Events { event_count, rows } => {
+            Self::Events { rows } => {
                 let filtered: Vec<Value> = rows
                     .iter()
                     .filter(|(id, _)| allowed(*id))
@@ -110,7 +99,7 @@ impl BatchSummary {
                 let mut map = Map::new();
                 map.insert(
                     "event_count".to_owned(),
-                    Value::from(stored_rows.max(*event_count)),
+                    Value::from(stored_rows),
                 );
                 if !filtered.is_empty() {
                     map.insert("rows".to_owned(), Value::Array(filtered));
@@ -334,11 +323,7 @@ impl TableCoalescer {
         };
         match &mut self.summary {
             BatchSummary::Mtr { entries } => {
-                if entries.len() < 64 {
-                    entries.push(entry);
-                } else {
-                    *entries.last_mut().expect("non-empty") = entry;
-                }
+                entries.push(entry);
             }
             _ => {
                 self.summary = BatchSummary::Mtr {
@@ -368,26 +353,12 @@ impl TableCoalescer {
     }
 
     /// Records event count and an optional bounded summary row for `events` notifications.
-    pub fn record_event_summary(&mut self, msg_idx: u32, count: u64, row: Option<Value>) {
+    pub fn record_event_summary(&mut self, msg_idx: u32, row: Value) {
         match &mut self.summary {
-            BatchSummary::Events { event_count, rows } => {
-                *event_count = event_count.saturating_add(count);
-                if let Some(r) = row
-                    && rows.len() < MAX_EVENT_SUMMARY_ROWS
-                {
-                    rows.push((msg_idx, r));
-                }
+            BatchSummary::Events { rows } => {
+                if rows.len() < MAX_EVENT_SUMMARY_ROWS { rows.push((msg_idx, row)); }
             }
-            _ => {
-                let mut rows = Vec::new();
-                if let Some(r) = row {
-                    rows.push((msg_idx, r));
-                }
-                self.summary = BatchSummary::Events {
-                    event_count: count,
-                    rows,
-                };
-            }
+            _ => self.summary = BatchSummary::Events { rows: vec![(msg_idx, row)] },
         }
     }
 

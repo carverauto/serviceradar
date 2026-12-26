@@ -25,7 +25,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.Loaders do
     COALESCE(group_by, ARRAY[]::text[]) AS group_by,
     COALESCE(event, '{}'::jsonb) AS event,
     COALESCE(alert, '{}'::jsonb) AS alert,
-    COALESCE(GREATEST(EXTRACT(EPOCH FROM updated_at)::bigint, 0), 0) AS rule_revision
+    COALESCE(GREATEST((EXTRACT(EPOCH FROM updated_at) * 1000000)::bigint, 0), 0) AS rule_revision
   FROM platform.stateful_alert_rules
   WHERE enabled = true
   ORDER BY priority ASC, inserted_at ASC
@@ -39,7 +39,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.Loaders do
     COALESCE(priority, 100)::bigint AS priority,
     COALESCE(match, '{}'::jsonb) AS match,
     COALESCE(event, '{}'::jsonb) AS event,
-    COALESCE(GREATEST(EXTRACT(EPOCH FROM updated_at)::bigint, 0), 0) AS rule_revision
+    COALESCE(GREATEST((EXTRACT(EPOCH FROM updated_at) * 1000000)::bigint, 0), 0) AS rule_revision
   FROM platform.event_rules
   WHERE enabled = true AND source_type = 'log'
   ORDER BY priority ASC, inserted_at ASC

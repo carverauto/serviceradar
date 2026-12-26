@@ -287,6 +287,8 @@ impl CnpgCopyClient {
         key: i64,
     ) -> Result<Option<tokio_postgres::Transaction<'_>>, CopyError> {
         let tx = self.client.transaction().await.map_err(map_pg_err)?;
+        tx.batch_execute("SET LOCAL ROLE serviceradar_telemetry_writer")
+            .await.map_err(map_pg_err)?;
         let held: bool = tx.query_one("SELECT pg_try_advisory_xact_lock_shared($1)", &[&key])
             .await.map_err(map_pg_err)?.get(0);
         Ok(held.then_some(tx))
@@ -300,6 +302,8 @@ impl CnpgCopyClient {
     ) -> Result<CopyOutcome, CopyError> {
         spec.validate()?;
         let tx = self.client.transaction().await.map_err(map_pg_err)?;
+        tx.batch_execute("SET LOCAL ROLE serviceradar_telemetry_writer")
+            .await.map_err(map_pg_err)?;
         tx.batch_execute(&spec.create_staging_sql())
             .await
             .map_err(map_pg_err)?;

@@ -116,15 +116,11 @@ pub(super) fn transform_flow_protobuf(
     });
 
     let app_snap = ctx.snapshots.flow_app_rules.load();
-    let app = match (app_snap.as_deref(), src_ip, dst_ip) {
-        (Some(rules), Some((s, _)), Some((d, _))) => {
-            rules
-                .value
-                .classify(flow.proto as u8, s, d, flow.dst_port as u16)
-        }
-        _ => None,
-    };
-
+    let fallback = snapshot_client::FlowAppRulesSnapshot::default();
+    let rules = app_snap.as_deref().map_or(&fallback, |r| &r.value);
+    let app = rules.classify(partition, flow.proto.try_into().ok().filter(|p| *p != 0),
+        src_ip.map(|v| v.0), dst_ip.map(|v| v.0), flow.src_port.try_into().ok().filter(|p| *p != 0),
+        flow.dst_port.try_into().ok().filter(|p| *p != 0));
     let trie_snap = ctx.snapshots.network_tries.load();
     let src_provider = trie_snap
         .as_deref()
@@ -267,7 +263,7 @@ pub(super) fn transform_flow_protobuf(
         sink.push_str(proto_name); // 14: protocol_name
         sink.push_opt_str(direction_label); // 15: direction_label
         sink.push_opt_str(dst_service_label); // 16: dst_service_label
-        sink.push_opt_str(app); // 17: app
+        sink.push_str(app); // 17: app
         sink.push_i64(bytes_total); // 18: bytes_total
         sink.push_i64(packets_total); // 19: packets_total
         sink.push_opt_timestamp_micros(start_us); // 20: start_time
@@ -347,7 +343,7 @@ pub(super) fn transform_flow_protobuf(
         let mut msg_id_buf = wire::StackStr::<256>::new();
         let msg_ident = wire::format_msg_identity(msg, &mut msg_id_buf).unwrap_or("unknown");
         let mut obs_key_buf = wire::StackStr::<300>::new();
-        let _ = write!(&mut obs_key_buf, "bgp:{msg_ident}:0");
+        let _ = write!(&mut obs_key_buf, "bgp:{msg_ident}");
         let obs_key = obs_key_buf.as_str();
         let mut next_hop_buf = wire::StackStr::<64>::new();
         let next_hop = wire::format_ip_bytes(flow.bgp_next_hop, &mut next_hop_buf)

@@ -165,7 +165,7 @@ pub(crate) fn severity_name(severity_id: i32) -> &'static str {
     }
 }
 
-pub(super) fn status_name(status_id: i32) -> &'static str {
+pub(crate) fn status_name(status_id: i32) -> &'static str {
     match status_id {
         0 => "Unknown",
         1 => "Success",
@@ -354,7 +354,7 @@ pub(crate) fn write_log_row(
 /// Evaluates stateful alert event rules from the loaded `rule_set` snapshot and
 /// pushes matching `Candidate`s into `outputs.candidates` (or
 /// `outputs.deferred_candidates` when exceeding `candidate_inline_max_bytes`).
-fn emit_event_candidates(
+pub(super) fn emit_event_candidates(
     ctx: &TransformContext<'_>,
     event_id_str: &str,
     event_time_us: i64,
@@ -434,47 +434,4 @@ pub(crate) fn make_state_input(
         received_at_ns: msg.received_at_us.saturating_mul(1_000),
         payload: Some(payload),
     }
-}
-
-pub(crate) fn match_row(
-    ctx: &TransformContext<'_>,
-    r: &EventRowFields<'_>,
-    id: &str,
-    outputs: &mut TransformOutputs,
-) {
-    use crate::transforms::candidates::{emit, string_field};
-    use std::fmt::Write as _;
-
-    let Some(snap) = ctx.snapshots.rule_set.load() else { return };
-    let encode = |dst: &mut String| {
-        dst.push('{');
-        string_field(dst, "id", id);
-        write!(dst, ",\"class_uid\":{},\"category_uid\":{},\"type_uid\":{},\"activity_id\":{},\"severity_id\":{}",
-            r.class_uid, r.category_uid, r.type_uid, r.activity_id, r.severity_id).unwrap();
-        for (key, value) in [
-            ("severity", r.severity), ("source", r.source), ("source_type", r.source_type),
-            ("message", r.message), ("log_name", r.log_name), ("log_provider", r.log_provider),
-            ("log_level", r.log_level), ("event_type", r.event_type),
-        ] {
-            if let Some(text) = value {
-                string_field(dst, key, text);
-            }
-        }
-        write!(dst, ",\"metadata\":{},\"device\":{},\"unmapped\":{}}}",
-            r.metadata_json, r.device_json, r.unmapped_json).unwrap();
-    };
-    let slot = if r.source_type == Some("log") { 5 } else { 3 };
-    let mut scratch = std::mem::take(&mut outputs.rule_records[slot]);
-    let matched = scratch.load(encode) && snap.value.index.visit_matches(
-        serviceradar_rule_index::Signal::Event, &RecordView::from_event(&scratch.value),
-        &mut scratch.indexes, |rule, rev, fields, group, violated, recovery| {
-            emit(outputs, ctx.candidate_inline_max_bytes(), rule, rev, fields, violated, recovery,
-                "event", group, id, r.time_us, |dst| dst.push_str(&scratch.json));
-        });
-    if !matched {
-        if let Ok(event) = serde_json::from_str(&scratch.json) {
-            emit_event_candidates(ctx, id, r.time_us, &event, "events", outputs);
-        }
-    }
-    outputs.rule_records[slot] = scratch;
 }

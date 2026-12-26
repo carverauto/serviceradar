@@ -149,6 +149,33 @@ fn horizon_projects_outage_and_republishes_fresh() {
 }
 
 #[test]
+fn falco_attributes_and_decomposes_findings() {
+    let reg = SnapshotRegistry::new();
+    apply_test_snapshot(&reg, "device_attribution",
+        br#"{"agents":[{"agent_id":"a1","device_uid":"sr:example"}]}"#);
+    for (tag, class, expected) in [("vuln", None, 2002), ("cis", None, 2003),
+        ("runtime", None, 2004), ("vuln", Some("2003"), 2003)] {
+        let payload = serde_json::to_vec(&serde_json::json!({
+            "hostname":"node.example.com","rule":"Example","priority":"Warning","class_uid":class,
+            "tags":[tag,"mitre_execution","T1059"],"output_fields":{"proc.name":"example"}
+        })).unwrap();
+        let mut sinks = make_sinks();
+        let mut out = TransformOutputs::default();
+        transform_falco(&base_msg("falco.logs", &payload), &ctx_for(&reg),
+            &mut ScratchArena::with_defaults(), &mut sinks, &mut out).unwrap();
+        let row: Value = serde_json::from_slice(sink_for(&mut sinks, TableId::Events).unwrap().bytes()).unwrap();
+        assert_eq!(row["class_uid"], expected);
+        assert_eq!(json_col(&row, "device")["uid"], "sr:example");
+        assert_eq!(json_col(&row, "observables")[0]["name"], "node.example.com");
+        let meta = json_col(&row, "metadata");
+        assert_eq!(meta["finding_info"]["title"], "Example");
+        assert_eq!(meta["attacks"][0]["technique"]["uid"], "T1059");
+        assert_eq!(meta["attacks"][0]["tactic"]["uid"], "TA0002");
+        assert_eq!(meta["security_signal"]["diagnostics"]["process"]["name"], "example");
+    }
+}
+
+#[test]
 fn falco_writes_logs_events_and_service_catalog() {
     let reg = SnapshotRegistry::new();
     let ctx = TransformContext {

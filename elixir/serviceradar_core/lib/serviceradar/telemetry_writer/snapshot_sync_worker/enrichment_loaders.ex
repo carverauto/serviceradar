@@ -311,15 +311,14 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.EnrichmentLoaders do
       {:ok, list} when is_list(list) ->
         rules =
           Enum.map(list, fn rule ->
-            port = valid_port_or_nil(rule.dst_port)
-
             %{
               "name" => to_string(rule.id),
               "app_name" => rule.app_label,
               "priority" => rule.priority || 0,
-              "protocol" => valid_u8_or_nil(rule.protocol_num),
-              "port_start" => port,
-              "port_end" => port,
+              "protocol" => rule.protocol_num,
+              "dst_port" => rule.dst_port,
+              "src_port" => Map.get(rule, :src_port),
+              "partition" => Map.get(rule, :partition),
               "src_cidr" => rule.src_cidr && to_string(rule.src_cidr),
               "dst_cidr" => rule.dst_cidr && to_string(rule.dst_cidr)
             }
@@ -447,11 +446,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.EnrichmentLoaders do
   defp positive_int_or_nil(v) when is_integer(v) and v > 0, do: v
   defp positive_int_or_nil(_), do: nil
 
-  defp valid_u8_or_nil(v) when is_integer(v) and v >= 0 and v <= 255, do: v
-  defp valid_u8_or_nil(_), do: nil
 
-  defp valid_port_or_nil(v) when is_integer(v) and v >= 0 and v <= 65_535, do: v
-  defp valid_port_or_nil(_), do: nil
 
   defp valid_ip?(ip) when is_binary(ip) do
     match?({:ok, _}, ip |> String.trim() |> String.to_charlist() |> :inet.parse_address())

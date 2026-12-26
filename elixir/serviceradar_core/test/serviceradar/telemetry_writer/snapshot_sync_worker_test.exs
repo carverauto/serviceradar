@@ -82,7 +82,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorkerTest do
 
       assert %{"entries" => %{"00:00:5E" => "IANA Example"}} = decode_ok(results["oui_table"])
 
-      assert %{"rules" => [%{"app_name" => "https", "port_start" => 443}]} =
+      assert %{"rules" => [%{"app_name" => "https", "dst_port" => 443}]} =
                decode_ok(results["flow_app_rules"])
 
       tries = decode_ok(results["network_tries"])

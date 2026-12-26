@@ -86,13 +86,13 @@ defmodule ServiceRadar.TelemetryWriter.AnalyticsAndInventoryOwnersTest do
           {:ok, %{episode_uid: "ep", emit_transition?: true, replayed?: true}}
         end)
 
-      assert {:ok, %{replayed?: true, published?: true, rate_guard_committed?: false}} =
+      assert {:ok, %{replayed?: true, published?: true, rate_guard_committed?: true}} =
                AnalyticsOwner.apply_prediction(
                  %{series_key: "s", transition_kind: "open"},
                  replay
                )
 
-      refute_received {:rate_committed, _}
+      assert_received {:rate_committed, %{"s" => _}}
 
       failing = Keyword.put(base, :upsert_episode_fn, fn _p, _c -> {:error, :db} end)
 

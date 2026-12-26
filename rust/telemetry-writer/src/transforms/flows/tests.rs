@@ -94,6 +94,17 @@ fn reason(res: &TransformOutcome) -> &str {
 }
 
 #[test]
+fn baseline_classification_does_not_require_addresses_or_wrap_ports() {
+    for (port, expected) in [(443, "https"), (65979, "unknown")] {
+        let data = serde_json::to_vec(&serde_json::json!({
+            "timestamp":1750000000,"protocol":6,"dst_port":port
+        })).unwrap();
+        let (_, mut sinks) = run(transform_flows, "flows.raw.netflow", &data);
+        assert_eq!(only_row(&mut sinks, TableId::OcsfNetworkActivity)["app"], expected);
+    }
+}
+
+#[test]
 fn json_flow_id_matches_elixir_observation_hash() {
     let payload = br#"{"timestamp":1750000000,"src_addr":"192.0.2.10","src_port":443,"dst_addr":"198.51.100.20","dst_port":51000,"protocol":6,"bytes":1000,"packets":10}"#;
     let (res, mut sinks) = run(transform_flows, "flows.raw.netflow", payload);
@@ -266,6 +277,7 @@ fn bgp_observation_preserves_bytes_zero_packets_communities_and_leaf_domain() {
     }
     let ba = bgp(&out_a);
     let bb = bgp(&out_b);
+    assert_eq!(ba.observation_key, "bgp:seq:DOMAIN_A:events:1");
     assert_ne!(ba.observation_key, bb.observation_key);
     assert_eq!(ba.event_count, 0);
     let meta: Value = serde_json::from_str(&ba.metadata_json).unwrap();

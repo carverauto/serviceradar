@@ -303,11 +303,27 @@ defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
       publish_transition_fn: fn _, _ -> :ok end
     ]
 
-    for n <- 1..13 do
+    owner = ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner
+    first = %{series_key: "example-series", transition_kind: "open", observed_at_ns: 1_700_000_000_000_000_000}
+    failed = Keyword.put(opts, :publish_transition_fn, fn _, _ -> {:error, :offline} end)
+    assert {:error, _} = owner.apply_prediction(first, failed)
+    replay = Keyword.put(opts, :upsert_episode_fn, fn _, _ -> {:ok, %{episode_uid: "episode-example", replayed?: true}} end)
+    assert {:ok, %{rate_guard_committed?: true}} = owner.apply_prediction(first, replay)
+    assert {:ok, %{rate_guard_committed?: false}} = owner.apply_prediction(first, replay)
+
+    for n <- 2..13 do
       input = %{series_key: "example-series", transition_kind: "open", observed_at_ns: 1_700_000_000_000_000_000 + n * 1_000_000}
       assert {:ok, result} = ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.apply_prediction(input, opts)
       assert result.published? == (n <= 12)
     end
+  end
+
+  test "source identities match the writer for leaf and oversized message IDs" do
+    alias ServiceRadar.EventWriter.StableId
+    headers = %{"Nats-Stream-Source" => "events:DOMAIN_A 1"}
+    assert StableId.message_identity(%{headers: headers}) == "seq:DOMAIN_A:events:1"
+    large = Map.put(headers, "Nats-Msg-Id", String.duplicate("a", 300))
+    assert StableId.message_identity(%{headers: large}) == "sha256:ed5b7fcbac9890a801636a0800a8d1603bb641e7ef8fa94f63eb50defb8e91c4"
   end
 
   describe "Supervisor" do

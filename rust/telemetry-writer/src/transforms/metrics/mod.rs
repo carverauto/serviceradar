@@ -210,7 +210,14 @@ fn emit_metrics(
     let [source, _, assignment, _, attestor] = env.header.identity;
     let host = source == "sysmon-metrics";
     let linked = attribution.as_ref().filter(|_| host).and_then(|a| a.value.device_by_agent_id(env.agent_id));
-    let fixed_device = linked.or(non_empty(env.resource.device_id));
+    let fixed_device = linked.or_else(|| non_empty(env.resource.device_id).map(|reference| {
+                if source == "wasm-plugin" && !attestor.trim().is_empty() && !assignment.trim().is_empty() {
+                    attribution.as_ref().and_then(|index| index.value.plugin_device(
+                        assignment.trim(), env.agent_id, env.partition, reference.trim()
+                    )).unwrap_or(reference)
+                } else { reference }
+            }));
+    let mut metric_sink = wire::find_sink(sinks, TableId::TimeseriesMetrics);
     let mut metric_idx: usize = 0;
 
     while let Some((tag, wt)) = batch.next_tag()? {
@@ -283,6 +290,8 @@ fn emit_metrics(
         ] {
             feed_md5_component(&mut prefix_hasher, &mut prefix_first, name, value);
         }
+        let matching = rule_snap.as_ref().filter(|snap| snap.value.index.may_match_metric(metric_name));
+        let mut shared_metadata = false;
         let mut mr2 = wire::WireReader::new(m_bytes);
         let mut point_idx: usize = 0;
         while let Some((mtag, mwt)) = mr2.next_tag()? {
@@ -298,6 +307,7 @@ fn emit_metrics(
             let mut if_index: i32 = 0;
             let mut interface_uid: &str = "";
             point_meta.reset_from(&metadata);
+            let mut point_fields = false;
             let mut raw_type = 0;
             let mut start_ns = 0;
             let mut reset = "";
@@ -315,6 +325,7 @@ fn emit_metrics(
                     (7, wire::WIRE_VARINT) => if_index = pr.read_varint()? as i32,
                     (8, wire::WIRE_LEN_DELIM) => interface_uid = pr.read_str()?,
                     (9, wire::WIRE_LEN_DELIM) => {
+                        point_fields = true;
                         let hint = pr.read_str()?;
                         if !point_meta.add_default("series_identity_hint", hint) {
                             return Err(MetricFailure::TagLimit);
@@ -327,10 +338,11 @@ fn emit_metrics(
                         }
                     }
                     (21, wire::WIRE_LEN_DELIM) => {
+                        point_fields = true;
                         let (k, v) = wire::read_string_map_entry(pr.read_len_delimited()?)?;
                         if env.projected && k == "ingress_timestamp_unix_nano" { continue; }
                         if !point_meta.insert(k, v) { return Err(MetricFailure::TagLimit); }
-                    snmp_meta.apply(k, v);
+                        snmp_meta.apply(k, v);
                     }
                     _ => pr.skip(pwt)?,
                 }
@@ -363,13 +375,7 @@ fn emit_metrics(
             }
             let target = [env.target_ip, merged.get("host"), point_meta.get("target_device_ip"), merged.get("target")]
                 .into_iter().find(|v| !v.is_empty()).unwrap_or_default();
-            let device = linked.or_else(|| non_empty(env.resource.device_id).map(|reference| {
-                if source == "wasm-plugin" && !attestor.trim().is_empty() && !assignment.trim().is_empty() {
-                    attribution.as_ref().and_then(|index| index.value.plugin_device(
-                        assignment.trim(), env.agent_id, env.partition, reference.trim()
-                    )).unwrap_or(reference)
-                } else { reference }
-            })).or_else(|| attribution.as_ref().filter(|_| !host)?.value.device_by_confirmed_ip_str(env.partition, target)).unwrap_or_default();
+            let device = fixed_device.or_else(|| attribution.as_ref().filter(|_| !host)?.value.device_by_confirmed_ip_str(env.partition, target)).unwrap_or_default();
             if linked.is_some() && if_index == 0 && matches!(metric_name,
                 "network.bytes_recv" | "network.bytes_sent" | "network.packets_recv" | "network.packets_sent") {
                 if_index = attribution.as_ref().and_then(|a| a.value.recent_interface(device, merged.get("interface"))).unwrap_or(0);
@@ -394,8 +400,12 @@ fn emit_metrics(
                 produced |= outputs.state_inputs.len() > before;
             }
             if text { continue; }
-            projection::metadata(&mut point_meta, &mut arena.metric_metadata, &env.header,
-                kind, temporality, monotonic, counter_width, raw_value, raw_type, start_ns, reset)?;
+            let shared = !point_fields && raw_value.is_empty() && raw_type == 0 && start_ns == 0 && reset.is_empty();
+            if !shared || !shared_metadata {
+                projection::metadata(&mut point_meta, &mut arena.metric_metadata, &env.header,
+                    kind, temporality, monotonic, counter_width, raw_value, raw_type, start_ns, reset)?;
+            }
+            shared_metadata = shared;
             let mut hasher = prefix_hasher;
             let mut first = prefix_first;
             if fixed_device.is_none() {
@@ -418,7 +428,7 @@ fn emit_metrics(
 
             write_merged_tags_json(merged.as_slice(), &mut arena.scratch_str);
 
-            if let Some(sink) = wire::find_sink(sinks, TableId::TimeseriesMetrics) {
+            if let Some(sink) = metric_sink.as_deref_mut() {
                 sink.begin_row(env.ctx.msg_idx);
                 sink.push_timestamp_micros(timestamp_us); // 0: timestamp
                 sink.push_str(env.gateway_id); // 1: gateway_id
@@ -441,9 +451,7 @@ fn emit_metrics(
                 produced = true;
             }
 
-            if let Some(snap) = rule_snap.as_ref()
-                && snap.value.index.may_match_metric(metric_name)
-            {
+            if let Some(snap) = matching {
                 evaluate_metric_rules(
                     env.ctx,
                     &snap.value,
