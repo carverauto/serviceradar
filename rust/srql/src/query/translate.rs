@@ -24,6 +24,9 @@ pub fn translate_request(
     mut request: QueryRequest,
 ) -> Result<TranslateResponse> {
     let mut ast = parser::parse(&request.query)?;
+    if matches!(ast.entity, Entity::Dashboards) {
+        return Err(dashboards_refused());
+    }
     if matches!(ast.entity, Entity::Cases | Entity::Recommendations) {
         return super::provider::translate(config, &request, ast);
     }

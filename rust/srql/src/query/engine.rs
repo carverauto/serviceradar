@@ -38,6 +38,9 @@ impl QueryEngine {
 
     pub async fn execute_query(&self, request: QueryRequest) -> Result<QueryResponse> {
         let ast = parser::parse(&request.query)?;
+        if matches!(ast.entity, Entity::Dashboards) {
+            return Err(super::translate::dashboards_refused());
+        }
         if matches!(ast.entity, Entity::Cases | Entity::Recommendations) {
             return Err(ServiceError::InvalidRequest(
                 "provider reads require a scoped host".into(),
