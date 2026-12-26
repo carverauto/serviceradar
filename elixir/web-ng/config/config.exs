@@ -23,6 +23,11 @@ config :ash,
     show_policy_breakdowns?: true
   ]
 
+# AshAdmin acts as the signed-in user, with authorization on. AshAdmin reads this
+# at compile time, so it must match HEX_COMPILE_ENV_CONFIG in
+# //build:hex_compile_env.bzl.
+config :ash_admin, :actor_plug, ServiceRadarWebNGWeb.AshAdminActorPlug
+
 # AshOban configuration
 config :ash_oban,
   oban_name: Oban

@@ -91,6 +91,7 @@ defmodule ServiceRadar.SweepJobs.LeaseDeliveryDbTest do
     cap = lease.production_capability
     assert CapabilitySigning.verify(cap, :production, @key.public_key)
     assert cap.not_before_unix_nano == DateTime.to_unix(now, :nanosecond)
+    assert lease.accepts_host_mac
 
     for slot <- lease.slots do
       assert length(slot.source_authorizations) == 2

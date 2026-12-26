@@ -2,6 +2,7 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.Bulk do
   @moduledoc false
 
   alias ServiceRadar.Observability.MtrAutomationDispatcher
+  alias ServiceRadarWebNG.SRQL.EntityAccess
   alias ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.Config
   alias ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.Params
 
@@ -31,12 +32,16 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.Bulk do
     }
   end
 
-  def targets_from_params(params, selector_limit) when is_map(params) and is_integer(selector_limit) do
+  @doc """
+  Resolves the targets of a bulk job. An SRQL selector runs only when the caller
+  may read the entity it names; one that names none selects devices.
+  """
+  def targets_from_params(params, selector_limit, scope) when is_map(params) and is_integer(selector_limit) do
     query = params |> Map.get(Config.payload_target_query_key(), "") |> to_string() |> String.trim()
 
     case query do
       "" -> params |> manual_targets() |> wrap_manual_targets()
-      _ -> query |> MtrAutomationDispatcher.target_contexts_from_srql(selector_limit) |> wrap_srql_targets()
+      _ -> query |> with_entity() |> srql_targets(selector_limit, scope)
     end
   end
 
@@ -215,6 +220,15 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.Bulk do
     |> Enum.map(&String.trim/1)
     |> Enum.reject(&(&1 == ""))
     |> Enum.uniq()
+  end
+
+  defp with_entity("in:" <> _ = query), do: query
+  defp with_entity(query), do: "in:devices " <> query
+
+  defp srql_targets(query, selector_limit, scope) do
+    with :ok <- EntityAccess.authorize(query, scope) do
+      query |> MtrAutomationDispatcher.target_contexts_from_srql(selector_limit) |> wrap_srql_targets()
+    end
   end
 
   defp target_from_ctx(target_ctx) when is_map(target_ctx) do

@@ -42,4 +42,9 @@ HEX_COMPILE_ENV_CONFIG = [
     # defines a resource (ash_phoenix's `AshPhoenix.Form.WrappedValue`) fails without it.
     # Must match the value in every project's config/config.exs.
     "config :ash, default_string_length_count: :codepoints",
+    # `AshAdmin.ActorPlug` reads this with `compile_env`. web-ng is the only project that
+    # mounts AshAdmin and the only one whose config/config.exs sets it. Without this entry
+    # the web-ng release would silently keep AshAdmin's default actor plug, because its
+    # release does not validate compile_env.
+    "config :ash_admin, :actor_plug, ServiceRadarWebNGWeb.AshAdminActorPlug",
 ]

@@ -277,7 +277,8 @@ defmodule ServiceRadar.DeclarativeChecks.Evaluation do
           [
             %{
               target_key: row.target_key,
-              device_uid: row.device_uid,
+              device_uid: row.device_uid || Map.get(row, :observed_device_uid),
+              target_context: Map.get(row, :target_context, %{}),
               service_target_id: row.service_target_id,
               from_verdict: prior && prior.verdict,
               to_verdict: row.verdict,

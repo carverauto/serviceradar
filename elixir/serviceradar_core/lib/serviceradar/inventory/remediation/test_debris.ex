@@ -8,12 +8,12 @@ defmodule ServiceRadar.Inventory.Remediation.TestDebris do
     configurable uid prefixes + created on the debris date + not in an active
     connection state; the "named" patterns additionally require a NULL
     `device_uid`). Rows are hard-deleted (uids recorded in the manifest).
-  * reip-simulation devices (`agent_id` prefix `agent-reip-`, hostnames
-    k8s-pod-a/k8s-pod-b): their `device_identifiers` and
-    `device_alias_states` rows are hard-deleted and the device rows are
-    soft-deleted (audited, reversible) with reason
-    `"dire_remediation_test_debris"`. Devices currently linked from any
-    active agent are never touched.
+  * reip-simulation devices (`agent_id` prefix `agent-reip-`) and devices
+    explicitly listed in `:debris_device_uids` (from a reviewed dry-run
+    manifest): their `device_identifiers` and `device_alias_states` rows are
+    hard-deleted and the device rows are soft-deleted (audited, reversible)
+    with reason `"dire_remediation_test_debris"`. Hostnames never select a
+    device. Devices currently linked from any active agent are never touched.
   * any stray `agent_id` identifiers naming a deleted debris agent.
   """
 
@@ -32,7 +32,7 @@ defmodule ServiceRadar.Inventory.Remediation.TestDebris do
     debris_agents = find_debris_agents(opts, actor)
     debris_agent_uids = Enum.map(debris_agents, & &1.uid)
     debris_devices = find_debris_devices(opts)
-    debris_device_uids = Enum.map(debris_devices, fn {uid, _hostname, _agent_id} -> uid end)
+    debris_device_uids = Enum.map(debris_devices, fn {uid, _agent_id} -> uid end)
 
     base = %{
       debris_agents: length(debris_agent_uids),
@@ -91,33 +91,43 @@ defmodule ServiceRadar.Inventory.Remediation.TestDebris do
         Decisions.default_debris_device_agent_prefix()
       )
 
-    hostnames = Keyword.get(opts, :debris_hostnames, Decisions.default_debris_hostnames())
+    device_uids =
+      opts
+      |> Keyword.get(:debris_device_uids, [])
+      |> Enum.filter(&(is_binary(&1) and &1 != ""))
+      |> Enum.uniq()
 
-    %{rows: rows} =
-      query!(
-        """
-        SELECT uid, hostname, agent_id
-        FROM platform.ocsf_devices
-        WHERE deleted_at IS NULL
-          AND (agent_id LIKE $1 OR lower(btrim(hostname)) = ANY($2))
-          AND uid NOT IN (
-            SELECT device_uid FROM platform.ocsf_agents
-            WHERE device_uid IS NOT NULL
-              AND status IN ('connected', 'connecting', 'degraded')
-          )
-        ORDER BY uid
-        """,
-        [prefix <> "%", Enum.map(hostnames, &String.downcase/1)]
-      )
+    like_pattern = if is_binary(prefix) and prefix != "", do: prefix <> "%"
 
-    rows
-    |> Enum.map(fn [uid, hostname, agent_id] -> {uid, hostname, agent_id} end)
-    |> Enum.filter(fn {_uid, hostname, agent_id} ->
-      Decisions.debris_device?(%{hostname: hostname, agent_id: agent_id},
-        agent_id_prefix: prefix,
-        hostnames: hostnames
-      )
-    end)
+    if is_nil(like_pattern) and device_uids == [] do
+      []
+    else
+      %{rows: rows} =
+        query!(
+          """
+          SELECT uid, agent_id
+          FROM platform.ocsf_devices
+          WHERE deleted_at IS NULL
+            AND (($1::text IS NOT NULL AND agent_id LIKE $1) OR uid = ANY($2))
+            AND uid NOT IN (
+              SELECT device_uid FROM platform.ocsf_agents
+              WHERE device_uid IS NOT NULL
+                AND status IN ('connected', 'connecting', 'degraded')
+            )
+          ORDER BY uid
+          """,
+          [like_pattern, device_uids]
+        )
+
+      rows
+      |> Enum.map(fn [uid, agent_id] -> {uid, agent_id} end)
+      |> Enum.filter(fn {uid, agent_id} ->
+        Decisions.debris_device?(%{uid: uid, agent_id: agent_id},
+          agent_id_prefix: prefix,
+          device_uids: device_uids
+        )
+      end)
+    end
   end
 
   # -- counts (dry run) ---------------------------------------------------------

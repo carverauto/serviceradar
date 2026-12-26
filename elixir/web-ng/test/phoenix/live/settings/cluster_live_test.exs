@@ -32,6 +32,17 @@ defmodule ServiceRadarWebNGWeb.Settings.ClusterLiveTest do
     refute has_element?(view, "#dead-letters-load")
   end
 
+  test "a node's page needs the permission to view settings" do
+    path = ~p"/settings/cluster/nodes/#{to_string(node())}"
+
+    viewer = AccountsFixtures.user_fixture(%{role: :viewer})
+    assert {:error, {:live_redirect, %{to: "/settings/profile"}}} = build_conn() |> log_in_user(viewer) |> live(path)
+
+    operator = AccountsFixtures.user_fixture(%{role: :operator})
+    {:ok, _view, html} = build_conn() |> log_in_user(operator) |> live(path)
+    assert html =~ to_string(node())
+  end
+
   test "renders connected agent runtime metadata", %{conn: conn} do
     agent_id = "agent-runtime-#{System.unique_integer([:positive])}"
 

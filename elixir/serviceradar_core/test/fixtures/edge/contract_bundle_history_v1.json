@@ -155,6 +155,10 @@
         {
           "contract_bundle_sha256": "fbfaa6aff6b508e36b5bd2b10e47d5353d1f6892beadec942481c619e896fdbb",
           "projection_revision": 1
+        },
+        {
+          "contract_bundle_sha256": "68e0ae43186667acbb2ca01f16d365dde10b2d80830f5172ce5a279dff4f2dbf",
+          "projection_revision": 2
         }
       ]
     },
@@ -169,6 +173,10 @@
         {
           "contract_bundle_sha256": "931b05295098fa6aa050f97177d6686c4f66a08095375fa3737c17357acc9088",
           "projection_revision": 2
+        },
+        {
+          "contract_bundle_sha256": "a417189005cf590d716a41a11a365aa32a66219622df6af8aebde9bf93545cde",
+          "projection_revision": 3
         }
       ]
     },
@@ -235,5 +243,5 @@
       ]
     }
   ],
-  "registry_snapshot_sha256": "0313fa47124d3f064cf16ab0cc3a2b4c54c225a5b225cc1e6bf28525625e43bc"
+  "registry_snapshot_sha256": "4d7c0f394a15b0f15c838c3546289c419868e3e11e2e15e31a64d6d06afeca89"
 }

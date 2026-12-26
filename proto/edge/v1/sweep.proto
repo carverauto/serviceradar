@@ -194,6 +194,10 @@ message SweepHostObservationV1 {
   repeated SweepOpenPortV1 open_ports = 10;
   repeated SweepPortErrorV1 port_errors = 11;
   optional SweepMtrSummaryV1 mtr = 12;
+  // Hardware address of a host that answered on a network directly attached to
+  // the agent, from the agent's neighbor table: exactly 6 bytes, or empty when it
+  // is not known for certain. Sent only under a lease with `accepts_host_mac`.
+  bytes mac = 13;
 }
 
 message SweepIcmpSummaryV1 {
@@ -780,4 +784,9 @@ message SweepLeaseV1 {
   repeated SweepLeaseSlotV1 slots = 9;               // ascending slot_start, inside the window
   bool revoked = 10;
   repeated SweepCheckSetV1 check_sets = 11;          // keyed by check_set_sha256
+  // Every core that can receive this lease's records decodes
+  // SweepHostObservationV1.mac. A core without that field refuses the record as
+  // carrying an unknown field, so the agent sends none unless this is set. It
+  // describes the contract `production_capability` is signed under.
+  bool accepts_host_mac = 12;
 }

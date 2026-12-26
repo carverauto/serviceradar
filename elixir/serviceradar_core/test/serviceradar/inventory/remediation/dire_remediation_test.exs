@@ -134,21 +134,36 @@ defmodule ServiceRadar.Inventory.Remediation.DireRemediationTest do
     make_debris!(sim_uid)
 
     {:ok, reip_device} =
-      create_device(actor, %{hostname: "k8s-pod-b", agent_id: "agent-reip-#{seed}"})
+      create_device(actor, %{hostname: "reip.example.com", agent_id: "agent-reip-#{seed}"})
+
+    {:ok, hostname_only_device} =
+      create_device(actor, %{hostname: "k8s-pod-a", agent_id: "agent-node-#{seed}"})
+
+    {:ok, listed_uid_device} =
+      create_device(actor, %{hostname: "node01.example.com", agent_id: nil})
 
     {:ok, _} = seed_mac(actor, reip_device.uid, unique_mac())
 
     {:ok, _alias_state} =
       seed_alias(actor, reip_device.uid, "10.93.#{:rand.uniform(250)}.#{:rand.uniform(250)}")
 
-    assert {:ok, %{reports: %{"test-debris" => dry}}} =
-             DireRemediation.run(steps: ["test-debris"], actor: actor)
+    {:ok, _} = seed_mac(actor, listed_uid_device.uid, unique_mac())
+
+    debris_opts = [
+      steps: ["test-debris"],
+      debris_device_uids: [listed_uid_device.uid],
+      actor: actor
+    ]
+
+    assert {:ok, %{reports: %{"test-debris" => dry}}} = DireRemediation.run(debris_opts)
 
     assert debris_uid in dry.debris_agent_uids
     assert sim_uid in dry.debris_agent_uids
     refute keeper_uid in dry.debris_agent_uids
     assert reip_device.uid in dry.debris_device_uids
-    assert dry.would_delete_identifiers >= 1
+    assert listed_uid_device.uid in dry.debris_device_uids
+    refute hostname_only_device.uid in dry.debris_device_uids
+    assert dry.would_delete_identifiers >= 2
     assert dry.would_delete_alias_states >= 1
 
     # Dry run mutated nothing.
@@ -157,27 +172,38 @@ defmodule ServiceRadar.Inventory.Remediation.DireRemediationTest do
     assert {:ok, %Device{deleted_at: nil}} =
              Device.get_by_uid(reip_device.uid, false, actor: actor)
 
+    assert {:ok, %Device{deleted_at: nil}} =
+             Device.get_by_uid(listed_uid_device.uid, false, actor: actor)
+
     assert {:ok, %{reports: %{"test-debris" => report}}} =
              DireRemediation.run(
-               mode: :execute,
-               steps: ["test-debris"],
-               actor: actor,
-               manifest_path: manifest_path("debris")
+               Keyword.merge(debris_opts,
+                 mode: :execute,
+                 manifest_path: manifest_path("debris")
+               )
              )
 
     assert report.deleted_agents >= 2
-    assert report.soft_deleted_devices >= 1
+    assert report.soft_deleted_devices >= 2
 
     assert {:error, _} = Agent.get_by_uid(debris_uid, actor: actor)
     assert {:error, _} = Agent.get_by_uid(sim_uid, actor: actor)
     assert {:ok, _} = Agent.get_by_uid(keeper_uid, actor: actor)
 
-    # reip device tombstoned with its identifiers/aliases gone; the sim
-    # agent's (non-debris) device is untouched.
+    # reip and explicitly listed uid devices tombstoned with their
+    # identifiers/aliases gone; the former debris hostname device and the sim
+    # agent's (non-debris) device are untouched.
     assert {:ok, %Device{deleted_at: %DateTime{}, deleted_reason: "dire_remediation_test_debris"}} =
              Device.get_by_uid(reip_device.uid, true, actor: actor)
 
+    assert {:ok, %Device{deleted_at: %DateTime{}, deleted_reason: "dire_remediation_test_debris"}} =
+             Device.get_by_uid(listed_uid_device.uid, true, actor: actor)
+
     assert mac_identifiers(reip_device, actor) == []
+    assert mac_identifiers(listed_uid_device, actor) == []
+
+    assert {:ok, %Device{deleted_at: nil}} =
+             Device.get_by_uid(hostname_only_device.uid, false, actor: actor)
 
     assert {:ok, %Device{deleted_at: nil}} =
              Device.get_by_uid(sim_device.uid, false, actor: actor)

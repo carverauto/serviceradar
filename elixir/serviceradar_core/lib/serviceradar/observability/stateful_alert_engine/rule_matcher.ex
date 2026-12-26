@@ -11,6 +11,8 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.RuleMatcher do
   import ServiceRadar.Observability.StatefulAlertEngine.Helpers
   import ServiceRadar.Observability.StatefulAlertEngine.Record
 
+  alias ServiceRadar.EventWriter.IngestMetadata
+
   # Every key a rule's `match` may carry. A key outside this list is read by
   # nothing: it does not narrow the rule, it silently widens it to every record.
   @match_keys ~w(
@@ -121,7 +123,7 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.RuleMatcher do
   end
 
   def log_matches?(log, match) do
-    subject = ingest_subject(log)
+    subject = IngestMetadata.subject(log)
     attributes = Map.get(log, :attributes) || %{}
     resource_attributes = Map.get(log, :resource_attributes) || %{}
 
@@ -257,11 +259,4 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.RuleMatcher do
   end
 
   def match_value(actual, expected), do: actual == expected
-
-  def ingest_subject(log) do
-    attributes = Map.get(log, :attributes, %{})
-
-    get_nested_value(attributes, "serviceradar.ingest.subject") ||
-      attributes |> get_nested_value("serviceradar.ingest") |> get_nested_value("subject")
-  end
 end

@@ -84,7 +84,7 @@ defmodule ServiceRadar.Edge.ContractCatalog do
     %{
       ref: {"serviceradar.sweep.observation", 1},
       payload: Serviceradar.Edge.V1.SweepObservationBatchV1,
-      projection_revision: 1,
+      projection_revision: 2,
       authority: :sweep_lease,
       projector: SweepObservation,
       max_projected_rows: 10_000,
@@ -103,7 +103,7 @@ defmodule ServiceRadar.Edge.ContractCatalog do
     %{
       ref: {"serviceradar.sweep.unleased_results", 1},
       payload: Serviceradar.Edge.V1.UnleasedSweepResultsBatchV1,
-      projection_revision: 2,
+      projection_revision: 3,
       authority: :standing_grant,
       projector: UnleasedSweepResults,
       max_projected_rows: 10_000,

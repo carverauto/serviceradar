@@ -830,6 +830,7 @@ defmodule ServiceRadar.Edge.SweepBodyValidateTest do
              mode_bits: "ErrSweepModeBits",
              mode_summary: "ErrSweepModeSummary",
              address: "ErrSweepAddress",
+             mac: "ErrSweepMAC",
              check_index: "ErrSweepCheckIndex",
              summary: "ErrSweepSummary"
            }
@@ -859,6 +860,7 @@ defmodule ServiceRadar.Edge.SweepBodyValidateTest do
           Body.validate(b(:configured_mode_bits, 1)),
           Body.validate(h(:icmp, nil)),
           Body.validate(h(:address, <<1>>)),
+          Body.validate(h(:mac, <<0, 0, 0x5E, 0, 0x53>>)),
           Body.validate(port_entry(:tested_check_index, 2)),
           Body.validate(sub(:icmp, :received, 99))
         ],
@@ -1121,7 +1123,8 @@ defmodule ServiceRadar.Edge.SweepBodyValidateTest do
       {9, "tcp", V1.SweepTcpSummaryV1, :optional},
       {10, "open_ports", V1.SweepOpenPortV1, :repeated},
       {11, "port_errors", V1.SweepPortErrorV1, :repeated},
-      {12, "mtr", V1.SweepMtrSummaryV1, :optional}
+      {12, "mtr", V1.SweepMtrSummaryV1, :optional},
+      {13, "mac", :bytes, :singular}
     ],
     V1.SweepIcmpSummaryV1 => [
       {1, "outcome", {:enum, V1.SweepModeOutcome}, :singular},

@@ -59,7 +59,8 @@ Local uses Swoosh's in-process mailbox. Nothing is handed to Postfix,
 Docker Mailserver, or Google.
 
 - In a **single-process** development server with `SERVICERADAR_DEV_ROUTES`
-  enabled, captured messages are at `/dev/mailbox`.
+  enabled, captured messages are at `/dev/mailbox`. You must be signed in as an
+  administrator to open it. Docker Compose leaves these routes off by default.
 - In a **clustered** deployment each pod has its own memory. Mail saved on
   replica A is invisible on replica B, and a restart wipes it. The runtime
   will not enable the local adapter when clustering is on.

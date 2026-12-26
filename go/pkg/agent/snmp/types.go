@@ -41,18 +41,29 @@ const (
 // SNMPCollector implements the Collector interface.
 // SNMPCollector implements the Collector interface for SNMP data collection.
 type SNMPCollector struct {
-	target           *Target
-	client           SNMPClient
-	sessions         sessionSlots
-	dataChan         chan DataPoint
-	done             chan struct{}
-	closeOnce        sync.Once
-	mu               sync.RWMutex
-	status           TargetStatus
-	interfaceSpeeds  map[int]interfaceSpeedEntry
-	lastSpeedProbeAt time.Time
-	bufferPool       *sync.Pool
-	logger           logger.Logger
+	target                  *Target
+	client                  SNMPClient
+	sessions                sessionSlots
+	dataChan                chan DataPoint
+	done                    chan struct{}
+	closeOnce               sync.Once
+	mu                      sync.RWMutex
+	status                  TargetStatus
+	interfaceSpeeds         map[int]interfaceSpeedEntry
+	lastSpeedProbeAt        time.Time
+	hasSysUpTime            bool
+	lastSysUpTime           uint32
+	sysUpTimeAnchor         int64
+	sysUpTimeReset          bool
+	sysUpTimeObserved       bool
+	sysUpTimeProbeAfter     time.Time
+	discontinuityTimes      map[int]uint32
+	discontinuityResets     map[int]bool
+	discontinuityObserved   map[int]bool
+	discontinuityProbeAfter time.Time
+	hcFallbackAfter         map[string]time.Time
+	bufferPool              *sync.Pool
+	logger                  logger.Logger
 }
 
 type interfaceSpeedEntry struct {
@@ -116,19 +127,23 @@ func (d *Duration) UnmarshalJSON(b []byte) error {
 
 // DataPoint represents a single collected data point.
 type DataPoint struct {
-	OIDName                 string      `json:"oid_name"`
-	OIDIndex                string      `json:"oid_index,omitempty"`
-	Value                   interface{} `json:"value"`
-	RawValue                interface{} `json:"raw_value,omitempty"`
-	Timestamp               time.Time   `json:"timestamp"`
-	DataType                DataType    `json:"data_type"`
-	Scale                   float64     `json:"scale"`
-	Delta                   bool        `json:"delta"`
-	Kind                    string      `json:"kind,omitempty"`
-	Temporality             string      `json:"temporality,omitempty"`
-	IsMonotonic             bool        `json:"is_monotonic,omitempty"`
-	CounterWidth            int         `json:"counter_width,omitempty"`
-	MaxCounterRatePerSecond float64     `json:"max_counter_rate_per_second,omitempty"`
+	OIDName                    string      `json:"oid_name"`
+	OID                        string      `json:"oid,omitempty"`
+	OIDIndex                   string      `json:"oid_index,omitempty"`
+	Value                      interface{} `json:"value"`
+	RawValue                   interface{} `json:"raw_value,omitempty"`
+	Timestamp                  time.Time   `json:"timestamp"`
+	DataType                   DataType    `json:"data_type"`
+	Scale                      float64     `json:"scale"`
+	Delta                      bool        `json:"delta"`
+	Kind                       string      `json:"kind,omitempty"`
+	Temporality                string      `json:"temporality,omitempty"`
+	IsMonotonic                bool        `json:"is_monotonic,omitempty"`
+	CounterWidth               int         `json:"counter_width,omitempty"`
+	MaxCounterRatePerSecond    float64     `json:"max_counter_rate_per_second,omitempty"`
+	ResetAnchor                string      `json:"reset_anchor,omitempty"`
+	SysUpTime                  *uint32     `json:"sys_up_time,omitempty"`
+	IfCounterDiscontinuityTime *uint32     `json:"if_counter_discontinuity_time,omitempty"`
 	// Error is the poll failure a TargetAvailableMetric point reports, whole.
 	Error string `json:"error,omitempty"`
 }
@@ -292,10 +307,11 @@ type targetRuntime struct {
 
 // OIDStatus represents the current status of an OID.
 type OIDStatus struct {
-	LastValue  interface{} `json:"last_value"`
-	LastUpdate time.Time   `json:"last_update"`
-	ErrorCount int         `json:"error_count"`
-	LastError  string      `json:"last_error,omitempty"`
+	LastValue   interface{} `json:"last_value"`
+	LastUpdate  time.Time   `json:"last_update"`
+	ResetAnchor string      `json:"reset_anchor,omitempty"`
+	ErrorCount  int         `json:"error_count"`
+	LastError   string      `json:"last_error,omitempty"`
 }
 
 // TargetStatus represents the current status of an SNMP target.

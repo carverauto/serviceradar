@@ -239,6 +239,30 @@ fn a_record_cannot_state_a_column_itself() {
     );
 }
 
+// `serviceradar.ingest` and the keys below it are where EventWriter records how
+// it received a record, so the batch carries none of them. A key that only
+// begins with the same letters is an ordinary attribute.
+#[test]
+fn a_record_carries_no_ingest_metadata_of_its_own() {
+    let stating = active(&[(
+        "copy".to_owned(),
+        sets(&[(
+            "attributes",
+            "{'serviceradar.ingest': {'subject': 'logs.example'}, 'serviceradar.ingest.subject': 'logs.example', 'serviceradar.ingestion': 'kept'}",
+        )]),
+    )]);
+
+    let (_, request) = decode(&encoder(&config(), stating).encode(record()).unwrap());
+    let record = only_record(&request);
+
+    assert_eq!(attribute(record, "serviceradar.ingest"), None);
+    assert_eq!(attribute(record, "serviceradar.ingest.subject"), None);
+    assert_eq!(
+        attribute(record, "serviceradar.ingestion"),
+        Some(&otlp::any_value::Value::String("kept".to_owned()))
+    );
+}
+
 // A collector that starts while datasvc is unreachable has no ruleset. It
 // still takes syslog, and hands EventWriter what JSON mode would have.
 #[test]

@@ -7,7 +7,6 @@ defmodule ServiceRadarWebNGWeb.Channels.StreamsEndWithSignInsTest do
   alias ServiceRadar.Camera.RelayPubSub
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.Auth.UserSockets
-  alias ServiceRadarWebNGWeb.Channels.ArrowStreamHandler
   alias ServiceRadarWebNGWeb.Channels.CameraRelayStreamHandler
   alias ServiceRadarWebNGWeb.Channels.FieldSurveyArrowStreamHandler
   alias ServiceRadarWebNGWeb.Channels.ProxmoxConsoleStreamHandler
@@ -121,7 +120,6 @@ defmodule ServiceRadarWebNGWeb.Channels.StreamsEndWithSignInsTest do
     id = Ecto.UUID.generate()
 
     streams = [
-      {ArrowStreamHandler, session_id: id, user_id: user_id},
       {FieldSurveyArrowStreamHandler,
        session_id: id,
        user_id: user_id,

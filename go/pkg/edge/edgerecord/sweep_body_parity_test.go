@@ -190,6 +190,13 @@ func TestSweepBodyFamilySentinelsAreBehavioural(t *testing.T) {
 			},
 		},
 		{
+			family:   "mac",
+			sentinel: ErrSweepMAC,
+			mutate: func(_ *testing.T, b *edgev1.SweepObservationBatchV1) {
+				b.Hosts[0].Mac = []byte{0x00, 0x00, 0x5e, 0x00, 0x53}
+			},
+		},
+		{
 			family:   "check_index",
 			sentinel: ErrSweepCheckIndex,
 			mutate: func(_ *testing.T, b *edgev1.SweepObservationBatchV1) {
@@ -209,7 +216,7 @@ func TestSweepBodyFamilySentinelsAreBehavioural(t *testing.T) {
 	// `width` are deliberately absent: Go's generated struct makes those unrepresentable.
 	wantFamilies := map[string]bool{
 		"source": true, "source_run_id": true, "identity": true, "checks": true,
-		"bounds": true, "mode_bits": true, "mode_summary": true, "address": true,
+		"bounds": true, "mode_bits": true, "mode_summary": true, "address": true, "mac": true,
 		"check_index": true, "summary": true,
 	}
 

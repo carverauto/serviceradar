@@ -116,12 +116,43 @@ defmodule ServiceRadar.Inventory.Remediation.DecisionsTest do
   end
 
   describe "debris_device?/2" do
-    test "matches reip agent ids and fake pod hostnames" do
-      assert Decisions.debris_device?(%{agent_id: "agent-reip-904", hostname: "k8s-pod-x"})
-      assert Decisions.debris_device?(%{agent_id: nil, hostname: "k8s-pod-b"})
-      assert Decisions.debris_device?(%{agent_id: nil, hostname: "K8S-POD-A"})
-      refute Decisions.debris_device?(%{agent_id: "agent-k8s-cp2-worker1", hostname: "worker1"})
-      refute Decisions.debris_device?(%{agent_id: nil, hostname: nil})
+    test "matches reip agent ids and explicit device uids, never hostnames" do
+      assert Decisions.debris_device?(%{
+               uid: "sr:reip-1",
+               agent_id: "agent-reip-904",
+               hostname: "node01.example.com"
+             })
+
+      assert Decisions.debris_device?(
+               %{uid: "sr:debris-1", agent_id: nil, hostname: "node02.example.com"},
+               device_uids: ["sr:debris-1"]
+             )
+
+      # Regression: former default debris hostnames never classify a device as debris,
+      # even when a legacy :hostnames option is passed.
+      refute Decisions.debris_device?(%{uid: "sr:keep-a", agent_id: nil, hostname: "k8s-pod-a"})
+      refute Decisions.debris_device?(%{uid: "sr:keep-b", agent_id: nil, hostname: "k8s-pod-b"})
+      refute Decisions.debris_device?(%{uid: "sr:keep-c", agent_id: nil, hostname: "K8S-POD-A"})
+
+      refute Decisions.debris_device?(
+               %{uid: "sr:keep-d", agent_id: nil, hostname: "k8s-pod-a"},
+               hostnames: ["k8s-pod-a"]
+             )
+
+      refute Decisions.debris_device?(%{
+               uid: "sr:keep-e",
+               agent_id: "agent-node-01",
+               hostname: "worker1.example.com"
+             })
+
+      refute Decisions.debris_device?(%{uid: nil, agent_id: nil, hostname: nil},
+               device_uids: [nil, ""]
+             )
+
+      refute Decisions.debris_device?(%{uid: "", agent_id: "agent-any", hostname: nil},
+               agent_id_prefix: "",
+               device_uids: [""]
+             )
     end
   end
 

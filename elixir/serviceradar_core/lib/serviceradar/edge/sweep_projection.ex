@@ -21,9 +21,11 @@ defmodule ServiceRadar.Edge.SweepProjection do
   alias Serviceradar.Edge.V1.ScheduledPlanHeaderV1
   alias Serviceradar.Edge.V1.SweepHostObservationV1
   alias Serviceradar.Edge.V1.SweepMode
+  alias Serviceradar.Edge.V1.SweepObservationBatchV1
   alias Serviceradar.Edge.V1.TransportProtocol
   alias ServiceRadar.Edge.WireDecode
   alias ServiceRadar.Infrastructure.Partition
+  alias ServiceRadar.Inventory.Identity.Mac
   alias ServiceRadar.SweepJobs.SweepExecutionSlot
   alias ServiceRadar.SweepJobs.SweepGroupExecution
   alias ServiceRadar.SweepJobs.SweepHostResult
@@ -255,7 +257,13 @@ defmodule ServiceRadar.Edge.SweepProjection do
     end
   end
 
-  defp results(batch) do
+  @doc """
+  The host results of a batch, one map per host, as `SweepResultsIngestor.ingest_results/3`
+  takes them. `"mac"` is present only when the agent reported the hardware address of a host
+  on its own network: 12 uppercase hex digits (`ServiceRadar.Inventory.Identity.Mac`).
+  """
+  @spec results(SweepObservationBatchV1.t()) :: [map()]
+  def results(%SweepObservationBatchV1{} = batch) do
     checks = List.to_tuple(batch.tested_checks)
 
     ports =
@@ -264,7 +272,7 @@ defmodule ServiceRadar.Edge.SweepProjection do
     Enum.map(batch.hosts, fn host ->
       open_ports = Enum.map(host.open_ports, &elem(checks, &1.tested_check_index).port)
 
-      %{
+      result = %{
         "host_ip" => host_address(host),
         "hostname" => host.hostname,
         "available" => host_available?(host),
@@ -281,8 +289,18 @@ defmodule ServiceRadar.Edge.SweepProjection do
             )
           )
       }
+
+      put_mac(result, host.mac)
     end)
   end
+
+  defp put_mac(result, <<_::binary-size(6)>> = bytes) do
+    mac = bytes |> Base.encode16() |> Mac.normalize_mac()
+
+    if is_nil(mac) or Mac.multicast_mac?(mac), do: result, else: Map.put(result, "mac", mac)
+  end
+
+  defp put_mac(result, _unknown), do: result
 
   @doc """
   The host's address as a string: the `host_ip` its projected result is stored under.
