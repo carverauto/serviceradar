@@ -169,6 +169,12 @@ impl PullSession {
         Ok(Some(effective))
     }
 
+    pub fn requeue_ordered(&mut self, delivery: PulledMessage) {
+        let delay = self.config.retry_delay(delivery.handle.retry_attempt());
+        self.recover_after = Some(Instant::now() + delay);
+        self.buffered.push_front(delivery);
+    }
+
     /// Waits for the next message on the active pull until either a message
     /// arrives or the pull settles (completion, byte budget, status, expiry, or
     /// missed heartbeat).
@@ -188,6 +194,9 @@ impl PullSession {
         caller_deadline: Option<Instant>,
     ) -> Result<Option<PulledMessage>> {
         loop {
+            if self.recover_after.is_some_and(|after| Instant::now() < after) {
+                return Ok(None);
+            }
             if let Some(buffered) = self.buffered.pop_front() {
                 return Ok(Some(buffered));
             }

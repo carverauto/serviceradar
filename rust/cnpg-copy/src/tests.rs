@@ -233,6 +233,7 @@ fn sqlstate_classification_matches_transient_failure() {
 
     // Specific transient codes: lock_not_available & read_only_sql_transaction
     assert_eq!(classify_sqlstate("55P03"), PgErrorClass::Transient);
+    assert_eq!(classify_sqlstate("42501"), PgErrorClass::Transient);
     assert_eq!(classify_sqlstate("25006"), PgErrorClass::Transient);
 
     // Unique violation

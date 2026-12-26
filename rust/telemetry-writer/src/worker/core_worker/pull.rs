@@ -30,6 +30,17 @@ use super::{CoreWorker, Io};
 
 use futures::FutureExt;
 use std::task::Poll;
+
+pub(in crate::worker) fn required_durables(
+    active: &[crate::tables::DatasetId], blocks: &[u16], cutover_open: bool,
+) -> Vec<String> {
+    build_bindings(active, blocks)
+        .into_iter()
+        .filter(|binding| binding_is_eligible(binding, cutover_open, true))
+        .map(|binding| binding.durable)
+        .collect()
+}
+
 const MAX_IDLE_WAIT: Duration = Duration::from_millis(20);
 const MAX_MESSAGES_PER_TURN: usize = 64;
 const REBIND_INITIAL: Duration = Duration::from_millis(250);

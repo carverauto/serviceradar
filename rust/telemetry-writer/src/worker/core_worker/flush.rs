@@ -267,7 +267,6 @@ impl CoreWorker {
         io: &mut Io,
         deadline: Option<Instant>,
     ) {
-        let deadline = self.lease_deadline(deadline);
         self.reap_finished_loads(io, deadline).await;
 
         let now = Instant::now();
@@ -310,16 +309,7 @@ impl CoreWorker {
                 .sum();
             let store = io.store.clone();
             let handle = tokio::task::spawn_local(async move {
-                let fut = store.store(table, body, rows);
-                match deadline {
-                    Some(d) => match tokio::time::timeout_at(d.into(), fut).await {
-                        Ok(res) => res,
-                        Err(_) => Err(StoreFailure::Transient(
-                            "store load timed out at shutdown deadline".to_owned(),
-                        )),
-                    },
-                    None => fut.await,
-                }
+                store.store(table, body, rows).await
             });
             self.in_flight_loads.push(InFlightLoad {
                 pending: load,

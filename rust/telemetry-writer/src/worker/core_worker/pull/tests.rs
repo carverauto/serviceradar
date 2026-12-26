@@ -195,3 +195,26 @@ async fn ready_subscription_behind_idle_bindings_has_one_wait_budget() {
     });
     assert_eq!(tokio::time::timeout(Duration::from_millis(20), ready).await.unwrap(), (1600, Some(42)));
 }
+
+#[test]
+fn heartbeat_tracks_cutover_and_singleton_edge_durables() {
+    use DatasetId::{EdgeRecord, EdgeRecordRecovery, K8sNodes, Logs};
+    let active = [EdgeRecord, EdgeRecordRecovery, Logs, K8sNodes];
+    let required = |blocks: &[u16], open| {
+        let mut names = super::required_durables(&active, blocks, open);
+        names.sort();
+        names
+    };
+    assert_eq!(required(&[0, 1], false), ["serviceradar-event-writer-k8s-nodes"]);
+    assert_eq!(required(&[0, 1], true), [
+        "serviceradar-event-writer-edge-record",
+        "serviceradar-event-writer-edge-record-recovery",
+        "serviceradar-event-writer-k8s-nodes",
+        "serviceradar-event-writer-logs-b000",
+        "serviceradar-event-writer-logs-b001",
+    ]);
+    assert_eq!(required(&[1], true), [
+        "serviceradar-event-writer-k8s-nodes",
+        "serviceradar-event-writer-logs-b001",
+    ]);
+}

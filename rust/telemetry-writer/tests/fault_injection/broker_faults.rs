@@ -247,3 +247,31 @@ async fn edge_dead_letter_replaces_source_fence_and_preserves_replay_identity() 
     assert_eq!(header("Sr-Edge-Delivery-Id"), "example");
     assert!(tokio::time::timeout(Duration::from_millis(250), terminated.next()).await.is_err());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn refused_ordered_delivery_precedes_buffered_recovery() {
+    let nats = start_nats().await;
+    create_stream_and_durable(&nats.js, "ORDERED", "ordered.>", "ordered-test",
+        Duration::from_secs(30)).await;
+    for payload in ["open", "recovery"] {
+        publish_and_ack(&nats.js, "ordered.events", payload.to_owned()).await;
+    }
+    let cfg = PullConfig {
+        retry_backoff_schedule: vec![Duration::from_millis(100)],
+        ..Default::default()
+    };
+    let binder = jetstream_pull::BindOnlyConsumer::new(
+        nats.js.clone(), "ORDERED", "ordered-test", cfg,
+    ).unwrap();
+    let mut session = binder.into_session_with_retry(true).await.unwrap();
+    session.pull(2, 1024 * 1024).await.unwrap();
+    let open = session.next_message().await.unwrap().unwrap();
+    session.requeue_ordered(open);
+    assert!(session.next_message().await.unwrap().is_none());
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    for expected in ["open", "recovery"] {
+        let next = session.next_message().await.unwrap().unwrap();
+        assert_eq!(next.message.payload.as_ref(), expected.as_bytes());
+        session_ack(&mut session, next.handle).await;
+    }
+}

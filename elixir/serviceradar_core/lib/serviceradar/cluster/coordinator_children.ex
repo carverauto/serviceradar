@@ -498,8 +498,15 @@ defmodule ServiceRadar.Cluster.CoordinatorChildren do
   # Only EventWriter's single-owner duties: every core replica runs the workers
   # (see ServiceRadar.Application).
   defp event_writer_child do
-    if ServiceRadar.EventWriter.Supervisor.enabled?() do
-      Supervisor.child_spec(ServiceRadar.EventWriter.CoordinatorSupervisor, restart: :permanent)
+    cond do
+      ServiceRadar.EventWriter.Supervisor.enabled?() ->
+        Supervisor.child_spec(ServiceRadar.EventWriter.CoordinatorSupervisor, restart: :permanent)
+
+      ServiceRadar.TelemetryWriter.Supervisor.enabled?() ->
+        Supervisor.child_spec(ServiceRadar.EventWriter.ConsumerReconciler, restart: :permanent)
+
+      true ->
+        nil
     end
   end
 

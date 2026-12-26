@@ -41,12 +41,10 @@ enum Disposition {
 
 impl CoreWorker {
     pub(super) async fn ingest(&mut self, io: &mut Io, bi: usize, pulled: PulledMessage) {
-        let PulledMessage {
-            message, handle, ..
-        } = pulled;
+        let handle = &pulled.handle;
         let received_at_us =
             published_us_from_reply(handle.reply.as_str()).unwrap_or_else(|| unix_now_ns() / 1_000);
-        let message = message.message;
+        let message = &pulled.message.message;
         let mut logical = crate::transforms::logs::wire::StackStr::<1024>::new();
         let subject = message.subject.as_str();
         let subject = if let Some((prefix, tail)) = subject.split_once(".v1.b")
@@ -158,20 +156,25 @@ impl CoreWorker {
             Disposition::Retry => {
                 self.clear_sinks();
                 self.outputs.clear();
-                self.retry_later(io, bi, handle).await;
+                let state = &mut self.bindings[bi];
+                if state.binding.block_leased {
+                    state.session.as_mut().expect("active pull").requeue_ordered(pulled);
+                } else {
+                    self.retry_later(io, bi, pulled.handle).await;
+                }
             }
             Disposition::DeadLetter(target, reason, detail) => {
                 self.clear_sinks();
                 self.outputs.clear();
                 let key = (bi, handle.consumer_sequence);
-                let msg_idx = self.tracker.register(handle);
-                self.held.insert(key, HeldSource { message, dataset });
+                let msg_idx = self.tracker.register(pulled.handle);
+                self.held.insert(key, HeldSource { message: pulled.message.message, dataset });
                 self.dead_letter(msg_idx, target, &reason, &detail);
             }
             Disposition::Store => {
                 let key = (bi, handle.consumer_sequence);
-                let msg_idx = self.tracker.register(handle);
-                self.held.insert(key, HeldSource { message, dataset });
+                let msg_idx = self.tracker.register(pulled.handle);
+                self.held.insert(key, HeldSource { message: pulled.message.message, dataset });
                 let now = Instant::now();
                 for idx in 0..self.sinks.len() {
                     if self.sinks[idx].row_count() > 0 {

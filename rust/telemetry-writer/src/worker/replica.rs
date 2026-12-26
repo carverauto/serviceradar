@@ -124,7 +124,7 @@ impl ReplicaServices {
                     }
                 }
                 _ = publish_tick.tick() => {
-                    self.publish_metrics(&client).await;
+                    self.publish_metrics(&js).await;
                 }
             }
         }
@@ -161,23 +161,21 @@ impl ReplicaServices {
         }
     }
 
-    async fn publish_metrics(&self, client: &async_nats::Client) {
+    async fn publish_metrics(&self, js: &async_nats::jetstream::Context) {
         let workers = self.health.worker_snapshots();
         let totals = super::health::aggregate(&workers);
         let now = unix_now_ms();
         let mut report = self.health.report();
-        use super::routing::{DEFAULT_CONSUMER_BASE, active_bindings, block_durable_name, durable_name};
-        for binding in active_bindings(&self.config.active_datasets()) {
-            if binding.block_leased {
-                report.required_streams.extend(self.config.ordered_block_ids.iter().map(|&block| {
-                    block_durable_name(DEFAULT_CONSUMER_BASE, binding.consumer, block)
-                }));
-            } else {
-                if binding.consumer == "NETFLOW_RAW" {
-                    report.required_streams.extend(super::routing::extra_flow_durables());
-                }
-                report.required_streams.push(durable_name(DEFAULT_CONSUMER_BASE, binding.consumer));
-            }
+        report.required_streams = super::core_worker::required_durables(
+            &self.config.active_datasets(),
+            &self.config.ordered_block_ids,
+            report.cutover_open,
+        );
+        let replica = snapshot_client::sha256_hex(self.config.replica_id.as_bytes());
+        let subject = format!("{REPLICA_HEALTH_SUBJECT}.{replica}");
+        match serde_json::to_vec(&report) {
+            Ok(payload) => publish_report(js, subject, payload.into()).await,
+            Err(err) => debug!(error = %err, "health encode failed"),
         }
         let warehouse = WarehouseMetricsPayload {
             replica_id: self.config.replica_id.clone(),
@@ -208,11 +206,8 @@ impl ReplicaServices {
             (METRICS_INGESTION_LANES_SUBJECT, lanes),
         ] {
             let batch = runtime_batch(subject, &self.config.replica_id, now, &data);
-            if let Err(err) = client.publish(subject, batch.encode_to_vec().into()).await {
-                debug!(subject, error = %err, "metrics publish failed");
-            }
+            publish_report(js, subject.into(), batch.encode_to_vec().into()).await;
         }
-        publish_json(client, REPLICA_HEALTH_SUBJECT, &report).await;
     }
 }
 
@@ -235,18 +230,14 @@ fn snapshot_signature(snapshots: &SnapshotRegistry) -> u64 {
         })
 }
 
-async fn publish_json<T: serde::Serialize>(
-    client: &async_nats::Client,
-    subject: &'static str,
-    v: &T,
-) {
-    match serde_json::to_vec(v) {
-        Ok(payload) => {
-            if let Err(err) = client.publish(subject, Bytes::from(payload)).await {
-                debug!(subject, error = %err, "metrics publish failed");
+async fn publish_report(js: &async_nats::jetstream::Context, subject: String, payload: Bytes) {
+    match js.publish(subject, payload).await {
+        Ok(ack) => {
+            if let Err(err) = ack.await {
+                warn!(error = %err, "writer report acknowledgement failed");
             }
         }
-        Err(err) => debug!(subject, error = %err, "metrics encode failed"),
+        Err(err) => warn!(error = %err, "writer report publish failed"),
     }
 }
 

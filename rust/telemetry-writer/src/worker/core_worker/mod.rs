@@ -27,6 +27,7 @@ mod seasonal;
 mod leases;
 mod publish;
 mod pull;
+pub(super) use pull::required_durables;
 mod settings;
 
 use std::collections::{HashMap, VecDeque};
@@ -53,7 +54,7 @@ use self::settings::{
 use super::WriterConfig;
 use super::health::{CutoverGate, SnapshotEpochs, WorkerMetrics};
 use super::nats::connect_nats;
-use super::store::{CnpgStore, StarRocksStore, StoreHandle, WorkerStore};
+use super::store::{CnpgStore, StarRocksStore, StoreHandle};
 use crate::arena::{ScratchArena, TableRowSink};
 use crate::coalescer::{MessageBatchTracker, TableCoalescer};
 use crate::tables::{DatasetId, TableId};
@@ -313,11 +314,10 @@ impl CoreWorker {
         let reserve = (total / 5)
             .clamp(Duration::from_millis(250), Duration::from_secs(3))
             .min(total / 2);
-        let store_deadline = exit_deadline.checked_sub(reserve).unwrap_or(now)
-            .min(now + self.leases.remaining().unwrap_or(total));
+        let store_deadline = exit_deadline.checked_sub(reserve).unwrap_or(now);
         self.drain_deadline = Some(store_deadline);
 
-        if Instant::now() < store_deadline {
+        if Instant::now() < store_deadline && self.leases.remaining() != Some(Duration::ZERO) {
             self.flush_due_with_deadline(io, true, Some(store_deadline))
                 .await;
             self.advance_publications(io, Some(store_deadline)).await;
@@ -330,6 +330,7 @@ impl CoreWorker {
             || !self.notifications.is_empty()
             || !self.pending_dlqs.is_empty())
             && Instant::now() < store_deadline
+            && self.leases.remaining() != Some(Duration::ZERO)
         {
             let now = Instant::now();
             let mut wake = store_deadline.min(now + HEARTBEAT_CHECK_INTERVAL);
@@ -350,6 +351,9 @@ impl CoreWorker {
                 wake = wake.min(next_dlq.max(now));
             }
             tokio::time::sleep_until(wake.into()).await;
+            if Instant::now() >= store_deadline || self.leases.remaining() == Some(Duration::ZERO) {
+                break;
+            }
             self.heartbeat_if_due().await;
             self.advance_loads_with_deadline(io, Some(store_deadline))
                 .await;
@@ -400,24 +404,23 @@ impl CoreWorker {
 
     fn build_store(&self) -> Result<StoreHandle> {
         if let Some(cfg) = self.config.stream_load_config() {
-            let mut store = StarRocksStore::new(cfg, self.config.effective_sink_format())
+            let mut store = StarRocksStore::new(cfg)
                 .context("invalid StarRocks configuration")?;
             if self.active.contains(&DatasetId::OtelTraces) || self.active.contains(&DatasetId::EdgeRecord) {
                 let gate = self.config.cnpg.clone().context("StarRocks trace loads require CNPG_HOST")?;
                 store.trace_gate = Some(tokio::sync::Mutex::new(Box::new(CnpgStore::new(gate)?)));
             }
-            return Ok(StoreHandle::from_worker_store(WorkerStore::StarRocks(
-                store,
-            )));
+            return Ok(StoreHandle::StarRocks(std::rc::Rc::new(store)));
         }
         let cnpg = self
             .config
             .cnpg
             .clone()
             .context("neither STARROCKS_FE_URL nor CNPG_HOST is configured")?;
-        Ok(StoreHandle::from_worker_store(WorkerStore::Cnpg(
-            CnpgStore::new(cnpg)?,
-        )))
+        Ok(StoreHandle::Cnpg {
+            idle: std::rc::Rc::new(std::cell::RefCell::new(vec![CnpgStore::new(cnpg.clone())?])),
+            config: cnpg,
+        })
     }
 
     /// Ready means: NATS connected, required snapshots valid, store reachable,

@@ -26,7 +26,7 @@ use bytes::Bytes;
 use serviceradar_starrocks_load::{
     AdaptiveAdmission, AdmissionConfig, LoadErrorClass, StreamLoadConfig, classify_load_status,
 };
-use serviceradar_telemetry_writer::arena::SinkFormat;
+use serviceradar_telemetry_writer::arena::{SinkFormat, TableRowSink};
 use serviceradar_telemetry_writer::tables::TableId;
 use serviceradar_telemetry_writer::worker::store::{StarRocksStore, StoreFailure, TableStore};
 
@@ -39,7 +39,7 @@ fn starrocks_store(url: &str) -> StarRocksStore {
         max_attempts: 1,
         ..StreamLoadConfig::new(url, "serviceradar", "root", "")
     };
-    StarRocksStore::new(cfg, SinkFormat::StarRocksNdJson).unwrap()
+    StarRocksStore::new(cfg).unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -75,7 +75,16 @@ async fn overload_responses_halve_aimd_and_recover_after_streak() {
         initial_concurrency: 8,
         success_streak_to_increase: 2,
     });
-    let body = Bytes::from_static(br#"{"ok":true}"#);
+    let mut sink = TableRowSink::new(TableId::Logs, SinkFormat::StarRocksCsv, 1024, 1);
+    sink.begin_row(0);
+    sink.push_str("019b0000-0000-7000-8000-000000000001");
+    sink.push_timestamp_micros(1_768_478_400_000_000);
+    sink.push_str("agent-example");
+    for _ in 3..sink.expected_columns() {
+        sink.push_null();
+    }
+    sink.end_row().unwrap();
+    let body = Bytes::copy_from_slice(sink.bytes());
 
     // Overload #1: 8 -> 4
     assert!(aimd.try_acquire());
@@ -226,4 +235,21 @@ async fn crash_mid_flush_redelivers_to_new_worker() {
     wait_until_drained(&nats.client, &worker.stream, &worker.durable, Duration::from_secs(20)).await;
     assert_eq!(sr.stored_bodies.lock().unwrap().concat().matches("fixture-crash").count(), 1);
     assert!(consumer.info().await.unwrap().delivered.consumer_sequence >= 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn successful_lease_renewal_keeps_the_original_load_alive() {
+    let nats = start_nats().await;
+    let sr = start_fake_starrocks(|_, _, _| {
+        tokio::task::block_in_place(|| std::thread::sleep(Duration::from_secs(3)));
+        FakeResponse::Success { loaded_rows: 1 }
+    }).await;
+    let worker = run_worker(&nats, &sr.url, DatasetId::Logs).await;
+    publish_and_ack(&nats.js, "logs.v1.b000.example", serde_json::json!({
+        "timestamp": 1_768_478_400_000_000_000_i64, "severity_text": "INFO",
+        "severity_number": 9, "body": "lease renewal sample"
+    }).to_string()).await;
+    wait_until_drained(&nats.client, &worker.stream, &worker.durable, Duration::from_secs(20)).await;
+    assert_eq!(sr.request_count.load(Ordering::SeqCst), 1);
+    assert!(sr.stored_bodies.lock().unwrap()[0].contains("lease renewal sample"));
 }

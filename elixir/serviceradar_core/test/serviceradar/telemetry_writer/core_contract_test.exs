@@ -228,16 +228,17 @@ defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
   end
 
   describe "HealthRegistry" do
-    test "reads the Rust ReplicaHealthReport published on serviceradar.telemetry_writer.health" do
-      assert HealthRegistry.heartbeat_subject() == "serviceradar.telemetry_writer.health"
+    test "reads the Rust ReplicaHealthReport published on serviceradar.telemetry_writer.heartbeat_delivery" do
+      assert HealthRegistry.heartbeat_subject() == "serviceradar.telemetry_writer.heartbeat_delivery"
 
       pid =
         start_supervised!(
-          {HealthRegistry, name: :health_registry_contract_test, prune_interval_ms: 0}
+          {HealthRegistry, name: :health_registry_contract_test, prune_interval_ms: 0,
+           clock_fun: fn -> 1_700_000_000_000 end}
         )
 
-      send(pid, {:msg, %{topic: "serviceradar.telemetry_writer.health", body: report("writer-a", true)}})
-      send(pid, {:msg, %{topic: "serviceradar.telemetry_writer.health", body: Jason.encode!(%{})}})
+      send(pid, {:msg, %{topic: "serviceradar.telemetry_writer.heartbeat_delivery", body: report("writer-a", true)}})
+      send(pid, {:msg, %{topic: "serviceradar.telemetry_writer.heartbeat_delivery", body: Jason.encode!(%{})}})
 
       summary = HealthRegistry.summary([], pid)
       assert summary.healthy
@@ -327,6 +328,22 @@ defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
   end
 
   describe "Supervisor" do
+    test "writer-only coordinator owns shared consumers without Broadway" do
+      previous = Application.get_env(:serviceradar_core, :telemetry_writer)
+      legacy = System.get_env("EVENT_WRITER_ENABLED")
+      on_exit(fn ->
+        restore_env(previous)
+        restore_system_env("EVENT_WRITER_ENABLED", legacy)
+      end)
+
+      System.put_env("EVENT_WRITER_ENABLED", "false")
+      Application.put_env(:serviceradar_core, :telemetry_writer, enabled: true)
+      children = ServiceRadar.Cluster.CoordinatorChildren.children()
+      assert Enum.any?(children, &match?(%{id: ServiceRadar.EventWriter.ConsumerReconciler}, &1))
+      refute Enum.any?(children, &match?(%{id: ServiceRadar.EventWriter.CoordinatorSupervisor}, &1))
+    end
+
+
     test "is disabled unless configured and starts its children when it is" do
       previous = Application.get_env(:serviceradar_core, :telemetry_writer)
       on_exit(fn -> restore_env(previous) end)

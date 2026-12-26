@@ -381,7 +381,12 @@ fn numeric_points_resolve_agent_and_polled_devices_separately() {
         inventory_batch("", "192.0.2.10", "counter", "42", 7, &[("oid","old")], &[("oid","1.3.6")]),
         host, network,
     ] {
+        let mut before = ndjson_sinks();
+        assert_eq!(run(&payload, &mut before), TransformOutcome::Stored);
         assert_eq!(transform(&msg("metrics.example", &payload), &ctx, &mut ScratchArena::with_defaults(), &mut sinks, &mut out).unwrap(), TransformOutcome::Stored);
+        let after = rows(&sinks, TableId::TimeseriesMetrics);
+        assert_eq!(rows(&before, TableId::TimeseriesMetrics)[0]["series_key"],
+            after.last().unwrap()["series_key"]);
     }
     let Some(Payload::DeviceSnmpFact(f)) = &out.state_inputs[0].payload else { panic!() };
     assert_eq!(f.device_uid, "sr:polled");
@@ -430,4 +435,51 @@ fn plugin_identifiers_require_approved_source_and_attestation() {
     }
     assert_eq!(keys[0], keys[2]);
     assert_ne!(keys[0], keys[1]);
+}
+
+#[test]
+fn web_property_points_exclude_ip_attribution() {
+    let reg = SnapshotRegistry::new();
+    apply_test_snapshot(&reg, "device_attribution", br#"{"addresses":[
+        {"partition":"default","ip":"192.0.2.10","confirmed":true,"device_uid":"sr:polled"}
+    ]}"#);
+    let ctx = TransformContext { snapshots: &reg, starrocks_enabled: true, msg_idx: 0 };
+    for (property, expected) in [("journey", None), (" ", Some("sr:polled"))] {
+        let payload = batch(&[("host", "192.0.2.10")], &[("web_property_id", property)]);
+        let mut sinks = ndjson_sinks();
+        let mut message = msg("metrics.test", &payload);
+        message.ingest_partition = "default";
+        transform(&message, &ctx, &mut ScratchArena::with_defaults(),
+            &mut sinks, &mut TransformOutputs::default()).unwrap();
+        assert_eq!(rows(&sinks, TableId::TimeseriesMetrics)[0]["device_id"].as_str(), expected);
+    }
+}
+
+#[test]
+fn metric_candidates_distinguish_gateways_for_the_same_point() {
+    let reg = SnapshotRegistry::new();
+    apply_test_snapshot(&reg, "rule_set", br#"{"metric_rules":[
+        {"rule_id":"cpu","signal":"metric","match":{"metric_name":"cpu"},"group_by":[]}
+    ]}"#);
+    let ctx = TransformContext { snapshots: &reg, starrocks_enabled: true, msg_idx: 0 };
+    for tags in [&[][..], &[("metric_name", "cpu")][..]] {
+        let mut sinks = ndjson_sinks();
+        let mut out = TransformOutputs::default();
+        for gateway in ["gateway-a", "gateway-b"] {
+            let mut payload = batch(tags, &[]);
+            let mut resource = Vec::new();
+            pb::str(2, gateway, &mut resource);
+            pb::bytes(2, &resource, &mut payload);
+            transform(&msg("metrics.test", &payload), &ctx, &mut ScratchArena::with_defaults(),
+                &mut sinks, &mut out).unwrap();
+        }
+        let stored = rows(&sinks, TableId::TimeseriesMetrics);
+        assert_eq!(stored[0]["series_key"], stored[1]["series_key"]);
+        assert_eq!(stored[0]["timestamp"], stored[1]["timestamp"]);
+        assert_ne!(stored[0]["gateway_id"], stored[1]["gateway_id"]);
+        let [a, b] = out.candidates.as_slice() else { panic!("expected two candidates") };
+        assert_ne!(a.record_id, b.record_id);
+        assert_ne!(a.stored_record_ref, b.stored_record_ref);
+        assert_ne!(a.candidate_id, b.candidate_id);
+    }
 }

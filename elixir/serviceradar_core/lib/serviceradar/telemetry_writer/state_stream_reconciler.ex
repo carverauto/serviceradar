@@ -14,6 +14,7 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
 
   use GenServer
 
+  alias ServiceRadar.Cluster.ClusterStatus
   alias ServiceRadar.NATS.Connection
   alias ServiceRadar.NATS.StateBucketSizing
   alias ServiceRadar.TelemetryWriter.Settings
@@ -24,7 +25,7 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
   @default_interval_ms to_timeout(minute: 5)
   @default_initial_delay_ms 1_000
   @default_timeout_ms 5_000
-  @mutable_fields ~w(subjects max_bytes max_age)
+  @mutable_fields ~w(subjects max_bytes max_age max_msgs_per_subject)
 
   defstruct [
     :connect_fun,
@@ -106,7 +107,9 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
     wait = Keyword.get(opts, :ack_wait_ms, 15_000) * 1_000_000
     pull_opts = [ack_wait_ns: wait, backoff_ns: [wait], max_ack_pending: opts[:max_ack_pending]]
 
-    with :ok <- ensure_leases(request_fun, "telemetry_block_leases", replicas),
+    with :ok <- ensure_stream(request_fun, StateStreamSpec.health_stream_config(replicas)),
+         :ok <- ensure_durable(request_fun, StateStreamSpec.health_consumer()),
+         :ok <- ensure_leases(request_fun, "telemetry_block_leases", replicas),
          :ok <- ensure_leases(request_fun, "SERVICERADAR_WRITER_LEASES", replicas),
          :ok <- ensure_stream(request_fun, state_cfg),
          :ok <- ensure_stream(request_fun, dlq_cfg),
@@ -171,34 +174,35 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
   def handle_info(_other, state), do: {:noreply, state}
 
   defp run_reconcile(state) do
-    case resolve_request_fun(state) do
-      {:ok, request_fun} ->
-        {max_bytes, ack_wait_ms, pending} =
-          case Settings.get_settings() do
-            {:ok, %Settings{} = s} -> {s.state_stream_max_bytes, s.ack_wait_ms, s.in_flight_budget_messages}
-            _ -> {nil, 15_000, 1_024}
-          end
-
-        case reconcile_with(request_fun,
-               profile: state.profile,
-               ack_wait_ms: ack_wait_ms,
-               max_ack_pending: pending,
-               replicas: state.replicas,
-               max_bytes: max_bytes,
-               snmp_traps_max_bytes: state.snmp_traps_max_bytes
-             ) do
-          :ok ->
-            {:ok, %{state | reconciled_count: state.reconciled_count + 1, last_error: nil}}
-
-          {:error, reason} = err ->
-            Logger.debug("STATE_V1 reconcile deferred", reason: inspect(reason))
-            {err, %{state | last_error: reason}}
-        end
+    with true <- ClusterStatus.coordinator?(),
+         {:ok, request_fun} <- resolve_request_fun(state),
+         :ok <- reconcile_settings(request_fun, Settings.get_settings(),
+           profile: state.profile,
+           replicas: state.replicas,
+           snmp_traps_max_bytes: state.snmp_traps_max_bytes
+         ) do
+      {:ok, %{state | reconciled_count: state.reconciled_count + 1, last_error: nil}}
+    else
+      false ->
+        {:ok, state}
 
       {:error, reason} = err ->
-        Logger.debug("STATE_V1 reconcile skipped (NATS unavailable)", reason: inspect(reason))
+        Logger.debug("STATE_V1 reconcile deferred", reason: inspect(reason))
         {err, %{state | last_error: reason}}
     end
+  end
+
+  def reconcile_settings(_request, {:error, _} = error, _opts), do: error
+  def reconcile_settings(request, {:ok, nil}, opts), do: reconcile_with(request, opts)
+
+  def reconcile_settings(request, {:ok, %Settings{} = settings}, opts) do
+    reconcile_with(request,
+      Keyword.merge(opts,
+        max_bytes: settings.state_stream_max_bytes,
+        ack_wait_ms: settings.ack_wait_ms,
+        max_ack_pending: settings.in_flight_budget_messages
+      )
+    )
   end
 
   defp resolve_request_fun(%{request_fun: fun}) when is_function(fun, 2), do: {:ok, fun}
@@ -334,16 +338,11 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
   end
 
   defp ensure_durable(request_fun, %{stream: stream, durable_name: durable} = spec) do
-    config = %{
-      durable_name: durable,
-      filter_subject: spec.filter_subject,
-      ack_policy: spec.ack_policy,
-      deliver_policy: spec.deliver_policy,
-      ack_wait: spec.ack_wait,
-      max_deliver: spec.max_deliver,
-      backoff: spec.backoff,
-      max_ack_pending: spec.max_ack_pending
-    }
+    config =
+      Map.take(spec, [
+        :durable_name, :filter_subject, :ack_policy, :deliver_policy, :deliver_subject,
+        :ack_wait, :max_deliver, :backoff, :max_ack_pending
+      ])
 
     config =
       if is_list(spec.filter_subject) do

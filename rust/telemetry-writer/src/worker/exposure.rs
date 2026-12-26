@@ -4,7 +4,7 @@ use serde_json::Value;
 use serviceradar_starrocks_load::{LoadBody, LoadOptions, StreamLoadConfig, deterministic_label};
 use sha2::{Digest, Sha256};
 
-use crate::arena::{CSV_COLUMN_SEP, CSV_ROW_DELIM, SinkFormat, write_csv_field};
+use crate::arena::{CSV_COLUMN_SEP, CSV_ROW_DELIM, write_csv_field};
 use crate::tables::TableId;
 use super::store::StarRocksStore;
 
@@ -12,7 +12,7 @@ pub(super) async fn start(
     client: async_nats::Client,
     config: StreamLoadConfig,
 ) -> anyhow::Result<tokio::task::JoinHandle<()>> {
-    let store = StarRocksStore::new(config, SinkFormat::StarRocksCsv)?;
+    let store = StarRocksStore::new(config)?;
     let mut requests = client
         .queue_subscribe("telemetry.writer.exposure.load", "exposure-load".to_owned())
         .await?;

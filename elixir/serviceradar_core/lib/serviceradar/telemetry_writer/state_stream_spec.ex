@@ -9,6 +9,8 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
   and the Rust writer agree on every `state.v1.<family>.b<block>` subject.
   """
 
+  @health_stream "TELEMETRY_WRITER_HEALTH"
+  @health_filter "serviceradar.telemetry_writer.health.>"
   @state_stream_name "STATE_V1"
   @dlq_stream_name "TELEMETRY_DLQ_V1"
   @snmp_traps_stream_name "SNMP_TRAPS"
@@ -76,6 +78,33 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
   ]
 
   @default_ack_wait_ns 30_000_000_000
+
+  def health_stream_config(replicas) do
+    %{
+      name: @health_stream,
+      subjects: [@health_filter],
+      storage: "file",
+      retention: "limits",
+      discard: "old",
+      max_bytes: 16_777_216,
+      max_msgs_per_subject: 1,
+      max_age: 90_000_000_000,
+      num_replicas: replicas
+    }
+  end
+
+  def health_delivery_subject, do: "serviceradar.telemetry_writer.heartbeat_delivery"
+
+  def health_consumer do
+    %{
+      stream: @health_stream,
+      durable_name: "writer-health",
+      filter_subject: @health_filter,
+      deliver_subject: health_delivery_subject(),
+      deliver_policy: "last_per_subject",
+      ack_policy: "none"
+    }
+  end
 
   @doc "Canonical JetStream stream name for core-owned state inputs."
   @spec state_stream_name() :: String.t()

@@ -316,7 +316,7 @@ _INBOX.media-worker
       - "falco.>"
       - "serviceradar.horizon.>"
       - "notify.v1.>"
-      - "serviceradar.telemetry_writer.health"
+      - "serviceradar.telemetry_writer.heartbeat_delivery"
       - "serviceradar.telemetry_writer.seasonal"
       {{- /* Recording event replay requests
            (Camera.RecordingEventReplay). Core answers on the requester's
@@ -513,7 +513,7 @@ _INBOX.media-worker
       - "serviceradar.horizon.bgp.*"
       - "metrics.event_writer.>"
       - "metrics.ingestion_lanes"
-      - "serviceradar.telemetry_writer.health"
+      - "serviceradar.telemetry_writer.health.>"
       - "serviceradar.telemetry_writer.seasonal"
       - "_INBOX.>"
       - "$KV.telemetry_block_leases.>"

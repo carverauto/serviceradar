@@ -251,9 +251,12 @@ pub(super) fn evaluate_metric_rules(
     metadata_json: &str,
     outputs: &mut TransformOutputs,
 ) {
-    let mut rec_id_buf = wire::StackStr::<96>::new();
-    let _ = write!(&mut rec_id_buf, "{series_key}:{timestamp_us}");
-    let rec_id = rec_id_buf.as_str();
+    let mut rec_id_buf = [0; 64];
+    crate::transforms::ids::length_prefixed_key_id(
+        &[Some(gateway_id.as_bytes()), Some(series_key.as_bytes()), Some(&timestamp_us.to_be_bytes())],
+        &mut rec_id_buf,
+    );
+    let rec_id = std::str::from_utf8(&rec_id_buf).expect("hex record key");
 
     use crate::transforms::candidates::{emit, string_field};
     let slot = if unit.is_some() { 0 } else { 4 };

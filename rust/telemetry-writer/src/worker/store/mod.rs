@@ -31,7 +31,7 @@ use tokio::net::TcpStream;
 
 pub use cnpg::CnpgStore;
 
-use crate::arena::{CSV_COLUMN_SEP, CSV_ROW_DELIM, SinkFormat};
+use crate::arena::{CSV_COLUMN_SEP, CSV_ROW_DELIM};
 use crate::tables::TableId;
 
 /// Why a load did not commit.
@@ -76,34 +76,6 @@ pub trait TableStore {
     async fn probe(&mut self) -> bool;
 }
 
-/// The worker's active store, selected by configuration.
-#[allow(clippy::large_enum_variant)]
-pub enum WorkerStore {
-    StarRocks(StarRocksStore),
-    Cnpg(CnpgStore),
-}
-
-impl TableStore for WorkerStore {
-    async fn store(
-        &mut self,
-        table: TableId,
-        body: Bytes,
-        rows: usize,
-    ) -> Result<u64, StoreFailure> {
-        match self {
-            Self::StarRocks(s) => s.store(table, body, rows).await,
-            Self::Cnpg(s) => s.store(table, body, rows).await,
-        }
-    }
-
-    async fn probe(&mut self) -> bool {
-        match self {
-            Self::StarRocks(s) => s.probe().await,
-            Self::Cnpg(s) => s.probe().await,
-        }
-    }
-}
-
 /// Shared per-worker store handle allowing bounded concurrent loads on a `LocalSet`.
 #[derive(Clone)]
 #[allow(clippy::large_enum_variant)]
@@ -116,16 +88,6 @@ pub(crate) enum StoreHandle {
 }
 
 impl StoreHandle {
-    pub(crate) fn from_worker_store(store: WorkerStore) -> Self {
-        match store {
-            WorkerStore::StarRocks(s) => Self::StarRocks(Rc::new(s)),
-            WorkerStore::Cnpg(s) => Self::Cnpg {
-                config: s.config().clone(),
-                idle: Rc::new(RefCell::new(vec![s])),
-            },
-        }
-    }
-
     pub(crate) async fn store(
         &self,
         table: TableId,
@@ -176,7 +138,7 @@ pub struct StarRocksStore {
 
 impl StarRocksStore {
     /// Creates a StarRocks Stream Load store. Production loads always use delimited CSV.
-    pub fn new(config: StreamLoadConfig, _format: SinkFormat) -> Result<Self, LoadError> {
+    pub fn new(config: StreamLoadConfig) -> Result<Self, LoadError> {
         let fe_authority = authority_of(&config.fe_url);
         let client = StreamLoadClient::new(config)?;
         let columns = TableId::ALL

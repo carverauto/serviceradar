@@ -110,6 +110,22 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
   end
 
   describe "StateStreamReconciler" do
+    test "settings read errors leave configured streams and durables untouched" do
+      request = fn _, _ -> flunk("unexpected JetStream request") end
+      assert {:error, :repo_unavailable} =
+               StateStreamReconciler.reconcile_settings(request, {:error, :repo_unavailable}, [])
+    end
+
+    test "passive replicas skip boot, periodic and manual topology requests" do
+      refute ServiceRadar.Cluster.ClusterStatus.coordinator?()
+      pid = start_supervised!({StateStreamReconciler,
+        name: :passive_writer_reconciler, interval_ms: 0, initial_delay_ms: 0,
+        connect_fun: fn -> flunk("passive replica connected") end})
+      send(pid, :reconcile)
+      assert :ok = StateStreamReconciler.reconcile(pid)
+    end
+
+
     test "uses active profile, provisions SNMP_TRAPS per-block durables, and updates max_bytes" do
       events = %{"config" => %{"name" => "events", "subjects" => ["events.>"]}}
       streams = start_supervised!({Agent, fn ->
@@ -147,6 +163,14 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
 
       assert :ok = StateStreamReconciler.reconcile_with(request, profile: :compact)
       st = Agent.get(streams, & &1)
+      health = st.streams["TELEMETRY_WRITER_HEALTH"]["config"]
+      assert health["subjects"] == ["serviceradar.telemetry_writer.health.>"]
+      assert health["max_bytes"] > 0 and health["max_age"] > 0
+      assert health["max_msgs_per_subject"] == 1
+      consumer = st.durables["TELEMETRY_WRITER_HEALTH.writer-health"]
+      assert consumer["deliver_subject"] == "serviceradar.telemetry_writer.heartbeat_delivery"
+      assert consumer["deliver_policy"] == "last_per_subject"
+      assert consumer["ack_policy"] == "none"
       assert st.streams["STATE_V1"]["config"]["num_replicas"] == 1
       assert st.streams["TELEMETRY_DLQ_V1"]["config"]["num_replicas"] == 1
       assert st.streams["SNMP_TRAPS"]["config"]["num_replicas"] == 1

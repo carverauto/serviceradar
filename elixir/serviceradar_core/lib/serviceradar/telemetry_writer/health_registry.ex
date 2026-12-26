@@ -4,7 +4,7 @@ defmodule ServiceRadar.TelemetryWriter.HealthRegistry do
   and computes cluster ingestion health (add-rust-telemetry-writer task 6.8).
 
   Heartbeats are the `ReplicaHealthReport` JSON the writer publishes on
-  `serviceradar.telemetry_writer.health` (`REPLICA_HEALTH_SUBJECT` and
+  `serviceradar.telemetry_writer.health.>` (`REPLICA_HEALTH_SUBJECT` and
   `HealthProbeState::report` in `rust/telemetry-writer/src/worker/`):
   `replica_id`, `ready`, `cutover_open`, `shutting_down`,
   `reported_at_unix_ms`, `leaf_source_messages`, a `workers` array and a
@@ -12,10 +12,7 @@ defmodule ServiceRadar.TelemetryWriter.HealthRegistry do
   `age_ms`, `rejected_version`, `rejected_reason`).
 
   Cluster ingestion is reported unhealthy when zero non-stale replicas are
-  ready (a replica that is shutting down is never ready). The writer does not
-  report per-stream consumers, so `:required_streams` only applies to
-  replicas that add `active_streams` or `consumer_lag` to their heartbeat;
-  leave it empty for the Rust writer.
+  ready or a required durable is missing from the ready replicas' lag reports.
 
   The GenServer drops replicas silent for longer than `stale_after_ms` every
   `prune_interval_ms`.
@@ -25,7 +22,7 @@ defmodule ServiceRadar.TelemetryWriter.HealthRegistry do
 
   alias ServiceRadar.TelemetryWriter.NatsSubscription
 
-  @default_heartbeat_subject "serviceradar.telemetry_writer.health"
+  @default_heartbeat_subject ServiceRadar.TelemetryWriter.StateStreamSpec.health_delivery_subject()
   @default_stale_after_ms 90_000
   @default_prune_interval_ms 30_000
 
@@ -44,7 +41,7 @@ defmodule ServiceRadar.TelemetryWriter.HealthRegistry do
     replicas: %{}
   ]
 
-  @doc "NATS subject the writer replicas publish heartbeats on."
+  @doc "JetStream delivery subject for writer heartbeats."
   @spec heartbeat_subject() :: String.t()
   def heartbeat_subject, do: @default_heartbeat_subject
 
@@ -222,7 +219,9 @@ defmodule ServiceRadar.TelemetryWriter.HealthRegistry do
   def handle_info({:msg, %{body: body}}, state) do
     with {:ok, %{} = payload} <- Jason.decode(body),
          id when is_binary(id) and id != "" <- fetch(payload, :replica_id, nil) do
-      {:noreply, record_heartbeat(state, id, payload)}
+      now = state.clock_fun.()
+      reported = non_neg_int(fetch(payload, :reported_at_unix_ms, nil)) || now
+      {:noreply, record_heartbeat(state, id, payload, min(now, reported))}
     else
       _ -> {:noreply, state}
     end

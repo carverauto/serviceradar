@@ -285,8 +285,8 @@ fn emit_metrics(
             ("metric_name", metric_name),
             ("partition", env.partition),
             ("agent_id", env.agent_id),
-            ("device_id", linked.unwrap_or(env.resource.device_id)),
-            ("target_device_ip", if fixed_device.is_some() { env.target_ip } else { "" }),
+            ("device_id", env.resource.device_id),
+            ("target_device_ip", env.target_ip),
         ] {
             feed_md5_component(&mut prefix_hasher, &mut prefix_first, name, value);
         }
@@ -375,7 +375,13 @@ fn emit_metrics(
             }
             let target = [env.target_ip, merged.get("host"), point_meta.get("target_device_ip"), merged.get("target")]
                 .into_iter().find(|v| !v.is_empty()).unwrap_or_default();
-            let device = fixed_device.or_else(|| attribution.as_ref().filter(|_| !host)?.value.device_by_confirmed_ip_str(env.partition, target)).unwrap_or_default();
+            let device = fixed_device.or_else(|| {
+                if host || !merged.get("web_property_id").trim().is_empty() {
+                    return None;
+                }
+                attribution.as_ref()?.value.device_by_confirmed_ip_str(env.partition, target)
+            }).unwrap_or_default();
+            let producer_index = (if_index > 0).then_some(if_index);
             if linked.is_some() && if_index == 0 && matches!(metric_name,
                 "network.bytes_recv" | "network.bytes_sent" | "network.packets_recv" | "network.packets_sent") {
                 if_index = attribution.as_ref().and_then(|a| a.value.recent_interface(device, merged.get("interface"))).unwrap_or(0);
@@ -408,17 +414,14 @@ fn emit_metrics(
             shared_metadata = shared;
             let mut hasher = prefix_hasher;
             let mut first = prefix_first;
-            if fixed_device.is_none() {
-                feed_md5_component(&mut hasher, &mut first, "device_id", device);
-            }
-            if fixed_device.is_none() || env.target_ip.is_empty() {
+            if env.target_ip.is_empty() {
                 feed_md5_component(&mut hasher, &mut first, "target_device_ip", target);
             }
             let mut series_key_hex = [0u8; 32];
             finalize_series_key(
                 hasher,
                 first,
-                opt_if_index,
+                producer_index,
                 merged.as_slice(),
                 &mut sorted_tags,
                 &mut series_key_hex,

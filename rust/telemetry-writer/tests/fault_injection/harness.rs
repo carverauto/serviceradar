@@ -208,10 +208,6 @@ pub async fn bind_and_pull(
     session
 }
 
-// ---------------------------------------------------------------------------
-// Programmable fake HTTP/1.1 StarRocks Stream Load server
-// ---------------------------------------------------------------------------
-
 pub enum FakeResponse {
     Stall,
     Success { loaded_rows: u64 },
@@ -428,17 +424,19 @@ impl Drop for RunningWorker {
 }
 
 pub async fn run_worker(nats: &TestNats, store_url: &str, dataset: DatasetId) -> RunningWorker {
-    if dataset == DatasetId::EdgeRecord {
+    if dataset.is_alert_feeding() {
         nats.js.create_key_value(async_nats::jetstream::kv::Config {
             bucket: jetstream_pull::DEFAULT_LEASE_BUCKET.into(), ..Default::default()
         }).await.unwrap();
     }
     let binding = serviceradar_telemetry_writer::worker::routing::active_bindings(&[dataset])[0];
-    let durable = durable_name(DEFAULT_CONSUMER_BASE, binding.consumer);
+    let mut durable = durable_name(DEFAULT_CONSUMER_BASE, binding.consumer);
+    if dataset == DatasetId::Logs { durable.push_str("-b000"); }
     let subject = match dataset {
         DatasetId::ExposureSnapshots => "exposure.>",
         DatasetId::AvailabilityTransitions => "availability.transitions.>",
         DatasetId::EdgeRecord => "telemetry.edge-record.v1.>",
+        DatasetId::Logs => "logs.>",
         _ => unreachable!(),
     };
     let stream = create_stream_and_durable(
@@ -461,9 +459,13 @@ pub fn worker_pool(url: &str, store_url: &str, dataset: DatasetId) -> Arc<Worker
     cfg.initial_settings.publish_retry_backoff_max_ms = 1000;
     cfg.worker_count = 1;
     cfg.pin_cores = false;
+    if dataset.is_alert_feeding() { cfg.require_cutover_marker = false; }
+    cfg.ordered_block_ids = vec![0];
+    if dataset == DatasetId::Logs {
+        cfg.lease_ttl = Duration::from_secs(2);
+        cfg.lease_renew_interval = Duration::from_millis(400);
+    }
     if dataset == DatasetId::EdgeRecord {
-        cfg.require_cutover_marker = false;
-        cfg.ordered_block_ids = vec![0];
         let addr: std::net::SocketAddr = store_url.parse().unwrap();
         cfg.cnpg = Some(serviceradar_telemetry_writer::worker::CnpgConfig {
             host: addr.ip().to_string(),
@@ -474,8 +476,7 @@ pub fn worker_pool(url: &str, store_url: &str, dataset: DatasetId) -> Arc<Worker
             sslmode: "disable".into(),
             tls_server_name: None,
             ca_file: None,
-            cert_file: None,
-            key_file: None,
+            cert_file: None, key_file: None,
         });
     } else {
         cfg.starrocks_fe_url = Some(store_url.to_owned());

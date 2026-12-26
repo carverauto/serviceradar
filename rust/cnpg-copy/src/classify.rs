@@ -31,7 +31,7 @@ pub const TRANSIENT_SQLSTATE_CLASSES: &[&str] = &["08", "40", "53", "57", "58"];
 /// Individual SQLSTATE codes classified as transient:
 /// - `55P03`: `lock_not_available`
 /// - `25006`: `read_only_sql_transaction` (demoted primary during failover)
-pub const TRANSIENT_SQLSTATES: &[&str] = &["55P03", "25006"];
+pub const TRANSIENT_SQLSTATES: &[&str] = &["55P03", "25006", "42501"];
 
 /// Classifies a 5-character PostgreSQL SQLSTATE code.
 #[must_use]
