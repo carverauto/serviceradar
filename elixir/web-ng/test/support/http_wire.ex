@@ -67,13 +67,52 @@ defmodule ServiceRadarWebNG.Test.HTTPWire do
   @doc """
   Sends one request on an HTTP/2 connection and returns
   `{conn, {status, headers, body}}`.
+
+  The body goes out as flow control allows, and stops once the response is
+  complete, so a server that answers before it has read the body is not
+  blocked.
   """
   def http2(conn, method, path, headers, body) do
-    {:ok, conn, ref} = Mint.HTTP2.request(conn, method, path, headers, body)
-    collect(conn, ref, %{headers: [], body: ""})
+    {:ok, conn, ref} = Mint.HTTP2.request(conn, method, path, headers, :stream)
+    stream(conn, ref, body, %{headers: [], body: ""})
   end
 
+  defp stream(conn, _ref, _body, %{done: true} = acc), do: result(conn, acc)
+
+  defp stream(conn, ref, "", acc) do
+    case Mint.HTTP2.stream_request_body(conn, ref, :eof) do
+      {:ok, conn} -> collect(conn, ref, acc)
+      {:error, conn, _reason} -> collect(conn, ref, acc)
+    end
+  end
+
+  defp stream(conn, ref, body, acc) do
+    window = min(Mint.HTTP2.get_window_size(conn, :connection), Mint.HTTP2.get_window_size(conn, {:request, ref}))
+    size = Enum.min([window, 16_384, byte_size(body)])
+
+    if size == 0 do
+      {conn, acc} = receive_frames(conn, ref, acc)
+      stream(conn, ref, body, acc)
+    else
+      <<chunk::binary-size(^size), rest::binary>> = body
+
+      case Mint.HTTP2.stream_request_body(conn, ref, chunk) do
+        {:ok, conn} -> stream(conn, ref, rest, acc)
+        {:error, conn, _reason} -> collect(conn, ref, acc)
+      end
+    end
+  end
+
+  defp result(conn, acc), do: {conn, {acc.status, acc.headers, acc.body}}
+
+  defp collect(conn, _ref, %{done: true} = acc), do: result(conn, acc)
+
   defp collect(conn, ref, acc) do
+    {conn, acc} = receive_frames(conn, ref, acc)
+    collect(conn, ref, acc)
+  end
+
+  defp receive_frames(conn, ref, acc) do
     {:ok, conn, responses} = Mint.HTTP2.recv(conn, 0, @timeout)
 
     acc =
@@ -82,11 +121,12 @@ defmodule ServiceRadarWebNG.Test.HTTPWire do
         {:headers, ^ref, headers}, acc -> %{acc | headers: acc.headers ++ headers}
         {:data, ^ref, data}, acc -> %{acc | body: acc.body <> data}
         {:done, ^ref}, acc -> Map.put(acc, :done, true)
+        {:error, ^ref, _reason}, %{done: true} = acc -> acc
         {:error, ^ref, reason}, _acc -> raise "HTTP/2 stream failed: #{inspect(reason)}"
         _other, acc -> acc
       end)
 
-    if acc[:done], do: {conn, {acc.status, acc.headers, acc.body}}, else: collect(conn, ref, acc)
+    {conn, acc}
   end
 
   defp read_head(socket, buffer) do
@@ -101,8 +141,17 @@ defmodule ServiceRadarWebNG.Test.HTTPWire do
             {String.downcase(name), String.trim(value)}
           end)
 
-        {"content-length", length} = List.keyfind(headers, "content-length", 0)
-        {status, headers, read_exact(socket, rest, String.to_integer(length))}
+        cond do
+          status in 100..199 ->
+            read_head(socket, rest)
+
+          status in [204, 304] ->
+            {status, headers, ""}
+
+          true ->
+            {"content-length", length} = List.keyfind(headers, "content-length", 0)
+            {status, headers, read_exact(socket, rest, String.to_integer(length))}
+        end
 
       [_incomplete] ->
         {:ok, data} = :gen_tcp.recv(socket, 0, @timeout)

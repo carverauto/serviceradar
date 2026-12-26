@@ -57,10 +57,12 @@ defmodule ServiceRadarWebNGWeb.Api.FieldSurveyStreamControllerTest do
     port = HTTPWire.listen!(ServiceRadarWebNGWeb.Endpoint)
     path = "/v1/field-survey/#{Ecto.UUID.generate()}/room-artifacts"
 
-    for {credentials, status, error} <- [
-          {[{"authorization", "Bearer " <> token}], 413, "artifact_too_large"},
-          {[], 401, "unauthorized"}
-        ] do
+    cases = [
+      {[{"authorization", "Bearer " <> token}], 413, "artifact_too_large"},
+      {[], 401, "unauthorized"}
+    ]
+
+    for {credentials, status, error} <- cases do
       socket = HTTPWire.open_http1(port)
       headers = [{"content-type", "application/octet-stream"} | credentials]
       {got, headers, body} = HTTPWire.http1(socket, "POST", path, headers, String.duplicate("a", 17))
@@ -69,5 +71,14 @@ defmodule ServiceRadarWebNGWeb.Api.FieldSurveyStreamControllerTest do
       assert List.keyfind(headers, "connection", 0) == {"connection", "close"}
       assert HTTPWire.await_close(socket) == :closed
     end
+
+    Enum.reduce(cases ++ cases, HTTPWire.open_http2(port), fn {credentials, status, error}, conn ->
+      headers = [{"content-type", "application/octet-stream"} | credentials]
+      {conn, {got, headers, body}} = HTTPWire.http2(conn, "POST", path, headers, String.duplicate("a", 17))
+
+      assert {got, Jason.decode!(body)["error"]} == {status, error}
+      assert List.keyfind(headers, "connection", 0) == nil
+      conn
+    end)
   end
 end

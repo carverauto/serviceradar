@@ -7,8 +7,8 @@ defmodule ServiceRadarWebNGWeb.RefusedRequestBody do
   only when the server knows that it has read the current body to its end. As a
   plug, this module registers a step that runs before any response to a request
   that carries a body. The step closes the connection unless the `conn` that
-  sends the response came from a complete read through `read_body/2`, or was
-  passed through `mark_read/1` by a reader that consumed the body another way.
+  sends the response came from a complete read through `read_body/2` or
+  `parse_to_end/3`.
 
   That covers a body refused part way, a response sent before the body was read,
   and a response sent from the `conn` that existed before the body was read.
@@ -43,9 +43,32 @@ defmodule ServiceRadarWebNGWeb.RefusedRequestBody do
     end
   end
 
-  @doc "Records that the body of this request was read to its end."
-  @spec mark_read(Plug.Conn.t()) :: Plug.Conn.t()
-  def mark_read(conn), do: Plug.Conn.put_private(conn, @read_key, true)
+  @doc """
+  Runs `parse` on `conn` and records a complete read when the adapter reported
+  the end of the body during it.
+
+  For a parser that reads the body itself and may stop before its end, such as
+  the multipart parser at a closing boundary. Whatever remains is read and
+  discarded up to `limit` bytes; a body that does not end within them stays
+  unrecorded.
+  """
+  @spec parse_to_end(Plug.Conn.t(), pos_integer(), (Plug.Conn.t() -> Plug.Conn.t())) :: Plug.Conn.t()
+  def parse_to_end(%{adapter: adapter} = conn, limit, parse) do
+    parsed = parse.(%{conn | adapter: {__MODULE__, {adapter, false}}})
+    {__MODULE__, {adapter, ended?}} = parsed.adapter
+    parsed = %{parsed | adapter: adapter}
+
+    if ended?, do: mark_read(parsed), else: discard_rest(parsed, limit)
+  end
+
+  @doc false
+  def read_req_body({{module, state}, ended?}, opts) do
+    case module.read_req_body(state, opts) do
+      {:ok, data, state} -> {:ok, data, {{module, state}, true}}
+      {:more, data, state} -> {:more, data, {{module, state}, ended?}}
+      {:error, _reason} = error -> error
+    end
+  end
 
   @doc """
   Adds `connection: close` to an HTTP/1.x response.
@@ -58,6 +81,15 @@ defmodule ServiceRadarWebNGWeb.RefusedRequestBody do
       Plug.Conn.put_resp_header(conn, "connection", "close")
     else
       conn
+    end
+  end
+
+  defp mark_read(conn), do: Plug.Conn.put_private(conn, @read_key, true)
+
+  defp discard_rest(conn, limit) do
+    case read_body(conn, length: limit, read_length: limit) do
+      {status, _rest, conn} when status in [:ok, :more] -> conn
+      {:error, _reason} -> conn
     end
   end
 

@@ -2,10 +2,11 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageControllerTest do
   use ServiceRadarWebNGWeb.ConnCase, async: false
 
   import Ash.Expr
-  import ServiceRadarWebNG.AshTestHelpers, only: [system_actor: 0]
+  import ServiceRadarWebNG.AshTestHelpers, only: [admin_user_fixture: 0, system_actor: 0]
 
   alias ServiceRadar.Plugins.Plugin
   alias ServiceRadar.Plugins.PluginPackage
+  alias ServiceRadarWebNG.Auth.Guardian
   alias ServiceRadarWebNG.Plugins.Packages
   alias ServiceRadarWebNG.Plugins.Storage
   alias ServiceRadarWebNG.PluginStorageTestClient
@@ -15,6 +16,11 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageControllerTest do
   require Ash.Query
 
   @moduletag :web_ng_shared_fixture_db
+
+  @ordinary 1_048_576
+  @definition 4_194_304
+  @multipart "multipart/form-data; boundary=synthetic"
+  @part ~s(--synthetic\r\nContent-Disposition: form-data; name="value"\r\n\r\n)
 
   @manifest %{
     "id" => "unifi-protect-camera",
@@ -98,15 +104,25 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageControllerTest do
     |> Ash.Changeset.for_update(:update, %{wasm_object_key: object_key}, actor: system_actor())
     |> Ash.update!(actor: system_actor())
 
-    socket = ServiceRadarWebNGWeb.Endpoint |> HTTPWire.listen!() |> HTTPWire.open_http1()
+    port = HTTPWire.listen!(ServiceRadarWebNGWeb.Endpoint)
+    socket = HTTPWire.open_http1(port)
+    path = "/api/plugin-packages/#{package.id}/blob"
     headers = [{"content-type", "application/wasm"}, {"x-serviceradar-plugin-token", token}]
+    body = String.duplicate("a", limit + 1)
 
-    {status, headers, body} =
-      HTTPWire.http1(socket, "PUT", "/api/plugin-packages/#{package.id}/blob", headers, String.duplicate("a", limit + 1))
+    {status, response_headers, response} = HTTPWire.http1(socket, "PUT", path, headers, body)
 
-    assert {status, Jason.decode!(body)["error"]} == {413, "payload_too_large"}
-    assert List.keyfind(headers, "connection", 0) == {"connection", "close"}
+    assert {status, Jason.decode!(response)["error"]} == {413, "payload_too_large"}
+    assert List.keyfind(response_headers, "connection", 0) == {"connection", "close"}
     assert HTTPWire.await_close(socket) == :closed
+
+    Enum.reduce([:first, :second], HTTPWire.open_http2(port), fn attempt, conn ->
+      {conn, {status, response_headers, response}} = HTTPWire.http2(conn, "PUT", path, headers, body)
+      assert {status, Jason.decode!(response)["error"]} == {413, "payload_too_large"}, "#{attempt}"
+      assert List.keyfind(response_headers, "connection", 0) == nil, "#{attempt}"
+      conn
+    end)
+
     refute Storage.blob_exists?(object_key)
   end
 
@@ -234,6 +250,69 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageControllerTest do
 
     assert conn.status == 401
   end
+
+  describe "a body behind authentication, over the wire" do
+    setup do
+      {:ok, token, _claims} = Guardian.create_access_token(admin_user_fixture())
+      %{port: HTTPWire.listen!(ServiceRadarWebNGWeb.Endpoint), token: token}
+    end
+
+    test "a larger document over its limit closes an HTTP/1.1 connection and one read to its end does not",
+         %{port: port, token: token} do
+      headers = [{"authorization", "Bearer " <> token}, {"content-type", "application/json"}]
+
+      for body <- [json(@definition + 1), ~s({"value":)] do
+        socket = HTTPWire.open_http1(port)
+        {status, response_headers, _body} = HTTPWire.http1(socket, "POST", "/api/v1/scans", headers, body)
+
+        assert status == 400
+        assert List.keyfind(response_headers, "connection", 0) == {"connection", "close"}
+        assert HTTPWire.await_close(socket) == :closed
+      end
+
+      socket = HTTPWire.open_http1(port)
+
+      for attempt <- [:first, :second] do
+        {_status, response_headers, _body} = HTTPWire.http1(socket, "POST", "/api/v1/scans", headers, json(@ordinary + 1))
+        assert List.keyfind(response_headers, "connection", 0) == nil, "#{attempt}"
+      end
+
+      Enum.reduce([json(@definition + 1), ~s({"value":), json(@ordinary + 1)], HTTPWire.open_http2(port), fn body, conn ->
+        {conn, {_status, response_headers, _body}} = HTTPWire.http2(conn, "POST", "/api/v1/scans", headers, body)
+        assert List.keyfind(response_headers, "connection", 0) == nil
+        conn
+      end)
+    end
+
+    # RFC 2046, section 5.1.1: bytes after the closing boundary belong to the
+    # body. The connection stays open only when the body was read to its end.
+    test "a multipart upload keeps its connection only when its body was read to its end",
+         %{port: port, token: token} do
+      complete = @part <> "example\r\n--synthetic--\r\n"
+
+      for {name, content_type, body, open?} <- [
+            {"complete", @multipart, complete, true},
+            {"short epilogue", @multipart, complete <> "epilogue", true},
+            {"epilogue past the budget", @multipart, complete <> :binary.copy("a", 3 * @ordinary), false},
+            {"no boundary", "multipart/form-data", @part <> :binary.copy("a", 3 * @ordinary), false}
+          ] do
+        socket = HTTPWire.open_http1(port)
+        headers = [{"authorization", "Bearer " <> token}, {"content-type", content_type}]
+        {_status, response_headers, _body} = HTTPWire.http1(socket, "POST", "/api/v2/catalog/packs/import", headers, body)
+
+        if open? do
+          assert List.keyfind(response_headers, "connection", 0) == nil, name
+          {_status, again, _body} = HTTPWire.http1(socket, "POST", "/api/v2/catalog/packs/import", headers, body)
+          assert List.keyfind(again, "connection", 0) == nil, name
+        else
+          assert List.keyfind(response_headers, "connection", 0) == {"connection", "close"}, name
+          assert HTTPWire.await_close(socket) == :closed, name
+        end
+      end
+    end
+  end
+
+  defp json(size), do: ~s({"value":") <> :binary.copy("a", size - byte_size(~s({"value":""}))) <> ~s("})
 
   defp reload_package(id) do
     PluginPackage

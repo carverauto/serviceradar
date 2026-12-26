@@ -1,26 +1,24 @@
 defmodule ServiceRadarWebNGWeb.Plugs.RefusedBodyConnectionTest do
   @moduledoc """
-  The endpoint, seen from the proxy in front of it.
+  The endpoint, seen from the proxy in front of it, for the requests that need
+  no database. The cases behind authentication and the upload and CSP routes
+  are in the database lane, next to their controllers.
 
   RFC 9112, section 9.6: a server that will not reuse an HTTP/1.1 connection
   sends `connection: close` and closes it after the response. A body that was
   not read to its end leaves the framing of the next request unknown, so such a
-  response must close the connection. RFC 9113, section 8.2.2, forbids the
-  header in HTTP/2, where every request has its own stream.
+  response must close the connection, and a body read to its end must not.
+  RFC 9113, section 8.2.2, forbids the header in HTTP/2, where every request has
+  its own stream.
   """
 
   use ExUnit.Case, async: false
 
-  import Plug.Conn
-  import Plug.Test
-
   alias ServiceRadarWebNG.Test.HTTPWire
-  alias ServiceRadarWebNGWeb.Plugs.SafeParsers
 
   @moduletag :db_free
 
   @ordinary 1_048_576
-  @definition 4_194_304
   @small 65_536
   @callback_limit 4_096
 
@@ -31,139 +29,89 @@ defmodule ServiceRadarWebNGWeb.Plugs.RefusedBodyConnectionTest do
 
   @callback_path "/api/v1/automation/callback-grants/example/actions/remote_access.ssh_ca.bundle.read"
 
-  # The endpoint's body plugs with the route's `:large_json_body` step, as a
-  # caller that passed authentication reaches them.
-  defmodule AfterAuthentication do
-    @moduledoc false
-    use Plug.Builder, init_mode: :runtime
+  # The routes whose limit is smaller than the ordinary one, spelled the way the
+  # router decodes them, with the status of a refusal.
+  @small_limit_routes [
+    {"/%6Fauth/token", @form, @small, 400},
+    {"/auth/sign%2Din", @form, @small, 400},
+    {"/auth/local/%73ign-in", @form, @small, 400},
+    {"/topology/%71uery", @json, @small, 400},
+    {@callback_path <> "/", @json, @callback_limit, 401}
+  ]
 
-    plug ServiceRadarWebNGWeb.RefusedRequestBody
-
-    plug ServiceRadarWebNGWeb.Plugs.SafeParsers,
-      parsers: [:urlencoded, :multipart, :json],
-      pass: ["*/*"],
-      json_decoder: Jason,
-      body_reader: {ServiceRadarWebNGWeb.Api.RawBodyReader, :read_body, []},
-      length: 67_108_864
-
-    plug ServiceRadarWebNGWeb.Plugs.LargeJsonBody
-    plug :accept
-
-    def accept(conn, _opts), do: Plug.Conn.send_resp(conn, 200, "accepted")
+  setup do
+    %{port: HTTPWire.listen!(ServiceRadarWebNGWeb.Endpoint)}
   end
 
-  describe "over HTTP/1.1" do
-    setup do
-      %{endpoint: HTTPWire.listen!(ServiceRadarWebNGWeb.Endpoint), signed_in: HTTPWire.listen!(AfterAuthentication)}
-    end
+  test "a refused body closes an HTTP/1.1 connection", %{port: port} do
+    for {name, path, content_type, body, status} <- refused() do
+      socket = HTTPWire.open_http1(port)
+      {got, headers, _body} = HTTPWire.http1(socket, "POST", path, [{"content-type", content_type}], body)
 
-    test "a refused body closes the connection", %{endpoint: endpoint, signed_in: signed_in} do
-      for {name, port, path, content_type, body, status} <- [
-            {"JSON over the limit", endpoint, "/api/query", @json, json(@ordinary + 1), 400},
-            {"malformed JSON", endpoint, "/api/query", @json, ~s({"value":), 400},
-            {"multipart over the limit", endpoint, "/api/query", @multipart, @note <> :binary.copy("a", @ordinary), 400},
-            {"multipart without a closing boundary", endpoint, "/api/query", @multipart, @note <> "example", 400},
-            {"automation callback over its limit", endpoint, @callback_path, @json, json(@callback_limit + 1), 401},
-            {"larger document over its limit", signed_in, "/api/v1/scans", @json, json(@definition + 1), 400},
-            {"malformed larger document", signed_in, "/api/v1/scans", @json, ~s({"value":), 400}
-          ] do
-        assert_closes(port, path, content_type, body, status, name)
-      end
-    end
-
-    test "an answer sent before the body is read closes the connection", %{endpoint: endpoint} do
-      # Authentication refuses this caller before the route reads its document.
-      assert_closes(endpoint, "/api/v1/scans", @json, json(64), 401, "unauthenticated scan")
-    end
-
-    test "a body read to its end leaves the connection open", %{endpoint: endpoint, signed_in: signed_in} do
-      for {port, path, content_type, body, status} <- [
-            {endpoint, "/api/v1/identity/resolve", @json, json(64), 401},
-            {signed_in, "/api/v1/scans", @json, json(@ordinary + 1), 200},
-            {signed_in, "/api/query", @multipart, @note <> "example\r\n--synthetic--\r\n", 200}
-          ] do
-        socket = HTTPWire.open_http1(port)
-
-        for attempt <- [:first, :second] do
-          {got, headers, _body} = HTTPWire.http1(socket, "POST", path, [{"content-type", content_type}], body)
-          assert got == status, "#{path} #{attempt}"
-          assert List.keyfind(headers, "connection", 0) == nil, "#{path} #{attempt}"
-        end
-      end
+      assert got == status, name
+      assert List.keyfind(headers, "connection", 0) == {"connection", "close"}, name
+      assert HTTPWire.await_close(socket) == :closed, name
     end
   end
 
-  test "an HTTP/2 connection stays open after every refusal" do
-    conn = ServiceRadarWebNGWeb.Endpoint |> HTTPWire.listen!() |> HTTPWire.open_http2()
+  test "a body read to its end leaves an HTTP/1.1 connection open for the next request", %{port: port} do
+    socket = HTTPWire.open_http1(port)
 
-    requests = [
-      {"/api/query", ~s({"value":), 400},
-      {@callback_path, json(@callback_limit + 1), 401},
-      {"/api/v1/scans", json(64), 401},
-      {"/api/v1/identity/resolve", json(64), 401}
-    ]
+    for attempt <- [:first, :second] do
+      {status, headers, _body} =
+        HTTPWire.http1(socket, "POST", "/api/v1/identity/resolve", [{"content-type", @json}], json(64))
 
-    Enum.reduce(requests, conn, fn {path, body, status}, conn ->
-      {conn, {got, headers, _body}} = HTTPWire.http2(conn, "POST", path, [{"content-type", @json}], body)
+      assert status == 401, "#{attempt}"
+      assert List.keyfind(headers, "connection", 0) == nil, "#{attempt}"
+    end
+  end
 
+  test "a small-limit route reads a body at its limit and refuses one byte more", %{port: port} do
+    for {path, content_type, limit, status} <- @small_limit_routes do
+      headers = [{"content-type", content_type}]
+
+      {_status, accepted, _body} =
+        port |> HTTPWire.open_http1() |> HTTPWire.http1("POST", path, headers, body(content_type, limit))
+
+      assert List.keyfind(accepted, "connection", 0) == nil, path
+
+      socket = HTTPWire.open_http1(port)
+      {got, refused, _body} = HTTPWire.http1(socket, "POST", path, headers, body(content_type, limit + 1))
       assert got == status, path
-      assert List.keyfind(headers, "connection", 0) == nil, path
+      assert List.keyfind(refused, "connection", 0) == {"connection", "close"}, path
+      assert HTTPWire.await_close(socket) == :closed, path
+    end
+  end
+
+  test "an HTTP/2 connection serves every request after a refusal", %{port: port} do
+    at_limit =
+      Enum.map(@small_limit_routes, fn {path, content_type, limit, _status} ->
+        {"at the limit of #{path}", path, content_type, body(content_type, limit), nil}
+      end)
+
+    accepted = [{"read to its end", "/api/v1/identity/resolve", @json, json(64), 401} | at_limit]
+
+    Enum.reduce(refused() ++ accepted, HTTPWire.open_http2(port), fn {name, path, content_type, body, status}, conn ->
+      {conn, {got, headers, _body}} = HTTPWire.http2(conn, "POST", path, [{"content-type", content_type}], body)
+
+      if status, do: assert(got == status, name)
+      assert List.keyfind(headers, "connection", 0) == nil, name
       conn
     end)
   end
 
-  test "an encoded path has the body limit of the route it reaches" do
-    for {path, content_type, limit} <- [
-          {"/%6Fauth/token", @form, @small},
-          {"/auth/sign%2Din", @form, @small},
-          {"/auth/local/%73ign-in", @form, @small},
-          {"/topology/%71uery", @json, @small}
-        ] do
-      accepted = path |> request(content_type, body(content_type, limit)) |> before_routing()
-      refute accepted.halted, path
-      assert %{"value" => _value} = accepted.body_params
-
-      refused = path |> request(content_type, body(content_type, limit + 1)) |> before_routing()
-      assert {refused.halted, refused.status} == {true, 400}, path
-    end
-  end
-
-  test "a trailing slash keeps the automation callback limit and its denial" do
-    path = @callback_path <> "/"
-
-    accepted = path |> request(@json, json(@callback_limit)) |> before_routing()
-    refute accepted.halted
-    assert %{"value" => _value} = accepted.body_params
-
-    refused = path |> request(@json, json(@callback_limit + 1)) |> before_routing()
-    assert refused.halted
-    assert refused.status == 401
-    assert Jason.decode!(refused.resp_body) == %{"error" => "callback_denied"}
-  end
-
-  defp request(path, content_type, body) do
-    "POST" |> conn(path, body) |> put_req_header("content-type", content_type)
-  end
-
-  defp before_routing(conn) do
-    opts =
-      SafeParsers.init(
-        parsers: [:urlencoded, :multipart, :json],
-        pass: ["*/*"],
-        json_decoder: Jason,
-        length: 67_108_864
-      )
-
-    SafeParsers.call(conn, opts)
-  end
-
-  defp assert_closes(port, path, content_type, body, status, name) do
-    socket = HTTPWire.open_http1(port)
-    {got, headers, _body} = HTTPWire.http1(socket, "POST", path, [{"content-type", content_type}], body)
-
-    assert got == status, name
-    assert List.keyfind(headers, "connection", 0) == {"connection", "close"}, name
-    assert HTTPWire.await_close(socket) == :closed, name
+  defp refused do
+    [
+      {"JSON over the limit", "/api/query", @json, json(@ordinary + 1), 400},
+      {"malformed JSON", "/api/query", @json, ~s({"value":), 400},
+      {"multipart over the limit", "/api/query", @multipart, @note <> :binary.copy("a", @ordinary), 400},
+      {"multipart without a closing boundary", "/api/query", @multipart, @note <> "example", 400},
+      {"automation callback over its limit", @callback_path, @json, json(@callback_limit + 1), 401},
+      {"scan refused before its document is read", "/api/v1/scans", @json, json(64), 401}
+    ] ++
+      Enum.map(@small_limit_routes, fn {path, content_type, limit, status} ->
+        {"over the limit of #{path}", path, content_type, body(content_type, limit + 1), status}
+      end)
   end
 
   # Bodies of exactly `size` bytes.

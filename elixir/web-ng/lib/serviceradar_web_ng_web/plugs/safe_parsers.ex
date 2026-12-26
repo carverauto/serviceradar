@@ -143,8 +143,11 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsers do
   end
 
   defp parse_body(conn, opts) do
-    parsed = Plug.Parsers.call(conn, opts)
-    if multipart_form?(conn), do: RefusedRequestBody.mark_read(parsed), else: parsed
+    if multipart?(conn) do
+      RefusedRequestBody.parse_to_end(conn, @ordinary_body_length, &Plug.Parsers.call(&1, opts))
+    else
+      Plug.Parsers.call(conn, opts)
+    end
   end
 
   # Plug budgets files and fields separately and ignores :body_reader for
@@ -178,16 +181,6 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsers do
     case Plug.Conn.get_req_header(conn, "content-type") do
       [content_type | _] -> String.starts_with?(String.downcase(content_type), "multipart/")
       [] -> false
-    end
-  end
-
-  # The multipart types that `Plug.Parsers.MULTIPART` reads to the end.
-  defp multipart_form?(conn) do
-    with [content_type | _] <- Plug.Conn.get_req_header(conn, "content-type"),
-         {:ok, "multipart", subtype, _params} <- Plug.Conn.Utils.content_type(content_type) do
-      subtype in ["form-data", "mixed"]
-    else
-      _ -> false
     end
   end
 

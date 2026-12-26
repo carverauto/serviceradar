@@ -50,6 +50,8 @@ defmodule ServiceRadarWebNGWeb.Endpoint do
     websocket: [connect_info: [session: @session_options]],
     longpoll: false
 
+  plug ServiceRadarWebNGWeb.RefusedRequestBody
+
   # Serve Boomerang RUM bundle with CORS, Timing-Allow-Origin, and cache headers
   # so third-party/external sites can load it with crossorigin="anonymous".
   @rum_static_headers %{
@@ -111,7 +113,6 @@ defmodule ServiceRadarWebNGWeb.Endpoint do
 
   plug Plug.RequestId
   plug Plug.Telemetry, event_prefix: [:phoenix, :endpoint]
-  plug ServiceRadarWebNGWeb.RefusedRequestBody
 
   plug ServiceRadarWebNGWeb.Plugs.SafeParsers,
     parsers: [:urlencoded, :multipart, :json],
