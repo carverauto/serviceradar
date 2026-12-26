@@ -140,14 +140,16 @@ defmodule ServiceRadarWebNGWeb.Api.CliSessionControllerTest do
     refute Enum.any?(own["sessions"], &(&1["jti"] == session.jti))
   end
 
-  test "a structured user_id filter is rejected instead of ignored" do
+  test "structured and blank user_id filters are rejected instead of ignored" do
     admin = AccountsFixtures.user_fixture(%{role: :admin})
 
-    assert build_conn()
-           |> log_in_api_user(admin)
-           |> get("/api/v1/cli-sessions?user_id[]=abc")
-           |> json_response(400)
-           |> Access.get("error") == "invalid_user_id"
+    for query <- ["user_id[]=abc", "user_id=", "user_id=%20"] do
+      assert build_conn()
+             |> log_in_api_user(admin)
+             |> get("/api/v1/cli-sessions?#{query}")
+             |> json_response(400)
+             |> Access.get("error") == "invalid_user_id"
+    end
   end
 
   test "caller missing cli.session permissions receives 403" do

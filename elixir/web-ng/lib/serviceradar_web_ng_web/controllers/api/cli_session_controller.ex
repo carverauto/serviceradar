@@ -7,7 +7,6 @@ defmodule ServiceRadarWebNGWeb.Api.CliSessionController do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Identity.CliSession
-  alias ServiceRadar.Identity.RevokedToken
   alias ServiceRadarWebNG.Auth.CliSessions
   alias ServiceRadarWebNG.Auth.TokenRevocation
   alias ServiceRadarWebNG.RBAC
@@ -127,13 +126,15 @@ defmodule ServiceRadarWebNGWeb.Api.CliSessionController do
       |> Ash.Query.limit(limit)
 
     with {:ok, rows} <- Ash.read(query, actor: actor),
-         {:ok, cutoffs} <- revocation_cutoffs(rows) do
+         {:ok, cutoffs} <- TokenRevocation.user_revocation_cutoffs(Enum.map(rows, & &1.user_id)) do
       {:ok, Enum.map(rows, &session_to_json(&1, Map.get(cutoffs, &1.user_id), true))}
     end
   end
 
   defp list_own(actor, user_id, limit) do
-    with {:ok, cutoff} <- revocation_cutoff(user_id) do
+    with {:ok, cutoffs} <- TokenRevocation.user_revocation_cutoffs([user_id]) do
+      cutoff = Map.get(cutoffs, user_id)
+
       query =
         CliSession
         |> Ash.Query.for_read(:active_by_user, %{user_id: user_id}, actor: actor)
@@ -160,27 +161,6 @@ defmodule ServiceRadarWebNGWeb.Api.CliSessionController do
 
   defp respond_sessions(_conn, _scope_label, {:error, error}), do: {:error, error}
 
-  defp revocation_cutoffs(rows) do
-    rows
-    |> Enum.map(& &1.user_id)
-    |> Enum.uniq()
-    |> Enum.reduce_while({:ok, %{}}, fn user_id, {:ok, acc} ->
-      case revocation_cutoff(user_id) do
-        {:ok, cutoff} -> {:cont, {:ok, Map.put(acc, user_id, cutoff)}}
-        {:error, _} = error -> {:halt, error}
-      end
-    end)
-  end
-
-  defp revocation_cutoff(user_id) do
-    case TokenRevocation.get_revocation_info(RevokedToken.user_marker_jti(user_id)) do
-      {:ok, %{revoked_before: %DateTime{} = cutoff}} -> {:ok, cutoff}
-      {:ok, _entry} -> {:ok, nil}
-      :not_found -> {:ok, nil}
-      {:error, _} -> {:error, :revocation_unavailable}
-    end
-  end
-
   defp maybe_issued_since(query, nil), do: query
   defp maybe_issued_since(query, cutoff), do: Ash.Query.filter(query, issued_at >= ^cutoff)
 
@@ -193,15 +173,9 @@ defmodule ServiceRadarWebNGWeb.Api.CliSessionController do
   defp parse_user_id_filter(nil), do: {:ok, nil}
 
   defp parse_user_id_filter(value) when is_binary(value) do
-    case String.trim(value) do
-      "" ->
-        {:ok, nil}
-
-      trimmed ->
-        case UserSessionAuth.cast_uuid(trimmed) do
-          {:ok, uuid} -> {:ok, uuid}
-          {:error, :invalid_uuid} -> {:error, :invalid_user_id}
-        end
+    case UserSessionAuth.cast_uuid(String.trim(value)) do
+      {:ok, uuid} -> {:ok, uuid}
+      {:error, :invalid_uuid} -> {:error, :invalid_user_id}
     end
   end
 

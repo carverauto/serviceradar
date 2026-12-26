@@ -113,7 +113,7 @@ defmodule ServiceRadarWebNGWeb.Api.RbacGrantController do
         bad_request(conn, "invalid_source", "source must be one of: authored, package")
 
       {:error, :invalid_cursor} ->
-        bad_request(conn, "invalid_cursor", "after and before cursors cannot both be set")
+        bad_request(conn, "invalid_cursor", "Supply at most one non-empty after or before cursor")
 
       {:error, {:share_denied, source}} ->
         forbidden(conn, "Missing dashboard share permission for #{source}")
@@ -274,12 +274,14 @@ defmodule ServiceRadarWebNGWeb.Api.RbacGrantController do
   defp parse_source("package"), do: {:ok, :package}
   defp parse_source(_), do: {:error, :invalid_source}
 
-  defp parse_selector(%{"after" => a, "before" => b}) when is_binary(a) and a != "" and is_binary(b) and b != "",
-    do: {:error, :invalid_cursor}
-
-  defp parse_selector(%{"after" => a}) when is_binary(a) and a != "", do: {:ok, {:after, a}}
-  defp parse_selector(%{"before" => b}) when is_binary(b) and b != "", do: {:ok, {:before, b}}
-  defp parse_selector(_), do: {:ok, :first}
+  defp parse_selector(params) do
+    case {Map.fetch(params, "after"), Map.fetch(params, "before")} do
+      {:error, :error} -> {:ok, :first}
+      {{:ok, a}, :error} when is_binary(a) and a != "" -> {:ok, {:after, a}}
+      {:error, {:ok, b}} when is_binary(b) and b != "" -> {:ok, {:before, b}}
+      _ -> {:error, :invalid_cursor}
+    end
+  end
 
   defp group_role_to_json(%UserGroup{} = group) do
     %{

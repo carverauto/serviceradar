@@ -141,7 +141,7 @@ defmodule ServiceRadarWebNGWeb.Api.UserGroupControllerTest do
   end
 
   test "identity.user_groups.manage alone sets a group homepage", %{marker: marker} do
-    manager = manage_only_user(["identity.user_groups.manage"])
+    manager = manage_only_user(marker, ["identity.user_groups.manage"])
     {:ok, group} = UserGroup.create_group(%{name: "#{marker}-manage-only"}, actor: system_actor())
 
     updated =
@@ -153,14 +153,14 @@ defmodule ServiceRadarWebNGWeb.Api.UserGroupControllerTest do
     assert updated["homepage_choice"] == "overview"
   end
 
-  defp manage_only_user(permissions) do
+  defp manage_only_user(marker, permissions) do
     system = system_actor()
 
     profile =
       RoleProfile
       |> Ash.Changeset.for_create(
         :create,
-        %{name: "ug-manage-#{System.unique_integer([:positive])}", permissions: permissions},
+        %{name: "#{marker}-profile", permissions: permissions},
         actor: system,
         context: %{privilege_boundary_owned: true}
       )
@@ -175,6 +175,6 @@ defmodule ServiceRadarWebNGWeb.Api.UserGroupControllerTest do
   defp cleanup!(marker) do
     groups = from(g in "user_groups", prefix: "platform", where: like(g.name, ^"#{marker}-%"))
     Repo.delete_all(groups)
-    Repo.delete_all(from(p in "role_profiles", prefix: "platform", where: like(p.name, "ug-manage-%")))
+    Repo.delete_all(from(p in "role_profiles", prefix: "platform", where: p.name == ^"#{marker}-profile"))
   end
 end

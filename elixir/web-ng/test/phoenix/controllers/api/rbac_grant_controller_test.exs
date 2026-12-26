@@ -97,6 +97,13 @@ defmodule ServiceRadarWebNGWeb.Api.RbacGrantControllerTest do
            |> json_response(400)
            |> Access.get("error") == "invalid_source"
 
+    for cursor <- ["after[]=abc", "before[]=abc", "after=", "before=", "after=a&before=b"] do
+      assert conn
+             |> get("/api/admin/user-groups/#{ctx.group.id}/dashboard-grants?source=authored&#{cursor}")
+             |> json_response(400)
+             |> Access.get("error") == "invalid_cursor"
+    end
+
     revoked =
       conn
       |> delete(~p"/api/admin/user-groups/#{ctx.group.id}/dashboard-grants/#{ctx.dashboard.id}?source=authored")
