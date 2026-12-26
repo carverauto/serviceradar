@@ -4,8 +4,13 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelation do
 
   Event producers often know a hostname, node name, agent id, or IP address before
   they know the canonical `ocsf_devices.uid`. This helper keeps OCSF event
-  metadata stable by preferring explicit device UIDs, then agent mappings, then
-  inventory IP/hostname lookups.
+  metadata stable by preferring explicit device UIDs, then agent and workload
+  mappings, then inventory IP lookups, and finally hostname/name lookups as a
+  unique last resort. Name lookups are scoped to the candidate's partition when
+  present and attribute only when exactly one live device matches; an ambiguous
+  name leaves the event unattributed without falling through, emits
+  `[:serviceradar, :event_writer, :device_correlation, :cache]` with
+  `%{result: :ambiguous_name}`, and is negatively cached as a miss.
 
   Outside an active `ServiceRadar.Repo` transaction, each database lookup runs
   in a linked task with a 1,500 ms budget. Inside an active transaction
