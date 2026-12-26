@@ -131,6 +131,7 @@ pub struct WorkerMetrics {
     pub batches_flushed: AtomicU64,
     pub messages_acked: AtomicU64,
     pub messages_naked: AtomicU64,
+    pub quarantined: AtomicU64,
     pub dead_letters: AtomicU64,
     pub state_inputs_deduped: AtomicU64,
     pub state_inputs_published: AtomicU64,
@@ -149,6 +150,7 @@ impl WorkerMetrics {
             batches_flushed: self.batches_flushed.load(Ordering::Relaxed),
             messages_acked: self.messages_acked.load(Ordering::Relaxed),
             messages_naked: self.messages_naked.load(Ordering::Relaxed),
+            quarantined: self.quarantined.load(Ordering::Relaxed),
             dead_letters: self.dead_letters.load(Ordering::Relaxed),
             state_inputs_deduped: self.state_inputs_deduped.load(Ordering::Relaxed),
             state_inputs_published: self.state_inputs_published.load(Ordering::Relaxed),
@@ -169,6 +171,7 @@ pub struct WorkerHealthSnapshot {
     pub batches_flushed: u64,
     pub messages_acked: u64,
     pub messages_naked: u64,
+    pub quarantined: u64,
     pub dead_letters: u64,
     pub state_inputs_deduped: u64,
     pub state_inputs_published: u64,
@@ -187,6 +190,7 @@ pub struct AggregateCounters {
     pub batches_flushed: u64,
     pub messages_acked: u64,
     pub messages_naked: u64,
+    pub quarantined: u64,
     pub dead_letters: u64,
     pub state_inputs_deduped: u64,
     pub state_inputs_published: u64,
@@ -206,6 +210,7 @@ pub fn aggregate(snapshots: &[WorkerHealthSnapshot]) -> AggregateCounters {
             acc.batches_flushed += w.batches_flushed;
             acc.messages_acked += w.messages_acked;
             acc.messages_naked += w.messages_naked;
+            acc.quarantined += w.quarantined;
             acc.dead_letters += w.dead_letters;
             acc.state_inputs_deduped += w.state_inputs_deduped;
             acc.state_inputs_published += w.state_inputs_published;
@@ -287,6 +292,7 @@ pub struct WarehouseMetricsPayload {
     pub backend: &'static str,
     pub rows_stored: u64,
     pub batches_flushed: u64,
+    pub quarantined: u64,
     pub dead_letters: u64,
     pub leaf_source_messages: u64,
     pub reported_at_unix_ms: u64,
@@ -322,6 +328,7 @@ mod tests {
             let n = i as u64 + 1;
             w.rows_stored.store(10 * n, Ordering::Relaxed);
             w.messages_acked.store(n, Ordering::Relaxed);
+            w.quarantined.store(n, Ordering::Relaxed);
             w.dead_letters.store(n, Ordering::Relaxed);
         }
         workers[2].ready.store(true, Ordering::Release);
@@ -335,6 +342,7 @@ mod tests {
         assert_eq!(totals.ready_workers, 1);
         assert_eq!(totals.rows_stored, 60);
         assert_eq!(totals.messages_acked, 6);
+        assert_eq!(totals.quarantined, 6);
         assert_eq!(totals.dead_letters, 6);
     }
 

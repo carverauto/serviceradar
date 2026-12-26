@@ -286,9 +286,7 @@ pub(super) fn process_otlp_log_record(
 
     // Cold path: only materialize JSON and evaluate rule index when loaded.
     if let Some(snap) = env.rule_snap
-        && super::with_compiled_rule_index(snap, |index| {
-            index.may_match_log(service_name, body, severity_number, severity_text)
-        }).unwrap_or(false)
+        && snap.index.may_match_log(service_name, body, severity_number, severity_text)
     {
         let attrs_val: Value = serde_json::from_str(&s[attrs_range]).unwrap_or(Value::Null);
         let res_val: Value = serde_json::from_str(&s[res_range]).unwrap_or(Value::Null);

@@ -105,6 +105,37 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner do
   """
   @spec apply(map(), keyword()) :: {:ok, map()} | {:error, term()}
   def apply(input, opts \\ []) when is_map(input) do
+    if get_field(input, :decoded_contract_type) == "late_admission" do
+      ingest_late(input, opts)
+    else
+      apply_one(input, opts)
+    end
+  end
+
+  defp ingest_late(input, opts) do
+    subject = get_in(opts, [:envelope, :source_subject])
+    headers = get_field(input, :headers) || []
+    repo = Keyword.get(opts, :repo, ServiceRadar.Repo)
+
+    route =
+      case subject do
+        "telemetry.edge-record-audit.v1." <> _ -> :audit
+        "telemetry.edge-record.v1." <> _ -> :primary
+        _ -> nil
+      end
+
+    with true <- route in [:primary, :audit],
+         bytes when is_binary(bytes) <- get_field(input, :decoded_payload),
+         {:ok, outcome} when outcome in [:inserted, :replay] <-
+           ServiceRadar.EventWriter.Processors.EdgeRecord.ingest(bytes, headers, repo, publication: route) do
+      {:ok, %{status: outcome}}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :late_admission_not_committed}
+    end
+  end
+
+  defp apply_one(input, opts) do
     case apply_batch([input], opts) do
       {:ok, %{retained: [{_input, reason} | _]}} -> {:error, {:edge_record_retained, reason}}
       other -> other

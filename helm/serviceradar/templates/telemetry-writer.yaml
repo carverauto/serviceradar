@@ -140,6 +140,8 @@ spec:
           value: {{ default "info" $tw.logLevel | quote }}
         - name: HEALTH_LISTEN_ADDR
           value: {{ printf "0.0.0.0:%d" $healthPort | quote }}
+        - name: SERVICERADAR_NATS_MQTT_ENABLED
+          value: {{ include "serviceradar.natsMqttEnabled" . | quote }}
         - name: NATS_URL
           value: {{ $natsUrl | quote }}
         - name: NATS_CA_FILE

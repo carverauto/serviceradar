@@ -309,7 +309,11 @@ mod tests {
         assert!(!bindings.iter().any(|b| is_exposure(b.dataset)));
         assert!(bindings.iter().any(|b| b.consumer == "LOGS"));
         let with_sr = active_bindings(&default_enabled_datasets(true));
-        assert_eq!(with_sr.len(), BINDINGS.len());
+        assert!(with_sr.iter().any(|b| b.dataset == DatasetId::ExposureSnapshots));
+        assert!(!with_sr.iter().any(|b| b.dataset == DatasetId::AxisMqtt));
+        let mqtt = active_bindings(&[DatasetId::AxisMqtt]);
+        assert_eq!(mqtt.len(), 1);
+        assert_eq!(mqtt[0].stream, "MQTT_EVENTS");
     }
 
     #[test]

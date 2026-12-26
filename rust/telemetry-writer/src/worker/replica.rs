@@ -24,7 +24,7 @@ use anyhow::Result;
 use bytes::Bytes;
 use snapshot_client::{NatsSnapshotWatcher, SnapshotName, SnapshotRegistry};
 use tokio::sync::watch;
-use tracing::{debug, info, warn};
+use tracing::{debug, warn};
 
 use super::health::unix_now_ms;
 use super::health::{CutoverGate, HealthProbeState, SnapshotEpochs, WarehouseMetricsPayload};
@@ -79,11 +79,14 @@ impl ReplicaServices {
             .iter()
             .map(|d| d.snapshot_key())
             .collect();
+        let required: Vec<_> = SnapshotName::ALL.into_iter()
+            .filter(|name| active.iter().any(|key| snapshot_client::required_snapshots_for_dataset(key).contains(name)))
+            .collect();
         let mut snapshot_tick = tokio::time::interval(Duration::from_millis(500));
         let mut publish_tick = tokio::time::interval(self.config.health_publish_interval);
         publish_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut last_signature = u64::MAX;
-        let mut last_initial_attempt: Option<tokio::time::Instant> = None;
+        let mut last_refresh: Option<tokio::time::Instant> = None;
 
         loop {
             tokio::select! {
@@ -93,12 +96,11 @@ impl ReplicaServices {
                     }
                 }
                 _ = snapshot_tick.tick() => {
-                    let missing = self.snapshots.missing_snapshots_for_datasets(&active);
-                    let due = last_initial_attempt
+                    let due = last_refresh
                         .is_none_or(|t| t.elapsed() >= Duration::from_secs(2));
-                    if !missing.is_empty() && due {
-                        last_initial_attempt = Some(tokio::time::Instant::now());
-                        load_missing(&watcher, &missing).await;
+                    if due {
+                        last_refresh = Some(tokio::time::Instant::now());
+                        refresh_snapshots(&watcher, &required).await;
                     }
                     let signature = snapshot_signature(&self.snapshots);
                     if signature != last_signature {
@@ -163,6 +165,7 @@ impl ReplicaServices {
             },
             rows_stored: totals.rows_stored,
             batches_flushed: totals.batches_flushed,
+            quarantined: totals.quarantined,
             dead_letters: totals.dead_letters,
             leaf_source_messages: totals.leaf_source_messages,
             reported_at_unix_ms: now,
@@ -183,13 +186,10 @@ impl ReplicaServices {
     }
 }
 
-async fn load_missing(watcher: &NatsSnapshotWatcher, missing: &[SnapshotName]) {
-    for &name in missing {
-        match watcher.load_initial(&[name]).await {
-            Ok(()) => info!(snapshot = name.as_str(), "snapshot loaded"),
-            Err(err) => {
-                debug!(snapshot = name.as_str(), error = %err, "snapshot not yet available")
-            }
+async fn refresh_snapshots(watcher: &NatsSnapshotWatcher, required: &[SnapshotName]) {
+    for &name in required {
+        if let Err(err) = watcher.load_initial(&[name]).await {
+            debug!(snapshot = name.as_str(), error = %err, "snapshot refresh failed");
         }
     }
 }

@@ -47,7 +47,6 @@ impl super::CoreWorker {
         }
         let deadline = Instant::now() + self.config.shutdown_drain_timeout;
         self.hand_back_remaining_with_deadline(io, deadline).await;
-        self.held.clear();
         for state in &mut self.bindings {
             state.unbind(Instant::now());
         }
@@ -70,6 +69,7 @@ pub(super) struct LeaseManager {
     last_renew: Instant,
     last_bind_attempt: Option<Instant>,
     last_acquire_attempt: Option<Instant>,
+    acquisition_ok: bool,
 }
 
 impl LeaseManager {
@@ -95,6 +95,7 @@ impl LeaseManager {
             last_renew: Instant::now(),
             last_bind_attempt: None,
             last_acquire_attempt: None,
+            acquisition_ok: false,
         }
     }
 
@@ -205,22 +206,23 @@ impl LeaseManager {
     ///
     /// Never stalls the worker when another replica owns a block: contention
     /// simply leaves that block unheld so only the lease owner binds its durable.
-    pub(super) async fn ensure_assigned(&mut self, js: &Context, metrics: &WorkerMetrics) {
+    pub(super) async fn ensure_assigned(&mut self, js: &Context, metrics: &WorkerMetrics) -> bool {
         if self.assigned_blocks.is_empty() {
             self.publish_metric(metrics);
-            return;
+            return true;
         }
         let due = self
             .last_acquire_attempt
             .is_none_or(|t| t.elapsed() >= ACQUIRE_RETRY_INTERVAL);
         if !due {
             self.publish_metric(metrics);
-            return;
+            return self.acquisition_ok;
         }
         if !self.ensure_bound(js).await {
             self.publish_metric(metrics);
-            return;
+            return false;
         }
+        self.acquisition_ok = true;
         self.last_acquire_attempt = Some(Instant::now());
         let blocks = self.assigned_blocks.clone();
         for block_id in blocks {
@@ -236,6 +238,7 @@ impl LeaseManager {
                         .fencing
                         .check_and_advance(block_id, lease.fencing_token)
                     {
+                        self.acquisition_ok = false;
                         warn!(block_id, error = %err, "acquired lease failed fencing check");
                         let _ = client.release_handoff(&lease).await;
                         self.held.remove(&block_id);
@@ -254,55 +257,14 @@ impl LeaseManager {
                     self.held.remove(&block_id);
                 }
                 Err(err) => {
+                    self.acquisition_ok = false;
                     warn!(block_id, error = %err, "block lease acquire failed");
                     self.held.remove(&block_id);
                 }
             }
         }
         self.publish_metric(metrics);
-    }
-
-    /// Acquires a single block lease for an ordered binding if the KV bucket is bound.
-    #[cfg(test)]
-    #[allow(dead_code)]
-    pub(super) async fn ensure_block(
-        &mut self,
-        js: &Context,
-        block_id: u16,
-        metrics: &WorkerMetrics,
-    ) -> bool {
-        if self.holds_block(block_id) {
-            return true;
-        }
-        if !self.ensure_bound(js).await {
-            return false;
-        }
-        let Some(client) = self.client.as_ref() else {
-            return false;
-        };
-        let ok = match client.acquire(block_id).await {
-            Ok(lease) => {
-                if self
-                    .fencing
-                    .check_and_advance(block_id, lease.fencing_token)
-                    .is_ok()
-                {
-                    self.held.insert(block_id, lease);
-                    true
-                } else {
-                    let _ = client.release_handoff(&lease).await;
-                    self.held.remove(&block_id);
-                    false
-                }
-            }
-            Err(err) => {
-                debug!(block_id, error = %err, "binding block lease unavailable");
-                self.held.remove(&block_id);
-                false
-            }
-        };
-        self.publish_metric(metrics);
-        ok
+        self.acquisition_ok
     }
 
     /// Renews all held leases when `renew_interval` has elapsed; unbinds

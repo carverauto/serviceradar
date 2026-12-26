@@ -80,6 +80,7 @@ fn read_client_port(ports_dir: &Path, deadline: Instant) -> u16 {
 }
 
 pub struct TestNats {
+    url: String,
     _proc: Proc,
     _dir: tempfile::TempDir,
     pub client: async_nats::Client,
@@ -120,6 +121,7 @@ pub async fn start_nats() -> TestNats {
     };
     let js = async_nats::jetstream::new(client.clone());
     TestNats {
+        url,
         _proc: proc,
         _dir: dir,
         client,
@@ -402,4 +404,59 @@ pub async fn session_ack(
     let mut batcher = session.create_ack_batcher();
     batcher.queue_ack(handle);
     batcher.flush().await.unwrap();
+}
+
+use serviceradar_telemetry_writer::tables::DatasetId;
+use serviceradar_telemetry_writer::worker::routing::{DEFAULT_CONSUMER_BASE, durable_name};
+use serviceradar_telemetry_writer::worker::{WorkerPool, WriterConfig};
+use snapshot_client::{SnapshotManifest, SnapshotStorage, required_snapshots_for_dataset, sha256_hex};
+
+pub struct RunningWorker {
+    pool: Arc<WorkerPool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    pub stream: stream::Stream,
+    pub durable: String,
+}
+
+impl Drop for RunningWorker {
+    fn drop(&mut self) {
+        self.pool.request_shutdown();
+        self.thread.take().unwrap().join().unwrap();
+    }
+}
+
+pub async fn run_worker(nats: &TestNats, sr: &FakeStarRocks, dataset: DatasetId) -> RunningWorker {
+    let binding = serviceradar_telemetry_writer::worker::routing::active_bindings(&[dataset])[0];
+    let durable = durable_name(DEFAULT_CONSUMER_BASE, binding.consumer);
+    let subject = match dataset {
+        DatasetId::ExposureSnapshots => "exposure.>",
+        DatasetId::AvailabilityTransitions => "availability.transitions.>",
+        DatasetId::EdgeRecord => "telemetry.edge-record.v1.>",
+        _ => unreachable!(),
+    };
+    let stream = create_stream_and_durable(
+        &nats.js, binding.stream, subject, &durable, Duration::from_secs(60),
+    ).await;
+    let mut cfg = WriterConfig::default_with_nats(&nats.url);
+    cfg.worker_count = 1;
+    cfg.pin_cores = false;
+    cfg.starrocks_fe_url = Some(sr.url.clone());
+    cfg.enabled_datasets = vec![dataset];
+    let pool = Arc::new(WorkerPool::new(cfg));
+    for name in required_snapshots_for_dataset(dataset.snapshot_key()) {
+        let manifest = SnapshotManifest {
+            name: name.as_str().to_owned(),
+            version: 1,
+            sha256: sha256_hex(b"{}"),
+            published_at_ns: 1_768_478_400_000_000_000,
+            storage: SnapshotStorage::Kv {
+                bucket: snapshot_client::DEFAULT_MANIFEST_BUCKET.to_owned(),
+                key: name.manifest_key().to_owned(),
+            },
+        };
+        pool.snapshots().apply_snapshot_bytes(&manifest, b"{}").unwrap();
+    }
+    let runner = Arc::clone(&pool);
+    let thread = Some(std::thread::spawn(move || runner.run().unwrap()));
+    RunningWorker { pool, thread, stream, durable }
 }

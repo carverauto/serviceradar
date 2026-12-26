@@ -255,7 +255,7 @@ pub(crate) const fn is_exposure(dataset: DatasetId) -> bool {
 }
 
 fn all_datasets() -> Vec<DatasetId> {
-    vec![
+    let mut datasets = vec![
         DatasetId::Logs,
         DatasetId::SnmpTraps,
         DatasetId::Metrics,
@@ -266,7 +266,6 @@ fn all_datasets() -> Vec<DatasetId> {
         DatasetId::FlowAttributionUpdates,
         DatasetId::Events,
         DatasetId::PowerDns,
-        DatasetId::AxisMqtt,
         DatasetId::Falco,
         DatasetId::RumBeacons,
         DatasetId::AvailabilityTransitions,
@@ -286,7 +285,11 @@ fn all_datasets() -> Vec<DatasetId> {
         DatasetId::EdgeRecordRecovery,
         DatasetId::EdgeRecordQuarantine,
         DatasetId::Default,
-    ]
+    ];
+    if std::env::var("SERVICERADAR_NATS_MQTT_ENABLED").is_ok_and(|v| v == "true") {
+        datasets.push(DatasetId::AxisMqtt);
+    }
+    datasets
 }
 
 #[cfg(test)]

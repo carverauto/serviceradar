@@ -30,14 +30,12 @@ use async_nats::HeaderMap;
 use async_nats::jetstream::context::PublishErrorKind;
 use async_nats::jetstream::publish::PublishAck;
 use bytes::Bytes;
-use jetstream_pull::AckBatcher;
 use serviceradar_telemetry_proto::{StateFamily, state_input_subject};
 use tracing::{debug, warn};
 
 pub(super) use self::queue::{
     PendingPublish, PendingPublishQueue, PubKind, candidate_to_pending, msg_id_headers,
 };
-use super::ingest::clone_handle;
 use super::{CoreWorker, Io};
 use crate::worker::nats::prost_encode_bytes;
 
@@ -45,7 +43,6 @@ pub(super) const INITIAL_PUBLISH_BACKOFF: Duration = Duration::from_millis(100);
 pub(super) const PUBLISH_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(2);
 pub(super) const DEFAULT_MAX_IN_FLIGHT_PUBS: usize = 32;
 pub(super) const DEFAULT_MAX_PENDING_PUBS: usize = 4_096;
-pub(super) const DEFAULT_MAX_PUBLISH_ATTEMPTS: u32 = 32;
 
 /// Outcome of a single bounded JetStream publish attempt.
 pub(super) enum PublishAttempt {
@@ -192,8 +189,7 @@ impl CoreWorker {
     }
 
     /// Reaps completed JetStream publishes, commits `SeenSet` keys ONLY after
-    /// all `state_inputs` of a message are PubAck'd (R15), hands back exhausted
-    /// messages via delayed `-NAK` (never `+ACK`/`+TERM`), and spawns due items.
+    /// all `state_inputs` of a message are PubAck'd (R15), and spawns due items.
     pub(super) async fn advance_publications(&mut self, io: &mut Io, deadline: Option<Instant>) {
         let deadline = self.lease_deadline(deadline);
         let now = Instant::now();
@@ -221,47 +217,6 @@ impl CoreWorker {
         for msg_idx in report.acked_state_inputs {
             self.tracker.complete_state_ack(msg_idx);
         }
-        for msg_idx in report.exhausted_messages {
-            self.hand_back_failed_publish(io, msg_idx, deadline).await;
-        }
         self.pending_pubs.spawn_due(&io.js, Instant::now(), deadline);
-    }
-
-    async fn hand_back_failed_publish(
-        &mut self,
-        io: &mut Io,
-        msg_idx: u32,
-        deadline: Option<Instant>,
-    ) {
-        let Some(handle) = self.tracker.mark_dead_lettered(msg_idx) else {
-            return;
-        };
-        let handle = clone_handle(handle);
-        let bi = self.binding_index(&handle.stream, &handle.consumer);
-        let delay = self.publish_backoff_max;
-        let mut batcher = AckBatcher::new(
-            io.client.clone(),
-            async_nats::jetstream::consumer::AckPolicy::Explicit,
-            false,
-        );
-        let settle = clone_handle(&handle);
-        let fut = batcher.send_backoff_nak(handle, delay);
-        let res = match deadline {
-            Some(d) => match tokio::time::timeout_at(d.into(), fut).await {
-                Ok(r) => r,
-                Err(_) => return,
-            },
-            None => fut.await,
-        };
-        if let Ok(()) = res {
-            self.tracker.retire_after_nak(msg_idx);
-            if let Some(bi) = bi {
-                if let Some(session) = self.bindings[bi].session.as_mut() {
-                    session.mark_settled(&settle);
-                }
-                self.held.remove(&(bi, settle.consumer_sequence));
-            }
-            self.metrics.messages_naked.fetch_add(1, Ordering::Relaxed);
-        }
     }
 }

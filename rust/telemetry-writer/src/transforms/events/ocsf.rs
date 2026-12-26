@@ -391,7 +391,7 @@ pub fn transform_events(
         .snapshots
         .rule_set
         .load()
-        .is_some_and(|s| !s.value.stateful_rules.is_empty())
+        .is_some_and(|s| s.value.index.stats().event_rules > 0)
     {
         let match_json = build_event_match_json(&row, id_str);
         emit_event_candidates(ctx, id_str, time_us, &match_json, "events", outputs);

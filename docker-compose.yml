@@ -532,6 +532,7 @@ services:
       # so core-elx supervises snapshots, STATE_V1/SNMP_TRAPS reconciliation, and
       # state consumers alongside the Rust writer container.
       - TELEMETRY_WRITER_ENABLED=${TELEMETRY_WRITER_ENABLED:-false}
+      - SERVICERADAR_NATS_MQTT_ENABLED=${SERVICERADAR_NATS_MQTT_ENABLED:-false}
       - SERVICERADAR_NATS_PROFILE=${SERVICERADAR_NATS_PROFILE:-small}
       - SERVICERADAR_NATS_REPLICAS=${SERVICERADAR_NATS_REPLICAS:-1}
       # StarRocks warehouse. Default off so Compose without --profile starrocks
@@ -1171,6 +1172,7 @@ services:
     environment:
       - RUST_LOG=${RUST_LOG:-info}
       - HEALTH_LISTEN_ADDR=0.0.0.0:9095
+      - SERVICERADAR_NATS_MQTT_ENABLED=${SERVICERADAR_NATS_MQTT_ENABLED:-false}
       - NATS_URL=nats://nats:4222
       - NATS_CA_FILE=/etc/serviceradar/certs/root.pem
       - NATS_CERT_FILE=/etc/serviceradar/certs/telemetry-writer.pem

@@ -34,6 +34,7 @@ pub(super) struct EdgeSlot {
     pub(super) network_scope_id: [u8; 16],
     pub(super) spool_id: [u8; 16],
     pub(super) sequence: u64,
+    pub(super) delivery_mode: u64,
 }
 
 /// Decodes the edge slot and checks it names `expected_agent`.
@@ -78,6 +79,7 @@ pub(super) fn decode_edge_slot(
         network_scope_id,
         spool_id,
         sequence,
+        delivery_mode: r.u64()?,
     })
 }
 
@@ -166,7 +168,7 @@ pub(super) fn encode_edge_provenance_for_test(
     field(&mut raw, &spool);
     raw.extend_from_slice(&sequence.to_be_bytes());
     field(&mut raw, &[0xAB; 32]);
-    raw.extend_from_slice(&0u64.to_be_bytes());
+    raw.extend_from_slice(&1u64.to_be_bytes());
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut s = String::new();
     for chunk in raw.chunks(3) {

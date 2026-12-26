@@ -69,6 +69,11 @@ impl CoreWorker {
             DatasetId::Default
         };
 
+        if dataset == DatasetId::EdgeRecordQuarantine {
+            self.metrics.quarantined.fetch_add(1, Ordering::Relaxed);
+            warn!(subject, sequence = handle.stream_sequence, bytes = message.payload.len(),
+                "edge record retained in security quarantine");
+        }
         self.arena.reset_scratch();
         self.outputs.clear();
         let disposition = {
@@ -111,6 +116,19 @@ impl CoreWorker {
                 &mut self.sinks,
                 &mut self.outputs,
             );
+            if view.late_admission_grant.is_some() {
+                for state in &mut self.outputs.state_inputs {
+                    if let Some(serviceradar_telemetry_proto::state_input::Payload::EdgeRecordLedgerInput(input)) = &mut state.payload {
+                        input.headers = headers.into_iter().flat_map(|h| h.iter())
+                            .flat_map(|(key, values)| values.iter().map(move |value| {
+                                serviceradar_telemetry_proto::HeaderEntry {
+                                    key: AsRef::<str>::as_ref(key).to_owned(),
+                                    value: value.as_str().to_owned(),
+                                }
+                            })).collect();
+                    }
+                }
+            }
             classify(result, self.sinks.iter().any(|s| !s.rejected().is_empty()))
         };
 
@@ -182,26 +200,26 @@ impl CoreWorker {
             false,
         );
         let settle = clone_handle(&handle);
-        let result = match state.consumer.as_ref() {
-            Some(consumer) => {
-                let delay = consumer.config().retry_delay(handle.retry_attempt());
-                let delay = if consumer.config().immediate_retry {
-                    std::time::Duration::ZERO
-                } else {
-                    delay
-                };
-                batcher.send_backoff_nak(handle, delay).await
+        let delay = state.consumer.as_ref().and_then(|consumer| {
+            let config = consumer.config();
+            (!config.immediate_retry).then(|| config.retry_delay(handle.retry_attempt()))
+        });
+        let result = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            match delay {
+                Some(delay) => batcher.send_backoff_nak(handle, delay).await,
+                None => batcher.send_immediate_nak(handle).await,
             }
-            None => batcher.send_immediate_nak(handle).await,
-        };
+        })
+        .await;
+        if let Some(session) = state.session.as_mut() {
+            session.mark_settled(&settle);
+        }
         match result {
-            Ok(()) => {
-                if let Some(session) = state.session.as_mut() {
-                    session.mark_settled(&settle);
-                }
+            Ok(Ok(())) => {
                 self.metrics.messages_naked.fetch_add(1, Ordering::Relaxed);
             }
-            Err(err) => warn!(consumer = %state.durable, error = %err, "retry -NAK failed"),
+            Ok(Err(err)) => warn!(consumer = %state.durable, error = %err, "retry -NAK failed"),
+            Err(_) => warn!(consumer = %state.durable, "retry -NAK timed out"),
         }
     }
 }

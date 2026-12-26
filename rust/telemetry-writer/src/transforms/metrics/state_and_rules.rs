@@ -25,7 +25,7 @@ use serviceradar_telemetry_proto::{
 };
 use snapshot_client::RuleSetSnapshot as ClientRuleSetSnapshot;
 
-use crate::transforms::logs::{candidate_kind, wire, with_compiled_rule_index};
+use crate::transforms::logs::{candidate_kind, wire};
 use crate::transforms::{
     MessageView, TransformContext, TransformOutputs, push_candidate_with_limit,
 };
@@ -230,6 +230,8 @@ pub(super) fn evaluate_metric_rules(
     snap: &ClientRuleSetSnapshot,
     metric_name: &str,
     metric_type: &str,
+    unit: Option<&str>,
+    gateway_id: &str,
     device_id: &str,
     service_name: &str,
     agent_id: &str,
@@ -241,6 +243,10 @@ pub(super) fn evaluate_metric_rules(
     outputs: &mut TransformOutputs,
 ) {
     let mut rec = Map::new();
+    rec.insert("gateway_id".to_owned(), Value::String(gateway_id.to_owned()));
+    if let Some(unit) = unit {
+        rec.insert("unit".to_owned(), Value::String(unit.to_owned()));
+    }
     rec.insert(
         "metric_name".to_owned(),
         Value::String(metric_name.to_owned()),
@@ -277,9 +283,7 @@ pub(super) fn evaluate_metric_rules(
     let rec_val = Value::Object(rec);
     let view = RecordView::from_metric(&rec_val);
 
-    let Some(matches) = with_compiled_rule_index(snap, |idx| idx.match_metric(&view)) else {
-        return;
-    };
+    let matches = snap.index.match_metric(&view);
     if matches.is_empty() {
         return;
     }

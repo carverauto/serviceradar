@@ -375,6 +375,13 @@ impl NatsSnapshotWatcher {
     /// Fetches, verifies, builds, and installs the snapshot referenced by `manifest`.
     pub async fn load_manifest(&self, manifest: &SnapshotManifest) -> Result<(), SnapshotError> {
         let name = manifest.snapshot_name()?;
+        let digest = manifest.normalized_sha256()?;
+        if self.registry.health_report().iter().any(|slot| {
+            slot.name == manifest.name && slot.version == Some(manifest.version)
+                && slot.sha256.as_deref() == Some(digest.as_str())
+        }) {
+            return Ok(());
+        }
         let payload = match self.fetch_payload(&manifest.name, &manifest.storage).await {
             Ok(bytes) => bytes,
             Err(err) => {

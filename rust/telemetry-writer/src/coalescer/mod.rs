@@ -190,10 +190,6 @@ impl MessageBatchTracker {
         self.entries.remove(&msg_idx).map(|s| s.handle)
     }
 
-    pub(crate) fn retire_after_nak(&mut self, msg_idx: u32) {
-        self.entries.remove(&msg_idx);
-    }
-
     /// Pops the next ack-ready source message handle.
     pub fn pop_ack_ready(&mut self) -> Option<AckHandle> {
         self.ack_ready.pop_front()

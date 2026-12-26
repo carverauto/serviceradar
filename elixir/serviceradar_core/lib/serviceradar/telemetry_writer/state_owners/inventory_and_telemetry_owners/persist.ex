@@ -7,7 +7,6 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.P
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.BGP.Ingestor
   alias ServiceRadar.EventWriter.BulkInsert
-  alias ServiceRadar.EventWriter.ExposureDelivery
   alias ServiceRadar.EventWriter.Processors.K8sNodes
   alias ServiceRadar.EventWriter.Processors.K8sPublicEndpoints
   alias ServiceRadar.EventWriter.ServiceCatalog
@@ -17,7 +16,6 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.P
   alias ServiceRadar.Observability.MtrGraph
   alias ServiceRadar.Observability.NetflowInterfaceCacheRefreshWorker
   alias ServiceRadar.Repo
-  alias ServiceRadar.TelemetryWriter.StateOwners.PromotionAlertOwner
 
   @signals %{"logs" => :logs, "traces" => :traces, "metrics" => :metrics}
   @oper_statuses %{
@@ -345,86 +343,6 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.P
             {:error, {:interface_host_observation_failed, count, errors}}
         end
     end
-  end
-
-  @doc """
-  Journals an exposure delivery batch in `platform.exposure_delivery_batches`.
-  Dictionary lanes (`16..17`) have no row in that table and return `:ok`.
-  """
-  @spec exposure_journal(String.t(), map()) :: :ok | {:error, term()}
-  def exposure_journal(_table, %{bucket_id: bucket}) when bucket in 16..17, do: :ok
-
-  def exposure_journal(_table, %{bucket_id: bucket, batch_id: batch_id, state: "started"})
-      when bucket in 0..15 do
-    op_id = Ecto.UUID.dump!(exposure_operation_id(batch_id))
-    hash = Base.encode16(:crypto.hash(:sha256, batch_id), case: :lower)
-
-    sql = """
-    INSERT INTO platform.exposure_delivery_batches
-      (bucket, stream_sequences, phase, operation_id, payload_hash)
-    VALUES ($1::int, ARRAY[]::bigint[], 'capturing', $2::uuid, $3::text)
-    ON CONFLICT (bucket) DO NOTHING
-    """
-
-    case Repo.query(sql, [bucket, op_id, hash]) do
-      {:ok, %{num_rows: 1}} -> :ok
-      {:ok, %{num_rows: 0}} -> {:error, :exposure_delivery_busy}
-      {:error, reason} -> {:error, reason}
-    end
-  end
-
-  def exposure_journal(_table, %{bucket_id: bucket, batch_id: batch_id, state: "completed"})
-      when bucket in 0..15 do
-    op_id = Ecto.UUID.dump!(exposure_operation_id(batch_id))
-
-    case Repo.query(
-           "DELETE FROM platform.exposure_delivery_batches WHERE bucket = $1::int AND operation_id = $2::uuid",
-           [bucket, op_id]
-         ) do
-      {:ok, _} -> :ok
-      {:error, reason} -> {:error, reason}
-    end
-  end
-
-  def exposure_journal(_table, entry), do: {:error, {:invalid_exposure_journal_entry, entry}}
-
-  @doc """
-  Persists an exposure delivery chunk through `ExposureDelivery.persist/3`
-  under the caller's session-lock ownership probe.
-  """
-  @spec exposure_chunk(map(), (-> :ok | {:error, term()})) :: :ok | {:error, term()}
-  def exposure_chunk(payload, locked) when is_map(payload) and is_function(locked, 0) do
-    raw = field(payload, :payload_json)
-    dataset = exposure_dataset(field(payload, :kind))
-
-    case decode_json_any(raw) do
-      rows when is_list(rows) ->
-        normalize_exposure_result(ExposureDelivery.persist(dataset, rows, locked))
-
-      %{"rows" => rows} when is_list(rows) ->
-        normalize_exposure_result(ExposureDelivery.persist(dataset, rows, locked))
-
-      _ ->
-        {:error, {:invalid_exposure_payload, field(payload, :batch_id)}}
-    end
-  end
-
-  defp normalize_exposure_result(:ok), do: :ok
-  defp normalize_exposure_result({:ok, _}), do: :ok
-  defp normalize_exposure_result({:error, _} = error), do: error
-
-  defp exposure_dataset(:EXPOSURE_DELIVERY_KIND_DIMENSIONS), do: :exposure_dimensions
-  defp exposure_dataset(:EXPOSURE_DELIVERY_KIND_SNAPSHOT), do: :exposure_snapshots
-  defp exposure_dataset(_), do: :exposure_transitions
-
-  defp exposure_operation_id(batch_id) do
-    ts_ms =
-      case PromotionAlertOwner.uuid_v7_timestamp_ms(batch_id) do
-        {:ok, embedded} -> embedded
-        :error -> 0
-      end
-
-    deterministic_uuid_v7(ts_ms, "exposure-op:#{batch_id}")
   end
 
   defp deterministic_uuid_v7(ts_ms, source) when is_integer(ts_ms) and is_binary(source) do

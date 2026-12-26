@@ -78,26 +78,27 @@ impl CoreWorker {
         })
     }
 
-    fn worker_pull_budget_usage(&self) -> PullBudgetUsage {
+    fn worker_pull_budget_usage(&self, binding: usize) -> (PullBudgetUsage, usize, usize) {
         let mut usage = PullBudgetUsage::default();
-        for b in &self.bindings {
-            if let Some(session) = b.session.as_ref() {
-                let cap = session.capacity();
-                usage.in_flight_messages = usage
-                    .in_flight_messages
-                    .saturating_add(cap.in_flight_messages());
-                usage.in_flight_bytes = usage.in_flight_bytes.saturating_add(cap.in_flight_bytes());
-                if let Some(active) = cap.active_pull() {
-                    usage.pending_pull_messages = usage
-                        .pending_pull_messages
-                        .saturating_add(active.remaining_messages);
-                    usage.pending_pull_bytes = usage
-                        .pending_pull_bytes
-                        .saturating_add(active.remaining_bytes);
-                }
+        let mut messages = 0;
+        let mut bytes = 0;
+        for (&(bi, _), source) in &self.held {
+            usage.in_flight_messages += 1;
+            usage.in_flight_bytes += source.message.length;
+            if bi == binding {
+                messages += 1;
+                bytes += source.message.length;
             }
         }
-        usage
+        for b in &self.bindings {
+            if let Some(session) = b.session.as_ref()
+                && let Some(active) = session.capacity().active_pull()
+            {
+                usage.pending_pull_messages += active.remaining_messages;
+                usage.pending_pull_bytes += active.remaining_bytes;
+            }
+        }
+        (usage, messages, bytes)
     }
 
     /// Binds every eligible durable before readiness or pulling begins.
@@ -249,19 +250,11 @@ impl CoreWorker {
             if self.pending_pubs.is_saturated() {
                 return processed > 0;
             }
-            let usage = self.worker_pull_budget_usage();
-            let (in_flight_msgs, in_flight_bytes, has_active) = {
-                let Some(session) = self.bindings[bi].session.as_ref() else {
-                    return processed > 0;
-                };
-                let cap = session.capacity();
-                (
-                    cap.in_flight_messages(),
-                    cap.in_flight_bytes(),
-                    cap.has_active_pull(),
-                )
+            let Some(session) = self.bindings[bi].session.as_ref() else {
+                return processed > 0;
             };
-            if !has_active {
+            if !session.capacity().has_active_pull() {
+                let (usage, in_flight_msgs, in_flight_bytes) = self.worker_pull_budget_usage(bi);
                 let (grant_msgs, grant_bytes) = pull_grant_for_binding(
                     self.worker_max_in_flight_messages,
                     self.worker_max_in_flight_bytes,

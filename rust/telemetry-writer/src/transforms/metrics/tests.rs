@@ -32,12 +32,16 @@ fn batch(metric_tags: &[(&str, &str)], point_attrs: &[(&str, &str)]) -> Vec<u8> 
     let mut metric = Vec::new();
     pb::str(1, "cpu", &mut metric);
     pb::str(2, "gauge", &mut metric);
+    pb::str(6, "bytes", &mut metric);
     for (k, v) in metric_tags {
         pb::bytes(30, &pb::string_entry(k, v), &mut metric);
     }
     pb::bytes(20, &point, &mut metric);
     let mut out = Vec::new();
     pb::str(1, "serviceradar.metric.v1", &mut out);
+    let mut resource = Vec::new();
+    pb::str(2, "gateway-a", &mut resource);
+    pb::bytes(2, &resource, &mut out);
     pb::bytes(20, &metric, &mut out);
     out
 }
@@ -310,9 +314,11 @@ fn metric_candidates_honor_inline_max_bytes_and_defer_oversized() {
             "signal": "metric",
             "match": {
                 "metric_name": "cpu",
+                "unit": "bytes",
+                "gateway_id": "gateway-a",
                 "condition": { "comparison": "gte", "threshold": 1.0 }
             },
-            "group_by": ["metric_name"]
+            "group_by": ["unit", "gateway_id"]
         }]
     });
     let rule_bytes = serde_json::to_vec(&rule_json).unwrap();
@@ -340,6 +346,8 @@ fn metric_candidates_honor_inline_max_bytes_and_defer_oversized() {
     );
     assert!(out.candidates.is_empty());
     assert_eq!(out.deferred_candidates.len(), 1);
+    let group: serde_json::Value = serde_json::from_str(&out.deferred_candidates[0].group_values_json).unwrap();
+    assert_eq!(group, serde_json::json!({"unit":"bytes","gateway_id":"gateway-a"}));
     assert!(out.deferred_candidates[0].truncated_to_reference);
     assert!(out.deferred_candidates[0].inline_payload_json.is_empty());
 }

@@ -110,51 +110,71 @@ impl TelemetryWriterSettingsSnapshot {
 // 2. RuleSetSnapshot
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Deserialize)]
 struct RawRuleSetSnapshot {
     #[serde(default)]
-    revision: Option<String>,
+    version: u64,
     #[serde(default)]
-    stateful_rules: Vec<serde_json::Value>,
+    stateful_rules: Vec<serviceradar_rule_index::StatefulRule>,
     #[serde(default)]
-    promotion_rules: Vec<serde_json::Value>,
+    promotion_rules: Vec<serviceradar_rule_index::PromotionRule>,
     #[serde(default)]
-    event_rules: Vec<serde_json::Value>,
+    event_rules: Vec<serviceradar_rule_index::StatefulRule>,
     #[serde(default)]
-    metric_rules: Vec<serde_json::Value>,
+    metric_rules: Vec<serviceradar_rule_index::StatefulRule>,
     #[serde(default)]
-    log_rules: Vec<serde_json::Value>,
+    log_rules: Vec<serviceradar_rule_index::StatefulRule>,
 }
 
-/// Raw and structured rule set snapshot fed into `rust/rule-index`.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RuleSetSnapshot {
-    pub revision: Option<String>,
-    pub stateful_rules: Vec<serde_json::Value>,
-    pub promotion_rules: Vec<serde_json::Value>,
-    pub event_rules: Vec<serde_json::Value>,
-    pub metric_rules: Vec<serde_json::Value>,
-    pub log_rules: Vec<serde_json::Value>,
-    pub raw_payload: Arc<[u8]>,
+    pub index: Arc<serviceradar_rule_index::CompiledRuleIndex>,
+}
+
+impl std::fmt::Debug for RuleSetSnapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.index.stats().fmt(f)
+    }
 }
 
 impl RuleSetSnapshot {
     pub fn from_bytes(payload: &[u8]) -> Result<Self, SnapshotError> {
-        let raw: RawRuleSetSnapshot =
-            serde_json::from_slice(payload).map_err(|err| SnapshotError::Decode {
-                name: "rule_set".to_string(),
-                version: 0,
-                reason: err.to_string(),
-            })?;
-        Ok(Self {
-            revision: raw.revision,
-            stateful_rules: raw.stateful_rules,
+        use serviceradar_rule_index::{CompiledRuleIndex, Signal};
+        let invalid = |reason: String| SnapshotError::Decode {
+            name: "rule_set".to_owned(),
+            version: 0,
+            reason,
+        };
+        let raw: RawRuleSetSnapshot = serde_json::from_slice(payload)
+            .map_err(|err| invalid(err.to_string()))?;
+        let mut rules = serviceradar_rule_index::RuleSetSnapshot {
+            version: raw.version,
             promotion_rules: raw.promotion_rules,
-            event_rules: raw.event_rules,
-            metric_rules: raw.metric_rules,
-            log_rules: raw.log_rules,
-            raw_payload: Arc::from(payload),
-        })
+            ..Default::default()
+        };
+        for rule in raw.stateful_rules {
+            match rule.signal {
+                Signal::Log => rules.log_rules.push(rule),
+                Signal::Metric => rules.metric_rules.push(rule),
+                Signal::Event => rules.event_rules.push(rule),
+            }
+        }
+        for (slot, typed, signal) in [
+            (&mut rules.event_rules, raw.event_rules, Signal::Event),
+            (&mut rules.metric_rules, raw.metric_rules, Signal::Metric),
+            (&mut rules.log_rules, raw.log_rules, Signal::Log),
+        ] {
+            if typed.iter().any(|r| r.signal != signal)
+                || (!slot.is_empty() && !typed.is_empty() && *slot != typed)
+            {
+                return Err(invalid("inconsistent signal rules".to_owned()));
+            }
+            if slot.is_empty() {
+                *slot = typed;
+            }
+        }
+        let index = CompiledRuleIndex::compile(rules).map_err(|err| invalid(err.to_string()))?;
+        Ok(Self { index: Arc::new(index) })
     }
 }
 

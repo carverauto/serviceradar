@@ -7506,6 +7506,7 @@ dependencies = [
  "parking_lot 0.13.0",
  "serde",
  "serde_json",
+ "serviceradar-rule-index",
  "sha2 0.11.0",
  "thiserror 2.0.21",
  "tokio",

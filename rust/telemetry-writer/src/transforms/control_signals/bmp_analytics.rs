@@ -436,7 +436,7 @@ pub fn transform_analytics_signals(
         .snapshots
         .rule_set
         .load()
-        .is_some_and(|s| !s.value.stateful_rules.is_empty())
+        .is_some_and(|s| s.value.index.stats().event_rules > 0)
     {
         emit_event_candidates(ctx, id_str, observed_at_us, &payload, "events", outputs);
     }

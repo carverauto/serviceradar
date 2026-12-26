@@ -17,7 +17,7 @@
 //! - Decodes `EdgeRecordV1` directly from `&[u8]` with the shared `WireReader`,
 //!   verifies `payload_sha256`, and refuses unknown compression codecs.
 //! - Verifies publication mode (`PRIMARY` vs `AUDIT`) and `EdgeGrantsSnapshot`
-//!   revocations / active late-admission grants.
+//!   revocations.
 //! - Refuses recovery messages with `DeferRetry` (no DLQ on recovery route!)
 //!   and bulk/audit refusals with `EdgeDeadLetter` (never `+TERM`).
 //! - Stores bulk contracts (`metrics.batch`, `telemetry.batch` telemetry parts,
@@ -57,6 +57,16 @@ use envelope::{
 };
 use flow_attribution::{decode_flow_attribution_batch, store_flow_attribution};
 use scheduled_mtr::{decode_scheduled_mtr_batch, store_scheduled_mtr};
+
+pub(crate) fn dead_letter_identity(payload: &[u8]) -> Option<(String, u32, String, String)> {
+    let record = decode_edge_record(payload).ok()?;
+    Some((
+        record.contract_id.to_owned(),
+        record.contract_version,
+        format_bytes_uuid_or_hex(record.event_id),
+        std::str::from_utf8(record.origin_principal_id).unwrap_or_default().to_owned(),
+    ))
+}
 
 pub(super) const RECOVERY_SUBJECT: &str = "telemetry.edge-record-recovery.v1";
 pub(super) const AUDIT_SUBJECT_PREFIX: &str = "telemetry.edge-record-audit.";
@@ -160,6 +170,9 @@ pub fn transform(
     let spool_str = format_bytes_uuid_or_hex(&slot.spool_id);
 
     let has_grant = msg.late_admission_grant.is_some_and(|g| !g.is_empty());
+    if (slot.delivery_mode == 5) != has_grant {
+        return Ok(refuse(msg, "late_admission_denied", "delivery mode and grant disagree"));
+    }
     if is_audit_route && !has_grant && rec.authority_epoch.is_none() {
         return Ok(refuse(
             msg,
@@ -169,22 +182,7 @@ pub fn transform(
     }
     if let Some(grants) = ctx.snapshots.edge_grants.load() {
         let now_ns = msg.received_at_us.saturating_mul(1_000);
-        if has_grant {
-            if !grants.value.is_late_admission_allowed(
-                agent_id,
-                partition,
-                &scope_str,
-                slot.sequence,
-                now_ns,
-                now_ns,
-            ) {
-                return Ok(refuse(
-                    msg,
-                    "late_admission_denied",
-                    "no active unrevoked late-admission grant covers record",
-                ));
-            }
-        } else if !is_audit_route
+        if !is_audit_route
             && grants
                 .value
                 .is_interval_revoked(agent_id, partition, Some(&scope_str), now_ns)
@@ -251,6 +249,10 @@ pub fn transform(
         contract: &contract_full,
     };
 
+    if has_grant {
+        emit_ledger(msg, &ledger, Some(msg.payload.to_vec()), "late_admission", outputs);
+        return Ok(TransformOutcome::Stored);
+    }
     if is_audit_route {
         emit_ledger(msg, &ledger, None, "audit", outputs);
         return Ok(TransformOutcome::Stored);

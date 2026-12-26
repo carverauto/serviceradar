@@ -242,7 +242,7 @@ fn oui_lookup_handles_common_formats() {
     let mut entries = BTreeMap::new();
     entries.insert("00:00:5E".into(), "Example Vendor A".into());
     entries.insert("01-00-5E".into(), "Example Vendor B".into());
-    entries.insert("333300".into(), "Example Vendor C".into());
+    entries.insert("3333ff".into(), "Example Vendor C".into());
 
     let table = OuiTableSnapshot::from_raw(RawOuiTableSnapshot { entries }).expect("builds");
     assert_eq!(table.len(), 3);
@@ -254,8 +254,8 @@ fn oui_lookup_handles_common_formats() {
         table.vendor_for_mac("01-00-5E-90-10-33"),
         Some("Example Vendor B")
     );
-    assert_eq!(table.vendor_for_oui(0x333300), Some("Example Vendor C"));
-    assert_eq!(table.vendor_for_mac("33:33:01:00:53:00"), None);
+    assert_eq!(table.vendor_for_oui(0x3333ff), Some("Example Vendor C"));
+    assert_eq!(table.vendor_for_mac("33:33:00:00:00:0a"), None);
     assert_eq!(table.vendor_for_mac("bad"), None);
 }
 
@@ -463,4 +463,22 @@ fn registry_readiness_gates_on_enabled_datasets_only() {
 
     let health = registry.health_report();
     assert_eq!(health.len(), SnapshotName::ALL.len());
+}
+
+#[test]
+fn malformed_rule_update_keeps_the_compiled_log_matcher() {
+    let reg = SnapshotRegistry::new();
+    let name = SnapshotName::RuleSet;
+    let good = br#"{"log_rules":[{"rule_id":"one","signal":"log","match":{"body_regex":"alert"}}]}"#;
+    reg.apply_snapshot_bytes(&manifest_for(name, 1, good), good).unwrap();
+    for bad in [
+        br#"{"stateful_rules":[{"rule_id":"bad","signal":"log","match":{"body_regex":"["}}]}"#.as_slice(),
+        br#"{"stateful_rules":[null]}"#.as_slice(),
+        br#"{"promotion_rules":[false]}"#.as_slice(),
+    ] {
+        assert!(reg.apply_snapshot_bytes(&manifest_for(name, 2, bad), bad).is_err());
+        let active = reg.rule_set.load().unwrap();
+        assert_eq!(active.version, 1);
+        assert_eq!(active.value.index.stats().log_rules, 1);
+    }
 }

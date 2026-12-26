@@ -170,7 +170,11 @@ pub(super) fn emit_ledger(
     outputs.state_inputs.push(make_state_input(
         msg,
         StateFamily::EdgeRecordLedger,
-        format!("edge:{}:{}", rec.scope, rec.event_id),
+        if decoded_contract_type == "late_admission" {
+            format!("late:{}:{}", msg.stream, msg.stream_seq)
+        } else {
+            format!("edge:{}:{}", rec.scope, rec.event_id)
+        },
         rec.block,
         state_input::Payload::EdgeRecordLedgerInput(EdgeRecordLedgerInput {
             scope: rec.scope.to_owned(),

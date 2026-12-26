@@ -277,7 +277,7 @@ impl CoreWorker {
             self.advance_dlqs(&io, None);
             self.heartbeat_if_due().await;
             let has_background = !self.in_flight_loads.is_empty()
-                || self.pending_pubs.has_in_flight()
+                || !self.pending_pubs.is_empty()
                 || !self.dlq_tasks.is_empty()
                 || !self.notifications.is_empty()
                 || !self.pending_dlqs.is_empty();
@@ -333,7 +333,7 @@ impl CoreWorker {
             let now = Instant::now();
             let mut wake = store_deadline.min(now + HEARTBEAT_CHECK_INTERVAL);
             if !self.in_flight_loads.is_empty()
-                || self.pending_pubs.has_in_flight()
+                || !self.pending_pubs.is_empty()
                 || !self.dlq_tasks.is_empty()
                 || !self.notifications.is_empty()
             {
@@ -431,11 +431,9 @@ impl CoreWorker {
         );
         let snapshots_ok = self.snapshots.is_ready_for_datasets(&self.snapshot_keys);
         let bindings_ok = if nats_ok && !self.shutting_down() {
-            if self.has_eligible_ordered_binding() {
-                self.leases.ensure_assigned(&io.js, &self.metrics).await;
-            }
-            (!self.has_eligible_ordered_binding() || self.leases.active_count() > 0)
-                && self.bind_eligible(io).await
+            let leases_ok = !self.has_eligible_ordered_binding()
+                || self.leases.ensure_assigned(&io.js, &self.metrics).await;
+            self.bind_eligible(io).await && leases_ok
         } else {
             false
         };

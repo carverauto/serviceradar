@@ -102,13 +102,10 @@ impl CoreWorker {
         reason: &str,
         detail: &str,
     ) {
-        if self.tracker.get(msg_idx).is_none_or(|state| state.dead_lettered) {
-            return;
-        }
-        self.pending_pubs.cancel_message(msg_idx);
-        let Some(handle) = self.tracker.mark_dead_lettered(msg_idx) else {
+        let Some(state) = self.tracker.get(msg_idx).filter(|state| !state.dead_lettered) else {
             return;
         };
+        let handle = &state.handle;
         let (stream, consumer) = (handle.stream.clone(), handle.consumer.clone());
         let (stream_seq, consumer_seq) = (handle.stream_sequence, handle.consumer_sequence);
         let Some(bi) = self.binding_index(&stream, &consumer) else {
@@ -121,7 +118,7 @@ impl CoreWorker {
             return;
         };
         let (subject, headers, payload) =
-            build_dead_letter(source, target, &stream, stream_seq, reason, detail);
+            build_dead_letter(source, target, handle, reason, detail);
         let pending = PendingDlq {
             msg_idx,
             bi,
@@ -134,6 +131,8 @@ impl CoreWorker {
             next_attempt_at: Instant::now(),
             backoff: DLQ_INITIAL_BACKOFF,
         };
+        self.pending_pubs.cancel_message(msg_idx);
+        self.tracker.mark_dead_lettered(msg_idx);
         self.pending_dlqs.push_back(pending);
     }
 
@@ -209,11 +208,12 @@ fn schedule_dlq_retry(mut item: PendingDlq, deadline: Option<Instant>) -> Option
 fn build_dead_letter(
     source: &HeldSource,
     target: DlqTarget,
-    stream: &str,
-    stream_seq: u64,
+    handle: &jetstream_pull::AckHandle,
     reason: &str,
     detail: &str,
 ) -> (String, HeaderMap, Bytes) {
+    let stream = handle.stream.as_str();
+    let stream_seq = handle.stream_sequence;
     let msg = &source.message;
     let msg_id = format!("dlq:{stream}:{stream_seq}");
     let edge = target == DlqTarget::Edge
@@ -221,13 +221,53 @@ fn build_dead_letter(
             source.dataset,
             DatasetId::EdgeRecord | DatasetId::EdgeRecordAudit | DatasetId::EdgeRecordRecovery
         );
-    if edge && let Some(subject) = edge_dlq_subject(msg.subject.as_str()) {
-        let mut headers = msg.headers.clone().unwrap_or_default();
-        headers.insert("Nats-Msg-Id", msg_id.as_str());
-        headers.insert("Sr-Dlq-Reason", sanitize_header(reason).as_str());
-        headers.insert("Sr-Dlq-Detail", sanitize_header(detail).as_str());
-        headers.insert("Sr-Dlq-Source-Stream", stream);
-        headers.insert("Sr-Dlq-Source-Sequence", stream_seq.to_string().as_str());
+    if edge && let Some(mut subject) = edge_dlq_subject(msg.subject.as_str()) {
+        let mut headers = HeaderMap::new();
+        for (key, values) in msg.headers.iter().flat_map(|h| h.iter()) {
+            let lower = AsRef::<str>::as_ref(key).to_ascii_lowercase();
+            if lower == "nats-msg-id" {
+                if let Some(id) = values.first() {
+                    headers.insert("Sr-Edge-Dlq-Source-Msg-Id", id.as_str());
+                }
+            } else if !lower.starts_with("nats-") && !lower.starts_with("sr-edge-dlq-") {
+                for value in values {
+                    headers.append(key.clone(), value.clone());
+                }
+            }
+        }
+        if let Some((contract, version, event, agent)) =
+            crate::transforms::edge_record::dead_letter_identity(&msg.payload)
+        {
+            let token = contract.split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-'))
+                .filter(|s| !s.is_empty()).collect::<Vec<_>>().join("_").to_ascii_lowercase();
+            let token = token.trim_matches('_');
+            let token = if token.is_empty() { "unknown" } else { token };
+            subject.push_str(&format!(".{token}.v{version}"));
+            headers.insert("Sr-Edge-Dlq-Contract", sanitize_header(&format!("{contract}/{version}")).as_str());
+            headers.insert("Sr-Edge-Dlq-Event-Id", event.as_str());
+            headers.insert("Sr-Edge-Dlq-Agent-Id", sanitize_header(&agent).as_str());
+        } else {
+            subject.push_str(".unknown.v0");
+        }
+        let lane = subject[EDGE_DLQ_PREFIX.len()..].split('.').next().unwrap_or_default();
+        let expected = format!("TELEMETRY_EDGE_RECORD_DLQ_V1_{}", lane.to_ascii_uppercase());
+        let now = chrono::Utc::now().to_rfc3339();
+        headers.insert("Nats-Expected-Stream", expected.as_str());
+        headers.insert("Nats-Msg-Id", format!("edge-dlq:{stream}:{stream_seq}").as_str());
+        headers.insert("Sr-Edge-Dlq-Version", "1");
+        headers.insert("Sr-Edge-Dlq-Source-Subject", msg.subject.as_str());
+        headers.insert("Sr-Edge-Dlq-Reason", sanitize_header(reason).as_str());
+        headers.insert("Sr-Edge-Dlq-Reason-Detail", sanitize_header(detail).as_str());
+        headers.insert("Sr-Edge-Dlq-Source-Stream", stream);
+        headers.insert("Sr-Edge-Dlq-Source-Sequence", stream_seq.to_string().as_str());
+        headers.insert("Sr-Edge-Dlq-Attempts", handle.delivered.to_string().as_str());
+        headers.insert("Sr-Edge-Dlq-First-Failed-At", now.as_str());
+        headers.insert("Sr-Edge-Dlq-Last-Failed-At", now.as_str());
+        if let Some(stored) = super::ingest::published_us_from_reply(handle.reply.as_str())
+            .and_then(chrono::DateTime::from_timestamp_micros)
+        {
+            headers.insert("Sr-Edge-Dlq-Stored-At", stored.to_rfc3339().as_str());
+        }
         return (subject, headers, msg.payload.clone());
     }
     let envelope = DeadLetterEnvelope {

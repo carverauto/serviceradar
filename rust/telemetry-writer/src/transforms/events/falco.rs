@@ -460,7 +460,7 @@ pub fn transform_falco(
         .snapshots
         .rule_set
         .load()
-        .is_some_and(|s| !s.value.stateful_rules.is_empty())
+        .is_some_and(|s| s.value.index.stats().event_rules > 0)
     {
         let match_json = build_event_match_json(&event_row, event_uuid_str);
         emit_event_candidates(

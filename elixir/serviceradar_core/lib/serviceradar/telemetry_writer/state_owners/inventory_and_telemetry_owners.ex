@@ -16,26 +16,13 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners d
   `ServiceRadar.TelemetryWriter.TraceSummaryRefreshHandler`.
   """
 
-  alias ServiceRadar.EventWriter.ExposureDelivery
+  alias ServiceRadar.EventWriter.Processors.ExposureDimensions
+  alias ServiceRadar.EventWriter.Processors.ExposureSnapshots
+  alias ServiceRadar.EventWriter.Processors.ExposureTransitions
   alias ServiceRadar.TelemetryWriter.StateOwners.BlockLease
   alias ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.Persist
 
-  @exposure_lock_namespace 74_525
-  @exposure_bucket_range 0..17
-  @exposure_journal_table "platform.exposure_delivery_batches"
   @max_service_name_length 255
-
-  @doc "Exposure delivery DirectSession advisory lock namespace (`classid`)."
-  @spec exposure_lock_namespace() :: pos_integer()
-  def exposure_lock_namespace, do: @exposure_lock_namespace
-
-  @doc "Exposure delivery advisory lock lane range (`0..15` live buckets + `16..17` dict lanes)."
-  @spec exposure_bucket_range() :: Range.t()
-  def exposure_bucket_range, do: @exposure_bucket_range
-
-  @doc "Durable journal table for exposure delivery batches."
-  @spec exposure_journal_table() :: String.t()
-  def exposure_journal_table, do: @exposure_journal_table
 
   @doc "Verifies a fenced block lease (see `BlockLease.verify/2`)."
   @spec verify_block_lease(map() | nil, keyword()) :: {:ok, map()} | {:error, term()}
@@ -159,58 +146,46 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners d
     end
   end
 
-  @doc """
-  `exposure_delivery` handler implementing the DirectSession protocol:
+  def exposure_delivery(payload, opts \\ []) do
+    envelope = Keyword.get(opts, :envelope, %{})
 
-    * acquires the session-level advisory lock (`classid = 74_525`,
-      `objid = bucket_id in 0..17`) through `ExposureDelivery.with_lane/3`;
-    * uses the ownership probe `with_lane` hands its callback to verify the
-      lock **before and after** the chunk write;
-    * journals the batch in `platform.exposure_delivery_batches` (via
-      `Persist.exposure_journal/2` by default) and persists through
-      `ExposureDelivery.persist/3` (`Persist.exposure_chunk/2` by default).
-  """
-  @spec exposure_delivery(map(), keyword()) :: {:ok, map()} | {:error, term()}
-  def exposure_delivery(payload, opts \\ []) when is_map(payload) do
-    bucket_id = get_field(payload, :bucket_id)
+    with %{source_subject: subject, source_stream: stream, source_sequence: seq}
+         when is_binary(subject) and is_integer(seq) and seq > 0 <- envelope,
+         body when is_binary(body) <- get_field(payload, :payload_json),
+         {:ok, processor} <- exposure_processor(get_field(payload, :kind), stream) do
+      message = %{
+        data: body,
+        metadata: %{subject: subject, jetstream_ack: %{stream: stream, stream_sequence: seq}}
+      }
 
-    with :ok <- validate_exposure_bucket(bucket_id),
-         {:ok, batch_id} <- required_string(payload, :batch_id) do
-      acquire_fn = Keyword.get(opts, :acquire_session_lock_fn, &default_acquire_exposure_lock/2)
-      journal_fn = Keyword.get(opts, :journal_fn, &Persist.exposure_journal/2)
-      persist_chunk_fn = Keyword.get(opts, :persist_chunk_fn)
-
-      journal = fn state ->
-        journal_fn.(@exposure_journal_table, %{
-          batch_id: batch_id,
-          bucket_id: bucket_id,
-          state: state
-        })
+      with :ok <- validate_delivery(processor, message),
+           {:ok, count} <- processor.process_batch([message]) do
+        {:ok, %{status: :completed, rows: count}}
+      else
+        {:retry, reason} -> {:error, reason}
+        {:error, _} = error -> error
       end
-
-      acquire_fn.({@exposure_lock_namespace, bucket_id}, fn locked ->
-        check_lock_fn = Keyword.get(opts, :check_lock_fn, locked)
-
-        persist_fn =
-          persist_chunk_fn || fn p -> Persist.exposure_chunk(p, check_lock_fn) end
-
-        with :ok <- check_lock_fn.(),
-             :ok <- journal.("started"),
-             :ok <- persist_fn.(payload),
-             :ok <- check_lock_fn.(),
-             :ok <- journal.("completed") do
-          {:ok,
-           %{
-             batch_id: batch_id,
-             bucket_id: bucket_id,
-             lock_namespace: @exposure_lock_namespace,
-             journal_table: @exposure_journal_table,
-             status: :completed
-           }}
-        end
-      end)
+    else
+      _ -> {:error, :invalid_exposure_delivery}
     end
   end
+
+  defp exposure_processor(:EXPOSURE_DELIVERY_KIND_TRANSITIONS, "EXPOSURE_TRANSITIONS"),
+    do: {:ok, ExposureTransitions}
+
+  defp exposure_processor(:EXPOSURE_DELIVERY_KIND_DIMENSIONS, "EXPOSURE_DIMENSIONS"),
+    do: {:ok, ExposureDimensions}
+
+  defp exposure_processor(:EXPOSURE_DELIVERY_KIND_SNAPSHOT, "EXPOSURE_RECOVERY"),
+    do: {:ok, ExposureSnapshots}
+
+  defp exposure_processor(_, _), do: :error
+
+  defp validate_delivery(ExposureTransitions, message) do
+    with {:ok, _} <- ExposureTransitions.decode([message]), do: :ok
+  end
+
+  defp validate_delivery(_, _), do: :ok
 
   @doc "`k8s_node_snapshot` handler keyed by `{cluster_id, snapshot_at_ns}` (`Processors.K8sNodes`)."
   @spec k8s_node_snapshot(map(), keyword()) :: {:ok, map()} | {:error, term()}
@@ -294,13 +269,6 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners d
       {:ok, values} -> {:ok, Enum.reverse(values)}
       error -> error
     end
-  end
-
-  defp validate_exposure_bucket(bucket_id) when bucket_id in @exposure_bucket_range, do: :ok
-  defp validate_exposure_bucket(bucket_id), do: {:error, {:invalid_exposure_bucket, bucket_id}}
-
-  defp default_acquire_exposure_lock({_namespace, lane}, fun) do
-    ExposureDelivery.with_lane(lane, fn locked -> fun.(locked) end)
   end
 
   defp required_string(map, key) do

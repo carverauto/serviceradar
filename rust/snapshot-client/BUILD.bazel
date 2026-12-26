@@ -20,7 +20,7 @@ rust_library(
     crate_name = "snapshot_client",
     crate_root = "src/lib.rs",
     visibility = ["//visibility:public"],
-    deps = all_crate_deps(
+    deps = ["//rust/rule-index:rule_index"] + all_crate_deps(
         cargo_only = True,
         normal = True,
     ),
@@ -29,7 +29,7 @@ rust_library(
 rust_test(
     name = "snapshot_client_test",
     crate = ":snapshot_client",
-    deps = all_crate_deps(
+    deps = ["//rust/rule-index:rule_index"] + all_crate_deps(
         cargo_only = True,
         normal_dev = True,
     ),

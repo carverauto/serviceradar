@@ -533,7 +533,7 @@ defmodule ServiceRadar.EventWriter.FlowEnrichmentTest do
 
       assert FlowEnrichment.oui_vendor_for_mac("00005E005301") == "Example Corp"
       assert FlowEnrichment.oui_vendor_for_mac("00005E005302") == "Example Corp"
-      assert FlowEnrichment.oui_vendor_for_mac("00005F005301") == nil
+      assert FlowEnrichment.oui_vendor_for_mac("01005E90103B") == nil
 
       # Repeated lookups hit the in-memory table without querying again.
       assert %{meta_calls: 1, entry_calls: 1} = Agent.get(state, & &1)

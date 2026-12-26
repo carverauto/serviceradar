@@ -90,7 +90,6 @@ fn publish_retry_is_bounded_and_never_commits_seen_keys_on_failure() {
     let mut queue = PendingPublishQueue::with_limits(
         4,
         16,
-        2,
         Duration::from_millis(200),
         Duration::from_secs(1),
     );
@@ -106,12 +105,10 @@ fn publish_retry_is_bounded_and_never_commits_seen_keys_on_failure() {
         &mut r1,
     );
     assert!(r1.commit_seen_keys.is_empty());
-    assert!(r1.exhausted_messages.is_empty());
     assert_eq!(queue.queued_count(), 2);
 
     assert_eq!(queue.queued.front().unwrap().msg_idx, 10);
 
-    // Second failure exhausts retry budget, hands back source msg, and NEVER commits seen keys.
     let retry_item = queue.queued.pop_front().expect("requeued item");
     assert!(retry_item.next_attempt_at > now);
     let mut r2 = ReapReport::default();
@@ -122,7 +119,16 @@ fn publish_retry_is_bounded_and_never_commits_seen_keys_on_failure() {
         &mut r2,
     );
     assert!(r2.commit_seen_keys.is_empty());
-    assert_eq!(r2.exhausted_messages, vec![10]);
+    for _ in 0..40 {
+        let first = queue.queued.pop_front().unwrap();
+        assert_eq!(first.msg_idx, 10);
+        let due = first.next_attempt_at;
+        queue.record_attempt(first, PublishAttempt::TimedOut, due, &mut r2);
+        assert!(queue.queued.front().unwrap().next_attempt_at <= due + Duration::from_millis(200));
+    }
+    let first = queue.queued.pop_front().unwrap();
+    queue.record_acked(first, &mut r2);
+    assert_eq!(r2.commit_seen_keys, vec![111, 222]);
     assert_eq!(queue.queued.pop_front().unwrap().msg_idx, 11);
     assert_eq!(queue.queued_count(), 0);
 }

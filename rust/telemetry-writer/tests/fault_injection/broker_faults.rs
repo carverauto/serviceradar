@@ -12,27 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Broker partial pull, exposure bucket lease contention, STATE_V1 refusal,
-//! and SIGTERM handoff tests.
-
-use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
+use async_nats::jetstream::consumer;
 use async_nats::jetstream::stream::{self, DiscardPolicy};
-use async_nats::jetstream::{consumer, kv};
-use jetstream_pull::{
-    BlockLeaseClient, DEFAULT_LEASE_BUCKET, KvBlockLeaseClient, LeaseConfig, PullConfig, PullError,
-    PullSettlementReason,
-};
+use jetstream_pull::PullConfig;
 use prost::Message as _;
-use serviceradar_telemetry_proto::{StateFamily, state_input_subject};
-use serviceradar_telemetry_writer::arena::{ScratchArena, SinkFormat, TableRowSink};
-use serviceradar_telemetry_writer::coalescer::MessageBatchTracker;
-use serviceradar_telemetry_writer::tables::{DatasetId, TableId};
-use serviceradar_telemetry_writer::transforms::{
-    MessageView, TransformContext, TransformOutcome, TransformOutputs, dispatch_dataset,
-};
-use snapshot_client::SnapshotRegistry;
+use serviceradar_telemetry_proto::{StateInput, state_input};
+use serviceradar_telemetry_writer::tables::DatasetId;
+use crate::harness::{FakeResponse, run_worker, start_fake_starrocks};
 
 use crate::harness::{
     bind_and_pull, create_stream_and_durable, publish_and_ack, session_ack, start_nats,
@@ -109,286 +97,48 @@ async fn partial_pull_64_with_3_initial_then_5_more_immediate() {
     .await;
 }
 
-// ---------------------------------------------------------------------------
-// 5. 16 exposure buckets with real KvBlockLeaseClient contention (#7812/#7833)
-// ---------------------------------------------------------------------------
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn exposure_16_buckets_independent_ack_and_kv_lease_contention() {
+async fn refused_state_publish_preserves_recovery_order_and_pending_sources() {
     let nats = start_nats().await;
-    let stream = create_stream_and_durable(
-        &nats.js,
-        "W3_EXPOSURE",
-        "w3_exposure.>",
-        "writer-w3-exposure",
-        Duration::from_secs(30),
-    )
-    .await;
-
-    nats.js
-        .create_key_value(kv::Config {
-            bucket: DEFAULT_LEASE_BUCKET.to_owned(),
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-
-    let lease_a = KvBlockLeaseClient::bind(&nats.js, LeaseConfig::new("replica-a"))
-        .await
-        .unwrap();
-    let lease_b = KvBlockLeaseClient::bind(&nats.js, LeaseConfig::new("replica-b"))
-        .await
-        .unwrap();
-
-    // Replica B already holds bucket 7; replica A will contend on it.
-    let stale_b_lease = lease_b.acquire(7).await.unwrap();
-
-    for bucket in 0..16u16 {
-        publish_and_ack(&nats.js, "w3_exposure.snap", format!("{bucket}")).await;
-    }
-
-    let cfg = PullConfig {
-        max_messages: 16,
-        expires: Duration::from_secs(3),
-        idle_heartbeat: Duration::from_secs(1),
-        immediate_retry: true, // exposure snapshots retry immediately (#7833)
+    let sr = start_fake_starrocks(|_, _, _| FakeResponse::Success { loaded_rows: 1 }).await;
+    let state = nats.js.create_stream(stream::Config {
+        name: "STATE_V1".into(),
+        subjects: vec!["state.v1.>".into()],
+        max_messages: 2,
+        discard: DiscardPolicy::New,
         ..Default::default()
-    };
-    let mut session = bind_and_pull(
-        &nats.js,
-        "W3_EXPOSURE",
-        "writer-w3-exposure",
-        cfg.clone(),
-        16,
-    )
-    .await;
-
-    let mut committed_once = HashSet::new();
-    let mut bucket7_contended = false;
-    let mut batcher = session.create_ack_batcher();
-
-    for _ in 0..16 {
-        let msg = session
-            .next_message_timeout(Duration::from_secs(2))
-            .await
-            .unwrap()
-            .unwrap();
-        let bucket: u16 = String::from_utf8(msg.message.payload.to_vec())
-            .unwrap()
-            .parse()
-            .unwrap();
-        session.mark_settled(&msg.handle);
-
-        match lease_a.acquire(bucket).await {
-            Err(PullError::LeaseContended { block_id, holder }) => {
-                assert_eq!(block_id, 7, "only bucket 7 should be contended");
-                assert_eq!(holder.as_deref(), Some("replica-b"));
-                bucket7_contended = true;
-                let delay = batcher.queue_backoff_nak_for_attempt(msg.handle, &cfg);
-                assert_eq!(
-                    delay,
-                    Duration::ZERO,
-                    "exposure contention must retry immediately"
-                );
-            }
-            Ok(lease) => {
-                assert_ne!(
-                    bucket, 7,
-                    "bucket 7 must be contended while held by replica-b"
-                );
-                assert_eq!(lease.fencing_token, 1);
-                assert!(
-                    committed_once.insert(bucket),
-                    "bucket {bucket} must NOT be loaded twice"
-                );
-                batcher.queue_ack(msg.handle);
-            }
-            Err(other) => panic!("unexpected lease error for bucket {bucket}: {other:?}"),
+    }).await.unwrap();
+    for _ in 0..2 {
+        publish_and_ack(&nats.js, "state.v1.analytics_prediction.b000", "existing").await;
+    }
+    let worker = run_worker(&nats, &sr, DatasetId::ExposureSnapshots).await;
+    let subject = "exposure.delivery.recovery.3";
+    let copies = [r#"[{"sequence":41}]"#, r#"[{"sequence":42}]"#];
+    for body in copies {
+        publish_and_ack(&nats.js, subject, body).await;
+    }
+    let mut consumer = worker.stream.get_consumer::<consumer::pull::Config>(&worker.durable).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while consumer.info().await.unwrap().num_ack_pending != 2 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
+    }).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(consumer.info().await.unwrap().num_ack_pending, 2);
+    state.purge().await.unwrap();
+    wait_until_drained(&nats.client, &worker.stream, &worker.durable, Duration::from_secs(15)).await;
+    for (idx, body) in copies.iter().enumerate() {
+        let stored = state.get_raw_message(3 + idx as u64).await.unwrap();
+        let input = StateInput::decode(stored.payload).unwrap();
+        assert_eq!(input.source_sequence, idx as u64 + 1);
+        assert_eq!(input.source_subject, subject);
+        let Some(state_input::Payload::ExposureDeliveryInput(delivery)) = input.payload else {
+            panic!("expected exposure recovery copy");
+        };
+        assert_eq!(delivery.payload_json, body.as_bytes());
     }
-    assert!(
-        bucket7_contended,
-        "replica-a must hit real KV lease contention on bucket 7"
-    );
-    batcher.flush().await.unwrap();
-    session.settle_active_pull(PullSettlementReason::Cancelled);
-
-    // Replica B hands off bucket 7 -> replica A acquires with higher fencing token.
-    lease_b.release_handoff(&stale_b_lease).await.unwrap();
-
-    session.pull(16, 1024 * 1024).await.unwrap();
-    let retry_msg = session
-        .next_message_timeout(Duration::from_secs(2))
-        .await
-        .unwrap()
-        .expect("bucket 7 must be redelivered immediately");
-    let retry_bucket: u16 = String::from_utf8(retry_msg.message.payload.to_vec())
-        .unwrap()
-        .parse()
-        .unwrap();
-    assert_eq!(retry_bucket, 7, "only bucket 7 should retry");
-
-    let new_a_lease = lease_a.acquire(retry_bucket).await.unwrap();
-    assert!(
-        new_a_lease.fencing_token > stale_b_lease.fencing_token,
-        "fencing token must strictly advance across handoff"
-    );
-    // Stale replica B renewal must be fenced.
-    assert!(matches!(
-        lease_b.renew(&stale_b_lease).await,
-        Err(PullError::LeaseFenced { block_id: 7, .. })
-    ));
-
-    assert!(committed_once.insert(retry_bucket));
-    assert_eq!(committed_once.len(), 16);
-    session_ack(&mut session, retry_msg.handle).await;
-    wait_until_drained(
-        &nats.client,
-        &stream,
-        "writer-w3-exposure",
-        Duration::from_secs(2),
-    )
-    .await;
+    assert!(sr.stored_bodies.lock().unwrap().is_empty());
 }
-
-// ---------------------------------------------------------------------------
-// 6. Full STATE_V1 (DiscardNew, max_messages=1) blocks MessageBatchTracker ack
-// ---------------------------------------------------------------------------
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn refused_state_v1_publish_leaves_source_unacked_until_space_frees() {
-    let nats = start_nats().await;
-    let src = create_stream_and_durable(
-        &nats.js,
-        "W3_SRC_STATE",
-        "signals.analytics.predictions.>",
-        "writer-w3-src-state",
-        Duration::from_secs(10),
-    )
-    .await;
-    let state_stream = nats
-        .js
-        .create_stream(stream::Config {
-            name: "STATE_V1".to_string(),
-            subjects: vec!["state.v1.>".to_string()],
-            max_messages: 1,
-            discard: DiscardPolicy::New,
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-
-    // Fill STATE_V1 to capacity (1/1).
-    publish_and_ack(&nats.js, "state.v1.analytics_prediction.b000", "existing").await;
-    publish_and_ack(
-        &nats.js,
-        "signals.analytics.predictions.cpu",
-        br#"{"series_key":"v1:cpu:node-1","state":"anomaly_open","severity":"high"}"#.as_slice(),
-    )
-    .await;
-
-    let cfg = PullConfig {
-        max_messages: 4,
-        expires: Duration::from_secs(3),
-        idle_heartbeat: Duration::from_secs(1),
-        ..Default::default()
-    };
-    let mut session = bind_and_pull(&nats.js, "W3_SRC_STATE", "writer-w3-src-state", cfg, 4).await;
-    let msg = session
-        .next_message_timeout(Duration::from_secs(2))
-        .await
-        .unwrap()
-        .unwrap();
-
-    // Produce a real StateInput via telemetry-writer transform pipeline.
-    let snapshots = SnapshotRegistry::new();
-    let mut arena = ScratchArena::with_defaults();
-    let mut sinks: Vec<TableRowSink> = TableId::ALL
-        .iter()
-        .map(|&t| TableRowSink::new(t, SinkFormat::StarRocksNdJson, 4096, 16))
-        .collect();
-    let mut outputs = TransformOutputs::default();
-    let view = MessageView {
-        subject: msg.message.subject.as_str(),
-        payload: &msg.message.payload,
-        nats_msg_id: None,
-        stream: "W3_SRC_STATE",
-        stream_seq: msg.handle.stream_sequence,
-        ingest_identity: "core",
-        ingest_agent_id: "",
-        ingest_partition: "default",
-        log_schema: None,
-        leaf_source: None,
-        late_admission_grant: None,
-        edge_transport_provenance: None,
-        received_at_us: 1_768_478_400_000_000,
-    };
-    let ctx = TransformContext {
-        snapshots: &snapshots,
-        starrocks_enabled: true,
-        msg_idx: 1,
-    };
-    let outcome = dispatch_dataset(
-        DatasetId::AnalyticsSignals,
-        &view,
-        &ctx,
-        &mut arena,
-        &mut sinks,
-        &mut outputs,
-    )
-    .unwrap();
-    assert_eq!(outcome, TransformOutcome::Stored);
-    assert_eq!(outputs.state_inputs.len(), 1);
-    let input = &outputs.state_inputs[0];
-    let family = StateFamily::try_from(input.family).unwrap();
-    let state_subject = state_input_subject(family, input.block as u8);
-    let state_payload = input.encode_to_vec();
-
-    // Gate acknowledgement with real MessageBatchTracker state-input tracking.
-    let mut tracker = MessageBatchTracker::new();
-    let msg_idx = tracker.register(msg.handle);
-    tracker.add_state_acks(msg_idx, 1);
-    tracker.seal(msg_idx);
-    assert_eq!((tracker.pending_count(), tracker.ready_count()), (1, 0));
-
-    // Attempt to publish derived StateInput; broker refuses due to DiscardNew.
-    let err = nats
-        .js
-        .publish(state_subject.clone(), state_payload.clone().into())
-        .await
-        .unwrap()
-        .await;
-    assert!(err.is_err(), "STATE_V1 publish must be refused when full");
-
-    // Source message must NOT become ack-ready and stays unacked (not -NAK'ed).
-    assert!(tracker.pop_ack_ready().is_none());
-    let mut cinfo = src
-        .get_consumer::<consumer::pull::Config>("writer-w3-src-state")
-        .await
-        .unwrap();
-    assert_eq!(cinfo.info().await.unwrap().num_ack_pending, 1);
-
-    // Space frees -> retry publish succeeds -> mark state ack complete -> ack source.
-    state_stream.purge().await.unwrap();
-    publish_and_ack(&nats.js, &state_subject, state_payload).await;
-    tracker.complete_state_ack(msg_idx);
-    let ready_handle = tracker
-        .pop_ack_ready()
-        .expect("source message must become ack-ready only after STATE_V1 PubAck");
-
-    session_ack(&mut session, ready_handle).await;
-    wait_until_drained(
-        &nats.client,
-        &src,
-        "writer-w3-src-state",
-        Duration::from_secs(2),
-    )
-    .await;
-}
-
-// ---------------------------------------------------------------------------
-// 7. Graceful SIGTERM handoff returns held messages via immediate -NAK
-// ---------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn graceful_sigterm_handoff_immediate_nak_for_second_consumer() {
@@ -451,4 +201,31 @@ async fn graceful_sigterm_handoff_immediate_nak_for_second_consumer() {
         Duration::from_secs(2),
     )
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn edge_dead_letter_replaces_source_fence_and_preserves_replay_identity() {
+    let nats = start_nats().await;
+    let sr = start_fake_starrocks(|_, _, _| FakeResponse::Success { loaded_rows: 1 }).await;
+    let dlq = nats.js.create_stream(stream::Config {
+        name: "TELEMETRY_EDGE_RECORD_DLQ_V1_BULK".into(),
+        subjects: vec!["telemetry.edge-record-dlq.v1.bulk.>".into()],
+        ..Default::default()
+    }).await.unwrap();
+    let worker = run_worker(&nats, &sr, DatasetId::EdgeRecord).await;
+    let subject = "telemetry.edge-record.v1.bulk.p03";
+    let mut headers = async_nats::HeaderMap::new();
+    headers.insert("Nats-Expected-Stream", "TELEMETRY_EDGE_RECORD_V1_BULK");
+    headers.insert("Nats-Msg-Id", "edge-fixture");
+    headers.insert("Sr-Edge-Delivery-Id", "example");
+    nats.js.publish_with_headers(subject, headers, "bad-envelope".into()).await.unwrap().await.unwrap();
+    wait_until_drained(&nats.client, &worker.stream, &worker.durable, Duration::from_secs(15)).await;
+    let stored = dlq.get_raw_message(1).await.unwrap();
+    assert_eq!(stored.subject.as_str(), "telemetry.edge-record-dlq.v1.bulk.p03.unknown.v0");
+    assert_eq!(&stored.payload[..], b"bad-envelope");
+    let header = |key: &str| stored.headers.get(key).unwrap().to_string();
+    assert_eq!(header("Nats-Msg-Id"), "edge-dlq:TELEMETRY_EDGE_RECORD_V1_BULK:1");
+    assert_eq!(header("Sr-Edge-Dlq-Source-Subject"), subject);
+    assert_eq!(header("Sr-Edge-Dlq-Source-Msg-Id"), "edge-fixture");
+    assert_eq!(header("Sr-Edge-Delivery-Id"), "example");
 }

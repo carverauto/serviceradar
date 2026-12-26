@@ -294,7 +294,7 @@ fn axis_normalizes_mac_and_records_payload_in_unmapped() {
 
 #[test]
 fn axis_mac_falls_back_to_serial() {
-    let payload = br#"{"topic":"tns1:Device/IO/Port","serial":"accc8e0000a1","message":{"data":{"state":"0"}}}"#;
+    let payload = br#"{"topic":"tns1:Device/IO/Port","serial":"00005e0053ba","message":{"data":{"state":"0"}}}"#;
     let (res, row) = run(
         transform_axis_mqtt,
         "mqtt.events.axis.site01.cam02.io",
@@ -302,8 +302,8 @@ fn axis_mac_falls_back_to_serial() {
     );
     assert_eq!(res, TransformOutcome::Stored);
     let device = json_col(&row.unwrap(), "device");
-    assert_eq!(device["mac"], "ACCC8E0000A1");
-    assert_eq!(device["serial"], "accc8e0000a1");
+    assert_eq!(device["mac"], "00005E0053BA");
+    assert_eq!(device["serial"], "00005e0053ba");
 }
 
 #[test]

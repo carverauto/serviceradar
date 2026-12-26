@@ -365,7 +365,7 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
     ordered = ~w(EVENTS PDNS_OCSF FALCO LOGS BMP_CAUSAL SIEM_CAUSAL METRICS TRIVY
                  ARANCINI_CAUSAL ARANCINI_PEERS ANALYTICS_PREDICTIONS ANALYTICS_INVENTORY MQTT_EVENTS)
 
-    for source <- ServiceRadar.EventWriter.Config.default_streams(),
+    for source <- ServiceRadar.EventWriter.Config.load().streams,
         source.name in ordered,
         spec <- all_snmp_traps_durable_specs(opts) do
       prefix = String.trim_trailing(source.subject, ".>")

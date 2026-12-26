@@ -116,9 +116,11 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker do
 
   defp run_sync(state) do
     with {:ok, state} <- ensure_buckets(state),
+         manifests = Map.new(SnapshotPublisher.snapshot_names(), &{&1, state.fetch_manifest_fun.(&1)}),
          {:ok, results, settings} <- invoke_loader(state.loader_fun) do
       acc0 = %{
         settings: settings,
+        manifests: manifests,
         versions: state.versions,
         published: [],
         errors: []
@@ -200,7 +202,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker do
   end
 
   defp publish_reconciled(state, name, payload, digest, acc, attempts_left) do
-    case state.fetch_manifest_fun.(name) do
+    case Map.fetch!(acc.manifests, name) do
       {:error, reason} ->
         Logger.warning("SnapshotSyncWorker failed to read authoritative manifest",
           snapshot: name,
@@ -243,8 +245,10 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker do
         }
 
       {:error, {:cas_conflict, _}} ->
+        current = state.fetch_manifest_fun.(name)
+
         with {:ok, %{version: ^next_version, sha256: other}} when other != digest <-
-               state.fetch_manifest_fun.(name) do
+               current do
           storage = SnapshotPublisher.storage_for(name, next_version, payload, opts)
           SnapshotPublisher.reclaim(name, next_version, storage, opts)
         end
@@ -258,6 +262,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker do
         with {:ok, results, settings} <- invoke_loader(state.loader_fun),
              {:ok, fresh} <- Map.get(results, name, {:error, :missing_snapshot}) do
           acc = if name == "settings", do: %{acc | settings: settings}, else: acc
+          acc = %{acc | manifests: Map.put(acc.manifests, name, current)}
           fresh_digest = SnapshotPublisher.sha256_hex(fresh)
           publish_reconciled(state, name, fresh, fresh_digest, acc, attempts_left - 1)
         else

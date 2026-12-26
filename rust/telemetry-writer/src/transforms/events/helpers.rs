@@ -30,7 +30,7 @@ use uuid::Uuid;
 use crate::arena::{RowError, TableRowSink};
 use crate::tables::TableId;
 use crate::transforms::ids::encode_hex_lower;
-use crate::transforms::logs::{candidate_kind, with_compiled_rule_index};
+use crate::transforms::logs::candidate_kind;
 use crate::transforms::{
     MessageView, TransformContext, TransformOutputs, push_candidate_with_limit,
 };
@@ -366,10 +366,7 @@ pub(crate) fn emit_event_candidates(
         return;
     };
     let view = RecordView::from_event(event_json);
-    let Some(matches) = with_compiled_rule_index(&rule_snap.value, |idx| idx.match_event(&view))
-    else {
-        return;
-    };
+    let matches = rule_snap.value.index.match_event(&view);
     if matches.is_empty() {
         return;
     }

@@ -195,6 +195,13 @@ pub fn transform_snapshots(
     if !ctx.starrocks_enabled {
         return Ok(TransformOutcome::AckUnstored);
     }
+    if msg.subject.starts_with("exposure.delivery.recovery.") || msg.subject.contains(".plan.") {
+        super::emit_exposure_state_input(
+            msg, ExposureDeliveryKind::Snapshot, 0, 0,
+            format!("exp:recovery:{}:{}", msg.stream, msg.stream_seq), outputs,
+        );
+        return Ok(TransformOutcome::Stored);
+    }
     let env = match serde_json::from_slice::<Value>(msg.payload) {
         Ok(v @ Value::Object(_)) => v,
         Ok(_) => {

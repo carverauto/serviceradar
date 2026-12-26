@@ -16,13 +16,9 @@
 //! and bounded worker-local state-input deduplication.
 
 use std::cell::RefCell;
-use std::sync::Arc;
 
 use serde_json::{Map, Value};
-use serviceradar_rule_index::{
-    CompiledRuleIndex, PromotionMatch, PromotionRule, RecordView, RuleSetSnapshot, Signal,
-    StatefulRule,
-};
+use serviceradar_rule_index::{PromotionMatch, RecordView};
 use serviceradar_telemetry_proto::{
     Candidate, CandidateKind, PromotionAlertRequest, StateFamily, StateInput, block_for_key,
     block_for_pair, candidate_id_v1, fire_key_uuidv7, state_input, virtual_partition_for_pair,
@@ -53,17 +49,7 @@ pub(crate) fn candidate_kind(recovery_match: bool) -> CandidateKind {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Thread-local compiled caches for rule-index and Zen bundles (cold paths)
-// ---------------------------------------------------------------------------
-
-struct CachedRuleIndex {
-    raw_payload: Arc<[u8]>,
-    index: Option<CompiledRuleIndex>,
-}
-
 thread_local! {
-    static RULE_INDEX_CACHE: RefCell<Option<CachedRuleIndex>> = const { RefCell::new(None) };
     static STATE_INPUT_SEEN: RefCell<Option<SeenSet>> = const { RefCell::new(None) };
 }
 
@@ -114,69 +100,6 @@ pub fn commit_seen_keys(keys: &[u64]) {
             let _ = seen.insert_key(k);
         }
     });
-}
-
-pub(crate) fn with_compiled_rule_index<R>(
-    snap: &ClientRuleSetSnapshot,
-    f: impl FnOnce(&CompiledRuleIndex) -> R,
-) -> Option<R> {
-    if snap.stateful_rules.is_empty()
-        && snap.promotion_rules.is_empty()
-        && snap.event_rules.is_empty()
-        && snap.metric_rules.is_empty()
-        && snap.log_rules.is_empty()
-    {
-        return None;
-    }
-    RULE_INDEX_CACHE.with(|cell| {
-        let mut cache = cell.borrow_mut();
-        let needs_rebuild = !matches!(
-            cache.as_ref(),
-            Some(c) if Arc::ptr_eq(&c.raw_payload, &snap.raw_payload)
-        );
-        if needs_rebuild {
-            let compiled = compile_rule_snapshot(snap);
-            *cache = Some(CachedRuleIndex {
-                raw_payload: Arc::clone(&snap.raw_payload),
-                index: compiled,
-            });
-        }
-        cache.as_ref().and_then(|c| c.index.as_ref()).map(f)
-    })
-}
-
-fn compile_rule_snapshot(snap: &ClientRuleSetSnapshot) -> Option<CompiledRuleIndex> {
-    if let Ok(parsed) = serde_json::from_slice::<RuleSetSnapshot>(&snap.raw_payload)
-        && (!parsed.event_rules.is_empty()
-            || !parsed.metric_rules.is_empty()
-            || !parsed.log_rules.is_empty()
-            || (snap.stateful_rules.is_empty() && !parsed.promotion_rules.is_empty()))
-    {
-        return CompiledRuleIndex::compile(parsed).ok();
-    }
-    let mut converted = RuleSetSnapshot::default();
-    for raw in &snap.stateful_rules {
-        if let Ok(rule) = serde_json::from_value::<StatefulRule>(raw.clone()) {
-            match rule.signal {
-                Signal::Event => converted.event_rules.push(rule),
-                Signal::Metric => converted.metric_rules.push(rule),
-                Signal::Log => converted.log_rules.push(rule),
-            }
-        }
-    }
-    for raw in &snap.promotion_rules {
-        if let Ok(rule) = serde_json::from_value::<PromotionRule>(raw.clone()) {
-            converted.promotion_rules.push(rule);
-        }
-    }
-    if converted.event_rules.is_empty()
-        && converted.metric_rules.is_empty()
-        && converted.log_rules.is_empty()
-        && converted.promotion_rules.is_empty()
-    {
-        return None;
-    }
-    CompiledRuleIndex::compile(converted).ok()
 }
 
 // ---------------------------------------------------------------------------
@@ -248,9 +171,7 @@ pub(super) fn evaluate_log_rules(
     let rec_val = Value::Object(rec);
     let view = RecordView::from_log(&rec_val);
 
-    let Some(match_out) = with_compiled_rule_index(snap, |idx| idx.match_log(&view)) else {
-        return Ok(());
-    };
+    let match_out = snap.index.match_log(&view);
 
     // Emit stateful alert candidates.
     let max_inline_bytes = ctx.candidate_inline_max_bytes();

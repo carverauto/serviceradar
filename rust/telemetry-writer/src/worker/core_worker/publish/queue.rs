@@ -24,7 +24,7 @@ use tokio::task::JoinHandle;
 use tracing::warn;
 
 use super::{
-    DEFAULT_MAX_IN_FLIGHT_PUBS, DEFAULT_MAX_PENDING_PUBS, DEFAULT_MAX_PUBLISH_ATTEMPTS,
+    DEFAULT_MAX_IN_FLIGHT_PUBS, DEFAULT_MAX_PENDING_PUBS,
     INITIAL_PUBLISH_BACKOFF, PUBLISH_ATTEMPT_TIMEOUT, PublishAttempt, publish_once_with_timeout,
 };
 use crate::worker::nats::prost_encode_bytes;
@@ -71,7 +71,6 @@ pub(in crate::worker::core_worker) struct ReapReport {
     pub(in crate::worker::core_worker) acked_state_inputs: Vec<u32>,
     pub(in crate::worker::core_worker) acked_republishes: Vec<u32>,
     pub(in crate::worker::core_worker) commit_seen_keys: Vec<u64>,
-    pub(in crate::worker::core_worker) exhausted_messages: Vec<u32>,
     pub(in crate::worker::core_worker) candidates_published: u64,
     pub(in crate::worker::core_worker) state_inputs_published: u64,
 }
@@ -84,7 +83,6 @@ pub(in crate::worker::core_worker) struct PendingPublishQueue {
     msg_states: HashMap<u32, MsgPubState>,
     max_concurrent: usize,
     max_pending: usize,
-    max_attempts: u32,
     max_backoff: Duration,
     attempt_timeout: Duration,
 }
@@ -94,7 +92,6 @@ impl PendingPublishQueue {
         Self::with_limits(
             DEFAULT_MAX_IN_FLIGHT_PUBS,
             DEFAULT_MAX_PENDING_PUBS,
-            DEFAULT_MAX_PUBLISH_ATTEMPTS,
             max_backoff,
             PUBLISH_ATTEMPT_TIMEOUT,
         )
@@ -103,7 +100,6 @@ impl PendingPublishQueue {
     pub(in crate::worker::core_worker) fn with_limits(
         max_concurrent: usize,
         max_pending: usize,
-        max_attempts: u32,
         max_backoff: Duration,
         attempt_timeout: Duration,
     ) -> Self {
@@ -114,7 +110,6 @@ impl PendingPublishQueue {
             msg_states: HashMap::new(),
             max_concurrent: max_concurrent.max(1),
             max_pending: max_pending.max(1),
-            max_attempts: max_attempts.max(1),
             max_backoff: max_backoff.max(INITIAL_PUBLISH_BACKOFF),
             attempt_timeout,
         }
@@ -143,9 +138,6 @@ impl PendingPublishQueue {
             .min()
     }
 
-    pub(in crate::worker::core_worker) fn has_in_flight(&self) -> bool {
-        !self.in_flight.is_empty()
-    }
 
     pub(in crate::worker::core_worker) fn push(&mut self, item: PendingPublish) {
         self.queued.push_back(item);
@@ -246,24 +238,11 @@ impl PendingPublishQueue {
         mut item: PendingPublish,
         reason: &str,
         now: Instant,
-        report: &mut ReapReport,
     ) {
         if let Some(key) = &item.order_key {
             self.in_flight_keys.remove(key);
         }
         item.attempts = item.attempts.saturating_add(1);
-        if item.attempts >= self.max_attempts {
-            warn!(
-                subject = %item.subject,
-                msg_idx = item.msg_idx,
-                attempts = item.attempts,
-                error = reason,
-                "JetStream publish exhausted retry budget; handing source message back"
-            );
-            self.cancel_message(item.msg_idx);
-            report.exhausted_messages.push(item.msg_idx);
-            return;
-        }
         if item.attempts.is_power_of_two() {
             warn!(
                 subject = %item.subject,
@@ -287,9 +266,9 @@ impl PendingPublishQueue {
     ) {
         match outcome {
             PublishAttempt::Acked(_) => self.record_acked(item, report),
-            PublishAttempt::NoStream => self.record_failed(item, "stream missing", now, report),
-            PublishAttempt::TimedOut => self.record_failed(item, "attempt timed out", now, report),
-            PublishAttempt::Failed(msg) => self.record_failed(item, &msg, now, report),
+            PublishAttempt::NoStream => self.record_failed(item, "stream missing", now),
+            PublishAttempt::TimedOut => self.record_failed(item, "attempt timed out", now),
+            PublishAttempt::Failed(msg) => self.record_failed(item, &msg, now),
         }
     }
 

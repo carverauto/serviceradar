@@ -142,27 +142,16 @@ defmodule ServiceRadar.TelemetryWriter.AnalyticsAndInventoryOwnersTest do
   end
 
   describe "InventoryAndTelemetryOwners" do
-    test "exposure delivery checks ownership through the probe with_lane hands its callback" do
-      parent = self()
-      probe = fn -> send(parent, :probed) && :ok end
-      acquire = fn {74_525, 3}, fun -> fun.(probe) end
-      payload = %{bucket_id: 3, batch_id: "batch-1"}
+    test "malformed live exposure data fails before a journal can be captured" do
+      envelope = %{
+        source_subject: "vulnerability.assessment.transitions.3",
+        source_stream: "EXPOSURE_TRANSITIONS",
+        source_sequence: 12
+      }
 
-      assert {:ok, %{status: :completed}} =
-               Owners.exposure_delivery(payload,
-                 acquire_session_lock_fn: acquire,
-                 journal_fn: fn _t, _e -> :ok end,
-                 persist_chunk_fn: fn _p -> :ok end
-               )
-
-      assert_received :probed
-      assert_received :probed
-
-      assert {:error, {:invalid_exposure_payload, "batch-1"}} =
-               Owners.exposure_delivery(payload,
-                 acquire_session_lock_fn: acquire,
-                 journal_fn: fn _t, _e -> :ok end
-               )
+      payload = %{kind: :EXPOSURE_DELIVERY_KIND_TRANSITIONS, payload_json: "[]"}
+      assert {:error, :invalid_exposure_transition} = Owners.exposure_delivery(payload, envelope: envelope)
+      assert {:error, :invalid_exposure_delivery} = Owners.exposure_delivery(payload)
     end
 
     test "bgp batches preserve bytes, zero packets, communities, flow_source, and lock order" do

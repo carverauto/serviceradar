@@ -37,7 +37,7 @@ fn invalid_json(detail: impl Into<String>) -> TransformOutcome {
 /// Transforms `vulnerability.assessment.transitions.>` (schema_version == 1)
 /// into `ExposureFacts` + `ExposureTransitionsLog` (for facts) or
 /// `ExposureRetiredOrdinals` (for lifecycle markers), plus an
-/// `ExposureDeliveryInput` state input carrying lane `device_ord % 16`.
+/// `ExposureDeliveryInput` state input carrying the relay lane.
 pub fn transform_transitions(
     msg: &MessageView<'_>,
     ctx: &TransformContext<'_>,
@@ -49,6 +49,11 @@ pub fn transform_transitions(
         return Ok(TransformOutcome::AckUnstored);
     }
 
+    let Some(bucket) = msg.subject.strip_prefix("vulnerability.assessment.transitions.")
+        .and_then(|tail| tail.parse::<u32>().ok()).filter(|id| *id < 16)
+    else {
+        return Ok(invalid_json("missing exposure delivery bucket"));
+    };
     let compact_payload = match serde_json::from_slice::<Value>(msg.payload) {
         Ok(v @ Value::Object(_)) => v.to_string(),
         Ok(_) => return Ok(invalid_json("transition payload must be a JSON object")),
@@ -77,7 +82,7 @@ pub fn transform_transitions(
             emit_exposure_state_input(
                 msg,
                 ExposureDeliveryKind::Transitions,
-                (lc.device_ord % 16) as u32,
+                bucket,
                 0,
                 format!(
                     "exp:lc:{}:{}:{}",
@@ -124,7 +129,7 @@ pub fn transform_transitions(
     emit_exposure_state_input(
         msg,
         ExposureDeliveryKind::Transitions,
-        (fact.device_ord % 16) as u32,
+        bucket,
         snapshot_generation.unsigned_abs(),
         format!(
             "exp:tx:{}:{}:{}:{}",
