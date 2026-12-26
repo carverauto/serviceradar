@@ -13,7 +13,7 @@
 //! | enumeration values | Low and high half of the value, label |
 //! | object list ends | End of each list in the next section |
 //! | objects | Key position, key length, name |
-//! | string ends | End of each string in the last section |
+//! | string ends | Byte offsets into the strings section, starting at 0 and strictly increasing |
 //! | keys | Encoded OIDs, see `key.rs` |
 //! | strings | UTF-8 text. String 0 is empty and stands for "none" |
 
