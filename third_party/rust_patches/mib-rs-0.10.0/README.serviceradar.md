@@ -30,11 +30,13 @@ trap OIDs in `compile_tests.rs` and for import and type chains in `limit_tests.r
 | Text between two modules of a file, a bad module header or an extra END is reported, and the modules after it are read. Imports without their `;` also end before `Name ::=`. A module header before the END of a module, also after a definition that cannot be read, ends that module with a missing END, and neither an OID, the imports, a module OID nor any other name that is not closed reads past it. Inside a definition no name is read where the next definition starts, and skipped braces stop there too, so a clause that is not closed cannot take the next definition's name or OID. | `src/parser/mod.rs`, `src/lexer/mod.rs` |
 | Module names that start with a lowercase letter are found by file sources and can be imported. | `src/scan.rs`, `src/parser/mod.rs` |
 
-Two changes are not fixes: the home directory comes from the standard library, so
-the `dirs` crate is not needed (`src/searchpath.rs`); and `compile` exports the
+Three changes are not fixes: the home directory comes from the standard library, so
+the `dirs` crate is not needed (`src/searchpath.rs`); `compile` exports the
 resolver's import aliases and revision dates, `base_module_import_alias` and
 `normalize_timestamp`, so that the compiler follows the same rules
-(`src/lib.rs`, `src/mib/resolver/`).
+(`src/lib.rs`, `src/mib/resolver/`); and `Mib::oid_labels` lists every label
+`name(number)` of an OID, because a node keeps only one name and the compiler ranks
+all of them (`src/mib/mib.rs`, `src/mib/mod.rs`, `src/mib/resolver/oids.rs`).
 
 The upstream unit tests `integral_overflow_retains_zero_and_following_definitions`
 and `integral_overflow_recovery_respects_diagnostic_policy` in `src/parser/mod.rs`

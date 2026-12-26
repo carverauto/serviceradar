@@ -201,33 +201,33 @@ impl Extractor<'_> {
         }
     }
 
-    /// Names that only occur inside the OID of another definition.
+    /// Names that only occur inside the OID of another definition. All of them compete, so
+    /// the ones that lose are reported.
     fn labels(&mut self) {
-        let mut labelled = HashSet::new();
-        for node in self.mib.nodes().filter(|node| !node.name().is_empty()) {
-            let Some(&id) = node.module().and_then(|module| self.own.get(module.name())) else {
+        let (library, own, mib) = (self.library, self.own, self.mib);
+        // A definition without an OID must not get one from a label with its name.
+        let defined: HashSet<(ModuleId, &str)> = own
+            .values()
+            .flat_map(|&id| {
+                let definitions = &library.modules[id].parsed.with_oid;
+                definitions.iter().map(move |(name, ..)| (id, &**name))
+            })
+            .collect();
+        // The resolver does not promise an order, and equal ranks go by order.
+        let mut labels: Vec<_> = mib.oid_labels().iter().collect();
+        labels.sort_by_key(|label| mib.module_by_id(label.module).name());
+        for label in labels {
+            let module = mib.module_by_id(label.module);
+            let id = own.get(module.name());
+            if id.is_none_or(|&id| defined.contains(&(id, label.name.as_str()))) {
                 continue;
+            }
+            let oid = mib.node_by_id(label.node).oid().to_vec();
+            let place = Place {
+                label_only: true,
+                ..Place::new(Some(module), &label.name, Some(oid), label.range)
             };
-            let name: Arc<str> = node.name().into();
-            if self.extracted.has_oid(id, &name) || !labelled.insert((id, name.clone())) {
-                continue;
-            }
-            let detail = Detail::new(mib_rs::Kind::Node, "", "", "");
-            let oid = node.oid().to_vec();
-            let key = oid.last().map(|&number| (node.name().to_string(), number));
-            let known = self.extracted.candidates.len();
-            self.plain(
-                Place::new(node.module(), node.name(), Some(oid), None),
-                detail,
-            );
-            self.extracted.named.remove(&(id, name));
-            if let Some(candidate) = self.extracted.candidates.get_mut(known) {
-                candidate.rank.label_only = true;
-                let labels = &self.library.modules[id].parsed.labels;
-                if let Some(&line) = key.and_then(|key| labels.get(&key)) {
-                    candidate.line = line;
-                }
-            }
+            self.plain(place, Detail::new(mib_rs::Kind::Node, "", "", ""));
         }
     }
 
@@ -254,7 +254,7 @@ impl Extractor<'_> {
             .map_or(module.parsed.line, |line| module.parsed.file_line(line));
         let name: Arc<str> = place.name.into();
         let rank = Rank {
-            label_only: false,
+            label_only: place.label_only,
             source: source_rank(self.library, module.pack, &oid),
             pack: module.pack,
             revision: Reverse(module.parsed.revision.clone()),
@@ -296,6 +296,7 @@ struct Place<'a> {
     name: &'a str,
     oid: Option<Vec<u32>>,
     range: Option<SourceRange>,
+    label_only: bool,
 }
 
 impl<'a> Place<'a> {
@@ -310,6 +311,7 @@ impl<'a> Place<'a> {
             name,
             oid,
             range,
+            label_only: false,
         }
     }
 }

@@ -187,6 +187,77 @@ fn a_label_that_loses_is_reported_at_its_line() {
     );
 }
 
+/// Modules of one pack share a tree that keeps one name for each OID.
+#[test]
+fn labels_of_one_pack_compete_and_every_losing_one_is_reported() {
+    let module = |name: &str, date: &str, number: u32, label: &str| {
+        let object = scalar(label, &format!("enterprises {label}Label(99999) {number}"));
+        dated(name, date, number, &object)
+    };
+    let oldest = module("AAA-MIB", "202401010000Z", 1, "oldest");
+    let newest = module("MMM-MIB", "202601010000Z", 2, "newest");
+    let older = module("ZZZ-MIB", "202501010000Z", 3, "older");
+    let files = [("a.mib", &*oldest), ("m.mib", &*newest), ("z.mib", &*older)];
+    let compiled = Collection::new().pack("acme", "vendor", &files).compile();
+
+    assert_eq!(compiled.name(&enterprise(&[99999])), "MMM-MIB::newestLabel");
+    let reason = format!(
+        "1.3.6.1.4.1.99999 is named MMM-MIB::newestLabel by pack acme, file acme/m.mib, line {}",
+        line_of(&newest, "newestLabel(99999)")
+    );
+    let line = |text: &str, label: &str| line_of(text, &format!("{label}(99999)"));
+    assert_eq!(
+        compiled.findings("name_conflict"),
+        [
+            (
+                "acme/a.mib",
+                line(&oldest, "oldestLabel"),
+                "oldestLabel",
+                &*reason
+            ),
+            (
+                "acme/z.mib",
+                line(&older, "olderLabel"),
+                "olderLabel",
+                &*reason
+            ),
+        ]
+    );
+}
+
+/// A definition wins against a newer label, also when the label is the last step of
+/// another definition.
+#[test]
+fn a_label_that_loses_to_a_definition_of_its_pack_is_reported() {
+    let definition = "acme OBJECT IDENTIFIER ::= { enterprises 99999 }";
+    let definition = dated("AAA-MIB", "202501010000Z", 1, definition);
+    let step = scalar("level", "enterprises stepLabel(99999) 7");
+    let step = dated("MMM-MIB", "202601010000Z", 2, &step);
+    let last = "tanks OBJECT IDENTIFIER ::= { enterprises lastLabel(99999) }";
+    let last = dated("ZZZ-MIB", "202401010000Z", 3, last);
+    let files = [
+        ("a.mib", &*definition),
+        ("m.mib", &*step),
+        ("z.mib", &*last),
+    ];
+    let compiled = Collection::new().pack("acme", "vendor", &files).compile();
+
+    assert_eq!(compiled.name(&enterprise(&[99999])), "AAA-MIB::acme");
+    let conflicts = compiled.findings("name_conflict");
+    let lost: Vec<(&str, u64, &str)> = conflicts
+        .iter()
+        .map(|(file, line, name, _)| (*file, *line, *name))
+        .collect();
+    assert_eq!(
+        lost,
+        [
+            ("acme/m.mib", line_of(&step, "stepLabel"), "stepLabel"),
+            ("acme/z.mib", line_of(&last, "lastLabel"), "lastLabel"),
+            ("acme/z.mib", line_of(&last, "lastLabel"), "tanks"),
+        ]
+    );
+}
+
 /// `pumps(99998)` below a missing parent creates no node, so the label of 99999 is the
 /// one in the second definition.
 #[test]
