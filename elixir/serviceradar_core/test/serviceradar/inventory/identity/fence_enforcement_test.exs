@@ -17,6 +17,7 @@ defmodule ServiceRadar.Inventory.Identity.FenceEnforcementTest do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Edge.AgentGatewaySync
+  alias ServiceRadar.Identity.DeviceAliasState
   alias ServiceRadar.Infrastructure.Agent, as: AgentRecord
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceCleanupWorker
@@ -28,6 +29,8 @@ defmodule ServiceRadar.Inventory.Identity.FenceEnforcementTest do
   alias ServiceRadar.Inventory.IdentityReconciler
   alias ServiceRadar.Inventory.SyncIngestor
   alias ServiceRadar.Repo
+  alias ServiceRadar.SweepJobs.SweepGroup
+  alias ServiceRadar.SweepJobs.SweepResultsIngestor
   alias ServiceRadar.TestSupport
 
   require Ash.Query
@@ -1134,6 +1137,577 @@ defmodule ServiceRadar.Inventory.Identity.FenceEnforcementTest do
 
   # An address-only device: DeviceWrites adopts it for a strong-identified write at
   # its address (a provisional IP seed), remapping the write onto it.
+  test "a sweep merge between pin and availability upsert withholds the stale source and writes the survivor",
+       ctx do
+    %{actor: actor} = ctx
+    source = seed!(ctx, "fence-sweep-pre-source")
+    survivor = seed!(ctx, "fence-sweep-pre-survivor")
+    {group, agent_id} = sweep_group!(actor, "fence-sweep-pre")
+
+    Application.put_env(:serviceradar_core, :identity_fence_test_hooks, %{
+      sweep_results_ingestor_after_pin:
+        once_fun(fn -> assert :ok = merge!(source.uid, survivor.uid, actor) end)
+    })
+
+    assert {:ok, _stats} = sweep_ingest(group, agent_id, source.ip, actor)
+
+    source_uid = source.uid
+    assert_receive {:fence, :stale, %{pipeline: :sweep_results_ingestor, device_id: ^source_uid}}
+    refute_received {:fence, :abandoned, %{pipeline: :sweep_results_ingestor}}
+
+    assert %Device{deleted_reason: "merged"} = refreshed_source = device!(source.uid, actor)
+    refute "sweep" in (refreshed_source.discovery_sources || [])
+    refute Map.has_key?(refreshed_source.metadata || %{}, "sweep_last_available_at")
+    assert availability_agents(source.uid) == []
+
+    assert %Device{deleted_at: nil, is_available: true} =
+             refreshed_survivor = device!(survivor.uid, actor)
+
+    assert "sweep" in (refreshed_survivor.discovery_sources || [])
+    assert Map.has_key?(refreshed_survivor.metadata || %{}, "sweep_last_available_at")
+    assert agent_id in availability_agents(survivor.uid)
+  end
+
+  test "a sweep merge between availability upsert and fenced write withholds the stale source and writes the survivor",
+       ctx do
+    %{actor: actor} = ctx
+    source = seed!(ctx, "fence-sweep-lock-source")
+    survivor = seed!(ctx, "fence-sweep-lock-survivor")
+    {group, agent_id} = sweep_group!(actor, "fence-sweep-lock")
+
+    Application.put_env(:serviceradar_core, :identity_fence_test_hooks, %{
+      sweep_results_ingestor_before_fenced_write:
+        once_fun(fn -> assert :ok = merge!(source.uid, survivor.uid, actor) end)
+    })
+
+    assert {:ok, _stats} = sweep_ingest(group, agent_id, source.ip, actor)
+
+    source_uid = source.uid
+    assert_receive {:fence, :stale, %{pipeline: :sweep_results_ingestor, device_id: ^source_uid}}
+    refute_received {:fence, :abandoned, %{pipeline: :sweep_results_ingestor}}
+
+    assert %Device{deleted_reason: "merged"} = refreshed_source = device!(source.uid, actor)
+    refute "sweep" in (refreshed_source.discovery_sources || [])
+    refute Map.has_key?(refreshed_source.metadata || %{}, "sweep_last_available_at")
+
+    assert %Device{deleted_at: nil, is_available: true} =
+             refreshed_survivor = device!(survivor.uid, actor)
+
+    assert "sweep" in (refreshed_survivor.discovery_sources || [])
+    assert Map.has_key?(refreshed_survivor.metadata || %{}, "sweep_last_available_at")
+    assert agent_id in availability_agents(survivor.uid)
+  end
+
+  # Hysteresis counts one failed probe once. The retry after a lock-time transition
+  # repeats the availability upsert, which rejects a second failure of the same
+  # execution, so the failure the first pass already recorded must still be counted.
+  test "a failed probe whose device transitions between availability upsert and fenced write is counted once",
+       ctx do
+    %{actor: actor} = ctx
+    target = seed!(ctx, "fence-sweep-lock-failure")
+    {group, agent_id} = sweep_group!(actor, "fence-sweep-lock-failure")
+
+    Application.put_env(:serviceradar_core, :identity_fence_test_hooks, %{
+      sweep_results_ingestor_before_fenced_write:
+        once_fun(fn ->
+          {:ok, _} =
+            Repo.query(
+              "UPDATE platform.ocsf_devices SET identity_revision = identity_revision + 1 WHERE uid = $1",
+              [target.uid]
+            )
+        end)
+    })
+
+    assert {:ok, _stats} = sweep_ingest(group, agent_id, target.ip, actor, false)
+
+    target_uid = target.uid
+    assert_receive {:fence, :stale, %{pipeline: :sweep_results_ingestor, device_id: ^target_uid}}
+    refute_received {:fence, :abandoned, %{pipeline: :sweep_results_ingestor}}
+
+    assert %Device{deleted_at: nil, metadata: metadata} = device!(target.uid, actor)
+    assert metadata["sweep_consecutive_failures"] == 1
+    assert agent_id in availability_agents(target.uid)
+  end
+
+  test "a sweep whose pinned device undergoes two identity transitions is abandoned with telemetry",
+       ctx do
+    %{actor: actor} = ctx
+    target = seed!(ctx, "fence-sweep-abandon")
+    {group, agent_id} = sweep_group!(actor, "fence-sweep-abandon")
+
+    Application.put_env(:serviceradar_core, :identity_fence_test_hooks, %{
+      sweep_results_ingestor_after_pin: fn ->
+        {:ok, _} =
+          Repo.query(
+            "UPDATE platform.ocsf_devices SET identity_revision = identity_revision + 1 WHERE uid = $1",
+            [target.uid]
+          )
+      end
+    })
+
+    assert {:ok, _stats} = sweep_ingest(group, agent_id, target.ip, actor)
+
+    target_uid = target.uid
+    assert_receive {:fence, :stale, %{pipeline: :sweep_results_ingestor, device_id: ^target_uid}}
+    assert_receive {:fence, :stale, %{pipeline: :sweep_results_ingestor, device_id: ^target_uid}}
+
+    assert_receive {:fence, :abandoned,
+                    %{pipeline: :sweep_results_ingestor, device_id: ^target_uid}}
+
+    assert availability_agents(target.uid) == []
+    assert refreshed = device!(target.uid, actor)
+    refute "sweep" in (refreshed.discovery_sources || [])
+    refute Map.has_key?(refreshed.metadata || %{}, "sweep_last_available_at")
+  end
+
+  test "a sweep restoring an eligible soft-deleted device does not trip its own identity fence",
+       ctx do
+    %{actor: actor} = ctx
+    target = seed!(ctx, "fence-sweep-restore")
+    {group, agent_id} = sweep_group!(actor, "fence-sweep-restore")
+
+    {:ok, live_device} = Device.get_by_uid(target.uid, false, actor: actor)
+
+    {:ok, deleted_device} =
+      Device.soft_delete(live_device, "stale_ephemeral", "expiry", actor: actor)
+
+    deleted_revision = deleted_device.identity_revision
+
+    assert {:ok, _stats} = sweep_ingest(group, agent_id, target.ip, actor)
+
+    target_uid = target.uid
+    refute_received {:fence, :stale, %{pipeline: :sweep_results_ingestor, device_id: ^target_uid}}
+
+    refute_received {:fence, :abandoned,
+                     %{pipeline: :sweep_results_ingestor, device_id: ^target_uid}}
+
+    assert %Device{
+             deleted_at: nil,
+             deleted_reason: nil,
+             is_available: true,
+             identity_revision: restored_revision
+           } = device!(target.uid, actor)
+
+    assert restored_revision > deleted_revision
+    assert agent_id in availability_agents(target.uid)
+  end
+
+  test "a normal live sweep updates availability, status, and discovery sources without fence events",
+       ctx do
+    %{actor: actor} = ctx
+    target = seed!(ctx, "fence-sweep-live")
+    {group, agent_id} = sweep_group!(actor, "fence-sweep-live")
+
+    assert {:ok, _stats} = sweep_ingest(group, agent_id, target.ip, actor)
+
+    target_uid = target.uid
+    refute_received {:fence, :stale, %{pipeline: :sweep_results_ingestor, device_id: ^target_uid}}
+
+    refute_received {:fence, :abandoned,
+                     %{pipeline: :sweep_results_ingestor, device_id: ^target_uid}}
+
+    assert %Device{deleted_at: nil, is_available: true} = refreshed = device!(target.uid, actor)
+    assert "sweep" in (refreshed.discovery_sources || [])
+    assert Map.has_key?(refreshed.metadata || %{}, "sweep_last_available_at")
+    assert agent_id in availability_agents(target.uid)
+  end
+
+  test "a lock-time revision bump inside an outer transaction retries once using the owned observation",
+       ctx do
+    %{actor: actor} = ctx
+    target = seed!(ctx, "fence-sweep-tx-retry")
+    {group, agent_id} = sweep_group!(actor, "fence-sweep-tx-retry")
+
+    Application.put_env(:serviceradar_core, :identity_fence_test_hooks, %{
+      sweep_results_ingestor_before_fenced_write:
+        once_fun(fn ->
+          fn ->
+            Repo.query!(
+              "UPDATE platform.ocsf_devices SET identity_revision = identity_revision + 1 WHERE uid = $1",
+              [target.uid]
+            )
+          end
+          |> Task.async()
+          |> Task.await(30_000)
+        end)
+    })
+
+    assert {:ok, {:ok, _stats}} =
+             Repo.transaction(fn -> sweep_ingest(group, agent_id, target.ip, actor) end)
+
+    target_uid = target.uid
+    assert_receive {:fence, :stale, %{pipeline: :sweep_results_ingestor, device_id: ^target_uid}}
+
+    refute_received {:fence, :abandoned,
+                     %{pipeline: :sweep_results_ingestor, device_id: ^target_uid}}
+
+    assert %Device{deleted_at: nil, is_available: true} = refreshed = device!(target.uid, actor)
+    assert "sweep" in (refreshed.discovery_sources || [])
+    assert Map.has_key?(refreshed.metadata || %{}, "sweep_last_available_at")
+    assert agent_id in availability_agents(target.uid)
+  end
+
+  test "an outer-transaction retry does not recount a fresh device that absorbed a stale failure",
+       ctx do
+    %{actor: actor} = ctx
+    device_a = seed!(ctx, "fence-sweep-tx-double-a")
+    device_b = seed!(ctx, "fence-sweep-tx-double-b")
+    {group, agent_id} = sweep_group!(actor, "fence-sweep-tx-double")
+
+    on_exit(fn ->
+      Repo.query!(
+        "DELETE FROM platform.device_alias_states WHERE device_id = ANY($1)",
+        [[device_a.uid, device_b.uid]]
+      )
+    end)
+
+    # Move device_a's address to device_b via an alias without locking
+    # device_agent_availability (which the outer transaction already holds).
+    Application.put_env(:serviceradar_core, :identity_fence_test_hooks, %{
+      sweep_results_ingestor_before_fenced_write:
+        once_fun(fn ->
+          fn ->
+            Repo.query!(
+              "UPDATE platform.ocsf_devices SET ip = $2, identity_revision = identity_revision + 1 WHERE uid = $1",
+              [device_a.uid, unique_ip()]
+            )
+
+            {:ok, _alias} =
+              DeviceAliasState
+              |> Ash.Changeset.for_create(:detect, %{
+                device_id: device_b.uid,
+                alias_type: :ip,
+                alias_value: device_a.ip,
+                partition: "default"
+              })
+              |> Ash.create(actor: actor)
+          end
+          |> Task.async()
+          |> Task.await(30_000)
+        end)
+    })
+
+    assert {:ok, {:ok, _stats}} =
+             Repo.transaction(fn ->
+               SweepResultsIngestor.ingest_results(
+                 [
+                   %{
+                     "host_ip" => device_a.ip,
+                     "available" => false,
+                     "port_results" => [],
+                     "icmp_status" => %{"available" => false}
+                   },
+                   %{
+                     "host_ip" => device_b.ip,
+                     "available" => false,
+                     "port_results" => [],
+                     "icmp_status" => %{"available" => false}
+                   }
+                 ],
+                 Ash.UUID.generate(),
+                 actor: actor,
+                 sweep_group_id: group.id,
+                 agent_id: agent_id,
+                 authenticated_agent_id: agent_id,
+                 authenticated_partition_id: "default",
+                 config_version: "fence-sweep-tx-double-#{System.unique_integer([:positive])}"
+               )
+             end)
+
+    uid_a = device_a.uid
+    uid_b = device_b.uid
+    assert_receive {:fence, :stale, %{pipeline: :sweep_results_ingestor, device_id: ^uid_a}}
+    assert_receive {:fence, :abandoned, %{pipeline: :sweep_results_ingestor, device_id: ^uid_b}}
+
+    assert %Device{deleted_at: nil, metadata: metadata} = device!(device_b.uid, actor)
+    assert metadata["sweep_consecutive_failures"] == 1
+  end
+
+  test "a concurrently restored failed probe is pinned in the pre-check before resolution",
+       ctx do
+    %{actor: actor} = ctx
+    target = seed!(ctx, "fence-sweep-concurrent-restore")
+    {group, agent_id} = sweep_group!(actor, "fence-sweep-concurrent-restore")
+
+    {:ok, live_device} = Device.get_by_uid(target.uid, false, actor: actor)
+
+    {:ok, deleted_device} =
+      Device.soft_delete(live_device, "stale_ephemeral", "expiry", actor: actor)
+
+    Application.put_env(:serviceradar_core, :identity_fence_test_hooks, %{
+      sweep_results_ingestor_after_pin:
+        once_fun(fn ->
+          assert %Ash.BulkResult{status: :success} =
+                   Device
+                   |> Ash.Query.for_read(:read, %{include_deleted: true})
+                   |> Ash.Query.filter(uid == ^deleted_device.uid)
+                   |> Ash.bulk_update(:restore, %{},
+                     actor: actor,
+                     return_errors?: true,
+                     strategy: [:atomic, :stream]
+                   )
+        end),
+      sweep_results_ingestor_before_fenced_write: fn ->
+        Repo.query!(
+          "UPDATE platform.ocsf_devices SET identity_revision = identity_revision + 1 WHERE uid = $1",
+          [target.uid]
+        )
+      end
+    })
+
+    assert {:ok, _stats} = sweep_ingest(group, agent_id, target.ip, actor, false)
+
+    target_uid = target.uid
+    assert_receive {:fence, :stale, %{pipeline: :sweep_results_ingestor, device_id: ^target_uid}}
+
+    assert_receive {:fence, :abandoned,
+                    %{pipeline: :sweep_results_ingestor, device_id: ^target_uid}}
+
+    assert %{rows: [[nil]]} =
+             Repo.query!(
+               "SELECT availability_last_resolved_at FROM platform.ocsf_devices WHERE uid = $1",
+               [target.uid]
+             )
+
+    assert refreshed = device!(target.uid, actor)
+    assert is_nil(refreshed.metadata["sweep_consecutive_failures"])
+  end
+
+  test "a lock-time retry keeps the original fallback timestamp and does not overwrite a newer success",
+       ctx do
+    %{actor: actor} = ctx
+    target = seed!(ctx, "fence-sweep-ts-retry")
+    {group, agent_id} = sweep_group!(actor, "fence-sweep-ts-retry")
+
+    Application.put_env(:serviceradar_core, :identity_fence_test_hooks, %{
+      sweep_results_ingestor_before_fenced_write:
+        once_fun(fn ->
+          Repo.query!(
+            "UPDATE platform.ocsf_devices SET identity_revision = identity_revision + 1 WHERE uid = $1",
+            [target.uid]
+          )
+
+          Process.sleep(2)
+          {:ok, _} = sweep_ingest(group, agent_id, target.ip, actor, true)
+        end)
+    })
+
+    assert {:ok, _stats} = sweep_ingest(group, agent_id, target.ip, actor, false)
+
+    %{rows: [[is_available]]} =
+      Repo.query!(
+        "SELECT is_available FROM platform.device_agent_availability WHERE device_uid = $1 AND agent_id = $2",
+        [target.uid, agent_id]
+      )
+
+    assert is_available == true
+  end
+
+  test "a lock-time retry does not reclaim a success row for a retained failure", ctx do
+    %{actor: actor} = ctx
+    device_a = seed!(ctx, "fence-sweep-reclaim-a")
+    device_b = seed!(ctx, "fence-sweep-reclaim-b")
+    ip_down = unique_ip()
+    {group, agent_id} = sweep_group!(actor, "fence-sweep-reclaim")
+
+    {:ok, _alias} =
+      DeviceAliasState
+      |> Ash.Changeset.for_create(:detect, %{
+        device_id: device_a.uid,
+        alias_type: :ip,
+        alias_value: ip_down,
+        partition: "default"
+      })
+      |> Ash.create(actor: actor)
+
+    on_exit(fn ->
+      Repo.query!(
+        "DELETE FROM platform.device_alias_states WHERE device_id = ANY($1)",
+        [[device_a.uid, device_b.uid]]
+      )
+    end)
+
+    Application.put_env(:serviceradar_core, :identity_fence_test_hooks, %{
+      sweep_results_ingestor_before_fenced_write:
+        once_fun(fn ->
+          Repo.query!(
+            "UPDATE platform.ocsf_devices SET ip = $2, identity_revision = identity_revision + 1 WHERE uid = $1",
+            [device_a.uid, unique_ip()]
+          )
+
+          Repo.query!(
+            "UPDATE platform.ocsf_devices SET ip = $2, identity_revision = identity_revision + 1 WHERE uid = $1",
+            [device_b.uid, device_a.ip]
+          )
+        end)
+    })
+
+    assert {:ok, _stats} =
+             SweepResultsIngestor.ingest_results(
+               [
+                 %{
+                   "host_ip" => device_a.ip,
+                   "available" => true,
+                   "port_results" => [],
+                   "icmp_status" => %{"available" => true}
+                 },
+                 %{
+                   "host_ip" => ip_down,
+                   "available" => false,
+                   "port_results" => [],
+                   "icmp_status" => %{"available" => false}
+                 }
+               ],
+               Ash.UUID.generate(),
+               actor: actor,
+               sweep_group_id: group.id,
+               agent_id: agent_id,
+               authenticated_agent_id: agent_id,
+               authenticated_partition_id: "default",
+               config_version: "fence-sweep-reclaim-#{System.unique_integer([:positive])}"
+             )
+
+    assert %Device{deleted_at: nil, is_available: true} = device!(device_b.uid, actor)
+    refreshed_a = device!(device_a.uid, actor)
+    refute Map.has_key?(refreshed_a.metadata || %{}, "sweep_last_available_at")
+  end
+
+  test "a quarantined sweep withholds a merged source and writes only availability on the survivor",
+       ctx do
+    %{actor: actor} = ctx
+    source = seed!(ctx, "fence-sweep-quarantine-source")
+    survivor = seed!(ctx, "fence-sweep-quarantine-survivor")
+    {group, agent_id} = sweep_group!(actor, "fence-sweep-quarantine")
+    other_agent = "agent-quarantine-other-#{System.unique_integer([:positive])}"
+    execution_id = Ash.UUID.generate()
+
+    assert {:ok, _stats} =
+             SweepResultsIngestor.ingest_results(
+               [],
+               execution_id,
+               actor: actor,
+               sweep_group_id: group.id,
+               agent_id: agent_id,
+               authenticated_agent_id: agent_id,
+               authenticated_partition_id: "default",
+               config_version: "fence-sweep-q1-#{System.unique_integer([:positive])}"
+             )
+
+    Application.put_env(:serviceradar_core, :identity_fence_test_hooks, %{
+      sweep_results_ingestor_after_pin:
+        once_fun(fn -> assert :ok = merge!(source.uid, survivor.uid, actor) end)
+    })
+
+    assert {:error, :conflicting_execution_reporter} =
+             SweepResultsIngestor.ingest_results(
+               [
+                 %{
+                   "host_ip" => source.ip,
+                   "available" => true,
+                   "port_results" => [],
+                   "icmp_status" => %{"available" => true}
+                 }
+               ],
+               execution_id,
+               actor: actor,
+               sweep_group_id: group.id,
+               agent_id: other_agent,
+               authenticated_agent_id: other_agent,
+               authenticated_partition_id: "default",
+               config_version: "fence-sweep-q2-#{System.unique_integer([:positive])}"
+             )
+
+    source_uid = source.uid
+    assert_receive {:fence, :stale, %{pipeline: :sweep_results_ingestor, device_id: ^source_uid}}
+    assert availability_agents(source.uid) == []
+    assert other_agent in availability_agents(survivor.uid)
+
+    refreshed_survivor = device!(survivor.uid, actor)
+    refute "sweep" in (refreshed_survivor.discovery_sources || [])
+    refute Map.has_key?(refreshed_survivor.metadata || %{}, "sweep_last_available_at")
+  end
+
+  defp sweep_group!(actor, prefix) do
+    unique = System.unique_integer([:positive])
+    agent_id = "agent-#{prefix}-#{unique}"
+
+    {:ok, group} =
+      SweepGroup
+      |> Ash.Changeset.for_create(
+        :create,
+        %{
+          name: "Fence #{prefix} #{unique}",
+          partition: "default",
+          agent_ids: [],
+          interval: "1h",
+          enabled: false
+        },
+        actor: actor
+      )
+      |> Ash.create()
+
+    on_exit(fn -> cleanup_sweep_group!(group.id) end)
+    {group, agent_id}
+  end
+
+  defp sweep_ingest(group, agent_id, ip, actor, available \\ true) do
+    SweepResultsIngestor.ingest_results(
+      [
+        %{
+          "host_ip" => ip,
+          "available" => available,
+          "port_results" => [],
+          "icmp_status" => %{"available" => available}
+        }
+      ],
+      Ash.UUID.generate(),
+      actor: actor,
+      sweep_group_id: group.id,
+      agent_id: agent_id,
+      authenticated_agent_id: agent_id,
+      authenticated_partition_id: "default",
+      config_version: "fence-sweep-#{System.unique_integer([:positive])}"
+    )
+  end
+
+  defp availability_agents(uid) do
+    List.flatten(
+      Repo.query!(
+        "SELECT agent_id FROM platform.device_agent_availability WHERE device_uid = $1 ORDER BY agent_id",
+        [uid]
+      ).rows
+    )
+  end
+
+  defp cleanup_sweep_group!(group_id) do
+    group_uuid = Ecto.UUID.dump!(group_id)
+
+    executions =
+      List.flatten(
+        Repo.query!(
+          "SELECT id FROM platform.sweep_group_executions WHERE sweep_group_id = $1",
+          [group_uuid]
+        ).rows
+      )
+
+    Repo.query!("DELETE FROM platform.sweep_host_results WHERE execution_id = ANY($1)", [
+      executions
+    ])
+
+    Repo.query!(
+      "DELETE FROM platform.sweep_group_execution_versions WHERE version_source_id = ANY($1)",
+      [executions]
+    )
+
+    Repo.query!("DELETE FROM platform.sweep_group_executions WHERE id = ANY($1)", [executions])
+
+    Repo.query!("DELETE FROM platform.sweep_group_versions WHERE version_source_id = $1", [
+      group_uuid
+    ])
+
+    Repo.query!("DELETE FROM platform.sweep_groups WHERE id = $1", [group_uuid])
+  end
+
   defp address_only_holder!(ctx) do
     uid = "sr:" <> Ecto.UUID.generate()
     ip = unique_ip()
@@ -1250,6 +1824,9 @@ defmodule ServiceRadar.Inventory.Identity.FenceEnforcementTest do
 
   # Committed fixtures need guarded identity teardown as well as their audit cleanup.
   defp cleanup!(uid) do
+    Repo.query!("DELETE FROM platform.device_agent_availability WHERE device_uid = $1", [uid])
+    Repo.query!("DELETE FROM platform.device_revival_audit WHERE device_uid = $1", [uid])
+
     TestSupport.delete_device_fixtures!([uid], fn ->
       Repo.query!("DELETE FROM platform.device_identifiers WHERE device_id = $1", [uid])
       Repo.query!("DELETE FROM platform.device_source_observations WHERE device_id = $1", [uid])

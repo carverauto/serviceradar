@@ -33,10 +33,9 @@ defmodule ServiceRadar.Inventory.Identity.Fence do
 
   ## Batch enforcement
 
-  `pin_batch/1` and `fenced_write/3` are the enforcing form for batch writers
-  (`SyncIngestor`, and `AgentGatewaySync` for a single device). A batch pins every device it resolved -- its revision, or that
-  no row exists yet -- and then writes inside one transaction that first locks
-  those device rows (`FOR NO KEY UPDATE`, in uid order) and re-reads them. An identity
+  Batch writers use `pin_batch/2` to select which identities to guard.
+  `fenced_write/3` locks the pinned rows in uid order with
+  `FOR NO KEY UPDATE` and re-reads them in the write transaction. An identity
   transition bumps the revision of the rows it touches, so any merge, unmerge,
   delete, restore or reassignment that committed since the pin shows up as a
   moved revision, and one that has not committed yet waits for the batch to
@@ -146,20 +145,32 @@ defmodule ServiceRadar.Inventory.Identity.Fence do
   @doc """
   Pin a batch: read the identity state of every resolved device id at once.
 
-  Tombstones are read too. A tombstone a write may legitimately revive is pinned
-  by revision like a live row. A merged-away one is `:merged`, because the
-  resolver never lands on it except when a merge raced the resolution. A retained
-  one is `:retained`: resolution reached a tombstone no write revives, so the
-  caller withholds the write (see `take_retained/2`). Both are always
-  stale. Unlike the observe-only reads this raises on failure: an enforcing fence
-  that cannot read must not let the batch through unchecked.
-  """
-  @spec pin_batch([String.t()]) :: %{String.t() => batch_pin()}
-  def pin_batch(device_ids) when is_list(device_ids) do
-    ids = device_ids |> Enum.filter(&(is_binary(&1) and &1 != "")) |> Enum.uniq()
-    rows = read_identity_rows(ids, lock?: false)
+  By default (`include_deleted: true`), tombstones are read too. A tombstone a
+  write may legitimately revive is pinned by revision like a live row. A
+  merged-away one is `:merged`, because the resolver never lands on it except
+  when a merge raced the resolution. A retained one is `:retained`: resolution
+  reached a tombstone no write revives, so the caller withholds the write (see
+  `take_retained/2`). Both are always stale.
 
-    Map.new(ids, &{&1, pin_row(Map.get(rows, &1))})
+  With `include_deleted: false`, only live rows are read and returned, omitting
+  missing and soft-deleted devices. Callers that restore eligible tombstones
+  inside the same write bracket (such as sweep ingest) use this so restoring a
+  tombstone does not trip its own fence.
+
+  Unlike the observe-only reads this raises on failure: an enforcing fence that
+  cannot read must not let the batch through unchecked.
+  """
+  @spec pin_batch([String.t()], keyword()) :: %{String.t() => batch_pin()}
+  def pin_batch(device_ids, opts \\ []) when is_list(device_ids) do
+    include_deleted = Keyword.get(opts, :include_deleted, true)
+    ids = device_ids |> Enum.filter(&(is_binary(&1) and &1 != "")) |> Enum.uniq()
+    rows = read_identity_rows(ids, lock?: false, include_deleted: include_deleted)
+
+    if include_deleted do
+      Map.new(ids, &{&1, pin_row(Map.get(rows, &1))})
+    else
+      Map.new(rows, fn {uid, row} -> {uid, pin_row(row)} end)
+    end
   end
 
   defp pin_row(nil), do: :absent
@@ -353,10 +364,11 @@ defmodule ServiceRadar.Inventory.Identity.Fence do
 
   defp read_identity_rows(ids, opts) do
     actor = actor()
+    include_deleted = Keyword.get(opts, :include_deleted, true)
 
     query =
       Device
-      |> Ash.Query.for_read(:read, %{include_deleted: true}, actor: actor)
+      |> Ash.Query.for_read(:read, %{include_deleted: include_deleted}, actor: actor)
       |> Ash.Query.filter(uid in ^ids)
       |> Ash.Query.select([:uid, :identity_revision, :deleted_at, :deleted_reason])
       |> Ash.Query.sort(uid: :asc)
@@ -457,9 +469,8 @@ defmodule ServiceRadar.Inventory.Identity.Fence do
   Report whether a pin is still current. **Never blocks and never fails.**
 
   This is the observe-only form: it measures how often a pipeline would have lost
-  a race. The batch writers (`SyncIngestor`, `AgentGatewaySync`) enforce through
-  `pin_batch/1` and `fenced_write/3` instead. Callers must not branch on the
-  result -- it is always `:ok`.
+  a race. For enforcement, see the batch API in the module documentation.
+  Callers must not branch on the result -- it is always `:ok`.
 
   A device that has been merged away reads as missing here, because the merge
   soft-deletes the source and the default read filters it. That is reported as
