@@ -74,8 +74,7 @@ defmodule ServiceRadar.Automation.Ansible.Validations.GitSource do
       else: {:error, "must be a non-empty string without surrounding whitespace"}
   end
 
-  defp check_text(_value, max),
-    do: {:error, "must be a non-empty string of at most #{max} bytes"}
+  defp check_text(_value, max), do: {:error, "must be a non-empty string of at most #{max} bytes"}
 
   defp check_format(:git_url, value) do
     case URI.new(value) do
