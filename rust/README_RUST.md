@@ -110,6 +110,11 @@ review-only, date-audited IronRDP probe with its own `[workspace]` and lockfile.
 | `rust/snmp-mib` | The hot catalog file: format, writer, validating reader, exact and longest-prefix lookup. No compiler dependency, so trapd and NIFs can link it. | Reading MIB text. |
 | `rust/snmp-mib-compiler` | The `snmp-mib-compile` binary: manifest, process limits, `mib-rs`, name precedence, report, detail file. | Running inside the BEAM. |
 
+On Linux, run `snmp-mib-compile --manifest manifest.json --output out` with a
+[JSON pack manifest](snmp-mib-compiler/src/manifest.rs). Use `--help` for the
+resource limits. After a successful run, check `out/report.json` for skipped
+definitions and name conflicts before using `out/catalog.bin` and `out/detail.jsonl`.
+
 ### Dgraph and network-config crates
 
 These first-party crates sit next to the client pin:

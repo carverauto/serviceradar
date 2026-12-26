@@ -81,8 +81,8 @@ StarRocks and CNPG.
     stream.
 - AF_XDP stays in `add-zero-copy-log-receivers`. SNMPv3 traps stay in the
   separate, unmerged change `accept-authenticated-snmpv3-traps`.
-- Affected code: `rust/trapd`, new `rust/snmp-mib`, `rust/snmp-trap` and shared
-  receive crate, `rust/flowgger` (publisher extraction),
+- Affected code: `rust/trapd`, new `rust/snmp-mib`, `rust/snmp-mib-compiler`,
+  `rust/snmp-trap` and shared receive crate, `rust/flowgger` (publisher extraction),
   `elixir/serviceradar_core`, `elixir/web-ng`,
   `elixir/serviceradar_agent_gateway`, `go/pkg/agent`, `go/pkg/cli`,
   `go/pkg/edgeonboarding`, `proto/monitoring.proto`, the Helm chart, Compose and

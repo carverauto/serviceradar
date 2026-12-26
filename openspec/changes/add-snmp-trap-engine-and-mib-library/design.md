@@ -95,10 +95,9 @@ It has weaknesses that we must handle:
 - **Results depend on file order.** We always pass an ordered source list and
   choose the winning name for a shared OID ourselves.
 
-We carry a pinned copy with fixes for nesting depth, range expansion, OID length,
-recovery after a stray token and lowercase names, and offer them upstream. Long
-import chains and long type chains are followed without recursion, and mass
-duplicates are refused before compiling.
+Only the compiler depends on the [patched parser](../../../third_party/rust_patches/mib-rs-0.10.0/README.serviceradar.md).
+It follows import and type chains without recursion and rejects excessive
+duplicates before resolution.
 The project is young and has one main author, so we plan to maintain this copy.
 
 ## Decision 4: The catalog
@@ -109,7 +108,7 @@ Three immutable files, each named by its SHA-256 and listed in the index:
   with names, enumerations, display hints, units, notification objects and
   severity. It includes plain nodes, so enterprise and identity OIDs have names.
 - **Detail file**, used by core: descriptions, syntax text, module information and
-  the parent and child index.
+  parent links for building the child index.
 - **Source set**, used by core's compiler: module text, so that an upload can
   import a shipped module.
 
