@@ -11,6 +11,9 @@
 //! reconciles the shape. The stream is a discard-old buffer, so `max_bytes` is
 //! reconciled to the configured value even when that is below the bytes
 //! stored: NATS then evicts the oldest messages.
+//!
+//! When the broker does not accept that update, the collector keeps the stream
+//! as it is, provided the stream covers every required subject.
 
 use std::collections::HashMap;
 
@@ -18,6 +21,7 @@ use anyhow::{Result, anyhow};
 use async_nats::jetstream;
 use async_nats::jetstream::stream::StorageType;
 use log::{debug, error, info, warn};
+use serviceradar_cert_policy::nats_stream;
 
 use super::NATSConfig;
 
@@ -291,7 +295,7 @@ pub(super) async fn ensure_stream(
     debug!("Stream will handle subjects: {:?}", create_config.subjects);
 
     // `fallback` marks the path where get-or-create failed and the stream was
-    // fetched instead; there a failed update is fatal, as before.
+    // fetched instead; there a non-refused update error is fatal, as before.
     let (stream_info, fallback) = match jetstream.get_or_create_stream(create_config).await {
         Ok(mut stream) => (stream.info().await?.clone(), false),
         Err(e) => {
@@ -309,8 +313,9 @@ pub(super) async fn ensure_stream(
                         config.stream
                     );
                     return Err(anyhow!(
-                        "Cannot create or update stream '{}': create={e}, fetch={fetch_err}",
-                        config.stream
+                        "Cannot create or update stream '{}' for subjects {:?}: create={e}, fetch={fetch_err}",
+                        config.stream,
+                        required_subjects(config)
                     ));
                 }
             }
@@ -352,6 +357,20 @@ pub(super) async fn ensure_stream(
             );
             Ok(())
         }
+        Err(e) if nats_stream::update_refused(&e) => {
+            nats_stream::require_stream_covers(
+                jetstream,
+                &config.stream,
+                &required_subjects(config),
+            )
+            .await
+            .map_err(anyhow::Error::from_boxed)?;
+            warn!(
+                "Stream '{}' configuration is managed elsewhere (update: {e}); using it as it is",
+                config.stream
+            );
+            Ok(())
+        }
         Err(e) if fallback => Err(anyhow!(
             "Failed to update stream '{}' after config mismatch: {e}",
             config.stream
@@ -369,3 +388,7 @@ pub(super) async fn ensure_stream(
 #[cfg(test)]
 #[path = "stream_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "stream_permission_tests.rs"]
+mod permission_tests;

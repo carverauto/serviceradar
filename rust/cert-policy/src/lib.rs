@@ -18,6 +18,7 @@ use x509_cert::der::Decode;
 use x509_cert::ext::pkix::{SubjectAltName, name::GeneralName};
 
 pub mod nats;
+pub mod nats_stream;
 pub mod server;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
