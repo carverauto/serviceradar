@@ -131,6 +131,13 @@ defmodule ServiceRadarWebNG.Dashboards.Packages do
     end
   end
 
+  @doc """
+  Imports a dashboard package from a GitHub repository.
+
+  The published-version rule of `publish/3` applies: an enabled, revoked or verified
+  version whose content differs returns `{:error, {:version_already_published, info}}`,
+  and importing an unchanged version returns the stored package. No route is bound here.
+  """
   @spec import_github(map(), keyword()) :: {:ok, DashboardPackage.t()} | {:error, term()}
   def import_github(attrs, opts \\ [])
 
@@ -141,8 +148,18 @@ defmodule ServiceRadarWebNG.Dashboards.Packages do
          :ok <- PackageImport.verify_artifact_digest(import.renderer_artifact, import.manifest_struct),
          {:ok, package_attrs} <-
            PackageImport.attrs_from_manifest(import.manifest_struct, import_github_options(import, attrs, opts)),
-         {:ok, package} <- upsert_package(package_attrs, ash_opts) do
-      store_wasm_blob(package, import.renderer_artifact, package_attrs.content_hash, ash_opts)
+         {:ok, version_decision} <- check_version_overwrite(import.manifest_struct, package_attrs, ash_opts),
+         {:ok, %{package: package}} <-
+           finalize_publish(
+             version_decision,
+             import.manifest_struct,
+             package_attrs,
+             import.renderer_artifact,
+             nil,
+             false,
+             ash_opts
+           ) do
+      {:ok, package}
     end
   end
 
