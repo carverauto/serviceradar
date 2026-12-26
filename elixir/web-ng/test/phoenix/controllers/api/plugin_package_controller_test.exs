@@ -355,8 +355,8 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageControllerTest do
       {"short epilogue", @multipart, complete <> "epilogue", true, @missing_upload},
       {"epilogue past the budget", @multipart, complete <> :binary.copy("a", 3 * @ordinary), false, @missing_upload},
       {"no boundary", "multipart/form-data", @part <> :binary.copy("a", 3 * @ordinary), false, @missing_upload},
-      {"field over its budget", @multipart, @part <> :binary.copy("a", @ordinary + 1) <> "\r\n--synthetic--\r\n",
-       false, {400, "malformed_request"}}
+      {"field over its budget", @multipart, @part <> :binary.copy("a", @ordinary + 1) <> "\r\n--synthetic--\r\n", false,
+       {400, "malformed_request"}}
     ]
   end
 

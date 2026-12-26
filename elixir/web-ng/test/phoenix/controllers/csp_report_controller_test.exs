@@ -76,7 +76,13 @@ defmodule ServiceRadarWebNGWeb.CspReportControllerTest do
 
     for attempt <- [:first, :second] do
       {status, headers, _body} =
-        HTTPWire.http1(socket, "POST", "/api/security/csp-report?source=browser", [{"content-type", "application/csp-report"}], body)
+        HTTPWire.http1(
+          socket,
+          "POST",
+          "/api/security/csp-report?source=browser",
+          [{"content-type", "application/csp-report"}],
+          body
+        )
 
       assert status == 204, "#{attempt}"
       assert List.keyfind(headers, "connection", 0) == nil, "#{attempt}"
@@ -85,7 +91,12 @@ defmodule ServiceRadarWebNGWeb.CspReportControllerTest do
     {_conn, {status, headers, _body}} =
       port
       |> HTTPWire.open_http2()
-      |> HTTPWire.http2("POST", "/api/security/csp-report?source=browser", [{"content-type", "application/csp-report"}], body)
+      |> HTTPWire.http2(
+        "POST",
+        "/api/security/csp-report?source=browser",
+        [{"content-type", "application/csp-report"}],
+        body
+      )
 
     assert status == 204
     assert List.keyfind(headers, "connection", 0) == nil

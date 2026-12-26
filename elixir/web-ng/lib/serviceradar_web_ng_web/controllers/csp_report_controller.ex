@@ -38,8 +38,7 @@ defmodule ServiceRadarWebNGWeb.CspReportController do
   # endpoint's JSON parser does not claim, so the body arrives unread and the
   # body params are empty. Read and decode it here, bounded by @max_body_bytes.
   defp report_params(%{body_params: body_params} = conn, params)
-       when not is_struct(body_params) and map_size(body_params) > 0,
-       do: {conn, params}
+       when not is_struct(body_params) and map_size(body_params) > 0, do: {conn, params}
 
   defp report_params(conn, _params) do
     with {:ok, body, conn} <- RefusedRequestBody.read_body(conn, length: @max_body_bytes),

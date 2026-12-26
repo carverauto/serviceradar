@@ -203,7 +203,7 @@ defmodule ServiceRadarWebNGWeb.ArchiveStorageRouterTest do
     read = {"read to its end", signed_in, "not-json", {400, "invalid_request"}}
 
     Enum.reduce(refused ++ [read], HTTPWire.open_https2(server.port, server.client), fn {name, headers, body, expected},
-                                                                                       conn ->
+                                                                                        conn ->
       {conn, {status, response_headers, response}} = HTTPWire.http2(conn, "POST", @path, headers, body)
       assert {status, Jason.decode!(response)["status"]} == expected, name
       assert List.keyfind(response_headers, "connection", 0) == nil, name

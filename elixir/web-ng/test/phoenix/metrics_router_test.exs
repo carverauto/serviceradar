@@ -54,7 +54,9 @@ defmodule ServiceRadarWebNGWeb.MetricsRouterTest do
     assert HTTPWire.await_close(socket) == :closed
 
     Enum.reduce(["first", "second"], HTTPWire.open_http2(port), fn attempt, conn ->
-      {conn, {status, headers, body}} = HTTPWire.http2(conn, "POST", "/unknown", [{"content-type", "text/plain"}], "example")
+      {conn, {status, headers, body}} =
+        HTTPWire.http2(conn, "POST", "/unknown", [{"content-type", "text/plain"}], "example")
+
       assert {status, body} == {404, "not found"}, attempt
       assert List.keyfind(headers, "connection", 0) == nil, attempt
       conn
