@@ -6,14 +6,17 @@ defmodule ServiceRadar.Security.Lockouts do
   Auth controllers / LiveViews call `record_failed_login/2` after each
   failed credential exchange. The helper:
 
-    1. Emits a `:login_failed` `SecurityEvent` so the audit stream
+    1. Counts the actor's previously stored `:login_failed` events over
+       the trailing window (which survive a restart) before queueing the
+       new one, so the current failure is counted once.
+    2. Emits a `:login_failed` `SecurityEvent` so the audit stream
        reflects the attempt regardless of whether it crosses the
        lockout threshold.
-    2. Counts the actor's failures over the trailing window, in the
-       rate limiter at once and in the stored `:login_failed` events,
-       which survive a restart. If either count reaches the threshold
-       and the actor is not already locked, opens a new `AuthLockout`
-       row with a default expiration.
+    3. Records the failure in the rate limiter at once and compares both
+       the limiter count and the prior stored count plus this failure
+       against the threshold. If either reaches the threshold and the
+       actor is not already locked, opens a new `AuthLockout` row with
+       a default expiration.
 
   Failures from before the actor's last unlock do not count, and neither do those
   of a known browser (`record_known_browser_failure/2`).
