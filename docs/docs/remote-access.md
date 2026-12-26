@@ -39,9 +39,9 @@ metadata, including a nested `ssh_host_key_policy`.
 
 Only the user who requested a session can view, stream or close it, exchange
 WebRTC signaling for it, or transfer files through it. This restriction also
-applies to administrators. Viewing, streaming, closing and signaling also need
-the permission for the session's protocol, such as
-`devices.remote_access.ssh.open` for SSH.
+applies to administrators. Each of these also needs the permission for the
+session's protocol, such as `devices.remote_access.ssh.open` for SSH. File
+transfers work only through SSH sessions.
 
 For any other session ID, the API returns HTTP 404 with the error
 `remote_access_session_not_found`. The answer is the same when the session does
@@ -53,8 +53,12 @@ Recordings follow the same rule with the error
 `devices.remote_access.recordings.view_all` can also open other users'
 recordings, but only for protocols that user has permission for.
 
-A caller without the permission that an endpoint itself requires gets HTTP 403
-for every ID. For any other caller, an ID that is not a UUID gets HTTP 400.
+Viewing and closing a session need no other permission. They answer HTTP 400 for
+an ID that is not a UUID, whatever permissions the caller holds. The other
+endpoints need a permission of their own, such as
+`devices.remote_access.files.list` for file-transfer history. A caller without
+it gets HTTP 403 for every UUID, whether or not it names a session or recording.
+A caller with it gets HTTP 400 for an ID that is not a UUID.
 
 ### Connection Address
 
