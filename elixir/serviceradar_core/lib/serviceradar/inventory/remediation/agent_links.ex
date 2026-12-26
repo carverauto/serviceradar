@@ -371,19 +371,23 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
   defp finalize_plan(plan, actor) do
     target_uid = plan.target_uid || (plan.create_attrs && plan.create_attrs.uid)
 
-    identifiers =
-      DeviceIdentifier
-      |> Ash.Query.filter(identifier_type == :agent_id and identifier_value == ^plan.agent_uid)
-      |> Ash.read!(actor: actor)
-
     target_partition = planned_partition(plan, target_uid, actor)
 
-    {keeper, surplus} =
-      AgentIdentifierPartition.select_keeper(identifiers, target_uid, target_partition)
+    {moves, surplus, fix_partition?, register?} =
+      plan.agent_uid
+      |> AgentIdentifierPartition.rows()
+      |> AgentIdentifierPartition.decide(target_uid, target_partition)
+      |> case do
+        :register ->
+          {[], [], false, true}
 
-    moves = if keeper && keeper.device_id != target_uid, do: [keeper], else: []
+        {:reconcile, keeper, surplus} ->
+          moves = if keeper.device_id != target_uid, do: [keeper], else: []
+          {moves, surplus, keeper.partition != target_partition, false}
 
-    fix_partition? = keeper != nil and keeper.partition != target_partition
+        {:protected, _protected} ->
+          {[], [], false, false}
+      end
 
     alias_ids =
       if Decisions.valid_ip?(plan.agent.ip) do
@@ -409,7 +413,7 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
         identifier_move_ids: moves,
         identifier_archive_ids: surplus,
         fix_identifier_partition?: fix_partition?,
-        register_identifier?: is_nil(keeper),
+        register_identifier?: register?,
         stale_device_agent_uids: stale_device_agent_uids,
         assign_target_agent?: assign_target_agent?,
         alias_ids: alias_ids

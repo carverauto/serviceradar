@@ -14,8 +14,9 @@ defmodule ServiceRadar.Inventory.Identity.AgentIdentifierPartition do
   identity revision bumped in the same transaction.
 
   An identifier held by a device an operator deleted is never moved or
-  archived: while any such row exists, nothing changes and the rows are
-  returned as `protected`, so the deleted identity is not copied elsewhere.
+  archived, and no new row is registered or moved onto another device while
+  one exists, so the deleted identity is not copied elsewhere. Such rows are
+  returned as `protected`; see `decide/3`.
   """
 
   require Ash.Query
@@ -27,7 +28,12 @@ defmodule ServiceRadar.Inventory.Identity.AgentIdentifierPartition do
 
   @archive_reason "duplicate_agent_id_partition"
 
-  @type row :: %{id: integer(), device_id: String.t() | nil, partition: String.t() | nil}
+  @type row :: %{
+          id: integer(),
+          device_id: String.t() | nil,
+          partition: String.t() | nil,
+          protected?: boolean()
+        }
   @type changes :: %{
           partition: String.t(),
           registered: [integer()],
@@ -51,14 +57,46 @@ defmodule ServiceRadar.Inventory.Identity.AgentIdentifierPartition do
   end
 
   @doc """
-  Splits `rows` into the keeper and the surplus. The keeper is the row stored
-  in exactly `target_partition`, preferring one already on `target_uid`, then
-  the lowest id.
+  The agent's `:agent_id` identifier rows, each flagged `protected?` when an
+  operator deleted its device.
   """
-  @spec select_keeper([row()], String.t(), String.t()) :: {row() | nil, [row()]}
-  def select_keeper([], _target_uid, _target_partition), do: {nil, []}
+  @spec rows(String.t()) :: [row()]
+  def rows(agent_uid), do: read_rows(agent_uid, "")
 
-  def select_keeper(rows, target_uid, target_partition) do
+  @doc """
+  What reconciling `rows` onto `target_uid` in `partition` does: register a
+  new row, reconcile a keeper and its surplus, or change nothing because an
+  operator-deleted device holds a row. Protected rows are never moved or
+  archived; live duplicates are still retired when the keeper is already on
+  `target_uid` and normalizing it cannot collide with a protected row.
+  """
+  @spec decide([row()], String.t(), String.t()) ::
+          :register | {:reconcile, row(), [row()]} | {:protected, [row()]}
+  def decide(rows, target_uid, partition) do
+    {protected, live} = Enum.split_with(rows, & &1.protected?)
+
+    case {protected, select_keeper(live, target_uid, partition)} do
+      {[], {nil, []}} ->
+        :register
+
+      {[], {keeper, surplus}} ->
+        {:reconcile, keeper, surplus}
+
+      {protected, {nil, []}} ->
+        {:protected, protected}
+
+      {protected, {keeper, surplus}} ->
+        if keeper.device_id == target_uid and
+             (keeper.partition == partition or
+                not Enum.any?(protected, &(&1.partition == partition))),
+           do: {:reconcile, keeper, surplus},
+           else: {:protected, protected}
+    end
+  end
+
+  defp select_keeper([], _target_uid, _target_partition), do: {nil, []}
+
+  defp select_keeper(rows, target_uid, target_partition) do
     [keeper | surplus] =
       Enum.sort_by(rows, fn row ->
         {
@@ -80,24 +118,26 @@ defmodule ServiceRadar.Inventory.Identity.AgentIdentifierPartition do
   def reconcile(agent_uid, target_uid, source, actor) do
     with {:ok, partition} <- device_partition(target_uid, actor) do
       Repo.transaction(fn ->
-        rows = lock_rows(agent_uid)
+        rows = read_rows(agent_uid, "FOR UPDATE OF di")
+        protected = Enum.filter(rows, & &1.protected?)
 
         changes =
-          case Enum.filter(rows, & &1.protected?) do
-            [] -> reconcile_unprotected(rows, agent_uid, target_uid, partition, source, actor)
-            protected -> changes(partition, protected: protected)
+          case decide(rows, target_uid, partition) do
+            :register ->
+              register(agent_uid, target_uid, partition, source, actor)
+
+            {:reconcile, keeper, surplus} ->
+              keeper
+              |> reconcile_rows(surplus, target_uid, partition, actor)
+              |> Map.put(:protected, protected)
+
+            {:protected, protected} ->
+              changes(partition, protected: protected)
           end
 
         bump_identity_revisions(changed_devices(changes, target_uid))
         changes
       end)
-    end
-  end
-
-  defp reconcile_unprotected(rows, agent_uid, target_uid, partition, source, actor) do
-    case select_keeper(rows, target_uid, partition) do
-      {nil, []} -> register(agent_uid, target_uid, partition, source, actor)
-      {keeper, surplus} -> reconcile_rows(keeper, surplus, target_uid, partition, actor)
     end
   end
 
@@ -191,7 +231,7 @@ defmodule ServiceRadar.Inventory.Identity.AgentIdentifierPartition do
     )
   end
 
-  defp lock_rows(agent_uid) do
+  defp read_rows(agent_uid, lock) do
     %{rows: rows} =
       Repo.query!(
         """
@@ -201,7 +241,7 @@ defmodule ServiceRadar.Inventory.Identity.AgentIdentifierPartition do
         LEFT JOIN platform.ocsf_devices d ON d.uid = di.device_id
         WHERE di.identifier_type = 'agent_id' AND di.identifier_value = $1
         ORDER BY di.id ASC
-        FOR UPDATE OF di
+        #{lock}
         """,
         [agent_uid, Device.operator_delete_reasons()]
       )
