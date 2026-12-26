@@ -2,25 +2,16 @@ defmodule ServiceRadar.Inventory.Identity.MergeChainResolver do
   @moduledoc """
   Resolves device merge chains in `platform.merge_audit` to their terminal canonical device.
 
-  Designed for bounded, cycle-safe, unmerge-aware traversal by repair and audit callers
-  such as `IdentityStrandedRowRepair`. Unlike `ServiceRadar.Inventory.Identity.Resolver`,
-  which follows a single device best-effort across at most 5 hops during online ingest,
-  this module:
+  Repair and audit callers receive `:unchanged` when the starting UID has no active
+  redirect. After at least one hop, `resolve/2` and `resolve_batch/2` report the
+  terminal UID, its status, the hop count and the path for each resolved chain.
 
-  - walks batches of starting UIDs one frontier level at a time using bulk queries instead
-    of per-device N+1 lookups;
-  - tracks visited nodes per chain and returns `{:error, {:cycle_detected, path}}` with
-    the repeated node included in traversal order;
-  - enforces a positive `max_depth` cap (default `16`) and returns
-    `{:error, {:max_depth_exceeded, path}}` when an active chain extends beyond it;
-  - follows only merged tombstones (`deleted_at IS NOT NULL AND deleted_reason = 'merged'`)
-    and purged UIDs (absent from `platform.ocsf_devices`), never live devices or
-    non-merged tombstones;
-  - ignores `reason = 'unmerge'` rows and refuses to follow a device's newest merge when a
-    matching unmerge row (`reason = 'unmerge'`, `to_device_id = m.from_device_id`,
-    `details->>'original_merge_event_id' = m.event_id::text`) reversed it;
-  - reports the terminal node's status (`:live | :tombstoned | :purged`) so repair jobs do
-    not repoint rows onto a deleted or purged target unknowingly.
+  Only merged tombstones and purged UIDs can redirect. A reversal of the newest
+  merge stops traversal without reviving an older merge. The terminal status can
+  be `:live`, `:tombstoned` or `:purged`, so callers must check it before repointing rows.
+
+  All walks accept a positive integer `:max_depth` (default `16`). Error paths include
+  the UID that would repeat a visit or exceed the hop limit.
   """
 
   alias ServiceRadar.Repo
@@ -83,8 +74,8 @@ defmodule ServiceRadar.Inventory.Identity.MergeChainResolver do
   @doc """
   Walk an in-memory `from_uid => to_uid` edge map from `device_id` to its terminal node.
 
-  Checks cycle detection before the depth cap so a cycle closing on the final allowed
-  hop is reported as `{:error, {:cycle_detected, path}}` rather than depth exhaustion.
+  If the next hop would both revisit a UID and exceed the depth cap, the result
+  is `{:error, {:cycle_detected, path}}`.
   """
   @spec walk(String.t(), %{optional(String.t()) => String.t()}, keyword()) :: walk_result()
   def walk(device_id, edges, opts \\ []) when is_map(edges) and is_list(opts) do
@@ -106,7 +97,8 @@ defmodule ServiceRadar.Inventory.Identity.MergeChainResolver do
   end
 
   @doc """
-  Resolve a batch of device UIDs in bounded frontier rounds.
+  Resolve a batch of device UIDs in at most `max_depth + 1` rounds of bulk queries.
+  Chains that converge reuse cached device statuses and merge targets.
 
   Returns `{:ok, %{device_id => resolution}}` or `{:error, reason}` when options are
   invalid or a database query fails.
