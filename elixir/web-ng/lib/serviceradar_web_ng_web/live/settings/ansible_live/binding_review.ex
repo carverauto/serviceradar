@@ -518,7 +518,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview do
   end
 
   defp load_versions(socket) do
-    case fetch_versions(assign(socket, :binding_versions_notice, nil)) do
+    case fetch_versions(socket) do
       {:ok, versions} -> put_versions(socket, versions)
       {:error, socket} -> socket
     end
@@ -555,6 +555,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview do
 
   defp put_versions(socket, versions) do
     socket
+    |> assign(:binding_versions_notice, nil)
     |> assign(:binding_version_count, length(versions))
     |> stream(:binding_versions, versions, reset: true)
   end
