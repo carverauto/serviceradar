@@ -1,0 +1,266 @@
+//! One test for each fix in `third_party/rust_patches/mib-rs-0.10.0`. Each fails, or ends
+//! the test process, with the published crate.
+
+use crate::fixtures::{
+    Collection, Compiled, TANK_MIB, enterprise, line_of, module_text, scalar, scalar_module,
+};
+use mib_rs::{Loader, source};
+use snmp_mib::Kind;
+
+#[test]
+fn deep_type_nesting_is_a_parse_error() {
+    // More levels than any stack holds.
+    let depth = 200_000;
+    let body = format!(
+        "Deep ::= {}INTEGER{}\n{}",
+        "CHOICE { a ".repeat(depth),
+        " }".repeat(depth),
+        scalar("after", "enterprises 99999 1")
+    );
+    let compiled = Collection::single(&module_text("ACME-MIB", &body)).compile();
+
+    let errors = compiled.findings("parse_error");
+    assert!(
+        errors.iter().any(|(_, line, _, reason)| (*line, *reason)
+            == (3, "type is nested more than 32 levels deep")),
+        "{errors:?}"
+    );
+    assert_eq!(compiled.name(&enterprise(&[99999, 1])), "ACME-MIB::after");
+}
+
+/// The compiler refuses such a chain, but other users of the library do not.
+#[test]
+fn a_long_import_chain_loads() {
+    let length = 5_000;
+    let modules = (0..length).map(|number| {
+        let next = number + 1;
+        let text = format!(
+            "M{number}-MIB DEFINITIONS ::= BEGIN IMPORTS x{next} FROM M{next}-MIB;\n\
+             x{number} OBJECT IDENTIFIER ::= {{ enterprises {number} }}\nEND\n"
+        );
+        (format!("M{number}-MIB"), text.into_bytes())
+    });
+    let last = module_text(
+        &format!("M{length}-MIB"),
+        &format!("x{length} OBJECT IDENTIFIER ::= {{ enterprises 99999 }}"),
+    );
+    let modules = modules.chain([(format!("M{length}-MIB"), last.into_bytes())]);
+    let mib = Loader::new()
+        .source(source::memory_modules(modules))
+        .modules(["M0-MIB"])
+        .load()
+        .unwrap();
+    assert!(mib.module(&format!("M{length}-MIB")).is_some());
+}
+
+#[test]
+fn a_long_chain_of_definitions_resolves() {
+    let length = 100_000;
+    // The parent comes last, so every definition waits for the next one.
+    let chain: String = (0..length)
+        .map(|number| format!("x{number} OBJECT IDENTIFIER ::= {{ x{} 1 }}\n", number + 1))
+        .collect();
+    let body = format!("{chain}x{length} OBJECT IDENTIFIER ::= {{ enterprises 99999 }}");
+    let compiled = Collection::single(&module_text("ACME-MIB", &body)).compile();
+
+    let last = format!("ACME-MIB::x{}", length - 1);
+    assert_eq!(compiled.name(&enterprise(&[99999, 1])), last);
+}
+
+/// Every level multiplies the ranges of the level below it.
+#[test]
+fn nested_range_lists_stay_small() {
+    let ranges = vec!["0..100"; 2_000].join(" | ");
+    let mut body = format!("Type0 ::= Integer32 ({ranges})\n");
+    for number in 1..6 {
+        body += &format!("Type{number} ::= Type{} ({ranges})\n", number - 1);
+    }
+    body += &scalar("level", "enterprises 99999 1").replace("Integer32", "Type5");
+    let compiled = Collection::single(&module_text("ACME-MIB", &body)).compile();
+
+    assert_eq!(compiled.name(&enterprise(&[99999, 1])), "ACME-MIB::level");
+}
+
+#[test]
+fn an_oid_with_more_than_128_numbers_is_reported() {
+    let numbers = |count: usize| vec!["1"; count].join(" ");
+    let body = [
+        scalar("longest", &format!("enterprises {}", numbers(122))),
+        scalar("tooLong", &format!("enterprises {}", numbers(123))),
+    ];
+    let text = module_text("ACME-MIB", &body.concat());
+    let compiled = Collection::single(&text).compile();
+
+    assert_eq!(compiled.name(&enterprise(&[1; 122])), "ACME-MIB::longest");
+    let [(_, line, name, reason)] = compiled.findings("unresolved_object")[..] else {
+        panic!("expected one finding");
+    };
+    assert_eq!((line, name), (line_of(&text, "tooLong"), "tooLong"));
+    assert!(reason.contains("more than 128 numbers"), "{reason}");
+}
+
+/// Compiles two scalars, of which `damage` changes the first. Both have to be there.
+/// Returns the line of the first parse error and what is left of the first scalar.
+fn both_scalars_with(damage: impl Fn(&str) -> String) -> (u64, Kind) {
+    let first = scalar("first", "enterprises 99999 1");
+    let damaged = damage(&first);
+    assert_ne!(damaged, first);
+    let body = format!("{damaged}{}", scalar("second", "first 7"));
+    let compiled = Collection::single(&module_text("ACME-MIB", &body)).compile();
+
+    assert_eq!(
+        compiled.name(&enterprise(&[99999, 1, 7])),
+        "ACME-MIB::second"
+    );
+    let first = compiled.catalog.get(&enterprise(&[99999, 1])).unwrap();
+    assert_eq!(first.name(), "first");
+    (compiled.findings("parse_error")[0].1, first.kind())
+}
+
+#[test]
+fn a_stray_mark_does_not_lose_the_definition() {
+    for (clause, line) in [("Integer32", 4), ("read-only", 5), ("current", 6)] {
+        let mark = format!("{clause}.");
+        let left = both_scalars_with(|text| text.replace(clause, &mark));
+        assert_eq!(left, (line, Kind::Scalar), "after {clause}");
+    }
+    let assignment = both_scalars_with(|text| text.replace("::=", "; ::="));
+    assert_eq!(assignment, (8, Kind::Scalar));
+}
+
+/// The first OID of a module carries all others.
+#[test]
+fn a_stray_mark_inside_an_oid_does_not_lose_the_module() {
+    let written = "{ enterprises acme(99999) 2 }";
+    for damaged in [
+        "{ enterprises, acme(99999) 2 }",
+        "{ enterprises. 99999 2 }",
+        "{ enterprises acme(99999) 2; }",
+    ] {
+        let text = TANK_MIB.replace(written, damaged);
+        let compiled = Collection::single(&text).compile();
+
+        let level = compiled.name(&enterprise(&[99999, 2, 1, 1, 2]));
+        assert_eq!(level, "ACME-TANK-MIB::tankLevel", "{damaged}");
+        let errors = compiled.findings("parse_error");
+        assert_eq!(errors[0].1, line_of(&text, damaged), "{damaged}");
+    }
+}
+
+/// It is no longer an object, but the definitions below it need its OID.
+#[test]
+fn a_definition_that_cannot_be_read_keeps_its_oid() {
+    let left = both_scalars_with(|text| text.replace("STATUS current", "STATUS ( ( current"));
+    assert_eq!(left, (6, Kind::Node));
+}
+
+/// Compiles a module that starts with `head` and needs two names from another module.
+fn both_imports_with(head: &str) -> Compiled {
+    let base = module_text(
+        "BASE-MIB",
+        "base OBJECT IDENTIFIER ::= { enterprises 99999 }\n\
+         other OBJECT IDENTIFIER ::= { enterprises 99998 }",
+    );
+    let text = format!(
+        "ACME-MIB DEFINITIONS ::= BEGIN\n{head}\n{}{}\nEND\n",
+        scalar("level", "base 1"),
+        scalar("state", "other 1")
+    );
+    let compiled = Collection::new()
+        .pack("acme", "vendor", &[("a.mib", &text), ("base.mib", &base)])
+        .compile();
+    let names = [99999, 99998].map(|number| compiled.name(&enterprise(&[number, 1])));
+    assert_eq!(names, ["ACME-MIB::level", "ACME-MIB::state"], "{head}");
+    compiled
+}
+
+#[test]
+fn a_typing_error_in_the_imports_keeps_the_module() {
+    for head in [
+        "IMPORTS base, other FROM BASE-MIB OBJECT-TYPE, Integer32 FROM SNMPv2-SMI",
+        "IMPORTS base,, other FROM BASE-MIB OBJECT-TYPE, Integer32 FROM SNMPv2-SMI;",
+        "IMPORTS base. other FROM BASE-MIB OBJECT-TYPE, Integer32 FROM SNMPv2-SMI;",
+        "IMPORTS base, other FROM BASE-MIB OBJECT-TYPE, 32 FROM SNMPv2-SMI;",
+        "IMPORTS base, other FROM BASE-MIB OBJECT-TYPE, Integer32 FROM SNMPv2-SMI extra;",
+        "IMPORTS base, other FROM BASE-MIB OBJECT-TYPE, Integer32 FROM 32;",
+        "IMPORTS OBJECT-TYPE, Integer32 FROM . SNMPv2-SMI base, other FROM BASE-MIB;",
+        ". IMPORTS base, other FROM BASE-MIB OBJECT-TYPE, Integer32 FROM SNMPv2-SMI;",
+    ] {
+        let compiled = both_imports_with(head);
+        assert!(!compiled.findings("parse_error").is_empty(), "{head}");
+    }
+}
+
+#[test]
+fn imports_after_exports_are_read() {
+    let compiled = both_imports_with(
+        "EXPORTS level, state;\n\
+         IMPORTS base, other FROM BASE-MIB OBJECT-TYPE, Integer32 FROM SNMPv2-SMI;",
+    );
+    assert!(compiled.findings("parse_error").is_empty());
+}
+
+#[test]
+fn text_that_belongs_to_no_module_does_not_lose_the_modules_after_it() {
+    let first = scalar_module("ACME-A-MIB", "alpha", 99999);
+    let last = scalar_module("ACME-B-MIB", "beta", 99998);
+    let last = last.replacen("DEFINITIONS", "{ enterprises 99998 } DEFINITIONS", 1);
+    let bad_header =
+        scalar_module("ACME-C-MIB", "gamma", 99997).replace("DEFINITIONS", "DEFINITION");
+    for between in [".", "END", bad_header.as_str()] {
+        let text = format!("{first}{between}\n{last}");
+        let compiled = Collection::single(&text).compile();
+
+        let names = [99999, 99998].map(|number| compiled.name(&enterprise(&[number, 1])));
+        assert_eq!(
+            names,
+            ["ACME-A-MIB::alpha", "ACME-B-MIB::beta"],
+            "{between}"
+        );
+        let lines: Vec<_> = compiled
+            .findings("parse_error")
+            .iter()
+            .map(|(_, line, ..)| *line)
+            .collect();
+        assert_eq!(lines, [first.lines().count() as u64 + 1], "{between}");
+    }
+}
+
+#[test]
+fn an_extra_end_between_definitions_does_not_end_the_module() {
+    let body = format!(
+        "{}END\n{}",
+        scalar("first", "enterprises 99999 1"),
+        scalar("second", "enterprises 99999 2")
+    );
+    let text = module_text("ACME-MIB", &body);
+    let compiled = Collection::single(&text).compile();
+
+    assert_eq!(compiled.name(&enterprise(&[99999, 2])), "ACME-MIB::second");
+    assert_eq!(compiled.findings("parse_error")[0].1, line_of(&text, "END"));
+}
+
+#[test]
+fn a_module_with_a_lowercase_name_is_loaded_and_can_be_imported() {
+    let lower = module_text(
+        "acme-Base-MIB",
+        "base OBJECT IDENTIFIER ::= { enterprises 99999 }",
+    );
+    let reader = format!(
+        "ACME-MIB DEFINITIONS ::= BEGIN\n\
+         IMPORTS OBJECT-TYPE, Integer32 FROM SNMPv2-SMI base FROM acme-Base-MIB;\n{}\nEND\n",
+        scalar("level", "base 1")
+    );
+    let collection = Collection::new().pack(
+        "acme",
+        "vendor",
+        &[("base.mib", &lower), ("level.mib", &reader)],
+    );
+    let compiled = collection.compile();
+    assert_eq!(compiled.name(&enterprise(&[99999])), "acme-Base-MIB::base");
+    assert_eq!(compiled.name(&enterprise(&[99999, 1])), "ACME-MIB::level");
+
+    // The file sources of the library skipped it without a message.
+    let source = source::file(collection.path().join("acme/base.mib")).unwrap();
+    assert_eq!(source.list_modules().unwrap(), ["acme-Base-MIB"]);
+}

@@ -95,7 +95,7 @@ fn discover_libsmi_paths() -> Vec<String> {
     paths
 }
 
-static HOME_DIR: LazyLock<Option<PathBuf>> = LazyLock::new(dirs::home_dir);
+static HOME_DIR: LazyLock<Option<PathBuf>> = LazyLock::new(std::env::home_dir);
 
 fn netsnmp_defaults() -> Vec<String> {
     let mut paths = Vec::new();
