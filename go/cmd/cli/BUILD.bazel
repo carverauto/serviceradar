@@ -1,4 +1,4 @@
-load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library")
+load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
 
 go_library(
     name = "cli_lib",
@@ -12,6 +12,15 @@ go_binary(
     name = "srctl",
     embed = [":cli_lib"],
     visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "cli_test",
+    size = "small",
+    srcs = ["main_test.go"],
+    data = [":srctl"],
+    env = {"SRCTL_BINARY": "$(rootpath :srctl)"},
+    target_compatible_with = ["@platforms//os:linux"],
 )
 
 # srctl for the Windows agent MSIs, installed beside the agent and put on PATH.

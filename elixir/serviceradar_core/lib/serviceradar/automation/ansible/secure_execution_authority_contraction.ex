@@ -21,6 +21,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionAuthorityContraction do
   alias ServiceRadar.Automation.Ansible.SecureExecutionCommandContract, as: Contract
   alias ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher
   alias ServiceRadar.Automation.Ansible.SecureExecutionLifecycle
+  alias ServiceRadar.Automation.Ansible.WeeklyDelegation
   alias ServiceRadar.Repo
 
   require Logger
@@ -86,7 +87,8 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionAuthorityContraction do
              %{state: :failed, ended_at: now, diagnostics: diagnostics},
              actor: @actor
            ),
-         :ok <- mark_targets_failed(resources.targets, diagnostics) do
+         :ok <- mark_targets_failed(resources.targets, diagnostics),
+         :ok <- WeeklyDelegation.pause_denied(operation) do
       %{attempt: denied_attempt, execution: execution, operation: operation}
     else
       {:error, denial_reason} -> rollback(opts, denial_reason)

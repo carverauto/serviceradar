@@ -98,14 +98,7 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegation do
          {:ok, %{device_uids: uids}} <- group(owner, id),
          {:ok, %{variables: [], run_mode_supported: true, callback_actions: []} = resolution} <-
            SecureLaunchService.prepare(owner, uids, playbook) do
-      plan = Map.merge(resolution, %{owner_id: owner.id, group_id: id, weekly: weekly})
-
-      digest =
-        :sha256
-        |> :crypto.hash(:erlang.term_to_binary(plan, [:deterministic]))
-        |> Base.encode16(case: :lower)
-
-      {:ok, owner, Map.put(plan, :confirmation, digest)}
+      {:ok, owner, reviewed_plan(resolution, owner.id, id, weekly)}
     else
       {:ok, _} -> {:error, :unsupported_weekly_template}
       error -> error
@@ -113,6 +106,22 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegation do
   end
 
   defp resolve(_, _), do: {:error, :invalid_schedule}
+
+  def reviewed_plan(resolution, owner_id, group_id, weekly) do
+    plan =
+      Map.merge(resolution, %{
+        owner_id: owner_id,
+        group_id: Ecto.UUID.cast!(group_id),
+        weekly: weekly
+      })
+
+    digest =
+      :sha256
+      |> :crypto.hash(:erlang.term_to_binary(plan, [:deterministic]))
+      |> Base.encode16(case: :lower)
+
+    Map.put(plan, :confirmation, digest)
+  end
 
   def create(actor, params) do
     with {:ok, plan} <- prepare(actor, params),
@@ -280,13 +289,18 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegation do
          %{rows: rows} when rows == row.rows <- Repo.query!(sql, ids) do
       :ok
     else
-      _ ->
-        Repo.query!(
-          "UPDATE #{@table} SET state='paused' WHERE id=$1 AND operation_id=$2 AND state='armed'",
-          Enum.take(ids, 2)
-        )
-
-        {:error, :delegation_changed}
+      _ -> {:error, :delegation_changed}
     end
   end
+
+  def pause_denied(%{request_source: "weekly:" <> id, id: operation_id}) do
+    Repo.query!(
+      "UPDATE #{@table} SET state='paused' WHERE id=$1 AND operation_id=$2 AND state='armed'",
+      [Ecto.UUID.dump!(id), Ecto.UUID.dump!(operation_id)]
+    )
+
+    :ok
+  end
+
+  def pause_denied(_operation), do: :ok
 end

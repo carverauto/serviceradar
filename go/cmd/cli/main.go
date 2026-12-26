@@ -38,10 +38,16 @@ func run() error {
 	if len(os.Args) > 1 && os.Args[1] == "ansible" {
 		cmd := exec.Command("serviceradar-cli", os.Args[1:]...)
 		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-		if err := cmd.Run(); err != nil {
-			return fmt.Errorf("ansible requires the companion serviceradar-cli on PATH: %w", err)
+		if err := cmd.Start(); err != nil {
+			return fmt.Errorf("cannot start the companion serviceradar-cli on PATH: %w", err)
 		}
-		return nil
+
+		err := cmd.Wait()
+		if exit, ok := err.(*exec.ExitError); ok && exit.ExitCode() > 0 {
+			os.Exit(exit.ExitCode())
+		}
+
+		return err
 	}
 	// Parse command-line flags
 	cfg, err := cli.ParseFlags()

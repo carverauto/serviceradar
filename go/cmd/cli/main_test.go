@@ -1,0 +1,38 @@
+package main
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestAnsibleCompanion(t *testing.T) {
+	binary := filepath.Join(os.Getenv("TEST_SRCDIR"), os.Getenv("TEST_WORKSPACE"), os.Getenv("SRCTL_BINARY"))
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+
+	run := func(code int, message string) {
+		t.Helper()
+
+		cmd := exec.Command(binary, "ansible", "launch")
+		output, err := cmd.CombinedOutput()
+		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != code || !strings.Contains(string(output), message) {
+			t.Fatalf("expected status %d and %q, got %v with %q", code, message, err, output)
+		}
+		if code != 1 && strings.Contains(string(output), "PATH") {
+			t.Fatalf("unexpected installation advice: %s", output)
+		}
+	}
+
+	run(1, "serviceradar-cli on PATH")
+
+	companion := filepath.Join(dir, "serviceradar-cli")
+	script := "#!/bin/sh\necho 'stale confirmation' >&2\nexit 23\n"
+	if err := os.WriteFile(companion, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	run(23, "stale confirmation")
+}

@@ -138,13 +138,15 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegationDbTest do
       assert_received {:persisted, op}
       assert :ok = authorize(id, op, c)
 
+      denied_op = if change == :operation, do: %{op | id: Ecto.UUID.generate()}, else: op
+
       result =
         case change do
           :owner ->
             authorize(id, %{op | initiator_principal_id: Ecto.UUID.generate()}, c)
 
           :operation ->
-            authorize(id, %{op | id: Ecto.UUID.generate()}, c)
+            authorize(id, denied_op, c)
 
           :authority ->
             authorize(id, op, %{c | opts: [resolve: &denied/2]})
@@ -171,6 +173,7 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegationDbTest do
         end
 
       assert {:error, :delegation_changed} = result
+      assert :ok = WeeklyDelegation.pause_denied(denied_op)
       expected = %{revoked: "revoked", operation: "armed"}[change] || "paused"
       assert [[^expected, _, _]] = status(id)
     end

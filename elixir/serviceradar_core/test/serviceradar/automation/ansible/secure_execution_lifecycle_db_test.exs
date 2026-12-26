@@ -8,6 +8,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
   alias ServiceRadar.Automation.Ansible.AutomationOperation
   alias ServiceRadar.Automation.Ansible.AutomationSecureExecutionCommandAttempt, as: Attempt
   alias ServiceRadar.Automation.Ansible.AutomationTargetHold
+  alias ServiceRadar.Automation.Ansible.SecureExecutionAuthorityContraction, as: Contraction
   alias ServiceRadar.Automation.Ansible.SecureExecutionCommandContract, as: Contract
   alias ServiceRadar.Automation.Ansible.SecureExecutionLifecycle
   alias ServiceRadar.Repo
@@ -24,26 +25,8 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
 
   test "durable attempt claims exactly once and enforces one active stage" do
     fixture = fixture(:dispatching)
-    {:ok, request} = Contract.launch_request(fixture.operation, fixture.execution)
-    now = DateTime.truncate(DateTime.utc_now(), :microsecond)
-
-    {:ok, attrs} =
-      Contract.build_attempt(
-        %{
-          operation_id: fixture.operation.id,
-          execution_id: fixture.execution.id,
-          controller_id: fixture.controller_id,
-          dispatch_agent_id: "edge-secure-db",
-          dispatch_partition_id: "farm01"
-        },
-        fixture.execution,
-        request,
-        stage: :launch_job,
-        purpose: :accepted_job_proof,
-        command_type: "awx.launch_job",
-        deadline_at: DateTime.shift(now, minute: 1)
-      )
-
+    now = DateTime.utc_now()
+    attrs = launch_attrs(fixture, now)
     assert {:ok, attempt} = Attempt.create_planned(attrs, actor: @actor)
 
     claims =
@@ -136,7 +119,60 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
     assert target.status == :pending
   end
 
-  defp fixture(state) do
+  test "ordinary prelaunch authority denial pauses the recorded weekly operation" do
+    id = Ecto.UUID.generate()
+    fixture = fixture(:dispatching, "weekly:" <> id)
+    now = DateTime.utc_now()
+    {:ok, attempt} = Attempt.create_planned(launch_attrs(fixture, now), actor: @actor)
+
+    sql = """
+    INSERT INTO platform.ansible_weekly_delegations
+      (id, owner_id, group_id, playbook_id, weekly, confirmation, state, next_at,
+       expires_at, inserted_at, operation_id)
+    VALUES ($1, gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 'Mon@03:00',
+            'reviewed', 'armed', now()+interval '7 days', now()+interval '14 days', now(), $2)
+    """
+
+    uuid = Ecto.UUID.dump!(id)
+    Repo.query!(sql, [uuid, Ecto.UUID.dump!(fixture.operation.id)])
+    resources = Map.put(fixture, :targets, [fixture.target])
+
+    assert {:ok, :launch_denied} = Contraction.deny(attempt, resources, :principal_disabled, now)
+
+    assert %{rows: [["paused", "failed"]]} =
+             Repo.query!(
+               """
+               SELECT d.state, o.state FROM platform.ansible_weekly_delegations d
+               JOIN platform.ansible_automation_operations o ON o.id=d.operation_id WHERE d.id=$1
+               """,
+               [uuid]
+             )
+  end
+
+  defp launch_attrs(fixture, now) do
+    {:ok, request} = Contract.launch_request(fixture.operation, fixture.execution)
+
+    {:ok, attrs} =
+      Contract.build_attempt(
+        %{
+          operation_id: fixture.operation.id,
+          execution_id: fixture.execution.id,
+          controller_id: fixture.controller_id,
+          dispatch_agent_id: "edge-secure-db",
+          dispatch_partition_id: "example-partition"
+        },
+        fixture.execution,
+        request,
+        stage: :launch_job,
+        purpose: :accepted_job_proof,
+        command_type: "awx.launch_job",
+        deadline_at: DateTime.shift(now, minute: 1)
+      )
+
+    attrs
+  end
+
+  defp fixture(state, source \\ "db_test") do
     suffix = System.unique_integer([:positive])
     controller_id = Ash.UUID.generate()
     membership_id = Ash.UUID.generate()
@@ -190,7 +226,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
           authorization_version: String.duplicate("1", 64),
           authority_ceiling: %{"target_membership_ids" => [membership_id]},
           approval_snapshot: %{},
-          request_source: "db_test",
+          request_source: source,
           declared_inputs: %{},
           input_classifications: %{},
           input_digest: String.duplicate("2", 64),

@@ -83,3 +83,25 @@ test("explicit SRQL limits cannot expand into a full maintenance selection", asy
   }
   assert.equal(calls.length, 0)
 })
+
+test("SRQL quoted and nested limit text remains filter data", async t => {
+  const {calls} = fixture(t, (path,body) => {
+    if (path === "/api/query") return {results:[{uid:"sr:a"}],pagination:{next_cursor:null}}
+    if (path.endsWith("/ansible-agent-targets")) return {device_uids:["sr:a"]}
+    return {...body,target_review:"a".repeat(64),run_mode_supported:true,variables:[]}
+  })
+  for (const entity of ["agents", "devices"]) {
+    for (const flag of ["-srql", "--srql"]) {
+      for (const value of ['"label limit:1"', "'label limit:1'", '`label limit:1`',
+                           '"label \\" limit:1"', '(label, limit:1)', '[label, limit:1]']) {
+        const query = `in:${entity} name:${value}`
+        const args = ["prepare",id,...instance,flag]
+        const index = calls.length
+        await dispatchAnsible([...args,query])
+        assert.equal(calls[index][2].query, query)
+        assert.equal(calls.at(-1)[1], base+"/prepare")
+        await assert.rejects(dispatchAnsible([...args,query+" limit:1"]), /SRQL limit/)
+      }
+    }
+  }
+})

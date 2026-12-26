@@ -17,6 +17,30 @@ function uuid(id: string) {
   return id.toLowerCase()
 }
 
+function hasLimit(query: string): boolean {
+  let quote = ""
+  let depth = 0
+  let start = 0
+  for (let i = 0; i < query.length; i++) {
+    const ch = query[i]
+    if (quote) {
+      if (ch === "\\") i++
+      else if (ch === quote) quote = ""
+    } else if (ch === '"' || ch === "'" || ch === "`") {
+      quote = ch
+    } else if (ch === "(" || ch === "[") {
+      depth++
+    } else if (ch === ")" || ch === "]") {
+      depth = Math.max(0, depth - 1)
+    } else if (!depth && /\p{White_Space}/u.test(ch)) {
+      start = i + 1
+    } else if (!depth && ch === ":" && i - start === 5 && query.slice(start, i).toLowerCase() === "limit") {
+      return true
+    }
+  }
+  return false
+}
+
 function targets(rows: unknown): string[] {
   if (!Array.isArray(rows) || !rows.length || rows.length > 500 ||
       rows.some(uid => typeof uid !== "string" || !uid || /[\s,]/.test(uid)) ||
@@ -74,7 +98,7 @@ export async function dispatchAnsible([command, ...args]: string[]) {
     uids = targets((await request("GET", "/api/admin/ansible-groups/" + uuid(v.group))).device_uids)
   } else if (v.srql !== undefined) {
     if (!/^in:(agents|devices)(\s|$)/i.test(v.srql)) throw new Error("Use in:agents or in:devices")
-    if (/(?:^|\s)limit\s*:/i.test(v.srql)) throw new Error("Remove the SRQL limit and narrow the query")
+    if (hasLimit(v.srql)) throw new Error("Remove the SRQL limit and narrow the query")
     const rows = []
     const seen = new Set<string>()
     let cursor: string | undefined
