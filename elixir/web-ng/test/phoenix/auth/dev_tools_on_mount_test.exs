@@ -33,11 +33,16 @@ defmodule ServiceRadarWebNGWeb.Auth.DevToolsOnMountTest do
     assert {:redirect, %{to: "/dashboard"}} = socket.redirected
   end
 
-  test "refuses an administrator while the flag is off" do
-    Application.put_env(:serviceradar_web_ng, :dev_routes, false)
+  test "refuses an administrator while the flag is off, unset, nil, or non-boolean" do
+    for flag_setting <- [:delete, nil, false, "true", 1] do
+      case flag_setting do
+        :delete -> Application.delete_env(:serviceradar_web_ng, :dev_routes)
+        value -> Application.put_env(:serviceradar_web_ng, :dev_routes, value)
+      end
 
-    assert {:halt, socket} = mount_with(scope(["settings.rbac.manage"]))
-    assert {:redirect, %{to: "/dashboard"}} = socket.redirected
+      assert {:halt, socket} = mount_with(scope(["settings.rbac.manage"]))
+      assert {:redirect, %{to: "/dashboard"}} = socket.redirected
+    end
   end
 
   defp mount_with(scope) do
