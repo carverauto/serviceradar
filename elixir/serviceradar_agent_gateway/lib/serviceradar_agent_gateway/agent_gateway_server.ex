@@ -653,6 +653,7 @@ defmodule ServiceRadarAgentGateway.AgentGatewayServer do
     # Extract identity from mTLS certificate once for all chunks
     identity = extract_identity_from_stream(stream)
     {identity, _component_type} = resolve_component_type!(identity, identity.component_id)
+
     enforce_component_identity!(
       identity,
       String.trim(identity.component_id),

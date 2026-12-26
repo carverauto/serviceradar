@@ -133,7 +133,8 @@ defmodule ServiceRadar.Edge.RemoteAccessFileTransferFramesDbTest do
       RemoteAccessSession.create_session!(
         %{
           attach_ticket_hash: Ecto.UUID.generate(),
-          attach_expires_at: DateTime.utc_now() |> DateTime.add(60) |> DateTime.truncate(:second),
+          attach_expires_at:
+            DateTime.utc_now() |> DateTime.shift(minute: 1) |> DateTime.truncate(:second),
           target_host: "192.0.2.10",
           protocol: :ssh,
           adapter: :ssh,

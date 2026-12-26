@@ -77,7 +77,8 @@ defmodule ServiceRadar.Edge.RemoteAccessFileTransfers do
   transfer is never changed: a repeat of its outcome returns the stored transfer, and any
   other frame returns `{:error, :file_transfer_already_finished}`.
 
-  Without an `:audit_actor` option, audit events name the user who requested the transfer.
+  When no actor is supplied via `:audit_actor`, `:actor`, or `:scope`, audit events name the
+  user who requested the transfer.
 
   Unrelated frame types return `:ignore`. With the default transfer resource,
   recognized frames return `{:error, :repo_unavailable}` before reading transfer
