@@ -15,7 +15,6 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionController do
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.Northbound.ActionForm, as: NorthboundActionForm
   alias ServiceRadarWebNG.RBAC
-  alias ServiceRadarWebNGWeb.DeviceLive.IndexEvents.Helpers
 
   @view_permission "northbound.actions.view"
   @launch_permission "northbound.actions.launch"
@@ -46,7 +45,7 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionController do
          target_scope = infer_target_scope(targets),
          {:ok, action} <- find_action(fresh_scope, params, target_scope),
          {:ok, input_values} <- parse_input(action, params, target_scope) do
-      on_error = Helpers.on_error_mode(Helpers.stop_on_error?(params["stop_on_error"]))
+      on_error = NorthboundActionForm.on_error_mode(NorthboundActionForm.stop_on_error?(params["stop_on_error"]))
       dispatch_batches(conn, fresh_scope, action, targets, input_values, on_error, target_scope)
     else
       {:error, :unauthorized} ->
@@ -71,7 +70,7 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionController do
 
     {status_tag, summary} =
       targets
-      |> Enum.chunk_every(Helpers.uid_write_batch())
+      |> Enum.chunk_every(NorthboundActionForm.launch_batch_size())
       |> Enum.reduce_while(
         {:ok, %{applied: 0, failed: 0, total: length(targets), errors: [], invocations: []}},
         fn batch, {:ok, acc} ->

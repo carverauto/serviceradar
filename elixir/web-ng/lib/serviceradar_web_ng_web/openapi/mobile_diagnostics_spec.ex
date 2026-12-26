@@ -50,7 +50,9 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileDiagnosticsSpec do
           protocol: one_of(["icmp", "udp", "tcp"]),
           execution_profile: one_of(["fast", "balanced", "deep"]),
           concurrency: %Schema{type: :integer, minimum: 1, maximum: 256},
-          selector_limit: %Schema{type: :integer, minimum: 1, maximum: 500}
+          selector_limit: %Schema{type: :integer, minimum: 1, maximum: 500},
+          tcp_port: %Schema{type: :integer, minimum: 1, maximum: 65_535},
+          max_hops: %Schema{type: :integer, minimum: 1, maximum: 64}
         })
         | required: [:agent_id]
       },

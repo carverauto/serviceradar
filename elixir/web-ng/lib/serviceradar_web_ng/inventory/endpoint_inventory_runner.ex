@@ -134,26 +134,33 @@ defmodule ServiceRadarWebNG.Inventory.EndpointInventoryRunner do
   @doc "Parses target agent selection (`:all` or a non-empty list of agent IDs)."
   @spec asked_agents(map()) :: {:ok, :all | [String.t()]} | {:error, :missing_agent_ids}
   def asked_agents(%{"agent_ids" => ids}) when is_list(ids) do
-    cleaned =
-      ids
-      |> Enum.filter(&is_binary/1)
-      |> Enum.map(&String.trim/1)
-      |> Enum.reject(&(&1 == ""))
-      |> Enum.uniq()
+    if Enum.all?(ids, &is_binary/1) do
+      cleaned =
+        ids
+        |> Enum.map(&String.trim/1)
+        |> Enum.reject(&(&1 == ""))
+        |> Enum.uniq()
 
-    if cleaned == [], do: {:error, :missing_agent_ids}, else: {:ok, cleaned}
+      if cleaned == [], do: {:error, :missing_agent_ids}, else: {:ok, cleaned}
+    else
+      {:error, :missing_agent_ids}
+    end
   end
 
   def asked_agents(%{"hosts" => "selected"} = params) do
-    case params
-         |> Map.get("agent_ids", "")
-         |> to_string()
-         |> String.split([",", "\n", "\r", "\t", " "], trim: true)
-         |> Enum.uniq() do
-      [] -> {:error, :missing_agent_ids}
-      agent_ids -> {:ok, agent_ids}
+    case params["agent_ids"] do
+      raw when is_binary(raw) ->
+        case raw |> String.split([",", "\n", "\r", "\t", " "], trim: true) |> Enum.uniq() do
+          [] -> {:error, :missing_agent_ids}
+          agent_ids -> {:ok, agent_ids}
+        end
+
+      _other ->
+        {:error, :missing_agent_ids}
     end
   end
+
+  def asked_agents(%{"agent_ids" => nil}), do: {:ok, :all}
 
   def asked_agents(%{"agent_ids" => raw}) when is_binary(raw) do
     case raw |> String.split([",", "\n", "\r", "\t", " "], trim: true) |> Enum.uniq() do
@@ -161,6 +168,8 @@ defmodule ServiceRadarWebNG.Inventory.EndpointInventoryRunner do
       agent_ids -> {:ok, agent_ids}
     end
   end
+
+  def asked_agents(%{"agent_ids" => _invalid}), do: {:error, :missing_agent_ids}
 
   def asked_agents(_params), do: {:ok, :all}
 

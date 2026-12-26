@@ -377,21 +377,33 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
     if sender_agent_id == "" do
       {:error, :invalid_request, "sender_agent_id is required"}
     else
-      merged = Map.merge(NetperfService.default_run_params(), stringify_scalar_params(params))
-
-      with {:ok, run_params} <- NetperfService.build_run_params(merged) do
+      with {:ok, scalar_params} <- parse_scalar_run_params(params),
+           merged = Map.merge(NetperfService.default_run_params(), scalar_params),
+           {:ok, run_params} <- NetperfService.build_run_params(merged) do
         {:ok, sender_agent_id, run_params}
       end
     end
   end
 
-  defp stringify_scalar_params(params) do
-    for {k, v} <- params,
-        k in ~w(sender_agent_id responder_agent_id target_address target_port protocol direction bandwidth_bps duration_sec omit_sec parallel packet_length),
-        not is_nil(v),
-        into: %{} do
-      {k, to_string(v)}
-    end
+  defp parse_scalar_run_params(params) do
+    scalar_keys =
+      ~w(sender_agent_id responder_agent_id target_address target_port protocol direction bandwidth_bps duration_sec omit_sec parallel packet_length)
+
+    Enum.reduce_while(scalar_keys, {:ok, %{}}, fn key, {:ok, acc} ->
+      case Map.fetch(params, key) do
+        :error ->
+          {:cont, {:ok, acc}}
+
+        {:ok, nil} ->
+          {:cont, {:ok, acc}}
+
+        {:ok, value} when is_binary(value) or is_number(value) or is_boolean(value) ->
+          {:cont, {:ok, Map.put(acc, key, to_string(value))}}
+
+        {:ok, _non_scalar} ->
+          {:halt, {:error, :invalid_request, "#{key} must be a scalar value"}}
+      end
+    end)
   end
 
   defp parse_required_string(params, key, true) do

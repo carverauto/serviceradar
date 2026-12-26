@@ -91,8 +91,21 @@ defmodule ServiceRadarWebNGWeb.Api.AlertBulkControllerTest do
     assert [%{"id" => ^missing_id, "reason" => _}] = acked["failed"]
     assert stored(a1).status == :acknowledged
 
-    assert [%{action: :snooze, source: :api}, %{action: :acknowledge, source: :api}] =
+    assert [%{action: :acknowledge, source: :api}, %{action: :snooze, source: :api}] =
              a1 |> acknowledgements() |> Enum.sort_by(& &1.action)
+
+    # Matches OperatorActionsSpec integer custom_minutes schema
+    int_snoozed =
+      conn
+      |> post(~p"/api/v1/alerts/bulk/snooze", %{
+        "alert_ids" => [a2.id],
+        "duration" => "custom",
+        "custom_minutes" => 15
+      })
+      |> json_response(200)
+
+    assert int_snoozed["succeeded"] == [a2.id]
+    assert %DateTime{} = stored(a2).snooze_until
   end
 
   test "enforces bulk limit and rejects invalid durations" do
@@ -108,6 +121,15 @@ defmodule ServiceRadarWebNGWeb.Api.AlertBulkControllerTest do
 
     assert conn
            |> post(~p"/api/v1/alerts/bulk/snooze", %{"alert_ids" => [Ecto.UUID.generate()], "duration" => "99h"})
+           |> json_response(400)
+           |> Map.get("error") == "invalid_duration"
+
+    assert conn
+           |> post(~p"/api/v1/alerts/bulk/snooze", %{
+             "alert_ids" => [Ecto.UUID.generate()],
+             "duration" => "custom",
+             "custom_minutes" => 1
+           })
            |> json_response(400)
            |> Map.get("error") == "invalid_duration"
   end

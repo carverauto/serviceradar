@@ -132,6 +132,11 @@ defmodule ServiceRadarWebNG.AlertActions do
     end
   end
 
+  defp custom_snooze_seconds(minutes)
+       when is_integer(minutes) and minutes >= @min_custom_snooze_minutes and minutes <= @max_custom_snooze_minutes do
+    {:ok, minutes * 60}
+  end
+
   defp custom_snooze_seconds(raw) when is_binary(raw) do
     case Integer.parse(String.trim(raw)) do
       {minutes, ""} when minutes >= @min_custom_snooze_minutes and minutes <= @max_custom_snooze_minutes ->

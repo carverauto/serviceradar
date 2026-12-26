@@ -18,14 +18,20 @@ defmodule ServiceRadarWebNGWeb.Api.EndpointInventoryCommandControllerTest do
     def dispatch_endpoint_inventory_cohort_cache_query(query, opts) do
       notify({:ask_hosts, opts[:agent_ids], query, opts})
 
-      {:ok,
-       %{
-         query_id: "cohort-1",
-         command_type: "endpoint_inventory.cohort_cache_query",
-         coverage: %{targeted: 2, answered: 2},
-         results: [%{agent_id: "agent-1", success: true, payload: %{"matched" => true}}],
-         dispatches: []
-       }}
+      default_result =
+        {:ok,
+         %{
+           query_id: "cohort-1",
+           command_type: "endpoint_inventory.cohort_cache_query",
+           coverage: %{targeted: 2, answered: 1},
+           results: [%{agent_id: "agent-1", success: true, payload: %{"matched" => true}}],
+           dispatches: [
+             %{agent_id: "agent-1", command_id: "cmd-1", status: :dispatched},
+             %{agent_id: "agent-2", status: :failed, reason: {:agent_offline, "agent-2"}}
+           ]
+         }}
+
+      Application.get_env(:serviceradar_web_ng, :endpoint_inventory_cohort_stub_result, default_result)
     end
 
     def dispatch_endpoint_inventory_force_fresh_scan(agent_id, payload, opts) do
@@ -44,12 +50,14 @@ defmodule ServiceRadarWebNGWeb.Api.EndpointInventoryCommandControllerTest do
 
   setup do
     previous_bus = Application.get_env(:serviceradar_web_ng, :endpoint_inventory_command_bus)
+    previous_cohort_result = Application.get_env(:serviceradar_web_ng, :endpoint_inventory_cohort_stub_result)
     previous_scan_result = Application.get_env(:serviceradar_web_ng, :endpoint_inventory_scan_stub_result)
     Application.put_env(:serviceradar_web_ng, :endpoint_inventory_command_bus, CommandBusStub)
     Application.put_env(:serviceradar_web_ng, :endpoint_inventory_api_test_pid, self())
 
     on_exit(fn ->
       restore_env(:endpoint_inventory_command_bus, previous_bus)
+      restore_env(:endpoint_inventory_cohort_stub_result, previous_cohort_result)
       restore_env(:endpoint_inventory_scan_stub_result, previous_scan_result)
       Application.delete_env(:serviceradar_web_ng, :endpoint_inventory_api_test_pid)
     end)
@@ -135,7 +143,37 @@ defmodule ServiceRadarWebNGWeb.Api.EndpointInventoryCommandControllerTest do
       |> json_response(200)
 
     assert cohort["data"]["query_id"] == "cohort-1"
+
+    assert [
+             %{"agent_id" => "agent-1", "status" => "dispatched"},
+             %{"agent_id" => "agent-2", "status" => "failed", "reason" => "agent_offline: agent-2"}
+           ] = cohort["data"]["dispatches"]
+
     assert_received {:ask_hosts, [^agent_id, "agent-2"], %{mode: "count", predicate: %{name: "curl"}}, _opts}
+
+    # Cohort cap exceeded maps to 422 cohort_too_large instead of 502
+    Application.put_env(
+      :serviceradar_web_ng,
+      :endpoint_inventory_cohort_stub_result,
+      {:error, {:cohort_too_large, %{targeted: 200, cap: 128}}}
+    )
+
+    too_large =
+      conn
+      |> post(~p"/api/v1/endpoint-inventory/cohort-query", %{"name" => "curl"})
+      |> json_response(422)
+
+    assert too_large["error"] == "cohort_too_large"
+
+    bad_agents =
+      conn
+      |> post(~p"/api/v1/endpoint-inventory/cohort-query", %{
+        "name" => "curl",
+        "agent_ids" => %{"unexpected" => "map"}
+      })
+      |> json_response(400)
+
+    assert bad_agents["error"] == "missing_agent_ids"
   end
 
   test "admin can force fresh scan and receives 429 with retry-after when rate limited", %{

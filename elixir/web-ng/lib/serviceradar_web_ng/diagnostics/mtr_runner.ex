@@ -29,7 +29,7 @@ defmodule ServiceRadarWebNG.Diagnostics.MtrRunner do
   def run_single(scope, params, opts \\ []) when is_map(params) do
     strict? = Keyword.get(opts, :strict?, false)
 
-    with {:ok, actor} <- authorize(scope),
+    with {:ok, _refreshed_scope, actor} <- authorize(scope),
          {:ok, agent_id} <- validate_agent(params["agent_id"]),
          {:ok, target} <- validate_target(params["target"]),
          {:ok, protocol} <- parse_protocol(params["protocol"], strict?) do
@@ -60,7 +60,7 @@ defmodule ServiceRadarWebNG.Diagnostics.MtrRunner do
   def run_bulk(scope, params, opts \\ []) when is_map(params) do
     strict? = Keyword.get(opts, :strict?, false)
 
-    with {:ok, actor} <- authorize(scope),
+    with {:ok, refreshed_scope, actor} <- authorize(scope),
          {:ok, agent_id} <- validate_agent(params["agent_id"]),
          {:ok, protocol} <- parse_protocol(params["protocol"], strict?),
          {:ok, execution_profile} <- parse_execution_profile(params["execution_profile"], strict?),
@@ -84,7 +84,7 @@ defmodule ServiceRadarWebNG.Diagnostics.MtrRunner do
            ),
          {:ok, tcp_port} <- parse_optional_tcp_port(params["tcp_port"], protocol, strict?),
          {:ok, max_hops} <- parse_optional_max_hops(params["max_hops"], strict?),
-         {:ok, targets} <- resolve_targets(params, selector_limit, scope) do
+         {:ok, targets} <- resolve_targets(params, selector_limit, refreshed_scope) do
       bus_opts =
         [
           protocol: protocol,
@@ -160,7 +160,7 @@ defmodule ServiceRadarWebNG.Diagnostics.MtrRunner do
 
   defp authorize(scope) do
     case CurrentUserAuthority.authorize(scope, [@run_permission]) do
-      {:ok, %{user: user}} -> {:ok, user}
+      {:ok, %{user: user} = refreshed_scope} -> {:ok, refreshed_scope, user}
       {:error, _reason} -> {:error, :permission_revoked}
     end
   end

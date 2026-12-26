@@ -212,6 +212,27 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfControllerTest do
     assert %{"data" => runs} = conn |> get(~p"/api/admin/netperf/runs") |> json_response(200)
     assert is_list(runs)
 
+    # Non-scalar JSON parameters in run payload return 400 invalid_request, never 500
+    assert conn
+           |> post(~p"/api/admin/netperf/runs", %{
+             "sender_agent_id" => spoke_uid,
+             "responder_agent_id" => hub_uid,
+             "target_address" => "198.51.100.41",
+             "target_port" => [5199]
+           })
+           |> json_response(400)
+           |> Map.get("error") == "invalid_request"
+
+    assert conn
+           |> post(~p"/api/admin/netperf/runs", %{
+             "sender_agent_id" => spoke_uid,
+             "responder_agent_id" => hub_uid,
+             "target_address" => "198.51.100.41",
+             "duration_sec" => %{"nested" => 5}
+           })
+           |> json_response(400)
+           |> Map.get("error") == "invalid_request"
+
     # 5. Deletes in dependency order
     assert conn |> delete(~p"/api/admin/netperf/policies/#{policy_id}") |> response(204)
     assert {:error, _} = NetperfPolicy.get_by_id(policy_id, actor: system_actor())
