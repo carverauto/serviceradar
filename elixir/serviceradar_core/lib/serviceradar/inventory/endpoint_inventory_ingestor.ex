@@ -58,11 +58,20 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
   """
   @spec status_directives(String.t()) :: {:ok, map()}
   def status_directives(agent_id) when is_binary(agent_id) do
+    actor = SystemActor.system(:endpoint_inventory_ingestor)
+    device_uid = resolve_device_uid(%{}, agent_id, actor)
+
     floor_due? =
       Repo.one(
         from(s in "endpoint_inventory_scans",
           where: s.agent_id == ^agent_id,
-          order_by: [desc: s.current, desc_nulls_last: s.ingested_at, desc: s.inserted_at],
+          order_by: [
+            desc:
+              s.current and
+                fragment("? IS NOT DISTINCT FROM ?", s.device_uid, type(^device_uid, :string)),
+            desc_nulls_last: s.ingested_at,
+            desc: s.inserted_at
+          ],
           limit: 1,
           select: s.reconcile_floor_due
         ),
@@ -81,8 +90,8 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
     with_result =
       with {:ok, agent_id} <- Payload.required_string(payload, :agent_id),
            {:ok, scan_id} <- Payload.required_string(payload, :scan_id),
-           :continue <- maybe_short_circuit_noop(payload, agent_id, scan_id),
            device_uid = resolve_device_uid(payload, agent_id, actor),
+           :continue <- maybe_short_circuit_noop(payload, agent_id, scan_id, device_uid),
            {:ok, context} <- build_context(payload, agent_id, scan_id, device_uid, opts),
            :continue <- maybe_short_circuit_hash_noop(context, actor),
            {:ok, artifact} <-
@@ -398,8 +407,23 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
 
         {:ok, hash_noop_result(latest, result_context)}
 
-      _not_owned ->
+      owned ->
+        reevaluate_hash_noop(context, owned)
+    end
+  end
+
+  defp reevaluate_hash_noop(context, current) do
+    row_count_loader = fn -> current_package_row_count(context.agent_id) end
+
+    case evaluate_hash_noop(context, current, row_count_loader) do
+      :continue ->
         {:ok, :continue}
+
+      {:short_circuit, result_context} ->
+        {:ok, hash_noop_result(current, result_context)}
+
+      {:touch_freshness, freshness_context} ->
+        touch_owned_scan_freshness(freshness_context, current)
     end
   end
 
@@ -524,12 +548,12 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
       context.artifact_hash == Map.get(current || %{}, :artifact_hash)
   end
 
-  defp maybe_short_circuit_noop(payload, agent_id, scan_id) do
+  defp maybe_short_circuit_noop(payload, agent_id, scan_id, device_uid) do
     cond do
       upload_already_acknowledged?(payload) ->
-        short_circuit_acknowledged_unchanged(payload, agent_id, scan_id)
+        short_circuit_acknowledged_unchanged(payload, agent_id, scan_id, device_uid)
 
-      scan = existing_short_circuit_scan(payload, agent_id, scan_id) ->
+      scan = existing_short_circuit_scan(payload, agent_id, scan_id, device_uid) ->
         duplicate? = EndpointInventoryPackageSet.scan_state(payload) != "unchanged"
 
         {:ok,
@@ -538,15 +562,15 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
          |> Map.put(:duplicate_scan?, duplicate?)}
 
       empty_not_scanned_payload?(payload) ->
-        short_circuit_repeated_not_scanned(payload, agent_id, scan_id)
+        short_circuit_repeated_not_scanned(payload, agent_id, scan_id, device_uid)
 
       true ->
         :continue
     end
   end
 
-  defp existing_short_circuit_scan(payload, agent_id, scan_id) do
-    case existing_scan_snapshot(agent_id, scan_id) do
+  defp existing_short_circuit_scan(payload, agent_id, scan_id, device_uid) do
+    case owned_scan(existing_scan_snapshot(agent_id, scan_id), device_uid) do
       %{state: @state_upload_deferred} = scan ->
         if EndpointInventoryPackageSet.scan_state(payload) == @state_upload_deferred,
           do: scan
@@ -556,11 +580,11 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
     end
   end
 
-  defp short_circuit_acknowledged_unchanged(payload, agent_id, scan_id) do
+  defp short_circuit_acknowledged_unchanged(payload, agent_id, scan_id, device_uid) do
     reported_hash = Payload.string_value(payload, :package_set_hash)
     artifact_hash = Payload.string_value(payload, :artifact_hash)
 
-    case current_scan_snapshot(agent_id) do
+    case owned_scan(current_scan_snapshot(agent_id), device_uid) do
       %{package_set_hash: ^reported_hash} = scan when reported_hash not in [nil, ""] ->
         {:ok,
          emit_short_circuit_result(
@@ -590,10 +614,10 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
     end
   end
 
-  defp short_circuit_repeated_not_scanned(payload, agent_id, scan_id) do
+  defp short_circuit_repeated_not_scanned(payload, agent_id, scan_id, device_uid) do
     coverage_state = Payload.string_value(payload, :coverage_state) || @state_not_scanned
 
-    case latest_scan_snapshot(agent_id) do
+    case owned_scan(latest_scan_snapshot(agent_id), device_uid) do
       %{state: @state_not_scanned, coverage_state: ^coverage_state, package_count: 0} = scan ->
         {:ok, emit_short_circuit_result(scan, agent_id, scan_id, "repeated_not_scanned")}
 
@@ -1329,11 +1353,11 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
   end
 
   defp owned_current_scan(context) do
-    case current_scan_snapshot(context.agent_id) do
-      %{device_uid: device_uid} = current when device_uid == context.device_uid -> current
-      _not_owned -> nil
-    end
+    owned_scan(current_scan_snapshot(context.agent_id), context.device_uid)
   end
+
+  defp owned_scan(%{device_uid: device_uid} = scan, device_uid), do: scan
+  defp owned_scan(_scan, _device_uid), do: nil
 
   defp current_package_row_count(agent_id) do
     Repo.one(
