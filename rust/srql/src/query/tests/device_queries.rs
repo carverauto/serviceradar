@@ -351,7 +351,8 @@ fn devices_default_order_uses_safe_ip_cast() {
         "expected default active-device predicate, got: {sql}"
     );
     assert!(lower.contains("split_part(ip, ',', 1)"));
-    assert!(lower.contains("pg_input_is_valid"));
+    assert!(lower.contains("~ '\\a"));
+    assert!(!lower.contains("pg_input_is_valid"));
     let order_by = &lower[lower.find("order by").expect("default order")..];
     assert!(
         order_by.starts_with(
@@ -543,7 +544,8 @@ fn devices_ip_cidr_filter_generates_inet_clause() {
     let lower = sql.to_lowercase();
 
     assert!(lower.contains("split_part(ip, ',', 1)"));
-    assert!(lower.contains("pg_input_is_valid"));
+    assert!(lower.contains("~ '\\a"));
+    assert!(!lower.contains("pg_input_is_valid"));
     assert!(
         lower.contains("<<="),
         "expected CIDR inet containment, got: {sql}"
@@ -565,7 +567,8 @@ fn devices_ip_range_filter_generates_range_clause() {
     let lower = sql.to_lowercase();
 
     assert!(lower.contains("split_part(ip, ',', 1)"));
-    assert!(lower.contains("pg_input_is_valid"));
+    assert!(lower.contains("~ '\\a"));
+    assert!(!lower.contains("pg_input_is_valid"));
     assert!(
         lower.contains(">= $1::text::inet") && lower.contains("<= $2::text::inet"),
         "expected IP range inet comparison cast through text, got: {sql}"
@@ -593,7 +596,8 @@ fn devices_vendor_filter_default_order_uses_safe_ip_cast() {
 
     assert!(lower.contains("vendor_name"));
     assert!(lower.contains("split_part(ip, ',', 1)"));
-    assert!(lower.contains("pg_input_is_valid"));
+    assert!(lower.contains("~ '\\a"));
+    assert!(!lower.contains("pg_input_is_valid"));
     assert!(
         !lower.contains("nullif(ip, '')::inet"),
         "default device ordering must not cast raw comma-separated ip values: {sql}"

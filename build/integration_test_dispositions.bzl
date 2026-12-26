@@ -372,6 +372,7 @@ SERIAL_INTEGRATION_MODULE_COUNTS = {
     "test/serviceradar/inventory/device_identifier_cache_invalidation_test.exs": 1,
     "test/serviceradar/inventory/device_identifier_gc_worker_test.exs": 1,
     "test/serviceradar/inventory/device_lifecycle_test.exs": 1,
+    "test/serviceradar/inventory/device_scale_indexes_db_test.exs": 1,
     "test/serviceradar/inventory/dire_lifecycle_trace_test.exs": 1,
     "test/serviceradar/inventory/dire_resolution_trace_test.exs": 1,
     "test/serviceradar/inventory/endpoint_inventory_ingestor_queue_test.exs": 1,

@@ -89,7 +89,7 @@ impl DeviceGroupField {
                 )
             }
             Self::AvailabilityChangedAt => {
-                "to_timestamp(floor(extract(epoch from (availability_changed_at AT TIME ZONE 'UTC')) / 300) * 300)".to_string()
+                "date_bin('5 minutes'::interval, availability_changed_at AT TIME ZONE 'UTC', '1970-01-01 00:00:00+00'::timestamptz)".to_string()
             }
             // Devices missing the key group together under 'Unknown' rather
             // than being dropped, matching how `type` and `vendor_name` behave.

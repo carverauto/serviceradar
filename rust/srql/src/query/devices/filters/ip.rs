@@ -158,6 +158,17 @@ pub(in crate::query::devices) fn parse_ip_range(value: &str) -> Result<Option<(S
     Ok(Some((start_ip.to_string(), end_ip.to_string())))
 }
 
+/// Pure built-in SQL `IMMUTABLE` expression that safely parses the first
+/// comma-separated token of `ocsf_devices.ip` as `inet` without `STABLE`
+/// `pg_input_is_valid` or PL/pgSQL `EXCEPTION` subtransactions, matching the
+/// partial expression indexes on `platform.ocsf_devices`.
 pub(in crate::query::devices) fn safe_device_ip_inet_sql() -> &'static str {
-    "(CASE WHEN pg_input_is_valid(NULLIF(btrim(split_part(ip, ',', 1)), ''), 'inet') THEN NULLIF(btrim(split_part(ip, ',', 1)), '')::inet ELSE NULL END)"
+    concat!(
+        "(CASE WHEN NULLIF(btrim(split_part(ip, ',', 1)), '') ~ ",
+        r"'\A(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)(\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)){3}(/([0-9]|[12][0-9]|3[0-2]))?\Z'",
+        " THEN NULLIF(btrim(split_part(ip, ',', 1)), '')::inet ",
+        "WHEN NULLIF(btrim(split_part(ip, ',', 1)), '') ~ ",
+        r"'\A((([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,7}:|([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,5}(:[0-9a-fA-F]{1,4}){1,2}|([0-9a-fA-F]{1,4}:){1,4}(:[0-9a-fA-F]{1,4}){1,3}|([0-9a-fA-F]{1,4}:){1,3}(:[0-9a-fA-F]{1,4}){1,4}|([0-9a-fA-F]{1,4}:){1,2}(:[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:((:[0-9a-fA-F]{1,4}){1,6})|:((:[0-9a-fA-F]{1,4}){1,7}|:)|([0-9a-fA-F]{1,4}:){6}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)(\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)){3}|:(:([0-9a-fA-F]{1,4}:){0,5}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)(\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)){3})|([0-9a-fA-F]{1,4}:){1}:([0-9a-fA-F]{1,4}:){0,4}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)(\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)){3}|([0-9a-fA-F]{1,4}:){2}:([0-9a-fA-F]{1,4}:){0,3}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)(\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)){3}|([0-9a-fA-F]{1,4}:){3}:([0-9a-fA-F]{1,4}:){0,2}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)(\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)){3}|([0-9a-fA-F]{1,4}:){4}:([0-9a-fA-F]{1,4}:)?(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)(\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)){3}|([0-9a-fA-F]{1,4}:){5}:(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)(\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)){3}))(/([0-9]|[1-9][0-9]|1[01][0-9]|12[0-8]))?\Z'",
+        " THEN NULLIF(btrim(split_part(ip, ',', 1)), '')::inet ELSE NULL END)"
+    )
 }
