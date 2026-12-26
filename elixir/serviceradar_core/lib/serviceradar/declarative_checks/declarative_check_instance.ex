@@ -252,11 +252,10 @@ defmodule ServiceRadar.DeclarativeChecks.DeclarativeCheckInstance do
       {:ok, 0}
     else
       actor = Keyword.get(opts, :actor, @system_actor)
-      new_target_key = "device:#{to_uid}"
 
       case load_device_rows(from_uid, Keyword.get(opts, :ids), actor) do
         {:ok, rows} ->
-          repoint_or_drop_rows(rows, to_uid, new_target_key, actor, opts)
+          repoint_or_drop_rows(rows, from_uid, to_uid, actor, opts)
 
         {:error, _} = err ->
           err
@@ -274,12 +273,16 @@ defmodule ServiceRadar.DeclarativeChecks.DeclarativeCheckInstance do
     |> Ash.read(actor: actor)
   end
 
-  defp repoint_or_drop_rows(rows, to_uid, new_target_key, actor, opts) do
+  defp repoint_or_drop_rows(rows, from_uid, to_uid, actor, opts) do
     Enum.reduce_while(rows, {:ok, 0}, fn row, {:ok, count} ->
-      maybe_deactivate_old_service_state(row, actor, opts)
+      target_key = next_target_key(row.target_key, from_uid, to_uid)
 
-      case get_by_check_target(row.check_id, new_target_key, actor: actor) do
-        {:ok, %{__struct__: __MODULE__}} ->
+      if target_key != row.target_key do
+        maybe_deactivate_old_service_state(row, actor, opts)
+      end
+
+      case get_by_check_target(row.check_id, target_key, actor: actor) do
+        {:ok, %{__struct__: __MODULE__, id: existing_id}} when existing_id != row.id ->
           case Ash.destroy(row, actor: actor) do
             :ok -> {:cont, {:ok, count + 1}}
             {:error, err} -> {:halt, {:error, err}}
@@ -289,7 +292,7 @@ defmodule ServiceRadar.DeclarativeChecks.DeclarativeCheckInstance do
           row
           |> Ash.Changeset.for_update(:reassign_device, %{
             device_uid: to_uid,
-            target_key: new_target_key
+            target_key: target_key
           })
           |> Ash.update(actor: actor)
           |> case do
@@ -302,6 +305,14 @@ defmodule ServiceRadar.DeclarativeChecks.DeclarativeCheckInstance do
           end
       end
     end)
+  end
+
+  defp next_target_key(target_key, from_uid, to_uid) do
+    cond do
+      target_key == "device:#{from_uid}" -> "device:#{to_uid}"
+      target_key == from_uid -> to_uid
+      true -> target_key
+    end
   end
 
   defp maybe_deactivate_old_service_state(row, actor, opts) do

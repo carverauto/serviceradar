@@ -230,11 +230,10 @@ defmodule ServiceRadar.DeclarativeChecks.DeclarativeCheckEdgeObservation do
       {:ok, 0}
     else
       actor = Keyword.get(opts, :actor, @system_actor)
-      new_target_key = "device:#{to_uid}"
 
       case load_device_rows(from_uid, Keyword.get(opts, :ids), actor) do
         {:ok, rows} ->
-          repoint_observations(rows, to_uid, new_target_key, actor)
+          repoint_observations(rows, from_uid, to_uid, actor)
 
         {:error, _} = err ->
           err
@@ -252,14 +251,16 @@ defmodule ServiceRadar.DeclarativeChecks.DeclarativeCheckEdgeObservation do
     |> Ash.read(actor: actor)
   end
 
-  defp repoint_observations(rows, to_uid, new_target_key, actor) do
+  defp repoint_observations(rows, from_uid, to_uid, actor) do
     Enum.reduce_while(rows, {:ok, 0}, fn row, {:ok, count} ->
+      target_key = next_target_key(row.target_key, from_uid, to_uid)
+
       query =
         __MODULE__
         |> Ash.Query.for_read(:read, %{}, actor: actor)
         |> Ash.Query.filter(
-          check_id == ^row.check_id and node_id == ^row.node_id and
-            target_key == ^new_target_key and agent_id == ^row.agent_id
+          id != ^row.id and check_id == ^row.check_id and node_id == ^row.node_id and
+            target_key == ^target_key and agent_id == ^row.agent_id
         )
 
       case Ash.read_one(query, actor: actor) do
@@ -273,7 +274,7 @@ defmodule ServiceRadar.DeclarativeChecks.DeclarativeCheckEdgeObservation do
           row
           |> Ash.Changeset.for_update(:reassign_device, %{
             device_uid: to_uid,
-            target_key: new_target_key
+            target_key: target_key
           })
           |> Ash.update(actor: actor)
           |> case do
@@ -282,5 +283,13 @@ defmodule ServiceRadar.DeclarativeChecks.DeclarativeCheckEdgeObservation do
           end
       end
     end)
+  end
+
+  defp next_target_key(target_key, from_uid, to_uid) do
+    cond do
+      target_key == "device:#{from_uid}" -> "device:#{to_uid}"
+      target_key == from_uid -> to_uid
+      true -> target_key
+    end
   end
 end

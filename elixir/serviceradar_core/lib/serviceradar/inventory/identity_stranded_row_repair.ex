@@ -259,9 +259,10 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
              @max_batches_per_job,
              :invalid_max_batches_per_job
            ),
-         {:ok, cursor} <- validate_cursor(Map.get(args, "cursor"), tables),
          {:ok, completed_tables} <-
-           validate_completed_tables(Map.get(args, "completed_tables")) do
+           validate_completed_tables(Map.get(args, "completed_tables"), tables),
+         {:ok, cursor} <-
+           validate_cursor(Map.get(args, "cursor"), tables, completed_tables) do
       {:ok,
        %{
          mode: mode,
@@ -736,27 +737,59 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
     end
   end
 
+  defp classify_batch(
+         %{table: "platform.stateful_alert_rule_states"} = entry,
+         rows,
+         resolution_map,
+         mode,
+         actor
+       ) do
+    initial_sets = %{
+      candidates: MapSet.new(),
+      cycles: MapSet.new(),
+      depth_exceeded: MapSet.new(),
+      skipped_non_live_terminal: MapSet.new()
+    }
+
+    {sets, grouped} =
+      Enum.reduce(rows, {initial_sets, %{}}, fn {key, _uid, %{candidate_uids: candidate_uids}},
+                                                {acc_sets, acc_groups} ->
+        Enum.reduce(candidate_uids, {acc_sets, acc_groups}, fn candidate_uid, {s_acc, g_acc} ->
+          classify_stateful_row_uid(
+            entry,
+            key,
+            candidate_uid,
+            resolution_map,
+            s_acc,
+            g_acc,
+            mode,
+            actor
+          )
+        end)
+      end)
+
+    stats = %{
+      empty_batch_stats()
+      | candidates: MapSet.size(sets.candidates),
+        cycles: MapSet.size(sets.cycles),
+        depth_exceeded: MapSet.size(sets.depth_exceeded),
+        skipped_non_live_terminal: MapSet.size(sets.skipped_non_live_terminal)
+    }
+
+    ordered_groups =
+      grouped
+      |> Enum.sort_by(fn {pair, _entry} -> pair end)
+      |> Enum.map(fn {{from_uid, to_uid}, {path, rev_items}} ->
+        {from_uid, to_uid, path, Enum.reverse(rev_items)}
+      end)
+
+    {stats, ordered_groups}
+  end
+
   defp classify_batch(entry, rows, resolution_map, mode, actor) do
     {stats, grouped} =
-      Enum.reduce(rows, {empty_batch_stats(), %{}}, fn
-        {key, _uid, %{candidate_uids: candidate_uids}}, {acc, groups} ->
-          Enum.reduce(candidate_uids, {acc, groups}, fn candidate_uid,
-                                                        {inner_acc, inner_groups} ->
-            classify_row(
-              entry,
-              key,
-              candidate_uid,
-              nil,
-              resolution_map,
-              mode,
-              actor,
-              inner_acc,
-              inner_groups
-            )
-          end)
-
-        {key, from_uid, meta}, {acc, groups} ->
-          classify_row(entry, key, from_uid, meta, resolution_map, mode, actor, acc, groups)
+      Enum.reduce(rows, {empty_batch_stats(), %{}}, fn {key, from_uid, meta}, {acc, groups} ->
+        classify_row(entry, key, from_uid, meta, resolution_map, mode, actor, acc, groups)
       end)
 
     ordered_groups =
@@ -767,6 +800,45 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
       end)
 
     {stats, ordered_groups}
+  end
+
+  defp classify_stateful_row_uid(
+         _entry,
+         key,
+         candidate_uid,
+         resolution_map,
+         sets,
+         groups,
+         _mode,
+         _actor
+       ) do
+    case Map.get(resolution_map, candidate_uid, :unchanged) do
+      :unchanged ->
+        {sets, groups}
+
+      {:error, {:cycle_detected, _path}} ->
+        {%{sets | cycles: MapSet.put(sets.cycles, key)}, groups}
+
+      {:error, {:max_depth_exceeded, _path}} ->
+        {%{sets | depth_exceeded: MapSet.put(sets.depth_exceeded, key)}, groups}
+
+      {:ok, _to_uid, %{status: status}} when status != :live ->
+        {%{sets | skipped_non_live_terminal: MapSet.put(sets.skipped_non_live_terminal, key)},
+         groups}
+
+      {:ok, to_uid, %{status: :live}} when to_uid == candidate_uid ->
+        {sets, groups}
+
+      {:ok, to_uid, %{status: :live, path: path}} ->
+        next_sets = %{sets | candidates: MapSet.put(sets.candidates, key)}
+
+        next_groups =
+          Map.update(groups, {candidate_uid, to_uid}, {path, [key]}, fn {existing_path, items} ->
+            {existing_path, [key | items]}
+          end)
+
+        {next_sets, next_groups}
+    end
   end
 
   defp classify_row(entry, key, from_uid, meta, resolution_map, mode, actor, acc, groups) do
@@ -825,6 +897,44 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
   defp anchor_blocked_identifier?(_meta, _to_uid, _actor), do: false
 
   defp apply_groups(_entry, _spec, [], _actor, stats), do: {:ok, stats}
+
+  defp apply_groups(
+         %{table: "platform.stateful_alert_rule_states"} = entry,
+         spec,
+         groups,
+         actor,
+         stats
+       ) do
+    groups
+    |> Enum.reduce_while({:ok, {stats, MapSet.new()}}, fn {from_uid, to_uid, path, keys},
+                                                          {:ok, {acc, repaired_ids}} ->
+      case apply_group(entry, spec, from_uid, to_uid, path, keys, actor) do
+        {:ok, outcome} ->
+          next_repaired_ids =
+            Enum.reduce(Map.get(outcome, :repaired_ids, []), repaired_ids, &MapSet.put(&2, &1))
+
+          next_acc = %{
+            acc
+            | repaired: MapSet.size(next_repaired_ids),
+              skipped_non_live_terminal:
+                acc.skipped_non_live_terminal + outcome.skipped_non_live_terminal,
+              skipped_anchor_blocked: acc.skipped_anchor_blocked + outcome.skipped_anchor_blocked,
+              skipped_chain_changed: acc.skipped_chain_changed + outcome.skipped_chain_changed,
+              cycles: acc.cycles + outcome.cycles,
+              depth_exceeded: acc.depth_exceeded + outcome.depth_exceeded
+          }
+
+          {:cont, {:ok, {next_acc, next_repaired_ids}}}
+
+        {:error, _} = error ->
+          {:halt, error}
+      end
+    end)
+    |> case do
+      {:ok, {final_stats, _repaired_ids}} -> {:ok, final_stats}
+      {:error, _} = error -> error
+    end
+  end
 
   defp apply_groups(entry, spec, groups, actor, stats) do
     Enum.reduce_while(groups, {:ok, stats}, fn {from_uid, to_uid, path, keys}, {:ok, acc} ->
@@ -1165,9 +1275,15 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
          keys,
          _actor
        ) do
-    case Reassignments.reassign_stateful_alert_rule_states_by_ids(from_uid, to_uid, keys) do
-      {:ok, count} ->
-        {:ok, %{repaired: count, skipped_non_live_terminal: 0, skipped_anchor_blocked: 0}}
+    case Reassignments.reassign_stateful_alert_rule_states_with_ids(from_uid, to_uid, keys) do
+      {:ok, affected_ids} ->
+        {:ok,
+         %{
+           repaired: length(affected_ids),
+           repaired_ids: affected_ids,
+           skipped_non_live_terminal: 0,
+           skipped_anchor_blocked: 0
+         }}
 
       {:error, _} = error ->
         error
@@ -1431,40 +1547,39 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
 
   defp validate_bounded_int(value, _default, _min, _max, err), do: {:error, {err, value}}
 
-  defp validate_cursor(nil, _tables), do: {:ok, %{}}
+  defp validate_cursor(nil, _tables, _completed_tables), do: {:ok, %{}}
 
-  defp validate_cursor(cursor, tables) when is_map(cursor) do
-    allowed_tables = Map.new(tables, &{&1.table, &1})
+  defp validate_cursor(cursor, _tables, _completed_tables) when cursor == %{}, do: {:ok, %{}}
 
-    Enum.reduce_while(cursor, {:ok, %{}}, fn {table, value}, {:ok, acc} ->
-      case validate_cursor_entry(table, value, allowed_tables) do
-        :ok -> {:cont, {:ok, Map.put(acc, table, value)}}
-        {:error, _} = error -> {:halt, error}
-      end
-    end)
-  end
+  defp validate_cursor(cursor, tables, completed_tables) when is_map(cursor) do
+    pending = Enum.drop(tables, length(completed_tables))
 
-  defp validate_cursor(other, _tables), do: {:error, {:invalid_cursor, other}}
+    case {Map.to_list(cursor), pending} do
+      {[{table, value}], [next_entry | _rest]} when is_binary(table) ->
+        if table == next_entry.table do
+          spec = Map.fetch!(@table_specs, table)
 
-  defp validate_cursor_entry(table, value, _allowed_tables) when not is_binary(table) do
-    {:error, {:invalid_cursor, table, value}}
-  end
+          if valid_cursor_value?(value, next_entry.keyset_column, spec.key_type) do
+            {:ok, %{table => value}}
+          else
+            {:error, {:invalid_cursor_value, table, value}}
+          end
+        else
+          {:error, {:invalid_cursor_table, table}}
+        end
 
-  defp validate_cursor_entry(table, value, allowed_tables) do
-    case Map.fetch(allowed_tables, table) do
-      :error ->
+      {[{table, value}], _pending} when not is_binary(table) ->
+        {:error, {:invalid_cursor, table, value}}
+
+      {[{table, _value}], []} ->
         {:error, {:invalid_cursor_table, table}}
 
-      {:ok, entry} ->
-        spec = Map.fetch!(@table_specs, table)
-
-        if valid_cursor_value?(value, entry.keyset_column, spec.key_type) do
-          :ok
-        else
-          {:error, {:invalid_cursor_value, table, value}}
-        end
+      {entries, _pending} when length(entries) > 1 ->
+        {:error, {:invalid_cursor, :multiple_cursor_entries}}
     end
   end
+
+  defp validate_cursor(other, _tables, _completed_tables), do: {:error, {:invalid_cursor, other}}
 
   defp valid_cursor_value?(value, _col, :bigint) do
     is_integer(value) and value >= @pg_bigint_min and value <= @pg_bigint_max
@@ -1483,15 +1598,20 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
 
   defp valid_cursor_value?(_value, _col, _type), do: false
 
-  defp validate_completed_tables(nil), do: {:ok, []}
+  defp validate_completed_tables(nil, _canonical_tables), do: {:ok, []}
 
-  defp validate_completed_tables(tables) when is_list(tables) do
-    if Enum.all?(tables, &is_binary/1) do
-      {:ok, Enum.uniq(tables)}
+  defp validate_completed_tables(completed, canonical_tables) when is_list(completed) do
+    canonical_names = Enum.map(canonical_tables, & &1.table)
+    expected_prefix = Enum.take(canonical_names, length(completed))
+
+    if Enum.all?(completed, &is_binary/1) and length(completed) <= length(canonical_names) and
+         completed == expected_prefix do
+      {:ok, completed}
     else
-      {:error, {:invalid_completed_tables, tables}}
+      {:error, {:invalid_completed_tables, completed}}
     end
   end
 
-  defp validate_completed_tables(other), do: {:error, {:invalid_completed_tables, other}}
+  defp validate_completed_tables(other, _canonical_tables),
+    do: {:error, {:invalid_completed_tables, other}}
 end

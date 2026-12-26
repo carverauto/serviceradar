@@ -131,25 +131,45 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
     assert fetch_evidence_state(fx.dev_c.uid, fx.ev_source_kind) == "up"
   end
 
-  test "stateful_alert_rule_states repairs merged group_values even when group_key names a restored device",
+  test "stateful_alert_rule_states repairs independent dual-column redirects and counts distinct row IDs",
        %{actor: actor} do
+    assert {:ok, baseline} =
+             run_until_complete(%{
+               "mode" => "dry_run",
+               "batch_size" => 50,
+               "max_batches_per_job" => 50,
+               "pause_ms" => 0
+             })
+
     restored = create_device(actor, "dual-restored")
-    merged = create_device(actor, "dual-merged")
-    survivor = create_device(actor, "dual-survivor")
+    merged_a = create_device(actor, "dual-merged-a")
+    survivor_c = create_device(actor, "dual-survivor-c")
+    merged_b = create_device(actor, "dual-merged-b")
+    survivor_d = create_device(actor, "dual-survivor-d")
 
-    rev_event_id = insert_merge(restored.uid, survivor.uid)
-    insert_unmerge(survivor.uid, restored.uid, rev_event_id)
+    rev_event_id = insert_merge(restored.uid, survivor_c.uid)
+    insert_unmerge(survivor_c.uid, restored.uid, rev_event_id)
 
-    tombstone_device(merged, "merged", actor)
-    insert_merge(merged.uid, survivor.uid)
+    tombstone_device(merged_a, "merged", actor)
+    insert_merge(merged_a.uid, survivor_c.uid)
+    tombstone_device(merged_b, "merged", actor)
+    insert_merge(merged_b.uid, survivor_d.uid)
 
     rule_id = insert_stateful_rule()
 
-    state_id =
+    masked_state_id =
       insert_rule_state(
         rule_id,
-        "device_id=#{restored.uid}|kind=dual",
-        merged.uid,
+        "device_id=#{restored.uid}|kind=masked",
+        merged_b.uid,
+        nil
+      )
+
+    dual_state_id =
+      insert_rule_state(
+        rule_id,
+        "device_id=#{merged_a.uid}|kind=dual",
+        merged_b.uid,
         nil
       )
 
@@ -163,16 +183,95 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
              })
 
     assert report.status == :completed
+    assert delta(report, baseline, "platform.stateful_alert_rule_states", :candidates) == 2
+    assert report.tables["platform.stateful_alert_rule_states"].repaired >= 2
 
     assert fetch_single_value(
              "SELECT group_key FROM platform.stateful_alert_rule_states WHERE id = $1::text::uuid",
-             [state_id]
-           ) == "device_id=#{restored.uid}|kind=dual"
+             [masked_state_id]
+           ) == "device_id=#{restored.uid}|kind=masked"
 
     assert fetch_single_value(
              "SELECT group_values->>'device_id' FROM platform.stateful_alert_rule_states WHERE id = $1::text::uuid",
-             [state_id]
-           ) == survivor.uid
+             [masked_state_id]
+           ) == survivor_d.uid
+
+    assert fetch_single_value(
+             "SELECT group_key FROM platform.stateful_alert_rule_states WHERE id = $1::text::uuid",
+             [dual_state_id]
+           ) == "device_id=#{survivor_c.uid}|kind=dual"
+
+    assert fetch_single_value(
+             "SELECT group_values->>'device_id' FROM platform.stateful_alert_rule_states WHERE id = $1::text::uuid",
+             [dual_state_id]
+           ) == survivor_d.uid
+  end
+
+  test "declarative_check_instances preserves service target keys when multiple services share a merged device",
+       %{actor: actor} do
+    src = create_device(actor, "dc-src")
+    dst = create_device(actor, "dc-dst")
+    tombstone_device(src, "merged", actor)
+    insert_merge(src.uid, dst.uid)
+
+    check_id = Ecto.UUID.generate()
+    tag = System.unique_integer([:positive])
+
+    Repo.query!(
+      """
+      INSERT INTO platform.declarative_checks (id, slug, name, template_fingerprint)
+      VALUES ($1::text::uuid, $2, $3, 'fp-synthetic')
+      """,
+      [check_id, "repair-dc-#{tag}", "Repair DC #{tag}"]
+    )
+
+    inst_1 = Ecto.UUID.generate()
+    inst_2 = Ecto.UUID.generate()
+
+    for {inst_id, target_key} <- [
+          {inst_1, "service:svc-1-#{tag}"},
+          {inst_2, "service:svc-2-#{tag}"}
+        ] do
+      Repo.query!(
+        """
+        INSERT INTO platform.declarative_check_instances
+          (id, check_id, target_key, target_kind, device_uid, verdict, status, evaluated_at, changed_at)
+        VALUES (
+          $1::text::uuid,
+          $2::text::uuid,
+          $3,
+          'service_target',
+          $4,
+          'healthy',
+          'healthy',
+          (now() AT TIME ZONE 'utc'),
+          (now() AT TIME ZONE 'utc')
+        )
+        """,
+        [inst_id, check_id, target_key, src.uid]
+      )
+    end
+
+    assert {:ok, report} =
+             run_until_complete(%{
+               "mode" => "apply",
+               "confirm_apply" => true,
+               "batch_size" => 50,
+               "max_batches_per_job" => 50,
+               "pause_ms" => 0
+             })
+
+    assert report.status == :completed
+
+    assert fetch_single_value(
+             "SELECT target_key || ':' || device_uid FROM platform.declarative_check_instances WHERE id = $1::text::uuid",
+             [inst_1]
+           ) == "service:svc-1-#{tag}:#{dst.uid}"
+
+    assert fetch_single_value(
+             "SELECT target_key || ':' || device_uid FROM platform.declarative_check_instances WHERE id = $1::text::uuid",
+             [inst_2]
+           ) == "service:svc-2-#{tag}:#{dst.uid}"
   end
 
   test "resumes cleanly from persisted keyset cursor when max_batches_per_job is hit", %{
@@ -294,38 +393,33 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
     assert ObanSupport.available?()
     prefix = ObanSupport.prefix()
 
-    before_ids =
-      Enum.map(Repo.query!("SELECT id FROM #{prefix}.oban_jobs").rows, fn [id] -> id end)
+    maintenance_workers = [
+      "ServiceRadar.Infrastructure.AgentCertExpiryMonitor",
+      "ServiceRadar.Inventory.AgentLinkRepairWorker",
+      "ServiceRadar.Inventory.DeviceIdentifierGcWorker"
+    ]
+
+    repair_worker = "ServiceRadar.Inventory.IdentityStrandedRowRepair"
+
+    Repo.query!(
+      "DELETE FROM #{prefix}.oban_jobs WHERE worker = ANY($1::text[])",
+      [[repair_worker | maintenance_workers]]
+    )
 
     assert {:noreply, %{}} = IdentityMaintenanceScheduler.handle_info(:ensure_jobs, %{})
 
     scheduled_count =
       fetch_single_value(
-        """
-        SELECT count(*) FROM #{prefix}.oban_jobs
-        WHERE worker = ANY($1::text[])
-        """,
-        [
-          [
-            "ServiceRadar.Infrastructure.AgentCertExpiryMonitor",
-            "ServiceRadar.Inventory.AgentLinkRepairWorker",
-            "ServiceRadar.Inventory.DeviceIdentifierGcWorker"
-          ]
-        ]
+        "SELECT count(*) FROM #{prefix}.oban_jobs WHERE worker = ANY($1::text[])",
+        [maintenance_workers]
       )
 
     assert scheduled_count >= 1
 
-    new_repair_jobs =
-      fetch_single_value(
-        """
-        SELECT count(*) FROM #{prefix}.oban_jobs
-        WHERE worker = $1 AND NOT (id = ANY($2::bigint[]))
-        """,
-        ["ServiceRadar.Inventory.IdentityStrandedRowRepair", before_ids]
-      )
-
-    assert new_repair_jobs == 0
+    assert fetch_single_value(
+             "SELECT count(*) FROM #{prefix}.oban_jobs WHERE worker = $1",
+             [repair_worker]
+           ) == 0
   end
 
   defp delta(report, baseline, table, field) do

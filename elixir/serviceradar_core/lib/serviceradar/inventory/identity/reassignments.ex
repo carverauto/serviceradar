@@ -390,6 +390,24 @@ defmodule ServiceRadar.Inventory.Identity.Reassignments do
   def reassign_stateful_alert_rule_states_by_ids(from_id, to_id, ids)
       when is_binary(from_id) and is_binary(to_id) and from_id != "" and to_id != "" and
              from_id != to_id and is_list(ids) do
+    case reassign_stateful_alert_rule_states_with_ids(from_id, to_id, ids) do
+      {:ok, affected_ids} -> {:ok, length(affected_ids)}
+      {:error, _} = error -> error
+    end
+  end
+
+  @doc """
+  Like `reassign_stateful_alert_rule_states_by_ids/3`, but returns the distinct
+  UUID strings of locked source rows processed so callers handling dual-column
+  redirects can deduplicate counts across passes.
+  """
+  @spec reassign_stateful_alert_rule_states_with_ids(String.t(), String.t(), [String.t()]) ::
+          {:ok, [String.t()]} | {:error, term()}
+  def reassign_stateful_alert_rule_states_with_ids(_from_id, _to_id, []), do: {:ok, []}
+
+  def reassign_stateful_alert_rule_states_with_ids(from_id, to_id, ids)
+      when is_binary(from_id) and is_binary(to_id) and from_id != "" and to_id != "" and
+             from_id != to_id and is_list(ids) do
     lock_sql = """
     SELECT id
     FROM platform.stateful_alert_rule_states
@@ -404,13 +422,13 @@ defmodule ServiceRadar.Inventory.Identity.Reassignments do
 
     case Repo.query(lock_sql, [from_id, ids]) do
       {:ok, %{rows: []}} ->
-        {:ok, 0}
+        {:ok, []}
 
       {:ok, %{rows: rows}} ->
         locked_ids = Enum.map(rows, fn [id] -> id end)
 
         case delete_and_update_stateful_alert_rule_states(from_id, to_id, locked_ids) do
-          :ok -> {:ok, length(locked_ids)}
+          :ok -> {:ok, Enum.map(locked_ids, &Ecto.UUID.cast!/1)}
           {:error, _} = error -> error
         end
 
@@ -699,7 +717,7 @@ defmodule ServiceRadar.Inventory.Identity.Reassignments do
 
   defp do_reassign_alias_states(from_id, to_id, actor, ids) do
     with {:ok, from_rows} <- load_source_alias_states(from_id, actor, ids),
-         {:ok, to_rows} <- DeviceAliasState.list_by_device(to_id, actor: actor) do
+         {:ok, to_rows} <- load_target_alias_states(to_id, actor, from_rows, ids) do
       held = Map.new(to_rows, &{{&1.alias_type, &1.alias_value}, &1})
 
       {colliding, moving} =
@@ -724,6 +742,35 @@ defmodule ServiceRadar.Inventory.Identity.Reassignments do
         state in ^@active_alias_states
     )
     |> Ash.read(actor: actor)
+  end
+
+  defp load_target_alias_states(to_id, actor, _from_rows, nil) do
+    DeviceAliasState.list_by_device(to_id, actor: actor)
+  end
+
+  defp load_target_alias_states(_to_id, _actor, [], _ids), do: {:ok, []}
+
+  defp load_target_alias_states(to_id, actor, from_rows, _ids) do
+    keys =
+      from_rows
+      |> Enum.map(&{&1.alias_type, &1.alias_value})
+      |> Enum.uniq()
+
+    types = keys |> Enum.map(&elem(&1, 0)) |> Enum.uniq()
+    values = keys |> Enum.map(&elem(&1, 1)) |> Enum.uniq()
+
+    DeviceAliasState
+    |> Ash.Query.for_read(:read, %{}, actor: actor)
+    |> Ash.Query.filter(device_id == ^to_id and alias_type in ^types and alias_value in ^values)
+    |> Ash.read(actor: actor)
+    |> case do
+      {:ok, rows} ->
+        key_set = MapSet.new(keys)
+        {:ok, Enum.filter(rows, &MapSet.member?(key_set, {&1.alias_type, &1.alias_value}))}
+
+      {:error, _} = error ->
+        error
+    end
   end
 
   defp fold_alias_rows(rows, held, actor) do

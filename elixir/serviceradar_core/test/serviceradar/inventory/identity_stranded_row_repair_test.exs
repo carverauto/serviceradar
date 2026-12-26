@@ -113,24 +113,79 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairTest do
                IdentityStrandedRowRepair.validate_args(%{"max_batches_per_job" => 501})
     end
 
-    test "validates cursor shapes against each table keyset declaration" do
+    test "requires completed_tables to be a strict canonical prefix and cursor to target only the next pending table" do
+      canonical = Enum.map(StrandedRowInventory.reassignable_entries(), & &1.table)
+      prefix_to_alerts = Enum.take_while(canonical, &(&1 != "platform.alerts"))
+      prefix_to_interfaces = Enum.take_while(canonical, &(&1 != "platform.discovered_interfaces"))
+
       assert {:ok, _} =
+               IdentityStrandedRowRepair.validate_args(%{
+                 "cursor" => %{"platform.device_identifiers" => 42}
+               })
+
+      assert {:ok, _} =
+               IdentityStrandedRowRepair.validate_args(%{
+                 "completed_tables" => prefix_to_alerts,
+                 "cursor" => %{"platform.alerts" => "01950000-0000-7000-8000-000000000001"}
+               })
+
+      assert {:ok, _} =
+               IdentityStrandedRowRepair.validate_args(%{
+                 "completed_tables" => prefix_to_interfaces,
+                 "cursor" => %{"platform.discovered_interfaces" => ["sr:repair-a", "eth0"]}
+               })
+
+      # Reject non-prefix completed_tables (skipping earlier canonical tables or out of order).
+      assert {:error, {:invalid_completed_tables, ["platform.stateful_alert_rule_states"]}} =
+               IdentityStrandedRowRepair.validate_args(%{
+                 "completed_tables" => ["platform.stateful_alert_rule_states"]
+               })
+
+      assert {:error, {:invalid_completed_tables, _}} =
+               IdentityStrandedRowRepair.validate_args(%{
+                 "completed_tables" => [
+                   "platform.device_identifiers",
+                   "platform.device_identifiers"
+                 ]
+               })
+
+      # Reject multi-table cursors, future tables, and completed tables.
+      assert {:error, {:invalid_cursor, :multiple_cursor_entries}} =
                IdentityStrandedRowRepair.validate_args(%{
                  "cursor" => %{
                    "platform.device_identifiers" => 42,
-                   "platform.alerts" => "01950000-0000-7000-8000-000000000001",
-                   "platform.anomaly_episodes" => "ep-1",
-                   "platform.discovered_interfaces" => ["sr:repair-a", "eth0"]
+                   "platform.device_identifier_archive" => 9
                  }
                })
 
+      assert {:error, {:invalid_cursor_table, "platform.alerts"}} =
+               IdentityStrandedRowRepair.validate_args(%{
+                 "cursor" => %{"platform.alerts" => "01950000-0000-7000-8000-000000000001"}
+               })
+
+      assert {:error, {:invalid_cursor_table, "platform.device_identifiers"}} =
+               IdentityStrandedRowRepair.validate_args(%{
+                 "completed_tables" => ["platform.device_identifiers"],
+                 "cursor" => %{"platform.device_identifiers" => 42}
+               })
+
+      assert {:error, {:invalid_cursor_table, "platform.nonexistent_table"}} =
+               IdentityStrandedRowRepair.validate_args(%{
+                 "cursor" => %{
+                   "platform.nonexistent_table" => "01950000-0000-7000-8000-000000000001"
+                 }
+               })
+
+      # Validate keyset value formats for the active next table.
       assert {:error, {:invalid_cursor_value, "platform.alerts", "not-a-uuid"}} =
                IdentityStrandedRowRepair.validate_args(%{
+                 "completed_tables" => prefix_to_alerts,
                  "cursor" => %{"platform.alerts" => "not-a-uuid"}
                })
 
       assert {:error, {:invalid_cursor_value, "platform.alerts", "abcdefghijklmnop"}} =
                IdentityStrandedRowRepair.validate_args(%{
+                 "completed_tables" => prefix_to_alerts,
                  "cursor" => %{"platform.alerts" => "abcdefghijklmnop"}
                })
 
@@ -148,14 +203,8 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairTest do
 
       assert {:error, {:invalid_cursor_value, "platform.discovered_interfaces", ["only-one"]}} =
                IdentityStrandedRowRepair.validate_args(%{
+                 "completed_tables" => prefix_to_interfaces,
                  "cursor" => %{"platform.discovered_interfaces" => ["only-one"]}
-               })
-
-      assert {:error, {:invalid_cursor_table, "platform.nonexistent_table"}} =
-               IdentityStrandedRowRepair.validate_args(%{
-                 "cursor" => %{
-                   "platform.nonexistent_table" => "01950000-0000-7000-8000-000000000001"
-                 }
                })
     end
   end
