@@ -105,7 +105,6 @@ defmodule ServiceRadarWebNGWeb.Api.MobileDeviceController do
     end
   end
 
-  defp parse_page(value) when is_integer(value) and value in 1..@max_page, do: {:ok, value}
   defp parse_page(_), do: {:error, :invalid_page}
 
   defp device_to_json(device, view) do

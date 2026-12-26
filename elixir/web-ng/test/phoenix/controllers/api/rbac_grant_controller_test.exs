@@ -97,6 +97,16 @@ defmodule ServiceRadarWebNGWeb.Api.RbacGrantControllerTest do
            |> json_response(400)
            |> Access.get("error") == "invalid_source"
 
+    for target_id <- ["not-a-uuid", "abcdefghijklmnop", ""] do
+      assert conn
+             |> post(~p"/api/admin/user-groups/#{ctx.group.id}/dashboard-grants", %{
+               "source" => "authored",
+               "target_id" => target_id
+             })
+             |> json_response(400)
+             |> Access.get("error") == "invalid_target_id"
+    end
+
     for cursor <- ["after[]=abc", "before[]=abc", "after=", "before=", "after=a&before=b"] do
       assert conn
              |> get("/api/admin/user-groups/#{ctx.group.id}/dashboard-grants?source=authored&#{cursor}")

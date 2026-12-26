@@ -1,6 +1,7 @@
 defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
   @moduledoc false
 
+  alias ServiceRadarWebNG.Api.OauthScopes
   alias ServiceRadarWebNGWeb.Auth.NarrowScopes
 
   def paths do
@@ -234,7 +235,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
             errors: %{"409" => "The grant is an edit grant or the dashboard is public"},
             parameters: [
               id_param(),
-              path_param("target_id", %{"type" => "string"}),
+              path_param("target_id", uuid()),
               query_param("source", dashboard_source(), true)
             ],
             response: "DashboardGrantRevokeResult",
@@ -567,7 +568,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
         object(
           %{
             "source" => dashboard_source(),
-            "target_id" => %{"type" => "string"}
+            "target_id" => uuid()
           },
           ["source", "target_id"]
         ),
@@ -575,7 +576,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
         object(
           %{
             "source" => dashboard_source(),
-            "target_id" => %{"type" => "string"},
+            "target_id" => uuid(),
             "name" => %{"type" => "string", "nullable" => true},
             "visibility" => %{"type" => "string"},
             "grant_id" => Map.put(uuid(), "nullable", true),
@@ -600,7 +601,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
           %{
             "source" => %{"type" => "string", "enum" => ["authored", "package"]},
             "group_id" => uuid(),
-            "target_id" => %{"type" => "string"},
+            "target_id" => uuid(),
             "visibility" => %{"type" => "string"},
             "grant_id" => Map.put(uuid(), "nullable", true),
             "access" => %{"type" => "string", "nullable" => true},
@@ -615,7 +616,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
             "status" => %{"type" => "string", "enum" => ["revoked", "unchanged"]},
             "source" => %{"type" => "string", "enum" => ["authored", "package"]},
             "group_id" => uuid(),
-            "target_id" => %{"type" => "string"},
+            "target_id" => uuid(),
             "changed" => %{"type" => "boolean"}
           },
           ["status", "source", "group_id", "target_id", "changed"]
@@ -637,13 +638,12 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
           ["id", "email", "timezone", "resolved_homepage_path", "idp_managed_identity"]
         ),
       "UserPreferencesUpdate" =>
-        object(
-          %{
-            "timezone" => %{"type" => "string"},
-            "homepage_choice" => %{"type" => "string", "nullable" => true}
-          },
-          []
-        ),
+        %{
+          "timezone" => %{"type" => "string"},
+          "homepage_choice" => %{"type" => "string", "nullable" => true}
+        }
+        |> object([])
+        |> Map.put("minProperties", 1),
       "UserEmailUpdate" =>
         object(
           %{
@@ -694,7 +694,11 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
           %{
             "name" => %{"type" => "string", "minLength" => 1},
             "description" => %{"type" => "string", "nullable" => true},
-            "scopes" => %{"type" => "array", "items" => %{"type" => "string"}}
+            "scopes" => %{
+              "type" => "array",
+              "minItems" => 1,
+              "items" => %{"type" => "string", "enum" => OauthScopes.names()}
+            }
           },
           ["name"]
         ),

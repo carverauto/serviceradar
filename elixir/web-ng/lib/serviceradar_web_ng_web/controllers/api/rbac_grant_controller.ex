@@ -164,7 +164,7 @@ defmodule ServiceRadarWebNGWeb.Api.RbacGrantController do
         bad_request(conn, "invalid_source", "source must be one of: authored, package")
 
       {:error, :invalid_target_id} ->
-        bad_request(conn, "invalid_target_id", "target_id is required")
+        bad_request(conn, "invalid_target_id", "target_id must be a valid UUID")
 
       {:error, error} ->
         {:error, error}
@@ -224,7 +224,7 @@ defmodule ServiceRadarWebNGWeb.Api.RbacGrantController do
         bad_request(conn, "invalid_source", "source must be one of: authored, package")
 
       {:error, :invalid_target_id} ->
-        bad_request(conn, "invalid_target_id", "target_id is required")
+        bad_request(conn, "invalid_target_id", "target_id must be a valid UUID")
 
       {:error, error} ->
         {:error, error}
@@ -263,12 +263,12 @@ defmodule ServiceRadarWebNGWeb.Api.RbacGrantController do
     end
   end
 
-  defp cast_target_id(target_id) when is_binary(target_id) do
-    trimmed = String.trim(target_id)
-    if trimmed == "", do: {:error, :invalid_target_id}, else: {:ok, trimmed}
+  defp cast_target_id(target_id) do
+    case UserSessionAuth.cast_uuid(target_id) do
+      {:ok, uuid} -> {:ok, uuid}
+      {:error, :invalid_uuid} -> {:error, :invalid_target_id}
+    end
   end
-
-  defp cast_target_id(_), do: {:error, :invalid_target_id}
 
   defp parse_source("authored"), do: {:ok, :authored}
   defp parse_source("package"), do: {:ok, :package}

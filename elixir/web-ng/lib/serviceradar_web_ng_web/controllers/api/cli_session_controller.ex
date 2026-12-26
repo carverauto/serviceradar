@@ -191,7 +191,6 @@ defmodule ServiceRadarWebNGWeb.Api.CliSessionController do
     end
   end
 
-  defp parse_limit(n) when is_integer(n) and n in 1..@max_limit, do: {:ok, n}
   defp parse_limit(_), do: {:error, :invalid_limit}
 
   defp session_to_json(%CliSession{} = session, cutoff, include_user_id?, now) do
