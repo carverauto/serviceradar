@@ -129,6 +129,7 @@ func TestAgentUpdaterExitsPermanentRefusalCodeForUnusableCommandLines(t *testing
 		"unknown flag":           {"--addon-flag-from-a-future-agent", "x"},
 		"invalid flag value":     {"--" + updaterflags.Version, "1.0.0", "--" + updaterflags.RollbackDeadline, "bogus"},
 		"no operation requested": {},
+		"unit outside add-ons":   {"--" + updaterflags.AddonSystemdUninstall, "example.service"},
 	}
 	for name, args := range cases {
 		t.Run(name, func(t *testing.T) {
