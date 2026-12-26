@@ -295,7 +295,7 @@ pub(super) async fn ensure_stream(
     debug!("Stream will handle subjects: {:?}", create_config.subjects);
 
     // `fallback` marks the path where get-or-create failed and the stream was
-    // fetched instead; there a failed update is fatal, as before.
+    // fetched instead; there a non-refused update error is fatal, as before.
     let (stream_info, fallback) = match jetstream.get_or_create_stream(create_config).await {
         Ok(mut stream) => (stream.info().await?.clone(), false),
         Err(e) => {
@@ -358,9 +358,13 @@ pub(super) async fn ensure_stream(
             Ok(())
         }
         Err(e) if nats_stream::update_refused(&e) => {
-            nats_stream::require_stream_covers(jetstream, &config.stream, &required_subjects(config))
-                .await
-                .map_err(anyhow::Error::from_boxed)?;
+            nats_stream::require_stream_covers(
+                jetstream,
+                &config.stream,
+                &required_subjects(config),
+            )
+            .await
+            .map_err(anyhow::Error::from_boxed)?;
             warn!(
                 "Stream '{}' configuration is managed elsewhere (update: {e}); using it as it is",
                 config.stream

@@ -80,7 +80,9 @@ to it, and a shorter age that an operator set is kept. The collector refuses to
 create or update a discard-new, limits-retained stream without an age limit.
 An explicit `"old"` override restores rolling retention and accepts the risk of flood-driven eviction. Reconciliation retains
 other metadata and existing subjects. Review stored usage before lowering the
-byte cap, which can affect existing data independently of ingress policy.
+byte cap, which can affect existing data independently of ingress policy. If
+the broker refuses a stream update, the collector logs a warning and uses the
+existing stream as it is, provided it covers the configured subjects.
 
 `read_timeout_secs` (default 30) bounds one message: it runs from the first
 byte of a BMP message to its last, so a stalled or trickling frame cannot hold a
