@@ -125,10 +125,9 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsRoutesEscalationsControllerTest 
         })
         |> json_response(200)
 
-      ordered_ids = Enum.map(reordered["data"], & &1["id"])
-
-      assert Enum.find_index(ordered_ids, &(&1 == route_b.id)) <
-               Enum.find_index(ordered_ids, &(&1 == route_a.id))
+      priorities_by_id = Map.new(reordered["data"], &{&1["id"], &1["priority"]})
+      assert priorities_by_id[route_b.id] == 10
+      assert priorities_by_id[route_a.id] == 20
 
       preview =
         conn
@@ -139,6 +138,33 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsRoutesEscalationsControllerTest 
       matched_ids = Enum.map(preview["data"]["matched"], & &1["route_id"])
       assert route_a.id in matched_ids
       assert route_b.id in matched_ids
+    end
+
+    test "reorders with ordered_ids alias and rejects partial route lists with 422", %{
+      conn: conn,
+      admin_key: key
+    } do
+      route_a = NotificationsFixtures.route_fixture(%{name: "Alias A", priority: 20})
+      route_b = NotificationsFixtures.route_fixture(%{name: "Alias B", priority: 30})
+
+      partial =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> post(~p"/api/admin/notifications/routes/reorder", %{"route_ids" => [route_a.id]})
+
+      assert json_response(partial, 422)["error"] == "route_reorder_mismatch"
+
+      reordered =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> post(~p"/api/admin/notifications/routes/reorder", %{
+          "ordered_ids" => [route_a.id, route_b.id]
+        })
+        |> json_response(200)
+
+      priorities_by_id = Map.new(reordered["data"], &{&1["id"], &1["priority"]})
+      assert priorities_by_id[route_a.id] == 10
+      assert priorities_by_id[route_b.id] == 20
     end
   end
 

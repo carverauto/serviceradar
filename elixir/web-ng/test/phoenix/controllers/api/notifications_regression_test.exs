@@ -6,8 +6,6 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsRegressionTest do
 
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNGWeb.Api.NotificationProviderController
-  alias ServiceRadarWebNGWeb.Api.NotificationRouteController
-  alias ServiceRadarWebNGWeb.OpenAPI.NotificationsSpec
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.Access
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend
 
@@ -24,22 +22,6 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsRegressionTest do
     |> put_req_header("accept", "application/json")
     |> assign(:current_scope, scope)
     |> assign(:params, params)
-  end
-
-  test "route reorder controller accepts the route_ids key documented in NotificationsSpec" do
-    spec_required = get_in(NotificationsSpec.schemas(), ["NotificationRouteReorder", "required"])
-    assert "route_ids" in spec_required
-
-    params = %{"route_ids" => [Ecto.UUID.generate(), Ecto.UUID.generate()]}
-
-    conn =
-      :post
-      |> authorized_conn("/api/admin/notifications/routes/reorder", params, [Access.routes_manage()])
-      |> NotificationRouteController.call(:reorder)
-
-    # Reproduces bug: controller expects "ordered_ids" and rejects "route_ids" with 400
-    # while NotificationsSpec and notifications_routes_escalations_controller_test.exs send "route_ids".
-    refute conn.status == 400
   end
 
   test "declarative provider upload dry_run rejects literal loopback/link-local hosts even with template paths" do
@@ -80,8 +62,6 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsRegressionTest do
         )
         |> NotificationProviderController.call(:upload)
 
-      # Reproduces bug: validate_literal_url short-circuits whenever url contains "{{",
-      # accepting hardcoded loopback/link-local hosts on upload/dry_run.
       assert conn.status == 422
       assert json_response(conn, 422)["error"] == "invalid_definition"
     end
@@ -128,9 +108,6 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsRegressionTest do
     assert {:error, outcome} =
              TestSend.run(provider, %{"base_url" => "http://127.0.0.1"}, %{})
 
-    # Reproduces bug: validate_declarative_url ignores render_request errors and falls through
-    # to Declarative.test, returning "The destination refused the test" (HTTP 200 in controller)
-    # instead of a pre-dispatch 422 headline ("Outbound URL refused" or "Configuration is not valid").
-    assert outcome.headline in ["Outbound URL refused", "Configuration is not valid"]
+    assert outcome.headline == "Outbound URL refused"
   end
 end
