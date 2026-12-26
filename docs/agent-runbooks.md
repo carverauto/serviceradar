@@ -776,12 +776,11 @@ change the schema any other branch clones. `provision_generation` clones one dis
 fallback to the legacy template.
 
 Capacity is bounded by `build/schema_template/policy.json` (`max_generations`,
-`max_concurrent_builders`, `max_total_bytes`); at capacity, preparation fails and names the
-recovery. Every prepare or clone renews the run's lease for `lease_seconds`.
-`cleanup_generations` drops a generation only when it has been idle past `retention_seconds`
-and has no live lease, no builder lock and no connections, and it never forces a drop. The
-ordinary scratch sweep never touches the `sr_tpl_` namespace. JSON output formats, the fencing
-protocol and failure recovery are in
+`max_concurrent_builders`, `max_total_bytes`). Every prepare or clone renews the run's lease
+for `lease_seconds`. `cleanup_generations` drops a generation only when it has been idle past
+`retention_seconds` and has no live lease, no builder lock and no connections, and it never
+forces a drop. The ordinary scratch sweep never touches the `sr_tpl_` namespace. JSON output
+formats, the fencing protocol, capacity wait behavior, and failure recovery are in
 [docs/ci-schema-templates.md](ci-schema-templates.md).
 
 **The legacy `sr_core_template` lifecycle is retired.** Its writers
