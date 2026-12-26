@@ -5,6 +5,7 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegation do
   An expired or changed review must be replaced, never silently refreshed.
   """
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Automation.Ansible.LaunchTargets
   alias ServiceRadar.Automation.Ansible.SecureChildLauncher
   alias ServiceRadar.Automation.Ansible.SecureLaunchResolver
   alias ServiceRadar.Automation.Ansible.SecureLaunchService
@@ -71,7 +72,9 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegation do
       |> case do
         [] -> {:error, :devices_required}
         rows when length(rows) > @max_targets -> {:error, :too_many_devices}
-        rows -> {:ok, %{device_uids: Enum.map(rows, & &1.device_uid)}}
+        rows ->
+          uids = Enum.map(rows, & &1.device_uid)
+          with :ok <- LaunchTargets.ensure_live(uids), do: {:ok, %{device_uids: uids}}
       end
     else
       _ -> {:error, :forbidden}

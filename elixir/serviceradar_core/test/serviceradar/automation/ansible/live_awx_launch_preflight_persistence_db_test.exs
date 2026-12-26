@@ -23,10 +23,13 @@ defmodule ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflightPersistenceDbTes
   alias ServiceRadar.Automation.Ansible.SecureExecutionCommandContract, as: Contract
   alias ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher
   alias ServiceRadar.Automation.Ansible.SecureLaunchService
+  alias ServiceRadar.Automation.Ansible.WeeklyDelegation
   alias ServiceRadar.Edge.AgentCommand
   alias ServiceRadar.Edge.AgentCommandBus
   alias ServiceRadar.Identity.RoleProfile
   alias ServiceRadar.Identity.User
+  alias ServiceRadar.Inventory.DeviceGroup
+  alias ServiceRadar.Inventory.DeviceGroupMembership
   alias ServiceRadar.ProcessRegistry
   alias ServiceRadar.Repo
   alias ServiceRadar.TestSupport
@@ -298,8 +301,59 @@ defmodule ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflightPersistenceDbTes
 
   test "the bus preserves a launch received before disconnect", do: check_disconnect(:after_receipt)
 
+  test "retiring one nested device invalidates the entire group and its approved AWX selection" do
+    fixture = fixture()
+    seed_dependencies(fixture)
+    user = launch_user(["devices.view", "ansible.runs.launch"])
+    actor = Map.put(fixture.actor, :permissions, fixture.authorization.permissions)
+    parent = Ash.Seed.seed!(DeviceGroup, %{name: Ash.UUID.generate()})
+    child = Ash.Seed.seed!(DeviceGroup, %{name: Ash.UUID.generate(), parent_id: parent.id})
+    other = "sr:other-#{Ash.UUID.generate()}"
+    Repo.query!("INSERT INTO platform.ocsf_devices (uid) VALUES ($1)", [other])
+
+    for {group, uid} <- [{parent, other}, {child, fixture.device_uid}] do
+      Ash.Seed.seed!(DeviceGroupMembership, %{device_uid: uid, device_group_id: group.id})
+    end
+
+    assert {:ok, %{device_uids: uids}} = WeeklyDelegation.group(user, parent.id)
+    assert uids == Enum.sort([other, fixture.device_uid])
+    assert {:ok, plan} = SecureLaunchService.prepare(actor, [fixture.device_uid], fixture.playbook.id)
+    retire_device(fixture.device_uid)
+
+    assert {:error, :target_no_longer_authorized} = WeeklyDelegation.group(user, parent.id)
+
+    assert {:error, :target_no_longer_authorized} =
+             SecureLaunchService.prepare(actor, [fixture.device_uid], fixture.playbook.id)
+
+    assert {:error, :target_no_longer_authorized} =
+             SecureChildLauncher.AshAdapter.load_memberships(plan.membership_ids)
+  end
+
+  test "retirement after command insertion prevents handoff" do
+    {fixture, leased} = authorized_launch()
+    queue_launch(fixture, leased)
+    retire_device(hd(fixture.targets).canonical_device_uid)
+    assert_unsent(leased, :target_no_longer_authorized)
+  end
+
+  defp retire_device(uid) do
+    assert %{num_rows: 1} =
+             Repo.query!("UPDATE platform.ocsf_devices SET deleted_at = now() WHERE uid = $1", [uid])
+  end
+
   test "changed preflight evidence after insertion fails the queued launch before send" do
     {fixture, leased} = authorized_launch()
+    queue_launch(fixture, leased)
+
+    Repo.query!(
+      "UPDATE platform.automation_awx_launch_preflight_evidences SET command_id=$1 WHERE id=$2",
+      [Ecto.UUID.dump!(Ash.UUID.generate()), Ecto.UUID.dump!(fixture.operation.preflight_evidence_id)]
+    )
+
+    assert_unsent(leased, :awx_preflight_evidence_mismatch)
+  end
+
+  defp queue_launch(fixture, leased) do
     id = leased.command_id
 
     assert {:ok, %{status: :queued}} =
@@ -318,15 +372,14 @@ defmodule ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflightPersistenceDbTes
                  actor: @actor
                )
              end)
+  end
 
-    Repo.query!(
-      "UPDATE platform.automation_awx_launch_preflight_evidences SET command_id=$1 WHERE id=$2",
-      [Ecto.UUID.dump!(Ash.UUID.generate()), Ecto.UUID.dump!(fixture.operation.preflight_evidence_id)]
-    )
+  defp assert_unsent(leased, reason) do
+    id = leased.command_id
 
-    assert {:error, {:launch_not_sent, :awx_preflight_evidence_mismatch}} =
+    assert {:error, {:launch_not_sent, ^reason}} =
              SecureExecutionCommandDispatcher.with_launch_lease(:send, id, leased.lease_token, 60, fn _, _ ->
-               flunk("changed evidence reached the session")
+               flunk("invalidated launch reached the session")
              end)
 
     assert {:ok, %{status: :failed, failure_reason: "launch_not_sent"}} = AgentCommand.get_by_id(id, actor: @actor)
@@ -407,25 +460,23 @@ defmodule ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflightPersistenceDbTes
     on_exit(fn -> :telemetry.detach(handler) end)
   end
 
+  defp launch_user(permissions) do
+    profile = Ash.Seed.seed!(RoleProfile, %{name: "Launch #{Ash.UUID.generate()}", permissions: permissions})
+
+    Ash.Seed.seed!(User, %{
+      email: "operator-#{Ash.UUID.generate()}@example.test",
+      role: :operator,
+      role_profile_id: profile.id
+    })
+  end
+
   defp authorized_launch do
     fixture = fixture()
     binding = %{fixture.binding | approval_expires_at: DateTime.shift(fixture.now, second: 10)}
     fixture = %{fixture | binding: binding}
     seed_dependencies(fixture)
 
-    profile =
-      Ash.Seed.seed!(RoleProfile, %{
-        name: "Launch #{Ash.UUID.generate()}",
-        permissions: ["ansible.runs.launch"]
-      })
-
-    user =
-      Ash.Seed.seed!(User, %{
-        email: "operator-#{Ash.UUID.generate()}@example.test",
-        role: :operator,
-        role_profile_id: profile.id
-      })
-
+    user = launch_user(["ansible.runs.launch"])
     {:ok, actor} = SecureChildLauncher.AshAdapter.load_current_actor(user.id)
     {:ok, authority} = SecureChildLauncher.AshAdapter.fresh_authorization(actor)
     {:ok, current} = SecureChildLauncher.AshAdapter.load_binding(binding.controller_id, binding.job_template_id)

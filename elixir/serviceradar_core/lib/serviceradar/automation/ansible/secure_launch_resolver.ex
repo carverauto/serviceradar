@@ -229,39 +229,30 @@ defmodule ServiceRadar.Automation.Ansible.SecureLaunchResolver do
   defp approved_binding(_binding, _playbook_scope, _now), do: {:error, :binding_not_approved}
 
   defp load_memberships(adapter, actor, device_uids, playbook_scope, binding_scope) do
-    Enum.reduce_while(device_uids, {:ok, %{}}, fn device_uid, {:ok, acc} ->
-      case adapter.list_current_memberships(device_uid, actor) do
-        {:ok, memberships} when is_list(memberships) ->
-          candidates =
-            Enum.filter(memberships, fn membership ->
-              approved_membership?(
-                membership,
-                device_uid,
-                playbook_scope.controller_id,
-                binding_scope.allowed_inventory_ids
-              )
-            end)
+    with {:ok, memberships} <- adapter.list_current_memberships(device_uids, actor) do
+      by_device = Enum.group_by(memberships, &value(&1, :canonical_device_uid))
 
-          if candidates == [] do
-            {:halt, {:error, {:target_not_ready, device_uid}}}
-          else
-            grouped = Enum.group_by(candidates, &membership_inventory_key/1)
-            {:cont, {:ok, Map.put(acc, device_uid, grouped)}}
-          end
+      Enum.reduce_while(device_uids, {:ok, %{}}, fn uid, {:ok, acc} ->
+        candidates =
+          by_device
+          |> Map.get(uid, [])
+          |> Enum.filter(
+            &approved_membership?(&1, playbook_scope.controller_id, binding_scope.allowed_inventory_ids)
+          )
 
-        {:ok, _other} ->
-          {:halt, {:error, {:membership_lookup_failed, device_uid}}}
-
-        {:error, reason} ->
-          {:halt, {:error, {:membership_lookup_failed, device_uid, reason}}}
-      end
-    end)
+        if candidates == [] do
+          {:halt, {:error, {:target_not_ready, uid}}}
+        else
+          grouped = Enum.group_by(candidates, &membership_inventory_key/1)
+          {:cont, {:ok, Map.put(acc, uid, grouped)}}
+        end
+      end)
+    end
   end
 
-  defp approved_membership?(membership, device_uid, controller_id, allowed_inventory_ids)
+  defp approved_membership?(membership, controller_id, allowed_inventory_ids)
        when is_map(membership) do
-    value(membership, :canonical_device_uid) == device_uid and
-      value(membership, :current) == true and
+    value(membership, :current) == true and
       value(membership, :enabled) == true and
       value(membership, :link_disposition) in [:approved, "approved"] and
       value(membership, :controller_id) == controller_id and
@@ -272,7 +263,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureLaunchResolver do
       positive_integer?(value(membership, :source_generation))
   end
 
-  defp approved_membership?(_membership, _device_uid, _controller_id, _allowed), do: false
+  defp approved_membership?(_membership, _controller_id, _allowed), do: false
 
   defp membership_inventory_key(membership) do
     {value(membership, :controller_id), value(membership, :inventory_id)}
