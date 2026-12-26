@@ -3,12 +3,24 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsers do
 
   @behaviour Plug
 
+  alias ServiceRadar.Catalog.PackArchive
   alias ServiceRadarWebNGWeb.NotificationCallbackBody
   alias ServiceRadarWebNGWeb.StreamMetadataWebhookBody
 
   # Routes that do not accept a package upload. A 5 MB device CSV still fits.
   # Package publish keeps the endpoint envelope (50 MB renderer plus framing).
   @ordinary_multipart_length 8_388_608
+
+  # Every body is parsed before routing and authentication, so a route that
+  # takes a larger JSON document is listed in `body_kind/1` with its own cap.
+  @ordinary_body_length 1_048_576
+
+  # One check, plugin package, plugin assignment or action result. The largest
+  # of their own limits is the 4 MiB a GitOps repository allows one file.
+  @definition_length 4_194_304
+
+  # 500 imported devices with 16 KiB each, or 1000 devices with 32 facts each.
+  @device_batch_length 8_388_608
 
   @impl true
   def init(opts) do
@@ -23,13 +35,22 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsers do
       end
 
     %{
-      default: Plug.Parsers.init(default_opts),
+      package_upload: Plug.Parsers.init(default_opts),
       ordinary_multipart:
         init_capped_parsers(
           opts,
           min(configured_length, @ordinary_multipart_length),
           min(configured_file_length, @ordinary_multipart_length)
         ),
+      ordinary_body:
+        init_capped_parsers(
+          opts,
+          min(configured_length, @ordinary_body_length),
+          min(configured_file_length, @ordinary_body_length)
+        ),
+      definition: init_json_parsers(opts, @definition_length),
+      device_batch: init_json_parsers(opts, @device_batch_length),
+      solution_pack: init_json_parsers(opts, solution_pack_length()),
       notification_callback:
         opts
         |> Keyword.put(:parsers, [:urlencoded, :json])
@@ -62,8 +83,8 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsers do
           automation_callback?(conn) -> opts.automation_callback
           topology_filter_body?(conn) -> opts.topology_filter
           sign_in_body?(conn) -> opts.sign_in
-          ordinary_multipart?(conn) -> opts.ordinary_multipart
-          true -> opts.default
+          multipart?(conn) -> Map.fetch!(opts, multipart_kind(decoded_path(conn)))
+          true -> Map.fetch!(opts, body_kind(decoded_path(conn)))
         end
 
       parse(conn, parser_opts)
@@ -75,6 +96,18 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsers do
     |> Keyword.put(:length, length)
     |> Keyword.put(:file_length, file_length)
     |> Plug.Parsers.init()
+  end
+
+  # Only JSON gets the larger cap: these routes document no form encoding.
+  defp init_json_parsers(opts, json_length) do
+    opts
+    |> Keyword.put(:parsers, [:urlencoded, :multipart, {:json, length: json_length}])
+    |> init_capped_parsers(@ordinary_body_length, @ordinary_body_length)
+  end
+
+  # The largest archive in base64, plus the config and bindings sent with it.
+  defp solution_pack_length do
+    div(PackArchive.max_compressed_bytes() + 2, 3) * 4 + @ordinary_body_length
   end
 
   defp parse(conn, opts) do
@@ -95,29 +128,35 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsers do
 
   defp raw_field_survey_room_artifact?(_conn), do: false
 
-  defp ordinary_multipart?(conn) do
-    multipart?(conn) and not large_package_upload?(conn.request_path)
-  end
-
+  # `Plug.Parsers` picks the parser from the first content type, so the cap does too.
   defp multipart?(conn) do
-    conn
-    |> Plug.Conn.get_req_header("content-type")
-    |> Enum.any?(&String.starts_with?(String.downcase(&1), "multipart/"))
-  end
-
-  # LiveView package uploads POST back to the LiveView path. The CLI publish
-  # route is the only other multipart body that carries a renderer archive.
-  defp large_package_upload?(path) when is_binary(path) do
-    case String.split(path, "/", trim: true) do
-      ["api", "v1", "dashboard-packages"] -> true
-      ["admin", "plugins" | _] -> true
-      ["settings", "agents", "plugins" | _] -> true
-      ["settings", "dashboards", "packages" | _] -> true
-      _ -> false
+    case Plug.Conn.get_req_header(conn, "content-type") do
+      [content_type | _] -> String.starts_with?(String.downcase(content_type), "multipart/")
+      [] -> false
     end
   end
 
-  defp large_package_upload?(_path), do: false
+  # The router matches decoded segments, and `path_info` still holds encoded ones.
+  defp decoded_path(%{path_info: path_info}), do: Enum.map(path_info, &URI.decode/1)
+
+  # LiveView package uploads POST back to the LiveView path. The CLI publish
+  # route is the only other multipart body that carries a renderer archive.
+  defp multipart_kind(["api", "v1", "dashboard-packages"]), do: :package_upload
+  defp multipart_kind(["admin", "plugins" | _]), do: :package_upload
+  defp multipart_kind(["settings", "agents", "plugins" | _]), do: :package_upload
+  defp multipart_kind(["settings", "dashboards", "packages" | _]), do: :package_upload
+  defp multipart_kind(_path), do: :ordinary_multipart
+
+  defp body_kind(["api", "v2", "catalog", "packs", action]) when action in ["import", "export"], do: :solution_pack
+  defp body_kind(["api", "v2", "catalog", "repositories", _id, "gitops", "push"]), do: :solution_pack
+  defp body_kind(["api", "admin", "devices", "import"]), do: :device_batch
+  defp body_kind(["api", "devices", "metadata", "batch"]), do: :device_batch
+  defp body_kind(["api", "v1", "validation-runs"]), do: :device_batch
+  defp body_kind(["api", "v2", "declarative-checks" | _]), do: :definition
+  defp body_kind(["api", "admin", "plugin-packages"]), do: :definition
+  defp body_kind(["api", "admin", "plugin-assignments" | _]), do: :definition
+  defp body_kind(["api", "northbound", "action-callbacks", _job_id]), do: :definition
+  defp body_kind(_path), do: :ordinary_body
 
   defp automation_callback?(%{method: "POST", request_path: request_path}) do
     String.starts_with?(request_path, "/api/v1/automation/callback-grants/") and

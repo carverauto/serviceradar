@@ -122,6 +122,20 @@ The OAuth password grant refuses a request that carries the `Origin` of another
 site with `400`, so that a web page cannot use up the limits of its visitors.
 Bodies of sign-in and `/oauth` requests are limited to 64 KiB.
 
+## Request body limits
+
+A JSON or form body can be up to 1 MiB. These routes take larger JSON documents:
+
+| Route | JSON body limit |
+| --- | --- |
+| `POST /api/v2/catalog/packs/import` and `/export`, `POST /api/v2/catalog/repositories/{id}/gitops/push` | A 25 MiB archive in base64 plus 1 MiB |
+| `POST /api/admin/devices/import`, `PATCH /api/devices/metadata/batch`, `POST /api/v1/validation-runs` | 8 MiB |
+| `/api/v2/declarative-checks`, `POST /api/admin/plugin-packages`, `/api/admin/plugin-assignments`, `POST /api/northbound/action-callbacks/{job_id}` | 4 MiB |
+
+A body over its limit receives `400` with `error: "malformed_request"`. Split a
+large import into several requests. Sign-in and `/oauth` requests have the
+smaller limit above.
+
 ## Run an SRQL query — `POST /api/query`
 
 The `/api/query` endpoint executes a [ServiceRadar Query Language

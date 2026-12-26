@@ -121,7 +121,8 @@ defmodule ServiceRadarWebNGWeb.Endpoint do
     # multipart upload: a 50 MB renderer cap (`Storage.max_upload_bytes`)
     # plus the 256 KB manifest plus multipart framing overhead. The
     # DashboardPackagePublishController enforces strict per-part caps
-    # before any DB write — this is just the outer envelope.
+    # before any DB write — this is just the outer envelope. SafeParsers
+    # applies it to package uploads only and caps every other body lower.
     length: 67_108_864,
     file_length: 67_108_864
 

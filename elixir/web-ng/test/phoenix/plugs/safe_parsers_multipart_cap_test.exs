@@ -78,31 +78,6 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsersMultipartCapTest do
     end
   end
 
-  test "json bodies keep the endpoint envelope" do
-    parent = self()
-
-    opts =
-      SafeParsers.init(
-        parsers: [:urlencoded, :multipart, :json],
-        pass: ["*/*"],
-        json_decoder: Jason,
-        body_reader: {__MODULE__, :read_body, [parent]},
-        length: @envelope
-      )
-
-    "POST"
-    |> conn("/api/v1/scans", ~s({"scan":"synthetic"}))
-    |> put_req_header("content-type", "application/json")
-    |> SafeParsers.call(opts)
-
-    assert_receive {:parser_length, @envelope}
-  end
-
-  def read_body(conn, opts, parent) do
-    send(parent, {:parser_length, Keyword.get(opts, :length)})
-    {:ok, "", conn}
-  end
-
   defp post_multipart(path, payload),
     do: post_body(path, multipart_body(payload), "multipart/form-data; boundary=#{@boundary}")
 
