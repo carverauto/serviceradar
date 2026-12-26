@@ -7,22 +7,27 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
   `ServiceRadar.Inventory.IdentityMaintenanceScheduler`. It runs only when an
   operator explicitly enqueues a job or calls `run/1`.
 
-  All job arguments use a single JSON-compatible string-key, string-mode
-  interface (`"mode"`, `"confirm_apply"`, `"batch_size"`, `"pause_ms"`,
-  `"max_batches_per_job"`, `"cursor"`, `"completed_tables"`).
-  Non-string keys are rejected.
+  Start a run with string keys only. The optional arguments are `"mode"`,
+  `"confirm_apply"`, `"batch_size"`, `"pause_ms"` and `"max_batches_per_job"`.
+
+  Oban schedules a continuation automatically when a pass pauses. For a
+  paused `run/1`, call it again with the original options and copy the report's
+  `cursor` and `completed_tables` into the corresponding string keys. For a
+  dry run, also copy `simulated_live_agent_ids` to its string key so later
+  anchor checks account for earlier identifier transfers. Counts cover only
+  the current pass.
 
   Safety rails:
 
-    * `"mode"` defaults to `"dry_run"`, which performs `SELECT`-only inspection
-      and returns a per-table candidate report without mutating any row.
+    * `"mode"` defaults to `"dry_run"`, which reports per-table candidates
+      without modifying inventory rows.
     * `"apply"` requires **both** `"mode" => "apply"` **and** strict boolean
       `"confirm_apply" => true`. Missing, `false`, `nil`, or string `"true"`
       values are refused immediately (`{:discard, :apply_confirmation_required}`
       in `perform/1`, `{:error, :apply_confirmation_required}` in `run/1`).
-    * Every run traverses all 24
+    * The worker follows the canonical order from
       `ServiceRadar.Inventory.Identity.StrandedRowInventory.reassignable_entries/0`
-      tables in canonical order so `platform.stateful_alert_rule_states` always
+      so `platform.stateful_alert_rule_states` always
       precedes `platform.alerts`.
     * `"batch_size"`, `"pause_ms"`, and `"max_batches_per_job"` are strictly
       bounded. Runs also yield to a continuation before an internal 45-minute
