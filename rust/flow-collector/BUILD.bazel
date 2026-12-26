@@ -57,6 +57,11 @@ rust_test(
     name = "flow_collector_test",
     compile_data = ["flow-collector.json"],
     crate = ":flow-collector",
+    # The stream permission tests run a real broker.
+    data = ["//third_party/binaries:nats_server_linux_amd64"],
+    env = {
+        "NATS_SERVER_BIN": "$(rootpath //third_party/binaries:nats_server_linux_amd64)",
+    },
     # `crate` inherits the binary's srcs/deps/features/compile_data, so only
     # test-only extras belong here; re-listing normal deps duplicates the
     # inherited labels and puts the package in error. rcgen is the sole

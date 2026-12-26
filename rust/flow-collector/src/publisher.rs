@@ -9,6 +9,7 @@ use async_nats::jetstream::{
 };
 use async_nats::{Client, ConnectOptions};
 use log::{error, info, warn};
+use serviceradar_cert_policy::nats_stream;
 use std::cmp::min;
 use std::collections::VecDeque;
 use std::fs;
@@ -683,6 +684,7 @@ impl Publisher {
     async fn ensure_owned_stream(&self, admin_js: &jetstream::Context) -> Result<Duration> {
         let desired_max_age = Duration::from_secs(self.config.stream_max_age_secs);
         let mut subjects = self.config.stream_subjects_resolved();
+        let mut published = subjects.clone();
         // Recover post-cutover ownership (includes migrated extension subjects
         // that are no longer in live config / pending_rehome).
         let ownership_path = ownership_state_path(&self.config);
@@ -699,6 +701,7 @@ impl Publisher {
         let rehome_path = rehome_state_path(&self.config);
         if let Some(marker) = load_rehome_marker(&rehome_path)? {
             for s in marker.subjects {
+                published.push(s.clone());
                 if !subjects.iter().any(|x| x == &s) {
                     subjects.push(s);
                 }
@@ -713,6 +716,7 @@ impl Publisher {
             admin_js,
             &self.config.stream_name,
             &subjects,
+            &published,
             self.config.stream_max_bytes,
             desired_max_age,
             self.config.stream_replicas,
@@ -1204,6 +1208,7 @@ impl Publisher {
                 }
             }
             target_subjects = normalize_stream_subjects(target_subjects);
+            let published_subjects = target_subjects.clone();
 
             // Union durable post-cutover ownership so runtime recovery after
             // stream delete still recreates extension subjects (e.g. ipfix).
@@ -1223,6 +1228,7 @@ impl Publisher {
                 &admin_js,
                 &self.config.stream_name,
                 &target_subjects,
+                &published_subjects,
                 self.config.stream_max_bytes,
                 desired_max_age,
                 self.config.stream_replicas,
@@ -1426,8 +1432,20 @@ async fn ensure_legacy_events_subjects_only(
     if needs_update {
         updated.max_bytes = existing_max_bytes;
         updated.max_age = existing_max_age;
-        js.update_stream(updated).await?;
-        info!("Merged flow subjects into legacy events stream without reshaping retention");
+        match js.update_stream(updated).await {
+            Ok(_) => {
+                info!("Merged flow subjects into legacy events stream without reshaping retention");
+            }
+            Err(err) if nats_stream::update_refused(&err) => {
+                nats_stream::require_stream_covers(js, "events", required_subjects)
+                    .await
+                    .map_err(anyhow::Error::from_boxed)?;
+                warn!(
+                    "stream 'events' configuration is managed elsewhere (update: {err}); using it as it is"
+                );
+            }
+            Err(err) => return Err(err.into()),
+        }
     }
     // Re-INFO for verified window (post-update config). Never invent a larger value.
     let mut events = js.get_stream("events").await?;
@@ -2546,10 +2564,15 @@ pub(crate) fn new_flows_stream_config(
     }
 }
 
+/// Creates or reconciles the flows stream so that it covers `target_subjects`.
+/// When the broker refuses the update, the stream stays as it is and only has to
+/// cover `published_subjects`: the subjects this collector publishes to or still
+/// has to move off `events`, without those it only remembers from an earlier start.
 async fn ensure_flows_stream(
     js: &jetstream::Context,
     stream_name: &str,
     target_subjects: &[String],
+    published_subjects: &[String],
     max_bytes: i64,
     max_age: Duration,
     replicas: usize,
@@ -2578,23 +2601,33 @@ async fn ensure_flows_stream(
                 }
             }
 
+            let mut refused = None;
             if plan.needs_update {
                 // The claim and the shape travel in this one update, so they land together.
                 // If server rejects duplicate_window (server limit), retry without raising it.
-                if let Err(err) = js.update_stream(plan.config.clone()).await {
-                    warn!(
-                        "stream '{}' update failed ({err}); retrying without duplicate_window change",
-                        stream_name
-                    );
-                    let mut fallback = plan.config.clone();
-                    // Restore prior window from INFO we started with
-                    fallback.duplicate_window = info.config.duplicate_window;
-                    js.update_stream(fallback).await?;
+                match js.update_stream(plan.config.clone()).await {
+                    Ok(_) => {}
+                    Err(err) if nats_stream::update_refused(&err) => refused = Some(err),
+                    Err(err) => {
+                        warn!(
+                            "stream '{}' update failed ({err}); retrying without duplicate_window change",
+                            stream_name
+                        );
+                        let mut fallback = plan.config.clone();
+                        // Restore prior window from INFO we started with
+                        fallback.duplicate_window = info.config.duplicate_window;
+                        js.update_stream(fallback).await?;
+                    }
                 }
             }
+            let required_subjects = if refused.is_some() {
+                published_subjects
+            } else {
+                target_subjects
+            };
             let mut verified = js.get_stream(stream_name).await?;
             let verified_info = verified.info().await?;
-            for required in target_subjects {
+            for required in required_subjects {
                 if !verified_info
                     .config
                     .subjects
@@ -2611,7 +2644,12 @@ async fn ensure_flows_stream(
                     "stream '{stream_name}' has no_ack=true after reconcile; publisher requires publish ACKs"
                 ));
             }
-            warn_if_claim_missing(stream_name, &verified_info.config);
+            match refused {
+                Some(err) => warn!(
+                    "stream '{stream_name}' configuration is managed elsewhere (update: {err}); using it as it is"
+                ),
+                None => warn_if_claim_missing(stream_name, &verified_info.config),
+            }
             // Verified INFO subjects (includes pre-existing extensions not in target).
             Ok((
                 verified_info.config.duplicate_window,
@@ -2642,7 +2680,11 @@ async fn ensure_flows_stream(
                 );
                 let mut fallback = stream_config;
                 fallback.duplicate_window = Duration::ZERO; // server default
-                js.create_stream(fallback).await?;
+                js.create_stream(fallback).await.map_err(|err| {
+                    anyhow::anyhow!(
+                        "stream '{stream_name}' for subjects {target_subjects:?} could not be created: {err}"
+                    )
+                })?;
             }
             let mut verified = js.get_stream(stream_name).await?;
             let verified_info = verified.info().await?;
@@ -2844,6 +2886,10 @@ pub(crate) fn is_protocol_valid_nats_subject(subject: &str) -> bool {
 pub(crate) fn is_valid_listener_publish_subject(subject: &str) -> bool {
     exact_nats_subject(subject)
 }
+
+#[cfg(test)]
+#[path = "publisher_stream_permission_tests.rs"]
+mod stream_permission_tests;
 
 #[cfg(test)]
 mod tests {

@@ -3,6 +3,9 @@ use std::net::TcpListener;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::sync_channel;
 
+#[path = "nats_output_stream_permission_tests.rs"]
+mod stream_permission_tests;
+
 struct Broker {
     process: Child,
     _storage: tempfile::TempDir,

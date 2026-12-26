@@ -11,6 +11,9 @@
 //! reconciles the shape. The stream is a discard-old buffer, so `max_bytes` is
 //! reconciled to the configured value even when that is below the bytes
 //! stored: NATS then evicts the oldest messages.
+//!
+//! When the broker does not accept that update, the collector keeps the stream
+//! as it is, provided the stream covers every required subject.
 
 use std::collections::HashMap;
 
@@ -18,6 +21,7 @@ use anyhow::{Result, anyhow};
 use async_nats::jetstream;
 use async_nats::jetstream::stream::StorageType;
 use log::{debug, error, info, warn};
+use serviceradar_cert_policy::nats_stream;
 
 use super::NATSConfig;
 
@@ -309,8 +313,9 @@ pub(super) async fn ensure_stream(
                         config.stream
                     );
                     return Err(anyhow!(
-                        "Cannot create or update stream '{}': create={e}, fetch={fetch_err}",
-                        config.stream
+                        "Cannot create or update stream '{}' for subjects {:?}: create={e}, fetch={fetch_err}",
+                        config.stream,
+                        required_subjects(config)
                     ));
                 }
             }
@@ -352,6 +357,23 @@ pub(super) async fn ensure_stream(
             );
             Ok(())
         }
+        Err(e) if nats_stream::update_refused(&e) => {
+            let uncovered = nats_stream::uncovered_subjects(
+                &stream_info.config.subjects,
+                &required_subjects(config),
+            );
+            if !uncovered.is_empty() {
+                return Err(anyhow!(
+                    "Stream '{}' does not cover subject(s) {uncovered:?} and could not be updated: {e}",
+                    config.stream
+                ));
+            }
+            warn!(
+                "Stream '{}' configuration is managed elsewhere (update: {e}); using it as it is",
+                config.stream
+            );
+            Ok(())
+        }
         Err(e) if fallback => Err(anyhow!(
             "Failed to update stream '{}' after config mismatch: {e}",
             config.stream
@@ -369,3 +391,7 @@ pub(super) async fn ensure_stream(
 #[cfg(test)]
 #[path = "stream_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "stream_permission_tests.rs"]
+mod permission_tests;
