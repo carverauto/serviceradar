@@ -301,19 +301,16 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelationHourlyDbTest do
       [device_uids]
     )
 
-    Repo.query!("DELETE FROM platform.device_identifiers WHERE device_id = ANY($1::text[])", [
-      device_uids
-    ])
+    TestSupport.delete_device_fixtures!(device_uids, fn ->
+      Repo.query!("DELETE FROM platform.device_identifiers WHERE device_id = ANY($1::text[])", [
+        device_uids
+      ])
 
-    Repo.query!("DELETE FROM platform.device_alias_states WHERE device_id = ANY($1::text[])", [
-      device_uids
-    ])
+      Repo.query!("DELETE FROM platform.device_alias_states WHERE device_id = ANY($1::text[])", [
+        device_uids
+      ])
+    end)
 
-    Repo.query!("DELETE FROM platform.device_fleet_ordinals WHERE uid = ANY($1::text[])", [
-      device_uids
-    ])
-
-    Repo.query!("DELETE FROM platform.ocsf_devices WHERE uid = ANY($1::text[])", [device_uids])
     DeviceCorrelationCache.clear()
   end
 end
