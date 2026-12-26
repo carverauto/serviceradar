@@ -467,6 +467,111 @@ void main() {
         find.byKey(const ValueKey<String>('connect_server_field')),
       );
       expect(addField.controller?.text, isEmpty);
+      expect(addField.autofillHints, contains(AutofillHints.url));
+      expect(addField.enableSuggestions, isFalse);
+      expect(
+        find.ancestor(
+          of: find.byKey(const ValueKey<String>('connect_server_field')),
+          matching: find.byType(AutofillGroup),
+        ),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'AppLockGate blocks system back while locked without popping underlying routes',
+    (tester) async {
+      final clock = FakeClock(DateTime.utc(2026, 6, 12, 12));
+      final container = signedInContainer(
+        await _seededStore(),
+        _FakeHttpClient(),
+        clock: clock,
+      );
+      await pumpApp(tester, container);
+      await container.read(appLockStateProvider.notifier).setTimeoutSeconds(60);
+
+      container.read(appRouterProvider).push(AppRoutes.settings);
+      await tester.pumpAndSettle();
+      expect(find.text('Security & App Lock'), findsOneWidget);
+
+      for (final state in const [
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+        AppLifecycleState.paused,
+      ]) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+      }
+      clock.advance(const Duration(minutes: 5));
+      for (final state in const [
+        AppLifecycleState.hidden,
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+      }
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey<String>('app_lock_screen')),
+        findsOneWidget,
+      );
+
+      // System back while locked must stay on AppLockScreen and must NOT pop
+      // Settings underneath.
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey<String>('app_lock_screen')),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.text('Unlock'));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey<String>('app_lock_screen')),
+        findsNothing,
+      );
+      expect(find.text('Security & App Lock'), findsOneWidget);
+
+      // Once unlocked, system back pops Settings normally.
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Security & App Lock'), findsNothing);
+      expect(
+        find.byKey(const ValueKey<String>('app_shell_bottom_nav')),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'AppShell system back returns from secondary tabs to Home before exiting',
+    (tester) async {
+      final container = signedInContainer(
+        await _seededStore(),
+        _FakeHttpClient(),
+      );
+      await pumpApp(tester, container);
+
+      final bottomNav = find.byKey(
+        const ValueKey<String>('app_shell_bottom_nav'),
+      );
+      await tester.tap(
+        find.descendant(of: bottomNav, matching: find.text('Explore')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Ask a question'), findsOneWidget);
+
+      // First system back from Explore switches back to Home instead of
+      // exiting the route.
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Ask a question'), findsNothing);
+      expect(bottomNav, findsOneWidget);
+      final popScope = tester.widget<PopScope<dynamic>>(
+        find.ancestor(of: bottomNav, matching: find.byType(PopScope<dynamic>)),
+      );
+      expect(popScope.canPop, isTrue);
     },
   );
 }

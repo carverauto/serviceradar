@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:serviceradar_mobile/core/network/api_auth.dart';
 import 'package:serviceradar_mobile/core/network/http_transport.dart';
@@ -3512,6 +3514,55 @@ void main() {
         ],
       });
       expect(source.preferredHighProfileId, 'prof-high');
+    });
+
+    test('FlutterWebRtcPeerFactory configures non-VoIP media audio on Android before creating renderer', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      const channel = MethodChannel('FlutterWebRTC.Method');
+      const textureChannel = MethodChannel('FlutterWebRTC/Texture1');
+      final calls = <MethodCall>[];
+      final prevInitialized = WebRTC.initialized;
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      WebRTC.initialized = false;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            calls.add(call);
+            if (call.method == 'createVideoRenderer') {
+              return <String, dynamic>{'textureId': 1};
+            }
+            return null;
+          });
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(textureChannel, (call) async => null);
+      addTearDown(() {
+        WebRTC.initialized = prevInitialized;
+        debugDefaultTargetPlatformOverride = null;
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null);
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(textureChannel, null);
+      });
+
+      final peer = await const FlutterWebRtcPeerFactory().create();
+      await peer.dispose();
+
+      expect(
+        calls.map((c) => c.method).toList(),
+        containsAllInOrder(<String>['initialize', 'createVideoRenderer']),
+      );
+      final initCall = calls.firstWhere((c) => c.method == 'initialize');
+      final options = Map<String, dynamic>.from(
+        (initCall.arguments as Map<dynamic, dynamic>)['options']
+            as Map<dynamic, dynamic>,
+      );
+      final audioConfig = Map<String, dynamic>.from(
+        options['androidAudioConfiguration'] as Map<dynamic, dynamic>,
+      );
+      expect(audioConfig['manageAudioFocus'], isFalse);
+      expect(audioConfig['androidAudioMode'], 'normal');
+      expect(audioConfig['androidAudioStreamType'], 'music');
+      expect(audioConfig['androidAudioAttributesUsageType'], 'media');
+      expect(audioConfig['androidAudioAttributesContentType'], 'movie');
     });
   });
 }

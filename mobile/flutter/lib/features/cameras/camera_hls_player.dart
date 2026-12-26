@@ -44,7 +44,11 @@ class VideoPlayerHlsFactory implements CameraHlsPlayerFactory {
 /// messages or logs.
 class VideoPlayerHlsAdapter implements CameraHlsPlayer {
   VideoPlayerHlsAdapter(Uri playlistUri)
-    : _controller = VideoPlayerController.networkUrl(playlistUri);
+    : _controller = VideoPlayerController.networkUrl(
+        playlistUri,
+        formatHint: VideoFormat.hls,
+        videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true),
+      );
 
   final VideoPlayerController _controller;
   bool _disposed = false;

@@ -989,7 +989,9 @@ class _TrafficScreenState extends State<TrafficScreen> {
       onRefresh: () => _loadBreakdown(forceRefresh: true),
       child: ListView(
         key: const ValueKey<String>('traffic_breakdown_list'),
-        padding: const EdgeInsets.only(bottom: 96),
+        padding: EdgeInsets.only(
+          bottom: 96 + MediaQuery.paddingOf(context).bottom,
+        ),
         children: <Widget>[
           Padding(
             padding: const EdgeInsets.fromLTRB(
