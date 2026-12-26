@@ -16,7 +16,6 @@ defmodule ServiceRadar.EventWriter.Processors.Metrics do
   alias ServiceRadar.EventWriter.SignalTelemetry
   alias ServiceRadar.Identity.DeviceLookup
   alias ServiceRadar.Infrastructure.Agent
-  alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceSNMPFactWriter
   alias ServiceRadar.Inventory.HostInterfaceWriter
   alias ServiceRadar.Inventory.Identity.Fence
@@ -440,13 +439,19 @@ defmodule ServiceRadar.EventWriter.Processors.Metrics do
   defp follow_merged_device_ids(resolved, actor) do
     ids = resolved |> Map.values() |> Enum.uniq()
 
-    merged_ids =
-      Device
-      |> Ash.Query.for_read(:read, %{include_deleted: true}, actor: actor)
-      |> Ash.Query.filter(uid in ^ids and not is_nil(deleted_at) and deleted_reason == "merged")
-      |> Ash.Query.select([:uid])
-      |> Ash.read!(actor: actor, page: false)
-      |> Enum.map(& &1.uid)
+    %{rows: rows} =
+      Repo.query!(
+        """
+        SELECT uid
+        FROM platform.ocsf_devices
+        WHERE uid = ANY($1::text[])
+          AND deleted_at IS NOT NULL
+          AND deleted_reason = merged
+        """,
+        [ids]
+      )
+
+    merged_ids = Enum.map(rows, fn [uid] -> uid end)
 
     if merged_ids == [] do
       resolved
@@ -857,16 +862,20 @@ defmodule ServiceRadar.EventWriter.Processors.Metrics do
 
   defp non_merge_tombstone_ids([], _actor), do: MapSet.new()
 
-  defp non_merge_tombstone_ids(ids, actor) do
-    Device
-    |> Ash.Query.for_read(:read, %{include_deleted: true}, actor: actor)
-    |> Ash.Query.filter(
-      uid in ^ids and not is_nil(deleted_at) and
-        (is_nil(deleted_reason) or deleted_reason != "merged")
-    )
-    |> Ash.Query.select([:uid])
-    |> Ash.read!(actor: actor, page: false)
-    |> MapSet.new(& &1.uid)
+  defp non_merge_tombstone_ids(ids, _actor) do
+    %{rows: rows} =
+      Repo.query!(
+        """
+        SELECT uid
+        FROM platform.ocsf_devices
+        WHERE uid = ANY($1::text[])
+          AND deleted_at IS NOT NULL
+          AND (deleted_reason IS NULL OR deleted_reason <> merged)
+        """,
+        [ids]
+      )
+
+    MapSet.new(rows, fn [uid] -> uid end)
   end
 
   defp reresolve_snmp_entries([], _actor), do: {[], MapSet.new()}

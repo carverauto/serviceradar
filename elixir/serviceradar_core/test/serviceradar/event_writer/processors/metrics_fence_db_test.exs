@@ -82,7 +82,7 @@ defmodule ServiceRadar.EventWriter.Processors.MetricsFenceDbTest do
     agent = register_agent!(actor, source.uid)
 
     once_hook(fn ->
-      assert {:ok, _merge} =
+      assert :ok =
                MergeEngine.merge_devices(source.uid, survivor.uid,
                  actor: actor,
                  reason: "manual_merge"
@@ -138,7 +138,7 @@ defmodule ServiceRadar.EventWriter.Processors.MetricsFenceDbTest do
     source = create_device!(actor, "192.0.2.35")
     survivor = create_device!(actor, "192.0.2.36")
 
-    assert {:ok, _merge} =
+    assert :ok =
              MergeEngine.merge_devices(source.uid, survivor.uid,
                actor: actor,
                reason: "manual_merge"
@@ -194,7 +194,7 @@ defmodule ServiceRadar.EventWriter.Processors.MetricsFenceDbTest do
     once_hook(
       :metrics_processor_before_pin,
       fn ->
-        assert {:ok, _merge} =
+        assert :ok =
                  MergeEngine.merge_devices(source.uid, survivor.uid,
                    actor: actor,
                    reason: "manual_merge"
@@ -218,7 +218,7 @@ defmodule ServiceRadar.EventWriter.Processors.MetricsFenceDbTest do
     once_hook(
       :metrics_processor_before_pin,
       fn ->
-        assert {:ok, _merge} =
+        assert :ok =
                  MergeEngine.merge_devices(source2.uid, survivor2.uid,
                    actor: actor,
                    reason: "manual_merge"
@@ -248,7 +248,7 @@ defmodule ServiceRadar.EventWriter.Processors.MetricsFenceDbTest do
     once_hook(
       :metrics_processor_before_pin,
       fn ->
-        assert {:ok, _merge} =
+        assert :ok =
                  MergeEngine.merge_devices(source.uid, survivor.uid,
                    actor: actor,
                    reason: "manual_merge"
@@ -367,14 +367,14 @@ defmodule ServiceRadar.EventWriter.Processors.MetricsFenceDbTest do
     hook(fn ->
       case :atomics.add_get(step, 1, 1) do
         1 ->
-          assert {:ok, _} =
+          assert :ok =
                    MergeEngine.merge_devices(dev_a.uid, dev_b.uid,
                      actor: actor,
                      reason: "manual_merge"
                    )
 
         2 ->
-          assert {:ok, _} =
+          assert :ok =
                    MergeEngine.merge_devices(dev_b.uid, dev_c.uid,
                      actor: actor,
                      reason: "manual_merge"
@@ -405,7 +405,7 @@ defmodule ServiceRadar.EventWriter.Processors.MetricsFenceDbTest do
     too_long_name = String.duplicate("b", 65)
 
     once_hook(fn ->
-      assert {:ok, _merge} =
+      assert :ok =
                MergeEngine.merge_devices(source.uid, survivor.uid,
                  actor: actor,
                  reason: "manual_merge"
