@@ -84,6 +84,11 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.AdminSpec do
             "in" => "cookie",
             "name" => "_serviceradar_web_ng_key"
           },
+          "csrfToken" => %{
+            "type" => "apiKey",
+            "in" => "header",
+            "name" => "x-csrf-token"
+          },
           "bearerAuth" => %{
             "type" => "http",
             "scheme" => "bearer"

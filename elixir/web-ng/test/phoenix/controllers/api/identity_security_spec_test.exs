@@ -115,8 +115,15 @@ defmodule ServiceRadarWebNGWeb.Api.IdentitySecuritySpecTest do
     refute Map.has_key?(schemas["DashboardGrantRequest"]["properties"], "access")
   end
 
-  test "sudo operations require the browser session and never advertise bearer authentication" do
-    paths = AdminSpec.document()["paths"]
+  test "sudo operations require the browser session with its CSRF header and never advertise bearer authentication" do
+    document = AdminSpec.document()
+    paths = document["paths"]
+
+    assert get_in(document, ["components", "securitySchemes", "csrfToken"]) == %{
+             "type" => "apiKey",
+             "in" => "header",
+             "name" => "x-csrf-token"
+           }
 
     for {path, method} <- [
           {"/api/v1/user/email", "put"},
@@ -129,8 +136,28 @@ defmodule ServiceRadarWebNGWeb.Api.IdentitySecuritySpecTest do
           {"/api/v1/user/docs-search-credentials/{id}/revoke", "post"},
           {"/api/v1/user/docs-search-credentials/{id}", "delete"}
         ] do
-      assert get_in(paths, [path, method, "security"]) == [%{"sessionAuth" => []}],
-             "#{String.upcase(method)} #{path} must require sessionAuth only"
+      assert get_in(paths, [path, method, "security"]) == [%{"sessionAuth" => [], "csrfToken" => []}],
+             "#{String.upcase(method)} #{path} must require sessionAuth with csrfToken only"
+    end
+  end
+
+  test "interactive mutations pair the browser session with its CSRF header and keep bearer as an alternative" do
+    paths = AdminSpec.document()["paths"]
+
+    for {path, method} <- [
+          {"/api/v1/mcp-sessions/{id}", "delete"},
+          {"/api/v1/mobile-devices/{id}", "delete"},
+          {"/api/v1/user/preferences", "patch"}
+        ] do
+      assert get_in(paths, [path, method, "security"]) == [
+               %{"sessionAuth" => [], "csrfToken" => []},
+               %{"bearerAuth" => []}
+             ],
+             "#{String.upcase(method)} #{path} must require csrfToken with sessionAuth"
+    end
+
+    for path <- ["/api/v1/mcp-sessions", "/api/v1/mobile-devices", "/api/v1/user/preferences"] do
+      assert get_in(paths, [path, "get", "security"]) == [%{"sessionAuth" => []}, %{"bearerAuth" => []}]
     end
   end
 

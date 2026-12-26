@@ -43,7 +43,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
       "/api/v1/mcp-sessions/{id}" => %{
         "delete" =>
           op("Revoke own MCP session", "MCP Sessions",
-            security: interactive_security(),
+            security: interactive_mutation_security(),
             errors: %{"503" => "Grant revocation unavailable; retry"},
             parameters: [id_param()],
             response: "RevokeStatus",
@@ -68,7 +68,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
       "/api/v1/mobile-devices/{id}" => %{
         "delete" =>
           op("Revoke mobile device session", "Mobile Devices",
-            security: interactive_security(),
+            security: interactive_mutation_security(),
             errors: %{"503" => "Device sign-out unavailable; retry"},
             parameters: [id_param()],
             response: "RevokeStatus",
@@ -251,7 +251,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
           ),
         "patch" =>
           op("Update current user preferences", "User Self-Service",
-            security: interactive_security(),
+            security: interactive_mutation_security(),
             body: "UserPreferencesUpdate",
             response: "UserPreferences",
             description: "Updates own timezone and/or default homepage. Requires an interactive user session."
@@ -801,7 +801,9 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
 
   defp user_bound_security, do: [%{"bearerAuth" => []}, %{"apiKeyAuth" => []}]
   defp interactive_security, do: [%{"sessionAuth" => []}, %{"bearerAuth" => []}]
-  defp sudo_security, do: [%{"sessionAuth" => []}]
+  defp interactive_mutation_security, do: [session_mutation_requirement(), %{"bearerAuth" => []}]
+  defp sudo_security, do: [session_mutation_requirement()]
+  defp session_mutation_requirement, do: %{"sessionAuth" => [], "csrfToken" => []}
 
   defp id_param, do: %{"$ref" => "#/components/parameters/IdPathParam"}
 
