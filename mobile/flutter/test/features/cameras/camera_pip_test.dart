@@ -223,6 +223,173 @@ class _PipFakeHlsFactory implements CameraHlsPlayerFactory {
   }
 }
 
+class _RecordingHarness {
+  _RecordingHarness._();
+
+  final peerFactory = _PipFakePeerFactory();
+  final hlsFactory = _PipFakeHlsFactory();
+  final calls = <MethodCall>[];
+  final playbackBodies = <Map<String, Object?>>[];
+  final pipController = CameraPipController();
+  var playbackRequests = 0;
+  var rejectPlayback = false;
+  Completer<void>? playbackGate;
+
+  static Future<_RecordingHarness> mount(
+    WidgetTester tester, {
+    required TargetPlatform platform,
+    bool Function()? isAppLocked,
+  }) async {
+    final h = _RecordingHarness._();
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    const channel = MethodChannel(MethodChannelCameraPipBridge.channelName);
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      h.calls.add(call);
+      if (call.method == 'isSupported') return true;
+      if (call.method == 'enterPiP') return true;
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    final httpClient = _FakeHttpClient(h._respond);
+    final api = CameraApi(
+      api: ServiceRadarApi(httpClient: httpClient, now: () => _fixedNow),
+      httpClient: httpClient,
+      baseUri: _baseUri,
+      auth: _FakeAuth(),
+      now: () => _fixedNow,
+    );
+    final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
+    addTearDown(queue.dispose);
+    addTearDown(h.pipController.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildShiftTheme(Brightness.light, platform),
+        home: MediaQuery(
+          data: const MediaQueryData(
+            size: Size(390, 844),
+            disableAnimations: true,
+          ),
+          child: CameraDetailScreen(
+            camera: _makeCamera(),
+            api: api,
+            snapshotQueue: queue,
+            baseUri: _baseUri,
+            bootstrap: _makeBootstrap(),
+            liveRegistry: CameraLiveSessionRegistry(),
+            peerFactory: h.peerFactory,
+            hlsPlayerFactory: h.hlsFactory,
+            pipController: h.pipController,
+            isMeteredNetwork: () => false,
+            now: _fixedNow,
+            isAppLocked: isAppLocked,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
+    return h;
+  }
+
+  FutureOr<MobileHttpResponse> _respond(MobileHttpRequest req) {
+    final path = req.uri.path;
+    if (path == '/api/cameras/$_camId/snapshot' ||
+        path.startsWith('/api/cameras/$_camId/timeline/thumbnails/')) {
+      return _png(_fixedNow);
+    }
+    if (path == '/api/camera-relay-sessions' && req.method == 'POST') {
+      return _json(200, {
+        'data': {
+          'id': _relayId,
+          'camera_source_id': _camId,
+          'status': 'active',
+          'playback_state': 'ready',
+          'webrtc_enabled': true,
+          'ice_servers': [],
+        },
+      });
+    }
+    if (path == '/api/camera-relay-sessions/$_relayId/webrtc/session' &&
+        req.method == 'POST') {
+      return _json(200, {
+        'data': {
+          'relay_session_id': _relayId,
+          'viewer_session_id': _viewerId,
+          'offer_sdp': 'v=0\r\ns=synthetic-offer\r\n',
+          'ice_servers': [],
+          'remote_ice_candidates': [],
+          'ice_gathering_state': 'complete',
+        },
+      });
+    }
+    if (path.endsWith('/answer')) {
+      return _json(200, {
+        'data': {
+          'relay_session_id': _relayId,
+          'viewer_session_id': _viewerId,
+          'remote_ice_candidates': [],
+          'ice_gathering_state': 'complete',
+        },
+      });
+    }
+    if (path == '/api/cameras/$_camId/timeline') {
+      final blockStart = _fixedNow.subtract(const Duration(minutes: 15));
+      final blockEnd = _fixedNow.subtract(const Duration(minutes: 5));
+      return _json(200, {
+        'data': {
+          'camera_source_id': _camId,
+          'from_us': _fixedNow
+              .subtract(const Duration(hours: 2))
+              .microsecondsSinceEpoch,
+          'to_us': _fixedNow.microsecondsSinceEpoch,
+          'blocks': [
+            {
+              'id': 'blk-1',
+              'recording_block_id': 'rb-1',
+              'camera_source_id': _camId,
+              'timeline_start_us': blockStart.microsecondsSinceEpoch,
+              'timeline_end_us': blockEnd.microsecondsSinceEpoch,
+              'playable?': true,
+            },
+          ],
+          'gaps': [],
+          'buckets': [],
+        },
+      });
+    }
+    if (path == '/api/mobile/v1/cameras/$_camId/playback') {
+      playbackRequests++;
+      final body = jsonDecode(utf8.decode(req.body!)) as Map<String, Object?>;
+      playbackBodies.add(body);
+      if (rejectPlayback) {
+        return _json(403, {'error': 'forbidden'});
+      }
+      final response = _json(200, {
+        'data': {
+          'playlist_path':
+              '/api/mobile/v1/hls/synthetic-ticket-$playbackRequests/index.m3u8',
+          'expires_at': _fixedNow
+              .add(const Duration(minutes: 10))
+              .toIso8601String(),
+          'from_us': body['from_us'],
+          'to_us': body['to_us'],
+        },
+      });
+      final gate = playbackGate;
+      return gate == null ? response : gate.future.then((_) => response);
+    }
+    return _json(200, {'ok': true});
+  }
+}
+
 Future<void> _emitNativePipEvent(
   WidgetTester tester,
   Map<String, Object?> payload,
@@ -794,165 +961,14 @@ void main() {
     testWidgets(
       'recorded HLS playback follows native iOS PiP progress into the next window and syncs position on restore and dismissal',
       (tester) async {
-        tester.view.physicalSize = const Size(390, 844);
-        tester.view.devicePixelRatio = 1.0;
-        addTearDown(tester.view.resetPhysicalSize);
-        addTearDown(tester.view.resetDevicePixelRatio);
-
-        final peerFactory = _PipFakePeerFactory();
-        final hlsFactory = _PipFakeHlsFactory();
-        final calls = <MethodCall>[];
-        var playbackRequests = 0;
-        final playbackBodies = <Map<String, Object?>>[];
-        var rejectPlayback = false;
-        Completer<void>? playbackGate;
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-            .setMockMethodCallHandler(
-              const MethodChannel(MethodChannelCameraPipBridge.channelName),
-              (call) async {
-                calls.add(call);
-                if (call.method == 'isSupported') return true;
-                if (call.method == 'enterPiP') return true;
-                return null;
-              },
-            );
-        addTearDown(() {
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-              .setMockMethodCallHandler(
-                const MethodChannel(MethodChannelCameraPipBridge.channelName),
-                null,
-              );
-        });
-
-        final blockStart = _fixedNow.subtract(const Duration(minutes: 15));
-        final blockEnd = _fixedNow.subtract(const Duration(minutes: 5));
-        final httpClient = _FakeHttpClient((req) {
-          final path = req.uri.path;
-          if (path == '/api/cameras/$_camId/snapshot' ||
-              path.startsWith('/api/cameras/$_camId/timeline/thumbnails/')) {
-            return _png(_fixedNow);
-          }
-          if (path == '/api/camera-relay-sessions' && req.method == 'POST') {
-            return _json(200, {
-              'data': {
-                'id': _relayId,
-                'camera_source_id': _camId,
-                'status': 'active',
-                'playback_state': 'ready',
-                'webrtc_enabled': true,
-                'ice_servers': [],
-              },
-            });
-          }
-          if (path == '/api/camera-relay-sessions/$_relayId/webrtc/session' &&
-              req.method == 'POST') {
-            return _json(200, {
-              'data': {
-                'relay_session_id': _relayId,
-                'viewer_session_id': _viewerId,
-                'offer_sdp': 'v=0\r\ns=synthetic-offer\r\n',
-                'ice_servers': [],
-                'remote_ice_candidates': [],
-                'ice_gathering_state': 'complete',
-              },
-            });
-          }
-          if (path.endsWith('/answer')) {
-            return _json(200, {
-              'data': {
-                'relay_session_id': _relayId,
-                'viewer_session_id': _viewerId,
-                'remote_ice_candidates': [],
-                'ice_gathering_state': 'complete',
-              },
-            });
-          }
-          if (path == '/api/cameras/$_camId/timeline') {
-            return _json(200, {
-              'data': {
-                'camera_source_id': _camId,
-                'from_us': _fixedNow
-                    .subtract(const Duration(hours: 2))
-                    .microsecondsSinceEpoch,
-                'to_us': _fixedNow.microsecondsSinceEpoch,
-                'blocks': [
-                  {
-                    'id': 'blk-1',
-                    'recording_block_id': 'rb-1',
-                    'camera_source_id': _camId,
-                    'timeline_start_us': blockStart.microsecondsSinceEpoch,
-                    'timeline_end_us': blockEnd.microsecondsSinceEpoch,
-                    'playable?': true,
-                  },
-                ],
-                'gaps': [],
-                'buckets': [],
-              },
-            });
-          }
-          if (path == '/api/mobile/v1/cameras/$_camId/playback') {
-            playbackRequests++;
-            final body =
-                jsonDecode(utf8.decode(req.body!)) as Map<String, Object?>;
-            playbackBodies.add(body);
-            if (rejectPlayback) {
-              return _json(403, {'error': 'forbidden'});
-            }
-            final response = _json(200, {
-              'data': {
-                'playlist_path':
-                    '/api/mobile/v1/hls/synthetic-ticket-$playbackRequests/index.m3u8',
-                'expires_at': _fixedNow
-                    .add(const Duration(minutes: 10))
-                    .toIso8601String(),
-                'from_us': body['from_us'],
-                'to_us': body['to_us'],
-              },
-            });
-            final gate = playbackGate;
-            return gate == null ? response : gate.future.then((_) => response);
-          }
-          return _json(200, {'ok': true});
-        });
-
-        final api = CameraApi(
-          api: ServiceRadarApi(httpClient: httpClient, now: () => _fixedNow),
-          httpClient: httpClient,
-          baseUri: _baseUri,
-          auth: _FakeAuth(),
-          now: () => _fixedNow,
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.iOS,
         );
-        final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
-        addTearDown(queue.dispose);
-        final pipController = CameraPipController();
-        addTearDown(pipController.dispose);
-
-        await tester.pumpWidget(
-          MaterialApp(
-            theme: buildShiftTheme(Brightness.light, TargetPlatform.iOS),
-            home: MediaQuery(
-              data: const MediaQueryData(
-                size: Size(390, 844),
-                disableAnimations: true,
-              ),
-              child: CameraDetailScreen(
-                camera: _makeCamera(),
-                api: api,
-                snapshotQueue: queue,
-                baseUri: _baseUri,
-                bootstrap: _makeBootstrap(),
-                liveRegistry: CameraLiveSessionRegistry(),
-                peerFactory: peerFactory,
-                hlsPlayerFactory: hlsFactory,
-                pipController: pipController,
-                isMeteredNetwork: () => false,
-                now: _fixedNow,
-              ),
-            ),
-          ),
-        );
-        await tester.pump();
-        await tester.pump(const Duration(seconds: 2));
+        final hlsFactory = h.hlsFactory;
+        final calls = h.calls;
+        final playbackBodies = h.playbackBodies;
+        final pipController = h.pipController;
 
         // Enter recorded HLS playback.
         await tester.tap(find.text('Recorded, 10 min'));
@@ -978,7 +994,7 @@ void main() {
         tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
         await tester.pump();
         expect(find.text('Back to live'), findsOneWidget);
-        expect(playbackRequests, 1);
+        expect(h.playbackRequests, 1);
 
         // Native AVPlayer reports progress within 60s of the 10-minute
         // window end, so the next window is prefetched without Dart playback.
@@ -989,7 +1005,7 @@ void main() {
           'isPlaying': true,
         });
         await tester.pump();
-        expect(playbackRequests, 2);
+        expect(h.playbackRequests, 2);
 
         // The native item ends: the prefetched window becomes active and
         // the native PiP player is pointed at it while PiP stays open. No
@@ -1101,7 +1117,7 @@ void main() {
           'event': 'active',
           'inPipWindow': false,
         });
-        final requestsBeforeFailure = playbackRequests;
+        final requestsBeforeFailure = h.playbackRequests;
         await _emitNativePipEvent(tester, {
           'event': 'failed',
           'inPipWindow': false,
@@ -1109,7 +1125,7 @@ void main() {
           'authError': true,
         });
         await tester.pump();
-        expect(playbackRequests, requestsBeforeFailure + 1);
+        expect(h.playbackRequests, requestsBeforeFailure + 1);
         expect(
           playbackBodies.last['from_us'],
           (playbackBodies[1]['from_us']! as int) +
@@ -1124,7 +1140,7 @@ void main() {
           'authError': false,
         });
         await tester.pump();
-        expect(playbackRequests, requestsBeforeFailure + 1);
+        expect(h.playbackRequests, requestsBeforeFailure + 1);
         expect(calls.where((c) => c.method == 'exitPiP'), hasLength(1));
 
         // The failed recording is no longer offered for PiP until a fresh
@@ -1148,8 +1164,8 @@ void main() {
           'event': 'active',
           'inPipWindow': false,
         });
-        rejectPlayback = true;
-        final requestsBeforeRefusal = playbackRequests;
+        h.rejectPlayback = true;
+        final requestsBeforeRefusal = h.playbackRequests;
         await _emitNativePipEvent(tester, {
           'event': 'failed',
           'inPipWindow': false,
@@ -1158,7 +1174,7 @@ void main() {
         });
         await tester.pump();
         await tester.pump();
-        expect(playbackRequests, requestsBeforeRefusal + 1);
+        expect(h.playbackRequests, requestsBeforeRefusal + 1);
         expect(calls.where((c) => c.method == 'exitPiP'), hasLength(2));
         expect(pipController.isPipActiveOrEntering, isFalse);
         expect(
@@ -1168,7 +1184,7 @@ void main() {
 
         // A ticket renewal still in flight when PiP is dismissed in the
         // foreground does not restart the inline player once it resolves.
-        rejectPlayback = false;
+        h.rejectPlayback = false;
         await tester.tap(find.text('Recorded, 10 min'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 50));
@@ -1189,7 +1205,7 @@ void main() {
           });
         }
         final gate = Completer<void>();
-        playbackGate = gate;
+        h.playbackGate = gate;
         final playersBeforeRenewal = hlsFactory.created.length;
         await _emitNativePipEvent(tester, {
           'event': 'failed',
@@ -1204,7 +1220,7 @@ void main() {
           'positionMs': 20000,
           'isPlaying': true,
         });
-        playbackGate = null;
+        h.playbackGate = null;
         gate.complete();
         await tester.pump();
         await tester.pump();
@@ -1231,7 +1247,7 @@ void main() {
             'isPlaying': true,
           });
         }
-        final requestsBeforeRefusals = playbackRequests;
+        final requestsBeforeRefusals = h.playbackRequests;
         final exitsBeforeRefusals = calls
             .where((c) => c.method == 'exitPiP')
             .length;
@@ -1251,7 +1267,7 @@ void main() {
           await tester.pump();
           await tester.pump();
         }
-        expect(playbackRequests, requestsBeforeRefusals + 2);
+        expect(h.playbackRequests, requestsBeforeRefusals + 2);
         expect(
           calls.where((c) => c.method == 'exitPiP'),
           hasLength(exitsBeforeRefusals + 1),
@@ -1262,159 +1278,12 @@ void main() {
     testWidgets(
       'restoring iOS PiP renews an inline player that expired at the native playback position',
       (tester) async {
-        tester.view.physicalSize = const Size(390, 844);
-        tester.view.devicePixelRatio = 1.0;
-        addTearDown(tester.view.resetPhysicalSize);
-        addTearDown(tester.view.resetDevicePixelRatio);
-
-        final peerFactory = _PipFakePeerFactory();
-        final hlsFactory = _PipFakeHlsFactory();
-        final calls = <MethodCall>[];
-        var playbackRequests = 0;
-        final playbackBodies = <Map<String, Object?>>[];
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-            .setMockMethodCallHandler(
-              const MethodChannel(MethodChannelCameraPipBridge.channelName),
-              (call) async {
-                calls.add(call);
-                if (call.method == 'isSupported') return true;
-                if (call.method == 'enterPiP') return true;
-                return null;
-              },
-            );
-        addTearDown(() {
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-              .setMockMethodCallHandler(
-                const MethodChannel(MethodChannelCameraPipBridge.channelName),
-                null,
-              );
-        });
-
-        final blockStart = _fixedNow.subtract(const Duration(minutes: 15));
-        final blockEnd = _fixedNow.subtract(const Duration(minutes: 5));
-        final httpClient = _FakeHttpClient((req) {
-          final path = req.uri.path;
-          if (path == '/api/cameras/$_camId/snapshot' ||
-              path.startsWith('/api/cameras/$_camId/timeline/thumbnails/')) {
-            return _png(_fixedNow);
-          }
-          if (path == '/api/camera-relay-sessions' && req.method == 'POST') {
-            return _json(200, {
-              'data': {
-                'id': _relayId,
-                'camera_source_id': _camId,
-                'status': 'active',
-                'playback_state': 'ready',
-                'webrtc_enabled': true,
-                'ice_servers': [],
-              },
-            });
-          }
-          if (path == '/api/camera-relay-sessions/$_relayId/webrtc/session' &&
-              req.method == 'POST') {
-            return _json(200, {
-              'data': {
-                'relay_session_id': _relayId,
-                'viewer_session_id': _viewerId,
-                'offer_sdp': 'v=0\r\ns=synthetic-offer\r\n',
-                'ice_servers': [],
-                'remote_ice_candidates': [],
-                'ice_gathering_state': 'complete',
-              },
-            });
-          }
-          if (path.endsWith('/answer')) {
-            return _json(200, {
-              'data': {
-                'relay_session_id': _relayId,
-                'viewer_session_id': _viewerId,
-                'remote_ice_candidates': [],
-                'ice_gathering_state': 'complete',
-              },
-            });
-          }
-          if (path == '/api/cameras/$_camId/timeline') {
-            return _json(200, {
-              'data': {
-                'camera_source_id': _camId,
-                'from_us': _fixedNow
-                    .subtract(const Duration(hours: 2))
-                    .microsecondsSinceEpoch,
-                'to_us': _fixedNow.microsecondsSinceEpoch,
-                'blocks': [
-                  {
-                    'id': 'blk-1',
-                    'recording_block_id': 'rb-1',
-                    'camera_source_id': _camId,
-                    'timeline_start_us': blockStart.microsecondsSinceEpoch,
-                    'timeline_end_us': blockEnd.microsecondsSinceEpoch,
-                    'playable?': true,
-                  },
-                ],
-                'gaps': [],
-                'buckets': [],
-              },
-            });
-          }
-          if (path == '/api/mobile/v1/cameras/$_camId/playback') {
-            playbackRequests++;
-            final body =
-                jsonDecode(utf8.decode(req.body!)) as Map<String, Object?>;
-            playbackBodies.add(body);
-            final response = _json(200, {
-              'data': {
-                'playlist_path':
-                    '/api/mobile/v1/hls/synthetic-ticket-$playbackRequests/index.m3u8',
-                'expires_at': _fixedNow
-                    .add(const Duration(minutes: 10))
-                    .toIso8601String(),
-                'from_us': body['from_us'],
-                'to_us': body['to_us'],
-              },
-            });
-            return response;
-          }
-          return _json(200, {'ok': true});
-        });
-
-        final api = CameraApi(
-          api: ServiceRadarApi(httpClient: httpClient, now: () => _fixedNow),
-          httpClient: httpClient,
-          baseUri: _baseUri,
-          auth: _FakeAuth(),
-          now: () => _fixedNow,
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.iOS,
         );
-        final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
-        addTearDown(queue.dispose);
-        final pipController = CameraPipController();
-        addTearDown(pipController.dispose);
-
-        await tester.pumpWidget(
-          MaterialApp(
-            theme: buildShiftTheme(Brightness.light, TargetPlatform.iOS),
-            home: MediaQuery(
-              data: const MediaQueryData(
-                size: Size(390, 844),
-                disableAnimations: true,
-              ),
-              child: CameraDetailScreen(
-                camera: _makeCamera(),
-                api: api,
-                snapshotQueue: queue,
-                baseUri: _baseUri,
-                bootstrap: _makeBootstrap(),
-                liveRegistry: CameraLiveSessionRegistry(),
-                peerFactory: peerFactory,
-                hlsPlayerFactory: hlsFactory,
-                pipController: pipController,
-                isMeteredNetwork: () => false,
-                now: _fixedNow,
-              ),
-            ),
-          ),
-        );
-        await tester.pump();
-        await tester.pump(const Duration(seconds: 2));
+        final hlsFactory = h.hlsFactory;
+        final playbackBodies = h.playbackBodies;
 
         // Enter recorded HLS playback.
         await tester.tap(find.text('Recorded, 10 min'));
@@ -1439,7 +1308,7 @@ void main() {
         player.ticketExpired = true;
         player.onStateChanged!();
         await tester.pump();
-        expect(playbackRequests, 1);
+        expect(h.playbackRequests, 1);
 
         await _emitNativePipEvent(tester, {
           'event': 'progress',
@@ -1456,7 +1325,7 @@ void main() {
         await tester.pump();
         await tester.pump();
 
-        expect(playbackRequests, 2);
+        expect(h.playbackRequests, 2);
         expect(
           playbackBodies.last['from_us'],
           (playbackBodies.first['from_us']! as int) +
@@ -1468,159 +1337,12 @@ void main() {
     testWidgets(
       'a replacement inline player that fails initialization after restore renews at the restored position',
       (tester) async {
-        tester.view.physicalSize = const Size(390, 844);
-        tester.view.devicePixelRatio = 1.0;
-        addTearDown(tester.view.resetPhysicalSize);
-        addTearDown(tester.view.resetDevicePixelRatio);
-
-        final peerFactory = _PipFakePeerFactory();
-        final hlsFactory = _PipFakeHlsFactory();
-        final calls = <MethodCall>[];
-        var playbackRequests = 0;
-        final playbackBodies = <Map<String, Object?>>[];
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-            .setMockMethodCallHandler(
-              const MethodChannel(MethodChannelCameraPipBridge.channelName),
-              (call) async {
-                calls.add(call);
-                if (call.method == 'isSupported') return true;
-                if (call.method == 'enterPiP') return true;
-                return null;
-              },
-            );
-        addTearDown(() {
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-              .setMockMethodCallHandler(
-                const MethodChannel(MethodChannelCameraPipBridge.channelName),
-                null,
-              );
-        });
-
-        final blockStart = _fixedNow.subtract(const Duration(minutes: 15));
-        final blockEnd = _fixedNow.subtract(const Duration(minutes: 5));
-        final httpClient = _FakeHttpClient((req) {
-          final path = req.uri.path;
-          if (path == '/api/cameras/$_camId/snapshot' ||
-              path.startsWith('/api/cameras/$_camId/timeline/thumbnails/')) {
-            return _png(_fixedNow);
-          }
-          if (path == '/api/camera-relay-sessions' && req.method == 'POST') {
-            return _json(200, {
-              'data': {
-                'id': _relayId,
-                'camera_source_id': _camId,
-                'status': 'active',
-                'playback_state': 'ready',
-                'webrtc_enabled': true,
-                'ice_servers': [],
-              },
-            });
-          }
-          if (path == '/api/camera-relay-sessions/$_relayId/webrtc/session' &&
-              req.method == 'POST') {
-            return _json(200, {
-              'data': {
-                'relay_session_id': _relayId,
-                'viewer_session_id': _viewerId,
-                'offer_sdp': 'v=0\r\ns=synthetic-offer\r\n',
-                'ice_servers': [],
-                'remote_ice_candidates': [],
-                'ice_gathering_state': 'complete',
-              },
-            });
-          }
-          if (path.endsWith('/answer')) {
-            return _json(200, {
-              'data': {
-                'relay_session_id': _relayId,
-                'viewer_session_id': _viewerId,
-                'remote_ice_candidates': [],
-                'ice_gathering_state': 'complete',
-              },
-            });
-          }
-          if (path == '/api/cameras/$_camId/timeline') {
-            return _json(200, {
-              'data': {
-                'camera_source_id': _camId,
-                'from_us': _fixedNow
-                    .subtract(const Duration(hours: 2))
-                    .microsecondsSinceEpoch,
-                'to_us': _fixedNow.microsecondsSinceEpoch,
-                'blocks': [
-                  {
-                    'id': 'blk-1',
-                    'recording_block_id': 'rb-1',
-                    'camera_source_id': _camId,
-                    'timeline_start_us': blockStart.microsecondsSinceEpoch,
-                    'timeline_end_us': blockEnd.microsecondsSinceEpoch,
-                    'playable?': true,
-                  },
-                ],
-                'gaps': [],
-                'buckets': [],
-              },
-            });
-          }
-          if (path == '/api/mobile/v1/cameras/$_camId/playback') {
-            playbackRequests++;
-            final body =
-                jsonDecode(utf8.decode(req.body!)) as Map<String, Object?>;
-            playbackBodies.add(body);
-            final response = _json(200, {
-              'data': {
-                'playlist_path':
-                    '/api/mobile/v1/hls/synthetic-ticket-$playbackRequests/index.m3u8',
-                'expires_at': _fixedNow
-                    .add(const Duration(minutes: 10))
-                    .toIso8601String(),
-                'from_us': body['from_us'],
-                'to_us': body['to_us'],
-              },
-            });
-            return response;
-          }
-          return _json(200, {'ok': true});
-        });
-
-        final api = CameraApi(
-          api: ServiceRadarApi(httpClient: httpClient, now: () => _fixedNow),
-          httpClient: httpClient,
-          baseUri: _baseUri,
-          auth: _FakeAuth(),
-          now: () => _fixedNow,
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.iOS,
         );
-        final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
-        addTearDown(queue.dispose);
-        final pipController = CameraPipController();
-        addTearDown(pipController.dispose);
-
-        await tester.pumpWidget(
-          MaterialApp(
-            theme: buildShiftTheme(Brightness.light, TargetPlatform.iOS),
-            home: MediaQuery(
-              data: const MediaQueryData(
-                size: Size(390, 844),
-                disableAnimations: true,
-              ),
-              child: CameraDetailScreen(
-                camera: _makeCamera(),
-                api: api,
-                snapshotQueue: queue,
-                baseUri: _baseUri,
-                bootstrap: _makeBootstrap(),
-                liveRegistry: CameraLiveSessionRegistry(),
-                peerFactory: peerFactory,
-                hlsPlayerFactory: hlsFactory,
-                pipController: pipController,
-                isMeteredNetwork: () => false,
-                now: _fixedNow,
-              ),
-            ),
-          ),
-        );
-        await tester.pump();
-        await tester.pump(const Duration(seconds: 2));
+        final hlsFactory = h.hlsFactory;
+        final playbackBodies = h.playbackBodies;
 
         // Enter recorded HLS playback.
         await tester.tap(find.text('Recorded, 10 min'));
@@ -1651,7 +1373,7 @@ void main() {
         });
         await tester.pump();
         await tester.pump();
-        expect(playbackRequests, 2);
+        expect(h.playbackRequests, 2);
         final replacement = hlsFactory.created.last;
         expect(replacement.isInitialized, isFalse);
 
@@ -1666,7 +1388,7 @@ void main() {
         await tester.pump();
         await tester.pump();
 
-        expect(playbackRequests, 3);
+        expect(h.playbackRequests, 3);
         expect(
           playbackBodies.last['from_us'],
           (playbackBodies[1]['from_us']! as int) +
@@ -1678,161 +1400,12 @@ void main() {
     testWidgets(
       'a replacement inline player whose restore seek hits an expired ticket renews at the restored position',
       (tester) async {
-        tester.view.physicalSize = const Size(390, 844);
-        tester.view.devicePixelRatio = 1.0;
-        addTearDown(tester.view.resetPhysicalSize);
-        addTearDown(tester.view.resetDevicePixelRatio);
-
-        final peerFactory = _PipFakePeerFactory();
-        final hlsFactory = _PipFakeHlsFactory();
-        final calls = <MethodCall>[];
-        var playbackRequests = 0;
-        Completer<void>? playbackGate;
-        final playbackBodies = <Map<String, Object?>>[];
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-            .setMockMethodCallHandler(
-              const MethodChannel(MethodChannelCameraPipBridge.channelName),
-              (call) async {
-                calls.add(call);
-                if (call.method == 'isSupported') return true;
-                if (call.method == 'enterPiP') return true;
-                return null;
-              },
-            );
-        addTearDown(() {
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-              .setMockMethodCallHandler(
-                const MethodChannel(MethodChannelCameraPipBridge.channelName),
-                null,
-              );
-        });
-
-        final blockStart = _fixedNow.subtract(const Duration(minutes: 15));
-        final blockEnd = _fixedNow.subtract(const Duration(minutes: 5));
-        final httpClient = _FakeHttpClient((req) {
-          final path = req.uri.path;
-          if (path == '/api/cameras/$_camId/snapshot' ||
-              path.startsWith('/api/cameras/$_camId/timeline/thumbnails/')) {
-            return _png(_fixedNow);
-          }
-          if (path == '/api/camera-relay-sessions' && req.method == 'POST') {
-            return _json(200, {
-              'data': {
-                'id': _relayId,
-                'camera_source_id': _camId,
-                'status': 'active',
-                'playback_state': 'ready',
-                'webrtc_enabled': true,
-                'ice_servers': [],
-              },
-            });
-          }
-          if (path == '/api/camera-relay-sessions/$_relayId/webrtc/session' &&
-              req.method == 'POST') {
-            return _json(200, {
-              'data': {
-                'relay_session_id': _relayId,
-                'viewer_session_id': _viewerId,
-                'offer_sdp': 'v=0\r\ns=synthetic-offer\r\n',
-                'ice_servers': [],
-                'remote_ice_candidates': [],
-                'ice_gathering_state': 'complete',
-              },
-            });
-          }
-          if (path.endsWith('/answer')) {
-            return _json(200, {
-              'data': {
-                'relay_session_id': _relayId,
-                'viewer_session_id': _viewerId,
-                'remote_ice_candidates': [],
-                'ice_gathering_state': 'complete',
-              },
-            });
-          }
-          if (path == '/api/cameras/$_camId/timeline') {
-            return _json(200, {
-              'data': {
-                'camera_source_id': _camId,
-                'from_us': _fixedNow
-                    .subtract(const Duration(hours: 2))
-                    .microsecondsSinceEpoch,
-                'to_us': _fixedNow.microsecondsSinceEpoch,
-                'blocks': [
-                  {
-                    'id': 'blk-1',
-                    'recording_block_id': 'rb-1',
-                    'camera_source_id': _camId,
-                    'timeline_start_us': blockStart.microsecondsSinceEpoch,
-                    'timeline_end_us': blockEnd.microsecondsSinceEpoch,
-                    'playable?': true,
-                  },
-                ],
-                'gaps': [],
-                'buckets': [],
-              },
-            });
-          }
-          if (path == '/api/mobile/v1/cameras/$_camId/playback') {
-            playbackRequests++;
-            final body =
-                jsonDecode(utf8.decode(req.body!)) as Map<String, Object?>;
-            playbackBodies.add(body);
-            final response = _json(200, {
-              'data': {
-                'playlist_path':
-                    '/api/mobile/v1/hls/synthetic-ticket-$playbackRequests/index.m3u8',
-                'expires_at': _fixedNow
-                    .add(const Duration(minutes: 10))
-                    .toIso8601String(),
-                'from_us': body['from_us'],
-                'to_us': body['to_us'],
-              },
-            });
-            final gate = playbackGate;
-            return gate == null ? response : gate.future.then((_) => response);
-          }
-          return _json(200, {'ok': true});
-        });
-
-        final api = CameraApi(
-          api: ServiceRadarApi(httpClient: httpClient, now: () => _fixedNow),
-          httpClient: httpClient,
-          baseUri: _baseUri,
-          auth: _FakeAuth(),
-          now: () => _fixedNow,
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.iOS,
         );
-        final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
-        addTearDown(queue.dispose);
-        final pipController = CameraPipController();
-        addTearDown(pipController.dispose);
-
-        await tester.pumpWidget(
-          MaterialApp(
-            theme: buildShiftTheme(Brightness.light, TargetPlatform.iOS),
-            home: MediaQuery(
-              data: const MediaQueryData(
-                size: Size(390, 844),
-                disableAnimations: true,
-              ),
-              child: CameraDetailScreen(
-                camera: _makeCamera(),
-                api: api,
-                snapshotQueue: queue,
-                baseUri: _baseUri,
-                bootstrap: _makeBootstrap(),
-                liveRegistry: CameraLiveSessionRegistry(),
-                peerFactory: peerFactory,
-                hlsPlayerFactory: hlsFactory,
-                pipController: pipController,
-                isMeteredNetwork: () => false,
-                now: _fixedNow,
-              ),
-            ),
-          ),
-        );
-        await tester.pump();
-        await tester.pump(const Duration(seconds: 2));
+        final hlsFactory = h.hlsFactory;
+        final playbackBodies = h.playbackBodies;
 
         // Enter recorded HLS playback.
         await tester.tap(find.text('Recorded, 10 min'));
@@ -1863,7 +1436,7 @@ void main() {
         });
         await tester.pump();
         await tester.pump();
-        expect(playbackRequests, 2);
+        expect(h.playbackRequests, 2);
         final replacement = hlsFactory.created.last;
         expect(replacement.isInitialized, isFalse);
 
@@ -1873,17 +1446,17 @@ void main() {
           'positionMs': 95000,
           'isPlaying': true,
         });
-        final renewalGate = playbackGate = Completer<void>();
+        final renewalGate = h.playbackGate = Completer<void>();
         replacement.seekExpiresTicket = true;
         replacement.initGate!.complete();
         await tester.pump();
         await tester.pump();
         expect(replacement.playCount, 0);
-        playbackGate = null;
+        h.playbackGate = null;
         renewalGate.complete();
         await tester.pump();
 
-        expect(playbackRequests, 3);
+        expect(h.playbackRequests, 3);
         expect(
           playbackBodies.last['from_us'],
           (playbackBodies[1]['from_us']! as int) +
@@ -1895,159 +1468,11 @@ void main() {
     testWidgets(
       'dismissing iOS PiP in the background defers the inline seek until the app returns',
       (tester) async {
-        tester.view.physicalSize = const Size(390, 844);
-        tester.view.devicePixelRatio = 1.0;
-        addTearDown(tester.view.resetPhysicalSize);
-        addTearDown(tester.view.resetDevicePixelRatio);
-
-        final peerFactory = _PipFakePeerFactory();
-        final hlsFactory = _PipFakeHlsFactory();
-        final calls = <MethodCall>[];
-        var playbackRequests = 0;
-        final playbackBodies = <Map<String, Object?>>[];
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-            .setMockMethodCallHandler(
-              const MethodChannel(MethodChannelCameraPipBridge.channelName),
-              (call) async {
-                calls.add(call);
-                if (call.method == 'isSupported') return true;
-                if (call.method == 'enterPiP') return true;
-                return null;
-              },
-            );
-        addTearDown(() {
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-              .setMockMethodCallHandler(
-                const MethodChannel(MethodChannelCameraPipBridge.channelName),
-                null,
-              );
-        });
-
-        final blockStart = _fixedNow.subtract(const Duration(minutes: 15));
-        final blockEnd = _fixedNow.subtract(const Duration(minutes: 5));
-        final httpClient = _FakeHttpClient((req) {
-          final path = req.uri.path;
-          if (path == '/api/cameras/$_camId/snapshot' ||
-              path.startsWith('/api/cameras/$_camId/timeline/thumbnails/')) {
-            return _png(_fixedNow);
-          }
-          if (path == '/api/camera-relay-sessions' && req.method == 'POST') {
-            return _json(200, {
-              'data': {
-                'id': _relayId,
-                'camera_source_id': _camId,
-                'status': 'active',
-                'playback_state': 'ready',
-                'webrtc_enabled': true,
-                'ice_servers': [],
-              },
-            });
-          }
-          if (path == '/api/camera-relay-sessions/$_relayId/webrtc/session' &&
-              req.method == 'POST') {
-            return _json(200, {
-              'data': {
-                'relay_session_id': _relayId,
-                'viewer_session_id': _viewerId,
-                'offer_sdp': 'v=0\r\ns=synthetic-offer\r\n',
-                'ice_servers': [],
-                'remote_ice_candidates': [],
-                'ice_gathering_state': 'complete',
-              },
-            });
-          }
-          if (path.endsWith('/answer')) {
-            return _json(200, {
-              'data': {
-                'relay_session_id': _relayId,
-                'viewer_session_id': _viewerId,
-                'remote_ice_candidates': [],
-                'ice_gathering_state': 'complete',
-              },
-            });
-          }
-          if (path == '/api/cameras/$_camId/timeline') {
-            return _json(200, {
-              'data': {
-                'camera_source_id': _camId,
-                'from_us': _fixedNow
-                    .subtract(const Duration(hours: 2))
-                    .microsecondsSinceEpoch,
-                'to_us': _fixedNow.microsecondsSinceEpoch,
-                'blocks': [
-                  {
-                    'id': 'blk-1',
-                    'recording_block_id': 'rb-1',
-                    'camera_source_id': _camId,
-                    'timeline_start_us': blockStart.microsecondsSinceEpoch,
-                    'timeline_end_us': blockEnd.microsecondsSinceEpoch,
-                    'playable?': true,
-                  },
-                ],
-                'gaps': [],
-                'buckets': [],
-              },
-            });
-          }
-          if (path == '/api/mobile/v1/cameras/$_camId/playback') {
-            playbackRequests++;
-            final body =
-                jsonDecode(utf8.decode(req.body!)) as Map<String, Object?>;
-            playbackBodies.add(body);
-            final response = _json(200, {
-              'data': {
-                'playlist_path':
-                    '/api/mobile/v1/hls/synthetic-ticket-$playbackRequests/index.m3u8',
-                'expires_at': _fixedNow
-                    .add(const Duration(minutes: 10))
-                    .toIso8601String(),
-                'from_us': body['from_us'],
-                'to_us': body['to_us'],
-              },
-            });
-            return response;
-          }
-          return _json(200, {'ok': true});
-        });
-
-        final api = CameraApi(
-          api: ServiceRadarApi(httpClient: httpClient, now: () => _fixedNow),
-          httpClient: httpClient,
-          baseUri: _baseUri,
-          auth: _FakeAuth(),
-          now: () => _fixedNow,
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.iOS,
         );
-        final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
-        addTearDown(queue.dispose);
-        final pipController = CameraPipController();
-        addTearDown(pipController.dispose);
-
-        await tester.pumpWidget(
-          MaterialApp(
-            theme: buildShiftTheme(Brightness.light, TargetPlatform.iOS),
-            home: MediaQuery(
-              data: const MediaQueryData(
-                size: Size(390, 844),
-                disableAnimations: true,
-              ),
-              child: CameraDetailScreen(
-                camera: _makeCamera(),
-                api: api,
-                snapshotQueue: queue,
-                baseUri: _baseUri,
-                bootstrap: _makeBootstrap(),
-                liveRegistry: CameraLiveSessionRegistry(),
-                peerFactory: peerFactory,
-                hlsPlayerFactory: hlsFactory,
-                pipController: pipController,
-                isMeteredNetwork: () => false,
-                now: _fixedNow,
-              ),
-            ),
-          ),
-        );
-        await tester.pump();
-        await tester.pump(const Duration(seconds: 2));
+        final hlsFactory = h.hlsFactory;
 
         // Enter recorded HLS playback.
         await tester.tap(find.text('Recorded, 10 min'));
@@ -2086,168 +1511,184 @@ void main() {
         await tester.pump();
         expect(player.seeks, [const Duration(seconds: 95)]);
         expect(player.isPlaying, isFalse);
-        expect(playbackRequests, 1);
+        expect(h.playbackRequests, 1);
+      },
+    );
+
+    testWidgets(
+      'resuming after the App Lock timeout lapsed never seeks or rebuilds the inline player',
+      (tester) async {
+        final appLock = AppLockController(
+          authProvider: const _FakeDeviceAuth(),
+          initialTimeoutSeconds: 60,
+        );
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.iOS,
+          isAppLocked: () => appLock.isLocked,
+        );
+        // Enter recorded HLS playback and start iOS PiP (floating overlay).
+        await tester.tap(find.text('Recorded, 10 min'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        final player = h.hlsFactory.created.single;
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_pip_button')),
+        );
+        await tester.pump();
+        await _emitNativePipEvent(tester, {
+          'event': 'active',
+          'inPipWindow': false,
+        });
+        expect(player.isPlaying, isFalse);
+
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await tester.pump();
+        await _emitNativePipEvent(tester, {
+          'event': 'stopped',
+          'inPipWindow': false,
+          'positionMs': 95000,
+          'isPlaying': false,
+        });
+        appLock.onBackground(_fixedNow);
+        expect(
+          appLock.onForeground(_fixedNow.add(const Duration(minutes: 2))),
+          isTrue,
+        );
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pump();
+        await tester.pump();
+
+        expect(player.seeks, isEmpty);
+        expect(h.hlsFactory.created, hasLength(1));
+        expect(h.playbackRequests, 1);
+      },
+    );
+
+    testWidgets(
+      'restoring iOS PiP while the app is still in the background seeks once, after the app resumes',
+      (tester) async {
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.iOS,
+        );
+        // Enter recorded HLS playback and start iOS PiP (floating overlay).
+        await tester.tap(find.text('Recorded, 10 min'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        final player = h.hlsFactory.created.single;
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_pip_button')),
+        );
+        await tester.pump();
+        await _emitNativePipEvent(tester, {
+          'event': 'active',
+          'inPipWindow': false,
+        });
+        expect(player.isPlaying, isFalse);
+
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await tester.pump();
+        await _emitNativePipEvent(tester, {
+          'event': 'restored',
+          'inPipWindow': false,
+          'positionMs': 95000,
+          'isPlaying': true,
+        });
+        await tester.pump();
+        expect(player.seeks, isEmpty);
+        expect(player.isPlaying, isFalse);
+
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pump();
+        await tester.pump();
+        expect(player.seeks, [const Duration(seconds: 95)]);
+        expect(player.isPlaying, isTrue);
+      },
+    );
+
+    testWidgets(
+      'returning to the app during iOS PiP after a background rollover keeps the native position for renewal',
+      (tester) async {
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.iOS,
+        );
+        // Enter recorded HLS playback and start iOS PiP (floating overlay).
+        await tester.tap(find.text('Recorded, 10 min'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        final player = h.hlsFactory.created.single;
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_pip_button')),
+        );
+        await tester.pump();
+        await _emitNativePipEvent(tester, {
+          'event': 'active',
+          'inPipWindow': false,
+        });
+        expect(player.isPlaying, isFalse);
+
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await tester.pump();
+        await _emitNativePipEvent(tester, {
+          'event': 'progress',
+          'inPipWindow': false,
+          'positionMs': const Duration(minutes: 9, seconds: 30).inMilliseconds,
+          'isPlaying': true,
+        });
+        await tester.pump();
+        expect(h.playbackRequests, 2);
+        await _emitNativePipEvent(tester, {
+          'event': 'ended',
+          'inPipWindow': false,
+          'positionMs': const Duration(minutes: 10).inMilliseconds,
+          'isPlaying': false,
+        });
+        await tester.pump();
+        await _emitNativePipEvent(tester, {
+          'event': 'progress',
+          'inPipWindow': false,
+          'positionMs': 30000,
+          'isPlaying': true,
+        });
+
+        // The operator returns to the app while the floating player keeps
+        // playing the replacement window.
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pump();
+        await tester.pump();
+
+        await _emitNativePipEvent(tester, {
+          'event': 'failed',
+          'inPipWindow': false,
+          'authError': true,
+        });
+        await tester.pump();
+        await tester.pump();
+        expect(h.playbackRequests, 3);
+        expect(
+          h.playbackBodies.last['from_us'],
+          (h.playbackBodies[1]['from_us']! as int) +
+              const Duration(seconds: 30).inMicroseconds,
+        );
       },
     );
 
     testWidgets(
       'a ticket renewal that completes after background PiP dismissal waits for the app to return before building a player',
       (tester) async {
-        tester.view.physicalSize = const Size(390, 844);
-        tester.view.devicePixelRatio = 1.0;
-        addTearDown(tester.view.resetPhysicalSize);
-        addTearDown(tester.view.resetDevicePixelRatio);
-
-        final peerFactory = _PipFakePeerFactory();
-        final hlsFactory = _PipFakeHlsFactory();
-        final calls = <MethodCall>[];
-        var playbackRequests = 0;
-        Completer<void>? playbackGate;
-        final playbackBodies = <Map<String, Object?>>[];
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-            .setMockMethodCallHandler(
-              const MethodChannel(MethodChannelCameraPipBridge.channelName),
-              (call) async {
-                calls.add(call);
-                if (call.method == 'isSupported') return true;
-                if (call.method == 'enterPiP') return true;
-                return null;
-              },
-            );
-        addTearDown(() {
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-              .setMockMethodCallHandler(
-                const MethodChannel(MethodChannelCameraPipBridge.channelName),
-                null,
-              );
-        });
-
-        final blockStart = _fixedNow.subtract(const Duration(minutes: 15));
-        final blockEnd = _fixedNow.subtract(const Duration(minutes: 5));
-        final httpClient = _FakeHttpClient((req) {
-          final path = req.uri.path;
-          if (path == '/api/cameras/$_camId/snapshot' ||
-              path.startsWith('/api/cameras/$_camId/timeline/thumbnails/')) {
-            return _png(_fixedNow);
-          }
-          if (path == '/api/camera-relay-sessions' && req.method == 'POST') {
-            return _json(200, {
-              'data': {
-                'id': _relayId,
-                'camera_source_id': _camId,
-                'status': 'active',
-                'playback_state': 'ready',
-                'webrtc_enabled': true,
-                'ice_servers': [],
-              },
-            });
-          }
-          if (path == '/api/camera-relay-sessions/$_relayId/webrtc/session' &&
-              req.method == 'POST') {
-            return _json(200, {
-              'data': {
-                'relay_session_id': _relayId,
-                'viewer_session_id': _viewerId,
-                'offer_sdp': 'v=0\r\ns=synthetic-offer\r\n',
-                'ice_servers': [],
-                'remote_ice_candidates': [],
-                'ice_gathering_state': 'complete',
-              },
-            });
-          }
-          if (path.endsWith('/answer')) {
-            return _json(200, {
-              'data': {
-                'relay_session_id': _relayId,
-                'viewer_session_id': _viewerId,
-                'remote_ice_candidates': [],
-                'ice_gathering_state': 'complete',
-              },
-            });
-          }
-          if (path == '/api/cameras/$_camId/timeline') {
-            return _json(200, {
-              'data': {
-                'camera_source_id': _camId,
-                'from_us': _fixedNow
-                    .subtract(const Duration(hours: 2))
-                    .microsecondsSinceEpoch,
-                'to_us': _fixedNow.microsecondsSinceEpoch,
-                'blocks': [
-                  {
-                    'id': 'blk-1',
-                    'recording_block_id': 'rb-1',
-                    'camera_source_id': _camId,
-                    'timeline_start_us': blockStart.microsecondsSinceEpoch,
-                    'timeline_end_us': blockEnd.microsecondsSinceEpoch,
-                    'playable?': true,
-                  },
-                ],
-                'gaps': [],
-                'buckets': [],
-              },
-            });
-          }
-          if (path == '/api/mobile/v1/cameras/$_camId/playback') {
-            playbackRequests++;
-            final body =
-                jsonDecode(utf8.decode(req.body!)) as Map<String, Object?>;
-            playbackBodies.add(body);
-            final response = _json(200, {
-              'data': {
-                'playlist_path':
-                    '/api/mobile/v1/hls/synthetic-ticket-$playbackRequests/index.m3u8',
-                'expires_at': _fixedNow
-                    .add(const Duration(minutes: 10))
-                    .toIso8601String(),
-                'from_us': body['from_us'],
-                'to_us': body['to_us'],
-              },
-            });
-            final gate = playbackGate;
-            return gate == null ? response : gate.future.then((_) => response);
-          }
-          return _json(200, {'ok': true});
-        });
-
-        final api = CameraApi(
-          api: ServiceRadarApi(httpClient: httpClient, now: () => _fixedNow),
-          httpClient: httpClient,
-          baseUri: _baseUri,
-          auth: _FakeAuth(),
-          now: () => _fixedNow,
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.iOS,
         );
-        final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
-        addTearDown(queue.dispose);
-        final pipController = CameraPipController();
-        addTearDown(pipController.dispose);
-
-        await tester.pumpWidget(
-          MaterialApp(
-            theme: buildShiftTheme(Brightness.light, TargetPlatform.iOS),
-            home: MediaQuery(
-              data: const MediaQueryData(
-                size: Size(390, 844),
-                disableAnimations: true,
-              ),
-              child: CameraDetailScreen(
-                camera: _makeCamera(),
-                api: api,
-                snapshotQueue: queue,
-                baseUri: _baseUri,
-                bootstrap: _makeBootstrap(),
-                liveRegistry: CameraLiveSessionRegistry(),
-                peerFactory: peerFactory,
-                hlsPlayerFactory: hlsFactory,
-                pipController: pipController,
-                isMeteredNetwork: () => false,
-                now: _fixedNow,
-              ),
-            ),
-          ),
-        );
-        await tester.pump();
-        await tester.pump(const Duration(seconds: 2));
+        final hlsFactory = h.hlsFactory;
 
         // Enter recorded HLS playback.
         await tester.tap(find.text('Recorded, 10 min'));
@@ -2271,7 +1712,7 @@ void main() {
 
         tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
         await tester.pump();
-        final renewalGate = playbackGate = Completer<void>();
+        final renewalGate = h.playbackGate = Completer<void>();
         await _emitNativePipEvent(tester, {
           'event': 'failed',
           'inPipWindow': false,
@@ -2279,14 +1720,14 @@ void main() {
           'authError': true,
         });
         await tester.pump();
-        expect(playbackRequests, 2);
+        expect(h.playbackRequests, 2);
         await _emitNativePipEvent(tester, {
           'event': 'stopped',
           'inPipWindow': false,
           'positionMs': 30000,
           'isPlaying': false,
         });
-        playbackGate = null;
+        h.playbackGate = null;
         renewalGate.complete();
         await tester.pump();
         await tester.pump();
@@ -2301,166 +1742,19 @@ void main() {
         final replacement = hlsFactory.created.last;
         expect(replacement.uri.path, contains('synthetic-ticket-2'));
         expect(replacement.isPlaying, isFalse);
-        expect(playbackRequests, 2);
+        expect(h.playbackRequests, 2);
       },
     );
 
     testWidgets(
       'seeking back in iOS PiP while the next recording window loads keeps the current window',
       (tester) async {
-        tester.view.physicalSize = const Size(390, 844);
-        tester.view.devicePixelRatio = 1.0;
-        addTearDown(tester.view.resetPhysicalSize);
-        addTearDown(tester.view.resetDevicePixelRatio);
-
-        final peerFactory = _PipFakePeerFactory();
-        final hlsFactory = _PipFakeHlsFactory();
-        final calls = <MethodCall>[];
-        var playbackRequests = 0;
-        Completer<void>? playbackGate;
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-            .setMockMethodCallHandler(
-              const MethodChannel(MethodChannelCameraPipBridge.channelName),
-              (call) async {
-                calls.add(call);
-                if (call.method == 'isSupported') return true;
-                if (call.method == 'enterPiP') return true;
-                return null;
-              },
-            );
-        addTearDown(() {
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-              .setMockMethodCallHandler(
-                const MethodChannel(MethodChannelCameraPipBridge.channelName),
-                null,
-              );
-        });
-
-        final blockStart = _fixedNow.subtract(const Duration(minutes: 15));
-        final blockEnd = _fixedNow.subtract(const Duration(minutes: 5));
-        final httpClient = _FakeHttpClient((req) {
-          final path = req.uri.path;
-          if (path == '/api/cameras/$_camId/snapshot' ||
-              path.startsWith('/api/cameras/$_camId/timeline/thumbnails/')) {
-            return _png(_fixedNow);
-          }
-          if (path == '/api/camera-relay-sessions' && req.method == 'POST') {
-            return _json(200, {
-              'data': {
-                'id': _relayId,
-                'camera_source_id': _camId,
-                'status': 'active',
-                'playback_state': 'ready',
-                'webrtc_enabled': true,
-                'ice_servers': [],
-              },
-            });
-          }
-          if (path == '/api/camera-relay-sessions/$_relayId/webrtc/session' &&
-              req.method == 'POST') {
-            return _json(200, {
-              'data': {
-                'relay_session_id': _relayId,
-                'viewer_session_id': _viewerId,
-                'offer_sdp': 'v=0\r\ns=synthetic-offer\r\n',
-                'ice_servers': [],
-                'remote_ice_candidates': [],
-                'ice_gathering_state': 'complete',
-              },
-            });
-          }
-          if (path.endsWith('/answer')) {
-            return _json(200, {
-              'data': {
-                'relay_session_id': _relayId,
-                'viewer_session_id': _viewerId,
-                'remote_ice_candidates': [],
-                'ice_gathering_state': 'complete',
-              },
-            });
-          }
-          if (path == '/api/cameras/$_camId/timeline') {
-            return _json(200, {
-              'data': {
-                'camera_source_id': _camId,
-                'from_us': _fixedNow
-                    .subtract(const Duration(hours: 2))
-                    .microsecondsSinceEpoch,
-                'to_us': _fixedNow.microsecondsSinceEpoch,
-                'blocks': [
-                  {
-                    'id': 'blk-1',
-                    'recording_block_id': 'rb-1',
-                    'camera_source_id': _camId,
-                    'timeline_start_us': blockStart.microsecondsSinceEpoch,
-                    'timeline_end_us': blockEnd.microsecondsSinceEpoch,
-                    'playable?': true,
-                  },
-                ],
-                'gaps': [],
-                'buckets': [],
-              },
-            });
-          }
-          if (path == '/api/mobile/v1/cameras/$_camId/playback') {
-            playbackRequests++;
-            final body =
-                jsonDecode(utf8.decode(req.body!)) as Map<String, Object?>;
-            final response = _json(200, {
-              'data': {
-                'playlist_path':
-                    '/api/mobile/v1/hls/synthetic-ticket-$playbackRequests/index.m3u8',
-                'expires_at': _fixedNow
-                    .add(const Duration(minutes: 10))
-                    .toIso8601String(),
-                'from_us': body['from_us'],
-                'to_us': body['to_us'],
-              },
-            });
-            final gate = playbackGate;
-            return gate == null ? response : gate.future.then((_) => response);
-          }
-          return _json(200, {'ok': true});
-        });
-
-        final api = CameraApi(
-          api: ServiceRadarApi(httpClient: httpClient, now: () => _fixedNow),
-          httpClient: httpClient,
-          baseUri: _baseUri,
-          auth: _FakeAuth(),
-          now: () => _fixedNow,
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.iOS,
         );
-        final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
-        addTearDown(queue.dispose);
-        final pipController = CameraPipController();
-        addTearDown(pipController.dispose);
-
-        await tester.pumpWidget(
-          MaterialApp(
-            theme: buildShiftTheme(Brightness.light, TargetPlatform.iOS),
-            home: MediaQuery(
-              data: const MediaQueryData(
-                size: Size(390, 844),
-                disableAnimations: true,
-              ),
-              child: CameraDetailScreen(
-                camera: _makeCamera(),
-                api: api,
-                snapshotQueue: queue,
-                baseUri: _baseUri,
-                bootstrap: _makeBootstrap(),
-                liveRegistry: CameraLiveSessionRegistry(),
-                peerFactory: peerFactory,
-                hlsPlayerFactory: hlsFactory,
-                pipController: pipController,
-                isMeteredNetwork: () => false,
-                now: _fixedNow,
-              ),
-            ),
-          ),
-        );
-        await tester.pump();
-        await tester.pump(const Duration(seconds: 2));
+        final hlsFactory = h.hlsFactory;
+        final calls = h.calls;
 
         // Enter recorded HLS playback.
         await tester.tap(find.text('Recorded, 10 min'));
@@ -2483,7 +1777,7 @@ void main() {
         expect(player.isPlaying, isFalse);
 
         final gate = Completer<void>();
-        playbackGate = gate;
+        h.playbackGate = gate;
         await _emitNativePipEvent(tester, {
           'event': 'ended',
           'inPipWindow': false,
@@ -2491,14 +1785,14 @@ void main() {
           'isPlaying': false,
         });
         await tester.pump();
-        expect(playbackRequests, 2);
+        expect(h.playbackRequests, 2);
         await _emitNativePipEvent(tester, {
           'event': 'progress',
           'inPipWindow': false,
           'positionMs': const Duration(minutes: 9).inMilliseconds,
           'isPlaying': true,
         });
-        playbackGate = null;
+        h.playbackGate = null;
         gate.complete();
         await tester.pump();
         await tester.pump();
@@ -2516,157 +1810,11 @@ void main() {
     testWidgets(
       'selecting a recording during iOS PiP does not hand the previous recording position or pause to the new selection',
       (tester) async {
-        tester.view.physicalSize = const Size(390, 844);
-        tester.view.devicePixelRatio = 1.0;
-        addTearDown(tester.view.resetPhysicalSize);
-        addTearDown(tester.view.resetDevicePixelRatio);
-
-        final peerFactory = _PipFakePeerFactory();
-        final hlsFactory = _PipFakeHlsFactory();
-        final calls = <MethodCall>[];
-        var playbackRequests = 0;
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-            .setMockMethodCallHandler(
-              const MethodChannel(MethodChannelCameraPipBridge.channelName),
-              (call) async {
-                calls.add(call);
-                if (call.method == 'isSupported') return true;
-                if (call.method == 'enterPiP') return true;
-                return null;
-              },
-            );
-        addTearDown(() {
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-              .setMockMethodCallHandler(
-                const MethodChannel(MethodChannelCameraPipBridge.channelName),
-                null,
-              );
-        });
-
-        final blockStart = _fixedNow.subtract(const Duration(minutes: 15));
-        final blockEnd = _fixedNow.subtract(const Duration(minutes: 5));
-        final httpClient = _FakeHttpClient((req) {
-          final path = req.uri.path;
-          if (path == '/api/cameras/$_camId/snapshot' ||
-              path.startsWith('/api/cameras/$_camId/timeline/thumbnails/')) {
-            return _png(_fixedNow);
-          }
-          if (path == '/api/camera-relay-sessions' && req.method == 'POST') {
-            return _json(200, {
-              'data': {
-                'id': _relayId,
-                'camera_source_id': _camId,
-                'status': 'active',
-                'playback_state': 'ready',
-                'webrtc_enabled': true,
-                'ice_servers': [],
-              },
-            });
-          }
-          if (path == '/api/camera-relay-sessions/$_relayId/webrtc/session' &&
-              req.method == 'POST') {
-            return _json(200, {
-              'data': {
-                'relay_session_id': _relayId,
-                'viewer_session_id': _viewerId,
-                'offer_sdp': 'v=0\r\ns=synthetic-offer\r\n',
-                'ice_servers': [],
-                'remote_ice_candidates': [],
-                'ice_gathering_state': 'complete',
-              },
-            });
-          }
-          if (path.endsWith('/answer')) {
-            return _json(200, {
-              'data': {
-                'relay_session_id': _relayId,
-                'viewer_session_id': _viewerId,
-                'remote_ice_candidates': [],
-                'ice_gathering_state': 'complete',
-              },
-            });
-          }
-          if (path == '/api/cameras/$_camId/timeline') {
-            return _json(200, {
-              'data': {
-                'camera_source_id': _camId,
-                'from_us': _fixedNow
-                    .subtract(const Duration(hours: 2))
-                    .microsecondsSinceEpoch,
-                'to_us': _fixedNow.microsecondsSinceEpoch,
-                'blocks': [
-                  {
-                    'id': 'blk-1',
-                    'recording_block_id': 'rb-1',
-                    'camera_source_id': _camId,
-                    'timeline_start_us': blockStart.microsecondsSinceEpoch,
-                    'timeline_end_us': blockEnd.microsecondsSinceEpoch,
-                    'playable?': true,
-                  },
-                ],
-                'gaps': [],
-                'buckets': [],
-              },
-            });
-          }
-          if (path == '/api/mobile/v1/cameras/$_camId/playback') {
-            playbackRequests++;
-            final body =
-                jsonDecode(utf8.decode(req.body!)) as Map<String, Object?>;
-            final response = _json(200, {
-              'data': {
-                'playlist_path':
-                    '/api/mobile/v1/hls/synthetic-ticket-$playbackRequests/index.m3u8',
-                'expires_at': _fixedNow
-                    .add(const Duration(minutes: 10))
-                    .toIso8601String(),
-                'from_us': body['from_us'],
-                'to_us': body['to_us'],
-              },
-            });
-            return response;
-          }
-          return _json(200, {'ok': true});
-        });
-
-        final api = CameraApi(
-          api: ServiceRadarApi(httpClient: httpClient, now: () => _fixedNow),
-          httpClient: httpClient,
-          baseUri: _baseUri,
-          auth: _FakeAuth(),
-          now: () => _fixedNow,
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.iOS,
         );
-        final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
-        addTearDown(queue.dispose);
-        final pipController = CameraPipController();
-        addTearDown(pipController.dispose);
-
-        await tester.pumpWidget(
-          MaterialApp(
-            theme: buildShiftTheme(Brightness.light, TargetPlatform.iOS),
-            home: MediaQuery(
-              data: const MediaQueryData(
-                size: Size(390, 844),
-                disableAnimations: true,
-              ),
-              child: CameraDetailScreen(
-                camera: _makeCamera(),
-                api: api,
-                snapshotQueue: queue,
-                baseUri: _baseUri,
-                bootstrap: _makeBootstrap(),
-                liveRegistry: CameraLiveSessionRegistry(),
-                peerFactory: peerFactory,
-                hlsPlayerFactory: hlsFactory,
-                pipController: pipController,
-                isMeteredNetwork: () => false,
-                now: _fixedNow,
-              ),
-            ),
-          ),
-        );
-        await tester.pump();
-        await tester.pump(const Duration(seconds: 2));
+        final hlsFactory = h.hlsFactory;
 
         // Enter recorded HLS playback.
         await tester.tap(find.text('Recorded, 10 min'));
@@ -2710,156 +1858,13 @@ void main() {
     testWidgets(
       'Android in-window PiP keeps recorded playback across window rollover and a dismissed PiP never restarts a background player',
       (tester) async {
-        tester.view.physicalSize = const Size(390, 844);
-        tester.view.devicePixelRatio = 1.0;
-        addTearDown(tester.view.resetPhysicalSize);
-        addTearDown(tester.view.resetDevicePixelRatio);
-
-        final peerFactory = _PipFakePeerFactory();
-        final hlsFactory = _PipFakeHlsFactory();
-        final calls = <MethodCall>[];
-        var playbackRequests = 0;
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-            .setMockMethodCallHandler(
-              const MethodChannel(MethodChannelCameraPipBridge.channelName),
-              (call) async {
-                calls.add(call);
-                if (call.method == 'isSupported') return true;
-                if (call.method == 'enterPiP') return true;
-                return null;
-              },
-            );
-        addTearDown(() {
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-              .setMockMethodCallHandler(
-                const MethodChannel(MethodChannelCameraPipBridge.channelName),
-                null,
-              );
-        });
-
-        final blockStart = _fixedNow.subtract(const Duration(minutes: 15));
-        final blockEnd = _fixedNow.subtract(const Duration(minutes: 5));
-        final httpClient = _FakeHttpClient((req) {
-          final path = req.uri.path;
-          if (path == '/api/cameras/$_camId/snapshot' ||
-              path.startsWith('/api/cameras/$_camId/timeline/thumbnails/')) {
-            return _png(_fixedNow);
-          }
-          if (path == '/api/camera-relay-sessions' && req.method == 'POST') {
-            return _json(200, {
-              'data': {
-                'id': _relayId,
-                'camera_source_id': _camId,
-                'status': 'active',
-                'playback_state': 'ready',
-                'webrtc_enabled': true,
-                'ice_servers': [],
-              },
-            });
-          }
-          if (path == '/api/camera-relay-sessions/$_relayId/webrtc/session' &&
-              req.method == 'POST') {
-            return _json(200, {
-              'data': {
-                'relay_session_id': _relayId,
-                'viewer_session_id': _viewerId,
-                'offer_sdp': 'v=0\r\ns=synthetic-offer\r\n',
-                'ice_servers': [],
-                'remote_ice_candidates': [],
-                'ice_gathering_state': 'complete',
-              },
-            });
-          }
-          if (path.endsWith('/answer')) {
-            return _json(200, {
-              'data': {
-                'relay_session_id': _relayId,
-                'viewer_session_id': _viewerId,
-                'remote_ice_candidates': [],
-                'ice_gathering_state': 'complete',
-              },
-            });
-          }
-          if (path == '/api/cameras/$_camId/timeline') {
-            return _json(200, {
-              'data': {
-                'camera_source_id': _camId,
-                'from_us': _fixedNow
-                    .subtract(const Duration(hours: 2))
-                    .microsecondsSinceEpoch,
-                'to_us': _fixedNow.microsecondsSinceEpoch,
-                'blocks': [
-                  {
-                    'id': 'blk-1',
-                    'recording_block_id': 'rb-1',
-                    'camera_source_id': _camId,
-                    'timeline_start_us': blockStart.microsecondsSinceEpoch,
-                    'timeline_end_us': blockEnd.microsecondsSinceEpoch,
-                    'playable?': true,
-                  },
-                ],
-                'gaps': [],
-                'buckets': [],
-              },
-            });
-          }
-          if (path == '/api/mobile/v1/cameras/$_camId/playback') {
-            playbackRequests++;
-            final body =
-                jsonDecode(utf8.decode(req.body!)) as Map<String, Object?>;
-            return _json(200, {
-              'data': {
-                'playlist_path':
-                    '/api/mobile/v1/hls/synthetic-ticket-$playbackRequests/index.m3u8',
-                'expires_at': _fixedNow
-                    .add(const Duration(minutes: 10))
-                    .toIso8601String(),
-                'from_us': body['from_us'],
-                'to_us': body['to_us'],
-              },
-            });
-          }
-          return _json(200, {'ok': true});
-        });
-
-        final api = CameraApi(
-          api: ServiceRadarApi(httpClient: httpClient, now: () => _fixedNow),
-          httpClient: httpClient,
-          baseUri: _baseUri,
-          auth: _FakeAuth(),
-          now: () => _fixedNow,
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.android,
         );
-        final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
-        addTearDown(queue.dispose);
-        final pipController = CameraPipController();
-        addTearDown(pipController.dispose);
-
-        await tester.pumpWidget(
-          MaterialApp(
-            theme: buildShiftTheme(Brightness.light, TargetPlatform.android),
-            home: MediaQuery(
-              data: const MediaQueryData(
-                size: Size(390, 844),
-                disableAnimations: true,
-              ),
-              child: CameraDetailScreen(
-                camera: _makeCamera(),
-                api: api,
-                snapshotQueue: queue,
-                baseUri: _baseUri,
-                bootstrap: _makeBootstrap(),
-                liveRegistry: CameraLiveSessionRegistry(),
-                peerFactory: peerFactory,
-                hlsPlayerFactory: hlsFactory,
-                pipController: pipController,
-                isMeteredNetwork: () => false,
-                now: _fixedNow,
-              ),
-            ),
-          ),
-        );
-        await tester.pump();
-        await tester.pump(const Duration(seconds: 2));
+        final hlsFactory = h.hlsFactory;
+        final calls = h.calls;
+        final pipController = h.pipController;
 
         await tester.tap(find.text('Recorded, 10 min'));
         await tester.pump();
@@ -2886,7 +1891,7 @@ void main() {
         player.onStateChanged!();
         await tester.pump();
         await tester.pump();
-        expect(playbackRequests, 2);
+        expect(h.playbackRequests, 2);
         expect(hlsFactory.created, hasLength(2));
         final nextPlayer = hlsFactory.created.last;
         expect(nextPlayer.isInitialized, isFalse);
@@ -2907,159 +1912,11 @@ void main() {
     testWidgets(
       'seeking back while the next recording window loads keeps the current window',
       (tester) async {
-        tester.view.physicalSize = const Size(390, 844);
-        tester.view.devicePixelRatio = 1.0;
-        addTearDown(tester.view.resetPhysicalSize);
-        addTearDown(tester.view.resetDevicePixelRatio);
-
-        final peerFactory = _PipFakePeerFactory();
-        final hlsFactory = _PipFakeHlsFactory();
-        final calls = <MethodCall>[];
-        var playbackRequests = 0;
-        Completer<void>? playbackGate;
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-            .setMockMethodCallHandler(
-              const MethodChannel(MethodChannelCameraPipBridge.channelName),
-              (call) async {
-                calls.add(call);
-                if (call.method == 'isSupported') return true;
-                if (call.method == 'enterPiP') return true;
-                return null;
-              },
-            );
-        addTearDown(() {
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-              .setMockMethodCallHandler(
-                const MethodChannel(MethodChannelCameraPipBridge.channelName),
-                null,
-              );
-        });
-
-        final blockStart = _fixedNow.subtract(const Duration(minutes: 15));
-        final blockEnd = _fixedNow.subtract(const Duration(minutes: 5));
-        final httpClient = _FakeHttpClient((req) {
-          final path = req.uri.path;
-          if (path == '/api/cameras/$_camId/snapshot' ||
-              path.startsWith('/api/cameras/$_camId/timeline/thumbnails/')) {
-            return _png(_fixedNow);
-          }
-          if (path == '/api/camera-relay-sessions' && req.method == 'POST') {
-            return _json(200, {
-              'data': {
-                'id': _relayId,
-                'camera_source_id': _camId,
-                'status': 'active',
-                'playback_state': 'ready',
-                'webrtc_enabled': true,
-                'ice_servers': [],
-              },
-            });
-          }
-          if (path == '/api/camera-relay-sessions/$_relayId/webrtc/session' &&
-              req.method == 'POST') {
-            return _json(200, {
-              'data': {
-                'relay_session_id': _relayId,
-                'viewer_session_id': _viewerId,
-                'offer_sdp': 'v=0\r\ns=synthetic-offer\r\n',
-                'ice_servers': [],
-                'remote_ice_candidates': [],
-                'ice_gathering_state': 'complete',
-              },
-            });
-          }
-          if (path.endsWith('/answer')) {
-            return _json(200, {
-              'data': {
-                'relay_session_id': _relayId,
-                'viewer_session_id': _viewerId,
-                'remote_ice_candidates': [],
-                'ice_gathering_state': 'complete',
-              },
-            });
-          }
-          if (path == '/api/cameras/$_camId/timeline') {
-            return _json(200, {
-              'data': {
-                'camera_source_id': _camId,
-                'from_us': _fixedNow
-                    .subtract(const Duration(hours: 2))
-                    .microsecondsSinceEpoch,
-                'to_us': _fixedNow.microsecondsSinceEpoch,
-                'blocks': [
-                  {
-                    'id': 'blk-1',
-                    'recording_block_id': 'rb-1',
-                    'camera_source_id': _camId,
-                    'timeline_start_us': blockStart.microsecondsSinceEpoch,
-                    'timeline_end_us': blockEnd.microsecondsSinceEpoch,
-                    'playable?': true,
-                  },
-                ],
-                'gaps': [],
-                'buckets': [],
-              },
-            });
-          }
-          if (path == '/api/mobile/v1/cameras/$_camId/playback') {
-            playbackRequests++;
-            final body =
-                jsonDecode(utf8.decode(req.body!)) as Map<String, Object?>;
-            final response = _json(200, {
-              'data': {
-                'playlist_path':
-                    '/api/mobile/v1/hls/synthetic-ticket-$playbackRequests/index.m3u8',
-                'expires_at': _fixedNow
-                    .add(const Duration(minutes: 10))
-                    .toIso8601String(),
-                'from_us': body['from_us'],
-                'to_us': body['to_us'],
-              },
-            });
-            final gate = playbackGate;
-            return gate == null ? response : gate.future.then((_) => response);
-          }
-          return _json(200, {'ok': true});
-        });
-
-        final api = CameraApi(
-          api: ServiceRadarApi(httpClient: httpClient, now: () => _fixedNow),
-          httpClient: httpClient,
-          baseUri: _baseUri,
-          auth: _FakeAuth(),
-          now: () => _fixedNow,
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.android,
         );
-        final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
-        addTearDown(queue.dispose);
-        final pipController = CameraPipController();
-        addTearDown(pipController.dispose);
-
-        await tester.pumpWidget(
-          MaterialApp(
-            theme: buildShiftTheme(Brightness.light, TargetPlatform.android),
-            home: MediaQuery(
-              data: const MediaQueryData(
-                size: Size(390, 844),
-                disableAnimations: true,
-              ),
-              child: CameraDetailScreen(
-                camera: _makeCamera(),
-                api: api,
-                snapshotQueue: queue,
-                baseUri: _baseUri,
-                bootstrap: _makeBootstrap(),
-                liveRegistry: CameraLiveSessionRegistry(),
-                peerFactory: peerFactory,
-                hlsPlayerFactory: hlsFactory,
-                pipController: pipController,
-                isMeteredNetwork: () => false,
-                now: _fixedNow,
-              ),
-            ),
-          ),
-        );
-        await tester.pump();
-        await tester.pump(const Duration(seconds: 2));
+        final hlsFactory = h.hlsFactory;
 
         await tester.tap(find.text('Recorded, 10 min'));
         await tester.pump();
@@ -3070,19 +1927,19 @@ void main() {
         // Playback reaches the end of the window while the next window is
         // still loading, and the operator seeks back before it arrives.
         final gate = Completer<void>();
-        playbackGate = gate;
+        h.playbackGate = gate;
         player
           ..totalDuration = const Duration(minutes: 10)
           ..currentPosition = const Duration(minutes: 10)
           ..playing = false;
         player.onStateChanged!();
         await tester.pump();
-        expect(playbackRequests, 2);
+        expect(h.playbackRequests, 2);
         await tester.tap(
           find.byKey(const ValueKey<String>('camera_back_10_button')),
         );
         await tester.pump();
-        playbackGate = null;
+        h.playbackGate = null;
         gate.complete();
         await tester.pump();
         await tester.pump();
@@ -3096,156 +1953,13 @@ void main() {
     testWidgets(
       'restoring Android in-window PiP while the next window initializes keeps recorded playback running',
       (tester) async {
-        tester.view.physicalSize = const Size(390, 844);
-        tester.view.devicePixelRatio = 1.0;
-        addTearDown(tester.view.resetPhysicalSize);
-        addTearDown(tester.view.resetDevicePixelRatio);
-
-        final peerFactory = _PipFakePeerFactory();
-        final hlsFactory = _PipFakeHlsFactory();
-        final calls = <MethodCall>[];
-        var playbackRequests = 0;
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-            .setMockMethodCallHandler(
-              const MethodChannel(MethodChannelCameraPipBridge.channelName),
-              (call) async {
-                calls.add(call);
-                if (call.method == 'isSupported') return true;
-                if (call.method == 'enterPiP') return true;
-                return null;
-              },
-            );
-        addTearDown(() {
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-              .setMockMethodCallHandler(
-                const MethodChannel(MethodChannelCameraPipBridge.channelName),
-                null,
-              );
-        });
-
-        final blockStart = _fixedNow.subtract(const Duration(minutes: 15));
-        final blockEnd = _fixedNow.subtract(const Duration(minutes: 5));
-        final httpClient = _FakeHttpClient((req) {
-          final path = req.uri.path;
-          if (path == '/api/cameras/$_camId/snapshot' ||
-              path.startsWith('/api/cameras/$_camId/timeline/thumbnails/')) {
-            return _png(_fixedNow);
-          }
-          if (path == '/api/camera-relay-sessions' && req.method == 'POST') {
-            return _json(200, {
-              'data': {
-                'id': _relayId,
-                'camera_source_id': _camId,
-                'status': 'active',
-                'playback_state': 'ready',
-                'webrtc_enabled': true,
-                'ice_servers': [],
-              },
-            });
-          }
-          if (path == '/api/camera-relay-sessions/$_relayId/webrtc/session' &&
-              req.method == 'POST') {
-            return _json(200, {
-              'data': {
-                'relay_session_id': _relayId,
-                'viewer_session_id': _viewerId,
-                'offer_sdp': 'v=0\r\ns=synthetic-offer\r\n',
-                'ice_servers': [],
-                'remote_ice_candidates': [],
-                'ice_gathering_state': 'complete',
-              },
-            });
-          }
-          if (path.endsWith('/answer')) {
-            return _json(200, {
-              'data': {
-                'relay_session_id': _relayId,
-                'viewer_session_id': _viewerId,
-                'remote_ice_candidates': [],
-                'ice_gathering_state': 'complete',
-              },
-            });
-          }
-          if (path == '/api/cameras/$_camId/timeline') {
-            return _json(200, {
-              'data': {
-                'camera_source_id': _camId,
-                'from_us': _fixedNow
-                    .subtract(const Duration(hours: 2))
-                    .microsecondsSinceEpoch,
-                'to_us': _fixedNow.microsecondsSinceEpoch,
-                'blocks': [
-                  {
-                    'id': 'blk-1',
-                    'recording_block_id': 'rb-1',
-                    'camera_source_id': _camId,
-                    'timeline_start_us': blockStart.microsecondsSinceEpoch,
-                    'timeline_end_us': blockEnd.microsecondsSinceEpoch,
-                    'playable?': true,
-                  },
-                ],
-                'gaps': [],
-                'buckets': [],
-              },
-            });
-          }
-          if (path == '/api/mobile/v1/cameras/$_camId/playback') {
-            playbackRequests++;
-            final body =
-                jsonDecode(utf8.decode(req.body!)) as Map<String, Object?>;
-            return _json(200, {
-              'data': {
-                'playlist_path':
-                    '/api/mobile/v1/hls/synthetic-ticket-$playbackRequests/index.m3u8',
-                'expires_at': _fixedNow
-                    .add(const Duration(minutes: 10))
-                    .toIso8601String(),
-                'from_us': body['from_us'],
-                'to_us': body['to_us'],
-              },
-            });
-          }
-          return _json(200, {'ok': true});
-        });
-
-        final api = CameraApi(
-          api: ServiceRadarApi(httpClient: httpClient, now: () => _fixedNow),
-          httpClient: httpClient,
-          baseUri: _baseUri,
-          auth: _FakeAuth(),
-          now: () => _fixedNow,
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.android,
         );
-        final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
-        addTearDown(queue.dispose);
-        final pipController = CameraPipController();
-        addTearDown(pipController.dispose);
-
-        await tester.pumpWidget(
-          MaterialApp(
-            theme: buildShiftTheme(Brightness.light, TargetPlatform.android),
-            home: MediaQuery(
-              data: const MediaQueryData(
-                size: Size(390, 844),
-                disableAnimations: true,
-              ),
-              child: CameraDetailScreen(
-                camera: _makeCamera(),
-                api: api,
-                snapshotQueue: queue,
-                baseUri: _baseUri,
-                bootstrap: _makeBootstrap(),
-                liveRegistry: CameraLiveSessionRegistry(),
-                peerFactory: peerFactory,
-                hlsPlayerFactory: hlsFactory,
-                pipController: pipController,
-                isMeteredNetwork: () => false,
-                now: _fixedNow,
-              ),
-            ),
-          ),
-        );
-        await tester.pump();
-        await tester.pump(const Duration(seconds: 2));
+        final hlsFactory = h.hlsFactory;
+        final calls = h.calls;
+        final pipController = h.pipController;
 
         await tester.tap(find.text('Recorded, 10 min'));
         await tester.pump();
@@ -3272,7 +1986,7 @@ void main() {
         player.onStateChanged!();
         await tester.pump();
         await tester.pump();
-        expect(playbackRequests, 2);
+        expect(h.playbackRequests, 2);
         expect(hlsFactory.created, hasLength(2));
         final nextPlayer = hlsFactory.created.last;
         expect(nextPlayer.isInitialized, isFalse);

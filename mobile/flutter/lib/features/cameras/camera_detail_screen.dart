@@ -43,6 +43,7 @@ class CameraDetailScreen extends StatefulWidget {
     this.isStarred = false,
     this.onToggleStar,
     this.initialSearchHit,
+    this.isAppLocked,
   });
 
   final CameraSource camera;
@@ -59,6 +60,7 @@ class CameraDetailScreen extends StatefulWidget {
   final bool isStarred;
   final ValueChanged<bool>? onToggleStar;
   final CameraSemanticSearchHit? initialSearchHit;
+  final bool Function()? isAppLocked;
 
   @override
   State<CameraDetailScreen> createState() => _CameraDetailScreenState();
@@ -333,7 +335,6 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
         }
       case CameraPipEventType.restored:
         _nativePipGeneration = null;
-        _isAppInBackground = false;
         if (followsNativeHls) {
           _handOffNativeHls(
             event,
@@ -393,6 +394,9 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   bool get _canStartDartHls =>
       !_isNativeExternalPipActive && !_isBackgroundedOutsidePip;
 
+  bool get _isInlineHlsDeferred =>
+      _isBackgroundedOutsidePip || (widget.isAppLocked?.call() ?? false);
+
   bool get _dartHlsControlsLocked =>
       _isNativeExternalPipActive ||
       (_pipController.isPipActiveOrEntering && !_pipController.isInPipWindow);
@@ -410,7 +414,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   }
 
   void _resumeInlineHls() {
-    if (_isBackgroundedOutsidePip || !_isRecordingMode) return;
+    if (_isInlineHlsDeferred || !_isRecordingMode) return;
     final player = _hlsPlayer;
     final uri = _activePlaylistUri ?? _recordingsController.state.playlistUri;
     if (uri == null) return;
@@ -782,11 +786,12 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   }
 
   Future<void> _attachHlsPlayer(Uri playlistUri, {Duration? resumeAt}) async {
+    final isNewPlaylist = playlistUri != _activePlaylistUri;
     _disposeHlsPlayer();
     _activePlaylistUri = playlistUri;
     _pendingDartHlsPosition = resumeAt;
-    _nativeHlsPosition = Duration.zero;
-    if (_isBackgroundedOutsidePip) return;
+    if (isNewPlaylist) _nativeHlsPosition = Duration.zero;
+    if (_isInlineHlsDeferred) return;
     final player = _hlsFactory.create(playlistUri);
     _hlsPlayer = player;
     player.onStateChanged = () => _handleHlsStateChanged(player);
@@ -807,7 +812,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   }
 
   Future<void> _resumeDartHls(CameraHlsPlayer player) async {
-    if (_isBackgroundedOutsidePip) return;
+    if (_isInlineHlsDeferred) return;
     try {
       final resumeAt = _pendingDartHlsPosition;
       if (resumeAt != null && resumeAt != player.position) {
@@ -1655,6 +1660,7 @@ class CameraDetailRouteLoader extends StatefulWidget {
     this.isStarred = false,
     this.onToggleStar,
     this.initialSearchHit,
+    this.isAppLocked,
   });
 
   final String cameraId;
@@ -1669,6 +1675,7 @@ class CameraDetailRouteLoader extends StatefulWidget {
   final bool isStarred;
   final ValueChanged<bool>? onToggleStar;
   final CameraSemanticSearchHit? initialSearchHit;
+  final bool Function()? isAppLocked;
 
   @override
   State<CameraDetailRouteLoader> createState() =>
@@ -1777,6 +1784,7 @@ class _CameraDetailRouteLoaderState extends State<CameraDetailRouteLoader> {
           isStarred: widget.isStarred,
           onToggleStar: widget.onToggleStar,
           initialSearchHit: widget.initialSearchHit,
+          isAppLocked: widget.isAppLocked,
         );
       },
     );

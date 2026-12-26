@@ -615,6 +615,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
             builder: (ctx, r, s, _) {
               final cameraApi = r.watch(cameraApiProvider);
               final snapshotQueue = r.watch(cameraSnapshotQueueProvider);
+              final appLock = r.read(appLockControllerProvider);
               if (cameraApi == null || snapshotQueue == null) {
                 return Scaffold(
                   backgroundColor: ShiftPalette.of(ctx).colors.canvas,
@@ -652,6 +653,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
                   now: r.watch(clockProvider).now(),
                   isStarred: isStarred,
                   onToggleStar: onToggleStar,
+                  isAppLocked: () => appLock.isLocked,
                 );
               }
               return CameraDetailRouteLoader(
@@ -665,6 +667,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
                 initialSearchHit: initialSearchHit,
                 isStarred: isStarred,
                 onToggleStar: onToggleStar,
+                isAppLocked: () => appLock.isLocked,
               );
             },
           );
