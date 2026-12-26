@@ -24,7 +24,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -68,7 +68,16 @@ func (h systemHost) unitsInstalledByUpdater(ctx context.Context, units []string)
 			return nil, err
 		}
 	}
-	sort.Sort(sort.Reverse(sort.StringSlice(installed)))
+	slices.SortFunc(installed, func(a, b string) int {
+		aTimer, bTimer := strings.HasSuffix(a, ".timer"), strings.HasSuffix(b, ".timer")
+		if aTimer != bTimer {
+			if aTimer {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a, b)
+	})
 
 	return installed, nil
 }

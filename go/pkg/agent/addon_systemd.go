@@ -457,11 +457,19 @@ func validateAddonSystemdInstallRequest(req AddonSystemdInstallRequest) ([]strin
 
 func readVerifiedAddonArtifact(req AddonSystemdInstallRequest) ([]byte, string, error) {
 	artifactPath := req.ArtifactPath
+	var data []byte
+	var err error
 	if artifactPath == "" {
 		stagingVersionDir := filepath.Join(resolveAddonArtifactRoot(req.RuntimeRoot), req.AddonID, addonVersionsDir, req.Version)
-		artifactPath = StagedAddonArtifactPath(stagingVersionDir)
+		artifactPath = filepath.Join(stagingVersionDir, "artifact.tar.gz")
+		data, err = readAddonArtifactForCaller(artifactPath)
+		if errors.Is(err, os.ErrNotExist) {
+			artifactPath = filepath.Join(stagingVersionDir, "artifact.bin")
+			data, err = readAddonArtifactForCaller(artifactPath)
+		}
+	} else {
+		data, err = readAddonArtifactForCaller(artifactPath)
 	}
-	data, err := readAddonArtifactForCaller(artifactPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, "", ErrAddonArtifactMissing
@@ -542,6 +550,9 @@ func (h systemHost) restrictCandidateToServiceGroup(candidateDir string) error {
 	gid := -1
 	rootService := ""
 	for _, unit := range units {
+		if err := validateAddonUnitName(unit); err != nil {
+			return err
+		}
 		if !strings.HasSuffix(unit, ".service") {
 			continue
 		}

@@ -196,16 +196,56 @@ func TestPrivilegedToolsGetAFixedEnvironmentAndUnitOperands(t *testing.T) {
 // A bundle shipping a unit outside the add-on name form is refused, not installed
 // without that unit.
 func TestBundleWithAnUnacceptableUnitNameIsRefused(t *testing.T) {
-	fixture := newDeviceInstallFixture(t)
 	unit := []byte("[Service]\nExecStart=/bin/true\n")
-	err := fixture.installRequestedUnits(t, "1.0.0", map[string][]byte{
-		testDeviceUnit:                unit,
-		"serviceradar-ref[0].service": unit,
-	}, []string{testDeviceUnit}, testDeviceUnit, nil)
-	if !errors.Is(err, ErrAddonUnitNameUnsafe) || !IsPermanentAddonInstallError(err) {
-		t.Fatalf("install = %v, want a permanent unit name refusal", err)
+	for name, extra := range map[string]map[string][]byte{
+		"service": {"serviceradar-ref[0].service": unit},
+		"timer":   {"serviceradar-ref[0].timer": []byte("[Timer]\nOnUnitActiveSec=6h\n")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newDeviceInstallFixture(t)
+			bundle := map[string][]byte{testDeviceUnit: unit}
+			for unitName, content := range extra {
+				bundle[unitName] = content
+			}
+			err := fixture.installRequestedUnits(t, "1.0.0", bundle, []string{testDeviceUnit}, testDeviceUnit, nil)
+			if !errors.Is(err, ErrAddonUnitNameUnsafe) || !IsPermanentAddonInstallError(err) {
+				t.Fatalf("install = %v, want a permanent unit name refusal", err)
+			}
+			if _, err := os.Lstat(filepath.Join(fixture.unitDir, testDeviceUnit)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("a refused bundle installed a unit: %v", err)
+			}
+		})
 	}
-	if _, err := os.Lstat(filepath.Join(fixture.unitDir, testDeviceUnit)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("a refused bundle installed a unit: %v", err)
+}
+
+// A timer stops before the service it starts, whatever the service is named, so
+// the service is never removed while the timer can still start it.
+func TestUninstallStopsTimersBeforeTheirServices(t *testing.T) {
+	const timer, service = "serviceradar-ref.timer", "serviceradar-ref_run.service"
+	unitDir, logs := t.TempDir(), t.TempDir()
+	argsLog := filepath.Join(logs, "args")
+	host := fixtureSystemHost(unitDir)
+	host.systemctlPath = writeRecordingTool(t, argsLog, filepath.Join(logs, "env"),
+		"[ \"$1\" = show ] && echo ActiveState=inactive")
+	for unit, content := range map[string]string{
+		service: "[Service]\nExecStart=/bin/true\n",
+		timer:   "[Timer]\nOnUnitActiveSec=6h\nUnit=" + service + "\n",
+	} {
+		if err := os.WriteFile(filepath.Join(unitDir, unit), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := host.writeSystemdOwnerMarker(unit, "ref"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := host.uninstallUnits(context.Background(), []string{service, timer}); err != nil {
+		t.Fatalf("uninstall: %v", err)
+	}
+	calls := readTestFile(t, argsLog)
+	timerAt := strings.Index(calls, "disable --now -- "+timer)
+	serviceAt := strings.Index(calls, "disable --now -- "+service)
+	if timerAt < 0 || serviceAt < 0 || timerAt > serviceAt {
+		t.Fatalf("systemctl calls %q: want the timer disabled before its service", calls)
 	}
 }
