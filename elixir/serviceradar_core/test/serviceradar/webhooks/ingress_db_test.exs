@@ -101,7 +101,12 @@ defmodule ServiceRadar.Webhooks.IngressDbTest do
     }
 
     {:ok, event} = GitHub.normalize(ep, Ecto.UUID.generate(), "deployment_status", payload, now)
-    message = %{data: Jason.encode!(event), metadata: %{subject: "events.internal.webhooks.github"}}
+
+    message = %{
+      data: Jason.encode!(event),
+      metadata: %{subject: "events.internal.webhooks.github"}
+    }
+
     assert {:ok, 1} = Events.store_event_rows(Events.build_rows([message]))
 
     opts = [actor: system]
@@ -275,7 +280,9 @@ defmodule ServiceRadar.Webhooks.IngressDbTest do
       package
       |> Ash.Changeset.for_update(
         :approve,
-        %{approved_capabilities: [], approved_by: "system:webhook_test"}, actor: system)
+        %{approved_capabilities: [], approved_by: "system:webhook_test"},
+        actor: system
+      )
       |> Ash.update(actor: system)
 
     {:ok, _agent} =
