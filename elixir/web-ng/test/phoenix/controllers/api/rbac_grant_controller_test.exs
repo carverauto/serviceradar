@@ -198,6 +198,13 @@ defmodule ServiceRadarWebNGWeb.Api.RbacGrantControllerTest do
   end
 
   defp cleanup!(marker) do
+    dashboard_ids =
+      from(d in "authored_dashboards", prefix: "platform", where: like(d.slug, ^"#{marker}-%"), select: d.id)
+
+    Repo.delete_all(
+      from(v in "authored_dashboard_versions", prefix: "platform", where: v.version_source_id in subquery(dashboard_ids))
+    )
+
     Repo.delete_all(from(d in "authored_dashboards", prefix: "platform", where: like(d.slug, ^"#{marker}-%")))
     Repo.delete_all(from(g in "user_groups", prefix: "platform", where: like(g.name, ^"#{marker}-%")))
     Repo.delete_all(from(p in "role_profiles", prefix: "platform", where: like(p.name, ^"#{marker}-%")))

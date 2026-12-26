@@ -168,7 +168,7 @@ defmodule ServiceRadarWebNGWeb.Api.UserPreferencesControllerTest do
       |> json_response(200)
 
     assert resp == %{"status" => "password_updated", "sessions_revoked" => true}
-    assert {:error, _} = TokenRevocation.check_user_revoked(restored.id, issued_before)
+    assert {:error, :user_revoked} = TokenRevocation.check_user_revoked(restored.id, issued_before)
   end
 
   defp dispatch_request(conn, :get, path, _body), do: get(conn, path)

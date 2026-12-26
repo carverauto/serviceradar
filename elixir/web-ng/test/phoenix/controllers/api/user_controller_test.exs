@@ -140,7 +140,7 @@ defmodule ServiceRadarWebNGWeb.Api.UserControllerTest do
 
       assert_receive %Broadcast{event: "disconnect"}
 
-      assert {:error, _revoked} =
+      assert {:error, :user_revoked} =
                TokenRevocation.check_user_revoked(user.id, issued_before)
     end
   end
@@ -201,7 +201,7 @@ defmodule ServiceRadarWebNGWeb.Api.UserControllerTest do
 
       assert_receive %Broadcast{event: "disconnect"}
 
-      assert {:error, _revoked} =
+      assert {:error, :user_revoked} =
                TokenRevocation.check_user_revoked(target.id, issued_before)
 
       assert %User{id: target_id} =

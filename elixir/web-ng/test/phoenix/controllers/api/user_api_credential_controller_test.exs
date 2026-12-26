@@ -187,7 +187,7 @@ defmodule ServiceRadarWebNGWeb.Api.UserApiCredentialControllerTest do
       |> json_response(200)
 
     assert deleted["status"] == "deleted"
-    assert {:error, _} = OAuthClient.get_by_id(client_id, actor: system_actor())
+    assert {:ok, nil} = OAuthClient.get_by_id(client_id, actor: system_actor(), not_found_error?: false)
   end
 
   test "a disabled client reports disabled even before it expires" do
