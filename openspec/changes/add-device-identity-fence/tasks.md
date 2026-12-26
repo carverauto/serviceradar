@@ -198,7 +198,7 @@ automatic, and the real defect is elsewhere.
 - [ ] 8.1 Build the declared inventory of device-keyed tables, each marked reassign / leave /
       cannot-reassign. Explicit, not derived by scanning column names. Include
       `anomaly_episodes.device_uid` for historical repair (task 7.2).
-- [ ] 8.2 Chain resolver: walk `merge_audit` to the terminal canonical device, with a depth
+- [x] 8.2 Chain resolver: walk `merge_audit` to the terminal canonical device, with a depth
       cap and cycle detection.
 - [ ] 8.3 `IdentityStrandedRowRepair` Oban job: keyset-batched, idempotent, resumable,
       with a bounded batch size and an inter-batch pause.
