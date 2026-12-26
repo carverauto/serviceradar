@@ -433,7 +433,13 @@ defmodule ServiceRadar.DeclarativeChecks.NodeEvaluators do
     end
   end
 
-  defp cast_extracted(val, "string"), do: {:ok, to_string(val)}
+  defp cast_extracted(val, "string") do
+    case scalar_text(val) do
+      {:ok, text} -> {:ok, text}
+      :error -> {:error, "cannot cast #{describe_operand(val)} to string"}
+    end
+  end
+
   defp cast_extracted(val, "boolean") when is_boolean(val), do: {:ok, val}
   defp cast_extracted("true", "boolean"), do: {:ok, true}
   defp cast_extracted("false", "boolean"), do: {:ok, false}
@@ -552,9 +558,16 @@ defmodule ServiceRadar.DeclarativeChecks.NodeEvaluators do
   @doc "Evaluates a single typed comparator (`==`, `!=`, `>`, `>=`, `<`, `<=`, `in`, `contains`, `matches`)."
   @spec compare_values(String.t(), term(), term()) :: {:ok, boolean()} | {:error, String.t()}
   def compare_values("==", a, b) when is_number(a) and is_number(b), do: {:ok, a * 1.0 == b * 1.0}
-  def compare_values("==", a, b), do: {:ok, normalize_cmp(a) == normalize_cmp(b)}
   def compare_values("!=", a, b) when is_number(a) and is_number(b), do: {:ok, a * 1.0 != b * 1.0}
-  def compare_values("!=", a, b), do: {:ok, normalize_cmp(a) != normalize_cmp(b)}
+
+  def compare_values(op, a, b) when op in ["==", "!="] do
+    with {:ok, text_a} <- scalar_text(a),
+         {:ok, text_b} <- scalar_text(b) do
+      {:ok, if(op == "==", do: text_a == text_b, else: text_a != text_b)}
+    else
+      :error -> incompatible_comparator(op, a, b)
+    end
+  end
 
   def compare_values(op, a, b) when op in [">", ">=", "<", "<="] do
     with {:ok, num_a} <- to_number(a),
@@ -572,8 +585,10 @@ defmodule ServiceRadar.DeclarativeChecks.NodeEvaluators do
   end
 
   def compare_values("in", a, list) when is_list(list) do
-    norm_a = normalize_cmp(a)
-    {:ok, Enum.any?(list, &(normalize_cmp(&1) == norm_a))}
+    case scalar_text(a) do
+      {:ok, text} -> {:ok, Enum.any?(list, &(scalar_text(&1) == {:ok, text}))}
+      :error -> incompatible_comparator("in", a, list)
+    end
   end
 
   def compare_values("contains", a, substr) when is_binary(a) and is_binary(substr) do
@@ -599,7 +614,9 @@ defmodule ServiceRadar.DeclarativeChecks.NodeEvaluators do
     end
   end
 
-  def compare_values(op, a, b) do
+  def compare_values(op, a, b), do: incompatible_comparator(op, a, b)
+
+  defp incompatible_comparator(op, a, b) do
     {:error, "incompatible comparator '#{op}' for #{describe_operand(a)} and #{inspect(b)}"}
   end
 
@@ -708,14 +725,18 @@ defmodule ServiceRadar.DeclarativeChecks.NodeEvaluators do
          }}
 
       true ->
-        norm_str = normalize_cmp(raw_val)
+        {text, reason} =
+          case scalar_text(raw_val) do
+            {:ok, text} -> {text, nil}
+            :error -> {"unknown", "non_scalar_value"}
+          end
 
-        {norm_str,
+        {text,
          %{
-           "value" => norm_str,
+           "value" => text,
            "stale" => false,
            "observed_at" => observed_at && DateTime.to_iso8601(observed_at),
-           "reason" => nil
+           "reason" => reason
          }}
     end
   end
@@ -761,7 +782,7 @@ defmodule ServiceRadar.DeclarativeChecks.NodeEvaluators do
     Enum.any?(list, &rule_cell_matches?(&1, actual))
   end
 
-  defp rule_cell_matches?(matcher, actual), do: normalize_cmp(matcher) == actual
+  defp rule_cell_matches?(matcher, actual), do: scalar_text(matcher) == {:ok, actual}
 
   ## 4. alert_output
 
@@ -838,9 +859,17 @@ defmodule ServiceRadar.DeclarativeChecks.NodeEvaluators do
   defp describe_operand(value) when is_map(value) and not is_struct(value), do: "a map"
   defp describe_operand(value), do: inspect(value)
 
-  defp normalize_cmp(v) when is_binary(v), do: v
-  defp normalize_cmp(v) when is_atom(v), do: Atom.to_string(v)
-  defp normalize_cmp(v), do: to_string(v)
+  # Upstream values can be whole query rows, which have no text form. Callers
+  # turn `:error` into a node result, so evaluation finishes and the value is
+  # never carried in an exception.
+  defp scalar_text(value) when is_binary(value), do: {:ok, value}
+  defp scalar_text(value) when is_atom(value), do: {:ok, Atom.to_string(value)}
+
+  defp scalar_text(value) do
+    {:ok, to_string(value)}
+  rescue
+    _error in [Protocol.UndefinedError, ArgumentError, UnicodeConversionError] -> :error
+  end
 
   defp normalize_status_atom(s) when s in [:healthy, :degraded, :down, :unknown], do: s
   defp normalize_status_atom("healthy"), do: :healthy
@@ -860,7 +889,13 @@ defmodule ServiceRadar.DeclarativeChecks.NodeEvaluators do
   defp parse_observed_at(_), do: nil
 
   defp format_scalar(f) when is_float(f), do: :erlang.float_to_binary(f, [:compact, decimals: 2])
-  defp format_scalar(other), do: to_string(other)
+
+  defp format_scalar(other) do
+    case scalar_text(other) do
+      {:ok, text} -> text
+      :error -> describe_operand(other)
+    end
+  end
 
   defp safe_existing_atom(str) when is_binary(str) do
     String.to_existing_atom(str)
