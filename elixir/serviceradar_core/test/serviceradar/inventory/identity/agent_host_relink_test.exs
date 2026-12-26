@@ -194,6 +194,41 @@ defmodule ServiceRadar.Inventory.Identity.AgentHostRelinkTest do
     assert holder(ctx, ctx.agent_id) == linked
   end
 
+  test "a host that may merge into a multi-guest linked record merges, and the link stays",
+       ctx do
+    identifier!(ctx, ctx.linked, :integration_id, guest_id(103))
+    host = device!(ctx, "host05.example.com")
+    mac = universal_mac()
+    identifier!(ctx, host, :mac, mac)
+    linked = ctx.linked
+
+    assert {:ok, ^linked} = check_in(ctx, [mac])
+    assert %Device{deleted_reason: "merged"} = device(ctx, host)
+    assert holder(ctx, ctx.agent_id) == linked
+    assert ctx |> audits(linked) |> Enum.filter(&(&1.reason == "unmerge")) == []
+  end
+
+  test "a multi-guest host that may not merge into the linked record takes the link", ctx do
+    %{agent_id: agent_id, linked: linked, host: host} = ctx
+
+    [guest] =
+      DeviceIdentifier
+      |> Ash.Query.filter(device_id == ^linked and identifier_type == :integration_id)
+      |> Ash.read!(actor: ctx.actor)
+
+    guest
+    |> Ash.Changeset.for_update(:reassign_device, %{device_id: host})
+    |> Ash.update!(actor: ctx.actor)
+
+    assert {:ok, ^host} = check_in(ctx, [ctx.agent_mac])
+    assert holder(ctx, agent_id) == host
+    assert agent_device(ctx) == host
+    assert device(ctx, linked).agent_id == nil
+
+    assert [%MergeAudit{to_device_id: ^host, reason: "unmerge"} = audit] = audits(ctx, linked)
+    assert %{"guard" => "distinct_guest_identity"} = audit.details
+  end
+
   test "another source reporting the same identifiers does not move the link", ctx do
     linked = ctx.linked
 

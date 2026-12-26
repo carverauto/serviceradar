@@ -16,8 +16,9 @@ defmodule ServiceRadar.Inventory.Identity.AgentHostRelink do
     * the `agent_id` identifier names a live device that holds none of the agent's MACs;
     * exactly one other live device holds any of them, counting globally administered unicast
       MACs only;
-    * `MergeEngine.distinct_machines_violation/3` says the two are different machines. A pair
-      it does not refuse is left to the ordinary merge;
+    * `MergeEngine.distinct_machines_violation/3` refuses to merge that other device into the
+      linked one, the direction resolution merges them. A pair it does not refuse is left to the
+      ordinary merge;
     * that other device is not another agent's (one agent per device). The refusal is recorded
       as an identity decision.
 
@@ -90,7 +91,7 @@ defmodule ServiceRadar.Inventory.Identity.AgentHostRelink do
          false <- linked in holders,
          %{^linked => %Device{}} = live <- live_devices([linked | holders], actor),
          [host] <- live |> Map.delete(linked) |> Map.values(),
-         {guard, _evidence} <- MergeEngine.distinct_machines_violation(linked, host.uid, actor) do
+         {guard, _evidence} <- MergeEngine.distinct_machines_violation(host.uid, linked, actor) do
       case other_agents(host, evidence.agent_id, actor) do
         [] -> {:move, %{identifier: identifier, linked: linked, host: host.uid, guard: guard}}
         others -> {:refuse, %{linked: linked, host: host.uid, other_agents: others}}
