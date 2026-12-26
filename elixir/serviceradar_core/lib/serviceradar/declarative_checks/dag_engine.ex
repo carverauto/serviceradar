@@ -472,7 +472,7 @@ defmodule ServiceRadar.DeclarativeChecks.DAGEngine do
            "kind" => trace["kind"],
            "status" => trace["status"],
            "duration_ms" => trace["duration_ms"],
-           "output" => compact_output(trace["output"]),
+           "output" => compact_output(trace["kind"], trace["output"]),
            "error" => trace["error"]
          }}
       end)
@@ -500,14 +500,34 @@ defmodule ServiceRadar.DeclarativeChecks.DAGEngine do
     end
   end
 
-  defp compact_output(output) when is_map(output) do
+  # A stored snapshot explains an outcome with scalars: counts, the compared
+  # value, status, summary and timings. Query rows are never stored. A row is a
+  # map, and transforms can pass one on under any key, so every map or list
+  # value is dropped. Edge probes and posture evaluators do not read query rows,
+  # so their structured payloads (headers, journey steps, policy refs) are kept.
+  defp compact_output(kind, output)
+       when is_map(output) and (kind in @edge_kinds or kind == "platform_posture") do
     output
-    |> Map.delete("rows")
     |> Enum.take(12)
     |> Map.new()
   end
 
-  defp compact_output(other), do: other
+  defp compact_output(_kind, output) when is_map(output) do
+    output
+    |> Enum.flat_map(fn
+      {"payload", %{} = payload} -> [{"payload", Map.reject(payload, &nested_entry?/1)}]
+      # Decision-table inputs are already reduced to one string value each.
+      {"resolved_inputs", inputs} -> [{"resolved_inputs", inputs}]
+      entry -> if nested_entry?(entry), do: [], else: [entry]
+    end)
+    |> Enum.take(12)
+    |> Map.new()
+  end
+
+  defp compact_output(_kind, other), do: other
+
+  defp nested_entry?({_key, value}),
+    do: is_list(value) or (is_map(value) and not is_struct(value))
 
   defp stringify_output(map) when is_map(map) do
     Map.new(map, fn {k, v} ->

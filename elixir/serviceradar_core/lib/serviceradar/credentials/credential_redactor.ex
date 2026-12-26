@@ -10,7 +10,8 @@ defmodule ServiceRadar.Credentials.CredentialRedactor do
 
   Bare keys such as `token`, `secret`, `client_secret`, `authorization` and
   `api_key` are redacted only when the value is a binary, map or list, so
-  manifest booleans and `nil` placeholders pass through unchanged.
+  manifest booleans and `nil` placeholders pass through unchanged. A struct such
+  as a `DateTime` is a single value, not a keyed payload, and is not walked.
 
   Callers use `redact(x) == x` as a "safe to transmit or persist" gate, so a key
   added here also starts refusing payloads at those gates.
@@ -32,6 +33,8 @@ defmodule ServiceRadar.Credentials.CredentialRedactor do
   def version, do: @version
 
   @spec redact(term()) :: term()
+  def redact(value) when is_struct(value), do: value
+
   def redact(value) when is_map(value) do
     Map.new(value, fn {key, nested} -> {key, redact_entry(normalize_key(key), nested)} end)
   end

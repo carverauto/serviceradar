@@ -437,7 +437,7 @@ defmodule ServiceRadar.DeclarativeChecks.NodeEvaluators do
   defp cast_extracted(val, "boolean") when is_boolean(val), do: {:ok, val}
   defp cast_extracted("true", "boolean"), do: {:ok, true}
   defp cast_extracted("false", "boolean"), do: {:ok, false}
-  defp cast_extracted(val, type), do: {:error, "cannot cast #{inspect(val)} to #{type}"}
+  defp cast_extracted(val, type), do: {:error, "cannot cast #{describe_operand(val)} to #{type}"}
 
   ## 2. threshold_assert
 
@@ -600,7 +600,7 @@ defmodule ServiceRadar.DeclarativeChecks.NodeEvaluators do
   end
 
   def compare_values(op, a, b) do
-    {:error, "incompatible comparator '#{op}' for #{inspect(a)} and #{inspect(b)}"}
+    {:error, "incompatible comparator '#{op}' for #{describe_operand(a)} and #{inspect(b)}"}
   end
 
   ## 3. decision_table
@@ -830,7 +830,13 @@ defmodule ServiceRadar.DeclarativeChecks.NodeEvaluators do
     end
   end
 
-  defp to_number(other), do: {:error, "expected numeric value, got #{inspect(other)}"}
+  defp to_number(other), do: {:error, "expected numeric value, got #{describe_operand(other)}"}
+
+  # Error text is stored with the check result, so a map or list operand, which
+  # can be a whole query row, is described by its type and not by its contents.
+  defp describe_operand(value) when is_list(value), do: "a list"
+  defp describe_operand(value) when is_map(value) and not is_struct(value), do: "a map"
+  defp describe_operand(value), do: inspect(value)
 
   defp normalize_cmp(v) when is_binary(v), do: v
   defp normalize_cmp(v) when is_atom(v), do: Atom.to_string(v)
