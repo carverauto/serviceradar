@@ -51,6 +51,20 @@ pub struct Lexer<'src, 'cfg> {
 }
 
 impl<'src, 'cfg> Lexer<'src, 'cfg> {
+    /// A lexer that continues from here without the diagnostics so far, for looking ahead.
+    pub(crate) fn fork(&self) -> Self {
+        Self {
+            document: self.document,
+            source: self.source,
+            pos: self.pos,
+            state: self.state,
+            mode: self.mode,
+            comment_start: self.comment_start,
+            diagnostics: Vec::new(),
+            diag_config: self.diag_config,
+        }
+    }
+
     /// Create a new lexer over a retained source document.
     pub fn new(document: &'src SourceDocument, diag_config: &'cfg DiagnosticConfig) -> Self {
         Self::with_mode(document, diag_config, LexerMode::Semantic)

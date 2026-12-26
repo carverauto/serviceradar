@@ -212,13 +212,17 @@ impl Extractor<'_> {
                 continue;
             }
             let detail = Detail::new(mib_rs::Kind::Node, "", "", "");
-            let oid = Some(node.oid().to_vec());
+            let oid = node.oid().to_vec();
+            let key = oid.last().map(|&number| (node.name().to_string(), number));
             let known = self.extracted.candidates.len();
-            self.plain(Place::new(node.module(), node.name(), oid, None), detail);
+            self.plain(
+                Place::new(node.module(), node.name(), Some(oid), None),
+                detail,
+            );
             if let Some(candidate) = self.extracted.candidates.get_mut(known) {
                 candidate.rank.label_only = true;
                 let labels = &self.library.modules[id].parsed.labels;
-                if let Some(&line) = labels.get(node.name()) {
+                if let Some(&line) = key.and_then(|key| labels.get(&key)) {
                     candidate.line = line;
                 }
             }

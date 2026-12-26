@@ -466,7 +466,8 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
             let current = self.peek().kind;
             let next = self.peek_nth(1).kind;
 
-            if (current.is_identifier() && next.is_macro_keyword())
+            if self.at_module_header()
+                || (current.is_identifier() && next.is_macro_keyword())
                 || (current.is_identifier()
                     && next == SyntaxKind::ColonColonEqual
                     && self.peek_nth(2).kind != SyntaxKind::LBrace)
@@ -602,7 +603,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
         while !self.at_module_end() && !self.is_eof() {
             self.skip_exports();
 
-            if self.check(SyntaxKind::KwEnd) || self.is_eof() {
+            if self.check(SyntaxKind::KwEnd) || self.is_eof() || self.at_module_header() {
                 break;
             }
 
@@ -701,14 +702,33 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
 
     /// Skips text that belongs to no module.
     fn recover_to_module_header(&mut self) {
-        while !self.is_eof()
-            && !(self.peek().kind.is_identifier()
-                && matches!(
-                    self.peek_nth(1).kind,
-                    SyntaxKind::KwDefinitions | SyntaxKind::LBrace
-                ))
-        {
+        while !self.is_eof() && !self.at_module_header() {
             self.advance();
+        }
+    }
+
+    /// Whether a module header starts here: a name, then `DEFINITIONS`, or a module OID
+    /// in braces and `DEFINITIONS`.
+    fn at_module_header(&self) -> bool {
+        if !self.peek().kind.is_identifier() {
+            return false;
+        }
+        match self.peek_nth(1).kind {
+            SyntaxKind::KwDefinitions => true,
+            SyntaxKind::LBrace => {
+                let mut lexer = self.lexer.fork();
+                let mut kind = self.peek_nth(2).kind;
+                loop {
+                    match kind {
+                        SyntaxKind::RBrace => {
+                            return next_non_comment(&mut lexer).kind == SyntaxKind::KwDefinitions;
+                        }
+                        SyntaxKind::LBrace | SyntaxKind::EofToken => return false,
+                        _ => kind = next_non_comment(&mut lexer).kind,
+                    }
+                }
+            }
+            _ => false,
         }
     }
 
