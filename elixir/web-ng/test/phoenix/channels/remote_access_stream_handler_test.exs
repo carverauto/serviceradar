@@ -1177,6 +1177,90 @@ defmodule ServiceRadarWebNGWeb.Channels.RemoteAccessStreamHandlerTest do
     RemoteAccessStreamHandler.terminate(:normal, failed_state)
   end
 
+  test "browser frames of another protocol fail the session without reaching the broker" do
+    data = %{type: "data", data: Base.encode64("input")}
+    resize = %{type: "resize", cols: 120, rows: 34}
+    app_request = %{type: "app_request", request_id: "request-1", method: "GET", path: "/health"}
+    app_data = %{type: "app_data", request_id: "request-1", sequence: 1, data: Base.encode64("body"), eof: true}
+    tcp_data = %{type: "tcp_data", connection_id: "connection-1", sequence: 1, data: Base.encode64("ping"), eof: false}
+
+    file_data = %{
+      type: "file_transfer_data",
+      transfer_id: "transfer-1",
+      sequence: 1,
+      offset: 0,
+      data: Base.encode64("file"),
+      eof: false
+    }
+
+    cases = [
+      {:ssh, app_request},
+      {:ssh, app_data},
+      {:ssh, tcp_data},
+      {:rdp, data},
+      {:rdp, resize},
+      {:rdp, file_data},
+      {:rdp, tcp_data},
+      {:app, data},
+      {:app, tcp_data},
+      {:tcp, data},
+      {:tcp, app_request}
+    ]
+
+    for {protocol, frame} <- cases do
+      session_id = "session-#{protocol}-refuses-#{frame.type}"
+      {:ok, state} = init_state(session_id, protocol: protocol, adapter: protocol)
+
+      {:push, _response, attached} =
+        RemoteAccessStreamHandler.handle_in({attach_payload(session_id), [opcode: :text]}, state)
+
+      assert {:stop, :normal, 1011, [{:text, _response}], failed_state} =
+               RemoteAccessStreamHandler.handle_in({Jason.encode!(frame), [opcode: :text]}, attached)
+
+      assert_receive {:fail_session, ^session_id, :invalid_request, _opts}
+
+      # The broker handles its messages in order, so its close follows any frame
+      # that was forwarded to it.
+      RemoteAccessStreamHandler.terminate(:normal, failed_state)
+      assert_receive {:broker_close, _caller, :normal}
+
+      refute_received {:broker_input, _caller, _payload}
+      refute_received {:broker_resize, _caller, _cols, _rows}
+      refute_received {:broker_application_request, _caller, _payload}
+      refute_received {:broker_application_data, _caller, _payload}
+      refute_received {:broker_tcp_data, _caller, _payload}
+      refute_received {:broker_file_transfer_data, _caller, _payload}
+    end
+  end
+
+  test "application and TCP sessions need their own permission" do
+    for protocol <- [:app, :tcp] do
+      session_id = "session-#{protocol}-permission"
+
+      opts = [
+        protocol: protocol,
+        adapter: protocol,
+        authorization_module: AuthorizationStub
+      ]
+
+      AuthorizationStub.set_permissions("user-1", ["devices.remote_access.ssh.open"])
+      {:ok, state} = init_state(session_id, opts)
+
+      assert {:stop, :normal, 1008, [{:text, _response}], _closed_state} =
+               RemoteAccessStreamHandler.handle_in({attach_payload(session_id), [opcode: :text]}, state)
+
+      refute_received {:broker_started, ^session_id, _opts}
+
+      AuthorizationStub.set_permissions("user-1", ["devices.remote_access.#{protocol}.open"])
+      {:ok, state} = init_state(session_id, opts)
+
+      assert {:push, {:text, _response}, attached} =
+               RemoteAccessStreamHandler.handle_in({attach_payload(session_id), [opcode: :text]}, state)
+
+      RemoteAccessStreamHandler.terminate(:normal, attached)
+    end
+  end
+
   test "browser frames close the session after permission revocation" do
     AuthorizationStub.set_permissions("user-1", ["devices.remote_access.ssh.open"])
     {:ok, state} = init_state("session-revoked-frame", authorization_module: AuthorizationStub)
@@ -1405,7 +1489,7 @@ defmodule ServiceRadarWebNGWeb.Channels.RemoteAccessStreamHandlerTest do
   end
 
   test "browser application request frames are forwarded to the broker after attach" do
-    {:ok, state} = init_state("session-app")
+    {:ok, state} = init_state("session-app", protocol: :app, adapter: :application)
 
     {:push, _response, attached} =
       RemoteAccessStreamHandler.handle_in({attach_payload("session-app"), [opcode: :text]}, state)
@@ -1437,7 +1521,7 @@ defmodule ServiceRadarWebNGWeb.Channels.RemoteAccessStreamHandlerTest do
   end
 
   test "browser application data frames are forwarded to the broker after attach" do
-    {:ok, state} = init_state("session-app-data")
+    {:ok, state} = init_state("session-app-data", protocol: :app, adapter: :application)
 
     {:push, _response, attached} =
       RemoteAccessStreamHandler.handle_in({attach_payload("session-app-data"), [opcode: :text]}, state)
@@ -1469,7 +1553,7 @@ defmodule ServiceRadarWebNGWeb.Channels.RemoteAccessStreamHandlerTest do
   end
 
   test "oversized browser application data frames fail without reaching the broker" do
-    {:ok, state} = init_state("session-app-data-too-large")
+    {:ok, state} = init_state("session-app-data-too-large", protocol: :app, adapter: :application)
 
     {:push, _response, attached} =
       RemoteAccessStreamHandler.handle_in({attach_payload("session-app-data-too-large"), [opcode: :text]}, state)
@@ -1508,7 +1592,7 @@ defmodule ServiceRadarWebNGWeb.Channels.RemoteAccessStreamHandlerTest do
 
     for {path, index} <- Enum.with_index(invalid_paths) do
       session_id = "session-app-invalid-path-#{index}"
-      {:ok, state} = init_state(session_id)
+      {:ok, state} = init_state(session_id, protocol: :app, adapter: :application)
 
       {:push, _response, attached} =
         RemoteAccessStreamHandler.handle_in({attach_payload(session_id), [opcode: :text]}, state)
@@ -1576,7 +1660,7 @@ defmodule ServiceRadarWebNGWeb.Channels.RemoteAccessStreamHandlerTest do
   end
 
   test "browser TCP data frames are forwarded to the broker after attach" do
-    {:ok, state} = init_state("session-tcp")
+    {:ok, state} = init_state("session-tcp", protocol: :tcp, adapter: :tcp)
 
     {:push, _response, attached} =
       RemoteAccessStreamHandler.handle_in({attach_payload("session-tcp"), [opcode: :text]}, state)
@@ -1729,12 +1813,7 @@ defmodule ServiceRadarWebNGWeb.Channels.RemoteAccessStreamHandlerTest do
     authorization_module = Keyword.get(opts, :authorization_module, AuthorizationStub)
 
     if !Keyword.has_key?(opts, :authorization_module) do
-      permission =
-        if protocol == :rdp,
-          do: "devices.remote_access.rdp.open",
-          else: "devices.remote_access.ssh.open"
-
-      AuthorizationStub.set_permissions("user-1", [permission])
+      AuthorizationStub.set_permissions("user-1", ["devices.remote_access.#{protocol}.open"])
     end
 
     RemoteAccessStreamHandler.init(

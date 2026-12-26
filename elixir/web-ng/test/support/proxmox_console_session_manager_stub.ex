@@ -31,6 +31,12 @@ defmodule ServiceRadarWebNG.TestSupport.ProxmoxConsoleSessionManagerStub do
     )
   end
 
+  def get_session(session_id, opts) do
+    send(test_pid(), {:get_proxmox_console_session, session_id, opts})
+
+    {:error, :not_found}
+  end
+
   def request_close(session_id, opts) do
     send(test_pid(), {:close_proxmox_console_session, session_id, opts})
 

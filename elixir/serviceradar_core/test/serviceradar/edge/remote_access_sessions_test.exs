@@ -299,6 +299,41 @@ defmodule ServiceRadar.Edge.RemoteAccessSessionsTest do
     assert attach_audit[:action] == :remote_access_session_attach
   end
 
+  test "attaching an application or TCP session needs that protocol's permission" do
+    # insert_user!/1 grants SSH and RDP only.
+    owner_id = insert_user!("protocol-permission")
+
+    for protocol <- ["app", "tcp"] do
+      uid = unique_uid("attach-#{protocol}")
+      insert_device!(uid, agent_id: "agent-attach", gateway_id: "gateway-attach")
+
+      assert {:ok, %{session: session, ticket: ticket}} =
+               RemoteAccessSessions.request_open(
+                 uid,
+                 %{credential_custody_mode: :user_present},
+                 actor: @system_actor,
+                 audit_writer: AuditSink
+               )
+
+      bind_session_owner!(session.id, owner_id)
+
+      Repo.query!(
+        "UPDATE platform.remote_access_sessions SET protocol = $2 WHERE id = $1::uuid",
+        [Ecto.UUID.dump!(session.id), protocol]
+      )
+
+      assert {:error, :current_authority_denied} =
+               RemoteAccessSessions.attach_with_ticket(ticket,
+                 session_id: session.id,
+                 scope: %{user: %{id: owner_id}},
+                 audit_writer: AuditSink
+               )
+
+      assert {:ok, %RemoteAccessSession{status: :requested}} =
+               RemoteAccessSession.get_by_id(session.id, actor: @system_actor)
+    end
+  end
+
   test "browser lifecycle transitions and durable activity are owner-bound" do
     uid = unique_uid("lifecycle-owner")
     insert_device!(uid, agent_id: "agent-life-owner", gateway_id: "gateway-life-owner")

@@ -187,6 +187,19 @@ defmodule ServiceRadarWebNGWeb.Api.ProxmoxConsoleSessionControllerTest do
     end
   end
 
+  describe "GET /api/proxmox/console-sessions/:id" do
+    test "reads the session as the signed-in user and answers 404 when it is not theirs", %{conn: conn, user: user} do
+      session_id = Ecto.UUID.generate()
+
+      conn = get(conn, ~p"/api/proxmox/console-sessions/#{session_id}")
+
+      assert json_response(conn, 404)["error"] == "console_session_not_found"
+      assert_receive {:get_proxmox_console_session, ^session_id, opts}
+      assert %Scope{user: %{id: scope_user_id}} = opts[:scope]
+      assert scope_user_id == user.id
+    end
+  end
+
   describe "POST /api/proxmox/console-sessions/:id/close" do
     test "requests close without returning ticket material", %{conn: conn} do
       session_id = Ecto.UUID.generate()

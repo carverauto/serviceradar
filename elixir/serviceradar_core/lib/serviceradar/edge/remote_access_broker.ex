@@ -514,10 +514,7 @@ defmodule ServiceRadar.Edge.RemoteAccessBroker do
     state.broker_registry.register(session_id(state.session), %{
       agent_id: agent_id(state.session),
       gateway_id: value(state.session, "gateway_id"),
-      protocol:
-        string_value(metadata(state.session), "protocol") ||
-          string_value(state.session, "protocol") ||
-          @default_protocol
+      protocol: session_protocol(state.session)
     })
   end
 
@@ -815,7 +812,6 @@ defmodule ServiceRadar.Edge.RemoteAccessBroker do
   defp desktop_control_audit_details(frame) do
     %{
       frame_type: string_value(frame, "frame_type"),
-      protocol: string_value(frame, "protocol"),
       width: positive_int(value(frame, "width")),
       height: positive_int(value(frame, "height")),
       input_kind: frame |> map_value("input") |> string_value("kind"),
@@ -891,6 +887,7 @@ defmodule ServiceRadar.Edge.RemoteAccessBroker do
       state.session
       |> base_audit_details()
       |> Map.merge(extra_details)
+      |> Map.put(:protocol, session_protocol(state.session))
       |> sanitize_audit_details()
 
     state.audit_writer.write_async(
@@ -910,9 +907,6 @@ defmodule ServiceRadar.Edge.RemoteAccessBroker do
       session_id: session_id(session),
       agent_id: agent_id(session),
       gateway_id: value(session, "gateway_id"),
-      protocol:
-        string_value(metadata(session), "protocol") || string_value(session, "protocol") ||
-          @default_protocol,
       credential_mode:
         string_value(metadata(session), "credential_mode") ||
           string_value(metadata(session), "credential_custody_mode") ||
@@ -929,7 +923,6 @@ defmodule ServiceRadar.Edge.RemoteAccessBroker do
     |> case do
       {:ok, decoded} when is_map(decoded) ->
         %{
-          protocol: Map.get(decoded, "protocol") || get_in(decoded, ["target", "protocol"]),
           credential_mode:
             Map.get(decoded, "credential_mode") ||
               get_in(decoded, ["target", "credential", "mode"]),
@@ -1036,7 +1029,7 @@ defmodule ServiceRadar.Edge.RemoteAccessBroker do
   defp frame_type_label(frame_type), do: frame_type |> inspect() |> String.slice(0, 120)
 
   defp open_frame_data(session, opts, frame_auth) do
-    protocol = string_option(session, opts, "protocol", @default_protocol)
+    protocol = session_protocol(session)
 
     case protocol do
       "rdp" -> rdp_open_frame_data(session, opts, protocol, frame_auth)
@@ -1079,8 +1072,8 @@ defmodule ServiceRadar.Edge.RemoteAccessBroker do
           timeout_ms: int_option(session, opts, "timeout_ms"),
           ssh_host_key_policy: ssh_host_key_policy,
           ssh_host_key_approval: Map.get(session_metadata, "ssh_host_key_approval"),
-          recording_policy: policy_option(session, opts, "recording_policy"),
-          enhanced_recording_policy: policy_option(session, opts, "enhanced_recording_policy"),
+          recording_policy: session_policy(session, "recording_policy"),
+          enhanced_recording_policy: session_policy(session, "enhanced_recording_policy"),
           frame_auth: frame_auth_open_payload(frame_auth)
         }
         |> Enum.reject(fn {_key, value} -> blank?(value) end)
@@ -1120,6 +1113,7 @@ defmodule ServiceRadar.Edge.RemoteAccessBroker do
             agent_id: selected_agent_id,
             gateway_id: string_value(session, "gateway_id"),
             metadata: desktop_media_metadata(session, target_id, selected_agent_id),
+            enhanced_recording_policy: session_policy(session, "enhanced_recording_policy"),
             target: %{
               target_id: target_id,
               display_name: string_value(session_metadata, "target_display_name"),
@@ -1172,8 +1166,8 @@ defmodule ServiceRadar.Edge.RemoteAccessBroker do
         cookie_policy: policy_metadata(session_metadata, "cookie_policy"),
         quota_policy: policy_metadata(session_metadata, "quota_policy"),
         approval_id: string_value(session, "approval_id"),
-        recording_policy: policy_option(session, [], "recording_policy"),
-        enhanced_recording_policy: policy_option(session, [], "enhanced_recording_policy"),
+        recording_policy: session_policy(session, "recording_policy"),
+        enhanced_recording_policy: session_policy(session, "enhanced_recording_policy"),
         metadata: policy_metadata(session_metadata, "target_metadata"),
         frame_auth: frame_auth_open_payload(frame_auth)
       })
@@ -1197,8 +1191,8 @@ defmodule ServiceRadar.Edge.RemoteAccessBroker do
         absolute_timeout_seconds: positive_int(value(session, "absolute_timeout_seconds")),
         quota_policy: policy_metadata(session_metadata, "quota_policy"),
         approval_id: string_value(session, "approval_id"),
-        recording_policy: policy_option(session, [], "recording_policy"),
-        enhanced_recording_policy: policy_option(session, [], "enhanced_recording_policy"),
+        recording_policy: session_policy(session, "recording_policy"),
+        enhanced_recording_policy: session_policy(session, "enhanced_recording_policy"),
         metadata: policy_metadata(session_metadata, "target_metadata"),
         frame_auth: frame_auth_open_payload(frame_auth)
       })
@@ -1344,7 +1338,7 @@ defmodule ServiceRadar.Edge.RemoteAccessBroker do
   defp desktop_clipboard_mode(_mode), do: "disabled"
 
   defp desktop_recording_policy(session) do
-    policy = policy_option(session, [], "recording_policy") || %{}
+    policy = session_policy(session, "recording_policy") || %{}
 
     screen_enabled =
       string_value(policy, "mode") == "screen_content" ||
@@ -1365,13 +1359,17 @@ defmodule ServiceRadar.Edge.RemoteAccessBroker do
       "credential_grant",
       "credential_secret_ref",
       "desktop_allowed_principals",
+      "enhanced_recording_policy",
       "nla",
+      "recording_policy",
       "redirection_policy",
       "screen_policy",
       "ssh",
       "target_tls"
     ])
     |> CredentialRedactor.redact()
+    |> Enum.filter(fn {key, value} -> is_binary(key) and is_binary(value) end)
+    |> Map.new()
     |> reject_blank_map()
   end
 
@@ -1584,25 +1582,18 @@ defmodule ServiceRadar.Edge.RemoteAccessBroker do
       positive_int(map_value(metadata(session), key)) || positive_int(value(session, key))
   end
 
-  defp policy_option(session, opts, key) do
-    opts
-    |> Keyword.get(safe_existing_atom(key), nil)
+  # The session record owns the recording policies. Session metadata is context
+  # and never overrides them.
+  defp session_policy(session, key) do
+    session
+    |> value(key)
     |> normalize_metadata()
     |> non_empty_map()
-    |> fallback(
-      session
-      |> metadata()
-      |> map_value(key)
-      |> normalize_metadata()
-      |> non_empty_map()
-    )
-    |> fallback(session |> value(key) |> normalize_metadata() |> non_empty_map())
     |> sanitize_policy()
   end
 
   defp sanitize_policy(nil), do: nil
   defp sanitize_policy(policy) when is_map(policy), do: CredentialRedactor.redact(policy)
-  defp sanitize_policy(_policy), do: nil
 
   defp encode_typed_open_payload(payload) do
     payload
@@ -1631,6 +1622,10 @@ defmodule ServiceRadar.Edge.RemoteAccessBroker do
 
   defp normalize_metadata(metadata) when is_map(metadata), do: stringify_map(metadata)
   defp normalize_metadata(_metadata), do: %{}
+
+  # The session record is the only source of the protocol: it is what the user
+  # was authorized for.
+  defp session_protocol(session), do: string_value(session, "protocol") || @default_protocol
 
   defp session_id(session),
     do: string_value(session, "id") || string_value(session, "session_id") || ""

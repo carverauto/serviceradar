@@ -24,6 +24,17 @@ browser -> web-ng -> agent-gateway -> edge agent -> target SSH server
 
 For Proxmox host shells, the final target is the PVE host SSH service. For ordinary Linux hosts and VMs, the final target is the host or guest SSH service. A Proxmox VM does not need to use the Proxmox API console path if it has normal network reachability, `sshd`, a local or LDAP-backed account, and the ServiceRadar SSH CA installed.
 
+The broker uses the protocol, recording policy and enhanced recording policy
+stored on the session.
+Sending a stream frame for another protocol ends the session.
+
+For SSH, send `terminal` and `ssh_host_key_policy` at the top level of
+`POST /api/remote-access/sessions`. The host key policy defaults to
+`known_hosts`. The API accepts only `metadata.ssh_host_key_approval` from
+client metadata and keeps only its `target` and `fingerprint`. Both must be
+nonempty strings. The API silently ignores malformed approvals and all other
+metadata, including a nested `ssh_host_key_policy`.
+
 ### Connection Address
 
 For inventory-device SSH sessions, ServiceRadar prefers the inventory IP address over the hostname. Hostnames reported by devices, such as SNMP `sysName` values or Proxmox node names, may not resolve from the selected edge agent. If no IP is recorded, selection falls back to the hostname or name, then the device UID; those fallback values must be resolvable to connect. An inventory IP avoids that DNS dependency but does not guarantee that the selected agent can reach the SSH service.
@@ -678,13 +689,15 @@ SERVICERADAR_REMOTE_ACCESS_APP_ENABLED=true
 SERVICERADAR_REMOTE_ACCESS_TCP_ENABLED=true
 ```
 
-Grant users the relevant RBAC permissions:
+These flags expose target controls. Users still cannot open application or TCP
+sessions through the web console. Attaching to, streaming, viewing or closing
+a session requires the matching permission, even for users with SSH access.
 
-- `devices.remote_access.app.open` to open registered HTTP/HTTPS application targets.
-- `devices.remote_access.tcp.open` to open registered TCP targets.
-- `settings.remote_access_targets.manage` to manage registered targets.
+- `devices.remote_access.app.open` for HTTP/HTTPS application sessions.
+- `devices.remote_access.tcp.open` for TCP sessions.
 
-Application targets are launched from **Remote access targets** at `/remote-access/targets`. The application browser opens a session through `/api/remote-access/app-sessions`, attaches to `/v1/remote-access/sessions/:id/stream`, and sends only bounded `GET` or `HEAD` requests through the selected edge agent. The agent enforces the registered upstream, allowed path prefixes, methods, header policy, Host/SNI, TLS policy, byte quotas, and redirect policy.
+Managing registered targets requires `settings.remote_access_targets.manage`.
+The application browser supports bounded `GET` and `HEAD` requests. The agent enforces the registered upstream, allowed path prefixes, methods, header policy, Host/SNI, TLS policy, byte quotas, and redirect policy.
 
 TCP targets are separate resources. The UI exposes a TCP launcher only when the target metadata explicitly declares a browser workflow:
 

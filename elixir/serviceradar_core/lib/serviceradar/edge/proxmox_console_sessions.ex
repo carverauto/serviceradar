@@ -144,15 +144,38 @@ defmodule ServiceRadar.Edge.ProxmoxConsoleSessions do
   end
 
   @doc """
+  Reads a console session for the user who requested it or a system actor.
+
+  Any other caller gets `{:error, :not_found}`.
+  """
+  @spec get_session(String.t(), keyword()) ::
+          {:ok, ProxmoxConsoleSession.t()} | {:error, term()}
+  def get_session(session_id, opts \\ []) when is_binary(session_id) do
+    with {:ok, %ProxmoxConsoleSession{} = session} <-
+           ProxmoxConsoleSession.get_by_id(session_id, ash_opts(opts)),
+         :ok <- ensure_session_access(session, opts) do
+      {:ok, session}
+    else
+      {:ok, nil} ->
+        {:error, :not_found}
+
+      {:error, :console_actor_mismatch} ->
+        {:error, :not_found}
+
+      {:error, error} ->
+        if not_found_error?(error), do: {:error, :not_found}, else: {:error, error}
+    end
+  end
+
+  @doc """
   Requests a console close. The broker will complete the close asynchronously.
+
+  Only the user who requested the session or a system actor may close it.
   """
   @spec request_close(String.t(), keyword()) ::
           {:ok, ProxmoxConsoleSession.t()} | {:error, term()}
   def request_close(session_id, opts \\ []) when is_binary(session_id) do
-    ash_opts = ash_opts(opts)
-
-    with {:ok, %ProxmoxConsoleSession{} = session} <-
-           ProxmoxConsoleSession.get_by_id(session_id, ash_opts),
+    with {:ok, %ProxmoxConsoleSession{} = session} <- get_session(session_id, opts),
          {:ok, closing} <-
            ProxmoxConsoleSession.request_close(
              session,
@@ -166,14 +189,8 @@ defmodule ServiceRadar.Edge.ProxmoxConsoleSessions do
 
       {:ok, closing}
     else
-      {:ok, nil} ->
-        {:error, :not_found}
-
       {:error, error} ->
         if not_found_error?(error), do: {:error, :not_found}, else: {:error, error}
-
-      error ->
-        error
     end
   end
 
@@ -631,6 +648,13 @@ defmodule ServiceRadar.Edge.ProxmoxConsoleSessions do
       {:ok, nil} -> {:error, :no_console_credential_rule}
       {:error, reason} -> {:error, reason}
       false -> {:error, :console_authorization_stale}
+    end
+  end
+
+  defp ensure_session_access(session, opts) do
+    case audit_actor(opts) do
+      %{role: :system} -> :ok
+      _actor -> ensure_requesting_actor(session, opts)
     end
   end
 
