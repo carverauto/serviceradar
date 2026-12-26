@@ -49,6 +49,7 @@ type offlineTestGateway struct {
 	helloStartedOnce sync.Once
 	helloStarted     chan struct{}
 	releaseHello     chan struct{}
+	rejectHello      bool
 }
 
 func (g *offlineTestGateway) Hello(context.Context, *proto.AgentHelloRequest) (*proto.AgentHelloResponse, error) {
@@ -58,6 +59,9 @@ func (g *offlineTestGateway) Hello(context.Context, *proto.AgentHelloRequest) (*
 	}
 	if g.releaseHello != nil {
 		<-g.releaseHello
+	}
+	if g.rejectHello {
+		return &proto.AgentHelloResponse{Accepted: false, Message: "synthetic rejection"}, nil
 	}
 	return &proto.AgentHelloResponse{
 		Accepted:             true,
@@ -423,4 +427,38 @@ func TestPushStatusRequiresHelloOnReplacementConnection(t *testing.T) {
 
 	loop.pushStatus(runCtx)
 	require.Equal(t, int32(1), gw.pushCalls.Load(), "status resumes once the replacement connection is enrolled")
+}
+
+func TestPushTickDuringEnrollmentDoesNotRepeatRejectedHello(t *testing.T) {
+	gw := &offlineTestGateway{releaseHello: make(chan struct{}, 2), rejectHello: true}
+	addr := startOfflineTestGatewayServer(t, gw)
+
+	client := agentgateway.NewGatewayClient(addr, nil, logger.NewTestLogger())
+	require.NoError(t, client.Connect(t.Context()))
+	t.Cleanup(func() { _ = client.Disconnect() })
+
+	loop, _, _ := newOfflineTestLoop(t, client, &fakeSysmonCollector{}, 30*time.Second)
+
+	runCtx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(func() {
+		cancel()
+		loop.reconnectWG.Wait()
+	})
+
+	loop.triggerConnectionAndEnrollment(runCtx, loop.reconnectGateway)
+	require.Eventually(t, func() bool { return gw.helloCalls.Load() == 1 }, 2*time.Second, 10*time.Millisecond)
+
+	// A push tick arrives while the first Hello is still pending.
+	loop.pushStatus(runCtx)
+
+	gw.releaseHello <- struct{}{}
+	gw.releaseHello <- struct{}{}
+
+	require.Eventually(t, func() bool {
+		loop.reconnectMu.Lock()
+		defer loop.reconnectMu.Unlock()
+		return !loop.reconnectInFlight
+	}, 2*time.Second, 10*time.Millisecond)
+	require.Equal(t, int32(1), gw.helloCalls.Load(), "a rejected Hello must not be repeated because a tick overlapped it")
+	require.False(t, loop.gatewayReady())
 }

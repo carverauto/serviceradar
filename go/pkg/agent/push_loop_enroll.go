@@ -35,6 +35,13 @@ import (
 // A disconnected gateway invalidates enrollment before any reconnect, so every
 // replacement connection carries a fresh Hello before status is pushed on it.
 func (p *PushLoop) triggerConnectionAndEnrollment(ctx context.Context, connect func(context.Context) error) {
+	p.startConnectionOwner(ctx, connect, false)
+}
+
+// startConnectionOwner runs the single-flight owner. When an owner is already in
+// flight, rerunIfBusy asks it to enroll once more after it finishes, for a
+// connection replaced without the owner observing a disconnect.
+func (p *PushLoop) startConnectionOwner(ctx context.Context, connect func(context.Context) error, rerunIfBusy bool) {
 	if p.gateway == nil {
 		return
 	}
@@ -55,7 +62,7 @@ func (p *PushLoop) triggerConnectionAndEnrollment(ctx context.Context, connect f
 		return
 	}
 	if p.reconnectInFlight {
-		p.reconnectPending = true
+		p.reconnectPending = p.reconnectPending || rerunIfBusy
 		p.reconnectMu.Unlock()
 		return
 	}

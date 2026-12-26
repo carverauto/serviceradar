@@ -348,6 +348,10 @@ func (g *GatewayClient) pushStatus(ctx context.Context, req *proto.GatewayStatus
 	client := g.client
 	connected := g.connected
 	enrolled := g.conn != nil && g.recoveryHelloConn == g.conn
+	if enrolled {
+		state := g.conn.GetState()
+		enrolled = state == connectivity.Ready || state == connectivity.Idle
+	}
 	g.mu.RUnlock()
 
 	if !connected || client == nil {

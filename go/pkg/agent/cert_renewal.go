@@ -587,7 +587,7 @@ func cryptoRandomJitter(maxDuration time.Duration) time.Duration {
 // asks the enrollment owner for a fresh Hello on it.
 func (p *PushLoop) reenrollAfterRenewal(ctx context.Context) {
 	p.setEnrolled(false)
-	p.triggerConnectionAndEnrollment(ctx, p.reconnectGateway)
+	p.startConnectionOwner(ctx, p.reconnectGateway, true)
 }
 
 func (p *PushLoop) certificateRenewalLoop(ctx context.Context) {
