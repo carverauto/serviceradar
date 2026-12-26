@@ -36,9 +36,11 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   plugin-supplied stable id; without one, a MAC change may produce a new record.
 
   An update is admitted only on evidence the identity resolver can use: a
-  `sr:`/`serviceradar:` device id, a valid integration id, agent/Armis/NetBox
-  id, hardware serial or TLS fingerprint, a valid MAC of any kind (primary,
-  `metadata.mac_addresses`, or `alt_mac:` keys), or an address. A plugin-local
+  `sr:`/`serviceradar:` device id, a valid integration id, an Armis/NetBox id,
+  an agent id from a source that reports on itself (an observer agent's id
+  names the scanner, not the device), hardware serial or TLS fingerprint, a
+  valid MAC of any kind (primary, `metadata.mac_addresses`, or `alt_mac:`
+  keys), or an address. A plugin-local
   `device_id` alone is not such evidence. Any other update is skipped and
   counted as `:no_identity_evidence` in the settled ingest outcome. An update
   whose only evidence is a locally administered MAC is still written with no
@@ -65,6 +67,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   alias ServiceRadar.Inventory.Identity.SourceAuthorityGuard
   alias ServiceRadar.Inventory.IdentityReconciler
   alias ServiceRadar.Inventory.Sync.Normalize
+  alias ServiceRadar.Inventory.Sync.SourcePolicy
   alias ServiceRadar.Inventory.SyncIngestor
   alias ServiceRadar.Observability.PluginResultHandlerOutcome
   alias ServiceRadar.Repo
@@ -669,14 +672,14 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
     do: Ids.extract_mac_values(%{mac: primary}, metadata || %{})
 
   defp strong_enough?(update) do
-    ids =
-      update
-      |> Normalize.normalize_update()
-      |> IdentityReconciler.extract_strong_identifiers()
+    normalized = Normalize.normalize_update(update)
+    ids = SourcePolicy.effective_identifiers(%{normalized | mac: nil})
 
-    Ids.serviceradar_uuid?(update["device_id"]) or
-      Ids.service_device_id?(update["device_id"]) or
-      Ids.has_strong_identifier?(ids) or ids.macs != [] or ids.ip != ""
+    Ids.serviceradar_uuid?(normalized.device_id) or
+      Ids.service_device_id?(normalized.device_id) or
+      Ids.has_strong_identifier?(ids) or
+      Ids.extract_mac_values(normalized, normalized.metadata) != [] or
+      ids.ip != ""
   end
 
   defp finalize_no_identity_evidence(0, _status), do: :ok

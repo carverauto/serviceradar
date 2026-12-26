@@ -208,8 +208,8 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestorTest do
 
   describe "integration_id minting" do
     alias ServiceRadar.Inventory.Identity.Ids
-    alias ServiceRadar.Inventory.IdentityReconciler
     alias ServiceRadar.Inventory.Sync.Normalize
+    alias ServiceRadar.Inventory.Sync.SourcePolicy
 
     defp ingest_device(device) do
       parent = self()
@@ -516,7 +516,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestorTest do
       resolve = fn update ->
         update
         |> Normalize.normalize_update()
-        |> IdentityReconciler.extract_strong_identifiers()
+        |> SourcePolicy.effective_identifiers()
         |> Ids.generate_deterministic_device_id()
       end
 
@@ -524,6 +524,40 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestorTest do
       second = resolve.(ingest_device(device))
 
       assert first == second
+    end
+
+    test "skips an addressless record whose only id is an observer agent's id" do
+      parent = self()
+
+      device = %{"type" => "host", "metadata" => %{"agent_id" => "agent-observer-01"}}
+
+      payload = %{
+        "device_discovery" => [
+          %{
+            "schema" => "serviceradar.device_discovery.v1",
+            "source" => "network_discovery",
+            "devices" => [device]
+          }
+        ]
+      }
+
+      assert {:settled, :no_identity_evidence, %{no_identity_evidence: 1}} =
+               DeviceDiscoveryIngestor.ingest(payload, %{partition: "local"},
+                 actor: :actor,
+                 device_sync: fn updates, context ->
+                   send(parent, {:device_sync, updates, context})
+                   :ok
+                 end
+               )
+
+      refute_received {:device_sync, _, _}
+
+      ids =
+        %{"source" => "network_discovery", "metadata" => device["metadata"]}
+        |> Normalize.normalize_update()
+        |> SourcePolicy.effective_identifiers()
+
+      refute Ids.has_strong_identifier?(ids)
     end
   end
 
