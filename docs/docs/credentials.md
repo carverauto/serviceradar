@@ -1111,9 +1111,14 @@ Changing where a stored credential is used needs the
 `settings.credentials.manage` permission. This covers selecting a credential
 for a job, controller, or device; a controller's URL or TLS verification while
 it has a stored secret; and the seeds, SRQL query, and discovery mode of a job
-that has an SNMP credential. Users without the permission can still edit the
-other settings. See [AWX / AAP](#awx--aap) for Ansible controllers and
-playbook repositories.
+that has an SNMP credential. For a Solution Pack catalog repository it covers
+the credential and, while one is set, the repository URL, provider, mode,
+branch, base path, and push strategy. For a plugin repository it covers the
+access token and, while one is stored, the repository URL. Another spelling of
+the same repository URL is not a change. Users without the permission can still
+edit the other settings, and can remove a catalog or plugin repository's
+credential unless the repository mode requires one. See [AWX / AAP](#awx--aap)
+for Ansible controllers and playbook repositories.
 
 An SNMP discovery job without a credential still saves and runs, but probes
 only devices that have their own credential; the Discovery list marks it

@@ -269,6 +269,7 @@ SHARED_FIXTURE_SOURCES = {
     "test/phoenix/live/settings/remote_access_desktop_targets_live_test.exs",
     "test/phoenix/live/settings/remote_access_host_keys_live_test.exs",
     "test/phoenix/live/settings/remote_access_recordings_live_test.exs",
+    "test/phoenix/live/settings/repository_credential_permission_live_test.exs",
     "test/phoenix/live/settings/rules_live_test.exs",
     "test/phoenix/live/settings/snmp_profiles_live/profile_lifecycle_test.exs",
     "test/phoenix/live/settings/snmp_profiles_live/provenance_test.exs",

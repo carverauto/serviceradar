@@ -240,7 +240,7 @@ Administrators (`catalog.repositories.manage`) can register additional public or
 1. Choose **Release Catalog** (`mode: :release_catalog`) and provider (`portal`, `github`, or `gitea`).
 2. Enter the portal index URL (for example `https://packs.example.com/packs/index.json`) or GitHub/Gitea repository URL (`https://github.com/example-org/serviceradar-packs`) and index asset name (default `serviceradar-pack-index.json`).
 3. Supply the repository's `signing_key_id` and base64 ed25519 `signing_public_key`.
-4. For private release repositories, bind an AshCloak-encrypted `:api_token` PAT from `platform.network_credential_secrets`.
+4. For private release repositories, bind an AshCloak-encrypted `:api_token` PAT from `platform.network_credential_secrets`. Binding a credential, and later changing where a repository that has one points, also needs `settings.credentials.manage` (see [Credentials](./credentials.md)).
 
 Every `.srpack` downloaded from a release catalog is fetched through `ServiceRadar.HTTP.EgressClient` (stripping `Authorization` headers across cross-origin pre-signed asset redirects) and verified against *that repository's* ed25519 public key before extraction or preview. Private release catalogs do not invoke public transparency logs (such as Sigstore Rekor), keeping private repository metadata confidential.
 
@@ -268,6 +268,8 @@ All GitOps reads and writes run strictly over HTTPS Git Data REST APIs through `
    - **Base Path**: directory prefix inside the repo (default `packs`)
    - **Push Strategy**: `pull_request` (default -- creates branch `serviceradar/pack-<slug>-v<version>-<shortsha>` and opens a PR/MR) or `direct_commit` (optimistic parent-SHA check, `force: false` always)
    - **Credential**: select the `:api_token` secret created in step 1
+
+A `gitops_tree` repository always has a credential, so adding one needs `settings.credentials.manage` in addition to `catalog.repositories.manage`. So does changing its URL, provider, mode, branch, base path, or push strategy.
 
 ### Promotion Workflow (`dev -> staging -> prod`)
 

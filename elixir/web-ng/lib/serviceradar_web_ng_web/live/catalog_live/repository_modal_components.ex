@@ -25,7 +25,10 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.RepositoryModalComponents do
         to_string(s["credential_kind"] || "") in ["api_token", ""]
       end)
 
-    assigns = assign(assigns, :api_token_secrets, api_token_secrets)
+    assigns =
+      assigns
+      |> assign(:api_token_secrets, api_token_secrets)
+      |> assign(:unlisted_credential_id, unlisted_credential_id(assigns, api_token_secrets))
 
     ~H"""
     <dialog
@@ -287,6 +290,13 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.RepositoryModalComponents do
                 >
                   <option value="">-- None (public release catalog) --</option>
                   <option
+                    :if={@unlisted_credential_id}
+                    value={@unlisted_credential_id}
+                    selected={@repo_form["credential_secret_id"] == @unlisted_credential_id}
+                  >
+                    Current credential
+                  </option>
+                  <option
                     :for={s <- @api_token_secrets}
                     value={s["id"]}
                     selected={@repo_form["credential_secret_id"] == s["id"]}
@@ -338,6 +348,15 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.RepositoryModalComponents do
       </div>
     </dialog>
     """
+  end
+
+  # A user who may not manage credentials gets an empty list. The credential of the
+  # repository being edited stays an option, so saving another field keeps it.
+  defp unlisted_credential_id(assigns, secrets) do
+    repository = Enum.find(assigns.repositories, &(&1["id"] == assigns.editing_repo_id))
+    credential_id = repository["credential_secret_id"]
+
+    if credential_id && not Enum.any?(secrets, &(&1["id"] == credential_id)), do: credential_id
   end
 
   attr :open, :boolean, default: false

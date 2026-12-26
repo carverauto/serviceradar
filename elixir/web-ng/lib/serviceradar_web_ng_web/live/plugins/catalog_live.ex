@@ -15,6 +15,7 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
   import ServiceRadarWebNGWeb.Plugins.Components
 
   alias Ash.Error.Invalid
+  alias ServiceRadar.Credentials.Validations.CredentialDestinationAuthorized
   alias ServiceRadar.Plugins.Manifest
   alias ServiceRadar.Plugins.PluginRepository
   alias ServiceRadar.Plugins.RepositoryCredentials
@@ -1781,10 +1782,12 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
 
   defp save_repository(nil, params, scope) do
     attrs = repository_attrs(params)
+    actor = scope_actor(scope)
 
-    with {:ok, repository} <-
+    with :ok <- authorize_repository_token(params, actor),
+         {:ok, repository} <-
            PluginRepository
-           |> Ash.Changeset.for_create(:create, attrs, actor: scope_actor(scope))
+           |> Ash.Changeset.for_create(:create, attrs, actor: actor)
            |> Ash.create()
            |> normalize_repository_result() do
       apply_repository_token(repository, params, scope)
@@ -1795,7 +1798,8 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
     attrs = repository_attrs(params)
     actor = scope_actor(scope)
 
-    with {:ok, repository} <- fetch_repository(id, actor),
+    with :ok <- authorize_repository_token(params, actor),
+         {:ok, repository} <- fetch_repository(id, actor),
          {:ok, repository} <-
            repository
            |> Ash.Changeset.for_update(:update, attrs, actor: actor)
@@ -1805,11 +1809,21 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
     end
   end
 
+  # The token is stored after the repository is written, so a user who may not
+  # store one is refused first. A refused save then changes nothing.
+  defp authorize_repository_token(params, actor) do
+    if submitted_token(params) == "" or CredentialDestinationAuthorized.permitted?(actor),
+      do: :ok,
+      else: {:error, [CredentialDestinationAuthorized.refusal_message()]}
+  end
+
+  defp submitted_token(params), do: String.trim(Map.get(params, "github_token") || "")
+
   # The token field is write-only: an empty value on an edit means "leave the
   # existing token alone", not "clear it". Clearing is its own explicit action,
   # so a save cannot silently drop a credential the operator did not re-type.
   defp apply_repository_token(repository, params, scope) do
-    case String.trim(Map.get(params, "github_token") || "") do
+    case submitted_token(params) do
       "" ->
         {:ok, repository}
 
@@ -1859,7 +1873,9 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
 
   defp normalize_repository_result({:error, reason}), do: {:error, [format_error(reason)]}
 
-  defp repository_error_message(%{field: field, message: message}) when not is_nil(field), do: "#{field}: #{message}"
+  defp repository_error_message(%{field: field, message: message}) when not is_nil(field) do
+    if message == CredentialDestinationAuthorized.refusal_message(), do: message, else: "#{field}: #{message}"
+  end
 
   defp repository_error_message(error), do: format_error(error)
 

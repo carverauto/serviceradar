@@ -78,7 +78,7 @@ defmodule ServiceRadar.Plugins.RepositoryCredentials do
         with {:ok, repository} <- create_secret_and_attach(repository, token, actor) do
           # Retire the old secret only after the repository points at the new
           # one, so a failure here leaves a working credential rather than none.
-          retire_secret(previous, actor)
+          retire_secret(previous)
           {:ok, repository}
         end
     end
@@ -114,7 +114,7 @@ defmodule ServiceRadar.Plugins.RepositoryCredentials do
     with {:ok, repository} <- detach(repository, actor) do
       # The result is checked, not swallowed: an earlier version ignored it,
       # which is how a secret that outlived its repository went unnoticed.
-      :ok = retire_secret(secret_id, actor)
+      :ok = retire_secret(secret_id)
       {:ok, repository}
     end
   end
@@ -176,10 +176,13 @@ defmodule ServiceRadar.Plugins.RepositoryCredentials do
   # No destroy action exists on the resource; `disable_rotation` is its
   # retirement transition, and `WriteSecretLifecycleEvent` implements atomic/3
   # so it survives Ash's atomic upgrade.
-  defp retire_secret(nil, _actor), do: :ok
+  #
+  # The lifecycle actor also reads the secret: detaching a token needs only the
+  # repository permission, and a caller with no more than that cannot read secrets.
+  defp retire_secret(nil), do: :ok
 
-  defp retire_secret(secret_id, actor) do
-    with {:ok, secret} <- NetworkCredentialSecret.get_by_id(secret_id, actor: actor),
+  defp retire_secret(secret_id) do
+    with {:ok, secret} <- NetworkCredentialSecret.get_by_id(secret_id, actor: @lifecycle_actor),
          {:ok, _secret} <-
            secret
            |> Ash.Changeset.for_update(:disable_rotation, %{}, actor: @lifecycle_actor)

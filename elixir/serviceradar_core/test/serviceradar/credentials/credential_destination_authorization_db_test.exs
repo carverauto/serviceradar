@@ -6,11 +6,11 @@ defmodule ServiceRadar.Credentials.CredentialDestinationAuthorizationDbTest do
 
   use ServiceRadar.DataCase, async: false
 
-  alias Ash.Error.Invalid
+  import ServiceRadar.CredentialDestinationTestHelpers
+
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Automation.Ansible.Controller
   alias ServiceRadar.Automation.Ansible.PlaybookRepository
-  alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceSNMPCredential
   alias ServiceRadar.NetworkDiscovery.MapperJob
@@ -393,22 +393,6 @@ defmodule ServiceRadar.Credentials.CredentialDestinationAuthorizationDbTest do
     end
   end
 
-  defp assert_refused(result, field), do: assert(message(result, field) =~ "needs permission")
-
-  defp message(result, field) do
-    assert {:error, %Invalid{errors: errors}} = result
-    assert %{message: message} = Enum.find(errors, &match?(%{field: ^field}, &1))
-    message
-  end
-
-  defp create(resource, attrs, actor),
-    do: Ash.create(resource, attrs, action: :create, actor: actor)
-
-  defp update(record, attrs, actor), do: Ash.update(record, attrs, action: :update, actor: actor)
-
-  defp reload(%resource{id: id}, load \\ []),
-    do: Ash.get!(resource, id, actor: @system, load: load)
-
   defp add_seed(job, actor),
     do: create(MapperSeed, %{mapper_job_id: job.id, seed: "192.0.2.10"}, actor)
 
@@ -482,18 +466,4 @@ defmodule ServiceRadar.Credentials.CredentialDestinationAuthorizationDbTest do
     {:ok, device} = create(Device, attrs, @system)
     device
   end
-
-  defp secret!(provider, kind) do
-    attrs = %{
-      name: unique_name(),
-      provider: provider,
-      credential_kind: kind,
-      secret_payload: "example-payload"
-    }
-
-    {:ok, secret} = create(NetworkCredentialSecret, attrs, @system)
-    secret
-  end
-
-  defp unique_name, do: "Example #{Ash.UUID.generate()}"
 end

@@ -1094,6 +1094,10 @@ stored encrypted in the credential store, is never returned by any read of the
 repository, and never appears in an audit record -- the UI shows only whether one
 is attached.
 
+Attaching or replacing a token, or changing the URL of a repository that has
+one, needs the `settings.credentials.manage` permission in addition to
+`plugins.repositories.manage`. Removing the token does not.
+
 Two behaviours worth knowing:
 
 - GitHub answers **404, not 403**, for a private repository a token cannot see.

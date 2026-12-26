@@ -50,6 +50,7 @@ ASYNC_INTEGRATION_SRCS = [
     "test/serviceradar/credentials/credential_usage_test.exs",
     "test/serviceradar/credentials/credential_version_payload_migration_db_test.exs",
     "test/serviceradar/credentials/network_credential_rule_validation_db_test.exs",
+    "test/serviceradar/credentials/repository_credential_destination_db_test.exs",
     "test/serviceradar/credentials/secret_broker_external_resolution_db_test.exs",
     "test/serviceradar/dashboards/share_private_dashboards_migration_db_test.exs",
     "test/serviceradar/declarative_checks/assignment_compiler_db_test.exs",

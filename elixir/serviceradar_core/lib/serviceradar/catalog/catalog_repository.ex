@@ -13,6 +13,8 @@ defmodule ServiceRadar.Catalog.CatalogRepository do
   - Enforces a restrictive SQL foreign key (`on_delete: :restrict`) to
     `ServiceRadar.Credentials.NetworkCredentialSecret` (`:api_token`), registered
     in `CredentialUsage` and `GuardCredentialDestroy`.
+  - Requires `settings.credentials.manage` to choose the credential, or to change
+    where a repository that has one reads or writes (`CredentialDestinationAuthorized`).
   - Emits redacted OCSF audit events via `ServiceRadar.Catalog.CatalogNotifier`.
   """
 
@@ -29,6 +31,7 @@ defmodule ServiceRadar.Catalog.CatalogRepository do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Catalog.RepoUrl
   alias ServiceRadar.Credentials.NetworkCredentialSecret
+  alias ServiceRadar.Credentials.Validations.CredentialDestinationAuthorized
   alias ServiceRadar.Policies.Checks.ActorHasPermission
 
   @view_check {ActorHasPermission, permission: "catalog.view"}
@@ -56,6 +59,17 @@ defmodule ServiceRadar.Catalog.CatalogRepository do
     :auto_reconcile
   ]
 
+  # Where a stored token is sent, and where a push made with it writes.
+  # `index_asset_name` only names a file to read from a release of the repository.
+  @credential_destination [
+    :repo_url,
+    :provider_type,
+    :mode,
+    :branch,
+    :base_path,
+    :push_strategy
+  ]
+
   defmodule NormalizeAndValidateSource do
     @moduledoc false
     use Change
@@ -63,8 +77,8 @@ defmodule ServiceRadar.Catalog.CatalogRepository do
     @ed25519_bytes 32
 
     @impl true
-    def change(changeset, _opts, _context) do
-      case normalize_and_validate(changeset) do
+    def change(changeset, _opts, context) do
+      case normalize_and_validate(changeset, context.actor) do
         {:ok, updates} ->
           Ash.Changeset.force_change_attributes(changeset, updates)
 
@@ -74,18 +88,18 @@ defmodule ServiceRadar.Catalog.CatalogRepository do
     end
 
     @impl true
-    def atomic(changeset, _opts, _context) do
+    def atomic(changeset, _opts, context) do
       if changeset.action_type != :create and match?(%OriginalDataNotAvailable{}, changeset.data) do
         {:not_atomic, "validating catalog repository requires full repository record"}
       else
-        case normalize_and_validate(changeset) do
+        case normalize_and_validate(changeset, context.actor) do
           {:ok, updates} when map_size(updates) > 0 -> {:atomic, updates}
           {:error, errors} -> {:error, errors}
         end
       end
     end
 
-    defp normalize_and_validate(changeset) do
+    defp normalize_and_validate(changeset, actor) do
       mode = proposed(changeset, :mode) || :release_catalog
       provider = proposed(changeset, :provider_type) || :github
       raw_url = proposed(changeset, :repo_url)
@@ -104,7 +118,7 @@ defmodule ServiceRadar.Catalog.CatalogRepository do
         |> check_branch(branch)
         |> check_base_path(base_path)
         |> check_mode_requirements(mode, key_id, pub_key, secret_id)
-        |> check_credential_kind(changeset, secret_id)
+        |> check_credential_kind(changeset, secret_id, actor)
 
       case {errors, RepoUrl.parse(raw_url, provider, mode)} do
         {[], {:ok, parsed}} ->
@@ -227,7 +241,7 @@ defmodule ServiceRadar.Catalog.CatalogRepository do
 
     defp check_mode_requirements(errors, _mode, _key_id, _pub_key, _secret_id), do: errors
 
-    defp check_credential_kind(errors, changeset, secret_id) do
+    defp check_credential_kind(errors, changeset, secret_id, actor) do
       changing? =
         changeset.action_type == :create or
           Ash.Changeset.changing_attribute?(changeset, :credential_secret_id)
@@ -236,13 +250,18 @@ defmodule ServiceRadar.Catalog.CatalogRepository do
         not changing? or is_nil(secret_id) ->
           errors
 
+        # `CredentialDestinationAuthorized` refuses the reference after this
+        # change. Looking it up here would tell the caller whether it exists.
+        not CredentialDestinationAuthorized.permitted?(actor) ->
+          errors
+
         not is_pid(Process.whereis(ServiceRadar.Repo)) ->
           errors
 
         true ->
-          actor = SystemActor.system(:catalog_repository_credentials)
+          lookup_actor = SystemActor.system(:catalog_repository_credentials)
 
-          case NetworkCredentialSecret.get_by_id(secret_id, actor: actor) do
+          case NetworkCredentialSecret.get_by_id(secret_id, actor: lookup_actor) do
             {:ok, %{credential_kind: :api_token}} ->
               errors
 
@@ -613,6 +632,10 @@ defmodule ServiceRadar.Catalog.CatalogRepository do
       primary? true
       accept @writable_fields
       change NormalizeAndValidateSource
+
+      # After the change above, so that the normalized values are compared.
+      validate {CredentialDestinationAuthorized,
+                reference: :credential_secret_id, destination: @credential_destination}
     end
 
     update :update do
@@ -620,6 +643,9 @@ defmodule ServiceRadar.Catalog.CatalogRepository do
       accept @writable_fields
       change RejectBuiltinRepository
       change NormalizeAndValidateSource
+
+      validate {CredentialDestinationAuthorized,
+                reference: :credential_secret_id, destination: @credential_destination}
     end
 
     update :enable do

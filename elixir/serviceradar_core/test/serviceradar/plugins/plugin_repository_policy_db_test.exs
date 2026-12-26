@@ -262,5 +262,22 @@ defmodule ServiceRadar.Plugins.PluginRepositoryPolicyDbTest do
 
       assert retired.rotation_state == :disabled
     end
+
+    test "the repository manager can remove a token without access to credentials", %{
+      repository: repository
+    } do
+      {:ok, repository} =
+        RepositoryCredentials.put_token(repository, "ghp_gone", actor: SystemActor.system(:test))
+
+      secret_id = repository.credential_secret_id
+
+      assert {:ok, %{credential_secret_id: nil}} =
+               RepositoryCredentials.clear_token(repository, actor: repo_admin())
+
+      {:ok, retired} =
+        NetworkCredentialSecret.get_by_id(secret_id, actor: SystemActor.system(:test))
+
+      assert retired.rotation_state == :disabled
+    end
   end
 end
