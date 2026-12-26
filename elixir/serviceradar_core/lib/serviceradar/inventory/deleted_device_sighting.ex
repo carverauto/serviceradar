@@ -27,10 +27,6 @@ defmodule ServiceRadar.Inventory.DeletedDeviceSighting do
   @devices_view_check {ActorHasPermission, permission: "devices.view"}
   @devices_update_check {ActorHasPermission, permission: "devices.update"}
 
-  # Ash clamps a larger page to 250 rows when this is not declared, and reports the short page
-  # as complete. See Device :read.
-  @unbounded_page_size 2_147_483_647
-
   postgres do
     table "deleted_device_sightings"
     repo ServiceRadar.Repo
@@ -39,35 +35,11 @@ defmodule ServiceRadar.Inventory.DeletedDeviceSighting do
   end
 
   code_interface do
-    define :list_unacknowledged, action: :unacknowledged
     define :acknowledge, action: :acknowledge
   end
 
   actions do
     defaults [:read]
-
-    read :unacknowledged do
-      description "Sightings nobody has acknowledged, newest first."
-
-      argument :device_uid, :string
-      argument :observer_kind, :atom, constraints: [one_of: @observer_kinds]
-      argument :observer_ref, :string
-
-      filter expr(
-               not acknowledged and
-                 (is_nil(^arg(:device_uid)) or device_uid == ^arg(:device_uid)) and
-                 (is_nil(^arg(:observer_kind)) or observer_kind == ^arg(:observer_kind)) and
-                 (is_nil(^arg(:observer_ref)) or observer_ref == ^arg(:observer_ref))
-             )
-
-      pagination keyset?: true,
-                 offset?: true,
-                 countable: true,
-                 required?: false,
-                 max_page_size: @unbounded_page_size
-
-      prepare build(sort: [last_seen_at: :desc, id: :asc])
-    end
 
     update :acknowledge do
       description "Keep the device deleted and hide this sighting until its hostname or MAC changes."

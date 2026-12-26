@@ -12,6 +12,8 @@ defmodule ServiceRadar.Inventory.DeletedDeviceSightingAcknowledgementDbTest do
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.TestSupport
 
+  require Ash.Query
+
   @moduletag :integration
 
   @mac "00:00:5E:00:53:01"
@@ -108,7 +110,9 @@ defmodule ServiceRadar.Inventory.DeletedDeviceSightingAcknowledgementDbTest do
              DeletedDeviceSighting.acknowledge(sighting, actor: ctx.viewer)
 
     assert {:error, %Forbidden{}} =
-             DeletedDeviceSighting.list_unacknowledged(%{}, actor: user([]))
+             DeletedDeviceSighting
+             |> Ash.Query.filter(not acknowledged)
+             |> Ash.read(actor: user([]))
 
     assert [%{acknowledged: false}] = view(ctx)
   end
@@ -136,10 +140,14 @@ defmodule ServiceRadar.Inventory.DeletedDeviceSightingAcknowledgementDbTest do
   end
 
   defp view(ctx, args \\ %{}) do
+    device_uid = ctx.device.uid
+
     {:ok, sightings} =
-      args
-      |> Map.put(:device_uid, ctx.device.uid)
-      |> DeletedDeviceSighting.list_unacknowledged(actor: ctx.viewer)
+      DeletedDeviceSighting
+      |> Ash.Query.filter(device_uid == ^device_uid and not acknowledged)
+      |> Ash.Query.filter(^Map.to_list(args))
+      |> Ash.Query.sort(last_seen_at: :desc, id: :asc)
+      |> Ash.read(actor: ctx.viewer)
 
     sightings
   end
