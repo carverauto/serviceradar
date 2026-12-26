@@ -5,6 +5,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MetadataData do
 
   alias ServiceRadar.Integrations.IntegrationSource
   alias ServiceRadarWebNGWeb.DeviceLive.VisibilityComponents
+  alias ServiceRadarWebNGWeb.Helpers.WebAddress
 
   # The page builds these link targets from this deployment's own configuration.
   # Values that arrived in the device's metadata are never used for them.
@@ -69,12 +70,15 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MetadataData do
   defp maybe_put_armis_device_url(metadata, _source), do: metadata
 
   defp armis_device_url(endpoint, armis_id) when is_binary(endpoint) do
-    segment = URI.encode(to_string(armis_id), &URI.char_unreserved?/1)
+    endpoint = String.trim(endpoint)
 
-    endpoint
-    |> String.trim()
-    |> String.trim_trailing("/")
-    |> Kernel.<>("/inventory/devices/#{segment}/")
+    if WebAddress.web_address?(endpoint) do
+      uri = URI.new!(endpoint)
+      segment = URI.encode(to_string(armis_id), &URI.char_unreserved?/1)
+      prefix = String.trim_trailing(uri.path || "", "/")
+
+      URI.to_string(%{uri | path: prefix <> "/inventory/devices/#{segment}/", query: nil, fragment: nil})
+    end
   end
 
   defp armis_device_url(_endpoint, _armis_id), do: nil

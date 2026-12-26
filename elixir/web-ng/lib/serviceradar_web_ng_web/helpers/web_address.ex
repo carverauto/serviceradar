@@ -9,5 +9,10 @@ defmodule ServiceRadarWebNGWeb.Helpers.WebAddress do
   def web_address?("http://" <> _rest = url), do: host?(url)
   def web_address?(_value), do: false
 
-  defp host?(url), do: URI.parse(url).host not in [nil, ""]
+  defp host?(url) do
+    case URI.new(url) do
+      {:ok, %URI{host: host}} -> host not in [nil, ""]
+      {:error, _part} -> false
+    end
+  end
 end

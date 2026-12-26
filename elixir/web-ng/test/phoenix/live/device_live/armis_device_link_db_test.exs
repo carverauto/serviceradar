@@ -51,6 +51,24 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ArmisDeviceLinkDbTest do
     assert has_element?(view, ~s(a[href="https://armis.example.com/inventory/devices/42%2F42%3Ftab%3D1/"]))
   end
 
+  test "builds the Armis device link on the endpoint path without its query or fragment", %{conn: conn} do
+    with_query = create_armis_source!("https://armis.example.com/console/?region=west")
+    with_fragment = create_armis_source!("https://armis.example.com:8443/console#overview")
+    query_uid = insert_device!(%{"sync_service_id" => with_query.id})
+    fragment_uid = insert_device!(%{"sync_service_id" => with_fragment.id})
+
+    {:ok, query_view, _html} = live(conn, ~p"/devices/#{query_uid}")
+    {:ok, fragment_view, _html} = live(conn, ~p"/devices/#{fragment_uid}")
+
+    assert has_element?(query_view, ~s(a[href="https://armis.example.com/console/inventory/devices/4242/"]), "4242")
+
+    assert has_element?(
+             fragment_view,
+             ~s(a[href="https://armis.example.com:8443/console/inventory/devices/4242/"]),
+             "4242"
+           )
+  end
+
   test "links the sync service only when its ID is an integration", %{conn: conn} do
     source = create_armis_source!("https://armis.example.com")
     synced_uid = insert_device!(%{"sync_service_id" => source.id})

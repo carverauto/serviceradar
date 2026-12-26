@@ -226,7 +226,15 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MetadataSummaryProvenanceTest do
     assert link_targets(render.("https://armis.example.com/inventory/devices/4242/")) ==
              ["https://armis.example.com/inventory/devices/4242/"]
 
-    for url <- ["javascript:void(0)", "data:text/html,example", "//armis.example.com/4242", "https:///4242", ""] do
+    for url <- [
+          "javascript:void(0)",
+          "data:text/html,example",
+          "//armis.example.com/4242",
+          "https:///4242",
+          "https://bad host.example.com/4242",
+          "https://armis.example.com:port/4242",
+          ""
+        ] do
       html = render.(url)
 
       assert html =~ "4242"
