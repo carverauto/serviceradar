@@ -70,6 +70,20 @@ defmodule ServiceRadar.Dashboards.DashboardPackage do
       validate Manifest
     end
 
+    create :publish do
+      accept @package_fields
+      upsert? true
+      upsert_identity :unique_dashboard_version
+      upsert_fields List.delete(@package_fields, :dashboard_id) ++ [:updated_at]
+
+      upsert_condition expr(
+                         not (status in [:enabled, :revoked]) and
+                           (is_nil(verification_status) or verification_status != "verified")
+                       )
+
+      validate Manifest
+    end
+
     update :update do
       accept @package_fields
       validate Manifest

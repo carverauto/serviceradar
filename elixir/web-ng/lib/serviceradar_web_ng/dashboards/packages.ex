@@ -502,9 +502,9 @@ defmodule ServiceRadarWebNG.Dashboards.Packages do
     read_one(query, scope)
   end
 
-  defp upsert_package(attrs, ash_opts) do
+  defp publish_package(attrs, ash_opts) do
     DashboardPackage
-    |> Ash.Changeset.for_create(:upsert, attrs)
+    |> Ash.Changeset.for_create(:publish, attrs)
     |> create_resource_with_opts(ash_opts)
   end
 
@@ -527,35 +527,38 @@ defmodule ServiceRadarWebNG.Dashboards.Packages do
   defp require_not_revoked(%DashboardPackage{status: :revoked}), do: {:error, :package_revoked}
   defp require_not_revoked(_package), do: :ok
 
-  # Version-overwrite enforcement: same (dashboard_id, version) re-push.
+  # Version-overwrite decision: same (dashboard_id, version) re-push.
   # Returns {:ok, decision} where decision is one of:
-  #   {:fresh}                      — no existing row; proceed normally.
+  #   {:fresh}                      — no existing row; write the package.
   #   {:idempotent, package}        — existing row, same content_hash and manifest. Skip the
-  #                                   package upsert; repair the blob when its key is missing.
-  #   {:reset, package, attrs}      — existing row is :disabled with different content;
-  #                                   allow but force verification_status: "pending".
-  # Returns {:error, {:version_already_published, ...}} when an enabled or verified
-  # row's content would silently change under operator browsers. A manifest change counts:
-  # the renderer hash does not cover it, so a new mobile view would otherwise be ignored
-  # while the publish reports success.
+  #                                   package write; repair the blob when its key is missing.
+  #   {:reset, attrs}               — existing row with different content; write it with
+  #                                   verification_status: "pending".
+  # The :publish action refuses to replace an enabled, revoked or verified row in the same
+  # statement, and that refusal becomes {:error, {:version_already_published, ...}}. A
+  # manifest change counts: the renderer hash does not cover it, so a new mobile view would
+  # otherwise be ignored while the publish reports success.
   defp check_version_overwrite(manifest, attrs, ash_opts) do
     case fetch_existing_version(manifest.id, manifest.version, ash_opts) do
       {:ok, nil} ->
         {:ok, {:fresh}}
 
       {:ok, %DashboardPackage{} = existing} ->
-        if existing.content_hash == attrs.content_hash and
-             PackageImport.same_manifest?(existing.manifest, attrs.manifest),
-           do: {:ok, {:idempotent, existing}},
-           else: overwrite_version(existing, attrs)
+        if same_content?(existing, attrs),
+          do: {:ok, {:idempotent, existing}},
+          else: {:ok, {:reset, Map.merge(attrs, %{verification_status: "pending", verification_error: nil})}}
 
       {:error, error} ->
         {:error, error}
     end
   end
 
-  defp overwrite_version(%DashboardPackage{status: status, verification_status: verification} = existing, _attrs)
-       when status in [:enabled, :revoked] or verification == "verified" do
+  defp same_content?(%DashboardPackage{} = existing, attrs) do
+    existing.content_hash == attrs.content_hash and
+      PackageImport.same_manifest?(existing.manifest, attrs.manifest)
+  end
+
+  defp version_already_published(%DashboardPackage{} = existing) do
     {:error,
      {:version_already_published,
       %{
@@ -564,10 +567,6 @@ defmodule ServiceRadarWebNG.Dashboards.Packages do
         existing_content_hash: existing.content_hash
       }}}
   end
-
-  # Disabled (and not verified) — allow overwrite but reset verification.
-  defp overwrite_version(_existing, attrs),
-    do: {:ok, {:reset, Map.merge(attrs, %{verification_status: "pending", verification_error: nil})}}
 
   defp fetch_existing_version(dashboard_id, version, ash_opts) do
     query =
@@ -656,12 +655,12 @@ defmodule ServiceRadarWebNG.Dashboards.Packages do
     end
   end
 
-  defp finalize_publish({:fresh}, _manifest, attrs, wasm, route_slug, enable_route?, ash_opts) do
-    do_publish_write(attrs, wasm, route_slug, enable_route?, ash_opts)
+  defp finalize_publish({:fresh}, manifest, attrs, wasm, route_slug, enable_route?, ash_opts) do
+    do_publish_write(manifest, attrs, wasm, route_slug, enable_route?, ash_opts)
   end
 
-  defp finalize_publish({:reset, attrs}, _manifest, _orig_attrs, wasm, route_slug, enable_route?, ash_opts) do
-    do_publish_write(attrs, wasm, route_slug, enable_route?, ash_opts)
+  defp finalize_publish({:reset, attrs}, manifest, _orig_attrs, wasm, route_slug, enable_route?, ash_opts) do
+    do_publish_write(manifest, attrs, wasm, route_slug, enable_route?, ash_opts)
   end
 
   defp maybe_repair_missing_blob(%DashboardPackage{wasm_object_key: nil} = package, wasm, ash_opts) do
@@ -672,11 +671,36 @@ defmodule ServiceRadarWebNG.Dashboards.Packages do
     {:ok, package}
   end
 
-  defp do_publish_write(attrs, wasm, route_slug, enable_route?, ash_opts) do
-    with {:ok, package} <- upsert_package(attrs, ash_opts),
-         {:ok, package} <- store_wasm_blob(package, wasm, attrs.content_hash, ash_opts),
-         {:ok, instance} <- maybe_bind_route(package, route_slug, enable_route?, ash_opts) do
-      {:ok, %{package: package, instance: instance, result: :written}}
+  defp do_publish_write(manifest, attrs, wasm, route_slug, enable_route?, ash_opts) do
+    case publish_package(attrs, ash_opts) do
+      {:ok, package} ->
+        with {:ok, package} <- store_wasm_blob(package, wasm, attrs.content_hash, ash_opts),
+             {:ok, instance} <- maybe_bind_route(package, route_slug, enable_route?, ash_opts) do
+          {:ok, %{package: package, instance: instance, result: :written}}
+        end
+
+      {:error, %Ash.Error.Invalid{errors: errors}} = error ->
+        if Enum.any?(errors, &match?(%Ash.Error.Changes.StaleRecord{}, &1)),
+          do: refused_publish_write(manifest, attrs, wasm, route_slug, enable_route?, ash_opts, error),
+          else: error
+
+      error ->
+        error
+    end
+  end
+
+  defp refused_publish_write(manifest, attrs, wasm, route_slug, enable_route?, ash_opts, error) do
+    case fetch_existing_version(manifest.id, manifest.version, ash_opts) do
+      {:ok, %DashboardPackage{} = existing} ->
+        if same_content?(existing, attrs),
+          do: finalize_publish({:idempotent, existing}, manifest, attrs, wasm, route_slug, enable_route?, ash_opts),
+          else: version_already_published(existing)
+
+      {:ok, nil} ->
+        error
+
+      {:error, _} = read_error ->
+        read_error
     end
   end
 
