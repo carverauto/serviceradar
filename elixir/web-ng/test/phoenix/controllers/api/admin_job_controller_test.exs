@@ -29,6 +29,7 @@ defmodule ServiceRadarWebNGWeb.Api.AdminJobControllerTest do
     def list_all_jobs, do: [@sample_job]
     def get_job("manual:sample_maintenance"), do: {:ok, @sample_job}
     def get_job(_), do: {:error, :not_found}
+
     def trigger_job(@sample_job) do
       if pid = Application.get_env(:serviceradar_web_ng, :admin_job_api_test_pid) do
         send(pid, {:job_triggered, @sample_job.id})

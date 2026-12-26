@@ -243,6 +243,12 @@ defmodule ServiceRadarWebNGWeb.Api.EndpointInventoryCommandControllerTest do
              |> Map.get("error") == "invalid_request"
     end
 
+    # Query params do not supply body inputs
+    assert conn
+           |> post("/api/v1/devices/#{device.uid}/endpoint-inventory/query?name=curl", %{})
+           |> json_response(400)
+           |> Map.get("error") == "missing_package_name"
+
     refute_received {:scan, _, _, _}
     refute_received {:ask, _, _, _}
     refute_received {:ask_hosts, _, _, _}

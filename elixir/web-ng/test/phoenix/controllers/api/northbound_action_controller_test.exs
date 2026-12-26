@@ -26,7 +26,8 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionControllerTest do
             "type" => "object",
             "required" => ["reason"],
             "properties" => %{
-              "reason" => %{"type" => "string"}
+              "reason" => %{"type" => "string"},
+              "mode" => %{"type" => "string", "enum" => ["graceful", "force"]}
             }
           },
           safety_classification: "mutating",
@@ -145,7 +146,7 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionControllerTest do
           {%{"device_uids" => ["sr:dev-1", %{"x" => 1}]}, "invalid_device_uids"},
           {%{"device_uids" => ["sr:dev-1"], "stop_on_error" => %{}}, "invalid_stop_on_error"},
           {%{"device_uids" => ["sr:dev-1"], "input" => "reason"}, "invalid_input"},
-          {%{"device_uids" => ["sr:dev-1"], "descriptor_id" => %{}, "action_id" => "x"}, "invalid_action"},
+          {%{"device_uids" => ["sr:dev-1"], "descriptor_id" => %{}}, "invalid_action"},
           {%{"device_uids" => ["sr:dev-1"], "descriptor_id" => 7}, "invalid_action"},
           {%{"device_uids" => ["sr:dev-1"], "descriptor_id" => "northbound:00000000-0000-4000-8000-000000000101"},
            "invalid_action"},
@@ -163,7 +164,37 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionControllerTest do
              |> Map.get("error") == code
     end
 
-    for input <- [%{"reason" => 5}, %{"reason" => nil}, %{"reason" => "maintenance", "extra" => "x"}] do
+    # Legacy action_id alias without descriptor_id is rejected cleanly
+    assert conn
+           |> post(~p"/api/v1/northbound-actions/launch", %{
+             "action_id" => "northbound:00000000-0000-4000-8000-000000000101",
+             "device_uids" => ["sr:dev-1"],
+             "input" => %{"reason" => "maintenance"}
+           })
+           |> json_response(400)
+           |> Map.get("error") == "action_required"
+
+    # Query params do not satisfy body inputs; non-object JSON rejected
+    assert conn
+           |> post(
+             ~p"/api/v1/northbound-actions/launch?descriptor_id=00000000-0000-4000-8000-000000000101&device_uids[]=sr:dev-1",
+             %{}
+           )
+           |> json_response(400)
+           |> Map.get("error") == "targets_required"
+
+    assert conn
+           |> put_req_header("content-type", "application/json")
+           |> post(~p"/api/v1/northbound-actions/launch", ~s(["sr:dev-1"]))
+           |> json_response(400)
+           |> Map.get("error") == "invalid_request"
+
+    for input <- [
+          %{"reason" => 5},
+          %{"reason" => nil},
+          %{"reason" => "maintenance", "extra" => "x"},
+          %{"reason" => "maintenance", "mode" => "defered"}
+        ] do
       assert conn
              |> post(~p"/api/v1/northbound-actions/launch", %{
                "descriptor_id" => "00000000-0000-4000-8000-000000000101",
@@ -181,17 +212,18 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionControllerTest do
       |> post(~p"/api/v1/northbound-actions/launch", %{
         "descriptor_id" => "00000000-0000-4000-8000-000000000101",
         "device_uids" => ["sr:dev-1", "sr:dev-2"],
-        "input" => %{"reason" => "maintenance"}
+        "input" => %{"reason" => "maintenance", "mode" => "graceful"}
       })
       |> json_response(202)
 
     assert launched["data"]["applied"] == 2
+
     assert [%{"id" => "00000000-0000-4000-8000-000000000999", "state" => "dispatching"}] =
              launched["data"]["invocations"]
 
     assert_received {:northbound_launch, attrs, opts}
     assert attrs.descriptor_id == "00000000-0000-4000-8000-000000000101"
-    assert attrs.input_values == %{"reason" => "maintenance"}
+    assert attrs.input_values == %{"reason" => "maintenance", "mode" => "graceful"}
     assert opts[:actor].id == operator.id
   end
 

@@ -189,14 +189,55 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfControllerTest do
 
     for body <- [
           %{"responder_ids" => [""]},
+          %{"responder_ids" => [String.replace(responder_id, "-", "")]},
+          %{"profile_id" => String.replace(profile_id, "-", "")},
           %{"spoke_selector" => nil},
-          %{"spoke_partition_id" => nil, "spoke_selector" => "default"}
+          %{"spoke_partition_id" => nil, "spoke_selector" => "default"},
+          %{},
+          %{"enable" => false}
         ] do
       assert conn
              |> patch(~p"/api/admin/netperf/policies/#{policy_id}", body)
              |> json_response(400)
              |> Map.get("error") == "invalid_request"
     end
+
+    # Responder and profile reject empty / misspelled PATCH without bumping authority_epoch
+    before_epoch =
+      conn
+      |> get(~p"/api/admin/netperf/responders/#{responder_id}")
+      |> json_response(200)
+      |> get_in(["data", "authority_epoch"])
+
+    for body <- [%{}, %{"enable" => false}] do
+      assert conn
+             |> patch(~p"/api/admin/netperf/responders/#{responder_id}", body)
+             |> json_response(400)
+             |> Map.get("error") == "invalid_request"
+
+      assert conn
+             |> patch(~p"/api/admin/netperf/profiles/#{profile_id}", body)
+             |> json_response(400)
+             |> Map.get("error") == "invalid_request"
+    end
+
+    after_epoch =
+      conn
+      |> get(~p"/api/admin/netperf/responders/#{responder_id}")
+      |> json_response(200)
+      |> get_in(["data", "authority_epoch"])
+
+    assert after_epoch == before_epoch
+
+    # responder_ids-only policy update remains valid and canonicalizes uppercase UUIDs
+    sync_only =
+      conn
+      |> patch(~p"/api/admin/netperf/policies/#{policy_id}", %{
+        "responder_ids" => [String.upcase(responder_id), responder_id]
+      })
+      |> json_response(200)
+
+    assert sync_only["data"]["responder_ids"] == [responder_id]
 
     unchanged = conn |> get(~p"/api/admin/netperf/policies/#{policy_id}") |> json_response(200)
     assert unchanged["data"]["responder_ids"] == [responder_id]
@@ -303,6 +344,8 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfControllerTest do
     for body <- [
           Map.put(run_body, "bandwidth_bps", nil),
           Map.put(run_body, "protocol", nil),
+          Map.put(run_body, "protocol", "UDP"),
+          Map.put(run_body, "direction", "DOWNLOAD"),
           Map.put(run_body, "target_port", "5199"),
           Map.put(run_body, "responder_agent_id", nil),
           Map.delete(run_body, "target_address")
@@ -312,6 +355,12 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfControllerTest do
              |> json_response(400)
              |> Map.get("error") == "invalid_request"
     end
+
+    # Query params do not supply body fields
+    assert conn
+           |> post("/api/admin/netperf/profiles?name=QueryHijack", %{})
+           |> json_response(400)
+           |> Map.get("error") == "invalid_request"
 
     for body <- [%{"enabled" => "false"}, %{"listen_port" => "5199"}] do
       assert conn

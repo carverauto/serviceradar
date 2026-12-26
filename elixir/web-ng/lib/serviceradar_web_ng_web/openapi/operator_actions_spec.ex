@@ -259,7 +259,8 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
         "type" => "object",
         "properties" => %{
           "sources" => %{
-            "description" => "Agent inventory sources to scan, such as dpkg or rpm. Omit to scan every source the agent has enabled.",
+            "description" =>
+              "Agent inventory sources to scan, such as dpkg or rpm. Omit to scan every source the agent has enabled.",
             "type" => "array",
             "minItems" => 1,
             "maxItems" => 16,
@@ -269,11 +270,9 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
       },
       "NorthboundActionLaunchRequest" => %{
         "type" => "object",
-        "required" => ["device_uids"],
-        "description" => "Provide exactly one of descriptor_id or action_id.",
+        "required" => ["descriptor_id", "device_uids"],
         "properties" => %{
-          "descriptor_id" => %{"type" => "string", "format" => "uuid"},
-          "action_id" => %{"type" => "string", "description" => "The catalog action id returned by the list endpoint"},
+          "descriptor_id" => %{"type" => "string", "format" => "uuid", "minLength" => 36, "maxLength" => 36},
           "device_uids" => %{
             "type" => "array",
             "minItems" => 1,
@@ -284,7 +283,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
             "type" => "object",
             "additionalProperties" => true,
             "description" =>
-              "Values keyed by the action's input_schema properties. Each value must have the property's JSON type; unknown keys and null values are rejected."
+              "Values keyed by the action's input_schema properties. Each value must match the property's JSON type and any declared enum; unknown keys and null values are rejected."
           },
           "stop_on_error" => %{"type" => "boolean"}
         }
@@ -318,7 +317,10 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
         "type" => "object",
         "required" => ["alert_ids"],
         "properties" => %{
-          "alert_ids" => %{"type" => "array", "items" => %{"type" => "string", "format" => "uuid"}},
+          "alert_ids" => %{
+            "type" => "array",
+            "items" => %{"type" => "string", "format" => "uuid", "minLength" => 36, "maxLength" => 36}
+          },
           "note" => %{"type" => "string"}
         }
       },
@@ -326,7 +328,10 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
         "type" => "object",
         "required" => ["alert_ids", "duration"],
         "properties" => %{
-          "alert_ids" => %{"type" => "array", "items" => %{"type" => "string", "format" => "uuid"}},
+          "alert_ids" => %{
+            "type" => "array",
+            "items" => %{"type" => "string", "format" => "uuid", "minLength" => 36, "maxLength" => 36}
+          },
           "duration" => %{"type" => "string", "enum" => ["15m", "1h", "4h", "24h", "custom"]},
           "custom_minutes" => %{
             "description" => "Required when duration is custom. Minutes as an integer or a decimal string.",
@@ -342,7 +347,10 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
         "type" => "object",
         "required" => ["succeeded", "failed"],
         "properties" => %{
-          "succeeded" => %{"type" => "array", "items" => %{"type" => "string", "format" => "uuid"}},
+          "succeeded" => %{
+            "type" => "array",
+            "items" => %{"type" => "string", "format" => "uuid", "minLength" => 36, "maxLength" => 36}
+          },
           "failed" => %{
             "type" => "array",
             "items" => %{
@@ -407,7 +415,6 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
     }
   end
 
-
   defp netperf_policy_request do
     %{
       "type" => "object",
@@ -416,8 +423,11 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
         "description" => %{"type" => "string", "nullable" => true},
         "enabled" => %{"type" => "boolean"},
         "mode" => %{"type" => "string", "enum" => ["hub_and_spoke", "hub_mesh"]},
-        "profile_id" => %{"type" => "string", "format" => "uuid"},
-        "responder_ids" => %{"type" => "array", "items" => %{"type" => "string", "format" => "uuid"}},
+        "profile_id" => %{"type" => "string", "format" => "uuid", "minLength" => 36, "maxLength" => 36},
+        "responder_ids" => %{
+          "type" => "array",
+          "items" => %{"type" => "string", "format" => "uuid", "minLength" => 36, "maxLength" => 36}
+        },
         "spoke_selector" => %{"type" => "object", "additionalProperties" => true}
       }
     }

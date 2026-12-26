@@ -8,9 +8,10 @@ defmodule ServiceRadarWebNGWeb.Api.OperatorActionsRegressionTest do
   alias ServiceRadarWebNG.AlertActions
   alias ServiceRadarWebNG.Inventory.EndpointInventoryRunner
   alias ServiceRadarWebNG.Northbound.ActionForm
+  alias ServiceRadarWebNGWeb.Api.RequireJsonObjectBody
+  alias ServiceRadarWebNGWeb.OpenAPI.MobileAlertSpec
   alias ServiceRadarWebNGWeb.OpenAPI.MobileDiagnosticsSpec
   alias ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec
-  alias ServiceRadarWebNGWeb.Api.RequireJsonObjectBody
 
   @moduletag :db_free
 
@@ -126,5 +127,53 @@ defmodule ServiceRadarWebNGWeb.Api.OperatorActionsRegressionTest do
     props = MobileDiagnosticsSpec.schemas()["MobileMtrBulkRunRequest"].properties
     assert Map.has_key?(props, :tcp_port)
     assert Map.has_key?(props, :max_hops)
+  end
+
+  test "ActionForm.validate_api_input enforces declared enum membership including credential rules" do
+    rule_id = "00000000-0000-4000-8000-000000000202"
+
+    action = %{
+      input_schema: %{
+        "type" => "object",
+        "required" => ["mode"],
+        "properties" => %{
+          "mode" => %{"type" => "string", "enum" => ["immediate", "scheduled"]},
+          "credential_rule_id" => %{"type" => "string", "enum" => [rule_id]}
+        }
+      }
+    }
+
+    assert {:ok, %{"mode" => "immediate", "credential_rule_id" => ^rule_id}} =
+             ActionForm.validate_api_input(action, %{
+               "mode" => "immediate",
+               "credential_rule_id" => rule_id
+             })
+
+    assert {:error, {:invalid_enum, "mode"}} =
+             ActionForm.validate_api_input(action, %{"mode" => "defered"})
+
+    assert {:error, {:invalid_enum, "credential_rule_id"}} =
+             ActionForm.validate_api_input(action, %{
+               "mode" => "immediate",
+               "credential_rule_id" => "00000000-0000-4000-8000-000000000999"
+             })
+  end
+
+  test "OpenAPI specs document strict Northbound descriptor_id and canonical 36-char UUIDs" do
+    schemas = OperatorActionsSpec.schemas()
+    nb = schemas["NorthboundActionLaunchRequest"]
+    assert nb["required"] == ["descriptor_id", "device_uids"]
+    refute Map.has_key?(nb["properties"], "action_id")
+    assert nb["properties"]["descriptor_id"]["minLength"] == 36
+    assert nb["properties"]["descriptor_id"]["maxLength"] == 36
+
+    assert get_in(schemas, ["AlertBulkActionRequest", "properties", "alert_ids", "items", "minLength"]) == 36
+    assert get_in(schemas, ["AlertBulkActionRequest", "properties", "alert_ids", "items", "maxLength"]) == 36
+    assert get_in(schemas, ["NetperfPolicyCreateRequest", "properties", "profile_id", "minLength"]) == 36
+    assert get_in(schemas, ["NetperfPolicyCreateRequest", "properties", "responder_ids", "items", "minLength"]) == 36
+
+    mobile_bulk = MobileAlertSpec.schemas()["MobileAlertBulkRequest"]
+    assert mobile_bulk.properties[:alert_ids].items.minLength == 36
+    assert mobile_bulk.properties[:alert_ids].items.maxLength == 36
   end
 end

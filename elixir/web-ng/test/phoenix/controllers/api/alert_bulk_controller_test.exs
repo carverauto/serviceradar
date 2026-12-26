@@ -134,7 +134,7 @@ defmodule ServiceRadarWebNGWeb.Api.AlertBulkControllerTest do
            |> Map.get("error") == "invalid_duration"
   end
 
-  test "rejects the undocumented ids alias and a non-string note", %{a1: a1} do
+  test "rejects the undocumented ids alias, invalid UUIDs, query params, non-object JSON, and non-string note", %{a1: a1} do
     operator = operator_user_fixture()
     conn = log_in_api_user(build_conn(), operator)
 
@@ -142,6 +142,39 @@ defmodule ServiceRadarWebNGWeb.Api.AlertBulkControllerTest do
            |> post(~p"/api/v1/alerts/bulk/acknowledge", %{"ids" => [a1.id]})
            |> json_response(400)
            |> Map.get("error") == "invalid_alert_ids"
+
+    compact_uuid = String.replace(a1.id, "-", "")
+
+    for bad_ids <- [[compact_uuid], [" #{a1.id} "], ["{#{a1.id}}"], ["not-a-uuid"]] do
+      assert conn
+             |> post(~p"/api/v1/alerts/bulk/acknowledge", %{"alert_ids" => bad_ids})
+             |> json_response(400)
+             |> Map.get("error") == "invalid_alert_ids"
+    end
+
+    # Uppercase canonical 36-char UUIDs are canonicalized & deduplicated while missing UUIDs fail per-item
+    missing_upper = String.upcase(Ecto.UUID.generate())
+
+    deduped =
+      conn
+      |> post(~p"/api/v1/alerts/bulk/unsnooze", %{"alert_ids" => [String.upcase(a1.id), a1.id, missing_upper]})
+      |> json_response(200)
+
+    assert deduped["succeeded"] == [a1.id]
+    assert [%{"id" => expected_missing, "reason" => _}] = deduped["failed"]
+    assert expected_missing == String.downcase(missing_upper)
+
+    # Query params do not supply alert_ids; non-object JSON is rejected
+    assert conn
+           |> post("/api/v1/alerts/bulk/acknowledge?alert_ids[]=#{a1.id}", %{})
+           |> json_response(400)
+           |> Map.get("error") == "invalid_alert_ids"
+
+    assert conn
+           |> put_req_header("content-type", "application/json")
+           |> post(~p"/api/v1/alerts/bulk/acknowledge", Jason.encode!([a1.id]))
+           |> json_response(400)
+           |> Map.get("error") == "invalid_request"
 
     assert conn
            |> post(~p"/api/v1/alerts/bulk/acknowledge", %{"alert_ids" => [a1.id], "note" => %{"x" => 1}})

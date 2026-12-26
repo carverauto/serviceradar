@@ -13,6 +13,8 @@ defmodule ServiceRadarWebNGWeb.Api.DeadLetterController do
   alias ServiceRadarWebNG.Edge.DeadLetters
   alias ServiceRadarWebNG.RBAC
 
+  plug ServiceRadarWebNGWeb.Api.RequireJsonObjectBody when action in [:replay, :purge]
+
   @permission "settings.edge.manage"
 
   @doc "GET /api/admin/edge/dead-letters"
@@ -26,13 +28,14 @@ defmodule ServiceRadarWebNGWeb.Api.DeadLetterController do
   end
 
   @doc "POST /api/admin/edge/dead-letters/replay"
-  def replay(conn, params) when is_map(params), do: execute_action(conn, :replay, params)
+  def replay(conn, _params), do: execute_action(conn, :replay)
 
   @doc "POST /api/admin/edge/dead-letters/purge"
-  def purge(conn, params) when is_map(params), do: execute_action(conn, :purge, params)
+  def purge(conn, _params), do: execute_action(conn, :purge)
 
-  defp execute_action(conn, action, params) do
+  defp execute_action(conn, action) do
     with {:ok, scope} <- authorize_current(conn),
+         {:ok, params} <- body_params(conn),
          {:ok, group} <- parse_group(params),
          {:ok, summary} <- run_action(action, group, actor_map(scope)) do
       json(conn, %{"data" => serialize_summary(summary)})
@@ -91,19 +94,30 @@ defmodule ServiceRadarWebNGWeb.Api.DeadLetterController do
 
   defp parse_header_filter(params, key) do
     case Map.fetch(params, key) do
-      :error -> {:ok, :absent}
-      {:ok, nil} -> {:ok, {:present, nil}}
-      {:ok, val} when is_binary(val) -> {:ok, {:present, normalize_blank(val)}}
-      {:ok, _} -> {:error, {:invalid_request, "#{key} must be a string or null"}}
+      :error ->
+        {:ok, :absent}
+
+      {:ok, nil} ->
+        {:ok, {:present, nil}}
+
+      {:ok, val} when is_binary(val) ->
+        case String.trim(val) do
+          "" -> {:error, {:invalid_request, "#{key} must be a non-blank string or null"}}
+          trimmed -> {:ok, {:present, trimmed}}
+        end
+
+      {:ok, _} ->
+        {:error, {:invalid_request, "#{key} must be a non-blank string or null"}}
     end
   end
 
-  defp normalize_blank(val) do
-    case String.trim(val) do
-      "" -> nil
-      trimmed -> trimmed
-    end
-  end
+  defp body_params(%Plug.Conn{body_params: %Plug.Conn.Unfetched{}}), do: {:ok, %{}}
+
+  defp body_params(%Plug.Conn{body_params: %{"_json" => _}}),
+    do: {:error, {:invalid_request, "Request body must be a JSON object"}}
+
+  defp body_params(%Plug.Conn{body_params: %{} = body}), do: {:ok, body}
+  defp body_params(_conn), do: {:error, {:invalid_request, "Request body must be a JSON object"}}
 
   defp maybe_put_header(group, _key, :absent), do: group
   defp maybe_put_header(group, key, {:present, value}), do: Map.put(group, key, value)

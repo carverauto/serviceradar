@@ -11,11 +11,12 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionController do
   alias Ash.Error.Forbidden
   alias ServiceRadar.Automation.Northbound.Catalog, as: NorthboundCatalog
   alias ServiceRadar.Automation.Northbound.InvocationService, as: NorthboundInvocationService
-  alias ServiceRadar.Identity.RBAC, as: CoreRBAC
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.Devices.UidBatches
   alias ServiceRadarWebNG.Northbound.ActionForm, as: NorthboundActionForm
   alias ServiceRadarWebNG.RBAC
+
+  plug ServiceRadarWebNGWeb.Api.RequireJsonObjectBody when action in [:launch]
 
   @view_permission "northbound.actions.view"
   @launch_permission "northbound.actions.launch"
@@ -38,12 +39,13 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionController do
   end
 
   @doc "POST /api/v1/northbound-actions/launch"
-  def launch(conn, params) when is_map(params) do
+  def launch(conn, _params) do
     with {:ok, fresh_scope} <- authorize(conn, @launch_permission),
-         {:ok, targets} <- parse_targets(params),
-         {:ok, on_error} <- parse_on_error(params),
-         {:ok, raw_input} <- parse_raw_input(params),
-         {:ok, action} <- find_action(fresh_scope, params),
+         {:ok, body} <- body_params(conn),
+         {:ok, targets} <- parse_targets(body),
+         {:ok, on_error} <- parse_on_error(body),
+         {:ok, raw_input} <- parse_raw_input(body),
+         {:ok, action} <- find_action(fresh_scope, body),
          {:ok, input_values} <- parse_input(action, raw_input) do
       dispatch_batches(conn, fresh_scope, action, targets, input_values, on_error)
     else
@@ -192,10 +194,10 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionController do
   end
 
   defp find_action(scope, params) do
-    with {:ok, field, value} <- requested_action_id(params) do
+    with {:ok, descriptor_id} <- requested_descriptor_id(params) do
       scope
       |> catalog_module().eligible_device_actions()
-      |> Enum.find(&(Map.get(&1, field) == value))
+      |> Enum.find(&(Map.get(&1, :descriptor_id) == descriptor_id))
       |> case do
         nil -> {:error, :action_not_found}
         action -> {:ok, action}
@@ -203,40 +205,29 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionController do
     end
   end
 
-  defp requested_action_id(params) do
-    case {Map.fetch(params, "descriptor_id"), Map.fetch(params, "action_id")} do
-      {{:ok, _}, {:ok, _}} ->
-        {:error, {:invalid_request, "invalid_action", "Provide descriptor_id or action_id, not both"}}
-
-      {{:ok, value}, :error} ->
-        descriptor_uuid(value)
-
-      {:error, {:ok, value}} ->
-        with {:ok, id} <- nonblank_id(value, "action_id"), do: {:ok, :id, id}
-
-      {:error, :error} ->
-        {:error, {:invalid_request, "action_required", "descriptor_id or action_id is required"}}
+  defp requested_descriptor_id(params) do
+    case Map.fetch(params, "descriptor_id") do
+      {:ok, value} -> descriptor_uuid(value)
+      :error -> {:error, {:invalid_request, "action_required", "descriptor_id is required"}}
     end
   end
 
   defp descriptor_uuid(value) when is_binary(value) and byte_size(value) == 36 do
     case Ecto.UUID.cast(value) do
-      {:ok, uuid} -> {:ok, :descriptor_id, uuid}
+      {:ok, uuid} -> {:ok, uuid}
       :error -> {:error, {:invalid_request, "invalid_action", "descriptor_id must be a UUID"}}
     end
   end
 
   defp descriptor_uuid(_value), do: {:error, {:invalid_request, "invalid_action", "descriptor_id must be a UUID"}}
 
-  defp nonblank_id(value, field) when is_binary(value) do
-    case String.trim(value) do
-      "" -> {:error, {:invalid_request, "invalid_action", "#{field} must be a non-blank string"}}
-      trimmed -> {:ok, trimmed}
-    end
-  end
+  defp body_params(%Plug.Conn{body_params: %Plug.Conn.Unfetched{}}), do: {:ok, %{}}
 
-  defp nonblank_id(_value, field),
-    do: {:error, {:invalid_request, "invalid_action", "#{field} must be a non-blank string"}}
+  defp body_params(%Plug.Conn{body_params: %{"_json" => _}}),
+    do: {:error, {:invalid_request, "invalid_request", "Request body must be a JSON object"}}
+
+  defp body_params(%Plug.Conn{body_params: %{} = body}), do: {:ok, body}
+  defp body_params(_conn), do: {:error, {:invalid_request, "invalid_request", "Request body must be a JSON object"}}
 
   defp parse_input(action, raw_input) do
     case NorthboundActionForm.validate_api_input(action, raw_input) do
@@ -265,7 +256,7 @@ defmodule ServiceRadarWebNGWeb.Api.NorthboundActionController do
   defp scope_actor(%{user: user, permissions: %MapSet{} = permissions}) when not is_nil(user) do
     user
     |> Map.take([:id, :email, :role, :role_profile_id])
-    |> Map.put(:permissions, CoreRBAC.permissions_for_user(user, fresh?: true) || permissions)
+    |> Map.put(:permissions, permissions)
   end
 
   defp scope_actor(%{user: user}) when not is_nil(user), do: user

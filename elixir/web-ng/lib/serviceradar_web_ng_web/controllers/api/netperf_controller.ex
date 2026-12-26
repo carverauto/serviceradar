@@ -31,60 +31,64 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
 
   def list_policies(conn, _params) do
     with {:ok, scope} <- authorize(conn),
-         {:ok, policies} <- NetperfService.list_policies(scope) do
+         {:ok, policies} <- NetperfService.list_policies(scope, authorize?: false) do
       json(conn, %{"data" => Enum.map(policies, &policy_to_json/1)})
     end
   end
 
   def show_policy(conn, %{"id" => id}) do
     with {:ok, scope} <- authorize(conn),
-         {:ok, policy} <- NetperfService.get_policy(scope, id) do
+         {:ok, policy} <- NetperfService.get_policy(scope, id, authorize?: false) do
       json(conn, %{"data" => policy_to_json(policy)})
     end
   end
 
-  def create_policy(conn, params) when is_map(params) do
+  def create_policy(conn, _params) do
     with {:ok, scope} <- authorize(conn),
+         {:ok, params} <- body_params(conn),
          {:ok, attrs, responder_ids} <- parse_policy_params(params, false),
-         {:ok, policy} <- NetperfService.create_policy(scope, attrs, responder_ids || []) do
+         {:ok, policy} <- NetperfService.create_policy(scope, attrs, responder_ids || [], authorize?: false) do
       conn
       |> put_status(:created)
       |> json(%{"data" => policy_to_json(policy)})
     else
       {:error, :invalid_request, message} -> bad_request(conn, message)
+      {:error, :empty_update} -> bad_request(conn, "Provide at least one policy field or responder_ids to update")
       other -> other
     end
   end
 
-  def update_policy(conn, %{"id" => id} = params) do
+  def update_policy(conn, %{"id" => id}) do
     with {:ok, scope} <- authorize(conn),
+         {:ok, params} <- body_params(conn),
          {:ok, attrs, responder_ids} <- parse_policy_params(params, true),
-         opts = if(is_list(responder_ids), do: [responder_ids: responder_ids], else: []),
+         opts = [authorize?: false] ++ if(is_list(responder_ids), do: [responder_ids: responder_ids], else: []),
          {:ok, policy} <- NetperfService.update_policy(scope, id, attrs, opts) do
       json(conn, %{"data" => policy_to_json(policy)})
     else
       {:error, :invalid_request, message} -> bad_request(conn, message)
+      {:error, :empty_update} -> bad_request(conn, "Provide at least one policy field or responder_ids to update")
       other -> other
     end
   end
 
   def enable_policy(conn, %{"id" => id}) do
     with {:ok, scope} <- authorize(conn),
-         {:ok, policy} <- NetperfService.set_policy_enabled(scope, id, true) do
+         {:ok, policy} <- NetperfService.set_policy_enabled(scope, id, true, authorize?: false) do
       json(conn, %{"data" => policy_to_json(policy)})
     end
   end
 
   def disable_policy(conn, %{"id" => id}) do
     with {:ok, scope} <- authorize(conn),
-         {:ok, policy} <- NetperfService.set_policy_enabled(scope, id, false) do
+         {:ok, policy} <- NetperfService.set_policy_enabled(scope, id, false, authorize?: false) do
       json(conn, %{"data" => policy_to_json(policy)})
     end
   end
 
   def delete_policy(conn, %{"id" => id}) do
     with {:ok, scope} <- authorize(conn),
-         :ok <- NetperfService.delete_policy(scope, id) do
+         :ok <- NetperfService.delete_policy(scope, id, authorize?: false) do
       send_resp(conn, :no_content, "")
     end
   end
@@ -93,66 +97,70 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
 
   def list_responders(conn, _params) do
     with {:ok, scope} <- authorize(conn),
-         {:ok, responders} <- NetperfService.list_responders(scope) do
+         {:ok, responders} <- NetperfService.list_responders(scope, authorize?: false) do
       json(conn, %{"data" => Enum.map(responders, &responder_to_json/1)})
     end
   end
 
   def show_responder(conn, %{"id" => id}) do
     with {:ok, scope} <- authorize(conn),
-         {:ok, responder} <- NetperfService.get_responder(scope, id) do
+         {:ok, responder} <- NetperfService.get_responder(scope, id, authorize?: false) do
       json(conn, %{"data" => responder_to_json(responder)})
     end
   end
 
-  def create_responder(conn, params) when is_map(params) do
+  def create_responder(conn, _params) do
     with {:ok, scope} <- authorize(conn),
+         {:ok, params} <- body_params(conn),
          {:ok, attrs} <- parse_responder_params(params, false),
-         {:ok, responder} <- NetperfService.create_responder(scope, attrs) do
+         {:ok, responder} <- NetperfService.create_responder(scope, attrs, authorize?: false) do
       conn
       |> put_status(:created)
       |> json(%{"data" => responder_to_json(responder)})
     else
       {:error, :invalid_request, message} -> bad_request(conn, message)
+      {:error, :empty_update} -> bad_request(conn, "Provide at least one responder field to update")
       other -> other
     end
   end
 
-  def update_responder(conn, %{"id" => id} = params) do
+  def update_responder(conn, %{"id" => id}) do
     with {:ok, scope} <- authorize(conn),
+         {:ok, params} <- body_params(conn),
          {:ok, attrs} <- parse_responder_params(params, true),
-         {:ok, responder} <- NetperfService.update_responder(scope, id, attrs) do
+         {:ok, responder} <- NetperfService.update_responder(scope, id, attrs, authorize?: false) do
       json(conn, %{"data" => responder_to_json(responder)})
     else
       {:error, :invalid_request, message} -> bad_request(conn, message)
+      {:error, :empty_update} -> bad_request(conn, "Provide at least one responder field to update")
       other -> other
     end
   end
 
   def enable_responder(conn, %{"id" => id}) do
     with {:ok, scope} <- authorize(conn),
-         {:ok, responder} <- NetperfService.set_responder_enabled(scope, id, true) do
+         {:ok, responder} <- NetperfService.set_responder_enabled(scope, id, true, authorize?: false) do
       json(conn, %{"data" => responder_to_json(responder)})
     end
   end
 
   def disable_responder(conn, %{"id" => id}) do
     with {:ok, scope} <- authorize(conn),
-         {:ok, responder} <- NetperfService.set_responder_enabled(scope, id, false) do
+         {:ok, responder} <- NetperfService.set_responder_enabled(scope, id, false, authorize?: false) do
       json(conn, %{"data" => responder_to_json(responder)})
     end
   end
 
   def bump_authority_epoch(conn, %{"id" => id}) do
     with {:ok, scope} <- authorize(conn),
-         {:ok, responder} <- NetperfService.bump_authority_epoch(scope, id) do
+         {:ok, responder} <- NetperfService.bump_authority_epoch(scope, id, authorize?: false) do
       json(conn, %{"data" => responder_to_json(responder)})
     end
   end
 
   def delete_responder(conn, %{"id" => id}) do
     with {:ok, scope} <- authorize(conn),
-         :ok <- NetperfService.delete_responder(scope, id) do
+         :ok <- NetperfService.delete_responder(scope, id, authorize?: false) do
       send_resp(conn, :no_content, "")
     end
   end
@@ -161,45 +169,49 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
 
   def list_profiles(conn, _params) do
     with {:ok, scope} <- authorize(conn),
-         {:ok, profiles} <- NetperfService.list_profiles(scope) do
+         {:ok, profiles} <- NetperfService.list_profiles(scope, authorize?: false) do
       json(conn, %{"data" => Enum.map(profiles, &profile_to_json/1)})
     end
   end
 
   def show_profile(conn, %{"id" => id}) do
     with {:ok, scope} <- authorize(conn),
-         {:ok, profile} <- NetperfService.get_profile(scope, id) do
+         {:ok, profile} <- NetperfService.get_profile(scope, id, authorize?: false) do
       json(conn, %{"data" => profile_to_json(profile)})
     end
   end
 
-  def create_profile(conn, params) when is_map(params) do
+  def create_profile(conn, _params) do
     with {:ok, scope} <- authorize(conn),
+         {:ok, params} <- body_params(conn),
          {:ok, attrs} <- parse_profile_params(params, false),
-         {:ok, profile} <- NetperfService.create_profile(scope, attrs) do
+         {:ok, profile} <- NetperfService.create_profile(scope, attrs, authorize?: false) do
       conn
       |> put_status(:created)
       |> json(%{"data" => profile_to_json(profile)})
     else
       {:error, :invalid_request, message} -> bad_request(conn, message)
+      {:error, :empty_update} -> bad_request(conn, "Provide at least one profile field to update")
       other -> other
     end
   end
 
-  def update_profile(conn, %{"id" => id} = params) do
+  def update_profile(conn, %{"id" => id}) do
     with {:ok, scope} <- authorize(conn),
+         {:ok, params} <- body_params(conn),
          {:ok, attrs} <- parse_profile_params(params, true),
-         {:ok, profile} <- NetperfService.update_profile(scope, id, attrs) do
+         {:ok, profile} <- NetperfService.update_profile(scope, id, attrs, authorize?: false) do
       json(conn, %{"data" => profile_to_json(profile)})
     else
       {:error, :invalid_request, message} -> bad_request(conn, message)
+      {:error, :empty_update} -> bad_request(conn, "Provide at least one profile field to update")
       other -> other
     end
   end
 
   def delete_profile(conn, %{"id" => id}) do
     with {:ok, scope} <- authorize(conn),
-         :ok <- NetperfService.delete_profile(scope, id) do
+         :ok <- NetperfService.delete_profile(scope, id, authorize?: false) do
       send_resp(conn, :no_content, "")
     else
       {:error, %Ash.Error.Invalid{errors: errors}} = err ->
@@ -218,10 +230,11 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
 
   # --- On-Demand Runs ---------------------------------------------------------
 
-  def create_run(conn, params) when is_map(params) do
+  def create_run(conn, _params) do
     with {:ok, scope} <- authorize(conn),
+         {:ok, params} <- body_params(conn),
          {:ok, sender_agent_id, run_params} <- parse_run_request(params),
-         {:ok, command_id} <- NetperfService.dispatch_run(scope, sender_agent_id, run_params) do
+         {:ok, command_id} <- NetperfService.dispatch_run(scope, sender_agent_id, run_params, authorize?: false) do
       conn
       |> put_status(:accepted)
       |> json(%{
@@ -305,7 +318,7 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
          {:ok, description} <- parse_optional_string(params, "description"),
          {:ok, enabled} <- parse_optional_bool(params, "enabled"),
          {:ok, mode} <- parse_policy_mode(params, partial?),
-         {:ok, profile_id} <- parse_required_string(params, "profile_id", partial?),
+         {:ok, profile_id} <- parse_policy_profile_id(params, partial?),
          {:ok, spoke_selector} <- parse_spoke_selector(params),
          {:ok, responder_ids} <- parse_responder_ids(params) do
       attrs =
@@ -317,7 +330,11 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
         |> put_if_present(:profile_id, profile_id)
         |> put_if_present(:spoke_selector, spoke_selector)
 
-      {:ok, attrs, responder_ids}
+      if partial? and attrs == %{} and is_nil(responder_ids) do
+        {:error, :invalid_request, "Provide at least one policy field or responder_ids to update"}
+      else
+        {:ok, attrs, responder_ids}
+      end
     end
   end
 
@@ -345,7 +362,11 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
         |> put_if_present(:max_concurrent_sessions, max_concurrent_sessions)
         |> put_if_present(:max_total_bandwidth_bps, max_total_bandwidth_bps)
 
-      {:ok, attrs}
+      if partial? and attrs == %{} do
+        {:error, :invalid_request, "Provide at least one responder field to update"}
+      else
+        {:ok, attrs}
+      end
     end
   end
 
@@ -373,7 +394,11 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
         |> put_if_present(:packet_length, packet_length)
         |> put_if_present(:interval_seconds, interval_seconds)
 
-      {:ok, attrs}
+      if partial? and attrs == %{} do
+        {:error, :invalid_request, "Provide at least one profile field to update"}
+      else
+        {:ok, attrs}
+      end
     end
   end
 
@@ -413,7 +438,15 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
   defp run_param(key, :absent) when key in @run_required_keys, do: {:error, :invalid_request, "#{key} is required"}
   defp run_param(_key, :absent), do: {:ok, :absent}
 
-  defp run_param(key, value) when key in @run_required_keys or key in @run_optional_string_keys do
+  defp run_param("protocol", value) when value in ["tcp", "udp"], do: {:ok, value}
+  defp run_param("protocol", _value), do: {:error, :invalid_request, "protocol must be tcp or udp"}
+
+  defp run_param("direction", value) when value in ["upload", "download", "bidirectional"], do: {:ok, value}
+
+  defp run_param("direction", _value),
+    do: {:error, :invalid_request, "direction must be upload, download, or bidirectional"}
+
+  defp run_param(key, value) when key in @run_required_keys do
     case parse_nonempty_string(value, key) do
       {:ok, trimmed} -> {:ok, trimmed}
       _ -> {:error, :invalid_request, "#{key} must be a non-blank string"}
@@ -518,22 +551,61 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfController do
     end
   end
 
+  defp parse_policy_profile_id(params, partial?) do
+    case Map.fetch(params, "profile_id") do
+      :error when partial? ->
+        {:ok, nil}
+
+      :error ->
+        {:error, :invalid_request, "profile_id is required"}
+
+      {:ok, value} ->
+        case cast_uuid(value) do
+          {:ok, uuid} -> {:ok, uuid}
+          :error -> {:error, :invalid_request, "profile_id must be a valid 36-character UUID"}
+        end
+    end
+  end
+
   defp parse_responder_ids(params) do
     case Map.fetch(params, "responder_ids") do
       :error ->
         {:ok, nil}
 
       {:ok, ids} when is_list(ids) ->
-        if Enum.all?(ids, &(is_binary(&1) and String.trim(&1) != "")) do
-          {:ok, ids |> Enum.map(&String.trim/1) |> Enum.uniq()}
-        else
-          {:error, :invalid_request, "responder_ids must be an array of UUID strings"}
+        ids
+        |> Enum.reduce_while({:ok, []}, fn id, {:ok, acc} ->
+          case cast_uuid(id) do
+            {:ok, uuid} ->
+              {:cont, {:ok, [uuid | acc]}}
+
+            :error ->
+              {:halt, {:error, :invalid_request, "responder_ids must be an array of valid 36-character UUID strings"}}
+          end
+        end)
+        |> case do
+          {:ok, uuids} -> {:ok, uuids |> Enum.reverse() |> Enum.uniq()}
+          error -> error
         end
 
       {:ok, _} ->
-        {:error, :invalid_request, "responder_ids must be an array of UUID strings"}
+        {:error, :invalid_request, "responder_ids must be an array of valid 36-character UUID strings"}
     end
   end
+
+  defp body_params(%Plug.Conn{body_params: %Plug.Conn.Unfetched{}}), do: {:ok, %{}}
+
+  defp body_params(%Plug.Conn{body_params: %{"_json" => _}}),
+    do: {:error, :invalid_request, "Request body must be a JSON object"}
+
+  defp body_params(%Plug.Conn{body_params: %{} = body}), do: {:ok, body}
+  defp body_params(_conn), do: {:error, :invalid_request, "Request body must be a JSON object"}
+
+  defp cast_uuid(value) when is_binary(value) and byte_size(value) == 36 do
+    Ecto.UUID.cast(value)
+  end
+
+  defp cast_uuid(_value), do: :error
 
   defp put_if_present(map, _key, nil), do: map
   defp put_if_present(map, key, value), do: Map.put(map, key, value)

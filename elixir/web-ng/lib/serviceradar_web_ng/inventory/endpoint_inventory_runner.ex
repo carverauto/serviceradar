@@ -31,9 +31,9 @@ defmodule ServiceRadarWebNG.Inventory.EndpointInventoryRunner do
   def query_device(scope, device_uid, params, opts \\ []) when is_map(params) do
     source = Keyword.get(opts, :source, "api")
 
-    with {:ok, actor} <- authorize(scope, @ask_permission),
+    with {:ok, refreshed_scope, actor} <- authorize_request(scope, @ask_permission, opts),
          {:ok, uid} <- validate_uid(device_uid),
-         {:ok, target} <- resolve_device_agent(scope, uid),
+         {:ok, target} <- resolve_device_agent(refreshed_scope, uid),
          {:ok, mode} <- parse_mode(Map.get(params, "mode", :absent)),
          {:ok, query} <- package_query(params, mode, source),
          {:ok, command_id} <-
@@ -59,7 +59,7 @@ defmodule ServiceRadarWebNG.Inventory.EndpointInventoryRunner do
   def query_cohort(scope, params, opts \\ []) when is_map(params) do
     source = Keyword.get(opts, :source, "api")
 
-    with {:ok, actor} <- authorize(scope, @ask_permission),
+    with {:ok, _refreshed_scope, actor} <- authorize_request(scope, @ask_permission, opts),
          {:ok, query} <- package_query(params, "count", source),
          {:ok, agent_ids} <- asked_agents(params),
          {:ok, partition_id} <- parse_partition_id(Map.get(params, "partition_id", :absent)),
@@ -87,9 +87,9 @@ defmodule ServiceRadarWebNG.Inventory.EndpointInventoryRunner do
   def force_fresh_scan(scope, device_uid, params \\ %{}, opts \\ []) when is_map(params) do
     source = Keyword.get(opts, :source, "api")
 
-    with {:ok, actor} <- authorize(scope, @scan_permission),
+    with {:ok, refreshed_scope, actor} <- authorize_request(scope, @scan_permission, opts),
          {:ok, uid} <- validate_uid(device_uid),
-         {:ok, target} <- resolve_device_agent(scope, uid),
+         {:ok, target} <- resolve_device_agent(refreshed_scope, uid),
          {:ok, sources} <- parse_sources(Map.get(params, "sources", :absent)),
          payload = %{sources: sources, query: nil, metadata: command_metadata(source)},
          {:ok, command_id} <-
@@ -179,11 +179,31 @@ defmodule ServiceRadarWebNG.Inventory.EndpointInventoryRunner do
 
   defp optional_filter(_value), do: {:error, :invalid_package_filter}
 
+  defp authorize_request(scope, permission, opts) do
+    if Keyword.get(opts, :authorize?, true) do
+      authorize(scope, permission)
+    else
+      case scope do
+        %{user: user} when not is_nil(user) -> {:ok, scope, user}
+        _ -> {:error, :forbidden}
+      end
+    end
+  end
+
   defp authorize(scope, permission) do
     case CurrentUserAuthority.authorize(scope, [permission]) do
-      {:ok, %{user: user}} -> {:ok, user}
-      {:error, _reason} -> {:error, :forbidden}
+      {:ok, %{user: user, permissions: permissions}} ->
+        {:ok, refresh_scope(scope, user, permissions), user}
+
+      {:error, _reason} ->
+        {:error, :forbidden}
     end
+  end
+
+  defp refresh_scope(scope, user, permissions) when is_map(scope) do
+    scope
+    |> Map.put(:user, user)
+    |> Map.put(:permissions, permissions)
   end
 
   defp resolve_device_agent(scope, uid) do
@@ -254,8 +274,7 @@ defmodule ServiceRadarWebNG.Inventory.EndpointInventoryRunner do
 
   defp parse_timeout_ms(:absent), do: {:ok, @default_timeout_ms}
 
-  defp parse_timeout_ms(ms) when is_integer(ms) and ms >= @min_timeout_ms and ms <= @max_timeout_ms,
-    do: {:ok, ms}
+  defp parse_timeout_ms(ms) when is_integer(ms) and ms >= @min_timeout_ms and ms <= @max_timeout_ms, do: {:ok, ms}
 
   defp parse_timeout_ms(_), do: {:error, :invalid_timeout_ms}
 

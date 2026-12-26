@@ -119,10 +119,20 @@ defmodule ServiceRadarWebNGWeb.Api.DeadLetterControllerTest do
           {~p"/api/admin/edge/dead-letters/purge", %{"all" => nil, "contract" => "x", "through_sequence" => 100}},
           {~p"/api/admin/edge/dead-letters/purge", %{"all" => true, "contract" => "x", "through_sequence" => 100}},
           {~p"/api/admin/edge/dead-letters/replay", %{"all" => false, "through_sequence" => 100}},
-          {~p"/api/admin/edge/dead-letters/replay", %{"reason" => "decode_failed", "through_sequence" => "100"}}
+          {~p"/api/admin/edge/dead-letters/replay", %{"reason" => "decode_failed", "through_sequence" => "100"}},
+          {~p"/api/admin/edge/dead-letters/replay", %{"contract" => "", "through_sequence" => 100}},
+          {~p"/api/admin/edge/dead-letters/replay", %{"contract" => "   ", "through_sequence" => 100}},
+          {~p"/api/admin/edge/dead-letters/purge", %{"reason" => "", "through_sequence" => 100}},
+          {"/api/admin/edge/dead-letters/purge?all=true&through_sequence=100", %{}}
         ] do
       assert conn |> post(path, body) |> json_response(400) |> Map.get("error") == "invalid_request"
     end
+
+    assert conn
+           |> put_req_header("content-type", "application/json")
+           |> post(~p"/api/admin/edge/dead-letters/purge", "[]")
+           |> json_response(400)
+           |> Map.get("error") == "invalid_request"
 
     refute_received {:purge, _, _}
     refute_received {:replay, _, _}

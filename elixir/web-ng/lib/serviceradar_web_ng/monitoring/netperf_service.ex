@@ -162,9 +162,9 @@ defmodule ServiceRadarWebNG.Monitoring.NetperfService do
   def format_dispatch_error(reason), do: inspect(reason)
 
   @doc "Lists Netperf policies with profile and responders preloaded."
-  @spec list_policies(map()) :: {:ok, [NetperfPolicy.t()]} | {:error, term()}
-  def list_policies(scope) do
-    with {:ok, _auth} <- authorize(scope) do
+  @spec list_policies(map(), keyword()) :: {:ok, [NetperfPolicy.t()]} | {:error, term()}
+  def list_policies(scope, opts \\ []) do
+    with {:ok, scope} <- authorize_request(scope, opts) do
       NetperfPolicy
       |> Ash.Query.for_read(:read, %{})
       |> Ash.Query.load([:profile, :responders])
@@ -175,52 +175,53 @@ defmodule ServiceRadarWebNG.Monitoring.NetperfService do
   end
 
   @doc "Fetches one Netperf policy by ID."
-  @spec get_policy(map(), String.t()) :: {:ok, NetperfPolicy.t()} | {:error, term()}
-  def get_policy(scope, id) do
-    with {:ok, _auth} <- authorize(scope),
-         {:ok, uuid} <- validate_uuid(id) do
-      NetperfPolicy
-      |> Ash.Query.for_read(:by_id, %{id: uuid})
-      |> Ash.Query.load([:profile, :responders])
-      |> Ash.read_one(scope: scope)
-      |> case do
-        {:ok, %NetperfPolicy{} = policy} -> {:ok, policy}
-        {:ok, nil} -> {:error, :not_found}
-        {:error, reason} -> {:error, reason}
-      end
+  @spec get_policy(map(), String.t(), keyword()) :: {:ok, NetperfPolicy.t()} | {:error, term()}
+  def get_policy(scope, id, opts \\ []) do
+    with {:ok, scope} <- authorize_request(scope, opts) do
+      fetch_policy(scope, id)
     end
   end
 
   @doc "Creates a Netperf policy and syncs attached responders in one transaction."
-  @spec create_policy(map(), map(), [String.t()]) :: {:ok, NetperfPolicy.t()} | {:error, term()}
-  def create_policy(scope, attrs, responder_ids \\ []) when is_map(attrs) and is_list(responder_ids) do
-    with {:ok, _auth} <- authorize(scope) do
+  @spec create_policy(map(), map(), [String.t()], keyword()) :: {:ok, NetperfPolicy.t()} | {:error, term()}
+  def create_policy(scope, attrs, responder_ids \\ [], opts \\ []) when is_map(attrs) and is_list(responder_ids) do
+    with {:ok, scope} <- authorize_request(scope, opts) do
       save_policy_with_responders(:new_policy, nil, attrs, responder_ids, scope)
     end
   end
 
-  @doc "Updates a Netperf policy and optionally syncs responders (`:sync_responders` opt)."
+  @doc "Updates a Netperf policy and optionally syncs responders (`:responder_ids` opt)."
   @spec update_policy(map(), NetperfPolicy.t() | String.t(), map(), keyword()) ::
           {:ok, NetperfPolicy.t()} | {:error, term()}
   def update_policy(scope, policy_or_id, attrs, opts \\ [])
 
   def update_policy(scope, %NetperfPolicy{} = policy, attrs, opts) when is_map(attrs) do
-    with {:ok, _auth} <- authorize(scope) do
-      case Keyword.fetch(opts, :responder_ids) do
-        {:ok, responder_ids} when is_list(responder_ids) ->
-          save_policy_with_responders(:edit_policy, policy, attrs, responder_ids, scope)
-
-        _ ->
-          with {:ok, updated} <- NetperfPolicy.update_policy(policy, attrs, scope: scope) do
-            reload_policy(updated.id, scope)
-          end
-      end
+    with {:ok, scope} <- authorize_request(scope, opts) do
+      do_update_policy(scope, policy, attrs, opts)
     end
   end
 
   def update_policy(scope, id, attrs, opts) when is_binary(id) and is_map(attrs) do
-    with {:ok, policy} <- get_policy(scope, id) do
-      update_policy(scope, policy, attrs, opts)
+    with {:ok, scope} <- authorize_request(scope, opts),
+         {:ok, policy} <- fetch_policy(scope, id) do
+      do_update_policy(scope, policy, attrs, opts)
+    end
+  end
+
+  defp do_update_policy(scope, policy, attrs, opts) do
+    responder_ids = Keyword.get(opts, :responder_ids)
+
+    cond do
+      attrs == %{} and not is_list(responder_ids) ->
+        {:error, :empty_update}
+
+      is_list(responder_ids) ->
+        save_policy_with_responders(:edit_policy, policy, attrs, responder_ids, scope)
+
+      true ->
+        with {:ok, updated} <- NetperfPolicy.update_policy(policy, attrs, scope: scope) do
+          reload_policy(updated.id, scope)
+        end
     end
   end
 
@@ -261,52 +262,65 @@ defmodule ServiceRadarWebNG.Monitoring.NetperfService do
   end
 
   @doc "Enables or disables a policy by ID or record."
-  @spec set_policy_enabled(map(), NetperfPolicy.t() | String.t(), boolean()) ::
+  @spec set_policy_enabled(map(), NetperfPolicy.t() | String.t(), boolean(), keyword()) ::
           {:ok, NetperfPolicy.t()} | {:error, term()}
-  def set_policy_enabled(scope, %NetperfPolicy{} = policy, true) do
-    with {:ok, _auth} <- authorize(scope),
-         {:ok, updated} <- NetperfPolicy.enable_policy(policy, scope: scope) do
+  def set_policy_enabled(scope, policy_or_id, enabled, opts \\ [])
+
+  def set_policy_enabled(scope, %NetperfPolicy{} = policy, enabled, opts) when is_boolean(enabled) do
+    with {:ok, scope} <- authorize_request(scope, opts) do
+      do_set_policy_enabled(scope, policy, enabled)
+    end
+  end
+
+  def set_policy_enabled(scope, id, enabled, opts) when is_binary(id) and is_boolean(enabled) do
+    with {:ok, scope} <- authorize_request(scope, opts),
+         {:ok, policy} <- fetch_policy(scope, id) do
+      do_set_policy_enabled(scope, policy, enabled)
+    end
+  end
+
+  defp do_set_policy_enabled(scope, policy, true) do
+    with {:ok, updated} <- NetperfPolicy.enable_policy(policy, scope: scope) do
       reload_policy(updated.id, scope)
     end
   end
 
-  def set_policy_enabled(scope, %NetperfPolicy{} = policy, false) do
-    with {:ok, _auth} <- authorize(scope),
-         {:ok, updated} <- NetperfPolicy.disable_policy(policy, scope: scope) do
+  defp do_set_policy_enabled(scope, policy, false) do
+    with {:ok, updated} <- NetperfPolicy.disable_policy(policy, scope: scope) do
       reload_policy(updated.id, scope)
-    end
-  end
-
-  def set_policy_enabled(scope, id, enabled) when is_binary(id) and is_boolean(enabled) do
-    with {:ok, policy} <- get_policy(scope, id) do
-      set_policy_enabled(scope, policy, enabled)
     end
   end
 
   @doc "Toggles a policy's enabled state."
-  @spec toggle_policy(NetperfPolicy.t(), map()) :: {:ok, NetperfPolicy.t()} | {:error, term()}
-  def toggle_policy(%NetperfPolicy{enabled: true} = policy, scope), do: set_policy_enabled(scope, policy, false)
+  @spec toggle_policy(NetperfPolicy.t(), map(), keyword()) :: {:ok, NetperfPolicy.t()} | {:error, term()}
+  def toggle_policy(policy, scope, opts \\ [])
 
-  def toggle_policy(%NetperfPolicy{} = policy, scope), do: set_policy_enabled(scope, policy, true)
+  def toggle_policy(%NetperfPolicy{enabled: true} = policy, scope, opts),
+    do: set_policy_enabled(scope, policy, false, opts)
+
+  def toggle_policy(%NetperfPolicy{} = policy, scope, opts), do: set_policy_enabled(scope, policy, true, opts)
 
   @doc "Deletes a Netperf policy by ID or record."
-  @spec delete_policy(map(), NetperfPolicy.t() | String.t()) :: :ok | {:error, term()}
-  def delete_policy(scope, %NetperfPolicy{} = policy) do
-    with {:ok, _auth} <- authorize(scope) do
+  @spec delete_policy(map(), NetperfPolicy.t() | String.t(), keyword()) :: :ok | {:error, term()}
+  def delete_policy(scope, policy_or_id, opts \\ [])
+
+  def delete_policy(scope, %NetperfPolicy{} = policy, opts) do
+    with {:ok, scope} <- authorize_request(scope, opts) do
       NetperfPolicy.delete_policy(policy, scope: scope)
     end
   end
 
-  def delete_policy(scope, id) when is_binary(id) do
-    with {:ok, policy} <- get_policy(scope, id) do
-      delete_policy(scope, policy)
+  def delete_policy(scope, id, opts) when is_binary(id) do
+    with {:ok, scope} <- authorize_request(scope, opts),
+         {:ok, policy} <- fetch_policy(scope, id) do
+      NetperfPolicy.delete_policy(policy, scope: scope)
     end
   end
 
   @doc "Lists Hub Responders with agent preloaded."
-  @spec list_responders(map()) :: {:ok, [NetperfResponder.t()]} | {:error, term()}
-  def list_responders(scope) do
-    with {:ok, _auth} <- authorize(scope) do
+  @spec list_responders(map(), keyword()) :: {:ok, [NetperfResponder.t()]} | {:error, term()}
+  def list_responders(scope, opts \\ []) do
+    with {:ok, scope} <- authorize_request(scope, opts) do
       NetperfResponder
       |> Ash.Query.for_read(:read, %{})
       |> Ash.Query.load([:agent])
@@ -317,26 +331,17 @@ defmodule ServiceRadarWebNG.Monitoring.NetperfService do
   end
 
   @doc "Fetches one Hub Responder by ID."
-  @spec get_responder(map(), String.t()) :: {:ok, NetperfResponder.t()} | {:error, term()}
-  def get_responder(scope, id) do
-    with {:ok, _auth} <- authorize(scope),
-         {:ok, uuid} <- validate_uuid(id) do
-      NetperfResponder
-      |> Ash.Query.for_read(:by_id, %{id: uuid})
-      |> Ash.Query.load([:agent])
-      |> Ash.read_one(scope: scope)
-      |> case do
-        {:ok, %NetperfResponder{} = responder} -> {:ok, responder}
-        {:ok, nil} -> {:error, :not_found}
-        {:error, reason} -> {:error, reason}
-      end
+  @spec get_responder(map(), String.t(), keyword()) :: {:ok, NetperfResponder.t()} | {:error, term()}
+  def get_responder(scope, id, opts \\ []) do
+    with {:ok, scope} <- authorize_request(scope, opts) do
+      fetch_responder(scope, id)
     end
   end
 
   @doc "Creates a Hub Responder."
-  @spec create_responder(map(), map()) :: {:ok, NetperfResponder.t()} | {:error, term()}
-  def create_responder(scope, attrs) when is_map(attrs) do
-    with {:ok, _auth} <- authorize(scope),
+  @spec create_responder(map(), map(), keyword()) :: {:ok, NetperfResponder.t()} | {:error, term()}
+  def create_responder(scope, attrs, opts \\ []) when is_map(attrs) do
+    with {:ok, scope} <- authorize_request(scope, opts),
          {:ok, created} <- NetperfResponder.create_responder(attrs, scope: scope) do
       reload_responder(created.id, scope)
     end
@@ -346,28 +351,37 @@ defmodule ServiceRadarWebNG.Monitoring.NetperfService do
   Updates a Hub Responder. A change of `:enabled` goes through the enable and
   disable actions, so disabling always bumps the authority epoch.
   """
-  @spec update_responder(map(), NetperfResponder.t() | String.t(), map()) ::
+  @spec update_responder(map(), NetperfResponder.t() | String.t(), map(), keyword()) ::
           {:ok, NetperfResponder.t()} | {:error, term()}
-  def update_responder(scope, %NetperfResponder{} = responder, attrs) when is_map(attrs) do
-    {enabled, field_attrs} = Map.pop(attrs, :enabled)
+  def update_responder(scope, responder_or_id, attrs, opts \\ [])
 
-    with {:ok, _auth} <- authorize(scope) do
-      Repo.transaction(fn ->
-        with {:ok, updated} <- NetperfResponder.update_responder(responder, field_attrs, scope: scope),
-             {:ok, updated} <- apply_responder_enabled(scope, updated, enabled),
-             {:ok, loaded} <- reload_responder(updated.id, scope) do
-          loaded
-        else
-          {:error, reason} -> Repo.rollback(reason)
-        end
-      end)
+  def update_responder(scope, %NetperfResponder{} = responder, attrs, opts) when is_map(attrs) do
+    with {:ok, scope} <- authorize_request(scope, opts) do
+      do_update_responder(scope, responder, attrs)
     end
   end
 
-  def update_responder(scope, id, attrs) when is_binary(id) and is_map(attrs) do
-    with {:ok, responder} <- get_responder(scope, id) do
-      update_responder(scope, responder, attrs)
+  def update_responder(scope, id, attrs, opts) when is_binary(id) and is_map(attrs) do
+    with {:ok, scope} <- authorize_request(scope, opts),
+         {:ok, responder} <- fetch_responder(scope, id) do
+      do_update_responder(scope, responder, attrs)
     end
+  end
+
+  defp do_update_responder(_scope, _responder, attrs) when map_size(attrs) == 0, do: {:error, :empty_update}
+
+  defp do_update_responder(scope, responder, attrs) do
+    {enabled, field_attrs} = Map.pop(attrs, :enabled)
+
+    Repo.transaction(fn ->
+      with {:ok, updated} <- NetperfResponder.update_responder(responder, field_attrs, scope: scope),
+           {:ok, updated} <- apply_responder_enabled(scope, updated, enabled),
+           {:ok, loaded} <- reload_responder(updated.id, scope) do
+        loaded
+      else
+        {:error, reason} -> Repo.rollback(reason)
+      end
+    end)
   end
 
   defp apply_responder_enabled(_scope, responder, nil), do: {:ok, responder}
@@ -376,70 +390,87 @@ defmodule ServiceRadarWebNG.Monitoring.NetperfService do
   defp apply_responder_enabled(scope, responder, false), do: NetperfResponder.disable_responder(responder, scope: scope)
 
   @doc "Enables or disables a Hub Responder."
-  @spec set_responder_enabled(map(), NetperfResponder.t() | String.t(), boolean()) ::
+  @spec set_responder_enabled(map(), NetperfResponder.t() | String.t(), boolean(), keyword()) ::
           {:ok, NetperfResponder.t()} | {:error, term()}
-  def set_responder_enabled(scope, %NetperfResponder{} = responder, true) do
-    with {:ok, _auth} <- authorize(scope),
-         {:ok, updated} <- NetperfResponder.enable_responder(responder, scope: scope) do
+  def set_responder_enabled(scope, responder_or_id, enabled, opts \\ [])
+
+  def set_responder_enabled(scope, %NetperfResponder{} = responder, enabled, opts) when is_boolean(enabled) do
+    with {:ok, scope} <- authorize_request(scope, opts) do
+      do_set_responder_enabled(scope, responder, enabled)
+    end
+  end
+
+  def set_responder_enabled(scope, id, enabled, opts) when is_binary(id) and is_boolean(enabled) do
+    with {:ok, scope} <- authorize_request(scope, opts),
+         {:ok, responder} <- fetch_responder(scope, id) do
+      do_set_responder_enabled(scope, responder, enabled)
+    end
+  end
+
+  defp do_set_responder_enabled(scope, responder, true) do
+    with {:ok, updated} <- NetperfResponder.enable_responder(responder, scope: scope) do
       reload_responder(updated.id, scope)
     end
   end
 
-  def set_responder_enabled(scope, %NetperfResponder{} = responder, false) do
-    with {:ok, _auth} <- authorize(scope),
-         {:ok, updated} <- NetperfResponder.disable_responder(responder, scope: scope) do
+  defp do_set_responder_enabled(scope, responder, false) do
+    with {:ok, updated} <- NetperfResponder.disable_responder(responder, scope: scope) do
       reload_responder(updated.id, scope)
-    end
-  end
-
-  def set_responder_enabled(scope, id, enabled) when is_binary(id) and is_boolean(enabled) do
-    with {:ok, responder} <- get_responder(scope, id) do
-      set_responder_enabled(scope, responder, enabled)
     end
   end
 
   @doc "Toggles a Hub Responder's enabled state."
-  @spec toggle_responder(NetperfResponder.t(), map()) ::
+  @spec toggle_responder(NetperfResponder.t(), map(), keyword()) ::
           {:ok, NetperfResponder.t()} | {:error, term()}
-  def toggle_responder(%NetperfResponder{enabled: true} = responder, scope),
-    do: set_responder_enabled(scope, responder, false)
+  def toggle_responder(responder, scope, opts \\ [])
 
-  def toggle_responder(%NetperfResponder{} = responder, scope), do: set_responder_enabled(scope, responder, true)
+  def toggle_responder(%NetperfResponder{enabled: true} = responder, scope, opts),
+    do: set_responder_enabled(scope, responder, false, opts)
+
+  def toggle_responder(%NetperfResponder{} = responder, scope, opts),
+    do: set_responder_enabled(scope, responder, true, opts)
 
   @doc "Bumps a Hub Responder's authority epoch."
-  @spec bump_authority_epoch(map(), NetperfResponder.t() | String.t()) ::
+  @spec bump_authority_epoch(map(), NetperfResponder.t() | String.t(), keyword()) ::
           {:ok, NetperfResponder.t()} | {:error, term()}
-  def bump_authority_epoch(scope, %NetperfResponder{} = responder) do
-    with {:ok, _auth} <- authorize(scope),
+  def bump_authority_epoch(scope, responder_or_id, opts \\ [])
+
+  def bump_authority_epoch(scope, %NetperfResponder{} = responder, opts) do
+    with {:ok, scope} <- authorize_request(scope, opts),
          {:ok, updated} <- NetperfResponder.bump_authority_epoch(responder, scope: scope) do
       reload_responder(updated.id, scope)
     end
   end
 
-  def bump_authority_epoch(scope, id) when is_binary(id) do
-    with {:ok, responder} <- get_responder(scope, id) do
-      bump_authority_epoch(scope, responder)
+  def bump_authority_epoch(scope, id, opts) when is_binary(id) do
+    with {:ok, scope} <- authorize_request(scope, opts),
+         {:ok, responder} <- fetch_responder(scope, id),
+         {:ok, updated} <- NetperfResponder.bump_authority_epoch(responder, scope: scope) do
+      reload_responder(updated.id, scope)
     end
   end
 
   @doc "Deletes a Hub Responder."
-  @spec delete_responder(map(), NetperfResponder.t() | String.t()) :: :ok | {:error, term()}
-  def delete_responder(scope, %NetperfResponder{} = responder) do
-    with {:ok, _auth} <- authorize(scope) do
+  @spec delete_responder(map(), NetperfResponder.t() | String.t(), keyword()) :: :ok | {:error, term()}
+  def delete_responder(scope, responder_or_id, opts \\ [])
+
+  def delete_responder(scope, %NetperfResponder{} = responder, opts) do
+    with {:ok, scope} <- authorize_request(scope, opts) do
       NetperfResponder.delete_responder(responder, scope: scope)
     end
   end
 
-  def delete_responder(scope, id) when is_binary(id) do
-    with {:ok, responder} <- get_responder(scope, id) do
-      delete_responder(scope, responder)
+  def delete_responder(scope, id, opts) when is_binary(id) do
+    with {:ok, scope} <- authorize_request(scope, opts),
+         {:ok, responder} <- fetch_responder(scope, id) do
+      NetperfResponder.delete_responder(responder, scope: scope)
     end
   end
 
   @doc "Lists Netperf profiles."
-  @spec list_profiles(map()) :: {:ok, [NetperfProfile.t()]} | {:error, term()}
-  def list_profiles(scope) do
-    with {:ok, _auth} <- authorize(scope) do
+  @spec list_profiles(map(), keyword()) :: {:ok, [NetperfProfile.t()]} | {:error, term()}
+  def list_profiles(scope, opts \\ []) do
+    with {:ok, scope} <- authorize_request(scope, opts) do
       NetperfProfile
       |> Ash.Query.for_read(:read, %{})
       |> Ash.Query.sort(name: :asc)
@@ -449,10 +480,85 @@ defmodule ServiceRadarWebNG.Monitoring.NetperfService do
   end
 
   @doc "Fetches one Netperf profile by ID."
-  @spec get_profile(map(), String.t()) :: {:ok, NetperfProfile.t()} | {:error, term()}
-  def get_profile(scope, id) do
-    with {:ok, _auth} <- authorize(scope),
-         {:ok, uuid} <- validate_uuid(id) do
+  @spec get_profile(map(), String.t(), keyword()) :: {:ok, NetperfProfile.t()} | {:error, term()}
+  def get_profile(scope, id, opts \\ []) do
+    with {:ok, scope} <- authorize_request(scope, opts) do
+      fetch_profile(scope, id)
+    end
+  end
+
+  @doc "Creates a Netperf profile."
+  @spec create_profile(map(), map(), keyword()) :: {:ok, NetperfProfile.t()} | {:error, term()}
+  def create_profile(scope, attrs, opts \\ []) when is_map(attrs) do
+    with {:ok, scope} <- authorize_request(scope, opts) do
+      NetperfProfile.create_profile(attrs, scope: scope)
+    end
+  end
+
+  @doc "Updates a Netperf profile."
+  @spec update_profile(map(), NetperfProfile.t() | String.t(), map(), keyword()) ::
+          {:ok, NetperfProfile.t()} | {:error, term()}
+  def update_profile(scope, profile_or_id, attrs, opts \\ [])
+
+  def update_profile(scope, %NetperfProfile{} = profile, attrs, opts) when is_map(attrs) do
+    with {:ok, scope} <- authorize_request(scope, opts) do
+      do_update_profile(scope, profile, attrs)
+    end
+  end
+
+  def update_profile(scope, id, attrs, opts) when is_binary(id) and is_map(attrs) do
+    with {:ok, scope} <- authorize_request(scope, opts),
+         {:ok, profile} <- fetch_profile(scope, id) do
+      do_update_profile(scope, profile, attrs)
+    end
+  end
+
+  defp do_update_profile(_scope, _profile, attrs) when map_size(attrs) == 0, do: {:error, :empty_update}
+
+  defp do_update_profile(scope, profile, attrs) do
+    NetperfProfile.update_profile(profile, attrs, scope: scope)
+  end
+
+  @doc "Deletes a Netperf profile."
+  @spec delete_profile(map(), NetperfProfile.t() | String.t(), keyword()) :: :ok | {:error, term()}
+  def delete_profile(scope, profile_or_id, opts \\ [])
+
+  def delete_profile(scope, %NetperfProfile{} = profile, opts) do
+    with {:ok, scope} <- authorize_request(scope, opts) do
+      NetperfProfile.delete_profile(profile, scope: scope)
+    end
+  end
+
+  def delete_profile(scope, id, opts) when is_binary(id) do
+    with {:ok, scope} <- authorize_request(scope, opts),
+         {:ok, profile} <- fetch_profile(scope, id) do
+      NetperfProfile.delete_profile(profile, scope: scope)
+    end
+  end
+
+  @doc "Dispatches an on-demand `netperf.run` command using the configured command bus."
+  @spec dispatch_run(map(), String.t(), map(), keyword()) :: {:ok, String.t()} | {:error, term()}
+  def dispatch_run(scope, sender_agent_id, params, opts \\ []) when is_map(params) do
+    with {:ok, %{user: user}} <- authorize_request(scope, opts) do
+      command_bus = Application.get_env(:serviceradar_web_ng, :netperf_command_bus, AgentCommandBus)
+      command_bus.dispatch_netperf_run(sender_agent_id, params, actor: user)
+    end
+  end
+
+  defp fetch_policy(scope, id) do
+    with {:ok, uuid} <- validate_uuid(id) do
+      reload_policy(uuid, scope)
+    end
+  end
+
+  defp fetch_responder(scope, id) do
+    with {:ok, uuid} <- validate_uuid(id) do
+      reload_responder(uuid, scope)
+    end
+  end
+
+  defp fetch_profile(scope, id) do
+    with {:ok, uuid} <- validate_uuid(id) do
       NetperfProfile
       |> Ash.Query.for_read(:by_id, %{id: uuid})
       |> Ash.read_one(scope: scope)
@@ -461,52 +567,6 @@ defmodule ServiceRadarWebNG.Monitoring.NetperfService do
         {:ok, nil} -> {:error, :not_found}
         {:error, reason} -> {:error, reason}
       end
-    end
-  end
-
-  @doc "Creates a Netperf profile."
-  @spec create_profile(map(), map()) :: {:ok, NetperfProfile.t()} | {:error, term()}
-  def create_profile(scope, attrs) when is_map(attrs) do
-    with {:ok, _auth} <- authorize(scope) do
-      NetperfProfile.create_profile(attrs, scope: scope)
-    end
-  end
-
-  @doc "Updates a Netperf profile."
-  @spec update_profile(map(), NetperfProfile.t() | String.t(), map()) ::
-          {:ok, NetperfProfile.t()} | {:error, term()}
-  def update_profile(scope, %NetperfProfile{} = profile, attrs) when is_map(attrs) do
-    with {:ok, _auth} <- authorize(scope) do
-      NetperfProfile.update_profile(profile, attrs, scope: scope)
-    end
-  end
-
-  def update_profile(scope, id, attrs) when is_binary(id) and is_map(attrs) do
-    with {:ok, profile} <- get_profile(scope, id) do
-      update_profile(scope, profile, attrs)
-    end
-  end
-
-  @doc "Deletes a Netperf profile."
-  @spec delete_profile(map(), NetperfProfile.t() | String.t()) :: :ok | {:error, term()}
-  def delete_profile(scope, %NetperfProfile{} = profile) do
-    with {:ok, _auth} <- authorize(scope) do
-      NetperfProfile.delete_profile(profile, scope: scope)
-    end
-  end
-
-  def delete_profile(scope, id) when is_binary(id) do
-    with {:ok, profile} <- get_profile(scope, id) do
-      delete_profile(scope, profile)
-    end
-  end
-
-  @doc "Dispatches an on-demand `netperf.run` command using the configured command bus."
-  @spec dispatch_run(map(), String.t(), map()) :: {:ok, String.t()} | {:error, term()}
-  def dispatch_run(scope, sender_agent_id, params) when is_map(params) do
-    with {:ok, %{user: user}} <- authorize(scope) do
-      command_bus = Application.get_env(:serviceradar_web_ng, :netperf_command_bus, AgentCommandBus)
-      command_bus.dispatch_netperf_run(sender_agent_id, params, actor: user)
     end
   end
 
@@ -534,10 +594,24 @@ defmodule ServiceRadarWebNG.Monitoring.NetperfService do
     end
   end
 
+  defp authorize_request(scope, opts) do
+    if Keyword.get(opts, :authorize?, true) do
+      authorize(scope)
+    else
+      case scope do
+        %{user: user} when not is_nil(user) -> {:ok, scope}
+        _ -> {:error, :forbidden}
+      end
+    end
+  end
+
   defp authorize(scope) do
     case CurrentUserAuthority.authorize(scope, [@manage_permission]) do
-      {:ok, authority} -> {:ok, authority}
-      {:error, _reason} -> {:error, :forbidden}
+      {:ok, %{user: user, permissions: permissions}} ->
+        {:ok, scope |> Map.put(:user, user) |> Map.put(:permissions, permissions)}
+
+      {:error, _reason} ->
+        {:error, :forbidden}
     end
   end
 

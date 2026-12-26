@@ -45,7 +45,7 @@ defmodule ServiceRadarWebNG.Northbound.ActionForm do
          :ok <- validate_present(schema_required(action), input),
          :ok <- validate_credential_rule_choices(Enum.to_list(properties), input) do
       Enum.reduce_while(input, {:ok, %{}}, fn {name, value}, {:ok, acc} ->
-        case validate_api_value(value, schema_type(Map.fetch!(properties, name))) do
+        case validate_api_value(value, Map.fetch!(properties, name)) do
           :ok -> {:cont, {:ok, Map.put(acc, name, value)}}
           {:error, reason} -> {:halt, {:error, {reason, name}}}
         end
@@ -222,6 +222,10 @@ defmodule ServiceRadarWebNG.Northbound.ActionForm do
     "#{humanize(field)} must be text."
   end
 
+  def format_launch_error({:invalid_enum, field}, _target_label) do
+    "#{humanize(field)} must be one of the allowed values."
+  end
+
   def format_launch_error({reason, field}, _target_label) when reason in [:invalid_json, :invalid_json_type] do
     "#{humanize(field)} must be valid JSON."
   end
@@ -280,17 +284,30 @@ defmodule ServiceRadarWebNG.Northbound.ActionForm do
     end
   end
 
-  defp validate_api_value(value, "boolean") when is_boolean(value), do: :ok
-  defp validate_api_value(_value, "boolean"), do: {:error, :invalid_boolean}
-  defp validate_api_value(value, "integer") when is_integer(value), do: :ok
-  defp validate_api_value(_value, "integer"), do: {:error, :invalid_integer}
-  defp validate_api_value(value, "number") when is_number(value), do: :ok
-  defp validate_api_value(_value, "number"), do: {:error, :invalid_number}
-  defp validate_api_value(value, "object") when is_map(value), do: :ok
-  defp validate_api_value(value, "array") when is_list(value), do: :ok
-  defp validate_api_value(_value, type) when type in ["object", "array"], do: {:error, :invalid_json_type}
-  defp validate_api_value(value, _type) when is_binary(value), do: :ok
-  defp validate_api_value(_value, _type), do: {:error, :invalid_string}
+  defp validate_api_value(value, schema) when is_map(schema) do
+    with :ok <- validate_api_type(value, schema_type(schema)) do
+      validate_api_enum(value, schema_value(schema, "enum"))
+    end
+  end
+
+  defp validate_api_type(value, "boolean") when is_boolean(value), do: :ok
+  defp validate_api_type(_value, "boolean"), do: {:error, :invalid_boolean}
+  defp validate_api_type(value, "integer") when is_integer(value), do: :ok
+  defp validate_api_type(_value, "integer"), do: {:error, :invalid_integer}
+  defp validate_api_type(value, "number") when is_number(value), do: :ok
+  defp validate_api_type(_value, "number"), do: {:error, :invalid_number}
+  defp validate_api_type(value, "object") when is_map(value), do: :ok
+  defp validate_api_type(value, "array") when is_list(value), do: :ok
+  defp validate_api_type(_value, type) when type in ["object", "array"], do: {:error, :invalid_json_type}
+  defp validate_api_type(value, _type) when is_binary(value), do: :ok
+  defp validate_api_type(_value, _type), do: {:error, :invalid_string}
+
+  defp validate_api_enum(_value, nil), do: :ok
+
+  defp validate_api_enum(value, allowed) when is_list(allowed),
+    do: if(value in allowed, do: :ok, else: {:error, :invalid_enum})
+
+  defp validate_api_enum(_value, _allowed), do: :ok
 
   defp validate_credential_rule_choices(properties, input) do
     case Enum.find(properties, fn {name, schema} ->

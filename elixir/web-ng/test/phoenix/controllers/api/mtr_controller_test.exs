@@ -143,6 +143,18 @@ defmodule ServiceRadarWebNGWeb.Api.MtrControllerTest do
 
     refute_received {:mtr_bulk, _, _, _}
 
+    # Query params are ignored; non-object JSON is rejected
+    assert conn
+           |> post("/api/v1/diagnostics/mtr?agent_id=agent-01&target=192.0.2.10", %{})
+           |> json_response(400)
+           |> Map.get("error") == "missing_agent"
+
+    assert conn
+           |> put_req_header("content-type", "application/json")
+           |> post(~p"/api/v1/diagnostics/mtr", "[1]")
+           |> json_response(400)
+           |> Map.get("error") == "invalid_request"
+
     # Operators do not hold observability.cases.view
     forbidden_srql =
       conn

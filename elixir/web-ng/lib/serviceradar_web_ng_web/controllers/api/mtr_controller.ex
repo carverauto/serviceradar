@@ -12,12 +12,15 @@ defmodule ServiceRadarWebNGWeb.Api.MtrController do
   alias ServiceRadarWebNG.Diagnostics.MtrRunner
   alias ServiceRadarWebNG.RBAC
 
+  plug ServiceRadarWebNGWeb.Api.RequireJsonObjectBody
+
   @run_permission "scans.execute"
 
   @doc "POST /api/v1/diagnostics/mtr (and /api/mobile/v1/diagnostics/mtr)"
-  def create(conn, params) when is_map(params) do
+  def create(conn, _params) do
     with {:ok, scope} <- authorize_current(conn),
-         {:ok, result} <- MtrRunner.run_single(scope, params, strict?: true) do
+         {:ok, params} <- body_params(conn),
+         {:ok, result} <- MtrRunner.run_single(scope, params, strict?: true, authorize?: false) do
       conn
       |> put_status(:accepted)
       |> json(%{"data" => result})
@@ -27,9 +30,10 @@ defmodule ServiceRadarWebNGWeb.Api.MtrController do
   end
 
   @doc "POST /api/v1/diagnostics/mtr/bulk (and /api/mobile/v1/diagnostics/mtr/bulk)"
-  def bulk(conn, params) when is_map(params) do
+  def bulk(conn, _params) do
     with {:ok, scope} <- authorize_current(conn),
-         {:ok, result} <- MtrRunner.run_bulk(scope, params, strict?: true) do
+         {:ok, params} <- body_params(conn),
+         {:ok, result} <- MtrRunner.run_bulk(scope, params, strict?: true, authorize?: false) do
       conn
       |> put_status(:accepted)
       |> json(%{"data" => result})
@@ -49,6 +53,15 @@ defmodule ServiceRadarWebNGWeb.Api.MtrController do
       _ ->
         {:error, :unauthorized}
     end
+  end
+
+  defp body_params(%Plug.Conn{body_params: %Plug.Conn.Unfetched{}}), do: {:ok, %{}}
+  defp body_params(%Plug.Conn{body_params: %{"_json" => _}}), do: {:error, :invalid_request}
+  defp body_params(%Plug.Conn{body_params: %{} = body}), do: {:ok, body}
+  defp body_params(_conn), do: {:error, :invalid_request}
+
+  defp render_error(conn, :invalid_request) do
+    send_error(conn, :bad_request, "invalid_request", "Request body must be a JSON object")
   end
 
   defp render_error(conn, :unauthorized) do
@@ -112,6 +125,7 @@ defmodule ServiceRadarWebNGWeb.Api.MtrController do
   defp validation_message(:missing_agent), do: "agent_id is required"
   defp validation_message(:missing_target), do: "target is required"
   defp validation_message(:missing_targets), do: "Provide at least one target or a target_query"
+
   defp validation_message(:invalid_targets),
     do: "targets must be an array of non-blank strings and may not be combined with target_query"
 

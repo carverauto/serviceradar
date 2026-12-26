@@ -15,17 +15,20 @@ defmodule ServiceRadarWebNGWeb.Api.AlertBulkController do
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.AlertActions
 
+  plug ServiceRadarWebNGWeb.Api.RequireJsonObjectBody
+
   @doc "POST /api/v1/alerts/bulk/acknowledge and /api/mobile/v1/alerts/bulk/acknowledge"
-  def acknowledge(conn, params), do: run_bulk(conn, :acknowledge, params)
+  def acknowledge(conn, _params), do: run_bulk(conn, :acknowledge)
 
   @doc "POST /api/v1/alerts/bulk/snooze and /api/mobile/v1/alerts/bulk/snooze"
-  def snooze(conn, params), do: run_bulk(conn, :snooze, params)
+  def snooze(conn, _params), do: run_bulk(conn, :snooze)
 
   @doc "POST /api/v1/alerts/bulk/unsnooze and /api/mobile/v1/alerts/bulk/unsnooze"
-  def unsnooze(conn, params), do: run_bulk(conn, :unsnooze, params)
+  def unsnooze(conn, _params), do: run_bulk(conn, :unsnooze)
 
-  defp run_bulk(conn, action, params) do
+  defp run_bulk(conn, action) do
     with {:ok, scope} <- current_user_scope(conn),
+         {:ok, params} <- body_params(conn),
          {:ok, ids} <- extract_ids(params),
          {:ok, note} <- extract_note(params),
          {:ok, action_opts} <- build_action_opts(action, params, note),
@@ -63,26 +66,49 @@ defmodule ServiceRadarWebNGWeb.Api.AlertBulkController do
   end
 
   defp extract_ids(params) when is_map(params) do
-    raw = Map.get(params, "alert_ids")
+    case Map.get(params, "alert_ids") do
+      [] ->
+        {:error, :empty_selection}
 
-    cond do
-      not is_list(raw) ->
+      raw when is_list(raw) ->
+        raw
+        |> Enum.reduce_while({:ok, []}, fn id, {:ok, acc} ->
+          case cast_uuid(id) do
+            {:ok, uuid} ->
+              {:cont, {:ok, [uuid | acc]}}
+
+            :error ->
+              {:halt,
+               {:error, {:invalid_request, "invalid_alert_ids", "alert_ids must contain valid 36-character UUIDs"}}}
+          end
+        end)
+        |> case do
+          {:ok, uuids} -> {:ok, uuids |> Enum.reverse() |> Enum.uniq()}
+          error -> error
+        end
+
+      _other ->
         {:error, {:invalid_request, "invalid_alert_ids", "alert_ids must be a non-empty array of alert UUIDs"}}
-
-      not Enum.all?(raw, &is_binary/1) ->
-        {:error, {:invalid_request, "invalid_alert_ids", "alert_ids must be strings"}}
-
-      true ->
-        {:ok, raw}
     end
   end
 
-  defp extract_ids(_), do: {:error, {:invalid_request, "invalid_request", "Expected a JSON object"}}
+  defp body_params(%Plug.Conn{body_params: %Plug.Conn.Unfetched{}}), do: {:ok, %{}}
+
+  defp body_params(%Plug.Conn{body_params: %{"_json" => _}}),
+    do: {:error, {:invalid_request, "invalid_request", "Request body must be a JSON object"}}
+
+  defp body_params(%Plug.Conn{body_params: %{} = body}), do: {:ok, body}
+  defp body_params(_conn), do: {:error, {:invalid_request, "invalid_request", "Request body must be a JSON object"}}
+
+  defp cast_uuid(value) when is_binary(value) and byte_size(value) == 36 do
+    Ecto.UUID.cast(value)
+  end
+
+  defp cast_uuid(_value), do: :error
 
   defp extract_note(%{"note" => note}) when is_binary(note) or is_nil(note), do: {:ok, note}
 
-  defp extract_note(%{"note" => _}),
-    do: {:error, {:invalid_request, "invalid_note", "note must be a string"}}
+  defp extract_note(%{"note" => _}), do: {:error, {:invalid_request, "invalid_note", "note must be a string"}}
 
   defp extract_note(_params), do: {:ok, nil}
 
