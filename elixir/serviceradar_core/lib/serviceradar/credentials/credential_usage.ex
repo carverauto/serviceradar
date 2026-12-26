@@ -8,6 +8,8 @@ defmodule ServiceRadar.Credentials.CredentialUsage do
   lookup unavailable rather than returning a misleading partial count.
   """
 
+  import Ash.Expr
+
   alias Ash.Resource.Info
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Automation.Ansible.Controller, as: AnsibleController
@@ -182,6 +184,8 @@ defmodule ServiceRadar.Credentials.CredentialUsage do
       {:outbound_mail_settings, &load_outbound_mail_settings/1},
       {:recording_archive_settings, &load_recording_archive_settings/1},
       {:plugin_repositories, &load_plugin_repositories/1},
+      {:webhook_endpoints, &load_webhooks(&1, :credential_id)},
+      {:retiring_webhook_endpoints, &load_webhooks(&1, :retiring_id)},
       {:catalog_repositories, &load_catalog_repositories/1},
       {:ansible_controllers, &load_ansible_controllers/1},
       {:ansible_playbook_repositories, &load_ansible_playbook_repositories/1},
@@ -437,6 +441,14 @@ defmodule ServiceRadar.Credentials.CredentialUsage do
       [:id, :credential_secret_id, :name]
     )
     |> map_direct(:plugin_repository, :credential_secret_id, :name)
+  end
+
+  defp load_webhooks(ids, key) do
+    resource = ServiceRadar.Webhooks.Endpoint
+
+    resource
+    |> read_selected(Ash.Query.filter(resource, ^ref(key) in ^ids), [:id, key, :name])
+    |> map_direct(:webhook_endpoint, key, :name)
   end
 
   defp load_catalog_repositories(ids) do

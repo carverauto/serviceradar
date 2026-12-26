@@ -1448,6 +1448,36 @@ fn dataset_filter_sql(dataset: Dataset, filter: &Filter) -> Result<Option<String
         ("events", "device_uid_exact") => {
             event_exact_filter_sql(filter, EVENT_DEVICE_UID_EXACT_PATHS, field)?
         }
+        ("events", "repository") => optional_event_exact_filter_sql(
+            filter,
+            &[("unmapped", &["log_attributes", "repository"])],
+            field,
+        )?,
+        ("events", "endpoint_id") => optional_event_exact_filter_sql(
+            filter,
+            &[("unmapped", &["log_attributes", "endpoint_id"])],
+            field,
+        )?,
+        ("events", "outcome") => optional_event_exact_filter_sql(
+            filter,
+            &[("unmapped", &["log_attributes", "outcome"])],
+            field,
+        )?,
+        ("events", "environment") => optional_event_exact_filter_sql(
+            filter,
+            &[("unmapped", &["log_attributes", "environment"])],
+            field,
+        )?,
+        ("events", "workflow_id") => optional_event_exact_filter_sql(
+            filter,
+            &[("unmapped", &["log_attributes", "workflow_id"])],
+            field,
+        )?,
+        ("events", "head_branch") => optional_event_exact_filter_sql(
+            filter,
+            &[("unmapped", &["log_attributes", "head_branch"])],
+            field,
+        )?,
         ("events", "episode_uid") => optional_event_exact_filter_sql(
             filter,
             &[("metadata", &["service_radar", "episode_uid"])],
@@ -7118,6 +7148,32 @@ AND milliseconds_diff({home}, start_time) > 0)"
             );
             assert!(!sql.contains("unnest"), "{entity}: {sql}");
             assert!(!sql.contains("LIKE"), "{entity}: {sql}");
+        }
+    }
+
+    #[test]
+    fn webhook_fields_match_normalized_event_attributes() {
+        for field in [
+            "repository",
+            "endpoint_id",
+            "outcome",
+            "environment",
+            "workflow_id",
+            "head_branch",
+        ] {
+            let compiled = translate(
+                &plan(&format!("in:events {field}:example time:last_1h")),
+                "serviceradar",
+                None,
+            )
+            .unwrap();
+            assert!(
+                compiled.sql.contains(&format!(
+                    "get_json_string(unmapped, '$.\"log_attributes\".\"{field}\"') = 'example'"
+                )),
+                "{}",
+                compiled.sql
+            );
         }
     }
 

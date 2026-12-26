@@ -402,7 +402,11 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
     netperf_config = load_netperf_config!(partition_id, agent_id)
     plugin_assignments = load_plugin_assignments(agent_id, partition_id)
     plugin_engine_limits = load_plugin_engine_limits(agent_id)
-    addon_assignments = load_addon_assignments(agent_id)
+
+    addon_assignments =
+      agent_id
+      |> load_addon_assignments()
+      |> Enum.map(&prepare_webhook_assignment(&1, agent_id))
 
     plugin_config = %{
       assignments: plugin_assignments,
@@ -3747,6 +3751,26 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
     }
   end
 
+  # Include route settings and scoped lease IDs in the version, so a polling
+  # agent receives renewals even when the assignment itself is unchanged.
+  defp prepare_webhook_assignment(%{addon_id: "webhook", enabled: true} = addon, agent_id) do
+    params = coerce_addon_params(addon)
+
+    case validate_coerced_addon_params(addon, params) do
+      :ok ->
+        Map.put(
+          addon,
+          :webhook_config,
+          ServiceRadar.Webhooks.Edge.configure(addon, agent_id, params)
+        )
+
+      _ ->
+        addon
+    end
+  end
+
+  defp prepare_webhook_assignment(addon, _agent_id), do: addon
+
   defp to_proto_addons(addons, agent_id) when is_list(addons) do
     addons
     |> Enum.map(&to_proto_addon(&1, agent_id))
@@ -3768,7 +3792,7 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
           enabled: addon[:enabled] || false,
           binary_path: assignment_string(addon[:binary_path]),
           args: addon[:args] || [],
-          config_json: encode_json(params),
+          config_json: encode_json(Map.get(addon, :webhook_config, params)),
           capabilities: addon[:capabilities] || [],
           os_capabilities: addon[:os_capabilities] || [],
           devices: addon[:devices] || [],

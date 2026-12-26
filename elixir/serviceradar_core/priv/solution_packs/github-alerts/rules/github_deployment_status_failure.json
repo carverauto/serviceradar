@@ -1,0 +1,44 @@
+{
+  "alert": {
+    "severity": "high",
+    "title": "GitHub deployment failed"
+  },
+  "bucket_seconds": 60,
+  "cooldown_seconds": 300,
+  "description": "GitHub deployment failed. Resolves on success in the same group.",
+  "event": {
+    "log_name": "alert.github.deployment_status",
+    "message": "GitHub deployment failed"
+  },
+  "group_by": [
+    "endpoint_id",
+    "repository_id",
+    "environment"
+  ],
+  "install_state": "paused",
+  "kind": "stateful_alert_rule",
+  "match": {
+    "attribute_equals": {
+      "current": "true",
+      "event_type": "deployment_status",
+      "outcome": "failure",
+      "provider": "github"
+    },
+    "recovery": {
+      "attribute_equals": {
+        "current": "true",
+        "event_type": "deployment_status",
+        "outcome": "success",
+        "provider": "github"
+      },
+      "subject_prefix": "github.deployment_status"
+    },
+    "subject_prefix": "github.deployment_status"
+  },
+  "name": "github_deployment_status_failure",
+  "priority": 10,
+  "renotify_seconds": 86400,
+  "signal": "event",
+  "threshold": 1,
+  "window_seconds": 300
+}

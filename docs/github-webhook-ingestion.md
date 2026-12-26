@@ -1,0 +1,119 @@
+# GitHub webhook ingestion
+
+## Connect a repository
+
+1. Give the operator `settings.webhooks.view` for configuration,
+   `settings.webhooks.deliveries.view` for sanitized receipts and
+   `settings.webhooks.manage` for edits and deletion. Creating an endpoint
+   or rotating its key also needs `settings.credentials.manage`. Agent placement
+   additionally requires `settings.plugins.manage`. The new permissions default
+   to administrators.
+2. In Settings > Credentials, create an internally encrypted GitHub webhook
+   signing credential. Use an independently generated random secret for each
+   endpoint. Enter the same secret in GitHub. No GitHub access token is needed.
+3. Open Settings > Inbound webhooks, select New GitHub endpoint and choose the
+   credential. Select Central or an assigned receiver. The external origin is
+   optional for central ingress, for example `https://hooks.example.com`.
+   Set the repository scope, for example `example/widget`. Empty scope lists
+   accept all signed sources. If both organization and repository lists are
+   present the request must match both.
+4. Subscribe to deployment statuses and workflow runs, set body and rate
+   limits and enable the receiver. Copy the payload URL. Only expose HTTPS POST
+   to the generated path. Keep Settings private.
+5. In the GitHub repository webhook settings, enter that URL, set the content
+   type to `application/json`, configure the signing secret and leave SSL
+   verification enabled. Select the same events. Refresh the delivery table
+   and confirm the ping. A ping verifies the signed route.
+6. Check a real delivery in Events. The normalized event uses
+   `github.deployment_status` or `github.workflow_run` as its log name, with
+   repository, outcome and endpoint fields under `unmapped.log_attributes`.
+   The detail link can take a moment to resolve while EventWriter persists it.
+
+To find recent failed deployments in Events, use
+`in:events source:github event_type:deployment_status outcome:failure time:last_24h`.
+Narrow the query with `repository:example/widget`, `environment:preview`
+or `endpoint_id`. Workflow events also support `workflow_id` and `head_branch`.
+
+Central proxies must overwrite forwarding headers and be in web-ng's trusted
+proxy configuration. The public route requires HTTPS or a trusted proxy
+reporting HTTPS. Restrict direct access to the backend.
+
+## Enable GitHub Alerts
+
+Install GitHub Alerts in the Solution Packs catalog with
+`catalog.packs.install`. Review the two paused rules in Rules. Enable desired
+rules with `observability.rules.update` and configure notification routing
+separately. They cover all GitHub receivers with distinct groups per endpoint.
+An older terminal result stays visible in Events with current set to false.
+The pack can be removed independently of webhook endpoints.
+
+## Agent placement
+
+Install and approve the signed webhook native add-on and assign it to the
+intended Linux agent. Set the loopback port (default 9847). Select that
+assignment when creating the webhook and supply the external HTTPS origin.
+Only the local TLS proxy should reach the loopback listener. It must overwrite
+X-Forwarded-Proto with https and X-Real-IP with the originating address. Keep
+the path and signed request bytes intact. Source CIDR restrictions apply to
+that address. GitHub must be able to reach the proxy.
+
+The agent injects expiring scoped signing material at configuration time.
+The listener refuses expired leases. An agent 202 means the minimized record
+was written to the local spool. The hub displays it after relay. The spool
+holds at most 1024 records or 8 MiB in total, with at most 256 KiB per record.
+During an outage, check add-on health and allow the relay to drain before
+disabling the endpoint or removing the assignment. Revoked placements cannot
+publish pending deliveries into Events.
+
+Settings shows the last reported health and queued record count for the whole
+assignment. A pending revision means the hub has yet to see confirmation for
+the current set of enabled endpoints. Check the report time during outages.
+The counter includes configuration acknowledgements and excludes records
+already accepted by the agent relay.
+
+### Dedicated HTTPS ingress example
+
+For an agent behind a local NGINX proxy, replace the example path with the
+exact path from Settings. Install a trusted certificate for the public name.
+This example assumes the proxy is the first hop from the sender.
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name hooks.example.com;
+    ssl_certificate /etc/nginx/tls/fullchain.pem;
+    ssl_certificate_key /etc/nginx/tls/privkey.pem;
+
+    location = /api/webhooks/v1/00000000-0000-4000-8000-000000000001 {
+        limit_except POST { deny all; }
+        client_max_body_size 4m;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_pass http://127.0.0.1:9847;
+    }
+    location / { return 404; }
+}
+```
+
+For central ingress use the web-ng upstream and trust only the proxy's
+address in web-ng. Keep the same exact-path restriction.
+
+## Troubleshooting and rollback
+
+- For a signature rejection, check the secret and whether a proxy changed the
+  body. Requests that fail authentication do not create receipts.
+- For 413 or 429, check body size or request rate. For 503, check the credential
+  lease, spool capacity and JetStream availability. GitHub does not automatically
+  resend failed webhooks. Use Redeliver in GitHub after fixing the problem.
+- To rotate, create a second credential, select it and rotate. Update GitHub
+  within 15 minutes and verify a new ping. Release the old binding after the
+  change. The old credential stops verifying automatically after the overlap.
+- To roll back, pause the rules and stop delivery in GitHub. Drain any edge
+  backlog, disable or delete the endpoint, then remove the listener and ingress
+  route. Deleting an endpoint also deletes its receipt history. Historical
+  Events follow normal retention.
+
+[GitHub delivery guidance](https://docs.github.com/en/webhooks/using-webhooks/best-practices-for-using-webhooks)
+and [failed deliveries](https://docs.github.com/en/webhooks/using-webhooks/handling-failed-webhook-deliveries)
+describe provider behavior.

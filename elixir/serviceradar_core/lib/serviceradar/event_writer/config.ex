@@ -1402,6 +1402,14 @@ defmodule ServiceRadar.EventWriter.Config do
         batch_timeout: 1_000
       },
       %{
+        name: "WEBHOOK_RECORDS",
+        stream_name: "ADDON_RECORDS",
+        subject: "addons.records.webhook.v1",
+        processor: ServiceRadar.EventWriter.Processors.WebhookRecords,
+        batch_size: 10,
+        batch_timeout: 500
+      },
+      %{
         name: "PDNS_OCSF",
         stream_name: "events",
         subject: "pdns.ocsf",

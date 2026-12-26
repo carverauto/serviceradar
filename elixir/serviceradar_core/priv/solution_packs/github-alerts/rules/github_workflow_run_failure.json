@@ -1,0 +1,45 @@
+{
+  "alert": {
+    "severity": "warning",
+    "title": "GitHub workflow failed"
+  },
+  "bucket_seconds": 60,
+  "cooldown_seconds": 300,
+  "description": "GitHub workflow failed. Resolves on success in the same group.",
+  "event": {
+    "log_name": "alert.github.workflow_run",
+    "message": "GitHub workflow failed"
+  },
+  "group_by": [
+    "endpoint_id",
+    "repository_id",
+    "workflow_id",
+    "head_branch"
+  ],
+  "install_state": "paused",
+  "kind": "stateful_alert_rule",
+  "match": {
+    "attribute_equals": {
+      "current": "true",
+      "event_type": "workflow_run",
+      "outcome": "failure",
+      "provider": "github"
+    },
+    "recovery": {
+      "attribute_equals": {
+        "current": "true",
+        "event_type": "workflow_run",
+        "outcome": "success",
+        "provider": "github"
+      },
+      "subject_prefix": "github.workflow_run"
+    },
+    "subject_prefix": "github.workflow_run"
+  },
+  "name": "github_workflow_run_failure",
+  "priority": 10,
+  "renotify_seconds": 86400,
+  "signal": "event",
+  "threshold": 1,
+  "window_seconds": 300
+}
