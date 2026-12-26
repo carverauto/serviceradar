@@ -19,6 +19,7 @@ defmodule ServiceRadarWebNGWeb.OIDCController do
   alias ServiceRadar.Security.Lockouts
   alias ServiceRadarWebNG.Audit.UserAuthEvents
   alias ServiceRadarWebNG.Auth.Hooks
+  alias ServiceRadarWebNG.OAuth.AuthorizationRequest
   alias ServiceRadarWebNGWeb.Auth.OIDCClient
   alias ServiceRadarWebNGWeb.Auth.OIDCStrategy
   alias ServiceRadarWebNGWeb.Auth.SSOProvisioning
@@ -44,7 +45,9 @@ defmodule ServiceRadarWebNGWeb.OIDCController do
   """
   def request(conn, _params) do
     if OIDCStrategy.enabled?() do
-      case OIDCClient.authorize_url() do
+      authorize_opts = oidc_authorize_opts(conn)
+
+      case OIDCClient.authorize_url(authorize_opts) do
         {:ok, url, session} ->
           conn
           |> put_oidc_session(session)
@@ -123,6 +126,13 @@ defmodule ServiceRadarWebNGWeb.OIDCController do
   end
 
   # Private functions
+
+  defp oidc_authorize_opts(conn) do
+    case conn |> get_session("oauth_login_hint") |> AuthorizationRequest.sanitize_login_hint() do
+      nil -> []
+      login_hint -> [extra_params: %{"login_hint" => login_hint}]
+    end
+  end
 
   defp valid_oidc_callback_session?(state, stored_state, stored_nonce),
     do: is_binary(stored_nonce) and SignInLimits.valid_state?(state, stored_state)

@@ -90,7 +90,13 @@ class ActiveApiSession {
 final activeApiSessionProvider = FutureProvider<ActiveApiSession?>((ref) async {
   ref.watch(signOutGenerationProvider);
   if (ref.watch(appLockStateProvider).isLocked) return null;
-  final installation = ref.watch(activeInstallationProvider);
+  final identity = ref.watch(
+    activeInstallationProvider.select(
+      (rec) => rec == null ? null : (rec.id, rec.serverAddress),
+    ),
+  );
+  if (identity == null) return null;
+  final installation = ref.read(activeInstallationProvider);
   if (installation == null) return null;
   final baseUri = ServiceRadarApi.normalizeServerAddress(
     installation.serverAddress,
@@ -428,6 +434,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         path: AppRoutes.connect,
         builder: (context, state) => ConnectScreen(
           initialNotice: state.uri.queryParameters['notice'],
+          isAddingServer: state.uri.queryParameters['add'] == '1',
           onSignedIn: () {
             ref.invalidate(activeApiSessionProvider);
             context.go(AppRoutes.app);

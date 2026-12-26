@@ -24,6 +24,21 @@ class _FakeHttpClient implements MobileHttpClient {
   @override
   Future<MobileHttpResponse> send(MobileHttpRequest request) async {
     requests.add(request);
+    if (request.uri.path == '/.well-known/serviceradar/mobile') {
+      return _json({
+        'product': 'serviceradar',
+        'api_level': 1,
+        'oauth': {
+          'authorization_path': '/oauth/authorize',
+          'token_path': '/oauth/token',
+          'revocation_path': '/oauth/revoke',
+          'client_id': 'serviceradar-mobile',
+          'redirect_uri': 'com.serviceradar.mobile:/oauth/callback',
+          'scope': 'mobile',
+        },
+        'sign_in': {'available': true},
+      });
+    }
     if (request.uri.path == '/api/mobile/v1/bootstrap') {
       return _json({
         'api_level': 1,
@@ -71,6 +86,16 @@ class _FakeDeviceAuth implements DeviceAuthProvider {
 
   @override
   Future<bool> authenticate({required String reason}) async => true;
+}
+
+class _RecordingOAuthLauncher implements OAuthBrowserLauncher {
+  final List<Uri> launchedUris = <Uri>[];
+
+  @override
+  Future<BrowserAuthResult> authorize(Uri authorizationUri) async {
+    launchedUris.add(authorizationUri);
+    return const BrowserAuthClosed();
+  }
 }
 
 Future<InMemoryKeyValueStore> _seededStore() async {
@@ -359,4 +384,89 @@ void main() {
       findsOneWidget,
     );
   });
+
+  testWidgets(
+    'bootstrap remembers last login email and reconnect pre-fills host and login_hint',
+    (tester) async {
+      final store = await _seededStore();
+      final client = _FakeHttpClient();
+      final launcher = _RecordingOAuthLauncher();
+      final container = ProviderContainer(
+        overrides: [
+          secureKeyValueStoreProvider.overrideWithValue(store),
+          mobileHttpClientProvider.overrideWithValue(client),
+          deviceAuthProvider.overrideWithValue(const _FakeDeviceAuth()),
+          oauthBrowserLauncherProvider.overrideWithValue(launcher),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await pumpApp(tester, container);
+      // Bootstrap records the user's email on the saved installation.
+      final active = container.read(activeInstallationProvider);
+      expect(active?.lastUserEmail, 'operator@example.com');
+      expect(active?.lastUserId, 'user-synthetic-001');
+
+      // Simulate session expiry (tokens cleared, installation retained).
+      await container
+          .read(installationStoreProvider)
+          .clearTokensOnly(active!.id);
+      container.read(sessionEndedNoticeProvider).mark();
+      container.invalidate(activeApiSessionProvider);
+      await tester.pumpAndSettle();
+
+      // ConnectScreen pre-fills the remembered host and displays the account.
+      final field = tester.widget<TextField>(
+        find.byKey(const ValueKey<String>('connect_server_field')),
+      );
+      expect(field.controller?.text, 'demo.example.com');
+      expect(
+        find.byKey(const ValueKey<String>('connect_remembered_account')),
+        findsOneWidget,
+      );
+      expect(find.text('operator@example.com'), findsOneWidget);
+      expect(find.text('Sign in'), findsOneWidget);
+
+      // Tapping Sign in forwards login_hint to /oauth/authorize.
+      final submitButton = find.byKey(
+        const ValueKey<String>('connect_submit_button'),
+      );
+      await tester.ensureVisible(submitButton);
+      await tester.tap(submitButton);
+      await tester.pumpAndSettle();
+      expect(launcher.launchedUris, hasLength(1));
+      expect(
+        launcher.launchedUris.single.queryParameters['login_hint'],
+        'operator@example.com',
+      );
+
+      // Tapping Switch account omits login_hint on the next attempt.
+      final switchButton = find.byKey(
+        const ValueKey<String>('connect_switch_account_button'),
+      );
+      await tester.ensureVisible(switchButton);
+      await tester.tap(switchButton);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey<String>('connect_remembered_account')),
+        findsNothing,
+      );
+      await tester.ensureVisible(submitButton);
+      await tester.tap(submitButton);
+      await tester.pumpAndSettle();
+      expect(launcher.launchedUris, hasLength(2));
+      expect(
+        launcher.launchedUris.last.queryParameters.containsKey('login_hint'),
+        isFalse,
+      );
+
+      // Adding a new server (?add=1) leaves the address input blank.
+      container.read(appRouterProvider).go('${AppRoutes.connect}?add=1');
+      await tester.pumpAndSettle();
+      final addField = tester.widget<TextField>(
+        find.byKey(const ValueKey<String>('connect_server_field')),
+      );
+      expect(addField.controller?.text, isEmpty);
+    },
+  );
 }

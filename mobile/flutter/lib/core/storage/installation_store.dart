@@ -171,6 +171,7 @@ class InstallationRecord {
     required this.serverAddress,
     required this.displayName,
     this.lastUserId,
+    this.lastUserEmail,
     this.homeDashboard,
   });
 
@@ -178,12 +179,15 @@ class InstallationRecord {
   final String serverAddress;
   final String displayName;
   final String? lastUserId;
+  final String? lastUserEmail;
   final HomeDashboardChoice? homeDashboard;
 
   InstallationRecord copyWith({
     String? serverAddress,
     String? displayName,
     String? lastUserId,
+    String? lastUserEmail,
+    bool clearLastUser = false,
     HomeDashboardChoice? homeDashboard,
     bool clearHomeDashboard = false,
   }) {
@@ -191,7 +195,10 @@ class InstallationRecord {
       id: id,
       serverAddress: serverAddress ?? this.serverAddress,
       displayName: displayName ?? this.displayName,
-      lastUserId: lastUserId ?? this.lastUserId,
+      lastUserId: clearLastUser ? null : (lastUserId ?? this.lastUserId),
+      lastUserEmail: clearLastUser
+          ? null
+          : (lastUserEmail ?? this.lastUserEmail),
       homeDashboard: clearHomeDashboard
           ? null
           : (homeDashboard ?? this.homeDashboard),
@@ -203,6 +210,7 @@ class InstallationRecord {
     'server_address': serverAddress,
     'display_name': displayName,
     'last_user_id': lastUserId,
+    'last_user_email': lastUserEmail,
     'home_dashboard': homeDashboard?.toJson(),
   };
 
@@ -219,6 +227,7 @@ class InstallationRecord {
       serverAddress: address,
       displayName: asString(map['display_name']) ?? address,
       lastUserId: asString(map['last_user_id']),
+      lastUserEmail: asString(map['last_user_email']),
       homeDashboard: HomeDashboardChoice.tryFromJson(map['home_dashboard']),
     );
   }
@@ -311,6 +320,41 @@ class InstallationStore {
       existing[index] = updated;
       await _saveInstallations(existing);
     }
+  }
+
+  /// Records the last signed-in user identity for [installationId] so reconnect
+  /// can remember the host and pass `login_hint` without storing passwords.
+  /// Returns `true` if persisted state changed.
+  Future<bool> recordLastUser(
+    String installationId, {
+    String? userId,
+    String? email,
+  }) async {
+    final nextUserId = _nonEmptyTrimmed(userId);
+    final nextEmail = _nonEmptyTrimmed(email);
+    if (nextUserId == null && nextEmail == null) return false;
+    final existing = List<InstallationRecord>.of(await loadInstallations());
+    final index = existing.indexWhere((item) => item.id == installationId);
+    if (index < 0) return false;
+    final current = existing[index];
+    final updatedUserId = nextUserId ?? current.lastUserId;
+    final updatedEmail = nextEmail ?? current.lastUserEmail;
+    if (updatedUserId == current.lastUserId &&
+        updatedEmail == current.lastUserEmail) {
+      return false;
+    }
+    existing[index] = current.copyWith(
+      lastUserId: updatedUserId,
+      lastUserEmail: updatedEmail,
+    );
+    await _saveInstallations(existing);
+    return true;
+  }
+
+  static String? _nonEmptyTrimmed(String? value) {
+    if (value == null) return null;
+    final trimmed = value.trim();
+    return trimmed.isEmpty ? null : trimmed;
   }
 
   Future<String?> loadActiveInstallationId() => _store.read(_activeIdKey);

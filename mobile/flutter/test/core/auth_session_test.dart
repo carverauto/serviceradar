@@ -540,8 +540,59 @@ void main() {
         expect(uri.queryParameters['code_challenge_method'], 'S256');
         expect(uri.queryParameters['installation_id'], 'inst-1');
         expect(uri.queryParameters['device_name'], 'Field Phone');
+        expect(uri.queryParameters.containsKey('login_hint'), isFalse);
+
+        final hintedUri = session.buildAuthorizationUri(
+          baseUri: baseUri,
+          endpoints: _endpoints,
+          pkce: pkce,
+          state: 'state-2',
+          installationId: 'inst-1',
+          loginHint: '  operator@example.com  ',
+        );
+        expect(hintedUri.queryParameters['login_hint'], 'operator@example.com');
       },
     );
+
+    test('recordLastUser persists email across session expiry and sign-out until removed', () async {
+      final store = InstallationStore(InMemoryKeyValueStore());
+      final inst = await store.upsertInstallation(
+        serverAddress: 'https://host01.example.com',
+        displayName: 'host01.example.com',
+      );
+
+      expect(
+        await store.recordLastUser(
+          inst.id,
+          userId: 'user-synthetic-1',
+          email: 'operator@example.com',
+        ),
+        isTrue,
+      );
+      // Repeating the same values is a no-op.
+      expect(
+        await store.recordLastUser(
+          inst.id,
+          userId: 'user-synthetic-1',
+          email: 'operator@example.com',
+        ),
+        isFalse,
+      );
+
+      await store.clearTokensOnly(inst.id);
+      final afterExpiry = await store.loadActiveInstallation();
+      expect(afterExpiry?.serverAddress, 'https://host01.example.com');
+      expect(afterExpiry?.lastUserId, 'user-synthetic-1');
+      expect(afterExpiry?.lastUserEmail, 'operator@example.com');
+
+      await store.wipeForSignOut(inst.id);
+      final afterSignOut = await store.loadActiveInstallation();
+      expect(afterSignOut?.serverAddress, 'https://host01.example.com');
+      expect(afterSignOut?.lastUserEmail, 'operator@example.com');
+
+      await store.removeInstallation(inst.id);
+      expect(await store.loadActiveInstallation(), isNull);
+    });
   });
 
   group('AppLockController request gate', () {

@@ -133,6 +133,7 @@ defmodule ServiceRadarWebNGWeb.UserAuth do
        |> put_identity_claims_session(params)
        |> put_mcp_idp_refresh_session(params)
        |> delete_session(:user_return_to)
+       |> delete_session("oauth_login_hint")
        |> put_session(:live_socket_id, "users_sessions:#{user.id}")
        |> configure_session(renew: true, max_age: max_age_seconds)
        |> assign(:current_user, user)}

@@ -20,9 +20,13 @@ class FlutterWebAuth2BrowserLauncher implements OAuthBrowserLauncher {
   @override
   Future<BrowserAuthResult> authorize(Uri authorizationUri) async {
     try {
+      // Keep the system browser session non-ephemeral (RFC 8252) so iOS/Android
+      // password managers, iCloud Passwords Face ID AutoFill, Passkeys, and 2FA
+      // verification codes work seamlessly on the server's sign-in page.
       final resultUrl = await FlutterWebAuth2.authenticate(
         url: authorizationUri.toString(),
         callbackUrlScheme: callbackUrlScheme,
+        options: const FlutterWebAuth2Options(preferEphemeral: false),
       );
       final parsed = Uri.tryParse(resultUrl);
       if (parsed == null || !isMobileOAuthCallback(parsed)) {
@@ -582,6 +586,22 @@ class InstallationsNotifier extends AsyncNotifier<InstallationsState> {
     await store.setHomeDashboard(active.id, choice);
     await reload();
   }
+
+  Future<void> recordLastUser(
+    String installationId, {
+    String? userId,
+    String? email,
+  }) async {
+    final store = ref.read(installationStoreProvider);
+    final changed = await store.recordLastUser(
+      installationId,
+      userId: userId,
+      email: email,
+    );
+    if (changed) {
+      await reload();
+    }
+  }
 }
 
 final installationsProvider =
@@ -599,7 +619,13 @@ class BootstrapNotifier extends AsyncNotifier<BootstrapInfo?> {
     final lock = ref.watch(appLockStateProvider);
     if (lock.isLocked) return null;
 
-    final installation = ref.watch(activeInstallationProvider);
+    final identity = ref.watch(
+      activeInstallationProvider.select(
+        (rec) => rec == null ? null : (rec.id, rec.serverAddress),
+      ),
+    );
+    if (identity == null) return null;
+    final installation = ref.read(activeInstallationProvider);
     if (installation == null) return null;
 
     final baseUri = ServiceRadarApi.normalizeServerAddress(
@@ -616,7 +642,7 @@ class BootstrapNotifier extends AsyncNotifier<BootstrapInfo?> {
 
     final api = ref.watch(serviceRadarApiProvider);
     try {
-      return await _runWithAuthRetry(
+      final info = await _runWithAuthRetry(
         ref,
         installation: installation,
         baseUri: baseUri,
@@ -624,6 +650,22 @@ class BootstrapNotifier extends AsyncNotifier<BootstrapInfo?> {
         action: (token) =>
             api.getBootstrap(baseUri: baseUri, accessToken: token),
       );
+      if (ref.mounted) {
+        final userId = info.user.id.trim();
+        final email = info.user.email.trim();
+        if (userId.isNotEmpty || email.isNotEmpty) {
+          unawaited(
+            ref
+                .read(installationsProvider.notifier)
+                .recordLastUser(
+                  installation.id,
+                  userId: userId.isEmpty ? null : userId,
+                  email: email.isEmpty ? null : email,
+                ),
+          );
+        }
+      }
+      return info;
     } on MobileHttpException {
       return null;
     }

@@ -20,20 +20,38 @@ String plainLanguageConnectionError(String? code) {
   };
 }
 
+/// Formats a stored installation address cleanly for the connect input while
+/// preserving any non-default scheme, port, or path.
+String formatDisplayServerAddress(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return '';
+  final uri = Uri.tryParse(trimmed);
+  if (uri == null || !uri.hasScheme || uri.host.isEmpty) return trimmed;
+  final isStandardHttps =
+      uri.scheme == 'https' &&
+      !uri.hasPort &&
+      (uri.path.isEmpty || uri.path == '/') &&
+      !uri.hasQuery &&
+      !uri.hasFragment;
+  return isStandardHttps ? uri.host : trimmed;
+}
+
 /// Shift emerald-hero sign-in and server discovery screen:
 /// full-bleed emerald brand hero extending behind the status bar, followed by
-/// the installation address input and pill `Connect` action.
+/// the installation address input and pill `Connect` / `Sign in` action.
 class ConnectScreen extends ConsumerStatefulWidget {
   const ConnectScreen({
     super.key,
     this.initialAddress,
     this.initialNotice,
+    this.isAddingServer = false,
     this.onSignedIn,
     this.onManageInstallations,
   });
 
   final String? initialAddress;
   final String? initialNotice;
+  final bool isAddingServer;
   final VoidCallback? onSignedIn;
   final VoidCallback? onManageInstallations;
 
@@ -44,16 +62,76 @@ class ConnectScreen extends ConsumerStatefulWidget {
 class _ConnectScreenState extends ConsumerState<ConnectScreen> {
   late final TextEditingController _addressController;
   bool _busy = false;
+  bool _userEditedAddress = false;
+  bool _useDifferentAccount = false;
   String? _errorCode;
   String? _notice;
 
   @override
   void initState() {
     super.initState();
-    _addressController = TextEditingController(
-      text: widget.initialAddress ?? '',
-    );
+    final initial = widget.initialAddress?.trim();
+    final initialText = (initial != null && initial.isNotEmpty)
+        ? formatDisplayServerAddress(initial)
+        : _rememberedAddressFromState(ref.read(installationsProvider).value);
+    _addressController = TextEditingController(text: initialText);
     _notice = widget.initialNotice == 'session_ended' ? 'session_ended' : null;
+  }
+
+  String _rememberedAddressFromState(InstallationsState? state) {
+    if (widget.isAddingServer || state == null) return '';
+    final preferred =
+        state.active ??
+        (state.installations.isNotEmpty ? state.installations.first : null);
+    if (preferred == null) return '';
+    return formatDisplayServerAddress(preferred.serverAddress);
+  }
+
+  InstallationRecord? _matchingSavedInstallation(
+    InstallationsState? state,
+    String rawAddress,
+  ) {
+    if (state == null || state.installations.isEmpty) return null;
+    final normalized = ServiceRadarApi.normalizeServerAddress(
+      rawAddress.trim(),
+    );
+    if (normalized == null) return null;
+    final target = normalized.toString();
+    for (final rec in state.installations) {
+      if (rec.serverAddress == target) return rec;
+    }
+    return null;
+  }
+
+  void _selectSavedInstallation(InstallationRecord record) {
+    if (_busy) return;
+    final formatted = formatDisplayServerAddress(record.serverAddress);
+    setState(() {
+      _addressController.text = formatted;
+      _addressController.selection = TextSelection.collapsed(
+        offset: formatted.length,
+      );
+      _userEditedAddress = true;
+      _useDifferentAccount = false;
+      _errorCode = null;
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant ConnectScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.isAddingServer != oldWidget.isAddingServer) {
+      _userEditedAddress = false;
+      _useDifferentAccount = false;
+      _errorCode = null;
+      final nextText = widget.isAddingServer
+          ? ''
+          : _rememberedAddressFromState(ref.read(installationsProvider).value);
+      _addressController.text = nextText;
+      _addressController.selection = TextSelection.collapsed(
+        offset: nextText.length,
+      );
+    }
   }
 
   @override
@@ -124,12 +202,16 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen> {
 
           final pkce = PkceChallenge.generate();
           final stateToken = auth.generateState();
+          final loginHint = _useDifferentAccount
+              ? null
+              : existing?.lastUserEmail;
           final authUri = auth.buildAuthorizationUri(
             baseUri: baseUri,
             endpoints: info.oauth,
             pkce: pkce,
             state: stateToken,
             installationId: installation.id,
+            loginHint: loginHint,
           );
 
           final browserResult = await browser.authorize(authUri);
@@ -186,9 +268,39 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<AsyncValue<InstallationsState>>(installationsProvider, (
+      _,
+      next,
+    ) {
+      if (_userEditedAddress || _addressController.text.trim().isNotEmpty) {
+        return;
+      }
+      final remembered = _rememberedAddressFromState(next.value);
+      if (remembered.isNotEmpty) {
+        setState(() {
+          _addressController.text = remembered;
+          _addressController.selection = TextSelection.collapsed(
+            offset: remembered.length,
+          );
+        });
+      }
+    });
+
     final palette = ShiftPalette.of(context);
-    final savedCount =
-        ref.watch(installationsProvider).value?.installations.length ?? 0;
+    final installationsState = ref.watch(installationsProvider).value;
+    final savedInstallations =
+        installationsState?.installations ?? const <InstallationRecord>[];
+    final savedCount = savedInstallations.length;
+    final matchedInstallation = _matchingSavedInstallation(
+      installationsState,
+      _addressController.text,
+    );
+    final rememberedEmail =
+        (!_useDifferentAccount &&
+            matchedInstallation != null &&
+            (matchedInstallation.lastUserEmail?.trim().isNotEmpty ?? false))
+        ? matchedInstallation.lastUserEmail!.trim()
+        : null;
     final topPad = MediaQuery.paddingOf(context).top;
     final bottomPad = MediaQuery.paddingOf(context).bottom;
     final screenHeight = MediaQuery.sizeOf(context).height;
@@ -320,7 +432,12 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen> {
                               enabled: !_busy,
                               keyboardType: TextInputType.url,
                               autocorrect: false,
+                              autofillHints: const <String>[AutofillHints.url],
                               textInputAction: TextInputAction.go,
+                              onChanged: (_) => setState(() {
+                                _userEditedAddress = true;
+                                _useDifferentAccount = false;
+                              }),
                               onSubmitted: (_) => _connectAndSignIn(),
                               style: ShiftTypography.body.toTextStyle(
                                 color: palette.colors.ink,
@@ -365,6 +482,89 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen> {
                                 ),
                               ),
                             ),
+                            if (rememberedEmail != null) ...<Widget>[
+                              const SizedBox(height: ShiftSpacing.small),
+                              Container(
+                                key: const ValueKey<String>(
+                                  'connect_remembered_account',
+                                ),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: ShiftSpacing.medium,
+                                  vertical: 10,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: palette.colors.subtle,
+                                  borderRadius: BorderRadius.circular(
+                                    ShiftRadii.control,
+                                  ),
+                                ),
+                                child: Row(
+                                  children: <Widget>[
+                                    Icon(
+                                      Icons.person_outline_rounded,
+                                      size: 18,
+                                      color: palette.colors.muted,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        rememberedEmail,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: ShiftTypography.detail
+                                            .toTextStyle(
+                                              color: palette.colors.ink,
+                                              platform: palette.platform,
+                                            ),
+                                      ),
+                                    ),
+                                    TextButton(
+                                      key: const ValueKey<String>(
+                                        'connect_switch_account_button',
+                                      ),
+                                      style: TextButton.styleFrom(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                        ),
+                                        minimumSize: const Size(0, 32),
+                                        tapTargetSize:
+                                            MaterialTapTargetSize.shrinkWrap,
+                                      ),
+                                      onPressed: _busy
+                                          ? null
+                                          : () => setState(
+                                              () => _useDifferentAccount = true,
+                                            ),
+                                      child: const Text('Switch account'),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                            if (!widget.isAddingServer &&
+                                savedInstallations.length > 1) ...<Widget>[
+                              const SizedBox(height: ShiftSpacing.small),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                children: <Widget>[
+                                  for (final rec in savedInstallations)
+                                    ChoiceChip(
+                                      label: Text(
+                                        formatDisplayServerAddress(
+                                          rec.serverAddress,
+                                        ),
+                                      ),
+                                      selected:
+                                          matchedInstallation?.id == rec.id,
+                                      onSelected: _busy
+                                          ? null
+                                          : (_) =>
+                                                _selectSavedInstallation(rec),
+                                    ),
+                                ],
+                              ),
+                            ],
                             if (_errorCode != null) ...<Widget>[
                               const SizedBox(height: ShiftSpacing.small),
                               Container(
@@ -416,7 +616,11 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen> {
                                           color: palette.colors.onBrand,
                                         ),
                                       )
-                                    : const Text('Connect'),
+                                    : Text(
+                                        matchedInstallation != null
+                                            ? 'Sign in'
+                                            : 'Connect',
+                                      ),
                               ),
                             ),
                             if (savedCount > 0 &&
