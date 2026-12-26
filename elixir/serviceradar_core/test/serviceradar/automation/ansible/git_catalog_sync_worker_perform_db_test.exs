@@ -22,14 +22,7 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerPerformDbTest do
   end
 
   test "a recorded source failure completes the job and schedules the next run" do
-    # Stored before the address rules applied; the resource no longer accepts it.
-    repo =
-      Seed.seed!(PlaybookRepository, %{
-        name: "perform-test-#{System.unique_integer([:positive])}",
-        git_url: "http://git.example.com/playbooks.git",
-        git_ref: "main",
-        sync_interval_seconds: 900
-      })
+    repo = seed_stale_repository!()
 
     assert :ok = Worker.perform(%Oban.Job{args: %{"repository_id" => repo.id}})
 
@@ -40,6 +33,42 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerPerformDbTest do
 
     assert [scheduled] = scheduled_jobs(repo.id)
     assert scheduled.state == "scheduled"
+  end
+
+  test "a sync whose outcome the database refuses fails the job and schedules the next run" do
+    repo = seed_stale_repository!()
+    id = Ecto.UUID.cast!(repo.id)
+
+    Repo.query!("""
+    CREATE FUNCTION platform.test_refuse_repository_update() RETURNS trigger
+    LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'repository update refused'; END $$
+    """)
+
+    Repo.query!("""
+    CREATE TRIGGER test_refuse_repository_update
+    BEFORE UPDATE ON platform.ansible_playbook_repositories
+    FOR EACH ROW WHEN (OLD.id = '#{id}'::uuid)
+    EXECUTE FUNCTION platform.test_refuse_repository_update()
+    """)
+
+    assert {:error, {:sync_not_recorded, _reason}} =
+             Worker.perform(%Oban.Job{args: %{"repository_id" => repo.id}})
+
+    assert {:ok, stored} = PlaybookRepository.get_by_id(repo.id, actor: actor())
+    assert stored.last_sync_status == :pending
+    assert stored.last_sync_summary == nil
+
+    assert [_scheduled] = scheduled_jobs(repo.id)
+  end
+
+  # Stored before the address rules applied; the resource no longer accepts it.
+  defp seed_stale_repository! do
+    Seed.seed!(PlaybookRepository, %{
+      name: "perform-test-#{System.unique_integer([:positive])}",
+      git_url: "http://git.example.com/playbooks.git",
+      git_ref: "main",
+      sync_interval_seconds: 900
+    })
   end
 
   defp scheduled_jobs(repository_id) do

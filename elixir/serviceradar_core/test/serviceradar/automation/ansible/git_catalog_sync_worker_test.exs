@@ -488,6 +488,43 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerTest do
       end
     end
 
+    test "a sync whose outcome cannot be recorded returns that error on either branch", %{
+      base_dir: base
+    } do
+      repo = %PlaybookRepository{
+        id: "repo-uuid-1",
+        git_url: "https://github.com/example/playbooks.git",
+        git_ref: "main"
+      }
+
+      test_pid = self()
+
+      advertises_main = fn
+        _bin, [_, _, "ls-remote" | _], _opts -> {"#{@sha}\trefs/heads/main\n", 0}
+        _bin, _args, _opts -> {"", 0}
+      end
+
+      advertises_nothing = fn _bin, _args, _opts -> {"", 0} end
+
+      for {runner, status} <- [{advertises_main, :ok}, {advertises_nothing, :error}] do
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:error, {:sync_not_recorded, "write refused"}} =
+                   Worker.sync_repo(repo,
+                     actor: nil,
+                     base_dir: base,
+                     git_runner: runner,
+                     upsert_fn: fn args, _opts -> {:ok, args} end,
+                     record_sync_fn: fn _repo, args, _opts ->
+                       send(test_pid, {:recorded, args.last_sync_status})
+                       {:error, %RuntimeError{message: "write refused"}}
+                     end
+                   )
+        end)
+
+        assert_received {:recorded, ^status}
+      end
+    end
+
     test "records error sync when git fails", %{base_dir: base} do
       # Repo that doesn't exist on disk -- ensure_clone tries to clone,
       # fake runner fails.
