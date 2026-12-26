@@ -1516,10 +1516,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
 
   def handle_event(
         "open_camera_relay",
-        %{"camera_source_id" => camera_source_id, "stream_profile_id" => stream_profile_id} = params,
+        %{"camera_source_id" => camera_source_id, "stream_profile_id" => stream_profile_id},
         socket
       ) do
-    {:noreply, DeviceActionRuntime.open_camera_relay(socket, camera_source_id, stream_profile_id, params)}
+    {:noreply, DeviceActionRuntime.open_camera_relay(socket, camera_source_id, stream_profile_id)}
   end
 
   def handle_event("close_camera_relay", _params, socket) do
@@ -1608,12 +1608,15 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
   def handle_event("run_mtr", _params, socket) do
     device_ip = get_device_ip(socket.assigns.results)
 
-    case MtrRuntime.queue_trace(socket, device_ip) do
-      {:ok, queued_on} ->
-        {:noreply,
-         socket
-         |> put_flash(:info, "MTR trace queued on #{queued_on}")
-         |> MtrRuntime.load_traces(device_ip)}
+    with {:ok, scope} <- RBAC.authorize_current(socket.assigns.current_scope, ["scans.execute"]),
+         {:ok, queued_on} <- MtrRuntime.queue_trace(socket, device_ip, actor: scope.user) do
+      {:noreply,
+       socket
+       |> put_flash(:info, "MTR trace queued on #{queued_on}")
+       |> MtrRuntime.load_traces(device_ip)}
+    else
+      {:error, :permission_revoked} ->
+        {:noreply, put_flash(socket, :error, "You do not have permission to run MTR traces")}
 
       {:error, reason} ->
         {:noreply, put_flash(socket, :error, reason)}

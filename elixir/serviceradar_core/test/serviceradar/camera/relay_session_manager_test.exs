@@ -511,7 +511,7 @@ defmodule ServiceRadar.Camera.RelaySessionManagerTest do
     assert_receive {:command, "agent-example", payload, command_opts, ^user}
     assert payload.camera_source_id == ctx.source.id
     assert payload.stream_profile_id == ctx.profile.id
-    assert payload.insecure_skip_verify
+    refute Map.has_key?(payload, :insecure_skip_verify)
     assert byte_size(payload.lease_token) == 32
     assert command_opts[:required_gateway_node] == "gateway-replacement"
     assert command_opts[:command_id] == session.command_id

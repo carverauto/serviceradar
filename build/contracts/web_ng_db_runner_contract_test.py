@@ -342,6 +342,7 @@ SHARED_FIXTURE_SOURCES = {
     "test/serviceradar_web_ng_web/channels/camera_relay_stream_handler_test.exs",
     "test/serviceradar_web_ng_web/live/diagnostics_live/mtr_compare_test.exs",
     "test/serviceradar_web_ng_web/live/diagnostics_live/mtr_data_test.exs",
+    "test/serviceradar_web_ng_web/live/diagnostics_live/mtr_run_permission_test.exs",
     "test/serviceradar_web_ng_web/live/flows/attributed_live_test.exs",
 }
 

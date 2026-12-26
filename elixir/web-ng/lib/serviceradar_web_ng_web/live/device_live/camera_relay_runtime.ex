@@ -96,15 +96,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.CameraRelayRuntime do
     end
   end
 
-  def request_open(camera_source_id, stream_profile_id, scope, insecure_skip_verify) do
+  def request_open(camera_source_id, stream_profile_id, scope) do
     with {:ok, camera_source_id} <- normalize_uuid_param(camera_source_id),
          {:ok, stream_profile_id} <- normalize_uuid_param(stream_profile_id) do
-      session_manager().request_open(
-        camera_source_id,
-        stream_profile_id,
-        scope: scope,
-        insecure_skip_verify: insecure_skip_verify
-      )
+      session_manager().request_open(camera_source_id, stream_profile_id, scope: scope)
     end
   end
 

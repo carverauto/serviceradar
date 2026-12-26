@@ -1689,7 +1689,6 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
     |> maybe_put(:rtsp_transport, payload_value(payload, :rtsp_transport))
     |> maybe_put(:codec_hint, payload_value(payload, :codec_hint))
     |> maybe_put(:container_hint, payload_value(payload, :container_hint))
-    |> maybe_put(:insecure_skip_verify, payload_value(payload, :insecure_skip_verify))
   end
 
   defp normalize_camera_relay_start_payload(_payload), do: %{}

@@ -20,7 +20,6 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
     scope = socket.assigns.current_scope
     camera_source_id = Map.get(params, "camera_source_id")
     stream_profile_id = Map.get(params, "stream_profile_id")
-    insecure_skip_verify = parse_bool_param(params["insecure_skip_verify"]) == true
 
     cond do
       not CameraAccess.can_view?(scope) ->
@@ -42,8 +41,7 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
                relay_session_manager().request_open(
                  camera_source_id,
                  stream_profile_id,
-                 scope: scope,
-                 insecure_skip_verify: insecure_skip_verify
+                 scope: scope
                ) do
           context = selected_camera_context(params)
 
@@ -235,14 +233,6 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
 
   defp normalize_uuid_param(_value), do: {:error, :invalid_uuid}
 
-  defp parse_bool_param(value) when value in [true, false], do: value
-  defp parse_bool_param("true"), do: true
-  defp parse_bool_param("false"), do: false
-  defp parse_bool_param("on"), do: true
-  defp parse_bool_param("1"), do: true
-  defp parse_bool_param("0"), do: false
-  defp parse_bool_param(_value), do: nil
-
   defp format_camera_relay_error({:agent_offline, _agent_id}), do: "Assigned agent is offline for this camera source"
   defp format_camera_relay_error(:forbidden), do: "You are not authorized for camera relay access"
   defp format_camera_relay_error(:invalid_uuid), do: "Invalid camera relay request"
@@ -396,9 +386,7 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
         stream_profile_id: stream_profile_id,
         device_uid: normalize_presence(Map.get(tile, "device_uid") || Map.get(tile, :device_uid)),
         camera_label: normalize_presence(Map.get(tile, "camera_label") || Map.get(tile, :camera_label)),
-        profile_label: normalize_presence(Map.get(tile, "profile_label") || Map.get(tile, :profile_label)),
-        insecure_skip_verify:
-          parse_bool_param(Map.get(tile, "insecure_skip_verify") || Map.get(tile, :insecure_skip_verify)) == true
+        profile_label: normalize_presence(Map.get(tile, "profile_label") || Map.get(tile, :profile_label))
       }
     else
       {:error, _reason} -> nil
@@ -566,8 +554,7 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
     case relay_session_manager().request_open(
            tile.camera_source_id,
            tile.stream_profile_id,
-           scope: scope,
-           insecure_skip_verify: tile.insecure_skip_verify
+           scope: scope
          ) do
       {:ok, session} ->
         schedule_camera_relay_refresh(session.id)

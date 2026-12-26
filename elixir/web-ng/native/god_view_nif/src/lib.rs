@@ -146,28 +146,6 @@ fn build_roaring_bitmaps(env: Env<'_>, states: Vec<u8>) -> NifResult<CausalState
     ))
 }
 
-#[rustler::nif(schedule = "DirtyCpu")]
-fn decode_arrow_payload(binary: Binary) -> NifResult<Vec<crate::types::survey::SurveySampleRow>> {
-    let cursor = std::io::Cursor::new(binary.as_slice());
-
-    // Try streaming format first
-    let reader = match arrow_ipc::reader::StreamReader::try_new(cursor, None) {
-        Ok(r) => r,
-        Err(_) => {
-            // Fallback to file reader
-            return core::arrow_serde::decode_arrow_file(binary.as_slice());
-        }
-    };
-
-    let mut rows = Vec::new();
-    for batch_result in reader {
-        let batch = batch_result.map_err(|_| rustler::Error::BadArg)?;
-        core::arrow_serde::extract_rows(&batch, &mut rows).map_err(|_| rustler::Error::BadArg)?;
-    }
-
-    Ok(rows)
-}
-
 // The three FieldSurvey raw streams. Each WebSocket frame is one Arrow IPC RecordBatch
 // produced by //rust/fieldsurvey-sidekick (or the Swift Sidekick app); decoding here rather
 // than in Elixir keeps the per-row work off the BEAM scheduler, and returning NifMap structs
