@@ -2585,10 +2585,10 @@ of giving its number.
 
 {{/*
 Splits a NetworkPolicy port list around the GoBGP management API port. Renders JSON
-{"kept": [...], "removed": [...]}: kept never admits the API port, by number, by range or
-by the API container port's name; removed holds every entry that did, so it can be
-granted to other pods. An empty list and a TCP entry without a port mean every port,
-so they are written out as full ranges first.
+{"kept": [...]}: the entries that still admit every port the list admitted except the API
+port, whether it was named by number, by a range or by the API container port's name. An
+empty list and a TCP entry without a port mean every port, so they are written out as
+full ranges first.
 Takes (dict "ports" <list> "apiPort" <int>).
 */}}
 {{- define "serviceradar.gobgpApiPortSplit" -}}
@@ -2599,7 +2599,6 @@ Takes (dict "ports" <list> "apiPort" <int>).
   {{- $ports = list (dict "protocol" "TCP" "port" 1 "endPort" 65535) (dict "protocol" "UDP" "port" 1 "endPort" 65535) (dict "protocol" "SCTP" "port" 1 "endPort" 65535) -}}
 {{- end -}}
 {{- $kept := list -}}
-{{- $removed := list -}}
 {{- range $entry := $ports -}}
   {{- $protocol := default "TCP" $entry.protocol -}}
   {{- $portText := "" -}}
@@ -2609,25 +2608,20 @@ Takes (dict "ports" <list> "apiPort" <int>).
   {{- if ne $protocol "TCP" -}}
     {{- $kept = append $kept $entry -}}
   {{- else if and $portText (not (regexMatch "^[0-9]+$" $portText)) -}}
-    {{- if eq $portText $apiPortName -}}
-      {{- $removed = append $removed $entry -}}
-    {{- else -}}
+    {{- if ne $portText $apiPortName -}}
       {{- $kept = append $kept $entry -}}
     {{- end -}}
   {{- else -}}
     {{- $first := 1 -}}
     {{- $last := 65535 -}}
-    {{- $normalized := dict "protocol" "TCP" "port" 1 "endPort" 65535 -}}
     {{- if $portText -}}
       {{- $first = int $portText -}}
       {{- $last = $first -}}
-      {{- $normalized = $entry -}}
       {{- if not (kindIs "invalid" $entry.endPort) -}}
         {{- $last = int $entry.endPort -}}
       {{- end -}}
     {{- end -}}
     {{- if and (le $first $apiPort) (ge $last $apiPort) -}}
-      {{- $removed = append $removed $normalized -}}
       {{- if lt $first $apiPort -}}
         {{- $below := dict "protocol" "TCP" "port" $first -}}
         {{- if lt $first (sub $apiPort 1) -}}
@@ -2643,9 +2637,9 @@ Takes (dict "ports" <list> "apiPort" <int>).
         {{- $kept = append $kept $above -}}
       {{- end -}}
     {{- else -}}
-      {{- $kept = append $kept $normalized -}}
+      {{- $kept = append $kept $entry -}}
     {{- end -}}
   {{- end -}}
 {{- end -}}
-{{- toJson (dict "kept" $kept "removed" $removed) -}}
+{{- toJson (dict "kept" $kept) -}}
 {{- end -}}
