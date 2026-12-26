@@ -2,6 +2,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairTest do
   use ExUnit.Case, async: true
 
   alias ServiceRadar.Inventory.Identity.StrandedRowInventory
+  alias ServiceRadar.Inventory.IdentityMaintenanceScheduler
   alias ServiceRadar.Inventory.IdentityStrandedRowRepair
   alias ServiceRadar.Jobs.TimeLimit
 
@@ -12,9 +13,9 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairTest do
       assert {:ok, config} = IdentityStrandedRowRepair.validate_args(%{})
       assert config.mode == :dry_run
       assert config.confirm_apply == false
-      assert config.batch_size == IdentityStrandedRowRepair.default_batch_size()
-      assert config.pause_ms == IdentityStrandedRowRepair.default_pause_ms()
-      assert config.max_batches_per_job == IdentityStrandedRowRepair.default_max_batches_per_job()
+      assert config.batch_size == 500
+      assert config.pause_ms == 250
+      assert config.max_batches_per_job == 50
       assert config.cursor == %{}
       assert config.completed_tables == []
 
@@ -36,9 +37,6 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairTest do
                  IdentityStrandedRowRepair.validate_args(args)
       end
 
-      assert {:error, :apply_confirmation_required} =
-               IdentityStrandedRowRepair.validate_args(%{mode: :apply, confirm_apply: "true"})
-
       assert {:ok, %{mode: :apply, confirm_apply: true}} =
                IdentityStrandedRowRepair.validate_args(%{
                  "mode" => "apply",
@@ -46,7 +44,16 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairTest do
                })
     end
 
-    test "rejects unknown modes and non-map args" do
+    test "enforces JSON-compatible string keys and string modes" do
+      assert {:error, {:invalid_arg_key, :mode}} =
+               IdentityStrandedRowRepair.validate_args(%{mode: "apply", confirm_apply: true})
+
+      assert {:error, {:invalid_mode, :apply}} =
+               IdentityStrandedRowRepair.validate_args(%{
+                 "mode" => :apply,
+                 "confirm_apply" => true
+               })
+
       assert {:error, {:invalid_mode, "force"}} =
                IdentityStrandedRowRepair.validate_args(%{"mode" => "force"})
 
@@ -81,38 +88,42 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairTest do
                })
     end
 
-    test "enforces bounds on batch_size, pause_ms, max_batches_per_job, and max_depth" do
+    test "enforces bounds on batch_size, pause_ms, and max_batches_per_job" do
+      assert {:ok, %{batch_size: 1}} =
+               IdentityStrandedRowRepair.validate_args(%{"batch_size" => 1})
+
+      assert {:ok, %{batch_size: 2_000}} =
+               IdentityStrandedRowRepair.validate_args(%{"batch_size" => 2_000})
+
       assert {:error, {:invalid_batch_size, 0}} =
                IdentityStrandedRowRepair.validate_args(%{"batch_size" => 0})
 
-      assert {:error, {:invalid_batch_size, over}} =
-               IdentityStrandedRowRepair.validate_args(%{
-                 "batch_size" => IdentityStrandedRowRepair.max_batch_size() + 1
-               })
-
-      assert over == IdentityStrandedRowRepair.max_batch_size() + 1
+      assert {:error, {:invalid_batch_size, 2_001}} =
+               IdentityStrandedRowRepair.validate_args(%{"batch_size" => 2_001})
 
       assert {:error, {:invalid_batch_size, "100"}} =
                IdentityStrandedRowRepair.validate_args(%{"batch_size" => "100"})
 
+      assert {:ok, %{pause_ms: 0}} =
+               IdentityStrandedRowRepair.validate_args(%{"pause_ms" => 0})
+
+      assert {:ok, %{pause_ms: 60_000}} =
+               IdentityStrandedRowRepair.validate_args(%{"pause_ms" => 60_000})
+
       assert {:error, {:invalid_pause_ms, -1}} =
                IdentityStrandedRowRepair.validate_args(%{"pause_ms" => -1})
 
-      assert {:error, {:invalid_pause_ms, _}} =
-               IdentityStrandedRowRepair.validate_args(%{
-                 "pause_ms" => IdentityStrandedRowRepair.max_pause_ms() + 1
-               })
+      assert {:error, {:invalid_pause_ms, 60_001}} =
+               IdentityStrandedRowRepair.validate_args(%{"pause_ms" => 60_001})
+
+      assert {:ok, %{max_batches_per_job: 500}} =
+               IdentityStrandedRowRepair.validate_args(%{"max_batches_per_job" => 500})
 
       assert {:error, {:invalid_max_batches_per_job, 0}} =
                IdentityStrandedRowRepair.validate_args(%{"max_batches_per_job" => 0})
 
-      assert {:error, {:invalid_max_batches_per_job, _}} =
-               IdentityStrandedRowRepair.validate_args(%{
-                 "max_batches_per_job" => IdentityStrandedRowRepair.max_batches_per_job() + 1
-               })
-
-      assert {:error, {:invalid_max_depth, 0}} =
-               IdentityStrandedRowRepair.validate_args(%{"max_depth" => 0})
+      assert {:error, {:invalid_max_batches_per_job, 501}} =
+               IdentityStrandedRowRepair.validate_args(%{"max_batches_per_job" => 501})
     end
 
     test "validates cursor shapes against each table keyset declaration" do
@@ -144,6 +155,23 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairTest do
     end
   end
 
+  describe "rate limiting and continuation helpers" do
+    test "time budget yields before sleeping past the deadline" do
+      deadline = 100_000
+      refute IdentityStrandedRowRepair.time_budget_exhausted?(deadline, 90_000, 5_000)
+      assert IdentityStrandedRowRepair.time_budget_exhausted?(deadline, 95_000, 5_000)
+      assert IdentityStrandedRowRepair.time_budget_exhausted?(deadline, 100_000, 0)
+    end
+
+    test "continuation delay rounds pause_ms up to whole seconds" do
+      assert IdentityStrandedRowRepair.continuation_schedule_in_seconds(0) == 0
+      assert IdentityStrandedRowRepair.continuation_schedule_in_seconds(250) == 1
+      assert IdentityStrandedRowRepair.continuation_schedule_in_seconds(1_000) == 1
+      assert IdentityStrandedRowRepair.continuation_schedule_in_seconds(1_001) == 2
+      assert IdentityStrandedRowRepair.continuation_schedule_in_seconds(60_000) == 60
+    end
+  end
+
   describe "perform/1 and job registration" do
     test "discards unconfirmed apply and invalid modes before touching the DB" do
       assert {:discard, :apply_confirmation_required} =
@@ -159,14 +187,9 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairTest do
                "ServiceRadar.Inventory.IdentityStrandedRowRepair"
              )
 
-      refute function_exported?(IdentityStrandedRowRepair, :ensure_scheduled, 0)
-
-      scheduler_src =
-        "../../../lib/serviceradar/inventory/identity_maintenance_scheduler.ex"
-        |> Path.expand(__DIR__)
-        |> File.read!()
-
-      refute scheduler_src =~ "IdentityStrandedRowRepair"
+      scheduled = IdentityMaintenanceScheduler.scheduled_workers()
+      assert [_ | _] = scheduled
+      refute IdentityStrandedRowRepair in scheduled
     end
 
     test "unique config excludes :executing so continuation jobs can be enqueued" do

@@ -35,7 +35,8 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
     assert report.status == :completed
     assert report.total_repaired == 0
 
-    assert report.tables["platform.alerts"].candidates == 1
+    # Both alert_move_id and superseded_alert_id sit on dev_a and resolve to dev_c.
+    assert report.tables["platform.alerts"].candidates == 2
     assert report.tables["platform.alerts"].cycles == 1
     assert report.tables["platform.alerts"].skipped_non_live_terminal == 1
     assert report.tables["platform.alerts"].repaired == 0
@@ -49,6 +50,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
 
     # Confirm zero database mutations occurred.
     assert fetch_alert_device(fx.alert_move_id) == fx.dev_a.uid
+    assert fetch_alert_device(fx.superseded_alert_id) == fx.dev_a.uid
     assert fetch_episode_device(fx.ep_purged_id) == fx.purged_uid
     assert count_rows("platform.interface_settings", "device_id", fx.dev_a.uid) == 2
     assert count_rows("platform.discovered_interfaces", "device_id", fx.dev_a.uid) == 2
@@ -207,7 +209,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
            ) == src.uid
   end
 
-  test "anchor-guarded agent links skip conflicting moves without failing the batch", %{
+  test "anchor-guarded agent links report skipped_anchor_blocked in both dry-run and apply", %{
     actor: actor
   } do
     src = create_device(actor, "anchor-src")
@@ -236,6 +238,17 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
       [agent_uid, src.uid]
     )
 
+    assert {:ok, dry_report} =
+             IdentityStrandedRowRepair.run(%{
+               "mode" => "dry_run",
+               "tables" => ["platform.ocsf_agents"],
+               "pause_ms" => 0
+             })
+
+    assert dry_report.tables["platform.ocsf_agents"].candidates == 0
+    assert dry_report.tables["platform.ocsf_agents"].repaired == 0
+    assert dry_report.tables["platform.ocsf_agents"].skipped_anchor_blocked == 1
+
     assert {:ok, report} =
              IdentityStrandedRowRepair.run(%{
                "mode" => "apply",
@@ -244,7 +257,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
                "pause_ms" => 0
              })
 
-    assert report.tables["platform.ocsf_agents"].candidates == 1
+    assert report.tables["platform.ocsf_agents"].candidates == 0
     assert report.tables["platform.ocsf_agents"].repaired == 0
     assert report.tables["platform.ocsf_agents"].skipped_anchor_blocked == 1
 
@@ -390,7 +403,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
   defp tombstone_device(device, reason, actor) do
     {:ok, _} =
       device
-      |> Ash.Changeset.for_update(:soft_delete, %{reason: reason, deleted_by: "test"})
+      |> Ash.Changeset.for_update(:soft_delete, %{deleted_reason: reason, deleted_by: "test"})
       |> Ash.update(actor: actor)
   end
 

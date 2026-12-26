@@ -31,6 +31,8 @@ defmodule ServiceRadar.ObanEnsureScheduled do
       @schedule_named_start named_start?
       @include_worker_metadata include_worker?
 
+      def scheduled_workers, do: @scheduled_workers
+
       if @schedule_named_start do
         def start_link(opts \\ []) do
           GenServer.start_link(__MODULE__, %{}, Keyword.put_new(opts, :name, __MODULE__))

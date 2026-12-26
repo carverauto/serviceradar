@@ -7,28 +7,37 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
   `ServiceRadar.Inventory.IdentityMaintenanceScheduler`. It runs only when an
   operator explicitly enqueues a job or calls `run/1`.
 
+  All job arguments use a single JSON-compatible string-key, string-mode
+  interface (`"mode"`, `"confirm_apply"`, `"tables"`, `"batch_size"`,
+  `"pause_ms"`, `"max_batches_per_job"`, `"cursor"`, `"completed_tables"`).
+  Non-string keys are rejected.
+
   Safety rails:
 
-    * `mode` defaults to `"dry_run"`, which performs `SELECT`-only inspection
+    * `"mode"` defaults to `"dry_run"`, which performs `SELECT`-only inspection
       and returns a per-table candidate report without mutating any row.
-    * `"apply"` requires **both** `mode: "apply"` **and** strict boolean
-      `confirm_apply: true`. Missing, `false`, `nil`, or string `"true"`
+    * `"apply"` requires **both** `"mode" => "apply"` **and** strict boolean
+      `"confirm_apply" => true`. Missing, `false`, `nil`, or string `"true"`
       values are refused immediately (`{:discard, :apply_confirmation_required}`
       in `perform/1`, `{:error, :apply_confirmation_required}` in `run/1`).
-    * `tables` must be a non-empty subset of
+    * `"tables"` must be a non-empty subset of
       `ServiceRadar.Inventory.Identity.StrandedRowInventory.reassignable_entries/0`;
       `:leave`, `:cannot_reassign`, and unknown tables are rejected. Selected
       tables always run in canonical order so
       `platform.stateful_alert_rule_states` precedes `platform.alerts`.
-    * `batch_size`, `pause_ms`, and `max_batches_per_job` are strictly bounded.
+    * `"batch_size"`, `"pause_ms"`, and `"max_batches_per_job"` are strictly
+      bounded. Runs also yield to a continuation before an internal 45-minute
+      elapsed-time budget expires (safely under the 1-hour `TimeLimit`).
     * Merge chains resolve through
-      `ServiceRadar.Inventory.Identity.MergeChainResolver.resolve_batch/2`.
-      Cycles, depth-cap breaches, and non-live terminal devices (`:tombstoned`
-      or `:purged`) are counted and never repointed.
+      `ServiceRadar.Inventory.Identity.MergeChainResolver`. Cycles, depth-cap
+      breaches, non-live terminal devices (`:tombstoned` or `:purged`), and
+      anchor-blocked `platform.ocsf_agents` links are counted and never
+      repointed in either dry-run or apply mode.
     * In `"apply"` mode, every repaired `{from_uid, to_uid}` group runs inside a
-      transaction that locks existing `platform.ocsf_devices` rows in ascending
-      UID order with `FOR NO KEY UPDATE` and re-verifies that `to_uid` is still
-      live before delegating to the table's canonical conflict strategy.
+      transaction that locks every existing `platform.ocsf_devices` row along
+      the resolved chain in ascending UID order with `FOR NO KEY UPDATE` and
+      re-resolves `from_uid` under those locks before delegating to the table's
+      canonical conflict strategy.
   """
 
   use Oban.Worker,
@@ -40,6 +49,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.DeclarativeChecks.DeclarativeCheckEdgeObservation
   alias ServiceRadar.DeclarativeChecks.DeclarativeCheckInstance
+  alias ServiceRadar.Inventory.Identity.AgentAnchor
   alias ServiceRadar.Inventory.Identity.EndpointInventoryMoves
   alias ServiceRadar.Inventory.Identity.MergeChainResolver
   alias ServiceRadar.Inventory.Identity.Reassignments
@@ -47,13 +57,17 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
   alias ServiceRadar.Repo
   alias ServiceRadar.SweepJobs.ObanSupport
 
+  require Logger
+
   @default_batch_size 500
   @max_batch_size 2_000
   @default_pause_ms 250
   @max_pause_ms 60_000
   @default_max_batches_per_job 50
   @max_batches_per_job 500
-  @default_max_depth 16
+  # Leave 15 minutes of headroom below the 1-hour TimeLimit entry so a run can
+  # always flush its continuation cursor before the watchdog stops the job.
+  @max_run_duration_ms to_timeout(minute: 45)
 
   @active_alias_states "('detected', 'confirmed', 'updated', 'stale')"
 
@@ -180,6 +194,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
           repaired: non_neg_integer(),
           skipped_non_live_terminal: non_neg_integer(),
           skipped_anchor_blocked: non_neg_integer(),
+          skipped_chain_changed: non_neg_integer(),
           cycles: non_neg_integer(),
           depth_exceeded: non_neg_integer(),
           batches: non_neg_integer(),
@@ -193,7 +208,14 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
           cursor: %{optional(String.t()) => term()},
           completed_tables: [String.t()],
           total_candidates: non_neg_integer(),
-          total_repaired: non_neg_integer()
+          total_repaired: non_neg_integer(),
+          totals: %{
+            cycles: non_neg_integer(),
+            depth_exceeded: non_neg_integer(),
+            skipped_non_live_terminal: non_neg_integer(),
+            skipped_anchor_blocked: non_neg_integer(),
+            skipped_chain_changed: non_neg_integer()
+          }
         }
 
   @type validated_config :: %{
@@ -203,42 +225,21 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
           batch_size: pos_integer(),
           pause_ms: non_neg_integer(),
           max_batches_per_job: pos_integer(),
-          max_depth: pos_integer(),
           cursor: %{optional(String.t()) => term()},
           completed_tables: [String.t()]
         }
-
-  @doc "Default row batch size per table query."
-  @spec default_batch_size() :: pos_integer()
-  def default_batch_size, do: @default_batch_size
-
-  @doc "Maximum permitted row batch size."
-  @spec max_batch_size() :: pos_integer()
-  def max_batch_size, do: @max_batch_size
-
-  @doc "Default inter-batch pause in milliseconds."
-  @spec default_pause_ms() :: non_neg_integer()
-  def default_pause_ms, do: @default_pause_ms
-
-  @doc "Maximum permitted inter-batch pause in milliseconds."
-  @spec max_pause_ms() :: non_neg_integer()
-  def max_pause_ms, do: @max_pause_ms
-
-  @doc "Default maximum batches processed per Oban execution."
-  @spec default_max_batches_per_job() :: pos_integer()
-  def default_max_batches_per_job, do: @default_max_batches_per_job
-
-  @doc "Maximum permitted batches per Oban execution."
-  @spec max_batches_per_job() :: pos_integer()
-  def max_batches_per_job, do: @max_batches_per_job
 
   @impl Oban.Worker
   def perform(%Oban.Job{args: args}) do
     case validate_args(args) do
       {:ok, config} ->
         case run_config(config) do
-          {:ok, report} -> maybe_enqueue_continuation(report, config)
-          {:error, reason} -> {:error, reason}
+          {:ok, report} ->
+            log_report(report)
+            maybe_enqueue_continuation(report, config)
+
+          {:error, reason} ->
+            {:error, reason}
         end
 
       {:error, reason} ->
@@ -247,18 +248,18 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
   end
 
   @doc """
-  Validates and normalizes job arguments without touching the database.
+  Validates and normalizes JSON-compatible job arguments without touching the
+  database.
   """
   @spec validate_args(map()) :: {:ok, validated_config()} | {:error, term()}
   def validate_args(args) when is_map(args) do
-    raw_mode = fetch_arg(args, "mode", :mode)
-    confirm_apply = fetch_arg(args, "confirm_apply", :confirm_apply) === true
-
-    with {:ok, mode} <- validate_mode(raw_mode, confirm_apply),
-         {:ok, tables} <- validate_tables(fetch_arg(args, "tables", :tables)),
+    with :ok <- validate_string_keys(args),
+         confirm_apply = Map.get(args, "confirm_apply") === true,
+         {:ok, mode} <- validate_mode(Map.get(args, "mode"), confirm_apply),
+         {:ok, tables} <- validate_tables(Map.get(args, "tables")),
          {:ok, batch_size} <-
            validate_bounded_int(
-             fetch_arg(args, "batch_size", :batch_size),
+             Map.get(args, "batch_size"),
              @default_batch_size,
              1,
              @max_batch_size,
@@ -266,7 +267,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
            ),
          {:ok, pause_ms} <-
            validate_bounded_int(
-             fetch_arg(args, "pause_ms", :pause_ms),
+             Map.get(args, "pause_ms"),
              @default_pause_ms,
              0,
              @max_pause_ms,
@@ -274,17 +275,15 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
            ),
          {:ok, max_batches_per_job} <-
            validate_bounded_int(
-             fetch_arg(args, "max_batches_per_job", :max_batches_per_job),
+             Map.get(args, "max_batches_per_job"),
              @default_max_batches_per_job,
              1,
              @max_batches_per_job,
              :invalid_max_batches_per_job
            ),
-         {:ok, max_depth} <-
-           validate_positive_int(fetch_arg(args, "max_depth", :max_depth), @default_max_depth),
-         {:ok, cursor} <- validate_cursor(fetch_arg(args, "cursor", :cursor), tables),
+         {:ok, cursor} <- validate_cursor(Map.get(args, "cursor"), tables),
          {:ok, completed_tables} <-
-           validate_completed_tables(fetch_arg(args, "completed_tables", :completed_tables)) do
+           validate_completed_tables(Map.get(args, "completed_tables")) do
       {:ok,
        %{
          mode: mode,
@@ -293,7 +292,6 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
          batch_size: batch_size,
          pause_ms: pause_ms,
          max_batches_per_job: max_batches_per_job,
-         max_depth: max_depth,
          cursor: cursor,
          completed_tables: completed_tables
        }}
@@ -313,8 +311,29 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
     end
   end
 
+  @doc """
+  Returns whether starting work or sleeping `next_pause_ms` would reach or
+  exceed `deadline_ms`.
+  """
+  @spec time_budget_exhausted?(integer(), integer(), non_neg_integer()) :: boolean()
+  def time_budget_exhausted?(deadline_ms, now_ms, next_pause_ms \\ 0) do
+    now_ms + next_pause_ms >= deadline_ms
+  end
+
+  @doc """
+  Returns the continuation `schedule_in` delay in seconds preserving `pause_ms`
+  across job boundaries.
+  """
+  @spec continuation_schedule_in_seconds(non_neg_integer()) :: non_neg_integer()
+  def continuation_schedule_in_seconds(pause_ms) when is_integer(pause_ms) and pause_ms > 0 do
+    div(pause_ms + 999, 1_000)
+  end
+
+  def continuation_schedule_in_seconds(_pause_ms), do: 0
+
   defp run_config(config) do
     started_at = System.monotonic_time(:millisecond)
+    deadline_ms = started_at + @max_run_duration_ms
     actor = SystemActor.system(:identity_stranded_row_repair)
     completed_set = MapSet.new(config.completed_tables)
 
@@ -323,6 +342,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
       cursor: config.cursor,
       completed_tables: config.completed_tables,
       batches_used: 0,
+      deadline_ms: deadline_ms,
       status: :completed
     }
 
@@ -338,10 +358,21 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
           %{
             total_candidates: report.total_candidates,
             total_repaired: report.total_repaired,
+            cycles: report.totals.cycles,
+            depth_exceeded: report.totals.depth_exceeded,
+            skipped_non_live_terminal: report.totals.skipped_non_live_terminal,
+            skipped_anchor_blocked: report.totals.skipped_anchor_blocked,
+            skipped_chain_changed: report.totals.skipped_chain_changed,
             batches: final_state.batches_used,
             duration_ms: duration_ms
           },
-          %{mode: report.mode, status: report.status}
+          %{
+            mode: report.mode,
+            status: report.status,
+            cursor: report.cursor,
+            completed_tables: report.completed_tables,
+            tables: report.tables
+          }
         )
 
         {:ok, report}
@@ -364,15 +395,19 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
   end
 
   defp process_tables([entry | rest], config, actor, state) do
-    case process_table(entry, rest != [], config, actor, state) do
-      {:ok, :table_done, next_state} ->
-        process_tables(rest, config, actor, next_state)
+    if time_budget_exhausted?(state.deadline_ms, System.monotonic_time(:millisecond)) do
+      {:ok, %{state | status: :paused}}
+    else
+      case process_table(entry, rest != [], config, actor, state) do
+        {:ok, :table_done, next_state} ->
+          process_tables(rest, config, actor, next_state)
 
-      {:ok, :paused, next_state} ->
-        {:ok, %{next_state | status: :paused}}
+        {:ok, :paused, next_state} ->
+          {:ok, %{next_state | status: :paused}}
 
-      {:error, _} = error ->
-        error
+        {:error, _} = error ->
+          error
+      end
     end
   end
 
@@ -388,12 +423,20 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
   end
 
   defp process_table(entry, has_more_tables, config, actor, state) do
+    if time_budget_exhausted?(state.deadline_ms, System.monotonic_time(:millisecond)) do
+      {:ok, :paused, state}
+    else
+      do_process_table(entry, has_more_tables, config, actor, state)
+    end
+  end
+
+  defp do_process_table(entry, has_more_tables, config, actor, state) do
     spec = Map.fetch!(@table_specs, entry.table)
     cursor_value = Map.get(state.cursor, entry.table)
     batch_started_at = System.monotonic_time(:millisecond)
 
     with {:ok, rows} <- fetch_candidate_batch(entry, spec, cursor_value, config.batch_size),
-         {:ok, resolution_map} <- resolve_batch_uids(rows, config.max_depth),
+         {:ok, resolution_map} <- resolve_batch_uids(rows),
          {:ok, batch_stats} <-
            process_batch(entry, spec, rows, resolution_map, config.mode, actor) do
       batch_duration_ms = System.monotonic_time(:millisecond) - batch_started_at
@@ -402,29 +445,60 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
       :telemetry.execute(
         [:serviceradar, :identity_stranded_row_repair, :batch],
         %{
-          candidates: batch_stats.candidates,
-          repaired: batch_stats.repaired,
+          candidate_rows: batch_stats.candidates,
+          repaired_rows: batch_stats.repaired,
+          cycles: batch_stats.cycles,
+          depth_exceeded: batch_stats.depth_exceeded,
+          skipped_non_live_terminal: batch_stats.skipped_non_live_terminal,
+          skipped_anchor_blocked: batch_stats.skipped_anchor_blocked,
+          skipped_chain_changed: batch_stats.skipped_chain_changed,
           duration_ms: batch_duration_ms
         },
-        %{table: entry.table, mode: config.mode}
+        %{table: entry.table, mode: config.mode, completed: table_done?}
       )
 
       next_state = update_state_after_batch(state, entry.table, rows, batch_stats, table_done?)
       budget_exhausted? = next_state.batches_used >= config.max_batches_per_job
       more_work? = not table_done? or has_more_tables
+      now_ms = System.monotonic_time(:millisecond)
 
       cond do
         table_done? ->
-          maybe_pause(config.pause_ms, has_more_tables and not budget_exhausted?)
-          {:ok, :table_done, next_state}
+          handle_table_done(
+            has_more_tables,
+            budget_exhausted?,
+            config.pause_ms,
+            now_ms,
+            next_state
+          )
 
         budget_exhausted? ->
+          {:ok, :paused, next_state}
+
+        time_budget_exhausted?(next_state.deadline_ms, now_ms, config.pause_ms) ->
           {:ok, :paused, next_state}
 
         true ->
           maybe_pause(config.pause_ms, more_work?)
           process_table(entry, has_more_tables, config, actor, next_state)
       end
+    end
+  end
+
+  defp handle_table_done(false, _budget_exhausted?, _pause_ms, _now_ms, next_state) do
+    {:ok, :table_done, next_state}
+  end
+
+  defp handle_table_done(true, true, _pause_ms, _now_ms, next_state) do
+    {:ok, :paused, next_state}
+  end
+
+  defp handle_table_done(true, false, pause_ms, now_ms, next_state) do
+    if time_budget_exhausted?(next_state.deadline_ms, now_ms, pause_ms) do
+      {:ok, :paused, next_state}
+    else
+      maybe_pause(pause_ms, true)
+      {:ok, :table_done, next_state}
     end
   end
 
@@ -437,6 +511,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
       skipped_non_live_terminal:
         prev.skipped_non_live_terminal + batch_stats.skipped_non_live_terminal,
       skipped_anchor_blocked: prev.skipped_anchor_blocked + batch_stats.skipped_anchor_blocked,
+      skipped_chain_changed: prev.skipped_chain_changed + batch_stats.skipped_chain_changed,
       cycles: prev.cycles + batch_stats.cycles,
       depth_exceeded: prev.depth_exceeded + batch_stats.depth_exceeded,
       batches: prev.batches + 1,
@@ -605,9 +680,9 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
     {keys, uid}
   end
 
-  defp resolve_batch_uids([], _max_depth), do: {:ok, %{}}
+  defp resolve_batch_uids([]), do: {:ok, %{}}
 
-  defp resolve_batch_uids(rows, max_depth) do
+  defp resolve_batch_uids(rows) do
     uids =
       rows
       |> Enum.map(fn {_key, uid} -> uid end)
@@ -616,7 +691,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
 
     case uids do
       [] -> {:ok, %{}}
-      uids -> MergeChainResolver.resolve_batch(uids, max_depth: max_depth)
+      uids -> MergeChainResolver.resolve_batch(uids)
     end
   end
 
@@ -625,7 +700,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
   end
 
   defp process_batch(entry, spec, rows, resolution_map, mode, actor) do
-    {stats, repairable_groups} = classify_batch(rows, resolution_map)
+    {stats, repairable_groups} = classify_batch(entry, rows, resolution_map, mode, actor)
 
     case mode do
       :dry_run ->
@@ -636,61 +711,75 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
     end
   end
 
-  defp classify_batch(rows, resolution_map) do
+  defp classify_batch(entry, rows, resolution_map, mode, actor) do
     {stats, grouped} =
       Enum.reduce(rows, {empty_batch_stats(), %{}}, fn {key, from_uid}, {acc, groups} ->
-        case Map.get(resolution_map, from_uid, :unchanged) do
-          :unchanged ->
-            {acc, groups}
-
-          {:error, {:cycle_detected, _path}} ->
-            {%{acc | cycles: acc.cycles + 1}, groups}
-
-          {:error, {:max_depth_exceeded, _path}} ->
-            {%{acc | depth_exceeded: acc.depth_exceeded + 1}, groups}
-
-          {:ok, _to_uid, %{status: status}} when status != :live ->
-            {%{acc | skipped_non_live_terminal: acc.skipped_non_live_terminal + 1}, groups}
-
-          {:ok, to_uid, %{status: :live}} when to_uid == from_uid ->
-            {acc, groups}
-
-          {:ok, to_uid, %{status: :live}} ->
-            next_acc = %{acc | candidates: acc.candidates + 1}
-            next_groups = Map.update(groups, {from_uid, to_uid}, [key], &[key | &1])
-            {next_acc, next_groups}
-        end
+        classify_row(entry, key, from_uid, resolution_map, mode, actor, acc, groups)
       end)
 
     ordered_groups =
       grouped
-      |> Enum.sort_by(fn {pair, _keys} -> pair end)
-      |> Enum.map(fn {{from_uid, to_uid}, rev_keys} ->
-        {from_uid, to_uid, Enum.reverse(rev_keys)}
+      |> Enum.sort_by(fn {pair, _entry} -> pair end)
+      |> Enum.map(fn {{from_uid, to_uid}, {path, rev_keys}} ->
+        {from_uid, to_uid, path, Enum.reverse(rev_keys)}
       end)
 
     {stats, ordered_groups}
   end
 
+  defp classify_row(entry, key, from_uid, resolution_map, mode, actor, acc, groups) do
+    case Map.get(resolution_map, from_uid, :unchanged) do
+      :unchanged ->
+        {acc, groups}
+
+      {:error, {:cycle_detected, _path}} ->
+        {%{acc | cycles: acc.cycles + 1}, groups}
+
+      {:error, {:max_depth_exceeded, _path}} ->
+        {%{acc | depth_exceeded: acc.depth_exceeded + 1}, groups}
+
+      {:ok, _to_uid, %{status: status}} when status != :live ->
+        {%{acc | skipped_non_live_terminal: acc.skipped_non_live_terminal + 1}, groups}
+
+      {:ok, to_uid, %{status: :live}} when to_uid == from_uid ->
+        {acc, groups}
+
+      {:ok, to_uid, %{status: :live, path: path}} ->
+        if mode == :dry_run and entry.table == "platform.ocsf_agents" and
+             AgentAnchor.conflicts_with_anchor?(key, to_uid, actor) do
+          {%{acc | skipped_anchor_blocked: acc.skipped_anchor_blocked + 1}, groups}
+        else
+          next_acc = %{acc | candidates: acc.candidates + 1}
+
+          next_groups =
+            Map.update(groups, {from_uid, to_uid}, {path, [key]}, fn {existing_path, keys} ->
+              {existing_path, [key | keys]}
+            end)
+
+          {next_acc, next_groups}
+        end
+    end
+  end
+
   defp apply_groups(_entry, _spec, [], _actor, stats), do: {:ok, stats}
 
   defp apply_groups(entry, spec, groups, actor, stats) do
-    Enum.reduce_while(groups, {:ok, stats}, fn {from_uid, to_uid, keys}, {:ok, acc} ->
-      case apply_group(entry, spec, from_uid, to_uid, keys, actor) do
-        {:ok,
-         %{
-           repaired: repaired,
-           skipped_non_live_terminal: non_live,
-           skipped_anchor_blocked: blocked
-         }} ->
-          {:cont,
-           {:ok,
-            %{
-              acc
-              | repaired: acc.repaired + repaired,
-                skipped_non_live_terminal: acc.skipped_non_live_terminal + non_live,
-                skipped_anchor_blocked: acc.skipped_anchor_blocked + blocked
-            }}}
+    Enum.reduce_while(groups, {:ok, stats}, fn {from_uid, to_uid, path, keys}, {:ok, acc} ->
+      case apply_group(entry, spec, from_uid, to_uid, path, keys, actor) do
+        {:ok, outcome} ->
+          next_acc = %{
+            acc
+            | candidates: max(acc.candidates - outcome.candidate_adjustment, 0),
+              repaired: acc.repaired + outcome.repaired,
+              skipped_non_live_terminal:
+                acc.skipped_non_live_terminal + outcome.skipped_non_live_terminal,
+              skipped_anchor_blocked: acc.skipped_anchor_blocked + outcome.skipped_anchor_blocked,
+              skipped_chain_changed: acc.skipped_chain_changed + outcome.skipped_chain_changed,
+              cycles: acc.cycles + outcome.cycles,
+              depth_exceeded: acc.depth_exceeded + outcome.depth_exceeded
+          }
+
+          {:cont, {:ok, next_acc}}
 
         {:error, _} = error ->
           {:halt, error}
@@ -698,17 +787,38 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
     end)
   end
 
-  defp apply_group(entry, spec, from_uid, to_uid, keys, actor) do
+  defp apply_group(entry, spec, from_uid, to_uid, path, keys, actor) do
     Repo.transaction(fn ->
-      case lock_devices_and_check_live(from_uid, to_uid) do
-        {:ok, :live} ->
+      case lock_chain_and_revalidate(from_uid, to_uid, path) do
+        {:ok, :valid} ->
           case apply_table_strategy(entry, spec, from_uid, to_uid, keys, actor) do
-            {:ok, result} -> result
-            {:error, reason} -> Repo.rollback(reason)
+            {:ok, result} ->
+              result
+              |> Map.put_new(:skipped_chain_changed, 0)
+              |> Map.put_new(:cycles, 0)
+              |> Map.put_new(:depth_exceeded, 0)
+              |> Map.put_new(:candidate_adjustment, result.skipped_anchor_blocked)
+
+            {:error, reason} ->
+              Repo.rollback(reason)
           end
 
-        {:ok, :non_live} ->
-          %{repaired: 0, skipped_non_live_terminal: length(keys), skipped_anchor_blocked: 0}
+        {:skip, skip_field} ->
+          count = length(keys)
+
+          Map.put(
+            %{
+              repaired: 0,
+              skipped_non_live_terminal: 0,
+              skipped_anchor_blocked: 0,
+              skipped_chain_changed: 0,
+              cycles: 0,
+              depth_exceeded: 0,
+              candidate_adjustment: count
+            },
+            skip_field,
+            count
+          )
 
         {:error, reason} ->
           Repo.rollback(reason)
@@ -716,27 +826,39 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
     end)
   end
 
-  defp lock_devices_and_check_live(from_uid, to_uid) do
-    pair = Enum.sort(Enum.uniq([from_uid, to_uid]))
+  defp lock_chain_and_revalidate(from_uid, to_uid, path) do
+    chain_uids = Enum.sort(Enum.uniq([from_uid, to_uid | path]))
 
     sql = """
-    SELECT uid, deleted_at IS NOT NULL AS is_deleted
+    SELECT uid
     FROM platform.ocsf_devices
     WHERE uid = ANY($1::text[])
     ORDER BY uid ASC
     FOR NO KEY UPDATE
     """
 
-    case Repo.query(sql, [pair]) do
-      {:ok, %{rows: rows}} ->
-        if Enum.any?(rows, fn [uid, is_deleted] -> uid == to_uid and is_deleted == false end) do
-          {:ok, :live}
-        else
-          {:ok, :non_live}
-        end
+    with {:ok, _rows} <- Repo.query(sql, [chain_uids]) do
+      resolution = MergeChainResolver.resolve(from_uid)
 
-      {:error, _} = error ->
-        error
+      case resolution do
+        {:ok, ^to_uid, %{status: :live, path: ^path}} ->
+          {:ok, :valid}
+
+        {:ok, _other_to, %{status: status}} when status != :live ->
+          {:skip, :skipped_non_live_terminal}
+
+        {:error, {:cycle_detected, _}} ->
+          {:skip, :cycles}
+
+        {:error, {:max_depth_exceeded, _}} ->
+          {:skip, :depth_exceeded}
+
+        {:error, reason} ->
+          {:error, reason}
+
+        _unchanged_or_rerouted ->
+          {:skip, :skipped_chain_changed}
+      end
     end
   end
 
@@ -907,32 +1029,36 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
         AND e.source_instance = tk.source_instance
         AND e.reporter_agent_id = tk.reporter_agent_id
       RETURNING e.*
+    ),
+    inserted AS (
+      INSERT INTO platform.device_availability_evidence AS e
+        (device_uid, source_kind, source_instance, reporter_agent_id, authority_class, state,
+         observed_at, expires_at, state_since, confirmations, reporter_eligible, detail, updated_at)
+      SELECT $2, source_kind, source_instance, reporter_agent_id, authority_class, state,
+             observed_at, expires_at, state_since, confirmations, reporter_eligible, detail,
+             (now() AT TIME ZONE 'utc')
+      FROM moved
+      ON CONFLICT (device_uid, source_kind, source_instance, reporter_agent_id) DO UPDATE
+        SET authority_class = EXCLUDED.authority_class,
+            state = EXCLUDED.state,
+            observed_at = EXCLUDED.observed_at,
+            expires_at = EXCLUDED.expires_at,
+            state_since = EXCLUDED.state_since,
+            confirmations = EXCLUDED.confirmations,
+            reporter_eligible = EXCLUDED.reporter_eligible,
+            detail = EXCLUDED.detail,
+            updated_at = EXCLUDED.updated_at
+        WHERE EXCLUDED.observed_at > e.observed_at
+      RETURNING 1
     )
-    INSERT INTO platform.device_availability_evidence AS e
-      (device_uid, source_kind, source_instance, reporter_agent_id, authority_class, state,
-       observed_at, expires_at, state_since, confirmations, reporter_eligible, detail, updated_at)
-    SELECT $2, source_kind, source_instance, reporter_agent_id, authority_class, state,
-           observed_at, expires_at, state_since, confirmations, reporter_eligible, detail,
-           (now() AT TIME ZONE 'utc')
-    FROM moved
-    ON CONFLICT (device_uid, source_kind, source_instance, reporter_agent_id) DO UPDATE
-      SET authority_class = EXCLUDED.authority_class,
-          state = EXCLUDED.state,
-          observed_at = EXCLUDED.observed_at,
-          expires_at = EXCLUDED.expires_at,
-          state_since = EXCLUDED.state_since,
-          confirmations = EXCLUDED.confirmations,
-          reporter_eligible = EXCLUDED.reporter_eligible,
-          detail = EXCLUDED.detail,
-          updated_at = EXCLUDED.updated_at
-      WHERE EXCLUDED.observed_at > e.observed_at
+    SELECT count(*)::bigint FROM moved
     """
 
     case Repo.query(sql, [from_uid, to_uid, source_kinds, source_instances, reporter_agent_ids]) do
-      {:ok, _result} ->
+      {:ok, %{rows: [[consumed_count]]}} ->
         {:ok,
          %{
-           repaired: length(keys),
+           repaired: consumed_count,
            skipped_non_live_terminal: 0,
            skipped_anchor_blocked: 0
          }}
@@ -967,9 +1093,12 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
          keys,
          actor
        ) do
-    case DeclarativeCheckInstance.reassign_device(from_uid, to_uid, actor: actor, ids: keys) do
-      :ok ->
-        {:ok, %{repaired: length(keys), skipped_non_live_terminal: 0, skipped_anchor_blocked: 0}}
+    case DeclarativeCheckInstance.reassign_device_with_count(from_uid, to_uid,
+           actor: actor,
+           ids: keys
+         ) do
+      {:ok, count} ->
+        {:ok, %{repaired: count, skipped_non_live_terminal: 0, skipped_anchor_blocked: 0}}
 
       {:error, _} = error ->
         error
@@ -984,12 +1113,12 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
          keys,
          actor
        ) do
-    case DeclarativeCheckEdgeObservation.reassign_device(from_uid, to_uid,
+    case DeclarativeCheckEdgeObservation.reassign_device_with_count(from_uid, to_uid,
            actor: actor,
            ids: keys
          ) do
-      :ok ->
-        {:ok, %{repaired: length(keys), skipped_non_live_terminal: 0, skipped_anchor_blocked: 0}}
+      {:ok, count} ->
+        {:ok, %{repaired: count, skipped_non_live_terminal: 0, skipped_anchor_blocked: 0}}
 
       {:error, _} = error ->
         error
@@ -1034,6 +1163,25 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
   defp key_array_filter(col, :uuid, idx), do: {"$#{idx}::text[]::uuid[]", col}
   defp key_array_filter(col, :text, idx), do: {"$#{idx}::text[]", col}
 
+  defp log_report(report) do
+    Logger.info(
+      "IdentityStrandedRowRepair #{report.mode} #{report.status}: " <>
+        "candidates=#{report.total_candidates} repaired=#{report.total_repaired} " <>
+        "cycles=#{report.totals.cycles} depth_exceeded=#{report.totals.depth_exceeded} " <>
+        "skipped_non_live_terminal=#{report.totals.skipped_non_live_terminal} " <>
+        "skipped_anchor_blocked=#{report.totals.skipped_anchor_blocked} " <>
+        "skipped_chain_changed=#{report.totals.skipped_chain_changed}",
+      mode: report.mode,
+      status: report.status,
+      total_candidates: report.total_candidates,
+      total_repaired: report.total_repaired,
+      totals: inspect(report.totals),
+      cursor: inspect(report.cursor),
+      completed_tables: inspect(report.completed_tables),
+      tables: inspect(report.tables)
+    )
+  end
+
   defp maybe_enqueue_continuation(%{status: :completed}, _config), do: :ok
 
   defp maybe_enqueue_continuation(%{status: :paused} = report, config) do
@@ -1045,7 +1193,6 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
           "batch_size" => config.batch_size,
           "pause_ms" => config.pause_ms,
           "max_batches_per_job" => config.max_batches_per_job,
-          "max_depth" => config.max_depth,
           "cursor" => report.cursor,
           "completed_tables" => report.completed_tables
         },
@@ -1053,8 +1200,14 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
         config.confirm_apply
       )
 
+    job_opts =
+      case continuation_schedule_in_seconds(config.pause_ms) do
+        0 -> []
+        seconds -> [schedule_in: seconds]
+      end
+
     args
-    |> new()
+    |> new(job_opts)
     |> ObanSupport.safe_insert()
     |> case do
       {:ok, _job} -> :ok
@@ -1073,6 +1226,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
          repaired: 0,
          skipped_non_live_terminal: 0,
          skipped_anchor_blocked: 0,
+         skipped_chain_changed: 0,
          cycles: 0,
          depth_exceeded: 0,
          batches: 0,
@@ -1082,10 +1236,31 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
   end
 
   defp build_report(mode, state) do
-    {total_candidates, total_repaired} =
-      Enum.reduce(state.tables, {0, 0}, fn {_table, stats}, {cand, rep} ->
-        {cand + stats.candidates, rep + stats.repaired}
-      end)
+    {total_candidates, total_repaired, totals} =
+      Enum.reduce(
+        state.tables,
+        {0, 0,
+         %{
+           cycles: 0,
+           depth_exceeded: 0,
+           skipped_non_live_terminal: 0,
+           skipped_anchor_blocked: 0,
+           skipped_chain_changed: 0
+         }},
+        fn {_table, stats}, {cand, rep, acc_totals} ->
+          next_totals = %{
+            cycles: acc_totals.cycles + stats.cycles,
+            depth_exceeded: acc_totals.depth_exceeded + stats.depth_exceeded,
+            skipped_non_live_terminal:
+              acc_totals.skipped_non_live_terminal + stats.skipped_non_live_terminal,
+            skipped_anchor_blocked:
+              acc_totals.skipped_anchor_blocked + stats.skipped_anchor_blocked,
+            skipped_chain_changed: acc_totals.skipped_chain_changed + stats.skipped_chain_changed
+          }
+
+          {cand + stats.candidates, rep + stats.repaired, next_totals}
+        end
+      )
 
     %{
       mode: mode,
@@ -1094,7 +1269,8 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
       cursor: state.cursor,
       completed_tables: state.completed_tables,
       total_candidates: total_candidates,
-      total_repaired: total_repaired
+      total_repaired: total_repaired,
+      totals: totals
     }
   end
 
@@ -1104,26 +1280,23 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
       repaired: 0,
       skipped_non_live_terminal: 0,
       skipped_anchor_blocked: 0,
+      skipped_chain_changed: 0,
       cycles: 0,
       depth_exceeded: 0
     }
   end
 
-  defp fetch_arg(args, str_key, atom_key) do
-    if Map.has_key?(args, str_key) do
-      Map.get(args, str_key)
-    else
-      Map.get(args, atom_key)
+  defp validate_string_keys(args) do
+    case Enum.find(Map.keys(args), &(not is_binary(&1))) do
+      nil -> :ok
+      bad_key -> {:error, {:invalid_arg_key, bad_key}}
     end
   end
 
   defp validate_mode(nil, _confirm_apply), do: {:ok, :dry_run}
   defp validate_mode("dry_run", _confirm_apply), do: {:ok, :dry_run}
-  defp validate_mode(:dry_run, _confirm_apply), do: {:ok, :dry_run}
   defp validate_mode("apply", true), do: {:ok, :apply}
-  defp validate_mode(:apply, true), do: {:ok, :apply}
   defp validate_mode("apply", false), do: {:error, :apply_confirmation_required}
-  defp validate_mode(:apply, false), do: {:error, :apply_confirmation_required}
   defp validate_mode(other, _confirm_apply), do: {:error, {:invalid_mode, other}}
 
   defp validate_tables(nil), do: {:ok, StrandedRowInventory.reassignable_entries()}
@@ -1142,13 +1315,6 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
   end
 
   defp validate_bounded_int(value, _default, _min, _max, err), do: {:error, {err, value}}
-
-  defp validate_positive_int(nil, default), do: {:ok, default}
-
-  defp validate_positive_int(value, _default) when is_integer(value) and value > 0,
-    do: {:ok, value}
-
-  defp validate_positive_int(value, _default), do: {:error, {:invalid_max_depth, value}}
 
   defp validate_cursor(nil, _tables), do: {:ok, %{}}
 

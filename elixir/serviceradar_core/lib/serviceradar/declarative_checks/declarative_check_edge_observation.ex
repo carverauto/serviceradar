@@ -211,8 +211,23 @@ defmodule ServiceRadar.DeclarativeChecks.DeclarativeCheckEdgeObservation do
   @spec reassign_device(String.t(), String.t(), keyword()) :: :ok | {:error, term()}
   def reassign_device(from_uid, to_uid, opts \\ [])
       when is_binary(from_uid) and is_binary(to_uid) and is_list(opts) do
+    case reassign_device_with_count(from_uid, to_uid, opts) do
+      {:ok, _count} -> :ok
+      {:error, _} = err -> err
+    end
+  end
+
+  @doc """
+  Reassigns or deduplicates `DeclarativeCheckEdgeObservation` rows from
+  `from_uid` onto `to_uid` and returns `{:ok, processed_count}` for the source
+  rows updated or destroyed.
+  """
+  @spec reassign_device_with_count(String.t(), String.t(), keyword()) ::
+          {:ok, non_neg_integer()} | {:error, term()}
+  def reassign_device_with_count(from_uid, to_uid, opts \\ [])
+      when is_binary(from_uid) and is_binary(to_uid) and is_list(opts) do
     if from_uid == to_uid do
-      :ok
+      {:ok, 0}
     else
       actor = Keyword.get(opts, :actor, @system_actor)
       new_target_key = "device:#{to_uid}"
@@ -238,7 +253,7 @@ defmodule ServiceRadar.DeclarativeChecks.DeclarativeCheckEdgeObservation do
   end
 
   defp repoint_observations(rows, to_uid, new_target_key, actor) do
-    Enum.reduce_while(rows, :ok, fn row, :ok ->
+    Enum.reduce_while(rows, {:ok, 0}, fn row, {:ok, count} ->
       query =
         __MODULE__
         |> Ash.Query.for_read(:read, %{}, actor: actor)
@@ -250,7 +265,7 @@ defmodule ServiceRadar.DeclarativeChecks.DeclarativeCheckEdgeObservation do
       case Ash.read_one(query, actor: actor) do
         {:ok, %{__struct__: __MODULE__}} ->
           case Ash.destroy(row, actor: actor) do
-            :ok -> {:cont, :ok}
+            :ok -> {:cont, {:ok, count + 1}}
             {:error, err} -> {:halt, {:error, err}}
           end
 
@@ -262,7 +277,7 @@ defmodule ServiceRadar.DeclarativeChecks.DeclarativeCheckEdgeObservation do
           })
           |> Ash.update(actor: actor)
           |> case do
-            {:ok, _} -> {:cont, :ok}
+            {:ok, _} -> {:cont, {:ok, count + 1}}
             {:error, err} -> {:halt, {:error, err}}
           end
       end
