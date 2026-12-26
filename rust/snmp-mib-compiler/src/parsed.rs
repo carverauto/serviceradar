@@ -32,9 +32,6 @@ pub(crate) struct ParsedModule {
     pub with_oid: Vec<(Arc<str>, usize, usize)>,
     /// Byte position in the module of every definition, in order.
     pub starts: Vec<usize>,
-    /// Line of the first name with a number inside an OID, as in `acme(99999)`, by name
-    /// and number.
-    pub labels: HashMap<(String, u32), usize>,
 }
 
 impl ParsedModule {
@@ -140,7 +137,6 @@ fn summarize(
 ) -> Result<ParsedModule, CompileError> {
     let mut definitions: BTreeMap<Arc<str>, Vec<usize>> = BTreeMap::new();
     let mut starts = Vec::new();
-    let mut labels = HashMap::new();
     let mut oids: HashMap<String, usize> = HashMap::new();
     let mut written_revision = None;
     let module_start = module.range.map_or(0, |range| range.byte_range().start);
@@ -150,24 +146,6 @@ fn summarize(
         let line = line_of(document, definition.range());
         definitions.entry(name).or_default().push(line);
         starts.push(start_of(definition));
-        for component in definition.oid().map_or(&[][..], |oid| &oid.components) {
-            if let OidComponent::NamedNumber {
-                name,
-                number,
-                name_range,
-                ..
-            }
-            | OidComponent::QualifiedNamedNumber {
-                name,
-                number,
-                name_range,
-                ..
-            } = component
-            {
-                let line = line_of(document, *name_range);
-                labels.entry((name.clone(), *number)).or_insert(line);
-            }
-        }
         let oid = match definition {
             Definition::Notification(ir::Notification {
                 trap_info: Some(trap),
@@ -236,7 +214,6 @@ fn summarize(
         definitions,
         with_oid,
         starts,
-        labels,
     })
 }
 

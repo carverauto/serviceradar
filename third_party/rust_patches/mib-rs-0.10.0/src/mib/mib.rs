@@ -9,7 +9,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::mib::{Oid, ParseOidError};
-use crate::source::{SourceDocument, SourceId, SourceSet};
+use crate::source::{SourceDocument, SourceId, SourceRange, SourceSet};
 use crate::types::{BaseType, Diagnostic, DiagnosticReport, Kind, ResolverStrictness, Severity};
 
 use super::capability::CapabilityData;
@@ -26,6 +26,23 @@ use super::raw::RawMib;
 use super::symbol::Symbol;
 use super::typedef::TypeData;
 use super::types::*;
+
+/// A name that a module only writes as a label inside an OID, as in
+/// `{ enterprises acme(9) 1 }`, with the node that the label creates or names.
+///
+/// A node has one name, so [`Mib::nodes`] shows at most one label of an OID and none
+/// where a definition has the OID.
+#[derive(Debug, Clone)]
+pub struct OidLabel {
+    /// The module that writes the label.
+    pub module: ModuleId,
+    /// The name as written, without a module in front of it.
+    pub name: String,
+    /// The node of the label.
+    pub node: NodeId,
+    /// Where the label is written, or `None` for a root such as `iso`.
+    pub range: Option<SourceRange>,
+}
 
 /// Top-level container for all resolved MIB data.
 ///
@@ -59,6 +76,7 @@ pub struct Mib {
     pub(crate) compliances_by_name: HashMap<String, Vec<ComplianceId>>,
     pub(crate) capabilities_by_name: HashMap<String, Vec<CapabilityId>>,
 
+    pub(crate) oid_labels: Vec<OidLabel>,
     pub(crate) node_count: usize,
     pub(crate) diagnostics: Vec<Diagnostic>,
     pub(crate) unresolved: Vec<UnresolvedRef>,
@@ -85,6 +103,7 @@ impl Mib {
             groups_by_name: HashMap::new(),
             compliances_by_name: HashMap::new(),
             capabilities_by_name: HashMap::new(),
+            oid_labels: Vec::new(),
             node_count: 0,
             diagnostics: Vec::new(),
             unresolved: Vec::new(),
@@ -1060,6 +1079,14 @@ impl Mib {
             Some(node_id) => self.tree.get(node_id).kind,
             None => Kind::Unknown,
         }
+    }
+
+    /// Return the labels `name(number)` of all modules that no lookup resolves to a
+    /// node of that name, in the order in which their OIDs are resolved.
+    ///
+    /// This includes labels with the name of a definition that has no OID.
+    pub fn oid_labels(&self) -> &[OidLabel] {
+        &self.oid_labels
     }
 
     // --- Diagnostics ---

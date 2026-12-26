@@ -21,7 +21,7 @@ use crate::source::SourceRange;
 use crate::types::{DiagCode, Kind, ResolutionDomain};
 
 use super::super::types::*;
-use super::super::{ModuleIdentityData, ModuleIdentityKind};
+use super::super::{ModuleIdentityData, ModuleIdentityKind, OidLabel};
 use super::context::{IrModuleId, ResolverContext, UnresolvedReason};
 use super::util::{language_rank, normalize_timestamp};
 
@@ -487,7 +487,12 @@ fn resolve_oid_component(
             Some(ctx.mib.tree.get_or_create_child(parent, *value))
         }
         ir::OidComponent::Name { name, range } => resolve_name_component(ctx, od, name, *range),
-        ir::OidComponent::NamedNumber { name, number, .. } => {
+        ir::OidComponent::NamedNumber {
+            name,
+            number,
+            name_range,
+            ..
+        } => {
             // Try name lookup first.
             if let Some(node) = lookup_name_component(ctx, od, name) {
                 return Some(node);
@@ -495,12 +500,7 @@ fn resolve_oid_component(
             // Fall back to creating a named child.
             let parent = current.unwrap_or_else(|| ctx.mib.tree().root());
             let child = ctx.mib.tree.get_or_create_child(parent, *number);
-            bind_label(ctx, od, name, child);
-            if !is_last {
-                set_intermediate_node(ctx, od, child, name);
-            } else if ctx.mib.tree().get(child).name.is_empty() {
-                ctx.mib.tree.set_name(child, name.clone());
-            }
+            label_node(ctx, od, name, *name_range, child, is_last);
             Some(child)
         }
         ir::OidComponent::QualifiedName {
@@ -528,6 +528,7 @@ fn resolve_oid_component(
             module,
             name,
             number,
+            name_range,
             ..
         } => {
             if let Some(node) = ctx.lookup_node_in_module(module, name) {
@@ -536,14 +537,33 @@ fn resolve_oid_component(
             }
             let parent = current.unwrap_or_else(|| ctx.mib.tree().root());
             let child = ctx.mib.tree.get_or_create_child(parent, *number);
-            bind_label(ctx, od, name, child);
-            if !is_last {
-                set_intermediate_node(ctx, od, child, name);
-            } else if ctx.mib.tree().get(child).name.is_empty() {
-                ctx.mib.tree.set_name(child, name.clone());
-            }
+            label_node(ctx, od, name, *name_range, child, is_last);
             Some(child)
         }
+    }
+}
+
+/// Gives a node the name of the label that leads to it, and records the label. The node
+/// keeps one name, so the record is the only place that has every label.
+fn label_node(
+    ctx: &mut ResolverContext,
+    od: &OidDef,
+    name: &str,
+    range: SourceRange,
+    node: NodeId,
+    is_last: bool,
+) {
+    bind_label(ctx, od, name, node);
+    ctx.mib.oid_labels.push(OidLabel {
+        module: ctx.module_to_resolved[&od.ir_mod],
+        name: name.to_string(),
+        node,
+        range: Some(range),
+    });
+    if !is_last {
+        set_intermediate_node(ctx, od, node, name);
+    } else if ctx.mib.tree().get(node).name.is_empty() {
+        ctx.mib.tree.set_name(node, name.to_string());
     }
 }
 
@@ -600,6 +620,12 @@ fn lookup_name_component(ctx: &mut ResolverContext, od: &OidDef, name: &str) -> 
             ctx.mib.tree.set_kind(child, Kind::Node);
             ctx.mib.module_mut(resolved).add_node(name, child);
             ctx.mib.register_node(name, child);
+            ctx.mib.oid_labels.push(OidLabel {
+                module: resolved,
+                name: name.to_string(),
+                node: child,
+                range: None,
+            });
             ctx.module_symbol_to_node
                 .entry(smi)
                 .or_default()
