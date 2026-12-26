@@ -4,6 +4,15 @@ Cross-platform Flutter mobile client (`com.serviceradar.mobile`) for iOS and
 Android, living alongside `mobile/ios/` and `mobile/android/` while the Flutter
 implementation is verified on physical devices.
 
+On Android, Connect lets autofill offer to save the server address only after
+sign-in succeeds. From the top level of a secondary tab, Back returns to Home.
+While the app loads its lock settings or waits for you to unlock it, neither
+the Back button nor the predictive Back gesture dismisses the screen underneath.
+
+Live camera views start muted. If the stream includes audio, tap the speaker
+to unmute or mute it. The view keeps your choice when it reconnects. The
+speaker stays disabled for video-only streams, and recordings play muted.
+
 ## Toolchain and CI
 
 `mobile/flutter/` intentionally uses the standard Flutter/Dart CLI toolchain

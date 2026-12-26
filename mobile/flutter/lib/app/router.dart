@@ -9,6 +9,7 @@ import 'package:serviceradar_mobile/core/core.dart';
 import 'package:serviceradar_mobile/features/alerts/alert_anomaly_section.dart';
 import 'package:serviceradar_mobile/features/alerts/alert_detail_screen.dart';
 import 'package:serviceradar_mobile/features/alerts/alerts_screen.dart';
+import 'package:serviceradar_mobile/features/auth/app_lock_screen.dart';
 import 'package:serviceradar_mobile/features/auth/connect_screen.dart';
 import 'package:serviceradar_mobile/features/auth/installations_screen.dart';
 import 'package:serviceradar_mobile/features/auth/settings_screen.dart';
@@ -399,15 +400,26 @@ bool _flowsMissingStarRocks(BootstrapInfo? bootstrap) {
 /// Builds the full [GoRouter] wiring every ServiceRadar Mobile screen.
 final appRouterProvider = Provider<GoRouter>((ref) {
   final refreshNotifier = _RouterRefreshNotifier();
-  ref.onDispose(refreshNotifier.dispose);
+  final initialLock = ref.read(appLockStateProvider);
+  final lockPopObserver = AppLockNavigatorObserver(
+    initialBlocked: initialLock.isLocked || initialLock.isHydrating,
+  );
+  ref.onDispose(() {
+    refreshNotifier.dispose();
+    lockPopObserver.dispose();
+  });
 
   ref.listen(installationsProvider, (_, _) => refreshNotifier.refresh());
   ref.listen(activeApiSessionProvider, (_, _) => refreshNotifier.refresh());
-  ref.listen(appLockStateProvider, (_, _) => refreshNotifier.refresh());
+  ref.listen(appLockStateProvider, (_, next) {
+    lockPopObserver.setBlocked(next.isLocked || next.isHydrating);
+    refreshNotifier.refresh();
+  });
 
   final router = GoRouter(
     initialLocation: AppRoutes.app,
     refreshListenable: refreshNotifier,
+    observers: <NavigatorObserver>[lockPopObserver],
     redirect: (context, state) {
       final loc = state.matchedLocation;
       final isPublic =

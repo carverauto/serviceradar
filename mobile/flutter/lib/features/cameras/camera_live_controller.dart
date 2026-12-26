@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -110,9 +111,13 @@ abstract interface class CameraWebRtcPeer {
     required void Function(CameraIceCandidate) onLocalCandidate,
     required void Function(String connectionState) onConnectionState,
     required void Function() onFirstFrame,
+    required void Function() onAudioTrack,
   });
 
   Future<void> addRemoteCandidate(CameraIceCandidate candidate);
+
+  /// Enables or disables every current and future incoming audio track.
+  Future<void> setAudioMuted(bool muted);
 
   Widget buildVideoView({BoxFit fit = BoxFit.contain});
 
@@ -124,12 +129,36 @@ abstract interface class CameraWebRtcPeerFactory {
   Future<CameraWebRtcPeer> create();
 }
 
+/// Android WebRTC audio configuration for muted-by-default camera monitoring.
+///
+/// `flutter_webrtc`'s Android `AudioSwitchManager` defaults to VoIP call mode
+/// (`MODE_IN_COMMUNICATION`, `STREAM_VOICE_CALL`, and exclusive audio focus).
+/// Using normal media attributes without stealing focus avoids disrupting
+/// background audio or switching device volume keys into call mode.
+AndroidAudioConfiguration cameraAndroidWebRtcAudioConfiguration() =>
+    AndroidAudioConfiguration(
+      manageAudioFocus: false,
+      androidAudioMode: AndroidAudioMode.normal,
+      androidAudioFocusMode: AndroidAudioFocusMode.gain,
+      androidAudioStreamType: AndroidAudioStreamType.music,
+      androidAudioAttributesUsageType: AndroidAudioAttributesUsageType.media,
+      androidAudioAttributesContentType:
+          AndroidAudioAttributesContentType.movie,
+    );
+
 /// Production [CameraWebRtcPeerFactory] backed by `package:flutter_webrtc`.
 class FlutterWebRtcPeerFactory implements CameraWebRtcPeerFactory {
   const FlutterWebRtcPeerFactory();
 
   @override
   Future<CameraWebRtcPeer> create() async {
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      final config = cameraAndroidWebRtcAudioConfiguration();
+      await WebRTC.initialize(
+        options: <String, dynamic>{'androidAudioConfiguration': config.toMap()},
+      );
+      await AndroidNativeAudioManagement.setAndroidAudioConfiguration(config);
+    }
     final renderer = RTCVideoRenderer();
     await renderer.initialize();
     return _FlutterWebRtcPeer(renderer);
@@ -142,6 +171,8 @@ class _FlutterWebRtcPeer implements CameraWebRtcPeer {
   final RTCVideoRenderer _renderer;
   RTCPeerConnection? _pc;
   MediaStream? _fallbackRemoteStream;
+  final List<MediaStreamTrack> _audioTracks = [];
+  bool _audioMuted = true;
   bool _disposed = false;
   bool _firstFrameFired = false;
 
@@ -152,7 +183,13 @@ class _FlutterWebRtcPeer implements CameraWebRtcPeer {
     required void Function(CameraIceCandidate) onLocalCandidate,
     required void Function(String connectionState) onConnectionState,
     required void Function() onFirstFrame,
+    required void Function() onAudioTrack,
   }) async {
+    void adoptAudioTrack(MediaStreamTrack track) {
+      _adoptAudioTrack(track);
+      onAudioTrack();
+    }
+
     void fireFirstFrame() {
       if (_firstFrameFired || _disposed) return;
       _firstFrameFired = true;
@@ -214,15 +251,12 @@ class _FlutterWebRtcPeer implements CameraWebRtcPeer {
 
     pc.onTrack = (event) {
       if (_disposed) return;
-      // Mute all incoming audio tracks; live tiles are video-only.
       if (event.track.kind == 'audio') {
-        event.track.enabled = false;
+        adoptAudioTrack(event.track);
       }
       if (event.streams.isNotEmpty) {
         final stream = event.streams.first;
-        for (final audioTrack in stream.getAudioTracks()) {
-          audioTrack.enabled = false;
-        }
+        stream.getAudioTracks().forEach(adoptAudioTrack);
         _renderer.srcObject = stream;
       } else if (event.track.kind == 'video') {
         unawaited(_attachFallbackVideoTrack(event.track));
@@ -253,6 +287,21 @@ class _FlutterWebRtcPeer implements CameraWebRtcPeer {
   }
 
   @override
+  Future<void> setAudioMuted(bool muted) async {
+    _audioMuted = muted;
+    for (final track in _audioTracks) {
+      track.enabled = !muted;
+    }
+  }
+
+  void _adoptAudioTrack(MediaStreamTrack track) {
+    if (!_audioTracks.any((t) => identical(t, track) || t.id == track.id)) {
+      _audioTracks.add(track);
+    }
+    track.enabled = !_audioMuted;
+  }
+
+  @override
   Widget buildVideoView({BoxFit fit = BoxFit.contain}) {
     final objectFit = fit == BoxFit.cover
         ? RTCVideoViewObjectFit.RTCVideoViewObjectFitCover
@@ -264,6 +313,7 @@ class _FlutterWebRtcPeer implements CameraWebRtcPeer {
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
+    _audioTracks.clear();
     _renderer.onFirstFrameRendered = null;
     _renderer.srcObject = null;
     final fallbackStream = _fallbackRemoteStream;
@@ -348,6 +398,7 @@ class CameraLiveState {
     this.resolutionLabel,
     this.canRetry = false,
     this.hasFirstFrame = false,
+    this.hasAudioTrack = false,
     this.peer,
   });
 
@@ -357,6 +408,9 @@ class CameraLiveState {
   final String? resolutionLabel;
   final bool canRetry;
   final bool hasFirstFrame;
+
+  /// Whether the current peer has received an incoming audio track.
+  final bool hasAudioTrack;
   final CameraWebRtcPeer? peer;
 
   CameraLiveState copyWith({
@@ -368,6 +422,7 @@ class CameraLiveState {
     bool clearResolutionLabel = false,
     bool? canRetry,
     bool? hasFirstFrame,
+    bool? hasAudioTrack,
     CameraWebRtcPeer? peer,
     bool clearPeer = false,
   }) {
@@ -382,6 +437,7 @@ class CameraLiveState {
           : (resolutionLabel ?? this.resolutionLabel),
       canRetry: canRetry ?? this.canRetry,
       hasFirstFrame: hasFirstFrame ?? this.hasFirstFrame,
+      hasAudioTrack: hasAudioTrack ?? this.hasAudioTrack,
       peer: clearPeer ? null : (peer ?? this.peer),
     );
   }
@@ -438,6 +494,11 @@ class CameraLiveController extends ChangeNotifier {
   int _generation = 0;
   bool _disposed = false;
   int _reconnectAttempt = 0;
+  bool _audioMuted = true;
+
+  /// Whether incoming live audio is muted. Starts muted and persists across
+  /// retries, reconnects, and replacement peers.
+  bool get audioMuted => _audioMuted;
 
   int _lastTileWidth = 640;
   int _lastTileHeight = 360;
@@ -483,6 +544,14 @@ class CameraLiveController extends ChangeNotifier {
     if (!_isCurrent(gen)) return;
 
     await _runAttempt(gen);
+  }
+
+  /// Mutes or unmutes incoming live audio on the current and future peers.
+  Future<void> setAudioMuted(bool muted) async {
+    if (_disposed || _audioMuted == muted) return;
+    _audioMuted = muted;
+    notifyListeners();
+    await _activePeer?.setAudioMuted(muted);
   }
 
   /// Retries live playback after a recoverable error.
@@ -707,6 +776,8 @@ class CameraLiveController extends ChangeNotifier {
       return;
     }
     _activePeer = peer;
+    await peer.setAudioMuted(_audioMuted);
+    if (!_isCurrent(gen)) return;
 
     final iceServers = webrtcSession.iceServers.isNotEmpty
         ? webrtcSession.iceServers
@@ -733,6 +804,10 @@ class CameraLiveController extends ChangeNotifier {
         onFirstFrame: () {
           if (!_isCurrent(gen)) return;
           _markLive(gen, firstFrame: true);
+        },
+        onAudioTrack: () {
+          if (!_isCurrent(gen) || _state.hasAudioTrack) return;
+          _setState(_state.copyWith(hasAudioTrack: true));
         },
       );
     } on Object {
@@ -1093,6 +1168,12 @@ class CameraLiveController extends ChangeNotifier {
     _outboundCandidates.clear();
     _seenRemoteCandidates.clear();
     _iceGatheringComplete = false;
+    if (_state.hasAudioTrack) {
+      _setState(_state.copyWith(hasAudioTrack: false));
+    }
+    if (peer != null) {
+      await peer.setAudioMuted(true);
+    }
 
     await _closeViewer(relayId, viewerId);
     await _closeRelay(relayId, reason);

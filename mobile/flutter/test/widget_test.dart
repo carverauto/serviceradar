@@ -1,6 +1,6 @@
 import 'dart:convert';
-import 'dart:typed_data';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -467,6 +467,195 @@ void main() {
         find.byKey(const ValueKey<String>('connect_server_field')),
       );
       expect(addField.controller?.text, isEmpty);
+      expect(addField.autofillHints, contains(AutofillHints.url));
+      expect(
+        find.ancestor(
+          of: find.byKey(const ValueKey<String>('connect_server_field')),
+          matching: find.byType(AutofillGroup),
+        ),
+        findsOneWidget,
+      );
     },
   );
+
+  testWidgets(
+    'AppLockGate blocks system back while locked without popping underlying routes',
+    (tester) async {
+      final clock = FakeClock(DateTime.utc(2026, 6, 12, 12));
+      final container = signedInContainer(
+        await _seededStore(),
+        _FakeHttpClient(),
+        clock: clock,
+      );
+      await pumpApp(tester, container);
+      await container.read(appLockStateProvider.notifier).setTimeoutSeconds(60);
+
+      container.read(appRouterProvider).push(AppRoutes.settings);
+      await tester.pumpAndSettle();
+      expect(find.text('Security & App Lock'), findsOneWidget);
+
+      for (final state in const [
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+        AppLifecycleState.paused,
+      ]) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+      }
+      clock.advance(const Duration(minutes: 5));
+      for (final state in const [
+        AppLifecycleState.hidden,
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+      }
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey<String>('app_lock_screen')),
+        findsOneWidget,
+      );
+
+      // System back while locked must stay on AppLockScreen and must NOT pop
+      // Settings underneath.
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey<String>('app_lock_screen')),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.text('Unlock'));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey<String>('app_lock_screen')),
+        findsNothing,
+      );
+      expect(find.text('Security & App Lock'), findsOneWidget);
+
+      // Once unlocked, system back pops Settings normally.
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Security & App Lock'), findsNothing);
+      expect(
+        find.byKey(const ValueKey<String>('app_shell_bottom_nav')),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'AppShell system back returns from secondary tabs to Home before exiting',
+    (tester) async {
+      final container = signedInContainer(
+        await _seededStore(),
+        _FakeHttpClient(),
+      );
+      await pumpApp(tester, container);
+
+      final bottomNav = find.byKey(
+        const ValueKey<String>('app_shell_bottom_nav'),
+      );
+      await tester.tap(
+        find.descendant(of: bottomNav, matching: find.text('Explore')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Ask a question'), findsOneWidget);
+
+      // First system back from Explore switches back to Home instead of
+      // exiting the route.
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Ask a question'), findsNothing);
+      expect(bottomNav, findsOneWidget);
+      final popScope = tester.widget<PopScope<Object?>>(
+        find.ancestor(
+          of: bottomNav,
+          matching: find.byWidgetPredicate((w) => w is PopScope),
+        ),
+      );
+      expect(popScope.canPop, isTrue);
+    },
+  );
+
+  testWidgets(
+    'ConnectScreen cancels autofill on unauthenticated dispose and commits on sign-in',
+    (tester) async {
+      List<bool?> autofillDecisions() => tester.testTextInput.log
+          .where((call) => call.method == 'TextInput.finishAutofillContext')
+          .map((call) => call.arguments as bool?)
+          .toList();
+
+      final client = _SignInHttpClient();
+      final launcher = _ApprovingOAuthLauncher();
+      final container = ProviderContainer(
+        overrides: [
+          secureKeyValueStoreProvider.overrideWithValue(
+            InMemoryKeyValueStore(),
+          ),
+          mobileHttpClientProvider.overrideWithValue(client),
+          deviceAuthProvider.overrideWithValue(const _FakeDeviceAuth()),
+          oauthBrowserLauncherProvider.overrideWithValue(launcher),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await pumpApp(tester, container);
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('connect_server_field')),
+        'unverified.example.com',
+      );
+      tester.testTextInput.log.clear();
+
+      // Navigating away without completing sign-in cancels autofill context.
+      container.read(appRouterProvider).go(AppRoutes.installations);
+      await tester.pumpAndSettle();
+      expect(autofillDecisions(), <bool?>[false]);
+
+      // Returning to ConnectScreen and completing sign-in commits autofill
+      // before navigating away.
+      container.read(appRouterProvider).go(AppRoutes.connect);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('connect_server_field')),
+        'demo.example.com',
+      );
+      tester.testTextInput.log.clear();
+
+      final submitButton = find.byKey(
+        const ValueKey<String>('connect_submit_button'),
+      );
+      await tester.ensureVisible(submitButton);
+      await tester.tap(submitButton);
+      await tester.pumpAndSettle();
+
+      expect(autofillDecisions(), isNotEmpty);
+      expect(autofillDecisions().first, isTrue);
+    },
+  );
+}
+
+class _SignInHttpClient extends _FakeHttpClient {
+  @override
+  Future<MobileHttpResponse> send(MobileHttpRequest request) async {
+    if (request.uri.path == '/oauth/token') {
+      requests.add(request);
+      return _json({
+        'access_token': 'synthetic-access-token-002',
+        'refresh_token': 'synthetic-refresh-token-002',
+        'token_type': 'Bearer',
+        'expires_in': 3600,
+      });
+    }
+    return super.send(request);
+  }
+}
+
+class _ApprovingOAuthLauncher implements OAuthBrowserLauncher {
+  @override
+  Future<BrowserAuthResult> authorize(Uri authorizationUri) async {
+    return BrowserAuthApproved(
+      code: 'synthetic-auth-code',
+      state: authorizationUri.queryParameters['state'] ?? '',
+    );
+  }
 }

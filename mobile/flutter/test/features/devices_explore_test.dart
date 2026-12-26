@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:serviceradar_mobile/core/models/bootstrap.dart';
@@ -23,6 +24,39 @@ Widget _wrap(Widget child) {
     theme: buildShiftTheme(Brightness.light, TargetPlatform.iOS),
     home: child,
   );
+}
+
+const EdgeInsets _shellBottomInsets = EdgeInsets.only(top: 24, bottom: 144);
+
+Widget _wrapWithInsets(Widget child, EdgeInsets padding) {
+  return MaterialApp(
+    theme: buildShiftTheme(Brightness.light, TargetPlatform.android),
+    home: Builder(
+      builder: (context) => MediaQuery(
+        data: MediaQuery.of(context)
+            .copyWith(padding: padding, viewPadding: padding),
+        child: child,
+      ),
+    ),
+  );
+}
+
+Future<double> _lastListChildBottomAfterScrollToEnd(
+  WidgetTester tester,
+  Finder list,
+) async {
+  final scrollable = find
+      .descendant(of: list, matching: find.byType(Scrollable))
+      .first;
+  final position = tester.state<ScrollableState>(scrollable).position;
+  expect(position.maxScrollExtent, greaterThan(0));
+  position.jumpTo(position.maxScrollExtent);
+  await tester.pumpAndSettle();
+  final sliver = tester.renderObject<RenderSliverMultiBoxAdaptor>(
+    find.descendant(of: list, matching: find.byType(SliverList)).first,
+  );
+  final last = sliver.lastChild!;
+  return last.localToGlobal(Offset(0, last.size.height)).dy;
 }
 
 List<DeviceRecord> _syntheticDevices(int count, {bool withSite = true}) {
@@ -1450,6 +1484,87 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byType(ShiftCircleButton), findsNWidgets(2));
         expect(find.byTooltip('Back'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'TrafficScreen final breakdown row scrolls clear of the bottom system insets',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 640);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final breakdown = TrafficBreakdown(
+          split: TrafficSplit.talkers,
+          windowStart: _fixedNow.subtract(const Duration(hours: 1)),
+          windowEnd: _fixedNow,
+          totalBytes: BigInt.from(400000000),
+          items: <TrafficBarItem>[
+            for (var i = 0; i < 30; i++)
+              TrafficBarItem(
+                id: 'talker-$i',
+                label: '198.51.100.${i + 1}',
+                subtitle: 'host${i.toString().padLeft(2, '0')}.example.com',
+                bytes: BigInt.from(10000000 - i * 1000),
+              ),
+          ],
+        );
+
+        await tester.pumpWidget(
+          _wrapWithInsets(
+            TrafficScreen(initialBreakdown: breakdown, clock: () => _fixedNow),
+            _shellBottomInsets,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final bottom = await _lastListChildBottomAfterScrollToEnd(
+          tester,
+          find.byKey(const ValueKey<String>('traffic_breakdown_list')),
+        );
+        expect(bottom, lessThanOrEqualTo(640 - _shellBottomInsets.bottom));
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'TrafficDetailScreen final flow row scrolls clear of the bottom system insets',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 640);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final flows = <FlowRecord>[
+          for (var i = 0; i < 40; i++)
+            FlowRecord(
+              srcIp: '192.0.2.${i + 10}',
+              srcPort: 50000 + i,
+              dstIp: '203.0.113.77',
+              dstPort: 443,
+              protocolName: 'TCP',
+              bytesTotal: BigInt.from(1000000 + i),
+              timestamp: _fixedNow.subtract(Duration(seconds: i)),
+            ),
+        ];
+
+        await tester.pumpWidget(
+          _wrapWithInsets(
+            TrafficDetailScreen(
+              title: '203.0.113.77',
+              windowStart: _fixedNow.subtract(const Duration(hours: 1)),
+              windowEnd: _fixedNow,
+              range: TrafficTimeRange.last1h,
+              initialFlows: flows,
+            ),
+            _shellBottomInsets,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final bottom = await _lastListChildBottomAfterScrollToEnd(
+          tester,
+          find.byKey(const ValueKey<String>('traffic_flows_list')),
+        );
+        expect(bottom, lessThanOrEqualTo(640 - _shellBottomInsets.bottom));
+        expect(tester.takeException(), isNull);
       },
     );
 
