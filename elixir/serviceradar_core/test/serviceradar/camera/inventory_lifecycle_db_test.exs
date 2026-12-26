@@ -521,7 +521,9 @@ defmodule ServiceRadar.Camera.InventoryLifecycleDbTest do
       })
 
     :ok =
-      IdentityReconciler.register_identifiers(existing_cam.uid, %{"mac" => mac},
+      IdentityReconciler.register_identifiers(
+        existing_cam.uid,
+        IdentityReconciler.extract_strong_identifiers(%{mac: mac}),
         actor: system_actor()
       )
 
