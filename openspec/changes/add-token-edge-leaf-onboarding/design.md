@@ -44,8 +44,7 @@ From the tree at the time of writing (nothing here was run):
 ## Goals / Non-Goals
 
 - Goals: one deployment path; one token from the UI; no operator login on the
-  edge host; no private key leaves the host; truthful status; least privilege
-  for the leaf on the hub.
+  edge host; no private key leaves the host; truthful status.
 - Non-Goals: collectors; changing agent onboarding; a separate NATS account
   per site; opening the hub's leaf port to the network.
 
@@ -234,23 +233,10 @@ site created before the address was corrected is not stuck with the old one.
 `EdgeSite.nats_leaf_url`, the collector-facing address, is never written from
 hub configuration.
 
-### Decision 6: A narrow hub grant for the leaf
+### Decision 6: The leaf's hub grant belongs to another change
 
-The leaf's grant lists what an edge site needs and nothing else. The list is
-built in task 1.3 from the subjects edge components actually use, and proven
-by a broker test in which a leaf with that grant carries an edge collector's
-traffic and is refused a subject outside it. It must cover, at least: the
-data subjects edge collectors and agents publish, the JetStream API and
-delivery subjects for the streams they publish to, read access to the rule
-bundle bucket through the hub's JetStream domain (the path
-`refactor-collectors-onto-shared-ingest-pipeline` relies on), and reply
-subjects. It must not cover agent configuration subjects of other agents,
-internal log subjects or the system account.
-
-A separate account per site was considered and deferred: JetStream across
-accounts needs an import and export for every stream and API subject the edge
-uses, and it would make the rule bucket read path considerably harder. A
-grant in the existing account closes the exposure now.
+`add-durable-edge-leaf-delivery` owns the leaf's hub grant and replaces `>`
+with an exact list (its design D4). This change does not define the grant.
 
 ## Risks / Trade-offs
 
@@ -258,9 +244,6 @@ grant in the existing account closes the exposure now.
   above no such leaf can be connected to a chart hub; a hosted leaf could not
   either, because the hosted hub never enabled authorization. Task 1.1 checks
   live deployments for edge sites before removal.
-- **The narrow grant can be too narrow.** Mitigated by building it from
-  observed subjects and by the broker test; a refused subject is visible in
-  the broker log and in the connection's status.
 - **The bound agent id is named, not proven.** The agent id is named by the
   CLI, not proven by it, so a token holder can direct the first install at
   any enrolled host with a live gateway session. That host's own agent
@@ -272,7 +255,7 @@ grant in the existing account closes the exposure now.
 ## Migration Plan
 
 1. Token issue and redemption, CLI `--token`, status, the hub address check
-   and the narrow grant ship together; the bundle path is removed in the same
+   ship together; the bundle path is removed in the same
    release, since the two cannot be offered side by side safely.
 2. Existing sites keep their rows; unused key attributes are dropped by a
    migration after the code that read them is gone.

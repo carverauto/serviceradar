@@ -39,8 +39,8 @@ For a leaf whose streams are read by the hub, the hub SHALL refuse telemetry sub
 #### Scenario: Unmanaged leaf
 - **GIVEN** a leaf that is not managed
 - **WHEN** core evaluates it
-- **THEN** its live delivery SHALL continue unchanged
-- **AND** its site SHALL be shown as not durable, with the instruction to enrol the leaf
+- **THEN** it SHALL NOT be switched
+- **AND** its site SHALL be shown as not durable
 
 ### Requirement: Installed leaves are switched without loss
 The system SHALL switch an installed managed leaf to stored delivery without a change on the leaf's host and without losing a message that the leaf holds.
@@ -71,7 +71,7 @@ The list SHALL contain the subjects needed to read its streams and the subjects 
 
 #### Scenario: Leaf supplies a foreign acknowledgement subject
 - **WHEN** a pulled message carries a reply subject outside the reader's own durable consumer
-- **THEN** the reader SHALL NOT publish to that subject
+- **THEN** the reader SHALL NOT store the message or publish to that subject
 - **AND** the message SHALL be counted as refused
 
 ### Requirement: Leaf messages have a distinct identity
@@ -87,7 +87,7 @@ The system SHALL derive the identity of a leaf message without a message ID from
 - **THEN** it SHALL map to the row it already created
 
 ### Requirement: Leaf streams have bounded retention for outages
-Every telemetry stream created on a leaf SHALL have a positive size limit, and whichever collector creates a stream SHALL give it the same limits.
+Every telemetry stream created on a leaf SHALL have a positive size limit, and whichever collector creates or reconciles a stream SHALL give it the same size and age limits.
 Generated collector configuration for an edge site SHALL keep `events` and `flows` messages for 7 days, within their packaged size limits.
 
 #### Scenario: Site offline for a day
@@ -96,11 +96,11 @@ Generated collector configuration for an edge site SHALL keep `events` and `flow
 - **THEN** its log and flow messages SHALL still be on the leaf when it reconnects
 
 ### Requirement: Leaf delivery state is visible
-The edge site page and its API SHALL show, for each leaf, whether its streams are being read, how many messages are waiting, when a message was last read, and how many messages expired before they were read.
+The edge site page and its API SHALL show, for each leaf and beside the site's connection status, whether its streams are being read, how many messages are waiting, when a message was last read, and how many messages expired before they were read.
 A state that cannot be read SHALL be shown as unknown or unreachable, never as healthy.
 
 #### Scenario: Leaf is unreachable
-- **WHEN** a leaf has not answered for longer than the configured period
+- **WHEN** a leaf has not answered for 15 minutes
 - **THEN** its site SHALL show since when it has been unreachable
 - **AND** one event SHALL be raised for that outage
 
@@ -109,6 +109,17 @@ A state that cannot be read SHALL be shown as unknown or unreachable, never as h
 - **WHEN** the leaf reconnects
 - **THEN** the site SHALL show how many messages were lost
 - **AND** one event SHALL be raised for that loss
+
+#### Scenario: Messages read right after the reconnect
+- **GIVEN** a leaf whose stream limits deleted unread messages while it was disconnected
+- **WHEN** newer messages are read after the reconnect, before any status check
+- **THEN** the site SHALL still show how many messages were lost
+- **AND** one event SHALL be raised for that loss
+
+#### Scenario: Messages aged out before the switch
+- **GIVEN** a leaf whose streams deleted messages before it was switched
+- **WHEN** it is switched
+- **THEN** the site SHALL show zero messages lost
 
 #### Scenario: Read messages expire
 - **GIVEN** a site that only receives syslog, whose messages were all read

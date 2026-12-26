@@ -9,8 +9,8 @@ local account `EDGE` with its own domain, `edge_<site id without dashes>`.
 EventWriter acknowledges a message after its rows are stored, and its
 processors are chosen by subject. Its hub pipelines other than flows pull with
 `no_wait` every 100 ms and share one buffer and pull budget per pipeline.
-`ARANCINI_CAUSAL` processors run only on the coordinator, because they need a
-single writer.
+`ARANCINI_CAUSAL` processors run only on the coordinator, under
+`CoordinatorSupervisor`, because they need a single writer.
 
 The only hub that supports managed leaves is a Helm install with both
 `nats.leafnodes` and `nats.certificateAuthorization` enabled. The packaged
@@ -29,8 +29,8 @@ Goals:
 
 Non-Goals:
 
-- Unmanaged leaves. They keep live delivery, and their site shows "not durable"
-  with the instruction to enrol the leaf.
+- Unmanaged leaves. They are not switched, and their site is shown as not
+  durable.
 - Signals that no leaf stream stores: MQTT camera events and Falco alerts sent
   through a leaf. They keep crossing live and are still lost during an outage.
   Task 7.4 files the issue for them.
@@ -53,6 +53,10 @@ Core knows the leaf's stream names. It uses only `STREAM.INFO.<stream>`,
 leaf stream up by subject and never creates or updates a leaf stream, because
 the collector owns it. The existing `JetstreamConsumer` discovery path is
 therefore not used as it is.
+
+Every request core sends to a leaf, including status checks, uses a reply inbox
+under `sr.leafread.<domain>.`, never `_INBOX`, because the leaf's grant (D4)
+allows no other reply subject.
 
 The options were run on real brokers: a 2.14.0 hub with no JetStream domain and
 narrow leaf grants, as in Helm. The leaf ran 2.12.6 (the packaged version), and
@@ -99,17 +103,24 @@ because an acknowledgement subject does not always name the domain. With equal
 names, an acknowledgement for one leaf could reach another leaf and mark an
 unread message as read.
 
-Each leaf stream is read by its own supervised reader process on each replica
-that reads it. The reader has its own pull budget, uses long-poll pulls into
-`sr.leafread.<domain>.` inboxes, holds a bounded number of messages, and hands
-each message to the existing batcher and processor for its subject. It is not an
-entry in the hub `Producer`, so a leaf never uses the hub pipelines' shared
-buffer or pull budget, and never uses another leaf's. The hub's `no_wait` pulls
-every 100 ms from one shared budget would not survive many leaves. An unreachable
-leaf holds no budget and is retried with backoff.
+Each leaf stream has one reader in the deployment: a supervised process on the
+coordinator, under `CoordinatorSupervisor`. One reader sees each stream in order,
+which makes the loss count of D10 possible; the BMP processors need one writer
+anyway; and idle pulls do not multiply with replicas. After a coordinator change,
+the next coordinator continues from the leaf's durable.
 
-`ARANCINI_CAUSAL` is read only on the coordinator, because its processors need a
-single writer. `events` and `flows` are read on every replica.
+The reader has its own pull budget, uses long-poll pulls (D1 inboxes) and holds a
+bounded number of messages. It is not a Broadway pipeline and does not push into
+one. It groups messages by subject with the existing routing and runs the
+existing processor modules through `BatchRun` and `RetryLimit` itself. So a leaf
+never uses the hub pipelines' shared buffer or pull budget, and never uses
+another leaf's. The hub's `no_wait` pulls every 100 ms from one shared budget
+would not survive many leaves. An unreachable leaf holds no budget and is retried
+with backoff.
+
+Trade-off: one core node carries all leaf traffic. Task 6.5 records the highest
+rate one coordinator sustains. Spreading leaves over several nodes is left to the
+Rust writer; until then a leaf holds what has not been read.
 
 The reader accepts only the subjects that managed collectors store in that
 stream. It acknowledges, drops and counts any other subject.
@@ -117,7 +128,7 @@ stream. It acknowledges, drops and counts any other subject.
 Trade-off: the signals of one leaf in one stream share one in-flight allowance,
 so a processor that keeps failing can hold up that leaf's other signals in the
 same stream. One durable per signal was rejected because it multiplies idle pulls
-and cannot count expired messages exactly (D10).
+and cannot count expired messages exactly.
 
 ### D3: Telemetry has one path
 
@@ -132,7 +143,8 @@ installed leaves need no visit and a modified leaf cannot opt out.
 
 Publish (leaf to hub):
 
-- `sr.leafread.<domain>.>`: replies and pulled messages, on EventWriter's inboxes;
+- `sr.leafread.<domain>.>`: replies to every request core sends (D1) and pulled
+  messages;
 - subjects no leaf stream stores, only for a site that uses them, such as
   `mqtt.events.<vendor>.<site>.>`.
 
@@ -149,16 +161,24 @@ message, delete another leaf's stream, or insert a message into another leaf's
 reader.
 
 Task 1.1 lists everything that crosses the connection today before `>` is
-removed. The trap change later adds only that site's trap subjects.
+removed. Later changes add to the list: the trap change adds only that site's
+trap subjects, and `refactor-collectors-onto-shared-ingest-pipeline` task 2.3
+adds read access to the rule bucket in the hub's JetStream domain when it ships.
+That change also gives the Helm hub a JetStream domain, which does not affect
+reading leaves.
+
+This change owns the leaf's hub grant; `add-token-edge-leaf-onboarding` refers to
+it.
 
 Core's own grant gains `$JS.*.API.STREAM.INFO.*`, `$JS.*.API.CONSUMER.>` and a
 subscription to `sr.leafread.>`, in the Helm chart only.
 
 ### D5: What a leaf sends is not trusted
 
-- The reader acknowledges only a reply subject in one of the two forms of D4 for
-  its own stream and durable. Otherwise a modified leaf could make core publish to
-  a subject of the leaf's choosing.
+- A message whose reply subject is not one of the two forms of D4 for the
+  reader's own stream and durable is refused: not stored, nothing published to
+  its reply subject, and counted. Otherwise a modified leaf could make core
+  publish to a subject of the leaf's choosing.
 - The reader drops and counts a message whose subject is not one its stream's
   managed collectors store (D2).
 - A leaf stays trusted for the content of its own site's telemetry, as today.
@@ -175,10 +195,12 @@ duplicate. The creation time keeps ids distinct after a leaf's store is replaced
 sequence. They use the same source identity, so one leaf's failures never count
 against another leaf's message or a hub message.
 
-The BMP projector orders router state by stream sequence. It compares sequences
-only within one source (domain and creation time). After a change of source, a
-message older than the router's current state, compared by event time, is stored
-as an event but does not change router or peer state.
+The BMP projector checks `last_stream_seq` on both `bmp_router_connections` and
+`bmp_peer_sessions`. Both are scoped by source (domain and creation time), and
+router connections also store the last event time. After a change of source, a
+message older than the router's current state, compared by event time, does not
+change router or peer state. Only `arancini.peers.>` and `arancini.updates.>`
+messages create event rows.
 
 ### D7: Leaf streams keep messages long enough
 
@@ -193,8 +215,10 @@ changes:
 
 Together the sizes use about 75% of the leaf's 10 GB store. Generated collector
 configuration for an edge site sets the age. flowgger and trapd, which today
-create `events` without limits, create it with the same size and age as otel, so
-whichever collector owns the stream does not change its limits.
+create `events` without limits and never update its limits, create and reconcile
+its size and age as otel does, so whichever collector owns the stream does not
+change its limits. `serviceradar-trapd.service` loads `jetstream-sizes.env` like
+the other collectors.
 
 `ARANCINI_CAUSAL` refuses new messages when it is full, and messages that were
 already read still take up space, so a longer age limit would make it refuse
@@ -218,8 +242,8 @@ A failure before step 3 leaves the leaf as it was. A failure in step 3 or 4 is
 retried; meanwhile the leaf stores everything.
 
 Messages that crossed live before the switch are read again once. Syslog and flow
-messages carry a message ID or a content-based key, and BMP event rows already
-have a content-based identity, so they map to the rows they already have. OTLP
+messages carry a message ID or a content-based key, and BMP event rows from
+`arancini.peers.>` and `arancini.updates.>` already have a content-based identity, so they map to the rows they already have. OTLP
 logs and traps have neither, so those still on the leaf are stored a second time,
 once. Starting later would avoid repeats but could skip an earlier outage's
 messages, which is the loss this change exists to end.
@@ -243,20 +267,41 @@ support.
 ### D10: What operators see
 
 Core reads each leaf's stream and durable state every minute. The edge site page
-shows one of: reading, catching up (with the number waiting), unreachable since a
-time, or not durable (with the reason and what to do). It also shows the time of
-the last message read and the number that expired unread:
+shows, beside the site's connected or disconnected status that
+`add-token-edge-leaf-onboarding` owns, one of: reading, catching up (with the
+number waiting), unreachable since a time, or not durable (with the reason and
+what to do). It also shows the time of the last message read and the number that
+expired unread.
 
-`max(0, first_seq - 1 - delivered.stream_seq)` for the stream's one durable.
+To count expired messages, the leaf registry keeps per leaf stream its creation
+time, `last` (the highest sequence received or already accounted for) and a
+running total of lost messages:
 
-This is exact for messages never delivered, also when every message expired. In
-the tests, 50 messages expired unread gave 50, and 100 read messages that expired
-gave 0. Messages that were delivered but not stored before they expired are not in
-this number; that needs a store outage longer than the age limit and is bounded by
-the in-flight allowance.
+- When the reader receives sequence `s` above `last + 1`, it reads the stream's
+  `first_seq` and adds `max(0, min(s, first_seq) - last - 1)`. Sequences still in
+  the stream are not lost; they were delivered, dropped on the way, and will be
+  redelivered. The reader stores the increase before it processes the message
+  after the gap.
+- The status check adds `max(0, first_seq - 1 - max(last, delivered.stream_seq))`
+  and moves `last` to `first_seq - 1`. This finds a loss when everything expired
+  and nothing new arrived.
+- `last` starts at `first_seq - 1` when a leaf is first switched, so messages that
+  aged out before the switch are not counted; at 0 for a stream created later
+  (new creation time); and after a reader restart at the higher of the stored
+  `last` and the durable's `delivered.stream_seq`.
 
-One event is raised when a leaf has been unreachable for 15 minutes (a stored
-setting) and one when messages expired unread.
+In the tests, with one reader and this rule, 50 messages that expired unread were
+counted as 50 both when a new message was read before any status check and when
+nothing new arrived; each loss was counted once; 100 messages that expired before
+the first switch gave 0; and 50 messages delivered, dropped on the way and
+overtaken by newer ones gave 0 lost and were all read.
+
+Known limits: messages delivered but not stored before they expired are not
+counted, and a core crash between receiving a message after a gap and storing the
+count can miss that gap.
+
+One event is raised when a leaf has been unreachable for 15 minutes and one when
+messages expired unread.
 
 ### D11: Built in EventWriter now, carried into the Rust writer
 
@@ -267,9 +312,9 @@ needs the gate cases of task 6.
 
 ## Risks / Trade-offs
 
-- **Many leaves mean many pulls:** up to three readers per leaf, per replica.
-  Task 6.5 measures 200 leaves before release. Long-poll pulls keep an idle leaf
-  nearly free.
+- **One coordinator reads every leaf:** up to three readers per leaf. Task 6.5
+  measures 200 leaves before release. Long-poll pulls keep an idle leaf nearly
+  free.
 - **A backlog arrives late.** Rows keep their own timestamps, but an alert based on
   an old log can fire after the reconnect. That is correct and may surprise.
 - **Removing `>` could cut a use nobody listed.** Task 1.1 is the inventory. The

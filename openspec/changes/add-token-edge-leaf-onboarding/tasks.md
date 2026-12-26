@@ -1,7 +1,6 @@
 ## 1. Confirm before building
 - [ ] 1.1 Check live deployments for existing edge sites and leaf server rows; record what removal affects.
 - [ ] 1.2 Owner decision: keep the direct-leaf identity feature (written on every add-on assignment create and update by `SetDirectLeafAccess`, with `:issue_direct_access` storing a gateway-issued certificate and key) on the managed configuration, or remove it; its eligibility gate (active site, connected leaf) is unreachable today.
-- [ ] 1.3 List the hub subjects an edge site uses (collectors, agents, rule bucket read) and write the leaf grant.
 
 ## 2. Core
 - [ ] 2.1 Onboarding package: `nats_leaf` component type with a new `edge_site_id` attribute referencing the edge site (the existing `site` partition alias is left alone and the partition is set as for any other package); a leaf package stores no join token and no bundle.
@@ -11,7 +10,7 @@
 - [ ] 2.5 Registration accepts only an enrolled agent with a live gateway session.
 - [ ] 2.6 Authorizer marks leaf servers connected from the hub connection scan, and disconnected only when its last status is `:connected` and a successful complete pass over every server's connection pages shows the certificate absent; a `:pending` leaf with no session yet stays `:pending`; a failed or partial read leaves the last known status; drop `:provisioned`, `:provision` and `:reprovision` from `NatsLeafServer` so its states are `:pending`, `:connected` and `:disconnected`, with `:connect` legal from `:pending` and `:disconnected`; migrate existing `:provisioned` rows to `:pending`; site status takes `:activate` from `:pending`, `:come_online` from `:offline` and `:go_offline` from `:active`.
 - [ ] 2.7 Remove the hard-coded default for the leaf server's `upstream_url`; refuse site creation and token issue without a configured leaf upstream address; refresh the leaf server's `upstream_url` from configuration at token issue; never write `EdgeSite.nats_leaf_url` from hub configuration.
-- [ ] 2.8 Replace the leaf's `>` grant with the list from 1.3; broker test proves an edge collector's traffic passes and an outside subject is refused.
+- [ ] 2.8 Depends on `add-durable-edge-leaf-delivery` for the leaf's hub grant.
 - [ ] 2.9 Remove server-side leaf key issuance, credential minting, the provisioning worker and the bundle modules; drop unused attributes by migration.
 
 ## 3. Web UI
