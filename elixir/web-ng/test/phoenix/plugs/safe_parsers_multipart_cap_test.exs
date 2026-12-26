@@ -9,7 +9,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsersMultipartCapTest do
   @moduletag :db_free
 
   @envelope 67_108_864
-  @ordinary 8_388_608
+  @ordinary 1_048_576
   @boundary "synthetic"
 
   test "a normal multipart body still parses on a non-upload route" do
@@ -19,10 +19,21 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsersMultipartCapTest do
     assert conn.body_params["note"] == "ok"
   end
 
-  test "multipart bodies on routes that do not take package uploads stop at the lower cap" do
+  # `LargeJsonBodyTest` covers the two routes that read an uploaded file.
+  @paths_without_upload [
+    "/api/v1/scans",
+    "/api/v1/dashboard-packages/example/enable",
+    "/devices",
+    "/v1/field-survey/auth-check",
+    "/admin/plugins/new",
+    "/settings/agents/plugins/pkg-1",
+    "/settings/dashboards/packages"
+  ]
+
+  test "multipart bodies on routes that do not take uploads stop at the ordinary cap" do
     payload = :binary.copy("a", @ordinary)
 
-    for path <- ["/api/v1/scans", "/devices", "/v1/field-survey/auth-check"] do
+    for path <- @paths_without_upload do
       conn = post_multipart(path, payload)
 
       assert conn.halted
@@ -31,27 +42,15 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsersMultipartCapTest do
     end
   end
 
-  test "package upload routes accept a multipart body above the ordinary cap" do
-    payload = :binary.copy("a", @ordinary)
+  test "multipart files on routes that do not take uploads stop at the ordinary cap" do
+    ordinary_conn = post_multipart_file("/devices", :binary.copy("f", @ordinary))
+    refute ordinary_conn.halted
+    assert %Plug.Upload{filename: "upload.bin"} = ordinary_conn.body_params["file"]
 
-    for path <- [
-          "/api/v1/dashboard-packages",
-          "/admin/plugins/new",
-          "/settings/agents/plugins/pkg-1",
-          "/settings/dashboards/packages"
-        ] do
-      conn = post_multipart(path, payload)
+    oversized_file = :binary.copy("f", @ordinary + 1)
 
-      refute conn.halted
-      assert conn.body_params["note"] == payload
-    end
-  end
-
-  test "multipart file uploads respect the per-route file_length cap" do
-    oversized_ordinary_file = :binary.copy("f", @ordinary + 1)
-
-    for path <- ["/api/v1/scans", "/devices"] do
-      conn = post_multipart_file(path, oversized_ordinary_file)
+    for path <- @paths_without_upload do
+      conn = post_multipart_file(path, oversized_file)
 
       assert conn.halted
       assert conn.status == 400
@@ -62,10 +61,6 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsersMultipartCapTest do
     assert sign_in_conn.halted
     assert sign_in_conn.status == 400
     assert sign_in_conn.resp_body =~ "malformed_request"
-
-    package_conn = post_multipart_file("/api/v1/dashboard-packages", oversized_ordinary_file)
-    refute package_conn.halted
-    assert %Plug.Upload{filename: "upload.bin"} = package_conn.body_params["file"]
   end
 
   test "sign-in and token requests take only a small body" do

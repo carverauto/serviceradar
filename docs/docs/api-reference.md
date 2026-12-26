@@ -124,7 +124,8 @@ Bodies of sign-in and `/oauth` requests are limited to 64 KiB.
 
 ## Request body limits
 
-A JSON or form body can be up to 1 MiB. These routes take larger JSON documents:
+A JSON or form body can be up to 1 MiB. A multipart body can hold up to 1 MiB of
+files and 1 MiB of other parts. These routes take larger JSON documents:
 
 | Route | JSON body limit |
 | --- | --- |
@@ -135,13 +136,22 @@ A JSON or form body can be up to 1 MiB. These routes take larger JSON documents:
 | `POST /api/admin/plugin-packages`, `POST /api/admin/plugin-assignments`, `PATCH /api/admin/plugin-assignments/{id}` | 4 MiB |
 | `POST /api/northbound/action-callbacks/{job_id}` | 4 MiB |
 
-Except for the action callback, which is signed, these larger documents are read
-only after the caller is authenticated. A browser session must send its CSRF
-token to them in the `x-csrf-token` header, not in the JSON body.
+These routes take larger files in a multipart body. The limit of 1 MiB for the
+other parts still applies:
 
-A body over its limit receives `400` with `error: "malformed_request"`. Split a
-large import into several requests. Sign-in and `/oauth` requests have the
-smaller limit above.
+| Route | Limit for all files in one request |
+| --- | --- |
+| `POST /api/v1/dashboard-packages` | 64 MiB. The manifest can be up to 256 KiB and the renderer up to 50 MiB by default. |
+| `POST /api/v2/catalog/packs/import` | 8 MiB. Send a larger archive as base64 in a JSON body. |
+
+Except for the action callback, which is signed, these larger bodies are read
+only after the caller is authenticated. A browser session must send its CSRF
+token to them in the `x-csrf-token` header, not in the body.
+
+A body over its limit receives `400` with `error: "malformed_request"`. A JSON
+document made of very many small values can receive the same answer below its byte
+limit, because it needs too much memory to decode. Split a large import into
+several requests. Sign-in and `/oauth` requests have the smaller limit above.
 
 ## Run an SRQL query — `POST /api/query`
 

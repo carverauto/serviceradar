@@ -122,7 +122,8 @@ defmodule ServiceRadarWebNGWeb.Endpoint do
     # plus the 256 KB manifest plus multipart framing overhead. The
     # DashboardPackagePublishController enforces strict per-part caps
     # before any DB write — this is just the outer envelope. SafeParsers
-    # applies it to package uploads only and caps every other body lower.
+    # applies it only to the files of that upload, which it leaves unread until
+    # the caller is authenticated, and caps every other body lower.
     length: 67_108_864,
     file_length: 67_108_864
 

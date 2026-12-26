@@ -7,13 +7,15 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsers do
   alias ServiceRadarWebNGWeb.NotificationCallbackBody
   alias ServiceRadarWebNGWeb.StreamMetadataWebhookBody
 
-  # Routes that do not accept a package upload. A 5 MB device CSV still fits.
-  # Package publish keeps the endpoint envelope (50 MB renderer plus framing).
+  # The files of a Solution Pack upload. Dashboard package publish keeps the
+  # endpoint envelope for its files (50 MB renderer plus manifest).
   @ordinary_multipart_length 8_388_608
 
-  # Everything parsed before routing and authentication gets this cap. A route
-  # that takes a larger JSON document is listed in `deferred_kind/2`, and
-  # `Plugs.LargeJsonBody` parses it once the caller is known.
+  # Everything parsed before routing and authentication gets this cap, the files
+  # of a multipart body included. A route that takes a larger document is listed
+  # in `deferred_kind/2` or `deferred_multipart_kind/2`, and
+  # `Plugs.LargeJsonBody` parses it once the caller is known. It also caps what
+  # an upload keeps in memory, which is every part that is not a file.
   @ordinary_body_length 1_048_576
 
   # One check, plugin package, plugin assignment, action result or scan. The
@@ -24,6 +26,11 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsers do
   # 500 imported devices with 16 KiB each, or 1000 devices with 32 facts each.
   @device_batch_length 8_388_608
 
+  # Words of heap (128 MB) that decoding a larger JSON document may use. Plug's
+  # default of 4 million refuses a full scan list or device import, which hold
+  # many short strings. Only for bodies read after authentication.
+  @document_parse_heap_size 16_000_000
+
   @deferred_parser_key :serviceradar_deferred_body_parser
 
   @impl true
@@ -31,19 +38,14 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsers do
     configured_length = Keyword.get(opts, :length, @ordinary_multipart_length)
     configured_file_length = Keyword.get(opts, :file_length, configured_length)
 
-    default_opts =
-      if Keyword.has_key?(opts, :length) do
-        Keyword.put_new(opts, :file_length, configured_file_length)
-      else
-        opts
-      end
+    document_opts = Keyword.put(opts, :max_parse_heap_size, @document_parse_heap_size)
 
     %{
-      package_upload: Plug.Parsers.init(default_opts),
+      package_upload: init_capped_parsers(opts, @ordinary_body_length, configured_file_length),
       ordinary_multipart:
         init_capped_parsers(
           opts,
-          min(configured_length, @ordinary_multipart_length),
+          @ordinary_body_length,
           min(configured_file_length, @ordinary_multipart_length)
         ),
       ordinary_body:
@@ -52,9 +54,10 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsers do
           min(configured_length, @ordinary_body_length),
           min(configured_file_length, @ordinary_body_length)
         ),
-      definition: init_capped_parsers(opts, @definition_length, @definition_length),
-      device_batch: init_capped_parsers(opts, @device_batch_length, @device_batch_length),
-      solution_pack: init_capped_parsers(opts, solution_pack_length(), solution_pack_length()),
+      definition: init_capped_parsers(document_opts, @definition_length, @definition_length),
+      device_batch: init_capped_parsers(document_opts, @device_batch_length, @device_batch_length),
+      solution_pack: init_capped_parsers(document_opts, solution_pack_length(), solution_pack_length()),
+      northbound_callback: init_capped_parsers(opts, @definition_length, @definition_length),
       notification_callback:
         opts
         |> Keyword.put(:parsers, [:urlencoded, :json])
@@ -99,8 +102,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsers do
       automation_callback?(conn) -> opts.automation_callback
       topology_filter_body?(conn) -> opts.topology_filter
       sign_in_body?(conn) -> opts.sign_in
-      multipart?(conn) -> Map.fetch!(opts, multipart_kind(decoded_path(conn)))
-      northbound_callback?(conn) -> opts.definition
+      northbound_callback?(conn) -> opts.northbound_callback
       true -> opts.ordinary_body
     end
   end
@@ -156,14 +158,6 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsers do
   # The router matches decoded segments, and `path_info` still holds encoded ones.
   defp decoded_path(%{path_info: path_info}), do: Enum.map(path_info, &URI.decode/1)
 
-  # LiveView package uploads POST back to the LiveView path. The CLI publish
-  # route is the only other multipart body that carries a renderer archive.
-  defp multipart_kind(["api", "v1", "dashboard-packages"]), do: :package_upload
-  defp multipart_kind(["admin", "plugins" | _]), do: :package_upload
-  defp multipart_kind(["settings", "agents", "plugins" | _]), do: :package_upload
-  defp multipart_kind(["settings", "dashboards", "packages" | _]), do: :package_upload
-  defp multipart_kind(_path), do: :ordinary_multipart
-
   # The provider signs the exact bytes, so this body is read before the
   # controller can check who sent it.
   defp northbound_callback?(%{method: "POST"} = conn) do
@@ -172,14 +166,18 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsers do
 
   defp northbound_callback?(_conn), do: false
 
-  # Only JSON gets the larger cap: these routes document no form encoding.
+  # A route gets a larger cap only for the content type that it documents. Each
+  # route in the two tables below has a pipeline that ends in `:large_json_body`.
+  # A request that matches here but reaches another route would arrive there with
+  # no parameters.
   defp deferred_kind(conn) do
-    kind = deferred_kind(conn.method, decoded_path(conn))
-    if kind && json?(conn), do: kind
+    cond do
+      json?(conn) -> deferred_kind(conn.method, decoded_path(conn))
+      multipart?(conn) -> deferred_multipart_kind(conn.method, decoded_path(conn))
+      true -> nil
+    end
   end
 
-  # Exactly the routes whose pipelines end in `:large_json_body`. A request that
-  # matches here but reaches another route would arrive there with no parameters.
   defp deferred_kind("POST", ["api", "v2", "catalog", "packs", action]) when action in ["import", "export"],
     do: :solution_pack
 
@@ -199,6 +197,11 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsers do
   defp deferred_kind("POST", ["api", "admin", "plugin-assignments"]), do: :definition
   defp deferred_kind("PATCH", ["api", "admin", "plugin-assignments", _id]), do: :definition
   defp deferred_kind(_method, _path), do: nil
+
+  # The only routes that read an uploaded file. LiveView uploads use the socket.
+  defp deferred_multipart_kind("POST", ["api", "v1", "dashboard-packages"]), do: :package_upload
+  defp deferred_multipart_kind("POST", ["api", "v2", "catalog", "packs", "import"]), do: :ordinary_multipart
+  defp deferred_multipart_kind(_method, _path), do: nil
 
   defp automation_callback?(%{method: "POST", request_path: request_path}) do
     String.starts_with?(request_path, "/api/v1/automation/callback-grants/") and

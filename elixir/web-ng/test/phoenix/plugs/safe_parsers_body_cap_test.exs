@@ -10,7 +10,6 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsersBodyCapTest do
   @moduletag :db_free
 
   @envelope 67_108_864
-  @ordinary_multipart 8_388_608
   @ordinary 1_048_576
   @form "application/x-www-form-urlencoded"
 
@@ -101,15 +100,15 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsersBodyCapTest do
     end
   end
 
-  test "an encoded spelling of a package upload path keeps the upload envelope" do
-    note = :binary.copy("a", @ordinary_multipart)
+  # It is decoded before its sender is known, so it does not get the decoding
+  # memory of the routes in `LargeJsonBodyTest`.
+  test "a northbound action result of many small values is refused below its byte cap" do
+    value = ~s({"name":"example-check","port":443,"interval":60,"enabled":true,"labels":{"site":"example"}})
+    values = List.duplicate(value, div(@northbound, byte_size(value) + 1) - 1)
+    body = ~s({"value":[) <> Enum.join(values, ",") <> "]}"
+    assert byte_size(body) <= @northbound
 
-    multipart =
-      "--synthetic\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\n" <> note <> "\r\n--synthetic--\r\n"
-
-    conn = request("POST", "/%61dmin/plugins/new", "multipart/form-data; boundary=synthetic", multipart)
-    refute conn.halted
-    assert conn.body_params["note"] == note
+    assert_refused(request("POST", @northbound_path, "application/json", body))
   end
 
   test "the content type that selects the parser also selects the cap" do

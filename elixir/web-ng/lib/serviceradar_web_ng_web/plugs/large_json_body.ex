@@ -1,11 +1,12 @@
 defmodule ServiceRadarWebNGWeb.Plugs.LargeJsonBody do
   @moduledoc """
-  Parses the JSON body of a route that takes a document over the ordinary cap.
+  Parses the JSON document or file upload of a route that takes a body over the
+  ordinary cap.
 
   `Plugs.SafeParsers` runs before routing and leaves these bodies unread. Mount
   this plug after the plugs that authenticate and limit the caller, so that only
-  a known caller can have a large document decoded. Every other request passes
-  through unchanged.
+  a known caller can have a large document decoded or a file stored. Every other
+  request passes through unchanged.
   """
 
   @behaviour Plug

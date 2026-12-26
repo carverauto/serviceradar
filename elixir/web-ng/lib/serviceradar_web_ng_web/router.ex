@@ -264,8 +264,8 @@ defmodule ServiceRadarWebNGWeb.Router do
     plug(RequireConfigurationScope)
   end
 
-  # Reads the larger JSON documents that `SafeParsers` leaves unread. Pipe it
-  # last, after authentication, scope checks and rate limits.
+  # Reads the larger JSON documents and file uploads that `SafeParsers` leaves
+  # unread. Pipe it last, after authentication, scope checks and rate limits.
   pipeline :large_json_body do
     plug(LargeJsonBody)
   end
@@ -1331,7 +1331,7 @@ defmodule ServiceRadarWebNGWeb.Router do
   # inside the controller (`cli.dashboard.publish` for create,
   # `cli.dashboard.enable` / `cli.dashboard.disable` for the lifecycle calls).
   scope "/api/v1", ServiceRadarWebNGWeb do
-    pipe_through([:api_key_auth, :require_dashboard_publish_scope])
+    pipe_through([:api_key_auth, :require_dashboard_publish_scope, :large_json_body])
 
     post("/dashboard-packages", DashboardPackagePublishController, :create)
     post("/dashboard-packages/:id/enable", DashboardPackagePublishController, :enable)
