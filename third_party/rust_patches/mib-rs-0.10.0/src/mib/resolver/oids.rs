@@ -879,11 +879,17 @@ fn finalize_trap_type_definition(ctx: &mut ResolverContext, od: &OidDef, node_id
     }
 
     ctx.trap_nodes.insert((od.ir_mod, od.def_idx), node_id);
-    ctx.module_symbol_to_node
-        .entry(od.ir_mod)
-        .or_default()
-        .entry(od.name().to_string())
-        .or_insert(node_id);
+    let ordinary = ctx
+        .module_oid_def_names
+        .get(&od.ir_mod)
+        .is_some_and(|names| names.contains(od.name()));
+    if !ordinary {
+        ctx.module_symbol_to_node
+            .entry(od.ir_mod)
+            .or_default()
+            .entry(od.name().to_string())
+            .or_insert(node_id);
+    }
     ctx.mib.register_node(od.name(), node_id);
 }
 
