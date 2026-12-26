@@ -992,8 +992,9 @@ void main() {
         expect(playbackRequests, 2);
 
         // The native item ends: the prefetched window becomes active and
-        // the native PiP player is pointed at it while PiP stays open. The
-        // replacement Dart player is still initializing when PiP is restored,
+        // the native PiP player is pointed at it while PiP stays open. No
+        // inline player is built while the app is in the background; the
+        // replacement is created on restore and is still initializing,
         // although its video controller already reports initialized.
         hlsFactory
           ..holdInitialization = true
@@ -1005,10 +1006,7 @@ void main() {
           'isPlaying': false,
         });
         await tester.pump();
-        expect(hlsFactory.created, hasLength(2));
-        final nextPlayer = hlsFactory.created.last;
-        expect(nextPlayer.uri.path, contains('synthetic-ticket-2'));
-        expect(nextPlayer.isPlaying, isFalse);
+        expect(hlsFactory.created, hasLength(1));
         final lastUpdate = calls.lastWhere((c) => c.method == 'updatePiPState');
         expect(
           (lastUpdate.arguments as Map)['playlistUrl'],
@@ -1028,6 +1026,9 @@ void main() {
           AppLifecycleState.resumed,
         );
         await tester.pump();
+        expect(hlsFactory.created, hasLength(2));
+        final nextPlayer = hlsFactory.created.last;
+        expect(nextPlayer.uri.path, contains('synthetic-ticket-2'));
         expect(nextPlayer.seeks, isEmpty);
         expect(nextPlayer.isPlaying, isFalse);
 
@@ -2086,6 +2087,221 @@ void main() {
         expect(player.seeks, [const Duration(seconds: 95)]);
         expect(player.isPlaying, isFalse);
         expect(playbackRequests, 1);
+      },
+    );
+
+    testWidgets(
+      'a ticket renewal that completes after background PiP dismissal waits for the app to return before building a player',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final peerFactory = _PipFakePeerFactory();
+        final hlsFactory = _PipFakeHlsFactory();
+        final calls = <MethodCall>[];
+        var playbackRequests = 0;
+        Completer<void>? playbackGate;
+        final playbackBodies = <Map<String, Object?>>[];
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+              const MethodChannel(MethodChannelCameraPipBridge.channelName),
+              (call) async {
+                calls.add(call);
+                if (call.method == 'isSupported') return true;
+                if (call.method == 'enterPiP') return true;
+                return null;
+              },
+            );
+        addTearDown(() {
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(
+                const MethodChannel(MethodChannelCameraPipBridge.channelName),
+                null,
+              );
+        });
+
+        final blockStart = _fixedNow.subtract(const Duration(minutes: 15));
+        final blockEnd = _fixedNow.subtract(const Duration(minutes: 5));
+        final httpClient = _FakeHttpClient((req) {
+          final path = req.uri.path;
+          if (path == '/api/cameras/$_camId/snapshot' ||
+              path.startsWith('/api/cameras/$_camId/timeline/thumbnails/')) {
+            return _png(_fixedNow);
+          }
+          if (path == '/api/camera-relay-sessions' && req.method == 'POST') {
+            return _json(200, {
+              'data': {
+                'id': _relayId,
+                'camera_source_id': _camId,
+                'status': 'active',
+                'playback_state': 'ready',
+                'webrtc_enabled': true,
+                'ice_servers': [],
+              },
+            });
+          }
+          if (path == '/api/camera-relay-sessions/$_relayId/webrtc/session' &&
+              req.method == 'POST') {
+            return _json(200, {
+              'data': {
+                'relay_session_id': _relayId,
+                'viewer_session_id': _viewerId,
+                'offer_sdp': 'v=0\r\ns=synthetic-offer\r\n',
+                'ice_servers': [],
+                'remote_ice_candidates': [],
+                'ice_gathering_state': 'complete',
+              },
+            });
+          }
+          if (path.endsWith('/answer')) {
+            return _json(200, {
+              'data': {
+                'relay_session_id': _relayId,
+                'viewer_session_id': _viewerId,
+                'remote_ice_candidates': [],
+                'ice_gathering_state': 'complete',
+              },
+            });
+          }
+          if (path == '/api/cameras/$_camId/timeline') {
+            return _json(200, {
+              'data': {
+                'camera_source_id': _camId,
+                'from_us': _fixedNow
+                    .subtract(const Duration(hours: 2))
+                    .microsecondsSinceEpoch,
+                'to_us': _fixedNow.microsecondsSinceEpoch,
+                'blocks': [
+                  {
+                    'id': 'blk-1',
+                    'recording_block_id': 'rb-1',
+                    'camera_source_id': _camId,
+                    'timeline_start_us': blockStart.microsecondsSinceEpoch,
+                    'timeline_end_us': blockEnd.microsecondsSinceEpoch,
+                    'playable?': true,
+                  },
+                ],
+                'gaps': [],
+                'buckets': [],
+              },
+            });
+          }
+          if (path == '/api/mobile/v1/cameras/$_camId/playback') {
+            playbackRequests++;
+            final body =
+                jsonDecode(utf8.decode(req.body!)) as Map<String, Object?>;
+            playbackBodies.add(body);
+            final response = _json(200, {
+              'data': {
+                'playlist_path':
+                    '/api/mobile/v1/hls/synthetic-ticket-$playbackRequests/index.m3u8',
+                'expires_at': _fixedNow
+                    .add(const Duration(minutes: 10))
+                    .toIso8601String(),
+                'from_us': body['from_us'],
+                'to_us': body['to_us'],
+              },
+            });
+            final gate = playbackGate;
+            return gate == null ? response : gate.future.then((_) => response);
+          }
+          return _json(200, {'ok': true});
+        });
+
+        final api = CameraApi(
+          api: ServiceRadarApi(httpClient: httpClient, now: () => _fixedNow),
+          httpClient: httpClient,
+          baseUri: _baseUri,
+          auth: _FakeAuth(),
+          now: () => _fixedNow,
+        );
+        final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
+        addTearDown(queue.dispose);
+        final pipController = CameraPipController();
+        addTearDown(pipController.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildShiftTheme(Brightness.light, TargetPlatform.iOS),
+            home: MediaQuery(
+              data: const MediaQueryData(
+                size: Size(390, 844),
+                disableAnimations: true,
+              ),
+              child: CameraDetailScreen(
+                camera: _makeCamera(),
+                api: api,
+                snapshotQueue: queue,
+                baseUri: _baseUri,
+                bootstrap: _makeBootstrap(),
+                liveRegistry: CameraLiveSessionRegistry(),
+                peerFactory: peerFactory,
+                hlsPlayerFactory: hlsFactory,
+                pipController: pipController,
+                isMeteredNetwork: () => false,
+                now: _fixedNow,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 2));
+
+        // Enter recorded HLS playback.
+        await tester.tap(find.text('Recorded, 10 min'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(hlsFactory.created, hasLength(1));
+        final player = hlsFactory.created.first;
+        expect(player.isPlaying, isTrue);
+
+        // Start iOS PiP (floating native overlay, inPipWindow: false).
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_pip_button')),
+        );
+        await tester.pump();
+        await _emitNativePipEvent(tester, {
+          'event': 'active',
+          'inPipWindow': false,
+        });
+        // Dart video_player pauses while native AVPlayer drives iOS PiP.
+        expect(player.isPlaying, isFalse);
+
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await tester.pump();
+        final renewalGate = playbackGate = Completer<void>();
+        await _emitNativePipEvent(tester, {
+          'event': 'failed',
+          'inPipWindow': false,
+          'positionMs': 30000,
+          'authError': true,
+        });
+        await tester.pump();
+        expect(playbackRequests, 2);
+        await _emitNativePipEvent(tester, {
+          'event': 'stopped',
+          'inPipWindow': false,
+          'positionMs': 30000,
+          'isPlaying': false,
+        });
+        playbackGate = null;
+        renewalGate.complete();
+        await tester.pump();
+        await tester.pump();
+        expect(hlsFactory.created, hasLength(1));
+
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pump();
+        await tester.pump();
+        expect(hlsFactory.created, hasLength(2));
+        final replacement = hlsFactory.created.last;
+        expect(replacement.uri.path, contains('synthetic-ticket-2'));
+        expect(replacement.isPlaying, isFalse);
+        expect(playbackRequests, 2);
       },
     );
 

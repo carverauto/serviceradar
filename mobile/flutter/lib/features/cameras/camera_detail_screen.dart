@@ -86,7 +86,6 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   Duration? _playbackSinceRenewal;
   Uri? _failedPlaylistUri;
   bool _isIosPlatform = false;
-  bool _tickersEnabled = true;
   bool _pausedByLifecycle = false;
   int _liveStartGeneration = 0;
   bool _isAppInBackground = false;
@@ -147,10 +146,6 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   void didChangeDependencies() {
     super.didChangeDependencies();
     _isIosPlatform = Theme.of(context).platform == TargetPlatform.iOS;
-    final tickersEnabled = TickerMode.valuesOf(context).enabled;
-    final unlocked = tickersEnabled && !_tickersEnabled;
-    _tickersEnabled = tickersEnabled;
-    if (unlocked && _pendingDartHlsPosition != null) _resumeInlineHls();
   }
 
   @override
@@ -290,7 +285,10 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       _stopPlaybackForBackground();
     } else if (state == AppLifecycleState.resumed) {
       _isAppInBackground = false;
-      if (_pendingDartHlsPosition != null) _resumeInlineHls();
+      if (_pendingDartHlsPosition != null ||
+          (_isRecordingMode && _hlsPlayer == null)) {
+        _resumeInlineHls();
+      }
       if (_pausedByLifecycle) {
         _pausedByLifecycle = false;
         if (!_isRecordingMode && !_isLiveDisabledByBootstrap) {
@@ -395,9 +393,6 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   bool get _canStartDartHls =>
       !_isNativeExternalPipActive && !_isBackgroundedOutsidePip;
 
-  bool get _isInlineHlsDeferred =>
-      _isBackgroundedOutsidePip || (!_tickersEnabled && !_isFullscreenOpen);
-
   bool get _dartHlsControlsLocked =>
       _isNativeExternalPipActive ||
       (_pipController.isPipActiveOrEntering && !_pipController.isInPipWindow);
@@ -410,15 +405,19 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
 
   void _handOffNativeHls(CameraPipEvent event, {required bool play}) {
     _dartHlsHeldPausedGeneration = play ? null : _recordingTransitionGeneration;
-    if (_hlsPlayer == null) return;
     _pendingDartHlsPosition = event.position ?? _nativeHlsPosition;
     _resumeInlineHls();
   }
 
   void _resumeInlineHls() {
+    if (_isBackgroundedOutsidePip || !_isRecordingMode) return;
     final player = _hlsPlayer;
-    final uri = _activePlaylistUri;
-    if (player == null || uri == null || _isInlineHlsDeferred) return;
+    final uri = _activePlaylistUri ?? _recordingsController.state.playlistUri;
+    if (uri == null) return;
+    if (player == null) {
+      unawaited(_attachHlsPlayer(uri, resumeAt: _pendingDartHlsPosition));
+      return;
+    }
     if (player.hasError && player.isAuthError) {
       unawaited(_renewExpiredTicket());
     } else if (player.hasError) {
@@ -787,6 +786,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     _activePlaylistUri = playlistUri;
     _pendingDartHlsPosition = resumeAt;
     _nativeHlsPosition = Duration.zero;
+    if (_isBackgroundedOutsidePip) return;
     final player = _hlsFactory.create(playlistUri);
     _hlsPlayer = player;
     player.onStateChanged = () => _handleHlsStateChanged(player);
@@ -807,7 +807,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   }
 
   Future<void> _resumeDartHls(CameraHlsPlayer player) async {
-    if (_isInlineHlsDeferred) return;
+    if (_isBackgroundedOutsidePip) return;
     try {
       final resumeAt = _pendingDartHlsPosition;
       if (resumeAt != null && resumeAt != player.position) {
