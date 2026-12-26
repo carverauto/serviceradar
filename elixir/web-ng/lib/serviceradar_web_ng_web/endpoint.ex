@@ -117,11 +117,9 @@ defmodule ServiceRadarWebNGWeb.Endpoint do
     pass: ["*/*"],
     json_decoder: Phoenix.json_library(),
     body_reader: {ServiceRadarWebNGWeb.Api.RawBodyReader, :read_body, []},
-    # Bumped from Plug's 8 MB default to fit the dashboard-package publish
-    # multipart upload: a 50 MB renderer cap (`Storage.max_upload_bytes`)
-    # plus the 256 KB manifest plus multipart framing overhead. The
-    # DashboardPackagePublishController enforces strict per-part caps
-    # before any DB write — this is just the outer envelope.
+    # Allow room for both dashboard package files. SafeParsers defers this
+    # upload until authentication and limits non-file fields separately.
+    # DashboardPackagePublishController enforces the per-file limits.
     length: 67_108_864,
     file_length: 67_108_864
 

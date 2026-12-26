@@ -85,7 +85,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationCallbackRouteTest do
     assert parsed.status == 400
   end
 
-  test "bounded callbacks keep exact signature bytes and unrelated uploads keep their larger limit" do
+  test "bounded callbacks keep exact signature bytes and action callbacks keep their larger limit" do
     for {path, content_type, body, expected} <- [
           {"/api/notifications/callbacks/slack", "application/x-www-form-urlencoded",
            "payload=" <> String.duplicate("x", 1_048_568), %{"payload" => String.duplicate("x", 1_048_568)}},
@@ -94,9 +94,9 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationCallbackRouteTest do
           {"/api/northbound/action-callbacks/example-job", "application/json",
            Jason.encode!(%{"padding" => String.duplicate("x", 1_048_577)}),
            %{"padding" => String.duplicate("x", 1_048_577)}},
-          {"/api/plugin-packages/example/blob", "application/json",
-           Jason.encode!(%{"padding" => String.duplicate("x", 1_048_577)}),
-           %{"padding" => String.duplicate("x", 1_048_577)}}
+          {"/api/northbound/%61ction-callbacks/example-job", "application/json",
+           Jason.encode!(%{"padding" => String.duplicate("y", 1_048_577)}),
+           %{"padding" => String.duplicate("y", 1_048_577)}}
         ] do
       parsed =
         :post
@@ -106,7 +106,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationCallbackRouteTest do
 
       refute parsed.halted
       assert parsed.body_params == expected
-      assert RawBodyReader.raw_body(parsed) == if(RawBodyReader.buffered?(path), do: body, else: "")
+      assert RawBodyReader.raw_body(parsed) == body
     end
   end
 

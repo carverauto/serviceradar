@@ -1136,9 +1136,8 @@ callback scheme rather than a second scheme:
 - A request whose timestamp is outside a 300 second tolerance SHALL be rejected.
 
 The notification callback route prefix SHALL be registered with
-`ServiceRadarWebNGWeb.Api.RawBodyReader`, because that reader buffers raw request
-bodies only for registered prefixes and HMAC over the raw body is otherwise
-impossible to compute. Shipping the callback route without registering its prefix
+`ServiceRadarWebNGWeb.Api.RawBodyReader` to retain the exact bytes for HMAC
+verification. Shipping the callback route without registering its prefix
 SHALL be treated as an incomplete implementation.
 
 An accepted native interaction SHALL be recorded as a `NotificationAcknowledgement`
