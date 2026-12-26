@@ -57,8 +57,8 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
   @max_playbook_bytes 1_048_576
   @git_link_mode "120000"
   @row_not_written "; row not written: "
-  @ls_files_record ~r/\A([0-7]{6}) [0-9a-f]{40,64} [0-3]\t(.+)\z/s
-  @ls_remote_record ~r/\A[0-9a-f]{40,64}\t(\S+)\z/
+  @ls_files_record ~r/\A([0-7]{6}) [0-9a-f]{40}(?:[0-9a-f]{24})? [0-3]\t(.+)\z/s
+  @ls_remote_record ~r/\A[0-9a-f]{40}(?:[0-9a-f]{24})?\t(\S+)\z/
 
   # GitSource accepts only HTTPS addresses, so git is held to the same protocol.
   @git_env [
@@ -93,7 +93,13 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
 
     case PlaybookRepository.get_by_id(repository_id, actor: actor) do
       {:ok, repo} ->
-        sync_and_schedule(repo, actor: actor)
+        result = sync_repo(repo, actor: actor)
+        schedule_next(repo)
+
+        case result do
+          {:error, {:sync_not_recorded, _reason}} = error -> error
+          _recorded -> :ok
+        end
 
       {:error, _reason} ->
         :ok
@@ -103,26 +109,6 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
   def perform(%Oban.Job{args: args}) do
     Logger.error("AWX GitCatalogSyncWorker: invalid args", args: inspect(args))
     {:error, :invalid_args}
-  end
-
-  @doc """
-  The job's work once the repository is loaded: sync it, schedule the next run, and
-  fail the job only when the sync's outcome could not be recorded. A source failure
-  that was recorded does not fail the job.
-
-  Takes the `sync_repo/2` options, plus `:available_fun` and `:insert_fun`, which are
-  passed to `ObanSupport.safe_insert/2` when the next run is scheduled.
-  """
-  @spec sync_and_schedule(PlaybookRepository.t(), keyword()) ::
-          :ok | {:error, {:sync_not_recorded, String.t()}}
-  def sync_and_schedule(%PlaybookRepository{} = repo, opts) do
-    result = sync_repo(repo, opts)
-    schedule_next(repo, opts)
-
-    case result do
-      {:error, {:sync_not_recorded, _reason}} = error -> error
-      _recorded -> :ok
-    end
   end
 
   @doc """
@@ -360,11 +346,20 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
     end
   end
 
-  # Every record must have the documented shape; one that does not fails the sync.
+  # Every record must have the documented shape and end with its separator; one that
+  # does not fails the sync. Empty output lists nothing.
+  defp parse_records("", _separator, _pattern, _command), do: {:ok, []}
+
   defp parse_records(output, separator, pattern, command) do
-    output
-    |> String.split(separator, trim: true)
-    |> Enum.reduce_while({:ok, []}, fn record, {:ok, acc} ->
+    if String.ends_with?(output, separator) do
+      output |> String.split(separator) |> Enum.drop(-1) |> match_records(pattern, command)
+    else
+      {:error, {:git_output, command}}
+    end
+  end
+
+  defp match_records(records, pattern, command) do
+    Enum.reduce_while(records, {:ok, []}, fn record, {:ok, acc} ->
       case Regex.run(pattern, record, capture: :all_but_first) do
         nil -> {:halt, {:error, {:git_output, command}}}
         [single] -> {:cont, {:ok, [single | acc]}}
@@ -561,13 +556,13 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
     end
   end
 
-  defp schedule_next(%PlaybookRepository{} = repo, opts) do
+  defp schedule_next(%PlaybookRepository{} = repo) do
     seconds = interval_seconds(repo)
 
     _ =
       __MODULE__
       |> SelfScheduling.successor_changeset(%{"repository_id" => repo.id}, seconds)
-      |> ObanSupport.safe_insert(Keyword.take(opts, [:available_fun, :insert_fun]))
+      |> ObanSupport.safe_insert()
 
     :ok
   end

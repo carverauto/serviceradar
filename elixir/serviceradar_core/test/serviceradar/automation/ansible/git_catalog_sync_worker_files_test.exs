@@ -152,7 +152,20 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerFilesTest do
     end
 
     test "a git listing record outside its documented format fails the sync", %{base: base} do
-      for {command, output} <- [{"ls-files", "site.yml" <> <<0>>}, {"ls-remote", "main\n"}] do
+      sha41 = String.duplicate("0", 41)
+      entry = "100644 #{@sha} 0\tsite.yml" <> <<0>>
+      head = "#{@sha}\trefs/heads/main\n"
+
+      for {command, output} <- [
+            {"ls-files", "site.yml" <> <<0>>},
+            {"ls-remote", "main\n"},
+            {"ls-files", "100644 #{sha41} 0\tsite.yml" <> <<0>>},
+            {"ls-remote", "#{sha41}\trefs/heads/main\n"},
+            {"ls-files", entry <> <<0>>},
+            {"ls-remote", head <> "\n"},
+            {"ls-files", "100644 #{@sha} 0\tsite.yml"},
+            {"ls-remote", "#{@sha}\trefs/heads/main"}
+          ] do
         runner = fn "git", args, _opts ->
           cond do
             command in args -> {output, 0}
@@ -167,6 +180,30 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerFilesTest do
         refute_received {:row, _args}
         drain()
       end
+    end
+
+    test "a listing of no entries and 64-digit object ids are accepted", %{base: base} do
+      sha64 = String.duplicate("0", 64)
+
+      runner = fn "git", args, _opts ->
+        cond do
+          "ls-files" in args -> {"", 0}
+          "ls-remote" in args -> {"#{sha64}\trefs/heads/main\n", 0}
+          true -> {"", 0}
+        end
+      end
+
+      assert :ok = sync_result(base, runner)
+      drain()
+
+      linked = fn "git", args, _opts ->
+        if "ls-files" in args,
+          do: {"120000 #{sha64} 0\tsite.yml" <> <<0>>, 0},
+          else: runner.("git", args, [])
+      end
+
+      assert :ok = sync_result(base, linked)
+      assert Enum.any?(drain(), &match?({:row, %{path: "site.yml", parse_status: :error}}, &1))
     end
 
     test "a file name that is only whitespace is named by its path", %{
