@@ -108,33 +108,13 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
   defp ingest_fenced_interfaces(resolved_records, updates, actor) do
     case write_fenced_interfaces(resolved_records, actor) do
-      {:ok,
-       %{
-         accepted: accepted,
-         written_records: written_records,
-         grouped_updates: grouped_updates
-       }} ->
-        if written_records != [] do
-          ensure_candidate_devices_safe(candidate_entries(grouped_updates), actor)
-
-          device_ids =
-            written_records
-            |> Enum.map(& &1.device_id)
-            |> Enum.uniq()
-
-          DevicePubSub.broadcast_invalidated(device_ids)
-          _ = BmpSessionJoiner.reconcile_for_devices(device_ids)
-
-          TopologyProjectionWorker.enqueue(:interfaces, written_records)
-
-          record_job_runs(updates,
-            status: :success,
-            source_kind: :interfaces,
-            accepted_counts: extract_job_counts(accepted)
-          )
-        end
-
+      {:ok, written} ->
+        dispatch_interface_post_commit(written, updates, actor)
         :ok
+
+      {:partial_error, written, reason} ->
+        dispatch_interface_post_commit(written, updates, actor)
+        {:error, reason}
 
       {:error, reason} ->
         record_job_runs(updates,
@@ -148,57 +128,167 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     end
   end
 
+  defp dispatch_interface_post_commit(
+         %{
+           accepted: accepted,
+           written_records: written_records,
+           grouped_updates: grouped_updates
+         },
+         updates,
+         actor
+       ) do
+    if written_records != [] do
+      ensure_candidate_devices_safe(candidate_entries(grouped_updates), actor)
+
+      device_ids =
+        written_records
+        |> Enum.map(& &1.device_id)
+        |> Enum.uniq()
+
+      DevicePubSub.broadcast_invalidated(device_ids)
+      _ = BmpSessionJoiner.reconcile_for_devices(device_ids)
+
+      TopologyProjectionWorker.enqueue(:interfaces, written_records)
+
+      record_job_runs(updates,
+        status: :success,
+        source_kind: :interfaces,
+        accepted_counts: extract_job_counts(accepted)
+      )
+    end
+  end
+
   @doc false
   @spec remap_interface_records([map()], %{String.t() => String.t()}) :: [map()]
   def remap_interface_records(records, remap) when is_map(remap) and map_size(remap) == 0,
     do: records
 
   def remap_interface_records(records, remap) when is_list(records) and is_map(remap) do
-    Enum.map(records, fn record ->
-      case Map.get(remap, record.device_id) do
-        nil ->
-          record
-
-        canonical_id when canonical_id == record.device_id ->
-          record
-
-        canonical_id ->
-          record
-          |> Map.put(:device_id, canonical_id)
-          |> Map.drop([:classifications, :classification_meta, :classification_source])
-      end
-    end)
+    Enum.map(records, &remap_interface_record(&1, remap))
   end
 
-  defp write_fenced_interfaces(records, actor, attempt \\ 1)
+  defp remap_interface_record(record, remap) do
+    case Map.get(remap, record.device_id) do
+      nil ->
+        record
 
-  defp write_fenced_interfaces([], _actor, _attempt) do
-    {:ok, %{accepted: [], written_records: [], grouped_updates: []}}
+      canonical_id when canonical_id == record.device_id ->
+        record
+
+      canonical_id ->
+        record
+        |> Map.put(:device_id, canonical_id)
+        |> Map.drop([:classifications, :classification_meta, :classification_source])
+    end
   end
 
-  defp write_fenced_interfaces(records, actor, attempt) do
-    pins = Fence.pin_batch(Enum.map(records, & &1.device_id))
+  @doc false
+  @spec filter_persisted_interfaces([map()], Ash.BulkResult.t()) :: [map()]
+  def filter_persisted_interfaces(accepted, %Ash.BulkResult{records: records})
+      when is_list(records) do
+    persisted_keys = MapSet.new(records, &interface_record_key/1)
+    Enum.filter(accepted, &MapSet.member?(persisted_keys, interface_record_key(&1)))
+  end
+
+  def filter_persisted_interfaces(_accepted, %Ash.BulkResult{records: nil}), do: []
+
+  defp interface_record_key(record) do
+    {
+      get_record_value(record, :device_id, "device_id"),
+      get_record_value(record, :interface_uid, "interface_uid")
+    }
+  end
+
+  @doc false
+  @spec combine_interface_attempt_results(
+          map(),
+          {:ok, map()} | {:error, term()} | {:partial_error, map(), term()}
+        ) :: {:ok, map()} | {:error, term()} | {:partial_error, map(), term()}
+  def combine_interface_attempt_results(first, {:ok, second}) do
+    {:ok, merge_written_interface_results(first, second)}
+  end
+
+  def combine_interface_attempt_results(first, {:error, reason}) do
+    if first.written_records == [] do
+      {:error, reason}
+    else
+      {:partial_error, first, reason}
+    end
+  end
+
+  def combine_interface_attempt_results(first, {:partial_error, second, reason}) do
+    {:partial_error, merge_written_interface_results(first, second), reason}
+  end
+
+  defp merge_written_interface_results(first, second) do
+    %{
+      accepted: first.accepted ++ second.accepted,
+      written_records: first.written_records ++ second.written_records,
+      grouped_updates: first.grouped_updates ++ second.grouped_updates
+    }
+  end
+
+  defp empty_written_interface_result do
+    %{accepted: [], written_records: [], grouped_updates: []}
+  end
+
+  defp write_fenced_interfaces(records, actor) do
+    tagged = Enum.map(records, &{&1.device_id, &1})
+    write_fenced_interfaces_tagged(tagged, actor, 1, %{})
+  end
+
+  defp write_fenced_interfaces_tagged([], _actor, _attempt, _redirect_sources) do
+    {:ok, empty_written_interface_result()}
+  end
+
+  defp write_fenced_interfaces_tagged(tagged_records, actor, attempt, redirect_sources) do
+    pins = Fence.pin_batch(Enum.map(tagged_records, fn {_origin, record} -> record.device_id end))
     run_test_hook(:mapper_interfaces_after_pin)
 
     {pins, retained} = Fence.take_retained(pins, :mapper_interfaces)
     {pins, absent} = take_absent_pins(pins)
     withheld = MapSet.union(retained, absent)
-    live_records = Enum.reject(records, &MapSet.member?(withheld, &1.device_id))
 
-    if live_records == [] do
-      {:ok, %{accepted: [], written_records: [], grouped_updates: []}}
+    live_tagged =
+      Enum.reject(tagged_records, fn {_origin, record} ->
+        MapSet.member?(withheld, record.device_id)
+      end)
+
+    if live_tagged == [] do
+      {:ok, empty_written_interface_result()}
     else
-      classified_records = InterfaceClassifier.classify_interfaces(live_records, actor)
+      classified_tagged = classify_tagged_interfaces(live_tagged, actor)
 
-      case fenced_interface_write(pins, classified_records, actor) do
-        {:ok, {written, stale_ids}} ->
-          stale_records = Enum.filter(live_records, &MapSet.member?(stale_ids, &1.device_id))
+      case fenced_interface_write_tagged(pins, classified_tagged, actor, redirect_sources) do
+        {:ok, {written, invalid_redirects, stale_ids}} ->
+          abandon_invalid_redirects(invalid_redirects)
+
+          stale_records =
+            live_tagged
+            |> Enum.filter(fn {_origin, record} ->
+              MapSet.member?(stale_ids, record.device_id)
+            end)
+            |> Enum.map(&elem(&1, 1))
+
           retry_stale_interfaces(written, stale_records, stale_ids, pins, actor, attempt)
 
         {:error, _reason} = error ->
           error
       end
     end
+  end
+
+  defp classify_tagged_interfaces(tagged_records, actor) do
+    classified =
+      tagged_records
+      |> Enum.map(&elem(&1, 1))
+      |> InterfaceClassifier.classify_interfaces(actor)
+
+    tagged_records
+    |> Enum.zip(classified)
+    |> Enum.map(fn {{origin_id, _record}, classified_record} ->
+      {origin_id, classified_record}
+    end)
   end
 
   defp take_absent_pins(pins) do
@@ -217,35 +307,142 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     {rest, MapSet.new(absent_ids)}
   end
 
-  defp fenced_interface_write(pins, classified_records, actor) do
-    Fence.fenced_write(pins, :mapper_interfaces, fn stale ->
-      fresh_records = Enum.reject(classified_records, &MapSet.member?(stale, &1.device_id))
+  defp fenced_interface_write_tagged(pins, classified_tagged, actor, redirect_sources) do
+    run_write = fn ->
+      lock_redirect_union(pins, redirect_sources)
 
-      if fresh_records == [] do
-        {:ok, %{accepted: [], written_records: [], grouped_updates: []}}
+      Fence.fenced_write(pins, :mapper_interfaces, fn stale ->
+        invalid_redirects = invalid_redirect_sources(redirect_sources, actor)
+
+        fresh_records =
+          classified_tagged
+          |> Enum.reject(fn {origin_id, record} ->
+            MapSet.member?(stale, record.device_id) or
+              MapSet.member?(invalid_redirects, origin_id)
+          end)
+          |> Enum.map(&elem(&1, 1))
+
+        execute_fenced_interface_writes(fresh_records, invalid_redirects, actor)
+      end)
+    end
+
+    result =
+      if map_size(redirect_sources) == 0 do
+        run_write.()
       else
-        :ok = register_interface_macs(fresh_records, actor)
-        grouped_updates = grouped_alias_updates(fresh_records)
-        :ok = persist_role_metadata(grouped_updates, actor)
-        :ok = persist_alias_events(grouped_updates, actor)
-
-        # Per-record isolation: partial rejections are logged by
-        # handle_bulk_result/3 but must not stop the surviving interface
-        # evidence from reaching the graph projection.
-        case insert_bulk(fresh_records, Interface, actor, "interfaces") do
-          {:ok, %{accepted: accepted}} ->
-            {:ok,
-             %{
-               accepted: accepted,
-               written_records: fresh_records,
-               grouped_updates: grouped_updates
-             }}
-
-          {:error, reason} ->
-            {:error, reason}
-        end
+        NotificationQueue.transact([Device], run_write)
       end
+
+    case result do
+      {:ok, {{written, invalid_redirects}, stale_ids}} ->
+        {:ok, {written, invalid_redirects, stale_ids}}
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  defp lock_redirect_union(_pins, redirect_sources) when map_size(redirect_sources) == 0, do: :ok
+
+  defp lock_redirect_union(pins, redirect_sources) do
+    # Lock target and redirected source rows together in ascending UID order
+    # before Fence.fenced_write runs, matching MergeEngine's lock ordering.
+    uids =
+      (Map.keys(pins) ++ Map.keys(redirect_sources))
+      |> Enum.uniq()
+      |> Enum.sort()
+
+    _ =
+      Repo.all(
+        from(d in Device,
+          where: d.uid in ^uids,
+          order_by: [asc: d.uid],
+          lock: "FOR NO KEY UPDATE",
+          select: d.uid
+        )
+      )
+
+    :ok
+  end
+
+  defp invalid_redirect_sources(redirect_sources, _actor) when map_size(redirect_sources) == 0,
+    do: MapSet.new()
+
+  defp invalid_redirect_sources(redirect_sources, actor) do
+    source_ids = Map.keys(redirect_sources)
+
+    locked_sources =
+      from(d in Device,
+        where: d.uid in ^source_ids,
+        select: {d.uid, d.deleted_at, d.deleted_reason}
+      )
+      |> Repo.all()
+      |> Map.new(fn {uid, deleted_at, deleted_reason} ->
+        {uid, {deleted_at, deleted_reason}}
+      end)
+
+    redirect_sources
+    |> Enum.filter(fn {source_id, target_id} ->
+      not redirect_still_valid?(Map.get(locked_sources, source_id), source_id, target_id, actor)
     end)
+    |> MapSet.new(&elem(&1, 0))
+  end
+
+  defp redirect_still_valid?({%DateTime{}, "merged"}, source_id, target_id, actor) do
+    Resolver.follow_canonical_device_id(source_id, actor) == target_id
+  end
+
+  defp redirect_still_valid?(_row, _source_id, _target_id, _actor), do: false
+
+  defp abandon_invalid_redirects(invalid_redirects) do
+    if MapSet.size(invalid_redirects) > 0 do
+      invalid_redirects
+      |> Map.new(&{&1, :merged})
+      |> Fence.abandon(:mapper_interfaces)
+    end
+
+    :ok
+  end
+
+  defp execute_fenced_interface_writes([], invalid_redirects, _actor) do
+    {:ok, {empty_written_interface_result(), invalid_redirects}}
+  end
+
+  defp execute_fenced_interface_writes(fresh_records, invalid_redirects, actor) do
+    :ok = register_interface_macs(fresh_records, actor)
+    grouped_updates = grouped_alias_updates(fresh_records)
+    :ok = persist_role_metadata(grouped_updates, actor)
+    :ok = persist_alias_events(grouped_updates, actor)
+
+    # Per-record isolation: partial rejections are logged by
+    # handle_bulk_result/3 but must not stop the surviving interface
+    # evidence from reaching the graph projection.
+    case insert_interfaces_bulk(fresh_records, actor) do
+      {:ok, persisted_records} ->
+        written = %{
+          accepted: persisted_records,
+          written_records: persisted_records,
+          grouped_updates: grouped_alias_updates(persisted_records)
+        }
+
+        {:ok, {written, invalid_redirects}}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp insert_interfaces_bulk(records, actor) do
+    {prepared_records, opts} = prepare_bulk_records(records, Interface, actor)
+    bulk_result = Ash.bulk_create(prepared_records, Interface, :observe_mapper, opts)
+
+    case handle_bulk_result(bulk_result, prepared_records, "interfaces") do
+      {:ok, %{accepted: accepted}} ->
+        {:ok, filter_persisted_interfaces(accepted, bulk_result)}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
   end
 
   defp retry_stale_interfaces(written, [], _stale_ids, _pins, _actor, _attempt),
@@ -257,23 +454,18 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       |> MapSet.to_list()
       |> Map.new(&{&1, Resolver.follow_canonical_device_id(&1, actor)})
 
-    retried_records =
+    redirect_sources =
+      Map.reject(remap, fn {source_id, target_id} -> source_id == target_id end)
+
+    run_test_hook(:mapper_interfaces_before_retry_pin)
+
+    tagged_retried =
       stale_records
-      |> remap_interface_records(remap)
-      |> drop_persisted_broadcast_ips()
+      |> Enum.map(fn record -> {record.device_id, remap_interface_record(record, remap)} end)
+      |> drop_persisted_broadcast_ips_tagged()
 
-    case write_fenced_interfaces(retried_records, actor, 2) do
-      {:ok, second} ->
-        {:ok,
-         %{
-           accepted: written.accepted ++ second.accepted,
-           written_records: written.written_records ++ second.written_records,
-           grouped_updates: written.grouped_updates ++ second.grouped_updates
-         }}
-
-      {:error, _reason} = error ->
-        error
-    end
+    second_result = write_fenced_interfaces_tagged(tagged_retried, actor, 2, redirect_sources)
+    combine_interface_attempt_results(written, second_result)
   end
 
   defp retry_stale_interfaces(written, _stale_records, stale_ids, pins, _actor, _attempt) do
@@ -282,6 +474,17 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     |> Fence.abandon(:mapper_interfaces)
 
     {:ok, written}
+  end
+
+  defp drop_persisted_broadcast_ips_tagged(tagged_records) do
+    dropped =
+      tagged_records
+      |> Enum.map(&elem(&1, 1))
+      |> drop_persisted_broadcast_ips()
+
+    tagged_records
+    |> Enum.zip(dropped)
+    |> Enum.map(fn {{origin_id, _record}, record} -> {origin_id, record} end)
   end
 
   # Test-only barrier between pinning and the fenced write
@@ -6272,6 +6475,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
      [
        actor: actor,
        return_errors?: true,
+       return_records?: true,
        stop_on_error?: false
      ]}
   end

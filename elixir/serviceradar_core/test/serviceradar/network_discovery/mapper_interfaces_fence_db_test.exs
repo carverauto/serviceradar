@@ -16,6 +16,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperInterfacesFenceDbTest do
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceIdentifier
   alias ServiceRadar.Inventory.DeviceInterfaceMac
+  alias ServiceRadar.Inventory.DevicePubSub
   alias ServiceRadar.Inventory.IdentityReconciler
   alias ServiceRadar.Inventory.Interface
   alias ServiceRadar.NetworkDiscovery.MapperResultsIngestor
@@ -190,6 +191,77 @@ defmodule ServiceRadar.NetworkDiscovery.MapperInterfacesFenceDbTest do
     assert aliases!(churning.uid, actor) == []
   end
 
+  test "unmerge between canonical lookup and retry pin abandons the redirected source without writing to the survivor",
+       ctx do
+    %{actor: actor} = ctx
+    source = seed_device!(actor, "192.0.2.30", "00:00:5e:00:53:50", "unmerge-src.example.com")
+    survivor = seed_device!(actor, "192.0.2.31", "00:00:5e:00:53:51", "unmerge-dst.example.com")
+
+    Application.put_env(:serviceradar_core, :identity_fence_test_hooks, %{
+      mapper_interfaces_after_pin:
+        once_fun(fn ->
+          assert {:ok, _} =
+                   IdentityReconciler.merge_devices(source.uid, survivor.uid,
+                     actor: actor,
+                     reason: "manual_merge"
+                   )
+        end),
+      mapper_interfaces_before_retry_pin:
+        once_fun(fn ->
+          assert :ok = IdentityReconciler.unmerge_device(source.uid, actor: actor)
+        end)
+    })
+
+    payload =
+      Jason.encode!([
+        interface_entry(source.ip, "00:00:5e:00:53:50", 1, "eth1", [source.ip]),
+        interface_entry(survivor.ip, "00:00:5e:00:53:51", 2, "eth2", [survivor.ip])
+      ])
+
+    assert :ok = MapperResultsIngestor.ingest_interfaces(payload, %{})
+
+    source_uid = source.uid
+    assert_receive {:fence, :stale, %{pipeline: :mapper_interfaces, device_id: ^source_uid}}
+    assert_receive {:fence, :abandoned, %{pipeline: :mapper_interfaces, device_id: ^source_uid}}
+
+    assert interfaces!(source.uid, actor) == []
+
+    assert [%{interface_uid: "ifindex:2", if_phys_address: "00:00:5e:00:53:51"}] =
+             interfaces!(survivor.uid, actor)
+  end
+
+  test "timestamp-superseded interface observation is not reported as persisted or projected",
+       ctx do
+    %{actor: actor} = ctx
+    device = seed_device!(actor, "198.51.100.30", "00:00:5e:00:53:60", "older.example.com")
+    device_uid = device.uid
+    newer_ts = DateTime.truncate(DateTime.utc_now(), :second)
+    older_ts = DateTime.shift(newer_ts, minute: -5)
+
+    :ok = Phoenix.PubSub.subscribe(ServiceRadar.PubSub, DevicePubSub.invalidation_topic())
+
+    newer_payload =
+      Jason.encode!([
+        interface_entry(device.ip, "00:00:5e:00:53:60", 1, "eth1", [device.ip], newer_ts)
+      ])
+
+    older_payload =
+      Jason.encode!([
+        interface_entry(device.ip, "00:00:5e:00:53:60", 1, "eth1", [device.ip], older_ts)
+      ])
+
+    assert :ok = MapperResultsIngestor.ingest_interfaces(newer_payload, %{})
+    assert [%{timestamp: stored_ts}] = interfaces!(device.uid, actor)
+    assert DateTime.compare(stored_ts, newer_ts) == :eq
+    assert_receive {:devices_invalidated, ids}
+    assert device_uid in ids
+
+    assert :ok = MapperResultsIngestor.ingest_interfaces(older_payload, %{})
+    assert [%{timestamp: after_ts}] = interfaces!(device.uid, actor)
+    assert DateTime.compare(after_ts, newer_ts) == :eq
+    refute_received {:devices_invalidated, _}
+  end
+
   defp seed_device!(actor, ip, mac, hostname) do
     uid = "sr:" <> Ecto.UUID.generate()
     normalized_mac = mac |> String.replace(":", "") |> String.upcase()
@@ -254,12 +326,14 @@ defmodule ServiceRadar.NetworkDiscovery.MapperInterfacesFenceDbTest do
     rows
   end
 
-  defp once(fun) do
+  defp once(fun), do: hook(once_fun(fun))
+
+  defp once_fun(fun) do
     fired = :atomics.new(1, [])
 
-    hook(fn ->
+    fn ->
       if :atomics.compare_exchange(fired, 1, 0, 1) == :ok, do: fun.()
-    end)
+    end
   end
 
   defp hook(fun) do

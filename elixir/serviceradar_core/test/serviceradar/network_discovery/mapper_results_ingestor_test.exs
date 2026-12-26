@@ -2523,6 +2523,52 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
     end
   end
 
+  describe "filter_persisted_interfaces/2" do
+    test "keeps only accepted records confirmed in the bulk result" do
+      accepted = [
+        %{device_id: "sr:a", interface_uid: "ifindex:1", metadata: %{"mapper_job_id" => "j1"}},
+        %{device_id: "sr:b", interface_uid: "ifindex:2", metadata: %{"mapper_job_id" => "j1"}}
+      ]
+
+      bulk_result = %Ash.BulkResult{
+        status: :success,
+        records: [%{device_id: "sr:b", interface_uid: "ifindex:2"}]
+      }
+
+      assert MapperResultsIngestor.filter_persisted_interfaces(accepted, bulk_result) == [
+               Enum.at(accepted, 1)
+             ]
+
+      assert MapperResultsIngestor.filter_persisted_interfaces(accepted, %Ash.BulkResult{
+               status: :success,
+               records: []
+             }) == []
+
+      assert MapperResultsIngestor.filter_persisted_interfaces(accepted, %Ash.BulkResult{
+               status: :error,
+               records: nil
+             }) == []
+    end
+  end
+
+  describe "combine_interface_attempt_results/2" do
+    test "preserves committed attempt-1 records when retry fails" do
+      first = %{
+        accepted: [%{device_id: "sr:a", interface_uid: "ifindex:1"}],
+        written_records: [%{device_id: "sr:a", interface_uid: "ifindex:1"}],
+        grouped_updates: [%{device_id: "sr:a"}]
+      }
+
+      empty = %{accepted: [], written_records: [], grouped_updates: []}
+
+      assert MapperResultsIngestor.combine_interface_attempt_results(first, {:error, :db_down}) ==
+               {:partial_error, first, :db_down}
+
+      assert MapperResultsIngestor.combine_interface_attempt_results(empty, {:error, :db_down}) ==
+               {:error, :db_down}
+    end
+  end
+
   defp claimed_index(rows, base \\ nil) do
     index =
       if base,
