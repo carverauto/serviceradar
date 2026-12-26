@@ -226,7 +226,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
     Repo.query!(
       """
       INSERT INTO platform.declarative_checks (id, slug, name, template_fingerprint)
-      VALUES ($1::text::uuid, $2, $3, 'fp-synthetic')
+      VALUES ($1::text::uuid, $2, $3, '0000000000000000000000000000000000000000000000000000000000000001')
       """,
       [check_id, "repair-dc-#{tag}", "Repair DC #{tag}"]
     )
@@ -527,7 +527,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
     Repo.query!(
       """
       INSERT INTO platform.declarative_checks (id, slug, name, template_fingerprint)
-      VALUES ($1::text::uuid, $2, $3, 'fp-synthetic-tk')
+      VALUES ($1::text::uuid, $2, $3, '0000000000000000000000000000000000000000000000000000000000000002')
       """,
       [check_id, "repair-dc-tk-#{tag}", "Repair DC TK #{tag}"]
     )
