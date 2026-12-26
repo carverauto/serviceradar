@@ -110,6 +110,7 @@ class ScaleBgpPeer {
     final flaps = <String, int>{};
     for (final row in rows) {
       final session = BgpPeerSession.fromJson(row);
+      if (session.peerIp.trim().isEmpty) continue;
       final key = _peerKey(session.routerIp, session.peerIp);
       if (session.eventType?.trim().toLowerCase() == 'peer_down') {
         flaps[key] = (flaps[key] ?? 0) + 1;

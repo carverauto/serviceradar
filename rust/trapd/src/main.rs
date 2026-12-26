@@ -35,9 +35,10 @@ use tonic_health::server::health_reporter;
 use tonic_reflection::server::Builder as ReflectionBuilder;
 
 mod config;
-mod decoder;
 mod receiver;
 mod record;
+#[cfg(test)]
+mod wire;
 use config::{Config, SecurityMode};
 
 pub mod serviceradar {
@@ -331,21 +332,21 @@ const SNMP_TRAP_OID: &str = "1.3.6.1.6.3.1.1.4.1.0";
 
 /// The community string is a device credential, so it is never published:
 /// neither the message's own nor the one a proxy forwards as a varbind (RFC 3584).
-fn build_message(trap: &decoder::Trap<'_>, addr: SocketAddr) -> TrapMessage {
+fn build_message(trap: &snmp_trap::Trap<'_>, addr: SocketAddr) -> TrapMessage {
     let version = match trap.version {
-        decoder::Version::V1 => "V1",
-        decoder::Version::V2c => "V2C",
+        snmp_trap::Version::V1 => "V1",
+        snmp_trap::Version::V2c => "V2C",
     }
     .to_string();
     let mut varbinds = Vec::new();
     let mut undecoded = None;
     for varbind in trap.varbinds.clone() {
         match varbind {
-            Ok(varbind) if record::is_secret(&varbind) => {}
+            Ok(varbind) if varbind.value == snmp_trap::Value::Withheld => {}
             Ok(varbind) => varbinds.push(Varbind {
                 oid: varbind.oid.to_string(),
-                value: record::readable(&varbind.value),
-                value_type: record::type_name(&varbind.value),
+                value: record::readable(&varbind),
+                value_type: record::type_name(varbind.value_type),
                 raw: record::raw(&varbind.value).map(hex::encode),
             }),
             Err(stopped) => undecoded = Some(stopped),

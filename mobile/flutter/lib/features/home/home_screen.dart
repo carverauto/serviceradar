@@ -6,7 +6,7 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:serviceradar_mobile/app/providers.dart';
 import 'package:serviceradar_mobile/core/core.dart';
-import 'package:serviceradar_mobile/features/alerts/alert_feedback.dart';
+import 'package:serviceradar_mobile/features/scale/event_detail_screen.dart';
 import 'package:serviceradar_mobile/theme/shift_theme.dart';
 import 'package:serviceradar_mobile/widgets/shift_chrome.dart';
 import 'package:serviceradar_mobile/widgets/shift_rows.dart';
@@ -38,6 +38,7 @@ class HomeScreen extends ConsumerStatefulWidget {
     this.onOpenWeaknesses,
     this.onOpenServices,
     this.onOpenSettings,
+    this.onOpenEvent,
     this.onOpenEventDevice,
     this.canViewDevices = true,
     this.canViewAlerts = true,
@@ -56,6 +57,7 @@ class HomeScreen extends ConsumerStatefulWidget {
   final VoidCallback? onOpenWeaknesses;
   final VoidCallback? onOpenServices;
   final VoidCallback? onOpenSettings;
+  final ValueChanged<HomeEventItem>? onOpenEvent;
   final ValueChanged<String>? onOpenEventDevice;
   final bool canViewDevices;
   final bool canViewAlerts;
@@ -99,206 +101,53 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     }
   }
 
-  Future<void> _showSnoozeSheet(AlertRecord alert) async {
-    const options = <(String, Duration)>[
-      ('15 minutes', Duration(minutes: 15)),
-      ('1 hour', Duration(hours: 1)),
-      ('4 hours', Duration(hours: 4)),
-      ('24 hours', Duration(hours: 24)),
-    ];
-    final choice = await showModalBottomSheet<Duration>(
-      context: context,
-      useSafeArea: true,
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            const ShiftSectionHeader(title: 'Snooze alert'),
-            for (final (label, duration) in options) ...<Widget>[
-              ShiftRow(
-                title: label,
-                onTap: () => Navigator.of(context).pop(duration),
-              ),
-              const ShiftHairlineDivider(),
-            ],
-            const SizedBox(height: ShiftSpacing.small),
-          ],
+  void _openEvent(HomeEventItem event) {
+    if (widget.onOpenEvent != null) {
+      widget.onOpenEvent!(event);
+      return;
+    }
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (routeContext) => EventDetailScreen(
+          id: event.id,
+          title: event.title,
+          severity: event.severity.name,
+          timestamp: event.timestamp,
+          source: event.source,
+          deviceUid: event.deviceUid,
+          deviceHostname: event.deviceHostname,
+          raw: event.raw,
+          onOpenDevice: widget.onOpenEventDevice == null
+              ? null
+              : (uid) {
+                  Navigator.of(routeContext).pop();
+                  widget.onOpenEventDevice!(uid);
+                },
+          onViewAllEvents: widget.onOpenEvents == null
+              ? null
+              : () {
+                  Navigator.of(routeContext).pop();
+                  widget.onOpenEvents!();
+                },
         ),
       ),
     );
-    if (choice == null || !mounted) return;
-    await ref
-        .read(alertsControllerProvider.notifier)
-        .performAction(
-          alertId: alert.id,
-          action: AlertActionType.snooze,
-          snoozeDuration: choice,
-        );
   }
 
-  String _compactStatusSummary(HomeVerdict verdict, HomeCounts counts) {
-    return switch (verdict.kind) {
-      HomeVerdictKind.calm =>
-        counts.devicesTotal > 0
-            ? 'all ${counts.devicesTotal} online'
-            : 'all reachable',
-      HomeVerdictKind.critical =>
-        verdict.activeCriticalCount > 1
-            ? '${verdict.activeCriticalCount} critical'
-            : '1 critical',
-      HomeVerdictKind.criticalAck =>
-        verdict.acknowledgedCriticalCount > 1
-            ? '${verdict.acknowledgedCriticalCount} acked critical'
-            : 'acked critical',
-      HomeVerdictKind.warning =>
-        counts.devicesOffline > 0
-            ? '${counts.devicesOffline} offline'
-            : 'warning open',
-      HomeVerdictKind.stale => 'saved view',
-      HomeVerdictKind.guard => 'limited access',
-    };
-  }
-
-  Widget _buildHeaderActions(HomeVerdict verdict, ShiftPalette palette) {
-    final isSolid =
-        verdict.fieldState == ShiftFieldState.critical ||
-        verdict.fieldState == ShiftFieldState.calm;
-
-    // Invariant: NEVER place a red or green button on a red field.
-    final primaryBg = isSolid ? palette.field.ink : palette.colors.ink;
-    final primaryFg = switch (verdict.fieldState) {
-      ShiftFieldState.critical => palette.field.onCriticalButton,
-      ShiftFieldState.calm => palette.field.onCalmButton,
-      _ => palette.colors.surface,
-    };
-    final primaryStyle = FilledButton.styleFrom(
-      backgroundColor: primaryBg,
-      foregroundColor: primaryFg,
-      shape: const StadiumBorder(),
-      minimumSize: Size(palette.minTapTarget, 36),
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      visualDensity: VisualDensity.compact,
-      elevation: 0,
-    );
-    final secondaryStyle = isSolid
-        ? FilledButton.styleFrom(
-            backgroundColor: palette.field.selected,
-            foregroundColor: palette.field.ink,
-            shape: const StadiumBorder(),
-            minimumSize: Size(palette.minTapTarget, 36),
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            visualDensity: VisualDensity.compact,
-            elevation: 0,
-          )
-        : OutlinedButton.styleFrom(
-            foregroundColor: palette.colors.ink,
-            side: BorderSide(color: palette.colors.outline),
-            shape: const StadiumBorder(),
-            minimumSize: Size(palette.minTapTarget, 36),
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            visualDensity: VisualDensity.compact,
-          );
-
-    Widget pair({
-      Key? pKey,
-      required String pLabel,
-      required VoidCallback onP,
-      Key? sKey,
-      String? sLabel,
-      VoidCallback? onS,
-    }) {
-      return Wrap(
-        spacing: ShiftSpacing.betweenButtons,
-        runSpacing: 6,
-        children: <Widget>[
-          FilledButton(
-            key: pKey,
-            style: primaryStyle,
-            onPressed: onP,
-            child: Text(pLabel),
-          ),
-          if (sLabel != null && onS != null)
-            if (isSolid)
-              FilledButton(
-                key: sKey,
-                style: secondaryStyle,
-                onPressed: onS,
-                child: Text(sLabel),
-              )
-            else
-              OutlinedButton(
-                key: sKey,
-                style: secondaryStyle,
-                onPressed: onS,
-                child: Text(sLabel),
-              ),
-        ],
-      );
+  String _compactStatusSummary(HomeCounts counts, bool isStale) {
+    if (isStale) return 'saved view';
+    if (counts.devicesOffline > 0) {
+      return '${counts.devicesOffline} of ${counts.devicesTotal} offline';
     }
-
-    final primary = verdict.primaryAlert;
-    void openPrimary() => primary != null && widget.onOpenAlert != null
-        ? widget.onOpenAlert!(primary)
-        : widget.onOpenAlertsTab?.call();
-
-    if (verdict.isCritical && primary != null) {
-      return pair(
-        pKey: const ValueKey<String>('home_primary_ack_button'),
-        pLabel: 'Acknowledge',
-        onP: () => ref.read(alertsControllerProvider.notifier).stageBatchAck(
-          <String>[primary.id],
-        ),
-        sKey: const ValueKey<String>('home_secondary_open_button'),
-        sLabel: 'Open',
-        onS: openPrimary,
-      );
+    if (counts.devicesTotal > 0) {
+      return 'all ${counts.devicesTotal} online';
     }
-    if (verdict.isCriticalAck && primary != null) {
-      return pair(
-        pKey: const ValueKey<String>('home_primary_open_button'),
-        pLabel: 'Open',
-        onP: openPrimary,
-        sKey: const ValueKey<String>('home_secondary_snooze_button'),
-        sLabel: 'Snooze',
-        onS: () => _showSnoozeSheet(primary),
-      );
-    }
-    if (verdict.isStale) {
-      return pair(
-        pLabel: verdict.primaryActionLabel ?? 'Try again',
-        onP: _refreshAll,
-        sLabel: verdict.secondaryActionLabel,
-        onS: widget.onOpenAlertsTab,
-      );
-    }
-    if (verdict.kind == HomeVerdictKind.calm ||
-        verdict.primaryActionLabel == null) {
-      return const SizedBox.shrink();
-    }
-    return pair(
-      pLabel: verdict.primaryActionLabel!,
-      onP: () => primary != null && widget.onOpenAlert != null
-          ? widget.onOpenAlert!(primary)
-          : (widget.canViewAlerts
-                    ? widget.onOpenAlertsTab
-                    : widget.onOpenDevicesTab)
-                ?.call(),
-      sLabel: verdict.secondaryActionLabel,
-      onS: verdict.kind == HomeVerdictKind.warning
-          ? _refreshAll
-          : widget.onOpenExploreTab,
-    );
+    return 'overview';
   }
 
   Future<void> _refreshAll() async {
     setState(() => _pinnedRevision++);
-    await Future.wait([
-      ref.read(homeDataControllerProvider.notifier).refresh(),
-      ref.read(alertsControllerProvider.notifier).refresh(),
-    ]);
+    await ref.read(homeDataControllerProvider.notifier).refresh();
   }
 
   @override
@@ -306,7 +155,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final palette = ShiftPalette.of(context);
     final now = ref.watch(clockProvider).now();
     final homeData = ref.watch(homeDataControllerProvider);
-    final alertsState = ref.watch(alertsControllerProvider);
     final pinnedHome = ref.watch(homeDashboardChoiceProvider);
     final activeInstall = ref.watch(activeInstallationProvider);
     final bootstrap = ref.watch(bootstrapProvider).value;
@@ -320,8 +168,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         (bootstrap?.features[MobileFeatureId.observability.wireName]?.reason !=
             FeatureUnavailableReason.permissionRequired);
 
+    // Home never renders alert hero banners; compute verdict strictly for
+    // access-guard and stale/reachability status.
     final verdict = homeData.verdictFor(
-      alerts: alertsState.alerts,
+      alerts: const <AlertRecord>[],
       now: now,
       canViewDevices: effectiveCanViewDevices,
       canViewAlerts: effectiveCanViewAlerts,
@@ -372,35 +222,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final pinnedPanels = pinnedHome == null
         ? null
         : widget.pinnedDashboardBuilder?.call(pinnedHome);
-    final fieldState = verdict.fieldState ?? ShiftFieldState.stale;
-    final isSolid =
-        fieldState == ShiftFieldState.critical ||
-        fieldState == ShiftFieldState.calm;
-    final topInset = MediaQuery.paddingOf(context).top;
-    final headerMaxHeight =
-        topInset +
-        (MediaQuery.sizeOf(context).height * 0.24).clamp(150.0, 190.0);
     final counts = homeData.counts;
+    final fieldState = verdict.isStale
+        ? ShiftFieldState.stale
+        : (counts.devicesOffline > 0
+              ? ShiftFieldState.warning
+              : ShiftFieldState.calm);
     final bottomClearance = 108.0 + MediaQuery.paddingOf(context).bottom;
-    final displayHeadline =
-        verdict.kind == HomeVerdictKind.calm && counts.devicesTotal > 0
-        ? 'All ${counts.devicesTotal} devices are online'
-        : verdict.headline;
-    final combinedSubtitle = verdict.kind == HomeVerdictKind.calm
-        ? (verdict.subtitle ?? '')
-        : <String>[
-            if (verdict.meta?.isNotEmpty == true) verdict.meta!,
-            if (verdict.subtitle?.isNotEmpty == true) verdict.subtitle!,
-          ].join(' · ');
-    final affectedFirst =
-        verdict.isOutage ||
-        verdict.kind == HomeVerdictKind.warning ||
-        counts.devicesOffline > 0;
-    final showActions = verdict.kind != HomeVerdictKind.calm || verdict.isStale;
-    final useLightOverlay =
-        palette.brightness == Brightness.dark ||
-        (!_compactHeaderVisible && isSolid);
-    final overlayStyle = useLightOverlay
+    final affectedFirst = counts.devicesOffline > 0;
+    final overlayStyle = palette.brightness == Brightness.dark
         ? SystemUiOverlayStyle.light
         : SystemUiOverlayStyle.dark;
 
@@ -444,10 +274,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         homeData.traffic != null && homeData.traffic!.points.length >= 2
         ? TrafficLaneData.fromSummary(homeData.traffic!)
         : null;
-    final lanes = (homeData.laneSeries.isEmpty && trafficData == null)
+    final visibleLanes = homeData.laneSeries
+        .where((lane) => !lane.label.toLowerCase().contains('alert'))
+        .toList(growable: false);
+    final lanes = (visibleLanes.isEmpty && trafficData == null)
         ? null
         : OneDayLanes(
-            lanes: homeData.laneSeries,
+            lanes: visibleLanes,
             traffic: trafficData,
             referenceTime: now,
             onTapTraffic: openTraffic,
@@ -455,8 +288,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               final lower = label.toLowerCase();
               if (lower.contains('outage')) {
                 widget.onOpenDevicesTab?.call();
-              } else if (lower.contains('alert')) {
-                widget.onOpenAlertsTab?.call();
               } else if (lower.contains('log') || lower.contains('error')) {
                 openLogs?.call();
               }
@@ -475,72 +306,19 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 controller: _scrollController,
                 padding: EdgeInsets.only(bottom: bottomClearance),
                 children: <Widget>[
-                  ConstrainedBox(
-                    key: const ValueKey<String>('home_header_constraints'),
-                    constraints: BoxConstraints(maxHeight: headerMaxHeight),
-                    child: SingleChildScrollView(
-                      physics: const ClampingScrollPhysics(),
-                      child: Container(
-                        key: _headerKey,
-                        child: _HomeStateHeader(
-                          fieldState: fieldState,
-                          installationLabel: installLabel,
-                          verdict: displayHeadline,
-                          subtitle: combinedSubtitle.isEmpty
-                              ? null
-                              : combinedSubtitle,
-                          onOpenSwitcher: openSwitcher,
-                          onOpenExplore: widget.onOpenExploreTab,
-                          onOpenSettings: widget.onOpenSettings,
-                          actions: showActions
-                              ? _buildHeaderActions(verdict, palette)
-                              : null,
-                        ),
-                      ),
+                  Container(
+                    key: _headerKey,
+                    child: _HomeTopBar(
+                      installationLabel: installLabel,
+                      onOpenSwitcher: openSwitcher,
+                      onOpenExplore: widget.onOpenExploreTab,
+                      onOpenSettings: widget.onOpenSettings,
                     ),
                   ),
-                  if (alertsState.pendingBatchAck != null)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(
-                        ShiftSpacing.side,
-                        ShiftSpacing.small,
-                        ShiftSpacing.side,
-                        0,
-                      ),
-                      child: ShiftUndoBar(
-                        key: ObjectKey(alertsState.pendingBatchAck),
-                        message:
-                            alertsState.pendingBatchAck!.alertIds.length == 1
-                            ? 'Alert acknowledged'
-                            : '${alertsState.pendingBatchAck!.alertIds.length} alerts acknowledged',
-                        onUndo: () => ref
-                            .read(alertsControllerProvider.notifier)
-                            .undoBatchAck(),
-                      ),
-                    ),
-                  if (alertsState.routeMissingBannerVisible)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(
-                        ShiftSpacing.side,
-                        ShiftSpacing.small,
-                        ShiftSpacing.side,
-                        0,
-                      ),
-                      child: ShiftAlert404Banner(name: alertsState.serverName),
-                    ),
-                  if (alertsState.notice != null)
-                    const Padding(
-                      padding: EdgeInsets.fromLTRB(
-                        ShiftSpacing.side,
-                        ShiftSpacing.small,
-                        ShiftSpacing.side,
-                        0,
-                      ),
-                      child: AlertNoticeBanner(
-                        bannerKey: ValueKey<String>(
-                          'home_alerts_notice_banner',
-                        ),
-                      ),
+                  if (homeData.isOffline || verdict.isStale)
+                    ShiftStaleBanner(
+                      since: homeData.lastUpdatedAt,
+                      offline: homeData.isOffline,
                     ),
                   _OverviewSwitcher(
                     dashboardTitle: dashboardTitle,
@@ -582,16 +360,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         children: <Widget>[
                           for (var i = 0; i < homeData.recentEvents.length; i++)
                             _HomeTimelineEventRow(
+                              key: ValueKey<String>(
+                                'home_event_row_${homeData.recentEvents[i].id}',
+                              ),
                               event: homeData.recentEvents[i],
                               isFirst: i == 0,
                               isLast: i == homeData.recentEvents.length - 1,
-                              onTap:
-                                  homeData.recentEvents[i].deviceUid != null &&
-                                      widget.onOpenEventDevice != null
-                                  ? () => widget.onOpenEventDevice!(
-                                      homeData.recentEvents[i].deviceUid!,
-                                    )
-                                  : null,
+                              onTap: () => _openEvent(homeData.recentEvents[i]),
                             ),
                         ],
                       ),
@@ -641,7 +416,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         fieldState: fieldState,
                         dashboardTitle: dashboardTitle,
                         subtitle:
-                            '$installLabel, ${_compactStatusSummary(verdict, counts)}',
+                            '$installLabel, ${_compactStatusSummary(counts, verdict.isStale)}',
                         onOpenExplore: widget.onOpenExploreTab,
                       )
                     : const SizedBox.shrink(),
@@ -798,16 +573,17 @@ class _CompactStickyHeader extends StatelessWidget {
 
 class _HomeTimelineEventRow extends StatelessWidget {
   const _HomeTimelineEventRow({
+    super.key,
     required this.event,
     required this.isFirst,
     required this.isLast,
-    this.onTap,
+    required this.onTap,
   });
 
   final HomeEventItem event;
   final bool isFirst;
   final bool isLast;
-  final VoidCallback? onTap;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -885,33 +661,44 @@ class _HomeTimelineEventRow extends StatelessWidget {
                       ? null
                       : Border(bottom: BorderSide(color: palette.colors.line)),
                 ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisAlignment: MainAxisAlignment.center,
+                child: Row(
                   children: <Widget>[
-                    Text(
-                      event.title,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: ShiftTypography.body.toTextStyle(
-                        color: palette.colors.ink,
-                        platform: palette.platform,
-                        weightOverride: FontWeight.w600,
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: <Widget>[
+                          Text(
+                            event.title,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: ShiftTypography.body.toTextStyle(
+                              color: palette.colors.ink,
+                              platform: palette.platform,
+                              weightOverride: FontWeight.w600,
+                            ),
+                          ),
+                          if (event.displaySource != null) ...<Widget>[
+                            const SizedBox(height: 2),
+                            Text(
+                              event.displaySource!,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: ShiftTypography.detail.toTextStyle(
+                                color: palette.colors.muted,
+                                platform: palette.platform,
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
                     ),
-                    if (event.source != null &&
-                        event.source!.trim().isNotEmpty) ...<Widget>[
-                      const SizedBox(height: 2),
-                      Text(
-                        event.source!,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: ShiftTypography.detail.toTextStyle(
-                          color: palette.colors.muted,
-                          platform: palette.platform,
-                        ),
-                      ),
-                    ],
+                    const SizedBox(width: ShiftSpacing.small),
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      size: 18,
+                      color: palette.colors.muted,
+                    ),
                   ],
                 ),
               ),
@@ -921,7 +708,6 @@ class _HomeTimelineEventRow extends StatelessWidget {
       ),
     );
 
-    if (onTap == null) return rowContent;
     return InkWell(
       onTap: onTap,
       splashColor: palette.colors.selected,
@@ -1005,168 +791,88 @@ class _OverviewSwitcher extends StatelessWidget {
   }
 }
 
-class _HomeStateHeader extends StatelessWidget {
-  const _HomeStateHeader({
-    required this.fieldState,
+class _HomeTopBar extends StatelessWidget {
+  const _HomeTopBar({
     required this.installationLabel,
-    required this.verdict,
-    this.subtitle,
     this.onOpenSwitcher,
     this.onOpenExplore,
     this.onOpenSettings,
-    this.actions,
   });
 
-  final ShiftFieldState fieldState;
   final String installationLabel;
-  final String verdict;
-  final String? subtitle;
   final VoidCallback? onOpenSwitcher;
   final VoidCallback? onOpenExplore;
   final VoidCallback? onOpenSettings;
-  final Widget? actions;
 
   @override
   Widget build(BuildContext context) {
     final palette = ShiftPalette.of(context);
-    final isSolid =
-        fieldState == ShiftFieldState.critical ||
-        fieldState == ShiftFieldState.calm;
-    final bgColor = switch (fieldState) {
-      ShiftFieldState.critical => palette.field.critical,
-      ShiftFieldState.calm => palette.field.calm,
-      ShiftFieldState.criticalAck => palette.redWash,
-      ShiftFieldState.warning => palette.amberWash,
-      ShiftFieldState.stale => palette.colors.surface,
-    };
-    final textColor = isSolid ? palette.field.ink : palette.colors.ink;
-    final mutedColor = isSolid ? palette.field.muted : palette.colors.muted;
-    final edgeColor = switch (fieldState) {
-      ShiftFieldState.criticalAck => palette.status.critical.fill,
-      ShiftFieldState.warning => palette.status.warning.fill,
-      ShiftFieldState.stale => palette.status.unknown.fill,
-      _ => Colors.transparent,
-    };
-    final verdictStyle = ShiftTypography.narrow.smallFault.toTextStyle(
-      color: textColor,
-      platform: palette.platform,
-    );
-
-    return Container(
-      key: ValueKey<String>('shift_state_field_${fieldState.name}'),
-      width: double.infinity,
-      decoration: BoxDecoration(
-        color: bgColor,
-        border: isSolid
-            ? null
-            : Border(
-                left: BorderSide(color: edgeColor, width: 6),
-                bottom: BorderSide(color: palette.colors.line),
-              ),
-      ),
+    return Padding(
+      key: const ValueKey<String>('home_top_bar'),
       padding: EdgeInsets.fromLTRB(
         ShiftSpacing.side,
-        MediaQuery.paddingOf(context).top + 6,
+        MediaQuery.paddingOf(context).top + 8,
         ShiftSpacing.side,
-        12,
+        4,
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
+      child: Row(
         children: <Widget>[
-          Row(
-            children: <Widget>[
-              Expanded(
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(ShiftRadii.small),
-                  onTap: onOpenSwitcher,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 2),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        ClipOval(
-                          child: SizedBox(
-                            width: 26,
-                            height: 26,
-                            child: SvgPicture.asset(
-                              fieldState == ShiftFieldState.critical
-                                  ? 'assets/brand/choice-b-mono.svg'
-                                  : (palette.brightness == Brightness.dark
-                                        ? 'assets/brand/choice-b-dark.svg'
-                                        : 'assets/brand/choice-b-light.svg'),
-                              fit: BoxFit.cover,
-                              excludeFromSemantics: true,
-                            ),
-                          ),
+          Expanded(
+            child: InkWell(
+              borderRadius: BorderRadius.circular(ShiftRadii.small),
+              onTap: onOpenSwitcher,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    ClipOval(
+                      child: SizedBox(
+                        width: 26,
+                        height: 26,
+                        child: SvgPicture.asset(
+                          palette.brightness == Brightness.dark
+                              ? 'assets/brand/choice-b-dark.svg'
+                              : 'assets/brand/choice-b-light.svg',
+                          fit: BoxFit.cover,
+                          excludeFromSemantics: true,
                         ),
-                        const SizedBox(width: 8),
-                        Flexible(
-                          child: Text(
-                            installationLabel,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: ShiftTypography.heading.toTextStyle(
-                              color: textColor,
-                              platform: palette.platform,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 2),
-                        Icon(
-                          Icons.expand_more_rounded,
-                          size: 18,
-                          color: mutedColor,
-                        ),
-                      ],
+                      ),
                     ),
-                  ),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        installationLabel,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: ShiftTypography.heading.toTextStyle(
+                          color: palette.colors.ink,
+                          platform: palette.platform,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-              ),
-              if (onOpenExplore != null) ...<Widget>[
-                const SizedBox(width: ShiftSpacing.small),
-                ShiftCircleButton(
-                  icon: Icons.search_rounded,
-                  tooltip: 'Explore',
-                  onPressed: onOpenExplore,
-                  onField: isSolid,
-                  size: 36,
-                ),
-              ],
-              if (onOpenSettings != null) ...<Widget>[
-                const SizedBox(width: ShiftSpacing.small),
-                ShiftCircleButton(
-                  icon: Icons.person_outline_rounded,
-                  tooltip: 'Settings',
-                  onPressed: onOpenSettings,
-                  onField: isSolid,
-                  size: 36,
-                ),
-              ],
-            ],
-          ),
-          const SizedBox(height: 8),
-          Text(
-            verdict,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: verdictStyle,
-          ),
-          if (subtitle != null) ...<Widget>[
-            const SizedBox(height: 2),
-            Text(
-              subtitle!,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: ShiftTypography.detail.toTextStyle(
-                color: mutedColor,
-                platform: palette.platform,
               ),
             ),
+          ),
+          if (onOpenExplore != null) ...<Widget>[
+            const SizedBox(width: ShiftSpacing.small),
+            ShiftCircleButton(
+              icon: Icons.search_rounded,
+              tooltip: 'Explore',
+              onPressed: onOpenExplore,
+              size: 36,
+            ),
           ],
-          if (actions != null) ...<Widget>[
-            const SizedBox(height: 10),
-            actions!,
+          if (onOpenSettings != null) ...<Widget>[
+            const SizedBox(width: ShiftSpacing.small),
+            ShiftCircleButton(
+              icon: Icons.person_outline_rounded,
+              tooltip: 'Settings',
+              onPressed: onOpenSettings,
+              size: 36,
+            ),
           ],
         ],
       ),

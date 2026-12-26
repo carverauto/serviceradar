@@ -59,6 +59,19 @@ defmodule ServiceRadarWebNGWeb.OIDCControllerTest do
     assert params["code_challenge_method"] == "S256"
     assert params["code_challenge"] == Pkce.challenge_s256(verifier)
     refute Map.has_key?(params, "code_verifier")
+    refute Map.has_key?(params, "login_hint")
+  end
+
+  test "request forwards a valid oauth_login_hint from session to the IdP authorize URL" do
+    put_oidc_provider()
+
+    conn =
+      %{"oauth_login_hint" => "operator@example.com"}
+      |> oidc_conn()
+      |> OIDCController.request(%{})
+
+    params = conn |> redirected_to() |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
+    assert params["login_hint"] == "operator@example.com"
   end
 
   test "PKCE callback with missing verifier does not call the token endpoint" do

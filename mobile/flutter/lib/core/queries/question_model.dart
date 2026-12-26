@@ -83,8 +83,26 @@ class SentenceQuestion {
     this.view = const QuestionView.list(),
     List<String> extra = const [],
     this.sort,
+    this.customSource,
   }) : conditions = Map.unmodifiable(conditions),
-       extra = List.unmodifiable(extra);
+       extra = List.unmodifiable(extra),
+       _tokenOrder = null;
+
+  SentenceQuestion._withOrder({
+    required this.kind,
+    Map<String, QuestionCondition> conditions = const {},
+    this.time,
+    this.view = const QuestionView.list(),
+    List<String> extra = const [],
+    this.sort,
+    this.customSource,
+    List<int>? tokenOrder,
+  }) : conditions = Map.unmodifiable(conditions),
+       extra = List.unmodifiable(extra),
+       _tokenOrder = tokenOrder == null ? null : List.unmodifiable(tokenOrder);
+
+  static const int _timeSlot = -1;
+  static const int _sortSlot = -2;
 
   final QuestionKind kind;
   final Map<String, QuestionCondition> conditions;
@@ -95,6 +113,24 @@ class SentenceQuestion {
   final List<String> extra;
   final String? sort;
 
+  /// Optional `in:<entity>` source for entities outside [QuestionKind]
+  /// (for example `in:flows`, `in:otel_traces`, or `in:camera_sources`).
+  final String? customSource;
+
+  /// Original token order for parsed custom-source queries whose layout differs
+  /// from [toSrql]'s default order. Negative entries are [_timeSlot] and
+  /// [_sortSlot]; non-negative entries index into [extra].
+  final List<int>? _tokenOrder;
+
+  /// True when targeting an entity outside the 6 built-in [QuestionKind]s.
+  bool get isCustomEntity => customSource != null && customSource!.isNotEmpty;
+
+  /// Bare entity name without the `in:` prefix (e.g. `logs`, `flows`).
+  String get sourceEntity {
+    final source = isCustomEntity ? customSource! : kind.sourceClause;
+    return source.startsWith('in:') ? source.substring(3) : source;
+  }
+
   SentenceQuestion copyWith({
     QuestionKind? kind,
     Map<String, QuestionCondition>? conditions,
@@ -104,19 +140,131 @@ class SentenceQuestion {
     List<String>? extra,
     String? sort,
     bool clearSort = false,
+    String? customSource,
+    bool clearCustomSource = false,
   }) {
-    return SentenceQuestion(
-      kind: kind ?? this.kind,
+    final nextKind = kind ?? this.kind;
+    final nextExtra = extra ?? this.extra;
+    final nextCustomSource = clearCustomSource
+        ? null
+        : (customSource ?? this.customSource);
+    final keepOrder =
+        _tokenOrder != null &&
+        nextKind == this.kind &&
+        nextCustomSource == this.customSource;
+    final nextOrder = keepOrder
+        ? (extra == null
+              ? _tokenOrder
+              : _reconcileTokenOrder(_tokenOrder, this.extra, nextExtra))
+        : null;
+    return SentenceQuestion._withOrder(
+      kind: nextKind,
       conditions: conditions ?? this.conditions,
       time: clearTime ? null : (time ?? this.time),
       view: view ?? this.view,
-      extra: extra ?? this.extra,
+      extra: nextExtra,
       sort: clearSort ? null : (sort ?? this.sort),
+      customSource: nextCustomSource,
+      tokenOrder: nextOrder,
     );
+  }
+
+  static List<int> _reconcileTokenOrder(
+    List<int> oldOrder,
+    List<String> oldExtra,
+    List<String> newExtra,
+  ) {
+    if (newExtra.isEmpty) {
+      return <int>[
+        for (final slot in oldOrder)
+          if (slot < 0) slot,
+      ];
+    }
+    if (newExtra.length == oldExtra.length) {
+      return oldOrder;
+    }
+    if (newExtra.length == oldExtra.length - 1) {
+      var removed = -1;
+      var j = 0;
+      for (var i = 0; i < oldExtra.length; i++) {
+        if (j < newExtra.length && oldExtra[i] == newExtra[j]) {
+          j++;
+        } else if (removed == -1) {
+          removed = i;
+        } else {
+          removed = -2;
+          break;
+        }
+      }
+      if (removed >= 0 && j == newExtra.length) {
+        return <int>[
+          for (final slot in oldOrder)
+            if (slot != removed) slot > removed ? slot - 1 : slot,
+        ];
+      }
+    }
+    if (newExtra.length > oldExtra.length) {
+      var isPrefix = true;
+      for (var i = 0; i < oldExtra.length; i++) {
+        if (newExtra[i] != oldExtra[i]) {
+          isPrefix = false;
+          break;
+        }
+      }
+      if (isPrefix) {
+        return <int>[
+          ...oldOrder,
+          for (var i = oldExtra.length; i < newExtra.length; i++) i,
+        ];
+      }
+    }
+    final reconciled = <int>[];
+    var nextExtra = 0;
+    for (final slot in oldOrder) {
+      if (slot < 0) {
+        reconciled.add(slot);
+      } else if (nextExtra < newExtra.length) {
+        reconciled.add(nextExtra++);
+      }
+    }
+    while (nextExtra < newExtra.length) {
+      reconciled.add(nextExtra++);
+    }
+    return reconciled;
   }
 
   /// Renders this question back into deterministic SRQL.
   String toSrql() {
+    if (isCustomEntity) {
+      final parts = <String>[customSource!];
+      final order = _tokenOrder;
+      if (order != null) {
+        var sawTime = false;
+        var sawSort = false;
+        for (final slot in order) {
+          if (slot == _timeSlot) {
+            sawTime = true;
+            if (time != null && time!.isNotEmpty) parts.add(time!);
+          } else if (slot == _sortSlot) {
+            sawSort = true;
+            if (sort != null && sort!.isNotEmpty) parts.add(sort!);
+          } else if (slot >= 0 && slot < extra.length) {
+            parts.add(extra[slot]);
+          }
+        }
+        if (!sawTime && time != null && time!.isNotEmpty) parts.add(time!);
+        if (!sawSort && sort != null && sort!.isNotEmpty) parts.add(sort!);
+        return parts.join(' ');
+      }
+      parts.addAll(extra);
+      if (time != null && time!.isNotEmpty) {
+        parts.add(time!);
+      }
+      if (sort != null && sort!.isNotEmpty) {
+        parts.add(sort!);
+      }
+      return parts.join(' ');
+    }
     final parts = <String>[kind.sourceClause];
     if (kind == QuestionKind.ports) {
       parts.add('latest:true');
@@ -142,12 +290,14 @@ class SentenceQuestion {
 
   /// Renders the human-readable sentence without exposing SRQL syntax.
   String describe({Map<String, String> names = const {}, DateTime? now}) {
-    final buffer = StringBuffer(_subjectPhrase(names));
+    final buffer = StringBuffer(
+      isCustomEntity ? _customSubjectPhrase() : _subjectPhrase(names),
+    );
     final timeLabel = _describeTime(time, now);
     if (timeLabel != null) {
       buffer.write(', $timeLabel');
     }
-    if (view.mode == QuestionViewMode.group) {
+    if (!isCustomEntity && view.mode == QuestionViewMode.group) {
       buffer.write(', by ${view.value}');
     }
     if (extra.isNotEmpty) {
@@ -155,6 +305,12 @@ class SentenceQuestion {
       buffer.write(', $n more condition${n == 1 ? '' : 's'}');
     }
     return buffer.toString();
+  }
+
+  String _customSubjectPhrase() {
+    final entity = sourceEntity.replaceAll('_', ' ').trim();
+    if (entity.isEmpty) return 'Items';
+    return '${entity[0].toUpperCase()}${entity.substring(1)}';
   }
 
   /// Suggests one-tap relaxations when a question yields zero results.
@@ -209,8 +365,18 @@ class SentenceQuestion {
 
   /// Parses an SRQL string into a [SentenceQuestion], or returns `null` when
   /// the query cannot be represented safely as a sentence question.
-  static SentenceQuestion? parse(String srql) {
-    final tokens = _tokenize(srql.trim());
+  static SentenceQuestion? parse(String srql) =>
+      _parseStructured(_tokenize(srql.trim()));
+
+  static bool _sameTokens(List<String> a, List<String> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  static SentenceQuestion? _parseStructured(List<String> tokens) {
     if (tokens.isEmpty) return null;
 
     QuestionKind? kind;
@@ -329,6 +495,79 @@ class SentenceQuestion {
       view: view,
       extra: extra,
       sort: sawStats ? null : sort,
+    );
+  }
+
+  /// Parses either a built-in [QuestionKind] query (via [parse]) or an
+  /// arbitrary single-source catalog entity query (e.g. `in:flows ...`),
+  /// preserving every other clause verbatim so [toSrql] reproduces it.
+  static SentenceQuestion? parseAny(String srql) {
+    final tokens = _tokenize(srql.trim());
+    if (tokens.isEmpty) return null;
+    final direct = _parseStructured(tokens);
+    if (direct != null && _sameTokens(_tokenize(direct.toSrql()), tokens)) {
+      return direct;
+    }
+
+    String? source;
+    String? time;
+    String? sort;
+    var timeCount = 0;
+    var sortCount = 0;
+    final extra = <String>[];
+    final order = <int>[];
+    final validSource = RegExp(r'^in:[a-z][a-z0-9_]*$');
+
+    for (final token in tokens) {
+      if (token.startsWith('in:')) {
+        if (source != null || !validSource.hasMatch(token)) return null;
+        source = token;
+        continue;
+      }
+      if (token.startsWith('time:')) {
+        timeCount++;
+        time = token;
+        order.add(_timeSlot);
+        continue;
+      }
+      if (token.startsWith('sort:')) {
+        sortCount++;
+        sort = token;
+        order.add(_sortSlot);
+        continue;
+      }
+      order.add(extra.length);
+      extra.add(token);
+    }
+
+    if (source == null) return null;
+    final kind = QuestionKind.fromSource(source) ?? QuestionKind.events;
+    if (timeCount <= 1 && sortCount <= 1) {
+      final split = SentenceQuestion(
+        kind: kind,
+        customSource: source,
+        time: time,
+        sort: sort,
+        extra: extra,
+      );
+      if (_sameTokens(_tokenize(split.toSrql()), tokens)) return split;
+      return SentenceQuestion._withOrder(
+        kind: kind,
+        customSource: source,
+        time: time,
+        sort: sort,
+        extra: extra,
+        tokenOrder: order,
+      );
+    }
+
+    return SentenceQuestion(
+      kind: kind,
+      customSource: source,
+      extra: [
+        for (final token in tokens)
+          if (token != source) token,
+      ],
     );
   }
 

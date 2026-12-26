@@ -57,7 +57,12 @@ defmodule ServiceRadarWebNG.OAuth.IdP do
 
   @doc "Forgets the pending request once its code has been issued."
   @spec close_request(Plug.Conn.t()) :: Plug.Conn.t()
-  def close_request(conn), do: conn |> delete_session("mcp_oauth_request") |> delete_session(@request_key)
+  def close_request(conn) do
+    conn
+    |> delete_session("mcp_oauth_request")
+    |> delete_session(@request_key)
+    |> delete_session("oauth_login_hint")
+  end
 
   defp forget_tokens(conn), do: Enum.reduce([@login_key, @request_key, @legacy_key], conn, &delete_session(&2, &1))
 

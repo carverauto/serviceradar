@@ -9,10 +9,9 @@ defmodule ServiceRadarWebNGWeb.Auth.NarrowScopes do
       `:scopes`). These describe a breadth of access, not a single operation,
       and every machine integration holds one.
 
-    * **Narrow** scopes minted for the RFC 8628 CLI device flow --
-      `dashboard.publish`, `plugin.publish`, `plugins.manage`, `edge.manage`
-      (`AuthorizationSettings` `:cli_allowed_scopes`). Each names one CLI
-      operation a developer approved in a browser.
+    * **Narrow** scopes approved by a signed-in CLI user in a browser.
+      `AuthorizationSettings` controls which scopes the deployment allows.
+      `ServiceRadarWebNGWeb.CliPkce` excludes device-only scopes from web login.
 
   `ApiAuth` records the granted scope string on `:oauth_token_scope` but does
   not enforce it; enforcement lived only on the two routes that mounted
@@ -39,7 +38,23 @@ defmodule ServiceRadarWebNGWeb.Auth.NarrowScopes do
 
   # scope => [{method, path matcher}]. Path matchers are compiled regexes so a
   # UUID segment cannot be used to reach a sibling route. Keep these anchored.
+  @uuid_segment "[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}"
   @routes %{
+    # No controller, repository, template, membership approval or grant management.
+    # These routes still require the caller's own RBAC permissions.
+    "ansible.operate" => [
+      {"POST", ~r{\A/api/query\z}},
+      {"GET", ~r{\A/api/admin/ansible-operations\z}},
+      {"GET", ~r{\A/api/admin/ansible-operations/#{@uuid_segment}\z}},
+      {"POST", ~r{\A/api/admin/ansible-operations/prepare\z}},
+      {"POST", ~r{\A/api/admin/ansible-operations\z}},
+      {"GET", ~r{\A/api/admin/ansible-groups/#{@uuid_segment}\z}},
+      {"POST", ~r{\A/api/admin/ansible-agent-targets\z}},
+      {"GET", ~r{\A/api/admin/ansible-weekly\z}},
+      {"POST", ~r{\A/api/admin/ansible-weekly/prepare\z}},
+      {"POST", ~r{\A/api/admin/ansible-weekly\z}},
+      {"DELETE", ~r{\A/api/admin/ansible-weekly/#{@uuid_segment}\z}}
+    ],
     "dashboard.publish" => [
       {"POST", ~r{^/api/v1/dashboard-packages$}},
       {"POST", ~r{^/api/v1/dashboard-packages/[^/]+/enable$}},
@@ -126,6 +141,8 @@ defmodule ServiceRadarWebNGWeb.Auth.NarrowScopes do
       {"POST", ~r{^/api/mobile/v1/dashboards/package/[^/]+/panels/[^/]+/layers/[^/]+/data$}},
       {"POST", ~r{^/api/mobile/v1/alerts/[^/]+/(acknowledge|snooze|unsnooze|resolve)$}},
       {"POST", ~r{^/api/mobile/v1/cameras/[^/]+/playback$}},
+      {"GET", ~r{^/api/mobile/v1/cameras/[^/]+/ptz$}},
+      {"POST", ~r{^/api/mobile/v1/cameras/[^/]+/ptz/(move|hold|stop|preset|release)$}},
       {"POST", ~r{^/api/query$}},
       {"GET", ~r{^/api/srql/catalog$}},
       {"GET", ~r{^/api/cameras/[^/]+/snapshot$}},

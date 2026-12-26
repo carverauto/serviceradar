@@ -64,13 +64,15 @@ pub(super) fn build_filter(key: &str, value: FilterValue) -> Result<Filter> {
 }
 
 pub(super) fn promote_entity_wildcards(entity: &Entity, filters: &mut [Filter]) {
-    if !matches!(entity, Entity::HorizonBgp) {
-        return;
-    }
+    let field_matches = match entity {
+        Entity::CameraSources => is_camera_sources_text_field,
+        Entity::HorizonBgp => is_horizon_bgp_text_field,
+        _ => return,
+    };
 
     for filter in filters {
         let has_wildcard = matches!(&filter.value, FilterValue::Scalar(v) if v.contains('%'));
-        if has_wildcard && is_horizon_bgp_text_field(&filter.field) {
+        if has_wildcard && field_matches(&filter.field) {
             match filter.op {
                 FilterOp::Eq => filter.op = FilterOp::Like,
                 FilterOp::NotEq => filter.op = FilterOp::NotLike,
@@ -78,6 +80,10 @@ pub(super) fn promote_entity_wildcards(entity: &Entity, filters: &mut [Filter]) 
             }
         }
     }
+}
+
+fn is_camera_sources_text_field(field: &str) -> bool {
+    matches!(field, "display_name" | "region")
 }
 
 fn is_horizon_bgp_text_field(field: &str) -> bool {

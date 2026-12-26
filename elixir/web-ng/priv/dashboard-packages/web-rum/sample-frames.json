@@ -153,6 +153,33 @@
     ]
   },
   {
+    "id": "rum_slowest_routes",
+    "query": "in:rum time:last_24h lcp_ms:>0 stats:\"count() as beacons, p75(lcp_ms) as p75_lcp_ms by canonical_origin, metric_path\" sort:p75_lcp_ms:desc limit:20",
+    "encoding": "json_rows",
+    "status": "ok",
+    "refreshed_at": "2026-11-18T04:00:00Z",
+    "results": [
+      {
+        "canonical_origin": "https://help.example.com",
+        "metric_path": "/articles/:slug",
+        "beacons": 12,
+        "p75_lcp_ms": 6100
+      },
+      {
+        "canonical_origin": "https://checkout.example.com",
+        "metric_path": "/cart/:id",
+        "beacons": 520,
+        "p75_lcp_ms": 4350
+      },
+      {
+        "canonical_origin": "https://portal.example.com",
+        "metric_path": "/overview",
+        "beacons": 720,
+        "p75_lcp_ms": 1750
+      }
+    ]
+  },
+  {
     "id": "rum_recent_beacons",
     "query": "in:rum time:last_24h sort:observed_at:desc limit:200",
     "encoding": "json_rows",

@@ -22,6 +22,7 @@ defmodule ServiceRadarWebNGWeb.CliAuthControllerTest do
   alias ServiceRadar.Identity.DeviceAuthorization
   alias ServiceRadar.Security.RateLimiter
   alias ServiceRadarWebNG.AccountsFixtures
+  alias ServiceRadarWebNG.Auth.Guardian
   alias ServiceRadarWebNG.Auth.TokenRevocation
 
   @moduletag :web_ng_shared_fixture_db
@@ -83,6 +84,31 @@ defmodule ServiceRadarWebNGWeb.CliAuthControllerTest do
 
       body = json_response(conn, 400)
       assert body["error"] == "invalid_client"
+    end
+
+    test "ansible.operate requires both opt-in and an explicit request", %{conn: conn} do
+      params = %{"client_id" => @client_id, "scope" => "ansible.operate"}
+      path = ~p"/api/v1/cli/auth/device"
+
+      allow_scopes!(["dashboard.publish"])
+      assert json_response(post_with_ip(conn, path, params), 400)["error"] == "invalid_scope"
+
+      allow_scopes!(["ansible.operate"])
+      assert json_response(post_with_ip(conn, path, Map.delete(params, "scope")), 400)["error"] == "invalid_scope"
+
+      user = AccountsFixtures.user_fixture(%{role: :operator})
+      {device_code, user_code} = mint_pending(conn, "ansible.operate")
+      approve_by_user_code!(user_code, user.id)
+
+      body = json_response(poll_token(conn, device_code), 200)
+      assert body["token_type"] == "Bearer"
+      assert body["scope"] == "ansible.operate"
+
+      assert {:ok, %{"scopes" => ["ansible.operate"], "jti" => jti}} =
+               Guardian.decode_and_verify(body["access_token"], %{}, token_type: "api")
+
+      assert {:ok, [%{jti: ^jti, scope: "ansible.operate"}]} =
+               CliSession.list_active_by_user(user.id, actor: SystemActor.system(:test))
     end
 
     test "rejects scope outside cli_allowed_scopes with 400 invalid_scope", %{conn: conn} do
@@ -192,6 +218,17 @@ defmodule ServiceRadarWebNGWeb.CliAuthControllerTest do
       assert body["user"]["email"] == to_string(user.email)
     end
 
+    test "withdrawing Ansible while a device request is pending prevents issuance", %{conn: conn} do
+      user = AccountsFixtures.user_fixture(%{role: :operator})
+      allow_scopes!(["dashboard.publish", "ansible.operate"])
+      {device_code, user_code} = mint_pending(conn, "dashboard.publish ansible.operate")
+
+      allow_scopes!(["dashboard.publish"])
+      approve_by_user_code!(user_code, user.id)
+
+      assert_no_grant(poll_token(conn, device_code), user)
+    end
+
     test "a second exchange of an approved device code is invalid_grant and adds no session", %{conn: conn} do
       user = AccountsFixtures.user_fixture()
       {device_code, user_code} = mint_pending(conn)
@@ -235,6 +272,16 @@ defmodule ServiceRadarWebNGWeb.CliAuthControllerTest do
       actor = SystemActor.system(:test)
       {:ok, sessions} = CliSession.list_active_by_user(user.id, actor: actor)
       assert [%{device_authorization_id: nil, client_id: @client_id}] = sessions
+    end
+
+    test "an existing Ansible authorization code cannot issue a token even with opt-in",
+         %{conn: conn, user: user} do
+      allow_scopes!(["dashboard.publish", "ansible.operate"])
+
+      for scope <- ["ansible.operate", "dashboard.publish,ansible.operate"] do
+        {verifier, code} = mint_pkce_code(user, scope)
+        assert_no_grant(exchange_code(conn, code, verifier), user)
+      end
     end
 
     test "a second exchange of the same code is invalid_grant", %{conn: conn, user: user} do
@@ -316,6 +363,17 @@ defmodule ServiceRadarWebNGWeb.CliAuthControllerTest do
 
   ## Helpers
 
+  defp allow_scopes!(scopes) do
+    {:ok, _} = AuthorizationSettings.save_cli_policy(%{cli_allowed_scopes: scopes}, actor: SystemActor.system(:test))
+  end
+
+  defp assert_no_grant(conn, user) do
+    body = json_response(conn, 400)
+    assert body["error"] == "invalid_grant"
+    refute Map.has_key?(body, "access_token")
+    assert {:ok, []} = CliSession.list_active_by_user(user.id, actor: SystemActor.system(:test))
+  end
+
   defp post_with_ip(conn, path, params) do
     conn
     |> Map.put(:remote_ip, {127, 0, 0, 1})
@@ -347,7 +405,7 @@ defmodule ServiceRadarWebNGWeb.CliAuthControllerTest do
     post_with_ip(conn, ~p"/api/v1/cli/auth/token", params)
   end
 
-  defp mint_pkce_code(user) do
+  defp mint_pkce_code(user, scope \\ "dashboard.publish") do
     verifier = 32 |> :crypto.strong_rand_bytes() |> Base.url_encode64(padding: false)
     challenge = :sha256 |> :crypto.hash(verifier) |> Base.url_encode64(padding: false)
     plaintext = 32 |> :crypto.strong_rand_bytes() |> Base.url_encode64(padding: false)
@@ -361,7 +419,7 @@ defmodule ServiceRadarWebNGWeb.CliAuthControllerTest do
           code_hash: :sha256 |> :crypto.hash(plaintext) |> Base.encode16(case: :lower),
           redirect_uri: @pkce_redirect,
           code_challenge: challenge,
-          scope: "dashboard.publish",
+          scope: scope,
           expires_at: DateTime.shift(DateTime.utc_now(), minute: 10)
         },
         actor: actor
@@ -383,12 +441,12 @@ defmodule ServiceRadarWebNGWeb.CliAuthControllerTest do
     )
   end
 
-  defp mint_pending(conn) do
+  defp mint_pending(conn, scope \\ "dashboard.publish") do
     body =
       conn
       |> post_with_ip(~p"/api/v1/cli/auth/device", %{
         "client_id" => @client_id,
-        "scope" => "dashboard.publish"
+        "scope" => scope
       })
       |> json_response(200)
 

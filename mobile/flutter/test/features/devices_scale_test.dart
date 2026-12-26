@@ -81,18 +81,34 @@ MobileHttpResponse _httpError(int statusCode, String message) {
   );
 }
 
-class _ScriptedDevicesSource implements DevicesDataSource {
-  _ScriptedDevicesSource({this.detail, this.measures, this.portSeries});
+class _ScriptedDevicesSource extends DevicesDataSource {
+  _ScriptedDevicesSource({
+    this.fleet,
+    this.cachedFleet,
+    this.cachedFleetAt,
+    this.detail,
+    this.measures,
+    this.portSeries,
+  });
 
+  final Future<DeviceFleetSnapshot> Function(DateTime now)? fleet;
+  @override
+  final DeviceFleetSnapshot? cachedFleet;
+  @override
+  final DateTime? cachedFleetAt;
   final Future<DeviceDetailData> Function(String uid, PortTimeRange range)?
   detail;
   final Future<List<DeviceMeasure>> Function(PortTimeRange range)? measures;
   final Future<List<PortSeriesPoint>> Function(PortTimeRange range)? portSeries;
   final List<PortTimeRange> measureRanges = <PortTimeRange>[];
+  int loadFleetCalls = 0;
 
   @override
-  Future<DeviceFleetSnapshot> loadFleet({required DateTime now}) =>
-      throw UnimplementedError();
+  Future<DeviceFleetSnapshot> loadFleet({required DateTime now}) {
+    loadFleetCalls++;
+    if (fleet != null) return fleet!(now);
+    throw UnimplementedError();
+  }
 
   @override
   Future<List<DeviceRecord>> searchDevices(
@@ -750,7 +766,10 @@ void main() {
 
         await tester.pumpWidget(
           _wrap(
-            DevicesScreen(initialSnapshot: outageSnapshot(), now: _fixedNow),
+            DevicesScreen(
+              initialSnapshot: outageSnapshot(),
+              clock: () => _fixedNow,
+            ),
           ),
         );
 
@@ -810,7 +829,7 @@ void main() {
 
         await tester.pumpWidget(
           _wrap(
-            DevicesScreen(initialSnapshot: healthy, now: _fixedNow),
+            DevicesScreen(initialSnapshot: healthy, clock: () => _fixedNow),
             brightness: Brightness.dark,
           ),
         );
@@ -2338,6 +2357,143 @@ void main() {
           find.text('Showing first 3 of 1,000. Search to narrow down.'),
           findsOneWidget,
         );
+      },
+    );
+  });
+
+  group('Devices caching & fast load', () {
+    test('loadFleet skips per-dimension stale queries when staleCount is 0 and caches fleet', () async {
+      final client = _FakeHttpClient((query, _) {
+        if (query.contains('stats:"count() as devices"')) {
+          return _srqlJson(<Map<String, Object?>>[
+            <String, Object?>{'devices': 0},
+          ]);
+        }
+        if (query.contains('stats:"count() as devices by availability"')) {
+          return _srqlJson(<Map<String, Object?>>[
+            <String, Object?>{'availability': 'available', 'devices': 200},
+            <String, Object?>{'availability': 'unavailable', 'devices': 5},
+          ]);
+        }
+        return _srqlJson(const <Map<String, Object?>>[]);
+      });
+      final source = SrqlDevicesDataSource(
+        api: ServiceRadarApi(httpClient: client),
+        baseUri: _baseUri,
+        auth: const StaticApiAuth('synthetic-token'),
+      );
+
+      final snapshot = await source.loadFleet(now: _fixedNow);
+
+      expect(source.cachedFleet, same(snapshot));
+      expect(source.cachedFleetAt, _fixedNow);
+      // 9 Phase 1 queries only; none of the 5 Phase 2 stale queries ran.
+      expect(client.seenQueries, hasLength(9));
+      expect(
+        client.seenQueries.any(
+          (q) =>
+              q.contains('stats:"count() as devices by') &&
+              q.contains('availability_changed_at:<'),
+        ),
+        isFalse,
+      );
+      expect(
+        client.seenQueries.any(
+          (q) =>
+              q.contains('availability_changed_at:<') && !q.contains('stats:'),
+        ),
+        isFalse,
+      );
+
+      // loadSegmentDevices caches for 60s.
+      await source.loadSegmentDevices(online: true, now: _fixedNow);
+      final queriesAfterFirst = client.seenQueries.length;
+      await source.loadSegmentDevices(
+        online: true,
+        now: _fixedNow.add(const Duration(seconds: 30)),
+      );
+      expect(client.seenQueries.length, queriesAfterFirst);
+    });
+
+    testWidgets(
+      'DevicesScreen renders fresh cachedFleet immediately without skeleton or refetch',
+      (tester) async {
+        _usePhoneViewport(tester);
+        final cached = DeviceFleetSnapshot(
+          totalCount: 40,
+          offlineCount: 2,
+          onlineCount: 38,
+          notSeen30dCount: 0,
+          unknownCount: 0,
+          wentOffline24h: List<int>.filled(24, 0),
+          hasSiteTags: false,
+          devices: const <DeviceRecord>[],
+          asOf: _fixedNow,
+        );
+        final source = _ScriptedDevicesSource(
+          cachedFleet: cached,
+          cachedFleetAt: _fixedNow.subtract(const Duration(seconds: 20)),
+          fleet: (_) async => cached,
+        );
+
+        await tester.pumpWidget(
+          _wrap(DevicesScreen(dataSource: source, clock: () => _fixedNow)),
+        );
+
+        // Immediately visible with zero skeleton and zero refetch.
+        expect(find.text('2 offline'), findsOneWidget);
+        expect(find.byType(ShiftSkeleton), findsNothing);
+        expect(
+          find.byKey(const ValueKey<String>('devices_refreshing_indicator')),
+          findsNothing,
+        );
+        expect(source.loadFleetCalls, 0);
+      },
+    );
+
+    testWidgets(
+      'DevicesScreen keeps stale cachedFleet visible during silent refresh and transient error',
+      (tester) async {
+        _usePhoneViewport(tester);
+        final completer = Completer<DeviceFleetSnapshot>();
+        final cached = DeviceFleetSnapshot(
+          totalCount: 60,
+          offlineCount: 4,
+          onlineCount: 56,
+          notSeen30dCount: 0,
+          unknownCount: 0,
+          wentOffline24h: List<int>.filled(24, 0),
+          hasSiteTags: false,
+          devices: const <DeviceRecord>[],
+          asOf: _fixedNow.subtract(const Duration(minutes: 2)),
+        );
+        final source = _ScriptedDevicesSource(
+          cachedFleet: cached,
+          cachedFleetAt: _fixedNow.subtract(const Duration(minutes: 2)),
+          fleet: (_) => completer.future,
+        );
+
+        await tester.pumpWidget(
+          _wrap(DevicesScreen(dataSource: source, clock: () => _fixedNow)),
+        );
+
+        expect(find.text('4 offline'), findsOneWidget);
+        expect(find.byType(ShiftSkeleton), findsNothing);
+        expect(
+          find.byKey(const ValueKey<String>('devices_refreshing_indicator')),
+          findsOneWidget,
+        );
+        expect(source.loadFleetCalls, 1);
+
+        completer.completeError(Exception('temporary offline'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('4 offline'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('devices_stale_banner')),
+          findsOneWidget,
+        );
+        expect(find.byType(ShiftErrorView), findsNothing);
       },
     );
   });

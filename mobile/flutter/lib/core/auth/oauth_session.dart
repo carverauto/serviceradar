@@ -103,17 +103,19 @@ class OAuthSessionManager {
   int get sessionEpoch => _sessionEpoch;
 
   /// Builds the OAuth2 authorization URI including PKCE `S256`, `state`,
-  /// `installation_id`, and `device_name`.
+  /// `installation_id`, `device_name`, and optional `login_hint`.
   Uri buildAuthorizationUri({
     required Uri baseUri,
     required OAuthEndpoints endpoints,
     required PkceChallenge pkce,
     required String state,
     required String installationId,
+    String? loginHint,
   }) {
     final basePath = baseUri.path.endsWith('/')
         ? baseUri.path.substring(0, baseUri.path.length - 1)
         : baseUri.path;
+    final trimmedHint = loginHint?.trim();
     return Uri(
       scheme: baseUri.scheme,
       host: baseUri.host,
@@ -129,6 +131,8 @@ class OAuthSessionManager {
         'state': state,
         'installation_id': installationId,
         'device_name': deviceName,
+        if (trimmedHint != null && trimmedHint.isNotEmpty)
+          'login_hint': trimmedHint,
       },
     );
   }
@@ -170,7 +174,9 @@ class OAuthSessionManager {
       refreshToken: response.refreshToken,
       expiresAt: _clock.now().add(Duration(seconds: response.expiresInSeconds)),
     );
+    await _store.rotateFleetCacheScope(installation.id);
     await _store.saveTokens(installation.id, tokens);
+    await _store.rotateFleetCacheScope(installation.id);
     return tokens;
   }
 
@@ -275,7 +281,8 @@ class OAuthSessionManager {
         );
       }
       if (_isRefreshRefused(error)) {
-        // Session ended: delete tokens only, keeping saved queries and server entry.
+        // Session ended: delete tokens and cached inventory, keeping saved queries
+        // and server entry.
         await _store.clearTokensOnly(installation.id);
         _lastUnansweredRefreshAt = null;
         _lastUnansweredInstallationId = null;

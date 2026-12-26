@@ -5,11 +5,11 @@ use std::fmt;
 
 pub const INTEGER: u8 = 0x02;
 pub const OCTET_STRING: u8 = 0x04;
-pub const NULL: u8 = 0x05;
 pub const OBJECT_IDENTIFIER: u8 = 0x06;
 pub const SEQUENCE: u8 = 0x30;
 
-/// Why a datagram, or a part of it, was refused.
+/// Why a datagram, or a part of it, was refused. It never holds bytes of the
+/// datagram.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     Truncated,
@@ -34,6 +34,8 @@ impl fmt::Display for Error {
         })
     }
 }
+
+impl std::error::Error for Error {}
 
 #[derive(Clone, Copy)]
 pub struct Element<'a> {
@@ -97,7 +99,7 @@ fn split_length(bytes: &[u8]) -> Result<(usize, &[u8]), Error> {
     Ok((length, rest))
 }
 
-/// A two's complement INTEGER.
+/// A two's complement INTEGER of at most 64 bits.
 pub fn integer(content: &[u8]) -> Result<i64, Error> {
     let first = *content.first().ok_or(Error::Length)?;
     if content.len() > size_of::<i64>() {

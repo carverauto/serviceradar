@@ -114,6 +114,42 @@ defmodule ServiceRadarWebNGWeb.Plugs.RequireConfigurationScopeTest do
     end
   end
 
+  test "Ansible operation consent admits only selection, launch, history and weekly jobs" do
+    id = Ecto.UUID.generate()
+    grant = %{oauth_token_scope: "ansible.operate"}
+
+    for {method, path} <- [
+          {"POST", "/api/query"},
+          {"GET", "/api/admin/ansible-operations"},
+          {"GET", "/api/admin/ansible-operations/#{id}"},
+          {"POST", "/api/admin/ansible-operations/prepare"},
+          {"POST", "/api/admin/ansible-operations"},
+          {"GET", "/api/admin/ansible-groups/#{id}"},
+          {"POST", "/api/admin/ansible-agent-targets"},
+          {"GET", "/api/admin/ansible-weekly"},
+          {"POST", "/api/admin/ansible-weekly/prepare"},
+          {"POST", "/api/admin/ansible-weekly"},
+          {"DELETE", "/api/admin/ansible-weekly/#{id}"}
+        ] do
+      refute run(method, grant, path).halted
+      assert run(method, %{oauth_token_scope: "dashboard.publish edge.manage"}, path).status == 403
+    end
+
+    for {method, path} <- [
+          {"GET", "/api/query"},
+          {"POST", "/api/admin/ansible-memberships/#{id}/approve"},
+          {"POST", "/api/admin/ansible-template-bindings"},
+          {"GET", "/api/admin/ansible-controllers"},
+          {"POST", "/api/admin/ansible-repositories"},
+          {"GET", "/api/admin/ansible-operations/prepare"},
+          {"POST", "/api/admin/ansible-operations/#{id}/cancel"},
+          {"DELETE", "/api/admin/ansible-weekly/prepare"},
+          {"POST", "/api/admin/devices/import"}
+        ] do
+      assert run(method, grant, path).status == 403
+    end
+  end
+
   test "narrow grants retain their exact route boundary" do
     refute run("POST", %{oauth_token_scope: "plugins.manage"}).halted
 

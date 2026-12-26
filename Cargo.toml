@@ -29,6 +29,7 @@ members = [
     "rust/bmp-collector",
     "rust/flowgger",
     "rust/trapd",
+    "rust/snmp-trap",
     "rust/otel",
     "rust/log-collector",
     "rust/afpacket",

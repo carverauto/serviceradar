@@ -117,7 +117,9 @@ defmodule ServiceRadar.EventWriter.Processors.OtelTraces do
           parse_protobuf_trace(data, metadata)
       end
 
-    IngestAttribution.attach(case_result, attribution)
+    case_result
+    |> IngestAttribution.attach(attribution)
+    |> FieldParser.replace_row_nul()
   end
 
   @doc """

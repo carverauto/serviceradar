@@ -10,6 +10,8 @@ defmodule ServiceRadarWebNGWeb.CliPkceAuthorizeLiveTest do
 
   import Phoenix.LiveViewTest
 
+  alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Identity.AuthorizationSettings
   alias ServiceRadar.Security.RateLimiter
   alias ServiceRadarWebNG.AccountsFixtures
 
@@ -54,6 +56,16 @@ defmodule ServiceRadarWebNGWeb.CliPkceAuthorizeLiveTest do
       {:ok, view, _html} = live(conn, authorize_path(%{"scope" => "admin"}))
 
       assert has_element?(view, "#cli-pkce-invalid")
+      refute has_element?(view, "#cli-pkce-approve")
+    end
+
+    test "device opt-in does not offer Ansible consent for web login", %{conn: conn} do
+      policy = %{cli_allowed_scopes: ["dashboard.publish", "ansible.operate"]}
+      assert {:ok, _} = AuthorizationSettings.save_cli_policy(policy, actor: SystemActor.system(:test))
+
+      {:ok, view, _html} = live(conn, authorize_path(%{"scope" => "ansible.operate"}))
+
+      assert has_element?(view, "#cli-pkce-invalid", "This CLI scope is not allowed")
       refute has_element?(view, "#cli-pkce-approve")
     end
 

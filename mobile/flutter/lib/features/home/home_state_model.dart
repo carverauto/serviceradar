@@ -54,6 +54,8 @@ class HomeEventItem {
     this.source,
     this.severity = AlertSeverity.info,
     this.deviceUid,
+    this.deviceHostname,
+    this.raw = const <String, Object?>{},
   });
 
   final String id;
@@ -62,6 +64,19 @@ class HomeEventItem {
   final String? source;
   final AlertSeverity severity;
   final String? deviceUid;
+  final String? deviceHostname;
+  final Map<String, Object?> raw;
+
+  /// Human-readable device or source label without dumping a raw `sr:<uuid>`.
+  String? get displaySource {
+    final label = formatDisplayDeviceLabel(
+      hostname: deviceHostname,
+      displayName: source,
+      deviceUid: deviceUid,
+      fallback: '',
+    );
+    return label.isEmpty ? null : label;
+  }
 }
 
 /// Status bucket along a 24-hour aligned lane.

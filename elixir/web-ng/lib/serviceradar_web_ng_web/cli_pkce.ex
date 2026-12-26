@@ -18,8 +18,9 @@ defmodule ServiceRadarWebNGWeb.CliPkce do
   def client_id, do: @client_id
 
   @doc """
-  Returns `:ok` when the authorize query is one this server will consent,
-  otherwise `{:error, :invalid_request}`.
+  Returns `{:ok, request}` for a valid authorization request,
+  `{:error, :invalid_scope}` for disallowed or device-only scopes,
+  and `{:error, :invalid_request}` for malformed requests.
   """
   def validate_authorize(params, allowed_scopes) when is_map(params) and is_list(allowed_scopes) do
     with :ok <- equals(params["response_type"], "code"),
@@ -71,10 +72,12 @@ defmodule ServiceRadarWebNGWeb.CliPkce do
   defp state(value) when is_binary(value) and value != "" and byte_size(value) <= 256, do: :ok
   defp state(_), do: {:error, :invalid_request}
 
+  def supports_scopes?(scopes), do: "ansible.operate" not in scopes
+
   defp scope(value, allowed) when is_binary(value) and value != "" do
     requested = String.split(value, ~r/[\s,]+/, trim: true)
 
-    if requested != [] and Enum.all?(requested, &(&1 in allowed)) do
+    if requested != [] and supports_scopes?(requested) and Enum.all?(requested, &(&1 in allowed)) do
       :ok
     else
       {:error, :invalid_scope}

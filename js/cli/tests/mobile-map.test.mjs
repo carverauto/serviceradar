@@ -3,7 +3,7 @@ import test from "node:test"
 
 import {initialVariables, sampleRows} from "../harness/mobile-data.js"
 import {colourOf, mapLayers, pointRadius, prepareMap, sheetFor, startView} from "../harness/mobile-map.js"
-import {panelContent} from "../harness/mobile-panels.js"
+import {drawContent, panelContent} from "../harness/mobile-panels.js"
 
 const SITES = [
   {name: "SITE01", region: "east", longitude: "10.0", latitude: 50, status: "up", aps: 16, uid: "sr:1"},
@@ -149,7 +149,7 @@ test("panels show the bound field, aggregated as in the web editor", () => {
   const list = panelContent({visual_type: "status_list", data_binding: {label_field: "name"}}, SITES)
   assert.deepEqual(list.items[1], {label: "SITE02", text: "down"})
   const table = panelContent({visual_type: "table", display_config: {table_columns: [{field: "name", label: "Site"}]}}, SITES)
-  assert.deepEqual([table.columns, table.rows[0]], [["Site"], ["SITE01"]])
+  assert.deepEqual([table.columns, table.rows[0]], [["Site"], {cells: [{text: "SITE01", severity: null}], sheet: null}])
 })
 
 test("a map without points starts at its own view, and a tiny map still has a zoom", () => {
@@ -198,4 +198,262 @@ test("dotted fields reach into nested rows, and a literal key with a dot wins", 
   assert.equal(pointRadius(layer, nested[1]), 9)
   assert.deepEqual(sheetFor(layer, prepared[0].items[1]).fields, [{label: "Metadata site", text: "north"}])
   assert.equal(panelContent({visual_type: "stat", data_binding: {value_field: "metadata.aps"}}, nested).text, "13")
+})
+
+test("kpi_grid and multi-series line panels render from rows", () => {
+  const rows = [
+    {bucket: "2026-06-12T10:00:00Z", a: 10, b: 4},
+    {bucket: "2026-06-12T11:00:00Z", a: 20, b: 8},
+  ]
+
+  const kpi = panelContent({
+    visual_type: "kpi_grid",
+    display_config: {
+      kpi_items: [
+        {field: "a", label: "Metric A", unit: "ms", aggregate: "avg", caption: "Average"},
+        {field: "b", label: "Metric B", aggregate: "max"},
+      ],
+    },
+  }, rows)
+  assert.deepEqual(kpi, {
+    kind: "kpi_grid",
+    items: [
+      {label: "Metric A", text: "15 ms", caption: "Average", severity: null},
+      {label: "Metric B", text: "8", caption: null, severity: null},
+    ],
+  })
+
+  const multi = panelContent({
+    visual_type: "line",
+    data_binding: {time_field: "bucket", series_fields: [{field: "a", label: "A"}, {field: "b"}]},
+    display_config: {unit: "ms"},
+  }, rows)
+  assert.deepEqual(multi, {
+    kind: "line",
+    unit: "ms",
+    series: [
+      {name: "A", points: [10, 20]},
+      {name: "B", points: [4, 8]},
+    ],
+    thresholds: [],
+  })
+
+  const gapped = panelContent({
+    visual_type: "line",
+    data_binding: {time_field: "bucket", series_fields: [{field: "a", label: "A"}, {field: "b", label: "B"}, {field: "c", label: "C"}]},
+  }, [
+    {bucket: "2026-06-12T10:00:00Z", a: 10, b: null, c: null},
+    {bucket: "2026-06-12T11:00:00Z", a: 20, b: 8, c: null},
+    {bucket: "2026-06-12T12:00:00Z", a: 30, b: 9, c: null},
+  ])
+  assert.deepEqual(gapped.series, [
+    {name: "A", points: [10, 20, 30]},
+    {name: "B", points: [null, 8, 9]},
+    {name: "C", points: [null, null, null]},
+  ])
+
+  const descending = panelContent({
+    visual_type: "line",
+    data_binding: {time_field: "bucket", series_fields: [{field: "a", label: "A"}, {field: "b", label: "B"}]},
+  }, [
+    {bucket: "2026-06-12T12:00:00Z", a: 30, b: 9},
+    {bucket: "2026-06-12T11:00:00Z", a: 20, b: 8},
+    {bucket: "2026-06-12T10:00:00Z", a: 10},
+  ])
+  assert.deepEqual(descending.series, [
+    {name: "A", points: [10, 20, 30]},
+    {name: "B", points: [null, 8, 9]},
+  ])
+
+  const untimed = panelContent({
+    visual_type: "area",
+    data_binding: {time_field: "bucket", series_fields: [{field: "a", label: "A"}, {field: "b", label: "B"}]},
+  }, [
+    {bucket: "2026-06-12T10:00:00Z", a: 10, b: 4},
+    {bucket: "late", a: 15, b: 6},
+    {bucket: "2026-06-12T11:00:00Z", a: 20, b: 8},
+  ])
+  assert.deepEqual(untimed.series, [
+    {name: "A", points: [10, 20]},
+    {name: "B", points: [4, 8]},
+  ])
+})
+
+test("stat and count panels take their tone from thresholds", () => {
+  const rows = [{down_count: 2}, {down_count: 4}]
+  const band = {direction: "lower_is_better", warning: 1, critical: 5}
+  const stat = panelContent({visual_type: "stat", data_binding: {value_field: "down_count"}, display_config: {thresholds: band}}, rows)
+  assert.deepEqual(stat, {kind: "value", text: "6", severity: "critical"})
+  const count = panelContent({visual_type: "count", display_config: {thresholds: [{value: 3, tone: "warning"}]}}, rows)
+  assert.deepEqual(count, {kind: "value", text: "2", severity: null})
+  const plain = panelContent({visual_type: "stat", data_binding: {value_field: "down_count"}}, rows)
+  assert.equal(plain.severity, null)
+})
+
+test("threshold bands colour KPI values and chart thresholds become reference lines", () => {
+  const rows = [
+    {bucket: "2026-06-12T10:00:00Z", name: "SITE01", ap_count: 16, down_count: 0},
+    {bucket: "2026-06-12T11:00:00Z", name: "SITE02", ap_count: 9, down_count: 2},
+    {bucket: "2026-06-12T12:00:00Z", name: "SITE03", ap_count: 4, down_count: 6},
+  ]
+  const lowerIsBetter = {direction: "lower_is_better", warning: 1, critical: 5}
+  const kpi = panelContent({
+    visual_type: "kpi_grid",
+    display_config: {
+      kpi_items: [
+        {field: "down_count", label: "Down now", aggregate: "min", thresholds: lowerIsBetter},
+        {field: "down_count", label: "Down peak", aggregate: "max", thresholds: lowerIsBetter},
+        {field: "down_count", label: "Down mid", aggregate: "avg", thresholds: lowerIsBetter},
+        {field: "ap_count", label: "APs", aggregate: "min", thresholds: {direction: "higher_is_better", warning: 10, critical: 5}},
+      ],
+    },
+  }, rows)
+  assert.deepEqual(kpi.items.map((item) => item.severity), ["ok", "critical", "warning", "critical"])
+
+  const rules = [{value: 1, tone: "warning", label: "Warning"}, {value: 5, tone: "error", label: "Critical"}]
+  const line = panelContent({
+    visual_type: "line",
+    data_binding: {time_field: "bucket", series_fields: [{field: "ap_count"}, {field: "down_count"}]},
+    display_config: {thresholds: rules},
+  }, rows)
+  assert.deepEqual(line.thresholds, [
+    {value: 1, severity: "warning", label: "Warning"},
+    {value: 5, severity: "critical", label: "Critical"},
+  ])
+
+  const bars = panelContent({
+    visual_type: "bar",
+    data_binding: {label_field: "name", value_field: "down_count"},
+    display_config: {thresholds: rules},
+  }, rows)
+  assert.deepEqual(bars.items.map((item) => [item.label, item.severity]), [["SITE01", null], ["SITE02", "warning"], ["SITE03", "critical"]])
+  assert.deepEqual(bars.thresholds.map((entry) => entry.value), [1, 5])
+})
+
+test("table rows carry column threshold tones and the panel's detail sheet", () => {
+  const rows = [
+    {site_code: "S01", name: "SITE01", status: "up", ap_count: 16, down_count: 0, device_uid: "sr:device:example-1"},
+    {site_code: "S02", name: "SITE02", status: "down", ap_count: 9, down_count: 7, device_uid: null},
+  ]
+  const table = panelContent({
+    visual_type: "table",
+    display_config: {
+      table_columns: [
+        {field: "name", label: "Site"},
+        {field: "down_count", label: "Down", thresholds: {direction: "lower_is_better", warning: 1, critical: 5}},
+      ],
+    },
+    sheet: {title_field: "name", fields: ["site_code", "ap_count"], link: {type: "device", field: "device_uid"}},
+  }, rows)
+  assert.deepEqual(table.rows[0].cells, [{text: "SITE01", severity: null}, {text: "0", severity: "ok"}])
+  assert.equal(table.rows[1].cells[1].severity, "critical")
+  assert.deepEqual(table.rows[0].sheet, {
+    title: "SITE01",
+    fields: [{label: "Site code", text: "S01"}, {label: "Ap count", text: "16"}],
+    link: {type: "device", target: "sr:device:example-1"},
+  })
+  assert.equal(table.rows[1].sheet.link, null)
+})
+
+function withFakeDom(fn) {
+  const createNode = (tag, namespaceURI = null) => ({
+    tag,
+    namespaceURI,
+    attributes: {},
+    children: [],
+    setAttribute(name, value) {
+      this.attributes[name] = value
+    },
+    append(...nodes) {
+      this.children.push(...nodes)
+    },
+  })
+  const previous = globalThis.document
+  globalThis.document = {
+    createElement: (tag) => createNode(tag),
+    createElementNS: (ns, tag) => createNode(tag, ns),
+  }
+  try {
+    return fn()
+  } finally {
+    if (previous === undefined) delete globalThis.document
+    else globalThis.document = previous
+  }
+}
+
+const findAll = (node, tag) => {
+  if (!node || typeof node !== "object") return []
+  const matches = node.tag === tag ? [node] : []
+  return matches.concat((node.children || []).flatMap((child) => findAll(child, tag)))
+}
+
+test("line preview preserves all-null configured series order, color, and legend", () => {
+  const panel = {
+    visual_type: "line",
+    data_binding: {
+      time_field: "bucket",
+      series_fields: [{field: "a", label: "A"}, {field: "b", label: "B"}],
+    },
+  }
+  const content = panelContent(panel, [
+    {bucket: "2026-06-12T10:00:00Z", a: null, b: null},
+    {bucket: "2026-06-12T11:00:00Z", a: null, b: 8},
+  ])
+  assert.deepEqual(content, {
+    kind: "line",
+    unit: undefined,
+    series: [
+      {name: "A", points: [null, null]},
+      {name: "B", points: [null, 8]},
+    ],
+    thresholds: [],
+  })
+
+  const empty = panelContent(panel, [
+    {bucket: "2026-06-12T10:00:00Z", a: null, b: null},
+    {bucket: "2026-06-12T11:00:00Z", a: null, b: null},
+  ])
+  assert.deepEqual(empty, {kind: "empty"})
+
+  const root = withFakeDom(() => drawContent(content))
+  const circles = findAll(root, "circle")
+  const polylines = findAll(root, "polyline")
+  assert.equal(polylines.length, 0)
+  assert.equal(circles.length, 1)
+  assert.deepEqual(circles[0].attributes, {cx: "100", cy: "0", r: "1.5", style: "fill: #0ea5e9"})
+
+  const legend = findAll(root, "ul")[0]
+  assert.ok(legend, "legend should stay visible when an earlier series is all-null")
+  const items = findAll(legend, "li")
+  assert.equal(items.length, 2)
+  assert.equal(items[0].children[1], "A")
+  assert.equal(items[0].children[0].attributes.style, "background: var(--brand)")
+  assert.equal(items[1].children[1], "B")
+  assert.equal(items[1].children[0].attributes.style, "background: #0ea5e9")
+})
+
+test("line preview draws circles for isolated finite samples and polylines only for runs", () => {
+  const cases = [
+    {points: [8], circles: [{cx: "0", cy: "0"}], polylines: 0},
+    {points: [null, 8, null], circles: [{cx: "50", cy: "0"}], polylines: 0},
+    {points: [8, null], circles: [{cx: "0", cy: "0"}], polylines: 0},
+    {points: [1, null, 8, Number.NaN, 2, 4], circles: [{cx: "0", cy: "35"}, {cx: "40", cy: "0"}], polylines: 1},
+  ]
+
+  for (const {points, circles: expectedCircles, polylines: expectedPolylines} of cases) {
+    const root = withFakeDom(() => drawContent({kind: "line", series: [{name: "S", points}], thresholds: []}))
+    const circles = findAll(root, "circle")
+    const polylines = findAll(root, "polyline")
+    assert.equal(circles.length, expectedCircles.length, JSON.stringify(points))
+    expectedCircles.forEach((coords, index) => {
+      assert.equal(circles[index].attributes.cx, coords.cx, JSON.stringify(points))
+      assert.equal(circles[index].attributes.cy, coords.cy, JSON.stringify(points))
+      assert.ok(Number(circles[index].attributes.r) > 0)
+      assert.equal(circles[index].attributes.style, "fill: var(--brand)")
+    })
+    assert.equal(polylines.length, expectedPolylines, JSON.stringify(points))
+    for (const line of polylines) {
+      assert.ok(line.attributes.points.split(" ").length >= 2, "polyline must have at least 2 points")
+    }
+  }
 })

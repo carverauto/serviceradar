@@ -1,3 +1,7 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+
 import '../../core/models/alert.dart';
 import '../../core/models/device.dart';
 import '../../core/models/json_helpers.dart';
@@ -150,7 +154,17 @@ String? formatLinkSpeed(BigInt? speedBps) {
 }
 
 /// Data source contract for the Devices Scale screens.
-abstract interface class DevicesDataSource {
+abstract class DevicesDataSource {
+  /// Optional cached fleet snapshot for instant tab-switch rendering.
+  DeviceFleetSnapshot? get cachedFleet => null;
+
+  /// Timestamp when [cachedFleet] was last fetched.
+  DateTime? get cachedFleetAt => null;
+
+  /// Notifies listeners when the cached fleet snapshot updates (for example
+  /// after disk hydration or a background startup prefetch).
+  ValueListenable<DeviceFleetSnapshot?>? get fleetListenable => null;
+
   Future<DeviceFleetSnapshot> loadFleet({required DateTime now});
   Future<List<DeviceRecord>> searchDevices(
     String query, {
@@ -181,21 +195,174 @@ class SrqlDevicesDataSource implements DevicesDataSource {
     required this.api,
     required this.baseUri,
     required this.auth,
+    this.loadDiskCache,
+    this.saveDiskCache,
+    this.clearDiskCache,
   });
 
   final ServiceRadarApi api;
   final Uri baseUri;
   final ApiAuth auth;
+  final Future<({Map<String, Object?> snapshot, DateTime cachedAt})?>
+  Function()?
+  loadDiskCache;
+  final Future<void> Function(Map<String, Object?> snapshot, DateTime cachedAt)?
+  saveDiskCache;
+  final Future<void> Function()? clearDiskCache;
 
-  Future<SrqlResult> _srql(String query) => auth.run(
-    (token) =>
-        api.runSrqlQuery(baseUri: baseUri, accessToken: token, query: query),
-  );
+  Future<SrqlResult> _srql(String query) async {
+    try {
+      return await auth.run(
+        (token) => api.runSrqlQuery(
+          baseUri: baseUri,
+          accessToken: token,
+          query: query,
+        ),
+      );
+    } on MobileHttpException catch (error) {
+      if (_deniesInventory(error, query)) _evictFleet();
+      rethrow;
+    }
+  }
+
+  static bool _deniesInventory(Object error, String query) =>
+      error is MobileHttpException &&
+      error.isAccessDenied &&
+      (query == 'in:devices' || query.startsWith('in:devices '));
+
+  void _evictFleet() {
+    clearCache();
+    final clear = clearDiskCache;
+    if (clear != null) unawaited(clear().catchError((Object _) {}));
+  }
+
+  static const Duration _cacheTtl = Duration(seconds: 60);
+
+  DeviceFleetSnapshot? _cachedFleet;
+  DateTime? _cachedFleetAt;
+  Future<DeviceFleetSnapshot>? _inFlightFleet;
+  int _cacheGeneration = 0;
+  final ValueNotifier<DeviceFleetSnapshot?> _fleetNotifier =
+      ValueNotifier<DeviceFleetSnapshot?>(null);
+
+  @override
+  DeviceFleetSnapshot? get cachedFleet => _cachedFleet;
+
+  @override
+  DateTime? get cachedFleetAt => _cachedFleetAt;
+
+  @override
+  ValueListenable<DeviceFleetSnapshot?> get fleetListenable => _fleetNotifier;
+
+  /// Clears all in-memory fleet, group-key, and segment caches.
+  void clearCache() {
+    _cacheGeneration++;
+    _cachedFleet = null;
+    _cachedFleetAt = null;
+    _inFlightFleet = null;
+    _rawKeysByGroup.clear();
+    _segmentCache.clear();
+    _fleetNotifier.value = null;
+  }
+
+  /// Populates the in-memory cache from [loadDiskCache] when empty.
+  Future<void> hydrateFromDisk() async {
+    final loader = loadDiskCache;
+    if (_cachedFleet != null || loader == null) return;
+    final gen = _cacheGeneration;
+    ({Map<String, Object?> snapshot, DateTime cachedAt})? entry;
+    try {
+      entry = await loader();
+    } catch (_) {
+      return;
+    }
+    if (entry == null || gen != _cacheGeneration || _cachedFleet != null) {
+      return;
+    }
+    final snapshot = DeviceFleetSnapshot.fromCacheJson(entry.snapshot);
+    if (snapshot == null) return;
+    _cachedFleet = snapshot;
+    _cachedFleetAt = entry.cachedAt.toUtc();
+    _rawKeysByGroup.clear();
+    for (final groupEntry in snapshot.serverGroups.entries) {
+      final map = <String, Set<String>>{};
+      for (final group in groupEntry.value) {
+        if (group.rawKeys.isNotEmpty) {
+          map[group.id] = group.rawKeys.toSet();
+        }
+      }
+      if (map.isNotEmpty) {
+        _rawKeysByGroup[groupEntry.key] = map;
+      }
+    }
+    _fleetNotifier.value = snapshot;
+  }
+
+  /// Hydrates cached fleet data from disk and quietly refreshes when missing
+  /// or older than [_cacheTtl]. Never throws uncaught errors.
+  Future<void> warmCache({required DateTime now}) async {
+    await hydrateFromDisk();
+    final cachedAt = _cachedFleetAt;
+    final age = cachedAt == null
+        ? null
+        : now.toUtc().difference(cachedAt.toUtc());
+    final isFresh =
+        _cachedFleet != null &&
+        age != null &&
+        !age.isNegative &&
+        age < _cacheTtl;
+    if (isFresh) return;
+    try {
+      await loadFleet(now: now);
+    } catch (_) {
+      // Best-effort startup prefetch: swallow errors quietly.
+    }
+  }
+
+  Future<void> _persistFleet(
+    DeviceFleetSnapshot snapshot,
+    DateTime cachedAt,
+  ) async {
+    final saver = saveDiskCache;
+    if (saver == null) return;
+    try {
+      await saver(snapshot.toCacheJson(), cachedAt);
+    } catch (_) {
+      // Best-effort persistence: ignore cache write failures.
+    }
+  }
 
   /// Raw server keys behind normalized group labels so [loadGroupDevices]
   /// sends exact SRQL filters for merged device types (e.g. `ap` + `access_point`).
   final Map<DeviceGroupBy, Map<String, Set<String>>> _rawKeysByGroup =
       <DeviceGroupBy, Map<String, Set<String>>>{};
+
+  final Map<String, ({List<DeviceRecord> rows, DateTime cachedAt})>
+  _segmentCache = <String, ({List<DeviceRecord> rows, DateTime cachedAt})>{};
+
+  List<DeviceRecord>? _readSegmentCache(String key, DateTime utcNow) {
+    final entry = _segmentCache[key];
+    if (entry == null) return null;
+    final age = utcNow.difference(entry.cachedAt);
+    if (age.isNegative || age >= _cacheTtl) {
+      _segmentCache.remove(key);
+      return null;
+    }
+    return entry.rows;
+  }
+
+  void _writeSegmentCache(
+    String key,
+    List<DeviceRecord> rows,
+    DateTime utcNow,
+    int gen,
+  ) {
+    if (gen != _cacheGeneration) return;
+    _segmentCache[key] = (
+      rows: List<DeviceRecord>.unmodifiable(rows),
+      cachedAt: utcNow,
+    );
+  }
 
   bool _isHttp400(Object error) =>
       error is MobileHttpException && error.statusCode == 400;
@@ -207,6 +374,7 @@ class SrqlDevicesDataSource implements DevicesDataSource {
     try {
       return await _srql(query);
     } catch (err) {
+      if (_deniesInventory(err, query)) rethrow;
       onError?.call(err);
       return null;
     }
@@ -249,17 +417,39 @@ class SrqlDevicesDataSource implements DevicesDataSource {
     required bool online,
     required DateTime now,
   }) async {
+    final utcNow = now.toUtc();
+    final cacheKey = 'fleet|${online ? 'online' : 'offline'}';
+    final cached = _readSegmentCache(cacheKey, utcNow);
+    if (cached != null) return cached;
+
+    final gen = _cacheGeneration;
     final result = online
         ? await _loadOnlineSegment()
-        : await _loadOfflineSegment(now.toUtc());
-    return result.results
+        : await _loadOfflineSegment(utcNow);
+    final rows = result.results
         .map(DeviceRecord.fromJson)
         .take(maxVisibleDeviceRows)
         .toList(growable: false);
+    _writeSegmentCache(cacheKey, rows, utcNow, gen);
+    return rows;
   }
 
   @override
-  Future<DeviceFleetSnapshot> loadFleet({required DateTime now}) async {
+  Future<DeviceFleetSnapshot> loadFleet({required DateTime now}) {
+    final existing = _inFlightFleet;
+    if (existing != null) return existing;
+    late final Future<DeviceFleetSnapshot> future;
+    future = _fetchFleet(now: now).whenComplete(() {
+      if (identical(_inFlightFleet, future)) {
+        _inFlightFleet = null;
+      }
+    });
+    _inFlightFleet = future;
+    return future;
+  }
+
+  Future<DeviceFleetSnapshot> _fetchFleet({required DateTime now}) async {
+    final gen = _cacheGeneration;
     final utcNow = now.toUtc();
     Object? firstError;
     void recordError(Object error) => firstError ??= error;
@@ -268,11 +458,14 @@ class SrqlDevicesDataSource implements DevicesDataSource {
       try {
         return await _loadOfflineSegment(utcNow);
       } catch (err) {
+        if (err is MobileHttpException && err.isAccessDenied) rethrow;
         recordError(err);
         return null;
       }
     }
 
+    // Phase 1: critical path (9 queries instead of 14). Per-dimension >30d
+    // stale breakdowns and the stale sample are skipped unless staleCount > 0.
     final results = await Future.wait<SrqlResult?>(<Future<SrqlResult?>>[
       // 0: True totals by availability.
       _trySrql(
@@ -315,25 +508,8 @@ class SrqlDevicesDataSource implements DevicesDataSource {
         'limit:$maxVisibleDeviceRows',
         onError: recordError,
       ),
-      // 8: Optional >30d stale sample (older servers may return HTTP 400).
-      _trySrql(
-        SrqlQueryBuilder.devicesNotSeenOver30Days(
-          now: utcNow,
-          limit: maxVisibleDeviceRows,
-        ),
-      ),
-      // 9: Optional true >30d stale count (older servers may return HTTP 400).
+      // 8: Optional true >30d stale count (older servers may return HTTP 400).
       _trySrql(SrqlQueryBuilder.devicesNotSeenOver30DaysCount(now: utcNow)),
-      // 10-13: Optional >30d stale counts per breakdown dimension.
-      for (final field in const <String>[
-        'type',
-        'vendor_name',
-        'tags.site',
-        'network',
-      ])
-        _trySrql(
-          SrqlQueryBuilder.devicesNotSeenOver30DaysBy(field, now: utcNow),
-        ),
     ]);
 
     final totalsRes = results[0];
@@ -344,16 +520,48 @@ class SrqlDevicesDataSource implements DevicesDataSource {
     final historyRes = results[5];
     final offlineRes = results[6];
     final onlineRes = results[7];
-    final staleRes = results[8];
-    final staleCountRes = results[9];
-    List<Map<String, Object?>> staleRowsAt(int index) =>
-        results[index]?.results ?? const <Map<String, Object?>>[];
+    final staleCountRes = results[8];
 
     final anySucceeded = results.any((r) => r != null);
     final fatalError = firstError;
     if (!anySucceeded && fatalError != null) {
       throw fatalError;
     }
+
+    final serverStaleCount = staleCountRes == null
+        ? null
+        : _parseCount(staleCountRes.results);
+
+    // Phase 2: only fetch stale sample + per-dimension stale breakdowns when
+    // the server confirms >30d stale devices exist.
+    SrqlResult? staleRes;
+    final staleByDimension = <int, List<Map<String, Object?>>>{};
+    if (serverStaleCount != null && serverStaleCount > 0) {
+      final phase2 = await Future.wait<SrqlResult?>(<Future<SrqlResult?>>[
+        _trySrql(
+          SrqlQueryBuilder.devicesNotSeenOver30Days(
+            now: utcNow,
+            limit: maxVisibleDeviceRows,
+          ),
+        ),
+        for (final field in const <String>[
+          'type',
+          'vendor_name',
+          'tags.site',
+          'network',
+        ])
+          _trySrql(
+            SrqlQueryBuilder.devicesNotSeenOver30DaysBy(field, now: utcNow),
+          ),
+      ]);
+      staleRes = phase2[0];
+      for (var i = 0; i < 4; i++) {
+        staleByDimension[i] =
+            phase2[i + 1]?.results ?? const <Map<String, Object?>>[];
+      }
+    }
+    List<Map<String, Object?>> staleRowsAt(int dimIndex) =>
+        staleByDimension[dimIndex] ?? const <Map<String, Object?>>[];
 
     final merged = <String, DeviceRecord>{};
     for (final res in <SrqlResult?>[offlineRes, onlineRes, staleRes]) {
@@ -374,28 +582,28 @@ class SrqlDevicesDataSource implements DevicesDataSource {
         ? _parseAvailabilityTotals(totalsRes.results)
         : null;
     final serverGroups = <DeviceGroupBy, List<DeviceGroupSummary>>{};
-    _rawKeysByGroup.clear();
+    final nextRawKeys = <DeviceGroupBy, Map<String, Set<String>>>{};
 
     if (typeRes != null) {
       final parsed = _parseServerGroupRows(
         typeRes.results,
         DeviceGroupBy.type,
-        staleRows: staleRowsAt(10),
+        staleRows: staleRowsAt(0),
       );
       if (parsed.groups.isNotEmpty) {
         serverGroups[DeviceGroupBy.type] = parsed.groups;
-        _rawKeysByGroup[DeviceGroupBy.type] = parsed.rawKeys;
+        nextRawKeys[DeviceGroupBy.type] = parsed.rawKeys;
       }
     }
     if (vendorRes != null) {
       final parsed = _parseServerGroupRows(
         vendorRes.results,
         DeviceGroupBy.vendor,
-        staleRows: staleRowsAt(11),
+        staleRows: staleRowsAt(1),
       );
       if (parsed.groups.isNotEmpty) {
         serverGroups[DeviceGroupBy.vendor] = parsed.groups;
-        _rawKeysByGroup[DeviceGroupBy.vendor] = parsed.rawKeys;
+        nextRawKeys[DeviceGroupBy.vendor] = parsed.rawKeys;
       }
     }
     var serverHasSiteTags = false;
@@ -403,23 +611,23 @@ class SrqlDevicesDataSource implements DevicesDataSource {
       final parsed = _parseServerGroupRows(
         siteRes.results,
         DeviceGroupBy.site,
-        staleRows: staleRowsAt(12),
+        staleRows: staleRowsAt(2),
       );
       serverHasSiteTags = parsed.hasNonEmptySite;
       if (serverHasSiteTags && parsed.groups.isNotEmpty) {
         serverGroups[DeviceGroupBy.site] = parsed.groups;
-        _rawKeysByGroup[DeviceGroupBy.site] = parsed.rawKeys;
+        nextRawKeys[DeviceGroupBy.site] = parsed.rawKeys;
       }
     }
     if (networkRes != null) {
       final parsed = _parseServerGroupRows(
         networkRes.results,
         DeviceGroupBy.network,
-        staleRows: staleRowsAt(13),
+        staleRows: staleRowsAt(3),
       );
       if (parsed.groups.isNotEmpty) {
         serverGroups[DeviceGroupBy.network] = parsed.groups;
-        _rawKeysByGroup[DeviceGroupBy.network] = parsed.rawKeys;
+        nextRawKeys[DeviceGroupBy.network] = parsed.rawKeys;
       }
     }
 
@@ -427,9 +635,6 @@ class SrqlDevicesDataSource implements DevicesDataSource {
         ? _parseOutageWave24h(historyRes.results, utcNow)
         : baseSnapshot.wentOffline24h;
 
-    final serverStaleCount = staleCountRes == null
-        ? null
-        : _parseCount(staleCountRes.results);
     final notSeen30dCount = serverStaleCount ?? baseSnapshot.notSeen30dCount;
 
     final int totalCount;
@@ -445,7 +650,7 @@ class SrqlDevicesDataSource implements DevicesDataSource {
     final onlineCount = totals?.online ?? baseSnapshot.onlineCount;
     final unknownCount = totals?.unknown ?? baseSnapshot.unknownCount;
 
-    return DeviceFleetSnapshot(
+    final snapshot = DeviceFleetSnapshot(
       totalCount: totalCount,
       offlineCount: offlineCount,
       onlineCount: onlineCount,
@@ -460,6 +665,16 @@ class SrqlDevicesDataSource implements DevicesDataSource {
         serverGroups,
       ),
     );
+    if (gen == _cacheGeneration) {
+      _rawKeysByGroup
+        ..clear()
+        ..addAll(nextRawKeys);
+      _cachedFleet = snapshot;
+      _cachedFleetAt = utcNow;
+      _fleetNotifier.value = snapshot;
+      unawaited(_persistFleet(snapshot, utcNow));
+    }
+    return snapshot;
   }
 
   /// Loads up to [limit] matching devices for a server-counted group drill-in.
@@ -515,6 +730,15 @@ class SrqlDevicesDataSource implements DevicesDataSource {
     }
 
     final availFilter = availability?.trim().toLowerCase();
+    final utcNow = now.toUtc();
+    final sortedRawKeys = List<String>.of(values)..sort();
+    final cacheKey =
+        'group|${groupBy.name}|$groupKey|${sortedRawKeys.join('\u0000')}|'
+        '${availFilter ?? 'all'}|$clamped';
+    final cached = _readSegmentCache(cacheKey, utcNow);
+    if (cached != null) return cached;
+
+    final gen = _cacheGeneration;
     final isAvailable = availFilter == 'available';
     final isUnavailable = availFilter == 'unavailable';
     if (isAvailable) {
@@ -525,7 +749,7 @@ class SrqlDevicesDataSource implements DevicesDataSource {
 
     final cutoffClause = isUnavailable
         ? 'availability_changed_at:>='
-              '${srqlIsoTime(now.toUtc().subtract(const Duration(days: 30)))}'
+              '${srqlIsoTime(utcNow.subtract(const Duration(days: 30)))}'
         : null;
     final primarySort = isAvailable
         ? 'sort:hostname:asc'
@@ -570,10 +794,12 @@ class SrqlDevicesDataSource implements DevicesDataSource {
       }
     }
 
-    return result.results
+    final rows = result.results
         .map(DeviceRecord.fromJson)
         .take(clamped)
         .toList(growable: false);
+    _writeSegmentCache(cacheKey, rows, utcNow, gen);
+    return rows;
   }
 
   @override

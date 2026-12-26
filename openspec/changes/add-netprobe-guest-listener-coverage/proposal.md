@@ -49,7 +49,7 @@ The work is staged so the cheaper half ships on its own:
 | Phase | Result | Touches |
 | --- | --- | --- |
 | 1 | Guest listeners are complete and labelled with their guest, listed on the Proxmox node's device grouped by guest | eBPF record, netprobe, proto, device page |
-| 2 | Each guest's listeners appear on the guest's own device | netprobe snapshot fan-out, agent, core decoder and resolution, device page |
+| 2 | Each guest's listeners also appear on the guest's own device; the node keeps its grouped list | netprobe snapshot fan-out, agent, core decoder and resolution, device page |
 
 Phase 1 needs no identity resolution and is useful alone. Phase 2 is where the
 device-identity risk is, and it can be declined without losing phase 1.

@@ -45,20 +45,11 @@ rust_binary(
         ":build_script",
         "//rust/config-bootstrap:config_bootstrap",
         "//rust/kvutil",
+        "//rust/snmp-trap:snmp_trap",
     ],
 )
 
 rust_test(
     name = "trapd_test",
     crate = ":trapd",
-    env = {
-        # The CI profile keeps no example database, which a test sandbox cannot write,
-        # and fixes the seed, so a run tries the same cases every time.
-        "HEGEL_DEFAULT_PROFILE": "ci",
-        "HEGEL_TEST_CASES": "1000",
-    },
-    deps = all_crate_deps(
-        cargo_only = True,
-        normal_dev = True,
-    ),
 )
