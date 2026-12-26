@@ -287,9 +287,14 @@ jobs:
       - name: Validate restored external bundle
         env:
           SOURCE_COMMIT: ${{ needs.build.outputs.source_commit }}
+          PLUGIN_ID: ${{ needs.build.outputs.plugin_id }}
           PLUGIN_VERSION: ${{ needs.build.outputs.plugin_version }}
         run: |
           set -euo pipefail
+          if [[ ! "${PLUGIN_ID}" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
+            echo "Invalid external plugin id" >&2
+            exit 1
+          fi
           metadata_files=(external-plugin-dist/*.metadata.json)
           if [[ "${#metadata_files[@]}" -ne 1 || ! -f "${metadata_files[0]}" ]]; then
             echo "Expected exactly one external plugin metadata file" >&2
@@ -300,7 +305,7 @@ jobs:
           python3 ./scripts/validate-external-wasm-plugin-bundle.py \
             --metadata "${metadata}" \
             --bundle "${bundle}" \
-            --plugin-id "${{ needs.build.outputs.plugin_id }}" \
+            --plugin-id "${PLUGIN_ID}" \
             --version "${PLUGIN_VERSION}" \
             --source-commit "${SOURCE_COMMIT}"
 

@@ -80,4 +80,12 @@ bash -n \
 python3 "${repo_root}/scripts/test-publish-external-wasm-plugin-release.py"
 python3 "${repo_root}/scripts/test-validate-external-wasm-plugin-bundle.py"
 
+# Under Bazel, PyYAML comes from the pinned @pyyaml runfiles; elsewhere, from the host.
+yaml_path="${PYTHONPATH:-}"
+if [[ -n "${TEST_SRCDIR:-}" ]]; then
+  yaml_paths=("${TEST_SRCDIR}"/*pyyaml/lib)
+  yaml_path="${yaml_paths[0]}"
+fi
+PYTHONPATH="${yaml_path}" python3 "${repo_root}/scripts/test-external-wasm-plugin-publish-inputs.py"
+
 echo "external Wasm plugin protected release contracts verified"
