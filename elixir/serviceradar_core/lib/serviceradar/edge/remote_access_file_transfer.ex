@@ -44,6 +44,8 @@ defmodule ServiceRadar.Edge.RemoteAccessFileTransfer do
     :retention_expires_at
   ]
 
+  @terminal_statuses [:completed, :denied, :failed, :canceled, :quota_exhausted]
+
   @finish_fields [
     :status,
     :byte_count,
@@ -148,6 +150,12 @@ defmodule ServiceRadar.Edge.RemoteAccessFileTransfer do
     policy action(:destroy) do
       authorize_if actor_attribute_equals(:role, :system)
     end
+  end
+
+  changes do
+    # A finished transfer keeps its outcome. The filter is part of the UPDATE, so it also holds
+    # for a caller that read the row before it finished; that caller gets a StaleRecord error.
+    change filter(expr(status not in ^@terminal_statuses)), on: [:update]
   end
 
   attributes do
