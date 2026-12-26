@@ -9,6 +9,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.ControlPlaneArchiveDestination do
 
   alias ServiceRadar.Camera.ArchiveDestinationActivation
   alias ServiceRadarWebNGWeb.ControlPlaneJSON
+  alias ServiceRadarWebNGWeb.RefusedRequestBody
 
   @body_limit 1_024
   @refusals [
@@ -30,7 +31,8 @@ defmodule ServiceRadarWebNGWeb.Plugs.ControlPlaneArchiveDestination do
       _other -> conn
     end
   rescue
-    _ in [DBConnection.ConnectionError, Postgrex.Error] -> unavailable(conn)
+    _ in [DBConnection.ConnectionError, Postgrex.Error] ->
+      conn |> RefusedRequestBody.close_connection() |> unavailable()
   end
 
   defp activate(conn) do

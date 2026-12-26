@@ -17,6 +17,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.ControlPlaneStorageEntitlements do
   alias ServiceRadar.Storage.StorageEntitlements
   alias ServiceRadar.Storage.StorageUsageReports
   alias ServiceRadarWebNGWeb.ControlPlaneJSON
+  alias ServiceRadarWebNGWeb.RefusedRequestBody
 
   @body_limit 16_384
   @max_usage_days 31
@@ -81,7 +82,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.ControlPlaneStorageEntitlements do
     end
   rescue
     _ in [DBConnection.ConnectionError, Postgrex.Error] ->
-      respond(conn, 503, %{status: "storage_entitlement_unavailable"})
+      conn |> RefusedRequestBody.close_connection() |> respond(503, %{status: "storage_entitlement_unavailable"})
   end
 
   defp entitlement(%{method: "GET"} = conn) do

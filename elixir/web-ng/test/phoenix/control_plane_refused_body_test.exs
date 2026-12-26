@@ -5,6 +5,7 @@ defmodule ServiceRadarWebNGWeb.ControlPlaneRefusedBodyTest do
   import Plug.Test
 
   alias ServiceRadarWebNGWeb.ControlPlaneRuntimeRouter
+  alias ServiceRadarWebNGWeb.Plugs.ControlPlaneMediaWorkerGrants
 
   @moduletag :db_free
 
@@ -22,9 +23,18 @@ defmodule ServiceRadarWebNGWeb.ControlPlaneRefusedBodyTest do
     def get_singleton(actor: _actor), do: raise(DBConnection.ConnectionError, "unavailable")
   end
 
+  defmodule UnavailableGrantIssuer do
+    @moduledoc false
+    def issue_read_grant(_installation, _document, _opts), do: raise(DBConnection.ConnectionError, "unavailable")
+  end
+
   setup do
     previous =
-      for key <- [:control_plane_runtime, :settings_backup_destination_module] do
+      for key <- [
+            :control_plane_runtime,
+            :settings_backup_destination_module,
+            :control_plane_media_worker_grants_issuer
+          ] do
         {key, Application.fetch_env(:serviceradar_web_ng, key)}
       end
 
@@ -61,6 +71,24 @@ defmodule ServiceRadarWebNGWeb.ControlPlaneRefusedBodyTest do
     conn = :post |> request(@export, "application/json", "{}") |> route()
     assert conn.status == 503
     assert get_resp_header(conn, "connection") == ["close"]
+  end
+
+  test "a storage failure while issuing a read grant ends an HTTP/1.1 connection" do
+    Application.put_env(:serviceradar_web_ng, :control_plane_media_worker_grants_issuer, UnavailableGrantIssuer)
+
+    request =
+      :post
+      |> conn("/v1/media/workers/read-grants", "{}")
+      |> put_req_header("content-type", "application/json")
+      |> put_private(:control_plane_media_worker_installation, %{})
+
+    http_1 = ControlPlaneMediaWorkerGrants.call(request, [])
+    assert http_1.status == 503
+    assert get_resp_header(http_1, "connection") == ["close"]
+
+    http_2 = request |> put_http_protocol(:"HTTP/2") |> ControlPlaneMediaWorkerGrants.call([])
+    assert http_2.status == 503
+    assert get_resp_header(http_2, "connection") == []
   end
 
   test "a document that was read to its end leaves the connection open" do

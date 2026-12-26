@@ -12,6 +12,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.ControlPlaneAddonUpdatePolicy do
 
   alias ServiceRadarWebNG.Plugins.AddonUpdatePolicy
   alias ServiceRadarWebNGWeb.ControlPlaneJSON
+  alias ServiceRadarWebNGWeb.RefusedRequestBody
 
   @body_limit 4_096
   @addon_id_regex ~r/\A[a-z0-9][a-z0-9._-]{0,127}\z/
@@ -67,7 +68,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.ControlPlaneAddonUpdatePolicy do
     end
   rescue
     _ in [DBConnection.ConnectionError, Postgrex.Error] ->
-      respond(conn, 503, %{status: "storage_unavailable"})
+      conn |> RefusedRequestBody.close_connection() |> respond(503, %{status: "storage_unavailable"})
   end
 
   defp apply_policy(conn, addon_id, %{"update_policy" => update_policy} = document) when map_size(document) == 1 do

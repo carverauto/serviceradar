@@ -16,6 +16,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.ControlPlaneMediaWorkerGrants do
   alias ServiceRadar.Camera.VisualWorkerReadGrants
   alias ServiceRadar.Credentials.CredentialBrokerGrant
   alias ServiceRadarWebNGWeb.ControlPlaneJSON
+  alias ServiceRadarWebNGWeb.RefusedRequestBody
 
   @body_limit 8_192
 
@@ -90,7 +91,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.ControlPlaneMediaWorkerGrants do
     end
   rescue
     _ in [DBConnection.ConnectionError, Postgrex.Error] ->
-      respond(conn, 503, %{status: "media_worker_grants_unavailable"})
+      conn |> RefusedRequestBody.close_connection() |> respond(503, %{status: "media_worker_grants_unavailable"})
   end
 
   defp dispatch(conn), do: respond(conn, 404, %{status: "not_found"})
