@@ -154,6 +154,24 @@ fn a_label_does_not_hide_a_definition_without_an_oid() {
 }
 
 #[test]
+fn only_the_last_definition_of_a_name_is_reported_without_an_oid() {
+    let body = "x OBJECT IDENTIFIER ::= { enterprises 99999 }\n\
+        x OBJECT IDENTIFIER ::= { missing 1 }";
+    let text = module_text("ACME-MIB", body);
+    let compiled = Collection::single(&text).compile();
+
+    let objects = compiled.findings("unresolved_object");
+    let names: Vec<(u64, &str)> = objects
+        .iter()
+        .map(|(_, line, name, _)| (*line, *name))
+        .collect();
+    assert_eq!(names, [(line_of(&text, "missing"), "x")], "{objects:?}");
+    let repeated = compiled.findings("duplicate_name");
+    assert_eq!(repeated.len(), 1, "{repeated:?}");
+    assert_eq!(repeated[0].2, "x");
+}
+
+#[test]
 fn a_name_that_is_defined_twice_is_reported_and_has_the_last_oid() {
     let body = [
         scalar("level", "enterprises 99999 1"),
