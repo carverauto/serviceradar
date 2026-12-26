@@ -1,7 +1,7 @@
 defmodule ServiceRadarWebNGWeb.RefusedRequestBody do
   @moduledoc """
-  Ends the connection after a response to a request whose body was not read to
-  its end.
+  Prevents HTTP/1.x connection reuse when the responding `conn` cannot
+  confirm that the server finished reading the request body.
 
   An HTTP/1.x connection carries one request after another, so it can be reused
   only when the server knows that it has read the current body to its end. As a

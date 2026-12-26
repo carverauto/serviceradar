@@ -105,7 +105,7 @@ defmodule ServiceRadarWebNGWeb.Api.FieldSurveyStreamController do
             )
 
             conn
-            |> put_status(:payload_too_large)
+            |> put_status(:request_entity_too_large)
             |> json(%{ok: false, error: "artifact_too_large"})
 
           {:error, :empty_artifact} ->
