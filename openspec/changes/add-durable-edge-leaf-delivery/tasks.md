@@ -23,7 +23,7 @@
 
 ## 5. Bundles, limits and status
 - [ ] 5.1 Generated collector configuration for an edge site sets a 7-day age for `events` and `flows`; sizes stay as in `jetstream-sizes.env`. flowgger and trapd create and reconcile the size and age of `events` as otel does; `serviceradar-trapd.service` loads `jetstream-sizes.env`.
-- [ ] 5.2 Status, waiting count and expired-unread count on the edge site page and its API, beside the site's connection status; the registry fields and counting rule of design.md D10; status checks with reply inboxes under `sr.leafread.<domain>.`; the two events.
+- [ ] 5.2 Status, waiting count and expired-unread count on the edge site page and its API, beside the site's connection status; the registry fields and counting rule of design.md D10, with the status check performed by the stream's reader, which stores `last` and the total in one update; status checks with reply inboxes under `sr.leafread.<domain>.`; the two events.
 - [ ] 5.3 Show the waiting count in the revoke confirmation.
 
 ## 6. Proof
@@ -31,7 +31,7 @@ Each test runs a real hub and leaf on the shipped NATS versions, waits for a sig
 - [ ] 6.1 Extend the hub and leaf harness of `//integration_tests/edge_record:nats_certificate_revocation_test`, including its local authorization and certificates, which the design tests did not cover.
 - [ ] 6.2 Messages stored during a link cut arrive once, with a hub restart during the cut. Show that the test fails on the code before this change.
 - [ ] 6.3 The leaf's process is killed under load; the leaf's store is replaced; the telemetry store is down while the leaf receives.
-- [ ] 6.4 Messages that expire on the leaf during a cut are counted once and raise the event, both when a new message is read before any status check and when nothing new arrives. Read messages that expire, messages that aged out before the switch, and delivered messages dropped on the way count as zero lost.
+- [ ] 6.4 Messages that expire on the leaf during a cut are counted once and raise the event, both when a new message is read before any status check and when nothing new arrives. Read messages that expire, also when new messages follow, messages that aged out before the switch, the first message of a leaf switched while its stream was empty, and delivered messages dropped on the way count as zero lost.
 - [ ] 6.5 200 leaves with up to three readers each on one coordinator, most idle and some unreachable: record the coordinator's CPU, memory, pull rate and the highest message rate it sustains, and show that hub streams and healthy leaves are not delayed.
 - [ ] 6.6 On a non-production leaf, repeat the check that found the defect: one marked message before, during and after a link cut, each looked up in ServiceRadar.
 

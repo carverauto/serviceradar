@@ -243,9 +243,9 @@ retried; meanwhile the leaf stores everything.
 
 Messages that crossed live before the switch are read again once. Syslog and flow
 messages carry a message ID or a content-based key, and BMP event rows from
-`arancini.peers.>` and `arancini.updates.>` already have a content-based identity, so they map to the rows they already have. OTLP
-logs and traps have neither, so those still on the leaf are stored a second time,
-once. Starting later would avoid repeats but could skip an earlier outage's
+`arancini.peers.>` and `arancini.updates.>` already have a content-based
+identity, so they map to the rows they already have. OTLP logs and traps have
+neither, so those still on the leaf are stored a second time, once. Starting later would avoid repeats but could skip an earlier outage's
 messages, which is the loss this change exists to end.
 
 The switch has no off setting. Two delivery paths would each need tests and
@@ -266,8 +266,8 @@ support.
 
 ### D10: What operators see
 
-Core reads each leaf's stream and durable state every minute. The edge site page
-shows, beside the site's connected or disconnected status that
+Each leaf stream's reader checks its stream and durable state every minute. The
+edge site page shows, beside the site's connected or disconnected status that
 `add-token-edge-leaf-onboarding` owns, one of: reading, catching up (with the
 number waiting), unreachable since a time, or not durable (with the reason and
 what to do). It also shows the time of the last message read and the number that
@@ -275,19 +275,22 @@ expired unread.
 
 To count expired messages, the leaf registry keeps per leaf stream its creation
 time, `last` (the highest sequence received or already accounted for) and a
-running total of lost messages:
+running total of lost messages. `last` only moves forward:
 
 - When the reader receives sequence `s` above `last + 1`, it reads the stream's
   `first_seq` and adds `max(0, min(s, first_seq) - last - 1)`. Sequences still in
   the stream are not lost; they were delivered, dropped on the way, and will be
   redelivered. The reader stores the increase before it processes the message
-  after the gap.
+  after the gap. After any sequence `s`, `last` becomes `max(last, s)`.
 - The status check adds `max(0, first_seq - 1 - max(last, delivered.stream_seq))`
-  and moves `last` to `first_seq - 1`. This finds a loss when everything expired
-  and nothing new arrived.
-- `last` starts at `first_seq - 1` when a leaf is first switched, so messages that
-  aged out before the switch are not counted; at 0 for a stream created later
-  (new creation time); and after a reader restart at the higher of the stored
+  and `last` becomes `max(last, first_seq - 1)`. This finds a loss when
+  everything expired and nothing new arrived.
+- The stream's own reader performs the status check, so one process changes
+  `last` and the total, and the two rules cannot count the same gap twice. It
+  stores `last` and the total together in one update.
+- `last` starts at `max(0, first_seq - 1)` when a leaf is first switched, so
+  messages that aged out before the switch are not counted and an empty stream
+  starts at 0; at 0 for a stream created later (new creation time); and after a reader restart at the higher of the stored
   `last` and the durable's `delivered.stream_seq`.
 
 In the tests, with one reader and this rule, 50 messages that expired unread were
