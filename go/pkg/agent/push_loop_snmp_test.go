@@ -643,3 +643,51 @@ func TestSNMPServiceLoopbackUDP_EndToEndMetricBatch(t *testing.T) {
 	t.Logf("LIVE PARTIAL AVAILABILITY router-partial value=%.0f metadata.error=%q",
 		partialAvail.Points[0].Value, entry(partialAvail.Points[0].Metadata, "error"))
 }
+
+func TestBuildSNMPDrainedResults_ThreadsResetAnchorsAndUpgradedOID(t *testing.T) {
+	observedAt := time.Date(2026, 6, 12, 12, 0, 0, 0, time.UTC)
+	sysUp := uint32(12_345)
+	discontZero := uint32(0)
+
+	statuses := map[string]snmpchecker.TargetStatus{
+		"router-a": {
+			HostIP:   "192.0.2.20",
+			HostName: "router-a.example.com",
+			Target: &snmpchecker.Target{
+				Name: "router-a",
+				OIDs: []snmpchecker.OIDConfig{
+					{OID: ".1.3.6.1.2.1.2.2.1.10.4", Name: "ifInOctets::ifindex:4", DataType: snmpchecker.TypeCounter, Scale: 1},
+				},
+			},
+		},
+	}
+	metrics := map[string][]snmpchecker.DataPoint{
+		"router-a|ifInOctets::ifindex:4": {
+			{
+				OIDName:                    "ifInOctets::ifindex:4",
+				OID:                        ".1.3.6.1.2.1.31.1.1.1.6.4",
+				Value:                      uint64(1)<<33 + 1,
+				RawValue:                   uint64(1)<<33 + 1,
+				Timestamp:                  observedAt,
+				DataType:                   snmpchecker.TypeCounter,
+				Scale:                      1,
+				Kind:                       "sum",
+				Temporality:                "cumulative",
+				IsMonotonic:                true,
+				CounterWidth:               64,
+				ResetAnchor:                "sysUpTime:1780000000;ifCounterDiscontinuityTime:0",
+				SysUpTime:                  &sysUp,
+				IfCounterDiscontinuityTime: &discontZero,
+			},
+		},
+	}
+
+	drained := (&PushLoop{}).buildSNMPDrainedResults(statuses, metrics, "")
+	require.Len(t, drained, 1)
+	require.Equal(t, ".1.3.6.1.2.1.31.1.1.1.6.4", drained[0].OID)
+	require.Equal(t, "sysUpTime:1780000000;ifCounterDiscontinuityTime:0", drained[0].ResetAnchor)
+	require.NotNil(t, drained[0].SysUpTime)
+	require.Equal(t, uint32(12_345), *drained[0].SysUpTime)
+	require.NotNil(t, drained[0].IfCounterDiscontinuityTime)
+	require.Equal(t, uint32(0), *drained[0].IfCounterDiscontinuityTime)
+}

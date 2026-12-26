@@ -382,7 +382,10 @@ func TestCollector_MaxCounterRatePerSecond_SpeedPrecedenceAndUnits(t *testing.T)
 			client.EXPECT().Close().Return(nil)
 
 			collector := newTestCollector(client, tt.oids)
+			collector.target.Version = Version1
 			collector.lastSpeedProbeAt = time.Now()
+			collector.sysUpTimeProbeAfter = time.Now().Add(time.Hour)
+			collector.discontinuityProbeAfter = time.Now().Add(time.Hour)
 			require.NoError(t, collector.pollTarget(context.Background()))
 
 			got := make(map[string]float64)
@@ -429,6 +432,8 @@ func TestCollector_MixedGetWalkOrderingAndSpeedPersistence(t *testing.T) {
 	)
 
 	collector := newTestCollector(client, oids)
+	collector.sysUpTimeProbeAfter = time.Now().Add(time.Hour)
+	collector.discontinuityProbeAfter = time.Now().Add(time.Hour)
 	require.NoError(t, collector.pollTarget(context.Background()))
 
 	var found DataPoint
@@ -488,6 +493,8 @@ func TestCollector_WalkAndMixedGetSpeedWalkCounterOrdering(t *testing.T) {
 		)
 
 		collector := newTestCollector(client, oids)
+		collector.sysUpTimeProbeAfter = time.Now().Add(time.Hour)
+		collector.discontinuityProbeAfter = time.Now().Add(time.Hour)
 		require.NoError(t, collector.pollTarget(context.Background()))
 
 		var found DataPoint
@@ -520,6 +527,8 @@ func TestCollector_WalkAndMixedGetSpeedWalkCounterOrdering(t *testing.T) {
 		)
 
 		collector := newTestCollector(client, oids)
+		collector.sysUpTimeProbeAfter = time.Now().Add(time.Hour)
+		collector.discontinuityProbeAfter = time.Now().Add(time.Hour)
 		require.NoError(t, collector.pollTarget(context.Background()))
 
 		var found DataPoint
@@ -554,6 +563,8 @@ func TestCollector_BestEffortSpeedProbe_WalkAndTTLAndV1(t *testing.T) {
 		)
 
 		collector := newTestCollector(client, oids)
+		collector.sysUpTimeProbeAfter = time.Now().Add(time.Hour)
+		collector.discontinuityProbeAfter = time.Now().Add(time.Hour)
 
 		require.NoError(t, collector.pollTarget(context.Background()))
 		_ = drainDataPoints(collector)
@@ -603,8 +614,11 @@ func TestCollector_BestEffortSpeedProbe_WalkAndTTLAndV1(t *testing.T) {
 			{OID: ".1.3.6.1.2.1.2.2.1.10.4", Name: "ifInOctets::ifindex:4", DataType: TypeCounter, Scale: 1},
 		}
 
-		// Poll 1: counter GET succeeds, probe GET fails -> pollTarget still succeeds (TargetAvailable=1), TTL stamped.
+		// Poll 1: HC probe returns empty (NoSuchInstance) -> falls back to 32-bit, then probe GET fails -> TargetAvailable=1, TTL stamped.
 		gomock.InOrder(
+			client.EXPECT().
+				Get([]string{".1.3.6.1.2.1.31.1.1.1.6.4"}).
+				Return(map[string]interface{}{}, nil),
 			client.EXPECT().
 				Get([]string{".1.3.6.1.2.1.2.2.1.10.4"}).
 				Return(map[string]interface{}{".1.3.6.1.2.1.2.2.1.10.4": CounterValue{Value: 100, Width: 32}}, nil),
@@ -618,6 +632,8 @@ func TestCollector_BestEffortSpeedProbe_WalkAndTTLAndV1(t *testing.T) {
 		)
 
 		collector := newTestCollector(client, oids)
+		collector.sysUpTimeProbeAfter = time.Now().Add(time.Hour)
+		collector.discontinuityProbeAfter = time.Now().Add(time.Hour)
 		require.NoError(t, collector.pollTarget(context.Background()))
 
 		var avail DataPoint
@@ -676,6 +692,8 @@ func TestCollector_BestEffortSpeedProbe_WalkAndTTLAndV1(t *testing.T) {
 		client.EXPECT().Close().Return(nil)
 
 		collector := newTestCollector(client, oids)
+		collector.sysUpTimeProbeAfter = time.Now().Add(time.Hour)
+		collector.discontinuityProbeAfter = time.Now().Add(time.Hour)
 
 		require.NoError(t, collector.pollTarget(context.Background()))
 	})
@@ -704,6 +722,8 @@ func TestCollector_BestEffortSpeedProbe_WalkAndTTLAndV1(t *testing.T) {
 		)
 
 		collector := newTestCollector(client, oids)
+		collector.sysUpTimeProbeAfter = time.Now().Add(time.Hour)
+		collector.discontinuityProbeAfter = time.Now().Add(time.Hour)
 		require.NoError(t, collector.pollTarget(context.Background()))
 		_ = drainDataPoints(collector)
 
@@ -771,6 +791,8 @@ func TestCollectorPollGetOIDs_PartialResults(t *testing.T) {
 
 		collector := newTestCollector(client, oids)
 		collector.lastSpeedProbeAt = time.Now()
+		collector.sysUpTimeProbeAfter = time.Now().Add(time.Hour)
+		collector.discontinuityProbeAfter = time.Now().Add(time.Hour)
 		err := collector.pollTarget(context.Background())
 		require.ErrorIs(t, err, ErrSNMPGet)
 
@@ -1315,5 +1337,510 @@ func TestCollector_LoopbackUDP_StopInterruptsBestEffortSpeedProbe(t *testing.T) 
 		session := impl.session
 		impl.mu.RUnlock()
 		require.Nil(t, session)
+	})
+}
+
+func TestPreferredHCOID(t *testing.T) {
+	tests := []struct {
+		in     string
+		want   string
+		wantOK bool
+	}{
+		{in: ".1.3.6.1.2.1.2.2.1.10.4", want: ".1.3.6.1.2.1.31.1.1.1.6.4", wantOK: true},
+		{in: "1.3.6.1.2.1.2.2.1.16.9", want: "1.3.6.1.2.1.31.1.1.1.10.9", wantOK: true},
+		{in: ".1.3.6.1.2.1.2.2.1.11.7", want: ".1.3.6.1.2.1.31.1.1.1.7.7", wantOK: true},
+		{in: ".1.3.6.1.2.1.2.2.1.17.7", want: ".1.3.6.1.2.1.31.1.1.1.11.7", wantOK: true},
+		{in: ".1.3.6.1.2.1.31.1.1.1.2.3", want: ".1.3.6.1.2.1.31.1.1.1.8.3", wantOK: true},
+		{in: ".1.3.6.1.2.1.31.1.1.1.4.3", want: ".1.3.6.1.2.1.31.1.1.1.12.3", wantOK: true},
+		{in: ".1.3.6.1.2.1.31.1.1.1.3.3", want: ".1.3.6.1.2.1.31.1.1.1.9.3", wantOK: true},
+		{in: ".1.3.6.1.2.1.31.1.1.1.5.3", want: ".1.3.6.1.2.1.31.1.1.1.13.3", wantOK: true},
+		{in: ".1.3.6.1.2.1.2.2.1.10", want: ".1.3.6.1.2.1.31.1.1.1.6", wantOK: true},
+		{in: ".1.3.6.1.2.1.31.1.1.1.6.4", want: "", wantOK: false},
+		{in: ".1.3.6.1.2.1.4.3.0", want: "", wantOK: false},
+	}
+
+	for _, tt := range tests {
+		got, ok := preferredHCOID(tt.in)
+		require.Equal(t, tt.wantOK, ok, "input %s", tt.in)
+		require.Equal(t, tt.want, got, "input %s", tt.in)
+	}
+}
+
+func TestCollector_LoopbackUDP_Prefers64BitCountersAndFallsBack(t *testing.T) {
+	t.Run("v2c upgrades 32-bit GET OID to 64-bit HC while keeping series name", func(t *testing.T) {
+		var hcHits atomic.Int32
+		var legacyHits atomic.Int32
+		const hugeCounter = uint64(1)<<34 + 98765
+
+		responder := startFakeUDPResponder(t, func(pkt *gosnmp.SnmpPacket) (*gosnmp.SnmpPacket, bool) {
+			vars := make([]gosnmp.SnmpPDU, len(pkt.Variables))
+			for i, v := range pkt.Variables {
+				switch v.Name {
+				case ".1.3.6.1.2.1.31.1.1.1.6.4":
+					hcHits.Add(1)
+					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.Counter64, Value: hugeCounter}
+				case ".1.3.6.1.2.1.2.2.1.10.4":
+					legacyHits.Add(1)
+					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.Counter32, Value: uint(42)}
+				default:
+					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.NoSuchInstance}
+				}
+			}
+			return buildTestResponsePacket(pkt, gosnmp.NoError, 0, vars), false
+		})
+
+		c, err := newCollector(&Target{
+			Name:      "hc-upgrade",
+			Host:      "127.0.0.1",
+			Port:      responder.port,
+			Community: "public",
+			Version:   Version2c,
+			Timeout:   Duration(200 * time.Millisecond),
+			Retries:   1,
+			OIDs: []OIDConfig{
+				{OID: ".1.3.6.1.2.1.2.2.1.10.4", Name: "ifInOctets::ifindex:4", DataType: TypeCounter, Scale: 1},
+			},
+		}, logger.NewTestLogger(), nil)
+		require.NoError(t, err)
+		collector := c.(*SNMPCollector)
+		collector.lastSpeedProbeAt = time.Now()
+		collector.sysUpTimeProbeAfter = time.Now().Add(time.Hour)
+		collector.discontinuityProbeAfter = time.Now().Add(time.Hour)
+
+		require.NoError(t, collector.pollTarget(context.Background()))
+		require.Equal(t, int32(1), hcHits.Load())
+		require.Equal(t, int32(0), legacyHits.Load())
+
+		var got DataPoint
+		for _, pt := range drainDataPoints(collector) {
+			if pt.OIDName == "ifInOctets::ifindex:4" {
+				got = pt
+			}
+		}
+		require.Equal(t, ".1.3.6.1.2.1.31.1.1.1.6.4", got.OID)
+		require.Equal(t, 64, got.CounterWidth)
+		require.Equal(t, hugeCounter, got.RawValue)
+		require.Equal(t, hugeCounter, got.Value)
+	})
+
+	for _, missingType := range []struct {
+		name    string
+		pduType gosnmp.Asn1BER
+	}{
+		{name: "NoSuchInstance", pduType: gosnmp.NoSuchInstance},
+		{name: "NoSuchObject", pduType: gosnmp.NoSuchObject},
+	} {
+		t.Run("v2c falls back to 32-bit on "+missingType.name+" and caches TTL", func(t *testing.T) {
+			var hcHits atomic.Int32
+			var legacyHits atomic.Int32
+
+			responder := startFakeUDPResponder(t, func(pkt *gosnmp.SnmpPacket) (*gosnmp.SnmpPacket, bool) {
+				vars := make([]gosnmp.SnmpPDU, len(pkt.Variables))
+				for i, v := range pkt.Variables {
+					switch v.Name {
+					case ".1.3.6.1.2.1.31.1.1.1.6.4":
+						hcHits.Add(1)
+						vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: missingType.pduType}
+					case ".1.3.6.1.2.1.2.2.1.10.4":
+						legacyHits.Add(1)
+						vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.Counter32, Value: uint(777)}
+					default:
+						vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.NoSuchInstance}
+					}
+				}
+				return buildTestResponsePacket(pkt, gosnmp.NoError, 0, vars), false
+			})
+
+			c, err := newCollector(&Target{
+				Name:      "hc-fallback",
+				Host:      "127.0.0.1",
+				Port:      responder.port,
+				Community: "public",
+				Version:   Version2c,
+				Timeout:   Duration(200 * time.Millisecond),
+				Retries:   1,
+				OIDs: []OIDConfig{
+					{OID: ".1.3.6.1.2.1.2.2.1.10.4", Name: "ifInOctets::ifindex:4", DataType: TypeCounter, Scale: 1},
+				},
+			}, logger.NewTestLogger(), nil)
+			require.NoError(t, err)
+			collector := c.(*SNMPCollector)
+			collector.lastSpeedProbeAt = time.Now()
+			collector.sysUpTimeProbeAfter = time.Now().Add(time.Hour)
+			collector.discontinuityProbeAfter = time.Now().Add(time.Hour)
+
+			require.NoError(t, collector.pollTarget(context.Background()))
+			var got DataPoint
+			for _, pt := range drainDataPoints(collector) {
+				if pt.OIDName == "ifInOctets::ifindex:4" {
+					got = pt
+				}
+			}
+			require.Equal(t, ".1.3.6.1.2.1.2.2.1.10.4", got.OID)
+			require.Equal(t, 32, got.CounterWidth)
+			require.Equal(t, uint64(777), got.RawValue)
+			require.Equal(t, int32(1), hcHits.Load())
+			require.Equal(t, int32(1), legacyHits.Load())
+
+			// Poll 2 within TTL skips HC probe and queries 32-bit directly.
+			require.NoError(t, collector.pollTarget(context.Background()))
+			_ = drainDataPoints(collector)
+			require.Equal(t, int32(1), hcHits.Load())
+			require.Equal(t, int32(2), legacyHits.Load())
+		})
+	}
+
+	t.Run("v1 never requests HC OID or ifCounterDiscontinuityTime", func(t *testing.T) {
+		var hcHits atomic.Int32
+		var discontHits atomic.Int32
+		var sysUpTimeHits atomic.Int32
+
+		responder := startFakeUDPResponder(t, func(pkt *gosnmp.SnmpPacket) (*gosnmp.SnmpPacket, bool) {
+			vars := make([]gosnmp.SnmpPDU, len(pkt.Variables))
+			for i, v := range pkt.Variables {
+				switch v.Name {
+				case ".1.3.6.1.2.1.31.1.1.1.6.4":
+					hcHits.Add(1)
+					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.NoSuchObject}
+				case ".1.3.6.1.2.1.31.1.1.1.19.4":
+					discontHits.Add(1)
+					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.NoSuchObject}
+				case ".1.3.6.1.2.1.1.3.0":
+					sysUpTimeHits.Add(1)
+					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.TimeTicks, Value: uint32(5000)}
+				case ".1.3.6.1.2.1.2.2.1.10.4":
+					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.Counter32, Value: uint(123)}
+				default:
+					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.Null}
+				}
+			}
+			return buildTestResponsePacket(pkt, gosnmp.NoError, 0, vars), false
+		})
+
+		c, err := newCollector(&Target{
+			Name:      "v1-no-hc",
+			Host:      "127.0.0.1",
+			Port:      responder.port,
+			Community: "public",
+			Version:   Version1,
+			Timeout:   Duration(200 * time.Millisecond),
+			Retries:   1,
+			OIDs: []OIDConfig{
+				{OID: ".1.3.6.1.2.1.2.2.1.10.4", Name: "ifInOctets::ifindex:4", DataType: TypeCounter, Scale: 1},
+			},
+		}, logger.NewTestLogger(), nil)
+		require.NoError(t, err)
+		collector := c.(*SNMPCollector)
+		collector.lastSpeedProbeAt = time.Now()
+
+		require.NoError(t, collector.pollTarget(context.Background()))
+		var got DataPoint
+		for _, pt := range drainDataPoints(collector) {
+			if pt.OIDName == "ifInOctets::ifindex:4" {
+				got = pt
+			}
+		}
+		require.Equal(t, int32(0), hcHits.Load())
+		require.Equal(t, int32(0), discontHits.Load())
+		require.Equal(t, int32(1), sysUpTimeHits.Load())
+		require.Equal(t, 32, got.CounterWidth)
+		require.NotNil(t, got.SysUpTime)
+		require.Equal(t, uint32(5000), *got.SysUpTime)
+		require.Nil(t, got.IfCounterDiscontinuityTime)
+		require.Contains(t, got.ResetAnchor, "sysUpTime:")
+	})
+
+	t.Run("v2c walk upgrades to HC and falls back to 32-bit when HC table is empty", func(t *testing.T) {
+		var hcRows atomic.Bool
+		hcRows.Store(true)
+
+		responder := startFakeUDPResponder(t, func(pkt *gosnmp.SnmpPacket) (*gosnmp.SnmpPacket, bool) {
+			root := pkt.Variables[0].Name
+			switch root {
+			case ".1.3.6.1.2.1.31.1.1.1.6":
+				if hcRows.Load() {
+					return buildTestResponsePacket(pkt, gosnmp.NoError, 0, []gosnmp.SnmpPDU{
+						{Name: ".1.3.6.1.2.1.31.1.1.1.6.4", Type: gosnmp.Counter64, Value: uint64(1)<<33 + 11},
+						{Name: ".1.3.6.1.2.1.99.0", Type: gosnmp.EndOfMibView},
+					}), false
+				}
+				return buildTestResponsePacket(pkt, gosnmp.NoError, 0, []gosnmp.SnmpPDU{
+					{Name: ".1.3.6.1.2.1.99.0", Type: gosnmp.EndOfMibView},
+				}), false
+			case ".1.3.6.1.2.1.2.2.1.10":
+				return buildTestResponsePacket(pkt, gosnmp.NoError, 0, []gosnmp.SnmpPDU{
+					{Name: ".1.3.6.1.2.1.2.2.1.10.4", Type: gosnmp.Counter32, Value: uint(444)},
+					{Name: ".1.3.6.1.2.1.99.0", Type: gosnmp.EndOfMibView},
+				}), false
+			default:
+				return buildTestResponsePacket(pkt, gosnmp.NoError, 0, []gosnmp.SnmpPDU{
+					{Name: ".1.3.6.1.2.1.99.0", Type: gosnmp.EndOfMibView},
+				}), false
+			}
+		})
+
+		c, err := newCollector(&Target{
+			Name:      "walk-hc",
+			Host:      "127.0.0.1",
+			Port:      responder.port,
+			Community: "public",
+			Version:   Version2c,
+			Timeout:   Duration(200 * time.Millisecond),
+			Retries:   1,
+			OIDs: []OIDConfig{
+				{OID: ".1.3.6.1.2.1.2.2.1.10", Name: "ifInOctets", DataType: TypeCounter, Scale: 1, Mode: ModeWalk},
+			},
+		}, logger.NewTestLogger(), nil)
+		require.NoError(t, err)
+		collector := c.(*SNMPCollector)
+		collector.lastSpeedProbeAt = time.Now()
+		collector.sysUpTimeProbeAfter = time.Now().Add(time.Hour)
+		collector.discontinuityProbeAfter = time.Now().Add(time.Hour)
+
+		require.NoError(t, collector.pollTarget(context.Background()))
+		var got DataPoint
+		for _, pt := range drainDataPoints(collector) {
+			if pt.OIDName == "ifInOctets::index:4" {
+				got = pt
+			}
+		}
+		require.Equal(t, ".1.3.6.1.2.1.31.1.1.1.6.4", got.OID)
+		require.Equal(t, 64, got.CounterWidth)
+
+		hcRows.Store(false)
+		require.NoError(t, collector.pollTarget(context.Background()))
+		for _, pt := range drainDataPoints(collector) {
+			if pt.OIDName == "ifInOctets::index:4" {
+				got = pt
+			}
+		}
+		require.Equal(t, ".1.3.6.1.2.1.2.2.1.10.4", got.OID)
+		require.Equal(t, 32, got.CounterWidth)
+		require.Equal(t, uint64(444), got.RawValue)
+	})
+
+	t.Run("does not duplicate-request HC OID when both 32-bit and 64-bit are configured", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+
+		client := NewMockSNMPClient(ctrl)
+		oids := []OIDConfig{
+			{OID: ".1.3.6.1.2.1.2.2.1.10.4", Name: "ifInOctets::ifindex:4", DataType: TypeCounter, Scale: 1},
+			{OID: ".1.3.6.1.2.1.31.1.1.1.6.4", Name: "ifHCInOctets::ifindex:4", DataType: TypeCounter, Scale: 1},
+		}
+		client.EXPECT().
+			Get([]string{".1.3.6.1.2.1.2.2.1.10.4", ".1.3.6.1.2.1.31.1.1.1.6.4"}).
+			Return(map[string]interface{}{
+				".1.3.6.1.2.1.2.2.1.10.4":   CounterValue{Value: 100, Width: 32},
+				".1.3.6.1.2.1.31.1.1.1.6.4": CounterValue{Value: 200, Width: 64},
+			}, nil)
+		client.EXPECT().Close().Return(nil)
+
+		collector := newTestCollector(client, oids)
+		collector.lastSpeedProbeAt = time.Now()
+		collector.sysUpTimeProbeAfter = time.Now().Add(time.Hour)
+		collector.discontinuityProbeAfter = time.Now().Add(time.Hour)
+
+		require.NoError(t, collector.pollTarget(context.Background()))
+	})
+}
+
+func TestCollector_LoopbackUDP_ResetAnchorsAndDiscontinuity(t *testing.T) {
+	t.Run("attaches stable anchor across uptime advance, changes on reboot or per-interface discontinuity", func(t *testing.T) {
+		var sysUp atomic.Uint32
+		var disc4 atomic.Uint32
+		var disc7 atomic.Uint32
+		sysUp.Store(10_000)
+		disc4.Store(0)
+		disc7.Store(0)
+
+		responder := startFakeUDPResponder(t, func(pkt *gosnmp.SnmpPacket) (*gosnmp.SnmpPacket, bool) {
+			vars := make([]gosnmp.SnmpPDU, len(pkt.Variables))
+			for i, v := range pkt.Variables {
+				switch v.Name {
+				case ".1.3.6.1.2.1.1.3.0":
+					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.TimeTicks, Value: sysUp.Load()}
+				case ".1.3.6.1.2.1.31.1.1.1.19.4":
+					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.TimeTicks, Value: disc4.Load()}
+				case ".1.3.6.1.2.1.31.1.1.1.19.7":
+					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.TimeTicks, Value: disc7.Load()}
+				case ".1.3.6.1.2.1.31.1.1.1.6.4", ".1.3.6.1.2.1.31.1.1.1.6.7":
+					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.Counter64, Value: uint64(5000)}
+				default:
+					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.NoSuchInstance}
+				}
+			}
+			return buildTestResponsePacket(pkt, gosnmp.NoError, 0, vars), false
+		})
+
+		c, err := newCollector(&Target{
+			Name:      "anchor-v2c",
+			Host:      "127.0.0.1",
+			Port:      responder.port,
+			Community: "public",
+			Version:   Version2c,
+			Timeout:   Duration(200 * time.Millisecond),
+			Retries:   1,
+			OIDs: []OIDConfig{
+				{OID: ".1.3.6.1.2.1.31.1.1.1.6.4", Name: "ifHCInOctets::ifindex:4", DataType: TypeCounter, Scale: 1},
+				{OID: ".1.3.6.1.2.1.31.1.1.1.6.7", Name: "ifHCInOctets::ifindex:7", DataType: TypeCounter, Scale: 1},
+			},
+		}, logger.NewTestLogger(), nil)
+		require.NoError(t, err)
+		collector := c.(*SNMPCollector)
+		collector.lastSpeedProbeAt = time.Now()
+
+		pollByName := func() map[string]DataPoint {
+			require.NoError(t, collector.pollTarget(context.Background()))
+			out := make(map[string]DataPoint)
+			for _, pt := range drainDataPoints(collector) {
+				out[pt.OIDName] = pt
+			}
+			return out
+		}
+
+		// Poll 1: baseline anchor populated.
+		p1 := pollByName()
+		anchor4P1 := p1["ifHCInOctets::ifindex:4"].ResetAnchor
+		anchor7P1 := p1["ifHCInOctets::ifindex:7"].ResetAnchor
+		require.NotEmpty(t, anchor4P1)
+		require.Contains(t, anchor4P1, "sysUpTime:")
+		require.Contains(t, anchor4P1, "ifCounterDiscontinuityTime:0")
+		require.Equal(t, uint32(10_000), *p1["ifHCInOctets::ifindex:4"].SysUpTime)
+		require.Equal(t, uint32(0), *p1["ifHCInOctets::ifindex:4"].IfCounterDiscontinuityTime)
+
+		// Poll 2: sysUpTime advances normally -> anchor stays identical.
+		sysUp.Store(11_000)
+		p2 := pollByName()
+		require.Equal(t, anchor4P1, p2["ifHCInOctets::ifindex:4"].ResetAnchor)
+		require.Equal(t, anchor7P1, p2["ifHCInOctets::ifindex:7"].ResetAnchor)
+		require.Equal(t, uint32(11_000), *p2["ifHCInOctets::ifindex:4"].SysUpTime)
+
+		// Poll 3: ifCounterDiscontinuityTime advances on ifIndex 4 only -> only ifIndex 4 anchor changes.
+		sysUp.Store(12_000)
+		disc4.Store(11_500)
+		p3 := pollByName()
+		require.NotEqual(t, anchor4P1, p3["ifHCInOctets::ifindex:4"].ResetAnchor)
+		require.Equal(t, uint32(11_500), *p3["ifHCInOctets::ifindex:4"].IfCounterDiscontinuityTime)
+		require.Equal(t, anchor7P1, p3["ifHCInOctets::ifindex:7"].ResetAnchor)
+
+		// Poll 4: device reboot (sysUpTime decreases) -> both interfaces change anchor.
+		sysUp.Store(500)
+		disc4.Store(0)
+		p4 := pollByName()
+		require.NotEqual(t, p3["ifHCInOctets::ifindex:4"].ResetAnchor, p4["ifHCInOctets::ifindex:4"].ResetAnchor)
+		require.NotEqual(t, anchor7P1, p4["ifHCInOctets::ifindex:7"].ResetAnchor)
+		require.Equal(t, uint32(500), *p4["ifHCInOctets::ifindex:4"].SysUpTime)
+	})
+
+	t.Run("absent sysUpTime and ifCounterDiscontinuityTime succeed and omit anchor fields", func(t *testing.T) {
+		var sysUpHits atomic.Int32
+		var discontHits atomic.Int32
+
+		responder := startFakeUDPResponder(t, func(pkt *gosnmp.SnmpPacket) (*gosnmp.SnmpPacket, bool) {
+			vars := make([]gosnmp.SnmpPDU, len(pkt.Variables))
+			for i, v := range pkt.Variables {
+				switch v.Name {
+				case ".1.3.6.1.2.1.1.3.0":
+					sysUpHits.Add(1)
+					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.NoSuchObject}
+				case ".1.3.6.1.2.1.31.1.1.1.19.4":
+					discontHits.Add(1)
+					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.NoSuchInstance}
+				case ".1.3.6.1.2.1.31.1.1.1.6.4":
+					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.Counter64, Value: uint64(900)}
+				default:
+					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.NoSuchInstance}
+				}
+			}
+			return buildTestResponsePacket(pkt, gosnmp.NoError, 0, vars), false
+		})
+
+		c, err := newCollector(&Target{
+			Name:      "anchor-absent",
+			Host:      "127.0.0.1",
+			Port:      responder.port,
+			Community: "public",
+			Version:   Version2c,
+			Timeout:   Duration(200 * time.Millisecond),
+			Retries:   1,
+			OIDs: []OIDConfig{
+				{OID: ".1.3.6.1.2.1.31.1.1.1.6.4", Name: "ifHCInOctets::ifindex:4", DataType: TypeCounter, Scale: 1},
+			},
+		}, logger.NewTestLogger(), nil)
+		require.NoError(t, err)
+		collector := c.(*SNMPCollector)
+		collector.lastSpeedProbeAt = time.Now()
+
+		require.NoError(t, collector.pollTarget(context.Background()))
+		byName := make(map[string]DataPoint)
+		for _, pt := range drainDataPoints(collector) {
+			byName[pt.OIDName] = pt
+		}
+		require.InDelta(t, 1.0, byName[TargetAvailableMetric].Value, 0)
+		require.Empty(t, byName["ifHCInOctets::ifindex:4"].ResetAnchor)
+		require.Nil(t, byName["ifHCInOctets::ifindex:4"].SysUpTime)
+		require.Nil(t, byName["ifHCInOctets::ifindex:4"].IfCounterDiscontinuityTime)
+		require.Equal(t, int32(1), sysUpHits.Load())
+		require.Equal(t, int32(1), discontHits.Load())
+
+		// Poll 2 within TTL skips re-probing absent anchor OIDs.
+		require.NoError(t, collector.pollTarget(context.Background()))
+		_ = drainDataPoints(collector)
+		require.Equal(t, int32(1), sysUpHits.Load())
+		require.Equal(t, int32(1), discontHits.Load())
+	})
+}
+
+func TestCollectorProcessValue_DeltaResetOnAnchorChange(t *testing.T) {
+	baseOID := OIDConfig{
+		OID:      ".1.3.6.1.2.1.2.2.1.10.4",
+		Name:     "ifInOctets::ifindex:4",
+		DataType: TypeGauge,
+		Delta:    true,
+	}
+	newCol := func() *SNMPCollector {
+		return &SNMPCollector{
+			target:              &Target{OIDs: []OIDConfig{baseOID}},
+			dataChan:            make(chan DataPoint, 4),
+			done:                make(chan struct{}),
+			status:              TargetStatus{OIDStatus: make(map[string]OIDStatus)},
+			discontinuityTimes:  make(map[int]uint32),
+			discontinuityResets: make(map[int]bool),
+			logger:              logger.NewTestLogger(),
+		}
+	}
+
+	t.Run("sysUpTime decrease drops interval and re-baselines instead of emitting spike", func(t *testing.T) {
+		c := newCol()
+		c.recordSysUpTime(uint32(10_000), time.Now().Add(-10*time.Second))
+		c.status.OIDStatus[baseOID.Name] = OIDStatus{
+			LastValue:   uint64(1000),
+			LastUpdate:  time.Now().Add(-10 * time.Second),
+			ResetAnchor: fmt.Sprintf("sysUpTime:%d", c.sysUpTimeAnchor),
+		}
+
+		c.beginPollResetState()
+		c.recordSysUpTime(uint32(200), time.Now())
+		require.NoError(t, c.processValue(context.Background(), &baseOID, baseOID.OID, baseOID.Name, "", uint64(50), nil))
+		require.Empty(t, drainDataPoints(c))
+		require.Equal(t, float64(50), c.status.OIDStatus[baseOID.Name].LastValue)
+	})
+
+	t.Run("ifCounterDiscontinuityTime advance drops interval and re-baselines", func(t *testing.T) {
+		c := newCol()
+		c.recordDiscontinuityTime(4, uint32(0))
+		c.status.OIDStatus[baseOID.Name] = OIDStatus{
+			LastValue:   uint64(1000),
+			LastUpdate:  time.Now().Add(-10 * time.Second),
+			ResetAnchor: "ifCounterDiscontinuityTime:0",
+		}
+
+		c.beginPollResetState()
+		c.recordDiscontinuityTime(4, uint32(9500))
+		require.NoError(t, c.processValue(context.Background(), &baseOID, baseOID.OID, baseOID.Name, "", uint64(2000), nil))
+		require.Empty(t, drainDataPoints(c))
+		require.Equal(t, float64(2000), c.status.OIDStatus[baseOID.Name].LastValue)
+		require.Equal(t, "ifCounterDiscontinuityTime:9500", c.status.OIDStatus[baseOID.Name].ResetAnchor)
 	})
 }
