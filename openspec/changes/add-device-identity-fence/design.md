@@ -141,8 +141,8 @@ The registry's two finding-based fold arms could then miss the row when the edge
 started a new episode, inserting a duplicate and eventually stale-closing the original.
 The synthetic regression is
 `anomaly_episode_registry_db_test.exs`, "a merge-changed finding_uid is adopted by the
-existing episode row". This fix does not implement the remaining lineage, resolver,
-or historical repair tasks.
+existing episode row". This fix does not implement the remaining lineage or historical
+repair tasks.
 
 #### What lineage is actually for
 
@@ -156,23 +156,24 @@ Lineage keyed on an *observation* is sound. Lineage keyed on a *prediction* abou
 behaviour — the original design — describes an event that never occurs, and a record that
 looks like a guarantee but can never fire is worse than none.
 
-#### A dependency this design now rests on
+#### Merge-aware correlation
 
-Core's resolution follows merges only **incidentally**: `DeviceCorrelation` never calls
-`follow_canonical_device_id/2` and never reads `MergeAudit`. It lands on the survivor only
-because the source device is tombstoned *and* its anchors were reassigned. Neither is
-asserted as an invariant of the anomaly path and nothing tests it, so a future merge variant
-that stops tombstoning would silently break continuation. This must be either hardened onto
-the merge-aware resolver or written down and tested.
+A merge can leave interface metrics under the source UID. Looking only under the
+survivor could therefore withhold a report from a producer that was still polling.
+Task 7.6 fixes attribution in `DeviceCorrelation.resolve_snmp_interface_metric/1`.
+The [episode model](../../../docs/docs/anomaly-engine.md#episode-model) keeps the
+existing clear reasons.
+
+Agent and workload references can also retain the source UID. Task 7.8 makes these
+lookups independent of anchor reassignment. IP and hostname lookups still rely on
+the merge tombstoning the source and transferring its identifiers.
 
 **Deliberately not doing:** projecting `Agent.device_uid` onto `MetricResource.device_id` to
 reach a world where the edge does flip. It is independently motivated — the same gap already
 breaks seasonal-baseline delivery for sysmon, since core keys baselines by canonical device
 id while the edge derives `<hostname>|<metric>` — but done now it would be strictly worse.
-The edge would emit `sr:` uids, which `DeviceCorrelation.explicit_device_uid` short-circuits
-with no lookup, switching **off** the incidental merge-following that makes continuation work
-today; and `episode_uid` would become merge-unstable, creating the very need for successor
-lineage that this correction removes. It is deferred with its prerequisite attached (D10).
+Even with explicit UID resolution in place (D10), projecting the canonical UID would
+make `episode_uid` change on merge and require successor lineage.
 
 ### D8: Repair for already-stranded rows
 
@@ -207,17 +208,13 @@ cooldown probe, and every chain walk added by D8 sequentially scan it. Not scope
 D7 and D8 both walk this table, and shipping them onto an unindexed table is how a repair job
 becomes an outage.
 
-### D10: The `sr:` short-circuit is a blocking prerequisite, not a cleanup
+### D10: Follow explicit device UIDs before edge projection
 
-`DeviceCorrelation.explicit_device_uid` returns any `"sr:" <> _` uid verbatim with no lookup
-(`device_correlation.ex:219-233`). It is latent today only because nothing on the edge emits
-an `sr:` uid. Any future work that delivers a canonical uid to the edge makes it live and
-harmful in the same change.
-
-Its fix must route through `Resolver.follow_canonical_device_id/2`, not merely add an
-existence check: an existence check returns nil for a tombstoned device, and the anomaly path
-then falls back through the correlation chain, which rescues candidates carrying an agent id
-or IP but not ones anchored only on the uid.
+An existence check alone loses the survivor when the only input is a merged UID.
+`DeviceCorrelation.explicit_device_uid/2` follows redirects through
+`Resolver.resolve_canonical_device_id/2`. This preserves the general explicit UID
+contract, which does not require a live inventory row. See `DeviceCorrelation` for
+the stricter checks on indirect references and SNMP hints.
 
 ### D11: Enforcement locks device rows first, in uid order (#4618)
 
@@ -285,11 +282,6 @@ automatic rather than rare.
 
 ## Open Questions
 
-- Can a merge transiently push an SNMP series onto the `{:withhold, ...}` drop path in
-  `resolve_snmp_anomaly_device_uid`, where rows are discarded entirely? That is the one
-  plausible way a merge could genuinely silence a producer and orphan an open episode. It is
-  a test to run, not a conclusion — and it is what decides whether a distinct
-  `identity_merged` clear reason is worth building at all.
 - Is episode scope per series, or per series per detector? Core collapses the edge's
   detector-specific finding identities into one recomputed hash, so a drift episode can fold
   onto a spike episode's open row. This is independent of merges and needs an explicit

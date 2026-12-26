@@ -51,15 +51,8 @@
       telemetry. Never raise; never drop silently. Abandon after two observed transitions.
 - [x] 3.4 Telemetry events under `[:serviceradar, :identity_fence, ...]` carrying pipeline,
       device id, pinned revision and observed revision.
-- [x] 3.5 **Fix the re-resolution no-op — BLOCKING PREREQUISITE for any edge-projection
-      work** (see design D10). `DeviceCorrelation.explicit_device_uid`
-      (`device_correlation.ex:219-233`) short-circuits on `"sr:" <> _` and returns the uid with
-      no lookup, so it re-resolves nothing in production. Route it through
-      `Resolver.follow_canonical_device_id/2` — **not** merely an existence check, which
-      returns nil for a tombstoned device and drops the anomaly path into a correlation
-      fallback that cannot rescue a candidate anchored only on the uid. Latent today only
-      because nothing on the edge emits an `sr:` uid; it goes live and harmful the moment
-      anything does.
+- [x] 3.5 Follow merges for explicit `sr:` UIDs before projecting device IDs to the edge.
+      See design D10.
 
 ## 4. Observe-only rollout
 
@@ -182,41 +175,18 @@ automatic, and the real defect is elsewhere.
       unchanged, occurrence count incremented, and no second row. This behaviour exists today
       and is untested, which is why nobody knew it was there.
 
-- [x] 7.6 **Verify before building a merge-specific clear reason.** In this world a merge
-      cannot silence a still-reporting producer, so `clear_reason: "stale"` is honest and a
-      distinct `identity_merged` state would be a concept operators must learn for a case that
-      does not occur. Test instead whether a merge can transiently push an SNMP series onto the
-      `{:withhold, ...}` drop path in `resolve_snmp_anomaly_device_uid`, where rows are
-      discarded entirely — that is the one plausible merge-caused silence. Build the distinct
-      reason only if that test fails.
-      Done (#4867, task 7.6): `resolve_snmp_interface_metric_uncached/1` previously stopped
-      at an exclusive `cond` branch on `canonical_hint` and returned explicit `sr:` hints and
-      queried `device_id` values verbatim, allowing a merge to withhold SNMP anomaly rows
-      while `platform.timeseries_metrics` still carried the source device ID. It now resolves
-      canonical hints and returned metric `device_id` values through
-      `resolve_live_canonical_uid/2` (backed by `Resolver.resolve_canonical_device_id/2` with
-      live-target verification), falls through from `canonical_hint` to the raw `sr:` hint,
-      indexed `timeseries_metrics_interface_hourly` target-IP lookup, and bounded
-      `merge_audit.to_device_id` source lookup. Covered by regression tests in
-      `device_correlation_test.exs` (no distinct `identity_merged` clear reason added).
+- [x] 7.6 Resolve SNMP anomalies when metrics still carry a merged source UID (#4867).
+      See design D7 and the regressions in `device_correlation_test.exs` and
+      `device_correlation_hourly_db_test.exs`.
 
 - [ ] 7.7 Take an explicit position on episode scope: per series, or per series per detector.
       Core collapses the edge's drift and spike finding identities into one recomputed hash, so
       a drift verdict can fold onto a spike episode's open row. Independent of merges, but it
       is decided by the same upsert this section changes.
 
-- [x] 7.8 Harden or document the incidental dependency. Core's resolution lands on the survivor
-      only because the source device is tombstoned **and** its anchors were reassigned;
-      `DeviceCorrelation` never calls `follow_canonical_device_id/2` and never reads
-      `MergeAudit`. Either route the anomaly path through the merge-aware resolver, or assert
-      both preconditions in a test so a future merge variant cannot silently break continuation.
-      Done (#4867, task 7.8): `DeviceCorrelation` now routes agent, workload, SNMP canonical
-      hint, and SNMP metric `device_id` `"sr:"` UIDs through `resolve_live_canonical_uid/2`
-      (which delegates merged/missing rows to `Resolver.resolve_canonical_device_id/2` and
-      returns `nil` for operator-deleted/non-merged tombstones). Regression tests in
-      `device_correlation_test.exs` cover merged-tombstone redirect for agent/workload lookups,
-      `nil` attribution for operator-deleted tombstones, and the merge preconditions
-      (`deleted_reason == "merged"` plus reassigned identifier/IP/hostname).
+- [x] 7.8 Verify live merge targets for agent, workload and SNMP correlation (#4867).
+      `device_correlation_test.exs` also checks source tombstoning and identifier
+      reassignment for IP and hostname lookups.
 
 ## 8. Repair stranded rows
 

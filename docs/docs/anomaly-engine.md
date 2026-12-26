@@ -213,6 +213,11 @@ Every emitted row carries deterministic identity:
 - `transition`: `open`, `update`, or `clear`.
 - `producer_version`: anomaly add-on version.
 
+After a merge, Core can attribute an SNMP interface anomaly to the survivor
+even when the stored metric still identifies the merged device. The merge
+does not clear the episode. If Core cannot verify the metric's owner, it
+withholds the report instead of attributing it to the polling agent.
+
 Still-open heartbeats update the episode row (`last_seen_at`, peak fields,
 occurrence count) and do not create new OCSF rows. A re-open inside the flap
 window reuses the prior episode UID and an eventual clear carries `flap_merged`.

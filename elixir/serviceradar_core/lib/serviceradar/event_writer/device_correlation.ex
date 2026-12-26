@@ -12,6 +12,10 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelation do
   `[:serviceradar, :event_writer, :device_correlation, :cache]` with
   `%{result: :ambiguous_name}`, and is negatively cached as a miss.
 
+  On a cache miss, agent and workload mappings to an `sr:` UID must resolve to a
+  live device. A merged UID can redirect to the survivor. A non-merge deletion
+  makes that mapping unusable, so resolution continues with the next input.
+
   Outside an active `ServiceRadar.Repo` transaction, each database lookup runs
   in a linked task with a 1,500 ms budget. Inside an active transaction
   (`Repo.in_transaction?()`), the lookup runs inline on the caller's existing
@@ -71,11 +75,16 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelation do
   Resolve an SNMP/interface anomaly to the canonical device that owns the
   persisted interface metric tuple.
 
-  SNMP polling runs from an agent, but the metric belongs to the polled network
-  device. This resolver intentionally does not use the anomaly series key and
-  does not fall back to the polling agent: it resolves by
-  `{device_id, metric_name, if_index}` against recent persisted metrics, with
-  the interface hourly rollup as a longer-retention fallback.
+  The metric belongs to the polled device. Neither the series key nor the
+  polling agent establishes ownership. On a cache miss, an explicit `sr:` hint
+  must resolve to a live device or the lookup stops. Without an explicit hint,
+  the target IP can identify the device.
+
+  Look for the metric name and interface index under the
+  canonical UID, then a distinct original UID, then a bounded set of verified
+  merge sources. Each device lookup checks raw metrics before hourly buckets.
+  The final target-IP lookup uses only the hourly rollup. Its latest matching
+  row must resolve to the established device if one is known.
   """
   # The SNMP/interface path normalizes free-form anomaly payload values
   # (`candidate_value/2`, `normalize_if_index/1`, `canonical_device_uid/1`
@@ -221,7 +230,7 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelation do
 
   # `platform.timeseries_metrics` is not rewritten on merge and has no index on
   # `target_device_ip`, so during the hourly continuous aggregate lag window a
-  # pre-merge row is only reachable via indexed `merge_audit.to_device_id`
+  # pre-merge row without a source hint needs an indexed `merge_audit.to_device_id`
   # lookup plus `idx_timeseries_metrics_device_if_metric_time`. Each source UID
   # is re-verified with `resolve_live_canonical_uid/2` so reversed/unmerged
   # edges can never cross-attribute an unrelated live device.
@@ -461,20 +470,8 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelation do
       nil ->
         nil
 
-      # A ServiceRadar uid used to be returned verbatim here, with no lookup at
-      # all. Since every canonical uid is `sr:<uuid>`, that made this -- the one
-      # place whose job is re-resolving identity before a write -- a no-op in
-      # production: a producer holding a pre-merge uid wrote against the dead
-      # identity and nothing noticed.
-      #
-      # resolve_canonical_device_id/2 rather than an existence check. An existence
-      # check answers nil for a tombstoned device, and the correlation chain below
-      # can only rescue candidates that also carry an agent id or an IP -- one
-      # anchored solely on the uid would resolve to nothing. Following the merge
-      # chain returns the survivor instead, which is the answer the caller wanted.
-      #
-      # Cheap on the common path: the follow returns its input unchanged unless
-      # the row is actually tombstoned, and DeviceCorrelationCache fronts this.
+      # A UID may be the only anchor. Follow redirects even when the source
+      # row has been purged, without imposing the SNMP live-target check.
       "sr:" <> _ = uid ->
         follow_canonical_uid(uid, actor)
 
