@@ -309,6 +309,10 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelationHourlyDbTest do
       device_uids
     ])
 
+    Repo.query!("DELETE FROM platform.device_fleet_ordinals WHERE uid = ANY($1::text[])", [
+      device_uids
+    ])
+
     Repo.query!("DELETE FROM platform.ocsf_devices WHERE uid = ANY($1::text[])", [device_uids])
     DeviceCorrelationCache.clear()
   end
