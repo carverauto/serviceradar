@@ -18,7 +18,7 @@ use crate::graph;
 use crate::ir;
 use crate::lower::base_modules;
 use crate::source::SourceRange;
-use crate::types::{Kind, ResolutionDomain};
+use crate::types::{DiagCode, Kind, ResolutionDomain};
 
 use super::super::types::*;
 use super::super::{ModuleIdentityData, ModuleIdentityKind};
@@ -436,6 +436,9 @@ fn well_known_root_arc(name: &str) -> Option<u32> {
     }
 }
 
+/// Longest object identifier SNMP allows (RFC 3416, section 4.1).
+const MAX_OID_ARCS: usize = 128;
+
 fn try_resolve_oid_definition(ctx: &mut ResolverContext, od: &OidDef) {
     let m = &ctx.modules[od.ir_mod.index()];
     let oid_assign = match get_oid_assignment(m, od.def_idx) {
@@ -451,6 +454,18 @@ fn try_resolve_oid_definition(ctx: &mut ResolverContext, od: &OidDef) {
         match resolved {
             Some(node_id) => current = Some(node_id),
             None => return,
+        }
+        if current.is_some_and(|node| ctx.mib.tree().oid_of(node).len() > MAX_OID_ARCS) {
+            ctx.emit_diagnostic(
+                DiagCode::OidOrphan,
+                Some(od.ir_mod),
+                Some(comp.range()),
+                format!(
+                    "unresolved OID: {:?} has more than {MAX_OID_ARCS} numbers",
+                    od.name()
+                ),
+            );
+            return;
         }
     }
 
@@ -888,6 +903,8 @@ fn is_registered_kind(kind: Kind) -> bool {
 fn resolve_trap_type_definitions(ctx: &mut ResolverContext, trap_defs: &[OidDef]) {
     // snmpTraps OID: 1.3.6.1.6.3.1.1.5
     let snmp_traps_oid = [1u32, 3, 6, 1, 6, 3, 1, 1, 5];
+    // RFC 1215 defines the generic traps 0 to 5 with the enterprise snmp.
+    let snmp_oid = [1u32, 3, 6, 1, 2, 1, 11];
 
     for od in trap_defs {
         // Extract data from IR before mutable operations.
@@ -954,6 +971,12 @@ fn resolve_trap_type_definitions(ctx: &mut ResolverContext, trap_defs: &[OidDef]
                 continue;
             };
             ctx.mib.tree.get_or_create_child(enterprise_node, arc)
+        } else if trap_number <= 5 && enterprise_oid.iter().eq(snmp_oid.iter()) {
+            let mut node = ctx.mib.tree.root();
+            for arc in snmp_traps_oid.into_iter().chain([trap_number + 1]) {
+                node = ctx.mib.tree.get_or_create_child(node, arc);
+            }
+            node
         } else {
             // Enterprise-specific: enterprise.0.trapNumber
             let zero = ctx.mib.tree.get_or_create_child(enterprise_node, 0);

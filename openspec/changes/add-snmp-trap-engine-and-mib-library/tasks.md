@@ -28,9 +28,9 @@ section 8 needs 3 and 5, and section 9 needs 4.
 ## 3. Compiler, catalog and MIB releases
 
 - [ ] 3.1 Create `rust/snmp-mib` with the pinned `mib-rs` copy and its fixes, each with a test, and offer them upstream.
-- [ ] 3.2 Add the compiler binary with its own process limits and checks before compiling. Test the hostile files, and fuzz it.
-- [ ] 3.3 Add the catalog writer, validating reader and longest-prefix lookup, including plain nodes. Test unknown OIDs, damaged files, repeatable output and name precedence.
-- [ ] 3.4 Report modules that load nothing, missing imports, unresolved objects, names defined twice and conflicting OIDs, each with file, line and reason.
+- [x] 3.2 Add the compiler binary with its own process limits and checks before compiling. Test the hostile files, and fuzz it.
+- [x] 3.3 Add the catalog writer, validating reader and longest-prefix lookup, including plain nodes. Test unknown OIDs, damaged files, repeatable output and name precedence.
+- [x] 3.4 Report modules that load nothing, missing imports, unresolved objects, names defined twice and conflicting OIDs, each with file, line and reason.
 - [ ] 3.5 In `serviceradar-mibs`, define packs, add the enterprise numbers and the severity file, and add a check that every file matches the manifest.
 - [ ] 3.6 Add its release workflow: compile, sign the index, publish. Create the signing key, recovery key and tag policy.
 - [ ] 3.7 Pin a MIB release here by digest and include its files in the trapd, core and web-ng images and the trapd packages. Record image size, load time and memory, and set trapd's memory limit from them.

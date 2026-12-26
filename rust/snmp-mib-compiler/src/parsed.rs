@@ -1,0 +1,209 @@
+//! One MIB file, read by the parser alone. This is what the checks and the import lookup
+//! need before the real compile.
+
+use crate::CompileError;
+use crate::limits::MAX_REPEATED;
+use mib_rs::compile::ir::{self, Definition, OidAssignment, OidComponent, TypeSyntax};
+use mib_rs::compile::{lower, parser};
+use mib_rs::{DiagCode, Diagnostic, DiagnosticConfig, SourceDocument, SourceOrigin, SourceSet};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+
+/// A module as written, with nothing resolved.
+#[derive(Debug)]
+pub(crate) struct ParsedModule {
+    pub name: Arc<str>,
+    pub line: usize,
+    /// `LAST-UPDATED` as `YYYYMMDDhhmmZ`, or empty.
+    pub revision: Arc<str>,
+    pub imports: Vec<Import>,
+    /// Lines of every definition, by name.
+    pub definitions: BTreeMap<Arc<str>, Vec<usize>>,
+    /// Names of the definitions that should have an OID.
+    pub with_oid: Vec<(Arc<str>, usize)>,
+    /// For each type that is defined by another named type, that name.
+    pub type_bases: HashMap<String, String>,
+}
+
+#[derive(Debug)]
+pub(crate) struct Import {
+    pub module: String,
+    pub symbol: String,
+    pub line: usize,
+}
+
+/// The modules of a file, and what the parser said about text outside a module.
+#[derive(Debug, Default)]
+pub(crate) struct ParsedFile {
+    pub modules: Vec<ParsedModule>,
+    pub outside: Vec<(usize, String)>,
+}
+
+pub(crate) fn diagnostic_config() -> DiagnosticConfig {
+    let mut config = DiagnosticConfig::quiet();
+    config.fail_at = mib_rs::Severity::Fatal;
+    config
+}
+
+pub(crate) fn line_of(document: &SourceDocument, range: mib_rs::SourceRange) -> usize {
+    document
+        .line_column(range.start())
+        .map_or(1, |(line, _)| line)
+}
+
+/// `label` names the file in errors.
+pub(crate) fn parse(label: &str, bytes: Arc<[u8]>) -> Result<ParsedFile, CompileError> {
+    if bytes.iter().all(u8::is_ascii_whitespace) {
+        return Ok(outside(1, "the file is empty"));
+    }
+    if bytes.contains(&0) {
+        return Ok(outside(1, "the file is not text"));
+    }
+    let internal = |error| CompileError::internal(format!("{label}: {error}"));
+    let mut sources = SourceSet::new();
+    let id = sources
+        .insert(SourceOrigin::memory(label), label, bytes)
+        .map_err(internal)?;
+    let Some(document) = sources.get(id) else {
+        return Ok(ParsedFile::default());
+    };
+
+    let config = diagnostic_config();
+    let mut file = ParsedFile::default();
+    for module in parser::parse(document, &config) {
+        if module.name.is_none() {
+            let errors = module.diagnostics.iter().filter(|d| is_syntax(d.code));
+            file.outside
+                .extend(errors.map(|error| located(document, error)));
+            continue;
+        }
+        let module = lower::lower(module, document, &config);
+        file.modules.push(summarize(label, document, &module)?);
+    }
+    Ok(file)
+}
+
+fn outside(line: usize, reason: &str) -> ParsedFile {
+    ParsedFile {
+        modules: Vec::new(),
+        outside: vec![(line, reason.to_string())],
+    }
+}
+
+fn located(document: &SourceDocument, diagnostic: &Diagnostic) -> (usize, String) {
+    let line = diagnostic.range.map_or(1, |range| line_of(document, range));
+    (line, diagnostic.message.clone())
+}
+
+/// Whether a diagnostic says that text could not be read as written.
+pub(crate) fn is_syntax(code: DiagCode) -> bool {
+    matches!(
+        code,
+        DiagCode::ParseError
+            | DiagCode::UnexpectedCharacter
+            | DiagCode::UnterminatedString
+            | DiagCode::UnterminatedHexBinStr
+            | DiagCode::MissingHexBinSuffix
+            | DiagCode::InvalidU32
+            | DiagCode::InvalidI64
+    )
+}
+
+fn summarize(
+    label: &str,
+    document: &SourceDocument,
+    module: &ir::Module,
+) -> Result<ParsedModule, CompileError> {
+    let mut definitions: BTreeMap<Arc<str>, Vec<usize>> = BTreeMap::new();
+    let mut with_oid = Vec::new();
+    let mut type_bases = HashMap::new();
+    let mut oids: HashMap<String, usize> = HashMap::new();
+    let mut revision = "";
+    for definition in &module.definitions {
+        let name: Arc<str> = definition.name().into();
+        let line = line_of(document, definition.range());
+        definitions.entry(name.clone()).or_default().push(line);
+        match definition {
+            Definition::TypeDef(definition) => {
+                if let Some(base) = base_type(&definition.syntax) {
+                    type_bases.insert(definition.name.clone(), base.to_string());
+                }
+            }
+            _ => with_oid.push((name, line)),
+        }
+        if let Some(oid) = definition.oid() {
+            *oids.entry(written_oid(oid)).or_default() += 1;
+        }
+        if let Definition::ModuleIdentity(identity) = definition {
+            revision = &identity.last_updated;
+        }
+    }
+
+    let too_many = |limit| {
+        let place = format!("{label}, module {}", module.name);
+        Err(CompileError::limit(limit, MAX_REPEATED, place))
+    };
+    if definitions
+        .values()
+        .map(|lines| lines.len() - 1)
+        .sum::<usize>()
+        > MAX_REPEATED
+    {
+        return too_many("repeated names");
+    }
+    if oids.values().map(|count| count - 1).sum::<usize>() > MAX_REPEATED {
+        return too_many("repeated OIDs");
+    }
+
+    let imports = module.imports.iter().map(|import| Import {
+        module: import.module.clone(),
+        symbol: import.symbol.clone(),
+        line: line_of(document, import.range),
+    });
+    Ok(ParsedModule {
+        name: module.name.as_str().into(),
+        line: module.range.map_or(1, |range| line_of(document, range)),
+        revision: full_year(revision).into(),
+        imports: imports.collect(),
+        definitions,
+        with_oid,
+        type_bases,
+    })
+}
+
+/// The type that `syntax` narrows or renames, if it has a name.
+fn base_type(syntax: &TypeSyntax) -> Option<&str> {
+    match syntax {
+        TypeSyntax::TypeRef { name, .. } => Some(name),
+        TypeSyntax::IntegerEnum { base, .. } => (!base.is_empty()).then_some(base),
+        // The parser limits this nesting.
+        TypeSyntax::Constrained { base, .. } => base_type(base),
+        _ => None,
+    }
+}
+
+fn written_oid(oid: &OidAssignment) -> String {
+    let parts = oid.components.iter().map(|component| match component {
+        OidComponent::Name { name, .. } => name.clone(),
+        OidComponent::QualifiedName { module, name, .. } => format!("{module}.{name}"),
+        OidComponent::Number { value, .. } => value.to_string(),
+        OidComponent::NamedNumber { number, .. }
+        | OidComponent::QualifiedNamedNumber { number, .. } => number.to_string(),
+    });
+    parts.collect::<Vec<_>>().join(" ")
+}
+
+/// SMI dates can leave out the century. Those are from the twentieth or, below 70, the
+/// twenty-first.
+fn full_year(date: &str) -> String {
+    let digits = date.strip_suffix('Z').unwrap_or("");
+    if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return String::new();
+    }
+    match digits.len() {
+        12 => date.to_string(),
+        10 if digits >= "70" => format!("19{date}"),
+        10 => format!("20{date}"),
+        _ => String::new(),
+    }
+}

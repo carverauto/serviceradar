@@ -103,6 +103,13 @@ review-only, date-audited IronRDP probe with its own `[workspace]` and lockfile.
   the same `crate.annotation` scrith uses to hand it hermetic `protoc`
   (`@@protobuf+//:protoc`). Do not recreate `rust/dgraph-client` in this tree.
 
+### SNMP MIB crates
+
+| crate | owns | does not own |
+|---|---|---|
+| `rust/snmp-mib` | The hot catalog file: format, writer, validating reader, exact and longest-prefix lookup. No compiler dependency, so trapd and NIFs can link it. | Reading MIB text. |
+| `rust/snmp-mib-compiler` | The `snmp-mib-compile` binary: manifest, process limits, `mib-rs`, name precedence, report, detail file. | Running inside the BEAM. |
+
 ### Dgraph and network-config crates
 
 These first-party crates sit next to the client pin:
@@ -405,6 +412,8 @@ See the [tonic patch README](../third_party/rust_patches/tonic-0.14.6/README.ser
 for its source changes, security rationale, Cargo/Bazel selection, and removal instructions.
 See the [async-nats patch README](../third_party/rust_patches/async-nats-0.53.0/README.serviceradar.md)
 for its TLS provider option and removal criteria.
+See the [mib-rs patch README](../third_party/rust_patches/mib-rs-0.10.0/README.serviceradar.md)
+for its parser and resource fixes.
 
 ---
 

@@ -14,10 +14,10 @@ use crate::types::DiagnosticConfig;
 ///
 /// Finds token sequences forming `NAME DEFINITIONS ::= BEGIN` module headers
 /// without performing a full parse. Comments and quoted strings cannot
-/// advertise modules. Module names must start with an uppercase letter per
-/// ASN.1 conventions; reserved uppercase keywords are retained as candidates
-/// because the parser accepts them with a configurable diagnostic. Obsolete
-/// module OIDs between the name and `DEFINITIONS` are accepted.
+/// advertise modules. Module names should start with an uppercase letter per
+/// ASN.1 conventions; lowercase names and reserved uppercase keywords are
+/// retained as candidates because the parser accepts them. Obsolete module
+/// OIDs between the name and `DEFINITIONS` are accepted.
 ///
 /// Returns an empty `Vec` if no module headers are found. A single MIB
 /// file may contain multiple modules, in which case all names are returned
@@ -63,7 +63,7 @@ pub fn scan_module_names(content: &[u8]) -> Vec<String> {
         // loadable either.
         if !matches!(
             token.kind,
-            SyntaxKind::UppercaseIdent | SyntaxKind::ForbiddenKeyword
+            SyntaxKind::UppercaseIdent | SyntaxKind::LowercaseIdent | SyntaxKind::ForbiddenKeyword
         ) {
             break;
         }
@@ -191,10 +191,10 @@ mod tests {
     }
 
     #[test]
-    fn lowercase_name_rejected() {
+    fn lowercase_name_is_retained_for_the_parser() {
         let content = b"badname DEFINITIONS ::= BEGIN\nEND";
         let names = scan_module_names(content);
-        assert!(names.is_empty());
+        assert_eq!(names, vec!["badname"]);
     }
 
     #[test]
