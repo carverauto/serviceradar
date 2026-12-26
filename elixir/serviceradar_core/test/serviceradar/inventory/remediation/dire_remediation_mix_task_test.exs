@@ -394,6 +394,54 @@ defmodule Mix.Tasks.Serviceradar.DireRemediationTest do
     assert output =~ "device_id=sr:one value=101"
   end
 
+  test "test-debris forwards --debris-device-uid and rejects --debris-hostname" do
+    test_process = self()
+
+    runner = fn opts ->
+      send(test_process, {:engine_opts, opts})
+      {:ok, %{reports: %{"test-debris" => %{}}, manifest_path: nil}}
+    end
+
+    assert :ok =
+             DireRemediationTask.run_with(
+               [
+                 "--step",
+                 "test-debris",
+                 "--debris-device-uid",
+                 "sr:debris-1",
+                 "--debris-device-uid",
+                 " sr:debris-1 ",
+                 "--debris-device-uid",
+                 "sr:debris-2"
+               ],
+               runner,
+               fn -> :ok end
+             )
+
+    assert_receive {:engine_opts, opts}
+    assert opts[:steps] == ["test-debris"]
+    assert opts[:debris_device_uids] == ["sr:debris-1", "sr:debris-2"]
+
+    app_starter = fn -> flunk("app must not start for invalid CLI input") end
+    fail_runner = fn _opts -> flunk("remediation must not run for invalid CLI input") end
+
+    assert_raise Mix.Error, ~r/--debris-device-uid cannot be empty/, fn ->
+      DireRemediationTask.run_with(
+        ["--step", "test-debris", "--debris-device-uid", " "],
+        fail_runner,
+        app_starter
+      )
+    end
+
+    assert_raise Mix.Error, ~r/--debris-hostname/, fn ->
+      DireRemediationTask.run_with(
+        ["--step", "test-debris", "--debris-hostname", "k8s-pod-a"],
+        fail_runner,
+        app_starter
+      )
+    end
+  end
+
   defp shell_output do
     []
     |> receive_shell_messages()

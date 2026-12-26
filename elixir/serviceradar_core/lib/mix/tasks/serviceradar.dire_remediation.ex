@@ -62,8 +62,8 @@ defmodule Mix.Tasks.Serviceradar.DireRemediation do
       agent-active-ip-conflict-, agent-active-ip-owner-)
     * `--debris-device-agent-prefix <prefix>` — debris device agent_id prefix
       (default agent-reip-)
-    * `--debris-hostname <hostname>` — debris device hostname (repeatable;
-      defaults: k8s-pod-a, k8s-pod-b)
+    * `--debris-device-uid <uid>` — explicit debris device uid from a reviewed
+      dry-run manifest (repeatable; default: none)
     * `--stale-agent <uid>` — exact unavailable historical agent uid to reap
       (repeatable; defaults: agent-dusk, agent-agent-dusk)
     * `--stale-agent-prefix <prefix>` — unavailable historical agent uid prefix
@@ -265,7 +265,7 @@ defmodule Mix.Tasks.Serviceradar.DireRemediation do
     debris_pattern: :keep,
     debris_sim_pattern: :keep,
     debris_device_agent_prefix: :string,
-    debris_hostname: :keep,
+    debris_device_uid: :keep,
     stale_agent: :keep,
     stale_agent_prefix: :keep,
     stale_agent_before: :string,
@@ -397,7 +397,7 @@ defmodule Mix.Tasks.Serviceradar.DireRemediation do
     |> put_if_nonempty(:debris_null_patterns, Keyword.get_values(opts, :debris_pattern))
     |> put_if_nonempty(:debris_sim_patterns, Keyword.get_values(opts, :debris_sim_pattern))
     |> put_if(:debris_device_agent_prefix, opts[:debris_device_agent_prefix])
-    |> put_if_nonempty(:debris_hostnames, Keyword.get_values(opts, :debris_hostname))
+    |> put_if_nonempty(:debris_device_uids, validate_nonempty_values(opts, :debris_device_uid))
     |> put_if_nonempty(:stale_agent_uids, Keyword.get_values(opts, :stale_agent))
     |> put_if_nonempty(:stale_agent_prefixes, Keyword.get_values(opts, :stale_agent_prefix))
     |> put_if(:stale_agent_before, parse_datetime(opts[:stale_agent_before]))
