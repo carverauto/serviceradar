@@ -26,6 +26,7 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals do
   alias ServiceRadar.EventWriter.AlertAdmissionBacklog
   alias ServiceRadar.EventWriter.BulkInsert
   alias ServiceRadar.EventWriter.DeviceCorrelation
+  alias ServiceRadar.EventWriter.FieldParser
   alias ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistry
   alias ServiceRadar.EventWriter.StableId
   alias ServiceRadar.EventWriter.Telemetry, as: EventWriterTelemetry
@@ -526,13 +527,13 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals do
   end
 
   defp parse_components(%{data: data, metadata: metadata}) do
-    with {:ok, payload} <- decode_payload(data, metadata),
+    with {:ok, payload, raw_data} <- decode_payload(data, metadata),
          projection_payload = canonicalize_bmp_projection_payload(payload, metadata[:subject]),
          {:ok, normalized} <- normalize_payload(projection_payload, metadata, data) do
       %{
         normalized: normalized,
         payload: projection_payload,
-        raw_data: data,
+        raw_data: raw_data,
         metadata: metadata
       }
     else
@@ -546,8 +547,9 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals do
 
   defp decode_payload(data, metadata) when is_binary(data) and is_map(metadata) do
     case Jason.decode(data) do
-      {:ok, payload} ->
-        {:ok, payload}
+      {:ok, decoded} ->
+        {payload, raw_data} = FieldParser.clean_payload(decoded, data)
+        {:ok, payload, raw_data}
 
       _ ->
         decode_arancini_capnp_payload(data, metadata)
@@ -560,7 +562,7 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals do
     if arancini_subject?(subject) do
       with {:ok, json_payload} <- ServiceRadarSRQL.Native.decode_arancini_update_capnp(data),
            {:ok, payload} <- Jason.decode(json_payload) do
-        {:ok, payload}
+        {:ok, FieldParser.replace_nul(payload), data}
       else
         _ -> {:error, :invalid_payload}
       end
@@ -1874,7 +1876,7 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals do
   # The migration repairs existing routing projections, but the Helm migration
   # hook runs before the BMP collector rollout. Keep this projection-side guard
   # until every collector is known to publish canonical IPv4 strings. `raw_data`
-  # still receives the original producer bytes for replay and forensics.
+  # still receives the producer's own addresses for replay and forensics.
   defp canonicalize_bmp_projection_payload(payload, subject) when is_map(payload) do
     if infer_signal_type(subject, payload) == "bmp" do
       payload
@@ -3599,8 +3601,9 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals do
     end
   end
 
+  # A binary payload can be valid UTF-8 and still hold NUL, which text cannot store.
   defp normalize_raw_data(data) when is_binary(data) do
-    if String.valid?(data) do
+    if String.valid?(data) and not String.contains?(data, <<0>>) do
       data
     else
       Base.encode64(data)

@@ -16,6 +16,7 @@ defmodule ServiceRadar.EventWriter.Processors.AxisMqttEvents do
   @behaviour ServiceRadar.EventWriter.Processor
 
   alias ServiceRadar.EventWriter.AxisEventRule
+  alias ServiceRadar.EventWriter.FieldParser
   alias ServiceRadar.EventWriter.OCSF
   alias ServiceRadar.EventWriter.PluginDeviceAttribution
   alias ServiceRadar.EventWriter.Processors.Events
@@ -75,10 +76,12 @@ defmodule ServiceRadar.EventWriter.Processors.AxisMqttEvents do
       when is_binary(data) and is_map(metadata) do
     subject = normalize_string(metadata[:base_subject] || metadata[:subject]) || ""
 
-    with {:ok, payload} <- decode_payload(data),
+    with {:ok, decoded} <- decode_payload(data),
+         {payload, raw_data} = FieldParser.clean_payload(decoded, data),
          {:ok, normalized} <- validate_axis_payload(payload, subject),
          {:ok, event_time} <- parse_axis_timestamp(payload["timestamp"], metadata) do
-      build_ocsf_row(normalized, payload, event_time, subject, data)
+      event_id = deterministic_event_id(subject, normalized, event_time, data)
+      build_ocsf_row(event_id, normalized, payload, event_time, subject, raw_data)
     else
       {:error, reason} ->
         emit_drop(reason, subject)
@@ -147,9 +150,8 @@ defmodule ServiceRadar.EventWriter.Processors.AxisMqttEvents do
 
   defp fetch_message(_payload), do: {:error, :invalid_message_envelope}
 
-  defp build_ocsf_row(normalized, payload, event_time, subject, raw_data) do
+  defp build_ocsf_row(event_id, normalized, payload, event_time, subject, raw_data) do
     {severity_id, severity} = AxisEventRule.severity(normalized.topic, normalized.data)
-    event_id = deterministic_event_id(subject, normalized, event_time, raw_data)
     initial_uid = initial_device_uid(normalized)
 
     device =
@@ -336,8 +338,8 @@ defmodule ServiceRadar.EventWriter.Processors.AxisMqttEvents do
   defp initial_device_uid(%{serial: serial}) when is_binary(serial), do: "axis:" <> serial
   defp initial_device_uid(%{camera_id: camera_id}), do: "axis:" <> camera_id
 
-  defp deterministic_event_id(subject, normalized, event_time, raw_data) do
-    payload_hash = Base.encode16(:crypto.hash(:sha256, raw_data), case: :lower)
+  defp deterministic_event_id(subject, normalized, event_time, received) do
+    payload_hash = Base.encode16(:crypto.hash(:sha256, received), case: :lower)
 
     StableId.uuid(
       "axis-mqtt:" <>

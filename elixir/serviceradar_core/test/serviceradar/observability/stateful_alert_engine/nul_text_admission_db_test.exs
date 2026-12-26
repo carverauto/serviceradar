@@ -8,7 +8,11 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.NulTextAdmissionDbTest 
   use ServiceRadar.DataCase, async: false
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.EventWriter.Processors.AnalyticsSignals
+  alias ServiceRadar.EventWriter.Processors.AxisMqttEvents
   alias ServiceRadar.EventWriter.Processors.Events
+  alias ServiceRadar.EventWriter.Processors.FalcoEvents
+  alias ServiceRadar.EventWriter.Processors.TrivyReports
   alias ServiceRadar.Observability.AlertEvaluationWork
   alias ServiceRadar.Observability.StatefulAlertEngine.Input
   alias ServiceRadar.Observability.StatefulAlertRule
@@ -99,6 +103,40 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.NulTextAdmissionDbTest 
     assert admitted(context) == expected(context)
   end
 
+  # Each of these processors builds and stores its own rows.
+  for {processor, subject} <- [
+        {AxisMqttEvents, "mqtt.events.axis.site-alpha.cam-001.motion"},
+        {AnalyticsSignals, "siem.events.alert"},
+        {FalcoEvents, "falco.logs"},
+        {TrivyReports, "trivy.report.vulnerability"}
+      ] do
+    test "#{inspect(processor)} stores a batch in which one payload holds NUL" do
+      marker = "synthetic-nul-#{Ash.UUID.generate()}"
+
+      messages =
+        for text <- ["be\0fore", "valid"] do
+          %{
+            data: Jason.encode!(source_payload(unquote(processor), marker, text)),
+            metadata: %{subject: unquote(subject), received_at: DateTime.utc_now()}
+          }
+        end
+
+      assert {:ok, 2} = unquote(processor).process_batch(messages)
+
+      %{rows: rows} =
+        Repo.query!(
+          "SELECT raw_data::jsonb FROM platform.ocsf_events WHERE raw_data LIKE '%' || $1 || '%'",
+          [marker]
+        )
+
+      expected =
+        for text <- ["be\uFFFDfore", "valid"],
+            do: [source_payload(unquote(processor), marker, text)]
+
+      assert Enum.sort(rows) == Enum.sort(expected)
+    end
+  end
+
   test "events evaluated without a processor are admitted together", context do
     assert :ok = context |> events() |> StatefulEvaluationLedger.evaluate_once()
     assert admitted(context) == expected(context)
@@ -119,6 +157,66 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.NulTextAdmissionDbTest 
     {:ok, plain} = Input.prepare(:event, record)
 
     assert plain.bytes == byte_size(Jason.encode!(%{record | id: plain.payload["id"]}))
+  end
+
+  # `text` is in a field of its own column, in a nested value and in a key.
+  defp source_payload(AxisMqttEvents, marker, text) do
+    %{
+      "topic" => "tns1:Device/#{text}",
+      "timestamp" => 1_767_225_600_123,
+      "marker" => marker,
+      "message" => %{"source" => %{"source #{text}" => "1"}, "data" => %{"note" => text}}
+    }
+  end
+
+  defp source_payload(AnalyticsSignals, marker, text) do
+    %{
+      "time" => "2026-01-02T03:04:05Z",
+      "severity_id" => 2,
+      "message" => "synthetic signal #{text}",
+      "marker" => marker,
+      "detail" => %{"key #{text}" => [text]}
+    }
+  end
+
+  defp source_payload(FalcoEvents, marker, text) do
+    %{
+      "time" => "2026-01-02T03:04:05Z",
+      "priority" => "Warning",
+      "rule" => "Synthetic rule #{text}",
+      "output" => "synthetic output #{text}",
+      "hostname" => "host01.example.com",
+      "source" => "syscall",
+      "marker" => marker,
+      "output_fields" => %{"proc.name" => text, "field #{text}" => "1"}
+    }
+  end
+
+  # A high finding is promoted to an event; the finding is stored too.
+  defp source_payload(TrivyReports, marker, text) do
+    %{
+      "report_kind" => "VulnerabilityReport",
+      "cluster_id" => "example-cluster",
+      "namespace" => "example",
+      "name" => "report #{text}",
+      "observed_at" => "2026-01-02T03:04:05Z",
+      "marker" => marker,
+      "summary" => %{"highCount" => 1},
+      "report" => %{
+        "report" => %{
+          "scanner" => %{"name" => "Trivy", "version" => "0.0.0 #{text}"},
+          "vulnerabilities" => [
+            %{
+              "vulnerabilityID" => "CVE-2026-99999",
+              "severity" => "HIGH",
+              "title" => "synthetic finding #{text}",
+              "pkgName" => "example",
+              "key #{text}" => "1"
+            }
+          ]
+        }
+      }
+    }
   end
 
   defp events(%{nul_id: nul_id, valid_id: valid_id}) do

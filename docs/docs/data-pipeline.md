@@ -49,17 +49,35 @@ consumer promotes logs that match an event rule into
 OCSF events as it stores them; there is no separate promotion consumer, so each
 log is promoted once, under an id derived from the JetStream message.
 
-For logs, OpenTelemetry traces and metrics, and OCSF Event Log Activity
-events, EventWriter replaces each NUL byte in parsed text with the Unicode
-replacement character (U+FFFD). Text after the NUL remains intact. Use
-U+FFFD in exact searches and alert rules, including matches on service
-names. Nested keys that become identical after replacement collapse to one.
+PostgreSQL text and jsonb cannot hold a NUL character (U+0000). EventWriter
+stores one in two ways, and text around it is unchanged in both:
 
-For these OCSF events, EventWriter keeps the producer's `raw_data` text
-with the same NUL replacement. If the producer omits `raw_data`, EventWriter
-stores the received JSON bytes unless a decoded key or value contains NUL.
-In that case it re-encodes the cleaned JSON, so spacing and key order can
-change.
+- **Replaced with U+FFFD**, in keys and values: every text and JSON field of
+  logs (their attributes included) and OCSF events, except a log body that is
+  an object or a list and the message of an event promoted from such a log;
+  and the plain text fields of OpenTelemetry traces and metrics, such as
+  service, span and metric names. Search for U+FFFD, also in alert rules. Keys
+  that become equal in one object collapse to one.
+- **Kept as the JSON escape**, the six characters `\u0000`, in values encoded to
+  JSON text before they are stored: a trace's attributes, resource attributes,
+  scope attributes, span events and links; metric point attributes; a log
+  body that is an object or a list; and the message of an event promoted from
+  such a log. Search for the six characters, and escape
+  the backslash where the search syntax needs it. PostgreSQL refuses to cast
+  such a value to jsonb.
+
+This covers logs, OpenTelemetry traces and metrics, events on the general event
+stream, PowerDNS events, events promoted from logs, AXIS MQTT events, BMP route
+and peer events, SIEM and analytics signals, Falco events, and Trivy reports
+with their findings. The
+same six characters sent as ordinary text are never changed.
+
+An event's `raw_data` is the received JSON text. If a decoded key or value
+contains NUL, EventWriter stores the cleaned JSON instead, so spacing and key
+order can change. A `raw_data` text that the producer sets on the general event
+stream or for PowerDNS is kept with NUL replaced. A binary BMP payload that
+cannot be stored as text is stored as Base64. Events promoted from logs and
+anomaly findings have no `raw_data`.
 
 Every durable agent data family travels only as edge records: the agent spools
 each record to disk, `agent-gateway` verifies it and stores it in JetStream (or

@@ -68,24 +68,16 @@ defmodule ServiceRadar.EventWriter.Processors.Events do
         if metric_payload?(json) do
           reject_metric_on_events_stream(json)
         else
+          {_cleaned, raw_data} = FieldParser.clean_payload(json, data)
+
           json
-          |> parse_event(metadata, raw_payload(json, data))
+          |> parse_event(metadata, raw_data)
           |> FieldParser.replace_row_nul()
         end
 
       {:error, _} ->
         Logger.debug("Failed to parse events message as JSON")
         nil
-    end
-  end
-
-  # The payload as received. Readers cast it to jsonb, which refuses an escaped
-  # NUL too, so a payload whose decoded content has one is stored with the same
-  # replacement as the row's other text.
-  defp raw_payload(json, data) do
-    case FieldParser.replace_nul(json) do
-      ^json -> data
-      cleaned -> Jason.encode!(cleaned)
     end
   end
 
