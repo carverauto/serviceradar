@@ -217,7 +217,7 @@ defmodule ServiceRadar.DeclarativeChecks.DeclarativeCheckEdgeObservation do
       actor = Keyword.get(opts, :actor, @system_actor)
       new_target_key = "device:#{to_uid}"
 
-      case list_by_device(from_uid, actor: actor) do
+      case load_device_rows(from_uid, Keyword.get(opts, :ids), actor) do
         {:ok, rows} ->
           repoint_observations(rows, to_uid, new_target_key, actor)
 
@@ -225,6 +225,16 @@ defmodule ServiceRadar.DeclarativeChecks.DeclarativeCheckEdgeObservation do
           err
       end
     end
+  end
+
+  defp load_device_rows(from_uid, nil, actor), do: list_by_device(from_uid, actor: actor)
+  defp load_device_rows(_from_uid, [], _actor), do: {:ok, []}
+
+  defp load_device_rows(from_uid, ids, actor) when is_list(ids) do
+    __MODULE__
+    |> Ash.Query.for_read(:read, %{}, actor: actor)
+    |> Ash.Query.filter(device_uid == ^from_uid and id in ^ids)
+    |> Ash.read(actor: actor)
   end
 
   defp repoint_observations(rows, to_uid, new_target_key, actor) do
