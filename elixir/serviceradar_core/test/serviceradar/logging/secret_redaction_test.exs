@@ -170,11 +170,27 @@ defmodule ServiceRadar.Logging.SecretRedactionTest do
              "value" => "OCTET STRING: password=[REDACTED]"
            }
 
-    kept = %{"type" => "OCTET STRING", "value" => "OCTET STRING: host01", "raw" => "686f73743031"}
+    kept = %{
+      "oid" => "1.3.6.1.4.1.99999.1.2.0",
+      "type" => "OCTET STRING",
+      "value" => "OCTET STRING: host01",
+      "raw" => "686f73743031"
+    }
+
     assert SecretRedaction.redact_value(kept) == kept
 
-    assert SecretRedaction.redact_value(%{"value" => "password=synthetic", "raw" => 42}) ==
-             %{"value" => "password=[REDACTED]", "raw" => 42}
+    assert SecretRedaction.redact_value(%{
+             "oid" => "1.3.6.1.4.1.99999.1.3.0",
+             "value" => "password=synthetic",
+             "raw" => 42
+           }) == %{
+             "oid" => "1.3.6.1.4.1.99999.1.3.0",
+             "value" => "password=[REDACTED]",
+             "raw" => 42
+           }
+
+    assert SecretRedaction.redact_value(%{"value" => "password=synthetic", "raw" => raw}) ==
+             %{"value" => "password=[REDACTED]", "raw" => raw}
   end
 
   describe "redact_text/1" do

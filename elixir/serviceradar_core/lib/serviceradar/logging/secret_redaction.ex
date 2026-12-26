@@ -109,8 +109,8 @@ defmodule ServiceRadar.Logging.SecretRedaction do
       end)
 
     case {value, redacted} do
-      {%{"oid" => _oid, "value" => text, "raw" => _raw}, %{"value" => redacted_text}}
-      when is_binary(text) and redacted_text != text ->
+      {%{"oid" => _oid, "value" => text, "raw" => raw}, %{"value" => redacted_text}}
+      when is_binary(text) and is_binary(raw) and redacted_text != text ->
         Map.delete(redacted, "raw")
 
       _unchanged ->
