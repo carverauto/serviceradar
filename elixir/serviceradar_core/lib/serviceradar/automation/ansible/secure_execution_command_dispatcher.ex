@@ -36,24 +36,10 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher do
   def dispatch(attempt, opts \\ [])
 
   def dispatch(%Attempt{} = attempt, opts) do
-    now = now(opts)
-
-    with :ok <- before_deadline(attempt, now),
-         {:ok, resources} <- load_resources(attempt, opts),
+    with {:ok, resources} <- load_resources(attempt, opts),
          :ok <- ensure_non_callback(resources.operation),
          :ok <- ensure_lifecycle_state(attempt, resources.operation, resources.execution),
-         :ok <- verify_controller_boundary(attempt, resources, now, opts),
-         {:ok, request} <- rebuild_request(attempt, resources),
-         true <-
-           Contract.request_matches?(attempt, request) ||
-             {:error, :secure_execution_request_digest_mismatch},
-         context = Contract.context(attempt, resources.execution),
-         true <-
-           Contract.context_matches?(attempt, resources.execution, context) ||
-             {:error, :secure_execution_context_digest_mismatch},
-         :ok <- authorize_current_attempt(attempt, resources, now, opts),
-         dispatch_at = now(opts),
-         {:ok, expires_at} <- dispatch_expiry(attempt, resources, dispatch_at),
+         {:ok, request, context, dispatch_at, expires_at} <- prepare_dispatch(attempt, resources, opts),
          {:ok, claimed, lease_token} <- claim(attempt, dispatch_at, expires_at, opts) do
       dispatch_claimed(
         claimed,
@@ -65,15 +51,6 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher do
         dispatch_at,
         opts
       )
-    else
-      false ->
-        {:error, :secure_execution_command_contract_mismatch}
-
-      {:error, {:secure_execution_current_authority_denied, reason}} ->
-        persist_authority_denial(attempt, reason, now(opts), opts)
-
-      {:error, _reason} = error ->
-        error
     end
   rescue
     _ -> {:error, :secure_execution_command_dispatch_unavailable}
@@ -82,6 +59,38 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher do
   end
 
   def dispatch(_attempt, _opts), do: {:error, :invalid_secure_execution_command_attempt}
+
+  defp prepare_dispatch(attempt, resources, opts) do
+    now = now(opts)
+
+    with :ok <- before_deadline(attempt, now),
+         :ok <- verify_controller_boundary(attempt, resources, now, opts),
+         {:ok, request} <- rebuild_request(attempt, resources),
+         true <-
+           Contract.request_matches?(attempt, request) ||
+             {:error, :secure_execution_request_digest_mismatch},
+         context = Contract.context(attempt, resources.execution),
+         true <-
+           Contract.context_matches?(attempt, resources.execution, context) ||
+             {:error, :secure_execution_context_digest_mismatch},
+         :ok <- authorize_current_attempt(attempt, resources, now, opts),
+         dispatch_at = now(opts),
+         {:ok, expires_at} <- dispatch_expiry(attempt, resources, dispatch_at) do
+      {:ok, request, context, dispatch_at, expires_at}
+    else
+      {:error, :awx_preflight_evidence_unavailable} = error ->
+        error
+
+      {:error, {:secure_execution_current_authority_denied, reason}} ->
+        persist_authority_denial(attempt, resources, reason, now(opts), opts)
+
+      {:error, reason} when attempt.stage == :launch_job ->
+        persist_authority_denial(attempt, resources, reason, now(opts), opts)
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
 
   @doc "Reauthorizes a known in-flight AWX child without redispatching its command."
   @spec reauthorize_continuation(Attempt.t(), keyword()) :: :ok | {:error, term()}
@@ -99,7 +108,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher do
         :ok
       else
         {:error, {:secure_execution_current_authority_denied, reason}} ->
-          persist_authority_denial(attempt, reason, now, opts)
+          persist_authority_denial(attempt, resources_for_denial(attempt, opts), reason, now, opts)
 
         {:error, _reason} = error ->
           error
@@ -162,20 +171,12 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher do
              value(resources, :controller),
              now,
              preflight_verification_opts(opts)
-           ),
-         :ok <-
-           AwxLaunchPreflightAttestation.verify_dispatch_principal(
-             attestation,
-             attempt.dispatch_agent_id,
-             attempt.dispatch_partition_id
            ) do
-      :ok
-    else
-      {:error, :awx_preflight_evidence_unavailable} = error ->
-        error
-
-      {:error, reason} ->
-        launch_error(resources, reason)
+      AwxLaunchPreflightAttestation.verify_dispatch_principal(
+        attestation,
+        attempt.dispatch_agent_id,
+        attempt.dispatch_partition_id
+      )
     end
   end
 
@@ -316,14 +317,11 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher do
     end
   end
 
-  defp persist_authority_denial(attempt, reason, now, opts) do
-    case record_authority_denial(
-           attempt,
-           resources_for_denial(attempt, opts),
-           reason,
-           now,
-           opts
-         ) do
+  defp persist_authority_denial(attempt, resources, reason, now, opts) do
+    case record_authority_denial(attempt, resources, reason, now, opts) do
+      :ok when attempt.stage == :launch_job ->
+        {:ok, :launch_denied}
+
       :ok ->
         {:error, reason}
 
@@ -380,13 +378,6 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher do
   defp rebuild_request(%Attempt{stage: :cancel_job} = attempt, _resources),
     do: Contract.cancel_job_request(attempt.expected_job_id)
 
-  defp launch_error(resources, reason) do
-    case value(resources.operation, :request_source) do
-      "weekly:" <> _ -> {:error, {:secure_execution_current_authority_denied, reason}}
-      _ -> {:error, reason}
-    end
-  end
-
   defp dispatch_expiry(%Attempt{stage: :launch_job} = attempt, resources, now) do
     snapshot = value(resources.operation, :immutable_launch_snapshot)
 
@@ -395,16 +386,8 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher do
          {:ok, approval} <-
            SecureExecutionCurrentAuthority.approval_expiry(value(resources.operation, :approval_snapshot), now),
          lease_end = DateTime.shift(now, second: @lease_seconds),
-         deadline = Enum.min([attempt.deadline_at, expiry, approval, lease_end], DateTime),
-         {:ok, limit} <-
-           WeeklyDelegation.dispatch_deadline(resources.operation, deadline) do
-      {:ok, limit}
-    else
-      {:error, :approval_changed} ->
-        {:error, {:secure_execution_current_authority_denied, :approval_changed}}
-
-      {:error, reason} ->
-        launch_error(resources, reason)
+         deadline = Enum.min([attempt.deadline_at, expiry, approval, lease_end], DateTime) do
+      WeeklyDelegation.dispatch_deadline(resources.operation, deadline)
     end
   end
 
@@ -465,9 +448,6 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher do
                 result
             end
           else
-            {:error, {:secure_execution_current_authority_denied, reason}} ->
-              deny_unsent(phase, command_id, token, reason)
-
             {:error, reason} ->
               deny_unsent(phase, command_id, token, reason)
 

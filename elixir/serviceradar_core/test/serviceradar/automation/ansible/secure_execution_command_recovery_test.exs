@@ -120,17 +120,21 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandRecoveryTest do
     assert attempt_id == attempt.id
   end
 
-  test "weekly recovery terminalizes controller, principal and attestation drift before claim" do
+  test "commandless recovery terminalizes controller, principal and attestation drift before claim" do
     {attempt, resources} = recoverable_launch_attempt()
-    resources = put_in(resources, [:operation, :request_source], "weekly:" <> Ecto.UUID.generate())
+    sources = [{"weekly:" <> Ecto.UUID.generate(), :planned}, {"serviceradar_api", :waiting}]
 
-    for {reason, recovered, current} <- [
+    for {source, state} <- sources,
+        {reason, recovered, current} <- [
           {:controller_disabled, attempt, put_in(resources, [:controller, :enabled], false)},
           {:awx_preflight_partition_drift, %{attempt | dispatch_partition_id: "other"}, resources},
           {:awx_preflight_agent_drift, %{attempt | dispatch_agent_id: "other"}, resources},
           {:awx_preflight_attestation_required, attempt,
            put_in(resources, [:execution, :immutable_launch_snapshot], nil)}
         ] do
+      current = put_in(current, [:operation, :request_source], source)
+      recovered = %{recovered | state: state}
+
       assert %{attempts: 1} =
                recover(recovered, nil,
                  dispatcher: fn pending ->
