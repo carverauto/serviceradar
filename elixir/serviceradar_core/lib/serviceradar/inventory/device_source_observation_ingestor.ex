@@ -24,7 +24,7 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
   alias ServiceRadar.Inventory.Identity.SourceRetirement
   alias ServiceRadar.Inventory.Identity.SourceRetirementWorker
   alias ServiceRadar.Inventory.IntegrationIdentity
-  alias ServiceRadar.Inventory.Sync.ParameterChunking
+  alias ServiceRadar.Inventory.SourceObservationWrites
   alias ServiceRadar.Repo
 
   require Logger
@@ -33,6 +33,9 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
   @max_metadata_bytes 16 * 1024
   @lookup_chunk_size 5_000
   @pipeline :device_source_observation_ingestor
+  # Activating the largest collection takes longer than the default of 15 seconds. The
+  # activation cannot be split, because a collection becomes current as a whole.
+  @transaction_timeout_ms 60_000
   @db_prefix "platform"
   @observations_table "device_source_observations"
   @snapshots_table "device_source_snapshots"
@@ -40,27 +43,6 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
   @instance_pattern ~r/^[A-Za-z0-9._-]{1,128}$/
   @source_pattern ~r/^[a-z0-9][a-z0-9_.-]{0,127}$/
   @metadata_key_pattern ~r/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/
-  @replace_observation_fields [
-    :device_id,
-    :source_integration_id,
-    :collection_id,
-    :content_hash,
-    :query_hash,
-    :present,
-    :last_observed_at,
-    :absent_since,
-    :hostname,
-    :ip,
-    :mac,
-    :serial_number,
-    :vendor_name,
-    :model,
-    :device_type,
-    :site_name,
-    :management_status,
-    :metadata,
-    :updated_at
-  ]
   @replace_snapshot_fields [
     :collection_id,
     :content_hash,
@@ -418,10 +400,10 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
   # Pin every observation device before opening the activation transaction, then
   # acquire the instance advisory lock before Fence.fenced_write locks device rows
   # FOR NO KEY UPDATE in uid order (matching SourceRetirement.retire_device). Every
-  # absent, merged, stale, and ownership-mismatched pin is collected together on
-  # both attempts before consuming the single retry so absent-marking and
-  # retirement stay atomic. Expected read-only outcomes (withheld, refusal) return
-  # as tagged values so Ash.transact does not wrap them in an Ash error struct
+  # attempt collects all absent, merged, stale, and ownership-mismatched pins
+  # so a single retry covers all affected devices. Activation marks absences and
+  # records them for retirement atomically. Read-only outcomes (withheld, refusal)
+  # return as tagged values so Ash.transact does not wrap them in an Ash error struct
   # (matching MergeEngine.transaction_refusal/1). On retry, unchanged siblings keep
   # their original pins; a second transition abandons the snapshot with telemetry.
   defp activate_snapshot(snapshot, observations, attempt, preserved_pins) do
@@ -449,41 +431,45 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
   end
 
   defp write_fenced_snapshot(snapshot, observations, pins, absent, attempt) do
-    case NotificationQueue.transact([Device], fn ->
-           lock_snapshot_instance(snapshot)
+    writes = SourceObservationWrites.prepare(observations)
 
-           fenced_result =
-             Fence.fenced_write(pins, @pipeline, fn stale ->
-               mismatched =
-                 observations
-                 |> mismatched_ownership_ids(snapshot)
-                 |> MapSet.difference(stale)
-                 |> MapSet.difference(absent)
+    activate = fn ->
+      lock_snapshot_instance(snapshot)
 
-               Enum.each(mismatched, &Fence.report_stale_target(@pipeline, &1, Map.get(pins, &1)))
-               all_stale = stale |> MapSet.union(absent) |> MapSet.union(mismatched)
+      fenced_result =
+        Fence.fenced_write(pins, @pipeline, fn stale ->
+          mismatched =
+            observations
+            |> mismatched_ownership_ids(snapshot)
+            |> MapSet.difference(stale)
+            |> MapSet.difference(absent)
 
-               if MapSet.size(all_stale) > 0 do
-                 {:ok, {:withheld, all_stale}}
-               else
-                 do_activate_snapshot(snapshot, observations)
-               end
-             end)
+          Enum.each(mismatched, &Fence.report_stale_target(@pipeline, &1, Map.get(pins, &1)))
+          all_stale = stale |> MapSet.union(absent) |> MapSet.union(mismatched)
 
-           case fenced_result do
-             {:ok, {{:withheld, all_stale}, _fenced_stale}} ->
-               {:withheld, all_stale}
+          if MapSet.size(all_stale) > 0 do
+            {:ok, {:withheld, all_stale}}
+          else
+            do_activate_snapshot(snapshot, length(observations), writes)
+          end
+        end)
 
-             {:ok, {{:refusal, reason}, _fenced_stale}} ->
-               {:refusal, reason}
+      case fenced_result do
+        {:ok, {{:withheld, all_stale}, _fenced_stale}} ->
+          {:withheld, all_stale}
 
-             {:ok, {{:committed, stats}, _fenced_stale}} ->
-               {:committed, stats}
+        {:ok, {{:refusal, reason}, _fenced_stale}} ->
+          {:refusal, reason}
 
-             {:error, _} = error ->
-               error
-           end
-         end) do
+        {:ok, {{:committed, stats}, _fenced_stale}} ->
+          {:committed, stats}
+
+        {:error, _} = error ->
+          error
+      end
+    end
+
+    case NotificationQueue.transact([Device], activate, timeout: @transaction_timeout_ms) do
       {:ok, {:withheld, all_stale}} ->
         handle_stale_pins(snapshot, observations, pins, all_stale, attempt)
 
@@ -570,6 +556,7 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
 
     integration_map =
       observations
+      |> Enum.reject(&Map.has_key?(scoped_map, &1.source_object_id))
       |> Enum.map(& &1.source_integration_id)
       |> Enum.filter(&(is_binary(&1) and &1 != ""))
       |> Enum.uniq()
@@ -713,7 +700,7 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
     )
   end
 
-  defp do_activate_snapshot(snapshot, observations) do
+  defp do_activate_snapshot(snapshot, device_count, writes) do
     now = DateTime.truncate(DateTime.utc_now(), :microsecond)
 
     current =
@@ -741,34 +728,7 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
         {:ok, {:committed, %{status: :idempotent, absent_count: current.absent_count}}}
 
       :activate ->
-        records =
-          Enum.map(observations, fn observation ->
-            observation
-            |> Map.put(:id, Ecto.UUID.bingenerate())
-            |> Map.put(:inserted_at, now)
-            |> Map.put(:updated_at, now)
-          end)
-
-        if records != [] do
-          # Postgres's wire protocol caps a single query at 65535 bound parameters
-          # (Postgrex raises "postgresql protocol can not handle N parameters" past
-          # that). insert_all/3 does not chunk on its own, so a collection large
-          # enough to cross that line at this table's field count -- reached for
-          # the first time only once a full 50k-device sync actually got this far
-          # -- fails the whole activation. Chunk by the batch's bound columns
-          # instead of a fixed record count so this stays correct if fields are
-          # added; the chunker sizes on the union of every row's keys, so rows
-          # carrying optional columns a sibling lacks still stay under the cap.
-          records
-          |> ParameterChunking.insert_all_chunks()
-          |> Enum.each(fn batch ->
-            Repo.insert_all(@observations_table, batch,
-              prefix: @db_prefix,
-              on_conflict: {:replace, @replace_observation_fields},
-              conflict_target: [:partition, :source, :source_instance, :source_object_id]
-            )
-          end)
-        end
+        SourceObservationWrites.upsert!(writes, now)
 
         {absent_count, _} =
           Repo.update_all(
@@ -794,7 +754,7 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
           query_hash: snapshot.query_hash,
           observed_at: snapshot.observed_at,
           activated_at: now,
-          device_count: length(observations),
+          device_count: device_count,
           absent_count: absent_count,
           metadata: snapshot.metadata,
           inserted_at: current_inserted_at(current, now),
