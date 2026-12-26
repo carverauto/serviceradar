@@ -183,8 +183,8 @@ defmodule ServiceRadar.Inventory.Sync.Lookups do
         {:ok, %{}}
 
       ips ->
-        with {:ok, alias_map} <- lookup_alias_device_ids_by_ip_strict(ips) do
-          {:ok, Map.merge(lookup_devices_by_ip(ips, alias_map), alias_map)}
+        with {:ok, alias_rows} <- alias_holder_rows(ips) do
+          {:ok, select_address_holders(alias_rows ++ primary_holder_rows(ips))}
         end
     end
   rescue
@@ -198,26 +198,34 @@ defmodule ServiceRadar.Inventory.Sync.Lookups do
     |> Enum.uniq()
   end
 
-  defp lookup_devices_by_ip(ips, alias_map) do
-    remaining_ips = ips -- Map.keys(alias_map)
-
-    case remaining_ips do
-      [] ->
-        %{}
-
-      _ ->
-        query =
-          from(d in Device,
-            where: d.ip in ^remaining_ips,
-            select: {d.ip, d.uid}
-          )
-
-        query
-        |> Repo.all()
-        |> Enum.filter(fn {_ip, uid} -> IdentityReconciler.serviceradar_uuid?(uid) end)
-        |> Map.new()
-    end
+  defp primary_holder_rows(ips) do
+    Repo.all(
+      from(d in Device,
+        where: d.ip in ^ips,
+        order_by: [asc: d.ip],
+        order_by: ^Device.address_holder_order(),
+        select: {d.ip, d.uid, d.deleted_at}
+      )
+    )
   end
+
+  # Each address goes to a live holder first, in the order of `rows`; with none, to the most
+  # recently deleted (`Device.address_holder_order/0`).
+  defp select_address_holders(rows) do
+    rows
+    |> Enum.filter(fn {_ip, uid, _deleted_at} -> IdentityReconciler.serviceradar_uuid?(uid) end)
+    |> Enum.with_index()
+    |> Enum.group_by(fn {{ip, _uid, _deleted_at}, _index} -> ip end)
+    |> Map.new(fn {ip, holders} ->
+      {{_ip, uid, _deleted_at}, _index} = Enum.min_by(holders, &holder_rank/1)
+      {ip, uid}
+    end)
+  end
+
+  defp holder_rank({{_ip, _uid, nil}, index}), do: {0, index}
+
+  defp holder_rank({{_ip, uid, deleted_at}, index}),
+    do: {1, {Device.address_holder_key(%{uid: uid, deleted_at: deleted_at}), index}}
 
   def lookup_alias_device_ids_by_ip(ips) do
     case lookup_alias_device_ids_by_ip_strict(ips) do
@@ -231,15 +239,23 @@ defmodule ServiceRadar.Inventory.Sync.Lookups do
   end
 
   defp lookup_alias_device_ids_by_ip_strict(ips) do
+    with {:ok, rows} <- alias_holder_rows(ips) do
+      {:ok, select_address_holders(rows)}
+    end
+  end
+
+  defp alias_holder_rows(ips) do
     case Enum.filter(ips, &AliasPolicy.valid_alias_ip?/1) do
       [] ->
-        {:ok, %{}}
+        {:ok, []}
 
       ips ->
-        # Several devices can hold a confirmed alias of one address (rows are per device); each
-        # address goes to its first holder in DeviceAliasState.holder_sort/0's order.
+        # Several devices can hold a confirmed alias of one address (rows are per device);
+        # live holders keep DeviceAliasState.holder_sort/0's order.
         query =
           from(a in DeviceAliasState,
+            join: d in Device,
+            on: d.uid == a.device_id,
             where:
               a.alias_type == :ip and a.alias_value in ^ips and
                 a.state in [:confirmed, :updated],
@@ -248,14 +264,10 @@ defmodule ServiceRadar.Inventory.Sync.Lookups do
               desc_nulls_last: a.sighting_count,
               asc: a.device_id
             ],
-            select: {a.alias_value, a.device_id}
+            select: {a.alias_value, a.device_id, d.deleted_at}
           )
 
-        {:ok,
-         query
-         |> Repo.all()
-         |> Enum.filter(fn {_ip, uid} -> IdentityReconciler.serviceradar_uuid?(uid) end)
-         |> Enum.reduce(%{}, fn {ip, uid}, acc -> Map.put_new(acc, ip, uid) end)}
+        {:ok, Repo.all(query)}
     end
   rescue
     e -> {:error, e}

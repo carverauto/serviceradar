@@ -34,6 +34,11 @@ CONSTANTS
 
 KnownBugs == {}
 
+\* Whether SoftDelete may be an operator's deletion. A definition, not a CONSTANT, so the traces
+\* have it on without naming it; a configuration that does not check it replaces it with FALSE
+\* (OperatorDeletionOff in MCDireLifecycle) to keep its state space small.
+OperatorDeletionEnabled == TRUE
+
 ASSUME Bugs \subseteq KnownBugs
 ASSUME NoDev \notin Devices /\ NoIp \notin Ips
 ASSUME MacIds \subseteq Ids
@@ -46,9 +51,10 @@ Statuses == {"absent", "live", "tomb", "purged"}
 \* deleted_reason classes: "merged" (MergeEngine), "expired" (EphemeralDeviceExpiry's
 \* "stale_ephemeral"), "source_retired" (the grace delete of a record whose source ids all
 \* retired), "seed_released" (a seed whose only address an identified record took; the
-\* resolution model checks that path, and no lifecycle action writes it), and "other"
-\* (administrative and remediation deletes).
-Reasons  == {"none", "merged", "other", "expired", "source_retired", "seed_released"}
+\* resolution model checks that path, and no lifecycle action writes it), "operator"
+\* (Device.operator_delete_reasons/0: "ui_delete" and "bulk_delete"), and "other" (every other
+\* administrative or remediation delete).
+Reasons  == {"none", "merged", "other", "expired", "source_retired", "seed_released", "operator"}
 \* Merge callers, by how they fill merge_audit.details.identifiers (ids):
 \*   "conflict" -> MergeEngine.merge_conflicting_devices/4: a list of BOTH sides' matches
 \*   "auto"     -> Registrar (a map), AliasGuard, Resolver/BatchResolver MAC sibling,
@@ -58,18 +64,20 @@ Reasons  == {"none", "merged", "other", "expired", "source_retired", "seed_relea
 \* srcIds), written by do_merge_devices/5 itself.
 MergeKinds == {"conflict", "auto", "manual"}
 ActNames == {"Init", "StartWork", "ReseedWork", "Commit", "CommitDropped", "Reactivate", "Merge", "Unmerge",
-             "SoftDelete", "Expire", "SweepCreate", "SweepRestore", "SweepRefresh", "SweepSkip",
+             "SoftDelete", "OperatorRestore", "Expire", "SweepCreate", "SweepRestore",
+             "SweepRefresh", "SweepSkip",
              "GatewaySync", "Purge", "Tick", "Retire", "RetireSole", "GraceDelete"}
 \* The steps of a sweep that matched an existing row.
 SweepMatchActs == {"SweepRestore", "SweepRefresh", "SweepSkip"}
-\* Tombstones only an operator or the return of a retired source id may restore.
-Retained == {"source_retired", "seed_released"}
+\* Device.retained_reasons/0: tombstones evidence never restores. An operator may restore any of
+\* them, and the return of a retired source id the first two.
+Retained == {"source_retired", "seed_released", "operator"}
 
 VARIABLES
     status,  \* ocsf_devices row: absent (never written), live, tomb (deleted_at set), purged
     reason,  \* deleted_reason class of the last tombstone; kept after a purge
     owner,   \* device_identifiers: identifier -> owning uid (unique index => a function)
-    ipOf,    \* ocsf_devices.ip; a tombstone keeps it
+    ipOf,    \* ocsf_devices.ip; a tombstone keeps it, and an operator's deletion also when purged
     audit,   \* merge_audit rows, oldest first
     work,    \* in-flight ingest items: the uid resolved, and whether its revision moved since
     marked,  \* live uids with source_retired_at set: every source and agent id they held has gone
@@ -142,10 +150,16 @@ RECURSIVE FollowN(_, _)
 FollowN(u, n) == IF n = 0 \/ ~FollowsFrom(u) THEN u ELSE FollowN(LatestMergeTarget(u), n - 1)
 Follow(u) == FollowN(u, FollowDepth)
 
+\* Device.operator_deleted?/1: an operator deleted u and has not restored it. The purge keeps
+\* deleted_at and deleted_reason, so the deletion stands after it.
+OperatorDeleted(u) == status[u] \in {"tomb", "purged"} /\ reason[u] = "operator"
+
 \* A tombstone no write brings back: a merged-away one, which the write follows instead, and a
-\* retained one, which only the return of a retired id restores. BatchResolver.unrevivable_ids/2
-\* reads the same deleted_reason set.
-Unrevivable(u) == status[u] = "tomb" /\ reason[u] \in {"merged"} \cup Retained
+\* retained one, which only the return of a retired id restores, or for an operator's deletion
+\* nothing a source reports. BatchResolver.unrevivable_ids/3 reads the same deleted_reason set.
+Unrevivable(u) ==
+    \/ status[u] = "tomb" /\ reason[u] \in {"merged"} \cup Retained
+    \/ OperatorDeleted(u)
 
 ---------------------------------------------------------------------------
 Init ==
@@ -172,8 +186,10 @@ StartWork(u) ==
 \* Follow(u) is an unrevivable tombstone, and that returns none of its retired ids, is moved to a
 \* reseeded uid d of its own (reseed_source_uid/6, step_reseeded_uid/7), where it would otherwise
 \* reach CommitWork and be dropped on every sync. The chain skips a uid a merge redirects, a
-\* purged merged-away uid (both FollowsFrom) and an unrevivable tombstone; the skip of a uid a
-\* record holding another source id has, or an earlier update in the batch claimed for another
+\* purged merged-away uid (both FollowsFrom) and an unrevivable tombstone. An operator's deletion
+\* is the exception: it covers the source id it was made on, so an update resolved to one is not
+\* reseeded (unrevivable_source_targets/4) but stays on it, and CommitWork drops it. The skip of a
+\* uid a record holding another source id has, or an earlier update in the batch claimed for another
 \* source id, is resolution-model typing, not modeled here. Which updates carry a
 \* source id is the resolution model's: StartWork stays enabled for the same u, so an evidence
 \* sighting and a returning retired id still reach the tombstone. With its guard, the step reaches
@@ -181,7 +197,7 @@ StartWork(u) ==
 \* NoPurgedResurrection and RetiredTombstoneStaysDeleted check that the chain revives nothing.
 ReseedWork(u, d) ==
     /\ Cardinality(work) < MaxWork
-    /\ Unrevivable(Follow(u))
+    /\ Unrevivable(Follow(u)) /\ ~OperatorDeleted(Follow(u))
     /\ ~FollowsFrom(d)
     /\ ~Unrevivable(d)
     /\ work' = work \cup {[target |-> d, stale |-> FALSE]}
@@ -190,14 +206,15 @@ ReseedWork(u, d) ==
 
 \* DeviceWrites insert_all(on_conflict: device_upsert_update_query(), conflict_target: [:uid])
 \* plus identifier registration for the written uid. Any tombstone other than a merged-away
-\* one is revived with an identity_revision bump. S: unowned identifiers the source reports;
-\* p: the address it reports (NoIp = keep the current one for a live row; for a
+\* or retained one is revived with an identity_revision bump. S: unowned identifiers the source
+\* reports; p: the address it reports (NoIp = keep the current one for a live row; for a
 \* revival it means NULL, since the tombstone's stored address may be held by a live
 \* device and keeping it would fail the write on ocsf_devices_unique_active_ip_idx).
 \* Retired ids (D6): S may carry an id the archive keeps for t or for a uid merged into t.
 \* Reporting it again moves those archive rows back to t, and is the only write that restores
-\* a source_retired tombstone. The corroboration and the one-holder rules are the resolution
-\* model's; here any such write reactivates, and bumps the record it returns to whether or not
+\* a source_retired tombstone. It does not restore one an operator deleted: SourceReactivation
+\* withholds the update and leaves the archive as it is. The corroboration and the one-holder
+\* rules are the resolution model's; here any such write reactivates, and bumps the record it returns to whether or not
 \* it was live (SourceReactivation.revive/2). Only a source or agent id reactivates: a MAC an
 \* earlier retirement archived (RetireSole) is registered like any unowned MAC, by whichever record
 \* the write resolves to. A write that registers a source or agent id on a
@@ -227,6 +244,13 @@ CommitWork(w, S, p) ==
        THEN \* A merged-away uid is never written back to life: the update's WHERE skips its
             \* row, and follow_merged_away_uids/2 hands the batch's identifiers to the
             \* survivor, which the model abstracts as a drop the next StartWork re-resolves.
+            /\ work' = work \ {w}
+            /\ act' = MkAct("CommitDropped", NoDev, t, 0, w.stale, {})
+            /\ UNCHANGED <<status, reason, owner, ipOf, marked, arch, sweepOnly>>
+       ELSE IF OperatorDeleted(t)
+       THEN \* Fence.take_retained/2 withholds every update that reaches an operator's deletion,
+            \* purged or not, whatever it reports. A retired id does not change that
+            \* (SourceReactivation.revive/2), and neither does an agent check-in.
             /\ work' = work \ {w}
             /\ act' = MkAct("CommitDropped", NoDev, t, 0, w.stale, {})
             /\ UNCHANGED <<status, reason, owner, ipOf, marked, arch, sweepOnly>>
@@ -309,15 +333,33 @@ Unmerge(u) ==
     /\ act' = MkAct("Unmerge", u, s, k, FALSE, bump)
     /\ UNCHANGED <<arch, sweepOnly>>
 
-\* Device :soft_delete (administrative and remediation deletes; deleted_reason /= "merged").
-SoftDelete(u) ==
+\* Device :soft_delete with deleted_reason /= "merged": r = "operator" when an operator deletes
+\* the device, from its page or in bulk, and "other" for every other administrative or
+\* remediation delete.
+SoftDelete(u, r) ==
+    /\ r = "other" \/ (r = "operator" /\ OperatorDeletionEnabled)
     /\ Live(u)
     /\ status' = [status EXCEPT ![u] = "tomb"]
-    /\ reason' = [reason EXCEPT ![u] = "other"]
+    /\ reason' = [reason EXCEPT ![u] = r]
     /\ marked' = marked \ {u}
     /\ work' = MarkStale(work, {u})
     /\ act' = MkAct("SoftDelete", u, NoDev, 0, FALSE, {u})
     /\ UNCHANGED <<owner, ipOf, audit, arch, sweepOnly>>
+
+\* An operator restores a device an operator deleted, purged or not: Device :restore with
+\* allow_retained true, from the device page (DeviceResourceData.restore/2) or by adding the
+\* device again (ManualDeviceCreator). It bumps, and keeps the stored address only while no other
+\* live device holds it (ReleaseContestedAddress). The code lets an operator restore any
+\* tombstone; the model has the step only for this class, whose one way back it is unless the
+\* record was once merged away and an unmerge names it.
+OperatorRestore(u) ==
+    /\ OperatorDeleted(u)
+    /\ ipOf' = [ipOf EXCEPT ![u] = IF IpFreeFor(u, ipOf[u]) THEN ipOf[u] ELSE NoIp]
+    /\ status' = [status EXCEPT ![u] = "live"]
+    /\ reason' = [reason EXCEPT ![u] = "none"]
+    /\ work' = MarkStale(work, {u})
+    /\ act' = MkAct("OperatorRestore", u, NoDev, 0, FALSE, {u})
+    /\ UNCHANGED <<owner, audit, marked, arch, sweepOnly>>
 
 \* EphemeralDeviceExpiry.run/3 (DeviceCleanupWorker, #4603): a live device unseen past the
 \* expiry window that holds no strong identifier is soft-deleted (deleted_reason
@@ -342,11 +384,13 @@ Expire(u) ==
     /\ UNCHANGED <<owner, ipOf, audit, marked, arch, sweepOnly>>
 
 \* SweepResultsIngestor.ingest_results/3 for an address p that answered. DeviceLookup
-\* (include_deleted: true) prefers the live holder of p and otherwise falls back to a tombstone;
-\* which tombstone wins is left nondeterministic. restore_deleted_devices/2 then restores the
-\* match through :restore (which bumps) when the code allows it:
+\* (include_deleted: true) prefers the live holder of p and otherwise falls back to a tombstone.
+\* The code takes the most recently deleted one (Device.address_holder_order/0); the model leaves
+\* the choice nondeterministic, which only adds behaviors. A purged record holds an address only when an
+\* operator deleted it, and the lookup finds it by that. restore_deleted_devices/2 then restores
+\* the match through :restore (which bumps) when the code allows it:
 \*  - a merged-away tombstone never: eligible_restore_uids/1 skips it and records the skip;
-\*  - a source_retired or seed_released tombstone never (D5);
+\*  - a source_retired, seed_released or operator tombstone never (D5, Device.retained_reasons/0);
 \*  - an expired tombstone always, whatever its sources (D12);
 \*  - any other tombstone only when restore_eligible?/1 finds a discovery source other than
 \*    "sweep".
@@ -362,7 +406,8 @@ Expire(u) ==
 \* sweep_jobs/sweep_results_ingestor.ex.)
 SweepMatch(p, d) ==
     /\ ipOf[d] = p
-    /\ IF \E e \in Devices : Live(e) /\ ipOf[e] = p THEN Live(d) ELSE status[d] = "tomb"
+    /\ IF \E e \in Devices : Live(e) /\ ipOf[e] = p THEN Live(d)
+       ELSE status[d] \in {"tomb", "purged"}
 
 SweepRestorable(d) ==
     /\ status[d] = "tomb"
@@ -382,24 +427,27 @@ Sweep(p, d) ==
             /\ UNCHANGED <<status, reason, work>>
     /\ UNCHANGED <<owner, ipOf, audit, marked, arch, sweepOnly>>
 
-\* SweepResultsIngestor.create_available_unknown_devices/5: an address no row holds, live or
-\* deleted, gets a new seed with discovery_sources ["sweep"] and no identifier. Its uid comes from
-\* the address (IdentityReconciler.generate_deterministic_device_id/1), and a duplicate create is
+\* SweepResultsIngestor.create_available_unknown_devices/6: an address no row holds, live,
+\* deleted or purged, gets a new seed with discovery_sources ["sweep"] and no identifier. Its uid
+\* comes from the address (IdentityReconciler.generate_deterministic_device_id/1), and a duplicate create is
 \* skipped. A uid that redirects to a merge survivor gives way to the next uid of the chain
 \* Ids.reseeded_device_id/1 derives (task 9.7), so a purged merged-away record is never written
 \* live again. walk_seed treats a purged seed as reserved and moves on to
 \* Ids.reseeded_device_id. The model creates only a row that never existed.
 \* A retained address root may advance its durable seed head in the same
 \* transaction. act.v records that root and its revision bump invalidates work;
-\* its inventory, deletion state and merge redirect remain unchanged.
+\* its inventory, deletion state and merge redirect remain unchanged. A root its source retired
+\* or an operator deleted gets no seed at all (unseedable?/1). The walk also stops at such a
+\* record further down the chain; the model has no chain order, so it only bars it as the root.
 SweepCreate(p, d) ==
-    /\ ~\E e \in Devices : status[e] \in {"live", "tomb"} /\ ipOf[e] = p
+    /\ ~\E e \in Devices : status[e] # "absent" /\ ipOf[e] = p
     /\ status[d] = "absent"
     /\ status' = [status EXCEPT ![d] = "live"]
     /\ ipOf' = [ipOf EXCEPT ![d] = p]
     /\ sweepOnly' = sweepOnly \cup {d}
     /\ \E root \in {NoDev} \cup
-           {r \in Devices : status[r] \in {"tomb", "purged"} /\ reason[r] # "source_retired"} :
+           {r \in Devices : /\ status[r] \in {"tomb", "purged"}
+                            /\ reason[r] \notin {"source_retired", "operator"}} :
          LET bumped == {d} \cup (IF root = NoDev THEN {} ELSE {root})
          IN /\ work' = MarkStale(work, bumped)
             /\ act' = MkAct("SweepCreate", d, root, 0, FALSE, bumped)
@@ -409,7 +457,7 @@ SweepCreate(p, d) ==
 \* is restored through Device :gateway_restore, which bumps identity_revision as :restore
 \* does. A merged-away device is never revived: follow_merged_away_device/6 writes the
 \* check-in to the survivor (an ordinary write to a live device, outside this action).
-\* :gateway_restore honors a source_retired or seed_released reason as well (D5). The agent's
+\* :gateway_restore refuses every retained reason as well (D5). The agent's
 \* discovery source joins discovery_sources, so the record is no longer sweep-only.
 \* A check-in without an address keeps the stored one only when no other live device holds it
 \* (ReleaseContestedAddress). A check-in carrying its own address sets it explicitly; that
@@ -428,12 +476,16 @@ GatewaySync(u) ==
 \* DeviceCleanupWorker.hard_delete_records/2: mutable inventory and identifiers go;
 \* allocated identities keep a minimal tombstone. Merge audit/archive stay. After purge reason
 \* stands for what merge_audit still says, whether the uid's newest merge row is an
-\* unreversed merge.
+\* unreversed merge, and for whether an operator deleted the device. The purge of an operator's
+\* deletion keeps the address and the identifiers, which is how the device is recognized, and
+\* kept deleted, when it is seen again. DeviceIdentifierGcWorker keeps those identifiers too.
 Purge(u) ==
     /\ status[u] = "tomb"
     /\ status' = [status EXCEPT ![u] = "purged"]
-    /\ owner' = [i \in Ids |-> IF owner[i] = u THEN NoDev ELSE owner[i]]
-    /\ ipOf' = [ipOf EXCEPT ![u] = NoIp]
+    /\ IF reason[u] = "operator"
+       THEN UNCHANGED <<owner, ipOf>>
+       ELSE /\ owner' = [i \in Ids |-> IF owner[i] = u THEN NoDev ELSE owner[i]]
+            /\ ipOf' = [ipOf EXCEPT ![u] = NoIp]
     /\ sweepOnly' = sweepOnly \ {u}
     /\ work' = MarkStale(work, {u})
     /\ act' = MkAct("Purge", u, NoDev, 0, FALSE, {u})
@@ -509,7 +561,8 @@ GraceDelete(u) ==
 
 Next ==
     \/ \E u \in Devices :
-         StartWork(u) \/ Unmerge(u) \/ SoftDelete(u) \/ Expire(u) \/ GatewaySync(u) \/ Purge(u)
+         StartWork(u) \/ Unmerge(u) \/ Expire(u) \/ GatewaySync(u) \/ Purge(u)
+         \/ OperatorRestore(u) \/ \E r \in {"other", "operator"} : SoftDelete(u, r)
          \/ GraceDelete(u) \/ RetireSole(u) \/ \E R \in SUBSET Ids : Retire(u, R)
          \/ \E d \in Devices : ReseedWork(u, d)
     \/ \E w \in work, S \in SUBSET Ids, p \in Ips \cup {NoIp} : CommitWork(w, S, p)
@@ -592,5 +645,30 @@ RetiredTombstoneStaysDeleted ==
     [][\A u \in Devices :
          (status[u] = "tomb" /\ reason[u] = "source_retired" /\ status'[u] = "live")
             => act'.name \in {"Reactivate", "Unmerge"}]_vars
+
+\* A device an operator deleted stays deleted, purged or not, until an operator restores it or an
+\* unmerge names it: no sweep, sync, returning source id or agent check-in does.
+OperatorDeletionStands ==
+    [][\A u \in Devices :
+         (OperatorDeleted(u) /\ ~OperatorDeleted(u)')
+            => act'.name \in {"OperatorRestore", "Unmerge"} /\ act'.u = u]_vars
+
+\* While it stands, the identifiers it held stay with it, through the purge too, so no write
+\* registers one on another record. The archived ids are not covered: the code re-issues a retired
+\* id to a new record when the update does not corroborate the old holder. Nor is an agent id that
+\* Registrar.repair_agent_identifier/3 moves, which no action models (README.md, "What the models
+\* do not express").
+OperatorDeletionKeepsIdentifiers ==
+    [][\A u \in Devices :
+         (OperatorDeleted(u) /\ OperatorDeleted(u)')
+            => \A i \in Ids : owner[i] = u => owner'[i] = u]_vars
+
+\* While it stands, no sweep seeds a record at its address. This is about sweeps only. A record
+\* with identifiers of its own may take the address, as any device leased the address does, and
+\* the model does not tell that write from one that reports the address alone.
+OperatorDeletionKeepsAddressUnseeded ==
+    [][act'.name = "SweepCreate" =>
+         \A u \in Devices :
+             OperatorDeleted(u) => u # act'.v /\ ipOf[u] # ipOf'[act'.u]]_vars
 
 =============================================================================

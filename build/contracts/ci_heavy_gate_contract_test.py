@@ -2496,7 +2496,7 @@ print(open(sys.argv[2]).read().strip())
                 "on_exit(stop_server)": 1,
             },
             "test/serviceradar/inventory/agent_link_repair_worker_test.exs": {
-                "on_exit(fn -> :telemetry.detach(handler_id) end)": 8,
+                "on_exit(fn -> :telemetry.detach(handler_id) end)": 9,
                 "on_exit(fn -> :telemetry.detach(unresolved_handler) end)": 1,
             },
             "test/serviceradar/notifications/dispatcher_delivery_test.exs": {

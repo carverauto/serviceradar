@@ -56,6 +56,27 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinksTest do
     assert kept.ip == agent_ip
   end
 
+  test "an agent on a device an operator deleted stays there", %{actor: actor, tmp_dir: tmp_dir} do
+    seed = System.unique_integer([:positive])
+    host = "sr-agent-deleted-#{seed}.example.com"
+    ip = TestSupport.unique_device_ip()
+    device = create_device("sr:agent-links-deleted-#{seed}", host, ip, actor)
+    agent = register_agent("sr:agent-deleted-#{seed}", host, ip, device.uid, actor)
+    assert {:ok, _} = Device.soft_delete(device, "ui_delete", "operator-1", actor: actor)
+
+    report = execute(agent, tmp_dir, actor)
+
+    assert {report.skipped, report.restore, report.create} == {1, 0, 0}
+    assert {:ok, %Agent{device_uid: device_uid}} = Ash.get(Agent, agent.uid, actor: actor)
+    assert device_uid == device.uid
+
+    assert %{rows: [[1, 1]]} =
+             Repo.query!(
+               "SELECT count(*), count(deleted_at) FROM platform.ocsf_devices WHERE hostname = $1",
+               [host]
+             )
+  end
+
   test "a purge between planning and restore refills the scrubbed identity", %{
     actor: actor,
     tmp_dir: tmp_dir

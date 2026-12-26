@@ -71,7 +71,7 @@ defmodule ServiceRadar.Camera.LifecycleDbTest do
         {"a sweep", :restore, %{}}
       ] do
     test "#{name} restoring the device leaves its cameras retired", ctx do
-      soft_delete!(ctx.uid, "ui_delete")
+      soft_delete!(ctx.uid, "stale_ephemeral")
       restore_device!(ctx.uid, unquote(action), unquote(Macro.escape(args)))
 
       assert device!(ctx.uid).deleted_at == nil

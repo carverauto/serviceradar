@@ -190,6 +190,62 @@ tlc_test(
     ],
 )
 
+# An operator deletes, evidence reaches the tombstone before and after its purge, and an operator
+# restores it: two devices, a source identifier and a MAC, retirement and expiry on.
+tlc_test(
+    name = "lifecycle_goal_operator_deletion_test",
+    size = "medium",
+    cfg = "lifecycle_goal_operator_deletion.cfg",
+    spec = "MCDireLifecycle.tla",
+    workers = 8,
+    deps = [
+        "CurrentBugs.tla",
+        "DireLifecycle.tla",
+    ],
+)
+
+# A write reaches a purged operator deletion that still holds an identifier, and is dropped.
+tlc_test(
+    name = "lifecycle_vacuity_operator_withheld_test",
+    size = "medium",
+    cfg = "lifecycle_vacuity_operator_withheld.cfg",
+    expect = "violation:NeverWithholdsPurgedOperatorDeletion",
+    spec = "MCDireLifecycle.tla",
+    workers = 8,
+    deps = [
+        "CurrentBugs.tla",
+        "DireLifecycle.tla",
+    ],
+)
+
+# A sweep answers at the address of a purged operator deletion, and leaves it.
+tlc_test(
+    name = "lifecycle_vacuity_operator_sweep_test",
+    size = "medium",
+    cfg = "lifecycle_vacuity_operator_sweep.cfg",
+    expect = "violation:NeverSkipsPurgedOperatorDeletion",
+    spec = "MCDireLifecycle.tla",
+    workers = 8,
+    deps = [
+        "CurrentBugs.tla",
+        "DireLifecycle.tla",
+    ],
+)
+
+# An operator restores a purged operator deletion.
+tlc_test(
+    name = "lifecycle_vacuity_operator_restore_test",
+    size = "medium",
+    cfg = "lifecycle_vacuity_operator_restore.cfg",
+    expect = "violation:NeverRestoresOperatorDeletion",
+    spec = "MCDireLifecycle.tla",
+    workers = 8,
+    deps = [
+        "CurrentBugs.tla",
+        "DireLifecycle.tla",
+    ],
+)
+
 # ---- Resolution model ----
 
 tlc_test(

@@ -1864,9 +1864,27 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   # (`polled_device_state/2`): live and restorable rows are reused, identity-purged
   # rows are rehydrated or succeeded through the guarded identity work, and protected
   # tombstones stay deleted. Only an unknown uid reaches the caller's own create.
+  # Address-only evidence for a record that is not live is decided by the address's latest
+  # holder: a live holder takes it, an operator's deletion there blocks it, and a later holder
+  # decides in place of an older operator deletion the resolver fell back to.
   defp retained_mapper_uid(entry, parent_ips, context, actor) do
     device = Map.get(devices_by_uid([entry.uid], actor), entry.uid)
+    holder = latest_address_holder(entry, device)
 
+    cond do
+      Device.operator_deleted?(holder) ->
+        leave_deleted(holder)
+        {:error, :retained_tombstone}
+
+      holder && (is_nil(holder.deleted_at) or Device.operator_deleted?(device)) ->
+        retained_mapper_state(holder, %{entry | uid: holder.uid}, parent_ips, context, actor)
+
+      true ->
+        retained_mapper_state(device, entry, parent_ips, context, actor)
+    end
+  end
+
+  defp retained_mapper_state(device, entry, parent_ips, context, actor) do
     case polled_device_state(device, actor) do
       :new ->
         :new
@@ -1895,6 +1913,43 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
           context,
           actor
         )
+    end
+  end
+
+  # A sighting of an address alone cannot tell a device an operator deleted from another one,
+  # so it adds no record there while that deletion is the address's latest holder. Holders are
+  # the primary holders and the confirmed IP alias holders in the entry's partition.
+  defp latest_address_holder(_entry, %Device{deleted_at: nil}), do: nil
+
+  defp latest_address_holder(%{macs: [], device_ip: ip, partition: partition}, _device) do
+    partition = normalize_partition(partition)
+
+    primary =
+      Repo.all(from(d in Device, where: d.ip == ^ip and d.partition == ^partition))
+
+    Enum.min_by(
+      primary ++ alias_address_holders(ip, partition),
+      &Device.address_holder_key/1,
+      fn -> nil end
+    )
+  end
+
+  defp latest_address_holder(_entry, _device), do: nil
+
+  defp alias_address_holders(ip, partition) do
+    if AliasPolicy.valid_alias_ip?(ip) do
+      Repo.all(
+        from(a in DeviceAliasState,
+          join: d in Device,
+          on: d.uid == a.device_id,
+          where:
+            a.alias_type == :ip and a.alias_value == ^ip and
+              a.state in [:confirmed, :updated] and d.partition == ^partition,
+          select: d
+        )
+      )
+    else
+      []
     end
   end
 
@@ -2151,11 +2206,11 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
   # What a resolved uid is: a device to write, an existing one to keep, or a tombstone.
   # Unpurged operator deletes, merge tombstones, and retained tombstones
-  # (`Device.retained_reasons/0`: source retired or released seed) stay deleted. The Resolver
+  # (`Device.retained_reasons/0`) stay deleted. The Resolver
   # has already followed a merge. A restorable `system:` delete is restored in place, including
-  # a purged one and one reached through the successor pointer. An identity-purged operator,
-  # DIRE, or nil-actor tombstone keeps that row and its ordinal; rediscovery allocates a fresh
-  # successor. The walk continues only past those purged rows.
+  # a purged one and one reached through the successor pointer. An identity-purged DIRE or
+  # nil-actor tombstone, or one a person made without an operator reason, keeps that row and its
+  # ordinal; rediscovery allocates a fresh successor. The walk continues only past those purged rows.
   defp polled_device_state(nil, _actor), do: :new
 
   defp polled_device_state(%Device{deleted_at: nil} = device, _actor), do: {:existing, device}
@@ -2678,7 +2733,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
         deleted_reason: reason,
         discovery_sources: sources
       } ->
-        reason not in ["merged", "source_retired", "seed_released"] and is_list(sources) and
+        reason != "merged" and not Device.retained_reason?(reason) and is_list(sources) and
           "mapper" in sources
 
       _ ->
@@ -2702,11 +2757,9 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
              AND metadata->>'_seed_successor' = $4
              AND deleted_at IS NOT NULL
              AND identity_purged_at IS NOT NULL
-             AND deleted_reason IS DISTINCT FROM 'merged'
-             AND deleted_reason IS DISTINCT FROM 'source_retired'
-             AND deleted_reason IS DISTINCT FROM 'seed_released'
+             AND COALESCE(deleted_reason, '') <> ALL($5::text[])
            """,
-           [root.uid, adopted, root.identity_revision + 1, next]
+           [root.uid, adopted, root.identity_revision + 1, next, unsucceeded_reasons()]
          ) do
       {:ok, %{num_rows: 1}} -> :ok
       {:ok, %{num_rows: 0}} -> {:error, :successor_not_published}
@@ -2737,17 +2790,18 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
              AND metadata->>'_seed_successor' IS NOT DISTINCT FROM $4::text
              AND deleted_at IS NOT NULL
              AND identity_purged_at IS NOT NULL
-             AND deleted_reason IS DISTINCT FROM 'merged'
-             AND deleted_reason IS DISTINCT FROM 'source_retired'
-             AND deleted_reason IS DISTINCT FROM 'seed_released'
+             AND COALESCE(deleted_reason, '') <> ALL($5::text[])
            """,
-           [root.uid, next, root.identity_revision, head]
+           [root.uid, next, root.identity_revision, head, unsucceeded_reasons()]
          ) do
       {:ok, %{num_rows: 1}} -> :ok
       {:ok, %{num_rows: 0}} -> {:error, :identity_fence_stale}
       {:error, reason} -> {:error, reason}
     end
   end
+
+  # Deletions after which a polled address gets no successor record.
+  defp unsucceeded_reasons, do: ["merged" | Device.retained_reasons()]
 
   defp successor_tombstone_intact?(uid) do
     Repo.exists?(

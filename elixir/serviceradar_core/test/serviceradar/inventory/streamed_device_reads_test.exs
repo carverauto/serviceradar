@@ -88,7 +88,11 @@ defmodule ServiceRadar.Inventory.StreamedDeviceReadsTest do
       BatchResolver.preload_agent_trust(agent_updates(devices), agent_lookups(devices), actor)
 
     assert Enum.all?(devices, fn device ->
-             trust[device.uid] == %{agent_id: device.agent_id, deleted?: false}
+             trust[device.uid] == %{
+               agent_id: device.agent_id,
+               deleted?: false,
+               operator_deleted?: false
+             }
            end)
 
     macs =

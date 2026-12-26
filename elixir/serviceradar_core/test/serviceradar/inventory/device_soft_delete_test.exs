@@ -67,6 +67,15 @@ defmodule ServiceRadar.Inventory.DeviceSoftDeleteTest do
     assert_receive {:devices_invalidated, [^uid]}
   end
 
+  test "bulk soft delete leaves a merged-away record redirecting to its survivor", %{actor: actor} do
+    uid = unique_uid()
+    {:ok, device} = create_device(actor, uid, unique_ip(uid), unique_mac())
+    {:ok, _} = soft_delete_device(actor, device, "merged")
+
+    assert :ok = Device.bulk_soft_delete([uid], "bulk_delete", actor: actor)
+    assert {:ok, [%Device{deleted_reason: "merged"}]} = read_including_deleted(uid, actor)
+  end
+
   test "restore clears tombstone and returns device to default reads", %{actor: actor} do
     uid = unique_uid()
     ip = unique_ip(uid)

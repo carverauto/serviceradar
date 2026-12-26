@@ -12,10 +12,10 @@ defmodule ServiceRadar.Inventory.AgentLinkRepairWorker do
   often coincides with the agent dropping offline, so the previously
   active-only scope never re-examined exactly the rows that needed it.
 
-  1. If `device_uid` points at a tombstoned device, it follows the merge
-     audit trail (`IdentityReconciler.follow_canonical_device_id/2`) and
-     repoints the agent at the surviving canonical device via the audited
-     `:reassign_device` action.
+  1. If `device_uid` points at a tombstoned device, it leaves an operator-deleted
+     device alone; otherwise it follows the merge audit trail
+     (`IdentityReconciler.follow_canonical_device_id/2`) and repoints the agent at
+     the surviving canonical device via the audited `:reassign_device` action.
   2. If `device_uid` points at a LIVE device that is NOT the agent's host —
      detected behaviorally: the linked device is reciprocally owned by a
      DIFFERENT agent (`AgentAnchor.conflicts_with_anchor?/3`, built on the
@@ -162,6 +162,11 @@ defmodule ServiceRadar.Inventory.AgentLinkRepairWorker do
           follow_canonical_repoint(agent, canonical_uid, actor, stats)
         end
 
+      # An operator deleted the agent's device. The link is right, and only an operator
+      # restores the device, so there is nothing to repair or report.
+      :operator_deleted ->
+        stats
+
       {:unrepairable, reason} ->
         Logger.warning(
           "AgentLinkRepairWorker: agent #{agent.uid} device link #{agent.device_uid} " <>
@@ -268,10 +273,13 @@ defmodule ServiceRadar.Inventory.AgentLinkRepairWorker do
       {:ok, %Device{deleted_at: nil}} ->
         {:live, device_uid}
 
-      {:ok, %Device{}} ->
+      {:ok, %Device{} = device} ->
         canonical = IdentityReconciler.follow_canonical_device_id(device_uid, actor)
 
         cond do
+          Device.operator_deleted?(device) ->
+            :operator_deleted
+
           canonical == device_uid ->
             {:unrepairable, :tombstoned_without_canonical}
 

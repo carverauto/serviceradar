@@ -803,12 +803,13 @@ defmodule ServiceRadar.Edge.AgentGatewaySync do
     end
   end
 
-  # A check-in never revives a retained tombstone (Device.retained_reasons/0): its source
-  # retired the ids it held, or it was a released seed. A record holding an agent identifier
-  # is never retired, so resolution reaches one only through evidence such as a shared MAC,
-  # and evidence never restores it; only an operator restore or the return of a retired
-  # source id does. The check-in is refused and the tombstone stays, as for a merged-away
-  # device with no live survivor.
+  # A check-in never revives a retained tombstone (Device.retained_reasons/0): an operator
+  # deletion, a record whose source retired its ids, or a released seed. Resolution can reach
+  # an operator-deleted tombstone through its agent_id or evidence, and the other retained
+  # reasons through evidence such as a shared MAC; only an operator restore (or, for
+  # non-operator retained tombstones, the return of a retired source id) brings one back. The
+  # check-in is refused and the tombstone stays, as for a merged-away device with no live
+  # survivor.
   defp refuse_retained_device(device, agent_id) do
     Logger.warning(
       "Agent #{agent_id} check-in reached retained device #{device.uid} " <>

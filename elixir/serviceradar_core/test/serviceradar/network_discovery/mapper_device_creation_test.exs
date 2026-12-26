@@ -758,7 +758,10 @@ defmodule ServiceRadar.NetworkDiscovery.MapperDeviceCreationTest do
       assert tombstone.identity_revision == purged_revision
       refute get_in(tombstone.metadata || %{}, ["_seed_successor"])
       assert revival_audit_rows(uid) == []
-      assert is_nil(mac_owner(actor, IdentityReconciler.normalize_mac(mac)))
+
+      # An operator's deletion keeps the identifiers that recognize the device.
+      expected_owner = if reason in Device.operator_delete_reasons(), do: uid
+      assert mac_owner(actor, IdentityReconciler.normalize_mac(mac)) == expected_owner
     end
   end
 
@@ -872,6 +875,39 @@ defmodule ServiceRadar.NetworkDiscovery.MapperDeviceCreationTest do
     assert revived.identity_purged_at == nil
     assert fleet_ordinal!(successor) == successor_ordinal
     refute device_row?(Ids.reseeded_device_id(successor))
+  end
+
+  test "an address-only poll adds no record where an operator deleted another source's device", %{
+    actor: actor
+  } do
+    for {reason, live_count} <- [{"ui_delete", 0}, {"stale_ephemeral", 1}] do
+      uniq = System.unique_integer([:positive, :monotonic])
+      ip = unique_test_ip(198, 51, 58, uniq)
+
+      # A uid of its own: the address seed does not name this device.
+      device =
+        Device
+        |> Ash.Changeset.for_create(:create, %{
+          uid: "sr:" <> Ecto.UUID.generate(),
+          ip: ip,
+          partition: "default",
+          hostname: "poll-#{uniq}.example.com",
+          discovery_sources: ["netbox"]
+        })
+        |> Ash.create!(actor: actor)
+
+      assert {:ok, _} = Device.soft_delete(device, reason, "poll-test", actor: actor)
+
+      assert :ok = MapperResultsIngestor.ingest_interfaces(address_payload(ip), %{})
+
+      assert %{rows: [[^live_count]]} =
+               Repo.query!(
+                 "SELECT count(*) FROM platform.ocsf_devices WHERE ip = $1 AND deleted_at IS NULL",
+                 [ip]
+               )
+
+      assert {:ok, %{deleted_reason: ^reason}} = Device.get_by_uid(device.uid, true, actor: actor)
+    end
   end
 
   test "address-only rediscovery leaves a purged retained tombstone deleted", %{actor: actor} do

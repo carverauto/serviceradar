@@ -58,6 +58,77 @@ defmodule ServiceRadar.Inventory.DeviceCleanupWorkerPurgeTest do
     assert row_count("checkers", "agent_uid", agent_uid) == 0
   end
 
+  test "purging a device an operator deleted keeps its agent and what the agent holds",
+       %{prefix: prefix} do
+    uid = insert_expired_device!("#{prefix}-a")
+    agent_uid = "#{prefix}-agent"
+
+    Repo.query!("UPDATE platform.ocsf_devices SET deleted_reason = 'ui_delete' WHERE uid = $1", [
+      uid
+    ])
+
+    Repo.query!("INSERT INTO platform.ocsf_agents (uid, device_uid) VALUES ($1, $2)", [
+      agent_uid,
+      uid
+    ])
+
+    Repo.query!(
+      "INSERT INTO platform.checkers (name, type, agent_uid) VALUES ('ping', 'icmp', $1)",
+      [agent_uid]
+    )
+
+    insert_source_observation!(uid)
+
+    assert {%{deleted: 1, errors: 0}, 1} = purge([uid])
+
+    assert_purged_identity!(uid)
+    assert row_count("ocsf_agents", "uid", agent_uid) == 1
+    assert row_count("checkers", "agent_uid", agent_uid) == 1
+    assert row_count("device_source_observations", "device_id", uid) == 0
+  end
+
+  test "purging a device an operator deleted keeps its agent's checks and alerts that also name the device",
+       %{prefix: prefix} do
+    uid = insert_expired_device!("#{prefix}-a")
+    agent_uid = "#{prefix}-agent"
+    set_deleted_reason!(uid, "ui_delete")
+    insert_agent!(agent_uid, uid)
+
+    agent_check = insert_service_check!(agent_uid, uid)
+    device_check = insert_service_check!(nil, uid)
+    agent_alert = insert_alert!(agent_uid, uid, nil)
+    check_alert = insert_alert!(nil, uid, agent_check)
+    device_alert = insert_alert!(nil, uid, nil)
+
+    assert {%{deleted: 1, errors: 0}, 1} = purge([uid])
+
+    assert_purged_identity!(uid)
+    assert row_count("ocsf_agents", "uid", agent_uid) == 1
+    assert row_count("service_checks", "id", agent_check) == 1
+    assert row_count("service_checks", "id", device_check) == 0
+    assert row_count("alerts", "id", agent_alert) == 1
+    assert row_count("alerts", "id", check_alert) == 1
+    assert row_count("alerts", "id", device_alert) == 0
+  end
+
+  test "an automatic deletion purges the agent's checks and alerts that name the device",
+       %{prefix: prefix} do
+    uid = insert_expired_device!("#{prefix}-a")
+    agent_uid = "#{prefix}-agent"
+    set_deleted_reason!(uid, "stale_ephemeral")
+    insert_agent!(agent_uid, uid)
+
+    agent_check = insert_service_check!(agent_uid, uid)
+    agent_alert = insert_alert!(agent_uid, uid, agent_check)
+
+    assert {%{deleted: 1, errors: 0}, 1} = purge([uid])
+
+    assert_purged_identity!(uid)
+    assert row_count("ocsf_agents", "uid", agent_uid) == 0
+    assert row_count("service_checks", "id", agent_check) == 0
+    assert row_count("alerts", "id", agent_alert) == 0
+  end
+
   test "a new restricting foreign key to a device does not stall the purge", %{prefix: prefix} do
     uid = insert_expired_device!("#{prefix}-a")
     table = "purge_test_child_#{System.unique_integer([:positive])}"
@@ -533,6 +604,48 @@ defmodule ServiceRadar.Inventory.DeviceCleanupWorkerPurgeTest do
     )
 
     uid
+  end
+
+  defp set_deleted_reason!(uid, reason) do
+    Repo.query!("UPDATE platform.ocsf_devices SET deleted_reason = $2 WHERE uid = $1", [
+      uid,
+      reason
+    ])
+  end
+
+  defp insert_agent!(agent_uid, device_uid) do
+    Repo.query!("INSERT INTO platform.ocsf_agents (uid, device_uid) VALUES ($1, $2)", [
+      agent_uid,
+      device_uid
+    ])
+  end
+
+  defp insert_service_check!(agent_uid, device_uid) do
+    %{rows: [[id]]} =
+      Repo.query!(
+        """
+        INSERT INTO platform.service_checks (name, check_type, target, agent_uid, device_uid)
+        VALUES ('ping', 'icmp', '192.0.2.10', $1, $2)
+        RETURNING id
+        """,
+        [agent_uid, device_uid]
+      )
+
+    id
+  end
+
+  defp insert_alert!(agent_uid, device_uid, service_check_id) do
+    %{rows: [[id]]} =
+      Repo.query!(
+        """
+        INSERT INTO platform.alerts (title, agent_uid, device_uid, service_check_id)
+        VALUES ('check failed', $1, $2, $3)
+        RETURNING id
+        """,
+        [agent_uid, device_uid, service_check_id]
+      )
+
+    id
   end
 
   defp insert_source_observation!(uid) do
