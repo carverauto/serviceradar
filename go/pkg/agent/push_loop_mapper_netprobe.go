@@ -137,7 +137,7 @@ func (p *PushLoop) drainNetprobePayloads(agentID, partition string) ([][]byte, f
 
 	opts := agentnetprobe.TranslationOptions{
 		AgentID:     agentID,
-		GatewayID:   p.gateway.GetGatewayID(),
+		GatewayID:   gatewayIDFromClient(p.gateway),
 		CollectorIP: collectorIP,
 	}
 	updates := p.netprobeUpdates(fingerprintEvents, dpiEvents, processSnapshots, opts, partition)
