@@ -15,6 +15,7 @@ defmodule ServiceRadarWebNG.Auth.CliSessions do
   """
 
   alias ServiceRadar.Identity.CliSession
+  alias ServiceRadar.Repo
   alias ServiceRadarWebNG.Auth.TokenRevocation
 
   require Logger
@@ -40,11 +41,12 @@ defmodule ServiceRadarWebNG.Auth.CliSessions do
   @doc """
   Revoke a single CLI session.
 
-  Flips the metadata row's status + stamps revoked_at/by, then writes a
-  matching token revocation so the JWT itself is rejected on the next
-  API request. Returns the updated `CliSession` record, or
-  `{:error, :revocation_unavailable}` when the denylist write fails; the
-  revoke can be retried.
+  Flips the metadata row's status + stamps revoked_at/by and writes a
+  matching token revocation in one transaction, so the JWT itself is
+  rejected on the next API request. Returns the updated `CliSession`
+  record, or `{:error, :revocation_unavailable}` when the denylist write
+  fails; the metadata change is then rolled back and the revoke can be
+  retried.
   """
   @spec revoke(CliSession.t(), keyword()) ::
           {:ok, CliSession.t()} | {:error, :revocation_unavailable | term()}
@@ -52,10 +54,14 @@ defmodule ServiceRadarWebNG.Auth.CliSessions do
     actor = Keyword.fetch!(opts, :actor)
     revoked_by = revoked_by_label(actor)
 
-    with {:ok, updated} <- CliSession.revoke(session, revoked_by, actor: actor),
-         :ok <- ensure_jti_revoked(updated) do
-      {:ok, updated}
-    end
+    Repo.transaction(fn ->
+      with {:ok, updated} <- CliSession.revoke(session, revoked_by, actor: actor),
+           :ok <- ensure_jti_revoked(updated) do
+        updated
+      else
+        {:error, reason} -> Repo.rollback(reason)
+      end
+    end)
   end
 
   defp ensure_jti_revoked(%CliSession{jti: jti, user_id: user_id, expires_at: expires_at}) do
@@ -71,7 +77,7 @@ defmodule ServiceRadarWebNG.Auth.CliSessions do
 
       {:error, reason} ->
         Logger.warning(
-          "CLI session metadata revoked but JWT denylist write failed",
+          "CLI session JWT denylist write failed; revoke rolled back",
           jti: jti,
           user_id: user_id,
           reason: inspect(reason)

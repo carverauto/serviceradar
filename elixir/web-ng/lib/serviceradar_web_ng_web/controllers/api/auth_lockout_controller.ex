@@ -5,6 +5,7 @@ defmodule ServiceRadarWebNGWeb.Api.AuthLockoutController do
 
   use ServiceRadarWebNGWeb, :controller
 
+  alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Security.AuthLockout
   alias ServiceRadar.Security.Lockouts
   alias ServiceRadarWebNG.RBAC
@@ -17,6 +18,7 @@ defmodule ServiceRadarWebNGWeb.Api.AuthLockoutController do
   @perm_view "settings.audit.view"
   @perm_manage "settings.audit.manage"
   @max_limit 500
+  @lookup_actor SystemActor.system(:auth_lockouts_api)
 
   @doc """
   GET /api/admin/auth/lockouts
@@ -66,7 +68,7 @@ defmodule ServiceRadarWebNGWeb.Api.AuthLockoutController do
     with {:ok, refreshed_scope} <- RBAC.authorize_current(scope, [@perm_manage]),
          {:ok, lockout_id} <- UserSessionAuth.cast_uuid(id),
          {:ok, %AuthLockout{} = lockout} <-
-           AuthLockout |> Ash.get(lockout_id, scope: refreshed_scope, not_found_error?: false) |> normalize_get(),
+           AuthLockout |> Ash.get(lockout_id, actor: @lookup_actor, not_found_error?: false) |> normalize_get(),
          {:ok, reason} <- parse_reason(params["reason"]) do
       case lockout_status(lockout) do
         :active ->

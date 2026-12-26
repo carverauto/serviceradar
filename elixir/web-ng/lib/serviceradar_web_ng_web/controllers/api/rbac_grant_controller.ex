@@ -189,13 +189,21 @@ defmodule ServiceRadarWebNGWeb.Api.RbacGrantController do
              target_id,
              group_id
            ) do
-      json(conn, %{
-        status: "revoked",
-        source: Atom.to_string(source),
-        group_id: group_id,
-        target_id: result.target.id,
-        changed: result.changed?
-      })
+      cond do
+        result.changed? ->
+          json(conn, revoke_result_to_json("revoked", source, group_id, result))
+
+        result.grant ->
+          conn
+          |> put_status(:conflict)
+          |> json(%{
+            error: "grant_not_revocable",
+            message: "Only a view grant on a non-public dashboard can be removed here"
+          })
+
+        true ->
+          json(conn, revoke_result_to_json("unchanged", source, group_id, result))
+      end
     else
       {:error, :permission_revoked} ->
         forbidden(conn, "Missing #{@perm_rbac} permission")
@@ -311,6 +319,16 @@ defmodule ServiceRadarWebNGWeb.Api.RbacGrantController do
       access: result.grant && Atom.to_string(result.grant.access),
       changed: result.changed?,
       visibility_changed: result.visibility_changed?
+    }
+  end
+
+  defp revoke_result_to_json(status, source, group_id, result) do
+    %{
+      status: status,
+      source: Atom.to_string(source),
+      group_id: group_id,
+      target_id: result.target.id,
+      changed: result.changed?
     }
   end
 

@@ -9,6 +9,8 @@ defmodule ServiceRadarWebNGWeb.Api.MobileDeviceControllerTest do
   alias ServiceRadar.Identity.RBAC
   alias ServiceRadar.Identity.RoleProfile
   alias ServiceRadar.Identity.User
+  alias ServiceRadar.Security.Events
+  alias ServiceRadar.Security.SecurityEvent
   alias ServiceRadarWebNG.Auth.Guardian
 
   @moduletag :web_ng_shared_fixture_db
@@ -74,6 +76,12 @@ defmodule ServiceRadarWebNGWeb.Api.MobileDeviceControllerTest do
     assert revoked["status"] == "revoked"
     assert reload(theirs).revoked_at
     assert refresh(tokens.refresh_token) == {:error, :invalid_grant}
+
+    Events.flush()
+
+    events = Ash.read!(SecurityEvent, actor: SystemActor.system(:mobile_device_controller_test))
+    revocation = Enum.find(events, &(&1.details["grant_id"] == theirs.id and &1.actor_id == to_string(admin.id)))
+    assert revocation.route == "/api/v1/mobile-devices"
   end
 
   test "admin whose role profile lacks settings.auth.manage cannot revoke another user's device" do

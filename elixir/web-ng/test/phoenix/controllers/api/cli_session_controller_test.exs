@@ -119,6 +119,37 @@ defmodule ServiceRadarWebNGWeb.Api.CliSessionControllerTest do
     assert statuses[lapsed.jti] == "expired"
   end
 
+  test "sessions issued before a user-wide revocation are reported revoked and leave the own list" do
+    viewer = AccountsFixtures.user_fixture(%{role: :viewer})
+    admin = AccountsFixtures.user_fixture(%{role: :admin})
+    session = mint_session(viewer, "LMNP-VWXZ")
+
+    :ok = TokenRevocation.revoke_all_for_user(viewer.id, reason: :password_changed)
+
+    all =
+      build_conn()
+      |> log_in_api_user(admin)
+      |> get(~p"/api/v1/cli-sessions?user_id=#{viewer.id}")
+      |> json_response(200)
+
+    assert Enum.find(all["sessions"], &(&1["jti"] == session.jti))["status"] == "revoked"
+
+    Process.sleep(1_100)
+
+    own = build_conn() |> log_in_api_user(viewer) |> get(~p"/api/v1/cli-sessions") |> json_response(200)
+    refute Enum.any?(own["sessions"], &(&1["jti"] == session.jti))
+  end
+
+  test "a structured user_id filter is rejected instead of ignored" do
+    admin = AccountsFixtures.user_fixture(%{role: :admin})
+
+    assert build_conn()
+           |> log_in_api_user(admin)
+           |> get("/api/v1/cli-sessions?user_id[]=abc")
+           |> json_response(400)
+           |> Access.get("error") == "invalid_user_id"
+  end
+
   test "caller missing cli.session permissions receives 403" do
     viewer = AccountsFixtures.user_fixture(%{role: :viewer})
 

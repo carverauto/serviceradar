@@ -12,7 +12,7 @@ defmodule ServiceRadarWebNGWeb.Api.CliAuthPolicyController do
   action_fallback ServiceRadarWebNGWeb.Api.FallbackController
 
   @policy_permission "cli.policy.manage"
-  @default_scopes ["dashboard.publish", "plugin.publish", "plugins.manage", "edge.manage"]
+  @policy_fields [:cli_auth_enabled, :cli_session_ttl_days, :cli_allowed_scopes]
 
   @doc """
   GET /api/admin/cli-auth-policy
@@ -69,12 +69,7 @@ defmodule ServiceRadarWebNGWeb.Api.CliAuthPolicyController do
         {:ok, policy_to_json(settings)}
 
       {:ok, nil} ->
-        {:ok,
-         %{
-           cli_auth_enabled: true,
-           cli_session_ttl_days: 30,
-           cli_allowed_scopes: @default_scopes
-         }}
+        {:ok, Map.new(@policy_fields, &{&1, Ash.Resource.Info.attribute(AuthorizationSettings, &1).default})}
 
       {:error, error} ->
         {:error, error}
@@ -140,13 +135,7 @@ defmodule ServiceRadarWebNGWeb.Api.CliAuthPolicyController do
     end
   end
 
-  defp policy_to_json(settings) do
-    %{
-      cli_auth_enabled: settings.cli_auth_enabled == true,
-      cli_session_ttl_days: settings.cli_session_ttl_days || 30,
-      cli_allowed_scopes: settings.cli_allowed_scopes || @default_scopes
-    }
-  end
+  defp policy_to_json(settings), do: Map.take(settings, @policy_fields)
 
   defp forbidden(conn, message) do
     conn

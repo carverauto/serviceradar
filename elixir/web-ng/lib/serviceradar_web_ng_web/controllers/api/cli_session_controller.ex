@@ -7,7 +7,9 @@ defmodule ServiceRadarWebNGWeb.Api.CliSessionController do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Identity.CliSession
+  alias ServiceRadar.Identity.RevokedToken
   alias ServiceRadarWebNG.Auth.CliSessions
+  alias ServiceRadarWebNG.Auth.TokenRevocation
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Api.UserSessionAuth
 
@@ -32,52 +34,17 @@ defmodule ServiceRadarWebNGWeb.Api.CliSessionController do
          {:ok, limit} <- parse_limit(params["limit"]),
          {:ok, requested_user_id} <- parse_user_id_filter(params["user_id"]) do
       can_read_any? = RBAC.can?(refreshed_scope, @perm_read_any)
+      actor = UserSessionAuth.actor_with_permissions(refreshed_scope)
 
       cond do
         requested_user_id && not can_read_any? && requested_user_id != refreshed_scope.user.id ->
           forbidden(conn, "Missing #{@perm_read_any} permission")
 
         can_read_any? ->
-          actor = UserSessionAuth.actor_with_permissions(refreshed_scope)
-
-          query =
-            CliSession
-            |> Ash.Query.for_read(:read, %{}, actor: actor)
-            |> maybe_filter_user_query(requested_user_id)
-            |> Ash.Query.sort(issued_at: :desc)
-            |> Ash.Query.limit(limit)
-
-          case Ash.read(query, actor: actor) do
-            {:ok, rows} ->
-              json(conn, %{
-                scope: "any",
-                sessions: Enum.map(rows, &session_to_json(&1, true))
-              })
-
-            {:error, error} ->
-              {:error, error}
-          end
+          respond_sessions(conn, "any", list_any(actor, requested_user_id, limit))
 
         true ->
-          actor = UserSessionAuth.actor_with_permissions(refreshed_scope)
-
-          query =
-            CliSession
-            |> Ash.Query.for_read(:active_by_user, %{user_id: refreshed_scope.user.id}, actor: actor)
-            |> Ash.Query.filter(expires_at > now())
-            |> Ash.Query.sort(issued_at: :desc)
-            |> Ash.Query.limit(limit)
-
-          case Ash.read(query, actor: actor) do
-            {:ok, rows} ->
-              json(conn, %{
-                scope: "own",
-                sessions: Enum.map(rows, &session_to_json(&1, false))
-              })
-
-            {:error, error} ->
-              {:error, error}
-          end
+          respond_sessions(conn, "own", list_own(actor, refreshed_scope.user.id, limit))
       end
     else
       {:error, :permission_revoked} ->
@@ -111,7 +78,7 @@ defmodule ServiceRadarWebNGWeb.Api.CliSessionController do
 
         case CliSessions.revoke(session, actor: actor) do
           {:ok, updated} ->
-            json(conn, session_to_json(updated, can_revoke_any?))
+            json(conn, session_to_json(updated, nil, can_revoke_any?))
 
           {:error, :revocation_unavailable} ->
             conn
@@ -151,15 +118,83 @@ defmodule ServiceRadarWebNGWeb.Api.CliSessionController do
 
   defp lookup_session(_jti), do: {:error, :not_found}
 
+  defp list_any(actor, requested_user_id, limit) do
+    query =
+      CliSession
+      |> Ash.Query.for_read(:read, %{}, actor: actor)
+      |> maybe_filter_user_query(requested_user_id)
+      |> Ash.Query.sort(issued_at: :desc)
+      |> Ash.Query.limit(limit)
+
+    with {:ok, rows} <- Ash.read(query, actor: actor),
+         {:ok, cutoffs} <- revocation_cutoffs(rows) do
+      {:ok, Enum.map(rows, &session_to_json(&1, Map.get(cutoffs, &1.user_id), true))}
+    end
+  end
+
+  defp list_own(actor, user_id, limit) do
+    with {:ok, cutoff} <- revocation_cutoff(user_id) do
+      query =
+        CliSession
+        |> Ash.Query.for_read(:active_by_user, %{user_id: user_id}, actor: actor)
+        |> Ash.Query.filter(expires_at > now())
+        |> maybe_issued_since(cutoff)
+        |> Ash.Query.sort(issued_at: :desc)
+        |> Ash.Query.limit(limit)
+
+      with {:ok, rows} <- Ash.read(query, actor: actor) do
+        {:ok, Enum.map(rows, &session_to_json(&1, cutoff, false))}
+      end
+    end
+  end
+
+  defp respond_sessions(conn, scope_label, {:ok, sessions}) do
+    json(conn, %{scope: scope_label, sessions: sessions})
+  end
+
+  defp respond_sessions(conn, _scope_label, {:error, :revocation_unavailable}) do
+    conn
+    |> put_status(:service_unavailable)
+    |> json(%{error: "temporarily_unavailable", message: "CLI sessions could not be loaded. Try again."})
+  end
+
+  defp respond_sessions(_conn, _scope_label, {:error, error}), do: {:error, error}
+
+  defp revocation_cutoffs(rows) do
+    rows
+    |> Enum.map(& &1.user_id)
+    |> Enum.uniq()
+    |> Enum.reduce_while({:ok, %{}}, fn user_id, {:ok, acc} ->
+      case revocation_cutoff(user_id) do
+        {:ok, cutoff} -> {:cont, {:ok, Map.put(acc, user_id, cutoff)}}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp revocation_cutoff(user_id) do
+    case TokenRevocation.get_revocation_info(RevokedToken.user_marker_jti(user_id)) do
+      {:ok, %{revoked_before: %DateTime{} = cutoff}} -> {:ok, cutoff}
+      {:ok, _entry} -> {:ok, nil}
+      :not_found -> {:ok, nil}
+      {:error, _} -> {:error, :revocation_unavailable}
+    end
+  end
+
+  defp maybe_issued_since(query, nil), do: query
+  defp maybe_issued_since(query, cutoff), do: Ash.Query.filter(query, issued_at >= ^cutoff)
+
   defp maybe_filter_user_query(query, nil), do: query
 
   defp maybe_filter_user_query(query, user_id) do
     Ash.Query.filter(query, user_id == ^user_id)
   end
 
-  defp parse_user_id_filter(value) do
-    case blank_to_nil(value) do
-      nil ->
+  defp parse_user_id_filter(nil), do: {:ok, nil}
+
+  defp parse_user_id_filter(value) when is_binary(value) do
+    case String.trim(value) do
+      "" ->
         {:ok, nil}
 
       trimmed ->
@@ -169,6 +204,8 @@ defmodule ServiceRadarWebNGWeb.Api.CliSessionController do
         end
     end
   end
+
+  defp parse_user_id_filter(_value), do: {:error, :invalid_user_id}
 
   defp parse_limit(nil), do: {:ok, @default_limit}
   defp parse_limit(""), do: {:ok, @default_limit}
@@ -183,12 +220,12 @@ defmodule ServiceRadarWebNGWeb.Api.CliSessionController do
   defp parse_limit(n) when is_integer(n) and n in 1..@max_limit, do: {:ok, n}
   defp parse_limit(_), do: {:error, :invalid_limit}
 
-  defp session_to_json(%CliSession{} = session, include_user_id?) do
+  defp session_to_json(%CliSession{} = session, cutoff, include_user_id?) do
     base = %{
       jti: session.jti,
       client_id: session.client_id,
       scope: session.scope,
-      status: session_status(session),
+      status: session_status(session, cutoff),
       issued_at: format_datetime(session.issued_at),
       expires_at: format_datetime(session.expires_at),
       last_used_at: format_datetime(session.last_used_at),
@@ -200,24 +237,17 @@ defmodule ServiceRadarWebNGWeb.Api.CliSessionController do
     if include_user_id?, do: Map.put(base, :user_id, session.user_id), else: base
   end
 
-  defp session_status(%CliSession{status: :active, expires_at: %DateTime{} = expires_at}) do
-    if DateTime.after?(expires_at, DateTime.utc_now()), do: "active", else: "expired"
-  end
-
-  defp session_status(%CliSession{status: status}), do: Atom.to_string(status)
-
-  defp format_datetime(value), do: UserSessionAuth.format_datetime(value)
-
-  defp blank_to_nil(nil), do: nil
-
-  defp blank_to_nil(value) when is_binary(value) do
-    case String.trim(value) do
-      "" -> nil
-      trimmed -> trimmed
+  defp session_status(%CliSession{status: :active} = session, cutoff) do
+    cond do
+      not DateTime.after?(session.expires_at, DateTime.utc_now()) -> "expired"
+      cutoff && DateTime.before?(session.issued_at, cutoff) -> "revoked"
+      true -> "active"
     end
   end
 
-  defp blank_to_nil(_value), do: nil
+  defp session_status(%CliSession{status: status}, _cutoff), do: Atom.to_string(status)
+
+  defp format_datetime(value), do: UserSessionAuth.format_datetime(value)
 
   defp forbidden(conn, message) do
     conn

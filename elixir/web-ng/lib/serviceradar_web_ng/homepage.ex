@@ -194,7 +194,7 @@ defmodule ServiceRadarWebNG.Homepage do
           integer() | String.t() | nil
         ) :: {:ok, UserGroup.t()} | {:error, term()}
   def set_group_homepage(scope, group_id, homepage, priority) when is_binary(group_id) do
-    with {:ok, group} <- Ash.get(UserGroup, group_id, scope: scope) do
+    with {:ok, %UserGroup{} = group} <- managed_group(scope, group_id) do
       priority = if priority in [nil, ""], do: group.homepage_priority, else: priority
 
       group
@@ -208,6 +208,17 @@ defmodule ServiceRadarWebNG.Homepage do
   end
 
   def set_group_homepage(_scope, _group_id, _homepage, _priority), do: {:error, :not_found}
+
+  defp managed_group(scope, group_id) do
+    UserGroup
+    |> Ash.Query.for_read(:for_privilege_boundary, %{id: group_id}, scope: scope)
+    |> Ash.read_one(scope: scope)
+    |> case do
+      {:ok, %UserGroup{} = group} -> {:ok, group}
+      {:ok, nil} -> {:error, :not_found}
+      {:error, error} -> {:error, error}
+    end
+  end
 
   @doc """
   Sets (or clears) the deployment default homepage. Requires the

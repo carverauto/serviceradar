@@ -66,7 +66,7 @@ defmodule ServiceRadarWebNGWeb.Api.MobileDeviceController do
 
     with {:ok, refreshed_scope} <- RBAC.authorize_current(scope, []),
          {:ok, grant_id} <- UserSessionAuth.cast_uuid(id),
-         :ok <- MobileDevices.revoke(refreshed_scope, grant_id) do
+         :ok <- MobileDevices.revoke(refreshed_scope, grant_id, "/api/v1/mobile-devices") do
       json(conn, %{status: "revoked", id: grant_id})
     else
       {:error, :permission_revoked} ->

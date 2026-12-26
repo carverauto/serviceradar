@@ -5,6 +5,9 @@ defmodule ServiceRadarWebNGWeb.Api.AuthLockoutControllerTest do
   import Ecto.Query
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Identity.RBAC
+  alias ServiceRadar.Identity.RoleProfile
+  alias ServiceRadar.Identity.User
   alias ServiceRadar.Security.AuthLockout
   alias ServiceRadar.Security.Events
   alias ServiceRadar.Security.SecurityEvent
@@ -111,6 +114,38 @@ defmodule ServiceRadarWebNGWeb.Api.AuthLockoutControllerTest do
            |> Access.get("error") == "already_expired"
 
     assert is_nil(Ash.get!(AuthLockout, lockout.id, actor: SystemActor.system(:auth_lockout_controller_test)).cleared_at)
+  end
+
+  test "settings.audit.manage alone authorizes an unlock" do
+    manager = manage_only_user(["settings.audit.manage"])
+    lockout = create_lockout!("manage-only-unlock@example.com")
+
+    unlocked =
+      build_conn()
+      |> log_in_api_user(manager)
+      |> post(~p"/api/admin/auth/lockouts/#{lockout.id}/unlock", %{})
+      |> json_response(200)
+
+    assert unlocked["status"] == "cleared"
+  end
+
+  defp manage_only_user(permissions) do
+    system = SystemActor.system(:auth_lockout_controller_test)
+
+    profile =
+      RoleProfile
+      |> Ash.Changeset.for_create(
+        :create,
+        %{name: "lockout-manage-#{System.unique_integer([:positive])}", permissions: permissions},
+        actor: system,
+        context: %{privilege_boundary_owned: true}
+      )
+      |> Ash.create!()
+
+    {:ok, updated} = User.update_role_profile(viewer_user_fixture(), %{role_profile_id: profile.id}, actor: system)
+    RBAC.invalidate_user_cache(updated.id)
+    RBAC.clear_process_cache()
+    updated
   end
 
   defp create_lockout!(actor_id) do

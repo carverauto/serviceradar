@@ -4,6 +4,9 @@ defmodule ServiceRadarWebNGWeb.Api.UserGroupControllerTest do
 
   import Ecto.Query
 
+  alias ServiceRadar.Identity.RBAC
+  alias ServiceRadar.Identity.RoleProfile
+  alias ServiceRadar.Identity.User
   alias ServiceRadar.Identity.UserGroup
   alias ServiceRadarWebNG.Auth.Guardian
   alias ServiceRadarWebNG.Repo
@@ -137,8 +140,41 @@ defmodule ServiceRadarWebNGWeb.Api.UserGroupControllerTest do
     assert conn |> delete(~p"/api/admin/user-groups/#{group_id}") |> json_response(404)
   end
 
+  test "identity.user_groups.manage alone sets a group homepage", %{marker: marker} do
+    manager = manage_only_user(["identity.user_groups.manage"])
+    {:ok, group} = UserGroup.create_group(%{name: "#{marker}-manage-only"}, actor: system_actor())
+
+    updated =
+      build_conn()
+      |> log_in_api_user(manager)
+      |> put(~p"/api/admin/user-groups/#{group.id}/homepage", %{"choice" => "overview"})
+      |> json_response(200)
+
+    assert updated["homepage_choice"] == "overview"
+  end
+
+  defp manage_only_user(permissions) do
+    system = system_actor()
+
+    profile =
+      RoleProfile
+      |> Ash.Changeset.for_create(
+        :create,
+        %{name: "ug-manage-#{System.unique_integer([:positive])}", permissions: permissions},
+        actor: system,
+        context: %{privilege_boundary_owned: true}
+      )
+      |> Ash.create!()
+
+    {:ok, updated} = User.update_role_profile(viewer_user_fixture(), %{role_profile_id: profile.id}, actor: system)
+    RBAC.invalidate_user_cache(updated.id)
+    RBAC.clear_process_cache()
+    updated
+  end
+
   defp cleanup!(marker) do
     groups = from(g in "user_groups", prefix: "platform", where: like(g.name, ^"#{marker}-%"))
     Repo.delete_all(groups)
+    Repo.delete_all(from(p in "role_profiles", prefix: "platform", where: like(p.name, "ug-manage-%")))
   end
 end

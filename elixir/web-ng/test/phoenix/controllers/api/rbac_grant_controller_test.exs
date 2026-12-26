@@ -10,6 +10,7 @@ defmodule ServiceRadarWebNGWeb.Api.RbacGrantControllerTest do
   alias ServiceRadar.Identity.RoleProfile
   alias ServiceRadar.Identity.User
   alias ServiceRadar.Identity.UserGroup
+  alias ServiceRadarWebNG.Dashboards.GroupAccess
   alias ServiceRadarWebNG.Repo
 
   @moduletag :web_ng_shared_fixture_db
@@ -103,6 +104,35 @@ defmodule ServiceRadarWebNGWeb.Api.RbacGrantControllerTest do
 
     assert revoked["status"] == "revoked"
     assert revoked["changed"] == true
+
+    again =
+      conn
+      |> delete(~p"/api/admin/user-groups/#{ctx.group.id}/dashboard-grants/#{ctx.dashboard.id}?source=authored")
+      |> json_response(200)
+
+    assert again["status"] == "unchanged"
+    assert again["changed"] == false
+
+    assert {:ok, _} =
+             GroupAccess.set_group_access(
+               %{user: admin},
+               {:policy_editor, :authored},
+               ctx.dashboard.id,
+               ctx.group.id,
+               :edit
+             )
+
+    assert conn
+           |> delete(~p"/api/admin/user-groups/#{ctx.group.id}/dashboard-grants/#{ctx.dashboard.id}?source=authored")
+           |> json_response(409)
+           |> Access.get("error") == "grant_not_revocable"
+
+    relisted =
+      conn
+      |> get(~p"/api/admin/user-groups/#{ctx.group.id}/dashboard-grants?source=authored")
+      |> json_response(200)
+
+    assert Enum.any?(relisted["dashboards"], &(&1["target_id"] == ctx.dashboard.id and &1["access"] == "edit"))
   end
 
   test "enforces settings.rbac.manage and dashboard share permissions", ctx do

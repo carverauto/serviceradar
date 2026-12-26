@@ -54,15 +54,16 @@ defmodule ServiceRadarWebNG.OAuth.MobileDevices do
   Ends a sign-in, if the user may.
 
   Ending another user's sign-in needs `settings.auth.manage`. A sign-in the
-  user may not end is reported as missing.
+  user may not end is reported as missing. `route` names the caller in the
+  OAuth audit record.
   """
-  @spec revoke(Scope.t(), String.t()) :: :ok | {:error, :not_found | :temporarily_unavailable}
-  def revoke(%Scope{} = scope, id) do
+  @spec revoke(Scope.t(), String.t(), String.t()) :: :ok | {:error, :not_found | :temporarily_unavailable}
+  def revoke(%Scope{} = scope, id, route) when is_binary(route) do
     with {:ok, %McpOAuthGrant{client_id: @client_id} = grant} <-
            McpOAuthGrant.get_by_id(id, actor: @actor, not_found_error?: false),
          true <- Ash.can?({grant, :revoke}, scope),
          true <- grant.user_id == scope.user.id or Ash.can?({McpOAuthGrant, :mobile_devices}, scope) do
-      Server.revoke_grant(grant, actor_id: scope.user.id, user_id: grant.user_id, route: "/settings/mobile-devices")
+      Server.revoke_grant(grant, actor_id: scope.user.id, user_id: grant.user_id, route: route)
     else
       {:error, _reason} -> {:error, :temporarily_unavailable}
       _missing_or_not_allowed -> {:error, :not_found}

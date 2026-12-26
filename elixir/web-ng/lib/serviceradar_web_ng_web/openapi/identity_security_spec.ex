@@ -7,6 +7,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
         "get" =>
           op("List CLI sessions", "CLI Sessions",
             security: user_bound_security(),
+            errors: %{"503" => "Revocation state unavailable; retry"},
             parameters: [
               query_param("user_id", uuid()),
               query_param("limit", %{"type" => "integer", "minimum" => 1, "maximum" => 500, "default" => 100})
@@ -228,6 +229,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
         "delete" =>
           op("Revoke a user group's dashboard view grant", "RBAC Grants",
             security: user_bound_security(),
+            errors: %{"409" => "The grant is an edit grant or the dashboard is public"},
             parameters: [
               id_param(),
               path_param("target_id", %{"type" => "string"}),
@@ -604,7 +606,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
       "DashboardGrantRevokeResult" =>
         object(
           %{
-            "status" => %{"type" => "string", "enum" => ["revoked"]},
+            "status" => %{"type" => "string", "enum" => ["revoked", "unchanged"]},
             "source" => %{"type" => "string", "enum" => ["authored", "package"]},
             "group_id" => uuid(),
             "target_id" => %{"type" => "string"},
