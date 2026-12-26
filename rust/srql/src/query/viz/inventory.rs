@@ -187,6 +187,44 @@ pub(super) fn device_revival_audit() -> VizMeta {
     }
 }
 
+pub(super) fn deleted_device_sightings() -> VizMeta {
+    VizMeta {
+        columns: vec![
+            col("device_uid", ColumnType::Text, Some(ColumnSemantic::Id)),
+            col("device_name", ColumnType::Text, Some(ColumnSemantic::Label)),
+            col("address", ColumnType::Text, None),
+            col("hostname", ColumnType::Text, None),
+            col("mac", ColumnType::Text, None),
+            col("observer_kind", ColumnType::Text, None),
+            col("observer_ref", ColumnType::Text, None),
+            col(
+                "last_seen_at",
+                ColumnType::Timestamptz,
+                Some(ColumnSemantic::Time),
+            ),
+            col("first_seen_at", ColumnType::Timestamptz, None),
+            col("seen_count", ColumnType::Int, None),
+            col("acknowledged", ColumnType::Bool, None),
+            col("acknowledged_at", ColumnType::Timestamptz, None),
+            col("acknowledged_by", ColumnType::Text, None),
+            col("acknowledged_hostname", ColumnType::Text, None),
+            col("acknowledged_mac", ColumnType::Text, None),
+            col("device_hostname", ColumnType::Text, None),
+            col("device_ip", ColumnType::Text, None),
+            col("device_mac", ColumnType::Text, None),
+            col("deleted_at", ColumnType::Timestamptz, None),
+            col("deleted_by", ColumnType::Text, None),
+            col("deleted_reason", ColumnType::Text, None),
+        ],
+        suggestions: vec![VizSuggestion {
+            kind: VizKind::Table,
+            x: None,
+            y: None,
+            series: None,
+        }],
+    }
+}
+
 pub(super) fn device_availability_history() -> VizMeta {
     VizMeta {
         columns: vec![

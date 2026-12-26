@@ -63,6 +63,7 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
   alias ServiceRadar.Inventory.MergeAudit
   alias ServiceRadar.Repo
   alias ServiceRadar.SweepJobs.AliasRecency
+  alias ServiceRadar.SweepJobs.DeletedDeviceAnswers
   alias ServiceRadar.SweepJobs.DiscoveryScope
   alias ServiceRadar.SweepJobs.MapperPromotion
   alias ServiceRadar.SweepJobs.PortCoverage
@@ -558,7 +559,7 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
         partition: partition
       )
 
-    {created_device_map, _seed_uid_collisions} =
+    {created_device_map, _seed_uid_collisions, _withheld} =
       create_available_unknown_devices(
         results,
         ips -- Map.keys(device_map),
@@ -636,23 +637,27 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
         end
       end)
 
-    {batches_for_availability, pins} =
+    {batches_for_availability, pins, withheld} =
       ingested_batches
       |> Enum.reverse()
-      |> Enum.reduce({[], %{}}, fn {batch_results, batch_devices, batch_pins}, {acc, pin_acc} ->
-        {[{batch_results, batch_devices} | acc],
-         Map.merge(pin_acc, batch_pins, fn _uid, first_pin, _later_pin -> first_pin end)}
-      end)
+      |> Enum.reduce({[], %{}, []}, &collect_ingested_batch/2)
+
+    batches_for_availability = Enum.reverse(batches_for_availability)
 
     # Availability for every batch whose host results were written (all of them, unless one
     # failed), in one pass for the whole ingest: see update_device_availability/6.
     update_device_availability(
-      Enum.reverse(batches_for_availability),
+      batches_for_availability,
       pins,
       execution_id,
       reporter_context,
       actor
     )
+
+    batches_for_availability
+    |> answered_devices()
+    |> Kernel.++(withheld)
+    |> DeletedDeviceAnswers.record(reporter_context.resolved_group_id)
 
     case outcome do
       {:ok, stats} ->
@@ -669,6 +674,24 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
       {:error, _} = error ->
         error
     end
+  end
+
+  defp collect_ingested_batch(
+         {results, devices, batch_pins, batch_withheld},
+         {acc, pins, withheld}
+       ) do
+    {[{results, devices} | acc],
+     Map.merge(pins, batch_pins, fn _uid, first_pin, _later_pin -> first_pin end),
+     withheld ++ batch_withheld}
+  end
+
+  defp answered_devices(batches) do
+    Enum.flat_map(batches, fn {results, devices} ->
+      for result <- results,
+          result_available?(result),
+          device_uid = device_id_for_ip(devices, extract_ip(result)),
+          do: {device_uid, result}
+    end)
   end
 
   defp finalize_results(
@@ -757,7 +780,7 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
         actor
       )
 
-    {created_device_map, seed_uid_collisions} =
+    {created_device_map, seed_uid_collisions, withheld} =
       create_available_unknown_devices(
         results,
         ips -- known_ips,
@@ -797,7 +820,7 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
           |> Map.put(:aliases_confirmed, aliases_confirmed)
           |> Map.put(:seed_uid_collisions, seed_uid_collisions)
 
-        {:ok, final_stats, {results, all_devices, batch_pins}}
+        {:ok, final_stats, {results, all_devices, batch_pins, withheld}}
 
       {:error, reason} ->
         {:error, reason}
@@ -933,7 +956,7 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
       Keyword.get(opts, :track_collisions?, false)
     )
 
-    {%{}, 0}
+    {%{}, 0, []}
   end
 
   # Only a host inside the group's discovery scope (DiscoveryScope) is seeded as a
@@ -973,7 +996,7 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
     )
 
     if map_size(available_unknown_hosts) == 0 do
-      {%{}, 0}
+      {%{}, 0, []}
     else
       available_unknown_ips = Map.keys(available_unknown_hosts)
 
@@ -989,12 +1012,16 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
 
       hosts_to_create = Map.drop(available_unknown_hosts, Map.keys(active_existing_map))
 
-      # Created in uid order, the order every other writer locks device rows in, so two
-      # transactions seeding overlapping addresses wait on each other instead of deadlocking.
-      seed_uid_collisions =
+      {withheld, seeds} =
         hosts_to_create
         |> Map.values()
         |> seed_uids(partition, actor)
+        |> Enum.split_with(&match?({_result, {:withheld, _uid}}, &1))
+
+      # Created in uid order, the order every other writer locks device rows in, so two
+      # transactions seeding overlapping addresses wait on each other instead of deadlocking.
+      seed_uid_collisions =
+        seeds
         |> Enum.sort_by(&seed_creation_uid/1)
         |> Enum.reduce(0, fn
           {result, plan}, acc when is_map(plan) ->
@@ -1013,7 +1040,8 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
           partition: partition
         )
 
-      {created_map, seed_uid_collisions}
+      {created_map, seed_uid_collisions,
+       Enum.map(withheld, fn {result, {:withheld, uid}} -> {uid, result} end)}
     end
   end
 
@@ -1056,7 +1084,7 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
 
         cond do
           unseedable?(row) ->
-            []
+            [{result, {:withheld, root}}]
 
           head || purged_seed?(row) || MapSet.member?(merged_away, root) ->
             plan = %{root: row, head: head, pins: %{root => seed_pin(row)}}
@@ -1126,8 +1154,8 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
       {:ok, plan} ->
         [{result, plan}]
 
-      :withheld ->
-        []
+      {:withheld, uid} ->
+        [{result, {:withheld, uid}}]
 
       {:error, reason} ->
         Logger.warning(
@@ -1147,7 +1175,7 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
 
       cond do
         unseedable?(row) ->
-          :withheld
+          {:withheld, uid}
 
         canonical != uid or purged_seed?(row) ->
           next = Ids.reseeded_device_id(uid)
@@ -1162,7 +1190,7 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
           {:ok, Map.merge(plan, %{next: uid, action: :create})}
 
         true ->
-          :withheld
+          {:withheld, uid}
       end
     end
   end

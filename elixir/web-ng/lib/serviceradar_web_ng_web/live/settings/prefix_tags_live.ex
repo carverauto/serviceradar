@@ -655,7 +655,7 @@ defmodule ServiceRadarWebNGWeb.Settings.PrefixTagsLive do
                         variant="ghost"
                         phx-click="delete"
                         phx-value-id={tag.id}
-                        phx-confirm={"Delete #{tag.prefix}?"}
+                        data-confirm={"Delete #{tag.prefix}?"}
                       >
                         Delete
                       </.ui_button>

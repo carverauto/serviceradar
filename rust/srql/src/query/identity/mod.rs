@@ -1,6 +1,6 @@
 //! SRQL entities for device identity reconciliation diagnostics.
 //!
-//! Five read-only entities that together let an operator explain an inventory
+//! Read-only entities that together let an operator explain an inventory
 //! change without database credentials (GitHub #4229):
 //!
 //! * [`merge_audit`] -- merge records, plus `chain:` recursive resolution of the
@@ -17,6 +17,8 @@
 //!   declined or overridden merges), one row per distinct decision.
 //! * [`deduplication_tasks`] -- the device sets those decisions left for an
 //!   operator, one task per set, with how each was resolved.
+//! * [`deleted_device_sightings`] -- what still finds a device an operator
+//!   deleted, one row per device and observer.
 //!
 //! These build SQL text with `?` placeholders rather than the Diesel DSL. Two
 //! of them are recursive CTEs and two project computed columns that are not on
@@ -25,6 +27,7 @@
 
 pub(super) mod decisions;
 pub(super) mod deduplication_tasks;
+pub(super) mod deleted_device_sightings;
 pub(super) mod device_identifiers;
 pub(super) mod device_revival_audit;
 pub(super) mod evidence_edges;
@@ -297,8 +300,7 @@ pub(in crate::query) fn order_by(
     Ok(parts.join(", "))
 }
 
-/// Reject stats/downsample uniformly: none of these entities is a hypertable
-/// and none has a group-by caller yet.
+/// Reject stats/downsample uniformly for identity entities without stats support.
 pub(in crate::query) fn reject_aggregations(plan: &super::QueryPlan, entity: &str) -> Result<()> {
     if plan.stats.is_some() {
         return Err(ServiceError::InvalidRequest(format!(

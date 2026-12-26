@@ -74,6 +74,7 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccess do
       virtualization_storage_systems storage_systems ceph
       merge_audit device_merges merges
       device_revival_audit device_revivals revivals
+      deleted_device_sightings
       device_identifiers identifiers device_identity
       source_fact_disagreements source_fact_disagreement fact_disagreements
       identity_reconciliation_runs reconciliation_runs dire_runs

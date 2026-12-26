@@ -83,6 +83,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.View do
                   lease_horizons={Map.get(@sweep_lease_horizons, @selected_group.id, [])}
                   lease_agents={@sweep_lease_agents}
                   timezone={@current_scope.user.timezone || "Etc/UTC"}
+                  deleted_devices_found={@sweep_deleted_devices_found}
                 />
               <% else %>
                 <Navigation.render

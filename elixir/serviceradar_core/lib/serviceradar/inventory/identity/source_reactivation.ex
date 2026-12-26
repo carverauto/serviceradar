@@ -55,6 +55,7 @@ defmodule ServiceRadar.Inventory.Identity.SourceReactivation do
   alias ServiceRadar.Inventory.Identity.SourceAuthorityGuard
   alias ServiceRadar.Inventory.Identity.SourceCorroboration
   alias ServiceRadar.Inventory.IntegrationIdentity
+  alias ServiceRadar.Inventory.Sync.DeletedDeviceReports
   alias ServiceRadar.Inventory.Sync.Lookups
   alias ServiceRadar.Repo
 
@@ -594,6 +595,12 @@ defmodule ServiceRadar.Inventory.Identity.SourceReactivation do
           {candidate, :reissue, judged}
       end)
       |> Enum.split_with(&match?({_candidate, {:withhold, _reason, _error}, _judged}, &1))
+
+    DeletedDeviceReports.record(
+      for {candidate, {:withhold, :operator_deleted, _error}, judged} <- withheld,
+          {holder, {:qualified, _evidence}} <- judged,
+          do: {candidate.update, holder.uid}
+    )
 
     withheld =
       Map.new(withheld, fn {candidate, {:withhold, reason, error}, _judged} ->

@@ -44,11 +44,15 @@ defmodule ServiceRadar.Inventory.DeviceCleanupWorker do
   @identity_children ["platform.device_fleet_ordinals"]
 
   # What recognizes a device again and keeps its agent connected. A device an operator
-  # deleted keeps these columns, its device_identifiers rows, and its ocsf_agents rows
-  # (with their child rows), so that the deletion still applies after the purge
-  # (change `keep-operator-deletions`, D2).
+  # deleted keeps these columns, and its rows in the tables below (with their child rows), so
+  # that the deletion still applies after the purge and what still finds the device stays
+  # visible (change `keep-operator-deletions`, D2 and D3).
   @recognition_columns ["name", "hostname", "ip"]
-  @operator_deletion_keeps ["platform.device_identifiers", "platform.ocsf_agents"]
+  @operator_deletion_keeps [
+    "platform.device_identifiers",
+    "platform.deleted_device_sightings",
+    "platform.ocsf_agents"
+  ]
 
   # Audit/quarantine history keeps its full canonical record, unlike identity-only
   # retention which permits mutable inventory payloads to be scrubbed.
@@ -551,9 +555,9 @@ defmodule ServiceRadar.Inventory.DeviceCleanupWorker do
   end
 
   # What an operator's deletion leaves in place, with everything below it: the identifiers that
-  # recognize the device, and an agent on it, which stays connected. Maps each table to a
-  # predicate on its rows that reference a kept row through any foreign key, so a row reached
-  # both from the device and from a kept agent stays. Internal service identities have no
+  # recognize the device, its sightings, and an agent on it, which stays connected. Maps each
+  # table to a predicate on its rows that reference a kept row through any foreign key, so a row
+  # reached both from the device and from a kept agent stays. Internal service identities have no
   # ordinal, so their rows are deleted, not scrubbed, and keep nothing.
   defp kept_rows(edges) do
     roots =

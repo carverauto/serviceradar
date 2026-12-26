@@ -391,6 +391,27 @@ defmodule ServiceRadar.Inventory.Identity.SourceReactivationTest do
       assert decision.evidence["cleared_ip"] == true
     end
 
+    test "a tombstone an operator made stays deleted and is recorded as sighted", ctx do
+      {_a, b} = retire_second(ctx)
+      {:ok, _deleted} = Device.soft_delete(reload(ctx, b), "ui_delete", "test", actor: ctx.actor)
+
+      SyncIngestor.ingest_updates([report(ctx, 2, ip: "192.0.2.52")], actor: ctx.actor)
+
+      assert reload(ctx, b).deleted_at
+      assert typed_id_holder(:armis_device_id, b.source_id, ctx.id_partition) == nil
+
+      %{rows: sightings} =
+        Repo.query!(
+          """
+          SELECT observer_kind, observer_ref, address, seen_count
+          FROM platform.deleted_device_sightings WHERE device_uid = $1
+          """,
+          [b.uid]
+        )
+
+      assert sightings == [["sync", ctx.inst, "192.0.2.52", 1]]
+    end
+
     test "a merged-away holder's id returns to its survivor", ctx do
       {_a, b} = retire_second(ctx)
       s = create_device(ctx, "192.0.2.40", "host04.example.com")
