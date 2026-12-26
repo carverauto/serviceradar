@@ -461,7 +461,8 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
     private func reportHlsFailure(_ itemId: ObjectIdentifier, authError: Bool) {
         guard isCurrentHlsItem(itemId), hlsFailureReportedItem != itemId else { return }
         hlsFailureReportedItem = itemId
-        hlsResumeOnReplace = authError
+        hlsResumeOnReplace =
+            authError && (hlsPlayer.map { $0.rate > 0 || $0.timeControlStatus != .paused } ?? false)
         emitHlsPlaybackEvent("failed", extra: ["authError": authError])
     }
 

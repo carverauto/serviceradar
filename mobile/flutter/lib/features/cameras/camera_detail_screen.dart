@@ -66,6 +66,8 @@ class CameraDetailScreen extends StatefulWidget {
 
 class _CameraDetailScreenState extends State<CameraDetailScreen>
     with WidgetsBindingObserver {
+  static const int _maxTicketRenewalsWithoutPlayback = 2;
+
   late final CameraLiveController _liveController;
   late final CameraRecordingsController _recordingsController;
   late final CameraPtzController _ptzController;
@@ -80,6 +82,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   bool _ptzPanelOpen = false;
   bool _ptzProbed = false;
   bool _renewingTicket = false;
+  int _ticketRenewalsWithoutPlayback = 0;
   bool _pausedByLifecycle = false;
   int _liveStartGeneration = 0;
   bool _isAppInBackground = false;
@@ -337,6 +340,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       case CameraPipEventType.progress:
         if (!followsNativeHls) return;
         final position = event.position;
+        if (event.isPlaying ?? false) _ticketRenewalsWithoutPlayback = 0;
         if (position != null) {
           _nativeHlsPosition = position;
           unawaited(_recordingsController.prefetchNextWindowIfNeeded(position));
@@ -792,7 +796,8 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       unawaited(_renewExpiredTicket());
       return;
     }
-    if (player.isInitialized) {
+    if (player.isPlaying) _ticketRenewalsWithoutPlayback = 0;
+    if (player.isInitialized && !_isNativeExternalPipActive) {
       if (_hasReachedEnd(player)) {
         unawaited(_advanceAtWindowEnd(player.position));
       } else {
@@ -831,6 +836,13 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     if (_renewingTicket || !_isRecordingMode) return;
     final active = _recordingsController.state.activeWindow;
     if (active == null) return;
+    if (_ticketRenewalsWithoutPlayback >= _maxTicketRenewalsWithoutPlayback) {
+      if (_pipController.isPipActiveOrEntering) {
+        unawaited(_pipController.exitPiP());
+      }
+      return;
+    }
+    _ticketRenewalsWithoutPlayback++;
     _renewingTicket = true;
     try {
       final position = _isNativeExternalPipActive

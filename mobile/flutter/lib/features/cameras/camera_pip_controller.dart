@@ -194,14 +194,12 @@ class CameraPipController extends ChangeNotifier {
 
   bool _disposed = false;
   bool _isSupported = false;
-  bool _supportChecked = false;
-  Future<bool>? _supportCheckInFlight;
+  Future<bool>? _supportCheck;
   CameraPipPhase _phase = CameraPipPhase.inactive;
   bool _isInPipWindow = false;
   CameraPipEvent? _lastEvent;
 
   bool get isSupported => _isSupported;
-  bool get supportChecked => _supportChecked;
   CameraPipPhase get phase => _phase;
   bool get isPipActive => _phase == CameraPipPhase.active;
   bool get isPipActiveOrEntering =>
@@ -220,30 +218,13 @@ class CameraPipController extends ChangeNotifier {
   /// Queries platform PiP availability once and caches the result.
   Future<bool> checkSupport() {
     if (_disposed) return Future.value(false);
-    if (_supportChecked) return Future.value(_isSupported);
-    final existing = _supportCheckInFlight;
-    if (existing != null) return existing;
-
-    late final Future<bool> check;
-    check = _bridge
-        .isSupported()
-        .then((supported) {
-          if (!_disposed && (_isSupported != supported || !_supportChecked)) {
-            _isSupported = supported;
-            _supportChecked = true;
-            notifyListeners();
-          } else {
-            _supportChecked = true;
-          }
-          return _isSupported;
-        })
-        .whenComplete(() {
-          if (identical(_supportCheckInFlight, check)) {
-            _supportCheckInFlight = null;
-          }
-        });
-    _supportCheckInFlight = check;
-    return check;
+    return _supportCheck ??= _bridge.isSupported().then((supported) {
+      if (!_disposed && supported != _isSupported) {
+        _isSupported = supported;
+        notifyListeners();
+      }
+      return supported;
+    });
   }
 
   /// Keeps the native PiP controller informed of the active camera playback

@@ -1152,6 +1152,12 @@ void main() {
           'event': 'active',
           'inPipWindow': false,
         });
+        await _emitNativePipEvent(tester, {
+          'event': 'progress',
+          'inPipWindow': false,
+          'positionMs': 20000,
+          'isPlaying': true,
+        });
         final gate = Completer<void>();
         playbackGate = gate;
         final playersBeforeRenewal = hlsFactory.created.length;
@@ -1175,6 +1181,42 @@ void main() {
         expect(hlsFactory.created, hasLength(playersBeforeRenewal + 1));
         expect(hlsFactory.created.last.isInitialized, isTrue);
         expect(hlsFactory.created.last.isPlaying, isFalse);
+
+        // Media that keeps refusing freshly issued tickets stops renewing
+        // after two attempts without playback and ends PiP.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_pip_button')),
+        );
+        await tester.pump();
+        await _emitNativePipEvent(tester, {
+          'event': 'active',
+          'inPipWindow': false,
+        });
+        await _emitNativePipEvent(tester, {
+          'event': 'progress',
+          'inPipWindow': false,
+          'positionMs': 1000,
+          'isPlaying': true,
+        });
+        final requestsBeforeRefusals = playbackRequests;
+        final exitsBeforeRefusals = calls
+            .where((c) => c.method == 'exitPiP')
+            .length;
+        for (var attempt = 0; attempt < 3; attempt++) {
+          await _emitNativePipEvent(tester, {
+            'event': 'failed',
+            'inPipWindow': false,
+            'positionMs': 1000,
+            'authError': true,
+          });
+          await tester.pump();
+          await tester.pump();
+        }
+        expect(playbackRequests, requestsBeforeRefusals + 2);
+        expect(
+          calls.where((c) => c.method == 'exitPiP'),
+          hasLength(exitsBeforeRefusals + 1),
+        );
       },
     );
 
