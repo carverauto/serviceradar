@@ -4,9 +4,14 @@ title: Ansible Integration
 
 # Ansible Integration
 
-ServiceRadar drives Ansible playbook execution against devices in its inventory by talking to a customer-side AWX/AAP controller, and surfaces every hardened launch as a canonical operation with lifecycle status plus immutable target, authority, controller, and dispatch evidence. It is the supported alternative to running ARA next to a stand-alone AWX deployment.
+Install the signed `awx` WASM plugin on a ServiceRadar agent that can reach your AWX or Ansible Automation Platform (AAP) controller. A standard ServiceRadar installation already includes the database setup. Enabling Ansible requires no separate database commands.
 
-This guide covers:
+## Quick start
+
+1. [Assign the plugin](#deploy-the-awx-wasm-plugin) for on-demand commands and scheduled inventory sync. One agent with access to AWX can serve many managed hosts.
+2. [Store the AWX tokens](#1-store-purpose-scoped-awx-api-tokens-in-the-credential-broker) and [register the controller](#2-register-an-awx-controller). Check controller health and wait for the inventory and template catalog to sync.
+3. [Verify the device-to-host mapping](#5-approve-awx-memberships) and [approve the template](#6-review-template-bindings). These are separate decisions about where a job may run and what it can execute.
+4. [Launch a check](#launch-against-a-single-device) on one known host if the template supports check mode. Inspect the operation and AWX recap before running changes or adding hosts.
 
 - [Architecture](#architecture)
 - [Deployment](#deployment)
@@ -19,27 +24,22 @@ This guide covers:
 
 ## Architecture
 
-```
-ServiceRadar core (SaaS / control plane)
-        │
-        │ AgentCommandBus.dispatch/4
-        ▼
-ServiceRadar agent-gateway
-        │
-        │ ControlStream (gRPC)
-        ▼
-ServiceRadar agent  (runs inside the customer's network)
-        │
-        │ invokes WASM plugin
-        ▼
-awx WASM plugin
-        │
-        │ HTTPS REST + per-call credential broker grant
-        ▼
-AWX / AAP controller  (in the customer's network)
+```mermaid
+flowchart TB
+  subgraph sr["ServiceRadar"]
+    operator["Signed-in operator"] -->|Review and launch| core["API and core<br/>RBAC, approvals and operations"]
+    core -->|Scoped command| gateway["Agent gateway"]
+    gateway -->|Inventory and job results| core
+  end
+  subgraph site["Managed network"]
+    agent["ServiceRadar agent<br/>awx WASM plugin"] -->|HTTPS with scoped grant| awx["AWX or AAP"]
+    awx -->|Job status and inventory| agent
+    awx -->|Execution environment| hosts["Selected hosts"]
+  end
+  gateway <-->|Control stream| agent
 ```
 
-AWX usually lives in the customer's private network. ServiceRadar core cannot reach it directly; the agent can. So every AWX REST call traverses the chain above — `core → agent-gateway → agent → awx WASM plugin → AWX`. The plugin is the network bridge; orchestration and persistence stay in Elixir.
+The agent needs network access to AWX. The AWX execution environment needs its own path to the managed hosts. A healthy controller connection verifies only the first path. For example, a Linux job can still time out if its execution environment cannot reach the host over SSH.
 
 **Two execution patterns** in the plugin:
 
@@ -61,35 +61,14 @@ A single playbook can appear via both sources; both source types coexist in the 
 
 - An AWX or AAP instance reachable from at least one ServiceRadar agent.
 - Purpose-scoped AWX OAuth2 tokens: a read-only sync principal and an execution principal limited to the exact inventories, templates, and machine credentials ServiceRadar may use. Callback-enabled playbooks additionally need the reviewed callback credential lifecycle described below.
-- A ServiceRadar agent registered to the gateway and reachable from the AWX network (typical: same Kubernetes cluster, same VPC, same VLAN).
-
-### Apply the schema migration
-
-Apply the committed migrations using the application's database migration task,
-with the runtime configured for your target database:
-
-```bash
-cd elixir/serviceradar_core
-mix serviceradar.db.migrate
-```
-
-Verify with:
-
-```sql
-SELECT table_name FROM information_schema.tables
- WHERE table_schema = 'platform' AND table_name LIKE 'ansible_%'
- ORDER BY table_name;
-```
-
-The result should include the Ansible controller, repository, catalog, operation,
-execution, target, approval, and version-history tables.
+- A ServiceRadar agent registered to the gateway that can reach the AWX controller (typical: same Kubernetes cluster, same VPC, same VLAN).
 
 ### Deploy the `awx` WASM plugin
 
 The AWX integration runs as a WASM plugin that exposes two manifests:
 
-- An on-demand `run_check` entrypoint for AWX REST verbs.
-- A scheduled `inventory_sync` entrypoint that emits `DeviceDiscovery` records.
+- **AWX / AAP Bridge** (`awx`) runs `run_check` on demand for AWX API calls.
+- **AWX Inventory Sync** (`awx-inventory-sync`) runs `inventory_sync` on a schedule to discover devices.
 
 ServiceRadar ships the `awx` plugin as a signed, ready-to-import package. Import
 it through ServiceRadar's plugin staging flow — the platform requires cosign
@@ -121,7 +100,7 @@ If you are authoring or customizing WASM plugins, see the developer portal at
 [developer.serviceradar.cloud](https://developer.serviceradar.cloud) for the
 plugin SDK, build toolchain, and publishing workflow.
 
-### Configure environment variables
+### Optional deployment settings
 
 ServiceRadar exposes the operator-tunable knobs as env vars surfaced in both `docker-compose.yml` and the Helm chart values (`helm show values oci://registry.carverauto.dev/serviceradar/charts/serviceradar --version <chart-version>`). The defaults are conservative; tune only when needed.
 
@@ -322,9 +301,9 @@ See [A membership stays `quarantined`](#a-membership-stays-quarantined) for what
 A launch also needs a current approved binding for the AWX job template. Binding review reads existing AWX configuration through the controller's agent; it does not create or change anything in AWX, and it supports non-callback bindings only.
 
 1. Open **Settings → Ansible → Template bindings** (requires `ansible.controllers.manage`; listing also requires `ansible.catalog.view`, and choosing memberships requires `ansible.runs.view`).
-2. Pick the controller and enter or pick the AWX job template ID. No template is preselected. The table lists the chosen template's binding versions with state, expiry, inventory, project revision, content hash, and supported modes.
-3. Click **Review a binding** and fill in the request: template, project, inventory, AWX credential IDs, machine credential ID, execution environment ID, the approved memberships to bind, content SHA-256, review ticket, approval TTL, and optionally an input schema and input classifications (JSON objects declaring typed, non-secret launch inputs). Choosing a template prefills its project and inventory from the AWX catalog sync when known, inventories with current memberships are suggested, and the approved memberships listed follow the inventory ID you enter. The content SHA-256 and review ticket are values you attest; AWX does not report them.
-4. Click **Prepare review**. ServiceRadar reads the template, project, inventory, credentials, and execution environment from AWX and opens a dialog with what it observed: inventory policy, project and SCM revision, credential IDs and kinds, prompt-on-launch flags, run and check support, inventory groups, the input schema, and the review digest. **Discard** (or Escape) closes it; editing any field discards the review.
+2. Choose the controller and a job template, or enter its ID. Check the catalog name, project and inventory. The table shows saved approvals. It will be empty the first time you review a template.
+3. Click **Review a binding**. Verify the project and inventory, then enter the machine credential ID and execution environment ID. For templates with multiple credentials, also list all credential IDs, including the machine credential. Use IDs only. Select the relevant approved memberships and set the approval duration. Leave **Optional launch inputs** closed unless the playbook needs them.
+4. Enter the review ticket and the SHA-256 of the playbook file at the reviewed Git revision. For example, from the playbook repository run `git show REVISION:path/to/playbook.yml | shasum -a 256`, substituting the pinned commit and file path. Click **Prepare review**. Compare the AWX revision, credentials and supported modes with the intended configuration. Expand the details for inventory groups, prompts, inputs and digests.
 5. Click **Create approved binding** in the dialog. ServiceRadar repeats the AWX reads and creates the binding only if the result still matches the review digest. If AWX changed in between, nothing is created and the page shows the refreshed review for you to inspect before creating again.
 6. To withdraw a binding, click **Revoke** on the current version and type its ID to confirm. New launches through that version stop immediately.
 
@@ -496,6 +475,10 @@ Synchronization quarantines a membership when more than one device carries its A
 A quarantine never clears by itself, even after the cause is fixed. Fix the cause first (remove duplicate devices, or correct the host in AWX), then release the membership with **Release quarantine** under **Settings → Ansible → Memberships**, or with `POST /api/admin/ansible-memberships/{id}/release`, as a user with `ansible.controllers.manage`. ServiceRadar checks current device inventory: one match makes the membership `proposed`, which you then approve as usual; no match makes it `unlinked`; several matches refuse the release and list the devices. A release never approves a membership.
 
 A membership quarantine is not a target hold. A target hold blocks a device after a failed or unproven mutation and is cleared through its own gate; releasing a membership does not clear it.
+
+### AWX configuration could not be verified
+
+If **Prepare review** fails, check the controller agent and verify the execution account can read the template, project, inventory, credentials and execution environment. A successful catalog sync uses a separate account and cannot establish execution access. Check the IDs against AWX and prepare the review again.
 
 ### Operation stuck in `:planned` or `:dispatching`
 
