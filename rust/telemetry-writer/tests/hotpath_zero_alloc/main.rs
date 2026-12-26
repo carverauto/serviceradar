@@ -19,7 +19,7 @@
 //! [`alloc_guard::sealed`] aborts the process immediately.
 //!
 //! All fixtures are strictly synthetic (RFC 5737 IPs, RFC 7042 MACs,
-//! `example.com` / `host01.example.invalid`, synthetic UUIDs).
+//! `example.com` / `host01.example.com`, synthetic UUIDs).
 
 mod payloads;
 
@@ -70,7 +70,7 @@ fn arena_formatters_and_ids_zero_alloc_1000_iters() {
 
     let trap_raw = build_otlp_logs_payload(
         "snmptrapd.example.com",
-        "linkDown interface eth0 on host01.example.invalid",
+        "linkDown interface eth0 on host01.example.com",
         "192.0.2.10",
     );
     let trap_zstd = zstd::encode_all(trap_raw.as_slice(), 3).expect("zstd compress fixture");
@@ -103,7 +103,7 @@ fn arena_formatters_and_ids_zero_alloc_1000_iters() {
             write_u64(&mut buf, i as u64);
             write_f64(&mut buf, 1.25, CSV_NULL_LITERAL);
             write_bool(&mut buf, (i & 1) == 0);
-            write_csv_field(&mut buf, Some("host01.example.invalid")).unwrap();
+            write_csv_field(&mut buf, Some("host01.example.com")).unwrap();
             write_json_escaped_str(&mut buf, "login failed password=example-not-a-secret");
             black_box(buf.len());
 
@@ -141,7 +141,7 @@ fn arena_formatters_and_ids_zero_alloc_1000_iters() {
             csv_sink.begin_row(i as u32);
             csv_sink.push_uuid(&SYNTHETIC_UUID);
             csv_sink.push_timestamp_micros(SYNTHETIC_TS_MICROS);
-            csv_sink.push_str("host01.example.invalid");
+            csv_sink.push_str("host01.example.com");
             csv_sink.push_str("INFO");
             csv_sink.push_i32(9);
             csv_sink.push_str("login failed password=example-not-a-secret");
@@ -157,7 +157,7 @@ fn arena_formatters_and_ids_zero_alloc_1000_iters() {
             pg_sink.begin_row(i as u32);
             pg_sink.push_uuid(&SYNTHETIC_UUID);
             pg_sink.push_timestamp_micros(SYNTHETIC_TS_MICROS);
-            pg_sink.push_str("host01.example.invalid");
+            pg_sink.push_str("host01.example.com");
             pg_sink.push_str("INFO");
             pg_sink.push_i32(9);
             pg_sink.push_json_raw("{\"source_ip\":\"192.0.2.10\"}");

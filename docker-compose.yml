@@ -1192,8 +1192,8 @@ services:
       - CNPG_CA_FILE=/etc/serviceradar/certs/root.pem
       - CNPG_CERT_FILE=/etc/serviceradar/certs/db-client.pem
       - CNPG_KEY_FILE=/etc/serviceradar/certs/db-client-key.pem
-      # Empty STARROCKS_FE_URL means StarRocks is disabled and telemetry is written to CNPG.
-      - STARROCKS_FE_URL=${STARROCKS_FE_URL:-}
+      - STARROCKS_ENABLED=${STARROCKS_ENABLED:-false}
+      - STARROCKS_FE_URL=${STARROCKS_FE_HTTP:-http://starrocks:8030}
       - STARROCKS_DATABASE=${STARROCKS_DATABASE:-serviceradar}
       - STARROCKS_USER=${STARROCKS_USER:-root}
       - STARROCKS_PASSWORD=${STARROCKS_ROOT_PASSWORD:-}

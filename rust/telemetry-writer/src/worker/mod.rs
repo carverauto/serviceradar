@@ -28,6 +28,7 @@ mod core_worker;
 mod health;
 mod nats;
 mod pool;
+mod exposure;
 mod replica;
 pub mod routing;
 pub mod store;

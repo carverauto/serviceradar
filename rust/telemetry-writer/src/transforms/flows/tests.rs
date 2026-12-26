@@ -110,7 +110,7 @@ fn json_flow_counter_beyond_bigint_is_dead_lettered() {
 }
 
 #[test]
-fn attribution_update_without_device_uid_is_dead_lettered() {
+fn attribution_update_without_device_uid_preserves_traffic() {
     let payload =
         br#"{"id":"obs-0001","time":"2026-02-01T00:00:00Z","attribution_version":3,"pid":42}"#;
     let (res, mut sinks) = run(
@@ -118,13 +118,10 @@ fn attribution_update_without_device_uid_is_dead_lettered() {
         "events.flow.attribution",
         payload,
     );
-    assert_eq!(reason(&res), "flow_attribution_update_requires_full_row");
-    assert_eq!(
-        sink_for(&mut sinks, TableId::OcsfNetworkActivity)
-            .unwrap()
-            .row_count(),
-        0
-    );
+    assert_eq!(res, TransformOutcome::Stored);
+    let row = only_row(&mut sinks, TableId::FlowAttributionUpdate);
+    assert_eq!(row["pid"], 42);
+    assert!(row.get("device_uid").is_none());
 }
 
 #[test]
@@ -136,11 +133,11 @@ fn attribution_update_with_full_row_keeps_version_and_wide_uid() {
         payload,
     );
     assert_eq!(res, TransformOutcome::Stored);
-    let row = only_row(&mut sinks, TableId::OcsfNetworkActivity);
+    let row = only_row(&mut sinks, TableId::FlowAttributionUpdate);
     assert_eq!(row["attribution_version"], 5_000_000_000i64);
     assert_eq!(row["uid"], 3_000_000_000i64);
     assert_eq!(row["event_type"], ATTRIBUTED_EVENT_TYPE);
-    assert_eq!(row["device_uid"], "sr:dev-01");
+    assert!(row.get("device_uid").is_none());
 }
 
 #[test]

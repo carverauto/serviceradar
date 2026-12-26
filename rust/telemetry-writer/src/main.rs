@@ -157,7 +157,10 @@ fn build_config(cli: Cli) -> Result<WriterConfig> {
     cfg.nats_key_file = non_empty(cli.nats_key_file);
     cfg.nats_creds_file = non_empty(cli.nats_creds_file);
     cfg.nats_tls_first = cli.nats_tls_first;
-    cfg.starrocks_fe_url = non_empty(cli.starrocks_fe_url);
+    cfg.starrocks_fe_url = non_empty(cli.starrocks_fe_url).filter(|_| {
+        std::env::var("STARROCKS_ENABLED")
+            .map_or(true, |v| matches!(v.to_ascii_lowercase().as_str(), "true" | "1" | "yes" | "on"))
+    });
     cfg.starrocks_database = cli.starrocks_database;
     cfg.starrocks_user = cli.starrocks_user;
     cfg.starrocks_password = cli.starrocks_password;

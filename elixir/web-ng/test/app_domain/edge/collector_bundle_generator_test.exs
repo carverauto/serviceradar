@@ -136,7 +136,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGeneratorTest do
       refute Map.has_key?(unbound_json, "nats_domain")
     end
 
-    test "prefers explicit jetstream_domain option when provided" do
+    test "an override cannot assign a domain to an unbound collector" do
       package = %CollectorPackage{
         id: "3a000000-0000-4000-8000-000000000011",
         collector_type: :trapd,
@@ -154,7 +154,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGeneratorTest do
         )
 
       trapd_json = tarball |> extract_files() |> find_file("trapd.json") |> Jason.decode!()
-      assert trapd_json["nats_domain"] == "edge_custom_site"
+      refute Map.has_key?(trapd_json, "nats_domain")
     end
   end
 

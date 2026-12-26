@@ -170,7 +170,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner do
           want_emit? = Map.get(decision, :emit_transition?, true)
 
           emitted? =
-            if ctx.transition == "clear" do
+            if replayed? or ctx.transition == "clear" do
               want_emit?
             else
               allow_rate_guard?(ctx.series_key, rate_count_fn, limit) and want_emit?

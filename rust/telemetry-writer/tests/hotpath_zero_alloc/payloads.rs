@@ -115,7 +115,7 @@ pub fn build_otlp_logs_payload(service: &str, body: &str, source_ip: &str) -> Ve
     );
     encode_bytes_field(
         6,
-        &encode_kv_string("host.name", "host01.example.invalid"),
+        &encode_kv_string("host.name", "host01.example.com"),
         &mut log_rec,
     );
     encode_bytes_field(9, &SYNTHETIC_TRACE_ID, &mut log_rec); // trace_id
@@ -157,7 +157,7 @@ pub fn build_metric_batch_payload(point_count: usize, offset_ns: u64) -> Vec<u8>
     encode_str_field(6, "1", &mut metric); // unit
     encode_bytes_field(
         30,
-        &encode_string_map_entry("host", "host01.example.invalid"),
+        &encode_string_map_entry("host", "host01.example.com"),
         &mut metric,
     ); // tags
     for i in 0..point_count {

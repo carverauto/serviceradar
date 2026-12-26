@@ -182,6 +182,7 @@ pub(super) const fn flush_dataset(table: TableId) -> &'static str {
         TableId::TimeseriesMetrics => DatasetId::Metrics.as_str(),
         TableId::OtelMetrics | TableId::OtelMetricPoints => DatasetId::OtelMetrics.as_str(),
         TableId::OtelTraces => DatasetId::OtelTraces.as_str(),
+        TableId::FlowAttributionUpdate => DatasetId::FlowAttributionUpdates.as_str(),
         TableId::OcsfNetworkActivity => DatasetId::Flows.as_str(),
         TableId::FlowProcessAttributionObservations => {
             DatasetId::FlowAttributionObservations.as_str()

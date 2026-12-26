@@ -16,7 +16,7 @@
 //! snapshot epoch, the cutover marker probe, and the metrics/health publisher
 //! that sums every worker's counters.
 
-use std::collections::BTreeMap;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -47,6 +47,10 @@ impl ReplicaServices {
     pub(super) async fn run(mut self) -> Result<()> {
         let Some(client) = self.connect().await else {
             return Ok(());
+        };
+        let exposure = match self.config.stream_load_config() {
+            Some(config) => Some(super::exposure::start(client.clone(), config).await?),
+            None => None,
         };
         let js = async_nats::jetstream::new(client.clone());
         let watcher = Arc::new(
@@ -122,6 +126,9 @@ impl ReplicaServices {
                 }
             }
         }
+        if let Some(task) = exposure {
+            task.abort();
+        }
         watch_task.abort();
         let flush_timeout = self
             .config
@@ -156,6 +163,17 @@ impl ReplicaServices {
         let workers = self.health.worker_snapshots();
         let totals = super::health::aggregate(&workers);
         let now = unix_now_ms();
+        let mut report = self.health.report();
+        use super::routing::{DEFAULT_CONSUMER_BASE, active_bindings, block_durable_name, durable_name};
+        for binding in active_bindings(&self.config.active_datasets()) {
+            if binding.block_leased {
+                report.required_streams.extend(self.config.ordered_block_ids.iter().map(|&block| {
+                    block_durable_name(DEFAULT_CONSUMER_BASE, binding.consumer, block)
+                }));
+            } else {
+                report.required_streams.push(durable_name(DEFAULT_CONSUMER_BASE, binding.consumer));
+            }
+        }
         let warehouse = WarehouseMetricsPayload {
             replica_id: self.config.replica_id.clone(),
             backend: if self.config.starrocks_enabled() {
@@ -169,7 +187,7 @@ impl ReplicaServices {
             dead_letters: totals.dead_letters,
             leaf_source_messages: totals.leaf_source_messages,
             reported_at_unix_ms: now,
-            per_dataset_rows: BTreeMap::new(),
+            per_dataset_rows: report.per_dataset_rows.clone(),
         };
         let lanes = serde_json::json!({
             "replica_id": self.config.replica_id,
@@ -179,7 +197,7 @@ impl ReplicaServices {
             "workers": workers,
             "reported_at_unix_ms": now,
         });
-        let report = self.health.report();
+
         publish_json(client, METRICS_WAREHOUSE_SUBJECT, &warehouse).await;
         publish_json(client, METRICS_INGESTION_LANES_SUBJECT, &lanes).await;
         publish_json(client, REPLICA_HEALTH_SUBJECT, &report).await;

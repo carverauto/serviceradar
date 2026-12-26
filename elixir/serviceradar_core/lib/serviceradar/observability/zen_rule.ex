@@ -57,15 +57,15 @@ defmodule ServiceRadar.Observability.ZenRule do
     active_sort: [order: :asc, inserted_at: :asc],
     create_validations: [ServiceRadar.Observability.Validations.ZenRule],
     update_validations: [ServiceRadar.Observability.Validations.ZenRule],
-    create_changes: [
+    create_changes: [ServiceRadar.TelemetryWriter.QueueRuleSnapshot,
       ServiceRadar.Observability.Changes.CompileZenRule,
       ServiceRadar.Observability.Changes.SyncZenRule
     ],
-    update_changes: [
+    update_changes: [ServiceRadar.TelemetryWriter.QueueRuleSnapshot,
       ServiceRadar.Observability.Changes.CompileZenRule,
       ServiceRadar.Observability.Changes.SyncZenRule
     ],
-    destroy_changes: [ServiceRadar.Observability.Changes.SyncZenRule],
+    destroy_changes: [ServiceRadar.TelemetryWriter.QueueRuleSnapshot, ServiceRadar.Observability.Changes.SyncZenRule],
     extra_operator_actions: [:set_kv_revision],
     extra_code_interface: [quote(do: define(:set_kv_revision, action: :set_kv_revision))],
     extra_actions: [

@@ -181,6 +181,9 @@ impl StarRocksStore {
         let columns = TableId::ALL
             .iter()
             .map(|table| LoadOptions {
+                partial_update: *table == TableId::FlowAttributionUpdate,
+                merge_condition: matches!(table, TableId::OcsfNetworkActivity | TableId::FlowAttributionUpdate)
+                    .then(|| "attribution_version".to_owned()),
                 columns: Some(
                     table
                         .starrocks_columns()
@@ -202,7 +205,7 @@ impl StarRocksStore {
         &self.columns[table.index()]
     }
 
-    fn load_format(&self) -> LoadFormat {
+    pub(super) fn load_format(&self) -> LoadFormat {
         LoadFormat::Csv {
             column_separator: char::from(CSV_COLUMN_SEP).to_string(),
             row_delimiter: char::from(CSV_ROW_DELIM).to_string(),
@@ -226,8 +229,16 @@ impl StarRocksStore {
             format: self.load_format(),
             gzip: false,
         };
-        let opts = self.options(table);
-        match self.client.load(name, &load, opts).await {
+        self.load(table, load, self.options(table)).await
+    }
+
+    pub(super) async fn load(
+        &self,
+        table: TableId,
+        load: LoadBody,
+        opts: &LoadOptions,
+    ) -> Result<u64, StoreFailure> {
+        match self.client.load(table.starrocks_table_name(), &load, opts).await {
             Ok(LoadOutcome::Committed { loaded_rows, .. }) => Ok(loaded_rows),
             Ok(LoadOutcome::DataRejected { message, .. }) => Err(StoreFailure::Data(message)),
             Err(err) => Err(match err.class() {

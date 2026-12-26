@@ -232,6 +232,25 @@ defmodule ServiceRadar.TelemetryWriter.Settings do
     now = DateTime.utc_now()
     set = Map.to_list(changes) ++ [updated_at: now]
 
+    Repo.transaction(fn ->
+      with {:ok, settings} <- insert_settings(changes, set),
+           :ok <- enqueue_snapshot(settings) do
+        settings
+      else
+        {:error, reason} -> Repo.rollback(reason)
+      end
+    end)
+  end
+
+  defp enqueue_snapshot(settings) do
+    if ServiceRadar.TelemetryWriter.Supervisor.enabled?() do
+      ServiceRadar.TelemetryWriter.SnapshotOutbox.enqueue(settings)
+    else
+      :ok
+    end
+  end
+
+  defp insert_settings(changes, set) do
     defaults()
     |> change(changes)
     |> put_change(:id, Ash.UUIDv7.generate())

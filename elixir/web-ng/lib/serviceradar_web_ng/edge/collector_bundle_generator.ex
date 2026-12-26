@@ -428,7 +428,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator do
     # Apply any config overrides
     listen_addr = get_in(package.config_overrides, ["listen_addr"]) || "0.0.0.0:162"
     grpc_port = get_in(package.config_overrides, ["grpc_port"]) || 50_043
-    domain = trapd_jetstream_domain(package, opts)
+    domain = trapd_jetstream_domain(package)
 
     config =
       optional(
@@ -461,11 +461,8 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator do
     Jason.encode!(config, pretty: true)
   end
 
-  defp trapd_jetstream_domain(package, opts) do
+  defp trapd_jetstream_domain(package) do
     cond do
-      is_binary(opts[:jetstream_domain]) and opts[:jetstream_domain] != "" ->
-        opts[:jetstream_domain]
-
       is_binary(Map.get(package, :edge_site_id)) and Map.get(package, :edge_site_id) != "" ->
         ManagedComponentNatsPermissions.jetstream_domain(package.edge_site_id)
 

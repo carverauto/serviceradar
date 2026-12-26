@@ -38,6 +38,7 @@ pub(in crate::worker::core_worker) struct BindingState {
     pub(super) next_bind_at: Instant,
     pub(super) bind_backoff: Duration,
     pub(super) idle_wait: Duration,
+    pub(super) pending: u64,
 }
 
 impl BindingState {
@@ -56,7 +57,17 @@ impl BindingState {
             next_bind_at: Instant::now(),
             bind_backoff: REBIND_INITIAL,
             idle_wait: MIN_WAIT,
+            pending: 0,
         }
+    }
+
+    pub(super) fn drain_before_rebind(&mut self) {
+        if let Some(session) = &mut self.session {
+            session.settle_active_pull(PullSettlementReason::Cancelled);
+        }
+        self.consumer = None;
+        self.next_bind_at = Instant::now() + self.bind_backoff;
+        self.bind_backoff = (self.bind_backoff * 2).min(REBIND_MAX);
     }
 
     pub(in crate::worker::core_worker) fn unbind(&mut self, now: Instant) {

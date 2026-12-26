@@ -110,12 +110,18 @@ defmodule ServiceRadar.EventWriter.ConsumerReconciler do
   @impl true
   def handle_call(:status, _from, state) do
     failed = Map.keys(state.failed)
+    registry = ServiceRadar.TelemetryWriter.HealthRegistry
+    writer =
+      if Process.whereis(registry) do
+        registry.summary()
+      end
 
     {:reply,
      %{
        running: true,
        connected: state.connected,
        ready: state.connected and failed == [],
+       telemetry_writer: writer,
        failed_streams: failed
      }, state}
   end

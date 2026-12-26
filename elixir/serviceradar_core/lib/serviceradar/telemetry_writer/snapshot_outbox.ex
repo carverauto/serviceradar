@@ -1,0 +1,50 @@
+defmodule ServiceRadar.TelemetryWriter.SnapshotOutbox do
+  @moduledoc false
+  use Oban.Worker, queue: :events, max_attempts: 10
+
+  alias ServiceRadar.Repo
+  alias ServiceRadar.TelemetryWriter.SnapshotPublisher
+  alias ServiceRadar.TelemetryWriter.SnapshotSyncWorker
+
+  def enqueue(settings) do
+    payload = SnapshotPublisher.encode_settings_snapshot(settings)
+
+    with {:ok, event} <- SnapshotPublisher.outbox_event("settings", settings.version, payload),
+         {:ok, _} <- Repo.insert(new(Map.take(event, [:snapshot_name, :version, :sha256])), prefix: "platform") do
+      :ok
+    end
+  end
+
+  @impl Oban.Worker
+  def perform(%Oban.Job{}) do
+    case SnapshotSyncWorker.sync() do
+      {:ok, _} -> :ok
+      {:error, _} = error -> error
+    end
+  end
+end
+
+defmodule ServiceRadar.TelemetryWriter.QueueRuleSnapshot do
+  @moduledoc false
+  use Ash.Resource.Change
+
+  alias ServiceRadar.TelemetryWriter.SnapshotOutbox
+
+  @impl true
+  def change(changeset, _opts, _context) do
+    if ServiceRadar.TelemetryWriter.Supervisor.enabled?() do
+      Ash.Changeset.after_action(changeset, fn _, rule ->
+        job = SnapshotOutbox.new(%{resource: inspect(changeset.resource), id: rule.id})
+
+        with {:ok, _} <- ServiceRadar.Repo.insert(job, prefix: "platform") do
+          {:ok, rule}
+        end
+      end)
+    else
+      changeset
+    end
+  end
+
+  @impl true
+  def atomic(changeset, opts, context), do: {:ok, change(changeset, opts, context)}
+end

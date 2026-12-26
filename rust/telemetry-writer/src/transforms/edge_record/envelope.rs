@@ -156,7 +156,6 @@ pub(super) struct LedgerRecord<'a> {
 pub(super) fn emit_ledger(
     msg: &MessageView<'_>,
     rec: &LedgerRecord<'_>,
-    decoded_payload: Option<Vec<u8>>,
     decoded_contract_type: &str,
     outputs: &mut TransformOutputs,
 ) {
@@ -170,11 +169,7 @@ pub(super) fn emit_ledger(
     outputs.state_inputs.push(make_state_input(
         msg,
         StateFamily::EdgeRecordLedger,
-        if decoded_contract_type == "late_admission" {
-            format!("late:{}:{}", msg.stream, msg.stream_seq)
-        } else {
-            format!("edge:{}:{}", rec.scope, rec.event_id)
-        },
+        format!("edge:{}:{}", msg.stream, msg.stream_seq),
         rec.block,
         state_input::Payload::EdgeRecordLedgerInput(EdgeRecordLedgerInput {
             scope: rec.scope.to_owned(),
@@ -185,7 +180,7 @@ pub(super) fn emit_ledger(
             digest: rec.digest.to_owned(),
             semantic_envelope_sha256: rec.semantic_envelope_sha256.to_owned(),
             contract: rec.contract.to_owned(),
-            decoded_payload,
+            decoded_payload: Some(msg.payload.to_vec()),
             decoded_contract_type: decoded_contract_type.to_owned(),
             headers,
         }),

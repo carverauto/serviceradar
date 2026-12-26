@@ -283,7 +283,7 @@ pub fn synthetic_batch(seq: u64) -> SyntheticLogBatch {
         severity_number: 9,
         service_name: "edge-syslog.example.com".to_owned(),
         source_ip: "192.0.2.10".to_owned(),
-        body: format!("synthetic log {seq} from host01.example.invalid 192.0.2.10"),
+        body: format!("synthetic log {seq} from host01.example.com 192.0.2.10"),
     }
 }
 

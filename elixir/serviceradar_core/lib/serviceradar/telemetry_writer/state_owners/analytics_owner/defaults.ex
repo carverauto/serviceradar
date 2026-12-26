@@ -142,20 +142,29 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.Defaults do
            repo.query(@episode_upsert_sql, params) do
       replayed? = replayed? == true
 
-      emit? =
-        ctx.transition == "clear" or prev_status != "open" or
-          (replayed? and ctx.transition == "open")
+      decision = %{
+        episode_uid: uid,
+        device_uid: device_uid,
+        detector: detector,
+        match_priority: priority,
+        event_identity: event_identity,
+        replayed?: replayed?
+      }
 
-      {:ok,
-       %{
-         episode_uid: uid,
-         device_uid: device_uid,
-         detector: detector,
-         match_priority: priority,
-         emit_transition?: emit?,
-         replayed?: replayed?,
-         event_identity: event_identity
-       }}
+      if replayed? do
+        record = build_transition_record(payload, ctx, decision)
+        sql = """
+        SELECT EXISTS(SELECT 1 FROM platform.anomaly_transitions
+          WHERE episode_uid = $1 AND observed_at = $2 AND producer_uid = $3 AND transition = $4)
+        """
+
+        with {:ok, %{rows: [[exists]]}} <-
+               repo.query(sql, [uid, record.observed_at, record.producer_uid, ctx.transition]) do
+          {:ok, Map.put(decision, :emit_transition?, exists)}
+        end
+      else
+        {:ok, Map.put(decision, :emit_transition?, ctx.transition == "clear" or prev_status != "open")}
+      end
     end
   end
 

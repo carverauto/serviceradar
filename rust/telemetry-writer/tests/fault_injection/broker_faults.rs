@@ -213,6 +213,10 @@ async fn edge_dead_letter_replaces_source_fence_and_preserves_replay_identity() 
         ..Default::default()
     }).await.unwrap();
     let worker = run_worker(&nats, &sr, DatasetId::EdgeRecord).await;
+    use futures::StreamExt;
+    let mut terminated = nats.client
+        .subscribe("$JS.EVENT.ADVISORY.CONSUMER.MSG_TERMINATED.>")
+        .await.unwrap();
     let subject = "telemetry.edge-record.v1.bulk.p03";
     let mut headers = async_nats::HeaderMap::new();
     headers.insert("Nats-Expected-Stream", "TELEMETRY_EDGE_RECORD_V1_BULK");
@@ -228,4 +232,5 @@ async fn edge_dead_letter_replaces_source_fence_and_preserves_replay_identity() 
     assert_eq!(header("Sr-Edge-Dlq-Source-Subject"), subject);
     assert_eq!(header("Sr-Edge-Dlq-Source-Msg-Id"), "edge-fixture");
     assert_eq!(header("Sr-Edge-Delivery-Id"), "example");
+    assert!(tokio::time::timeout(Duration::from_millis(250), terminated.next()).await.is_err());
 }

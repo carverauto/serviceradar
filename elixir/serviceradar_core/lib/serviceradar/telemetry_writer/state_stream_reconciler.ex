@@ -344,6 +344,13 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
       max_ack_pending: spec.max_ack_pending
     }
 
+    config =
+      if is_list(spec.filter_subject) do
+        config |> Map.delete(:filter_subject) |> Map.put(:filter_subjects, spec.filter_subject)
+      else
+        config
+      end
+
     subject = "$JS.API.CONSUMER.DURABLE.CREATE.#{stream}.#{durable}"
     api_ok(request_fun.(subject, Jason.encode!(%{stream_name: stream, config: config})))
   end

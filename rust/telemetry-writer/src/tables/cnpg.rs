@@ -32,7 +32,7 @@ pub(super) const fn cnpg_table_name(table: TableId) -> Option<&'static str> {
         TableId::MtrTraces => Some("mtr_traces"),
         TableId::MtrHops => Some("mtr_hops"),
         TableId::BmpRoutingEvents => Some("bmp_routing_events"),
-        TableId::OcsfNetworkActivity
+        TableId::FlowAttributionUpdate | TableId::OcsfNetworkActivity
         | TableId::FlowProcessAttributionObservations
         | TableId::ExposureFacts
         | TableId::ExposureTransitionsLog

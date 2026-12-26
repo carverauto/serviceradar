@@ -94,17 +94,17 @@ defmodule ServiceRadar.Edge.Workers.ProvisionLeafWorker do
     end
   end
 
-  defp compute_config_checksum(leaf_server, edge_site) do
-    # Compute checksum of configuration-relevant data, including the derived
-    # JetStream domain so domain/config drift is detected.
-    data =
-      :erlang.term_to_binary(%{
-        upstream_url: leaf_server.upstream_url,
-        local_listen: leaf_server.local_listen,
-        edge_site_slug: edge_site.slug,
-        jetstream_domain: ManagedComponentNatsPermissions.jetstream_domain(edge_site.id)
-      })
+  def config_identity(leaf_server, edge_site) do
+    %{
+      upstream_url: leaf_server.upstream_url,
+      local_listen: leaf_server.local_listen,
+      edge_site_slug: edge_site.slug,
+      jetstream_domain: ManagedComponentNatsPermissions.jetstream_domain(edge_site.id)
+    }
+  end
 
+  defp compute_config_checksum(leaf_server, edge_site) do
+    data = :erlang.term_to_binary(config_identity(leaf_server, edge_site))
     checksum = :sha256 |> :crypto.hash(data) |> Base.encode16(case: :lower)
     {:ok, checksum}
   end

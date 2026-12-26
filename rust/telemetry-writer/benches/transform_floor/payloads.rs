@@ -142,7 +142,7 @@ pub fn build_metric_batch_payload(point_count: usize) -> Vec<u8> {
     encode_str_field(6, "1", &mut metric);
     encode_bytes_field(
         30,
-        &encode_string_map_entry("host", "host01.example.invalid"),
+        &encode_string_map_entry("host", "host01.example.com"),
         &mut metric,
     );
     for i in 0..point_count {
@@ -227,7 +227,7 @@ pub fn build_ocsf_event_json() -> Vec<u8> {
         "severity": "Informational",
         "source": "powerdns.example.com",
         "src_endpoint_ip": "192.0.2.10",
-        "message": "query host01.example.invalid A NOERROR",
+        "message": "query host01.example.com A NOERROR",
         "status": "Success",
         "status_id": 1
     }))

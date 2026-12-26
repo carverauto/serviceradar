@@ -127,6 +127,9 @@ impl CutoverGate {
 #[derive(Debug, Default)]
 pub struct WorkerMetrics {
     pub ready: AtomicBool,
+    pub consumer_lag: std::sync::Mutex<BTreeMap<String, u64>>,
+    pub per_dataset_rows: std::sync::Mutex<BTreeMap<String, u64>>,
+    pub unstored: std::sync::Mutex<BTreeMap<String, u64>>,
     pub rows_stored: AtomicU64,
     pub batches_flushed: AtomicU64,
     pub messages_acked: AtomicU64,
@@ -259,7 +262,27 @@ impl HealthProbeState {
         let workers = self.worker_snapshots();
         let snapshot_health: Vec<SnapshotHealth> = self.snapshots.health_report();
         let leaf_source_messages: u64 = workers.iter().map(|w| w.leaf_source_messages).sum();
+        let mut consumer_lag = BTreeMap::new();
+        let mut per_dataset_rows = BTreeMap::new();
+        let mut unstored = BTreeMap::new();
+        for worker in &self.workers {
+            for (key, lag) in worker.consumer_lag.lock().unwrap().iter() {
+                consumer_lag.entry(key.clone()).and_modify(|v: &mut u64| *v = (*v).max(*lag)).or_insert(*lag);
+            }
+            for (source, totals) in [
+                (&worker.per_dataset_rows, &mut per_dataset_rows),
+                (&worker.unstored, &mut unstored),
+            ] {
+                for (key, value) in source.lock().unwrap().iter() {
+                    *totals.entry(key.clone()).or_insert(0u64) += *value;
+                }
+            }
+        }
         ReplicaHealthReport {
+            required_streams: Vec::new(),
+            consumer_lag,
+            per_dataset_rows,
+            unstored,
             replica_id: self.replica_id.clone(),
             ready: self.is_ready(),
             cutover_open: self.cutover_gate.is_open(),
@@ -275,6 +298,10 @@ impl HealthProbeState {
 /// JSON payload published on replica health heartbeats and served on `/readyz`.
 #[derive(Debug, Clone, Serialize)]
 pub struct ReplicaHealthReport {
+    pub required_streams: Vec<String>,
+    pub consumer_lag: BTreeMap<String, u64>,
+    pub per_dataset_rows: BTreeMap<String, u64>,
+    pub unstored: BTreeMap<String, u64>,
     pub replica_id: String,
     pub ready: bool,
     pub cutover_open: bool,

@@ -18,7 +18,7 @@
 
 use std::rc::Rc;
 
-use bytes::Bytes;
+
 
 use crate::arena::{RowError, TableRowSink};
 use crate::tables::TableId;
@@ -26,7 +26,7 @@ use crate::transforms::events::sink_for;
 use crate::transforms::logs::wire::{
     WIRE_FIXED64, WIRE_LEN_DELIM, WIRE_VARINT, WireReader, read_string_map_entry,
 };
-use crate::transforms::{MessageView, RepublishRequest, TransformOutputs};
+use crate::transforms::{MessageView, TransformOutputs};
 
 use super::envelope::{DecodeResult, read_u32, wire_err};
 
@@ -232,10 +232,6 @@ pub(super) struct TelemetryBatch<'a> {
     pub(super) needs_core_state: bool,
 }
 
-/// Decodes a `TelemetryBatch`. OCSF event and OTel log records need the
-/// producer enrichment Core's status ingestor applies, which this writer does
-/// not implement, so a batch carrying them is refused rather than acked with
-/// those records missing.
 pub(super) fn decode_telemetry_batch<'a>(
     bytes: &'a [u8],
     received_at_us: i64,
@@ -262,45 +258,12 @@ pub(super) fn decode_telemetry_batch<'a>(
             3..=6 => batch.relays.push(rec),
             8 | 9 => batch.needs_core_state = true,
             KIND_OCSF_EVENT | KIND_OTEL_LOG => {
-                return Err("telemetry_batch_kind_requires_status_ingestor");
+                batch.relays.push(rec);
             }
             _ => return Err("telemetry_batch_unknown_payload_kind"),
         }
     }
     Ok(batch)
-}
-
-#[inline]
-pub(super) fn otlp_relay_subject(kind: u64) -> Option<&'static str> {
-    match kind {
-        3 => Some("otel.traces.raw"),
-        4 => Some("logs.otel"),
-        5 => Some("otel.metrics.raw"),
-        6 => Some("otel.metrics.derived"),
-        _ => None,
-    }
-}
-
-pub(super) fn push_telemetry_relays(
-    relays: &[TelemetryRecord<'_>],
-    agent_id: &str,
-    partition: &str,
-    outputs: &mut TransformOutputs,
-) {
-    for rec in relays {
-        let Some(subject) = otlp_relay_subject(rec.kind) else {
-            continue;
-        };
-        outputs.republishes.push(RepublishRequest {
-            subject: subject.to_owned(),
-            payload: Bytes::copy_from_slice(rec.payload),
-            headers: vec![
-                ("Nats-Msg-Id".to_owned(), rec.event_id.to_owned()),
-                ("Sr-Agent-Id".to_owned(), agent_id.to_owned()),
-                ("Sr-Partition".to_owned(), partition.to_owned()),
-            ],
-        });
-    }
 }
 
 /// Decodes an `OtlpRelayFrame` into its relayable records.
@@ -319,38 +282,45 @@ pub(super) fn decode_otlp_relay_frame(bytes: &[u8]) -> DecodeResult<Vec<Telemetr
                 continue;
             }
             let rec = decode_telemetry_record(bc.read_len_delimited().map_err(wire_err)?)?;
-            if !rec.payload.is_empty() && otlp_relay_subject(rec.kind).is_some() {
-                records.push(rec);
+            if rec.payload.is_empty() || !matches!(rec.kind, 3..=6) {
+                return Err("invalid_otlp_relay_record");
             }
+            records.push(rec);
         }
     }
     Ok(records)
 }
 
-pub(super) fn push_otlp_relays(
+pub(super) fn store_records(
     records: &[TelemetryRecord<'_>],
     msg: &MessageView<'_>,
-    agent_id: &str,
-    partition: &str,
+    ctx: &crate::transforms::TransformContext<'_>,
+    arena: &mut crate::arena::ScratchArena,
+    sinks: &mut [TableRowSink],
     outputs: &mut TransformOutputs,
-) {
-    for rec in records {
-        let Some(subject) = otlp_relay_subject(rec.kind) else {
-            continue;
+) -> Result<(), &'static str> {
+    use crate::tables::DatasetId;
+    use crate::transforms::{TransformOutcome, dispatch_dataset};
+    for record in records {
+        let (dataset, subject) = match record.kind {
+            KIND_OCSF_EVENT => (DatasetId::Events, "events.edge"),
+            KIND_OTEL_LOG => (DatasetId::Logs, "logs.otel"),
+            3 => (DatasetId::OtelTraces, "otel.traces.raw"),
+            4 => (DatasetId::Logs, "logs.otel"),
+            5 => (DatasetId::OtelMetrics, "otel.metrics.raw"),
+            6 => (DatasetId::OtelMetrics, "otel.metrics.derived"),
+            _ => return Err("unknown_payload_kind"),
         };
-        outputs.republishes.push(RepublishRequest {
-            subject: subject.to_owned(),
-            payload: Bytes::copy_from_slice(rec.payload),
-            headers: vec![
-                ("Nats-Msg-Id".to_owned(), rec.event_id.to_owned()),
-                ("Sr-Agent-Id".to_owned(), agent_id.to_owned()),
-                ("Sr-Partition".to_owned(), partition.to_owned()),
-                ("Sr-Ingest-Identity".to_owned(), format!("agent:{agent_id}")),
-                (
-                    "Sr-Ingress-Time-Unix-Nano".to_owned(),
-                    msg.received_at_us.saturating_mul(1_000).to_string(),
-                ),
-            ],
-        });
+        let nested = MessageView {
+            subject,
+            payload: record.payload,
+            nats_msg_id: (!record.event_id.is_empty()).then_some(record.event_id),
+            ..*msg
+        };
+        if !matches!(dispatch_dataset(dataset, &nested, ctx, arena, sinks, outputs),
+            Ok(TransformOutcome::Stored)) {
+            return Err("invalid_nested_telemetry");
+        }
     }
+    Ok(())
 }

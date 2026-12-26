@@ -385,6 +385,10 @@ impl PullSession {
     }
 
     /// Read-only access to pull capacity accounting.
+    pub fn buffered_usage(&self) -> (usize, usize) {
+        (self.buffered.len(), self.buffered.iter().map(|p| p.byte_len).sum())
+    }
+
     pub fn capacity(&self) -> &PullCapacity {
         &self.capacity
     }

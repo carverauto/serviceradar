@@ -48,8 +48,7 @@ use crate::transforms::{
 };
 
 use bulk_contracts::{
-    decode_metric_batch, decode_otlp_relay_frame, decode_telemetry_batch, push_otlp_relays,
-    push_telemetry_relays, store_metric_rows,
+    decode_metric_batch, decode_otlp_relay_frame, decode_telemetry_batch, store_records, store_metric_rows,
 };
 use envelope::{
     LedgerRecord, decode_addon_record, decode_edge_record, emit_ledger, format_bytes_uuid_or_hex,
@@ -195,6 +194,7 @@ pub fn transform(
         }
     }
 
+    let decompressed;
     let body_bytes: &[u8] = if rec.compression == COMPRESSION_ZSTD {
         match arena.decompress_zstd(rec.payload) {
             Ok(decoded) => {
@@ -209,7 +209,8 @@ pub fn transform(
                         ),
                     ));
                 }
-                decoded
+                decompressed = decoded.to_vec();
+                &decompressed
             }
             Err(err) => {
                 return Ok(refuse(msg, "zstd_decompress_failed", err.to_string()));
@@ -250,11 +251,11 @@ pub fn transform(
     };
 
     if has_grant {
-        emit_ledger(msg, &ledger, Some(msg.payload.to_vec()), "late_admission", outputs);
+        emit_ledger(msg, &ledger, "late_admission", outputs);
         return Ok(TransformOutcome::Stored);
     }
     if is_audit_route {
-        emit_ledger(msg, &ledger, None, "audit", outputs);
+        emit_ledger(msg, &ledger, "audit", outputs);
         return Ok(TransformOutcome::Stored);
     }
 
@@ -267,7 +268,7 @@ pub fn transform(
             if let Err(err) = store_metric_rows(&rows, ctx.msg_idx, sinks) {
                 return Ok(refuse(msg, "row_rejected", err.to_string()));
             }
-            emit_ledger(msg, &ledger, None, "", outputs);
+            emit_ledger(msg, &ledger, "", outputs);
         }
         "serviceradar.telemetry.batch" => {
             let batch = match decode_telemetry_batch(body_bytes, msg.received_at_us, partition) {
@@ -277,17 +278,18 @@ pub fn transform(
             if let Err(err) = store_metric_rows(&batch.metric_rows, ctx.msg_idx, sinks) {
                 return Ok(refuse(msg, "row_rejected", err.to_string()));
             }
-            push_telemetry_relays(&batch.relays, agent_id, partition, outputs);
+            if let Err(reason) = store_records(&batch.relays, msg, ctx, arena, sinks, outputs) {
+                return Ok(refuse(msg, "invalid_telemetry_batch", reason));
+            }
             if batch.needs_core_state {
                 emit_ledger(
                     msg,
                     &ledger,
-                    Some(body_bytes.to_vec()),
                     "serviceradar.telemetry.batch",
                     outputs,
                 );
             } else {
-                emit_ledger(msg, &ledger, None, "", outputs);
+                emit_ledger(msg, &ledger, "", outputs);
             }
         }
         "serviceradar.otlp.relay" => {
@@ -295,8 +297,10 @@ pub fn transform(
                 Ok(records) => records,
                 Err(detail) => return Ok(refuse(msg, "invalid_otlp_relay_frame", detail)),
             };
-            push_otlp_relays(&records, msg, agent_id, partition, outputs);
-            emit_ledger(msg, &ledger, None, "", outputs);
+            if let Err(reason) = store_records(&records, msg, ctx, arena, sinks, outputs) {
+                return Ok(refuse(msg, "invalid_otlp_relay_frame", reason));
+            }
+            emit_ledger(msg, &ledger, "", outputs);
         }
         "serviceradar.netprobe.flow_attribution" => {
             let rows = match decode_flow_attribution_batch(body_bytes, agent_id, msg.received_at_us)
@@ -310,7 +314,7 @@ pub fn transform(
             {
                 return Ok(refuse(msg, "row_rejected", err.to_string()));
             }
-            emit_ledger(msg, &ledger, None, "", outputs);
+            emit_ledger(msg, &ledger, "", outputs);
         }
         "serviceradar.mtr.scheduled_trace" => {
             let results = match decode_scheduled_mtr_batch(body_bytes) {
@@ -322,7 +326,7 @@ pub fn transform(
             {
                 return Ok(refuse(msg, "row_rejected", err.to_string()));
             }
-            emit_ledger(msg, &ledger, None, "", outputs);
+            emit_ledger(msg, &ledger, "", outputs);
         }
         "serviceradar.addon.record" => {
             let addon = match decode_addon_record(body_bytes) {
@@ -355,10 +359,10 @@ pub fn transform(
                     ("Sr-Addon-Seq".to_owned(), addon.seq.to_string()),
                 ],
             });
-            emit_ledger(msg, &ledger, None, "", outputs);
+            emit_ledger(msg, &ledger, "", outputs);
         }
         other if STATE_BEARING_CONTRACTS.contains(&other) => {
-            emit_ledger(msg, &ledger, Some(body_bytes.to_vec()), other, outputs);
+            emit_ledger(msg, &ledger, other, outputs);
         }
         unknown => {
             return Ok(refuse(

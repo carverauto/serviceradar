@@ -376,7 +376,23 @@ pub(crate) fn emit_event_candidates(
     let inline_payload_json = serde_json::to_string(event_json).unwrap_or_default();
 
     for cand in matches {
-        let kind = candidate_kind(cand.recovery_match);
+        let disposition = if cand.requires_seasonal_disposition {
+            match event_json.pointer("/unmapped/anomaly/seasonal_disposition")
+                .or_else(|| event_json.pointer("/unmapped/anomaly/state"))
+                .and_then(serde_json::Value::as_str)
+            {
+                Some("suppress" | "suppressed") => continue,
+                Some("pass" | "pass_through" | "open" | "anomaly_open" | "anomalous") => "pass",
+                _ => "pending",
+            }
+        } else {
+            ""
+        };
+        let kind = if disposition == "pending" {
+            serviceradar_telemetry_proto::CandidateKind::Control
+        } else {
+            candidate_kind(cand.recovery_match)
+        };
         let vp = virtual_partition_for_pair(&cand.rule_id, &cand.group_key);
         let block = u32::from(block_for_partition(vp));
         let candidate_id = candidate_id_v1(&cand.rule_id, event_id_str, kind);
@@ -406,7 +422,7 @@ pub(crate) fn emit_event_candidates(
                 stored_table: stored_table.to_owned(),
                 stored_record_ref: event_id_str.to_owned(),
                 rule_read_fields_json,
-                seasonal_disposition: String::new(),
+                seasonal_disposition: disposition.to_owned(),
             },
             max_inline_bytes,
         );

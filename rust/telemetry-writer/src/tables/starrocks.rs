@@ -29,7 +29,7 @@ pub(super) const fn starrocks_table_name(table: TableId) -> &'static str {
         TableId::OtelMetrics => "otel_metrics",
         TableId::OtelMetricPoints => "otel_metric_points",
         TableId::OtelTraces => "otel_traces",
-        TableId::OcsfNetworkActivity => "ocsf_network_activity",
+        TableId::OcsfNetworkActivity | TableId::FlowAttributionUpdate => "ocsf_network_activity",
         TableId::FlowProcessAttributionObservations => "flow_process_attribution_observations",
         TableId::RumBeacons => "rum_beacons",
         TableId::DeviceAvailabilityTransitions => "device_availability_transitions",
@@ -58,6 +58,10 @@ pub(super) const fn starrocks_columns(table: TableId) -> &'static [&'static str]
         TableId::OtelMetricPoints => OTEL_METRIC_POINTS_COLUMNS,
         TableId::OtelTraces => OTEL_TRACES_COLUMNS,
         TableId::OcsfNetworkActivity => OCSF_NETWORK_ACTIVITY_COLUMNS,
+        TableId::FlowAttributionUpdate => &[
+            "id", "time", "event_type", "attribution_version", "agent_id", "pid", "uid",
+            "container_id", "public_endpoint", "comm", "cmdline", "workload_identity",
+        ],
         TableId::FlowProcessAttributionObservations => {
             FLOW_PROCESS_ATTRIBUTION_OBSERVATIONS_COLUMNS
         }

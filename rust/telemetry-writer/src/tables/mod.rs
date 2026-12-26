@@ -57,10 +57,11 @@ pub enum TableId {
     HorizonBgpEvents = 19,
     HorizonBgpZombies = 20,
     HorizonPathHops = 21,
+    FlowAttributionUpdate = 22,
 }
 
 impl TableId {
-    pub const COUNT: usize = 22;
+    pub const COUNT: usize = 23;
 
     pub const ALL: [Self; Self::COUNT] = [
         Self::Logs,
@@ -85,6 +86,7 @@ impl TableId {
         Self::HorizonBgpEvents,
         Self::HorizonBgpZombies,
         Self::HorizonPathHops,
+        Self::FlowAttributionUpdate,
     ];
 
     /// Compact index in `0..Self::COUNT` for lock-free per-worker arrays.

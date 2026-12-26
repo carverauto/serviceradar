@@ -90,10 +90,16 @@ impl CoreWorker {
                 bytes += source.message.length;
             }
         }
-        for b in &self.bindings {
-            if let Some(session) = b.session.as_ref()
-                && let Some(active) = session.capacity().active_pull()
-            {
+        for (bi, b) in self.bindings.iter().enumerate() {
+            let Some(session) = &b.session else { continue };
+            let (count, size) = session.buffered_usage();
+            usage.in_flight_messages += count;
+            usage.in_flight_bytes += size;
+            if binding == bi {
+                messages += count;
+                bytes += size;
+            }
+            if let Some(active) = session.capacity().active_pull() {
                 usage.pending_pull_messages += active.remaining_messages;
                 usage.pending_pull_bytes += active.remaining_bytes;
             }
@@ -126,6 +132,18 @@ impl CoreWorker {
             }
             if self.bindings[bi].session.is_none() && !self.try_bind(io, bi).await {
                 all_bound = false;
+            }
+        }
+        let mut lag = self.metrics.consumer_lag.lock().unwrap();
+        for binding in &self.bindings {
+            if binding.session.is_some() && binding.consumer.is_some() {
+                if let Some(value) = lag.get_mut(&binding.durable) {
+                    *value = binding.pending;
+                } else {
+                    lag.insert(binding.durable.clone(), binding.pending);
+                }
+            } else {
+                lag.remove(&binding.durable);
             }
         }
         all_bound
@@ -229,6 +247,7 @@ impl CoreWorker {
                     block_id = ?state.lease_block_id,
                     "bound durable"
                 );
+                state.pending = session.consumer_info().num_pending;
                 state.session = Some(session);
                 state.bind_backoff = REBIND_INITIAL;
                 true
@@ -253,7 +272,13 @@ impl CoreWorker {
             let Some(session) = self.bindings[bi].session.as_ref() else {
                 return processed > 0;
             };
-            if !session.capacity().has_active_pull() {
+            if !session.capacity().has_active_pull() && session.buffered_usage().0 == 0 {
+                if self.bindings[bi].consumer.is_none() {
+                    if session.capacity().in_flight_messages() == 0 {
+                        self.bindings[bi].session = None;
+                    }
+                    return processed > 0;
+                }
                 let (usage, in_flight_msgs, in_flight_bytes) = self.worker_pull_budget_usage(bi);
                 let (grant_msgs, grant_bytes) = pull_grant_for_binding(
                     self.worker_max_in_flight_messages,
@@ -275,12 +300,12 @@ impl CoreWorker {
                     Ok(_) => {}
                     Err(err @ PullError::MessageExceedsMaxBytes { .. }) => {
                         warn!(consumer = %state.durable, error = %err, "pending message exceeds the pull byte budget");
-                        state.unbind(Instant::now());
+                        state.drain_before_rebind();
                         return processed > 0;
                     }
                     Err(err) => {
                         warn!(consumer = %state.durable, error = %err, "pull request failed; rebinding");
-                        state.unbind(Instant::now());
+                        state.drain_before_rebind();
                         return processed > 0;
                     }
                 }
@@ -296,6 +321,9 @@ impl CoreWorker {
             };
             match session.next_message_timeout(wait).await {
                 Ok(Some(pulled)) => {
+                    if let Ok(info) = pulled.message.info() {
+                        state.pending = info.pending;
+                    }
                     state.idle_wait = MIN_WAIT;
                     processed += 1;
                     self.ingest(io, bi, pulled).await;
@@ -311,7 +339,7 @@ impl CoreWorker {
                 }
                 Err(err) => {
                     warn!(consumer = %state.durable, error = %err, "pull stream failed; rebinding");
-                    state.unbind(Instant::now());
+                    state.drain_before_rebind();
                     return processed > 0;
                 }
             }

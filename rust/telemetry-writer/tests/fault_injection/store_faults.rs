@@ -141,7 +141,13 @@ async fn outage_then_poison_row_preserves_good_rows_and_only_terms_after_dlq() {
     }
     down.store(false, Ordering::SeqCst);
     while consumer.info().await.unwrap().num_ack_pending != 1 {
-        assert!(Instant::now() < deadline, "good deliveries did not drain");
+        assert!(
+            Instant::now() < deadline,
+            "good deliveries did not drain: {} pending, {} load attempts, {} stored rows",
+            consumer.cached_info().num_ack_pending,
+            sr.request_count.load(Ordering::SeqCst),
+            sr.stored_bodies.lock().unwrap().concat().matches('\x1e').count()
+        );
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     let dlq = nats.js.create_stream(stream::Config {

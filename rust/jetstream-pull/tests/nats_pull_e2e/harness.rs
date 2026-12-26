@@ -24,8 +24,8 @@ fn nats_server_bin() -> Option<PathBuf> {
     if direct.exists() {
         return Some(direct.to_path_buf());
     }
-    let rf = runfiles::Runfiles::create().ok()?;
-    rf.rlocation_from(&raw, "")
+    let rf = runfiles::Runfiles::create().expect("NATS_SERVER_BIN requires Bazel runfiles");
+    Some(rf.rlocation_from(&raw, "").expect("configured NATS_SERVER_BIN was not resolved"))
 }
 
 fn free_port() -> u16 {

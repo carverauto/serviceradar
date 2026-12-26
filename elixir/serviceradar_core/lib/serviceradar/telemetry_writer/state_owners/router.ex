@@ -35,7 +35,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.Router do
 
   @all_families @commuting_families ++ @block_leased_families
 
-  @envelope_context_fields [:source_stream, :source_sequence, :source_subject, :received_at_ns]
+  @envelope_context_fields [:idempotency_key, :source_stream, :source_sequence, :source_subject, :received_at_ns]
 
   @type family :: atom()
 
@@ -114,6 +114,57 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.Router do
         apply_envelope(envelope, summary, lease, opts)
       end
     end
+  end
+
+  def route_edge_batch(bodies) do
+    inputs = Enum.map(bodies, &edge_input/1)
+
+    inputs
+    |> Enum.chunk_while({[], MapSet.new()}, &chunk_edge/2, fn {batch, _} -> {:cont, Enum.reverse(batch), nil} end)
+    |> Enum.flat_map(&commit_edges/1)
+  end
+
+  defp edge_input(body) do
+    with {:ok, %{family: :edge_record_ledger, payload: payload} = env} <- decode_state_input(body),
+         {:ok, _} <- validate_contract_version(env),
+         {:ok, _} <- validate_idempotency_key(env),
+         {:ok, _} <- validate_block(env) do
+      Map.merge(payload, Map.take(env, @envelope_context_fields))
+    else
+      _ -> nil
+    end
+  end
+
+  defp chunk_edge(input, {batch, keys}) do
+    ids =
+      case input do
+        nil -> []
+        p -> [{p.scope, p.event_id}, {p.scope, p.agent_id, p.spool_id, p.sequence}]
+      end
+
+    if Enum.any?(ids, &MapSet.member?(keys, &1)) do
+      {:cont, Enum.reverse(batch), {[input], MapSet.new(ids)}}
+    else
+      {:cont, {[input | batch], Enum.reduce(ids, keys, &MapSet.put(&2, &1))}}
+    end
+  end
+
+  defp commit_edges(inputs) do
+    ordinary = Enum.reject(inputs, &(is_nil(&1) or &1.decoded_contract_type == "late_admission"))
+
+    result = EdgeLedgerOwner.apply_batch(ordinary)
+
+    Enum.map(inputs, fn
+      nil -> false
+      %{decoded_contract_type: "late_admission"} = p ->
+        match?({:ok, _}, EdgeLedgerOwner.apply(p, envelope: p))
+
+      p ->
+        case result do
+          {:ok, %{retained: retained}} -> not List.keymember?(retained, p, 0)
+          _ -> false
+        end
+    end)
   end
 
   defp apply_envelope(envelope, summary, lease, opts) do
@@ -216,7 +267,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.Router do
   defp default_dispatch(:bmp_peer_session, p, o), do: Owners.bmp_peer_session(p, o)
   defp default_dispatch(:analytics_prediction, p, o), do: AnalyticsOwner.apply_prediction(p, o)
   defp default_dispatch(:analytics_inventory, p, o), do: AnalyticsOwner.apply_inventory(p, o)
-  defp default_dispatch(:edge_record_ledger, p, o), do: EdgeLedgerOwner.apply(p, o)
+  defp default_dispatch(:edge_record_ledger, p, o), do: EdgeLedgerOwner.apply(Map.merge(p, o[:envelope]), o)
 
   defp validate_contract_version(envelope) do
     case get_field(envelope, :contract_version) do

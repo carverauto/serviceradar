@@ -239,7 +239,15 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner do
   """
   @spec build_dlq_envelope(map(), term()) :: map()
   def build_dlq_envelope(input, reason) do
-    raw_headers = get_field(input, :headers) || []
+    raw_headers =
+      Enum.flat_map(get_field(input, :headers) || [], fn {key, value} ->
+        case String.downcase(key) do
+          "nats-msg-id" -> [{@dlq_prefix <> "Source-Msg-Id", value}]
+          "nats-" <> _ -> []
+          "sr-edge-dlq-" <> _ -> []
+          _ -> [{key, value}]
+        end
+      end)
     contract = get_field(input, :contract) || "unknown"
     event_id = get_field(input, :event_id)
     agent_id = get_field(input, :agent_id)
@@ -251,6 +259,9 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner do
         {@dlq_prefix <> "Reason", reason_class(reason)},
         {@dlq_prefix <> "Reason-Detail", reason_detail(reason)}
       ]
+      |> maybe_add_header(@dlq_prefix <> "Source-Subject", get_field(input, :source_subject))
+      |> maybe_add_header(@dlq_prefix <> "Source-Stream", get_field(input, :source_stream))
+      |> maybe_add_header(@dlq_prefix <> "Source-Sequence", get_field(input, :source_sequence))
       |> maybe_add_header(@dlq_prefix <> "Event-Id", event_id)
       |> maybe_add_header(@dlq_prefix <> "Agent-Id", agent_id)
 
@@ -299,7 +310,11 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner do
          record_sha256: digest,
          semantic_envelope_sha256: semantic_digest,
          contract: contract,
-         classification: class,
+         classification: case get_field(input, :decoded_contract_type) do
+           "audit" -> :bulk_only
+           "serviceradar.telemetry.batch" -> :state_bearing
+           _ -> class
+         end,
          decoded_payload: get_field(input, :decoded_payload),
          decoded_contract_type: get_field(input, :decoded_contract_type),
          headers: List.wrap(get_field(input, :headers)),

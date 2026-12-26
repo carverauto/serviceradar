@@ -178,11 +178,19 @@ impl CoreWorker {
                 };
                 if let Some(proof) = &proof {
                     let mut batcher = AckBatcher::new(client, AckPolicy::Explicit, false);
-                    let term = batcher.term_after_dlq(handle, proof.clone());
                     let limit = bounded_retry_sleep(DLQ_ATTEMPT_TIMEOUT, deadline, Instant::now());
                     let Some(limit) = limit else { return (item, None) };
-                    if !matches!(tokio::time::timeout(limit, term).await, Ok(Ok(_))) {
-                        warn!(stream = %item.stream, stream_seq = item.stream_seq, "DLQ TERM failed");
+                    let settle = async {
+                        if item.subject.starts_with(EDGE_DLQ_PREFIX) {
+                            batcher.queue_ack(handle);
+                            batcher.flush().await.map(|_| ())
+                        } else {
+                            batcher.term_after_dlq(handle, proof.clone()).await
+                        }
+                    };
+                    if !matches!(tokio::time::timeout(limit, settle).await, Ok(Ok(_))) {
+                        warn!(stream = %item.stream, stream_seq = item.stream_seq, "DLQ settlement failed");
+                        return (item, None);
                     }
                 } else {
                     warn!(subject = %item.subject, "DLQ publish unconfirmed");

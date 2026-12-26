@@ -44,7 +44,6 @@ defmodule ServiceRadar.EventWriter.Processors.Logs do
   alias ServiceRadar.EventWriter.SignalTelemetry
   alias ServiceRadar.EventWriter.StableId
   alias ServiceRadar.Logging.SecretRedaction
-  alias ServiceRadar.Logging.SnmpTrapRedaction
   alias ServiceRadar.Observability.LogPromotion
   alias ServiceRadar.Observability.LogPubSub
   alias ServiceRadar.Observability.Zen.Normalizer, as: ZenNormalizer
@@ -499,19 +498,19 @@ defmodule ServiceRadar.EventWriter.Processors.Logs do
   defp extract_body(json) do
     cond do
       is_binary(json["body"]) ->
-        SnmpTrapRedaction.redact_serialized(json["body"])
+        json["body"]
 
       is_map(json["body"]) or is_list(json["body"]) ->
-        json["body"] |> SecretRedaction.redact_body() |> FieldParser.encode_json()
+        json["body"] |> FieldParser.encode_json()
 
       is_binary(json["message"]) ->
-        SnmpTrapRedaction.redact_serialized(json["message"])
+        json["message"]
 
       is_binary(json["msg"]) ->
-        SnmpTrapRedaction.redact_serialized(json["msg"])
+        json["msg"]
 
       is_binary(json["short_message"]) ->
-        SnmpTrapRedaction.redact_serialized(json["short_message"])
+        json["short_message"]
 
       # SNMP trap text is assembled by the snmp_severity Zen rule, which knows
       # which varbind carries the message. The old fallback here took
@@ -721,10 +720,9 @@ defmodule ServiceRadar.EventWriter.Processors.Logs do
         nil
 
       body when is_binary(body) ->
-        SnmpTrapRedaction.redact_serialized(body)
+        body
 
       body when is_map(body) or is_list(body) ->
-        body = SecretRedaction.redact_body(body)
         FieldParser.encode_json(body) || inspect(body)
 
       body ->

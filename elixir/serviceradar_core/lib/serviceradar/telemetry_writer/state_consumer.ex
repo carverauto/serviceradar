@@ -158,7 +158,7 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
            holder_id: state.holder_id
          ) do
       {:ok, lease} ->
-        fetch_batch(conn, spec.durable_name, state, lease)
+        fetch_batch(conn, spec.durable_name, state, lease, false)
 
       {:error, reason} ->
         Logger.debug("StateConsumer skipping leased durable without ownership",
@@ -172,17 +172,18 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
     end
   end
 
-  defp poll_durable(conn, %{durable_name: durable_name}, state) do
-    fetch_batch(conn, durable_name, state, nil)
+  defp poll_durable(conn, %{durable_name: durable_name} = spec, state) do
+    edge = Map.get(spec, :family) == "edge_record_ledger" and state.route_fun == (&Router.route/2)
+    fetch_batch(conn, durable_name, state, nil, edge)
   end
 
-  defp fetch_batch(conn, durable, state, preacquired_lease) do
+  defp fetch_batch(conn, durable, state, preacquired_lease, edge) do
     inbox = "_INBOX.state_v1.#{durable}.#{System.unique_integer([:positive])}"
     request_subject = "$JS.API.CONSUMER.MSG.NEXT.#{@stream}.#{durable}"
 
     payload =
       Jason.encode!(%{
-        batch: state.batch_size,
+        batch: if(preacquired_lease, do: 1, else: state.batch_size),
         expires: state.expires_ms * 1_000_000,
         no_wait: true
       })
@@ -190,7 +191,20 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
     with {:ok, sid} <- Gnat.sub(conn, self(), inbox),
          :ok <- Gnat.pub(conn, request_subject, payload, reply_to: inbox) do
       try do
-        drain_messages(conn, state, preacquired_lease, 0, 0)
+        if edge do
+          messages = collect_edge(state.batch_size, [])
+          results = Router.route_edge_batch(Enum.map(messages, & &1.body))
+
+          Enum.zip(messages, results)
+          |> Enum.reduce({0, 0}, fn {msg, ok}, {a, n} ->
+            case Gnat.pub(conn, msg.reply_to, if(ok, do: "+ACK", else: "-NAK")) do
+              :ok when ok -> {a + 1, n}
+              _ -> {a, n + 1}
+            end
+          end)
+        else
+          drain_messages(conn, state, preacquired_lease, 0, 0)
+        end
       after
         Gnat.unsub(conn, sid)
       end
@@ -198,6 +212,22 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
       _ -> {0, 0}
     end
   end
+
+  defp collect_edge(0, acc), do: Enum.reverse(acc)
+
+  defp collect_edge(left, acc) do
+    receive do
+      {:msg, %{reply_to: reply, body: _} = msg} when is_binary(reply) and reply != "" ->
+        collect_edge(left - 1, [msg | acc])
+
+      {:msg, _status} -> Enum.reverse(acc)
+    after
+      100 -> Enum.reverse(acc)
+    end
+  end
+
+  defp drain_messages(_conn, _state, lease, acked, nacked)
+       when not is_nil(lease) and acked + nacked > 0, do: {acked, nacked}
 
   defp drain_messages(conn, state, lease, acked, nacked) do
     receive do

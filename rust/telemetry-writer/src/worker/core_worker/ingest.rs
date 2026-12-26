@@ -116,7 +116,7 @@ impl CoreWorker {
                 &mut self.sinks,
                 &mut self.outputs,
             );
-            if view.late_admission_grant.is_some() {
+            if headers.is_some() {
                 for state in &mut self.outputs.state_inputs {
                     if let Some(serviceradar_telemetry_proto::state_input::Payload::EdgeRecordLedgerInput(input)) = &mut state.payload {
                         input.headers = headers.into_iter().flat_map(|h| h.iter())
@@ -127,6 +127,14 @@ impl CoreWorker {
                                 }
                             })).collect();
                     }
+                }
+            }
+            if matches!(&result, Ok(TransformOutcome::AckUnstored)) {
+                let mut counts = self.metrics.unstored.lock().unwrap();
+                if let Some(count) = counts.get_mut(dataset.as_str()) {
+                    *count += 1;
+                } else {
+                    counts.insert(dataset.as_str().to_owned(), 1);
                 }
             }
             classify(result, self.sinks.iter().any(|s| !s.rejected().is_empty()))

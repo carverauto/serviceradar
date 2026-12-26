@@ -18,7 +18,7 @@
 use serde_json::{Map, Value};
 
 use crate::arena::{ScratchArena, TableRowSink};
-use crate::tables::{OCSF_NETWORK_ACTIVITY_COLUMNS, TableId};
+use crate::tables::TableId;
 use crate::transforms::events::parse_value_timestamp_micros;
 use crate::transforms::logs::wire;
 use crate::transforms::{
@@ -317,21 +317,11 @@ pub fn transform_attribution_updates(
             "id (1..=64 bytes), positive attribution_version, and time are required",
         ));
     }
-    if obj
-        .get("device_uid")
-        .and_then(Value::as_str)
-        .is_none_or(str::is_empty)
-    {
-        return Ok(dead_letter(
-            "flow_attribution_update_requires_full_row",
-            "update carries no device_uid; a whole-row write would NULL the stored traffic columns",
-        ));
-    }
-    let Some(sink) = wire::find_sink(sinks, TableId::OcsfNetworkActivity) else {
+    let Some(sink) = wire::find_sink(sinks, TableId::FlowAttributionUpdate) else {
         return Ok(TransformOutcome::AckUnstored);
     };
     sink.begin_row(ctx.msg_idx);
-    for &name in OCSF_NETWORK_ACTIVITY_COLUMNS {
+    for &name in TableId::FlowAttributionUpdate.starrocks_columns() {
         if push_column(sink, name, obj.get(name)).is_err() {
             sink.push_null();
             let _ = sink.end_row();

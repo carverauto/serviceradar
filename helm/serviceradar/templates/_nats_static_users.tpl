@@ -260,6 +260,7 @@ _INBOX.media-worker
            stream deletion; individual message deletion stays on the JetStream
            API allow. */}}
       - "exposure.delivery.recovery.>"
+      - "telemetry.writer.exposure.load"
       - "exposure.snapshots.>"
       - "metrics.exposure_transitions"
       - "metrics.exposure_dimensions"
@@ -506,6 +507,7 @@ _INBOX.media-worker
       - "metrics.event_writer.>"
       - "metrics.ingestion_lanes"
       - "telemetry.writer.health.>"
+      - "_INBOX.>"
       - "$KV.telemetry_block_leases.>"
       - "$JS.API.STREAM.INFO.>"
       - "$JS.API.STREAM.MSG.GET.KV_telemetry_block_leases"
@@ -538,6 +540,7 @@ _INBOX.media-worker
   subscribe:
     {{- if $telemetryWriterEnabled }}
     allow:
+      - "telemetry.writer.exposure.load"
       - "_INBOX.>"
     deny:
       - "$SYS.>"

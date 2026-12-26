@@ -332,12 +332,9 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGenerator do
   defp jetstream_domain(%{id: id}) when is_binary(id) and id != "",
     do: ManagedComponentNatsPermissions.jetstream_domain(id)
 
-  defp jetstream_domain(%{slug: slug}) when is_binary(slug) and slug != "",
-    do: "edge_" <> (slug |> String.downcase() |> String.replace(~r/[^a-z0-9_]/, "_"))
-
   defp jetstream_domain(_edge_site) do
     raise ArgumentError,
-          "edge_site must include a non-empty :id or :slug to derive a unique JetStream domain"
+          "edge_site must include a non-empty :id to derive a unique JetStream domain"
   end
 
   defp map_value(map, key) when is_map(map),

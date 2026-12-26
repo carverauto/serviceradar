@@ -41,13 +41,13 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGeneratorTest do
       slug: "example-site"
     }
 
-    leaf = %{upstream_url: "tls://hub.example.test:7422", local_listen: "0.0.0.0:4222"}
+    leaf = %{upstream_url: "tls://hub.example.com:7422", local_listen: "0.0.0.0:4222"}
 
     config =
       NatsLeafConfigGenerator.generate_config(site, leaf, managed_component_id: "example-leaf")
 
-    assert config =~ "domain: edge_00000000000040008000000000000123"
-    assert config =~ ~s(account: "EDGE")
+    assert leaf_settings(config).domain == "edge_00000000000040008000000000000123"
+    assert leaf_settings(config).account == "EDGE"
     refute config =~ "verify_and_map"
 
     other =
@@ -57,8 +57,8 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGeneratorTest do
         managed_component_id: "example-other-leaf"
       )
 
-    assert other =~ "domain: edge_00000000000040008000000000000124"
-    refute other =~ "domain: edge_00000000000040008000000000000123"
+    assert leaf_settings(other).domain == "edge_00000000000040008000000000000124"
+    assert leaf_settings(other).account == "EDGE"
   end
 
   test "unmanaged sites also derive unique domains and deny raw telemetry exports" do
@@ -68,11 +68,11 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGeneratorTest do
       slug: "remote-office"
     }
 
-    leaf = %{upstream_url: "tls://hub.example.test:7422", local_listen: "0.0.0.0:4222"}
+    leaf = %{upstream_url: "tls://hub.example.com:7422", local_listen: "0.0.0.0:4222"}
     config = NatsLeafConfigGenerator.generate_config(site, leaf)
 
-    assert config =~ "domain: edge_00000000000040008000000000000234"
-    refute config =~ "domain: edge\n"
+    assert leaf_settings(config).domain == "edge_00000000000040008000000000000234"
+    denied = leaf_settings(config).deny_exports
 
     for subject <- [
           "logs.>",
@@ -83,20 +83,17 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGeneratorTest do
           "events.>",
           "metrics.>"
         ] do
-      assert config =~ ~s("#{subject}")
+      assert subject in denied
     end
 
-    assert config =~ "deny_exports:"
-    refute config =~ ~s(deny_exports: ["$JS.)
-    refute config =~ ~s("$JS.edge_00000000000040008000000000000234.API.>")
-    refute config =~ ~s("_INBOX.>")
+    refute Enum.any?(denied, &String.starts_with?(&1, ["$JS.", "_INBOX."]))
   end
 
-  test "sites without id derive a slug-based domain and missing identity raises" do
-    leaf = %{upstream_url: "tls://hub.example.test:7422", local_listen: "0.0.0.0:4222"}
-    config = NatsLeafConfigGenerator.generate_config(%{name: "Lab", slug: "lab-west"}, leaf)
-    assert config =~ "domain: edge_lab_west"
-    refute config =~ "domain: edge\n"
+  test "a slug cannot replace the site ID" do
+    leaf = %{upstream_url: "tls://hub.example.com:7422", local_listen: "0.0.0.0:4222"}
+    assert_raise ArgumentError, fn ->
+      NatsLeafConfigGenerator.generate_config(%{name: "Lab", slug: "lab-west"}, leaf)
+    end
 
     assert_raise ArgumentError, ~r/unique JetStream domain/, fn ->
       NatsLeafConfigGenerator.generate_config(%{name: "Unnamed", slug: nil}, leaf)
@@ -182,7 +179,7 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGeneratorTest do
   end
 
   describe "edge-site leaf bundle templates" do
-    @site %{name: "NYC Office", slug: "nyc-office", nats_leaf_url: "tls://10.0.1.50:4222"}
+    @site %{id: "00000000-0000-4000-8000-000000000198", name: "NYC Office", slug: "nyc-office", nats_leaf_url: "tls://10.0.1.50:4222"}
     @leaf %{upstream_url: "tls://acme.nats.serviceradar.cloud:7422", local_listen: "0.0.0.0:4222"}
 
     test "the leaf remote dials the leaf server's upstream URL" do
@@ -235,7 +232,7 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGeneratorTest do
       name: "Site Alpha",
       slug: "site-alpha"
     }
-    @leaf %{upstream_url: "tls://hub.example.test:7422", local_listen: "0.0.0.0:4222"}
+    @leaf %{upstream_url: "tls://hub.example.com:7422", local_listen: "0.0.0.0:4222"}
 
     test "omits mqtt block by default" do
       config = NatsLeafConfigGenerator.generate_config(@site, @leaf)
@@ -306,5 +303,32 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGeneratorTest do
         [key, value] = String.split(line, ":", parts: 2)
         parse_block(rest, Map.put(acc, String.trim(key), String.trim(value)))
     end
+  end
+
+  defp leaf_settings(config) do
+    {[], fields} =
+      config
+      |> String.split("\n")
+      |> Enum.map(&String.trim/1)
+      |> Enum.reduce({[], %{}}, fn line, {path, acc} ->
+        case {path, line} do
+          {_, "#" <> _} -> {path, acc}
+          {["jetstream"], "domain:" <> value} -> {path, Map.put(acc, :domain, String.trim(value))}
+          {["", "remotes", "leafnodes"], "deny_exports:" <> list} ->
+            {path, Map.put(acc, :deny_exports, Jason.decode!(list))}
+          {["", "remotes", "leafnodes"], "account:" <> name} ->
+            {path, Map.put(acc, :account, Jason.decode!(name))}
+          {[_ | rest], close} when close in ["}", "]", "},", "],"] -> {rest, acc}
+          _ ->
+            if String.ends_with?(line, ["{", "["]) do
+              name = String.trim_trailing(line, String.last(line)) |> String.trim() |> String.trim_trailing("=") |> String.trim()
+              {[name | path], acc}
+            else
+              {path, acc}
+            end
+        end
+      end)
+
+    fields
   end
 end

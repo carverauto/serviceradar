@@ -23,7 +23,7 @@
 //! - `events_ocsf_json`:      <= 5 µs/event   (>= 200,000 events/core-s)
 //!
 //! All fixtures are strictly synthetic (RFC 5737 IPs, RFC 7042 MACs,
-//! `example.com` / `host01.example.invalid`, synthetic UUIDs).
+//! `example.com` / `host01.example.com`, synthetic UUIDs).
 
 mod payloads;
 
@@ -149,7 +149,7 @@ fn transform_floor_benches(c: &mut Criterion) {
     );
     let trap_raw = build_otlp_logs_payload(
         "snmptrapd.example.com",
-        "linkDown interface eth0 on host01.example.invalid",
+        "linkDown interface eth0 on host01.example.com",
         "198.51.100.20",
     );
     let trap_zstd = zstd::encode_all(trap_raw.as_slice(), 3).expect("zstd compress trap");

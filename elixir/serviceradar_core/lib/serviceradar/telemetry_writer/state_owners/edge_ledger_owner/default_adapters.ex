@@ -10,7 +10,6 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner.DefaultAdapte
 
   alias ServiceRadar.Edge.ContractCatalog
   alias ServiceRadar.Edge.StreamRoute
-  alias Serviceradar.Edge.V1.EdgeOutputContractRef
   alias Serviceradar.Edge.V1.EdgeRecordV1
   alias ServiceRadar.Edge.WireDecode
   alias ServiceRadar.NATS.JetStreamPublish
@@ -26,12 +25,22 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner.DefaultAdapte
   def project(entry, :inserted, repo \\ ServiceRadar.Repo) when is_map(entry) do
     contract = entry.contract
 
-    version =
-      parse_contract_version(entry[:decoded_contract_type] || Map.get(entry.raw, :contract))
-
-    with {:ok, projector} <- lookup_projector(contract, version),
-         {:ok, record} <- build_record(entry, contract, version),
+    with {:ok, record} <- build_record(entry),
+         %{contract_id: ^contract, contract_version: version} <- record.output_contract,
+         {:ok, projector} <- lookup_projector(contract, version),
          {:ok, decoded} <- decode_for_projector(projector, record) do
+      decoded =
+        if contract == "serviceradar.telemetry.batch" do
+          {batch, _body, producer} = decoded
+          records = Enum.filter(batch.records, &(&1.payload_kind in [
+            :TELEMETRY_PAYLOAD_KIND_DISCOVERY_V1, :TELEMETRY_PAYLOAD_KIND_EXTERNAL_TOPOLOGY_V1
+          ]))
+          batch = %{batch | records: records}
+          {batch, batch.__struct__.encode(batch), producer}
+        else
+          decoded
+        end
+
       context = build_context(entry)
       run_projector(projector, repo, record, decoded, context)
     else
@@ -55,7 +64,9 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner.DefaultAdapte
 
     publish_opts =
       [
-        headers: List.wrap(Map.get(envelope, :headers)),
+        headers: [{"Nats-Expected-Stream", "TELEMETRY_EDGE_RECORD_DLQ_V1_" <>
+                    (subject |> String.split(".") |> Enum.at(3) |> String.upcase())}
+                  | List.wrap(Map.get(envelope, :headers))],
         timeout: Keyword.get(opts, :timeout, 5_000)
       ]
       |> maybe_put_msg_id(msg_id)
@@ -68,7 +79,11 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner.DefaultAdapte
   @spec dlq_subject(map()) :: String.t()
   def dlq_subject(envelope) do
     contract = Map.get(envelope, :contract) || "unknown"
-    version = 1
+    version =
+      case build_record(%{decoded_payload: envelope[:payload]}) do
+        {:ok, %{output_contract: %{contract_version: v}}} -> v
+        _ -> 1
+      end
     source_subject = header_value(envelope, "Sr-Edge-Dlq-Source-Subject")
 
     case source_subject && StreamRoute.dead_letter_route(source_subject, {contract, version}) do
@@ -89,25 +104,14 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner.DefaultAdapte
     end
   end
 
-  defp build_record(entry, contract, version) do
+  defp build_record(entry) do
     case entry[:decoded_payload] do
       bytes when is_binary(bytes) and bytes != "" ->
         case WireDecode.decode_record(bytes) do
           {:ok, %EdgeRecordV1{} = record} ->
             {:ok, record}
 
-          {:error, _} ->
-            {:ok,
-             %EdgeRecordV1{
-               event_id: Ecto.UUID.dump!(entry.event_id),
-               network_scope_id: Ecto.UUID.dump!(entry.scope),
-               semantic_envelope_sha256: entry.digest,
-               output_contract: %EdgeOutputContractRef{
-                 contract_id: contract,
-                 contract_version: version
-               },
-               payload: bytes
-             }}
+          {:error, _} = error -> error
         end
 
       _ ->
@@ -198,33 +202,14 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner.DefaultAdapte
     }
   end
 
-  defp parse_contract_version(raw) when is_binary(raw) do
-    case String.split(raw, "/", parts: 2) do
-      [_id, "v" <> num] -> parse_pos_int(num)
-      [_id, num] -> parse_pos_int(num)
-      _ -> 1
-    end
-  end
-
-  defp parse_contract_version({_id, version}) when is_integer(version) and version > 0,
-    do: version
-
-  defp parse_contract_version(_), do: 1
-
-  defp parse_pos_int(str) do
-    case Integer.parse(String.trim(str)) do
-      {n, ""} when n > 0 -> n
-      _ -> 1
-    end
-  end
-
   defp encode_dlq_payload(payload) when is_binary(payload), do: payload
   defp encode_dlq_payload(nil), do: <<>>
   defp encode_dlq_payload(payload), do: Jason.encode!(payload)
 
   defp dlq_msg_id(envelope) do
-    case Map.get(envelope, :event_id) do
-      id when is_binary(id) and id != "" -> "edge-dlq:#{id}"
+    case {header_value(envelope, "Sr-Edge-Dlq-Source-Stream"),
+          header_value(envelope, "Sr-Edge-Dlq-Source-Sequence")} do
+      {stream, seq} when is_binary(stream) and is_binary(seq) -> "edge-dlq:#{stream}:#{seq}"
       _ -> nil
     end
   end

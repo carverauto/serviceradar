@@ -253,7 +253,7 @@ fn state_bearing_contract_forwards_decoded_payload() {
         state_input::Payload::EdgeRecordLedgerInput(inp) => {
             assert_eq!(
                 inp.decoded_payload.as_deref(),
-                Some(&b"raw-sweep-bytes"[..])
+                Some(frame.as_slice())
             );
             assert_eq!(inp.decoded_contract_type, "serviceradar.sweep.observation");
         }
@@ -355,16 +355,18 @@ fn oversized_uint32_varint_is_refused() {
 }
 
 #[test]
-fn telemetry_batch_status_kind_is_refused_not_dropped() {
+fn telemetry_batch_stores_events_without_republication() {
     let mut record = Vec::new();
     enc_bytes(1, b"evt-1", &mut record);
     enc_uint(4, 1, &mut record);
+    enc_bytes(5, br#"{"id":"evt-1","class_uid":2004,"category_uid":2,"type_uid":200401,"activity_id":1,"severity_id":3,"message":"fixture","time":1768478400000}"#, &mut record);
     let mut batch = Vec::new();
     enc_bytes(2, &record, &mut batch);
     let frame = wrap_edge_record("serviceradar.telemetry.batch", 1, &batch);
-    let (res, out, _) = run_bulk(&frame);
-    assert_eq!(edge_refusal(&res), "invalid_telemetry_batch");
-    assert!(out.state_inputs.is_empty());
+    let (res, out, sinks) = run_bulk(&frame);
+    assert_eq!(res, TransformOutcome::Stored);
+    assert_eq!(sinks[TableId::Events.index()].row_count(), 1);
+    assert!(out.republishes.is_empty());
 }
 
 #[test]

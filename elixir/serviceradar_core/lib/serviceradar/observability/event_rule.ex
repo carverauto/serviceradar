@@ -78,18 +78,21 @@ defmodule ServiceRadar.Observability.EventRule do
     create :create do
       accept @event_rule_fields
       change {__MODULE__.InvalidateLogPromotionRulesCache, []}
+      change ServiceRadar.TelemetryWriter.QueueRuleSnapshot
     end
 
     update :update do
       accept @event_rule_fields
       atomic_upgrade_with :for_update
       change {__MODULE__.InvalidateLogPromotionRulesCache, []}
+      change ServiceRadar.TelemetryWriter.QueueRuleSnapshot
     end
 
     destroy :destroy do
       primary? true
       atomic_upgrade_with :for_destroy
       change {__MODULE__.InvalidateLogPromotionRulesCache, []}
+      change ServiceRadar.TelemetryWriter.QueueRuleSnapshot
     end
   end
 

@@ -153,6 +153,8 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
         assert config["max_msgs_per_subject"] == 1
       end
 
+      assert "logs.snmp" in st.durables["events.serviceradar-event-writer-logs-b000"]["filter_subjects"]
+      assert "events.flow.attribution" in st.durables["events.serviceradar-event-writer-events-b000"]["filter_subjects"]
       assert st.durables["events.serviceradar-event-writer-logs-b017"]["filter_subject"] ==
                "logs.v1.b017.>"
 

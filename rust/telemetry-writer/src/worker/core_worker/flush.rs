@@ -376,6 +376,9 @@ impl CoreWorker {
             }
         }
         if outcome.stored_rows > 0 {
+            let dataset = super::settings::flush_dataset(batch.table);
+            *self.metrics.per_dataset_rows.lock().unwrap()
+                .entry(dataset.to_owned()).or_default() += outcome.stored_rows;
             self.metrics
                 .rows_stored
                 .fetch_add(outcome.stored_rows, Ordering::Relaxed);

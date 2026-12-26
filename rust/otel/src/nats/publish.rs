@@ -249,7 +249,7 @@ impl TelemetryOutput for NATSOutput {
             .config
             .logs_subject
             .clone()
-            .unwrap_or_else(|| format!("{}.logs", self.config.subject));
+            .unwrap_or_else(|| "logs.otel".to_owned());
         if self.disabled {
             debug!("NATS output disabled; dropping logs");
             return Ok(PublishOutcome {
