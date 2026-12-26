@@ -8,12 +8,12 @@ defmodule ServiceRadarWebNGWeb.Api.CliAuthPolicyController do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Identity.AuthorizationSettings
   alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.Auth.NarrowScopes
 
   action_fallback ServiceRadarWebNGWeb.Api.FallbackController
 
   @policy_permission "cli.policy.manage"
   @policy_fields [:cli_auth_enabled, :cli_session_ttl_days, :cli_allowed_scopes]
-  @scopes_message "must be a non-empty list with one scope per element (no whitespace or commas)"
 
   @doc """
   GET /api/admin/cli-auth-policy
@@ -40,11 +40,10 @@ defmodule ServiceRadarWebNGWeb.Api.CliAuthPolicyController do
     scope = conn.assigns.current_scope
 
     with {:ok, _refreshed_scope} <- RBAC.authorize_current(scope, [@policy_permission]),
-         {:ok, current} <- current_policy(),
-         {:ok, attrs} <- build_attrs(params, current) do
+         {:ok, attrs} <- build_attrs(params) do
       actor = SystemActor.system(:cli_auth_policy)
 
-      case AuthorizationSettings.save_cli_policy(attrs, actor: actor) do
+      case AuthorizationSettings.save_cli_policy(attrs, actor: actor, upsert_fields: Map.keys(attrs) ++ [:updated_at]) do
         {:ok, updated} -> json(conn, policy_to_json(updated))
         {:error, error} -> {:error, error}
       end
@@ -77,60 +76,43 @@ defmodule ServiceRadarWebNGWeb.Api.CliAuthPolicyController do
     end
   end
 
-  defp build_attrs(params, current) do
-    with {:ok, enabled} <- parse_enabled(params, current.cli_auth_enabled),
-         {:ok, ttl_days} <- parse_ttl_days(params, current.cli_session_ttl_days),
-         {:ok, scopes} <- parse_scopes(params, current.cli_allowed_scopes) do
-      {:ok,
-       %{
-         cli_auth_enabled: enabled,
-         cli_session_ttl_days: ttl_days,
-         cli_allowed_scopes: scopes
-       }}
-    end
-  end
+  defp build_attrs(params) do
+    Enum.reduce_while(@policy_fields, {:ok, %{}}, fn field, {:ok, acc} ->
+      case Map.fetch(params, Atom.to_string(field)) do
+        :error ->
+          {:cont, {:ok, acc}}
 
-  defp parse_enabled(params, default) do
-    if Map.has_key?(params, "cli_auth_enabled") do
-      case params["cli_auth_enabled"] do
-        v when is_boolean(v) -> {:ok, v}
-        _ -> {:error, "cli_auth_enabled", "must be a boolean"}
-      end
-    else
-      {:ok, default}
-    end
-  end
-
-  defp parse_ttl_days(params, default) do
-    if Map.has_key?(params, "cli_session_ttl_days") do
-      case params["cli_session_ttl_days"] do
-        n when is_integer(n) and n in 1..365 -> {:ok, n}
-        _ -> {:error, "cli_session_ttl_days", "must be an integer between 1 and 365"}
-      end
-    else
-      {:ok, default}
-    end
-  end
-
-  defp parse_scopes(params, default) do
-    if Map.has_key?(params, "cli_allowed_scopes") do
-      case params["cli_allowed_scopes"] do
-        [_ | _] = list ->
-          if Enum.all?(list, &single_scope?/1) do
-            {:ok, Enum.uniq(list)}
-          else
-            {:error, "cli_allowed_scopes", @scopes_message}
+        {:ok, value} ->
+          case parse_field(field, value) do
+            {:ok, parsed} -> {:cont, {:ok, Map.put(acc, field, parsed)}}
+            {:error, _field, _message} = error -> {:halt, error}
           end
-
-        _ ->
-          {:error, "cli_allowed_scopes", @scopes_message}
       end
+    end)
+  end
+
+  defp parse_field(:cli_auth_enabled, value) when is_boolean(value), do: {:ok, value}
+  defp parse_field(:cli_auth_enabled, _value), do: {:error, "cli_auth_enabled", "must be a boolean"}
+
+  defp parse_field(:cli_session_ttl_days, value) when is_integer(value) and value in 1..365, do: {:ok, value}
+
+  defp parse_field(:cli_session_ttl_days, _value),
+    do: {:error, "cli_session_ttl_days", "must be an integer between 1 and 365"}
+
+  defp parse_field(:cli_allowed_scopes, [_ | _] = scopes) do
+    if Enum.all?(scopes, &(&1 in NarrowScopes.cli())) do
+      {:ok, Enum.uniq(scopes)}
     else
-      {:ok, default}
+      scopes_error()
     end
   end
 
-  defp single_scope?(scope), do: is_binary(scope) and String.match?(scope, ~r/\A[^\s,]+\z/)
+  defp parse_field(:cli_allowed_scopes, _value), do: scopes_error()
+
+  defp scopes_error do
+    {:error, "cli_allowed_scopes",
+     "must be a non-empty list of supported CLI scopes: #{Enum.join(Enum.sort(NarrowScopes.cli()), ", ")}"}
+  end
 
   defp policy_to_json(settings), do: Map.take(settings, @policy_fields)
 

@@ -10,6 +10,7 @@ defmodule ServiceRadarWebNGWeb.Api.AuthLockoutControllerTest do
   alias ServiceRadar.Identity.User
   alias ServiceRadar.Security.AuthLockout
   alias ServiceRadar.Security.Events
+  alias ServiceRadar.Security.Lockouts
   alias ServiceRadar.Security.SecurityEvent
   alias ServiceRadarWebNG.Repo
 
@@ -46,6 +47,18 @@ defmodule ServiceRadarWebNGWeb.Api.AuthLockoutControllerTest do
            |> log_in_api_user(viewer)
            |> get(~p"/api/admin/auth/lockouts")
            |> json_response(403)
+  end
+
+  test "a second unlock of the same loaded lockout loses and keeps the first clearing actor" do
+    lockout = create_lockout!("locked-race@example.com")
+
+    assert {:ok, first} = Lockouts.unlock(lockout, "first-admin", "first_reason")
+    assert {:error, :not_active} = Lockouts.unlock(lockout, "second-admin", "second_reason")
+
+    stored = Ash.get!(AuthLockout, lockout.id, actor: SystemActor.system(:auth_lockout_controller_test))
+    assert stored.cleared_by == "first-admin"
+    assert stored.clear_reason == "first_reason"
+    assert stored.cleared_at == first.cleared_at
   end
 
   test "admin with settings.audit.manage unlocks a lockout and emits :lockout_cleared" do

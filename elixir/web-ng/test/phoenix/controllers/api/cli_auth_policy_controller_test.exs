@@ -70,12 +70,17 @@ defmodule ServiceRadarWebNGWeb.Api.CliAuthPolicyControllerTest do
           %{"cli_allowed_scopes" => [" "]},
           %{"cli_allowed_scopes" => ["dashboard.publish,edge.manage"]},
           %{"cli_allowed_scopes" => ["dashboard.publish edge.manage"]},
-          %{"cli_allowed_scopes" => [nil]}
+          %{"cli_allowed_scopes" => [nil]},
+          %{"cli_allowed_scopes" => ["dashboard.publsh"]},
+          %{"cli_allowed_scopes" => ["mobile"]}
         ] do
       assert conn |> put(~p"/api/admin/cli-auth-policy", body) |> json_response(422)
     end
 
     assert conn |> get(~p"/api/admin/cli-auth-policy") |> json_response(200) == updated
+
+    ttl_only = conn |> put(~p"/api/admin/cli-auth-policy", %{"cli_session_ttl_days" => 10}) |> json_response(200)
+    assert ttl_only == Map.put(updated, "cli_session_ttl_days", 10)
   end
 
   test "without a stored policy GET returns the defaults and a partial PUT creates the policy" do

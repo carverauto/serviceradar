@@ -15,6 +15,8 @@ defmodule ServiceRadarWebNGWeb.Api.UserGroupController do
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Api.UserSessionAuth
 
+  require Ash.Query
+
   action_fallback ServiceRadarWebNGWeb.Api.FallbackController
 
   @perm_view "identity.user_groups.view"
@@ -250,16 +252,12 @@ defmodule ServiceRadarWebNGWeb.Api.UserGroupController do
   defp find_membership(scope, group_id, user_id) do
     UserGroupMembership
     |> Ash.Query.for_read(:for_group_privilege_boundary, %{group_id: group_id}, scope: scope)
-    |> Ash.read(scope: scope)
+    |> Ash.Query.filter(user_id == ^user_id)
+    |> Ash.read_one(scope: scope)
     |> case do
-      {:ok, memberships} ->
-        case Enum.find(memberships, &(&1.user_id == user_id)) do
-          %UserGroupMembership{} = membership -> {:ok, membership}
-          nil -> {:error, :membership_not_found}
-        end
-
-      {:error, error} ->
-        {:error, error}
+      {:ok, %UserGroupMembership{} = membership} -> {:ok, membership}
+      {:ok, nil} -> {:error, :membership_not_found}
+      {:error, error} -> {:error, error}
     end
   end
 

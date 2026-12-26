@@ -19,7 +19,6 @@ defmodule ServiceRadarWebNG.Auth.CliSessions do
   alias ServiceRadar.Repo
   alias ServiceRadarWebNG.Auth.TokenRevocation
 
-  require Ash.Query
   require Logger
 
   @doc """

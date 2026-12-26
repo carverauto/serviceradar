@@ -22,6 +22,8 @@ defmodule ServiceRadarWebNGWeb.Api.UserApiCredentialController do
   alias ServiceRadarWebNGWeb.Api.UserSessionAuth
   alias ServiceRadarWebNGWeb.BrowserApproval
 
+  require Ash.Query
+
   action_fallback ServiceRadarWebNGWeb.Api.FallbackController
 
   @api_credentials_permission Constants.api_credentials_manage_permission()
@@ -165,13 +167,8 @@ defmodule ServiceRadarWebNGWeb.Api.UserApiCredentialController do
     scope = conn.assigns.current_scope
 
     with {:ok, refreshed_scope} <- RBAC.authorize_current(scope, [@api_credentials_permission]),
-         {:ok, clients} <- OAuthClient.list_docs_search_clients(scope: refreshed_scope) do
-      own_clients =
-        clients
-        |> Enum.filter(&(&1.user_id == refreshed_scope.user.id))
-        |> Enum.map(&client_to_json/1)
-
-      json(conn, %{clients: own_clients})
+         {:ok, clients} <- refreshed_scope |> own_docs_search_query() |> Ash.read(scope: refreshed_scope) do
+      json(conn, %{clients: Enum.map(clients, &client_to_json/1)})
     else
       {:error, :permission_revoked} ->
         forbidden(conn, "forbidden", "You don't have permission to manage API credentials.")
@@ -363,16 +360,23 @@ defmodule ServiceRadarWebNGWeb.Api.UserApiCredentialController do
   end
 
   defp find_own_docs_search_client(client_id, scope) do
-    case OAuthClient.list_docs_search_clients(scope: scope) do
-      {:ok, clients} ->
-        case Enum.find(clients, &(&1.id == client_id and &1.user_id == scope.user.id)) do
-          %OAuthClient{} = client -> {:ok, client}
-          nil -> {:error, :not_found}
-        end
-
-      {:error, error} ->
-        {:error, error}
+    scope
+    |> own_docs_search_query()
+    |> Ash.Query.filter(id == ^client_id)
+    |> Ash.read_one(scope: scope)
+    |> case do
+      {:ok, %OAuthClient{} = client} -> {:ok, client}
+      {:ok, nil} -> {:error, :not_found}
+      {:error, error} -> {:error, error}
     end
+  end
+
+  defp own_docs_search_query(scope) do
+    user_id = scope.user.id
+
+    OAuthClient
+    |> Ash.Query.for_read(:docs_search_clients, %{}, scope: scope)
+    |> Ash.Query.filter(user_id == ^user_id)
   end
 
   defp parse_name(name) when is_binary(name) do

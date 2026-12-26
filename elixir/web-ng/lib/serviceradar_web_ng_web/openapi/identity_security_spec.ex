@@ -1,6 +1,8 @@
 defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
   @moduledoc false
 
+  alias ServiceRadarWebNGWeb.Auth.NarrowScopes
+
   def paths do
     %{
       "/api/v1/cli-sessions" => %{
@@ -456,7 +458,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
             "cli_allowed_scopes" => %{
               "type" => "array",
               "minItems" => 1,
-              "items" => %{"type" => "string", "pattern" => "^[^\\s,]+$"}
+              "items" => %{"type" => "string", "enum" => Enum.sort(NarrowScopes.cli())}
             }
           },
           []

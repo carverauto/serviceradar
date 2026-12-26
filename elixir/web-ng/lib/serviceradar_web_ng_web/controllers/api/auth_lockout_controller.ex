@@ -76,6 +76,7 @@ defmodule ServiceRadarWebNGWeb.Api.AuthLockoutController do
 
           case Lockouts.unlock(lockout, admin_id, reason) do
             {:ok, updated} -> json(conn, lockout_to_json(updated))
+            {:error, :not_active} -> conflict(conn, "not_active", "Lockout is no longer active")
             {:error, error} -> {:error, error}
           end
 

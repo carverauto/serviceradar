@@ -195,6 +195,10 @@ defmodule ServiceRadarWebNGWeb.Auth.NarrowScopes do
   @spec known() :: [String.t()]
   def known, do: Map.keys(@routes)
 
+  @doc "The narrow scopes a CLI authorization policy may allow: every known scope except the apps' `mobile`."
+  @spec cli() :: [String.t()]
+  def cli, do: known() -- ["mobile"]
+
   @doc "The coarse client-credential scopes, which this module does not constrain."
   @spec coarse() :: [String.t()]
   def coarse, do: @coarse_scopes
