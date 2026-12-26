@@ -2392,8 +2392,20 @@ defmodule ServiceRadar.Camera.RecordingWorkerIntegrationTest do
       Process.sleep(:infinity)
     end
 
-    start_supervised!({Task, fn -> DBConnection.run(pool, hold, timeout: :infinity) end})
-    assert_receive :connection_held, 5_000
+    holder =
+      start_supervised!({Task, fn -> DBConnection.run(pool, hold, timeout: :infinity) end})
+
+    ref = Process.monitor(holder)
+
+    # The pool's first connection takes as long as the shared database needs.
+    receive do
+      :connection_held ->
+        Process.demonitor(ref, [:flush])
+
+      {:DOWN, ^ref, :process, ^holder, reason} ->
+        flunk("no connection to hold: #{inspect(reason)}")
+    end
+
     repo
   end
 
