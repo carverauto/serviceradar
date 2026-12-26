@@ -1,7 +1,7 @@
 //! The detail file: one JSON object per line, in a fixed order, for import into CNPG.
 //!
-//! First come the modules, then the OIDs of the catalog. Every OID names its parent,
-//! which is the closest OID above it that is in the catalog.
+//! First come the modules, then the OIDs of the catalog. The optional parent is
+//! the closest ancestor in the catalog.
 
 use crate::CompileError;
 use crate::library::{Library, ModuleId};

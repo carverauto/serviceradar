@@ -5,14 +5,14 @@ use std::sync::Arc;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum FindingKind {
-    /// No object, notification or other OID came from this file.
+    /// No object, notification or other OID came from this module or unparseable file.
     NothingLoaded,
     /// The text is not valid here. In a module, reading went on at the next definition.
     /// Without a module name, it went on at the next module.
     ParseError,
     /// The manifest names another module than the file contains.
     ModuleMismatch,
-    /// Another file of the pack has the module too, and its copy is used.
+    /// The pack uses another copy of this module, possibly from the same file.
     DuplicateModule,
     /// `LAST-UPDATED` is not a date, so the module counts as having no revision.
     InvalidRevision,

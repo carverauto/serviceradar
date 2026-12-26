@@ -27,7 +27,7 @@ section 8 needs 3 and 5, and section 9 needs 4.
 
 ## 3. Compiler, catalog and MIB releases
 
-- [ ] 3.1 Create `rust/snmp-mib` with the pinned `mib-rs` copy and its fixes, each with a test, and offer them upstream.
+- [ ] 3.1 Offer the [parser fixes](../../../third_party/rust_patches/mib-rs-0.10.0/README.serviceradar.md) upstream. The catalog crate, pinned parser copy and regression tests are in place.
 - [x] 3.2 Add the compiler binary with its own process limits and checks before compiling. Test the hostile files, and fuzz it.
 - [x] 3.3 Add the catalog writer, validating reader and longest-prefix lookup, including plain nodes. Test unknown OIDs, damaged files, repeatable output and name precedence.
 - [x] 3.4 Report modules that load nothing, missing imports, unresolved objects, names defined twice and conflicting OIDs, each with file, line and reason.

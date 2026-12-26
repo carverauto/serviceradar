@@ -32,7 +32,7 @@ impl Output {
     }
 }
 
-/// Compiles every pack of the manifest.
+/// Compiles each output pack, using import-only packs to resolve dependencies.
 ///
 /// Packs are compiled one after another, because vendors reuse module names and `mib-rs`
 /// can only hold one module of a name.
