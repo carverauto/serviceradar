@@ -81,7 +81,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   bool _isRecordingMode = false;
   bool _ptzPanelOpen = false;
   bool _ptzProbed = false;
-  bool _renewingTicket = false;
+  int? _renewingTicketGeneration;
   int _ticketRenewalsWithoutPlayback = 0;
   Duration? _playbackSinceRenewal;
   Uri? _failedPlaylistUri;
@@ -102,10 +102,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   Timer? _deferredAuxTimer;
   String? _selectedStreamProfileId;
   Uint8List? _posterBytes;
-  CameraPipMode? _lastSyncedMode;
-  int? _lastSyncedTextureId;
   Uri? _lastSyncedPlaylistUri;
-  bool? _lastSyncedIsPlaying;
   bool _lastSyncedAutoEnter = false;
 
   bool get _isLiveDisabledByBootstrap {
@@ -392,27 +389,27 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       _isNativeExternalPipActive ||
       (_pipController.isPipActiveOrEntering && !_pipController.isInPipWindow);
 
+  bool get _renewingTicket =>
+      _renewingTicketGeneration == _recordingTransitionGeneration;
+
   bool get _isDartHlsHeldPaused =>
       _dartHlsHeldPausedGeneration == _recordingTransitionGeneration;
 
   void _handOffNativeHls(CameraPipEvent event, {required bool play}) {
     _dartHlsHeldPausedGeneration = play ? null : _recordingTransitionGeneration;
     final player = _hlsPlayer;
-    if (player == null) return;
+    final uri = _activePlaylistUri;
+    if (player == null || uri == null) return;
+    final position = event.position ?? _nativeHlsPosition;
     if (player.hasError && player.isAuthError) {
-      unawaited(_renewExpiredTicket(at: event.position ?? _nativeHlsPosition));
-      return;
-    }
-    if (!_isHlsPlayerReady) {
-      _pendingDartHlsPosition = event.position;
-      return;
-    }
-    final targetPos = event.position;
-    if (targetPos != null && targetPos != player.position) {
-      unawaited(player.seekTo(targetPos));
-    }
-    if (play && !player.isPlaying && _canStartDartHls) {
-      unawaited(player.play());
+      unawaited(_renewExpiredTicket(at: position));
+    } else if (player.hasError) {
+      if (uri != _failedPlaylistUri) {
+        unawaited(_attachHlsPlayer(uri, resumeAt: position));
+      }
+    } else {
+      _pendingDartHlsPosition = position;
+      if (_isHlsPlayerReady) unawaited(_resumeDartHls(player));
     }
   }
 
@@ -466,29 +463,22 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     if (ctx == null && _pipController.isPipActiveOrEntering) {
       unawaited(_pipController.exitPiP());
     }
-    final autoEnter =
-        ctx != null && (ctx.mode == CameraPipMode.webrtc || ctx.isPlaying);
-    final mode = ctx?.mode;
-    final textureId = ctx?.textureId;
-    final uri = ctx?.playlistUri;
-    final isPlaying = _isNativeExternalPipActive ? null : ctx?.isPlaying;
-    if (_lastSyncedMode == mode &&
-        _lastSyncedTextureId == textureId &&
-        _lastSyncedPlaylistUri == uri &&
-        _lastSyncedIsPlaying == isPlaying &&
-        _lastSyncedAutoEnter == autoEnter) {
+    if (_isIosPlatform) {
+      final uri =
+          ctx?.mode == CameraPipMode.hls && _pipController.isPipActiveOrEntering
+          ? ctx!.playlistUri
+          : null;
+      if (uri == _lastSyncedPlaylistUri) return;
+      _lastSyncedPlaylistUri = uri;
+      if (uri != null) unawaited(_pipController.updatePlaybackContext(ctx));
       return;
     }
-    _lastSyncedMode = mode;
-    _lastSyncedTextureId = textureId;
-    _lastSyncedPlaylistUri = uri;
-    _lastSyncedIsPlaying = isPlaying;
+    final autoEnter =
+        ctx != null && (ctx.mode == CameraPipMode.webrtc || ctx.isPlaying);
+    if (_lastSyncedAutoEnter == autoEnter) return;
     _lastSyncedAutoEnter = autoEnter;
     unawaited(
-      _pipController.updatePlaybackContext(
-        _isIosPlatform ? ctx : null,
-        autoEnterAllowed: autoEnter,
-      ),
+      _pipController.updatePlaybackContext(null, autoEnterAllowed: autoEnter),
     );
   }
 
@@ -774,9 +764,10 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     }
   }
 
-  Future<void> _attachHlsPlayer(Uri playlistUri) async {
+  Future<void> _attachHlsPlayer(Uri playlistUri, {Duration? resumeAt}) async {
     _disposeHlsPlayer();
     _activePlaylistUri = playlistUri;
+    _pendingDartHlsPosition = resumeAt;
     _nativeHlsPosition = Duration.zero;
     final player = _hlsFactory.create(playlistUri);
     _hlsPlayer = player;
@@ -787,23 +778,39 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       _isHlsPlayerReady = true;
       if (_isNativeExternalPipActive) {
         _pausedDartHlsForNativePip = true;
-      } else {
-        final resumeAt = _pendingDartHlsPosition;
-        _pendingDartHlsPosition = null;
-        if (resumeAt != null) {
-          await player.seekTo(resumeAt);
-          if (!mounted || _hlsPlayer != player) return;
-        }
-        if (!_isDartHlsHeldPaused && _canStartDartHls) await player.play();
-      }
-      _notifyDetailChanged();
-    } on Object {
-      if (!mounted || _hlsPlayer != player) return;
-      if (player.isAuthError && !_isNativeExternalPipActive) {
-        unawaited(_renewExpiredTicket());
-      } else {
         _notifyDetailChanged();
+        return;
       }
+    } on Object {
+      _handleHlsFailure(player);
+      return;
+    }
+    await _resumeDartHls(player);
+  }
+
+  Future<void> _resumeDartHls(CameraHlsPlayer player) async {
+    try {
+      final resumeAt = _pendingDartHlsPosition;
+      if (resumeAt != null && resumeAt != player.position) {
+        await player.seekTo(resumeAt);
+        if (!mounted || _hlsPlayer != player) return;
+      }
+      if (_pendingDartHlsPosition == resumeAt) _pendingDartHlsPosition = null;
+      if (!_isDartHlsHeldPaused && _canStartDartHls && !player.isPlaying) {
+        await player.play();
+      }
+      if (mounted) _notifyDetailChanged();
+    } on Object {
+      _handleHlsFailure(player);
+    }
+  }
+
+  void _handleHlsFailure(CameraHlsPlayer player) {
+    if (!mounted || _hlsPlayer != player) return;
+    if (player.isAuthError && !_isNativeExternalPipActive) {
+      unawaited(_renewExpiredTicket());
+    } else {
+      _notifyDetailChanged();
     }
   }
 
@@ -887,7 +894,8 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     }
     _ticketRenewalsWithoutPlayback++;
     _playbackSinceRenewal = null;
-    _renewingTicket = true;
+    final generation = _recordingTransitionGeneration;
+    _renewingTicketGeneration = generation;
     try {
       final position =
           at ??
@@ -908,7 +916,9 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
         _markRecordingFailed();
       }
     } finally {
-      _renewingTicket = false;
+      if (_renewingTicketGeneration == generation) {
+        _renewingTicketGeneration = null;
+      }
       if (mounted) _notifyDetailChanged();
     }
   }
