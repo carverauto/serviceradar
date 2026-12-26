@@ -124,6 +124,9 @@ pub(super) struct ResolverContext {
     /// IR module -> set of definitions with OID assignments.
     pub module_oid_def_names: HashMap<IrModuleId, HashSet<String>>,
 
+    /// IR module -> LAST-UPDATED, because finding it reads all definitions.
+    pub module_last_updated: HashMap<IrModuleId, String>,
+
     /// Cached base module references.
     pub snmpv2_smi: Option<IrModuleId>,
     pub rfc1155_smi: Option<IrModuleId>,
@@ -188,6 +191,7 @@ impl ResolverContext {
             module_symbol_to_type: HashMap::new(),
             module_def_names: HashMap::new(),
             module_oid_def_names: HashMap::new(),
+            module_last_updated: HashMap::new(),
             snmpv2_smi: None,
             rfc1155_smi: None,
             snmpv2_tc: None,
@@ -637,6 +641,16 @@ impl ResolverContext {
         None
     }
 
+    /// Global node lookup that finds nothing when modules use the name for different nodes.
+    pub fn lookup_only_node_global(&self, name: &str) -> Option<NodeId> {
+        let mut nodes = self.all_modules().filter_map(|(id, _)| {
+            let symbols = self.module_symbol_to_node.get(&id)?;
+            symbols.get(name).copied()
+        });
+        let node = nodes.next()?;
+        nodes.all(|other| other == node).then_some(node)
+    }
+
     /// Look up a node by name across all versions of a named module.
     ///
     /// Checks every IR module registered under `module_name` (there may be
@@ -662,6 +676,9 @@ impl ResolverContext {
 
     /// Extract LAST-UPDATED from an IR module's first ModuleIdentity def.
     pub fn extract_last_updated(&self, id: IrModuleId) -> String {
+        if let Some(date) = self.module_last_updated.get(&id) {
+            return date.clone();
+        }
         let m = &self.modules[id.index()];
         for def in &m.definitions {
             if let ir::Definition::ModuleIdentity(mi) = def {

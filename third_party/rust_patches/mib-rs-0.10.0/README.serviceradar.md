@@ -7,8 +7,9 @@ MIT or Apache-2.0; both licence files are here. The command line tool, the tests
 and the examples are left out. The root Cargo patch selects this copy for Cargo
 and Bazel.
 
-Our fixes, each covered by a test in `mib_rs_fixes_tests.rs` or `mib_rs_parser_tests.rs`, or for
-trap OIDs in `compile_tests.rs` and for import and type chains in `limit_tests.rs`:
+Our fixes, covered by tests in `mib_rs_fixes_tests.rs`, `mib_rs_parser_tests.rs` and `label_tests.rs`,
+or for trap OIDs in `compile_tests.rs` and for import and type chains in `limit_tests.rs`.
+The date that is read once has no test, because it changes only the time a compile takes:
 
 | Fix | File |
 | --- | --- |
@@ -20,7 +21,10 @@ trap OIDs in `compile_tests.rs` and for import and type chains in `limit_tests.r
 | Range alternatives are intersected in one pass over the sorted, joined lists instead of pair by pair. A range or size constraint with a bound that cannot be read is dropped, and its diagnostic says why. | `src/mib/resolver/types.rs`, `src/mib/resolver/semantics.rs` |
 | An OID longer than 128 numbers, also one made for an SMIv1 trap, is reported and dropped. | `src/mib/resolver/oids.rs` |
 | Only the last definition with an OID of a repeated name is kept when a module is registered, so an earlier one cannot make it a circle or give it another kind. The module details are read from its MODULE-IDENTITY before that. An SMIv1 trap has no OID, so it neither drops another definition nor is dropped; it keeps its own node and binds its name only when the module has no other definition of that name with an OID, even one whose OID does not resolve, so a NOTIFICATION-TYPE or a node of the same name keeps its OID. | `src/mib/resolver/registration.rs`, `src/mib/resolver/oids.rs`, `src/mib/resolver/semantics.rs`, `src/mib/resolver/context.rs` |
-| A label `name(number)` or `Module.name(number)` inside an OID binds its name only when the module has no definition of that name with an OID, so a definition whose OID does not resolve stays unresolved instead of taking the node of the label, and nothing below it resolves. A label whose name has no definition still names its node. | `src/mib/resolver/oids.rs` |
+| Inside an OID, a label `name(number)` or `Module.name(number)` after another step gets its node from that step and its number, not from a lookup of its name, so a label that a module uses at two places, or that has the name of a standard node, cannot move a definition. A label names its node unless its name is a definition that the module has, imports or qualifies, even one whose OID does not resolve. Other definitions can use a label before or after it is written; if a module writes one label at several nodes, the first in the text counts. | `src/mib/resolver/oids.rs` |
+| A first step `name(number)` whose name does not resolve is reported. Its number is used only for a root (0 to 2) whose name the module neither defines nor imports. A name after another step has to lead to a node below it. | `src/mib/resolver/oids.rs` |
+| The enterprise of an SMIv1 trap is looked up in other modules only when its own module neither defines nor imports a definition of that name, and only when all modules that have the name mean one node. | `src/mib/resolver/oids.rs`, `src/mib/resolver/context.rs` |
+| The LAST-UPDATED date of a module is read once instead of for every label. | `src/mib/resolver/context.rs`, `src/mib/resolver/registration.rs` |
 | A generic SMIv1 trap (enterprise `snmp`, numbers 0 to 5) gets its OID below `snmpTraps`, as RFC 3584 says. | `src/mib/resolver/oids.rs` |
 | A stray mark in front of an expected token, an object clause or the imports, or inside an OID, is reported and skipped. | `src/parser/mod.rs` |
 | A definition that cannot be parsed keeps its name and OID, so the definitions below it still resolve. | `src/parser/mod.rs` |
@@ -35,8 +39,8 @@ the `dirs` crate is not needed (`src/searchpath.rs`); `compile` exports the
 resolver's import aliases and revision dates, `base_module_import_alias` and
 `normalize_timestamp`, so that the compiler follows the same rules
 (`src/lib.rs`, `src/mib/resolver/`); and `Mib::oid_labels` lists every label
-`name(number)` of an OID, because a node keeps only one name and the compiler ranks
-all of them (`src/mib/mib.rs`, `src/mib/mod.rs`, `src/mib/resolver/oids.rs`).
+`name(number)` of an OID and the roots `iso`, `ccitt` and `joint-iso-ccitt`, because a
+node keeps only one name and the compiler ranks all of them (`src/mib/mib.rs`, `src/mib/mod.rs`, `src/mib/resolver/oids.rs`).
 
 The upstream unit tests `integral_overflow_retains_zero_and_following_definitions`
 and `integral_overflow_recovery_respects_diagnostic_policy` in `src/parser/mod.rs`

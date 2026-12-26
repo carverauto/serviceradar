@@ -1,5 +1,6 @@
 mod compile_tests;
 mod fixtures;
+mod label_tests;
 mod limit_tests;
 mod mib_rs_fixes_tests;
 mod mib_rs_parser_tests;

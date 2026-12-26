@@ -171,3 +171,27 @@ fn mass_traps_with_one_number_are_refused() {
     let refused = Collection::single(&text).try_compile();
     assert_eq!(limit(refused), "repeated OIDs");
 }
+
+/// The report names the winner for every name that lost, so its size would be the number
+/// of labels times the length of one name.
+#[test]
+fn a_name_that_is_too_long_is_refused() {
+    let compile = |module: &str, definition: &str, label: &str| {
+        let oid = format!("enterprises {label}(99999) 1");
+        let body = format!("{definition} OBJECT IDENTIFIER ::= {{ {oid} }}");
+        Collection::single(&module_text(module, &body)).try_compile()
+    };
+    let (longest, too_long) = ("a".repeat(255), "a".repeat(256));
+    let compiled = compile("ACME-MIB", &longest, "acme").unwrap();
+    let name = format!("ACME-MIB::{longest}");
+    assert_eq!(compiled.name(&enterprise(&[99999, 1])), name);
+
+    let module = "A".repeat(256);
+    for refused in [
+        compile("ACME-MIB", &too_long, "acme"),
+        compile("ACME-MIB", "tank", &too_long),
+        compile(&module, "tank", "acme"),
+    ] {
+        assert_eq!(limit(refused), "name length in bytes");
+    }
+}

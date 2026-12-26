@@ -204,27 +204,16 @@ impl Extractor<'_> {
     /// Names that only occur inside the OID of another definition. All of them compete, so
     /// the ones that lose are reported.
     fn labels(&mut self) {
-        let (library, own, mib) = (self.library, self.own, self.mib);
-        // A definition without an OID must not get one from a label with its name.
-        let defined: HashSet<(ModuleId, &str)> = own
-            .values()
-            .flat_map(|&id| {
-                let definitions = &library.modules[id].parsed.with_oid;
-                definitions.iter().map(move |(name, ..)| (id, &**name))
-            })
-            .collect();
+        let mib = self.mib;
         // The resolver does not promise an order, and equal ranks go by order.
         let mut labels: Vec<_> = mib.oid_labels().iter().collect();
         labels.sort_by_key(|label| mib.module_by_id(label.module).name());
         for label in labels {
             let module = mib.module_by_id(label.module);
-            let id = own.get(module.name());
-            if id.is_none_or(|&id| defined.contains(&(id, label.name.as_str()))) {
-                continue;
-            }
             let oid = mib.node_by_id(label.node).oid().to_vec();
             let place = Place {
-                label_only: true,
+                // The roots of the tree are not written anywhere, but they are not labels.
+                label_only: label.range.is_some(),
                 ..Place::new(Some(module), &label.name, Some(oid), label.range)
             };
             self.plain(place, Detail::new(mib_rs::Kind::Node, "", "", ""));
