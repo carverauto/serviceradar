@@ -6,6 +6,7 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolverTest do
   use ServiceRadar.DataCase, async: false
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Credentials.CredentialSecretResolutionAudit
   alias ServiceRadar.Credentials.NetworkCredentialRule
   alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.Identity.DeviceAliasState
@@ -217,6 +218,8 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolverTest do
                  %{version: :v2c, credential_secret_id: secret.id},
                  actor
                )
+
+      assert {:ok, []} = CredentialSecretResolutionAudit.list_for_secret(secret.id, actor: actor)
     end
 
     @tag :integration
