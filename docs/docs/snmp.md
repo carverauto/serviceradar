@@ -48,7 +48,9 @@ Traps complement polling by pushing urgent events:
    the `snmpTrapCommunity.0` varbind forwarded by proxies.
 2. `serviceradar_core` strips these fields from messages sent by older daemons
    before evaluating the Zen rules through a Rustler NIF and storing the
-   normalized trap log in the configured telemetry store.
+   normalized trap log in the configured telemetry store. Core stores varbinds
+   under `attributes.snmp.varbinds`. When it redacts a varbind's readable
+   `value`, it also removes the corresponding `raw` hex copy.
 3. Keeping raw subjects in one stream lets you replay traps after adjusting code
    or bundled rules.
 
