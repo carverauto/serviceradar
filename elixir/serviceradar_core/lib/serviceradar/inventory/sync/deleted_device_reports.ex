@@ -1,8 +1,9 @@
 defmodule ServiceRadar.Inventory.Sync.DeletedDeviceReports do
   @moduledoc false
   # Sync updates withheld because their device stays deleted, recorded as sightings when an
-  # operator deleted that device. The reference is the integration source; an update without one
-  # falls back to the source instance it carries, then to its source name.
+  # operator deleted that device. A plugin's report is named by the assignment the agent ran it
+  # for, whatever the plugin says about itself. Any other is named by its integration source; an
+  # update without one falls back to the source instance it carries, then to its source name.
   #
   # The mapper's device reports come through the same ingest and carry the polling agent as
   # their `sync_service_id`. They are discovery sightings, under the reference that the mapper's
@@ -25,6 +26,7 @@ defmodule ServiceRadar.Inventory.Sync.DeletedDeviceReports do
 
     Enum.find(
       [
+        Map.get(update, :plugin_assignment_id),
         metadata["sync_service_id"],
         Map.get(update, :source_instance),
         metadata["source_instance"],

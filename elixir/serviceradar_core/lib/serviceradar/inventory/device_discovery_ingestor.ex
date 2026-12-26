@@ -664,6 +664,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
       "source_instance" =>
         string_value(map_value(envelope, ["metadata"]) || %{}, ["source_instance"]) ||
           string_value(envelope, ["source_instance"]),
+      "plugin_assignment_id" => status_field(status, :assignment_id),
       "facts" => discovery_facts(device, metadata)
     }
 

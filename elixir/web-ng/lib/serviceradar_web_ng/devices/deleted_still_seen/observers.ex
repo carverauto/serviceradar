@@ -3,8 +3,8 @@ defmodule ServiceRadarWebNG.Devices.DeletedStillSeen.Observers do
   Names for what still finds a deleted device.
 
   A sighting (`ServiceRadar.Inventory.DeletedDeviceSighting`) stores its observer as a kind and a
-  reference: a sweep group, discovery job, integration source or camera plugin assignment id, or
-  an agent uid. This resolves the references of many sightings with one read per resource, as the
+  reference: a sweep group, discovery job, integration source or plugin assignment id, or an
+  agent uid. This resolves the references of many sightings with one read per resource, as the
   signed-in user. A reference that no longer names anything, or that the user may not read, keeps
   the stored text and has no target.
   """
@@ -61,16 +61,17 @@ defmodule ServiceRadarWebNG.Devices.DeletedStillSeen.Observers do
   end
 
   defp plugins(scope, keys) do
-    assignments =
-      read_ids(PluginAssignment, scope, uuids(keys, :camera), [:id, :plugin_package_id, :agent_uid])
+    ids = uuids(keys, :camera) ++ uuids(keys, :sync)
+    assignments = read_ids(PluginAssignment, scope, ids, [:id, :plugin_package_id, :agent_uid])
 
     package_ids = assignments |> Enum.map(& &1.plugin_package_id) |> Enum.uniq()
     packages = PluginPackage |> read_ids(scope, package_ids, [:id, :name]) |> Map.new(&{&1.id, &1.name})
 
     for %{id: id, plugin_package_id: package_id} = assignment <- assignments,
         name = packages[package_id],
+        kind <- [:camera, :sync],
         into: %{} do
-      {{:camera, id}, %{name: assignment_name(name, assignment.agent_uid), target: {:plugin, package_id}}}
+      {{kind, id}, %{name: assignment_name(name, assignment.agent_uid), target: {:plugin, package_id}}}
     end
   end
 

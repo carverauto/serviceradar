@@ -2,13 +2,14 @@ defmodule ServiceRadar.Inventory.DeletedDeviceSightingEvidenceDbTest do
   @moduledoc """
   What a sighting keeps of the evidence that found an operator-deleted device (change
   `keep-operator-deletions`, D3 and D5): the MAC a sweep reports, and the integration instance
-  that reported it. Every case runs through its own ingest entry point.
+  or plugin assignment that reported it. Every case runs through its own ingest entry point.
   """
   use ServiceRadar.DataCase, async: true
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Inventory.DeletedDeviceSighting
   alias ServiceRadar.Inventory.Device
+  alias ServiceRadar.Inventory.DeviceDiscoveryIngestor
   alias ServiceRadar.Inventory.SyncIngestor
   alias ServiceRadar.SweepJobs.SweepGroup
   alias ServiceRadar.SweepJobs.SweepResultsIngestor
@@ -71,6 +72,29 @@ defmodule ServiceRadar.Inventory.DeletedDeviceSightingEvidenceDbTest do
 
     assert [sighting] = sightings(ctx, device.uid)
     assert {sighting.observer_kind, sighting.observer_ref} == {:sync, instance}
+  end
+
+  # Both assignments run one plugin, which names itself the same way in each. The agent's label
+  # on the result is what tells them apart, so a plugin has nothing to declare.
+  test "plugin discovery is named by the assignment the agent ran it for", ctx do
+    payload = %{
+      "schema" => "serviceradar.device_discovery.v1",
+      "source" => "example-inventory",
+      "metadata" => %{"source_instance" => "same-in-both"},
+      "devices" => [%{"ip" => ctx.ip, "mac" => mac(ctx.n), "hostname" => ctx.hostname}]
+    }
+
+    [first, second] = assignments = [Ash.UUID.generate(), Ash.UUID.generate()]
+    discover = &DeviceDiscoveryIngestor.ingest(payload, %{assignment_id: &1}, actor: ctx.actor)
+
+    assert :ok = discover.(first)
+    assert {:ok, [device]} = live_at(ctx)
+    assert {:ok, _} = Device.soft_delete(device, "ui_delete", "operator-1", actor: ctx.actor)
+
+    Enum.each([first, second], discover)
+
+    assert ctx |> sightings(device.uid) |> Enum.map(& &1.observer_ref) |> Enum.sort() ==
+             Enum.sort(assignments)
   end
 
   defp sightings(ctx, device_uid) do
