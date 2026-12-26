@@ -1195,7 +1195,8 @@ func (r *runner) setHealthy(pid int, h coreaddon.Health) {
 		r.healthySince = time.Time{}
 	case coreaddon.HealthHealthy, coreaddon.HealthUnspecified:
 		r.status.State = StateRunning
-		r.status.DegradationReason = ""
+		// A running relay can still report a backlog. An empty report clears it.
+		r.status.DegradationReason = h.DegradationReason
 		if r.healthySince.IsZero() {
 			r.healthySince = now
 		}

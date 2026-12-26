@@ -1,6 +1,6 @@
 id: webhook
 name: GitHub Webhook Receiver
-version: 0.1.0
+version: 0.1.1
 description: Receives signed GitHub deliveries behind a local HTTPS proxy.
 kind: native
 delivery: pushed-artifact

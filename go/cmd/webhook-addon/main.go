@@ -27,7 +27,7 @@ import (
 	"github.com/google/uuid"
 )
 
-const version = "0.1.0"
+const version = "0.1.1"
 
 type config struct {
 	Assignment string
@@ -156,7 +156,8 @@ func (a *receiver) Health(context.Context) (addon.Health, error) {
 	pending := len(a.queue.state.Pending)
 	a.queue.mu.Unlock()
 	if pending > 0 {
-		return addon.Health{Status: addon.HealthDegraded, Version: version, DegradationReason: "queued records: " + strconv.Itoa(pending)}, nil
+		// Degraded health stops the relay that drains this queue.
+		return addon.Health{Status: addon.HealthHealthy, Version: version, DegradationReason: "queued records: " + strconv.Itoa(pending)}, nil
 	}
 	return addon.Health{Status: addon.HealthHealthy, Version: version}, nil
 }
