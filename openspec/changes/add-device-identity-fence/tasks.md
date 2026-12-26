@@ -51,15 +51,8 @@
       telemetry. Never raise; never drop silently. Abandon after two observed transitions.
 - [x] 3.4 Telemetry events under `[:serviceradar, :identity_fence, ...]` carrying pipeline,
       device id, pinned revision and observed revision.
-- [x] 3.5 **Fix the re-resolution no-op — BLOCKING PREREQUISITE for any edge-projection
-      work** (see design D10). `DeviceCorrelation.explicit_device_uid`
-      (`device_correlation.ex:219-233`) short-circuits on `"sr:" <> _` and returns the uid with
-      no lookup, so it re-resolves nothing in production. Route it through
-      `Resolver.follow_canonical_device_id/2` — **not** merely an existence check, which
-      returns nil for a tombstoned device and drops the anomaly path into a correlation
-      fallback that cannot rescue a candidate anchored only on the uid. Latent today only
-      because nothing on the edge emits an `sr:` uid; it goes live and harmful the moment
-      anything does.
+- [x] 3.5 Follow merges for explicit `sr:` UIDs before projecting device IDs to the edge.
+      See design D10.
 
 ## 4. Observe-only rollout
 
@@ -176,31 +169,25 @@ automatic, and the real defect is elsewhere.
       ("merging device A into B continues the same episode row and records lineage", #4867).
       The test clears `DeviceCorrelationCache` explicitly pending task 9.2.
 
-- [ ] 7.6 **Verify before building a merge-specific clear reason.** In this world a merge
-      cannot silence a still-reporting producer, so `clear_reason: "stale"` is honest and a
-      distinct `identity_merged` state would be a concept operators must learn for a case that
-      does not occur. Test instead whether a merge can transiently push an SNMP series onto the
-      `{:withhold, ...}` drop path in `resolve_snmp_anomaly_device_uid`, where rows are
-      discarded entirely — that is the one plausible merge-caused silence. Build the distinct
-      reason only if that test fails.
+- [x] 7.6 Resolve SNMP anomalies when metrics still carry a merged source UID (#4867).
+      See design D7 and the regressions in `device_correlation_test.exs` and
+      `device_correlation_hourly_db_test.exs`.
 
 - [ ] 7.7 Take an explicit position on episode scope: per series, or per series per detector.
       Core collapses the edge's drift and spike finding identities into one recomputed hash, so
       a drift verdict can fold onto a spike episode's open row. Independent of merges, but it
       is decided by the same upsert this section changes.
 
-- [ ] 7.8 Harden or document the incidental dependency. Core's resolution lands on the survivor
-      only because the source device is tombstoned **and** its anchors were reassigned;
-      `DeviceCorrelation` never calls `follow_canonical_device_id/2` and never reads
-      `MergeAudit`. Either route the anomaly path through the merge-aware resolver, or assert
-      both preconditions in a test so a future merge variant cannot silently break continuation.
+- [x] 7.8 Verify live merge targets for agent, workload and SNMP correlation (#4867).
+      `device_correlation_test.exs` also checks source tombstoning and identifier
+      reassignment for IP and hostname lookups.
 
 ## 8. Repair stranded rows
 
 - [ ] 8.1 Build the declared inventory of device-keyed tables, each marked reassign / leave /
       cannot-reassign. Explicit, not derived by scanning column names. Include
       `anomaly_episodes.device_uid` for historical repair (task 7.2).
-- [ ] 8.2 Chain resolver: walk `merge_audit` to the terminal canonical device, with a depth
+- [x] 8.2 Chain resolver: walk `merge_audit` to the terminal canonical device, with a depth
       cap and cycle detection.
 - [ ] 8.3 `IdentityStrandedRowRepair` Oban job: keyset-batched, idempotent, resumable,
       with a bounded batch size and an inter-batch pause.

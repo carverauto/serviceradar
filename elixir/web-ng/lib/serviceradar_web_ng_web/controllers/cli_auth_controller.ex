@@ -22,7 +22,8 @@ defmodule ServiceRadarWebNGWeb.CliAuthController do
      `slow_down`, `expired_token`, `access_denied`). On approval, we mint
      a Guardian JWT (`typ: "api"`, default 30-day TTL), persist the
      `cli_sessions` metadata row keyed on the JWT's jti, and return the
-     token in the OAuth shape the CLI already parses.
+     token in the OAuth shape the CLI already parses. An approval buys one
+     token: a later poll with the same device code gets `invalid_grant`.
 
   Tokens validate through the existing `ApiAuth` plug — same code path
   as the existing OAuth `password` and `client_credentials` grants.
@@ -295,10 +296,24 @@ defmodule ServiceRadarWebNGWeb.CliAuthController do
         error_response(conn, 400, "expired_token", "Device code expired")
 
       row.status == :approved ->
-        issue_token(conn, row, settings, actor)
+        exchange_device_authorization(conn, row, settings, actor)
 
       true ->
         error_response(conn, 400, "invalid_grant", "Device authorization in unexpected state")
+    end
+  end
+
+  defp exchange_device_authorization(conn, row, settings, actor) do
+    case DeviceAuthorization.consume(row, actor: actor) do
+      {:ok, _consumed} ->
+        issue_token(conn, row, settings, actor)
+
+      {:error, :state_changed} ->
+        error_response(conn, 400, "invalid_grant", "This device code has already been used. Sign in again")
+
+      {:error, reason} ->
+        Logger.error("CLI device code exchange failed: #{inspect(reason)}")
+        error_response(conn, 500, "server_error", "Failed to issue token")
     end
   end
 

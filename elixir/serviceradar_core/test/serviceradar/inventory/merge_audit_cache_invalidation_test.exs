@@ -125,6 +125,63 @@ defmodule ServiceRadar.Inventory.MergeAuditCacheInvalidationTest do
     assert DeviceCorrelationCache.lookup(mqtt_ip_key(@other_ip)) == :negative
   end
 
+  test "identity transition evicts survivor-keyed negative SNMP entries while keeping hits and non-SNMP misses" do
+    start_pubsub_if_needed()
+    start_caches_if_needed()
+    remote = start_remote_publisher!()
+
+    survivor_snmp_key =
+      DeviceCorrelationCache.cache_key(%{
+        device_uid: @to_id,
+        partition: "default",
+        metric_name: "ifHCOutOctets",
+        if_index: 20
+      })
+
+    survivor_snmp_target_key =
+      DeviceCorrelationCache.cache_key(%{
+        device_uid: @to_id,
+        target_device_ip: @other_ip,
+        partition: "default",
+        metric_name: "ifHCOutOctets",
+        if_index: 20
+      })
+
+    survivor_snmp_hit_key =
+      DeviceCorrelationCache.cache_key(%{
+        device_uid: @to_id,
+        partition: "default",
+        metric_name: "ifHCInOctets",
+        if_index: 10
+      })
+
+    survivor_uid_miss_key = uid_key(@to_id)
+
+    unrelated_snmp_miss_key =
+      DeviceCorrelationCache.cache_key(%{
+        device_uid: @other_id,
+        partition: "default",
+        metric_name: "ifHCOutOctets",
+        if_index: 20
+      })
+
+    DeviceCorrelationCache.put(survivor_snmp_key, nil)
+    DeviceCorrelationCache.put(survivor_snmp_target_key, nil)
+    DeviceCorrelationCache.put(survivor_snmp_hit_key, @to_id)
+    DeviceCorrelationCache.put(survivor_uid_miss_key, nil)
+    DeviceCorrelationCache.put(unrelated_snmp_miss_key, nil)
+
+    publish_from_remote_until(remote, create_notification(%{}), fn ->
+      DeviceCorrelationCache.lookup(survivor_snmp_key) == :miss
+    end)
+
+    assert DeviceCorrelationCache.lookup(survivor_snmp_key) == :miss
+    assert DeviceCorrelationCache.lookup(survivor_snmp_target_key) == :miss
+    assert DeviceCorrelationCache.lookup(survivor_snmp_hit_key) == {:hit, @to_id}
+    assert DeviceCorrelationCache.lookup(survivor_uid_miss_key) == :negative
+    assert DeviceCorrelationCache.lookup(unrelated_snmp_miss_key) == :negative
+  end
+
   defp seed_caches do
     IdentityCache.put(@from_ip, identity_record(@from_id))
     IdentityCache.put(@alias_ip, identity_record(@from_id))

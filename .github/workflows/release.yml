@@ -1336,6 +1336,7 @@ jobs:
         if: ${{ needs.publish.outputs.prerelease != 'true' && steps.parallel_assets.outcome == 'success' && steps.finalize_release.outcome == 'success' }}
         env:
           DEMO_RELEASE_BRANCH: demo/prod-release
+          RELEASE_COMMIT: ${{ needs.publish.outputs.commit }}
         run: |
           set -euo pipefail
           if [[ -z "${GITHUB_TOKEN:-}" ]]; then
@@ -1353,4 +1354,4 @@ jobs:
           git fetch demo-release "refs/heads/${DEMO_RELEASE_BRANCH}:refs/remotes/demo-release/${DEMO_RELEASE_BRANCH}" || true
           git push --force-with-lease demo-release "HEAD:refs/heads/${DEMO_RELEASE_BRANCH}"
 
-          echo "Advanced ${DEMO_RELEASE_BRANCH} to ${{ needs.publish.outputs.commit }}"
+          echo "Advanced ${DEMO_RELEASE_BRANCH} to ${RELEASE_COMMIT}"

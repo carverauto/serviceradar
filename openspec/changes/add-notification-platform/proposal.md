@@ -119,8 +119,7 @@ not a repackage.
   PagerDuty acknowledgement webhooks) reusing the northbound HMAC callback stack
   verbatim - token from header/Bearer/body, sha256-only persistence, HMAC-SHA256
   over `<timestamp>.<raw_body>`, 300 s tolerance - which requires registering the
-  notification callback route prefix with `ServiceRadarWebNGWeb.Api.RawBodyReader`,
-  since it buffers raw bodies only for registered prefixes.
+  notification callback route prefix with `ServiceRadarWebNGWeb.Api.RawBodyReader`.
 - **BREAKING**: adds a `:snooze` transition to the `Alert` state machine, a
   `snooze_until` timestamp, and an `acknowledged_by_user_id` foreign key
   alongside the existing free-text column.

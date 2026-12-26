@@ -15,9 +15,13 @@ defmodule ServiceRadarWebNG.DeclarativeChecks do
   alias ServiceRadar.DeclarativeChecks.LegacyImporter
   alias ServiceRadar.DeclarativeChecks.SchemaValidator
   alias ServiceRadar.DeclarativeChecks.TestRunner
+  alias ServiceRadar.Identity.RBAC, as: CoreRBAC
   alias ServiceRadarWebNG.NetworkCredentials
+  alias ServiceRadarWebNG.SRQL.EntityAccess
 
   require Ash.Query
+
+  @all_dashboards_permission "analytics.dashboards.view_all"
 
   @spec supported_posture_evaluators() :: [String.t()]
   def supported_posture_evaluators do
@@ -152,10 +156,36 @@ defmodule ServiceRadarWebNG.DeclarativeChecks do
     end
   end
 
+  @doc """
+  Runs a check once for the caller in `opts[:scope]`, without storing a result.
+
+  Its `srql_query` nodes read only what that caller may read through the SRQL API.
+  A query on any other entity refuses the run with `Ash.Error.Forbidden`.
+  """
   @spec test_run(String.t() | map(), map(), keyword()) :: {:ok, map()} | {:error, term()}
   def test_run(target_or_doc, params \\ %{}, opts \\ [])
       when (is_binary(target_or_doc) or is_map(target_or_doc)) and is_map(params) do
-    TestRunner.run_ephemeral(target_or_doc, params, core_opts(opts))
+    scope = Keyword.get(opts, :scope)
+    run_opts = opts |> core_opts() |> Keyword.put(:srql_authorizer, &authorize_srql(&1, scope))
+
+    TestRunner.run_ephemeral(target_or_doc, params, run_opts)
+  end
+
+  defp authorize_srql(query, scope) do
+    with :ok <- EntityAccess.authorize(query, scope),
+         :ok <- authorize_dashboards(query, scope) do
+      {:ok, EntityAccess.camera_scope(query, scope)}
+    end
+  end
+
+  # `EntityAccess` leaves dashboards to the scoped Ash read behind the SRQL API. A
+  # check reads every dashboard, so it needs the permission that read asks for to
+  # show dashboards that are not the caller's own or shared with them.
+  defp authorize_dashboards(query, scope) do
+    if EntityAccess.permission_for_query(query) != :passthrough or
+         CoreRBAC.Catalog.holds?(EntityAccess.permission_set(scope), @all_dashboards_permission),
+       do: :ok,
+       else: {:error, :forbidden}
   end
 
   @spec clone_service_check(map() | String.t(), keyword()) :: {:ok, map()} | {:error, term()}

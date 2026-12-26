@@ -498,14 +498,7 @@ Conventions that apply to every phase:
       render one page per `ActionToken.public_reason/1` answer, so the endpoint
       cannot enumerate deliveries.
 - [x] 1.6.4 Register the notification callback route prefix with
-      `ServiceRadarWebNGWeb.Api.RawBodyReader`. It buffers raw bodies ONLY for
-      registered path prefixes, and today the only registered prefix is
-      `@callback_prefix "/api/northbound/action-callbacks/"`
-      (`elixir/web-ng/lib/serviceradar_web_ng_web/api/raw_body_reader.ex:4`).
-      Convert it to a prefix list that also buffers
-      `/api/notifications/callbacks/`. Skipping this does not fail loudly: the
-      verifier falls back to a re-encoded body and breaks signatures for exactly
-      the providers that sign bytes.
+      `ServiceRadarWebNGWeb.Api.RawBodyReader` to preserve the signed bytes.
 - [x] 1.6.4a Add a test that asserts the notification callback prefix is
       registered with `RawBodyReader` and that the raw body reaching the
       controller is byte-identical to what was posted. A prose-only registration
@@ -2114,11 +2107,9 @@ one is a silent-failure source if done per-provider.
       `custom_headers` against the current API schema before committing to it.
 - [x] 4.3.5 Confirm the notification callback route prefix registered with
       `ServiceRadarWebNGWeb.Api.RawBodyReader` in 1.6.4 actually covers the routes
-      these three providers post to. `RawBodyReader` buffers raw bodies only for
-      registered prefixes, and an unregistered prefix fails silently by verifying
-      against a re-encoded body - which breaks exactly the providers that sign
-      bytes. Extend the registered prefix list if a provider needs a route outside
-      it, and cover it with the byte-identity test from 1.6.4a.
+      these three providers post to. Extend the registered prefix list if a
+      provider needs a route outside it, and cover it with the byte-identity
+      test from 1.6.4a.
 - [x] 4.3.6 Record `actor_kind: :external_principal` for identities that are not
       mapped platform users, and write a `NotificationAcknowledgement` row with
       `source: :callback` for every accepted native interaction, exactly as the

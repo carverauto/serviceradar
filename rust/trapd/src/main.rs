@@ -21,6 +21,7 @@ use env_logger::Env;
 use futures::Stream;
 use log::{info, warn};
 use serde::Serialize;
+use serviceradar_cert_policy::nats_stream;
 use std::pin::Pin;
 use std::sync::Once;
 use std::{fs, net::SocketAddr, path::PathBuf};
@@ -165,7 +166,7 @@ async fn main() -> Result<()> {
     };
 
     if let Err(e) = ensure_stream(&js, &cfg).await {
-        warn!("failed to ensure stream {}: {e}", cfg.stream_name);
+        warn!("failed to ensure stream {}: {e:#}", cfg.stream_name);
     }
 
     let mut buf = vec![0u8; 65535];
@@ -282,7 +283,23 @@ async fn ensure_stream(js: &async_nats::jetstream::Context, cfg: &Config) -> Res
             }
 
             if changed {
-                js.update_stream(updated_config).await?;
+                match js.update_stream(updated_config).await {
+                    Ok(_) => {}
+                    Err(err) if nats_stream::update_refused(&err) => {
+                        nats_stream::require_stream_covers(
+                            js,
+                            &cfg.stream_name,
+                            std::slice::from_ref(&cfg.subject),
+                        )
+                        .await
+                        .map_err(anyhow::Error::from_boxed)?;
+                        warn!(
+                            "stream '{}' configuration is managed elsewhere (update: {err}); using it as it is",
+                            cfg.stream_name
+                        );
+                    }
+                    Err(err) => return Err(err.into()),
+                }
             }
         }
         Err(_) => {
@@ -293,7 +310,14 @@ async fn ensure_stream(js: &async_nats::jetstream::Context, cfg: &Config) -> Res
                 num_replicas: cfg.stream_replicas,
                 ..Default::default()
             };
-            js.get_or_create_stream(stream_config).await?;
+            js.get_or_create_stream(stream_config)
+                .await
+                .with_context(|| {
+                    format!(
+                        "stream '{}' for subject '{}' could not be created",
+                        cfg.stream_name, cfg.subject
+                    )
+                })?;
         }
     }
 

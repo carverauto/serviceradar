@@ -16,12 +16,9 @@ the survivor only to confirm it exists and discards the result; every write targ
 tables. Any fence built on "the survivor changed" has nothing to observe: no timestamp
 moves, no trigger fires, no CDC event on `ocsf_devices`.
 
-Before the fence, `Resolver.follow_canonical_device_id/2` was reachable
-from three call sites, none of them a write path holding a device id. The helper that looks
-like it re-resolves before a write — `DeviceCorrelation.explicit_device_uid` — short-circuits
-on `"sr:" <> _` and returns the uid verbatim with no existence check
-(`device_correlation.ex:219-233`). Every canonical uid is `sr:<uuid>`, so that guard is a
-no-op in production.
+Before the fence, explicit device UIDs bypassed merge resolution. See
+[design D10](design.md#d10-follow-explicit-device-uids-before-edge-projection)
+for the fix.
 
 A merge notification can arrive after a writer has resolved a device. To detect a
 transition at write time, the writer must pin the identity revision at resolution time.

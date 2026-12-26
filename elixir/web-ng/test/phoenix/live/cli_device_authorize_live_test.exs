@@ -20,6 +20,8 @@ defmodule ServiceRadarWebNGWeb.CliDeviceAuthorizeLiveTest do
 
   @moduletag :integration
 
+  @path "/cli/auth/device?user_code="
+
   describe "unauthenticated visitor" do
     test "redirects to log-in with the user_code preserved in return_to", %{conn: conn} do
       assert {:error, {:redirect, %{to: redirect_to}}} =
@@ -81,6 +83,43 @@ defmodule ServiceRadarWebNGWeb.CliDeviceAuthorizeLiveTest do
       assert row.status == :denied
     end
 
+    test "a page left open cannot move an approval to another user", %{conn: conn, user: user} do
+      mint_pending("GHJK-LMNP")
+      other = AccountsFixtures.user_fixture(%{role: :operator})
+      {:ok, stale, _html} = Phoenix.ConnTest.build_conn() |> log_in_user(other) |> live(@path <> "GHJK-LMNP")
+
+      {:ok, view, _html} = live(conn, @path <> "GHJK-LMNP")
+      view |> element("button", "Approve") |> render_click()
+
+      assert stale |> element("button", "Approve") |> render_click() =~ "no longer pending"
+      assert %{status: :approved, user_id: approver} = stored("GHJK-LMNP")
+      assert approver == user.id
+    end
+
+    test "a page left open cannot reverse the first answer", %{conn: conn} do
+      for {code, first, second, status} <- [
+            {"HJKL-MNPQ", "Deny", "Approve", :denied},
+            {"JKLM-NPQR", "Approve", "Deny", :approved}
+          ] do
+        mint_pending(code)
+        {:ok, stale, _html} = live(conn, @path <> code)
+        {:ok, view, _html} = live(conn, @path <> code)
+        view |> element("button", first) |> render_click()
+
+        assert stale |> element("button", second) |> render_click() =~ "no longer pending"
+        assert stored(code).status == status
+      end
+    end
+
+    test "a page left open past the code's expiry cannot approve it", %{conn: conn} do
+      row = mint_pending("KLMN-PQRS")
+      {:ok, view, _html} = live(conn, @path <> "KLMN-PQRS")
+      backdate_expiry!(row)
+
+      assert view |> element("button", "Approve") |> render_click() =~ "This code has expired"
+      assert %{status: :pending, user_id: nil} = stored("KLMN-PQRS")
+    end
+
     test "unknown code lands on the :unknown error state", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/cli/auth/device?user_code=ZZZZ-ZZZZ")
 
@@ -120,6 +159,8 @@ defmodule ServiceRadarWebNGWeb.CliDeviceAuthorizeLiveTest do
   end
 
   ## Helpers
+
+  defp stored(user_code), do: DeviceAuthorization.get_by_user_code!(user_code, actor: SystemActor.system(:test))
 
   defp mint_pending(user_code) do
     actor = SystemActor.system(:test)

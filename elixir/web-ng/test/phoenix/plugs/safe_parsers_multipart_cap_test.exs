@@ -9,7 +9,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsersMultipartCapTest do
   @moduletag :db_free
 
   @envelope 67_108_864
-  @ordinary 8_388_608
+  @ordinary 1_048_576
   @boundary "synthetic"
 
   test "a normal multipart body still parses on a non-upload route" do
@@ -19,10 +19,21 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsersMultipartCapTest do
     assert conn.body_params["note"] == "ok"
   end
 
-  test "multipart bodies on routes that do not take package uploads stop at the lower cap" do
+  # `LargeJsonBodyTest` covers the two routes that read an uploaded file.
+  @paths_without_upload [
+    "/api/v1/scans",
+    "/api/v1/dashboard-packages/example/enable",
+    "/devices",
+    "/v1/field-survey/auth-check",
+    "/admin/plugins/new",
+    "/settings/agents/plugins/pkg-1",
+    "/settings/dashboards/packages"
+  ]
+
+  test "multipart bodies on routes that do not take uploads stop at the ordinary cap" do
     payload = :binary.copy("a", @ordinary)
 
-    for path <- ["/api/v1/scans", "/devices", "/v1/field-survey/auth-check"] do
+    for path <- @paths_without_upload do
       conn = post_multipart(path, payload)
 
       assert conn.halted
@@ -31,27 +42,16 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsersMultipartCapTest do
     end
   end
 
-  test "package upload routes accept a multipart body above the ordinary cap" do
-    payload = :binary.copy("a", @ordinary)
+  test "multipart files on routes that do not take uploads stop at the ordinary cap" do
+    file_size = @ordinary - byte_size(multipart_file_body(""))
+    ordinary_conn = post_multipart_file("/devices", :binary.copy("f", file_size))
+    refute ordinary_conn.halted
+    assert %Plug.Upload{filename: "upload.bin"} = ordinary_conn.body_params["file"]
 
-    for path <- [
-          "/api/v1/dashboard-packages",
-          "/admin/plugins/new",
-          "/settings/agents/plugins/pkg-1",
-          "/settings/dashboards/packages"
-        ] do
-      conn = post_multipart(path, payload)
+    oversized_file = :binary.copy("f", file_size + 1)
 
-      refute conn.halted
-      assert conn.body_params["note"] == payload
-    end
-  end
-
-  test "multipart file uploads respect the per-route file_length cap" do
-    oversized_ordinary_file = :binary.copy("f", @ordinary + 1)
-
-    for path <- ["/api/v1/scans", "/devices"] do
-      conn = post_multipart_file(path, oversized_ordinary_file)
+    for path <- @paths_without_upload do
+      conn = post_multipart_file(path, oversized_file)
 
       assert conn.halted
       assert conn.status == 400
@@ -62,10 +62,24 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsersMultipartCapTest do
     assert sign_in_conn.halted
     assert sign_in_conn.status == 400
     assert sign_in_conn.resp_body =~ "malformed_request"
+  end
 
-    package_conn = post_multipart_file("/api/v1/dashboard-packages", oversized_ordinary_file)
-    refute package_conn.halted
-    assert %Plug.Upload{filename: "upload.bin"} = package_conn.body_params["file"]
+  test "ordinary multipart requests share one 1 MiB body limit across files and fields" do
+    file = file_part(:binary.copy("f", 768 * 1024))
+    note = note_part(:binary.copy("a", 768 * 1024))
+
+    accepted = post_multipart_parts("/api/query", [file, note_part("ok")])
+    refute accepted.halted
+    assert %Plug.Upload{path: stored} = accepted.body_params["file"]
+    assert File.stat!(stored).size == 768 * 1024
+    assert accepted.body_params["note"] == "ok"
+
+    for parts <- [[file, note], [note, file]] do
+      refused = post_multipart_parts("/api/query", parts)
+      assert refused.halted
+      assert refused.status == 400
+      assert refused.resp_body =~ "malformed_request"
+    end
   end
 
   test "sign-in and token requests take only a small body" do
@@ -78,36 +92,23 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsersMultipartCapTest do
     end
   end
 
-  test "json bodies keep the endpoint envelope" do
-    parent = self()
-
-    opts =
-      SafeParsers.init(
-        parsers: [:urlencoded, :multipart, :json],
-        pass: ["*/*"],
-        json_decoder: Jason,
-        body_reader: {__MODULE__, :read_body, [parent]},
-        length: @envelope
-      )
-
-    "POST"
-    |> conn("/api/v1/scans", ~s({"scan":"synthetic"}))
-    |> put_req_header("content-type", "application/json")
-    |> SafeParsers.call(opts)
-
-    assert_receive {:parser_length, @envelope}
-  end
-
-  def read_body(conn, opts, parent) do
-    send(parent, {:parser_length, Keyword.get(opts, :length)})
-    {:ok, "", conn}
-  end
-
   defp post_multipart(path, payload),
     do: post_body(path, multipart_body(payload), "multipart/form-data; boundary=#{@boundary}")
 
   defp post_multipart_file(path, payload),
     do: post_body(path, multipart_file_body(payload), "multipart/form-data; boundary=#{@boundary}")
+
+  defp post_multipart_parts(path, parts) do
+    body = Enum.map_join(parts, &("--#{@boundary}\r\n" <> &1 <> "\r\n")) <> "--#{@boundary}--\r\n"
+    post_body(path, body, "multipart/form-data; boundary=#{@boundary}")
+  end
+
+  defp file_part(content) do
+    ~s(Content-Disposition: form-data; name="file"; filename="upload.bin"\r\n) <>
+      "Content-Type: application/octet-stream\r\n\r\n" <> content
+  end
+
+  defp note_part(content), do: ~s(Content-Disposition: form-data; name="note"\r\n\r\n) <> content
 
   defp post_form(path, value), do: post_body(path, "value=" <> value, "application/x-www-form-urlencoded")
 

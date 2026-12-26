@@ -68,6 +68,8 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelationCache do
   @device_uid_index Enum.find_index(@key_fields, &(&1 == :device_uid))
   @ip_index Enum.find_index(@key_fields, &(&1 == :ip))
   @target_device_ip_index Enum.find_index(@key_fields, &(&1 == :target_device_ip))
+  @metric_name_index Enum.find_index(@key_fields, &(&1 == :metric_name))
+  @if_index_index Enum.find_index(@key_fields, &(&1 == :if_index))
 
   # Client API
 
@@ -231,13 +233,12 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelationCache do
 
   defp invalidate_identity_transition(table, %{from_device_id: from_device_id} = transition) do
     match_spec =
-      maybe_add_ip_match(
-        [
-          {{:_, {:hit, from_device_id}, :_}, [], [true]},
-          key_match_spec(@device_uid_index, from_device_id)
-        ],
-        Map.get(transition, :from_device_ip)
-      )
+      [
+        {{:_, {:hit, from_device_id}, :_}, [], [true]},
+        key_match_spec(@device_uid_index, from_device_id)
+      ]
+      |> maybe_add_survivor_snmp_miss_match(Map.get(transition, :to_device_id))
+      |> maybe_add_ip_match(Map.get(transition, :from_device_ip))
 
     :ets.select_delete(table, match_spec)
     :ok
@@ -245,6 +246,27 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelationCache do
     ArgumentError ->
       :ok
   end
+
+  # When A merges into B, B can hold a cached negative SNMP tuple entry
+  # (keyed by B's device_uid plus metric_name/if_index, with or without a
+  # target_device_ip) for a series whose rows still carry A's device_id. Evict
+  # only negative SNMP entries for the survivor so unrelated hits and non-SNMP
+  # entries on B stay warm.
+  defp maybe_add_survivor_snmp_miss_match(match_spec, to_device_id)
+       when is_binary(to_device_id) and to_device_id != "" do
+    key_pattern =
+      @key_wildcard
+      |> put_elem(@device_uid_index, to_device_id)
+      |> put_elem(@metric_name_index, :"$1")
+      |> put_elem(@if_index_index, :"$2")
+
+    [
+      {{key_pattern, :negative, :_}, [{:"/=", :"$1", nil}, {:"/=", :"$2", nil}], [true]}
+      | match_spec
+    ]
+  end
+
+  defp maybe_add_survivor_snmp_miss_match(match_spec, _to_device_id), do: match_spec
 
   defp maybe_add_ip_match(match_spec, ip) when is_binary(ip) and ip != "" do
     [

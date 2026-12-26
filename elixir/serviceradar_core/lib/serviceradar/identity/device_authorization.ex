@@ -18,13 +18,21 @@ defmodule ServiceRadar.Identity.DeviceAuthorization do
       :pending -> :approved   (user clicked Approve in the LiveView)
       :pending -> :denied     (user clicked Deny)
       :pending -> :expired    (TTL hit before user acted, or cleanup job ran)
-      :approved -> :expired   (linked CliSession's JWT TTL elapsed)
+      :approved -> :expired   (the CLI polls after the device code expires)
+      :denied -> :expired     (the CLI polls after the device code expires)
+
+  `consume/2` stamps `consumed_at` before token issuance. The code stays
+  consumed even if issuance fails.
   """
 
   use Ash.Resource,
     domain: ServiceRadar.Identity,
     data_layer: AshPostgres.DataLayer,
     authorizers: [Ash.Policy.Authorizer]
+
+  # Remote `Ash.Expr.expr/1` is a macro. Without this require, Elixir
+  # evaluates the filter body and rejects `status` as an unbound variable.
+  require Ash.Expr
 
   @valid_statuses [:pending, :approved, :denied, :expired]
 
@@ -39,8 +47,6 @@ defmodule ServiceRadar.Identity.DeviceAuthorization do
     define :get_by_user_code, action: :by_user_code, args: [:user_code]
     define :get_by_device_code_hash, action: :by_device_code_hash, args: [:device_code_hash]
     define :list_by_user, action: :by_user, args: [:user_id]
-    define :approve, args: [:user_id]
-    define :deny, args: []
     define :record_poll, args: []
     define :slow_down, args: []
     define :expire, args: []
@@ -122,6 +128,11 @@ defmodule ServiceRadar.Identity.DeviceAuthorization do
       change set_attribute(:status, :denied)
     end
 
+    update :consume do
+      description "Mark the row exchanged for a token (called through `consume/2`)"
+      change atomic_update(:consumed_at, expr(now()))
+    end
+
     update :record_poll do
       description "Bump last_polled_at — called from the token endpoint on every poll"
       change atomic_update(:last_polled_at, expr(now()))
@@ -182,7 +193,7 @@ defmodule ServiceRadar.Identity.DeviceAuthorization do
     end
 
     # Polling-side updates run from the controller as a system actor.
-    policy action([:record_poll, :slow_down, :expire, :destroy]) do
+    policy action([:consume, :record_poll, :slow_down, :expire, :destroy]) do
       authorize_if actor_attribute_equals(:role, :system)
     end
 
@@ -253,6 +264,11 @@ defmodule ServiceRadar.Identity.DeviceAuthorization do
       public? true
     end
 
+    attribute :consumed_at, :utc_datetime_usec do
+      public? true
+      description "When the approval was exchanged for a token"
+    end
+
     create_timestamp :inserted_at
     update_timestamp :updated_at
   end
@@ -271,4 +287,62 @@ defmodule ServiceRadar.Identity.DeviceAuthorization do
     identity :unique_user_code, [:user_code]
     identity :unique_device_code_hash, [:device_code_hash]
   end
+
+  # Each function below moves the stored row on only from the state it needs,
+  # whatever the caller's copy says. The filter is applied on the changeset, not
+  # inside the action: an action-level filter is dropped on the atomic path.
+
+  @doc """
+  Approves a pending, unexpired row for `user_id`.
+
+  Returns `{:error, :state_changed}` if the stored row is no longer pending or
+  has expired, even inside a caller's transaction.
+  """
+  @spec approve(Ash.Resource.record(), String.t(), keyword()) ::
+          {:ok, Ash.Resource.record()} | {:error, :state_changed | term()}
+  def approve(record, user_id, opts) do
+    transition(record, :approve, %{user_id: user_id}, pending(), opts)
+  end
+
+  @doc """
+  Denies a pending, unexpired row.
+
+  Returns `{:error, :state_changed}` if the stored row is no longer pending or
+  has expired, even inside a caller's transaction.
+  """
+  @spec deny(Ash.Resource.record(), keyword()) ::
+          {:ok, Ash.Resource.record()} | {:error, :state_changed | term()}
+  def deny(record, opts), do: transition(record, :deny, %{}, pending(), opts)
+
+  @doc """
+  Consumes an approved, unexpired device code once.
+
+  Returns `{:error, :state_changed}` if the stored row is no longer approved,
+  has expired or has already been consumed, even inside a caller's transaction.
+  """
+  @spec consume(Ash.Resource.record(), keyword()) ::
+          {:ok, Ash.Resource.record()} | {:error, :state_changed | term()}
+  def consume(record, opts) do
+    unspent =
+      Ash.Expr.expr(status == :approved and is_nil(consumed_at) and expires_at > now())
+
+    transition(record, :consume, %{}, unspent, opts)
+  end
+
+  defp pending, do: Ash.Expr.expr(status == :pending and expires_at > now())
+
+  defp transition(record, action, input, state, opts) do
+    record
+    |> Ash.Changeset.for_update(action, input, actor: Keyword.fetch!(opts, :actor))
+    |> Ash.Changeset.filter(state)
+    |> Ash.update(rollback_on_error?: false)
+    |> case do
+      {:ok, updated} -> {:ok, updated}
+      {:error, error} -> {:error, if(stale?(error), do: :state_changed, else: error)}
+    end
+  end
+
+  defp stale?(%Ash.Error.Changes.StaleRecord{}), do: true
+  defp stale?(%{errors: errors}) when is_list(errors), do: Enum.any?(errors, &stale?/1)
+  defp stale?(_error), do: false
 end
