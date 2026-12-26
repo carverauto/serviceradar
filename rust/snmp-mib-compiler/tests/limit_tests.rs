@@ -93,3 +93,32 @@ fn a_path_outside_the_manifest_directory_is_refused() {
         );
     }
 }
+
+/// A version 1 trap has no OID of its own until it is resolved.
+#[test]
+fn mass_traps_with_one_number_are_refused() {
+    let traps: String = (0..1100)
+        .map(|number| format!("trap{number} TRAP-TYPE ENTERPRISE acme DESCRIPTION \"x\" ::= 1\n"))
+        .collect();
+    let text = format!(
+        "ACME-TRAP-MIB DEFINITIONS ::= BEGIN\n\
+         IMPORTS enterprises FROM RFC1155-SMI TRAP-TYPE FROM RFC-1215;\n\
+         acme OBJECT IDENTIFIER ::= {{ enterprises 99999 }}\n{traps}END\n"
+    );
+    let refused = Collection::single(&text).try_compile();
+    assert_eq!(limit(refused), "repeated OIDs");
+}
+
+/// `RFC-1213` is an old name of RFC1213-MIB, which the resolver then reads, so the chain
+/// goes on there.
+#[test]
+fn an_import_chain_through_an_old_module_name_counts() {
+    // 256 modules in a row, the longest chain that is accepted.
+    let chain = import_chain(255).replacen("CHAIN0-MIB", "RFC1213-MIB", 1);
+    assert!(Collection::single(&chain).try_compile().is_ok());
+
+    let top = "ACME-MIB DEFINITIONS ::= BEGIN\nIMPORTS base FROM RFC-1213;\n\
+        top OBJECT IDENTIFIER ::= { base 1 }\nEND\n";
+    let refused = Collection::single(&format!("{top}{chain}")).try_compile();
+    assert_eq!(limit(refused), "import chain length");
+}

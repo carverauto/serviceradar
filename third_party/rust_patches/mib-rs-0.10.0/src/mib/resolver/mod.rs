@@ -14,14 +14,14 @@
 
 mod checks;
 mod context;
-mod imports;
+pub(crate) mod imports;
 mod navigation;
 mod oids;
 mod registration;
 pub(crate) mod rules;
 mod semantics;
 mod types;
-mod util;
+pub(crate) mod util;
 
 use crate::ir;
 use crate::source::SourceSet;

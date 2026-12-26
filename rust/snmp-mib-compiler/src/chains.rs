@@ -1,7 +1,7 @@
 //! Refuses long chains before the compile, which follows them recursively.
 
 use crate::CompileError;
-use crate::closure::Closure;
+use crate::closure::{Closure, imported};
 use crate::library::{Library, ModuleId};
 use crate::limits::{MAX_IMPORT_CHAIN, MAX_TYPE_CHAIN};
 use std::collections::{HashMap, HashSet};
@@ -64,7 +64,7 @@ impl<'a> Links<'a> {
     fn new(library: &'a Library, closure: &Closure, id: ModuleId) -> Self {
         let parsed = &library.modules[id].parsed;
         let found = parsed.imports.iter().filter_map(|import| {
-            let module = *closure.get(import.module.as_str())?;
+            let module = imported(closure, &import.module)?;
             Some((import.symbol.as_str(), module))
         });
         let symbols: HashMap<_, _> = found
