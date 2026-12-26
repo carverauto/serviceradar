@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Protected release contract of the external Wasm plugin workflow, checked on the parsed YAML.
 
-This is a contract on the structure of the workflow, not a run of it. A required command is
-recognised only at the start of a shell line, after keywords, assignments and known wrappers.
+The build job's input and provenance guards and the publisher's bundle validation step are
+executed with controlled inputs and stub tools. Everything else is a contract on the parsed
+structure, where a required command is recognised only at the start of a simple shell command.
 """
 
 import os
@@ -28,7 +29,6 @@ WRAPPERS = {"bash", "sh", "python3"}
 HARBOR_WRAPPER = "${HARBOR_PUBLISH_TOOL}"
 HARBOR_MODES = {"build", "protected"}
 RELEASE_REFS = "^refs/heads/(staging|main)$"
-PLUGIN_REPOSITORY = "^carverauto/serviceradar-plugin-[a-z0-9]+([a-z0-9-]*[a-z0-9])?$"
 READ_TOKEN = "EXTERNAL_PLUGIN_GITHUB_READ_TOKEN"
 PUBLISH_TOKEN = "EXTERNAL_PLUGIN_GITHUB_PUBLISH_TOKEN"
 SIGNING_MATERIAL = {"PLUGIN_UPLOAD_SIGNING_PRIVATE_KEY", "COSIGN_KEY_REF", PUBLISH_TOKEN}
@@ -163,21 +163,17 @@ def external_code_runs(run):
             inside = False
             continue
         script = interpreter_script(arguments) if name in WRAPPERS else None
-        paths = [program] + ([script] if script else [])
+        relative_script = bool(script) and not script.startswith(("/", "$", "~"))
         if (name == "make"
                 or (name in ("go", "tinygo") and arguments[:1] in (["test"], ["run"], ["generate"]))
-                or any(in_external_checkout(path) for path in paths)
-                or (inside and any(is_relative(path) for path in paths))):
+                or any(in_external_checkout(path) for path in [program] + ([script] if script else []))
+                or (inside and (is_relative(program) or relative_script))):
             found.append(" ".join(words))
     return found
 
 
 def calls(step, program):
     return [words[1:] for words in command_lines(step) if os.path.basename(words[0]) == program]
-
-
-def matches_pattern(arguments, pattern):
-    return any(arguments[i:i + 2] == ["=~", pattern] for i in range(len(arguments)))
 
 
 class ReleaseWorkflowTest(unittest.TestCase):
@@ -205,12 +201,92 @@ class ReleaseWorkflowTest(unittest.TestCase):
         triggers = self.workflow.get("on", self.workflow.get(True))
         self.assertIn("plugin_repository", triggers["workflow_dispatch"]["inputs"])
 
-    def test_build_job_gates_ref_repository_and_provenance(self):
-        for pattern in (RELEASE_REFS, PLUGIN_REPOSITORY):
-            with self.subTest(pattern=pattern):
-                self.step_calling(self.build, "[[", lambda arguments: matches_pattern(arguments, pattern))
-        self.step_calling(self.build, "git",
-                          lambda arguments: {"merge-base", "--is-ancestor"} <= set(arguments))
+    def run_step(self, step, values, stubs=None, env=None, files=None, collect=()):
+        """Run one step's shell text as the runner would; return the result, GITHUB_OUTPUT and collected files."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for relative, text in {**{f"bin/{name}": f"#!/usr/bin/env bash\n{body}"
+                                      for name, body in (stubs or {}).items()}, **(files or {})}.items():
+                (root / relative).parent.mkdir(parents=True, exist_ok=True)
+                (root / relative).write_text(text, encoding="utf-8")
+                if relative.startswith("bin/"):
+                    (root / relative).chmod(0o755)
+            output = root / "github-output"
+            output.touch()
+            result = subprocess.run(
+                ["bash", "-e", "-c", render(step["run"], values)], cwd=root,
+                env={**os.environ,
+                     **{name: render(str(value), values) for name, value in step.get("env", {}).items()},
+                     "PATH": f"{root / 'bin'}:{os.environ['PATH']}", "GITHUB_WORKSPACE": str(root),
+                     "GITHUB_OUTPUT": str(output), **(env or {})},
+                capture_output=True, text=True, timeout=20,
+            )
+            collected = {name: (root / name).read_text(encoding="utf-8") if (root / name).exists() else None
+                         for name in collect}
+            return result, output.read_text(encoding="utf-8"), collected
+
+    def run_input_guards(self, ref, repository, tag):
+        """Exit codes of every run step of the build job before the external checkout."""
+        checkout = next(i for i, step in enumerate(self.build["steps"])
+                        if "repository" in step.get("with", {}))
+        guards = [step for step in self.build["steps"][:checkout] if "run" in step]
+        self.assertTrue(guards, "no guard step runs before the external checkout")
+        values = {"github.event.inputs.plugin_repository": repository,
+                  "github.event.inputs.plugin_tag": tag}
+        return [self.run_step(step, values, env={"GITHUB_REF": ref})[0].returncode for step in guards]
+
+    def test_build_job_accepts_release_refs_plugin_repositories_and_tags(self):
+        for ref, tag in (("refs/heads/staging", "v1.2.3"), ("refs/heads/main", "v0.1.0-rc.1")):
+            with self.subTest(ref=ref, tag=tag):
+                codes = self.run_input_guards(ref, "carverauto/serviceradar-plugin-example", tag)
+                self.assertEqual(set(codes), {0})
+
+    def test_build_job_rejects_other_refs_repositories_and_tags(self):
+        valid = {"ref": "refs/heads/staging", "repository": "carverauto/serviceradar-plugin-example",
+                 "tag": "v1.2.3"}
+        invalid = [("ref", "refs/heads/feature"), ("ref", "refs/tags/v1.2.3"), ("ref", "refs/heads/main2"),
+                   ("repository", "example-org/serviceradar-plugin-example"),
+                   ("repository", "carverauto/serviceradar"),
+                   ("repository", "carverauto/serviceradar-plugin-example/extra"),
+                   ("repository", "carverauto/serviceradar-plugin-"),
+                   ("tag", "1.2.3"), ("tag", "v1.2"), ("tag", "v1.2.3; echo x")]
+        for field, value in invalid:
+            with self.subTest(**{field: value}):
+                self.assertTrue(any(self.run_input_guards(**{**valid, field: value})))
+
+    def run_provenance(self, head, tag_commit, show_ref=0, merge_base=0):
+        source = re.search(r"steps\.([\w-]+)\.outputs", normalize(self.build["outputs"]["source_commit"]))
+        step = next(step for step in self.build["steps"] if step.get("id") == source.group(1))
+        git = ('case "$*" in\n'
+               '  *"rev-parse HEAD"*) echo "${STUB_HEAD}" ;;\n'
+               '  *"rev-parse refs/tags/"*) echo "${STUB_TAG_COMMIT}" ;;\n'
+               '  *show-ref*) exit "${STUB_SHOW_REF}" ;;\n'
+               '  *merge-base*) exit "${STUB_MERGE_BASE}" ;;\n'
+               '  *"show -s"*) echo 2026-01-01T00:00:00+00:00 ;;\n'
+               '  *) exit 99 ;;\nesac\n')
+        env = {"STUB_HEAD": head, "STUB_TAG_COMMIT": tag_commit,
+               "STUB_SHOW_REF": str(show_ref), "STUB_MERGE_BASE": str(merge_base)}
+        result, output, _ = self.run_step(step, {"github.event.inputs.plugin_tag": "v1.2.3"},
+                                          stubs={"git": git}, env=env)
+        return result, output.splitlines()
+
+    def test_build_job_records_a_tag_commit_reachable_from_main(self):
+        commit = "0123abcd" * 5
+        result, output = self.run_provenance(commit, commit)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"commit={commit}", output)
+
+    def test_build_job_rejects_source_without_main_line_provenance(self):
+        commit = "0123abcd" * 5
+        cases = {"not an ancestor of origin/main": (commit, commit, 0, 1),
+                 "tag resolves to another commit": (commit, "4567cdef" * 5, 0, 0),
+                 "origin/main absent": (commit, commit, 1, 0),
+                 "HEAD is not a commit id": ("not-a-commit", "not-a-commit", 0, 0)}
+        for case, arguments in cases.items():
+            with self.subTest(case=case):
+                result, output = self.run_provenance(*arguments)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(any(line.startswith("commit=") for line in output))
 
     def test_build_job_bundles_the_declared_resource_directories(self):
         def resource_loop(arguments):
@@ -267,12 +343,14 @@ class ReleaseWorkflowTest(unittest.TestCase):
             'python3 "${plugin_root}/setup.py"', 'bash "${plugin_root}/build.sh"',
             'cd "${plugin_root}" && make', 'cd "${plugin_root}"\n./build.sh',
             'cd "${plugin_root}"\npython3 tools/generate.py', 'true; make',
+            'cd "${plugin_root}"\npython3 setup.py', 'cd "${plugin_root}"\nbash build.sh',
         )
         allowed = (
             "# make test", 'echo "make test"', "tinygo build -o out.wasm ./",
             '(\ncd "${plugin_root}"\ntinygo build ./\n)\npython3 build/tool.py',
             'python3 - "${plugin_root}/plugin.yaml"',
             'cd "${plugin_root}"\ncd "${GITHUB_WORKSPACE}"\n./scripts/tool.sh',
+            'cd "${plugin_root}"\ntinygo build ./', "python3 build/tool.py",
         )
         for run in tripped:
             with self.subTest(run=run):
@@ -301,32 +379,14 @@ class ReleaseWorkflowTest(unittest.TestCase):
     def run_validation_step(self, plugin_id):
         """Run the bundle validation step; return its result and the validator's arguments."""
         step = self.publish["steps"][self.step_calling(self.publish, VALIDATOR)]
-        values = {**BUILD_OUTPUTS, "needs.build.outputs.plugin_id": plugin_id}
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / "external-plugin-dist").mkdir()
-            (root / "external-plugin-dist/example.metadata.json").write_text(
-                '{"bundle_file": "example.zip"}\n', encoding="utf-8"
-            )
-            calls = root / "validator-arguments"
-            fake_python = root / "bin/python3"
-            fake_python.parent.mkdir()
-            fake_python.write_text(
-                '#!/usr/bin/env bash\nprintf \'%s\\n\' "$@" > "${VALIDATOR_ARGUMENTS}"\n',
-                encoding="utf-8",
-            )
-            fake_python.chmod(0o755)
-            env = {
-                **os.environ,
-                **{name: render(value, values) for name, value in step["env"].items()},
-                "PATH": f"{fake_python.parent}:{os.environ['PATH']}",
-                "VALIDATOR_ARGUMENTS": str(calls),
-            }
-            result = subprocess.run(
-                ["bash", "-e", "-c", render(step["run"], values)],
-                cwd=root, env=env, capture_output=True, text=True, timeout=20,
-            )
-            return result, calls.read_text(encoding="utf-8").splitlines() if calls.exists() else None
+        result, _, collected = self.run_step(
+            step, {**BUILD_OUTPUTS, "needs.build.outputs.plugin_id": plugin_id},
+            stubs={"python3": 'printf \'%s\\n\' "$@" > "${GITHUB_WORKSPACE}/validator-arguments"\n'},
+            files={"external-plugin-dist/example.metadata.json": '{"bundle_file": "example.zip"}\n'},
+            collect=["validator-arguments"],
+        )
+        arguments = collected["validator-arguments"]
+        return result, arguments.splitlines() if arguments is not None else None
 
     def test_valid_plugin_id_reaches_the_validator(self):
         result, arguments = self.run_validation_step("example-inventory2")
