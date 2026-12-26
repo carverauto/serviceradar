@@ -292,6 +292,20 @@ defmodule ServiceRadarWebNG.Dashboards.FrameRunnerTest do
     end
   end
 
+  defmodule RealArrowFallbackSRQL do
+    @moduledoc false
+
+    def query_arrow(query, opts), do: ServiceRadarWebNG.SRQL.query_arrow(query, opts)
+
+    def query(query, opts) do
+      {:ok,
+       %{
+         "results" => [%{"type" => "authored", "query" => query, "scope" => Map.get(opts, :scope)}],
+         "pagination" => %{"next_cursor" => nil, "previous_cursor" => nil}
+       }}
+    end
+  end
+
   test "falls back to bounded JSON rows when Arrow IPC is not available" do
     frames = [
       %{
@@ -313,6 +327,33 @@ defmodule ServiceRadarWebNG.Dashboards.FrameRunnerTest do
                "results" => [%{"id" => 1}, %{"id" => 2}, %{"id" => 3}]
              }
            ] = FrameRunner.run(frames, :scope, srql_module: FakeSRQL)
+  end
+
+  test "falls back to JSON rows when real SRQL.query_arrow/2 refuses Arrow for every dashboards entity name" do
+    scope = %ServiceRadarWebNG.Accounts.Scope{user: nil, permissions: MapSet.new()}
+
+    for entity <- ~w(dashboards dashboard authored_dashboards authored_dashboard) do
+      query = "in:#{entity} limit:5"
+
+      frames = [
+        %{
+          "id" => "dashboards",
+          "query" => query,
+          "encoding" => "arrow_ipc",
+          "limit" => 5
+        }
+      ]
+
+      assert [
+               %{
+                 "id" => "dashboards",
+                 "status" => "ok",
+                 "requested_encoding" => "arrow_ipc",
+                 "encoding" => "json_rows",
+                 "results" => [%{"type" => "authored", "query" => ^query, "scope" => ^scope}]
+               }
+             ] = FrameRunner.run(frames, scope, srql_module: RealArrowFallbackSRQL)
+    end
   end
 
   test "returns Arrow IPC frame payloads when the SRQL module supports them" do
