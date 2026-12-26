@@ -29,7 +29,6 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionController do
   @max_terminal_cols 500
   @min_terminal_rows 1
   @max_terminal_rows 200
-  @ssh_host_key_approval_fields ~w(target fingerprint)
   @client_controlled_metadata_denylist ~w(
     accounts
     allowed_methods
@@ -892,8 +891,9 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionController do
   # The server writes everything else in a session's metadata.
   defp browser_metadata(params) do
     case Map.get(params, "metadata") do
-      %{"ssh_host_key_approval" => %{} = approval} ->
-        %{"ssh_host_key_approval" => Map.take(approval, @ssh_host_key_approval_fields)}
+      %{"ssh_host_key_approval" => %{"target" => target, "fingerprint" => fingerprint}}
+      when is_binary(target) and target != "" and is_binary(fingerprint) and fingerprint != "" ->
+        %{"ssh_host_key_approval" => %{"target" => target, "fingerprint" => fingerprint}}
 
       _metadata ->
         %{}

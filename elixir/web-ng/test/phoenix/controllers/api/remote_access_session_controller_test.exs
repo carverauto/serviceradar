@@ -263,6 +263,24 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionControllerTest do
       assert match?(%Scope{}, opts[:scope])
     end
 
+    test "drops a host key approval whose target or fingerprint is not a string", %{conn: conn} do
+      for approval <- [
+            %{"target" => "host01.example.com:22", "fingerprint" => %{"sha256" => "AAAA"}},
+            %{"target" => ["host01.example.com:22"], "fingerprint" => "SHA256:AAAA"}
+          ] do
+        response =
+          post(conn, ~p"/api/remote-access/sessions", %{
+            "device_uid" => "linux-1",
+            "protocol" => "ssh",
+            "metadata" => %{"ssh_host_key_approval" => approval}
+          })
+
+        assert json_response(response, 201)
+        assert_receive {:open_remote_access_session, "linux-1", request, _opts}
+        refute Map.has_key?(request.metadata, "ssh_host_key_approval")
+      end
+    end
+
     test "defaults the public create API to SSH inventory sessions", %{conn: conn} do
       conn =
         post(conn, ~p"/api/remote-access/sessions", %{

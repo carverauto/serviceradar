@@ -715,7 +715,7 @@ defmodule ServiceRadar.Edge.RemoteAccessBrokerTest do
       |> Map.put(:recording_policy, %{"mode" => "screen_content"})
       |> Map.put(:enhanced_recording_policy, %{"required" => true, "mode" => "keystrokes"})
       |> Map.merge(%{target_host: "192.0.2.30", target_port: 3389})
-      |> Map.update!(:metadata, &Map.delete(&1, "target"))
+      |> put_in([:metadata, "approval_policy"], %{"required" => true, "approvers" => ["ops"]})
       |> put_in([:metadata, "desktop_target_id"], "desktop-target-1")
       |> put_in([:metadata, "rdp.kerberos_hostname"], "host01.example.com")
       |> put_in([:metadata, "recording_policy"], %{"mode" => "metadata_only"})
@@ -742,6 +742,7 @@ defmodule ServiceRadar.Edge.RemoteAccessBrokerTest do
 
     target_metadata = decoded["target"]["metadata"]
     assert target_metadata["rdp.kerberos_hostname"] == "host01.example.com"
+    assert target_metadata["desktop_target_id"] == "desktop-target-1"
     assert Enum.all?(target_metadata, fn {_key, value} -> is_binary(value) end)
     refute Map.has_key?(target_metadata, "recording_policy")
     refute Map.has_key?(target_metadata, "enhanced_recording_policy")

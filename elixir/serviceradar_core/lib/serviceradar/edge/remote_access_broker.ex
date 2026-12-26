@@ -1368,6 +1368,8 @@ defmodule ServiceRadar.Edge.RemoteAccessBroker do
       "target_tls"
     ])
     |> CredentialRedactor.redact()
+    |> Enum.filter(fn {key, value} -> is_binary(key) and is_binary(value) end)
+    |> Map.new()
     |> reject_blank_map()
   end
 
