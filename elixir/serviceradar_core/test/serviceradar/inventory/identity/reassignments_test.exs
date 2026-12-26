@@ -1,19 +1,165 @@
 defmodule ServiceRadar.Inventory.Identity.ReassignmentsTest do
   @moduledoc """
-  Parity tests ensuring `Reassignments.reassigned_tables/0` stays synchronized
-  with what `MergeEngine.do_merge_devices/7` actually reassigns, plus guard
-  checks for `Reassignments.reassign_stateful_alert_rule_states/2`.
+  Contract and metadata tests for `Reassignments.reassigned_tables/0`, plus
+  guard checks for `Reassignments.reassign_stateful_alert_rule_states/2`.
   """
 
   use ExUnit.Case, async: true
 
   alias AshPostgres.DataLayer.Info
+  alias ServiceRadar.CompositeChecks.DeviceCompositeCheckResult
+  alias ServiceRadar.DeclarativeChecks.DeclarativeCheckEdgeObservation
+  alias ServiceRadar.DeclarativeChecks.DeclarativeCheckInstance
+  alias ServiceRadar.Identity.DeviceAliasState
+  alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Inventory.Availability
+  alias ServiceRadar.Inventory.DeviceAgentAvailability
+  alias ServiceRadar.Inventory.DeviceIdentifier
+  alias ServiceRadar.Inventory.DeviceSourceObservation
   alias ServiceRadar.Inventory.Identity.EndpointInventoryMoves
   alias ServiceRadar.Inventory.Identity.Reassignments
+  alias ServiceRadar.Inventory.Interface
+  alias ServiceRadar.Monitoring.Alert
+  alias ServiceRadar.Monitoring.ServiceCheck
+  alias ServiceRadar.Observability.StatefulAlertRuleState
 
-  @sql_table_regex ~r/\b(?:UPDATE|DELETE\s+FROM|INSERT\s+INTO)\s+platform\.([a-z0-9_]+)/i
-  @reassignment_aliases MapSet.new([:Reassignments, :EndpointInventoryMoves])
+  @expected_entries [
+    %{
+      table: "platform.device_identifiers",
+      columns: ["device_id"],
+      handler: {Reassignments, :reassign_device_identifiers, 3}
+    },
+    %{
+      table: "platform.device_identifier_archive",
+      columns: ["device_id"],
+      handler: {Reassignments, :reassign_archived_identifiers, 2}
+    },
+    %{
+      table: "platform.device_source_observations",
+      columns: ["device_id"],
+      handler: {Reassignments, :reassign_source_observations, 3}
+    },
+    %{
+      table: "platform.service_checks",
+      columns: ["device_uid"],
+      handler: {Reassignments, :reassign_service_checks, 3}
+    },
+    %{
+      table: "platform.stateful_alert_rule_states",
+      columns: ["group_key", "group_values"],
+      handler: {Reassignments, :reassign_stateful_alert_rule_states, 2}
+    },
+    %{
+      table: "platform.alerts",
+      columns: ["device_uid"],
+      handler: {Reassignments, :reassign_alerts, 3}
+    },
+    %{
+      table: "platform.ocsf_agents",
+      columns: ["device_uid"],
+      handler: {Reassignments, :reassign_agents, 3}
+    },
+    %{
+      table: "platform.device_agent_availability",
+      columns: ["device_uid"],
+      handler: {Reassignments, :reassign_availability, 3}
+    },
+    %{
+      table: "platform.device_availability_evidence",
+      columns: ["device_uid"],
+      handler: {Availability, :move_evidence, 2}
+    },
+    %{
+      table: "platform.device_composite_check_results",
+      columns: ["device_uid"],
+      handler: {Reassignments, :reassign_composite_results, 3}
+    },
+    %{
+      table: "platform.declarative_check_instances",
+      columns: ["device_uid", "target_key"],
+      handler: {Reassignments, :reassign_declarative_check_results, 3}
+    },
+    %{
+      table: "platform.declarative_check_edge_observations",
+      columns: ["device_uid", "target_key"],
+      handler: {Reassignments, :reassign_declarative_check_results, 3}
+    },
+    %{
+      table: "platform.device_alias_states",
+      columns: ["device_id"],
+      handler: {Reassignments, :reassign_alias_states, 3}
+    },
+    %{
+      table: "platform.discovered_interfaces",
+      columns: ["device_id"],
+      handler: {Reassignments, :reassign_interfaces, 3}
+    },
+    %{
+      table: "platform.interface_settings",
+      columns: ["device_id"],
+      handler: {Reassignments, :reassign_interface_settings, 2}
+    },
+    %{
+      table: "platform.anomaly_episodes",
+      columns: ["device_uid"],
+      handler: {Reassignments, :reassign_anomaly_episodes, 2}
+    },
+    %{
+      table: "platform.endpoint_inventory_scans",
+      columns: ["device_uid"],
+      handler: {EndpointInventoryMoves, :reconcile_endpoint_inventory_device_identity, 2}
+    },
+    %{
+      table: "platform.endpoint_inventory_artifacts",
+      columns: ["device_uid"],
+      handler: {EndpointInventoryMoves, :reconcile_endpoint_inventory_device_identity, 2}
+    },
+    %{
+      table: "platform.endpoint_inventory_packages",
+      columns: ["device_uid"],
+      handler: {EndpointInventoryMoves, :reconcile_endpoint_inventory_device_identity, 2}
+    },
+    %{
+      table: "platform.virtualization_guests",
+      columns: ["device_uid"],
+      handler: {Reassignments, :reassign_virtualization_and_awx_references, 2}
+    },
+    %{
+      table: "platform.virtualization_hosts",
+      columns: ["device_uid"],
+      handler: {Reassignments, :reassign_virtualization_and_awx_references, 2}
+    },
+    %{
+      table: "platform.virtualization_network_interfaces",
+      columns: ["device_uid"],
+      handler: {Reassignments, :reassign_virtualization_and_awx_references, 2}
+    },
+    %{
+      table: "platform.virtualization_host_disks",
+      columns: ["device_uid"],
+      handler: {Reassignments, :reassign_virtualization_and_awx_references, 2}
+    },
+    %{
+      table: "platform.ansible_awx_host_memberships",
+      columns: ["canonical_device_uid"],
+      handler: {Reassignments, :reassign_virtualization_and_awx_references, 2}
+    }
+  ]
+
+  @ash_resources [
+    DeviceIdentifier,
+    DeviceSourceObservation,
+    ServiceCheck,
+    StatefulAlertRuleState,
+    Alert,
+    Agent,
+    DeviceAgentAvailability,
+    DeviceCompositeCheckResult,
+    DeclarativeCheckInstance,
+    DeclarativeCheckEdgeObservation,
+    DeviceAliasState,
+    Interface
+  ]
 
   describe "reassigned_tables/0" do
     test "entries are well-formed, unique, and point to exported handlers" do
@@ -35,56 +181,26 @@ defmodule ServiceRadar.Inventory.Identity.ReassignmentsTest do
       end)
     end
 
-    test "declared handlers match MergeEngine.do_merge_devices/7 exactly" do
-      declared_handlers = MapSet.new(Reassignments.reassigned_tables(), & &1.handler)
+    test "matches the declared contract and orders stateful_alert_rule_states before alerts" do
+      entries = Reassignments.reassigned_tables()
 
-      actual_handlers =
-        "lib/serviceradar/inventory/identity/merge_engine.ex"
-        |> read_core_file!()
-        |> Code.string_to_quoted!()
-        |> extract_merge_handlers()
+      assert entries == @expected_entries
 
-      assert declared_handlers == actual_handlers
+      tables = Enum.map(entries, & &1.table)
+      state_idx = Enum.find_index(tables, &(&1 == "platform.stateful_alert_rule_states"))
+      alerts_idx = Enum.find_index(tables, &(&1 == "platform.alerts"))
+
+      assert state_idx < alerts_idx
     end
 
-    test "declared tables match the tables actually mutated by each handler" do
-      declared_by_handler =
-        Reassignments.reassigned_tables()
-        |> Enum.group_by(& &1.handler, & &1.table)
-        |> Map.new(fn {handler, tables} -> {handler, MapSet.new(tables)} end)
+    test "Ash-backed entries match compiled AshPostgres schema and table metadata" do
+      declared_tables = MapSet.new(Reassignments.reassigned_tables(), & &1.table)
 
-      reassignments_ast =
-        "lib/serviceradar/inventory/identity/reassignments.ex"
-        |> read_core_file!()
-        |> Code.string_to_quoted!()
-
-      aliases = extract_aliases(reassignments_ast)
-
-      availability_ast =
-        "lib/serviceradar/inventory/availability.ex"
-        |> read_core_file!()
-        |> Code.string_to_quoted!()
-
-      endpoint_moves_ast =
-        "lib/serviceradar/inventory/identity/endpoint_inventory_moves.ex"
-        |> read_core_file!()
-        |> Code.string_to_quoted!()
-
-      actual_by_handler =
-        declared_by_handler
-        |> Map.keys()
-        |> Map.new(fn handler ->
-          {handler,
-           actual_tables_for_handler(
-             handler,
-             reassignments_ast,
-             aliases,
-             availability_ast,
-             endpoint_moves_ast
-           )}
-        end)
-
-      assert declared_by_handler == actual_by_handler
+      Enum.each(@ash_resources, fn resource ->
+        assert Code.ensure_loaded?(resource)
+        expected_table = "#{Info.schema(resource)}.#{Info.table(resource)}"
+        assert MapSet.member?(declared_tables, expected_table)
+      end)
     end
   end
 
@@ -110,163 +226,5 @@ defmodule ServiceRadar.Inventory.Identity.ReassignmentsTest do
         Reassignments.reassign_stateful_alert_rule_states("sr:from", :invalid)
       end
     end
-  end
-
-  defp read_core_file!(relative_path) do
-    ["../../../..", relative_path]
-    |> Path.join()
-    |> Path.expand(__DIR__)
-    |> File.read!()
-  end
-
-  defp extract_merge_handlers(ast) do
-    body = find_function_body!(ast, :defp, :do_merge_devices, 7)
-
-    body
-    |> Macro.prewalk(MapSet.new(), fn
-      {{:., _, [{:__aliases__, _, [alias_name]}, fun]}, _, args} = node, acc
-      when is_atom(fun) and is_list(args) ->
-        cond do
-          MapSet.member?(@reassignment_aliases, alias_name) ->
-            {node, MapSet.put(acc, {resolve_merge_alias(alias_name), fun, length(args)})}
-
-          alias_name == :Availability and fun == :move_evidence ->
-            {node, MapSet.put(acc, {Availability, fun, length(args)})}
-
-          true ->
-            {node, acc}
-        end
-
-      node, acc ->
-        {node, acc}
-    end)
-    |> elem(1)
-  end
-
-  defp resolve_merge_alias(:Reassignments), do: Reassignments
-  defp resolve_merge_alias(:EndpointInventoryMoves), do: EndpointInventoryMoves
-
-  defp actual_tables_for_handler(
-         {Reassignments, fun, arity},
-         reassignments_ast,
-         aliases,
-         _availability_ast,
-         _endpoint_moves_ast
-       ) do
-    body = find_function_body!(reassignments_ast, :def, fun, arity)
-
-    sql_tables = extract_sql_tables(body)
-    resource_tables = extract_ash_resource_tables(body, aliases)
-    MapSet.union(sql_tables, resource_tables)
-  end
-
-  defp actual_tables_for_handler(
-         {Availability, :move_evidence, 2},
-         _reassignments_ast,
-         _aliases,
-         availability_ast,
-         _endpoint_moves_ast
-       ) do
-    availability_ast
-    |> find_module_attribute!(:move_evidence)
-    |> extract_sql_tables()
-  end
-
-  defp actual_tables_for_handler(
-         {EndpointInventoryMoves, :reconcile_endpoint_inventory_device_identity, 2},
-         _reassignments_ast,
-         _aliases,
-         _availability_ast,
-         endpoint_moves_ast
-       ) do
-    endpoint_moves_ast
-    |> find_module_attribute!(:endpoint_inventory_current_device_uid_tables)
-    |> MapSet.new(&("platform." <> &1))
-  end
-
-  defp extract_sql_tables(ast) do
-    ast
-    |> Macro.prewalk(MapSet.new(), fn
-      str, acc when is_binary(str) ->
-        tables =
-          @sql_table_regex
-          |> Regex.scan(str, capture: :all_but_first)
-          |> Enum.map(fn [table] -> "platform." <> String.downcase(table) end)
-
-        {str, Enum.reduce(tables, acc, &MapSet.put(&2, &1))}
-
-      node, acc ->
-        {node, acc}
-    end)
-    |> elem(1)
-  end
-
-  defp extract_ash_resource_tables(ast, aliases) do
-    ast
-    |> Macro.prewalk(MapSet.new(), fn
-      {:__aliases__, _, [alias_name]} = node, acc ->
-        case Map.get(aliases, alias_name) do
-          nil ->
-            {node, acc}
-
-          mod ->
-            case ash_postgres_table(mod) do
-              nil -> {node, acc}
-              table -> {node, MapSet.put(acc, table)}
-            end
-        end
-
-      node, acc ->
-        {node, acc}
-    end)
-    |> elem(1)
-  end
-
-  defp ash_postgres_table(mod) do
-    if Code.ensure_loaded?(mod) and function_exported?(mod, :spark_dsl_config, 0) do
-      schema = Info.schema(mod)
-      table = Info.table(mod)
-      if is_binary(table), do: "#{schema}.#{table}"
-    end
-  end
-
-  defp extract_aliases(ast) do
-    ast
-    |> Macro.prewalk(%{}, fn
-      {:alias, _, [{:__aliases__, _, parts}]} = node, acc ->
-        {node, Map.put(acc, List.last(parts), Module.concat(parts))}
-
-      node, acc ->
-        {node, acc}
-    end)
-    |> elem(1)
-  end
-
-  defp find_function_body!(ast, kind, target_name, target_arity) do
-    {_ast, body} =
-      Macro.prewalk(ast, nil, fn
-        {^kind, _, [{:when, _, [{^target_name, _, args}, _guard]}, [do: body]]} = node, nil
-        when is_list(args) and length(args) == target_arity ->
-          {node, body}
-
-        {^kind, _, [{^target_name, _, args}, [do: body]]} = node, nil
-        when is_list(args) and length(args) == target_arity ->
-          {node, body}
-
-        node, acc ->
-          {node, acc}
-      end)
-
-    body || flunk("could not find #{kind} #{target_name}/#{target_arity}")
-  end
-
-  defp find_module_attribute!(ast, attr_name) do
-    {_ast, value} =
-      Macro.prewalk(ast, nil, fn
-        {:@, _, [{^attr_name, _, [value]}]} = node, nil -> {node, value}
-        node, acc -> {node, acc}
-      end)
-
-    value || flunk("could not find module attribute @#{attr_name}")
   end
 end

@@ -51,6 +51,11 @@ defmodule ServiceRadar.Inventory.Identity.Reassignments do
       handler: {__MODULE__, :reassign_service_checks, 3}
     },
     %{
+      table: "platform.stateful_alert_rule_states",
+      columns: ["group_key", "group_values"],
+      handler: {__MODULE__, :reassign_stateful_alert_rule_states, 2}
+    },
+    %{
       table: "platform.alerts",
       columns: ["device_uid"],
       handler: {__MODULE__, :reassign_alerts, 3}
@@ -104,11 +109,6 @@ defmodule ServiceRadar.Inventory.Identity.Reassignments do
       table: "platform.anomaly_episodes",
       columns: ["device_uid"],
       handler: {__MODULE__, :reassign_anomaly_episodes, 2}
-    },
-    %{
-      table: "platform.stateful_alert_rule_states",
-      columns: ["group_key", "group_values"],
-      handler: {__MODULE__, :reassign_stateful_alert_rule_states, 2}
     },
     %{
       table: "platform.endpoint_inventory_scans",
@@ -340,68 +340,81 @@ defmodule ServiceRadar.Inventory.Identity.Reassignments do
 
   Rows are matched when `group_key` contains an exact `device_id=<from_id>`
   `|`-delimited segment or `group_values["device_id"]` equals `from_id`.
-  Matching rows are locked in deterministic `id` order before deleting losing
-  duplicates whose rewritten `(rule_id, group_key)` already exists on another
-  row (keeping the survivor's state) and updating the remaining rows in place.
+  Matching rows are locked in deterministic `id` order, returning early when
+  none exist. Subsequent collision deletion and in-place updates are scoped to
+  those locked `id`s while collision detection still inspects all existing rows
+  so survivor snapshots are preserved.
   """
   @spec reassign_stateful_alert_rule_states(String.t(), String.t()) :: :ok | {:error, term()}
   def reassign_stateful_alert_rule_states(from_id, to_id)
       when is_binary(from_id) and is_binary(to_id) and from_id != "" and to_id != "" and
              from_id != to_id do
-    statements = [
-      {"""
-       SELECT id
-       FROM platform.stateful_alert_rule_states
-       WHERE 'device_id=' || $1 = ANY(string_to_array(group_key, '|'))
-          OR (group_values ? 'device_id' AND group_values->>'device_id' = $1)
-       ORDER BY id
-       FOR UPDATE
-       """, [from_id]},
-      {"""
-       DELETE FROM platform.stateful_alert_rule_states AS src
-       WHERE 'device_id=' || $1 = ANY(string_to_array(src.group_key, '|'))
-         AND EXISTS (
-           SELECT 1
-           FROM platform.stateful_alert_rule_states AS dst
-           WHERE dst.rule_id = src.rule_id
-             AND dst.id <> src.id
-             AND dst.group_key = array_to_string(
-               array_replace(
-                 string_to_array(src.group_key, '|'),
-                 'device_id=' || $1,
-                 'device_id=' || $2
-               ),
-               '|'
-             )
-         )
-       """, [from_id, to_id]},
-      {"""
-       UPDATE platform.stateful_alert_rule_states
-       SET group_key = array_to_string(
-             array_replace(
-               string_to_array(group_key, '|'),
-               'device_id=' || $1,
-               'device_id=' || $2
-             ),
-             '|'
-           ),
-           group_values = CASE
-             WHEN group_values ? 'device_id' AND group_values->>'device_id' = $1
-               THEN jsonb_set(group_values, '{device_id}', to_jsonb($2::text), false)
-             ELSE group_values
-           END,
-           updated_at = (now() AT TIME ZONE 'utc')
-       WHERE 'device_id=' || $1 = ANY(string_to_array(group_key, '|'))
-          OR (group_values ? 'device_id' AND group_values->>'device_id' = $1)
-       """, [from_id, to_id]}
-    ]
+    lock_sql = """
+    SELECT id
+    FROM platform.stateful_alert_rule_states
+    WHERE 'device_id=' || $1 = ANY(string_to_array(group_key, '|'))
+       OR (group_values ? 'device_id' AND group_values->>'device_id' = $1)
+    ORDER BY id
+    FOR UPDATE
+    """
 
-    Enum.reduce_while(statements, :ok, fn {sql, params}, :ok ->
-      case Repo.query(sql, params) do
-        {:ok, _} -> {:cont, :ok}
-        {:error, _} = error -> {:halt, error}
-      end
-    end)
+    case Repo.query(lock_sql, [from_id]) do
+      {:ok, %{rows: []}} ->
+        :ok
+
+      {:ok, %{rows: rows}} ->
+        locked_ids = Enum.map(rows, fn [id] -> id end)
+        delete_and_update_stateful_alert_rule_states(from_id, to_id, locked_ids)
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  defp delete_and_update_stateful_alert_rule_states(from_id, to_id, locked_ids) do
+    delete_sql = """
+    DELETE FROM platform.stateful_alert_rule_states AS src
+    WHERE src.id = ANY($3::uuid[])
+      AND 'device_id=' || $1 = ANY(string_to_array(src.group_key, '|'))
+      AND EXISTS (
+        SELECT 1
+        FROM platform.stateful_alert_rule_states AS dst
+        WHERE dst.rule_id = src.rule_id
+          AND dst.id <> src.id
+          AND dst.group_key = array_to_string(
+            array_replace(
+              string_to_array(src.group_key, '|'),
+              'device_id=' || $1,
+              'device_id=' || $2
+            ),
+            '|'
+          )
+      )
+    """
+
+    update_sql = """
+    UPDATE platform.stateful_alert_rule_states
+    SET group_key = array_to_string(
+          array_replace(
+            string_to_array(group_key, '|'),
+            'device_id=' || $1,
+            'device_id=' || $2
+          ),
+          '|'
+        ),
+        group_values = CASE
+          WHEN group_values ? 'device_id' AND group_values->>'device_id' = $1
+            THEN jsonb_set(group_values, '{device_id}', to_jsonb($2::text), false)
+          ELSE group_values
+        END,
+        updated_at = (now() AT TIME ZONE 'utc')
+    WHERE id = ANY($3::uuid[])
+    """
+
+    with {:ok, _} <- Repo.query(delete_sql, [from_id, to_id, locked_ids]),
+         {:ok, _} <- Repo.query(update_sql, [from_id, to_id, locked_ids]) do
+      :ok
+    end
   end
 
   def reassign_alerts(from_id, to_id, actor) do

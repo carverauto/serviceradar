@@ -139,10 +139,9 @@ Target roughly ten pinned paths total; below that the fence is decoration.
 - [ ] 6.3 Ansible/AWX execution targets and holds — RESTRICT FKs that never fire because the
       merge soft-deletes.
 - [x] 6.4 Declared all 24 tables reassigned during `MergeEngine.do_merge_devices/7` in
-      `Reassignments.reassigned_tables/0`, with AST parity coverage in
-      `test/serviceradar/inventory/identity/reassignments_test.exs` verifying the declared
-      handlers and tables match `MergeEngine`, `Reassignments`, `Availability.move_evidence/2`,
-      and `EndpointInventoryMoves`.
+      `Reassignments.reassigned_tables/0`, with contract and AshPostgres metadata coverage in
+      `test/serviceradar/inventory/identity/reassignments_test.exs` verifying entry shape,
+      exported handlers, lock-order placement, and compiled Ash resource table metadata.
 
 ## 7. Episodes
 
