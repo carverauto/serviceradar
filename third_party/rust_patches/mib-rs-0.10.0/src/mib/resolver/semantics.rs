@@ -1260,13 +1260,15 @@ fn create_resolved_notifications(ctx: &mut ResolverContext) {
             )
         };
 
-        let node_id = match ctx
-            .module_symbol_to_node
-            .get(&ir_id)
-            .and_then(|syms| syms.get(&name))
-        {
-            Some(&id) => id,
-            None => continue,
+        let node = if trap_info.is_some() {
+            ctx.trap_nodes.get(&(ir_id, def_idx))
+        } else {
+            ctx.module_symbol_to_node
+                .get(&ir_id)
+                .and_then(|syms| syms.get(&name))
+        };
+        let Some(&node_id) = node else {
+            continue;
         };
 
         let mut nd = NotificationData::new(name.clone());

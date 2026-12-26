@@ -97,6 +97,10 @@ pub(super) struct ResolverContext {
     /// IR module -> symbol name -> NodeId. Populated by OID phase.
     pub module_symbol_to_node: HashMap<IrModuleId, HashMap<String, NodeId>>,
 
+    /// (IR module, definition index) of an SMIv1 trap -> its NodeId. A trap only binds
+    /// its name when no other definition does.
+    pub trap_nodes: HashMap<(IrModuleId, usize), NodeId>,
+
     /// IR module -> symbol name -> source IR module. Import chain.
     pub module_imports: HashMap<IrModuleId, HashMap<String, IrModuleId>>,
 
@@ -175,6 +179,7 @@ impl ResolverContext {
             module_to_resolved: HashMap::new(),
             resolved_to_module: HashMap::new(),
             module_symbol_to_node: HashMap::new(),
+            trap_nodes: HashMap::new(),
             module_imports: HashMap::new(),
             import_resolution_modes: HashMap::new(),
             import_resolution_attempts: HashMap::new(),

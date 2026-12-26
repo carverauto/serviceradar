@@ -349,6 +349,42 @@ fn the_last_definition_of_a_name_counts_whatever_its_kind() {
     );
 }
 
+/// A module may define a notification as a NOTIFICATION-TYPE and as a TRAP-TYPE of the
+/// same name (RFC 3584 section 2.1.2). Each keeps its own OID, objects and description.
+#[test]
+fn a_trap_and_a_notification_with_one_name_both_count() {
+    let trap = "acmeEvent TRAP-TYPE ENTERPRISE acme VARIABLES { acmeA } \
+        DESCRIPTION \"Trap.\" ::= 12\n";
+    let notification = "acmeEvent NOTIFICATION-TYPE OBJECTS { acmeB } STATUS current \
+        DESCRIPTION \"Notification.\" ::= { acme 0 5 }\n";
+    for (first, second) in [(trap, notification), (notification, trap)] {
+        let text = format!(
+            "ACME-TRAP-MIB DEFINITIONS ::= BEGIN\n\
+             IMPORTS OBJECT-TYPE, Integer32, enterprises, NOTIFICATION-TYPE FROM SNMPv2-SMI \
+             TRAP-TYPE FROM RFC-1215;\n\
+             acme OBJECT IDENTIFIER ::= {{ enterprises 99999 }}\n{}{}{first}{second}END\n",
+            scalar("acmeA", "acme 1"),
+            scalar("acmeB", "acme 2"),
+        );
+        let compiled = Collection::single(&text).compile();
+        let detail = compiled.detail();
+        for (number, object, description) in [(12, "acmeA", "Trap."), (5, "acmeB", "Notification.")]
+        {
+            let oid = enterprise(&[99999, 0, number]);
+            let entry = compiled.catalog.get(&oid).unwrap();
+            let objects: Vec<&str> = entry.objects().map(|object| object.name()).collect();
+            assert_eq!(
+                (entry.name(), objects),
+                ("acmeEvent", vec![object]),
+                "{first}"
+            );
+            let written = oid.iter().map(u32::to_string).collect::<Vec<_>>().join(".");
+            let line = detail.iter().find(|line| line["oid"] == written.as_str());
+            assert_eq!(line.unwrap()["description"], description, "{first}");
+        }
+    }
+}
+
 /// The value of an SMIv1 trap is a number below its enterprise, so a node and a trap
 /// below it may share a name (RFC 1215).
 #[test]
@@ -422,14 +458,27 @@ fn a_module_keeps_its_details_when_its_identity_name_is_defined_again() {
     }
 }
 
-/// An OID that is not closed ends where the next definition starts, and that definition
-/// keeps its OID.
+/// A clause that is not closed ends where the next definition starts, and that definition
+/// keeps its name and OID.
 #[test]
 fn an_unclosed_oid_does_not_take_the_next_definition() {
     let unclosed = scalar("broken", "enterprises 99999 1");
     let unclosed = unclosed.replace(" }", "");
-    let list = "n NOTIFICATION-TYPE OBJECTS { good, \n";
-    for head in [unclosed.as_str(), list] {
+    let list = "n NOTIFICATION-TYPE OBJECTS { good, \n".to_string();
+    let object = "broken OBJECT-TYPE\n SYNTAX Integer32\n MAX-ACCESS read-only\n \
+        STATUS current\n DESCRIPTION \"x\"\n";
+    let heads = [
+        unclosed,
+        list,
+        format!("{object} INDEX {{ idx,\n"),
+        format!("{object} DEFVAL {{\n"),
+        format!("{object} DEFVAL {{ {{\n"),
+        format!("{object} DEFVAL {{ {{ \"s\"\n"),
+        "broken OBJECT-TYPE\n SYNTAX INTEGER { ok(1),\n".to_string(),
+        "broken OBJECT-TYPE\n SYNTAX\n".to_string(),
+        "Broken ::= SEQUENCE { a Integer32,\n".to_string(),
+    ];
+    for head in &heads {
         let body = format!("{head}{}", scalar("good", "enterprises 99999 2"));
         let compiled = Collection::single(&module_text("ACME-MIB", &body)).compile();
         assert_eq!(
@@ -439,6 +488,37 @@ fn an_unclosed_oid_does_not_take_the_next_definition() {
         );
         assert_eq!(compiled.name(&enterprise(&[99999, 1])), "", "{head}");
     }
+}
+
+/// Names right before `::=` or before `OBJECT IDENTIFIER` that do not start a definition
+/// are read as part of the definition they are in.
+#[test]
+fn clauses_that_look_like_a_definition_start_are_read() {
+    let text = "ACME-MIB DEFINITIONS ::= BEGIN\n\
+        IMPORTS OBJECT-TYPE, Integer32, enterprises FROM SNMPv2-SMI TRAP-TYPE FROM RFC-1215;\n\
+        acme OBJECT IDENTIFIER ::= { enterprises 99999 }\n\
+        acmeTable OBJECT-TYPE SYNTAX SEQUENCE OF AcmeEntry MAX-ACCESS not-accessible \
+        STATUS current DESCRIPTION \"t\" ::= { acme 1 }\n\
+        acmeEntry OBJECT-TYPE SYNTAX AcmeEntry MAX-ACCESS not-accessible STATUS current \
+        DESCRIPTION \"e\" INDEX { acmeIdx } ::= { acmeTable 1 }\n\
+        AcmeEntry ::= SEQUENCE { acmeIdx Integer32, acmeOid OBJECT IDENTIFIER }\n\
+        acmeIdx OBJECT-TYPE SYNTAX Integer32 MAX-ACCESS read-only STATUS current \
+        DESCRIPTION \"i\" ::= { acmeEntry 1 }\n\
+        acmeOid OBJECT-TYPE SYNTAX OBJECT IDENTIFIER MAX-ACCESS read-only STATUS current \
+        DESCRIPTION \"o\" ::= { acmeEntry 2 }\n\
+        acmeEvent TRAP-TYPE ENTERPRISE acme ::= 7\nEND\n";
+    let compiled = Collection::single(text).compile();
+
+    assert_eq!(compiled.findings("parse_error"), []);
+    let column = compiled
+        .catalog
+        .get(&enterprise(&[99999, 1, 1, 2]))
+        .unwrap();
+    assert_eq!((column.name(), column.kind()), ("acmeOid", Kind::Column));
+    assert_eq!(
+        compiled.name(&enterprise(&[99999, 0, 7])),
+        "ACME-MIB::acmeEvent"
+    );
 }
 
 #[test]
