@@ -37,7 +37,7 @@ defmodule ServiceRadarWebNGWeb.UserAuth do
   @user_token_key "user_token"
   @user_refresh_token_key "user_refresh_token"
   @identity_claims_key "identity_claims"
-  @api_path_prefixes [["api"], ["topology"], ["v1", "stream"]]
+  @api_path_prefixes [["api"], ["topology"]]
   # These POST endpoints only query or analyze caller-supplied data. Every
   # other POST through UserAuth requires a write or an explicit narrow grant.
   @read_only_api_post_paths [

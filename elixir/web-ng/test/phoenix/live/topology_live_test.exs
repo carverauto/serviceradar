@@ -343,7 +343,7 @@ defmodule ServiceRadarWebNGWeb.TopologyLiveTest do
     assert html =~ "Camera relay closing"
   end
 
-  test "passes insecure skip verify when opening a topology camera relay", %{conn: conn} do
+  test "opening a topology camera relay takes no TLS verification choice from the event", %{conn: conn} do
     previous_manager = Application.get_env(:serviceradar_web_ng, :camera_relay_session_manager)
     previous_open_result = Application.get_env(:serviceradar_web_ng, :camera_relay_session_manager_open_result)
     previous_test_pid = Application.get_env(:serviceradar_web_ng, :camera_relay_session_manager_test_pid)
@@ -393,7 +393,7 @@ defmodule ServiceRadarWebNGWeb.TopologyLiveTest do
     })
 
     assert_receive {:open_session, ^camera_source_id, ^stream_profile_id, opts}
-    assert opts[:insecure_skip_verify] == true
+    refute Keyword.has_key?(opts, :insecure_skip_verify)
   end
 
   test "shows auth-required viewer state when topology relay open is rejected", %{conn: conn} do

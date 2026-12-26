@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mtr do
   use ServiceRadarWebNGWeb, :live_view
 
   alias ServiceRadar.Observability.MtrPubSub
+  alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.Config
   alias ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.Events
   alias ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.Loader
@@ -36,6 +37,7 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mtr do
      |> assign(:mtr_retention_status, Config.degraded_retention_status())
      |> assign(:filter_target, "")
      |> assign(:filter_agent, "")
+     |> assign(:can_run_mtr, RBAC.can?(socket.assigns.current_scope, "scans.execute"))
      |> assign(:show_mtr_modal, false)
      |> assign(:mtr_agents, [])
      |> assign(:mtr_form, to_form(Config.default_mtr_form(), as: :mtr))

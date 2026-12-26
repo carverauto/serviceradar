@@ -644,13 +644,6 @@ defmodule ServiceRadarWebNGWeb.Router do
     get("/", PageController, :home)
   end
 
-  # Mobile God-View Streaming Scope
-  scope "/v1", ServiceRadarWebNGWeb.Api do
-    pipe_through(:api_auth)
-
-    get("/stream/:session_id", StreamController, :connect)
-  end
-
   # FieldSurvey mobile clients authenticate with OAuth/API bearer tokens and
   # stream Arrow IPC frames over WebSockets.
   scope "/v1", ServiceRadarWebNGWeb.Api do
@@ -1564,7 +1557,7 @@ defmodule ServiceRadarWebNGWeb.Router do
       live("/settings/audit/history", Settings.AuditLive.History, :index)
       live("/users/settings/confirm-email/:token", UserLive.Settings, :confirm_email)
 
-      # Cluster visibility for all authenticated users
+      # Cluster visibility; each page requires settings.view
       live("/settings/cluster", Settings.ClusterLive.Index, :index)
       live("/settings/cluster/nodes/:node_name", NodeLive.Show, :show)
       live("/settings/rules", Settings.RulesLive.Index, :index)

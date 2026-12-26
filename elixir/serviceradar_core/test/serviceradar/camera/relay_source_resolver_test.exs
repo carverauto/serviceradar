@@ -69,7 +69,7 @@ defmodule ServiceRadar.Camera.RelaySourceResolverTest do
       assert payload.insecure_skip_verify == true
     end
 
-    test "keeps TLS verification enabled without an explicit opt-in", ctx do
+    test "keeps TLS verification enabled unless the stored camera opts out", ctx do
       fetcher =
         fetcher(ctx, %{
           metadata: %{"source" => "protect-bootstrap", "insecure_skip_verify" => false},
@@ -81,9 +81,10 @@ defmodule ServiceRadar.Camera.RelaySourceResolverTest do
         })
 
       assert {:ok, payload} =
-               RelaySourceResolver.resolve_start_payload(start_payload(ctx),
-                 camera_profile_fetcher: fetcher
-               )
+               ctx
+               |> start_payload()
+               |> Map.put(:insecure_skip_verify, true)
+               |> RelaySourceResolver.resolve_start_payload(camera_profile_fetcher: fetcher)
 
       refute Map.has_key?(payload, :insecure_skip_verify)
     end

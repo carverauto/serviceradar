@@ -682,6 +682,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
             page={@mtr_page}
             page_size={@mtr_page_size}
             timezone={@current_scope.user.timezone || "Etc/UTC"}
+            can_run_mtr={can_run_mtr?(@current_scope)}
           />
         </div>
       </div>
@@ -760,6 +761,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
       RBAC.can?(scope, "devices.console.credentials.use")
   end
 
+  defp can_run_mtr?(scope), do: RBAC.can?(scope, "scans.execute")
   defp can_run_ansible?(scope), do: RBAC.can?(scope, "ansible.runs.launch")
   defp can_view_active_fingerprint?(scope), do: RBAC.can?(scope, "networks.sweeps.banner_grab")
   defp can_launch_northbound_actions?(scope), do: RBAC.can?(scope, "northbound.actions.launch")

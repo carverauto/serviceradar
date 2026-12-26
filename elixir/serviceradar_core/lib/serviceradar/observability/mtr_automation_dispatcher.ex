@@ -315,7 +315,8 @@ defmodule ServiceRadar.Observability.MtrAutomationDispatcher do
              policy,
              mode,
              incident_correlation_id,
-             transition_class
+             transition_class,
+             Keyword.get(opts, :actor) || SystemActor.system(:mtr_automation)
            ) do
       {:ok, selected_agents}
     else
@@ -433,7 +434,8 @@ defmodule ServiceRadar.Observability.MtrAutomationDispatcher do
          _policy,
          _mode,
          _incident_correlation_id,
-         _transition_class
+         _transition_class,
+         _actor
        ),
        do: {:error, :no_selected_agents}
 
@@ -443,7 +445,8 @@ defmodule ServiceRadar.Observability.MtrAutomationDispatcher do
          policy,
          mode,
          incident_correlation_id,
-         transition_class
+         transition_class,
+         actor
        ) do
     target = target_from_ctx(target_ctx)
 
@@ -453,7 +456,6 @@ defmodule ServiceRadar.Observability.MtrAutomationDispatcher do
 
       payloads = protocol_payloads(target, policy, mode)
       context = dispatch_context(target_ctx, trigger_mode, incident_correlation_id)
-      actor = SystemActor.system(:mtr_automation)
       now = DateTime.utc_now()
 
       # An agent counts as dispatched when at least one protocol's trace was

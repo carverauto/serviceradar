@@ -319,7 +319,6 @@ defmodule ServiceRadarWebNGWeb.CameraRelayRecoveryTest do
       agent_id: agent_id,
       label: id,
       detail: "main",
-      insecure_skip_verify: false,
       session: nil,
       error: nil
     }

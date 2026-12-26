@@ -11,6 +11,7 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.View.TraceTable do
   attr(:pending_jobs, :list, required: true)
   attr(:filter_target, :string, required: true)
   attr(:filter_agent, :string, required: true)
+  attr(:can_run_mtr, :boolean, default: false)
   attr(:timezone, :string, default: "Etc/UTC")
 
   def render(assigns) do
@@ -50,7 +51,7 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.View.TraceTable do
         </thead>
         <tbody>
           <.pending_rows pending_jobs={@pending_jobs} timezone={@timezone} />
-          <.trace_rows traces={@traces} timezone={@timezone} />
+          <.trace_rows traces={@traces} can_run_mtr={@can_run_mtr} timezone={@timezone} />
           <tr :if={@pending_jobs == [] and @traces == []}>
             <td colspan="8" class="text-center py-8 sr-mtr-muted">
               No MTR traces found. Traces will appear once agents run MTR checks.
@@ -105,6 +106,7 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.View.TraceTable do
   end
 
   attr(:traces, :list, required: true)
+  attr(:can_run_mtr, :boolean, required: true)
   attr(:timezone, :string, required: true)
 
   defp trace_rows(assigns) do
@@ -164,6 +166,7 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.View.TraceTable do
       </td>
       <td class="flex items-center gap-1">
         <.ui_button
+          :if={@can_run_mtr}
           type="button"
           phx-click="run_again"
           phx-value-target={trace[Config.payload_target_key()] || ""}

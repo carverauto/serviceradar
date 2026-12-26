@@ -234,7 +234,7 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelaySessionControllerTest do
       assert_receive {:open_session, _camera_source_id, ^low_id, _opts}
     end
 
-    test "passes insecure skip verify when requested", %{conn: conn} do
+    test "takes no TLS verification choice from the request", %{conn: conn} do
       camera_source_id = Ecto.UUID.generate()
       stream_profile_id = Ecto.UUID.generate()
       relay_session_id = Ecto.UUID.generate()
@@ -270,7 +270,7 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelaySessionControllerTest do
       _body = json_response(conn, 201)
 
       assert_receive {:open_session, ^camera_source_id, ^stream_profile_id, opts}
-      assert opts[:insecure_skip_verify] == true
+      refute Keyword.has_key?(opts, :insecure_skip_verify)
     end
   end
 

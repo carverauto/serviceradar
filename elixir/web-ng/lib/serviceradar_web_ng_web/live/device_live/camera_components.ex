@@ -157,17 +157,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.CameraComponents do
                         >
                           Open Relay
                         </.ui_button>
-                        <.ui_button
-                          :if={camera_profile_supports_insecure_tls_override?(profile)}
-                          phx-click="open_camera_relay"
-                          phx-value-camera_source_id={source.id}
-                          phx-value-stream_profile_id={profile.id}
-                          phx-value-insecure_skip_verify="true"
-                          variant="ghost"
-                          size="xs"
-                        >
-                          Skip TLS Verify
-                        </.ui_button>
                       </div>
                     <% else %>
                       <span class="text-xs text-error">Relay unavailable</span>
@@ -184,18 +173,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.CameraComponents do
                           disabled={not is_nil(@active_session)}
                         >
                           Open Relay
-                        </.ui_button>
-                        <.ui_button
-                          :if={camera_profile_supports_insecure_tls_override?(profile)}
-                          phx-click="open_camera_relay"
-                          phx-value-camera_source_id={source.id}
-                          phx-value-stream_profile_id={profile.id}
-                          phx-value-insecure_skip_verify="true"
-                          variant="ghost"
-                          size="xs"
-                          disabled={not is_nil(@active_session)}
-                        >
-                          Skip TLS Verify
                         </.ui_button>
                       </div>
                     <% else %>
@@ -383,8 +360,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.CameraComponents do
   defp camera_source_openable?(source) do
     camera_source_availability_status(source) not in ["offline", "unavailable", "disabled", "missing"]
   end
-
-  defp camera_profile_supports_insecure_tls_override?(profile), do: profile.source_scheme == "rtsps"
 
   def camera_source_status_label(source) do
     case camera_source_availability_status(source) do

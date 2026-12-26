@@ -51,13 +51,6 @@ defmodule ServiceRadar.Spatial.SurveySample do
       change set_attribute(:ble_vector, arg(:ble_vector_array))
       change set_attribute(:timestamp, &DateTime.utc_now/0)
     end
-
-    action :bulk_insert, :boolean do
-      argument :session_id, :string, allow_nil?: false
-      argument :samples, {:array, :map}, allow_nil?: false
-
-      run ServiceRadar.Spatial.Actions.BulkInsertSamples
-    end
   end
 
   attributes do

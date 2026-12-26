@@ -76,7 +76,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.RequireConfigurationScopeTest do
   end
 
   test "API path confinement prevents every coarse grant from authorizing browser flows" do
-    opts = [path_prefixes: [["api"], ["topology"], ["v1", "stream"]]]
+    opts = [path_prefixes: [["api"], ["topology"], ["v1", "field-survey"]]]
 
     for scope <- ["read", "write", "admin", "mcp"] do
       assert run("GET", %{oauth_token_scope: scope}, "/oauth/authorize", opts).status == 403
@@ -89,7 +89,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.RequireConfigurationScopeTest do
     for path <- [
           "/topology/snapshot/latest",
           "/topology/tiles/search",
-          "/v1/stream/synthetic-session"
+          "/v1/field-survey/auth-check"
         ] do
       refute run("GET", %{oauth_token_scope: "read"}, path, opts).halted
     end
@@ -99,7 +99,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.RequireConfigurationScopeTest do
 
     refute run("POST", %{oauth_token_scope: "write"}, "/topology/tiles/relayout", opts).halted
 
-    for path <- ["/topology-admin", "/v1/streaming", "/v1/stream%2Fsynthetic-session"] do
+    for path <- ["/topology-admin", "/v1/field-surveys", "/v1/field-survey%2Fauth-check"] do
       assert run("GET", %{oauth_token_scope: "admin"}, path, opts).status == 403
     end
   end

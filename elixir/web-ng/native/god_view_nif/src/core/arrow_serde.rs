@@ -12,7 +12,7 @@ use arrow_array::{
     UInt64Array, UInt8Array,
 };
 use arrow_ipc::writer::FileWriter;
-use arrow_schema::{DataType, Field, Schema};
+use arrow_schema::{ArrowError, DataType, Field, Schema};
 use roaring::RoaringBitmap;
 use rustler::{Binary, Env, OwnedBinary};
 
@@ -22,7 +22,13 @@ use crate::types::fieldsurvey::{
     FieldSurveyPoseSampleRow, FieldSurveyRfObservationRow, FieldSurveySpectrumObservationRow,
 };
 use crate::types::snapshot::EncodeSnapshotPayload;
-use crate::types::survey::SurveySampleRow;
+
+/// Rows one FieldSurvey frame may decode to.
+const MAX_FRAME_ROWS: usize = 131_072;
+
+/// Column data one FieldSurvey frame may decode to. The socket accepts frames of up to
+/// 8 MiB, and a frame that lists each of its batches once decodes to about its own size.
+const MAX_FRAME_DECODED_BYTES: usize = 64 * 1024 * 1024;
 
 /// Encodes an entire topology active state into an Apache Arrow IPC stream payload.
 ///
@@ -366,21 +372,6 @@ pub(crate) fn vec_into_binary<'a>(
     Ok(Binary::from_owned(out, env))
 }
 
-/// Helper method to decode a raw Arrow File byte stream directly into Rust structs.
-pub(crate) fn decode_arrow_file(data: &[u8]) -> Result<Vec<SurveySampleRow>, rustler::Error> {
-    let cursor = std::io::Cursor::new(data);
-    let reader =
-        arrow_ipc::reader::FileReader::try_new(cursor, None).map_err(|_| rustler::Error::BadArg)?;
-
-    let mut rows = Vec::new();
-    for batch_result in reader {
-        let batch = batch_result.map_err(|_| rustler::Error::BadArg)?;
-        extract_rows(&batch, &mut rows)?;
-    }
-
-    Ok(rows)
-}
-
 fn required_string_column<'a>(
     batch: &'a RecordBatch,
     column_name: &str,
@@ -405,13 +396,6 @@ fn required_f64_column<'a>(
     column_name: &str,
 ) -> Result<&'a arrow_array::PrimitiveArray<arrow_array::types::Float64Type>, rustler::Error> {
     required_primitive_column::<arrow_array::types::Float64Type>(batch, column_name)
-}
-
-fn required_f32_column<'a>(
-    batch: &'a RecordBatch,
-    column_name: &str,
-) -> Result<&'a arrow_array::PrimitiveArray<arrow_array::types::Float32Type>, rustler::Error> {
-    required_primitive_column::<arrow_array::types::Float32Type>(batch, column_name)
 }
 
 fn required_boolean_column<'a>(
@@ -439,51 +423,6 @@ where
         .as_any()
         .downcast_ref::<arrow_array::PrimitiveArray<T>>()
         .ok_or(rustler::Error::BadArg)
-}
-
-/// Extracts strongly typed columns from a RecordBatch and populates the Elixir-facing structs.
-pub(crate) fn extract_rows(
-    batch: &RecordBatch,
-    rows: &mut Vec<SurveySampleRow>,
-) -> Result<(), rustler::Error> {
-    let timestamps = required_f64_column(batch, "timestamp")?;
-    let scanner_device_ids = required_string_column(batch, "scannerDeviceId")?;
-    let bssids = required_string_column(batch, "bssid")?;
-    let ssids = required_string_column(batch, "ssid")?;
-    let rssis = required_f64_column(batch, "rssi")?;
-    let frequencies = required_i64_column(batch, "frequency")?;
-    let security_types = required_string_column(batch, "securityType")?;
-    let is_secures = required_boolean_column(batch, "isSecure")?;
-    let rf_vectors = extract_vector_column(batch, "rfVector")?;
-    let ble_vectors = extract_vector_column(batch, "bleVector")?;
-    let xs = required_f32_column(batch, "x")?;
-    let ys = required_f32_column(batch, "y")?;
-    let zs = required_f32_column(batch, "z")?;
-    let lats = required_f64_column(batch, "latitude")?;
-    let lons = required_f64_column(batch, "longitude")?;
-    let uncertainties = required_f32_column(batch, "uncertainty")?;
-
-    for i in 0..batch.num_rows() {
-        rows.push(SurveySampleRow {
-            timestamp: timestamps.value(i),
-            scanner_device_id: scanner_device_ids.value(i).to_string(),
-            bssid: bssids.value(i).to_string(),
-            ssid: ssids.value(i).to_string(),
-            rssi: rssis.value(i),
-            frequency: frequencies.value(i),
-            security_type: security_types.value(i).to_string(),
-            is_secure: is_secures.value(i),
-            rf_vector: rf_vectors.get(i).cloned().unwrap_or_default(),
-            ble_vector: ble_vectors.get(i).cloned().unwrap_or_default(),
-            x: xs.value(i),
-            y: ys.value(i),
-            z: zs.value(i),
-            latitude: lats.value(i),
-            longitude: lons.value(i),
-            uncertainty: uncertainties.value(i),
-        });
-    }
-    Ok(())
 }
 
 /// Helper to decode either fixed Lists or dense CSV-string vectors out of Arrow columns.
@@ -594,96 +533,62 @@ pub(crate) fn parse_vector_csv(raw: &str) -> Vec<f32> {
 pub(crate) fn decode_fieldsurvey_rf_payload(
     data: &[u8],
 ) -> Result<Vec<FieldSurveyRfObservationRow>, rustler::Error> {
-    decode_arrow_payload(
-        data,
-        extract_fieldsurvey_rf_rows,
-        extract_fieldsurvey_rf_rows_from_file,
-    )
+    decode_arrow_payload(data, extract_fieldsurvey_rf_rows)
 }
 
 pub(crate) fn decode_fieldsurvey_pose_payload(
     data: &[u8],
 ) -> Result<Vec<FieldSurveyPoseSampleRow>, rustler::Error> {
-    decode_arrow_payload(
-        data,
-        extract_fieldsurvey_pose_rows,
-        extract_fieldsurvey_pose_rows_from_file,
-    )
+    decode_arrow_payload(data, extract_fieldsurvey_pose_rows)
 }
 
 pub(crate) fn decode_fieldsurvey_spectrum_payload(
     data: &[u8],
 ) -> Result<Vec<FieldSurveySpectrumObservationRow>, rustler::Error> {
-    decode_arrow_payload(
-        data,
-        extract_fieldsurvey_spectrum_rows,
-        extract_fieldsurvey_spectrum_rows_from_file,
-    )
+    decode_arrow_payload(data, extract_fieldsurvey_spectrum_rows)
 }
 
 fn decode_arrow_payload<T>(
     data: &[u8],
-    extract_stream_batch: fn(&RecordBatch, &mut Vec<T>) -> Result<(), rustler::Error>,
-    decode_file: fn(&[u8]) -> Result<Vec<T>, rustler::Error>,
+    extract_batch: fn(&RecordBatch, &mut Vec<T>) -> Result<(), rustler::Error>,
 ) -> Result<Vec<T>, rustler::Error> {
-    let cursor = std::io::Cursor::new(data);
-    let reader = match arrow_ipc::reader::StreamReader::try_new(cursor, None) {
-        Ok(reader) => reader,
-        Err(_) => return decode_file(data),
-    };
-
-    let mut rows = Vec::new();
-    for batch_result in reader {
-        let batch = batch_result.map_err(|_| rustler::Error::BadArg)?;
-        extract_stream_batch(&batch, &mut rows)?;
+    match arrow_ipc::reader::StreamReader::try_new(std::io::Cursor::new(data), None) {
+        Ok(reader) => collect_rows(reader, extract_batch),
+        Err(_) => {
+            let reader = arrow_ipc::reader::FileReader::try_new(std::io::Cursor::new(data), None)
+                .map_err(|_| rustler::Error::BadArg)?;
+            collect_rows(reader, extract_batch)
+        }
     }
-
-    Ok(rows)
 }
 
-fn extract_fieldsurvey_rf_rows_from_file(
-    data: &[u8],
-) -> Result<Vec<FieldSurveyRfObservationRow>, rustler::Error> {
-    let cursor = std::io::Cursor::new(data);
-    let reader =
-        arrow_ipc::reader::FileReader::try_new(cursor, None).map_err(|_| rustler::Error::BadArg)?;
-
+/// Collects the rows of every batch in a frame.
+///
+/// Both limits are checked before a batch is extracted, so a frame that describes more
+/// than it may hold is refused as a whole and never costs more than one batch over.
+fn collect_rows<T>(
+    batches: impl Iterator<Item = Result<RecordBatch, ArrowError>>,
+    extract_batch: fn(&RecordBatch, &mut Vec<T>) -> Result<(), rustler::Error>,
+) -> Result<Vec<T>, rustler::Error> {
     let mut rows = Vec::new();
-    for batch_result in reader {
-        let batch = batch_result.map_err(|_| rustler::Error::BadArg)?;
-        extract_fieldsurvey_rf_rows(&batch, &mut rows)?;
-    }
+    let mut decoded_bytes = 0_usize;
 
-    Ok(rows)
-}
+    for batch in batches {
+        let batch = batch.map_err(|_| rustler::Error::BadArg)?;
+        for column in batch.columns() {
+            let column_bytes = column
+                .to_data()
+                .get_slice_memory_size()
+                .map_err(|_| rustler::Error::BadArg)?;
+            decoded_bytes = decoded_bytes.saturating_add(column_bytes);
+        }
 
-fn extract_fieldsurvey_pose_rows_from_file(
-    data: &[u8],
-) -> Result<Vec<FieldSurveyPoseSampleRow>, rustler::Error> {
-    let cursor = std::io::Cursor::new(data);
-    let reader =
-        arrow_ipc::reader::FileReader::try_new(cursor, None).map_err(|_| rustler::Error::BadArg)?;
+        let row_count = rows.len().saturating_add(batch.num_rows());
+        if row_count > MAX_FRAME_ROWS || decoded_bytes > MAX_FRAME_DECODED_BYTES {
+            return Err(rustler::Error::BadArg);
+        }
 
-    let mut rows = Vec::new();
-    for batch_result in reader {
-        let batch = batch_result.map_err(|_| rustler::Error::BadArg)?;
-        extract_fieldsurvey_pose_rows(&batch, &mut rows)?;
-    }
-
-    Ok(rows)
-}
-
-fn extract_fieldsurvey_spectrum_rows_from_file(
-    data: &[u8],
-) -> Result<Vec<FieldSurveySpectrumObservationRow>, rustler::Error> {
-    let cursor = std::io::Cursor::new(data);
-    let reader =
-        arrow_ipc::reader::FileReader::try_new(cursor, None).map_err(|_| rustler::Error::BadArg)?;
-
-    let mut rows = Vec::new();
-    for batch_result in reader {
-        let batch = batch_result.map_err(|_| rustler::Error::BadArg)?;
-        extract_fieldsurvey_spectrum_rows(&batch, &mut rows)?;
+        extract_batch(&batch, &mut rows)?;
     }
 
     Ok(rows)
