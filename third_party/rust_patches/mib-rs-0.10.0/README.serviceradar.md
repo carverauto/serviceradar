@@ -7,7 +7,7 @@ MIT or Apache-2.0; both licence files are here. The command line tool, the tests
 and the examples are left out. The root Cargo patch selects this copy for Cargo
 and Bazel.
 
-Our fixes, each covered by a test in `rust/snmp-mib-compiler/tests/mib_rs_fixes_tests.rs`, or for
+Our fixes, each covered by a test in `mib_rs_fixes_tests.rs` or `mib_rs_parser_tests.rs`, or for
 trap OIDs in `compile_tests.rs` and for import and type chains in `limit_tests.rs`:
 
 | Fix | File |
