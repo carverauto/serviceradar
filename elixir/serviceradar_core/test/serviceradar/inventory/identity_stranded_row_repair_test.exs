@@ -326,16 +326,18 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairTest do
          }}
       end
 
+      simulation = %{by_agent: %{}, by_device: %{}}
       rows = [{"row-1", b, nil}, {"row-2", a, nil}]
       entry = %{table: "platform.alerts"}
 
-      assert {:budget_exhausted, %{candidates: 1, repaired: 1}, "row-1"} =
+      assert {:ok, {:budget_exhausted, "row-1"}, %{candidates: 1, repaired: 1}, ^simulation} =
                IdentityStrandedRowRepair.reduce_batch_groups(
                  entry,
                  rows,
                  resolutions,
                  budget_fn,
-                 run_fn
+                 {:apply, run_fn},
+                 simulation
                )
 
       blocked = fn group ->
@@ -353,13 +355,14 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairTest do
         Agent.update(counter, fn _ -> 0 end)
         pending = [{first, a, data}, {second, a, data}]
 
-        assert {:budget_exhausted, %{skipped_anchor_blocked: 1, candidates: 0}, key} =
+        assert {:ok, {:budget_exhausted, key}, %{skipped_anchor_blocked: 1, candidates: 0}, _} =
                  IdentityStrandedRowRepair.reduce_batch_groups(
                    %{table: table},
                    pending,
                    resolutions,
                    budget_fn,
-                   blocked
+                   {:apply, blocked},
+                   simulation
                  )
 
         assert IdentityStrandedRowRepair.next_cursor_after_batch(
@@ -382,18 +385,74 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairTest do
         run_fn.(group)
       end
 
-      assert {:budget_exhausted, %{candidates: 1, repaired: 1}, "row-1"} =
+      assert {:ok, {:budget_exhausted, "row-1"}, %{candidates: 1, repaired: 1}, ^simulation} =
                IdentityStrandedRowRepair.reduce_batch_groups(
                  %{table: "platform.stateful_alert_rule_states"},
                  shared,
                  resolutions,
                  budget_fn,
-                 record_run
+                 {:apply, record_run},
+                 simulation
                )
 
       assert_received {:redirect, "sr:repair-a", ["row-1"]}
       assert_received {:redirect, "sr:repair-b", ["row-1"]}
       refute_received {:redirect, _, _}
+
+      Agent.update(counter, fn _ -> 0 end)
+      dry_rows = [{"row-1", a, nil}, {"row-2", a, nil}]
+
+      assert {:ok, {:budget_exhausted, "row-1"}, %{candidates: 1, repaired: 0}, ^simulation} =
+               IdentityStrandedRowRepair.reduce_batch_groups(
+                 entry,
+                 dry_rows,
+                 resolutions,
+                 budget_fn,
+                 {:dry_run, nil},
+                 simulation
+               )
+    end
+
+    test "each guard counts a physical row once across classification and locked redirects" do
+      a = "sr:repair-a"
+      b = "sr:repair-b"
+      dst = "sr:repair-dst"
+      live = {:ok, dst, %{status: :live, path: [a, dst]}}
+      gone = {:ok, dst, %{status: :deleted}}
+      rows = [
+        {"row-1", nil, %{candidate_uids: [a, b]}},
+        {"row-2", nil, %{candidate_uids: [a]}}
+      ]
+
+      skip = fn _ ->
+        {:ok,
+         %{
+           repaired: 0,
+           skipped_non_live_terminal: 1,
+           skipped_anchor_blocked: 0,
+           skipped_chain_changed: 0,
+           cycles: 0,
+           depth_exceeded: 0,
+           candidate_adjustment: 1
+         }}
+      end
+
+      for table <- [
+            "platform.stateful_alert_rule_states",
+            "platform.declarative_check_instances",
+            "platform.declarative_check_edge_observations"
+          ],
+          second <- [gone, {:ok, dst, %{status: :live, path: [b, dst]}}] do
+        assert {:ok, :done, %{skipped_non_live_terminal: 2, candidates: 0, repaired: 0}, _} =
+                 IdentityStrandedRowRepair.reduce_batch_groups(
+                   %{table: table},
+                   rows,
+                   %{a => live, b => second},
+                   fn -> false end,
+                   {:apply, skip},
+                   %{}
+                 )
+      end
     end
   end
 
