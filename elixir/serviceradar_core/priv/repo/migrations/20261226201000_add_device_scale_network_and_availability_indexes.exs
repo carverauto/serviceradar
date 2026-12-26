@@ -57,31 +57,19 @@ defmodule ServiceRadar.Repo.Migrations.AddDeviceScaleNetworkAndAvailabilityIndex
   @availability_5m_expr "date_bin('5 minutes'::interval, availability_changed_at AT TIME ZONE 'UTC', '1970-01-01 00:00:00+00'::timestamptz)"
 
   def up do
-    execute("""
-    CREATE INDEX CONCURRENTLY IF NOT EXISTS #{@availability_changed_index}
-    ON platform.ocsf_devices (availability_changed_at DESC NULLS LAST, uid ASC)
-    WHERE #{@live_predicate}
-    """)
+    Enum.each(index_definitions(), fn {name, create} ->
+      case index_state(name) do
+        :valid ->
+          :ok
 
-    execute("""
-    CREATE INDEX CONCURRENTLY IF NOT EXISTS #{@availability_changed_5m_index}
-    ON platform.ocsf_devices ((#{@availability_5m_expr}))
-    INCLUDE (availability_changed_at)
-    WHERE #{@live_predicate}
-    """)
+        :invalid ->
+          execute("DROP INDEX CONCURRENTLY IF EXISTS platform.#{name}")
+          execute(create)
 
-    execute("""
-    CREATE INDEX CONCURRENTLY IF NOT EXISTS #{@network_bucket_index}
-    ON platform.ocsf_devices ((#{@network_bucket_expr}))
-    INCLUDE (ip)
-    WHERE #{@live_predicate}
-    """)
-
-    execute("""
-    CREATE INDEX CONCURRENTLY IF NOT EXISTS #{@primary_ip_gist_index}
-    ON platform.ocsf_devices USING gist ((#{@safe_ip_expr}) inet_ops)
-    WHERE #{@live_predicate}
-    """)
+        :missing ->
+          execute(create)
+      end
+    end)
   end
 
   def down do
@@ -89,5 +77,56 @@ defmodule ServiceRadar.Repo.Migrations.AddDeviceScaleNetworkAndAvailabilityIndex
     execute("DROP INDEX CONCURRENTLY IF EXISTS platform.#{@network_bucket_index}")
     execute("DROP INDEX CONCURRENTLY IF EXISTS platform.#{@availability_changed_5m_index}")
     execute("DROP INDEX CONCURRENTLY IF EXISTS platform.#{@availability_changed_index}")
+  end
+
+  defp index_definitions do
+    [
+      {@availability_changed_index,
+       """
+       CREATE INDEX CONCURRENTLY IF NOT EXISTS #{@availability_changed_index}
+       ON platform.ocsf_devices (availability_changed_at DESC NULLS LAST, uid ASC)
+       WHERE #{@live_predicate}
+       """},
+      {@availability_changed_5m_index,
+       """
+       CREATE INDEX CONCURRENTLY IF NOT EXISTS #{@availability_changed_5m_index}
+       ON platform.ocsf_devices ((#{@availability_5m_expr}))
+       INCLUDE (availability_changed_at)
+       WHERE #{@live_predicate}
+       """},
+      {@network_bucket_index,
+       """
+       CREATE INDEX CONCURRENTLY IF NOT EXISTS #{@network_bucket_index}
+       ON platform.ocsf_devices ((#{@network_bucket_expr}))
+       INCLUDE (ip)
+       WHERE #{@live_predicate}
+       """},
+      {@primary_ip_gist_index,
+       """
+       CREATE INDEX CONCURRENTLY IF NOT EXISTS #{@primary_ip_gist_index}
+       ON platform.ocsf_devices USING gist ((#{@safe_ip_expr}) inet_ops)
+       WHERE #{@live_predicate}
+       """}
+    ]
+  end
+
+  defp index_state(name) do
+    %{rows: rows} =
+      repo().query!(
+        """
+        SELECT COALESCE(i.indisvalid AND i.indisready AND i.indislive, false)
+        FROM pg_class AS c
+        JOIN pg_namespace AS n ON n.oid = c.relnamespace
+        JOIN pg_index AS i ON i.indexrelid = c.oid
+        WHERE n.nspname = 'platform' AND c.relname = $1
+        """,
+        [name]
+      )
+
+    case rows do
+      [] -> :missing
+      [[true]] -> :valid
+      [[false]] -> :invalid
+    end
   end
 end
