@@ -200,6 +200,31 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTopologyFenceDbTest do
              InterfaceSettings.get_by_interface(survivor.uid, "ifindex:2", actor: actor)
   end
 
+  test "withheld LLDP evidence cannot suppress a healthy FDB attachment", %{actor: actor} do
+    local = seed_device!(actor, "192.0.2.71", "00:00:5e:00:53:41", "switch.example.com")
+    retired = seed_device!(actor, "192.0.2.72", "00:00:5e:00:53:42", "retired.example.com")
+
+    peer =
+      seed_device!(actor, "192.0.2.73", "00:00:5e:00:53:43", nil, 0, %{
+        "identity_state" => "provisional"
+      })
+
+    {:ok, _} = Device.soft_delete(retired, "ui_delete", "operator", actor: actor)
+
+    fdb =
+      local
+      |> topology_entry(peer, 1, "eth1")
+      |> Map.put("protocol", "SNMP-L2")
+      |> Map.put("metadata", %{"source" => "snmp-arp-fdb", "evidence_class" => "inferred-segment"})
+
+    payload = Jason.encode!([topology_entry(retired, peer, 2, "eth2"), fdb])
+    assert :ok = MapperResultsIngestor.ingest_topology(payload, %{})
+    assert [] = links_for_local!(retired.uid, actor)
+    assert [link] = links_for_local!(local.uid, actor)
+    assert link.neighbor_device_id == peer.uid
+    assert link.metadata["relation_family"] == "ATTACHED_TO"
+  end
+
   test "operator deletion between pin and write withholds the tombstoned link without affecting siblings",
        ctx do
     %{actor: actor} = ctx
@@ -318,6 +343,20 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTopologyFenceDbTest do
 
     assert_receive {:fence, :retained,
                     %{pipeline: :mapper_topology_candidate, device_id: ^deleted_uid}}
+
+    source = seed_device!(actor, "198.51.100.31", "00:00:5e:00:53:61", "source.example.com")
+    target = seed_device!(actor, "198.51.100.32", "00:00:5e:00:53:62", "target.example.com")
+    merged = merge_source!(source, target, actor)
+
+    assert {:error, :identity_fence_stale} =
+             MapperResultsIngestor.touch_topology_candidate(
+               source.uid,
+               source.ip,
+               %{"topology_last_seen_at" => "2026-12-26T00:00:00Z"},
+               actor
+             )
+
+    assert_unchanged_tombstone(merged, actor)
   end
 
   test "standalone persist_role_metadata/2 withholds tombstoned and merged devices", ctx do
@@ -325,13 +364,23 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTopologyFenceDbTest do
     live = seed_device!(actor, "198.51.100.40", "00:00:5e:00:53:70", "role-live.example.com")
     deleted = seed_device!(actor, "198.51.100.41", "00:00:5e:00:53:71", "role-del.example.com")
     {:ok, deleted} = Device.soft_delete(deleted, "ui_delete", "operator", actor: actor)
+    source = seed_device!(actor, "198.51.100.42", "00:00:5e:00:53:72", "source.example.com")
+    target = seed_device!(actor, "198.51.100.43", "00:00:5e:00:53:73", "target.example.com")
+
+    Application.put_env(:serviceradar_core, :identity_fence_test_hooks, %{
+      mapper_role_before_pin: fn ->
+        send(self(), {:merged, merge_source!(source, target, actor)})
+      end
+    })
+
     role = %{role: "switch_l2", confidence: 80, source: "mapper_interfaces"}
 
     assert :ok =
              MapperResultsIngestor.persist_role_metadata(
                [
                  %{device_id: live.uid, role: role},
-                 %{device_id: deleted.uid, role: role}
+                 %{device_id: deleted.uid, role: role},
+                 %{device_id: source.uid, role: role}
                ],
                actor
              )
@@ -340,6 +389,34 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTopologyFenceDbTest do
     {:ok, del_after} = Device.get_by_uid(deleted.uid, true, actor: actor)
     assert live_after.metadata["device_role"] == "switch_l2"
     refute Map.has_key?(del_after.metadata || %{}, "device_role")
+
+    source_uid = source.uid
+    assert_received {:merged, merged}
+
+    assert_received {:fence, :stale,
+                     %{pipeline: :mapper_role_metadata, device_id: ^source_uid, pin: :merged}}
+
+    assert_unchanged_tombstone(merged, actor)
+  end
+
+  defp merge_source!(source, target, actor) do
+    assert :ok =
+             IdentityReconciler.merge_devices(source.uid, target.uid,
+               actor: actor,
+               reason: "manual_merge"
+             )
+
+    {:ok, merged} = Device.get_by_uid(source.uid, true, actor: actor)
+    assert merged.deleted_reason == "merged"
+    merged
+  end
+
+  defp assert_unchanged_tombstone(merged, actor) do
+    {:ok, current} = Device.get_by_uid(merged.uid, true, actor: actor)
+    assert current.deleted_at == merged.deleted_at
+    assert current.metadata == merged.metadata
+    assert current.discovery_sources == merged.discovery_sources
+    assert current.ip == merged.ip
   end
 
   defp seed_device!(actor, ip, mac, hostname, type_id \\ 0, metadata \\ %{}) do
