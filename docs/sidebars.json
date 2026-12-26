@@ -134,6 +134,11 @@
         },
         {
           "type": "doc",
+          "id": "edge-outage-sizing",
+          "label": "Size Edge Storage for Outages"
+        },
+        {
+          "type": "doc",
           "id": "edge-agent-onboarding",
           "label": "Edge Onboarding"
         },
