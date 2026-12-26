@@ -63,6 +63,55 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegationDbTest do
     refute_received {:persisted, _}
   end
 
+  test "only the same owner's exact active schedule is a duplicate" do
+    id = insert_due()
+
+    copy = fn owner, weekly ->
+      Repo.query!(
+        """
+        INSERT INTO #{@table}
+          (id, owner_id, group_id, playbook_id, weekly, confirmation, state, next_at, expires_at, inserted_at)
+        SELECT gen_random_uuid(), #{owner}, group_id, playbook_id, $2, confirmation, 'armed',
+               next_at, expires_at, inserted_at FROM #{@table} WHERE id=$1
+        ON CONFLICT DO NOTHING
+        """,
+        [Ecto.UUID.dump!(id), weekly]
+      ).num_rows
+    end
+
+    assert copy.("owner_id", "Sun@03:00") == 0
+    assert copy.("owner_id", "Fri@03:00") == 1
+    assert copy.("gen_random_uuid()", "Sun@03:00") == 1
+    update(id, "state='revoked'")
+    assert copy.("owner_id", "Sun@03:00") == 1
+  end
+
+  test "revocation does not release a group while its operation is unresolved" do
+    id = insert_due()
+    update(id, "state='revoked', operation_id=gen_random_uuid()")
+
+    %{rows: [[other, owner]]} =
+      Repo.query!(
+        """
+        INSERT INTO #{@table}
+          (id, owner_id, group_id, playbook_id, weekly, confirmation, state, next_at, expires_at, inserted_at)
+        SELECT gen_random_uuid(), gen_random_uuid(), group_id, playbook_id, weekly, confirmation,
+               'claimed', next_at, expires_at, inserted_at FROM #{@table} WHERE id=$1
+        RETURNING id::text, owner_id::text
+        """,
+        [Ecto.UUID.dump!(id)]
+      )
+
+    operation = %{
+      id: Ecto.UUID.generate(),
+      request_source: "weekly:" <> other,
+      initiator_principal_id: owner
+    }
+
+    assert {:error, :delegation_changed} = WeeklyDelegation.record_operation(operation)
+    assert [["claimed", nil, false]] = status(other)
+  end
+
   test "only a successful prior operation permits another weekly run", c do
     actor = SystemActor.system(:weekly_delegation_test)
 

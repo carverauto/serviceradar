@@ -260,9 +260,24 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegation do
     sql = """
     UPDATE #{@table} d SET state='armed', operation_id=$2, next_at=next_at+interval '168 hours'
     WHERE d.id=$1 AND d.owner_id=$3 AND #{@eligible}
+      AND NOT EXISTS (
+        SELECT 1 FROM #{@table} other
+        LEFT JOIN platform.ansible_automation_operations o ON o.id=other.operation_id
+        WHERE other.id<>d.id AND other.group_id=d.group_id AND other.playbook_id=d.playbook_id
+          AND other.operation_id IS NOT NULL
+          AND (o.id IS NULL OR o.state NOT IN ('succeeded','failed','canceled')))
     """
 
     ids = Enum.map([id, operation.id, operation.initiator_principal_id], &Ecto.UUID.dump!/1)
+
+    Repo.query!(
+      """
+      SELECT other.id FROM #{@table} other JOIN #{@table} d
+        ON other.group_id=d.group_id AND other.playbook_id=d.playbook_id
+      WHERE d.id=$1 ORDER BY other.id FOR UPDATE OF other
+      """,
+      [hd(ids)]
+    )
 
     case Repo.query!(sql, ids) do
       %{num_rows: 1} -> :ok
@@ -271,6 +286,29 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegation do
   end
 
   def record_operation(_operation), do: :ok
+
+  def dispatch_deadline(repo, %{request_source: "weekly:" <> id} = operation, deadline) do
+    sql = """
+    SELECT LEAST(expires_at, next_at - interval '168 hours' + interval '15 minutes')
+    FROM #{@table}
+    WHERE id=$1 AND operation_id=$2 AND owner_id=$3 AND state='armed'
+      AND next_at - interval '168 hours' <= clock_timestamp() AT TIME ZONE 'utc'
+    FOR UPDATE
+    """
+
+    ids = Enum.map([id, operation.id, operation.initiator_principal_id], &Ecto.UUID.dump!/1)
+
+    with {:ok, %{rows: [[cutoff]]}} <- repo.query(sql, ids),
+         limit = DateTime.from_naive!(cutoff, "Etc/UTC"),
+         true <- DateTime.before?(DateTime.utc_now(), limit) do
+      {:ok, Enum.min([deadline, limit], DateTime)}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :delegation_changed}
+    end
+  end
+
+  def dispatch_deadline(_repo, _operation, deadline), do: {:ok, deadline}
 
   def authorize_dispatch(id, operation_id, owner, binding, memberships, opts \\ []) do
     sql = """

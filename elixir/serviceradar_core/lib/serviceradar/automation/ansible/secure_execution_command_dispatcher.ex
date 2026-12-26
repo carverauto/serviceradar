@@ -23,6 +23,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher do
   alias ServiceRadar.Automation.Ansible.SecureExecutionCommandContract, as: Contract
   alias ServiceRadar.Automation.Ansible.SecureExecutionContinuationBoundary
   alias ServiceRadar.Automation.Ansible.SecureExecutionCurrentAuthority
+  alias ServiceRadar.Automation.Ansible.WeeklyDelegation
   alias ServiceRadar.Edge.AgentCommand
   alias ServiceRadar.Edge.AgentCommandBus
   alias ServiceRadar.Edge.AgentCommandRecordPolicy
@@ -389,9 +390,12 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher do
     snapshot = value(resources.operation, :immutable_launch_snapshot)
 
     with :ok <- before_deadline(attempt, now),
-         {:ok, expiry} <- AwxLaunchPreflightAttestation.fresh_until(snapshot, now) do
-      lease_end = DateTime.shift(now, second: @lease_seconds)
-      {:ok, Enum.min([attempt.deadline_at, expiry, lease_end], DateTime)}
+         {:ok, expiry} <- AwxLaunchPreflightAttestation.fresh_until(snapshot, now),
+         lease_end = DateTime.shift(now, second: @lease_seconds),
+         deadline = Enum.min([attempt.deadline_at, expiry, lease_end], DateTime),
+         {:ok, limit} <-
+           WeeklyDelegation.dispatch_deadline(ServiceRadar.Repo, resources.operation, deadline) do
+      {:ok, limit}
     else
       {:error, reason} -> launch_error(resources, reason)
     end

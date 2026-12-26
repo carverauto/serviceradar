@@ -8,6 +8,7 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.AgentCommands.PubSub, as: AgentCommandPubSub
   alias ServiceRadar.AgentConfig.ConfigCache
+  alias ServiceRadar.Automation.Ansible.AutomationSecureExecutionCommandAttempt, as: Attempt
   alias ServiceRadar.Automation.LaunchEnvelopes.CommandPayload
   alias ServiceRadar.Camera.RelaySourceResolver
   alias ServiceRadar.ControlRepo
@@ -214,7 +215,8 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
          :ok <- reject_sensitive_transmit_payload(transmit_payload),
          :ok <- reject_endpoint_inventory_blob_payload(command_type, transmit_payload),
          :ok <- ensure_dispatch_capacity(agent_id, command_type, dispatch.source, ash_opts),
-         {:ok, command} <- create_command(command_attrs, ash_opts, opts) do
+         {:ok, lease} <- launch_lease(command_type, opts),
+         {:ok, command} <- create_command(command_attrs, ash_opts, lease) do
       _ = AgentCommandCleanupWorker.ensure_scheduled()
 
       payload_json =
@@ -226,6 +228,7 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
         agent_id: agent_id,
         command_type: command_type,
         payload_json: payload_json,
+        launch_lease: lease,
         ttl_seconds: dispatch.ttl_seconds,
         created_at: dispatch.created_at,
         required_partition: dispatch.required_partition,
@@ -421,15 +424,13 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
 
     case bind_dispatch_partition(command, actual_partition) do
       :ok ->
-        case call_control_session(
-               ctx.agent_id,
-               pid,
-               {:send_command, command_request, command_context},
-               metadata
-             ) do
+        case handoff_command(pid, metadata, command_request, command_context, ctx) do
           {:ok, _} ->
             _ = mark_sent(command, [partition_id: actual_partition], ctx.ash_opts)
             {:ok, command.id}
+
+          {:error, _} = error when is_binary(ctx.launch_lease) ->
+            error
 
           {:error, reason} ->
             _ = mark_failed(command, reason, ctx.ash_opts)
@@ -444,6 +445,29 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
         _ = mark_failed(command, reason, ctx.ash_opts)
         {:error, reason}
     end
+  end
+
+  defp handoff_command(pid, metadata, request, context, %{launch_lease: token} = ctx)
+       when is_binary(token) do
+    repo = control_repo()
+
+    Attempt.with_launch_lease(repo, request.command_id, token, request.ttl_seconds, fn now, ttl ->
+      created_at = DateTime.to_unix(now)
+      request = %{request | created_at: created_at, ttl_seconds: ttl}
+      context = Map.put(context, :created_at, created_at)
+
+      call_control_session(
+        ctx.agent_id,
+        pid,
+        {:send_command, request, context},
+        metadata,
+        min(@send_timeout, ttl * 1000)
+      )
+    end)
+  end
+
+  defp handoff_command(pid, metadata, request, context, ctx) do
+    call_control_session(ctx.agent_id, pid, {:send_command, request, context}, metadata)
   end
 
   # Persist the mTLS/control-session partition before bytes can reach the
@@ -3202,28 +3226,26 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
     if value in ["fast", "balanced", "deep"], do: value, else: "fast"
   end
 
-  defp create_command(attrs, ash_opts, opts) do
+  defp launch_lease(command_type, opts) do
+    if command_type == "awx.launch_job" and opts[:secure_execution_attempt] == true do
+      case Ecto.UUID.cast(opts[:launch_lease_token]) do
+        {:ok, token} -> {:ok, token}
+        :error -> {:error, :launch_lease_unavailable}
+      end
+    else
+      {:ok, nil}
+    end
+  end
+
+  defp create_command(attrs, ash_opts, nil), do: insert_command(control_repo(), attrs, ash_opts)
+
+  defp create_command(attrs, ash_opts, token) do
     repo = control_repo()
 
-    if attrs.command_type == "awx.launch_job" and opts[:secure_execution_attempt] == true do
-      repo.transact(fn ->
-        sql = """
-        SELECT 1 FROM platform.automation_secure_execution_command_attempts
-        WHERE command_id = $1::text::uuid AND lease_token = $2::text::uuid
-          AND stage = 'launch_job' AND state = 'dispatching'
-          AND lease_expires_at > (clock_timestamp() AT TIME ZONE 'utc')
-        FOR UPDATE
-        """
-
-        case repo.query(sql, [attrs.command_id, opts[:launch_lease_token]]) do
-          {:ok, %{num_rows: 1}} -> insert_command(repo, attrs, ash_opts)
-          {:ok, _} -> {:error, :launch_lease_unavailable}
-          {:error, _} = error -> error
-        end
-      end)
-    else
-      insert_command(repo, attrs, ash_opts)
-    end
+    Attempt.with_launch_lease(repo, attrs.command_id, token, attrs.ttl_seconds, fn now, ttl ->
+      bounded = Map.merge(attrs, %{ttl_seconds: ttl, expires_at: DateTime.add(now, ttl)})
+      insert_command(repo, bounded, ash_opts)
+    end)
   end
 
   defp insert_command(repo, attrs, ash_opts) do

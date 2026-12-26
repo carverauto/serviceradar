@@ -129,6 +129,53 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
     assert_paused_on_recovery(61)
   end
 
+  test "weekly command handoff bounds TTL and rechecks the armed operation before sending" do
+    for change <- [
+          "state='revoked'",
+          "owner_id=gen_random_uuid()",
+          "operation_id=gen_random_uuid()",
+          "next_at=next_at-interval '16 minutes'",
+          "expires_at=clock_timestamp()"
+        ] do
+      {uuid, _fixture, attempt, now} = weekly_launch()
+      leased = claim_launch(attempt, now)
+
+      Repo.query!(
+        """
+        UPDATE platform.ansible_weekly_delegations
+        SET next_at=clock_timestamp()+interval '168 hours'-interval '15 minutes'+interval '8 seconds'
+        WHERE id=$1
+        """,
+        [uuid]
+      )
+
+      handoff = fn ->
+        Attempt.with_launch_lease(Repo, leased.command_id, leased.lease_token, 60, fn _, ttl ->
+          send(self(), :handoff)
+          {:ok, ttl}
+        end)
+      end
+
+      assert {:ok, ttl} = handoff.()
+      assert ttl in 1..8
+      assert_received :handoff
+
+      Repo.query!("UPDATE platform.ansible_weekly_delegations SET #{change} WHERE id=$1", [uuid])
+      assert {:error, :delegation_changed} = handoff.()
+      refute_received :handoff
+    end
+  end
+
+  test "an expired lease blocks handoff even with a valid weekly slot" do
+    {_uuid, _fixture, attempt, now} = weekly_launch()
+    leased = claim_launch(attempt, DateTime.shift(now, second: -20))
+
+    assert {:error, :launch_lease_unavailable} =
+             Attempt.with_launch_lease(Repo, leased.command_id, leased.lease_token, 60, fn _, _ ->
+               flunk("expired command reached the session")
+             end)
+  end
+
   test "a crashed launch with an expired lease pauses on drift or deadline expiry" do
     for elapsed <- [16, 61] do
       {uuid, _fixture, attempt, now} = weekly_launch()
@@ -230,12 +277,16 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
     INSERT INTO platform.ansible_weekly_delegations
       (id, owner_id, group_id, playbook_id, weekly, confirmation, state, next_at,
        expires_at, inserted_at, operation_id)
-    VALUES ($1, gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 'Mon@03:00',
+    VALUES ($1, $3, gen_random_uuid(), gen_random_uuid(), 'Mon@03:00',
             'reviewed', 'armed', now()+interval '7 days', now()+interval '14 days', now(), $2)
     """
 
     uuid = Ecto.UUID.dump!(id)
-    Repo.query!(sql, [uuid, Ecto.UUID.dump!(fixture.operation.id)])
+    Repo.query!(sql, [
+      uuid,
+      Ecto.UUID.dump!(fixture.operation.id),
+      Ecto.UUID.dump!(fixture.operation.initiator_principal_id)
+    ])
 
     {uuid, fixture, attempt, now}
   end
@@ -342,7 +393,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
           mutating: true,
           check_mode: false,
           initiator_principal_type: :human,
-          initiator_principal_id: "secure-execution-db-#{suffix}",
+          initiator_principal_id: Ecto.UUID.generate(),
           authorization_version: String.duplicate("1", 64),
           authority_ceiling: %{"target_membership_ids" => [membership_id]},
           approval_snapshot: %{},
