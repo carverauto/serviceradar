@@ -35,6 +35,8 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelationCache do
 
   use GenServer
 
+  alias ServiceRadar.Inventory.DevicePubSub
+
   @table_name :serviceradar_device_correlation_cache
   @default_ttl_ms to_timeout(second: 30)
   @negative_ttl_ms to_timeout(second: 10)
@@ -61,6 +63,11 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelationCache do
     :hostname,
     :name
   ]
+
+  @key_wildcard Tuple.duplicate(:_, length(@key_fields))
+  @device_uid_index Enum.find_index(@key_fields, &(&1 == :device_uid))
+  @ip_index Enum.find_index(@key_fields, &(&1 == :ip))
+  @target_device_ip_index Enum.find_index(@key_fields, &(&1 == :target_device_ip))
 
   # Client API
 
@@ -196,6 +203,7 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelationCache do
       write_concurrency: true
     ])
 
+    DevicePubSub.subscribe_identity_transitions()
     schedule_cleanup()
 
     {:ok, %{table: table, max_size: Keyword.get(opts, :max_size, @max_size)}}
@@ -210,9 +218,47 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelationCache do
   end
 
   @impl true
+  def handle_info({:identity_transition, %{from_device_id: from_device_id} = transition}, state)
+      when is_binary(from_device_id) and from_device_id != "" do
+    invalidate_identity_transition(state.table, transition)
+    {:noreply, state}
+  end
+
+  @impl true
   def handle_info(_msg, state), do: {:noreply, state}
 
   # Private functions
+
+  defp invalidate_identity_transition(table, %{from_device_id: from_device_id} = transition) do
+    match_spec =
+      maybe_add_ip_match(
+        [
+          {{:_, {:hit, from_device_id}, :_}, [], [true]},
+          key_match_spec(@device_uid_index, from_device_id)
+        ],
+        Map.get(transition, :from_device_ip)
+      )
+
+    :ets.select_delete(table, match_spec)
+    :ok
+  rescue
+    ArgumentError ->
+      :ok
+  end
+
+  defp maybe_add_ip_match(match_spec, ip) when is_binary(ip) and ip != "" do
+    [
+      key_match_spec(@ip_index, ip),
+      key_match_spec(@target_device_ip_index, ip)
+      | match_spec
+    ]
+  end
+
+  defp maybe_add_ip_match(match_spec, _ip), do: match_spec
+
+  defp key_match_spec(index, value) do
+    {{put_elem(@key_wildcard, index, value), :_, :_}, [], [true]}
+  end
 
   defp resolve_and_store(key, resolver) do
     uid = resolver.()
