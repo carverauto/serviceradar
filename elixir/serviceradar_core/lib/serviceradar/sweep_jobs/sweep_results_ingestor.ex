@@ -2116,23 +2116,11 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
         outer_in_transaction?
       )
 
-    {lock_stale, fenced_uids} =
+    lock_stale =
       case fenced_result do
-        {:ok, stale} ->
-          fresh_uids =
-            write_pins
-            |> Map.keys()
-            |> Enum.reject(&MapSet.member?(stale, &1))
-
-          {stale, fresh_uids}
-
-        :error ->
-          {MapSet.new(), []}
+        {:ok, stale} -> stale
+        :error -> MapSet.new()
       end
-
-    # Merged availability: only devices whose freshness the fence actually established are
-    # resolved, whatever this reporter's authorization.
-    _ = Availability.resolve_devices(fenced_uids)
 
     {lock_stale, all_pins}
   end
@@ -2386,6 +2374,15 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
              maybe_add_sweep_source(fresh_changed_uids)
            end
 
+           # Merged availability: resolve only devices whose freshness this fenced
+           # transaction established while their ocsf_devices locks are still held.
+           fresh_uids =
+             write_pins
+             |> Map.keys()
+             |> Enum.reject(&MapSet.member?(stale, &1))
+
+           _ = Availability.resolve_devices(fresh_uids)
+
            {:ok, :ok}
          end) do
       {:ok, {:ok, stale}} ->
@@ -2442,6 +2439,9 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
     {retry_batches, retry_pins} =
       re_resolve_stale_entries(stale_entries, pins, reporter_context, actor)
 
+    withheld_uids =
+      MapSet.new(stale_entries, fn {_result, record} -> record.canonical_device_id end)
+
     accepted_by_uid = Map.new(accepted_observations, &{&1.device_uid, &1})
     by_uid = results_by_device_uid(retry_batches)
 
@@ -2452,7 +2452,8 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
         results = Map.get(by_uid, uid, [])
         retry_available? = Enum.any?(results, &result_available?/1)
 
-        results != [] and Map.has_key?(retry_pins, uid) and
+        results != [] and MapSet.member?(withheld_uids, uid) and
+          Map.has_key?(retry_pins, uid) and
           match?(%{is_available: ^retry_available?}, Map.get(accepted_by_uid, uid))
       end)
       |> MapSet.new()

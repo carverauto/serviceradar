@@ -17,6 +17,7 @@ defmodule ServiceRadar.Inventory.Identity.FenceEnforcementTest do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Edge.AgentGatewaySync
+  alias ServiceRadar.Identity.DeviceAliasState
   alias ServiceRadar.Infrastructure.Agent, as: AgentRecord
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceCleanupWorker
@@ -569,6 +570,82 @@ defmodule ServiceRadar.Inventory.Identity.FenceEnforcementTest do
     assert agent_id in availability_agents(target.uid)
   end
 
+  test "an outer-transaction retry does not recount a fresh device that absorbed a stale failure",
+       ctx do
+    %{actor: actor} = ctx
+    device_a = seed!(ctx, "fence-sweep-tx-double-a")
+    device_b = seed!(ctx, "fence-sweep-tx-double-b")
+    {group, agent_id} = sweep_group!(actor, "fence-sweep-tx-double")
+
+    on_exit(fn ->
+      Repo.query!(
+        "DELETE FROM platform.device_alias_states WHERE device_id = ANY($1)",
+        [[device_a.uid, device_b.uid]]
+      )
+    end)
+
+    # Move device_a's address to device_b via an alias without locking
+    # device_agent_availability (which the outer transaction already holds).
+    Application.put_env(:serviceradar_core, :identity_fence_test_hooks, %{
+      sweep_results_ingestor_before_fenced_write:
+        once_fun(fn ->
+          fn ->
+            Repo.query!(
+              "UPDATE platform.ocsf_devices SET ip = $2, identity_revision = identity_revision + 1 WHERE uid = $1",
+              [device_a.uid, unique_ip()]
+            )
+
+            {:ok, _alias} =
+              DeviceAliasState
+              |> Ash.Changeset.for_create(:detect, %{
+                device_id: device_b.uid,
+                alias_type: :ip,
+                alias_value: device_a.ip,
+                partition: "default"
+              })
+              |> Ash.create(actor: actor)
+          end
+          |> Task.async()
+          |> Task.await(30_000)
+        end)
+    })
+
+    assert {:ok, {:ok, _stats}} =
+             Repo.transaction(fn ->
+               SweepResultsIngestor.ingest_results(
+                 [
+                   %{
+                     "host_ip" => device_a.ip,
+                     "available" => false,
+                     "port_results" => [],
+                     "icmp_status" => %{"available" => false}
+                   },
+                   %{
+                     "host_ip" => device_b.ip,
+                     "available" => false,
+                     "port_results" => [],
+                     "icmp_status" => %{"available" => false}
+                   }
+                 ],
+                 Ash.UUID.generate(),
+                 actor: actor,
+                 sweep_group_id: group.id,
+                 agent_id: agent_id,
+                 authenticated_agent_id: agent_id,
+                 authenticated_partition_id: "default",
+                 config_version: "fence-sweep-tx-double-#{System.unique_integer([:positive])}"
+               )
+             end)
+
+    uid_a = device_a.uid
+    uid_b = device_b.uid
+    assert_receive {:fence, :stale, %{pipeline: :sweep_results_ingestor, device_id: ^uid_a}}
+    assert_receive {:fence, :abandoned, %{pipeline: :sweep_results_ingestor, device_id: ^uid_b}}
+
+    assert %Device{deleted_at: nil, metadata: metadata} = device!(device_b.uid, actor)
+    assert metadata["sweep_consecutive_failures"] == 1
+  end
+
   test "a concurrently restored failed probe is pinned in the pre-check before resolution",
        ctx do
     %{actor: actor} = ctx
@@ -649,7 +726,7 @@ defmodule ServiceRadar.Inventory.Identity.FenceEnforcementTest do
     {group, agent_id} = sweep_group!(actor, "fence-sweep-reclaim")
 
     {:ok, _alias} =
-      ServiceRadar.Identity.DeviceAliasState
+      DeviceAliasState
       |> Ash.Changeset.for_create(:detect, %{
         device_id: device_a.uid,
         alias_type: :ip,
@@ -963,6 +1040,7 @@ defmodule ServiceRadar.Inventory.Identity.FenceEnforcementTest do
   # Committed fixtures need guarded identity teardown as well as their audit cleanup.
   defp cleanup!(uid) do
     Repo.query!("DELETE FROM platform.device_agent_availability WHERE device_uid = $1", [uid])
+    Repo.query!("DELETE FROM platform.device_revival_audit WHERE device_uid = $1", [uid])
     TestSupport.delete_device_fixtures!([uid])
 
     Repo.query!(
