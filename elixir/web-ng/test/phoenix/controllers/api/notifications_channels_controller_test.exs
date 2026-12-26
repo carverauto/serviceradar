@@ -1,0 +1,228 @@
+defmodule ServiceRadarWebNGWeb.Api.NotificationsChannelsControllerTest do
+  use ServiceRadarWebNGWeb.ConnCase, async: false
+
+  alias ServiceRadar.Notifications.NotificationChannel
+  alias ServiceRadar.Notifications.NotificationDelivery
+  alias ServiceRadarWebNG.AccountsFixtures
+  alias ServiceRadarWebNG.NotificationsFixtures
+  alias ServiceRadarWebNGWeb.NotificationsApiTestHelpers, as: ApiHelpers
+  alias ServiceRadarWebNGWeb.Settings.NotificationsLive.Access
+
+  @moduletag :web_ng_shared_fixture_db
+
+  setup do
+    NotificationsFixtures.seed_providers()
+    admin = AccountsFixtures.user_fixture(%{role: :admin})
+    operator = AccountsFixtures.user_fixture(%{role: :operator})
+    helpdesk = AccountsFixtures.user_fixture(%{role: :helpdesk})
+
+    {_admin_rec, admin_write_key} = ApiHelpers.api_key_for(admin, "write")
+    {_read_rec, admin_read_key} = ApiHelpers.api_key_for(admin, "read")
+    {_op_rec, op_write_key} = ApiHelpers.api_key_for(operator, "write")
+    {_hd_rec, helpdesk_write_key} = ApiHelpers.api_key_for(helpdesk, "write")
+
+    %{
+      admin: admin,
+      admin_write_key: admin_write_key,
+      admin_read_key: admin_read_key,
+      op_write_key: op_write_key,
+      helpdesk_write_key: helpdesk_write_key
+    }
+  end
+
+  describe "authentication and RBAC enforcement" do
+    test "rejects unauthenticated requests and static API keys with 401", %{conn: conn} do
+      assert conn |> get(~p"/api/admin/notifications/channels") |> response(401)
+
+      original = Application.get_env(:serviceradar_web_ng, :api_auth)
+      static_key = "static-test-key-" <> Ash.UUID.generate()
+      Application.put_env(:serviceradar_web_ng, :api_auth, api_keys: [static_key])
+
+      on_exit(fn ->
+        if original == nil do
+          Application.delete_env(:serviceradar_web_ng, :api_auth)
+        else
+          Application.put_env(:serviceradar_web_ng, :api_auth, original)
+        end
+      end)
+
+      assert conn
+             |> ApiHelpers.key_conn(static_key)
+             |> get(~p"/api/admin/notifications/channels")
+             |> response(401)
+    end
+
+    test "enforces token read scope and Access RBAC permissions on channels", %{
+      conn: conn,
+      admin_read_key: admin_read_key,
+      op_write_key: op_write_key,
+      helpdesk_write_key: helpdesk_write_key
+    } do
+      assert conn
+             |> ApiHelpers.key_conn(admin_read_key)
+             |> get(~p"/api/admin/notifications/channels")
+             |> response(200)
+
+      denied_read_scope =
+        conn
+        |> ApiHelpers.key_conn(admin_read_key)
+        |> post(~p"/api/admin/notifications/channels", %{"name" => "Denied"})
+
+      assert json_response(denied_read_scope, 403)["error"] == "insufficient_scope"
+
+      assert conn
+             |> ApiHelpers.key_conn(helpdesk_write_key)
+             |> get(~p"/api/admin/notifications/channels")
+             |> response(403)
+
+      assert conn
+             |> ApiHelpers.key_conn(op_write_key)
+             |> post(~p"/api/admin/notifications/channels", %{"name" => "OpDenied"})
+             |> response(403)
+
+      assert Access.channels_manage() == "notifications.channels.manage"
+    end
+  end
+
+  describe "channels CRUD and lifecycle" do
+    test "creates, lists, shows, and scrubs secret material from responses", %{
+      conn: conn,
+      admin_write_key: key
+    } do
+      pagerduty = NotificationsFixtures.provider_fixture("pagerduty")
+
+      create_resp =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> post(~p"/api/admin/notifications/channels", %{
+          "name" => "PagerDuty Primary",
+          "provider_id" => pagerduty.id,
+          "config" => %{"routing_key" => "secretref:pd-routing"},
+          "secrets" => %{"routing_key" => "plaintext-pd-routing-secret"}
+        })
+
+      created = json_response(create_resp, 201)["data"]
+      channel_id = created["id"]
+      assert created["name"] == "PagerDuty Primary"
+      assert "routing_key" in created["configured_secret_fields"]
+      refute inspect(created) =~ "plaintext-pd-routing-secret"
+
+      list_resp =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> get(~p"/api/admin/notifications/channels")
+        |> json_response(200)
+
+      assert Enum.any?(list_resp["data"], &(&1["id"] == channel_id))
+
+      show_resp =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> get(~p"/api/admin/notifications/channels/#{channel_id}")
+        |> json_response(200)
+
+      assert show_resp["data"]["id"] == channel_id
+    end
+
+    test "updates, toggles enabled state, and deletes channels", %{
+      conn: conn,
+      admin_write_key: key
+    } do
+      channel = NotificationsFixtures.channel_fixture()
+
+      disabled =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> post(~p"/api/admin/notifications/channels/#{channel.id}/disable", %{})
+        |> json_response(200)
+
+      assert disabled["data"]["enabled"] == false
+
+      enabled =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> post(~p"/api/admin/notifications/channels/#{channel.id}/enable", %{})
+        |> json_response(200)
+
+      assert enabled["data"]["enabled"] == true
+
+      updated =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> patch(~p"/api/admin/notifications/channels/#{channel.id}", %{
+          "description" => "Updated escalation webhook"
+        })
+        |> json_response(200)
+
+      assert updated["data"]["description"] == "Updated escalation webhook"
+
+      assert conn
+             |> ApiHelpers.key_conn(key)
+             |> delete(~p"/api/admin/notifications/channels/#{channel.id}")
+             |> response(204)
+
+      assert conn
+             |> ApiHelpers.key_conn(key)
+             |> get(~p"/api/admin/notifications/channels/#{channel.id}")
+             |> response(404)
+    end
+  end
+
+  describe "channel test-send SSRF and zero-write guarantees" do
+    test "unsaved test-send refuses loopback/HTTP URLs, scrubs secrets, and writes zero DB rows",
+         %{conn: conn, admin_write_key: key, op_write_key: op_write_key} do
+      channels_before = length(NotificationsFixtures.read_all(NotificationChannel))
+      deliveries_before = length(NotificationsFixtures.read_all(NotificationDelivery))
+
+      assert conn
+             |> ApiHelpers.key_conn(op_write_key)
+             |> post(~p"/api/admin/notifications/channels/test-send", %{
+               "provider_key" => "webhook",
+               "config" => %{"url" => "https://hooks.example.com/notify"}
+             })
+             |> response(403)
+
+      resp =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> post(~p"/api/admin/notifications/channels/test-send", %{
+          "provider_key" => "webhook",
+          "config" => %{"url" => "http://127.0.0.1:8080/hook?token=inline"},
+          "secrets" => %{"auth_token" => "ultra-secret-bearer"}
+        })
+
+      body = json_response(resp, 422)
+      assert body["error"] == "test_send_failed"
+      refute inspect(body) =~ "ultra-secret-bearer"
+      assert length(NotificationsFixtures.read_all(NotificationChannel)) == channels_before
+      assert length(NotificationsFixtures.read_all(NotificationDelivery)) == deliveries_before
+    end
+
+    test "saved test-send validates SSRF and requires notifications.test.send", %{
+      conn: conn,
+      admin_write_key: key,
+      op_write_key: op_write_key
+    } do
+      channel =
+        NotificationsFixtures.channel_fixture(%{
+          config: %{"url" => "https://127.0.0.1/internal"}
+        })
+
+      assert conn
+             |> ApiHelpers.key_conn(op_write_key)
+             |> post(~p"/api/admin/notifications/channels/#{channel.id}/test-send", %{})
+             |> response(403)
+
+      resp =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> post(~p"/api/admin/notifications/channels/#{channel.id}/test-send", %{
+          "secrets" => %{"auth_token" => "saved-secret-token"}
+        })
+
+      body = json_response(resp, 422)
+      assert body["error"] == "test_send_failed"
+      refute inspect(body) =~ "saved-secret-token"
+    end
+  end
+end

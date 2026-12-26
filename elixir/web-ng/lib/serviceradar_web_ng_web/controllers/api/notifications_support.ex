@@ -1,0 +1,471 @@
+defmodule ServiceRadarWebNGWeb.Api.NotificationsSupport do
+  @moduledoc """
+  Shared authorization, parameter parsing, and JSON serialization helpers for
+  `/api/admin/notifications/*` controllers.
+  """
+
+  import Phoenix.Controller, only: [json: 2]
+  import Plug.Conn, only: [put_status: 2]
+
+  alias ServiceRadar.Identity.User
+  alias ServiceRadar.Plugins.SecretRefs
+  alias ServiceRadarWebNG.Accounts.Scope
+  alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.Settings.NotificationsLive.EdgeRouteSafety
+  alias ServiceRadarWebNGWeb.Settings.NotificationsLive.Presentation
+
+  require Ash.Query
+
+  @doc """
+  Authenticates and authorizes the current request against `permission`.
+
+  For persisted `%User{}` accounts, authority is reloaded from persistence via
+  `RBAC.authorize_current/2` so revoked permissions take effect immediately.
+  """
+  @spec authorize(Plug.Conn.t(), String.t()) ::
+          {:ok, Scope.t()} | {:error, :unauthorized | :forbidden}
+  def authorize(conn, permission) when is_binary(permission) do
+    case conn.assigns[:current_scope] do
+      %Scope{user: %User{status: :active}} = scope ->
+        case RBAC.authorize_current(scope, [permission]) do
+          {:ok, refreshed_scope} -> {:ok, refreshed_scope}
+          _denied -> {:error, :forbidden}
+        end
+
+      %Scope{user: %User{}} ->
+        {:error, :unauthorized}
+
+      %Scope{user: user} = scope when not is_nil(user) ->
+        if RBAC.can?(scope, permission), do: {:ok, scope}, else: {:error, :forbidden}
+
+      _other ->
+        {:error, :unauthorized}
+    end
+  end
+
+  @doc """
+  Reads one record by UUID through Ash policies using `scope`.
+  """
+  @spec fetch_by_id(module(), term(), Scope.t(), keyword()) ::
+          {:ok, struct()} | {:error, :not_found | term()}
+  def fetch_by_id(resource, id, scope, opts \\ [])
+
+  def fetch_by_id(resource, id, scope, opts) when is_binary(id) do
+    case Ecto.UUID.cast(String.trim(id)) do
+      {:ok, uuid} ->
+        query =
+          resource
+          |> Ash.Query.for_read(:read, %{}, scope: scope)
+          |> Ash.Query.filter(id == ^uuid)
+          |> Ash.Query.limit(1)
+          |> maybe_load(Keyword.get(opts, :load))
+
+        case Ash.read_one(query, scope: scope) do
+          {:ok, nil} -> {:error, :not_found}
+          {:ok, record} -> {:ok, record}
+          {:error, error} -> {:error, error}
+        end
+
+      :error ->
+        {:error, :not_found}
+    end
+  end
+
+  def fetch_by_id(_resource, _id, _scope, _opts), do: {:error, :not_found}
+
+  defp maybe_load(query, nil), do: query
+  defp maybe_load(query, []), do: query
+  defp maybe_load(query, load), do: Ash.Query.load(query, load)
+
+  @doc "Parses an optional UUID param."
+  @spec parse_optional_uuid(term(), String.t()) ::
+          {:ok, String.t() | nil} | {:error, :invalid_request, String.t()}
+  def parse_optional_uuid(nil, _field), do: {:ok, nil}
+  def parse_optional_uuid("", _field), do: {:ok, nil}
+
+  def parse_optional_uuid(value, field) when is_binary(value) do
+    trimmed = String.trim(value)
+
+    if trimmed == "" do
+      {:ok, nil}
+    else
+      case Ecto.UUID.cast(trimmed) do
+        {:ok, uuid} -> {:ok, uuid}
+        :error -> {:error, :invalid_request, "#{field} must be a valid UUID"}
+      end
+    end
+  end
+
+  def parse_optional_uuid(_value, field), do: {:error, :invalid_request, "#{field} must be a valid UUID"}
+
+  @doc "Parses a required UUID param."
+  @spec parse_required_uuid(term(), String.t()) ::
+          {:ok, String.t()} | {:error, :invalid_request, String.t()}
+  def parse_required_uuid(value, field) do
+    case parse_optional_uuid(value, field) do
+      {:ok, nil} -> {:error, :invalid_request, "#{field} is required"}
+      other -> other
+    end
+  end
+
+  @doc "Parses an optional integer param."
+  @spec parse_optional_integer(term(), String.t()) ::
+          {:ok, integer() | nil} | {:error, :invalid_request, String.t()}
+  def parse_optional_integer(nil, _field), do: {:ok, nil}
+  def parse_optional_integer("", _field), do: {:ok, nil}
+  def parse_optional_integer(value, _field) when is_integer(value), do: {:ok, value}
+
+  def parse_optional_integer(value, field) when is_binary(value) do
+    case Integer.parse(String.trim(value)) do
+      {parsed, ""} -> {:ok, parsed}
+      _other -> {:error, :invalid_request, "#{field} must be an integer"}
+    end
+  end
+
+  def parse_optional_integer(_value, field), do: {:error, :invalid_request, "#{field} must be an integer"}
+
+  @doc "Parses an optional boolean param."
+  @spec parse_optional_boolean(term(), String.t()) ::
+          {:ok, boolean() | nil} | {:error, :invalid_request, String.t()}
+  def parse_optional_boolean(nil, _field), do: {:ok, nil}
+  def parse_optional_boolean("", _field), do: {:ok, nil}
+  def parse_optional_boolean(value, _field) when is_boolean(value), do: {:ok, value}
+  def parse_optional_boolean("true", _field), do: {:ok, true}
+  def parse_optional_boolean("false", _field), do: {:ok, false}
+
+  def parse_optional_boolean(_value, field), do: {:error, :invalid_request, "#{field} must be a boolean"}
+
+  @doc "Maps a string or atom through a closed allowlist map without creating atoms."
+  @spec parse_optional_enum(term(), map(), String.t()) ::
+          {:ok, atom() | nil} | {:error, :invalid_request, String.t()}
+  def parse_optional_enum(nil, _allowed, _field), do: {:ok, nil}
+  def parse_optional_enum("", _allowed, _field), do: {:ok, nil}
+
+  def parse_optional_enum(value, allowed, field) when is_binary(value) and is_map(allowed) do
+    case Map.fetch(allowed, String.trim(value)) do
+      {:ok, atom} -> {:ok, atom}
+      :error -> {:error, :invalid_request, "invalid #{field}"}
+    end
+  end
+
+  def parse_optional_enum(value, allowed, field) when is_atom(value) and is_map(allowed) do
+    if value in Map.values(allowed),
+      do: {:ok, value},
+      else: {:error, :invalid_request, "invalid #{field}"}
+  end
+
+  def parse_optional_enum(_value, _allowed, field), do: {:error, :invalid_request, "invalid #{field}"}
+
+  @doc "Parses an optional ISO8601 DateTime (or `YYYY-MM-DDTHH:MM` local input as UTC)."
+  @spec parse_optional_datetime(term(), String.t()) ::
+          {:ok, DateTime.t() | nil} | {:error, :invalid_request, String.t()}
+  def parse_optional_datetime(nil, _field), do: {:ok, nil}
+  def parse_optional_datetime("", _field), do: {:ok, nil}
+  def parse_optional_datetime(%DateTime{} = dt, _field), do: {:ok, dt}
+
+  def parse_optional_datetime(value, field) when is_binary(value) do
+    trimmed = String.trim(value)
+
+    case DateTime.from_iso8601(trimmed) do
+      {:ok, dt, _offset} ->
+        {:ok, dt}
+
+      {:error, _reason} ->
+        normalized = if String.length(trimmed) == 16, do: trimmed <> ":00", else: trimmed
+
+        case NaiveDateTime.from_iso8601(normalized) do
+          {:ok, naive} -> {:ok, DateTime.from_naive!(naive, "Etc/UTC")}
+          {:error, _reason} -> {:error, :invalid_request, "#{field} must be an ISO 8601 timestamp"}
+        end
+    end
+  end
+
+  def parse_optional_datetime(_value, field), do: {:error, :invalid_request, "#{field} must be an ISO 8601 timestamp"}
+
+  @doc "Normalizes blank strings to nil."
+  @spec blank_to_nil(term()) :: term()
+  def blank_to_nil(value) when is_binary(value) do
+    case String.trim(value) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  def blank_to_nil(value), do: value
+
+  @doc "Normalizes DateTime and NaiveDateTime values to UTC DateTime for JSON encoding."
+  @spec format_datetime(DateTime.t() | NaiveDateTime.t() | nil) :: DateTime.t() | nil
+  def format_datetime(nil), do: nil
+  def format_datetime(%DateTime{} = dt), do: dt
+  def format_datetime(%NaiveDateTime{} = dt), do: DateTime.from_naive!(dt, "Etc/UTC")
+
+  @doc "Renders an explicit bad-request JSON error."
+  @spec invalid_request(Plug.Conn.t(), String.t()) :: Plug.Conn.t()
+  def invalid_request(conn, message) do
+    conn
+    |> put_status(:bad_request)
+    |> json(%{error: "invalid_request", message: message})
+  end
+
+  @doc "Renders an explicit unprocessable-entity JSON error."
+  @spec unprocessable(Plug.Conn.t(), String.t(), String.t(), map()) :: Plug.Conn.t()
+  def unprocessable(conn, error, message, extra \\ %{}) do
+    body = Map.merge(%{error: error, message: message}, extra)
+
+    conn
+    |> put_status(:unprocessable_entity)
+    |> json(body)
+  end
+
+  @doc "Serializes a `NotificationChannel` without ever leaking `_secret_material`."
+  @spec channel_to_json(struct(), map()) :: map()
+  def channel_to_json(channel, channel_index \\ %{}) do
+    public_refs = SecretRefs.public_params(channel.secret_refs || %{})
+
+    base = %{
+      id: channel.id,
+      name: channel.name,
+      description: channel.description,
+      provider_id: channel.provider_id,
+      enabled: channel.enabled,
+      config: channel.config || %{},
+      secret_refs: public_refs,
+      configured_secret_fields: public_refs |> Map.keys() |> Enum.sort(),
+      execution_route: channel.execution_route,
+      agent_uid: channel.agent_uid,
+      partition_id: channel.partition_id,
+      fallback_channel_id: channel.fallback_channel_id,
+      fail_closed: channel.fail_closed,
+      rate_limit_per_minute: channel.rate_limit_per_minute,
+      max_attempts: channel.max_attempts,
+      health: channel.health,
+      last_success_at: format_datetime(channel.last_success_at),
+      last_failure_at: format_datetime(channel.last_failure_at),
+      last_error: channel.last_error,
+      metadata: channel.metadata || %{},
+      advisory: EdgeRouteSafety.channel_advisory(channel, channel_index),
+      inserted_at: format_datetime(channel.inserted_at),
+      updated_at: format_datetime(channel.updated_at)
+    }
+
+    case Map.get(channel, :provider) do
+      %_{} = provider ->
+        Map.put(base, :provider, %{
+          id: provider.id,
+          provider_key: provider.provider_key,
+          provider_type: provider.provider_type,
+          display_name: provider.display_name,
+          status: provider.status
+        })
+
+      _other ->
+        base
+    end
+  end
+
+  @doc "Serializes a `NotificationProvider`."
+  @spec provider_to_json(struct()) :: map()
+  def provider_to_json(provider) do
+    %{
+      id: provider.id,
+      provider_key: provider.provider_key,
+      provider_type: provider.provider_type,
+      display_name: provider.display_name,
+      description: provider.description,
+      icon: provider.icon,
+      config_schema: provider.config_schema || %{},
+      capabilities: provider.capabilities || [],
+      supported_routes: provider.supported_routes || [],
+      payload_formats: provider.payload_formats || [],
+      definition: provider.definition,
+      definition_version: provider.definition_version,
+      plugin_package_id: provider.plugin_package_id,
+      action_key: provider.action_key,
+      implementation_module: provider.implementation_module,
+      source: provider.source,
+      status: provider.status,
+      default_max_attempts: provider.default_max_attempts,
+      managed: provider.managed,
+      template_version: provider.template_version,
+      metadata: provider.metadata || %{},
+      inserted_at: format_datetime(provider.inserted_at),
+      updated_at: format_datetime(provider.updated_at)
+    }
+  end
+
+  @doc "Serializes a `NotificationRoute`."
+  @spec route_to_json(struct()) :: map()
+  def route_to_json(route) do
+    base = %{
+      id: route.id,
+      name: route.name,
+      description: route.description,
+      enabled: route.enabled,
+      priority: route.priority,
+      match_expression: route.match_expression || %{},
+      escalation_policy_id: route.escalation_policy_id,
+      schedule_id: route.schedule_id,
+      dedupe_key_template: route.dedupe_key_template,
+      throttle_seconds: route.throttle_seconds,
+      group_wait_seconds: route.group_wait_seconds,
+      group_interval_seconds: route.group_interval_seconds,
+      continue: route.continue,
+      inserted_at: format_datetime(route.inserted_at),
+      updated_at: format_datetime(route.updated_at)
+    }
+
+    base
+    |> maybe_put_assoc(:escalation_policy, Map.get(route, :escalation_policy), fn policy ->
+      %{id: policy.id, name: policy.name, enabled: policy.enabled}
+    end)
+    |> maybe_put_assoc(:schedule, Map.get(route, :schedule), fn schedule ->
+      %{id: schedule.id, name: schedule.name, enabled: schedule.enabled, timezone: schedule.timezone}
+    end)
+  end
+
+  @doc "Serializes a `NotificationEscalationPolicy` with loaded steps and channel links."
+  @spec policy_to_json(struct(), map()) :: map()
+  def policy_to_json(policy, channel_index \\ %{}) do
+    steps =
+      case Map.get(policy, :steps) do
+        list when is_list(list) -> Enum.sort_by(list, & &1.step_number)
+        _other -> []
+      end
+
+    channel_sets =
+      Enum.map(steps, fn step ->
+        step
+        |> Map.get(:step_channels, [])
+        |> List.wrap()
+        |> Enum.map(&to_string(&1.channel_id))
+      end)
+
+    %{
+      id: policy.id,
+      name: policy.name,
+      description: policy.description,
+      enabled: policy.enabled,
+      repeat_count: policy.repeat_count,
+      repeat_interval_seconds: policy.repeat_interval_seconds,
+      resolve_notifies: policy.resolve_notifies,
+      steps: Enum.map(steps, &step_to_json/1),
+      edge_route_safety: EdgeRouteSafety.evaluate(channel_sets, channel_index),
+      inserted_at: format_datetime(policy.inserted_at),
+      updated_at: format_datetime(policy.updated_at)
+    }
+  end
+
+  @doc "Serializes a `NotificationEscalationStep`."
+  @spec step_to_json(struct()) :: map()
+  def step_to_json(step) do
+    step_channels =
+      case Map.get(step, :step_channels) do
+        list when is_list(list) -> list
+        _other -> []
+      end
+
+    %{
+      id: step.id,
+      policy_id: step.policy_id,
+      step_number: step.step_number,
+      delay_seconds: step.delay_seconds,
+      condition: step.condition,
+      channel_ids: Enum.map(step_channels, & &1.channel_id),
+      step_channels: Enum.map(step_channels, &step_channel_to_json/1),
+      inserted_at: format_datetime(step.inserted_at),
+      updated_at: format_datetime(step.updated_at)
+    }
+  end
+
+  @doc "Serializes a `NotificationEscalationStepChannel`."
+  @spec step_channel_to_json(struct()) :: map()
+  def step_channel_to_json(link) do
+    base = %{
+      id: link.id,
+      step_id: link.step_id,
+      channel_id: link.channel_id,
+      inserted_at: format_datetime(link.inserted_at),
+      updated_at: format_datetime(link.updated_at)
+    }
+
+    maybe_put_assoc(base, :channel, Map.get(link, :channel), fn channel ->
+      %{id: channel.id, name: channel.name, enabled: channel.enabled}
+    end)
+  end
+
+  @doc "Serializes a `NotificationSilence`."
+  @spec silence_to_json(struct()) :: map()
+  def silence_to_json(silence) do
+    %{
+      id: silence.id,
+      name: silence.name,
+      comment: silence.comment,
+      matchers: silence.matchers || %{},
+      starts_at: format_datetime(silence.starts_at),
+      ends_at: format_datetime(silence.ends_at),
+      state: silence.state,
+      created_by_user_id: silence.created_by_user_id,
+      created_by: silence.created_by,
+      inserted_at: format_datetime(silence.inserted_at),
+      updated_at: format_datetime(silence.updated_at)
+    }
+  end
+
+  @doc "Serializes a `NotificationDelivery` (never exposing raw wire payloads)."
+  @spec delivery_to_json(struct()) :: map()
+  def delivery_to_json(delivery) do
+    %{
+      id: delivery.id,
+      alert_id: delivery.alert_id,
+      alert_snapshot: delivery.alert_snapshot || %{},
+      route_id: delivery.route_id,
+      policy_id: delivery.policy_id,
+      step_number: delivery.step_number,
+      channel_id: delivery.channel_id,
+      originating_delivery_id: delivery.originating_delivery_id,
+      dedupe_key: delivery.dedupe_key,
+      state: delivery.state,
+      suppression_reason: delivery.suppression_reason,
+      suppressing_silence_id: Presentation.suppressing_silence_id(delivery.result_summary),
+      occurrence_count: delivery.occurrence_count,
+      last_evaluated_at: format_datetime(delivery.last_evaluated_at),
+      attempt_count: delivery.attempt_count,
+      max_attempts: delivery.max_attempts,
+      next_attempt_at: format_datetime(delivery.next_attempt_at),
+      external_correlation_id: delivery.external_correlation_id,
+      error_class: delivery.error_class,
+      error_message: delivery.error_message,
+      result_summary: delivery.result_summary || %{},
+      rendered_payload_digest: delivery.rendered_payload_digest,
+      payload_format: delivery.payload_format,
+      provider_version: delivery.provider_version,
+      is_test: delivery.is_test,
+      execution_route: delivery.execution_route,
+      lifecycle_reason: delivery.lifecycle_reason,
+      agent_uid: delivery.agent_uid,
+      command_id: delivery.command_id,
+      queued_at: format_datetime(delivery.queued_at),
+      started_at: format_datetime(delivery.started_at),
+      finished_at: format_datetime(delivery.finished_at),
+      inserted_at: format_datetime(delivery.inserted_at),
+      updated_at: format_datetime(delivery.updated_at)
+    }
+  end
+
+  @doc "Serializes a `NotificationDeliveryMember`."
+  @spec delivery_member_to_json(struct()) :: map()
+  def delivery_member_to_json(member) do
+    %{
+      id: member.id,
+      delivery_id: member.delivery_id,
+      alert_id: member.alert_id,
+      source_due_at: format_datetime(member.source_due_at),
+      alert_snapshot: member.alert_snapshot || %{},
+      inserted_at: format_datetime(member.inserted_at),
+      updated_at: format_datetime(member.updated_at)
+    }
+  end
+
+  defp maybe_put_assoc(map, key, %_{} = assoc, mapper), do: Map.put(map, key, mapper.(assoc))
+  defp maybe_put_assoc(map, _key, _other, _mapper), do: map
+end

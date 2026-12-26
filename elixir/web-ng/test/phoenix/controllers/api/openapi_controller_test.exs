@@ -29,7 +29,10 @@ defmodule ServiceRadarWebNGWeb.Api.OpenapiControllerTest do
       assert get_in(body, ["paths", "/api/admin/network-credential-secrets/{id}/rotate", "post"])
       assert get_in(body, ["paths", "/api/admin/ansible-controllers", "post"])
       assert get_in(body, ["paths", "/api/admin/collectors/{id}/download", "post"])
+      assert get_in(body, ["paths", "/api/admin/notifications/channels", "get"])
+      assert get_in(body, ["paths", "/api/admin/notifications/deliveries/{id}", "get"])
       assert get_in(body, ["components", "schemas", "BmpSettings"])
+      assert get_in(body, ["components", "schemas", "NotificationChannel"])
     end
 
     test "returns 403 for viewer", %{conn: conn} do
@@ -57,7 +60,9 @@ defmodule ServiceRadarWebNGWeb.Api.OpenapiControllerTest do
       assert body["x-serviceradar-doc-source"] == "serviceradar-web-ng"
       assert body["x-serviceradar-doc-artifact-path"] == AdminSpec.portal_artifact_path()
       assert get_in(body, ["paths", "/api/admin/users", "get"])
+      assert get_in(body, ["paths", "/api/admin/notifications/providers/upload", "post"])
       assert get_in(body, ["components", "schemas", "BmpSettings"])
+      assert get_in(body, ["components", "schemas", "NotificationDelivery"])
     end
   end
 

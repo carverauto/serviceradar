@@ -1,0 +1,246 @@
+defmodule ServiceRadarWebNGWeb.Api.NotificationsRoutesEscalationsControllerTest do
+  use ServiceRadarWebNGWeb.ConnCase, async: false
+
+  alias ServiceRadarWebNG.AccountsFixtures
+  alias ServiceRadarWebNG.NotificationsFixtures
+  alias ServiceRadarWebNGWeb.NotificationsApiTestHelpers, as: ApiHelpers
+
+  @moduletag :web_ng_shared_fixture_db
+
+  setup do
+    NotificationsFixtures.seed_providers()
+    admin = AccountsFixtures.user_fixture(%{role: :admin})
+    operator = AccountsFixtures.user_fixture(%{role: :operator})
+    helpdesk = AccountsFixtures.user_fixture(%{role: :helpdesk})
+
+    {_a_rec, admin_key} = ApiHelpers.api_key_for(admin, "write")
+    {_o_rec, operator_key} = ApiHelpers.api_key_for(operator, "write")
+    {_h_rec, helpdesk_key} = ApiHelpers.api_key_for(helpdesk, "write")
+
+    %{
+      admin: admin,
+      admin_key: admin_key,
+      operator_key: operator_key,
+      helpdesk_key: helpdesk_key
+    }
+  end
+
+  describe "RBAC for routes and escalation policies" do
+    test "helpdesk cannot view routes or escalation policies; operator can view but not mutate", %{
+      conn: conn,
+      admin: admin,
+      operator_key: operator_key,
+      helpdesk_key: helpdesk_key
+    } do
+      assert conn
+             |> ApiHelpers.key_conn(helpdesk_key)
+             |> get(~p"/api/admin/notifications/routes")
+             |> response(403)
+
+      assert conn
+             |> ApiHelpers.key_conn(helpdesk_key)
+             |> get(~p"/api/admin/notifications/escalation-policies")
+             |> response(403)
+
+      assert conn
+             |> ApiHelpers.key_conn(operator_key)
+             |> get(~p"/api/admin/notifications/routes")
+             |> response(200)
+
+      assert conn
+             |> ApiHelpers.key_conn(operator_key)
+             |> post(~p"/api/admin/notifications/routes", %{"name" => "Denied"})
+             |> response(403)
+
+      assert conn
+             |> ApiHelpers.bearer_conn(admin, ["write"])
+             |> get(~p"/api/admin/notifications/escalation-policies")
+             |> response(200)
+    end
+  end
+
+  describe "routes CRUD, reordering, and preview" do
+    test "creates, updates, enables/disables, and deletes a route", %{
+      conn: conn,
+      admin_key: key
+    } do
+      policy = NotificationsFixtures.escalation_policy_fixture()
+
+      created =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> post(~p"/api/admin/notifications/routes", %{
+          "name" => "Critical Pager",
+          "priority" => 10,
+          "escalation_policy_id" => policy.id,
+          "match_expression" => %{"all" => [%{"field" => "alert.severity", "equals" => "critical"}]}
+        })
+        |> json_response(201)
+
+      route_id = created["data"]["id"]
+      assert created["data"]["name"] == "Critical Pager"
+
+      disabled =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> post(~p"/api/admin/notifications/routes/#{route_id}/disable", %{})
+        |> json_response(200)
+
+      assert disabled["data"]["enabled"] == false
+
+      enabled =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> post(~p"/api/admin/notifications/routes/#{route_id}/enable", %{})
+        |> json_response(200)
+
+      assert enabled["data"]["enabled"] == true
+
+      updated =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> patch(~p"/api/admin/notifications/routes/#{route_id}", %{"name" => "Critical Pager V2"})
+        |> json_response(200)
+
+      assert updated["data"]["name"] == "Critical Pager V2"
+
+      assert conn
+             |> ApiHelpers.key_conn(key)
+             |> delete(~p"/api/admin/notifications/routes/#{route_id}")
+             |> response(204)
+    end
+
+    test "reorders routes by priority and evaluates synthetic routing preview", %{
+      conn: conn,
+      admin_key: key
+    } do
+      route_a = NotificationsFixtures.route_fixture(%{name: "Route A", priority: 20})
+      route_b = NotificationsFixtures.route_fixture(%{name: "Route B", priority: 30})
+
+      reordered =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> post(~p"/api/admin/notifications/routes/reorder", %{
+          "route_ids" => [route_b.id, route_a.id]
+        })
+        |> json_response(200)
+
+      ordered_ids = Enum.map(reordered["data"], & &1["id"])
+
+      assert Enum.find_index(ordered_ids, &(&1 == route_b.id)) <
+               Enum.find_index(ordered_ids, &(&1 == route_a.id))
+
+      preview =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> post(~p"/api/admin/notifications/routes/preview", %{"severity" => "critical"})
+        |> json_response(200)
+
+      matched_ids = Enum.map(preview["data"]["matched"], & &1["route_id"])
+      assert route_a.id in matched_ids
+      assert route_b.id in matched_ids
+    end
+  end
+
+  describe "escalation policies, steps, and step-channels" do
+    test "creates, updates, toggles, enforces 409 when referenced by route, and deletes policy", %{
+      conn: conn,
+      admin_key: key
+    } do
+      created =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> post(~p"/api/admin/notifications/escalation-policies", %{
+          "name" => "On-Call Primary",
+          "repeat_count" => 1
+        })
+        |> json_response(201)
+
+      policy_id = created["data"]["id"]
+      assert created["data"]["name"] == "On-Call Primary"
+
+      route = NotificationsFixtures.route_fixture(%{escalation_policy_id: policy_id})
+
+      conflict =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> delete(~p"/api/admin/notifications/escalation-policies/#{policy_id}")
+
+      assert json_response(conflict, 409)["error"] == "conflict"
+
+      assert conn
+             |> ApiHelpers.key_conn(key)
+             |> delete(~p"/api/admin/notifications/routes/#{route.id}")
+             |> response(204)
+
+      assert conn
+             |> ApiHelpers.key_conn(key)
+             |> delete(~p"/api/admin/notifications/escalation-policies/#{policy_id}")
+             |> response(204)
+    end
+
+    test "manages steps, collision-free step reordering, and channel attach/detach", %{
+      conn: conn,
+      admin_key: key
+    } do
+      channel = NotificationsFixtures.channel_fixture()
+      policy = NotificationsFixtures.escalation_policy_fixture()
+
+      step1 =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> post(~p"/api/admin/notifications/escalation-policies/#{policy.id}/steps", %{
+          "step_number" => 1,
+          "delay_seconds" => 0,
+          "condition" => "always"
+        })
+        |> json_response(201)
+
+      step2 =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> post(~p"/api/admin/notifications/escalation-policies/#{policy.id}/steps", %{
+          "step_number" => 2,
+          "delay_seconds" => 300,
+          "condition" => "if_unacknowledged"
+        })
+        |> json_response(201)
+
+      step1_id = step1["data"]["id"]
+      step2_id = step2["data"]["id"]
+
+      reordered =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> post(~p"/api/admin/notifications/escalation-policies/#{policy.id}/steps/reorder", %{
+          "step_ids" => [step2_id, step1_id]
+        })
+        |> json_response(200)
+
+      assert Enum.map(reordered["data"], & &1["id"]) == [step2_id, step1_id]
+
+      assert conn
+             |> ApiHelpers.key_conn(key)
+             |> post(
+               ~p"/api/admin/notifications/escalation-policies/#{policy.id}/steps/#{step1_id}/channels",
+               %{"channel_id" => channel.id}
+             )
+             |> response(201)
+
+      listed_channels =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> get(~p"/api/admin/notifications/escalation-policies/#{policy.id}/steps/#{step1_id}/channels")
+        |> json_response(200)
+
+      assert Enum.map(listed_channels["data"], & &1["channel_id"]) == [channel.id]
+
+      assert conn
+             |> ApiHelpers.key_conn(key)
+             |> delete(
+               ~p"/api/admin/notifications/escalation-policies/#{policy.id}/steps/#{step1_id}/channels/#{channel.id}"
+             )
+             |> response(204)
+    end
+  end
+end

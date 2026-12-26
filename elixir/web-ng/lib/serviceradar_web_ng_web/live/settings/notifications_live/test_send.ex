@@ -43,9 +43,11 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
 
   alias Palisade.OutboundURLPolicy
   alias ServiceRadar.Automation.Northbound.ActionRedaction
+  alias ServiceRadar.Notifications.Declarative.Definition
   alias ServiceRadar.Notifications.Renderer
   alias ServiceRadar.Notifications.Transport.Request
   alias ServiceRadar.Notifications.Transport.Result
+  alias ServiceRadar.Notifications.Transports.Declarative
   alias ServiceRadar.Notifications.Transports.Registry
   alias ServiceRadar.Plugins.SecretRefs
 
@@ -85,7 +87,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
   def run(provider, config, secrets, opts \\ []) do
     with {:ok, module} <- transport_module(provider),
          :ok <- validate_urls(config, secrets, opts),
-         :ok <- validate_config(module, config, secrets),
+         :ok <- validate_config(module, provider, config, secrets),
+         :ok <- validate_declarative_url(provider, config, secrets, opts),
          {:ok, rendered} <- render(provider) do
       request = request(provider, config, secrets, rendered)
 
@@ -99,10 +102,9 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
 
   # --- transport resolution --------------------------------------------------
 
-  # Only the `:native` tier is dispatchable from the control plane without a
-  # persisted channel today. A `:declarative` or `:wasm_plugin` provider is
-  # refused with the reason rather than silently reporting success, because a
-  # test that cannot run is not a passing test.
+  # `:native` and `:declarative` tiers are dispatchable from the control plane.
+  # `:wasm_plugin` requires the agent plugin host, and `:stream` is a firehose
+  # broadcast rather than a point-to-point destination.
   defp transport_module(%{provider_type: :native, implementation_module: module}) when is_binary(module) do
     case Registry.resolve(module) do
       {:ok, resolved} ->
@@ -113,6 +115,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
         {:error, failure("Provider transport unavailable", Registry.describe_error(reason))}
     end
   end
+
+  defp transport_module(%{provider_type: :declarative}), do: {:ok, Declarative}
 
   defp transport_module(%{provider_type: type}) do
     {:error,
@@ -177,12 +181,43 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
   defp url_rejection(:invalid_cidr), do: "the configured address policy is invalid"
   defp url_rejection(reason), do: "rejected by the outbound URL policy (#{inspect(reason)})"
 
-  defp validate_config(module, config, secrets) do
+  defp validate_config(Declarative, provider, config, _secrets) do
+    case Declarative.validate_config(stringify_keys(config),
+           definition: Map.get(provider, :definition)
+         ) do
+      :ok -> :ok
+      {:error, errors} -> {:error, failure("Configuration is not valid", config_errors(errors))}
+    end
+  end
+
+  defp validate_config(module, _provider, config, secrets) do
     case module.validate_config(config_for_validation(config, secrets)) do
       :ok -> :ok
       {:error, errors} -> {:error, failure("Configuration is not valid", config_errors(errors))}
     end
   end
+
+  defp validate_declarative_url(%{provider_type: :declarative, definition: raw}, config, secrets, opts)
+       when is_map(raw) do
+    context = %{
+      "alert" => sample_alert(),
+      "links" => test_links(),
+      "config" => stringify_keys(config),
+      "secrets" => stringify_keys(secrets)
+    }
+
+    with {:ok, definition} <- Definition.parse(raw),
+         {:ok, %{url: url}} <- Declarative.render_request(definition, context) do
+      case OutboundURLPolicy.validate_https_public_url(url, Keyword.get(opts, :url_policy, [])) do
+        {:ok, _uri} -> :ok
+        {:error, reason} -> {:error, failure("Outbound URL refused", "request.url: #{url_rejection(reason)}")}
+      end
+    else
+      _other -> :ok
+    end
+  end
+
+  defp validate_declarative_url(_provider, _config, _secrets, _opts), do: :ok
 
   defp config_for_validation(config, secrets) when is_map(config) and is_map(secrets) do
     Enum.reduce(secrets, stringify_keys(config), fn {key, value}, acc ->
@@ -308,7 +343,14 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
       attempt: 1,
       max_attempts: 1,
       is_test: true,
-      metadata: %{"rendered_payload_digest" => rendered.digest}
+      metadata: %{
+        "rendered_payload_digest" => rendered.digest,
+        "definition" => Map.get(provider, :definition),
+        "template_context" => %{
+          "alert" => sample_alert(),
+          "links" => test_links()
+        }
+      }
     }
   end
 
