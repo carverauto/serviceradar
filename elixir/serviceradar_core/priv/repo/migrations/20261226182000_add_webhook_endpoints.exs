@@ -7,6 +7,7 @@ defmodule ServiceRadar.Repo.Migrations.AddWebhookEndpoints do
       add(:assignment_id, references(:addon_assignments, type: :uuid, prefix: "platform", on_delete: :restrict))
       add(:applied_revision, :text)
       add(:applied_at, :utc_datetime_usec)
+      add(:pinged_at, :utc_datetime_usec)
       add(:external_base, :text)
       add(:name, :text, null: false)
       add(:enabled, :boolean, null: false, default: false)
