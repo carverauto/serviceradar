@@ -89,6 +89,7 @@ defmodule ServiceRadarWebNG.Application do
           ServiceRadarWebNG.Dashboards.FrameCache,
           ServiceRadarWebNG.Dashboards.MapTileOriginCache,
           ServiceRadarWebNG.CameraTimelineAdmission,
+          {DynamicSupervisor, name: ServiceRadarWebNG.CameraPtz.Supervisor, strategy: :one_for_one},
           ServiceRadarWebNG.FieldSurveyStreamLimiter,
           {Task.Supervisor, name: ServiceRadarWebNG.TaskSupervisor},
           # After the task supervisor: its shutdown flush writes through it.

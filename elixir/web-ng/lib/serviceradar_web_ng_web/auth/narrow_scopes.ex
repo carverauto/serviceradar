@@ -126,6 +126,8 @@ defmodule ServiceRadarWebNGWeb.Auth.NarrowScopes do
       {"POST", ~r{^/api/mobile/v1/dashboards/package/[^/]+/panels/[^/]+/layers/[^/]+/data$}},
       {"POST", ~r{^/api/mobile/v1/alerts/[^/]+/(acknowledge|snooze|unsnooze|resolve)$}},
       {"POST", ~r{^/api/mobile/v1/cameras/[^/]+/playback$}},
+      {"GET", ~r{^/api/mobile/v1/cameras/[^/]+/ptz$}},
+      {"POST", ~r{^/api/mobile/v1/cameras/[^/]+/ptz/(move|hold|stop|preset|release)$}},
       {"POST", ~r{^/api/query$}},
       {"GET", ~r{^/api/srql/catalog$}},
       {"GET", ~r{^/api/cameras/[^/]+/snapshot$}},
