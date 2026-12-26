@@ -12,11 +12,9 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsers do
   # endpoint envelope for its files (50 MB renderer plus manifest).
   @ordinary_multipart_length 8_388_608
 
-  # Everything parsed before routing and authentication gets this cap: up to
-  # 1 MiB of JSON, form or multipart data. A route that takes a larger
-  # document is listed in `deferred_kind/2` or `deferred_multipart_kind/2`, and
-  # `Plugs.LargeJsonBody` parses it once the caller is known. It also caps what
-  # an upload keeps in memory, which is every part that is not a file.
+  # Default before authentication and shared budget for non-file fields in
+  # deferred uploads. Signed northbound JSON needs a larger pre-authentication
+  # limit because verification requires the original bytes.
   @ordinary_body_length 1_048_576
 
   # One check, plugin package, plugin assignment, action result or scan. The

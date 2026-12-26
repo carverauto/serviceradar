@@ -124,9 +124,11 @@ Bodies of sign-in and `/oauth` requests are limited to 64 KiB.
 
 ## Request body limits
 
-A JSON, form or multipart body can be up to 1 MiB. Multipart files, fields,
-part headers and boundaries count toward the same limit. These routes take
-larger JSON documents:
+The default limit for a JSON, form or multipart body is 1 MiB. This includes
+writes through the Horizon and dashboard package proxies. For multipart
+requests, files, fields, part headers and boundaries share that limit.
+
+The following routes accept larger JSON documents.
 
 | Route | JSON body limit |
 | --- | --- |
@@ -137,19 +139,25 @@ larger JSON documents:
 | `POST /api/admin/plugin-packages`, `POST /api/admin/plugin-assignments`, `PATCH /api/admin/plugin-assignments/{id}` | 4 MiB |
 | `POST /api/northbound/action-callbacks/{job_id}` | 4 MiB |
 
-These routes take larger files in a multipart body. The limit of 1 MiB for the
-other parts still applies:
+For these multipart uploads, all non-file fields share a separate 1 MiB limit.
 
 | Route | Limit for all files in one request |
 | --- | --- |
 | `POST /api/v1/dashboard-packages` | 64 MiB. The manifest can be up to 256 KiB and the renderer up to 50 MiB by default. |
 | `POST /api/v2/catalog/packs/import` | 8 MiB. Send a larger archive as base64 in a JSON body. |
 
-Except for the action callback, which is signed, these larger bodies are read
-only after the caller is authenticated. A browser session must send its CSRF
-token to them in the `x-csrf-token` header, not in the body.
+The server reads the northbound callback before authentication to verify the
+signature over the exact request bytes. For all other requests in the tables,
+it authenticates the caller before reading the body. If you use a browser
+session, send the CSRF token in the `x-csrf-token` header. The server checks
+it before it can read a token in the body. Bearer tokens and API keys are
+unaffected.
 
-A body over its limit receives `400` with `error: "malformed_request"`. A JSON
+If the server rejects a request while you are still uploading, your client
+may see a connection reset instead of `401`, `403` or `429`.
+
+If a body exceeds the limit that applies to its route and content type, the
+server normally returns `400` with `error: "malformed_request"`. A JSON
 document made of very many small values can receive the same answer below its byte
 limit, because it needs too much memory to decode. Split a large import into
 several requests. Sign-in and `/oauth` requests have the smaller limit above.
