@@ -1,9 +1,11 @@
 //! The decoder compared with the `snmp2` crate over generated input (Hegel).
 
-use crate::wire::{INFORM, TRAP_V2, notification, oid, trap_v1, trap_v2c, varbind};
+use crate::wire::{
+    COMMUNITY, INFORM, TRAP_V2, element, notification, oid, trap_v1, trap_v2c, varbind,
+};
 use hegel::TestCase;
 use hegel::generators as gs;
-use snmp_trap::{Error, Oid, Pdu, Trap, Value, Varbind};
+use snmp_trap::{Error, Oid, Pdu, Trap, Undecoded, Value, Varbind};
 
 fn any_bytes(tc: &TestCase, min: usize, max: usize) -> Vec<u8> {
     tc.draw(gs::binary().min_size(min).max_size(max))
@@ -140,35 +142,70 @@ fn every_valid_trap_is_read_as_snmp2_reads_it(tc: TestCase) {
     }
 }
 
-/// Whatever the bytes, the varbinds before the damage are the ones `snmp2` reads,
-/// and the bytes left are counted from the end of the last of them.
+/// A varbind that cannot be read, encoded: a pair with the wrong tag, an OID that
+/// ends inside an arc, an IP address that is not four octets, or a length that runs
+/// past the end of the list.
+fn unreadable_varbind(tc: &TestCase) -> Vec<u8> {
+    match tc.draw(gs::integers::<u8>().max_value(3)) {
+        0 => element(0x31, &[element(0x06, &any_oid(tc)), element(0x05, &[])].concat()),
+        1 => varbind(&[any_oid(tc), vec![0x81]].concat(), 0x05, &[]),
+        2 => {
+            let length = tc.draw(gs::integers::<usize>().max_value(7));
+            let length = if length < 4 { length } else { length + 1 };
+            varbind(&any_oid(tc), 0x40, &any_bytes(tc, length, length))
+        }
+        _ => vec![0x30, 0x82, 0xff, 0xff],
+    }
+}
+
+/// The varbinds before the damage are the ones `snmp2` reads in the undamaged
+/// prefix, and the bytes left are those of the damaged varbind, the varbinds after
+/// it and the bytes that follow the list, all known from how the PDU was built.
 #[hegel::test]
 fn a_damaged_varbind_list_is_read_up_to_the_damage(tc: TestCase) {
-    let mut list = any_varbinds(&tc).concat();
-    damage(&tc, &mut list);
+    let before = any_varbinds(&tc);
+    let damaged = unreadable_varbind(&tc);
+    let after = any_varbinds(&tc).concat();
+    let trailer = any_bytes(&tc, 0, 8);
 
-    let datagram = trap_v2c(&list);
-    let mut theirs = snmp2::Pdu::from_bytes(&datagram).unwrap().varbinds;
-    let mut decoded = 0;
-    let mut undecoded = None;
-    for varbind in Trap::decode(&datagram).unwrap().varbinds {
-        assert_eq!(undecoded, None, "nothing follows the damage");
-        match varbind {
-            Ok(varbind) => {
-                assert_same_varbind(&varbind, &theirs.next().expect("snmp2 reads it too"));
-                decoded += 1;
-            }
-            Err(stopped) => undecoded = Some(stopped),
-        }
-    }
+    let list = [before.concat(), damaged.clone(), after.clone()].concat();
+    let pdu = [
+        element(0x02, &[0x10, 0x20]),
+        element(0x02, &[0]),
+        element(0x02, &[0]),
+        element(0x30, &list),
+        trailer.clone(),
+    ]
+    .concat();
+    let datagram = element(
+        0x30,
+        &[
+            element(0x02, &[1]),
+            element(0x04, COMMUNITY),
+            element(TRAP_V2, &pdu),
+        ]
+        .concat(),
+    );
 
-    if let Some(undecoded) = undecoded {
-        assert_eq!(undecoded.position, decoded + 1);
-        assert!(undecoded.bytes_left > 0);
-        let before = trap_v2c(&list[..list.len() - undecoded.bytes_left]);
-        let before = Trap::decode(&before).unwrap().varbinds;
-        assert_eq!(before.map(Result::unwrap).count(), decoded);
+    let prefix = trap_v2c(&before.concat());
+    let theirs: Vec<_> = snmp2::Pdu::from_bytes(&prefix).unwrap().varbinds.collect();
+    assert_eq!(theirs.len(), before.len());
+
+    let mut varbinds = Trap::decode(&datagram).unwrap().varbinds;
+    for (sent, theirs) in before.iter().zip(&theirs) {
+        let ours = varbinds.next().expect("a varbind before the damage");
+        let ours = ours.expect("a readable varbind before the damage");
+        assert_same_varbind(&ours, theirs);
+        assert!(sent.ends_with(ours.content));
     }
+    assert_eq!(
+        varbinds.next(),
+        Some(Err(Undecoded {
+            position: before.len() + 1,
+            bytes_left: damaged.len() + after.len() + trailer.len(),
+        }))
+    );
+    assert_eq!(varbinds.next(), None);
 }
 
 /// `difference_tests` has the reasons for the differences that are allowed here.
