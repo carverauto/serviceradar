@@ -150,26 +150,13 @@ async fn server_completes_automtls_handshake_and_serves_rpcs() {
 
     // 1. Generate a client cert/key the way go-plugin's Client does (self-signed
     //    `localhost`), and build the server's mTLS material from that PEM.
-    let client_kp = generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
-    // Serialize the client cert exactly ONCE (rcgen re-signs per call with fresh
-    // ECDSA randomness), then derive both the PEM handed to the server and the
-    // DER the client presents from those same bytes — otherwise the server's
-    // pinned DER and the presented DER differ and mTLS fails. This mirrors the
-    // real host, where the go-plugin client uses one cert for both
-    // PLUGIN_CLIENT_CERT and its TLS identity.
-    let client_cert_der = client_kp.serialize_der().unwrap();
-    let client_cert_pem = {
-        use base64::Engine as _;
-        let b64 = base64::engine::general_purpose::STANDARD.encode(&client_cert_der);
-        let mut pem = String::from("-----BEGIN CERTIFICATE-----\n");
-        for chunk in b64.as_bytes().chunks(64) {
-            pem.push_str(std::str::from_utf8(chunk).unwrap());
-            pem.push('\n');
-        }
-        pem.push_str("-----END CERTIFICATE-----\n");
-        pem
-    };
-    let client_key_der = client_kp.serialize_private_key_der();
+    let client = generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+    // One certificate for both: the PEM handed to the server and the DER the client
+    // presents, as the real go-plugin client uses one cert for PLUGIN_CLIENT_CERT
+    // and its TLS identity.
+    let client_cert_der = client.cert.der().to_vec();
+    let client_cert_pem = client.cert.pem();
+    let client_key_der = client.signing_key.serialize_der();
 
     let server_mtls = tls::build_server_mtls(&client_cert_pem).expect("build server mtls");
     let server_cert_b64 = server_mtls.server_cert_b64.clone();
