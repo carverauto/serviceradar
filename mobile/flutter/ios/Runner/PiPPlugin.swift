@@ -83,6 +83,7 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
     private var hlsEndObserver: NSObjectProtocol?
     private var hlsFailObserver: NSObjectProtocol?
     private var hlsFailureReportedItem: ObjectIdentifier?
+    private var hlsEventBeforeStart: (event: String, extra: [String: Any])?
     private var hlsItemStatusObservation: NSKeyValueObservation?
     private var hlsResumeOnReplace = false
 
@@ -416,6 +417,7 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
         hlsItemStatusObservation?.invalidate()
         hlsItemStatusObservation = nil
         hlsFailureReportedItem = nil
+        hlsEventBeforeStart = nil
         guard let item else { return }
         let itemId = ObjectIdentifier(item)
 
@@ -485,6 +487,10 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
 
     private func emitHlsPlaybackEvent(_ event: String, extra: [String: Any] = [:]) {
         guard currentMode == "hls", hlsPlayer != nil else { return }
+        guard isPiPActive else {
+            if event != "progress" { hlsEventBeforeStart = (event, extra) }
+            return
+        }
         var payload: [String: Any] = ["event": event, "inPipWindow": false]
         for (k, v) in extra {
             payload[k] = v
@@ -539,14 +545,6 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
 
     // MARK: - AVPictureInPictureControllerDelegate
 
-    nonisolated func pictureInPictureControllerWillStartPictureInPicture(
-        _ pictureInPictureController: AVPictureInPictureController
-    ) {
-        Task { @MainActor [weak self] in
-            self?.isPiPActive = true
-        }
-    }
-
     nonisolated func pictureInPictureControllerDidStartPictureInPicture(
         _ pictureInPictureController: AVPictureInPictureController
     ) {
@@ -557,6 +555,10 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate,
                 "onPipEvent",
                 arguments: ["event": "active", "inPipWindow": false]
             )
+            if let pending = self.hlsEventBeforeStart {
+                self.hlsEventBeforeStart = nil
+                self.emitHlsPlaybackEvent(pending.event, extra: pending.extra)
+            }
         }
     }
 

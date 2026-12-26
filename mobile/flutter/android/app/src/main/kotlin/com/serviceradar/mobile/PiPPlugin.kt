@@ -72,10 +72,11 @@ class PiPPlugin(
         }
 
         inPipMode = false
-        if (activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+        val state = activity.lifecycle.currentState
+        if (state.isAtLeast(Lifecycle.State.RESUMED) || !state.isAtLeast(Lifecycle.State.STARTED)) {
             cancelPendingExitTimeout()
             pendingPipExit = false
-            emitEvent("restored")
+            emitEvent(if (state.isAtLeast(Lifecycle.State.RESUMED)) "restored" else "stopped")
         } else {
             pendingPipExit = true
             schedulePendingExitFallback()

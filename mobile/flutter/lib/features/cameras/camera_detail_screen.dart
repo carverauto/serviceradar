@@ -344,7 +344,8 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
         return;
       case CameraPipEventType.ended:
         if (followsNativeHls) {
-          unawaited(_advanceAtWindowEnd(event.position ?? _nativeHlsPosition));
+          _nativeHlsPosition = event.position ?? _nativeHlsPosition;
+          unawaited(_advanceAtWindowEnd(_nativeHlsPosition));
         }
         return;
       case CameraPipEventType.failed:
@@ -811,8 +812,9 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     if (!mounted ||
         active == null ||
         !identical(_recordingsController.state.activeWindow, active) ||
-        !(_isNativeExternalPipActive ||
-            (player != null && _hasReachedEnd(player)))) {
+        !(_isNativeExternalPipActive
+            ? _nativeHlsPosition >= position
+            : player != null && _hasReachedEnd(player))) {
       return;
     }
     _recordingsController.activatePrefetchedWindow();

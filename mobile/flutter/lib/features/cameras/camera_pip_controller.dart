@@ -96,29 +96,15 @@ class CameraPipEvent {
   }
 }
 
-/// Platform bridge abstraction for Picture-in-Picture controls.
-abstract interface class CameraPipBridge {
-  Future<bool> isSupported();
-  Future<bool> enterPiP(CameraPipPlaybackContext context);
-  Future<void> updatePiPState(
-    CameraPipPlaybackContext? context, {
-    required bool autoEnterAllowed,
-  });
-  Future<void> exitPiP();
-  void setEventHandler(void Function(CameraPipEvent event)? handler);
-  void dispose();
-}
-
-/// Production [CameraPipBridge] over `MethodChannel('com.serviceradar.mobile/pip')`.
-class MethodChannelCameraPipBridge implements CameraPipBridge {
-  MethodChannelCameraPipBridge([MethodChannel? channel])
-    : _channel = channel ?? const MethodChannel(channelName) {
+/// Platform bridge over `MethodChannel('com.serviceradar.mobile/pip')`.
+class MethodChannelCameraPipBridge {
+  MethodChannelCameraPipBridge() {
     _channel.setMethodCallHandler(_handleMethodCall);
   }
 
   static const String channelName = 'com.serviceradar.mobile/pip';
 
-  final MethodChannel _channel;
+  final MethodChannel _channel = const MethodChannel(channelName);
   void Function(CameraPipEvent event)? _handler;
   bool _disposed = false;
 
@@ -133,12 +119,10 @@ class MethodChannelCameraPipBridge implements CameraPipBridge {
     return null;
   }
 
-  @override
   void setEventHandler(void Function(CameraPipEvent event)? handler) {
     _handler = handler;
   }
 
-  @override
   Future<bool> isSupported() async {
     try {
       return await _channel.invokeMethod<bool>('isSupported') ?? false;
@@ -149,7 +133,6 @@ class MethodChannelCameraPipBridge implements CameraPipBridge {
     }
   }
 
-  @override
   Future<bool> enterPiP(CameraPipPlaybackContext context) async {
     try {
       return await _channel.invokeMethod<bool>(
@@ -164,7 +147,6 @@ class MethodChannelCameraPipBridge implements CameraPipBridge {
     }
   }
 
-  @override
   Future<void> updatePiPState(
     CameraPipPlaybackContext? context, {
     required bool autoEnterAllowed,
@@ -182,7 +164,6 @@ class MethodChannelCameraPipBridge implements CameraPipBridge {
     }
   }
 
-  @override
   Future<void> exitPiP() async {
     try {
       await _channel.invokeMethod<void>('exitPiP');
@@ -193,7 +174,6 @@ class MethodChannelCameraPipBridge implements CameraPipBridge {
     }
   }
 
-  @override
   void dispose() {
     if (_disposed) return;
     _disposed = true;
@@ -205,12 +185,11 @@ class MethodChannelCameraPipBridge implements CameraPipBridge {
 /// Coordinates Picture-in-Picture state across [CameraDetailScreen],
 /// [ServiceRadarRouterView], and [AppLockController].
 class CameraPipController extends ChangeNotifier {
-  CameraPipController({CameraPipBridge? bridge})
-    : _bridge = bridge ?? MethodChannelCameraPipBridge() {
+  CameraPipController() {
     _bridge.setEventHandler(_handleNativeEvent);
   }
 
-  final CameraPipBridge _bridge;
+  final MethodChannelCameraPipBridge _bridge = MethodChannelCameraPipBridge();
   final Set<void Function(CameraPipEvent event)> _eventListeners = {};
 
   bool _disposed = false;
