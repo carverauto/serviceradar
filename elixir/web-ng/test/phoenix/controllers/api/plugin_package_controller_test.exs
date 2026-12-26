@@ -129,7 +129,11 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageControllerTest do
       package
       |> Ash.Changeset.for_update(
         :update,
-        %{wasm_object_key: object_key, content_hash: Storage.sha256(payload)},
+        # SHA-256 of "downloadable-wasm-binary"
+        %{
+          wasm_object_key: object_key,
+          content_hash: "0286e835f33c25814bc26586948120fee001b13f77df06ee7f67c56666429f7c"
+        },
         actor: system_actor()
       )
       |> Ash.update!(actor: system_actor())
@@ -155,7 +159,11 @@ defmodule ServiceRadarWebNGWeb.Api.PluginPackageControllerTest do
     package
     |> Ash.Changeset.for_update(
       :update,
-      %{wasm_object_key: object_key, content_hash: Storage.sha256("recorded-wasm-binary")},
+      # SHA-256 of "recorded-wasm-binary"
+      %{
+        wasm_object_key: object_key,
+        content_hash: "a5d6600ee69a7d7e05cc9f7a9e4f728dd988be245eabfa1f33ef78ecdb6423a1"
+      },
       actor: system_actor()
     )
     |> Ash.update!(actor: system_actor())

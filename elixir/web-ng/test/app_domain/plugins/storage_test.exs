@@ -104,12 +104,13 @@ defmodule ServiceRadarWebNG.Plugins.StorageTest do
     put_storage_config(jetstream_client: ServiceRadarWebNG.PluginStorageTestClient, test_store: store_name)
 
     key = "plugins/http-check/1.0.0/pkg-1.wasm"
-    recorded = Storage.sha256("wasm payload")
+    # SHA-256 of "wasm payload"
+    recorded = "728e40e5dd4816d4fc6a7cbee711821c16ac268e93560b9d6d1f6e0c715f1192"
     assert :ok = Storage.put_blob(key, "wasm payload")
 
     assert {:ok, {:binary, "wasm payload"}} = Storage.fetch_verified_blob(key, recorded)
     # A dashboard manifest may declare its hash in upper case.
-    assert {:ok, {:binary, "wasm payload"}} = Storage.fetch_verified_blob(key, String.upcase(recorded))
+    assert {:ok, {:binary, "wasm payload"}} = Storage.fetch_verified_blob(key, "728E40E5DD4816D4FC6A7CBEE711821C16AC268E93560B9D6D1F6E0C715F1192")
 
     assert {:error, :hash_missing} = Storage.fetch_verified_blob(key, nil)
     assert {:error, :hash_missing} = Storage.fetch_verified_blob(key, "")
