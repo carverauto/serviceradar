@@ -749,9 +749,17 @@ they are unavailable. This chart only provides the hooks the addon uses:
 gobgpd's gRPC management API has no authentication, so by default it listens only on localhost inside
 the GoBGP pod, no Service publishes it, and with the default `networkPolicy.ingress.allowedPorts` the
 chart's network policies do not admit its port to that pod. Remote access needs both `gobgp.api.host`
-(for example `0.0.0.0`) and `gobgp.service.api.enabled=true`. Any source the network policy admits to
-`gobgp.api.port` on pods labeled `app=serviceradar-gobgp` can then change routes, so keep
-`networkPolicy.ingress` limited to clients that manage BGP.
+(for example `0.0.0.0`) and `gobgp.service.api.enabled=true`.
+
+`networkPolicy.enabled` is `false` by default. Without it, setting both values exposes the API to every
+pod that can reach the GoBGP pod, and `gobgp.api.host` alone is enough for a client that uses the pod's
+address. Enable the network policy first.
+
+With the network policy enabled, `gobgp.service.api.enabled=true` admits `gobgp.api.port`, when
+`networkPolicy.ingress.allowedPorts` lists it (the default lists 50051), from every source in
+`networkPolicy.ingress`: `allowSameNamespace` (on by default), `allowedNamespaces` and `allowedCIDRs`.
+The chart has no source list for this API alone: those settings also govern the other ServiceRadar pods,
+and every source they admit can change routes. Check that you trust all of them before you opt in.
 
 ### RFC3164 sender time zones
 
