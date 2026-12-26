@@ -446,7 +446,7 @@ defmodule ServiceRadar.EventWriter.Processors.Metrics do
         FROM platform.ocsf_devices
         WHERE uid = ANY($1::text[])
           AND deleted_at IS NOT NULL
-          AND deleted_reason = merged
+          AND deleted_reason = 'merged'
         """,
         [ids]
       )
@@ -870,7 +870,7 @@ defmodule ServiceRadar.EventWriter.Processors.Metrics do
         FROM platform.ocsf_devices
         WHERE uid = ANY($1::text[])
           AND deleted_at IS NOT NULL
-          AND (deleted_reason IS NULL OR deleted_reason <> merged)
+          AND (deleted_reason IS NULL OR deleted_reason <> 'merged')
         """,
         [ids]
       )
