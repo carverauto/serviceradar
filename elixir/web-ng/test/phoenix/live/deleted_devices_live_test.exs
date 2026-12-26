@@ -163,7 +163,34 @@ defmodule ServiceRadarWebNGWeb.DeletedDevicesLiveTest do
 
       # The same request again adds nothing.
       assert {:error, :address_in_use} =
-               Decisions.add_as_new(ctx.scope, device.uid, reported, DeletedStillSeen.open_reports([]))
+               Decisions.add_as_new(ctx.scope, device.uid, reported, DeletedStillSeen.reports_digest(sightings(device)))
+    end
+
+    test "does not add a device from a report acknowledged after the kept row was shown", ctx do
+      device = deleted_device!()
+      see(device, ctx.group.id, hostname: "seen01.example.com")
+      :ok = Decisions.keep_deleted(ctx.scope, device.uid, DeletedStillSeen.reports_digest(sightings(device)))
+      shown = DeletedStillSeen.reports_digest(sightings(device))
+
+      :ok =
+        DeletedDeviceSightings.record(:mapper, [
+          %{
+            device_uid: device.uid,
+            observer_ref: Ecto.UUID.generate(),
+            address: device.ip,
+            hostname: "seen02.example.com"
+          }
+        ])
+
+      :ok = Decisions.keep_deleted(ctx.scope, device.uid, DeletedStillSeen.reports_digest(sightings(device)))
+
+      assert {:error, :changed} = Decisions.add_as_new(ctx.scope, device.uid, device.ip, shown)
+
+      assert {:ok, holders} =
+               DeviceLookup.batch_live_holders([device.ip], device.partition, AshTestHelpers.system_actor())
+
+      assert holders == %{}
+      assert deleted?(device)
     end
 
     test "adds a device only at an address the deleted one was seen at", ctx do
@@ -212,7 +239,7 @@ defmodule ServiceRadarWebNGWeb.DeletedDevicesLiveTest do
       device = deleted_device!()
       see(device, ctx.group.id)
       [sighting] = sightings(device)
-      :ok = Decisions.keep_deleted(ctx.scope, device.uid, DeletedStillSeen.open_reports([sighting]))
+      :ok = Decisions.keep_deleted(ctx.scope, device.uid, DeletedStillSeen.reports_digest([sighting]))
 
       {:ok, view, _html} = live(ctx.conn, ~p"/devices/#{device.uid}")
       render_async(view, 10_000)
@@ -226,7 +253,7 @@ defmodule ServiceRadarWebNGWeb.DeletedDevicesLiveTest do
     device = deleted_device!()
     see(device, ctx.group.id)
     [sighting] = sightings(device)
-    reports = DeletedStillSeen.open_reports([sighting])
+    reports = DeletedStillSeen.reports_digest([sighting])
     scope = create_only_scope()
 
     assert {:error, :forbidden} = Decisions.keep_deleted(scope, device.uid, reports)

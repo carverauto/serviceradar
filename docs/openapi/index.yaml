@@ -1435,8 +1435,8 @@ components:
         reports:
           type: string
           description: |
-            Opaque digest of the device's unacknowledged sightings. Pass it back
-            with Keep deleted or Add as new device.
+            Opaque digest of all the device's sightings, acknowledged ones
+            included. Pass it back with Keep deleted or Add as new device.
         sightings:
           type: array
           description: Every sighting, acknowledged ones included.

@@ -5,8 +5,8 @@ defmodule ServiceRadarWebNG.Devices.DeletedStillSeen.Decisions do
   and the API both call these, and each checks the caller's permission itself.
 
   Keep deleted and Add as new device take the reports the operator was looking at
-  (`DeletedStillSeen.open_reports/1`). When the
-  sightings have changed since, nothing is written and `:changed` is returned, so a new hostname
+  (`DeletedStillSeen.reports_digest/1`, which covers every sighting). When the sightings have
+  changed since, nothing is written and `:changed` is returned, so a new hostname
   or MAC is never acknowledged unread. The sightings are locked while they are compared.
   """
 
@@ -150,7 +150,7 @@ defmodule ServiceRadarWebNG.Devices.DeletedStillSeen.Decisions do
   end
 
   defp unchanged(sightings, seen) do
-    if DeletedStillSeen.open_reports(sightings) == seen, do: :ok, else: {:error, :changed}
+    if DeletedStillSeen.reports_digest(sightings) == seen, do: :ok, else: {:error, :changed}
   end
 
   defp reports_at(sightings, address) do
