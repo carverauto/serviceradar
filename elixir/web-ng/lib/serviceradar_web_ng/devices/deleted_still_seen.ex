@@ -78,8 +78,8 @@ defmodule ServiceRadarWebNG.Devices.DeletedStillSeen do
   @doc """
   One page of listed devices: those with an agent online first, then the most recently seen.
 
-  With `kept?`, the devices whose sightings have all been acknowledged. A page past the end
-  returns the last one.
+  With `kept?`, the devices whose sightings, from every observer, have all been acknowledged. A
+  page past the end returns the last one.
   """
   @spec page(map(), filter(), kept?: boolean(), page: pos_integer(), page_size: pos_integer()) ::
           {:ok, page()} | {:error, term()}
@@ -168,12 +168,13 @@ defmodule ServiceRadarWebNG.Devices.DeletedStillSeen do
           last_seen_at: max(s.last_seen_at),
           from_agent: fragment("bool_or(?)", s.from_agent),
           open: fragment("bool_or(? AND ?)", s.matched, s.open),
+          open_anywhere: fragment("bool_or(?)", s.open),
           matched: fragment("bool_or(?)", s.matched)
         }
       )
 
     if kept? do
-      from(d in subquery(devices), where: d.matched and not d.open)
+      from(d in subquery(devices), where: d.matched and not d.open_anywhere)
     else
       from(d in subquery(devices), where: d.open)
     end

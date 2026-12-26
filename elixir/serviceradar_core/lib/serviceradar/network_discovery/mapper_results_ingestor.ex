@@ -2508,7 +2508,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     DeletedDevicePolls.record(
       for entry <- polled, {:skip, blocking_uid} <- [Map.fetch!(states, entry.uid)] do
         {blocking_uid, entry, records_for_device_ip(entry.device_ip, records)}
-      end
+      end,
+      &identity_macs/1
     )
 
     # One observation time for the whole poll: a holder this poll also observed is not older
@@ -3988,6 +3989,11 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   defp derive_identity_macs(device_ip, records) do
     records
     |> Enum.filter(&(&1.device_ip == device_ip))
+    |> identity_macs()
+  end
+
+  defp identity_macs(records) do
+    records
     |> Enum.filter(&primary_identity_interface?/1)
     |> Enum.map(& &1.if_phys_address)
     |> Mac.universal_macs()

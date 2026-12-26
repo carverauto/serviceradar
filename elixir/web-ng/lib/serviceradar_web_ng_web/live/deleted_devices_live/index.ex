@@ -27,6 +27,7 @@ defmodule ServiceRadarWebNGWeb.DeletedDevicesLive.Index do
   require Logger
 
   @view_denied "You don't have permission to view devices."
+  @action_denied "You don't have permission to do that."
 
   @impl true
   def mount(_params, _session, socket) do
@@ -58,7 +59,7 @@ defmodule ServiceRadarWebNGWeb.DeletedDevicesLive.Index do
     socket =
       assign(socket, filter: filter(params), kept: params["show"] == "kept", page: page_number(params["page"]))
 
-    if connected?(socket), do: {:noreply, socket |> name_filter() |> load()}, else: {:noreply, socket}
+    if connected?(socket), do: {:noreply, socket |> load() |> name_filter()}, else: {:noreply, socket}
   end
 
   @impl true
@@ -69,7 +70,7 @@ defmodule ServiceRadarWebNGWeb.DeletedDevicesLive.Index do
   end
 
   def handle_event("restore", %{"uid" => uid}, socket) do
-    act(socket, uid, Decisions.can_manage?(socket.assigns.current_scope), fn scope, entry ->
+    act(socket, uid, "devices.update", fn scope, entry ->
       with {:ok, _device} <- Decisions.fetch_deleted(scope, entry.uid),
            :ok <- DeviceResourceData.restore(scope, entry.uid) do
         {:ok, "Restored #{device_label(entry)}."}
@@ -78,7 +79,7 @@ defmodule ServiceRadarWebNGWeb.DeletedDevicesLive.Index do
   end
 
   def handle_event("add_as_new", %{"uid" => uid, "address" => address}, socket) do
-    act(socket, uid, Decisions.can_add?(socket.assigns.current_scope), fn scope, entry ->
+    act(socket, uid, "devices.create", fn scope, entry ->
       with {:ok, device} <- Decisions.add_as_new(scope, entry.uid, address, entry.open) do
         {:ok, "Added a new device at #{device.ip}. #{device_label(entry)} stays deleted."}
       end
@@ -86,7 +87,7 @@ defmodule ServiceRadarWebNGWeb.DeletedDevicesLive.Index do
   end
 
   def handle_event("keep", %{"uid" => uid}, socket) do
-    act(socket, uid, Decisions.can_manage?(socket.assigns.current_scope), fn scope, entry ->
+    act(socket, uid, "devices.update", fn scope, entry ->
       with :ok <- Decisions.keep_deleted(scope, entry.uid, entry.open) do
         {:ok, "#{device_label(entry)} stays deleted."}
       end
@@ -95,13 +96,18 @@ defmodule ServiceRadarWebNGWeb.DeletedDevicesLive.Index do
 
   def handle_event(_event, _params, socket), do: {:noreply, socket}
 
-  defp act(socket, _uid, false, _action) do
-    {:noreply, put_flash(socket, :error, "You don't have permission to do that.")}
+  # Authority is read again for every action: a permission revoked after the page was opened
+  # refuses it.
+  defp act(socket, uid, permission, action) do
+    case refresh_authority(socket, permission) do
+      {:ok, socket} -> act_on_row(socket, uid, action)
+      :error -> {:noreply, socket |> put_flash(:error, @action_denied) |> load()}
+    end
   end
 
   # A second click, or a row someone else has dealt with, finds no such row here or a refusal in
   # the action, and changes nothing.
-  defp act(socket, uid, true, action) do
+  defp act_on_row(socket, uid, action) do
     socket = clear_flash(socket)
 
     case Enum.find(socket.assigns.entries, &(&1.uid == uid)) do
@@ -129,7 +135,7 @@ defmodule ServiceRadarWebNGWeb.DeletedDevicesLive.Index do
   defp refusal(:address_in_use, _label),
     do: {:error, "The inventory already has a device at that address, so no device was added."}
 
-  defp refusal(:forbidden, _label), do: {:error, "You don't have permission to do that."}
+  defp refusal(:forbidden, _label), do: {:error, @action_denied}
   defp refusal(%Ash.Error.Forbidden{}, label), do: refusal(:forbidden, label)
 
   defp refusal(%Ash.Error.Invalid{} = error, label),
@@ -140,7 +146,29 @@ defmodule ServiceRadarWebNGWeb.DeletedDevicesLive.Index do
     {:error, "#{label} was not changed because the request failed. Try again."}
   end
 
+  defp refresh_authority(socket, permission) do
+    case RBAC.authorize_current(socket.assigns.current_scope, [permission]) do
+      {:ok, scope} ->
+        {:ok,
+         assign(socket,
+           current_scope: scope,
+           can_manage: Decisions.can_manage?(scope),
+           can_add: Decisions.can_add?(scope)
+         )}
+
+      {:error, _reason} ->
+        :error
+    end
+  end
+
   defp load(socket) do
+    case refresh_authority(socket, "devices.view") do
+      {:ok, socket} -> load_page(socket)
+      :error -> socket |> put_flash(:error, @view_denied) |> push_navigate(to: ~p"/dashboard")
+    end
+  end
+
+  defp load_page(socket) do
     %{current_scope: scope, filter: filter, kept: kept, page: page} = socket.assigns
 
     case DeletedStillSeen.page(scope, filter, kept?: kept, page: page) do

@@ -88,6 +88,12 @@ defmodule ServiceRadarWebNGWeb.DeletedDevicesLiveTest do
       view |> element("#deleted-seen-show-kept") |> render_click()
       assert has_element?(view, row(device), "Kept")
 
+      # Something else finding it takes it off this sweep's Kept deleted tab, not onto its count.
+      DeletedDeviceSightings.record(:mapper, [%{device_uid: device.uid, observer_ref: Ecto.UUID.generate()}])
+      view |> element("#deleted-seen-refresh") |> render_click()
+      refute has_element?(view, row(device))
+      assert {:ok, 0} = DeletedStillSeen.count(ctx.scope, ctx.filter)
+
       see(device, ctx.group.id, hostname: "seen02.example.com")
       assert {:ok, 1} = DeletedStillSeen.count(ctx.scope, ctx.filter)
     end
@@ -161,6 +167,23 @@ defmodule ServiceRadarWebNGWeb.DeletedDevicesLiveTest do
 
       assert render_click(view, "restore", %{"uid" => device.uid}) =~ "no longer in this list"
       refute deleted?(device)
+    end
+
+    test "is refused once devices.update is revoked, though the open page still holds it", ctx do
+      device = deleted_device!()
+      see(device, ctx.group.id)
+      {:ok, view, _html} = live(ctx.conn, view_path(ctx.group))
+
+      ctx.operator
+      |> Ash.Changeset.for_update(:update_role, %{role: :viewer}, actor: AshTestHelpers.system_actor())
+      |> Ash.update!()
+
+      assert click(view, device, "keep") =~ "permission to do that"
+      refute has_element?(view, "#{row(device)} button")
+      assert [%{acknowledged: false}] = sightings(device)
+
+      assert render_click(view, "restore", %{"uid" => device.uid}) =~ "permission to do that"
+      assert deleted?(device)
     end
 
     test "finds the kept sighting on the deleted device's own page", ctx do

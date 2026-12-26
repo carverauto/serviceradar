@@ -645,17 +645,19 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
          Map.merge(pin_acc, batch_pins, fn _uid, first_pin, _later_pin -> first_pin end)}
       end)
 
+    batches_for_availability = Enum.reverse(batches_for_availability)
+
     # Availability for every batch whose host results were written (all of them, unless one
     # failed), in one pass for the whole ingest: see update_device_availability/6.
     update_device_availability(
-      Enum.reverse(batches_for_availability),
+      batches_for_availability,
       pins,
       execution_id,
       reporter_context,
       actor
     )
 
-    ingested_batches
+    batches_for_availability
     |> answered_devices()
     |> DeletedDeviceAnswers.record(reporter_context.resolved_group_id)
 
@@ -676,12 +678,13 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
     end
   end
 
-  defp answered_devices(ingested_batches) do
-    for {results, devices} <- ingested_batches,
-        result <- results,
-        result_available?(result),
-        device_uid = device_id_for_ip(devices, extract_ip(result)),
-        do: {device_uid, result}
+  defp answered_devices(batches) do
+    Enum.flat_map(batches, fn {results, devices} ->
+      for result <- results,
+          result_available?(result),
+          device_uid = device_id_for_ip(devices, extract_ip(result)),
+          do: {device_uid, result}
+    end)
   end
 
   defp finalize_results(

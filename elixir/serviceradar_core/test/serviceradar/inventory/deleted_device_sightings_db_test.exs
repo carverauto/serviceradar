@@ -117,18 +117,24 @@ defmodule ServiceRadar.Inventory.DeletedDeviceSightingsDbTest do
     assert {sighting.address, sighting.mac} == {ctx.ip, nil}
   end
 
-  test "a discovery batch records every job that polled the device", ctx do
+  test "a discovery batch records each job that polled the device, with its MAC", ctx do
     jobs = Enum.sort([Ash.UUID.generate(), Ash.UUID.generate()])
-    assert :ok = poll(ctx, jobs)
+    macs = [ctx.mac, mac(ctx.n, [0x00, 0x00, 0x0C])]
+    assert :ok = poll(ctx, jobs, macs)
     assert {:ok, [device]} = live_at(ctx)
     delete!(ctx, device)
 
-    # By its MAC, and by its address alone.
-    for {mac, count} <- [{ctx.mac, 1}, {nil, 2}] do
-      assert :ok = poll(ctx, jobs, mac)
-      sightings = sightings(ctx, device.uid)
-      assert sightings |> Enum.map(& &1.observer_ref) |> Enum.sort() == jobs
-      assert Enum.map(sightings, & &1.seen_count) == [count, count]
+    # By its MACs, and by its address alone, which keeps the MAC each job reported.
+    for {reported, count} <- [{macs, 1}, {nil, 2}] do
+      assert :ok = poll(ctx, jobs, reported)
+
+      observed =
+        ctx
+        |> sightings(device.uid)
+        |> Enum.map(&{&1.observer_ref, &1.seen_count, &1.mac})
+        |> Enum.sort()
+
+      assert observed == Enum.zip_with(jobs, macs, &{&1, count, String.replace(&2, ":", "")})
     end
   end
 
@@ -404,10 +410,14 @@ defmodule ServiceRadar.Inventory.DeletedDeviceSightingsDbTest do
 
   defp poll(ctx, job_id), do: poll(ctx, job_id, ctx.mac)
 
-  # One interface per job in `job_ids`, all of one device.
+  # One interface per job in `job_ids`, all of one device. `mac` is every job's MAC, or a list
+  # with one per job.
   defp poll(ctx, job_ids, mac) do
+    job_ids = List.wrap(job_ids)
+    macs = if is_list(mac), do: mac, else: List.duplicate(mac, length(job_ids))
+
     interfaces =
-      for {job_id, index} <- job_ids |> List.wrap() |> Enum.with_index(1) do
+      for {{job_id, mac}, index} <- job_ids |> Enum.zip(macs) |> Enum.with_index(1) do
         %{
           "device_id" => "default:#{ctx.ip}",
           "partition" => "default",
@@ -459,10 +469,10 @@ defmodule ServiceRadar.Inventory.DeletedDeviceSightingsDbTest do
   end
 
   # A globally unique address: a locally administered one does not identify a device.
-  defp mac(n) do
+  defp mac(n, oui \\ [0x00, 0x00, 0x5E]) do
     <<a, b, c>> = <<rem(n, 16_777_216)::24>>
 
-    Enum.map_join([0x00, 0x00, 0x5E, a, b, c], ":", fn octet ->
+    Enum.map_join(oui ++ [a, b, c], ":", fn octet ->
       octet |> Integer.to_string(16) |> String.pad_leading(2, "0")
     end)
   end
