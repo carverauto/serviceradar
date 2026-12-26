@@ -105,12 +105,14 @@ A `DashboardInstance.route_slug` row SHALL belong to at most one `dashboard_id` 
 - **AND** the prior binding row for `com.a.x` SHALL remain (rows persist, only `enabled` and the active link change)
 
 ### Requirement: Version-overwrite invariant
-A `DashboardPackage` row keyed on `(dashboard_id, version)` SHALL NOT have its persisted `content_hash` silently replaced. Re-publishes of the same `dashboard_id@version` SHALL be a noop when bytes match and the renderer object is already recorded, SHALL repair a missing renderer object before succeeding when the matching row has no `wasm_object_key`, SHALL be allowed when the existing row is `:disabled` (resetting verification), and SHALL be rejected when the existing row is `:enabled` or `verification_status="verified"` and the bytes differ.
+For the same `dashboard_id@version`, publication and GitHub import SHALL compare both the renderer digest and the normalized manifest excluding `source`. For matching content, the system SHALL return the stored package unchanged if it records a renderer key and SHALL store the renderer and record its key if the key is missing.
 
-#### Scenario: Idempotent re-publish with identical bytes
+For changed content, the write SHALL reject replacement if the stored version is enabled, revoked, or verified, including when a concurrent publication protected the version after the initial check. For a staged or disabled version without verified status, the system SHALL accept the replacement and reset verification to `"pending"`.
+
+#### Scenario: Idempotent re-publish with identical content
 - **GIVEN** an existing `DashboardPackage` row for `com.example.foo@0.1.0` with `content_hash=H`
 - **AND** the row has a non-null `wasm_object_key` for its stored renderer object
-- **WHEN** the CLI publishes the same `id@version` whose renderer SHA256 also resolves to `H`
+- **WHEN** the CLI publishes the same `id@version` with renderer SHA256 `H` and a matching normalized manifest
 - **THEN** the system SHALL respond HTTP 200 with the existing row
 - **AND** the persisted `content_hash` SHALL remain `H`
 - **AND** the system SHALL NOT mark the package row as updated by the operation (it MAY update only the `updated_at` timestamp)
@@ -118,7 +120,7 @@ A `DashboardPackage` row keyed on `(dashboard_id, version)` SHALL NOT have its p
 #### Scenario: Idempotent re-publish repairs a missing renderer object
 - **GIVEN** a prior publish persisted a `DashboardPackage` row for `com.example.foo@0.1.0` with `content_hash=H`
 - **AND** storing the renderer object failed, leaving `wasm_object_key` null
-- **WHEN** the CLI publishes the same `id@version` whose renderer SHA256 also resolves to `H`
+- **WHEN** the CLI publishes the same `id@version` with renderer SHA256 `H` and a matching normalized manifest
 - **THEN** the system SHALL store the uploaded renderer under the package's deterministic object key
 - **AND** it SHALL persist that key in `wasm_object_key` before responding HTTP 200
 - **AND** the renderer object SHALL be retrievable by its persisted object key
@@ -129,8 +131,8 @@ A `DashboardPackage` row keyed on `(dashboard_id, version)` SHALL NOT have its p
 - **THEN** the system SHALL respond HTTP 409 with body `{"error":"version_already_published","existing_content_hash":"H1"}`
 - **AND** the persisted package SHALL remain at `content_hash=H1`
 
-#### Scenario: Re-publish to a disabled package with new bytes resets verification
-- **GIVEN** an existing `DashboardPackage` row for `com.example.foo@0.1.0` with `status=:disabled` and `content_hash=H1`
+#### Scenario: Re-publish to an unverified disabled package with new bytes resets verification
+- **GIVEN** an existing `DashboardPackage` row for `com.example.foo@0.1.0` with `status=:disabled`, `verification_status="failed"`, and `content_hash=H1`
 - **WHEN** the CLI publishes the same `id@version` with new bytes whose SHA256 is `H2`
 - **THEN** the system SHALL update the row to `content_hash=H2`
 - **AND** it SHALL reset `verification_status` to `"pending"`

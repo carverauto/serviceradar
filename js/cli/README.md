@@ -420,10 +420,9 @@ Behavior worth knowing about:
   unchanged. If the prior attempt persisted the package row but failed to store
   its renderer, the retry stores the missing object and records its key before
   returning success.
-- **Version overwrite is rejected.** Pushing the same `id@version` with a
-  different renderer or manifest against an enabled or verified package returns
-  409 `version_already_published`. Bump `manifest.version`, or run
-  `dashboard disable` first.
+- **Version conflict.** If the server returns 409 `version_already_published`,
+  bump `manifest.version` before retrying. See
+  [Updating dashboard packages](../../docs/docs/dashboard-sdk.md#updating-dashboard-packages).
 - **Slug ownership.** A `--route <slug>` belongs to one `dashboard_id` while
   enabled. Trying to bind a slug that's already enabled for a different
   dashboard returns 409 `slug_in_use` with the conflicting `owner_dashboard_id`.
