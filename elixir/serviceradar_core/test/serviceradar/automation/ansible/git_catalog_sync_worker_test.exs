@@ -4,6 +4,8 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerTest do
   alias ServiceRadar.Automation.Ansible.GitCatalogSyncWorker, as: Worker
   alias ServiceRadar.Automation.Ansible.PlaybookRepository
 
+  @sha String.duplicate("0", 40)
+
   defp drain_upserts(acc) do
     receive do
       {:upsert, _} = msg -> drain_upserts([msg | acc])
@@ -184,7 +186,10 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerTest do
 
       test_pid = self()
 
-      git_runner = fn _bin, _args, _opts -> {"", 0} end
+      git_runner = fn
+        _bin, [_, _, "ls-remote" | _], _opts -> {"#{@sha}\trefs/heads/main\n", 0}
+        _bin, _args, _opts -> {"", 0}
+      end
 
       upsert_fn = fn args, _opts ->
         send(test_pid, {:upsert, args})
@@ -371,9 +376,16 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerTest do
                Worker.sync_repo(repo,
                  actor: nil,
                  base_dir: base,
-                 git_runner: fn "git", args, opts ->
-                   send(test_pid, {:git, args, opts[:cd]})
-                   {"", 0}
+                 git_runner: fn
+                   "git", [_, _, "ls-remote" | _] = args, opts ->
+                     send(test_pid, {:git, args, opts[:cd]})
+
+                     {"#{@sha}\trefs/heads/other/release-example\n" <>
+                        "#{@sha}\trefs/tags/release-example\n", 0}
+
+                   "git", args, opts ->
+                     send(test_pid, {:git, args, opts[:cd]})
+                     {"", 0}
                  end,
                  upsert_fn: fn _, _ -> {:ok, %{}} end,
                  record_sync_fn: fn _, _, _ -> {:ok, %{}} end
@@ -383,9 +395,12 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerTest do
       assert ["--end-of-options", "origin", remote_url] = set_url_args
       assert remote_url == "https://git.example.com/new-catalog.git"
 
+      assert_received {:git, [_, _, "ls-remote", "--end-of-options", "origin" | names], ^repo_dir}
+      assert names == ["refs/heads/release-example", "refs/tags/release-example"]
+
       assert_received {:git, [_, _, "fetch", "--depth", "50", "--prune" | fetch_args], ^repo_dir}
       assert ["--end-of-options", "origin", fetched_ref] = fetch_args
-      assert fetched_ref == "release-example"
+      assert fetched_ref == "refs/tags/release-example"
 
       assert_received {:git, [_, _, "reset", "--hard", "FETCH_HEAD"], ^repo_dir}
       refute_received {:git, [_, _, "reset", "--hard", "origin/release-example"], _}

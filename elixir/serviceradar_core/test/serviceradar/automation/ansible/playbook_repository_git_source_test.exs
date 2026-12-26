@@ -6,6 +6,7 @@ defmodule ServiceRadar.Automation.Ansible.PlaybookRepositoryGitSourceTest do
   use ExUnit.Case, async: true
 
   alias ServiceRadar.Automation.Ansible.PlaybookRepository
+  alias ServiceRadar.Automation.Ansible.Validations.GitSource
 
   @valid %{
     name: "example-playbooks",
@@ -60,8 +61,59 @@ defmodule ServiceRadar.Automation.Ansible.PlaybookRepositoryGitSourceTest do
   test "an update that leaves the address and the ref alone does not check them" do
     stored = %{git_url: "http://x.example", git_ref: "-x"}
 
-    for changeset <- [update(%{name: "renamed"}, stored), atomic_update(%{name: "renamed"})] do
+    for changeset <- [
+          update(%{name: "renamed"}, stored),
+          update(%{description: "Changed"}, stored),
+          atomic_update(%{name: "renamed"})
+        ] do
       assert error_fields(changeset) == []
+    end
+  end
+
+  test "an update that resends a stored value the rules refuse is refused" do
+    stored = %{git_url: "http://x.example", git_ref: "-x"}
+
+    for field <- [:git_url, :git_ref] do
+      attrs = %{:description => "Changed", field => stored[field]}
+      assert error_fields(update(attrs, stored)) == [field]
+    end
+  end
+
+  # Expected verdicts follow the rules git-check-ref-format(1) lists for a branch name.
+  @ref_names [
+    {"main", :accepted},
+    {"+main", :accepted},
+    {"v1.2.3", :accepted},
+    {"release/1.2", :accepted},
+    {"feature/x.y", :accepted},
+    {"feature/a+b_c", :accepted},
+    {"a.lock.b", :accepted},
+    {"release/.hidden", :refused},
+    {".hidden", :refused},
+    {"release.lock/current", :refused},
+    {"release.lock", :refused},
+    {"a//b", :refused},
+    {"/a", :refused},
+    {"a/", :refused},
+    {"a.", :refused},
+    {"a..b", :refused},
+    {"@", :refused},
+    {"a@{b", :refused},
+    {"-a", :refused},
+    {"a b", :refused},
+    {"a~b", :refused},
+    {"a^b", :refused},
+    {"a:b", :refused},
+    {"a?b", :refused},
+    {"a*b", :refused},
+    {"a[b", :refused},
+    {"a\\b", :refused}
+  ]
+
+  test "a ref is held to the rules for a branch or tag name" do
+    for {name, expected} <- @ref_names do
+      verdict = if GitSource.check(:git_ref, name) == :ok, do: :accepted, else: :refused
+      assert {name, verdict} == {name, expected}
     end
   end
 

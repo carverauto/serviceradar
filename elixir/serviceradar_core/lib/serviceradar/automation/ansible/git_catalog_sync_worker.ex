@@ -9,10 +9,11 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
   metadata becomes the catalog `Playbook` row, upserted via
   `Playbook.upsert_git` with `source_type: :git`.
 
-  Only regular files inside the clone are read. Symbolic links are
-  checked out as plain files, and a link already on disk is reported as
-  skipped, never followed. A file over 1 MiB, or one that does not decode within
-  the memory, time and size limits, is skipped the same way.
+  Only regular files inside the clone are read. A path git tracks as a
+  symbolic link is reported as skipped without being read, and a link
+  already on disk is skipped the same way, never followed. A file over
+  1 MiB, or one that does not decode within the memory, time and size
+  limits, is skipped the same way.
 
   Path layout: `<base_dir>/<repository_id>/`. For cache configuration and
   temporary-directory requirements, see `docs/docs/ansible.md`,
@@ -54,7 +55,7 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
   @default_interval_seconds 600
   @min_interval_seconds 60
   @max_playbook_bytes 1_048_576
-  @max_summary_skips 5
+  @git_link_mode "120000"
 
   # GitSource accepts only HTTPS addresses, so git is held to the same protocol.
   @git_env [
@@ -121,13 +122,13 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
     base_dir = Keyword.get_lazy(opts, :base_dir, &default_base_dir/0)
     repo_dir = Path.join(base_dir, repo.id)
 
-    case ensure_clone(repo, repo_dir, opts) do
-      :ok ->
-        relpaths = discover_yaml_files(repo_dir)
-        diagnostics = ingest_playbooks(repo, repo_dir, relpaths, opts)
-        record_sync(repo, :ok, sync_summary(relpaths, diagnostics), diagnostics, opts)
-        :ok
-
+    with :ok <- ensure_clone(repo, repo_dir, opts),
+         {:ok, links} <- tracked_links(repo_dir, opts) do
+      relpaths = discover_yaml_files(repo_dir)
+      diagnostics = ingest_playbooks(repo, repo_dir, relpaths, links, opts)
+      record_sync(repo, :ok, sync_summary(relpaths, diagnostics), diagnostics, opts)
+      :ok
+    else
       {:error, reason} ->
         sanitized = sanitize_git_error(reason)
 
@@ -284,9 +285,10 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
 
     if File.dir?(Path.join(repo_dir, ".git")) do
       set_url = ["remote", "set-url", "--end-of-options", "origin", url]
-      fetch = ["fetch", "--depth", "50", "--prune", "--end-of-options", "origin", ref]
 
       with {:ok, _} <- git(git_runner, set_url, cd: repo_dir),
+           {:ok, full_ref} <- resolve_ref(git_runner, ref, repo_dir),
+           fetch = ["fetch", "--depth", "50", "--prune", "--end-of-options", "origin", full_ref],
            {:ok, _} <- git(git_runner, fetch, cd: repo_dir),
            {:ok, _} <- git(git_runner, ["reset", "--hard", "FETCH_HEAD"], cd: repo_dir) do
         :ok
@@ -305,6 +307,41 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
     end
   end
 
+  # fetch reads its argument as a refspec, so it gets the full name. Branches come
+  # before tags, the order `git clone --branch` uses.
+  defp resolve_ref(git_runner, ref, repo_dir) do
+    candidates = ["refs/heads/" <> ref, "refs/tags/" <> ref]
+    ls_remote = ["ls-remote", "--end-of-options", "origin" | candidates]
+
+    with {:ok, output} <- git(git_runner, ls_remote, cd: repo_dir) do
+      advertised =
+        for line <- String.split(output, "\n", trim: true),
+            [_sha, name] <- [String.split(line, "\t", parts: 2)],
+            do: name
+
+      case Enum.find(candidates, &(&1 in advertised)) do
+        nil -> {:error, {:invalid_git_source, :git_ref, "does not name a branch or tag"}}
+        full_ref -> {:ok, full_ref}
+      end
+    end
+  end
+
+  # With core.symlinks=false a tracked link is a regular file on disk, so git
+  # reports which paths are links.
+  defp tracked_links(repo_dir, opts) do
+    git_runner = Keyword.get(opts, :git_runner, &System.cmd/3)
+
+    with {:ok, output} <- git(git_runner, ["ls-files", "--stage", "-z"], cd: repo_dir) do
+      links =
+        for entry <- String.split(output, <<0>>, trim: true),
+            [@git_link_mode <> " " <> _, path] <- [String.split(entry, "\t", parts: 2)],
+            into: MapSet.new(),
+            do: path
+
+      {:ok, links}
+    end
+  end
+
   defp git(runner, args, opts) do
     cmd_opts = [stderr_to_stdout: true, env: @git_env]
     cmd_opts = if opts[:cd], do: Keyword.put(cmd_opts, :cd, opts[:cd]), else: cmd_opts
@@ -319,7 +356,7 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
   end
 
   # Reads and upserts one file at a time; only the paths are held for the whole walk.
-  defp ingest_playbooks(repo, repo_dir, relpaths, opts) do
+  defp ingest_playbooks(repo, repo_dir, relpaths, links, opts) do
     upsert_fn = Keyword.get(opts, :upsert_fn, &Playbook.upsert_git/2)
     actor = Keyword.fetch!(opts, :actor)
 
@@ -327,7 +364,7 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
       abs = Path.join(repo_dir, relpath)
       basename = relpath |> Path.basename() |> Path.rootname()
 
-      case load_playbook(abs, basename) do
+      case load_playbook(abs, basename, relpath in links) do
         {:ok, parsed} ->
           args = parsed |> Map.put(:path, relpath) |> Map.put(:repository_id, repo.id)
 
@@ -371,7 +408,10 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
     }
   end
 
-  defp load_playbook(path, fallback_name) do
+  defp load_playbook(_path, _fallback_name, true = _tracked_link?),
+    do: {:skip, "a symbolic link in the repository"}
+
+  defp load_playbook(path, fallback_name, false = _tracked_link?) do
     with {:ok, body} <- read_playbook(path), do: parse_playbook(body, fallback_name)
   end
 
@@ -395,12 +435,10 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
   defp sync_summary(relpaths, diagnostics) do
     synced = "synced #{length(relpaths) - map_size(diagnostics)} of #{length(relpaths)} playbooks"
     skipped = for {path, "skipped: " <> reason} <- diagnostics, do: "#{path}: #{reason}"
-    {named, rest} = Enum.split(skipped, @max_summary_skips)
 
-    case {named, rest} do
-      {[], []} -> synced
-      {named, []} -> "#{synced}; skipped #{Enum.join(named, ", ")}"
-      {named, rest} -> "#{synced}; skipped #{Enum.join(named, ", ")} and #{length(rest)} more"
+    case skipped do
+      [] -> synced
+      skipped -> "#{synced}; skipped #{Enum.join(skipped, ", ")}"
     end
   end
 

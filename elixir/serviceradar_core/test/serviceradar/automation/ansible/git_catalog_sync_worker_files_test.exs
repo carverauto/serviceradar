@@ -13,6 +13,7 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerFilesTest do
   @git_url "https://git.example.com/playbooks.git"
   @site_playbook "- name: Site play\n  hosts: all\n"
   @outside_playbook "- name: Outside play\n  hosts: outside\n"
+  @sha String.duplicate("0", 40)
 
   setup %{tmp_dir: tmp} do
     on_exit(fn -> File.rm_rf!(tmp) end)
@@ -52,6 +53,53 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerFilesTest do
       assert %{"linked.yml" => "skipped: " <> reason} = sync.parse_diagnostics
       assert rows["linked.yml"].parse_diagnostics == %{"skipped" => reason}
       assert sync.last_sync_summary =~ "linked.yml: #{reason}"
+    end
+
+    test "the summary names every skipped file", %{
+      base: base,
+      repo_dir: repo_dir,
+      outside: outside
+    } do
+      names = for n <- 1..7, do: "linked#{n}.yml"
+
+      for name <- names,
+          do: File.ln_s!(Path.join(outside, "outside.yml"), Path.join(repo_dir, name))
+
+      {_rows, sync} = sync(base)
+
+      for name <- names do
+        assert %{^name => "skipped: " <> reason} = sync.parse_diagnostics
+        assert sync.last_sync_summary =~ "#{name}: #{reason}"
+      end
+    end
+
+    test "a configured ref the remote does not have records an error naming the field", %{
+      base: base
+    } do
+      runner = fn "git", args, _opts ->
+        if "ls-remote" in args, do: {"#{@sha}\trefs/heads/main-old\n", 0}, else: {"", 0}
+      end
+
+      assert {:error, {:invalid_git_source, :git_ref, _message}} = sync_result(base, runner)
+      assert_received {:sync, %{last_sync_status: :error, last_sync_summary: summary}}
+      assert summary =~ "git_ref"
+      refute summary =~ "main"
+      refute_received {:git, [_, _, "fetch" | _]}
+      refute_received {:row, _args}
+    end
+
+    test "a failed listing of the tracked files fails the sync", %{base: base} do
+      runner = fn "git", args, _opts ->
+        cond do
+          "ls-files" in args -> {"synthetic listing failure", 128}
+          "ls-remote" in args -> {"#{@sha}\trefs/heads/main\n", 0}
+          true -> {"", 0}
+        end
+      end
+
+      assert {:error, {:git_failed, 128, _output}} = sync_result(base, runner)
+      assert_received {:sync, %{last_sync_status: :error}}
+      refute_received {:row, _args}
     end
 
     test "a file too large to be a playbook is reported as skipped", %{
@@ -107,29 +155,55 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerFilesTest do
     end
   end
 
-  test "git checks links out as plain files on the first and later syncs", %{
+  test "a path git tracks as a link is skipped on the first and later syncs", %{
     tmp_dir: tmp,
     base: base,
-    repo_dir: repo_dir,
-    outside: outside
+    repo_dir: repo_dir
   } do
+    # Checked out as a plain file, the link's target text is itself a valid play.
     source = new_source!(tmp)
-    File.ln_s!(Path.join(outside, "outside.yml"), Path.join(source, "first.yml"))
+    File.ln_s!("- name: Site.yml", Path.join(source, "first.yml"))
     commit!(source)
 
-    {rows, _sync} = sync(base, git_runner: git_from(source))
+    {rows, sync} = sync(base, git_runner: git_from(source))
 
     assert {:ok, %File.Stat{type: :regular}} = File.lstat(Path.join(repo_dir, "first.yml"))
     assert %{name: "Site play", parse_status: :ok} = rows["site.yml"]
     assert %{name: "first", parse_status: :error} = rows["first.yml"]
+    assert %{"first.yml" => "skipped: " <> reason} = sync.parse_diagnostics
+    assert reason =~ "symbolic link"
+    assert sync.last_sync_summary =~ "first.yml: #{reason}"
 
-    File.ln_s!(Path.join(outside, "outside.yml"), Path.join(source, "second.yml"))
+    File.ln_s!("- name: Site.yml", Path.join(source, "second.yml"))
     commit!(source)
 
-    {rows, _sync} = sync(base, git_runner: git_from(source))
+    {rows, sync} = sync(base, git_runner: git_from(source))
 
     assert {:ok, %File.Stat{type: :regular}} = File.lstat(Path.join(repo_dir, "second.yml"))
     assert %{name: "second", parse_status: :error} = rows["second.yml"]
+    assert %{"second.yml" => "skipped: " <> ^reason} = sync.parse_diagnostics
+  end
+
+  test "a ref that reads as a refspec is fetched as the branch it names", %{
+    tmp_dir: tmp,
+    base: base
+  } do
+    source = new_source!(tmp)
+    commit!(source)
+    git!(source, ["checkout", "--quiet", "-b", "+main"])
+    git!(source, ["rm", "--quiet", "site.yml"])
+    File.write!(Path.join(source, "plus.yml"), "- name: Plus play\n  hosts: all\n")
+    commit!(source)
+
+    {rows, _sync} = sync(base, git_runner: git_from(source), git_ref: "+main")
+    assert Map.keys(rows) == ["plus.yml"]
+
+    git!(source, ["checkout", "--quiet", "main"])
+    File.write!(Path.join(source, "main.yml"), "- name: Main play\n  hosts: all\n")
+    commit!(source)
+
+    {rows, _sync} = sync(base, git_runner: git_from(source), git_ref: "+main")
+    assert Map.keys(rows) == ["plus.yml"]
   end
 
   test "git reaches a repository only over HTTPS", %{
@@ -175,13 +249,17 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerFilesTest do
     test_pid = self()
     ref = make_ref()
 
-    repo = %PlaybookRepository{id: "repo-1", git_url: @git_url, git_ref: "main"}
+    repo = %PlaybookRepository{
+      id: "repo-1",
+      git_url: @git_url,
+      git_ref: Keyword.get(opts, :git_ref, "main")
+    }
 
     assert :ok =
              Worker.sync_repo(repo,
                actor: nil,
                base_dir: base,
-               git_runner: opts[:git_runner] || fn "git", _args, _opts -> {"", 0} end,
+               git_runner: opts[:git_runner] || (&on_disk_git/3),
                upsert_fn: fn args, _opts ->
                  send(test_pid, {ref, :row, args})
                  {:ok, args}
@@ -194,6 +272,34 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerFilesTest do
 
     assert_received {^ref, :sync, sync}
     {received_rows(ref, %{}), sync}
+  end
+
+  # Answers git for the clone already on disk: branch main exists and nothing is a link.
+  defp on_disk_git("git", args, _opts) do
+    if "ls-remote" in args, do: {"#{@sha}\trefs/heads/main\n", 0}, else: {"", 0}
+  end
+
+  # Syncs repo-1 with `runner` and returns the result, forwarding each git call, row
+  # and recorded outcome to the test process.
+  defp sync_result(base, runner) do
+    test_pid = self()
+
+    Worker.sync_repo(%PlaybookRepository{id: "repo-1", git_url: @git_url, git_ref: "main"},
+      actor: nil,
+      base_dir: base,
+      git_runner: fn "git", args, opts ->
+        send(test_pid, {:git, args})
+        runner.("git", args, opts)
+      end,
+      upsert_fn: fn args, _opts ->
+        send(test_pid, {:row, args})
+        {:ok, args}
+      end,
+      record_sync_fn: fn _repo, args, _opts ->
+        send(test_pid, {:sync, args})
+        {:ok, args}
+      end
+    )
   end
 
   defp received_rows(ref, rows) do

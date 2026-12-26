@@ -62,8 +62,11 @@ defmodule ServiceRadar.Automation.Ansible.Validations.GitSource do
   end
 
   # A fully atomic update keeps accepted values in `atomics`, not `attributes`.
+  # Ash drops a supplied value equal to the stored one from the changes, so the
+  # casted attributes are read too.
   defp fetch_incoming(changeset, attribute) do
     with :error <- Ash.Changeset.fetch_change(changeset, attribute),
+         :error <- Map.fetch(changeset.casted_attributes, attribute),
          do: Keyword.fetch(changeset.atomics, attribute)
   end
 
@@ -88,13 +91,18 @@ defmodule ServiceRadar.Automation.Ansible.Validations.GitSource do
   end
 
   defp check_format(:git_ref, value) do
-    if Regex.match?(~r/[\s\x00-\x1f\x7f~^:?*\[\\]/, value) or
-         String.contains?(value, ["..", "@{", "//"]) or
-         String.starts_with?(value, ["-", "/", "."]) or
-         String.ends_with?(value, ["/", ".", ".lock"]) do
+    if value == "@" or Regex.match?(~r/[\s\x00-\x1f\x7f~^:?*\[\\]/, value) or
+         String.contains?(value, ["..", "@{"]) or String.starts_with?(value, "-") or
+         String.ends_with?(value, ".") or
+         Enum.any?(String.split(value, "/"), &invalid_ref_component?/1) do
       {:error, "must be a Git branch or tag name"}
     else
       :ok
     end
+  end
+
+  defp invalid_ref_component?(component) do
+    component == "" or String.starts_with?(component, ".") or
+      String.ends_with?(component, ".lock")
   end
 end
