@@ -28,7 +28,7 @@ use super::typedef::TypeData;
 use super::types::*;
 
 /// A name that a module only writes as a label inside an OID, as in
-/// `{ enterprises acme(9) 1 }`, with the node that the label creates or names.
+/// `{ enterprises acme(9) 1 }`, with its node.
 ///
 /// A node has one name, so [`Mib::nodes`] shows at most one label of an OID and none
 /// where a definition has the OID.
@@ -1081,10 +1081,12 @@ impl Mib {
         }
     }
 
-    /// Return the labels `name(number)` of all modules that no lookup resolves to a
-    /// node of that name, in the order in which their OIDs are resolved.
+    /// Return the labels `name(number)` of all modules, each once for a module and node, in
+    /// the order in which their OIDs are resolved. The roots `iso`, `ccitt` and
+    /// `joint-iso-ccitt` are listed for SNMPv2-SMI when they are used.
     ///
-    /// This includes labels with the name of a definition that has no OID.
+    /// A label with the name of a definition that its module has or imports is left out,
+    /// also when the OID of that definition does not resolve.
     pub fn oid_labels(&self) -> &[OidLabel] {
         &self.oid_labels
     }

@@ -2,7 +2,7 @@
 //! need before the real compile.
 
 use crate::CompileError;
-use crate::limits::MAX_REPEATED;
+use crate::limits::{MAX_NAME_BYTES, MAX_REPEATED};
 use mib_rs::compile::ir::{self, Definition, OidAssignment, OidComponent};
 use mib_rs::compile::{lower, normalize_timestamp, parser};
 use mib_rs::{DiagCode, Diagnostic, DiagnosticConfig, SourceDocument, SourceOrigin, SourceSet};
@@ -159,6 +159,28 @@ fn summarize(
         if let Definition::ModuleIdentity(identity) = definition {
             written_revision = Some((line, identity.last_updated.as_str()));
         }
+    }
+
+    let labels = module.definitions.iter().flat_map(|definition| {
+        let components = definition.oid().map_or(&[][..], |oid| &oid.components);
+        components.iter().filter_map(|component| match component {
+            OidComponent::NamedNumber { name, .. }
+            | OidComponent::QualifiedNamedNumber { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+    });
+    let names = module.definitions.iter().map(Definition::name);
+    let mut names = names.chain(labels).chain([module.name.as_str()]);
+    if names.any(|name| name.len() > MAX_NAME_BYTES) {
+        let place = format!(
+            "{label}, line {}",
+            module.range.map_or(1, |range| line_of(document, range))
+        );
+        return Err(CompileError::limit(
+            "name length in bytes",
+            MAX_NAME_BYTES,
+            place,
+        ));
     }
 
     let too_many = |limit| {
