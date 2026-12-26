@@ -203,6 +203,7 @@ ASYNC_INTEGRATION_SRCS = [
     "test/serviceradar/observability/services_availability_cagg_test.exs",
     "test/serviceradar/observability/stateful_alert_rule_events_test.exs",
     "test/serviceradar/observability/stateful_alert_rule_policy_test.exs",
+    "test/serviceradar/observability/stateful_evaluation_ledger_prune_db_test.exs",
     "test/serviceradar/observability/sync_log_writer_test.exs",
     "test/serviceradar/observability/telemetry_hypertable_compression_db_test.exs",
     "test/serviceradar/observability/template_seeder_test.exs",
