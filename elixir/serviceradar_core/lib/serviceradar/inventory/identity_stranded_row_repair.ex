@@ -822,17 +822,6 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
 
   defp device_col(%StrandedRowInventory{device_columns: [col]}), do: col
 
-  defp device_col(%StrandedRowInventory{
-         table: table,
-         device_columns: ["device_uid", "target_key"]
-       })
-       when table in [
-              "platform.declarative_check_instances",
-              "platform.declarative_check_edge_observations"
-            ] do
-    "device_uid"
-  end
-
   defp decode_candidate_row([key, uid_a, uid_b], table, :uuid)
        when table in [
               "platform.stateful_alert_rule_states",
@@ -852,7 +841,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
     {key, uid, %{identifier_type: identifier_type, identifier_value: identifier_value}}
   end
 
-  defp decode_candidate_row([key, uid], _table, type) when type in [:bigint, :uuid, :text] do
+  defp decode_candidate_row([key, uid], _table, type) when type in [:uuid, :text] do
     {key, uid, nil}
   end
 
@@ -1477,7 +1466,6 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
     end
   end
 
-  defp key_array_filter(col, :bigint, idx), do: {"$#{idx}::bigint[]", col}
   defp key_array_filter(col, :uuid, idx), do: {"$#{idx}::text[]::uuid[]", col}
   defp key_array_filter(col, :text, idx), do: {"$#{idx}::text[]", col}
 
