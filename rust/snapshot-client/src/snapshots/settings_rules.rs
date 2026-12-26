@@ -21,6 +21,12 @@ pub struct TelemetryWriterSettingsSnapshot {
     pub load_concurrency_max: BTreeMap<String, usize>,
     #[serde(default)]
     pub max_ack_pending: Option<usize>,
+    pub pull_batch_size: Option<usize>,
+    pub pull_max_bytes: Option<usize>,
+    pub pull_expires_ms: Option<u64>,
+    pub progress_interval_ms: Option<u64>,
+    pub ack_wait_ms: Option<u64>,
+    pub load_concurrency_increase_after_successes: Option<usize>,
     #[serde(default)]
     pub max_in_flight_messages: Option<usize>,
     #[serde(default)]
@@ -79,8 +85,8 @@ impl TelemetryWriterSettingsSnapshot {
         self.dataset_max_in_flight_messages
             .get(dataset)
             .copied()
-            .or(self.max_in_flight_messages)
-            .unwrap_or(default)
+            .unwrap_or(usize::MAX)
+            .min(self.pull_batch_size.unwrap_or(default))
             .max(1)
     }
 
@@ -88,8 +94,8 @@ impl TelemetryWriterSettingsSnapshot {
         self.dataset_max_in_flight_bytes
             .get(dataset)
             .copied()
-            .or(self.max_in_flight_bytes)
-            .unwrap_or(default)
+            .unwrap_or(usize::MAX)
+            .min(self.pull_max_bytes.unwrap_or(default))
             .max(1)
     }
 

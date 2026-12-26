@@ -48,7 +48,21 @@ impl CoreWorker {
         let received_at_us =
             published_us_from_reply(handle.reply.as_str()).unwrap_or_else(|| unix_now_ns() / 1_000);
         let message = message.message;
-        let routed = dataset_for_subject(message.subject.as_str());
+        let mut logical = crate::transforms::logs::wire::StackStr::<1024>::new();
+        let subject = message.subject.as_str();
+        let subject = if let Some((prefix, tail)) = subject.split_once(".v1.b")
+            && let Some((block, source)) = tail.split_once('.')
+            && block.len() == 3
+            && block.parse::<u16>().ok().is_some_and(|id| self.bindings[bi].lease_block_id == Some(id))
+            && logical.push_str(prefix)
+            && logical.push_byte(b'.')
+            && logical.push_str(source)
+        {
+            logical.as_str()
+        } else {
+            subject
+        };
+        let routed = dataset_for_subject(subject);
         let dataset = if self.active.contains(&routed) {
             routed
         } else {
@@ -60,7 +74,7 @@ impl CoreWorker {
         let disposition = {
             let headers = message.headers.as_ref();
             let view = MessageView {
-                subject: message.subject.as_str(),
+                subject,
                 payload: &message.payload,
                 nats_msg_id: header(headers, "Nats-Msg-Id"),
                 stream: self.bindings[bi].binding.stream,
@@ -112,8 +126,7 @@ impl CoreWorker {
                 let key = (bi, handle.consumer_sequence);
                 let msg_idx = self.tracker.register(handle);
                 self.held.insert(key, HeldSource { message, dataset });
-                self.dead_letter(io, msg_idx, target, &reason, &detail)
-                    .await;
+                self.dead_letter(msg_idx, target, &reason, &detail);
             }
             Disposition::Store => {
                 let key = (bi, handle.consumer_sequence);
@@ -142,7 +155,9 @@ impl CoreWorker {
                     self.tracker
                         .add_candidate_acks(msg_idx, cand_acks.saturating_add(deferred_acks));
                     self.tracker.add_state_acks(msg_idx, state_acks);
-                    self.send_notifications(io, &mut taken).await;
+                    for notification in taken.notifications.drain(..) {
+                        self.notify(io, &notification);
+                    }
                     self.outputs = taken;
                     self.outputs.clear();
                     self.advance_publications(io, self.drain_deadline).await;

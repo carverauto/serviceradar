@@ -256,9 +256,9 @@ fn netflow_fast_path_matches_zen_for_float_and_null_counters() {
     for changes in [
         json!({"bytes": 512.5}),
         json!({"bytes": null, "packets": null}),
-        json!({"src_as": 64512.0}),
+        json!({"src_as": 64503.0}),
         json!({"in_if": null, "out_if": null}),
-        json!({"src_as": null, "dst_as": 64513}),
+        json!({"src_as": null, "dst_as": 64507}),
         json!({"time_received_ns": 1_700_000_000_000_000_001i64}),
     ] {
         assert_matches_zen("netflow", NETFLOW_TO_OCSF_JDM, netflow_with(changes));

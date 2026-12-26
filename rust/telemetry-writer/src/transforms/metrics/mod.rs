@@ -326,7 +326,14 @@ fn emit_metrics(
             }
 
             if let Some(snap) = rule_snap.as_ref()
-                && !snap.value.stateful_rules.is_empty()
+                && crate::transforms::logs::with_compiled_rule_index(&snap.value, |index| {
+                    index.may_match_metric(metric_name, metric_type, merged.as_slice(), &[
+                        ("device_id", env.resource.device_id),
+                        ("agent_id", env.agent_id),
+                        ("partition", env.partition),
+                        ("series_key", series_key),
+                    ])
+                }).unwrap_or(false)
             {
                 evaluate_metric_rules(
                     env.ctx,

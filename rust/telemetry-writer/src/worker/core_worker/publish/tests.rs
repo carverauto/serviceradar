@@ -97,6 +97,7 @@ fn publish_retry_is_bounded_and_never_commits_seen_keys_on_failure() {
     queue.register_state_tracking(10, 1, vec![111, 222]);
 
     // First failure schedules backoff without exhausting or committing seen keys.
+    queue.push(state_pub(11, "state.v1.service_catalog.b000", now));
     let mut r1 = ReapReport::default();
     queue.record_attempt(
         state_pub(10, "state.v1.service_catalog.b000", now),
@@ -106,7 +107,9 @@ fn publish_retry_is_bounded_and_never_commits_seen_keys_on_failure() {
     );
     assert!(r1.commit_seen_keys.is_empty());
     assert!(r1.exhausted_messages.is_empty());
-    assert_eq!(queue.queued_count(), 1);
+    assert_eq!(queue.queued_count(), 2);
+
+    assert_eq!(queue.queued.front().unwrap().msg_idx, 10);
 
     // Second failure exhausts retry budget, hands back source msg, and NEVER commits seen keys.
     let retry_item = queue.queued.pop_front().expect("requeued item");
@@ -120,6 +123,7 @@ fn publish_retry_is_bounded_and_never_commits_seen_keys_on_failure() {
     );
     assert!(r2.commit_seen_keys.is_empty());
     assert_eq!(r2.exhausted_messages, vec![10]);
+    assert_eq!(queue.queued.pop_front().unwrap().msg_idx, 11);
     assert_eq!(queue.queued_count(), 0);
 }
 

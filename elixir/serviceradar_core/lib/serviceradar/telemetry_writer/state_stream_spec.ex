@@ -361,6 +361,27 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
     end
   end
 
+  def ordered_specs(opts) do
+    ordered = ~w(EVENTS PDNS_OCSF FALCO LOGS BMP_CAUSAL SIEM_CAUSAL METRICS TRIVY
+                 ARANCINI_CAUSAL ARANCINI_PEERS ANALYTICS_PREDICTIONS ANALYTICS_INVENTORY MQTT_EVENTS)
+
+    for source <- ServiceRadar.EventWriter.Config.default_streams(),
+        source.name in ordered,
+        spec <- all_snmp_traps_durable_specs(opts) do
+      prefix = String.trim_trailing(source.subject, ".>")
+      token = block_token(spec.block)
+      family = String.downcase(source.name)
+      suffix = String.replace(family, "_", "-")
+
+      %{spec |
+        stream: source.stream_name,
+        family: family,
+        durable_name: "serviceradar-event-writer-#{suffix}-#{token}",
+        filter_subject: "#{prefix}.v1.#{token}.>"
+      }
+    end
+  end
+
   @doc "Returns the complete list of durable specs across every `STATE_V1` family."
   @spec all_durable_specs(keyword()) :: [map()]
   def all_durable_specs(opts \\ []) do

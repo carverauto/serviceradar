@@ -18,7 +18,7 @@ defmodule ServiceRadar.TelemetryWriter.Settings do
   alias ServiceRadar.Repo
 
   @schema_prefix "platform"
-  @primary_key {:id, :binary_id, autogenerate: true}
+  @primary_key {:id, :binary_id, autogenerate: false}
   @default_redaction_replacement "[REDACTED]"
 
   @default_values %{
@@ -234,6 +234,7 @@ defmodule ServiceRadar.TelemetryWriter.Settings do
 
     defaults()
     |> change(changes)
+    |> put_change(:id, Ash.UUIDv7.generate())
     |> put_change(:singleton, true)
     |> put_change(:version, 1)
     |> check_constraint(:load_concurrency_max,

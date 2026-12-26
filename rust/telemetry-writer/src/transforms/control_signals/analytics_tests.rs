@@ -183,7 +183,9 @@ fn inventory_package_change_accepts_event_id_and_prediction_envelope_parses() {
     );
     let p = inv(&out_pkg);
     assert_eq!(p.entity_key, "sr:dev-pkg");
-    assert!(uuid::Uuid::parse_str(&p.finding_id).is_ok());
+    let id = uuid::Uuid::parse_str(&p.finding_id).unwrap();
+    assert_eq!(id.get_version_num(), 7);
+    assert_eq!((id.as_u128() >> 80) as i64, p.observed_at_ns / 1_000_000);
 
     let pred = br#"{
         "schema_version":"1.0",

@@ -32,10 +32,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker do
     :ensure_buckets_fun,
     :fetch_manifest_fun,
     :starrocks_tuning_fun,
-    buckets_ready: false,
     versions: %{},
-    digests: %{},
-    revisions: %{},
     last_bucket_counts: nil
   ]
 
@@ -121,9 +118,8 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker do
     with {:ok, state} <- ensure_buckets(state),
          {:ok, results, settings} <- invoke_loader(state.loader_fun) do
       acc0 = %{
+        settings: settings,
         versions: state.versions,
-        digests: state.digests,
-        revisions: state.revisions,
         published: [],
         errors: []
       }
@@ -134,13 +130,11 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker do
         end)
 
       settings_published? = "settings" in acc.published
-      next_bucket_counts = reconcile_starrocks(state, settings, settings_published?)
+      next_bucket_counts = reconcile_starrocks(state, acc.settings, settings_published?)
 
       next = %{
         state
         | versions: acc.versions,
-          digests: acc.digests,
-          revisions: acc.revisions,
           last_bucket_counts: next_bucket_counts
       }
 
@@ -194,11 +188,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker do
   defp sync_one(state, name, {:ok, payload}, acc) when is_binary(payload) do
     digest = SnapshotPublisher.sha256_hex(payload)
 
-    if Map.has_key?(acc.revisions, name) and Map.get(acc.digests, name) == digest do
-      acc
-    else
-      publish_reconciled(state, name, payload, digest, acc, @max_cas_attempts)
-    end
+    publish_reconciled(state, name, payload, digest, acc, @max_cas_attempts)
   end
 
   defp sync_one(state, name, payload, acc) when is_binary(payload) do
@@ -227,9 +217,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker do
   defp handle_manifest_state(_state, name, _payload, digest, %{sha256: digest} = existing, acc, _) do
     %{
       acc
-      | versions: Map.put(acc.versions, name, existing.version),
-        digests: Map.put(acc.digests, name, digest),
-        revisions: Map.put(acc.revisions, name, existing.revision)
+      | versions: Map.put(acc.versions, name, existing.version)
     }
   end
 
@@ -241,26 +229,40 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker do
       end
 
     next_version = max(base_version, Map.get(acc.versions, name, 0)) + 1
-    opts = Keyword.put(state.publish_opts, :expected_revision, expected_rev)
+    opts = Keyword.merge(state.publish_opts,
+      expected_revision: expected_rev,
+      previous: existing && Map.get(existing, :manifest)
+    )
 
     case SnapshotPublisher.publish_with_revision(name, next_version, payload, opts) do
-      {:ok, _manifest, new_rev} ->
+      {:ok, _manifest, _new_rev} ->
         %{
           acc
           | versions: Map.put(acc.versions, name, next_version),
-            digests: Map.put(acc.digests, name, digest),
-            revisions: Map.put(acc.revisions, name, new_rev || expected_rev + 1),
             published: [name | acc.published]
         }
 
       {:error, {:cas_conflict, _}} ->
+        with {:ok, %{version: ^next_version, sha256: other}} when other != digest <-
+               state.fetch_manifest_fun.(name) do
+          storage = SnapshotPublisher.storage_for(name, next_version, payload, opts)
+          SnapshotPublisher.reclaim(name, next_version, storage, opts)
+        end
+
         Logger.info("SnapshotSyncWorker manifest CAS conflict; reloading and retrying",
           snapshot: name,
           expected_revision: expected_rev,
           attempts_left: attempts_left - 1
         )
 
-        publish_reconciled(state, name, payload, digest, acc, attempts_left - 1)
+        with {:ok, results, settings} <- invoke_loader(state.loader_fun),
+             {:ok, fresh} <- Map.get(results, name, {:error, :missing_snapshot}) do
+          acc = if name == "settings", do: %{acc | settings: settings}, else: acc
+          fresh_digest = SnapshotPublisher.sha256_hex(fresh)
+          publish_reconciled(state, name, fresh, fresh_digest, acc, attempts_left - 1)
+        else
+          {:error, reason} -> sync_one(state, name, {:error, reason}, acc)
+        end
 
       {:error, reason} ->
         %{acc | errors: [{name, reason} | acc.errors]}
@@ -296,11 +298,9 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker do
 
   defp reconcile_starrocks(state, _settings, _settings_published?), do: state.last_bucket_counts
 
-  defp ensure_buckets(%{buckets_ready: true} = state), do: {:ok, state}
-
   defp ensure_buckets(state) do
     case state.ensure_buckets_fun.() do
-      :ok -> {:ok, %{state | buckets_ready: true}}
+      :ok -> {:ok, state}
       {:error, _} = err -> err
     end
   end

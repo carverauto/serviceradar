@@ -52,7 +52,13 @@ impl CoreWorker {
                 flush.max_age_ms = s.flush_age_ms_for(key, flush.max_age_ms);
                 (min, max) = s.load_concurrency_bounds_for(key, min, max);
             }
-            let cfg = admission_config(base, min, max);
+            let mut cfg = admission_config(base, min, max);
+            if let Some(n) = snap
+                .as_ref()
+                .and_then(|s| s.value.load_concurrency_increase_after_successes)
+            {
+                cfg.success_streak_to_increase = n.max(1);
+            }
             self.flush_settings[table.index()] = flush;
             self.admission[table.index()].update_config(cfg);
             self.admission_max[table.index()] = cfg.max_concurrency;
@@ -89,6 +95,14 @@ impl CoreWorker {
             };
             self.max_in_flight_messages[bi] = msgs.min(self.worker_max_in_flight_messages);
             self.max_in_flight_bytes[bi] = bytes.min(self.worker_max_in_flight_bytes);
+        }
+        for bi in 0..self.bindings.len() {
+            let cfg = self.pull_config(bi, self.bindings[bi].binding.immediate_retry);
+            let state = &mut self.bindings[bi];
+            if let Some(session) = &mut state.session {
+                session.update_pull_config(cfg);
+            }
+            state.consumer = None;
         }
         let pub_max_ms = match &snap {
             Some(entry) => entry

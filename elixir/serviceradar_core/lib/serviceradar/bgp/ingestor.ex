@@ -57,7 +57,7 @@ defmodule ServiceRadar.BGP.Ingestor do
     metadata,
     created_at
   ) VALUES (
-    gen_random_uuid(),
+    $11::uuid,
     $1,
     $2,
     $3,
@@ -92,7 +92,7 @@ defmodule ServiceRadar.BGP.Ingestor do
       bucket_timestamp,
       created_at
     ) VALUES (
-      $11,
+      $12,
       $1,
       NOW()
     )
@@ -114,7 +114,7 @@ defmodule ServiceRadar.BGP.Ingestor do
     created_at
   )
   SELECT
-    gen_random_uuid(),
+    $11::uuid,
     $1,
     $2,
     $3,
@@ -401,7 +401,8 @@ defmodule ServiceRadar.BGP.Ingestor do
       attrs[:bytes] || 0,
       attrs[:packets] || 0,
       1,
-      attrs[:metadata] || %{}
+      attrs[:metadata] || %{},
+      Ecto.UUID.dump!(Ash.UUIDv7.generate())
     ]
 
     case attrs[:idempotency_key] do

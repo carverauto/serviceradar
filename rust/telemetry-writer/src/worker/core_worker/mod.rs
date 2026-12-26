@@ -109,6 +109,8 @@ pub(in crate::worker) struct CoreWorker {
     outputs: TransformOutputs,
     pending_pubs: PendingPublishQueue,
     pending_dlqs: VecDeque<PendingDlq>,
+    dlq_tasks: tokio::task::JoinSet<(PendingDlq, Option<jetstream_pull::DlqPubAckProof>)>,
+    notifications: tokio::task::JoinSet<()>,
     pending_loads: VecDeque<PendingLoad>,
     in_flight_loads: Vec<InFlightLoad>,
     held: HashMap<HeldKey, HeldSource>,
@@ -195,6 +197,8 @@ impl CoreWorker {
             outputs: TransformOutputs::with_capacity(256),
             pending_pubs: PendingPublishQueue::new(publish_backoff_max),
             pending_dlqs: VecDeque::new(),
+            dlq_tasks: tokio::task::JoinSet::new(),
+            notifications: tokio::task::JoinSet::new(),
             pending_loads: VecDeque::new(),
             in_flight_loads: Vec::new(),
             held: HashMap::new(),
@@ -209,6 +213,16 @@ impl CoreWorker {
         };
         worker.sync_settings_if_changed();
         worker
+    }
+
+    fn lease_deadline(&self, deadline: Option<Instant>) -> Option<Instant> {
+        match self.leases.remaining() {
+            Some(remaining) => {
+                let expiry = Instant::now() + remaining;
+                Some(deadline.map_or(expiry, |d| d.min(expiry)))
+            }
+            None => deadline,
+        }
     }
 
     fn shutting_down(&self) -> bool {
@@ -233,10 +247,18 @@ impl CoreWorker {
 
         while !self.shutting_down() {
             self.sync_settings_if_changed();
+            let held = self.leases.generation_size();
             self.leases
                 .renew_due(&mut self.bindings, &self.metrics)
                 .await;
+            if self.leases.generation_size() < held {
+                self.reset_pending(&mut io).await;
+                continue;
+            }
             self.refresh_readiness(&mut io).await;
+            if self.leases.remaining() == Some(Duration::ZERO) {
+                continue;
+            }
             let pulled_any = if self.metrics.ready.load(Ordering::Acquire) {
                 self.poll_bindings(&mut io).await
             } else {
@@ -247,12 +269,17 @@ impl CoreWorker {
                 }
                 false
             };
+            if self.leases.remaining() == Some(Duration::ZERO) {
+                continue;
+            }
             self.flush_due(&mut io, false).await;
             self.advance_publications(&mut io, None).await;
-            self.advance_dlqs(&mut io, None).await;
+            self.advance_dlqs(&io, None);
             self.heartbeat_if_due().await;
             let has_background = !self.in_flight_loads.is_empty()
                 || self.pending_pubs.has_in_flight()
+                || !self.dlq_tasks.is_empty()
+                || !self.notifications.is_empty()
                 || !self.pending_dlqs.is_empty();
             if !pulled_any && has_background {
                 let mut rx = self.shutdown_rx.clone();
@@ -285,22 +312,31 @@ impl CoreWorker {
         let reserve = (total / 5)
             .clamp(Duration::from_millis(250), Duration::from_secs(3))
             .min(total / 2);
-        let store_deadline = exit_deadline.checked_sub(reserve).unwrap_or(now);
+        let store_deadline = exit_deadline.checked_sub(reserve).unwrap_or(now)
+            .min(now + self.leases.remaining().unwrap_or(total));
         self.drain_deadline = Some(store_deadline);
 
-        self.flush_due_with_deadline(io, true, Some(store_deadline))
-            .await;
-        self.advance_publications(io, Some(store_deadline)).await;
-        self.advance_dlqs(io, Some(store_deadline)).await;
+        if Instant::now() < store_deadline {
+            self.flush_due_with_deadline(io, true, Some(store_deadline))
+                .await;
+            self.advance_publications(io, Some(store_deadline)).await;
+            self.advance_dlqs(io, Some(store_deadline));
+        }
         while (!self.pending_loads.is_empty()
             || !self.in_flight_loads.is_empty()
             || !self.pending_pubs.is_empty()
+            || !self.dlq_tasks.is_empty()
+            || !self.notifications.is_empty()
             || !self.pending_dlqs.is_empty())
             && Instant::now() < store_deadline
         {
             let now = Instant::now();
             let mut wake = store_deadline.min(now + HEARTBEAT_CHECK_INTERVAL);
-            if !self.in_flight_loads.is_empty() || self.pending_pubs.has_in_flight() {
+            if !self.in_flight_loads.is_empty()
+                || self.pending_pubs.has_in_flight()
+                || !self.dlq_tasks.is_empty()
+                || !self.notifications.is_empty()
+            {
                 wake = wake.min(now + Duration::from_millis(25));
             }
             if let Some(next_pending) = self.pending_loads.iter().map(|l| l.next_attempt_at).min() {
@@ -317,15 +353,19 @@ impl CoreWorker {
             self.advance_loads_with_deadline(io, Some(store_deadline))
                 .await;
             self.advance_publications(io, Some(store_deadline)).await;
-            self.advance_dlqs(io, Some(store_deadline)).await;
+            self.advance_dlqs(io, Some(store_deadline));
             self.flush_acks_with_deadline(io, Some(store_deadline))
                 .await;
         }
+        self.dlq_tasks.abort_all();
+        self.notifications.abort_all();
         self.abort_in_flight_loads();
         self.pending_pubs.abort_in_flight();
         let remaining = exit_deadline.saturating_duration_since(Instant::now());
         let ack_deadline = Instant::now() + remaining / 2;
-        self.flush_acks_with_deadline(io, Some(ack_deadline)).await;
+        if self.leases.remaining() != Some(Duration::ZERO) {
+            self.flush_acks_with_deadline(io, Some(ack_deadline)).await;
+        }
         self.hand_back_remaining_with_deadline(io, exit_deadline)
             .await;
         self.leases
@@ -394,7 +434,8 @@ impl CoreWorker {
             if self.has_eligible_ordered_binding() {
                 self.leases.ensure_assigned(&io.js, &self.metrics).await;
             }
-            self.bind_eligible(io).await
+            (!self.has_eligible_ordered_binding() || self.leases.active_count() > 0)
+                && self.bind_eligible(io).await
         } else {
             false
         };

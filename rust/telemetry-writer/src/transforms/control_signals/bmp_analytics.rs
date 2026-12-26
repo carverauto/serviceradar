@@ -267,27 +267,31 @@ pub fn transform_analytics_signals(
                 _ => None,
             })
             .unwrap_or(0);
-        let finding_uuid = if uuid::Uuid::parse_str(raw_finding_id).is_ok() {
+        let fence_key = match uuid::Uuid::parse_str(raw_finding_id) {
+            Ok(id) => id.to_string(),
+            Err(_) => format!("inv-finding:{entity_key}:{assessment_ref}:{raw_finding_id}"),
+        };
+        let finding_uuid = if parse_uuid_v7_bytes(raw_finding_id).is_some() {
             raw_finding_id.to_owned()
         } else {
-            // Deterministic UUIDv7 with zero timestamp so open/resolved transitions for the
-            // same (entity_key, assessment_ref, raw_finding_id) share one stable fence ID
-            // while distinct devices with the same CVE never collide.
-            let seed = format!("inv-finding:{entity_key}:{assessment_ref}:{raw_finding_id}");
-            let bytes = deterministic_uuid_v7_bytes(0, seed.as_bytes());
+            let ts = parse_uuid_v7_bytes(assessment_ref)
+                .map(|bytes| (u128::from_be_bytes(bytes) >> 80) as u64)
+                .unwrap_or_else(|| timestamp_ms_from_micros(observed_at_us));
+            let bytes = deterministic_uuid_v7_bytes(ts, fence_key.as_bytes());
             let mut uuid_buf = [0u8; 36];
             format_uuid_bytes_lower(&bytes, &mut uuid_buf);
             std::str::from_utf8(&uuid_buf).unwrap_or("").to_owned()
         };
-        let block = u32::from(block_for_key(&finding_uuid));
+        let block = u32::from(block_for_key(&fence_key));
         outputs.state_inputs.push(make_state_input(
             msg,
             StateFamily::AnalyticsInventory,
-            format!("inv:{finding_uuid}:{version_fence}"),
+            format!("inv:{fence_key}:{version_fence}"),
             block,
             state_input::Payload::AnalyticsInventoryInput(AnalyticsInventoryInput {
                 entity_key: entity_key.to_owned(),
                 finding_id: finding_uuid,
+                fence_key,
                 version_fence,
                 observed_at_ns: observed_at_us.saturating_mul(1_000),
                 payload_json: raw_json.to_owned(),

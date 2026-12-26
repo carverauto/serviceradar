@@ -284,6 +284,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.Wire.AnalyticsInventoryInput 
 
   field :entity_key, 1, type: :string
   field :finding_id, 2, type: :string
+  field :fence_key, 6, type: :string
   field :version_fence, 3, type: :uint64
   field :observed_at_ns, 4, type: :int64
   field :payload_json, 5, type: :string

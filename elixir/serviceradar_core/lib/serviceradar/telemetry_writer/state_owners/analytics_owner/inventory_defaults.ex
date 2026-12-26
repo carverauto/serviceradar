@@ -67,9 +67,9 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.InventoryDefau
   """
   @spec finding_event_id(String.t(), String.t(), integer() | nil, map()) :: String.t()
   def finding_event_id(finding_id, entity_key, observed_at_ns, meta \\ %{}) do
-    case Ecto.UUID.cast(finding_id || "") do
-      {:ok, uuid} ->
-        uuid
+    case PromotionAlertOwner.uuid_v7_timestamp_ms(finding_id || "") do
+      {:ok, _} ->
+        finding_id
 
       :error ->
         ts_ms = finding_ts_ms(finding_id, observed_at_ns, meta)
@@ -91,6 +91,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.InventoryDefau
       observed_at = ns_to_datetime(observed_at_ns)
       meta = decode_json(get_field(payload, :payload_json))
       event_uuid = finding_event_id(finding_id, entity_key, observed_at_ns, meta)
+      finding_id = non_empty(get_field(payload, :fence_key)) || finding_id
       kind = producer_kind(meta)
 
       {class_uid, category_uid, type_uid, activity_id, activity_name, status, message} =

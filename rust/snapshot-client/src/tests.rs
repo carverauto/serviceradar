@@ -332,7 +332,7 @@ fn network_tries_and_axis_mqtt_perform_expected_lookups() {
                 country_code: Some("ZZ".into()),
                 region: Some("EX".into()),
                 city: Some("ExampleCity".into()),
-                asn: Some(64512),
+                asn: Some(64503),
                 lat: None,
                 lon: None,
             },
@@ -356,7 +356,7 @@ fn network_tries_and_axis_mqtt_perform_expected_lookups() {
         tries
             .geo_for("2001:db8::99".parse().unwrap())
             .and_then(|g| g.asn),
-        Some(64512)
+        Some(64503)
     );
 
     let axis = AxisMqttSnapshot::from_raw(RawAxisMqttSnapshot {

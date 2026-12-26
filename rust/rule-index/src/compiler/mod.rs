@@ -60,7 +60,67 @@ pub struct CompiledRuleIndex {
     catch_all_rules: usize,
 }
 
+fn possible_string(expected: Option<&Value>, actual: Option<&str>) -> bool {
+    match expected {
+        None | Some(Value::Null) => true,
+        Some(Value::Array(values)) => values.iter().any(|v| possible_string(Some(v), actual)),
+        Some(Value::String(value)) => actual.is_some_and(|text| {
+            !value.is_ascii() || !text.is_ascii() || text.eq_ignore_ascii_case(value)
+        }),
+        _ => false,
+    }
+}
+
 impl CompiledRuleIndex {
+    pub fn may_match_metric(
+        &self,
+        name: &str,
+        kind: &str,
+        tags: &[(&str, &str)],
+        fields: &[(&str, &str)],
+    ) -> bool {
+        self.metric_rules.iter().any(|compiled| {
+            let clause = &compiled.rule.match_clause;
+            is_always_true(clause)
+                || (possible_string(clause.get("metric_name"), Some(name))
+                    && possible_string(clause.get("metric_type"), Some(kind))
+                    && fields.iter().all(|&(key, val)| {
+                        possible_string(clause.get(key), (!val.is_empty()).then_some(val))
+                    })
+                    && clause.get("tag_equals").and_then(Value::as_object).is_none_or(|expected| {
+                        expected.iter().all(|(k, v)| {
+                            let actual = tags.iter().find_map(|&(key, val)| (key == k).then_some(val));
+                            possible_string(Some(v), actual)
+                        })
+                    }))
+        })
+    }
+
+    pub fn may_match_log(
+        &self,
+        service: Option<&str>,
+        body: Option<&str>,
+        severity: Option<i32>,
+        text: Option<&str>,
+    ) -> bool {
+        let possible = |clause: &Map<String, Value>, predicates: &CompiledPredicates| {
+            let body = body.unwrap_or_default();
+            is_always_true(clause)
+                || (possible_string(clause.get("service_name"), service)
+                    && possible_string(clause.get("severity_text"), text)
+                    && severity.is_none_or(|n| {
+                        clause.get("severity_number_min").and_then(Value::as_f64)
+                            .is_none_or(|min| f64::from(n) >= min)
+                        && clause.get("severity_number_max").and_then(Value::as_f64)
+                            .is_none_or(|max| f64::from(n) <= max)
+                    })
+                    && predicates.body_contains.as_ref().is_none_or(|p| p.is_match(body))
+                    && predicates.body_regex.as_ref().is_none_or(|p| p.is_match(body)))
+        };
+        self.log_rules.iter().any(|r| possible(&r.rule.match_clause, &r.predicates))
+            || self.promotion_rules.iter().any(|r| possible(&r.rule.match_clause, &r.predicates))
+    }
+
     /// Compiles a versioned [`RuleSetSnapshot`] into immutable lookup indexes.
     pub fn compile(snapshot: RuleSetSnapshot) -> Result<Self, IndexError> {
         let computed = snapshot.compute_digest();

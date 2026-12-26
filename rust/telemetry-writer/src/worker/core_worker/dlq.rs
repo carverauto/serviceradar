@@ -20,7 +20,6 @@
 //! missing DLQ stream never stalls unrelated ingestion or overruns shutdown
 //! (R24).
 
-use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -96,18 +95,16 @@ pub(super) fn edge_dlq_subject(source: &str) -> Option<String> {
 }
 
 impl CoreWorker {
-    /// Attempts to dead-letter tracked message `msg_idx` once within
-    /// `drain_deadline`. If the DLQ stream is missing or temporarily refuses,
-    /// queues the DLQ publish for non-blocking retry so unrelated ingestion,
-    /// leases, heartbeats, and shutdown deadlines are never blocked.
-    pub(super) async fn dead_letter(
+    pub(super) fn dead_letter(
         &mut self,
-        io: &mut Io,
         msg_idx: u32,
         target: DlqTarget,
         reason: &str,
         detail: &str,
     ) {
+        if self.tracker.get(msg_idx).is_none_or(|state| state.dead_lettered) {
+            return;
+        }
         self.pending_pubs.cancel_message(msg_idx);
         let Some(handle) = self.tracker.mark_dead_lettered(msg_idx) else {
             return;
@@ -137,118 +134,67 @@ impl CoreWorker {
             next_attempt_at: Instant::now(),
             backoff: DLQ_INITIAL_BACKOFF,
         };
-        let deadline = self.drain_deadline;
-        if let Some(retry) = self.try_send_dlq(io, pending, deadline).await {
-            self.pending_dlqs.push_back(retry);
-        }
+        self.pending_dlqs.push_back(pending);
     }
 
-    /// Advances due queued DLQ retries without sleeping past `deadline`.
-    pub(super) async fn advance_dlqs(&mut self, io: &mut Io, deadline: Option<Instant>) {
-        if self.pending_dlqs.is_empty() {
-            return;
+    pub(super) fn advance_dlqs(&mut self, io: &Io, deadline: Option<Instant>) {
+        let deadline = self.lease_deadline(deadline);
+        while self.notifications.try_join_next().is_some() {}
+        while let Some(result) = self.dlq_tasks.try_join_next() {
+            let (item, proof) = result.expect("DLQ task failed");
+            if let Some(proof) = proof {
+                if let Some(handle) = self.tracker.take_after_dlq(item.msg_idx, &proof) {
+                    self.held.remove(&(item.bi, item.consumer_seq));
+                    if let Some(session) = self.bindings[item.bi].session.as_mut() {
+                        session.mark_settled(&handle);
+                    }
+                    self.metrics.dead_letters.fetch_add(1, Ordering::Relaxed);
+                }
+            } else if let Some(retry) = schedule_dlq_retry(item, deadline) {
+                self.pending_dlqs.push_back(retry);
+            }
         }
-        let now = Instant::now();
-        if deadline.is_some_and(|d| now >= d) {
-            return;
-        }
-        let mut remaining = self.pending_dlqs.len();
-        let mut requeue = VecDeque::new();
-        while remaining > 0 {
-            remaining -= 1;
-            let Some(item) = self.pending_dlqs.pop_front() else {
-                break;
-            };
-            if deadline.is_some_and(|d| Instant::now() >= d) {
-                requeue.push_back(item);
+        for _ in 0..self.pending_dlqs.len() {
+            let now = Instant::now();
+            if self.dlq_tasks.len() >= 32 || deadline.is_some_and(|d| now >= d) {
                 break;
             }
+            let Some(item) = self.pending_dlqs.pop_front() else { break };
             if item.next_attempt_at > now {
-                requeue.push_back(item);
+                self.pending_dlqs.push_back(item);
                 continue;
             }
-            if let Some(retry) = self.try_send_dlq(io, item, deadline).await {
-                requeue.push_back(retry);
-            }
+            let Some(state) = self.tracker.get(item.msg_idx) else { continue };
+            let handle = super::ingest::clone_handle(&state.handle);
+            let js = io.js.clone();
+            let client = io.client.clone();
+            self.dlq_tasks.spawn_local(async move {
+                let result = publish_once_with_timeout(
+                    &js, item.subject.clone(), item.headers.clone(), item.payload.clone(),
+                    DLQ_ATTEMPT_TIMEOUT, deadline,
+                ).await;
+                let proof = match result {
+                    PublishAttempt::Acked(ack) => DlqPubAckProof::from_jetstream_ack(&ack).ok(),
+                    _ => None,
+                };
+                if let Some(proof) = &proof {
+                    let mut batcher = AckBatcher::new(client, AckPolicy::Explicit, false);
+                    let term = batcher.term_after_dlq(handle, proof.clone());
+                    let limit = bounded_retry_sleep(DLQ_ATTEMPT_TIMEOUT, deadline, Instant::now());
+                    let Some(limit) = limit else { return (item, None) };
+                    if !matches!(tokio::time::timeout(limit, term).await, Ok(Ok(_))) {
+                        warn!(stream = %item.stream, stream_seq = item.stream_seq, "DLQ TERM failed");
+                    }
+                } else {
+                    warn!(subject = %item.subject, "DLQ publish unconfirmed");
+                }
+                (item, proof)
+            });
         }
-        while let Some(item) = self.pending_dlqs.pop_front() {
-            requeue.push_back(item);
-        }
-        self.pending_dlqs = requeue;
     }
 
     pub(super) fn next_dlq_wake_at(&self) -> Option<Instant> {
         self.pending_dlqs.iter().map(|d| d.next_attempt_at).min()
-    }
-
-    async fn try_send_dlq(
-        &mut self,
-        io: &mut Io,
-        item: PendingDlq,
-        deadline: Option<Instant>,
-    ) -> Option<PendingDlq> {
-        let now = Instant::now();
-        if deadline.is_some_and(|d| now >= d) {
-            return Some(item);
-        }
-        let outcome = publish_once_with_timeout(
-            &io.js,
-            item.subject.clone(),
-            item.headers.clone(),
-            item.payload.clone(),
-            DLQ_ATTEMPT_TIMEOUT,
-            deadline,
-        )
-        .await;
-        let proof = match outcome {
-            PublishAttempt::Acked(ack) => match DlqPubAckProof::from_jetstream_ack(&ack) {
-                Ok(proof) => proof,
-                Err(err) => {
-                    warn!(subject = %item.subject, error = %err, "invalid dead-letter PubAck");
-                    return schedule_dlq_retry(item, deadline);
-                }
-            },
-            PublishAttempt::NoStream => {
-                warn!(subject = %item.subject, "dead-letter stream missing; retrying non-blocking");
-                return schedule_dlq_retry(item, deadline);
-            }
-            PublishAttempt::Failed(err) => {
-                warn!(subject = %item.subject, error = %err, "dead-letter publish failed; retrying non-blocking");
-                return schedule_dlq_retry(item, deadline);
-            }
-            PublishAttempt::TimedOut => {
-                warn!(subject = %item.subject, "dead-letter publish timed out; retrying non-blocking");
-                return schedule_dlq_retry(item, deadline);
-            }
-        };
-
-        let handle = self.tracker.take_after_dlq(item.msg_idx, &proof)?;
-        self.held.remove(&(item.bi, item.consumer_seq));
-        if let Some(session) = self.bindings[item.bi].session.as_mut() {
-            session.mark_settled(&handle);
-        }
-        let mut batcher = AckBatcher::new(io.client.clone(), AckPolicy::Explicit, false);
-        let fut = batcher.term_after_dlq(handle, proof);
-        let res = match deadline {
-            Some(d) => match tokio::time::timeout_at(d.into(), fut).await {
-                Ok(r) => r,
-                Err(_) => {
-                    warn!(stream = %item.stream, stream_seq = item.stream_seq, "+TERM timed out at shutdown deadline");
-                    return None;
-                }
-            },
-            None => fut.await,
-        };
-        if let Err(err) = res {
-            warn!(
-                stream = %item.stream,
-                stream_seq = item.stream_seq,
-                error = %err,
-                "+TERM after dead letter failed; redelivery will dead-letter it again"
-            );
-        }
-        self.metrics.dead_letters.fetch_add(1, Ordering::Relaxed);
-        None
     }
 }
 

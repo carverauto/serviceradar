@@ -109,6 +109,34 @@ DISABLED_BY_DEFAULT = (
 )
 
 
+class TelemetryWriterPermissionsTest(unittest.TestCase):
+    def test_writer_can_publish_outputs_but_cannot_manage_streams_or_durables(self):
+        identity = chart_subject("serviceradar-telemetry-writer")
+        for enabled in (True, False):
+            data = render_static_users_configmap({"telemetryWriter.enabled": enabled})
+            identities = yaml.safe_load(data["chart-identities.yaml"])
+            self.assertEqual(identities.count(identity), int(enabled))
+            writer = index_users_by_subject(yaml.safe_load(data["static-users.yaml"]))[identity]
+            for subject in (
+                "$JS.API.CONSUMER.MSG.NEXT.events.example", "$KV.telemetry_block_leases.b001",
+                "metrics.ingestion_lanes", "telemetry.edge-record-dlq.v1.example",
+                "addons.records.example.v1", "otel.traces.raw", "logs.otel",
+                "otel.metrics.raw", "otel.metrics.derived", "serviceradar.horizon.outages.example",
+                "serviceradar.horizon.bgp.example", "state.v1.example.b001",
+                "alerts.candidates.v1.b001.v0001", "notify.v1.example", "telemetry.dlq.v1.example",
+            ):
+                self.assertEqual(may_publish(writer, subject), enabled, subject)
+            for subject in (
+                "logs.normalized.example", "serviceradar.horizon.other.example",
+                "addons.records.example.v2", "$KV.other.example",
+                "$JS.API.CONSUMER.CREATE.events", "$JS.API.CONSUMER.UPDATE.events.example",
+                "$JS.API.CONSUMER.DURABLE.CREATE.events.example",
+                "$JS.API.CONSUMER.DELETE.events.example",
+                *(f"$JS.API.STREAM.{verb}.events" for verb in ("CREATE", "UPDATE", "DELETE", "PURGE")),
+            ):
+                self.assertFalse(may_publish(writer, subject), subject)
+
+
 class ChartIdentityInventoryTest(unittest.TestCase):
     def test_inventory_names_each_issued_nats_client_subject_once(self):
         subjects = yaml.safe_load(render_static_users_configmap()["chart-identities.yaml"])

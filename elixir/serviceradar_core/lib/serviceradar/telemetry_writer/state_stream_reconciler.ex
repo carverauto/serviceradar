@@ -103,19 +103,28 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
         max_bytes: snmp_max_bytes
       )
 
-    with :ok <- ensure_stream(request_fun, state_cfg),
-         :ok <- ensure_stream(request_fun, dlq_cfg),
-         :ok <- ensure_stream(request_fun, snmp_cfg) do
-      specs =
-        StateStreamSpec.all_durable_specs() ++ StateStreamSpec.all_snmp_traps_durable_specs()
+    wait = Keyword.get(opts, :ack_wait_ms, 15_000) * 1_000_000
+    pull_opts = [ack_wait_ns: wait, backoff_ns: [wait]]
 
-      Enum.reduce_while(specs, :ok, fn spec, :ok ->
-        case ensure_durable(request_fun, spec) do
-          :ok -> {:cont, :ok}
-          {:error, _} = err -> {:halt, err}
-        end
-      end)
+    with :ok <- ensure_leases(request_fun, "telemetry_block_leases", replicas),
+         :ok <- ensure_leases(request_fun, "SERVICERADAR_WRITER_LEASES", replicas),
+         :ok <- ensure_stream(request_fun, state_cfg),
+         :ok <- ensure_stream(request_fun, dlq_cfg),
+         :ok <- ensure_stream(request_fun, snmp_cfg),
+         :ok <- ensure_durables(request_fun, StateStreamSpec.all_durable_specs()),
+         :ok <- ensure_durables(request_fun, StateStreamSpec.all_snmp_traps_durable_specs(pull_opts)),
+         :ok <- ensure_event_subjects(request_fun) do
+      ensure_durables(request_fun, StateStreamSpec.ordered_specs(pull_opts))
     end
+  end
+
+  defp ensure_durables(request_fun, specs) do
+    Enum.reduce_while(specs, :ok, fn spec, :ok ->
+      case ensure_durable(request_fun, spec) do
+        :ok -> {:cont, :ok}
+        {:error, _} = err -> {:halt, err}
+      end
+    end)
   end
 
   @impl true
@@ -164,14 +173,15 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
   defp run_reconcile(state) do
     case resolve_request_fun(state) do
       {:ok, request_fun} ->
-        max_bytes =
+        {max_bytes, ack_wait_ms} =
           case Settings.get_settings() do
-            {:ok, %{state_stream_max_bytes: mb}} when is_integer(mb) and mb > 0 -> mb
-            _ -> nil
+            {:ok, %Settings{} = s} -> {s.state_stream_max_bytes, s.ack_wait_ms}
+            _ -> {nil, 15_000}
           end
 
         case reconcile_with(request_fun,
                profile: state.profile,
+               ack_wait_ms: ack_wait_ms,
                replicas: state.replicas,
                max_bytes: max_bytes,
                snmp_traps_max_bytes: state.snmp_traps_max_bytes
@@ -208,6 +218,39 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
     end
   catch
     :exit, reason -> {:error, {:nats_connection_died, reason}}
+  end
+
+  defp ensure_event_subjects(request_fun) do
+    with {:ok, body} <- request_fun.("$JS.API.STREAM.INFO.events", ""),
+         {:ok, %{"config" => %{"subjects" => subjects} = config}} <- Jason.decode(body) do
+      merged =
+        Enum.reduce(["pdns.ocsf.v1.>", "falco.logs.v1.>"], subjects, fn subject, acc ->
+          ServiceRadar.NATS.JetstreamConsumer.normalized_subjects(acc, subject)
+        end)
+
+      if merged == subjects do
+        :ok
+      else
+        payload = Jason.encode!(Map.put(config, "subjects", merged))
+        api_ok(request_fun.("$JS.API.STREAM.UPDATE.events", payload))
+      end
+    else
+      {:ok, other} -> {:error, {:events_unavailable, other}}
+      {:error, _} = err -> err
+    end
+  end
+
+  defp ensure_leases(request_fun, bucket, replicas) do
+    ensure_stream(request_fun, %{
+      name: "KV_#{bucket}",
+      subjects: ["$KV.#{bucket}.>"],
+      storage: "file",
+      retention: "limits",
+      discard: "new",
+      max_msgs_per_subject: 1,
+      allow_direct: true,
+      num_replicas: replicas
+    })
   end
 
   defp ensure_stream(request_fun, %{name: name} = config) do

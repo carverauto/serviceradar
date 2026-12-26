@@ -32,6 +32,7 @@ use crate::worker::nats::prost_encode_bytes;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::worker::core_worker) enum PubKind {
     Candidate,
+    Deferred,
     StateInput,
     Republish,
 }
@@ -61,7 +62,6 @@ struct InFlightPublish {
 pub(in crate::worker::core_worker) struct MsgPubState {
     pub(in crate::worker::core_worker) remaining_state_inputs: u32,
     pub(in crate::worker::core_worker) pending_seen_keys: Vec<u64>,
-    pub(in crate::worker::core_worker) failed: bool,
 }
 
 /// Summary produced when reaping completed publication attempts.
@@ -82,8 +82,6 @@ pub(in crate::worker::core_worker) struct PendingPublishQueue {
     in_flight: Vec<InFlightPublish>,
     in_flight_keys: HashSet<String>,
     msg_states: HashMap<u32, MsgPubState>,
-    deferred_candidates: HashMap<u32, Vec<Candidate>>,
-    cancelled_msgs: HashSet<u32>,
     max_concurrent: usize,
     max_pending: usize,
     max_attempts: u32,
@@ -114,8 +112,6 @@ impl PendingPublishQueue {
             in_flight: Vec::new(),
             in_flight_keys: HashSet::new(),
             msg_states: HashMap::new(),
-            deferred_candidates: HashMap::new(),
-            cancelled_msgs: HashSet::new(),
             max_concurrent: max_concurrent.max(1),
             max_pending: max_pending.max(1),
             max_attempts: max_attempts.max(1),
@@ -139,7 +135,12 @@ impl PendingPublishQueue {
     }
 
     pub(in crate::worker::core_worker) fn next_wake_at(&self) -> Option<Instant> {
-        self.queued.iter().map(|p| p.next_attempt_at).min()
+        let now = Instant::now();
+        self.queued
+            .iter()
+            .filter(|p| p.kind != PubKind::Deferred && p.next_attempt_at > now)
+            .map(|p| p.next_attempt_at)
+            .min()
     }
 
     pub(in crate::worker::core_worker) fn has_in_flight(&self) -> bool {
@@ -156,7 +157,7 @@ impl PendingPublishQueue {
         count: u32,
         seen_keys: Vec<u64>,
     ) {
-        if count == 0 && seen_keys.is_empty() {
+        if count == 0 {
             return;
         }
         self.msg_states.insert(
@@ -164,7 +165,6 @@ impl PendingPublishQueue {
             MsgPubState {
                 remaining_state_inputs: count,
                 pending_seen_keys: seen_keys,
-                failed: false,
             },
         );
     }
@@ -176,39 +176,39 @@ impl PendingPublishQueue {
         msg_idx: u32,
         candidates: Vec<Candidate>,
     ) {
-        if !candidates.is_empty() {
-            self.deferred_candidates.insert(msg_idx, candidates);
+        for candidate in candidates {
+            let mut item = candidate_to_pending(msg_idx, &candidate, Instant::now());
+            item.kind = PubKind::Deferred;
+            self.push(item);
         }
     }
 
-    /// Promotes stashed deferred candidates for `msg_idx` into the live
-    /// publication queue after all of `msg_idx`'s table rows have committed.
     pub(in crate::worker::core_worker) fn release_deferred_candidates(
         &mut self,
         msg_idx: u32,
         now: Instant,
     ) {
-        let Some(candidates) = self.deferred_candidates.remove(&msg_idx) else {
-            return;
-        };
-        if self.cancelled_msgs.contains(&msg_idx) {
-            return;
-        }
-        for candidate in candidates {
-            self.push(candidate_to_pending(msg_idx, &candidate, now));
+        for item in &mut self.queued {
+            if item.msg_idx == msg_idx && item.kind == PubKind::Deferred {
+                item.kind = PubKind::Candidate;
+                item.next_attempt_at = now;
+            }
         }
     }
 
-    /// Drops stashed deferred candidates and cancels queued publishes for a
-    /// dead-lettered/poisoned message without committing its seen keys (R15/R23).
     pub(in crate::worker::core_worker) fn cancel_message(&mut self, msg_idx: u32) {
-        self.deferred_candidates.remove(&msg_idx);
-        self.cancelled_msgs.insert(msg_idx);
-        if let Some(state) = self.msg_states.get_mut(&msg_idx) {
-            state.failed = true;
-            state.pending_seen_keys.clear();
-        }
+        self.msg_states.remove(&msg_idx);
         self.queued.retain(|p| p.msg_idx != msg_idx);
+        self.in_flight.retain(|p| {
+            if p.item.msg_idx != msg_idx {
+                return true;
+            }
+            p.handle.abort();
+            if let Some(key) = &p.item.order_key {
+                self.in_flight_keys.remove(key);
+            }
+            false
+        });
     }
 
     /// Records a successfully acknowledged publication attempt (R15).
@@ -216,10 +216,8 @@ impl PendingPublishQueue {
         if let Some(key) = &item.order_key {
             self.in_flight_keys.remove(key);
         }
-        if self.cancelled_msgs.contains(&item.msg_idx) {
-            return;
-        }
         match item.kind {
+            PubKind::Deferred => unreachable!(),
             PubKind::Candidate => {
                 report.candidates_published += 1;
                 report.acked_candidates.push(item.msg_idx);
@@ -232,7 +230,7 @@ impl PendingPublishQueue {
                 report.acked_state_inputs.push(item.msg_idx);
                 if let Some(state) = self.msg_states.get_mut(&item.msg_idx) {
                     state.remaining_state_inputs = state.remaining_state_inputs.saturating_sub(1);
-                    if state.remaining_state_inputs == 0 && !state.failed {
+                    if state.remaining_state_inputs == 0 {
                         let keys = std::mem::take(&mut state.pending_seen_keys);
                         self.msg_states.remove(&item.msg_idx);
                         report.commit_seen_keys.extend(keys);
@@ -252,9 +250,6 @@ impl PendingPublishQueue {
     ) {
         if let Some(key) = &item.order_key {
             self.in_flight_keys.remove(key);
-        }
-        if self.cancelled_msgs.contains(&item.msg_idx) {
-            return;
         }
         item.attempts = item.attempts.saturating_add(1);
         if item.attempts >= self.max_attempts {
@@ -280,7 +275,7 @@ impl PendingPublishQueue {
         }
         item.next_attempt_at = now + item.backoff;
         item.backoff = (item.backoff * 2).min(self.max_backoff);
-        self.queued.push_back(item);
+        self.queued.push_front(item);
     }
 
     pub(super) fn record_attempt(
@@ -322,6 +317,7 @@ impl PendingPublishQueue {
                 Err(err) => PublishAttempt::Failed(format!("spawned publish task failed: {err}")),
             };
             self.record_attempt(active.item, outcome, now, &mut report);
+            idx = 0;
         }
         report
     }
@@ -337,12 +333,13 @@ impl PendingPublishQueue {
         }
         let mut blocked_keys: HashSet<String> = HashSet::new();
         let mut remaining = self.queued.len();
-        while remaining > 0 && self.in_flight.len() < self.max_concurrent {
+        while remaining > 0 {
             remaining -= 1;
             let Some(item) = self.queued.pop_front() else {
                 break;
             };
-            if self.cancelled_msgs.contains(&item.msg_idx) {
+            if self.in_flight.len() >= self.max_concurrent {
+                self.queued.push_back(item);
                 continue;
             }
             if let Some(key) = &item.order_key
@@ -351,7 +348,7 @@ impl PendingPublishQueue {
                 self.queued.push_back(item);
                 continue;
             }
-            if item.next_attempt_at > now {
+            if item.kind == PubKind::Deferred || item.next_attempt_at > now {
                 if let Some(key) = &item.order_key {
                     blocked_keys.insert(key.clone());
                 }
@@ -373,21 +370,14 @@ impl PendingPublishQueue {
         }
     }
 
-    pub(in crate::worker::core_worker) fn clear_cancelled(&mut self, msg_idx: u32) {
-        if self.in_flight.iter().all(|p| p.item.msg_idx != msg_idx) {
-            self.cancelled_msgs.remove(&msg_idx);
-            self.msg_states.remove(&msg_idx);
-        }
-    }
-
     #[cfg(test)]
     pub(super) fn deferred_count(&self) -> usize {
-        self.deferred_candidates.values().map(Vec::len).sum()
+        self.queued.iter().filter(|p| p.kind == PubKind::Deferred).count()
     }
 
     #[cfg(test)]
     pub(super) fn queued_count(&self) -> usize {
-        self.queued.len()
+        self.queued.len() - self.deferred_count()
     }
 
     #[cfg(test)]

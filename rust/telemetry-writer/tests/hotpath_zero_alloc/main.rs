@@ -194,7 +194,10 @@ fn five_hotpath_datasets_zero_alloc_1000_iters() {
         "198.51.100.20",
     );
     let trap_zstd = zstd::encode_all(trap_raw.as_slice(), 3).expect("zstd compress trap");
-    let metrics_payload = build_metric_batch_payload(100);
+    let metric_batches: Vec<_> = (0..HOTPATH_ITERATIONS)
+        .map(|i| build_metric_batch_payload(100, i as u64 * 100_000_000))
+        .collect();
+    let metrics_payload = &metric_batches[0];
     let traces_payload = build_otel_trace_payload();
     let flows_payload = build_flow_message_payload();
 
@@ -244,7 +247,7 @@ fn five_hotpath_datasets_zero_alloc_1000_iters() {
             DatasetId::Metrics,
             MessageView {
                 subject: "metrics.sysmon",
-                payload: &metrics_payload,
+                payload: metrics_payload,
                 nats_msg_id: Some("00000000-0000-4000-8000-000000000003"),
                 stream: "METRICS",
                 stream_seq: 3,
@@ -306,6 +309,17 @@ fn five_hotpath_datasets_zero_alloc_1000_iters() {
         starrocks_enabled: false,
         msg_idx: 1,
     };
+
+    let matching = build_otlp_logs_payload(
+        "syslog.example.com", "absent-synthetic-token", "192.0.2.10",
+    );
+    let probe = MessageView { payload: &matching, ..messages[0].1 };
+    dispatch_dataset(
+        DatasetId::Logs, &probe, &sr_ctx, &mut arena, &mut csv_sinks, &mut outputs,
+    ).unwrap();
+    assert_eq!(outputs.candidates.len(), 1);
+    outputs.clear();
+    csv_sinks = prealloc_sinks(SinkFormat::StarRocksCsv);
 
     let mut csv_coalescers: Vec<TableCoalescer> = TableId::ALL
         .iter()
@@ -379,6 +393,17 @@ fn five_hotpath_datasets_zero_alloc_1000_iters() {
         for iter in 0..HOTPATH_ITERATIONS {
             for (idx, (dataset, msg)) in messages.iter().enumerate() {
                 let msg_idx = (iter * 8 + idx) as u32;
+                let msg = &MessageView {
+                    payload: if *dataset == DatasetId::Metrics {
+                        &metric_batches[iter]
+                    } else {
+                        msg.payload
+                    },
+                    stream_seq: u64::from(msg_idx) + 1,
+                    received_at_us: SYNTHETIC_TS_MICROS + i64::from(msg_idx),
+                    nats_msg_id: None,
+                    ..*msg
+                };
                 let outcome = dispatch_dataset(
                     *dataset,
                     msg,
@@ -388,6 +413,7 @@ fn five_hotpath_datasets_zero_alloc_1000_iters() {
                     &mut outputs,
                 )
                 .unwrap();
+                assert!(outputs.candidates.is_empty() && outputs.deferred_candidates.is_empty());
                 black_box(&outcome);
                 let sr_n =
                     handoff_sinks_to_coalescers(msg_idx, &mut csv_sinks, &mut csv_coalescers, now);

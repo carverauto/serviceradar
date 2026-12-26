@@ -277,6 +277,12 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner do
     with {:ok, entity_key} <- fetch_required_string(payload, :entity_key),
          {:ok, finding_id} <- fetch_required_string(payload, :finding_id) do
       incoming_fence = get_field(payload, :version_fence) || 0
+      finding_id =
+        case get_field(payload, :fence_key) do
+          key when is_binary(key) and key != "" -> key
+          _ -> finding_id
+        end
+
       lock_key = inventory_lock_key(finding_id)
       acquire_lock_fn = Keyword.get(opts, :acquire_lock_fn, &default_acquire_lock/2)
       current_fence_fn = Keyword.get(opts, :current_fence_fn, &Defaults.current_fence/1)

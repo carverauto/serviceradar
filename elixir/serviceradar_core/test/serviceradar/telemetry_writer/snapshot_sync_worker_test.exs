@@ -212,6 +212,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorkerTest do
       parent = self()
       settings_v1 = %{Settings.defaults() | version: 1, bucket_counts: %{"logs" => 4}}
       settings_v2 = %{Settings.defaults() | version: 2, bucket_counts: %{"logs" => 8}}
+      {:ok, manifests} = Agent.start_link(fn -> %{} end)
       {:ok, mode} = Agent.start_link(fn -> {:ok, settings_v1, "v1"} end)
 
       {:ok, worker} =
@@ -220,14 +221,19 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorkerTest do
           sync_on_boot: false,
           interval_ms: 0,
           ensure_buckets_fun: fn -> :ok end,
-          fetch_manifest_fun: fn _ -> {:ok, nil} end,
+          fetch_manifest_fun: fn key -> {:ok, Agent.get(manifests, &Map.get(&1, key))} end,
           starrocks_tuning_fun: fn settings ->
             send(parent, {:reconciled, settings.bucket_counts})
             {:ok, %{bucket_counts_applied: 1}}
           end,
           publish_opts: [
             kv_put: fn _b, _k, _v -> :ok end,
-            kv_put_cas: fn _b, _k, _j, expected -> {:ok, expected + 1} end
+            kv_put_cas: fn _b, key, json, expected ->
+              manifest = Jason.decode!(json)
+              entry = %{version: manifest["version"], sha256: manifest["sha256"], revision: expected + 1}
+              Agent.update(manifests, &Map.put(&1, key, entry))
+              {:ok, expected + 1}
+            end
           ],
           loader_fun: fn ->
             case Agent.get(mode, & &1) do
@@ -260,6 +266,9 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorkerTest do
 
       assert {:ok, %{published: []}} = SnapshotSyncWorker.sync(worker)
       refute_receive {:reconciled, _}
+
+      Agent.update(manifests, &Map.delete(&1, "oui_table"))
+      assert {:ok, %{published: ["oui_table"]}} = SnapshotSyncWorker.sync(worker)
 
       Agent.update(mode, fn _ -> {:oui_fail, settings_v2} end)
 
@@ -354,9 +363,6 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorkerTest do
              ]
            ]
          }}
-
-      sql =~ "FROM platform.log_promotion_rules" ->
-        {:ok, %{columns: ~w(rule_id name enabled priority match event rule_revision), rows: []}}
 
       sql =~ "FROM platform.zen_rules" ->
         {:ok,

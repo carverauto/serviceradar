@@ -170,27 +170,32 @@ impl CoreWorker {
         (cand_acks, deferred_acks, state_acks)
     }
 
-    pub(super) async fn send_notifications(
+    pub(super) fn notify(
         &mut self,
-        io: &mut Io,
-        outputs: &mut crate::transforms::TransformOutputs,
+        io: &Io,
+        notification: &serviceradar_telemetry_proto::FlushNotification,
     ) {
-        for notification in outputs.notifications.drain(..) {
-            let subject = serviceradar_telemetry_proto::notify_subject(&notification.dataset);
-            if let Err(err) = io
-                .client
-                .publish(subject, prost_encode_bytes(&notification))
-                .await
-            {
-                debug!(error = %err, "flush notification publish failed");
-            }
+        while self.notifications.try_join_next().is_some() {}
+        if self.notifications.len() >= DEFAULT_MAX_IN_FLIGHT_PUBS {
+            debug!("flush notification capacity exhausted");
+            return;
         }
+        let subject = serviceradar_telemetry_proto::notify_subject(&notification.dataset);
+        let payload = prost_encode_bytes(notification);
+        let client = io.client.clone();
+        self.notifications.spawn_local(async move {
+            let send = client.publish(subject, payload);
+            if !matches!(tokio::time::timeout(PUBLISH_ATTEMPT_TIMEOUT, send).await, Ok(Ok(()))) {
+                debug!("flush notification publish failed");
+            }
+        });
     }
 
     /// Reaps completed JetStream publishes, commits `SeenSet` keys ONLY after
     /// all `state_inputs` of a message are PubAck'd (R15), hands back exhausted
     /// messages via delayed `-NAK` (never `+ACK`/`+TERM`), and spawns due items.
     pub(super) async fn advance_publications(&mut self, io: &mut Io, deadline: Option<Instant>) {
+        let deadline = self.lease_deadline(deadline);
         let now = Instant::now();
         let report = self.pending_pubs.reap_finished(now).await;
         if report.candidates_published > 0 {
@@ -219,7 +224,7 @@ impl CoreWorker {
         for msg_idx in report.exhausted_messages {
             self.hand_back_failed_publish(io, msg_idx, deadline).await;
         }
-        self.pending_pubs.spawn_due(&io.js, now, deadline);
+        self.pending_pubs.spawn_due(&io.js, Instant::now(), deadline);
     }
 
     async fn hand_back_failed_publish(
@@ -229,7 +234,6 @@ impl CoreWorker {
         deadline: Option<Instant>,
     ) {
         let Some(handle) = self.tracker.mark_dead_lettered(msg_idx) else {
-            self.pending_pubs.clear_cancelled(msg_idx);
             return;
         };
         let handle = clone_handle(handle);
@@ -250,6 +254,7 @@ impl CoreWorker {
             None => fut.await,
         };
         if let Ok(()) = res {
+            self.tracker.retire_after_nak(msg_idx);
             if let Some(bi) = bi {
                 if let Some(session) = self.bindings[bi].session.as_mut() {
                     session.mark_settled(&settle);
@@ -258,6 +263,5 @@ impl CoreWorker {
             }
             self.metrics.messages_naked.fetch_add(1, Ordering::Relaxed);
         }
-        self.pending_pubs.clear_cancelled(msg_idx);
     }
 }

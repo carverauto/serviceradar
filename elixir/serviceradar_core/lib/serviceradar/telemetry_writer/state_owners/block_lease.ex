@@ -7,7 +7,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.BlockLease do
     * out-of-range block (`{:invalid_block, block}`)
     * non-positive fencing token (`:invalid_fencing_token`)
     * blank holder (`:missing_lease_holder`)
-    * stale fencing token (`incoming_token < current_token`)
+    * stale fencing token (`incoming_token != current_token`)
     * mismatched holder when tokens are equal (`:lease_holder_mismatch`)
     * missing current lease (`:no_active_lease`)
   """
@@ -56,19 +56,21 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.BlockLease do
     end
   end
 
-  defp check_fence(_incoming, nil), do: {:error, :no_active_lease}
+  defp check_fence(_incoming, current) when not is_map(current), do: {:error, :no_active_lease}
 
   defp check_fence(incoming, current) when is_map(current) do
-    current_token = get_field(current, :fencing_token) || 0
+    current_token = get_field(current, :fencing_token)
     current_holder = get_field(current, :holder_id)
 
     cond do
-      incoming.fencing_token < current_token ->
+      get_field(current, :block) not in [nil, incoming.block] ->
+        {:error, :no_active_lease}
+
+      incoming.fencing_token !== current_token ->
         {:error,
          {:stale_fencing_token, %{incoming: incoming.fencing_token, current: current_token}}}
 
-      incoming.fencing_token == current_token and is_binary(current_holder) and
-          incoming.holder_id != current_holder ->
+      incoming.holder_id != current_holder ->
         {:error,
          {:lease_holder_mismatch, %{incoming: incoming.holder_id, current: current_holder}}}
 

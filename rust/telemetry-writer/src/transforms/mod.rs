@@ -155,7 +155,11 @@ pub(crate) fn push_candidate_with_limit(
         outputs.deferred_candidates.push(candidate);
     } else {
         candidate.truncated_to_reference = false;
-        outputs.candidates.push(candidate);
+        if outputs.deferred_candidates.is_empty() {
+            outputs.candidates.push(candidate);
+        } else {
+            outputs.deferred_candidates.push(candidate);
+        }
     }
 }
 

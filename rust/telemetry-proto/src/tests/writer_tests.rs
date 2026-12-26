@@ -122,8 +122,8 @@ fn state_input_round_trips_all_families() {
                 observation_key: "obs-1".to_owned(),
                 router_ip: "192.0.2.10".to_owned(),
                 peer_ip: "192.0.2.11".to_owned(),
-                peer_as: 64512,
-                local_as: 64513,
+                peer_as: 64503,
+                local_as: 64507,
                 prefix: "198.51.100.0/24".to_owned(),
                 next_hop: "192.0.2.11".to_owned(),
                 origin: "igp".to_owned(),
@@ -232,7 +232,7 @@ fn state_input_round_trips_all_families() {
             state_input::Payload::BmpPeerSessionInput(BmpPeerSessionInput {
                 router_id: "rtr-1".to_owned(),
                 peer_ip: "192.0.2.41".to_owned(),
-                peer_as: 64514,
+                peer_as: 64498,
                 session_state: "established".to_owned(),
                 confidence: "live".to_owned(),
                 observed_at_ns: 110,
@@ -254,6 +254,7 @@ fn state_input_round_trips_all_families() {
             state_input::Payload::AnalyticsInventoryInput(AnalyticsInventoryInput {
                 entity_key: "inv:dev-1".to_owned(),
                 finding_id: "f-1".to_owned(),
+                fence_key: "example-fence".to_owned(),
                 version_fence: 12,
                 observed_at_ns: 112,
                 payload_json: "{}".to_owned(),

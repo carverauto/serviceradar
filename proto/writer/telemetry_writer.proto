@@ -271,6 +271,7 @@ message AnalyticsPredictionInput {
 message AnalyticsInventoryInput {
   string entity_key = 1;
   string finding_id = 2;
+  string fence_key = 6;
   uint64 version_fence = 3;
   int64 observed_at_ns = 4;
   string payload_json = 5;

@@ -150,7 +150,7 @@ fn compile_rule_snapshot(snap: &ClientRuleSetSnapshot) -> Option<CompiledRuleInd
         && (!parsed.event_rules.is_empty()
             || !parsed.metric_rules.is_empty()
             || !parsed.log_rules.is_empty()
-            || !parsed.promotion_rules.is_empty())
+            || (snap.stateful_rules.is_empty() && !parsed.promotion_rules.is_empty()))
     {
         return CompiledRuleIndex::compile(parsed).ok();
     }

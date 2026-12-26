@@ -117,6 +117,33 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.ManifestKV do
     :exit, reason -> {:error, {:nats_connection_died, reason}}
   end
 
+  def reclaim(conn, name, version, storage, kv, obj) do
+    key_prefix = "#{name}.v#{version}."
+    object_prefix = "#{name}/v#{version}/"
+
+    case storage do
+      %{"kind" => "kv", "bucket" => ^kv, "key" => key} when is_binary(key) ->
+        if String.starts_with?(key, key_prefix) and Regex.match?(~r/^[a-z0-9_.]+$/, key) do
+          purge(conn, "KV_#{kv}", "$KV.#{kv}.#{key}")
+        end
+
+      %{"kind" => "object_store", "bucket" => ^obj, "object" => object} when is_binary(object) ->
+        if String.starts_with?(object, object_prefix) do
+          Gnat.Jetstream.API.Object.delete(conn, obj, object)
+          purge(conn, "OBJ_#{obj}", "$O.#{obj}.M.#{Base.url_encode64(object)}")
+        end
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp purge(conn, stream, subject) do
+    Gnat.request(conn, "$JS.API.STREAM.PURGE.#{stream}", Jason.encode!(%{filter: subject}),
+      receive_timeout: @default_timeout_ms
+    )
+  end
+
   defp decode_stream_msg_get(%{"error" => %{"err_code" => 10_037}}), do: {:ok, nil}
   defp decode_stream_msg_get(%{"error" => %{"code" => 404}}), do: {:ok, nil}
   defp decode_stream_msg_get(%{"error" => error}), do: {:error, {:jetstream, error}}

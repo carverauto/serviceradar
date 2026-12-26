@@ -45,20 +45,6 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.Loaders do
   ORDER BY priority ASC, inserted_at ASC
   """
 
-  @log_promotion_rules_sql """
-  SELECT
-    id::text AS rule_id,
-    name,
-    enabled,
-    COALESCE(priority, 100)::bigint AS priority,
-    COALESCE(match, '{}'::jsonb) AS match,
-    COALESCE(event, '{}'::jsonb) AS event,
-    COALESCE(GREATEST(EXTRACT(EPOCH FROM updated_at)::bigint, 0), 0) AS rule_revision
-  FROM platform.log_promotion_rules
-  WHERE enabled = true
-  ORDER BY priority ASC, inserted_at ASC
-  """
-
   @zen_rules_sql """
   SELECT stream_name, subject, name, compiled_jdm, jdm_definition
   FROM platform.zen_rules
@@ -132,10 +118,9 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.Loaders do
 
   defp load_rule_set(q, revision) do
     with {:ok, stateful_rows} <- query_maps(q, @stateful_rules_sql),
-         {:ok, event_promo_rows} <- query_maps(q, @event_promotion_rules_sql),
-         {:ok, log_promo_rows} <- query_maps(q, @log_promotion_rules_sql) do
+         {:ok, event_promo_rows} <- query_maps(q, @event_promotion_rules_sql) do
       stateful = Enum.map(stateful_rows, &encode_stateful_rule/1)
-      promotions = merge_promotion_rules(event_promo_rows, log_promo_rows)
+      promotions = Enum.map(event_promo_rows, &encode_promotion_rule/1)
 
       payload =
         SnapshotPublisher.encode_rule_set_snapshot(%{
@@ -176,13 +161,6 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.Loaders do
       "match" => map_or_empty(row["match"]),
       "event" => map_or_empty(row["event"])
     }
-  end
-
-  defp merge_promotion_rules(event_promo_rows, log_promo_rows) do
-    (event_promo_rows ++ log_promo_rows)
-    |> Enum.map(&encode_promotion_rule/1)
-    |> Enum.uniq_by(& &1["rule_id"])
-    |> Enum.sort_by(& &1["priority"])
   end
 
   defp load_zen_bundle(q) do

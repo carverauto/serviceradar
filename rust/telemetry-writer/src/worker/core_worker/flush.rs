@@ -34,7 +34,6 @@ use super::dlq::DlqTarget;
 use super::{CoreWorker, Io};
 use crate::coalescer::{BisectionPlan, BisectionRange, MessageBatchTracker, TableBuffer};
 use crate::worker::health::unix_now_ns;
-use crate::worker::nats::prost_encode_bytes;
 use crate::worker::store::StoreFailure;
 #[cfg(test)]
 use crate::worker::store::TableStore;
@@ -243,6 +242,7 @@ impl CoreWorker {
         io: &mut Io,
         deadline: Option<Instant>,
     ) {
+        let deadline = self.lease_deadline(deadline);
         self.reap_finished_loads(io, deadline).await;
 
         let now = Instant::now();
@@ -258,7 +258,7 @@ impl CoreWorker {
             if load.plan.is_complete() {
                 load.outcome.healthy = std::mem::take(&mut load.plan.healthy_indices);
                 let outcome = std::mem::take(&mut load.outcome);
-                self.finish_load(io, &load.batch, outcome, deadline).await;
+                self.finish_load(io, &load.batch, outcome, deadline);
                 continue;
             }
             if load.next_attempt_at > now {
@@ -274,7 +274,7 @@ impl CoreWorker {
                 self.admission[t].release_success(false);
                 load.outcome.healthy = std::mem::take(&mut load.plan.healthy_indices);
                 let outcome = std::mem::take(&mut load.outcome);
-                self.finish_load(io, &load.batch, outcome, deadline).await;
+                self.finish_load(io, &load.batch, outcome, deadline);
                 continue;
             };
             let table = load.batch.table;
@@ -331,8 +331,7 @@ impl CoreWorker {
                 active.pending.outcome.healthy =
                     std::mem::take(&mut active.pending.plan.healthy_indices);
                 let outcome = std::mem::take(&mut active.pending.outcome);
-                self.finish_load(io, &active.pending.batch, outcome, deadline)
-                    .await;
+                self.finish_load(io, &active.pending.batch, outcome, deadline);
             } else {
                 self.pending_loads.push_back(active.pending);
             }
@@ -348,7 +347,7 @@ impl CoreWorker {
         }
     }
 
-    async fn finish_load(
+    fn finish_load(
         &mut self,
         io: &mut Io,
         batch: &TableBuffer,
@@ -398,19 +397,14 @@ impl CoreWorker {
                 replica_id: self.config.replica_id.clone(),
                 summary_json,
             };
-            let subject = serviceradar_telemetry_proto::notify_subject(table);
-            let _ = io
-                .client
-                .publish(subject, prost_encode_bytes(&notification))
-                .await;
+            self.notify(io, &notification);
         }
         self.metrics.batches_flushed.fetch_add(1, Ordering::Relaxed);
         for (msg_idx, reason) in poison {
             if deadline.is_some_and(|d| Instant::now() >= d) {
                 return;
             }
-            self.dead_letter(io, msg_idx, DlqTarget::Telemetry, "store_rejected", &reason)
-                .await;
+            self.dead_letter(msg_idx, DlqTarget::Telemetry, "store_rejected", &reason);
         }
     }
 }

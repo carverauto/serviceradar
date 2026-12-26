@@ -15,6 +15,13 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
                  current_lease: nil
                )
 
+      lease = %{family: :trivy_report, block: 1, fencing_token: 7, holder_id: "core-a"}
+      assert {:ok, ^lease} = BlockLease.verify(lease, current_lease: lease)
+      assert {:error, {:stale_fencing_token, _}} =
+               BlockLease.verify(%{lease | fencing_token: 8}, current_lease: lease)
+      assert {:error, {:lease_holder_mismatch, _}} =
+               BlockLease.verify(lease, current_lease: Map.delete(lease, :holder_id))
+
       kv = start_conditional_kv()
       kv_opts = kv_callbacks(kv)
 
@@ -101,7 +108,10 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
 
   describe "StateStreamReconciler" do
     test "uses active profile, provisions SNMP_TRAPS per-block durables, and updates max_bytes" do
-      streams = start_supervised!({Agent, fn -> %{streams: %{}, durables: %{}, updates: []} end})
+      events = %{"config" => %{"name" => "events", "subjects" => ["events.>"]}}
+      streams = start_supervised!({Agent, fn ->
+        %{streams: %{"events" => events}, durables: %{}, updates: []}
+      end})
 
       request = fn subject, body ->
         case subject do
@@ -137,6 +147,15 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
       assert st.streams["STATE_V1"]["config"]["num_replicas"] == 1
       assert st.streams["TELEMETRY_DLQ_V1"]["config"]["num_replicas"] == 1
       assert st.streams["SNMP_TRAPS"]["config"]["num_replicas"] == 1
+      for bucket <- ~w(telemetry_block_leases SERVICERADAR_WRITER_LEASES) do
+        config = st.streams["KV_#{bucket}"]["config"]
+        assert config["subjects"] == ["$KV.#{bucket}.>"]
+        assert config["max_msgs_per_subject"] == 1
+      end
+
+      assert st.durables["events.serviceradar-event-writer-logs-b017"]["filter_subject"] ==
+               "logs.v1.b017.>"
+
       assert st.streams["SNMP_TRAPS"]["config"]["retention"] == "workqueue"
 
       assert st.durables["SNMP_TRAPS.serviceradar-event-writer-snmp-traps-b000"]["filter_subject"] ==

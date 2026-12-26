@@ -31,6 +31,29 @@ use super::pull::BindingState;
 use crate::worker::WriterConfig;
 use crate::worker::health::WorkerMetrics;
 
+impl super::CoreWorker {
+    pub(super) async fn reset_pending(&mut self, io: &mut super::Io) {
+        self.metrics.ready.store(false, Ordering::Release);
+        self.stop_pulls();
+        self.abort_in_flight_loads();
+        self.pending_loads.clear();
+        self.pending_pubs.abort_in_flight();
+        self.pending_pubs = super::PendingPublishQueue::new(self.publish_backoff_max);
+        self.dlq_tasks = tokio::task::JoinSet::new();
+        self.notifications = tokio::task::JoinSet::new();
+        self.pending_dlqs.clear();
+        for c in &mut self.coalescers {
+            c.clear_reuse();
+        }
+        let deadline = Instant::now() + self.config.shutdown_drain_timeout;
+        self.hand_back_remaining_with_deadline(io, deadline).await;
+        self.held.clear();
+        for state in &mut self.bindings {
+            state.unbind(Instant::now());
+        }
+    }
+}
+
 const BIND_RETRY_INTERVAL: Duration = Duration::from_secs(2);
 const ACQUIRE_RETRY_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -102,6 +125,17 @@ impl LeaseManager {
         let now = Instant::now();
         revoke_blocks(&mut self.held, &expired, bindings, now);
         self.publish_metric(metrics);
+    }
+
+    pub(super) fn generation_size(&self) -> usize {
+        self.held.len()
+    }
+
+    pub(super) fn remaining(&self) -> Option<Duration> {
+        let now = unix_now_ms();
+        self.held.values().map(|lease| {
+            Duration::from_millis(lease.expires_at_unix_ms.saturating_sub(now))
+        }).min()
     }
 
     /// Number of currently held unexpired leases.
@@ -188,14 +222,9 @@ impl LeaseManager {
             return;
         }
         self.last_acquire_attempt = Some(Instant::now());
-        let now_ms = unix_now_ms();
         let blocks = self.assigned_blocks.clone();
         for block_id in blocks {
-            if self
-                .held
-                .get(&block_id)
-                .is_some_and(|l| !l.is_expired_at(now_ms))
-            {
+            if self.held.contains_key(&block_id) {
                 continue;
             }
             let Some(client) = self.client.as_ref() else {

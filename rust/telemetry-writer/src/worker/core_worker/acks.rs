@@ -45,6 +45,7 @@ impl CoreWorker {
         io: &mut Io,
         deadline: Option<Instant>,
     ) {
+        let deadline = self.lease_deadline(deadline);
         self.collect_ack_ready();
         for bi in 0..self.bindings.len() {
             if self.bindings[bi].pending_acks.is_empty() {

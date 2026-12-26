@@ -379,6 +379,11 @@ impl PullSession {
         batcher.nack_all_immediate(handles).await
     }
 
+    pub fn update_pull_config(&mut self, config: PullConfig) {
+        self.capacity.set_limits(config.max_messages, config.max_bytes);
+        self.config = config;
+    }
+
     /// Read-only access to pull capacity accounting.
     pub fn capacity(&self) -> &PullCapacity {
         &self.capacity

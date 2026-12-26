@@ -97,6 +97,11 @@ impl PullCapacity {
         }
     }
 
+    pub(crate) fn set_limits(&mut self, messages: usize, bytes: usize) {
+        self.max_messages = messages;
+        self.max_bytes = bytes;
+    }
+
     /// Maximum configured message budget.
     pub fn max_messages(&self) -> usize {
         self.max_messages

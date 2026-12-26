@@ -140,7 +140,7 @@ pub fn build_otlp_logs_payload(service: &str, body: &str, source_ip: &str) -> Ve
 }
 
 /// Synthetic `serviceradar.metric.v1.MetricBatch` containing `point_count` numeric samples.
-pub fn build_metric_batch_payload(point_count: usize) -> Vec<u8> {
+pub fn build_metric_batch_payload(point_count: usize, offset_ns: u64) -> Vec<u8> {
     let mut resource = Vec::new();
     encode_str_field(1, "agent-example-01", &mut resource); // agent_id
     encode_str_field(2, "gateway-example-01", &mut resource); // gateway_id
@@ -163,7 +163,7 @@ pub fn build_metric_batch_payload(point_count: usize) -> Vec<u8> {
     for i in 0..point_count {
         let mut pt = Vec::new();
         encode_f64_field(1, 0.125 + (i as f64) * 0.001, &mut pt); // value
-        encode_varint_field(4, SYNTHETIC_TS_NANOS + (i as u64) * 1_000_000, &mut pt); // observed_at_unix_nano
+        encode_varint_field(4, SYNTHETIC_TS_NANOS + offset_ns + (i as u64) * 1_000_000, &mut pt); // observed_at_unix_nano
         encode_bytes_field(
             20,
             &encode_string_map_entry("core", &i.to_string()),
@@ -257,6 +257,13 @@ fn manifest_for(name: SnapshotName, payload: &[u8]) -> SnapshotManifest {
 
 pub fn build_synthetic_snapshots() -> SnapshotRegistry {
     let reg = SnapshotRegistry::new();
+    let rules = br#"{"stateful_rules":[
+        {"rule_id":"019b1000-0000-7000-8000-000000000011","enabled":true,"signal":"log",
+         "match":{"body_contains":"absent-synthetic-token"},"group_by":["service_name"]},
+        {"rule_id":"019b1000-0000-7000-8000-000000000012","enabled":true,"signal":"metric",
+         "match":{"metric_name":"absent_synthetic_metric"},"group_by":["metric_name"]}
+    ]}"#;
+    reg.apply_snapshot_bytes(&manifest_for(SnapshotName::RuleSet, rules), rules).unwrap();
 
     let mut oui_entries = BTreeMap::new();
     oui_entries.insert("00:00:5E".to_owned(), "IANA-Example-Vendor".to_owned());

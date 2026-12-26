@@ -127,7 +127,9 @@ defmodule ServiceRadar.TelemetryWriter.IntegrationSupportTest do
           end
         )
 
-      assert_receive {:kv_put, "SERVICERADAR_WRITER_SNAPSHOTS", "oui_table.v3.payload", ^payload}
+      digest = Base.encode16(:crypto.hash(:sha256, payload), case: :lower)
+      key = "oui_table.v3.#{digest}.payload"
+      assert_receive {:kv_put, "SERVICERADAR_WRITER_SNAPSHOTS", ^key, ^payload}
       assert_receive {:kv_put, "SERVICERADAR_WRITER_SNAPSHOTS", "oui_table", manifest_json}
       assert Jason.decode!(manifest_json) == manifest
     end

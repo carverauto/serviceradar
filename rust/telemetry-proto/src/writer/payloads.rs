@@ -346,6 +346,8 @@ pub struct AnalyticsInventoryInput {
     pub entity_key: String,
     #[prost(string, tag = "2")]
     pub finding_id: String,
+    #[prost(string, tag = "6")]
+    pub fence_key: String,
     #[prost(uint64, tag = "3")]
     pub version_fence: u64,
     #[prost(int64, tag = "4")]

@@ -79,7 +79,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotPublisher do
       %{
         "kind" => "kv",
         "bucket" => manifest_bucket,
-        "key" => "#{name}.v#{version}.payload"
+        "key" => "#{name}.v#{version}.#{sha256_hex(payload)}.payload"
       }
     else
       digest = sha256_hex(payload)
@@ -170,10 +170,27 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotPublisher do
 
     with {:ok, manifest} <- build_manifest(name, version, payload, opts),
          :ok <- write_payload(manifest["storage"], payload, kv_put, object_put),
+         prior = Keyword.get(opts, :previous),
+         manifest = Map.put(manifest, "previous_storage", prior && prior["storage"]),
          {:ok, manifest_json} <- Jason.encode(manifest),
          {:ok, revision} <- ManifestKV.write_manifest(bucket, name, manifest_json, kv_put, opts) do
+      if prior && prior["previous_storage"] do
+        reclaim(name, prior["version"] - 1, prior["previous_storage"], opts)
+      end
+
       {:ok, manifest, revision}
     end
+  end
+
+  def reclaim(name, version, storage, opts) do
+    unless Keyword.has_key?(opts, :kv_put) do
+      with {:ok, conn} <- connect(opts) do
+        ManifestKV.reclaim(conn, name, version, storage, manifest_bucket(opts),
+          Keyword.get(opts, :payload_bucket, @payload_bucket))
+      end
+    end
+  catch
+    :exit, _ -> :error
   end
 
   @doc """

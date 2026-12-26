@@ -34,7 +34,7 @@ const MAX_MESSAGES_PER_TURN: usize = 64;
 const REBIND_INITIAL: Duration = Duration::from_millis(250);
 
 impl CoreWorker {
-    fn pull_config(&self, bi: usize, immediate_retry: bool) -> PullConfig {
+    pub(super) fn pull_config(&self, bi: usize, immediate_retry: bool) -> PullConfig {
         let s = &self.config.initial_settings;
         let mut cfg = PullConfig {
             immediate_retry,
@@ -53,6 +53,18 @@ impl CoreWorker {
         }
         if s.progress_interval_ms > 0 {
             cfg.in_progress_interval = Duration::from_millis(s.progress_interval_ms);
+        }
+        let snap = self.snapshots.settings.load();
+        if let Some(entry) = &snap {
+            let live = &entry.value;
+            if let Some(ms) = live.pull_expires_ms {
+                cfg.expires = Duration::from_millis(ms.max(1));
+            }
+            let progress = live.progress_interval_ms.unwrap_or(cfg.in_progress_interval.as_millis() as u64);
+            let wait = live.ack_wait_ms.unwrap_or(s.ack_wait_ms);
+            cfg.in_progress_interval = Duration::from_millis(if wait > 0 {
+                progress.min(wait / 2).max(1)
+            } else { progress.max(1) });
         }
         cfg
     }
@@ -128,8 +140,12 @@ impl CoreWorker {
         let len = self.bindings.len();
         let start = self.next_poll_binding % len;
         let mut any = false;
+        let turn = Instant::now();
         for offset in 0..len {
-            if self.shutting_down() || self.pending_pubs.is_saturated() {
+            if self.shutting_down()
+                || self.pending_pubs.is_saturated()
+                || self.leases.remaining() == Some(Duration::ZERO)
+            {
                 break;
             }
             let bi = (start + offset) % len;
@@ -146,6 +162,10 @@ impl CoreWorker {
                 continue;
             }
             any |= self.pull_and_ingest(io, bi).await;
+            if turn.elapsed() >= MAX_IDLE_WAIT {
+                self.next_poll_binding = (bi + 1) % len;
+                return any;
+            }
         }
         self.next_poll_binding = (start + 1) % len;
         any

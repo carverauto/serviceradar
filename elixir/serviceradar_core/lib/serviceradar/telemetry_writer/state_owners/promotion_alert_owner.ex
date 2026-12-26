@@ -42,7 +42,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.PromotionAlertOwner do
   @spec uuid_v7_timestamp_ms(String.t()) :: {:ok, non_neg_integer()} | :error
   def uuid_v7_timestamp_ms(uuid) when is_binary(uuid) do
     case Ecto.UUID.dump(uuid) do
-      {:ok, <<ts_ms::48-big, 7::4, _rest::bitstring>>} -> {:ok, ts_ms}
+      {:ok, <<ts_ms::48-big, 7::4, _::12, 2::2, _::62>>} -> {:ok, ts_ms}
       _ -> :error
     end
   end
