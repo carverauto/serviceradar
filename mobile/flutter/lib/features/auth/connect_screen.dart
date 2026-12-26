@@ -426,6 +426,7 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen> {
                             ),
                             const SizedBox(height: ShiftSpacing.small),
                             AutofillGroup(
+                              onDisposeAction: AutofillContextAction.cancel,
                               child: TextField(
                                 key: const ValueKey<String>(
                                   'connect_server_field',
