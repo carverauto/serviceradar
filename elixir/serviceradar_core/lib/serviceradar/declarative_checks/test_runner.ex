@@ -165,7 +165,15 @@ defmodule ServiceRadar.DeclarativeChecks.TestRunner do
   defp require_srql_authorizer(opts) do
     case extract_actor(opts) do
       %{role: :system} -> opts
-      _user -> Keyword.put_new(opts, :srql_authorizer, fn _query -> {:error, :forbidden} end)
+      _user -> ensure_callable_authorizer(opts)
+    end
+  end
+
+  defp ensure_callable_authorizer(opts) do
+    if is_function(Keyword.get(opts, :srql_authorizer), 1) do
+      opts
+    else
+      Keyword.put(opts, :srql_authorizer, fn _query -> {:error, :forbidden} end)
     end
   end
 

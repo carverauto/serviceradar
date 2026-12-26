@@ -586,7 +586,7 @@ defmodule ServiceRadar.DeclarativeChecks.NodeEvaluators do
 
   def compare_values("in", a, list) when is_list(list) do
     case scalar_text(a) do
-      {:ok, text} -> {:ok, Enum.any?(list, &(scalar_text(&1) == {:ok, text}))}
+      {:ok, text} -> member_text(list, text, a)
       :error -> incompatible_comparator("in", a, list)
     end
   end
@@ -617,7 +617,18 @@ defmodule ServiceRadar.DeclarativeChecks.NodeEvaluators do
   def compare_values(op, a, b), do: incompatible_comparator(op, a, b)
 
   defp incompatible_comparator(op, a, b) do
-    {:error, "incompatible comparator '#{op}' for #{describe_operand(a)} and #{inspect(b)}"}
+    {:error,
+     "incompatible comparator '#{op}' for #{describe_operand(a)} and #{describe_operand(b)}"}
+  end
+
+  defp member_text(list, text, a) do
+    Enum.reduce_while(list, {:ok, false}, fn candidate, acc ->
+      case scalar_text(candidate) do
+        {:ok, ^text} -> {:halt, {:ok, true}}
+        {:ok, _other} -> {:cont, acc}
+        :error -> {:halt, incompatible_comparator("in", a, list)}
+      end
+    end)
   end
 
   ## 3. decision_table

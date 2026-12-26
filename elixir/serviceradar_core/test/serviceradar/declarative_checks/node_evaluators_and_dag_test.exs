@@ -501,6 +501,21 @@ defmodule ServiceRadar.DeclarativeChecks.NodeEvaluatorsAndDagTest do
       assert decision.node_snapshots["node_1"]["output"]["resolved_inputs"]["device"]["reason"] ==
                "non_scalar_value"
     end
+
+    test "a membership candidate with no text form makes the comparison unknown" do
+      candidates = [%{"state" => "down"}]
+
+      assert {:error, message} = NodeEvaluators.compare_values("in", "down", candidates)
+      assert message == "incompatible comparator 'in' for \"down\" and a list"
+
+      config = %{"field" => "state", "crit" => %{"op" => "in", "value" => candidates}}
+
+      assert {:error, ^message} =
+               NodeEvaluators.evaluate_threshold_assert(config, %{payload: %{"state" => "down"}})
+
+      assert {:ok, true} = NodeEvaluators.compare_values("in", "down", ["up", "down"])
+      assert {:ok, false} = NodeEvaluators.compare_values("in", "down", ["up"])
+    end
   end
 
   describe "Evaluation paged fan-out, departure pruning, and transition events (2.4)" do

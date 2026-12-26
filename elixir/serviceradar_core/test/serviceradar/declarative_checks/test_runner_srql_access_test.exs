@@ -27,7 +27,7 @@ defmodule ServiceRadar.DeclarativeChecks.TestRunnerSrqlAccessTest do
   test "a user's run executes no SRQL without an authorizer that allows it" do
     refusing = fn _query -> {:error, :forbidden} end
 
-    for opts <- [[], [srql_authorizer: refusing]] do
+    for opts <- [[], [srql_authorizer: nil], [srql_authorizer: refusing]] do
       assert {:error, %Forbidden{}} = test_run(opts)
       refute_received {:srql_executed, _query, _opts}
     end
