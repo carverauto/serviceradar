@@ -491,6 +491,14 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistryDbTest do
                reason: "manual_merge"
              )
 
+    # Mirror merge-time Reassignments.reassign_anomaly_episodes/2 (task 7.2),
+    # which moves anomaly_episodes.device_uid to the survivor while leaving
+    # finding_uid and last_payload untouched until the next report arrives.
+    Repo.query!(
+      "UPDATE platform.anomaly_episodes SET device_uid = $2 WHERE episode_uid = $1",
+      [episode_uid, uid_b]
+    )
+
     # Task 9.2 tracks automatic correlation cache invalidation on merge.
     DeviceCorrelationCache.clear()
 

@@ -198,7 +198,10 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistry do
         COALESCE(previous_payload, '{}'::jsonb) || COALESCE($21::jsonb, '{}'::jsonb),
         '{episode_registry}',
         COALESCE($21::jsonb -> 'episode_registry', '{}'::jsonb) ||
-          jsonb_build_object('producer_states', producer_states),
+          jsonb_build_object(
+            'producer_states', producer_states,
+            'finding_device_uid', $3::text
+          ),
         true
       ) AS payload,
       -- A clear that resolves no episode (nothing open, no exact id, nothing
@@ -337,6 +340,11 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistry do
     -- existing episode row. existing is locked FOR NO KEY UPDATE so
     -- previous_finding_uid/previous_device_uid match the overwritten row;
     -- fresh inserts, orphan clears, and dropped stale replays produce zero rows.
+    -- Prefer episode_registry.finding_device_uid over existing.device_uid:
+    -- merge-time Reassignments.reassign_anomaly_episodes/2 updates device_uid
+    -- to the survivor before the next post-merge report arrives while leaving
+    -- finding_uid and last_payload untouched until ingest records the re-key.
+    -- Fall back to existing.device_uid for rows created before that field existed.
     INSERT INTO platform.anomaly_finding_lineage
       (previous_finding_uid, new_finding_uid, episode_uid,
        previous_device_uid, new_device_uid, observed_at)
@@ -344,7 +352,12 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistry do
       existing.finding_uid,
       $2::text,
       upserted.episode_uid,
-      existing.device_uid,
+      CASE
+        WHEN jsonb_typeof(existing.last_payload) = 'object'
+          AND NULLIF(btrim(existing.last_payload #>> '{episode_registry,finding_device_uid}'), '') IS NOT NULL
+          THEN btrim(existing.last_payload #>> '{episode_registry,finding_device_uid}')
+        ELSE existing.device_uid
+      END,
       $3::text,
       COALESCE($15::timestamp(6), (now() AT TIME ZONE 'utc'))
     FROM upserted
