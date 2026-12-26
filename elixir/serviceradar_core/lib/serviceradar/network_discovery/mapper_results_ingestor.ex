@@ -22,6 +22,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   alias ServiceRadar.Identity.AliasPolicy
   alias ServiceRadar.Identity.DeviceAliasState
   alias ServiceRadar.Inventory.Device
+  alias ServiceRadar.Inventory.DeviceFleetOrdinal
   alias ServiceRadar.Inventory.DeviceIdentifier
   alias ServiceRadar.Inventory.DevicePubSub
   alias ServiceRadar.Inventory.Identity.Address
@@ -313,12 +314,21 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   end
 
   defp take_purged_pins(pins, previous_live_ids, pipeline) do
-    if MapSet.size(previous_live_ids) == 0 do
+    absent_ids = for {uid, :absent} <- pins, do: uid
+
+    if absent_ids == [] do
       {pins, MapSet.new()}
     else
+      known_ids =
+        DeviceFleetOrdinal
+        |> where([ordinal], ordinal.uid in ^absent_ids)
+        |> select([ordinal], ordinal.uid)
+        |> Repo.all()
+        |> Enum.into(previous_live_ids)
+
       {purged, rest} =
         Map.split_with(pins, fn {device_id, pin} ->
-          pin == :absent and MapSet.member?(previous_live_ids, device_id)
+          pin == :absent and MapSet.member?(known_ids, device_id)
         end)
 
       purged_ids = purged |> Map.keys() |> Enum.sort()
@@ -610,9 +620,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       {:ok, written} ->
         dispatch_committed_topology_effects(written)
 
-        if written.surviving != [] or written.rejected != [] do
-          record_job_runs(updates, status: :success, source_kind: :topology)
-        end
+        record_job_runs(updates, status: :success, source_kind: :topology)
 
         :ok
 
@@ -815,7 +823,10 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   def live_topology_retry_ids(stale_records, pins, remap) do
     stale_records
     |> Enum.flat_map(&topology_record_device_ids/1)
-    |> Enum.filter(&is_integer(Map.get(pins, &1)))
+    |> Enum.filter(fn uid ->
+      pin = Map.get(pins, uid)
+      is_integer(pin) or pin == :merged or Map.get(remap, uid, uid) != uid
+    end)
     |> MapSet.new(&Map.get(remap, &1, &1))
   end
 
@@ -1628,15 +1639,10 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     pins = Fence.pin_batch([uid])
     {pins, retained} = Fence.take_retained(pins, :mapper_topology_candidate)
 
-    cond do
-      MapSet.member?(retained, uid) ->
-        {:error, :retained_tombstone}
-
-      Map.get(pins, uid) == :merged ->
-        {:ok, Resolver.follow_canonical_device_id(uid, actor)}
-
-      true ->
-        execute_create_endpoint_device(pins, uid, mac, candidate_ip, partition, attrs, actor)
+    if MapSet.member?(retained, uid) do
+      {:error, :retained_tombstone}
+    else
+      execute_create_endpoint_device(pins, uid, mac, candidate_ip, partition, attrs, actor)
     end
   end
 
@@ -1969,32 +1975,27 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     pins = Fence.pin_batch([uid])
     {pins, retained} = Fence.take_retained(pins, pipeline)
 
-    cond do
-      MapSet.member?(retained, uid) ->
-        {:error, :retained_tombstone}
+    if MapSet.member?(retained, uid) do
+      {:error, :retained_tombstone}
+    else
+      case Fence.fenced_write(pins, pipeline, fn stale ->
+             if MapSet.member?(stale, uid) do
+               {:error, :identity_fence_stale}
+             else
+               Device
+               |> Ash.Changeset.for_create(:create, attrs)
+               |> Ash.create(actor: actor)
+             end
+           end) do
+        {:ok, {_device, _stale}} ->
+          {:ok, uid}
 
-      Map.get(pins, uid) == :merged ->
-        {:ok, Resolver.follow_canonical_device_id(uid, actor)}
+        {:error, %Invalid{errors: errors}} ->
+          recover_existing_device_uid(uid, ip, errors, actor)
 
-      true ->
-        case Fence.fenced_write(pins, pipeline, fn stale ->
-               if MapSet.member?(stale, uid) do
-                 {:error, :identity_fence_stale}
-               else
-                 Device
-                 |> Ash.Changeset.for_create(:create, attrs)
-                 |> Ash.create(actor: actor)
-               end
-             end) do
-          {:ok, {_device, _stale}} ->
-            {:ok, uid}
-
-          {:error, %Invalid{errors: errors}} ->
-            recover_existing_device_uid(uid, ip, errors, actor)
-
-          {:error, reason} ->
-            {:error, reason}
-        end
+        {:error, reason} ->
+          {:error, reason}
+      end
     end
   end
 
@@ -3045,10 +3046,10 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
         if management_device_id && created_uid == device_uid do
           if Repo.in_transaction?() do
             NotificationQueue.after_commit(fn ->
-              TopologyGraph.upsert_managed_by(device_uid, management_device_id)
+              publish_stored_management_links([device_uid])
             end)
           else
-            TopologyGraph.upsert_managed_by(device_uid, management_device_id)
+            publish_stored_management_links([device_uid])
           end
         end
 
