@@ -716,9 +716,9 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
     batch = %{
       actor: actor,
-      attempt: 1,
       merged: merged,
       payload: payload,
+      committed: nil,
       bootstrap?: topology_metric_bootstrap_enabled?(records)
     }
 
@@ -799,11 +799,17 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
           |> Enum.split_with(&topology_endpoint_in_set?(&1, stale))
 
         retry =
-          if stale_records != [] and batch.attempt == 1 do
+          if stale_records != [] and is_nil(batch.committed) do
             topology_retry_snapshot(stale_records, pins, stale, batch)
           end
 
-        eligible = filter_current_topology_owners(fresh_records, batch.payload)
+        eligible =
+          fresh_records
+          |> revalidate_topology_owners(batch.payload)
+          |> Enum.filter(fn record ->
+            is_nil(batch.committed) or
+              record.mapper_order > Map.get(batch.committed, normalized_topology_key(record), -1)
+          end)
 
         case execute_topology_bulk(eligible, pins, batch) do
           {:ok, written} -> {:ok, {written, invalid_redirects, retry}}
@@ -860,14 +866,14 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     MapSet.new(scrubbed)
   end
 
-  defp filter_current_topology_owners(records, payload) do
+  defp revalidate_topology_owners(records, payload) do
     {inferred, ordinary} = Enum.split_with(records, &(&1[:resolved_fields] == :wireguard))
 
     tunnels =
       if inferred == [] do
-        MapSet.new()
+        %{}
       else
-        MapSet.new(deterministic_wireguard_links(payload), &wireguard_key/1)
+        Map.new(deterministic_wireguard_links(payload), &{wireguard_key(&1), &1})
       end
 
     evidence =
@@ -876,14 +882,22 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     indexes = topology_indexes(for {original, _} <- evidence, original, do: original)
     owners = address_owners(for {_, ip} <- evidence, ip, do: ip)
 
-    Enum.filter(records, fn record ->
+    Enum.flat_map(records, fn record ->
       case Map.get(record, :resolved_fields, %{}) do
         :wireguard ->
-          MapSet.member?(tunnels, wireguard_key(record))
+          case Map.get(tunnels, wireguard_key(record)) do
+            nil -> []
+            current -> [Map.put(current, :mapper_order, record.mapper_order)]
+          end
 
         fields ->
           index = indexes[normalize_partition(record.partition)]
-          Enum.all?(fields, &current_topology_owner?(&1, record, index, owners))
+
+          if Enum.all?(fields, &current_topology_owner?(&1, record, index, owners)) do
+            [record]
+          else
+            []
+          end
       end
     end)
   end
@@ -1007,18 +1021,17 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     committed = Map.new(written.surviving, &{normalized_topology_key(&1), &1.mapper_order})
 
     tagged =
-      for record <- records,
-          remapped = remap_topology_record(record, remap),
-          record.mapper_order > Map.get(committed, normalized_topology_key(remapped), -1),
-          do: {topology_record_origins(record), remapped}
+      Enum.map(records, fn record ->
+        {topology_record_origins(record), remap_topology_record(record, remap)}
+      end)
 
     ids = Enum.flat_map(tagged, fn {_, record} -> topology_record_device_ids(record) end)
     run_test_hook(:mapper_topology_before_retry_pin)
 
     targets = Map.take(retry_pins, ids)
 
-    second_result =
-      write_fenced_topology_tagged(tagged, %{batch | attempt: 2}, targets, redirects, live_ids)
+    retry_batch = %{batch | committed: committed}
+    second_result = write_fenced_topology_tagged(tagged, retry_batch, targets, redirects, live_ids)
 
     combine_topology_attempt_results(written, second_result)
   rescue

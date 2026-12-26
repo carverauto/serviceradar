@@ -100,6 +100,42 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTopologyFenceDbTest do
              links_for_local!(local, actor)
   end
 
+  test "a redirected WireGuard tunnel keeps one canonical direction on replay", %{actor: actor} do
+    [source, peer, survivor] =
+      [
+        seed_device!(actor, "192.0.2.91", "00:00:5e:00:53:91", "router-d.example.com", 12),
+        seed_device!(actor, "192.0.2.92", "00:00:5e:00:53:92", "router-e.example.com", 12),
+        seed_device!(actor, "192.0.2.93", "00:00:5e:00:53:93", "router-f.example.com", 12)
+      ]
+      |> Enum.sort_by(& &1.uid)
+
+    anchor = seed_device!(actor, "192.0.2.94", "00:00:5e:00:53:94", "switch-a.example.com")
+    seed_interface!(actor, source.uid, source.ip, 1, "wg-source", ["198.51.100.92"])
+    seed_interface!(actor, peer.uid, peer.ip, 1, "wg-peer", ["198.51.100.93"])
+
+    once(fn ->
+      assert :ok =
+               IdentityReconciler.merge_devices(source.uid, survivor.uid,
+                 actor: actor,
+                 reason: "manual_merge"
+               )
+    end)
+
+    payload = Jason.encode!([topology_entry(anchor, peer, 2, "eth2")])
+
+    for _ <- 1..2 do
+      assert :ok = MapperResultsIngestor.ingest_topology(payload, %{})
+      assert [] = links_for_local!(survivor.uid, actor)
+      assert [link] = links_for_local!(peer.uid, actor)
+      assert link.protocol == "wireguard-derived"
+      assert link.local_device_ip == peer.ip
+      assert link.local_if_name == "wg-peer"
+      assert link.neighbor_device_id == survivor.uid
+      assert link.neighbor_mgmt_addr == survivor.ip
+      assert link.neighbor_port_id == "wg-source"
+    end
+  end
+
   test "concurrent merge between pin and write redirects links and interface settings to survivor",
        ctx do
     %{actor: actor} = ctx
