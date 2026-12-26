@@ -108,6 +108,28 @@ defmodule ServiceRadar.Inventory.Identity.StrandedRowInventoryTest do
                  StrandedRowInventory.fetch(table)
       end
 
+      assert {:ok,
+              %StrandedRowInventory{
+                disposition: :cannot_reassign,
+                device_columns: ["management_device_id"]
+              }} = StrandedRowInventory.fetch("platform.ocsf_devices")
+
+      assert {:ok,
+              %StrandedRowInventory{
+                disposition: :cannot_reassign,
+                device_columns: ["device_uids", "merged_into"]
+              }} = StrandedRowInventory.fetch("platform.identity_deduplication_tasks")
+
+      for table <- [
+            "platform.vulnerability_scan_checks",
+            "platform.web_property_bindings"
+          ] do
+        assert {:ok, %StrandedRowInventory{disposition: :leave, device_columns: ["device_uid"]}} =
+                 StrandedRowInventory.fetch(table)
+      end
+
+      assert :error = StrandedRowInventory.fetch("platform.endpoint_vulnerability_matches")
+      assert :error = StrandedRowInventory.fetch("platform.runtime_topology_links")
       assert :error = StrandedRowInventory.fetch("platform.does_not_exist")
     end
 

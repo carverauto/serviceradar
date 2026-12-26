@@ -21,10 +21,12 @@ defmodule ServiceRadar.Inventory.Identity.StrandedRowInventory do
       for `:reassign` tables; `nil` for `:leave` and `:cannot_reassign` tables.
     * `reason` - concise justification for the table disposition.
 
-  `platform.ocsf_devices` is the device identity root table itself rather than a
-  device-keyed child table and is intentionally excluded. Non-identity columns
-  such as counts, flags, OAuth device-flow identifiers, and numeric ordinals
-  (`exposure_reconciliation_checks.device_ord`) are likewise excluded.
+  `platform.ocsf_devices` is included as `:cannot_reassign` because its
+  self-referential `management_device_id` column links to another device record
+  and is resolved directly by the SNMP compiler rather than repointed by generic
+  stranded-row repair. Non-identity columns such as counts, flags, OAuth
+  device-flow identifiers, and numeric ordinals
+  (`exposure_reconciliation_checks.device_ord`) are excluded.
   """
 
   @enforce_keys [:table, :device_columns, :disposition, :reason]
@@ -298,7 +300,7 @@ defmodule ServiceRadar.Inventory.Identity.StrandedRowInventory do
     },
 
     # -----------------------------------------------------------------------
-    # :cannot_reassign (15 tables — immutability, CHECK/PK/unique constraints,
+    # :cannot_reassign (16 tables — immutability, CHECK/PK/unique constraints,
     # permanent identity keys, or multi-device array keys)
     # -----------------------------------------------------------------------
     %{
@@ -402,12 +404,12 @@ defmodule ServiceRadar.Inventory.Identity.StrandedRowInventory do
     },
     %{
       table: "platform.identity_deduplication_tasks",
-      device_columns: ["device_uids"],
+      device_columns: ["device_uids", "merged_into"],
       keyset_column: nil,
       disposition: :cannot_reassign,
       conflict_strategy: nil,
       reason:
-        "Deduplication task queue keyed by candidate_key derived from the device_uids array; cannot be repointed row-by-row without recomputing candidate_key."
+        "Deduplication task queue keyed by candidate_key derived from device_uids with merged_into recording the winning UID; cannot be repointed row-by-row without recomputing candidate_key."
     },
     %{
       table: "platform.identity_distinct_assertions",
@@ -426,6 +428,15 @@ defmodule ServiceRadar.Inventory.Identity.StrandedRowInventory do
       conflict_strategy: nil,
       reason:
         "Historical disagreement row guarded by partial unique index on (device_uid, fact_key) for open rows; repointing obscures which device record disagreed."
+    },
+    %{
+      table: "platform.ocsf_devices",
+      device_columns: ["management_device_id"],
+      keyset_column: nil,
+      disposition: :cannot_reassign,
+      conflict_strategy: nil,
+      reason:
+        "Canonical device root table with a self-referential management_device_id resolved by the SNMP compiler; never repointed by generic stranded-row repair."
     },
     %{
       table: "platform.source_identity_conflicts",
@@ -681,15 +692,6 @@ defmodule ServiceRadar.Inventory.Identity.StrandedRowInventory do
         "Point-in-time vulnerability assessment keyed by (device_uid, package_identity_key, cve_id); re-evaluated on scan/lifecycle advance."
     },
     %{
-      table: "platform.endpoint_vulnerability_matches",
-      device_columns: ["device_uid"],
-      keyset_column: nil,
-      disposition: :leave,
-      conflict_strategy: nil,
-      reason:
-        "Point-in-time vulnerability match evidence; re-evaluated by the vulnerability matcher rather than repair."
-    },
-    %{
       table: "platform.integration_update_run_targets",
       device_columns: ["canonical_device_uid"],
       keyset_column: nil,
@@ -938,14 +940,6 @@ defmodule ServiceRadar.Inventory.Identity.StrandedRowInventory do
         "No merge handler yet (deferred to task 10.2); operator-configured remote-access target."
     },
     %{
-      table: "platform.runtime_topology_links",
-      device_columns: ["local_device_id", "neighbor_device_id"],
-      keyset_column: nil,
-      disposition: :leave,
-      conflict_strategy: nil,
-      reason: "Derived runtime topology projection refreshed from current observations."
-    },
-    %{
       table: "platform.sweep_group_declared_targets",
       device_columns: ["device_uid"],
       keyset_column: nil,
@@ -962,6 +956,24 @@ defmodule ServiceRadar.Inventory.Identity.StrandedRowInventory do
       conflict_strategy: nil,
       reason:
         "Derived layout projection keyed by (layout_version, device_id); recomputed by topology layout jobs."
+    },
+    %{
+      table: "platform.vulnerability_scan_checks",
+      device_columns: ["device_uid"],
+      keyset_column: nil,
+      disposition: :leave,
+      conflict_strategy: nil,
+      reason:
+        "Current scan-to-check link keyed by scan_ref (ON DELETE CASCADE to endpoint_inventory_scans); no merge handler yet (deferred to task 10.2)."
+    },
+    %{
+      table: "platform.web_property_bindings",
+      device_columns: ["device_uid"],
+      keyset_column: nil,
+      disposition: :leave,
+      conflict_strategy: nil,
+      reason:
+        "No merge handler yet (deferred to task 10.2); origin_device bindings carry a partial unique index on (web_property_id, device_uid) and need collision policy."
     }
   ]
 
