@@ -178,21 +178,41 @@ defmodule ServiceRadar.Logging.SecretRedactionTest do
     assert SecretRedaction.redact_text(text) == text
   end
 
-  test "masks the SNMP community key in text however its separator is written" do
-    for key <- ["snmp_community", "snmp.community", "snmp-community", "SNMP.Community"] do
+  @snmp_community_keys [
+    "snmp_community",
+    "snmp.community",
+    "snmp-community",
+    "snmp community",
+    "SNMP.Community",
+    "SNMP community"
+  ]
+
+  test "masks the SNMP community key in text in every spelling a structured key accepts" do
+    for key <- @snmp_community_keys do
+      assert SecretRedaction.sensitive_key?(key)
+
       assert SecretRedaction.redact_text("trap from 192.0.2.10 #{key}=example-community") ==
                "trap from 192.0.2.10 #{key}=[REDACTED]"
 
       assert SecretRedaction.redact_text(~s({"#{key}":"example-community"})) ==
                ~s({"#{key}":"[REDACTED]"})
+
+      assert SecretRedaction.redact_text("{#{key}, example-community}") == "{#{key}, [REDACTED]}"
     end
 
-    text = "route from 192.0.2.1 community: 64500:100 bgp.community=64500:200"
-    assert SecretRedaction.redact_text(text) == text
+    assert SecretRedaction.redact_text("SNMP community: example-community") ==
+             "SNMP community: [REDACTED]"
+
+    for text <- [
+          "route from 192.0.2.1 community: 64500:100 bgp.community=64500:200",
+          "ip community-list standard EXAMPLE-LIST permit 64500:100"
+        ] do
+      assert SecretRedaction.redact_text(text) == text
+    end
   end
 
   test "masks an unquoted SNMP community that starts with a number sign" do
-    for key <- ["snmp_community", "snmp.community", "snmp-community", "SNMP.Community"] do
+    for key <- @snmp_community_keys do
       assert SecretRedaction.redact_text("trap from 192.0.2.10 #{key}=#example-community") ==
                "trap from 192.0.2.10 #{key}=[REDACTED]"
 

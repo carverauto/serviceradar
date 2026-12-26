@@ -98,24 +98,24 @@ defmodule ServiceRadar.Logging.SnmpTrapRedaction do
   defp redact_trap_text(map, key, communities) do
     case Map.get(map, key) do
       text when is_binary(text) ->
-        %{map | key => Enum.reduce(communities, text, &redact_trap_suffix/2)}
+        %{map | key => redact_trap_suffix(text, communities)}
 
       _other ->
         map
     end
   end
 
-  defp redact_trap_suffix(community, text) do
-    cond do
-      text == community ->
-        SecretRedaction.redacted()
+  defp redact_trap_suffix(text, communities) do
+    communities
+    |> Enum.sort_by(&byte_size/1, :desc)
+    |> Enum.find(&(text == &1 or String.ends_with?(text, ": " <> &1)))
+    |> case do
+      nil ->
+        text
 
-      String.ends_with?(text, ": " <> community) ->
+      community ->
         binary_part(text, 0, byte_size(text) - byte_size(community)) <>
           SecretRedaction.redacted()
-
-      true ->
-        text
     end
   end
 end

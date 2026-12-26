@@ -95,4 +95,40 @@ defmodule ServiceRadar.Logging.SnmpTrapRedactionTest do
       refute inspect(redacted) =~ "example-community"
     end
   end
+
+  test "masks the whole forwarded community when the header community is part of it" do
+    # The header community is a suffix of the forwarded one, then a prefix.
+    for {header, forwarded} <- [{"public", "example: public"}, {"example", "example: public"}] do
+      record = %{
+        "body" => "SNMP trap from 192.0.2.10: " <> forwarded,
+        "attributes" => %{
+          "snmp" => %{
+            "community" => header,
+            "detail" => forwarded,
+            "varbinds" => [
+              %{"oid" => "1.3.6.1.6.3.18.1.4.0", "value" => "OCTET STRING: " <> forwarded}
+            ]
+          }
+        }
+      }
+
+      redacted = SecretRedaction.redact_snmp_trap(record)
+
+      assert redacted["body"] == "SNMP trap from 192.0.2.10: [REDACTED]"
+      assert redacted["attributes"]["snmp"]["detail"] == "[REDACTED]"
+
+      payload = %{
+        "community" => header,
+        "body" => "SNMP trap from 192.0.2.10: " <> forwarded,
+        "varbinds" => [
+          %{"oid" => "1.3.6.1.6.3.18.1.4.0", "value" => "OCTET STRING: " <> forwarded}
+        ]
+      }
+
+      assert SecretRedaction.strip_snmp_trap_community(payload) == %{
+               "body" => "SNMP trap from 192.0.2.10: [REDACTED]",
+               "varbinds" => []
+             }
+    end
+  end
 end
