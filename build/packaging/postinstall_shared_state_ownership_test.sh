@@ -567,3 +567,182 @@ EOF
         fi
     done
 done
+
+# A directory whose mode the script tightens while it holds it gets that mode back
+# when the script stops early, so a rerun sees the original mode.
+profile_dir="$test_root/var/lib/serviceradar/endpoint-inventory/profile"
+prepare_fixture
+prepare_outside_dir
+mkdir -p "$profile_dir"
+chmod 2770 "$profile_dir"
+[[ "$(stat -c '%a' "$profile_dir")" == 2770 ]]
+ln -s "$test_root/outside" "$test_root/var/lib/serviceradar/endpoint-inventory/spool"
+if run_agent_postinstall > "$test_root/install.log" 2>&1; then
+    echo "postinstall accepted symlinked endpoint-inventory/spool" >&2
+    exit 1
+fi
+assert_outside_dir_unchanged endpoint-inventory/spool
+[[ "$(stat -c '%a' "$profile_dir")" == 2770 ]]
+rm "$test_root/var/lib/serviceradar/endpoint-inventory/spool"
+run_agent_postinstall
+[[ "$(stat -c '%u:%g:%a' "$profile_dir")" == "$service_owner:2770" ]]
+
+prepare_fixture
+prepare_outside_dir
+mkdir -p "$checkers_dir/sweep"
+chmod 0775 "$checkers_dir"
+chmod 0770 "$checkers_dir/sweep"
+ln -s "$test_root/outside/sentinel" "$test_root/etc/serviceradar/agent.json"
+if run_agent_postinstall > "$test_root/install.log" 2>&1; then
+    echo "postinstall accepted symlinked agent.json" >&2
+    exit 1
+fi
+assert_outside_dir_unchanged agent.json
+[[ "$(stat -c '%a' "$checkers_dir")" == 775 ]]
+[[ "$(stat -c '%a' "$checkers_dir/sweep")" == 770 ]]
+rm "$test_root/etc/serviceradar/agent.json"
+run_agent_postinstall
+[[ "$(stat -c '%u:%g:%a' "$checkers_dir")" == "$service_owner:775" ]]
+[[ "$(stat -c '%u:%g:%a' "$checkers_dir/sweep")" == "$service_owner:770" ]]
+
+# Without root the service and root accounts are the same uid, so the agent script
+# runs with tokens for them and stand-ins that record each chown. Every change below
+# a shared directory must happen while root holds the directory it is in, and each
+# prepared path must end with the owner the package gives it.
+root_token=held-by-root:held-by-root
+service_token=held-by-service:held-by-service
+rootgroup_token=held-by-root:held-by-service
+service_real="$service_owner"
+rootgroup_real="$(id -u):${service_owner#*:}"
+
+last_owner() {
+    awk -v path="$1" '
+        $2 == path || ($3 == "recursive" && index(path, $2 "/") == 1) { owner = $1 }
+        END { print owner }
+    ' "$test_root/owners.log"
+}
+
+record_command() {
+    local name="$1" real="$2" arg path shared dir recursive="" nofollow="" owner=""
+    local -a args=()
+    shift 2
+    for arg; do
+        [[ "$arg" != -*R* ]] || recursive=recursive
+        [[ "$arg" != -*h* ]] || nofollow=1
+    done
+    for arg; do
+        [[ "$arg" == /* ]] || continue
+        path="${arg%/}"
+        for shared in "$test_root/etc/serviceradar" "$test_root/var/lib/serviceradar"; do
+            [[ "$path" == "$shared"/* ]] || continue
+            dir="$(dirname "$path")"
+            if [[ "$(last_owner "$dir")" != "$root_token" ]] ||
+                (( 0$(stat -c '%a' "$dir") & 022 )); then
+                echo "$name $path" >> "$test_root/unheld.log"
+            fi
+        done
+    done
+    for arg; do
+        if [[ "$name" == chown && "$arg" != -* ]]; then
+            if [[ -z "$owner" ]]; then
+                owner="$arg"
+                case "$owner" in
+                    "$root_token") arg="$root_real" ;;
+                    "$service_token") arg="$service_real" ;;
+                    "$rootgroup_token") arg="$rootgroup_real" ;;
+                esac
+                [[ -n "$nofollow" ]] || owner="follows-links:$owner"
+            else
+                echo "$owner ${arg%/} $recursive" >> "$test_root/owners.log"
+            fi
+        fi
+        args+=("$arg")
+    done
+    exec "$real" "${args[@]}"
+}
+
+prepare_fixture
+state_dir="$test_root/var/lib/serviceradar"
+etc_dir="$test_root/etc/serviceradar"
+mkdir -p "$state_dir/agent/versions/seed-installed" "$state_dir/cache" \
+    "$state_dir/endpoint-inventory/spool" "$etc_dir/checkers/sweep" "$etc_dir/sidecars" \
+    "$etc_dir/host-trust" "$test_root/usr/local/bin"
+touch "$state_dir/cache/stale.json" "$state_dir/endpoint-inventory/spool/stale.json" \
+    "$etc_dir/checkers/sweep/sweep.json" "$etc_dir/sidecars/sidecar.json"
+printf '%s\n' '{"agent_id":"example-agent"}' > "$etc_dir/agent.json"
+printf '#!/bin/sh\n' > "$test_root/usr/local/bin/serviceradar-agent-updater"
+chmod 0755 "$test_root/usr/local/bin/serviceradar-agent-updater"
+chmod 0775 "$etc_dir" "$state_dir" "$state_dir/endpoint-inventory"
+chmod 0777 "$etc_dir/checkers"
+chmod 2770 "$state_dir/endpoint-inventory/spool"
+: > "$test_root/owners.log"
+for command in chown chmod mkdir; do
+    {
+        echo '#!/usr/bin/env bash'
+        printf '%s=%q\n' test_root "$test_root" root_token "$root_token" \
+            service_token "$service_token" rootgroup_token "$rootgroup_token" \
+            root_real "$runner_owner" service_real "$service_real" rootgroup_real "$rootgroup_real"
+        declare -f last_owner record_command
+        printf 'record_command %q %q "$@"\n' "$command" "$(command -v "$command")"
+    } > "$test_root/bin/$command"
+    chmod +x "$test_root/bin/$command"
+done
+sed -e "s|/var/lib/serviceradar|$test_root/var/lib/serviceradar|g" \
+    -e "s|/etc/serviceradar|$test_root/etc/serviceradar|g" \
+    -e "s|/usr/local/bin/|$test_root/usr/local/bin/|g" \
+    -e "s|/usr/lib/serviceradar|$test_root/usr/lib/serviceradar|g" \
+    -e "s|serviceradar:serviceradar|$service_token|g" \
+    -e "s|root:serviceradar|$rootgroup_token|g" \
+    -e "s|root:root|$root_token|g" \
+    "$agent_postinstall" > "$test_root/agent_postinstall"
+PATH="$test_root/bin:$PATH" sh "$test_root/agent_postinstall" > "$test_root/install.log" 2>&1 || {
+    cat "$test_root/install.log" >&2
+    exit 1
+}
+if [[ -e "$test_root/unheld.log" ]]; then
+    echo "postinstall changed paths the service account could replace:" >&2
+    cat "$test_root/unheld.log" >&2
+    exit 1
+fi
+for spec in \
+    service:/var/lib/serviceradar \
+    service:/var/lib/serviceradar/agent \
+    service:/var/lib/serviceradar/agent/tmp \
+    service:/var/lib/serviceradar/agent/versions \
+    service:/var/lib/serviceradar/agent/versions/seed-installed \
+    service:/var/lib/serviceradar/cache \
+    service:/var/lib/serviceradar/cache/stale.json \
+    service:/var/lib/serviceradar/endpoint-inventory \
+    service:/var/lib/serviceradar/endpoint-inventory/profile \
+    service:/var/lib/serviceradar/endpoint-inventory/spool \
+    service:/var/lib/serviceradar/endpoint-inventory/spool/stale.json \
+    service:/var/lib/serviceradar/endpoint-inventory/cache \
+    service:/var/lib/serviceradar/endpoint-inventory/tmp \
+    root:/etc/serviceradar \
+    service:/etc/serviceradar/agent.json \
+    root:/etc/serviceradar/host-trust \
+    service:/etc/serviceradar/checkers \
+    service:/etc/serviceradar/checkers/sweep \
+    service:/etc/serviceradar/checkers/sweep/sweep.json \
+    service:/etc/serviceradar/sidecars \
+    service:/etc/serviceradar/sidecars/sidecar.json \
+    root:/usr/lib/serviceradar/addons \
+    rootgroup:/usr/local/bin/serviceradar-agent-updater; do
+    path="$test_root${spec#*:}"
+    case "${spec%%:*}" in
+        service) want="$service_token" ;;
+        root) want="$root_token" ;;
+        rootgroup) want="$rootgroup_token" ;;
+    esac
+    got="$(last_owner "$path")"
+    case "$path" in
+        "$etc_dir"/* | "$state_dir"/*) ;;
+        *) got="${got#follows-links:}" ;;
+    esac
+    if [[ "$got" != "$want" ]]; then
+        echo "postinstall left $path to ${got:-no owner}, want $want" >&2
+        exit 1
+    fi
+done
+[[ "$(stat -c '%a' "$etc_dir/checkers")" == 777 ]]
+[[ "$(stat -c '%a' "$state_dir/endpoint-inventory/spool")" == 2770 ]]
