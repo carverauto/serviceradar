@@ -658,6 +658,70 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinksTest do
     assert second.identifier_moves == 0
   end
 
+  test "retires a live duplicate when an operator-deleted row holds the device partition", %{
+    actor: actor,
+    tmp_dir: tmp_dir
+  } do
+    seed = System.unique_integer([:positive])
+    agent_uid = "sr:agent-occupied-partition-#{seed}"
+    host = "sr-agent-occupied-partition-#{seed}.example.com"
+    partition = "lab-#{seed}"
+
+    device =
+      create_device(
+        "sr:agent-links-occupied-live-#{seed}",
+        host,
+        TestSupport.unique_device_ip(),
+        actor,
+        partition: partition
+      )
+
+    tombstone =
+      create_device(
+        "sr:agent-links-occupied-deleted-#{seed}",
+        "occupied-deleted-#{seed}.example.com",
+        TestSupport.unique_device_ip(),
+        actor
+      )
+
+    Repo.query!("UPDATE platform.ocsf_devices SET agent_id = $1 WHERE uid = $2", [
+      agent_uid,
+      device.uid
+    ])
+
+    assert {:ok, _} = Device.soft_delete(tombstone, "ui_delete", "operator-1", actor: actor)
+    {:ok, protected} = seed_agent_id(actor, tombstone.uid, agent_uid, partition)
+    {:ok, kept} = seed_agent_id(actor, device.uid, agent_uid, "default")
+    {:ok, duplicate} = seed_agent_id(actor, device.uid, agent_uid, "alt-#{seed}")
+    agent = register_agent(agent_uid, host, TestSupport.unique_device_ip(), device.uid, actor)
+
+    preview = AgentLinks.run(:dry_run, [agent_uids: [agent.uid]], nil, actor)
+    assert preview.identifier_archives == 1
+    assert preview.identifier_moves == 0
+
+    report = execute(agent, tmp_dir, actor)
+
+    assert report.errors == 0
+    assert report.identifier_archives == 1
+
+    %{rows: live_rows} =
+      Repo.query!(
+        "SELECT id, device_id, partition FROM platform.device_identifiers WHERE identifier_type = 'agent_id' AND identifier_value = $1 ORDER BY id",
+        [agent_uid]
+      )
+
+    assert live_rows == [
+             [protected.id, tombstone.uid, partition],
+             [kept.id, device.uid, "default"]
+           ]
+
+    assert %{rows: [[_]]} =
+             Repo.query!(
+               "SELECT archive_reason FROM platform.device_identifier_archive WHERE id = $1",
+               [duplicate.id]
+             )
+  end
+
   defp seed_agent_id(actor, device_uid, agent_uid, partition) do
     DeviceIdentifier
     |> Ash.Changeset.for_create(:upsert, %{

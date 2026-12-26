@@ -423,6 +423,27 @@ defmodule ServiceRadar.Inventory.AgentLinkRepairWorkerTest do
     assert archived == [[null_row.id, "duplicate_agent_id_partition"]]
   end
 
+  test "does not register an agent_id an operator-deleted device holds on its column", %{
+    actor: actor
+  } do
+    agent_uid = unique_agent_uid()
+    {:ok, tombstone} = create_device(actor)
+    assert {:ok, _} = Device.soft_delete(tombstone, "ui_delete", "operator-1", actor: actor)
+
+    ServiceRadar.Repo.query!("UPDATE platform.ocsf_devices SET agent_id = $1 WHERE uid = $2", [
+      agent_uid,
+      tombstone.uid
+    ])
+
+    {:ok, device} = create_device(actor)
+    {:ok, _agent} = create_agent(actor, agent_uid, device.uid)
+
+    stats = AgentLinkRepairWorker.run_repair()
+
+    assert stats.errors == 0
+    assert agent_identifiers(actor, agent_uid) == []
+  end
+
   defp create_device(actor, opts \\ []) do
     uid = "sr:" <> Ecto.UUID.generate()
     seed = System.unique_integer([:positive, :monotonic])

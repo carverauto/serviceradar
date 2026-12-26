@@ -381,9 +381,9 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
         :register ->
           {[], [], false, true}
 
-        {:reconcile, keeper, surplus} ->
+        {:reconcile, keeper, surplus, fix_partition?} ->
           moves = if keeper.device_id != target_uid, do: [keeper], else: []
-          {moves, surplus, keeper.partition != target_partition, false}
+          {moves, surplus, fix_partition?, false}
 
         {:protected, _protected} ->
           {[], [], false, false}
@@ -819,7 +819,7 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
         %{
           action: :skip_operator_deleted_agent_identifier,
           table: "platform.device_identifiers",
-          ids: Enum.map(changes.protected, & &1.id),
+          ids: changes.protected |> Enum.map(& &1.id) |> Enum.reject(&is_nil/1),
           extra: %{agent_uid: agent_uid, to: target_uid}
         }
       ]

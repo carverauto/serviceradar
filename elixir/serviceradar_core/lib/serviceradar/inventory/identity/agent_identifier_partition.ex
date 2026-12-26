@@ -29,7 +29,7 @@ defmodule ServiceRadar.Inventory.Identity.AgentIdentifierPartition do
   @archive_reason "duplicate_agent_id_partition"
 
   @type row :: %{
-          id: integer(),
+          id: integer() | nil,
           device_id: String.t() | nil,
           partition: String.t() | nil,
           protected?: boolean()
@@ -58,39 +58,40 @@ defmodule ServiceRadar.Inventory.Identity.AgentIdentifierPartition do
 
   @doc """
   The agent's `:agent_id` identifier rows, each flagged `protected?` when an
-  operator deleted its device.
+  operator deleted its device, plus a protected row with a nil `id` for each
+  operator-deleted device that holds the agent id only on its column.
   """
   @spec rows(String.t()) :: [row()]
   def rows(agent_uid), do: read_rows(agent_uid, "")
 
   @doc """
   What reconciling `rows` onto `target_uid` in `partition` does: register a
-  new row, reconcile a keeper and its surplus, or change nothing because an
-  operator-deleted device holds a row. Protected rows are never moved or
-  archived; live duplicates are still retired when the keeper is already on
-  `target_uid` and normalizing it cannot collide with a protected row.
+  new row, reconcile a keeper and its surplus (normalizing the keeper's
+  partition when the flag is set), or change nothing because an
+  operator-deleted device holds the agent id. Protected rows are never moved
+  or archived. While one exists, nothing is registered or moved onto
+  `target_uid`, but live duplicates are still retired when the keeper is
+  already there, and its partition is normalized only when no protected row
+  occupies the target partition.
   """
   @spec decide([row()], String.t(), String.t()) ::
-          :register | {:reconcile, row(), [row()]} | {:protected, [row()]}
+          :register | {:reconcile, row(), [row()], boolean()} | {:protected, [row()]}
   def decide(rows, target_uid, partition) do
     {protected, live} = Enum.split_with(rows, & &1.protected?)
+    occupied? = Enum.any?(protected, &(&1.partition == partition))
 
-    case {protected, select_keeper(live, target_uid, partition)} do
-      {[], {nil, []}} ->
+    case select_keeper(live, target_uid, partition) do
+      {nil, []} when protected == [] ->
         :register
 
-      {[], {keeper, surplus}} ->
-        {:reconcile, keeper, surplus}
+      {keeper, surplus} when protected == [] ->
+        {:reconcile, keeper, surplus, keeper.partition != partition}
 
-      {protected, {nil, []}} ->
+      {%{device_id: ^target_uid} = keeper, surplus} ->
+        {:reconcile, keeper, surplus, keeper.partition != partition and not occupied?}
+
+      _ ->
         {:protected, protected}
-
-      {protected, {keeper, surplus}} ->
-        if keeper.device_id == target_uid and
-             (keeper.partition == partition or
-                not Enum.any?(protected, &(&1.partition == partition))),
-           do: {:reconcile, keeper, surplus},
-           else: {:protected, protected}
     end
   end
 
@@ -126,9 +127,9 @@ defmodule ServiceRadar.Inventory.Identity.AgentIdentifierPartition do
             :register ->
               register(agent_uid, target_uid, partition, source, actor)
 
-            {:reconcile, keeper, surplus} ->
+            {:reconcile, keeper, surplus, fix_partition?} ->
               keeper
-              |> reconcile_rows(surplus, target_uid, partition, actor)
+              |> reconcile_rows(surplus, target_uid, partition, fix_partition?, actor)
               |> Map.put(:protected, protected)
 
             {:protected, protected} ->
@@ -158,7 +159,7 @@ defmodule ServiceRadar.Inventory.Identity.AgentIdentifierPartition do
     end
   end
 
-  defp reconcile_rows(keeper, surplus, target_uid, partition, actor) do
+  defp reconcile_rows(keeper, surplus, target_uid, partition, fix_partition?, actor) do
     now = DateTime.utc_now()
 
     Enum.each(surplus, fn row ->
@@ -181,15 +182,15 @@ defmodule ServiceRadar.Inventory.Identity.AgentIdentifierPartition do
       end
 
     partition_fixed =
-      if keeper.partition == partition do
-        []
-      else
+      if fix_partition? do
         Repo.query!(
           "UPDATE platform.device_identifiers SET partition = $1, last_seen = $2 WHERE id = $3",
           [partition, now, keeper.id]
         )
 
         [keeper]
+      else
+        []
       end
 
     changes(partition, archived: surplus, moved: moved, partition_fixed: partition_fixed)
@@ -246,8 +247,26 @@ defmodule ServiceRadar.Inventory.Identity.AgentIdentifierPartition do
         [agent_uid, Device.operator_delete_reasons()]
       )
 
-    Enum.map(rows, fn [id, device_id, partition, protected?] ->
-      %{id: id, device_id: device_id, partition: partition, protected?: protected?}
-    end)
+    identifier_rows =
+      Enum.map(rows, fn [id, device_id, partition, protected?] ->
+        %{id: id, device_id: device_id, partition: partition, protected?: protected?}
+      end)
+
+    identifier_rows ++ column_holders(agent_uid, Enum.map(identifier_rows, & &1.device_id))
+  end
+
+  defp column_holders(agent_uid, row_device_ids) do
+    %{rows: rows} =
+      Repo.query!(
+        """
+        SELECT uid FROM platform.ocsf_devices
+        WHERE agent_id = $1 AND deleted_at IS NOT NULL AND deleted_reason = ANY($2)
+          AND NOT (uid = ANY($3))
+        ORDER BY uid
+        """,
+        [agent_uid, Device.operator_delete_reasons(), row_device_ids]
+      )
+
+    Enum.map(rows, fn [uid] -> %{id: nil, device_id: uid, partition: nil, protected?: true} end)
   end
 end
