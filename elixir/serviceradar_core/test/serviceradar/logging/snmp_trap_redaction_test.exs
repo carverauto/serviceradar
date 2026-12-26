@@ -44,7 +44,11 @@ defmodule ServiceRadar.Logging.SnmpTrapRedactionTest do
 
     assert SecretRedaction.redact_value(%{"snmp" => snmp})["snmp"]["detail"] == "[REDACTED]"
 
-    bgp_log = %{"body" => "route community: 64500:100", "attributes" => %{"community" => "64500:100"}}
+    bgp_log = %{
+      "body" => "route community: 64500:100",
+      "attributes" => %{"community" => "64500:100"}
+    }
+
     assert SecretRedaction.redact_snmp_trap(bgp_log) == bgp_log
   end
 

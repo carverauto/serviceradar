@@ -62,8 +62,11 @@ defmodule ServiceRadar.Logging.SnmpTrapRedaction do
     communities = communities(snmp)
     snmp = snmp |> redact_snmp_map() |> SecretRedaction.redact_value()
 
-    %{record | "attributes" => %{attributes | "snmp" => snmp}}
-    |> redact_trap_text("body", communities)
+    redact_trap_text(
+      %{record | "attributes" => %{attributes | "snmp" => snmp}},
+      "body",
+      communities
+    )
   end
 
   def redact_record(record), do: record

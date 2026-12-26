@@ -439,8 +439,10 @@ defmodule ServiceRadar.Logging.SecretRedaction do
       |> then(&(~S/(?:[a-z0-9]+_)*?(?:/ <> &1 <> ")"))
 
     quoted_name = ~S/["']?/ <> names <> ~S/["']?/
+
     snmp_community_name =
       ~S/["']?(?:[a-z0-9]+_)*?/ <> key_name_pattern("snmp_community") <> ~S/["']?/
+
     separator = ~S/\s*(?:=>|:|=)\s*/
     word_start = ~S/(?<![A-Za-z0-9_])/
 

@@ -13,7 +13,10 @@ defmodule ServiceRadar.EventWriter.Processors.LogsStructuredBodyTest do
 
   # Every value below is invented.
 
-  @other_varbind %{"oid" => "1.3.6.1.2.1.2.2.1.2.3", "value" => "OCTET STRING: synthetic link down"}
+  @other_varbind %{
+    "oid" => "1.3.6.1.2.1.2.2.1.2.3",
+    "value" => "OCTET STRING: synthetic link down"
+  }
 
   @varbinds [
     %{"oid" => "1.3.6.1.6.3.18.1.4.0", "value" => "OCTET STRING: example-community"},
@@ -62,14 +65,14 @@ defmodule ServiceRadar.EventWriter.Processors.LogsStructuredBodyTest do
 
   describe "an OTLP log with a structured body" do
     test "masks the community of an snmp map body" do
-      assert otlp_body(@snmp_body) |> Jason.decode!() == @masked_snmp_body
+      assert @snmp_body |> otlp_body() |> Jason.decode!() == @masked_snmp_body
     end
 
     test "masks a forwarded community varbind in a map body and in an array body" do
-      assert otlp_body(%{"varbinds" => @varbinds}) |> Jason.decode!() ==
+      assert %{"varbinds" => @varbinds} |> otlp_body() |> Jason.decode!() ==
                %{"varbinds" => @masked_varbinds}
 
-      assert otlp_body(@varbinds) |> Jason.decode!() == @masked_varbinds
+      assert @varbinds |> otlp_body() |> Jason.decode!() == @masked_varbinds
     end
 
     test "keeps a community that is not an SNMP one, byte for byte" do
@@ -163,7 +166,9 @@ defmodule ServiceRadar.EventWriter.Processors.LogsStructuredBodyTest do
     do: %AnyValue{value: {:array_value, %ArrayValue{values: Enum.map(value, &any_value/1)}}}
 
   defp any_value(value) when is_map(value) do
-    values = Enum.map(value, fn {key, nested} -> %KeyValue{key: key, value: any_value(nested)} end)
+    values =
+      Enum.map(value, fn {key, nested} -> %KeyValue{key: key, value: any_value(nested)} end)
+
     %AnyValue{value: {:kvlist_value, %KeyValueList{values: values}}}
   end
 end
