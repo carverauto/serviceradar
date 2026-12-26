@@ -27,7 +27,7 @@ use crate::types::snapshot::EncodeSnapshotPayload;
 const MAX_FRAME_ROWS: usize = 131_072;
 
 /// Column data one FieldSurvey frame may decode to. The socket accepts frames of up to
-/// 8 MiB, and a frame that lists each of its batches once decodes to about its own size.
+/// 8 MiB, and a frame written by a FieldSurvey client decodes to about its own size.
 const MAX_FRAME_DECODED_BYTES: usize = 64 * 1024 * 1024;
 
 /// Encodes an entire topology active state into an Apache Arrow IPC stream payload.
@@ -548,24 +548,33 @@ pub(crate) fn decode_fieldsurvey_spectrum_payload(
     decode_arrow_payload(data, extract_fieldsurvey_spectrum_rows)
 }
 
+/// Decodes one FieldSurvey frame: an Arrow IPC stream without dictionary columns.
+///
+/// FieldSurvey clients send the stream format with plain columns, so the file format and
+/// dictionary-encoded fields at any depth are refused before a batch is read.
 fn decode_arrow_payload<T>(
     data: &[u8],
     extract_batch: fn(&RecordBatch, &mut Vec<T>) -> Result<(), rustler::Error>,
 ) -> Result<Vec<T>, rustler::Error> {
-    match arrow_ipc::reader::StreamReader::try_new(std::io::Cursor::new(data), None) {
-        Ok(reader) => collect_rows(reader, extract_batch),
-        Err(_) => {
-            let reader = arrow_ipc::reader::FileReader::try_new(std::io::Cursor::new(data), None)
-                .map_err(|_| rustler::Error::BadArg)?;
-            collect_rows(reader, extract_batch)
-        }
+    let reader = arrow_ipc::reader::StreamReader::try_new(std::io::Cursor::new(data), None)
+        .map_err(|_| rustler::Error::BadArg)?;
+
+    let schema = reader.schema();
+    if schema
+        .flattened_fields()
+        .iter()
+        .any(|field| matches!(field.data_type(), DataType::Dictionary(_, _)))
+    {
+        return Err(rustler::Error::BadArg);
     }
+
+    collect_rows(reader, extract_batch)
 }
 
 /// Collects the rows of every batch in a frame.
 ///
-/// Both limits are checked before a batch is extracted, so a frame that describes more
-/// than it may hold is refused as a whole and never costs more than one batch over.
+/// Both limits are checked before a batch is extracted, and a frame over either limit is
+/// refused as a whole.
 fn collect_rows<T>(
     batches: impl Iterator<Item = Result<RecordBatch, ArrowError>>,
     extract_batch: fn(&RecordBatch, &mut Vec<T>) -> Result<(), rustler::Error>,

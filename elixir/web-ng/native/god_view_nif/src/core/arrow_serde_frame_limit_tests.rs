@@ -1,12 +1,14 @@
-//! What one FieldSurvey frame may decode to.
+//! Which FieldSurvey frames are decoded, and how much one may decode to.
 
 use std::sync::Arc;
 
 use arrow_array::{
     builder::{Float64Builder, ListBuilder},
-    ArrayRef, Float64Array, Int32Array, Int64Array, RecordBatch, StringArray,
+    types::Int32Type,
+    Array, ArrayRef, DictionaryArray, Float64Array, Int32Array, Int64Array, RecordBatch,
+    StringArray, StructArray,
 };
-use arrow_ipc::{reader::read_footer_length, root_as_footer, writer::FileWriter};
+use arrow_ipc::writer::{FileWriter, StreamWriter};
 use arrow_schema::{DataType, Field, Schema};
 
 use super::arrow_serde::{decode_fieldsurvey_pose_payload, decode_fieldsurvey_spectrum_payload};
@@ -64,52 +66,57 @@ fn spectrum_batch(bins: usize) -> RecordBatch {
     RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap()
 }
 
-/// Writes `first` and then `rest` copies of `other` as one Arrow file.
-fn encode_file(first: &RecordBatch, other: &RecordBatch, rest: usize) -> Vec<u8> {
+fn with_column(batch: &RecordBatch, name: &str, column: ArrayRef) -> RecordBatch {
+    let mut fields = batch.schema().fields().to_vec();
+    fields.push(Arc::new(required(name, column.data_type().clone())));
+    let mut columns = batch.columns().to_vec();
+    columns.push(column);
+    RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap()
+}
+
+fn encode_stream(batches: &[&RecordBatch]) -> Vec<u8> {
     let mut payload = Vec::new();
-    let mut writer = FileWriter::try_new(&mut payload, &first.schema()).unwrap();
-    writer.write(first).unwrap();
-    for _ in 0..rest {
-        writer.write(other).unwrap();
+    let mut writer = StreamWriter::try_new(&mut payload, &batches[0].schema()).unwrap();
+    for batch in batches {
+        writer.write(batch).unwrap();
     }
     writer.finish().unwrap();
     drop(writer);
     payload
 }
 
-/// Points every batch entry of the footer at the first batch.
-fn repeat_first_batch(payload: &mut [u8]) {
-    let trailer = payload.len() - 10;
-    let footer_len = read_footer_length(payload[trailer..].try_into().unwrap()).unwrap();
-    let footer_start = trailer - footer_len;
-    let footer = payload[footer_start..trailer].to_vec();
+#[test]
+fn decodes_a_stream_up_to_the_row_limit_and_refuses_one_row_more() {
+    let half = pose_batch(65_536);
 
-    let blocks = root_as_footer(&footer).unwrap().recordBatches().unwrap();
-    let first = blocks.get(0).0;
-    let entries_start = footer
-        .windows(first.len())
-        .position(|window| window == first)
-        .unwrap();
-    let entries = &mut payload[footer_start + entries_start..][..blocks.len() * first.len()];
+    let rows = decode_fieldsurvey_pose_payload(&encode_stream(&[&half, &half])).unwrap();
+    assert_eq!(rows.len(), 131_072);
 
-    for entry in entries.chunks_exact_mut(first.len()) {
-        entry.copy_from_slice(&first);
-    }
+    let result = decode_fieldsurvey_pose_payload(&encode_stream(&[&half, &half, &pose_batch(1)]));
+    assert!(matches!(result, Err(rustler::Error::BadArg)));
 }
 
 #[test]
-fn decodes_every_batch_of_a_file() {
-    let payload = encode_file(&pose_batch(1_000), &pose_batch(1), 200);
+fn refuses_a_stream_over_the_size_limit() {
+    let small = spectrum_batch(10);
+    let rows = decode_fieldsurvey_spectrum_payload(&encode_stream(&[&small; 9])).unwrap();
+    assert_eq!(rows.len(), 9);
+    assert!(rows.iter().all(|row| row.power_bins_dbm.len() == 10));
 
-    let rows = decode_fieldsurvey_pose_payload(&payload).unwrap();
-
-    assert_eq!(rows.len(), 1_200);
+    // Nine batches of 8 MB of bins are past 64 MiB. Only the bin count differs from above.
+    let large = spectrum_batch(1_000_000);
+    let result = decode_fieldsurvey_spectrum_payload(&encode_stream(&[&large; 9]));
+    assert!(matches!(result, Err(rustler::Error::BadArg)));
 }
 
 #[test]
-fn refuses_a_file_that_repeats_one_batch_past_the_row_limit() {
-    let mut payload = encode_file(&pose_batch(1_000), &pose_batch(1), 200);
-    repeat_first_batch(&mut payload);
+fn refuses_the_arrow_file_format() {
+    let batch = pose_batch(1);
+    let mut payload = Vec::new();
+    let mut writer = FileWriter::try_new(&mut payload, &batch.schema()).unwrap();
+    writer.write(&batch).unwrap();
+    writer.finish().unwrap();
+    drop(writer);
 
     let result = decode_fieldsurvey_pose_payload(&payload);
 
@@ -117,11 +124,17 @@ fn refuses_a_file_that_repeats_one_batch_past_the_row_limit() {
 }
 
 #[test]
-fn refuses_a_file_that_repeats_one_batch_past_the_size_limit() {
-    let mut payload = encode_file(&spectrum_batch(100_000), &spectrum_batch(1), 100);
-    repeat_first_batch(&mut payload);
+fn refuses_a_stream_with_a_dictionary_column_at_any_depth() {
+    let labels: DictionaryArray<Int32Type> = ["label"].into_iter().collect();
+    let labels: ArrayRef = Arc::new(labels);
+    let label_field = Arc::new(required("label", labels.data_type().clone()));
+    let nested: ArrayRef = Arc::new(StructArray::from(vec![(label_field, labels.clone())]));
 
-    let result = decode_fieldsurvey_spectrum_payload(&payload);
+    for column in [labels, nested] {
+        let batch = with_column(&pose_batch(1), "extra", column);
 
-    assert!(matches!(result, Err(rustler::Error::BadArg)));
+        let result = decode_fieldsurvey_pose_payload(&encode_stream(&[&batch]));
+
+        assert!(matches!(result, Err(rustler::Error::BadArg)));
+    }
 }
