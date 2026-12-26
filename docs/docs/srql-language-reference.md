@@ -532,7 +532,7 @@ fields; using a field that the entity does not support returns an
 |----------------|---------|-------------|
 | `devices` | `device`, `device_inventory` | Device inventory and current state |
 | `device_availability_history` | `device_availability_transitions`, `availability_history` | Merged device availability changes: each row is `from_state` from `from_since` until `changed_at`, then `to_state`. Row listing only; `stats:`, `rollup_stats:` and `bucket:` are refused. Requires `devices.view`. |
-| `deleted_device_sightings` | `deleted_device_sighting`, `deleted_sightings` | What still finds a device that an operator deleted, one row per device and observer. Requires `devices.view`. See [fields](#deleted_device_sightings). |
+| `deleted_device_sightings` | — | What still finds a device that an operator deleted, one row per device and observer. Row listing only; `stats:`, `rollup_stats:` and `bucket:` are refused. Requires `devices.view`. See [fields](#deleted_device_sightings). |
 | `events` | `activity` | Normalized OCSF events and activity |
 | `anomaly_episodes` | | Current and closed detector episodes. Requires `observability.events.view`. |
 | `anomaly_transitions` | | Recorded episode changes and detector evidence. Requires `observability.events.view`. |
@@ -715,12 +715,12 @@ the query works with StarRocks on or off.
 
 | Field | Aliases | Description |
 |-------|---------|-------------|
-| `device_uid` | `device`, `device_id`, `uid` | The deleted device |
-| `address` | `ip` | Address at which it was found |
+| `device_uid` | | The deleted device |
+| `address` | | Address at which it was found |
 | `hostname` | | Hostname the observer last reported |
 | `mac` | | MAC the observer last reported, in any notation |
-| `observer_kind` | `kind` | `sweep`, `mapper`, `sync`, `camera` or `agent` |
-| `observer_ref` | `observer` | The sweep group, discovery job, integration source, camera plugin assignment or agent id |
+| `observer_kind` | | `sweep`, `mapper`, `sync`, `camera` or `agent` |
+| `observer_ref` | | The sweep group, discovery job, integration source, camera plugin assignment or agent id |
 | `acknowledged` | | `true` after an operator chose to keep the device deleted or added a new device at its address. Returns to `false` when the reported hostname or MAC changes |
 | `acknowledged_by` | | The operator who acknowledged it |
 | `seen_count` | | How often the observer found the device |
@@ -739,14 +739,10 @@ Sortable fields: `last_seen_at` (default, descending), `first_seen_at`,
 `address`, `hostname`, `acknowledged`. Acknowledged rows are included unless you
 filter them out.
 
-`stats:count()` is the only aggregation. Group fields: `observer_kind`,
-`observer_ref`, `device_uid`, `address`, `acknowledged`.
-
 ```srql
 in:deleted_device_sightings observer_kind:sweep acknowledged:false sort:last_seen_at:desc
 in:deleted_device_sightings address:192.0.2.10
 in:deleted_device_sightings last_seen_at:>=2026-01-02T00:00:00Z
-in:deleted_device_sightings acknowledged:false stats:count() as total by observer_kind
 ```
 
 ### events

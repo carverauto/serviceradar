@@ -827,7 +827,7 @@ async fn comprehensive_queries_match_fixtures() {
             })),
         },
         TestCase {
-            query: "in:deleted_sightings mac:02:00:5e:00:53:0a",
+            query: "in:deleted_device_sightings mac:02:00:5e:00:53:0a",
             expected_count: 1,
             validator: Some(Box::new(|body| {
                 let row = &body["results"][0];
@@ -839,14 +839,6 @@ async fn comprehensive_queries_match_fixtures() {
             query: "in:deleted_device_sightings device_uid:identity-src time:last_24h",
             expected_count: 2,
             validator: None,
-        },
-        TestCase {
-            query: "in:deleted_device_sightings address:192.0.2.77 stats:count() as n by observer_kind",
-            expected_count: 2,
-            validator: Some(Box::new(|body| {
-                assert_eq!(body["results"][0]["observer_kind"], "sweep");
-                assert_eq!(body["results"][0]["n"], 2);
-            })),
         },
         TestCase {
             query: "in:device_identifiers device_id:identity-survivor identifier_type:mac",

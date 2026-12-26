@@ -30,27 +30,21 @@ fn rejection(query: &str) -> String {
 }
 
 #[test]
-fn every_alias_translates_through_the_public_entry_point() {
-    for alias in [
-        "deleted_device_sightings",
-        "deleted_device_sighting",
-        "deleted_sightings",
-    ] {
-        let response = translate_request(
-            &test_config(),
-            request_for(&format!("in:{alias} address:192.0.2.10 limit:5")),
-        )
-        .unwrap_or_else(|err| panic!("{alias}: {err}"));
+fn translates_through_the_public_entry_point() {
+    let response = translate_request(
+        &test_config(),
+        request_for("in:deleted_device_sightings address:192.0.2.10 limit:5"),
+    )
+    .unwrap();
 
-        assert!(
-            response
-                .sql
-                .contains("FROM platform.deleted_device_sightings s"),
-            "{alias}: {}",
-            response.sql
-        );
-        assert_eq!(response.params.len(), 3, "{alias}");
-    }
+    assert!(
+        response
+            .sql
+            .contains("FROM platform.deleted_device_sightings s"),
+        "{}",
+        response.sql
+    );
+    assert_eq!(response.params.len(), 3);
 }
 
 #[test]
@@ -124,53 +118,11 @@ fn last_seen_filters_compare_utc_whatever_the_session_time_zone() {
 }
 
 #[test]
-fn counts_the_filtered_sightings() {
-    let (sql, texts) = sql_for(
-        "in:deleted_device_sightings acknowledged:false address:192.0.2.% stats:count() as total",
-    );
-    assert_eq!(
-        sql,
-        "SELECT jsonb_build_object('total', COUNT(*)) AS payload \
-         FROM platform.deleted_device_sightings s \
-         WHERE NOT s.acknowledged AND s.address ILIKE $1 LIMIT $2 OFFSET $3"
-    );
-    assert_eq!(texts, ["192.0.2.%"]);
-}
-
-#[test]
-fn counts_by_observer() {
-    let by = "in:deleted_device_sightings stats:count() as n by observer_kind,observer_ref";
-    let (sql, _) = sql_for(by);
-    assert!(
-        sql.contains(
-            "jsonb_build_object('observer_kind', s.observer_kind, 'observer_ref', s.observer_ref, 'n', COUNT(*))"
-        ),
-        "{sql}"
-    );
-    assert!(
-        sql.contains(
-            "GROUP BY s.observer_kind, s.observer_ref \
-             ORDER BY COUNT(*) DESC, s.observer_kind, s.observer_ref LIMIT"
-        ),
-        "{sql}"
-    );
-
-    let (sql, _) = sql_for(&format!("{by} sort:n:asc"));
-    assert!(sql.contains("ORDER BY COUNT(*) ASC,"), "{sql}");
-}
-
-#[test]
 fn unsupported_requests_are_refused_by_name() {
     for (query, named) in [
         ("nonsense:1", "nonsense"),
         ("sort:nonsense:asc", "nonsense"),
-        ("stats:\"sum(seen_count) as n\"", "count() as alias"),
-        ("stats:count() as n by hostname", "hostname"),
-        ("stats:\"count() as address by address\"", "address"),
-        (
-            "stats:count() as n by address sort:hostname:asc",
-            "hostname",
-        ),
+        ("stats:count() as n", "stats"),
         ("rollup_stats:summary", "rollup_stats"),
         ("bucket:1h", "downsample"),
     ] {

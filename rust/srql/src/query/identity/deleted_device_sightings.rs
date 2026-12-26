@@ -11,13 +11,13 @@
 //! the session's time zone.
 
 use super::{
-    BuiltSql, JsonPayload, numeric_condition, order_by, rewrite_placeholders, scalar_bool,
-    text_condition,
+    BuiltSql, JsonPayload, numeric_condition, order_by, reject_aggregations, rewrite_placeholders,
+    scalar_bool, text_condition,
 };
 use crate::{
     error::{Result, ServiceError},
-    parser::{Entity, Filter, FilterOp, FilterValue, split_stats_group_by},
-    query::{BindParam, QueryPlan, bind_sql_param, normalize_mac_value, validate_stats_alias},
+    parser::{Entity, Filter, FilterOp, FilterValue},
+    query::{BindParam, QueryPlan, bind_sql_param, normalize_mac_value},
     time::TimeRange,
 };
 use chrono::{DateTime, Utc};
@@ -28,7 +28,6 @@ use serde_json::Value;
 
 const ORDERABLE: &[(&str, &str)] = &[
     ("last_seen_at", "s.last_seen_at"),
-    ("time", "s.last_seen_at"),
     ("first_seen_at", "s.first_seen_at"),
     ("acknowledged_at", "s.acknowledged_at"),
     ("seen_count", "s.seen_count"),
@@ -37,14 +36,6 @@ const ORDERABLE: &[(&str, &str)] = &[
     ("observer_ref", "s.observer_ref"),
     ("address", "s.address"),
     ("hostname", "s.hostname"),
-    ("acknowledged", "s.acknowledged"),
-];
-
-const GROUPABLE: &[(&str, &str)] = &[
-    ("observer_kind", "s.observer_kind"),
-    ("observer_ref", "s.observer_ref"),
-    ("device_uid", "s.device_uid"),
-    ("address", "s.address"),
     ("acknowledged", "s.acknowledged"),
 ];
 
@@ -72,10 +63,7 @@ pub(in crate::query) async fn execute(
 
 pub(in crate::query) fn to_sql_and_params(plan: &QueryPlan) -> Result<(String, Vec<BindParam>)> {
     ensure_entity(plan)?;
-    let built = match &plan.stats {
-        Some(stats) => build_stats_sql(plan, stats.as_raw())?,
-        None => build_row_sql(plan)?,
-    };
+    let built = build_row_sql(plan)?;
     Ok((rewrite_placeholders(&built.sql), built.binds))
 }
 
@@ -85,12 +73,12 @@ fn ensure_entity(plan: &QueryPlan) -> Result<()> {
             "entity not supported by deleted_device_sightings query".into(),
         ));
     }
-    if plan.downsample.is_some() || plan.rollup_stats.is_some() {
+    if plan.rollup_stats.is_some() {
         return Err(ServiceError::InvalidRequest(
-            "deleted_device_sightings does not support downsample or rollup_stats".into(),
+            "deleted_device_sightings does not support rollup_stats".into(),
         ));
     }
-    Ok(())
+    reject_aggregations(plan, "deleted_device_sightings")
 }
 
 fn build_row_sql(plan: &QueryPlan) -> Result<BuiltSql> {
@@ -123,80 +111,6 @@ fn build_row_sql(plan: &QueryPlan) -> Result<BuiltSql> {
     );
 
     Ok(BuiltSql { sql, binds })
-}
-
-/// `stats:count() as <alias> [by <field>[, <field>]]`.
-fn build_stats_sql(plan: &QueryPlan, raw: &str) -> Result<BuiltSql> {
-    let (alias, groups) = parse_stats(raw)?;
-    let (where_sql, mut binds) = where_clause(plan)?;
-
-    let mut pairs: Vec<String> = groups
-        .iter()
-        .map(|(field, column)| format!("'{field}', {column}"))
-        .collect();
-    pairs.push(format!("'{alias}', COUNT(*)"));
-
-    let columns = groups
-        .iter()
-        .map(|(_, column)| *column)
-        .collect::<Vec<_>>()
-        .join(", ");
-    let group_sql = if groups.is_empty() {
-        String::new()
-    } else {
-        let mut sortable = groups.clone();
-        sortable.push((alias.as_str(), "COUNT(*)"));
-        let order_sql = order_by(&plan.order, &sortable, "COUNT(*) DESC")?;
-        format!(" GROUP BY {columns} ORDER BY {order_sql}, {columns}")
-    };
-
-    binds.push(BindParam::Int(plan.limit));
-    binds.push(BindParam::Int(plan.offset));
-
-    let sql = format!(
-        "SELECT jsonb_build_object({}) AS payload \
-         FROM platform.deleted_device_sightings s{where_sql}{group_sql} \
-         LIMIT ? OFFSET ?",
-        pairs.join(", ")
-    );
-
-    Ok(BuiltSql { sql, binds })
-}
-
-type GroupColumn = (&'static str, &'static str);
-
-fn parse_stats(raw: &str) -> Result<(String, Vec<GroupColumn>)> {
-    let (aggregation, group_by) = split_stats_group_by(raw);
-    let aggregation = aggregation.to_ascii_lowercase();
-    let tokens: Vec<&str> = aggregation.split_whitespace().collect();
-    let ["count()", "as", alias] = tokens.as_slice() else {
-        return Err(ServiceError::InvalidRequest(
-            "deleted_device_sightings stats must be of the form 'count() as alias'".into(),
-        ));
-    };
-    validate_stats_alias(alias)?;
-
-    let mut groups: Vec<GroupColumn> = Vec::new();
-    for field in group_by.iter().flat_map(|fields| fields.split(',')) {
-        let field = field.trim();
-        let group = GROUPABLE
-            .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case(field))
-            .ok_or_else(|| {
-                ServiceError::InvalidRequest(format!(
-                    "unsupported deleted_device_sightings stats group field '{field}'"
-                ))
-            })?;
-        groups.push(*group);
-    }
-
-    if groups.iter().any(|(name, _)| name == alias) {
-        return Err(ServiceError::InvalidRequest(format!(
-            "stats alias '{alias}' is also a group field"
-        )));
-    }
-
-    Ok((alias.to_string(), groups))
 }
 
 fn where_clause(plan: &QueryPlan) -> Result<(String, Vec<BindParam>)> {
@@ -233,14 +147,12 @@ fn where_clause(plan: &QueryPlan) -> Result<(String, Vec<BindParam>)> {
 fn filter_condition(filter: &Filter, binds: &mut Vec<BindParam>) -> Result<String> {
     match filter.field.as_str() {
         "id" => text_condition("s.id::text", filter, binds),
-        "device_uid" | "device_id" | "device" | "uid" => {
-            text_condition("s.device_uid", filter, binds)
-        }
-        "address" | "ip" => text_condition("s.address", filter, binds),
+        "device_uid" => text_condition("s.device_uid", filter, binds),
+        "address" => text_condition("s.address", filter, binds),
         "hostname" => text_condition("s.hostname", filter, binds),
         "mac" => text_condition("s.mac", &stored_mac_filter(filter)?, binds),
-        "observer_kind" | "kind" => text_condition("s.observer_kind", filter, binds),
-        "observer_ref" | "observer" => text_condition("s.observer_ref", filter, binds),
+        "observer_kind" => text_condition("s.observer_kind", filter, binds),
+        "observer_ref" => text_condition("s.observer_ref", filter, binds),
         "acknowledged" => acknowledged_condition(filter),
         "acknowledged_by" => text_condition("s.acknowledged_by", filter, binds),
         "seen_count" => numeric_condition("s.seen_count", filter, binds),

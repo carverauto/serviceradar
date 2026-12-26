@@ -454,7 +454,6 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
       timestamp_fields: ["first_seen_at", "last_seen_at", "acknowledged_at"],
       address_fields: ["address"],
       default_exact_fields: ["device_uid", "observer_kind", "observer_ref"],
-      stats_fields: ["observer_kind", "observer_ref", "device_uid", "address", "acknowledged"],
       known_values: %{
         "observer_kind" => Enum.map(DeletedDeviceSighting.observer_kinds(), &to_string/1)
       },
@@ -2945,8 +2944,6 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     "vulnerability_matches" => "endpoint_vulnerability_assessments",
     "cve_matches" => "endpoint_vulnerability_assessments",
     "advisory_matches" => "endpoint_vulnerability_assessments",
-    "deleted_device_sighting" => "deleted_device_sightings",
-    "deleted_sightings" => "deleted_device_sightings",
     "declarative_results" => "declarative_check_results",
     "declarative_verdicts" => "declarative_check_results",
     "website" => "websites",

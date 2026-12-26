@@ -14,13 +14,11 @@ defmodule ServiceRadarWebNG.SRQL.DeletedDeviceSightingsTest do
 
   @moduletag :db_free
 
-  @aliases ~w(deleted_device_sightings deleted_device_sighting deleted_sightings)
-
-  test "every alias needs devices.view, exactly as in:devices does" do
+  test "needs devices.view, exactly as in:devices does" do
     viewer = %Scope{permissions: MapSet.new(["devices.view"])}
     everything_else = %Scope{permissions: MapSet.delete(MapSet.new(RBACCatalog.permission_keys()), "devices.view")}
 
-    for name <- ["devices" | @aliases] do
+    for name <- ["devices", "deleted_device_sightings"] do
       assert :ok = EntityAccess.authorize("in:#{name} limit:1", viewer)
       # Holds every permission a device group grant can confer, and more: a grant gives no view
       # of devices, so it gives none of their sightings.
@@ -29,31 +27,21 @@ defmodule ServiceRadarWebNG.SRQL.DeletedDeviceSightingsTest do
     end
   end
 
-  test "every alias opens the same catalog entry" do
-    for name <- @aliases do
-      assert Catalog.entity(name).id == "deleted_device_sightings"
-    end
-
+  test "the builder starts from the most recent sighting" do
     assert "deleted_device_sightings" |> Builder.default_state(50) |> Builder.build() ==
              "in:deleted_device_sightings sort:last_seen_at:desc limit:50"
   end
 
-  test "the engine accepts every filter and group field the catalog offers" do
+  test "the engine accepts every filter the catalog offers" do
     entity = Catalog.entity("deleted_device_sightings")
 
     for field <- entity.filter_fields do
       assert {:ok, _} = translate("#{field}:#{sample(entity, field)}")
     end
-
-    for field <- entity.stats_fields do
-      assert {:ok, _} = translate("stats:count() as total by #{field}")
-    end
   end
 
   test "sightings are read from CNPG with or without the telemetry warehouse" do
-    for name <- @aliases do
-      assert Readers.dataset_for_entity(name) == nil
-    end
+    assert Readers.dataset_for_entity("deleted_device_sightings") == nil
   end
 
   defp translate(rest), do: Native.translate("in:deleted_device_sightings #{rest}", 5, nil, nil, nil)
