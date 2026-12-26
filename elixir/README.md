@@ -411,11 +411,12 @@ creating databases, extensions, AGE graphs, the registry, sweeping, cloning, tea
 Rust, which starts in 0.1s where the BEAM target costs 30-45s before it does anything.
 
 Capacity and lifetime come from `build/schema_template/policy.json`, not from the caller:
-`max_generations`, `max_concurrent_builders` and `max_total_bytes` bound allocation, and
-preparation fails at capacity rather than evicting anything. Each prepare or clone renews the
-run's lease for `lease_seconds`. `cleanup_generations` drops a generation only when it has been
-idle past `retention_seconds` with no live lease, no builder lock and no connections, and never
-forces a drop. Changing the policy changes the digest.
+`max_generations`, `max_concurrent_builders` and `max_total_bytes` bound allocation without
+evicting active generations (see [docs/ci-schema-templates.md](../docs/ci-schema-templates.md)
+for capacity wait and failure handling). Each prepare or clone renews the run's lease for
+`lease_seconds`. `cleanup_generations` drops a generation only when it has been idle past
+`retention_seconds` with no live lease, no builder lock and no connections, and never forces a
+drop. Changing the policy changes the digest.
 
 #### `sr_core_template` is retired
 

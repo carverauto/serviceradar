@@ -34,7 +34,10 @@ prevent cleanup during the gap between preparation and migration. Teardown drops
 disposable clones; `release_generation` releases only its run's lease. Cleanup never
 forces a drop, requires a registered exact identity, expired retention, no live lease,
 no builder lock and no connections, and rechecks the database catalog after dropping.
-At capacity, preparation fails with guidance to finish/recover builders or run cleanup.
+When generation or builder capacity is reached, preparation releases the capacity
+lock, waits up to `lock_timeout_seconds` with bounded backoff, and re-runs guarded
+cleanup between attempts before failing with guidance to finish/recover builders
+or run cleanup. Byte capacity and other non-capacity errors fail immediately.
 
 `generation_lifecycle_test` is an unexecuted-until-qualified, guarded in-cluster test.
 It uses invented schema inputs and separate PostgreSQL sessions to check schema and

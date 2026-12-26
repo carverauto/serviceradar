@@ -163,7 +163,7 @@ The declared `build/schema_template/policy.json` currently sets these limits:
 | `max_total_bytes` | 21474836480 | 20 GiB aggregate template storage budget |
 | `retention_seconds` | 21600 | Minimum inactivity before cleanup eligibility |
 | `lease_seconds` | 7200 | Lease duration after preparation or clone renewal |
-| `lock_timeout_seconds` | 300 | Bounded coordination wait; also used for administrative statements |
+| `lock_timeout_seconds` | 300 | Bounded wait for coordination locks and generation/builder capacity; also used for administrative statements |
 
 Leases are renewed by operations; there is no background heartbeat in these
 targets. Re-run preparation to renew a ready generation if a long gap precedes
@@ -208,7 +208,12 @@ generations to be reclaimed under their coordination locks.
 - On lock timeout or active connections, investigate the owning run and allow it
   to finish or shut down normally. Never force-drop a template or terminate
   unrelated sessions to bypass coordination.
-- On capacity failure, finish or recover existing builders, release completed
+- On generation or builder capacity pressure, `prepare_generation` releases the
+  capacity lock, waits up to `lock_timeout_seconds` with bounded backoff (1s
+  initial, capped at 5s), and re-runs guarded cleanup between attempts so
+  finished builders or newly expired generations can free a slot. Byte capacity
+  errors and non-capacity errors still fail immediately. If capacity stays full
+  past the deadline, finish or recover existing builders, release completed
   runs' leases, and run guarded cleanup after retention permits it. Do not evict
   active generations or raise limits merely to conceal a failed construction.
 - On an unregistered database with the expected name, identity mismatch, or

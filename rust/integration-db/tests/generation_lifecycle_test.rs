@@ -377,6 +377,8 @@ async fn qualify() -> Result<()> {
     let mut tight = policy.clone();
     tight.max_generations = 1;
     tight.max_concurrent_builders = 1;
+    // Keep the capacity-exhaustion wait short inside the 600s qualification budget.
+    tight.lock_timeout_seconds = 2;
     let error = generation::prepare(&failed, &tight, &lease, &owner)
         .await
         .expect_err("capacity must fail");

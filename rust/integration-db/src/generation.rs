@@ -5,9 +5,10 @@
 //! migrator holds this same session lock continuously through mutation/publication.
 
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::time::Duration;
 
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::task::JoinHandle;
@@ -21,6 +22,8 @@ pub const CAPACITY_NAMESPACE: i32 = 1_397_904_461;
 pub const MANIFEST_RUNFILE: &str = "build/schema_template/manifest.json";
 pub const POLICY_RUNFILE: &str = "build/schema_template/policy.json";
 const MIGRATIONS_PREFIX: &str = "elixir/serviceradar_core/priv/repo/migrations/";
+const CAPACITY_WAIT_INITIAL: Duration = Duration::from_secs(1);
+const CAPACITY_WAIT_MAX: Duration = Duration::from_secs(5);
 const IDENTITY_DOMAIN: &[u8] = b"serviceradar.schema-template.v1\0";
 const COVERED_DOMAIN: &[u8] = b"serviceradar.schema-template.covered-migrations.v1\0";
 
@@ -274,16 +277,24 @@ impl Session {
     }
 
     async fn lock(&self, namespace: i32, key: i32, policy: &Policy) -> Result<()> {
-        let deadline =
-            tokio::time::Instant::now() + Duration::from_secs(policy.lock_timeout_seconds as u64);
+        let timeout = Duration::from_secs(policy.lock_timeout_seconds as u64);
+        ensure!(
+            self.try_lock_for(namespace, key, timeout).await?,
+            "{}",
+            lock_timeout_message(namespace, key)
+        );
+        Ok(())
+    }
+
+    async fn try_lock_for(&self, namespace: i32, key: i32, timeout: Duration) -> Result<bool> {
+        let deadline = tokio::time::Instant::now() + timeout;
         loop {
             if self.try_lock(namespace, key).await? {
-                return Ok(());
+                return Ok(true);
             }
-            ensure!(
-                tokio::time::Instant::now() < deadline,
-                "timed out waiting for generation coordination lock ({namespace}, {key})"
-            );
+            if tokio::time::Instant::now() >= deadline {
+                return Ok(false);
+            }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
@@ -298,6 +309,10 @@ impl Session {
             .await?
             .get(0))
     }
+}
+
+fn lock_timeout_message(namespace: i32, key: i32) -> String {
+    format!("timed out waiting for generation coordination lock ({namespace}, {key})")
 }
 
 pub async fn initialize(policy: &Policy) -> Result<()> {
@@ -647,22 +662,168 @@ async fn renew(client: &Client, digest: &str, lease_id: &str, policy: &Policy) -
     Ok(())
 }
 
-async fn capacity(client: &Client, policy: &Policy, allocating: bool) -> Result<()> {
+/// Monotonic clock and sleep seam so capacity waits are unit-testable without real sleeping.
+trait Pacer {
+    fn now(&self) -> Duration;
+    fn sleep(&self, duration: Duration) -> impl Future<Output = ()>;
+}
+
+struct SystemPacer {
+    origin: tokio::time::Instant,
+}
+
+impl SystemPacer {
+    fn new() -> Self {
+        Self {
+            origin: tokio::time::Instant::now(),
+        }
+    }
+}
+
+impl Pacer for SystemPacer {
+    fn now(&self) -> Duration {
+        self.origin.elapsed()
+    }
+
+    async fn sleep(&self, duration: Duration) {
+        tokio::time::sleep(duration).await;
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CapacityWaitReason {
+    Generations,
+    Builders,
+}
+
+impl CapacityWaitReason {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Generations => {
+                "template generation capacity reached; run guarded cleanup after leases/retention expire"
+            }
+            Self::Builders => {
+                "template builder capacity reached; finish or recover existing builders"
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CapacityState {
+    Available,
+    Full(CapacityWaitReason),
+    LockTimedOut,
+}
+
+async fn unlock_capacity(client: &Client) -> Result<()> {
+    client
+        .query_one(
+            "SELECT pg_advisory_unlock($1::int,0::int)",
+            &[&CAPACITY_NAMESPACE],
+        )
+        .await?;
+    Ok(())
+}
+
+async fn capacity_state(
+    client: &Client,
+    policy: &Policy,
+    allocating: bool,
+) -> Result<CapacityState> {
     let r = client.query_one("SELECT count(*)::bigint, count(*) FILTER (WHERE state='building')::bigint FROM sr_template_registry.generations", &[]).await?;
-    ensure!(
-        r.get::<_, i64>(0) + i64::from(allocating) <= policy.max_generations,
-        "template generation capacity reached; run guarded cleanup after leases/retention expire"
-    );
-    ensure!(
-        r.get::<_, i64>(1) + i64::from(allocating) <= policy.max_concurrent_builders,
-        "template builder capacity reached; finish or recover existing builders"
-    );
+    if r.get::<_, i64>(0) + i64::from(allocating) > policy.max_generations {
+        return Ok(CapacityState::Full(CapacityWaitReason::Generations));
+    }
+    if r.get::<_, i64>(1) + i64::from(allocating) > policy.max_concurrent_builders {
+        return Ok(CapacityState::Full(CapacityWaitReason::Builders));
+    }
     let bytes: i64 = client.query_one("SELECT COALESCE(sum(pg_database_size(d.oid)),0)::bigint FROM pg_database d WHERE left(d.datname,7)='sr_tpl_'", &[]).await?.get(0);
     ensure!(
         bytes < policy.max_total_bytes,
         "template byte capacity reached; run guarded cleanup"
     );
-    Ok(())
+    Ok(CapacityState::Available)
+}
+
+async fn wait_for_capacity<P, Attempt, AttemptFut, Cleanup, CleanupFut>(
+    timeout: Duration,
+    initial_backoff: Duration,
+    max_backoff: Duration,
+    pacer: &P,
+    mut attempt: Attempt,
+    mut cleanup: Cleanup,
+) -> Result<()>
+where
+    P: Pacer,
+    Attempt: FnMut(Duration) -> AttemptFut,
+    AttemptFut: Future<Output = Result<CapacityState>>,
+    Cleanup: FnMut() -> CleanupFut,
+    CleanupFut: Future<Output = Result<Vec<String>>>,
+{
+    let mut backoff = initial_backoff.min(max_backoff);
+    let mut attempt_number: u32 = 0;
+    let mut last_reason: Option<CapacityWaitReason> = None;
+    let timed_out = |reason: CapacityWaitReason, attempt_number: u32| {
+        eprintln!(
+            "generation capacity wait timed out after {}ms (attempts={attempt_number}): {}",
+            pacer.now().as_millis(),
+            reason.message()
+        );
+        anyhow!(
+            "{}; timed out waiting after {}s",
+            reason.message(),
+            timeout.as_secs()
+        )
+    };
+
+    loop {
+        attempt_number += 1;
+        let remaining_before_attempt = timeout.saturating_sub(pacer.now());
+        match attempt(remaining_before_attempt).await? {
+            CapacityState::Available => return Ok(()),
+            CapacityState::LockTimedOut => match last_reason {
+                Some(reason) => return Err(timed_out(reason, attempt_number)),
+                None => bail!("{}", lock_timeout_message(CAPACITY_NAMESPACE, 0)),
+            },
+            CapacityState::Full(reason) => {
+                last_reason = Some(reason);
+                let remaining = timeout.saturating_sub(pacer.now());
+                if remaining.is_zero() {
+                    if timeout.is_zero() {
+                        bail!("{}", reason.message());
+                    }
+                    return Err(timed_out(reason, attempt_number));
+                }
+
+                let sleep_for = backoff.min(remaining);
+                eprintln!(
+                    "generation capacity wait: {}; retrying in {}ms (attempt={attempt_number}, remaining={}ms)",
+                    reason.message(),
+                    sleep_for.as_millis(),
+                    remaining.as_millis()
+                );
+                pacer.sleep(sleep_for).await;
+
+                match cleanup().await {
+                    Ok(removed) if !removed.is_empty() => {
+                        eprintln!(
+                            "generation capacity wait: guarded cleanup removed {} generation(s)",
+                            removed.len()
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        eprintln!(
+                            "generation capacity wait: guarded cleanup failed ({err:#}); continuing to retry"
+                        );
+                    }
+                }
+
+                backoff = backoff.saturating_mul(2).min(max_backoff);
+            }
+        }
+    }
 }
 
 /// Cold allocation and interrupted-build recovery; does not migrate or publish.
@@ -708,8 +869,39 @@ pub async fn prepare(
             "unregistered template database exists; refusing adoption or deletion"
         );
     }
-    session.lock(CAPACITY_NAMESPACE, 0, policy).await?;
-    capacity(client, policy, existing.is_none()).await?;
+    let timeout = Duration::from_secs(policy.lock_timeout_seconds as u64);
+    let allocating = existing.is_none();
+    let pacer = SystemPacer::new();
+    let session_ref = &session;
+    wait_for_capacity(
+        timeout,
+        CAPACITY_WAIT_INITIAL,
+        CAPACITY_WAIT_MAX,
+        &pacer,
+        |remaining| async move {
+            if !session_ref
+                .try_lock_for(CAPACITY_NAMESPACE, 0, remaining)
+                .await?
+            {
+                return Ok(CapacityState::LockTimedOut);
+            }
+            match capacity_state(client, policy, allocating).await {
+                Ok(CapacityState::Full(reason)) => {
+                    // Release before sleeping so active builders and other
+                    // allocators can progress while this one waits.
+                    unlock_capacity(client).await?;
+                    Ok(CapacityState::Full(reason))
+                }
+                Ok(state) => Ok(state),
+                Err(err) => {
+                    let _ = unlock_capacity(client).await;
+                    Err(err)
+                }
+            }
+        },
+        || cleanup_initialized(policy),
+    )
+    .await?;
     let token: i64 = client
         .query_one("SELECT nextval('sr_template_registry.builder_tokens')", &[])
         .await?
@@ -718,12 +910,7 @@ pub async fn prepare(
     let json = serde_json::to_string(manifest)?;
     let extensions = serde_json::to_string(&extensions)?;
     client.execute("INSERT INTO sr_template_registry.generations(digest,manifest,database_name,builder_token,state,server_major,extensions) VALUES($1,$2,$3,$4,'building',$5,$6) ON CONFLICT(digest) DO UPDATE SET builder_token=EXCLUDED.builder_token,server_major=EXCLUDED.server_major,extensions=EXCLUDED.extensions,last_used_at=clock_timestamp() WHERE sr_template_registry.generations.state='building'", &[&manifest.digest,&json,&manifest.database,&token,&major,&extensions]).await?;
-    client
-        .query_one(
-            "SELECT pg_advisory_unlock($1::int,0::int)",
-            &[&CAPACITY_NAMESPACE],
-        )
-        .await?;
+    unlock_capacity(client).await?;
     // Never FORCE: a non-cooperating connection makes DROP fail closed.
     if existing.is_some() {
         client
@@ -873,6 +1060,10 @@ async fn active_lease(client: &Client, digest: &str) -> Result<bool> {
 /// No FORCE, no broad prefix DROP, and recheck catalog after every deletion.
 pub async fn cleanup(policy: &Policy) -> Result<Vec<String>> {
     initialize(policy).await?;
+    cleanup_initialized(policy).await
+}
+
+async fn cleanup_initialized(policy: &Policy) -> Result<Vec<String>> {
     let listing = Session::connect(policy).await?;
     let records = listing.client.query("SELECT digest FROM sr_template_registry.generations WHERE last_used_at < clock_timestamp()-make_interval(secs=>$1::double precision) ORDER BY last_used_at", &[&(policy.retention_seconds as f64)]).await?;
     let mut removed = Vec::new();
@@ -1080,5 +1271,342 @@ mod tests {
         )
         .is_err());
         assert!(serde_json::from_str::<Policy>("{}").is_err());
+    }
+
+    struct MockPacer {
+        elapsed: std::cell::Cell<Duration>,
+        sleeps: std::cell::RefCell<Vec<Duration>>,
+    }
+
+    impl MockPacer {
+        fn new() -> Self {
+            Self {
+                elapsed: std::cell::Cell::new(Duration::ZERO),
+                sleeps: std::cell::RefCell::new(Vec::new()),
+            }
+        }
+
+        fn sleeps(&self) -> Vec<Duration> {
+            self.sleeps.borrow().clone()
+        }
+    }
+
+    impl Pacer for MockPacer {
+        fn now(&self) -> Duration {
+            self.elapsed.get()
+        }
+
+        async fn sleep(&self, duration: Duration) {
+            self.sleeps.borrow_mut().push(duration);
+            self.elapsed.set(self.elapsed.get() + duration);
+        }
+    }
+
+    #[tokio::test]
+    async fn capacity_wait_admits_immediately_without_sleep_or_cleanup() {
+        let pacer = MockPacer::new();
+        let mut attempts = 0usize;
+        let mut cleanups = 0usize;
+
+        wait_for_capacity(
+            Duration::from_secs(300),
+            CAPACITY_WAIT_INITIAL,
+            CAPACITY_WAIT_MAX,
+            &pacer,
+            |remaining| {
+                attempts += 1;
+                assert_eq!(remaining, Duration::from_secs(300));
+                async { Ok(CapacityState::Available) }
+            },
+            || {
+                cleanups += 1;
+                async { Ok(Vec::new()) }
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(attempts, 1);
+        assert_eq!(cleanups, 0);
+        assert!(pacer.sleeps().is_empty());
+    }
+
+    #[tokio::test]
+    async fn capacity_wait_retries_builder_saturation_and_runs_cleanup_between_attempts() {
+        let pacer = MockPacer::new();
+        let events = std::cell::RefCell::new(Vec::new());
+        let mut attempts = 0usize;
+
+        wait_for_capacity(
+            Duration::from_secs(30),
+            Duration::from_secs(1),
+            Duration::from_secs(5),
+            &pacer,
+            |_| {
+                attempts += 1;
+                events.borrow_mut().push(format!("attempt:{attempts}"));
+                let result = if attempts < 3 {
+                    CapacityState::Full(CapacityWaitReason::Builders)
+                } else {
+                    CapacityState::Available
+                };
+                async move { Ok(result) }
+            },
+            || {
+                events.borrow_mut().push("cleanup".to_string());
+                async { Ok(Vec::new()) }
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            *events.borrow(),
+            vec!["attempt:1", "cleanup", "attempt:2", "cleanup", "attempt:3"]
+        );
+        assert_eq!(
+            pacer.sleeps(),
+            vec![Duration::from_secs(1), Duration::from_secs(2)]
+        );
+    }
+
+    #[tokio::test]
+    async fn capacity_wait_recovers_from_generation_saturation_when_cleanup_frees_slot() {
+        let pacer = MockPacer::new();
+        let freed = std::cell::Cell::new(false);
+        let mut cleanups = 0usize;
+
+        wait_for_capacity(
+            Duration::from_secs(30),
+            Duration::from_secs(1),
+            Duration::from_secs(5),
+            &pacer,
+            |_| {
+                let state = if freed.get() {
+                    CapacityState::Available
+                } else {
+                    CapacityState::Full(CapacityWaitReason::Generations)
+                };
+                async move { Ok(state) }
+            },
+            || {
+                cleanups += 1;
+                freed.set(true);
+                async { Ok(vec!["sr_tpl_synthetic".to_string()]) }
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(cleanups, 1);
+        assert_eq!(pacer.sleeps(), vec![Duration::from_secs(1)]);
+    }
+
+    #[tokio::test]
+    async fn capacity_wait_clamps_sleeps_to_deadline_and_returns_capacity_error() {
+        let pacer = MockPacer::new();
+        let mut remaining_seen = Vec::new();
+        let mut cleanups = 0usize;
+
+        let err = wait_for_capacity(
+            Duration::from_secs(14),
+            Duration::from_secs(1),
+            Duration::from_secs(5),
+            &pacer,
+            |remaining| {
+                remaining_seen.push(remaining);
+                async { Ok(CapacityState::Full(CapacityWaitReason::Builders)) }
+            },
+            || {
+                cleanups += 1;
+                async { Ok(Vec::new()) }
+            },
+        )
+        .await
+        .unwrap_err();
+
+        let message = err.to_string();
+        assert!(
+            message.contains("template builder capacity reached"),
+            "unexpected error: {message}"
+        );
+        assert!(
+            message.contains("14s"),
+            "missing timeout context in error: {message}"
+        );
+        assert_eq!(
+            pacer.sleeps(),
+            vec![
+                Duration::from_secs(1),
+                Duration::from_secs(2),
+                Duration::from_secs(4),
+                Duration::from_secs(5),
+                Duration::from_secs(2),
+            ]
+        );
+        assert_eq!(
+            remaining_seen,
+            vec![
+                Duration::from_secs(14),
+                Duration::from_secs(13),
+                Duration::from_secs(11),
+                Duration::from_secs(7),
+                Duration::from_secs(2),
+                Duration::ZERO,
+            ]
+        );
+        assert_eq!(cleanups, 5);
+        assert_eq!(pacer.now(), Duration::from_secs(14));
+    }
+
+    #[tokio::test]
+    async fn capacity_wait_reports_capacity_when_lock_times_out_after_full() {
+        let pacer = MockPacer::new();
+        let mut attempts = 0usize;
+
+        let err = wait_for_capacity(
+            Duration::from_secs(3),
+            Duration::from_secs(1),
+            Duration::from_secs(5),
+            &pacer,
+            |_| {
+                attempts += 1;
+                let state = if attempts == 1 {
+                    CapacityState::Full(CapacityWaitReason::Generations)
+                } else {
+                    CapacityState::LockTimedOut
+                };
+                async move { Ok(state) }
+            },
+            || async { Ok(Vec::new()) },
+        )
+        .await
+        .unwrap_err();
+
+        let message = err.to_string();
+        assert!(
+            message.contains("template generation capacity reached")
+                && message.contains("timed out waiting after 3s"),
+            "unexpected error: {message}"
+        );
+        assert_eq!(attempts, 2);
+    }
+
+    #[tokio::test]
+    async fn capacity_wait_reports_lock_timeout_when_capacity_never_observed() {
+        let pacer = MockPacer::new();
+        let mut cleanups = 0usize;
+
+        let err = wait_for_capacity(
+            Duration::from_secs(3),
+            Duration::from_secs(1),
+            Duration::from_secs(5),
+            &pacer,
+            |_| async { Ok(CapacityState::LockTimedOut) },
+            || {
+                cleanups += 1;
+                async { Ok(Vec::new()) }
+            },
+        )
+        .await
+        .unwrap_err();
+
+        let message = err.to_string();
+        assert!(
+            message.contains("timed out waiting for generation coordination lock")
+                && !message.contains("capacity reached"),
+            "unexpected error: {message}"
+        );
+        assert_eq!(cleanups, 0);
+        assert!(pacer.sleeps().is_empty());
+    }
+
+    #[tokio::test]
+    async fn capacity_wait_continues_when_cleanup_fails_transiently() {
+        let pacer = MockPacer::new();
+        let mut attempts = 0usize;
+
+        wait_for_capacity(
+            Duration::from_secs(10),
+            Duration::from_secs(1),
+            Duration::from_secs(5),
+            &pacer,
+            |_| {
+                attempts += 1;
+                let state = if attempts == 1 {
+                    CapacityState::Full(CapacityWaitReason::Generations)
+                } else {
+                    CapacityState::Available
+                };
+                async move { Ok(state) }
+            },
+            || async { bail!("transient cleanup failure") },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(attempts, 2);
+        assert_eq!(pacer.sleeps(), vec![Duration::from_secs(1)]);
+    }
+
+    #[tokio::test]
+    async fn capacity_wait_zero_timeout_fails_immediately_without_sleeping() {
+        let pacer = MockPacer::new();
+        let mut attempts = 0usize;
+        let mut cleanups = 0usize;
+
+        let err = wait_for_capacity(
+            Duration::ZERO,
+            CAPACITY_WAIT_INITIAL,
+            CAPACITY_WAIT_MAX,
+            &pacer,
+            |remaining| {
+                attempts += 1;
+                assert_eq!(remaining, Duration::ZERO);
+                async { Ok(CapacityState::Full(CapacityWaitReason::Generations)) }
+            },
+            || {
+                cleanups += 1;
+                async { Ok(Vec::new()) }
+            },
+        )
+        .await
+        .unwrap_err();
+
+        assert!(err
+            .to_string()
+            .contains("template generation capacity reached"));
+        assert_eq!(attempts, 1);
+        assert_eq!(cleanups, 0);
+        assert!(pacer.sleeps().is_empty());
+    }
+
+    #[tokio::test]
+    async fn capacity_wait_propagates_non_waitable_errors_immediately() {
+        let pacer = MockPacer::new();
+        let mut attempts = 0usize;
+        let mut cleanups = 0usize;
+
+        let err = wait_for_capacity(
+            Duration::from_secs(300),
+            CAPACITY_WAIT_INITIAL,
+            CAPACITY_WAIT_MAX,
+            &pacer,
+            |_| {
+                attempts += 1;
+                async { bail!("template byte capacity reached; run guarded cleanup") }
+            },
+            || {
+                cleanups += 1;
+                async { Ok(Vec::new()) }
+            },
+        )
+        .await
+        .unwrap_err();
+
+        assert!(err.to_string().contains("template byte capacity reached"));
+        assert_eq!(attempts, 1);
+        assert_eq!(cleanups, 0);
+        assert!(pacer.sleeps().is_empty());
     }
 }
