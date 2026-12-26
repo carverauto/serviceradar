@@ -131,7 +131,9 @@ outside_unchanged() {
 
 # check_installer INSTALLER OWNER:PATH:MODE...
 # OWNER is "service" for the service account, "root" for root with its group, or
-# "unchanged" when the installer only sets the mode.
+# "unchanged" when the installer only sets the mode. After a refusal the shared
+# parent must have been given back with exactly the owner and mode it had, unless
+# parent_open=1 says the installer never takes it.
 check_installer() {
     local installer="$1" spec owner rest path mode target parent parent_before
     shift
@@ -178,9 +180,15 @@ check_installer() {
         grep -q 'refusing symlinked' "$test_root/install.log" ||
             fail "$installer failed at $path for another reason"
         [[ "$parent_before" == "$service_uid:$service_gid:775" &&
-            "$(describe "$parent")" == "$parent_before" &&
-            "$(last_owner "$parent")" != *"$root_token" ]] ||
+            "$(describe "$parent")" == "$parent_before" ]] ||
             fail "$installer did not give $parent back after refusing $path"
+        if [[ "${parent_open:-}" == 1 ]]; then
+            [[ -z "$(last_owner "$parent")" ]] ||
+                fail "$installer changed the owner of $parent, which it leaves open"
+        else
+            [[ "$(last_owner "$parent")" == "$service_uid:$service_gid" ]] ||
+                fail "$installer gave $parent back to '$(last_owner "$parent")', want the saved $service_uid:$service_gid"
+        fi
     done
 }
 
@@ -272,10 +280,15 @@ prepare_recorded_root() {
 # While the service account can write to a directory it can replace the entries in
 # it, so an installer may only change paths below a shared directory while root
 # holds the directory they are in. It must then give the shared directories back.
+# check_shared_dirs_held INSTALLER ETC VAR_LIB, each one of:
+#   saved        given back with exactly the owner and mode it had (775)
+#   service:MODE given to serviceradar:serviceradar with MODE
+#   untouched    its owner never changed
 check_shared_dirs_held() {
-    local installer="$1" etc_mode="$2" shared owner
+    local installer="$1" shared expect owner mode
     prepare_recorded_root
-    root_owner="$root_token" run_installer "$installer" ||
+    root_owner="$root_token" service_owner="$service_token" rootgroup_owner="$rootgroup_token" \
+        run_installer "$installer" ||
         fail "$installer failed with group-writable shared directories"
     if [[ -e "$test_root/unheld.log" ]]; then
         cat "$test_root/unheld.log" >&2
@@ -285,15 +298,26 @@ check_shared_dirs_held() {
         cat "$test_root/outside.log" >&2
         fail "$installer changed paths outside the scratch root"
     fi
-    for shared in "$test_root/etc/serviceradar" "$test_root/var/lib/serviceradar"; do
-        owner="$(last_owner "$shared")"
-        [[ -z "$owner" || "${owner#follows-links:}" == "$service_uid:$service_gid" ]] ||
-            fail "$installer left $shared to $owner"
+    for shared in etc/serviceradar var/lib/serviceradar; do
+        if [[ "$shared" == etc/serviceradar ]]; then expect="$2"; else expect="$3"; fi
+        owner="$(last_owner "$test_root/$shared")" mode=775
+        case "$expect" in
+            saved)
+                [[ "$owner" == "$service_uid:$service_gid" ]] ||
+                    fail "$installer gave /$shared back to '$owner', want the saved $service_uid:$service_gid"
+                ;;
+            service:*)
+                mode="${expect#service:}"
+                [[ "$owner" == "$service_token" ]] ||
+                    fail "$installer gave /$shared to '$owner', want $service_token"
+                ;;
+            untouched)
+                [[ -z "$owner" ]] || fail "$installer changed the owner of /$shared to $owner"
+                ;;
+        esac
+        [[ "$(describe "$test_root/$shared")" == "$service_uid:$service_gid:$mode" ]] ||
+            fail "$installer left /$shared as $(describe "$test_root/$shared"), want mode $mode"
     done
-    [[ "$(describe "$test_root/etc/serviceradar")" == "$service_uid:$service_gid:$etc_mode" ]] ||
-        fail "$installer did not give /etc/serviceradar back"
-    [[ "$(describe "$test_root/var/lib/serviceradar")" == "$service_uid:$service_gid:775" ]] ||
-        fail "$installer did not give /var/lib/serviceradar back"
 }
 
 # check_final_owners INSTALLER OWNER:PATH...
@@ -484,7 +508,7 @@ check_installer "$bumblebee_postinstall" \
     "root:$bumblebee/profile:770" "root:$bumblebee/spool:750" \
     "root:$bumblebee/spool/runs:750" "root:$bumblebee/tmp:770" \
     root:/etc/serviceradar/bumblebee-scan.json:640
-check_shared_dirs_held "$bumblebee_postinstall" 775
+check_shared_dirs_held "$bumblebee_postinstall" saved saved
 check_linked_parent "$bumblebee_postinstall" /var/lib/serviceradar /etc/serviceradar
 check_addon_binary "$bumblebee_postinstall" serviceradar-bumblebee-scan
 check_final_owners "$bumblebee_postinstall" \
@@ -499,7 +523,7 @@ check_installer "$template_postinstall" \
     root:/var/lib/serviceradar/example-addon:750 \
     root:/var/lib/serviceradar/example-addon/spool:750 \
     root:/etc/serviceradar/serviceradar-addon-example.json:640
-check_shared_dirs_held "$template_postinstall" 775
+check_shared_dirs_held "$template_postinstall" saved saved
 check_linked_parent "$template_postinstall" /var/lib/serviceradar /etc/serviceradar
 check_addon_binary "$template_postinstall" serviceradar-addon-example
 check_final_owners "$template_postinstall" \
@@ -511,42 +535,44 @@ check_setgid_cleared "$template_postinstall" /var/lib/serviceradar/example-addon
     /var/lib/serviceradar/example-addon/spool:750
 
 check_installer "$faker_postinstall" service:/var/lib/serviceradar/faker:755
-check_shared_dirs_held "$faker_postinstall" 775
+check_shared_dirs_held "$faker_postinstall" untouched saved
 check_linked_parent "$faker_postinstall" /var/lib/serviceradar /etc/serviceradar
 check_final_owners "$faker_postinstall" service:/var/lib/serviceradar/faker \
     service:/var/log/serviceradar
 
 check_installer "$flow_postinstall" service:/etc/serviceradar/flow-collector.json:644
-check_shared_dirs_held "$flow_postinstall" 775
+check_shared_dirs_held "$flow_postinstall" saved service:775
 check_linked_parent "$flow_postinstall" /var/lib/serviceradar /etc/serviceradar
 check_final_owners "$flow_postinstall" service:/var/log/serviceradar \
     service:/var/lib/serviceradar service:/usr/local/bin/serviceradar-flow-collector \
     service:/etc/serviceradar/flow-collector.json
 
 check_installer "$log_postinstall" service:/etc/serviceradar/log-collector.toml:644
-check_shared_dirs_held "$log_postinstall" 775
+check_shared_dirs_held "$log_postinstall" saved untouched
 check_linked_parent "$log_postinstall" /etc/serviceradar
 check_final_owners "$log_postinstall" service:/var/log/serviceradar \
     service:/usr/local/bin/serviceradar-log-collector \
     service:/etc/serviceradar/log-collector.toml
 
 check_installer "$profiler_postinstall" service:/etc/serviceradar/profiler.toml:644
-check_shared_dirs_held "$profiler_postinstall" 775
+check_shared_dirs_held "$profiler_postinstall" saved untouched
 check_linked_parent "$profiler_postinstall" /etc/serviceradar
 check_final_owners "$profiler_postinstall" service:/etc/serviceradar/profiler.toml
 
 check_installer "$trapd_postinstall" service:/etc/serviceradar/trapd.json:644
-check_shared_dirs_held "$trapd_postinstall" 775
+check_shared_dirs_held "$trapd_postinstall" saved untouched
 check_linked_parent "$trapd_postinstall" /etc/serviceradar
 check_final_owners "$trapd_postinstall" service:/var/log/serviceradar \
     service:/usr/local/bin/serviceradar-trapd service:/etc/serviceradar/trapd.json
 
-check_installer "$nats_spec" unchanged:/etc/serviceradar/certs:750
+# The NATS scriptlet and the netprobe setup never take their shared parent; they
+# work on the directory they are in, so the parent stays open on purpose.
+parent_open=1 check_installer "$nats_spec" unchanged:/etc/serviceradar/certs:750
 check_link_kinds "$nats_spec" /etc/serviceradar/certs
 check_linked_parent "$nats_spec" /etc/serviceradar
 check_replaced_directory "$nats_spec" /etc/serviceradar/certs
 
-check_installer "$netprobe_unit" \
+parent_open=1 check_installer "$netprobe_unit" \
     service:/run/serviceradar/netprobe:750 service:/var/lib/serviceradar/netprobe:750
 for dir in /run/serviceradar/netprobe /var/lib/serviceradar/netprobe; do
     check_replaced_directory "$netprobe_unit" "$dir"
@@ -558,7 +584,7 @@ check_setgid_cleared "$netprobe_unit" /run/serviceradar/netprobe:750 \
     /var/lib/serviceradar/netprobe:750
 
 check_config_tree "$datasvc_postinstall"
-check_shared_dirs_held "$datasvc_postinstall" 755
+check_shared_dirs_held "$datasvc_postinstall" service:755 untouched
 check_given_back_when_stopped "$datasvc_postinstall"
 check_directory_lock_failure "$datasvc_postinstall"
 check_linked_parent "$datasvc_postinstall" /var/lib/serviceradar /etc/serviceradar
@@ -567,7 +593,7 @@ check_final_owners "$datasvc_postinstall" service:/etc/serviceradar \
     service:/etc/serviceradar/certs/entry.pem
 
 check_config_tree "$sync_postinstall"
-component_dir=dusk check_shared_dirs_held "$sync_postinstall" 755
+component_dir=dusk check_shared_dirs_held "$sync_postinstall" service:755 untouched
 check_given_back_when_stopped "$sync_postinstall"
 check_directory_lock_failure "$sync_postinstall"
 check_linked_parent "$sync_postinstall" /var/lib/serviceradar /etc/serviceradar
