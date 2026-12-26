@@ -1,7 +1,8 @@
 defmodule ServiceRadar.Inventory.DeviceScaleIndexesDbTest do
   @moduledoc """
   Verifies the 50k-device scale indexes migration and PostgreSQL query planner
-  index selection under `enable_seqscan = on` after `VACUUM ANALYZE`.
+  index selection under `enable_seqscan = on` after `VACUUM ANALYZE`, for the
+  SQL that the SRQL translator emits.
 
   Runs unboxed (`sandbox: :unboxed`) because `CREATE INDEX CONCURRENTLY`,
   `DROP INDEX CONCURRENTLY`, and `VACUUM ANALYZE` cannot execute inside a
@@ -12,6 +13,7 @@ defmodule ServiceRadar.Inventory.DeviceScaleIndexesDbTest do
   use ServiceRadar.DataCase, async: false
 
   alias Ecto.Migration.Runner
+  alias ServiceRadar.Observability.SRQLRunner
   alias ServiceRadar.Repo
   alias ServiceRadar.Repo.Migrations.AddDeviceScaleNetworkAndAvailabilityIndexes, as: Migration
 
@@ -34,43 +36,6 @@ defmodule ServiceRadar.Inventory.DeviceScaleIndexesDbTest do
     "ocsf_devices_primary_ip_inet_gist_idx"
   ]
 
-  @trimmed_ip "NULLIF(btrim(split_part(ip, ',', 1)), '')"
-  @ipv4_octet "(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)"
-  @ipv4_addr "#{@ipv4_octet}(\\.#{@ipv4_octet}){3}"
-  @ipv4_regex "\\A#{@ipv4_addr}(/([0-9]|[12][0-9]|3[0-2]))?\\Z"
-  @embedded_ipv4_octet "(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9][0-9]|[0-9])"
-  @embedded_ipv4_addr "#{@embedded_ipv4_octet}(\\.#{@embedded_ipv4_octet}){3}"
-  @h "[0-9a-fA-F]{1,4}"
-  @ipv6_regex "\\A((" <>
-                "(#{@h}:){7}#{@h}" <>
-                "|(#{@h}:){1,7}:" <>
-                "|(#{@h}:){1,6}:#{@h}" <>
-                "|(#{@h}:){1,5}(:#{@h}){1,2}" <>
-                "|(#{@h}:){1,4}(:#{@h}){1,3}" <>
-                "|(#{@h}:){1,3}(:#{@h}){1,4}" <>
-                "|(#{@h}:){1,2}(:#{@h}){1,5}" <>
-                "|#{@h}:((:#{@h}){1,6})" <>
-                "|:((:#{@h}){1,7}|:)" <>
-                "|(#{@h}:){6}#{@embedded_ipv4_addr}" <>
-                "|:(:(#{@h}:){0,5}#{@embedded_ipv4_addr})" <>
-                "|(#{@h}:){1}:(#{@h}:){0,4}#{@embedded_ipv4_addr}" <>
-                "|(#{@h}:){2}:(#{@h}:){0,3}#{@embedded_ipv4_addr}" <>
-                "|(#{@h}:){3}:(#{@h}:){0,2}#{@embedded_ipv4_addr}" <>
-                "|(#{@h}:){4}:(#{@h}:)?#{@embedded_ipv4_addr}" <>
-                "|(#{@h}:){5}:#{@embedded_ipv4_addr}" <>
-                "))(/([0-9]|[1-9][0-9]|1[01][0-9]|12[0-8]))?\\Z"
-
-  @safe_ip_expr "(CASE WHEN #{@trimmed_ip} ~ '#{@ipv4_regex}' THEN #{@trimmed_ip}::inet " <>
-                  "WHEN #{@trimmed_ip} ~ '#{@ipv6_regex}' THEN #{@trimmed_ip}::inet ELSE NULL END)"
-
-  @network_bucket_expr "COALESCE(CASE WHEN #{@safe_ip_expr} IS NULL THEN NULL " <>
-                         "WHEN family(#{@safe_ip_expr}) = 4 THEN text(network(set_masklen(#{@safe_ip_expr}, 24))) " <>
-                         "WHEN family(#{@safe_ip_expr}) = 6 THEN text(network(set_masklen(#{@safe_ip_expr}, 64))) " <>
-                         "ELSE NULL END, 'Unknown')"
-
-  @availability_5m_expr "date_bin('5 minutes'::interval, availability_changed_at AT TIME ZONE 'UTC', " <>
-                          "'1970-01-01 00:00:00+00'::timestamptz)"
-
   setup do
     partition = "scale-test-#{System.unique_integer([:positive])}"
     uid_prefix = "serviceradar:scale-#{System.unique_integer([:positive])}-"
@@ -83,14 +48,42 @@ defmodule ServiceRadar.Inventory.DeviceScaleIndexesDbTest do
     %{partition: partition, uid_prefix: uid_prefix}
   end
 
-  test "migration down and up cleanly drop and recreate all four concurrent indexes" do
-    assert Enum.sort(existing_index_names()) == Enum.sort(@index_names)
+  test "migration down and up cleanly drop and recreate all four concurrent indexes as valid" do
+    assert index_states() == valid_states()
 
     migrate(:down)
-    assert existing_index_names() == []
+    assert index_states() == []
 
     migrate(:up)
-    assert Enum.sort(existing_index_names()) == Enum.sort(@index_names)
+    assert index_states() == valid_states()
+  end
+
+  test "migration up rebuilds an index left invalid by an interrupted concurrent build",
+       %{partition: partition, uid_prefix: uid_prefix} do
+    migrate(:down)
+    poison_uid = "#{uid_prefix}poison"
+
+    {:ok, _} =
+      Repo.transaction(fn ->
+        Repo.query!("SET LOCAL platform.skip_inventory_rollup = 'on'")
+
+        Repo.query!(
+          "INSERT INTO platform.ocsf_devices (uid, partition, ip, is_active) VALUES ($1, $2, '192.0.2.10', true)",
+          [poison_uid, partition]
+        )
+      end)
+
+    assert {:error, %Postgrex.Error{postgres: %{code: :division_by_zero}}} =
+             Repo.query("""
+             CREATE INDEX CONCURRENTLY ocsf_devices_network_bucket_live_idx
+             ON platform.ocsf_devices ((1 / (CASE WHEN uid = '#{poison_uid}' THEN 0 ELSE 1 END)))
+             WHERE deleted_at IS NULL AND COALESCE(is_active, true) = true AND source_retired_at IS NULL
+             """)
+
+    assert index_states() == [{"ocsf_devices_network_bucket_live_idx", false}]
+
+    migrate(:up)
+    assert index_states() == valid_states()
   end
 
   test "50k synthetic rows use indexes under enable_seqscan = on and preserve edge-case parity",
@@ -102,97 +95,37 @@ defmodule ServiceRadar.Inventory.DeviceScaleIndexesDbTest do
     Repo.query!("VACUUM ANALYZE platform.ocsf_devices", [], timeout: 60_000)
 
     assert_plan_uses_index(
-      """
-      SELECT uid, availability_changed_at
-      FROM ocsf_devices
-      WHERE deleted_at IS NULL
-        AND COALESCE(is_active, true) = true
-        AND source_retired_at IS NULL
-      ORDER BY availability_changed_at DESC NULLS LAST, uid ASC
-      LIMIT 100
-      """,
+      "in:devices sort:availability_changed_at:desc limit:100",
       "ocsf_devices_availability_changed_at_live_idx",
       ["Index Only Scan", "Index Scan"]
     )
 
     assert_plan_uses_index(
-      """
-      SELECT uid, availability_changed_at
-      FROM ocsf_devices
-      WHERE deleted_at IS NULL
-        AND COALESCE(is_active, true) = true
-        AND source_retired_at IS NULL
-        AND availability_changed_at >= ('2026-01-01T02:30:00Z'::timestamptz AT TIME ZONE 'UTC')
-      ORDER BY availability_changed_at DESC NULLS LAST, uid ASC
-      LIMIT 100
-      """,
+      "in:devices availability_changed_at:>=2026-01-01T02:30:00Z sort:availability_changed_at:desc limit:100",
       "ocsf_devices_availability_changed_at_live_idx",
       ["Index Only Scan", "Index Scan"]
     )
 
     assert_plan_uses_index(
-      """
-      SELECT jsonb_build_object(
-        'availability_changed_at', #{@availability_5m_expr},
-        'n', COUNT(*)
-      ) AS payload
-      FROM ocsf_devices
-      WHERE deleted_at IS NULL
-        AND COALESCE(is_active, true) = true
-        AND source_retired_at IS NULL
-      GROUP BY #{@availability_5m_expr}
-      ORDER BY COUNT(*) DESC
-      LIMIT 20
-      """,
+      ~s|in:devices stats:"count() as n by availability_changed_at"|,
       "ocsf_devices_availability_changed_at_5m_live_idx",
       ["Index Only Scan", "Index Scan"]
     )
 
     assert_plan_uses_index(
-      """
-      SELECT jsonb_build_object(
-        'network', #{@network_bucket_expr},
-        'n', COUNT(*)
-      ) AS payload
-      FROM ocsf_devices
-      WHERE deleted_at IS NULL
-        AND COALESCE(is_active, true) = true
-        AND source_retired_at IS NULL
-      GROUP BY #{@network_bucket_expr}
-      ORDER BY COUNT(*) DESC
-      LIMIT 20
-      """,
+      ~s|in:devices stats:"count() as n by network"|,
       "ocsf_devices_network_bucket_live_idx",
       ["Index Only Scan", "Index Scan"]
     )
 
     assert_plan_uses_index(
-      """
-      SELECT uid
-      FROM ocsf_devices
-      WHERE deleted_at IS NULL
-        AND COALESCE(is_active, true) = true
-        AND source_retired_at IS NULL
-        AND #{@safe_ip_expr} IS NOT NULL
-        AND #{@safe_ip_expr} <<= '10.0.10.0/24'::text::cidr
-      LIMIT 100
-      """,
+      ~s|in:devices ip:"10.0.10.0/24" limit:100|,
       "ocsf_devices_primary_ip_inet_gist_idx",
       ["Bitmap Index Scan", "Index Scan"]
     )
 
     assert_plan_uses_index(
-      """
-      SELECT uid
-      FROM ocsf_devices
-      WHERE deleted_at IS NULL
-        AND COALESCE(is_active, true) = true
-        AND source_retired_at IS NULL
-        AND #{@safe_ip_expr} IS NOT NULL
-        AND #{@safe_ip_expr} >= '10.0.10.10'::text::inet
-        AND #{@safe_ip_expr} <= '10.0.10.50'::text::inet
-      LIMIT 100
-      """,
+      "in:devices ip:10.0.10.10-10.0.10.50 limit:100",
       "ocsf_devices_primary_ip_inet_gist_idx",
       ["Bitmap Index Scan", "Index Scan"]
     )
@@ -202,6 +135,7 @@ defmodule ServiceRadar.Inventory.DeviceScaleIndexesDbTest do
 
   defp assert_network_and_bucket_edge_cases(partition, uid_prefix) do
     edge_uid = "#{uid_prefix}edge-"
+    edge_partition = "#{partition}-edge"
 
     {:ok, _} =
       Repo.transaction(fn ->
@@ -223,51 +157,57 @@ defmodule ServiceRadar.Inventory.DeviceScaleIndexesDbTest do
             ($1 || '9', $2, '1:2:3:4:5:6:010.0.0.1', true, 'unknown', NULL),
             ($1 || '10', $2, '2001:db8::192.0.2.01', true, 'unknown', NULL)
           """,
-          [edge_uid, partition]
+          [edge_uid, edge_partition]
         )
       end)
 
-    network_rows =
-      Repo.query!(
-        """
-        SELECT #{@network_bucket_expr} AS net, COUNT(*)::bigint
-        FROM ocsf_devices
-        WHERE starts_with(uid, $1)
-        GROUP BY #{@network_bucket_expr}
-        ORDER BY 1
-        """,
-        [edge_uid]
-      ).rows
+    assert srql_groups(
+             ~s|in:devices partition:"#{edge_partition}" stats:"count() as n by network"|,
+             "network"
+           ) ==
+             [
+               {"192.0.2.0/24", 1},
+               {"198.51.100.0/24", 1},
+               {"2001:db8:abcd:1::/64", 1},
+               {"Unknown", 7}
+             ]
 
-    assert network_rows == [
-             ["192.0.2.0/24", 1],
-             ["198.51.100.0/24", 1],
-             ["2001:db8:abcd:1::/64", 1],
-             ["Unknown", 7]
+    buckets =
+      srql_groups(
+        ~s|in:devices partition:"#{edge_partition}" stats:"count() as n by availability_changed_at"|,
+        "availability_changed_at"
+      )
+
+    assert buckets == [
+             {nil, 5},
+             {"1969-12-31T23:55:00+00:00", 1},
+             {"2026-01-10T00:00:00+00:00", 3},
+             {"2026-01-10T00:05:00+00:00", 1}
            ]
 
-    bucket_parity_rows =
+    %{rows: legacy_rows} =
       Repo.query!(
         """
-        SELECT uid,
-               jsonb_build_object(
-                 'bucket', #{@availability_5m_expr},
-                 'legacy', to_timestamp(floor(extract(epoch from (availability_changed_at AT TIME ZONE 'UTC')) / 300) * 300)
-               )
+        SELECT jsonb_build_object(
+                 'bucket', to_timestamp(floor(extract(epoch from (availability_changed_at AT TIME ZONE 'UTC')) / 300) * 300)
+               ) ->> 'bucket',
+               COUNT(*)::bigint
         FROM ocsf_devices
-        WHERE starts_with(uid, $1)
-        ORDER BY uid
+        WHERE partition = $1
+        GROUP BY 1
         """,
-        [edge_uid]
-      ).rows
+        [edge_partition]
+      )
 
-    for [_uid, %{"bucket" => bucket, "legacy" => legacy}] <- bucket_parity_rows do
-      assert bucket == legacy
+    assert buckets == legacy_rows |> Enum.map(fn [bucket, n] -> {bucket, n} end) |> Enum.sort()
+  end
 
-      if is_binary(bucket) do
-        assert String.ends_with?(bucket, "+00:00")
-      end
-    end
+  defp srql_groups(query, key) do
+    {:ok, rows} = SRQLRunner.query(query)
+
+    rows
+    |> Enum.map(fn %{"payload" => payload} -> {payload[key], payload["n"]} end)
+    |> Enum.sort()
   end
 
   defp seed_50k_devices(partition, uid_prefix) do
@@ -315,13 +255,23 @@ defmodule ServiceRadar.Inventory.DeviceScaleIndexesDbTest do
       )
   end
 
-  defp assert_plan_uses_index(sql, expected_index, expected_node_types) do
-    {:ok, plan_root} =
-      Repo.transaction(fn ->
-        Repo.query!("SET LOCAL enable_seqscan = on")
-        [[[root]]] = Repo.query!("EXPLAIN (FORMAT JSON) #{sql}").rows
-        root
-      end)
+  defp assert_plan_uses_index(srql, expected_index, expected_node_types) do
+    parent = self()
+
+    query_fn = fn sql, params ->
+      {:ok, plan} =
+        Repo.transaction(fn ->
+          Repo.query!("SET LOCAL enable_seqscan = on")
+          [[[root]]] = Repo.query!("EXPLAIN (FORMAT JSON) #{sql}", params).rows
+          root
+        end)
+
+      send(parent, {:srql_plan, plan})
+      Repo.query(sql, params)
+    end
+
+    assert {:ok, _page} = SRQLRunner.query_page(srql, query_fn: query_fn)
+    assert_received {:srql_plan, plan_root}
 
     nodes = collect_plan_nodes(plan_root["Plan"])
     node_types = Enum.map(nodes, & &1["Node Type"])
@@ -344,21 +294,24 @@ defmodule ServiceRadar.Inventory.DeviceScaleIndexesDbTest do
     [node | Enum.flat_map(children, &collect_plan_nodes/1)]
   end
 
-  defp existing_index_names do
-    List.flatten(
+  defp index_states do
+    %{rows: rows} =
       Repo.query!(
         """
-        SELECT indexname
-        FROM pg_indexes
-        WHERE schemaname = 'platform'
-          AND tablename = 'ocsf_devices'
-          AND indexname = ANY($1)
-        ORDER BY indexname
+        SELECT c.relname, COALESCE(i.indisvalid AND i.indisready AND i.indislive, false)
+        FROM pg_class AS c
+        JOIN pg_namespace AS n ON n.oid = c.relnamespace
+        JOIN pg_index AS i ON i.indexrelid = c.oid
+        WHERE n.nspname = 'platform' AND c.relname = ANY($1)
+        ORDER BY c.relname
         """,
         [@index_names]
-      ).rows
-    )
+      )
+
+    Enum.map(rows, fn [name, valid] -> {name, valid} end)
   end
+
+  defp valid_states, do: @index_names |> Enum.sort() |> Enum.map(&{&1, true})
 
   defp cleanup_devices(uid_prefix) do
     Repo.transaction(
@@ -367,12 +320,6 @@ defmodule ServiceRadar.Inventory.DeviceScaleIndexesDbTest do
 
         Repo.query!(
           "DELETE FROM platform.availability_invalidations WHERE starts_with(device_uid, $1)",
-          [uid_prefix],
-          timeout: 60_000
-        )
-
-        Repo.query!(
-          "DELETE FROM platform.device_fleet_ordinals WHERE starts_with(uid, $1)",
           [uid_prefix],
           timeout: 60_000
         )
@@ -408,7 +355,7 @@ defmodule ServiceRadar.Inventory.DeviceScaleIndexesDbTest do
   end
 
   defp ensure_indexes_up do
-    if Enum.sort(existing_index_names()) != Enum.sort(@index_names) do
+    if index_states() != valid_states() do
       migrate(:up)
     end
   end
@@ -419,3 +366,4 @@ defmodule ServiceRadar.Inventory.DeviceScaleIndexesDbTest do
     )
   end
 end
+
