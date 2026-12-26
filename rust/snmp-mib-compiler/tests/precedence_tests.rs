@@ -1,4 +1,4 @@
-use crate::fixtures::{Collection, enterprise, module_text, scalar, scalar_module};
+use crate::fixtures::{Collection, enterprise, line_of, module_text, scalar, scalar_module};
 use serde_json::json;
 use snmp_mib::{Kind, Severity};
 
@@ -153,6 +153,38 @@ fn a_label_inside_an_oid_does_not_win_against_a_definition() {
 
     assert_eq!(compiled.name(&enterprise(&[99999])), "ACME-MIB::acme");
     assert_eq!(compiled.name(&enterprise(&[99999, 7])), "UPLOAD-MIB::mine");
+}
+
+/// The label is reported at its own line, not at the line of the module.
+#[test]
+fn a_label_that_loses_is_reported_at_its_line() {
+    let vendor = module_text(
+        "ACME-MIB",
+        "acme OBJECT IDENTIFIER ::= { enterprises 99999 }",
+    );
+    let upload = module_text(
+        "UPLOAD-MIB",
+        &format!(
+            "{}{}",
+            scalar("first", "enterprises 99998 1"),
+            scalar("mine", "enterprises pumps(99999) 7")
+        ),
+    );
+    let compiled = Collection::new()
+        .pack("upload", "operator", &[("a.mib", &upload)])
+        .pack("acme", "vendor", &[("a.mib", &vendor)])
+        .compile();
+
+    let conflicts = compiled.findings("name_conflict");
+    let lost: Vec<(u64, &str)> = conflicts
+        .iter()
+        .map(|(_, line, name, _)| (*line, *name))
+        .collect();
+    assert_eq!(
+        lost,
+        [(line_of(&upload, "pumps(99999)"), "pumps")],
+        "{conflicts:?}"
+    );
 }
 
 /// The definition is then in the catalog of the shipped pack, which readers ask second.

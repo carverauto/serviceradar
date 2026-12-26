@@ -93,7 +93,7 @@ fn load(library: &Library, closure: &Closure) -> Result<Mib, LoadError> {
 }
 
 /// Reports everything except definitions without an OID. For those it returns the message
-/// by module and line.
+/// by module and byte position in the module.
 fn report_diagnostics(
     library: &Library,
     own: &Closure,
@@ -106,14 +106,10 @@ fn report_diagnostics(
         let Some(&id) = module.and_then(|name| own.get(name)) else {
             continue;
         };
-        let parsed = &library.modules[id].parsed;
-        let line = diagnostic
-            .range
-            .and_then(|range| Some(line_of(mib.source(range.source())?, range)))
-            .map_or(parsed.line, |line| parsed.file_line(line));
         let kind = match diagnostic.code {
             DiagCode::OidOrphan | DiagCode::OidRecursive | DiagCode::TrapNumberOverflow => {
-                oid_problems.insert((id, line), diagnostic.message.clone());
+                let start = diagnostic.range.map_or(0, |range| range.byte_range().start);
+                oid_problems.insert((id, start), diagnostic.message.clone());
                 continue;
             }
             DiagCode::ImportNotFound => FindingKind::MissingImport,
@@ -125,6 +121,11 @@ fn report_diagnostics(
             code if is_syntax(code) => FindingKind::ParseError,
             _ => continue,
         };
+        let parsed = &library.modules[id].parsed;
+        let line = diagnostic
+            .range
+            .and_then(|range| Some(line_of(mib.source(range.source())?, range)))
+            .map_or(parsed.line, |line| parsed.file_line(line));
         let mut finding = library.finding(kind, id, line);
         finding.reason = diagnostic.message.clone();
         findings.push(finding);
@@ -154,20 +155,16 @@ fn report_module(
         findings.push(finding);
     }
 
-    // The message belongs to a line inside the definition.
-    let mut starts: Vec<usize> = parsed.definitions.values().flatten().copied().collect();
-    starts.sort_unstable();
+    // The message belongs to a position inside the definition.
     let mut without_oid = 0;
-    for (name, line) in &parsed.with_oid {
+    for (name, line, start) in &parsed.with_oid {
         if extracted.has_oid(id, name) {
             continue;
         }
         without_oid += 1;
-        let next = starts.partition_point(|start| start <= line);
-        let end = starts.get(next).copied().unwrap_or(usize::MAX);
-        let message = oid_problems
-            .range((id, *line)..(id, end.max(line + 1)))
-            .next();
+        let next = parsed.starts.partition_point(|other| other <= start);
+        let end = parsed.starts.get(next).copied().unwrap_or(usize::MAX);
+        let message = oid_problems.range((id, *start)..(id, end)).next();
         let mut finding = library.finding(FindingKind::UnresolvedObject, id, *line);
         finding.name = name.clone();
         finding.reason = message.map_or_else(

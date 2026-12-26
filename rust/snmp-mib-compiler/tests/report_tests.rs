@@ -116,6 +116,26 @@ fn a_module_after_a_large_module_in_one_file_is_read_and_reported_at_its_lines()
     assert_eq!(lines, [line_of(&text, "SYNTAX AbsentType")], "{reported:?}");
 }
 
+/// Each definition gets the message about its own OID.
+#[test]
+fn two_definitions_without_an_oid_on_one_line_keep_their_own_reasons() {
+    let body = "a OBJECT IDENTIFIER ::= { missingA 1 } b OBJECT IDENTIFIER ::= { missingB 2 }";
+    let text = module_text("ACME-MIB", body);
+    let compiled = Collection::single(&text).compile();
+
+    let objects = compiled.findings("unresolved_object");
+    let reasons: Vec<(&str, bool)> = objects
+        .iter()
+        .map(|(_, _, name, reason)| {
+            (
+                *name,
+                reason.contains(&format!("missing{}", name.to_uppercase())),
+            )
+        })
+        .collect();
+    assert_eq!(reasons, [("a", true), ("b", true)], "{objects:?}");
+}
+
 #[test]
 fn a_name_that_is_defined_twice_is_reported_and_has_the_last_oid() {
     let body = [

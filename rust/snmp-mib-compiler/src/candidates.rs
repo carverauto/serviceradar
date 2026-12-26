@@ -217,6 +217,10 @@ impl Extractor<'_> {
             self.plain(Place::new(node.module(), node.name(), oid, None), detail);
             if let Some(candidate) = self.extracted.candidates.get_mut(known) {
                 candidate.rank.label_only = true;
+                let labels = &self.library.modules[id].parsed.labels;
+                if let Some(&line) = labels.get(node.name()) {
+                    candidate.line = line;
+                }
             }
         }
     }

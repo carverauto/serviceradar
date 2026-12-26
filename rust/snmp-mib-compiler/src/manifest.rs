@@ -85,6 +85,9 @@ impl Manifest {
     pub fn read(path: &Path) -> Result<Self, CompileError> {
         let mut manifest: Self = read_json(path)?;
         manifest.base = path.parent().unwrap_or(Path::new("")).to_path_buf();
+        for file in manifest.packs.iter_mut().flat_map(|pack| &mut pack.files) {
+            file.path = plain(&file.path)?;
+        }
         manifest.check()?;
         Ok(manifest)
     }
@@ -110,14 +113,7 @@ impl Manifest {
 
     /// The location of a listed file, which has to be below the manifest.
     pub(crate) fn locate(&self, path: &Path) -> Result<PathBuf, CompileError> {
-        let inside = path
-            .components()
-            .all(|part| matches!(part, Component::Normal(_)));
-        if !inside {
-            let message = format!("{} is not below the manifest", path.display());
-            return Err(CompileError::manifest(message));
-        }
-        Ok(self.base.join(path))
+        Ok(self.base.join(plain(path)?))
     }
 
     pub(crate) fn severities(&self) -> Result<Severities, CompileError> {
@@ -147,6 +143,18 @@ impl Manifest {
             None => Ok(BTreeMap::new()),
         }
     }
+}
+
+/// The parts of a path below the manifest, joined by "/".
+fn plain(path: &Path) -> Result<PathBuf, CompileError> {
+    let inside = path
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)));
+    if !inside {
+        let message = format!("{} is not below the manifest", path.display());
+        return Err(CompileError::manifest(message));
+    }
+    Ok(path.components().collect())
 }
 
 fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, CompileError> {

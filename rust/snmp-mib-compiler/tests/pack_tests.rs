@@ -254,6 +254,26 @@ fn the_newest_copy_of_a_module_in_a_file_is_used() {
 }
 
 /// Every clause and every module that imports from another vendor is reported.
+/// `acme/./tank.mib` is the same file, so the order of the list must not decide how its
+/// path is written.
+#[test]
+fn a_file_listed_under_two_spellings_is_written_with_its_plain_path() {
+    let outputs: Vec<_> = [["./tank.mib", "tank.mib"], ["tank.mib", "./tank.mib"]]
+        .iter()
+        .map(|spellings| {
+            let files: Vec<(&str, &str)> = spellings.iter().map(|path| (*path, TANK_MIB)).collect();
+            Collection::new()
+                .pack("acme", "vendor", &files)
+                .compile()
+                .output
+        })
+        .collect();
+    assert_eq!(outputs[0], outputs[1]);
+    let detail = std::str::from_utf8(outputs[0].detail()).unwrap();
+    let module: serde_json::Value = serde_json::from_str(detail.lines().next().unwrap()).unwrap();
+    assert_eq!(module["file"], "acme/tank.mib");
+}
+
 #[test]
 fn every_import_from_another_vendor_is_reported() {
     let two = "TWO-MIB DEFINITIONS ::= BEGIN\nIMPORTS base FROM BASE-MIB\n\
