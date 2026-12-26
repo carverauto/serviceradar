@@ -75,6 +75,22 @@ defmodule ServiceRadarWebNG.Devices.DeletedStillSeen do
     authorized(scope, fn -> {:ok, total(listed(filter, false))} end)
   end
 
+  @doc "How many deleted devices are listed, and how many are kept deleted, in one query."
+  @spec summary(map()) :: {:ok, %{open: non_neg_integer(), kept: non_neg_integer()}} | {:error, term()}
+  def summary(scope) do
+    authorized(scope, fn ->
+      {:ok,
+       Repo.one(
+         from(d in subquery(devices(%{})),
+           select: %{
+             open: filter(count(d.device_uid), d.open),
+             kept: filter(count(d.device_uid), not d.open_anywhere)
+           }
+         )
+       )}
+    end)
+  end
+
   @doc """
   One page of listed devices: those with an agent online first, then the most recently seen.
 
@@ -123,6 +139,14 @@ defmodule ServiceRadarWebNG.Devices.DeletedStillSeen do
 
   # One row per device that is still an operator deletion.
   defp listed(filter, kept?) do
+    if kept? do
+      from(d in subquery(devices(filter)), where: d.matched and not d.open_anywhere)
+    else
+      from(d in subquery(devices(filter)), where: d.open)
+    end
+  end
+
+  defp devices(filter) do
     group_id = Map.get(filter, :sweep_group_id)
 
     sightings =
@@ -155,24 +179,17 @@ defmodule ServiceRadarWebNG.Devices.DeletedStillSeen do
         }
       )
 
-    devices =
-      from(s in subquery(sightings),
-        group_by: s.device_uid,
-        select: %{
-          device_uid: s.device_uid,
-          last_seen_at: max(s.last_seen_at),
-          from_agent: fragment("bool_or(?)", s.from_agent),
-          open: fragment("bool_or(? AND ?)", s.matched, s.open),
-          open_anywhere: fragment("bool_or(?)", s.open),
-          matched: fragment("bool_or(?)", s.matched)
-        }
-      )
-
-    if kept? do
-      from(d in subquery(devices), where: d.matched and not d.open_anywhere)
-    else
-      from(d in subquery(devices), where: d.open)
-    end
+    from(s in subquery(sightings),
+      group_by: s.device_uid,
+      select: %{
+        device_uid: s.device_uid,
+        last_seen_at: max(s.last_seen_at),
+        from_agent: fragment("bool_or(?)", s.from_agent),
+        open: fragment("bool_or(? AND ?)", s.matched, s.open),
+        open_anywhere: fragment("bool_or(?)", s.open),
+        matched: fragment("bool_or(?)", s.matched)
+      }
+    )
   end
 
   defp total(listed), do: Repo.one(from(d in listed, select: count()))

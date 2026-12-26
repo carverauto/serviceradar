@@ -7,7 +7,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.Header do
   alias ServiceRadarWebNG.RBAC
 
   def render(assigns) do
-    assigns = assign(assigns, :deleted_still_seen, deleted_still_seen(assigns))
+    stats = Map.get(assigns, :device_stats, %{})
+
+    assigns =
+      assign(assigns,
+        deleted_still_seen: Map.get(stats, :deleted_still_seen, 0),
+        deleted_kept: Map.get(stats, :deleted_kept, 0)
+      )
 
     ~H"""
     <!-- Header with Action Buttons -->
@@ -68,6 +74,15 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.Header do
           <.icon name="hero-eye" class="size-4" /> Deleted, still seen
           <.ui_badge variant="warning" size="xs">{@deleted_still_seen}</.ui_badge>
         </.ui_button>
+        <.ui_button
+          :if={@deleted_still_seen == 0 and @deleted_kept > 0}
+          id="open-deleted-kept"
+          navigate={~p"/devices/deleted-seen?#{[show: "kept"]}"}
+          variant="ghost"
+          size="sm"
+        >
+          <.icon name="hero-eye" class="size-4" /> Kept deleted
+        </.ui_button>
         <.link
           :if={RBAC.can?(@current_scope, "settings.networks.manage")}
           navigate={~p"/settings/networks"}
@@ -95,10 +110,5 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.Header do
 
     <!-- Device Stats Cards -->
     """
-  end
-
-  # Zero until the stats task has answered, and for a user who may not view devices.
-  defp deleted_still_seen(assigns) do
-    assigns |> Map.get(:device_stats, %{}) |> Map.get(:deleted_still_seen, 0)
   end
 end

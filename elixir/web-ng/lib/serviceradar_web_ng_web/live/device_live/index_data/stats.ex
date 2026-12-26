@@ -13,15 +13,15 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexData.Stats do
     default_device_stats()
     |> Map.merge(load_inventory_summary(srql_module, scope))
     |> Map.merge(load_new_device_counts(scope))
-    |> Map.put(:deleted_still_seen, count_deleted_still_seen(scope))
+    |> Map.merge(deleted_still_seen(scope))
   end
 
-  defp count_deleted_still_seen(scope) do
+  defp deleted_still_seen(scope) do
     with {:ok, scope} <- RBAC.authorize_current(scope, ["devices.view"]),
-         {:ok, count} <- DeletedStillSeen.count(scope) do
-      count
+         {:ok, %{open: open, kept: kept}} <- DeletedStillSeen.summary(scope) do
+      %{deleted_still_seen: open, deleted_kept: kept}
     else
-      {:error, _reason} -> 0
+      {:error, _reason} -> %{deleted_still_seen: 0, deleted_kept: 0}
     end
   end
 
@@ -66,7 +66,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexData.Stats do
       new_today: 0,
       new_last_7d: 0,
       new_last_30d: 0,
-      deleted_still_seen: 0
+      deleted_still_seen: 0,
+      deleted_kept: 0
     }
   end
 

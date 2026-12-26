@@ -85,23 +85,24 @@ defmodule ServiceRadarWebNGWeb.DeletedDevicesLive.TableTest do
     assert text =~ "Hostname or MAC changed since"
   end
 
-  test "the Devices page links to the view only while the count is above zero" do
-    assert header_link(2) =~ "2"
-    assert header_link(0) == ""
+  test "the Devices page links to open devices with their count, else to the kept ones" do
+    assert header_links(2, 5) == [{"/devices/deleted-seen", "Deleted, still seen 2"}]
+    assert header_links(0, 5) == [{"/devices/deleted-seen?show=kept", "Kept deleted"}]
+    assert header_links(0, 0) == []
   end
 
-  defp header_link(count) do
+  defp header_links(open, kept) do
     (&Header.render/1)
     |> render_component(
       page_title: "Devices",
       live_action: :index,
       current_scope: scope(["devices.view"]),
       managed_device_limit_exceeded: false,
-      device_stats: %{deleted_still_seen: count}
+      device_stats: %{deleted_still_seen: open, deleted_kept: kept}
     )
     |> LazyHTML.from_fragment()
-    |> LazyHTML.query(~s(a[href="/devices/deleted-seen"]))
-    |> LazyHTML.text()
+    |> LazyHTML.query(~s(a[href^="/devices/deleted-seen"]))
+    |> Enum.map(&{&1 |> LazyHTML.attribute("href") |> hd(), &1 |> LazyHTML.text() |> String.split() |> Enum.join(" ")})
   end
 
   defp buttons(opts, entry \\ entry([sighting([])])) do

@@ -99,7 +99,7 @@ in:deduplication_tasks device:sr:<uuid> limit:25
 `in:deleted_device_sightings` lists what still finds a device an operator deleted:
 one row per device and observer (`observer_kind` is `sweep`, `mapper`, `sync`,
 `camera` or `agent`; `observer_ref` names which). The device stays deleted until an
-operator restores it. `acknowledged:true` means an operator chose to keep it deleted.
+operator restores it. `acknowledged:true` means an operator chose to keep the device deleted or added a new device at its address.
 
 Plain `in:devices` also hides live devices marked `source_retired`: their source
 retired every id they held and nothing else identifies them. The cleanup pass
