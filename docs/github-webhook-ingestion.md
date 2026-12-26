@@ -8,24 +8,28 @@
    or rotating its key also needs `settings.credentials.manage`. Agent placement
    additionally requires `settings.plugins.manage`. The new permissions default
    to administrators.
-2. In Settings > Credentials, create an internally encrypted GitHub webhook
-   signing credential. Use an independently generated random secret for each
+2. In Settings > System > Security > Credentials and Rules, create an
+   internally encrypted GitHub webhook signing credential.
+   Use an independently generated random secret for each
    endpoint. Enter the same secret in GitHub. No GitHub access token is needed.
-3. Open Settings > Inbound webhooks, select New GitHub endpoint and choose the
-   credential. Select Central or an assigned receiver. The external origin is
+3. Open Settings > Network Services > Services > Inbound webhooks
+   (`/settings/integrations/webhooks`). Select New GitHub endpoint and choose
+   the credential. Select Central or an assigned receiver. The external origin is
    optional for central ingress, for example `https://hooks.example.com`.
    Set the repository scope, for example `example/widget`. Empty scope lists
    accept all signed sources. If both organization and repository lists are
    present the request must match both.
-4. Subscribe to deployment statuses and workflow runs, set body and rate
-   limits and enable the receiver. Copy the payload URL. Only expose HTTPS POST
-   to the generated path. Keep Settings private.
+4. For GitHub Alerts, subscribe to `deployment_status` and `workflow_run`.
+   You can also collect `push`, `release` and `pull_request` for Events.
+   Set body and rate limits and enable the receiver. Copy the payload URL.
+   Only expose HTTPS POST to the generated path. Keep Settings private.
 5. In the GitHub repository webhook settings, enter that URL, set the content
    type to `application/json`, configure the signing secret and leave SSL
-   verification enabled. Select the same events. Refresh the delivery table
-   and confirm the ping. A ping verifies the signed route.
-6. Check a real delivery in Events. The normalized event uses
-   `github.deployment_status` or `github.workflow_run` as its log name, with
+   verification enabled. Select the same events. Reload the endpoint page
+   and check the signed ping timestamp. This requires only configuration
+   access. A ping verifies the route without creating an Event.
+6. Check a deployment or workflow delivery in Events. The log name is
+   `github.deployment_status` or `github.workflow_run`, with
    repository, outcome and endpoint fields under `unmapped.log_attributes`.
    The detail link can take a moment to resolve while EventWriter persists it.
 
@@ -41,8 +45,13 @@ and the last verified ping, never signing material.
 
 To find recent failed deployments in Events, use
 `in:events source:github event_type:deployment_status outcome:failure time:last_24h`.
-Narrow the query with `repository:example/widget`, `environment:preview`
-or `endpoint_id`. Workflow events also support `workflow_id` and `head_branch`.
+See the [Events filter reference](docs/srql-language-reference.md#events)
+for repository, endpoint and workflow filters.
+
+A central receiver returns 202 after JetStream acknowledges publication,
+200 for a verified ping or an already accepted delivery, and 204 for a
+filtered delivery. Check Recent deliveries for the last 25 receipts at the
+hub. An agent receiver acknowledges local storage as described below.
 
 Central proxies must overwrite forwarding headers and be in web-ng's trusted
 proxy configuration. The public route requires HTTPS or a trusted proxy
