@@ -532,12 +532,13 @@ defmodule ServiceRadarWebNG.Dashboards.Packages do
   #   {:fresh}                      — no existing row; write the package.
   #   {:idempotent, package}        — existing row, same content_hash and manifest. Skip the
   #                                   package write; repair the blob when its key is missing.
-  #   {:reset, attrs}               — existing row with different content; write it with
-  #                                   verification_status: "pending".
-  # The :publish action refuses to replace an enabled, revoked or verified row in the same
-  # statement, and that refusal becomes {:error, {:version_already_published, ...}}. A
-  # manifest change counts: the renderer hash does not cover it, so a new mobile view would
-  # otherwise be ignored while the publish reports success.
+  #   {:reset, attrs}               — existing row is disabled or staged, not verified, with
+  #                                   different content; write it with verification_status: "pending".
+  # Returns {:error, {:version_already_published, ...}} when an enabled, revoked or verified
+  # row's content differs. The :publish action applies the same rule in the write itself, so a
+  # row that becomes published after this read is not replaced either. A manifest change
+  # counts: the renderer hash does not cover it, so a new mobile view would otherwise be
+  # ignored while the publish reports success.
   defp check_version_overwrite(manifest, attrs, ash_opts) do
     case fetch_existing_version(manifest.id, manifest.version, ash_opts) do
       {:ok, nil} ->
@@ -546,12 +547,20 @@ defmodule ServiceRadarWebNG.Dashboards.Packages do
       {:ok, %DashboardPackage{} = existing} ->
         if same_content?(existing, attrs),
           do: {:ok, {:idempotent, existing}},
-          else: {:ok, {:reset, Map.merge(attrs, %{verification_status: "pending", verification_error: nil})}}
+          else: overwrite_version(existing, attrs)
 
       {:error, error} ->
         {:error, error}
     end
   end
+
+  defp overwrite_version(%DashboardPackage{status: status, verification_status: verification} = existing, _attrs)
+       when status in [:enabled, :revoked] or verification == "verified" do
+    version_already_published(existing)
+  end
+
+  defp overwrite_version(_existing, attrs),
+    do: {:ok, {:reset, Map.merge(attrs, %{verification_status: "pending", verification_error: nil})}}
 
   defp same_content?(%DashboardPackage{} = existing, attrs) do
     existing.content_hash == attrs.content_hash and

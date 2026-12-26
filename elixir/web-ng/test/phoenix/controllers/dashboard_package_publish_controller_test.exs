@@ -271,6 +271,39 @@ defmodule ServiceRadarWebNGWeb.DashboardPackagePublishControllerTest do
       assert body["error"] == "version_already_published"
       assert is_binary(body["existing_content_hash"])
     end
+
+    test "publish/3 refuses changed content for a verified version before checking a foreign slug" do
+      actor = SystemActor.system(:test)
+      slug = "ver-precedence-#{System.unique_integer([:positive])}"
+      owner_id = "com.test.ver.precedence.owner"
+      publisher_id = "com.test.ver.precedence.publisher"
+
+      assert {:ok, %{package: owner_pkg}} =
+               Packages.publish(Jason.encode!(manifest_for(owner_id, @renderer)), @renderer,
+                 actor: actor,
+                 route_slug: slug,
+                 enable_route: true
+               )
+
+      assert {:ok, %{package: publisher_pkg}} =
+               Packages.publish(Jason.encode!(manifest_for(publisher_id, @renderer)), @renderer, actor: actor)
+
+      different_renderer = "export default {mount(){return 2},destroy(){}}"
+
+      assert {:error, {:version_already_published, info}} =
+               Packages.publish(
+                 Jason.encode!(manifest_for(publisher_id, different_renderer)),
+                 different_renderer,
+                 actor: actor,
+                 route_slug: slug
+               )
+
+      assert info.dashboard_id == publisher_id
+      assert info.existing_content_hash == publisher_pkg.content_hash
+      assert published_package!(publisher_id, "0.1.0").content_hash == publisher_pkg.content_hash
+      assert published_package!(owner_id, "0.1.0").content_hash == owner_pkg.content_hash
+      assert bound_package_id!(slug) == owner_pkg.id
+    end
   end
 
   describe "POST /api/v1/dashboard-packages — multipart hardening" do
