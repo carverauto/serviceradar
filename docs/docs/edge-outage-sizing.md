@@ -24,8 +24,8 @@ on this page decide what is still on the leaf to deliver.
 
 | Stream | Data | Default limits | When the stream is full |
 |---|---|---|---|
-| `events` | Syslog, SNMP traps, OpenTelemetry | 2 GiB and 30 minutes if OpenTelemetry is enabled, otherwise none | Oldest messages are deleted |
-| `flows` | NetFlow, sFlow, IPFIX | 3 GiB and 6 hours, or 2 hours if the collector package was installed first | Oldest records are deleted |
+| `events` | Syslog, SNMP traps, OpenTelemetry | 2 GiB and 30 minutes if OpenTelemetry is enabled; none for a new stream without it | Oldest messages are deleted |
+| `flows` | NetFlow, sFlow, IPFIX | 3 GiB with `jetstream-sizes.env`, otherwise 1 GiB or 10 GiB (see Step 3); 6 hours, or 2 hours if the collector package was installed first | Oldest records are deleted |
 | `ARANCINI_CAUSAL` | BMP routing updates | 2 GiB and 24 hours | New updates are refused |
 
 All streams share the leaf's store, which is 10 GB by default. When the whole
@@ -38,10 +38,13 @@ Three things to know before you plan:
   is still 30 minutes, and the other way round.
 - **`events` is shared.** Busy OpenTelemetry traces or metrics can push out syslog
   and traps. Add them up when you size it.
-- **Without OpenTelemetry, `events` has no limit of its own.** It keeps growing
-  until the store is full, also while the site is connected, and then blocks the
-  other streams too. Check the use of such a leaf regularly, and raise its store
-  before it fills up.
+- **Without OpenTelemetry, a new `events` stream has no limit of its own.** When
+  only the syslog or trap collector writes to it, it keeps growing until the store
+  is full, also while the site is connected, and then blocks the other streams
+  too. A stream that already has limits from an earlier OpenTelemetry collector
+  keeps them after OpenTelemetry is turned off, and drops old messages at those
+  limits, so a larger store does not help it. In both cases, enable OpenTelemetry
+  in the log collector: it sets the limits from its configuration at start.
 
 ## What leaf storage does not cover
 
@@ -64,11 +67,11 @@ and that a stored message takes 500 bytes.
 
 | Devices | Per day | 3 days | 7 days | 14 days |
 |---|---|---|---|---|
-| 100 | 0.5 GB | 1.5 GB | 3 GB | 6 GB |
-| 500 | 2.5 GB | 6.5 GB | 15 GB | 30 GB |
-| 1,000 | 4.5 GB | 13 GB | 30 GB | 60 GB |
-| 5,000 | 22 GB | 65 GB | 150 GB | 300 GB |
-| 10,000 | 43 GB | 130 GB | 300 GB | 600 GB |
+| 100 | 0.5 GB | 1.5 GB | 3.5 GB | 6.5 GB |
+| 500 | 2.5 GB | 6.5 GB | 16 GB | 31 GB |
+| 1,000 | 4.5 GB | 13 GB | 31 GB | 61 GB |
+| 5,000 | 22 GB | 65 GB | 155 GB | 305 GB |
+| 10,000 | 44 GB | 130 GB | 305 GB | 605 GB |
 
 The assumption fits switches, routers and access points at normal log levels.
 Firewalls that log every connection can send hundreds of messages a second each,
@@ -81,9 +84,9 @@ Flow volume depends on traffic, not on the number of devices. This table assumes
 
 | Flow records per second | Per day | 3 days | 7 days | 14 days |
 |---|---|---|---|---|
-| 100 | 2.2 GB | 6.5 GB | 15 GB | 30 GB |
-| 1,000 | 22 GB | 65 GB | 150 GB | 300 GB |
-| 10,000 | 220 GB | 650 GB | 1.5 TB | 3 TB |
+| 100 | 2.2 GB | 6.5 GB | 16 GB | 31 GB |
+| 1,000 | 22 GB | 65 GB | 155 GB | 305 GB |
+| 10,000 | 220 GB | 650 GB | 1.6 TB | 3.1 TB |
 
 ### Any other rate
 
@@ -102,9 +105,11 @@ each stream, wait an hour of normal activity, and look again:
 sudo sh -c 'du -sB1 /var/lib/nats/jetstream/jetstream/*/streams/*'
 ```
 
-The growth in one hour times 24 is the daily volume. A stream that has reached a
-limit no longer grows. If it reached its age limit, divide its size by that age
-instead: 1 GB in a stream limited to 6 hours is 4 GB a day.
+The growth in one hour times 24 is the daily volume. This works only while a
+stream is below both of its limits. If it is at its age limit but below its size
+limit, divide its size by that age instead: 1 GB in a stream limited to 6 hours
+is 4 GB a day. If it is at its size limit, raise the size limit first, then
+measure.
 
 Round up. Devices often log more than usual during an outage.
 
@@ -156,8 +161,11 @@ leaf.
 ### On each collector host
 
 **Sizes** go in `/etc/serviceradar/jetstream-sizes.env`, in bytes. Create the file
-if the collector runs on a different host from the leaf. Without it, the flow and
-BMP collectors ask for 10 GiB each, which the default leaf store cannot hold.
+if the collector runs on a different host from the leaf. With the file, the flow
+collector asks for 3 GiB. Without it, the flow collector asks for 1 GiB if its
+package was installed before the managed configuration, and otherwise for
+10 GiB, which the default leaf store cannot hold. The BMP collector asks for
+10 GiB without the file.
 
 ```bash
 SERVICERADAR_JS_EVENTS_MAX_BYTES=20000000000
@@ -175,16 +183,20 @@ SERVICERADAR_JS_ARANCINI_CAUSAL_MAX_BYTES=2147483648
 
 The `events` size and age apply only while OpenTelemetry is enabled in
 `/etc/serviceradar/log-collector.toml`. The syslog and trap collectors do not set
-limits.
+limits: a new stream they create has none, and an existing stream keeps the
+limits an earlier OpenTelemetry collector set, even after OpenTelemetry is turned
+off. To control the `events` limits, enable OpenTelemetry in the log collector,
+which sets them from its configuration at start.
 
 Leave the BMP age at 24 hours. That stream refuses new updates when it is full
 and closes the router's BMP session, so a longer age makes that more likely.
 
-Restart the collectors you changed:
+Restart the collectors you changed, and the BMP collector at sites that use it:
 
 ```bash
 sudo systemctl restart serviceradar-log-collector
 sudo systemctl restart serviceradar-flow-collector
+sudo systemctl restart serviceradar-bmp-collector
 ```
 
 ### After a reinstall
@@ -196,12 +208,23 @@ Package upgrades keep these files. Running
 
 ## Step 4: Check the result
 
+On the leaf host, each stream's applied limits are in its `meta.inf` file:
+
 ```bash
-sudo journalctl -u serviceradar-log-collector -u serviceradar-flow-collector \
-  --since "10 minutes ago" | grep -iE "max_bytes|insufficient"
+sudo sh -c 'grep -oE "\"(max_bytes|max_age)\":-?[0-9]+" /var/lib/nats/jetstream/jetstream/*/streams/*/meta.inf'
 ```
 
-- A line with `max_bytes` shows the size the collector applied.
+`max_bytes` is in bytes, and -1 means no limit. `max_age` is in nanoseconds, and
+0 means no limit; four days is 345600000000000.
+
+If the values are not the ones you set, look in the collectors' logs for errors
+(add `-u serviceradar-bmp-collector` at sites that use it):
+
+```bash
+sudo journalctl -u serviceradar-log-collector -u serviceradar-flow-collector \
+  --since "10 minutes ago" | grep -iE "insufficient|failed to update stream"
+```
+
 - `insufficient storage resources available` means the stream sizes do not fit in
   the leaf store. Raise `max_file_store`, or lower a stream size.
 - `insufficient resources` means the leaf store is full and new messages are being
