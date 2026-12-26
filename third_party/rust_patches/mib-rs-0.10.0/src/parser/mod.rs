@@ -292,44 +292,48 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
         }
     }
 
-    fn expect_identifier(&mut self) -> Result<Token, Diagnostic> {
-        if self.at_module_header() {
-            return Err(self.make_error("expected identifier".to_string()));
-        }
-        self.take_identifier()
-    }
-
-    fn take_identifier(&mut self) -> Result<Token, Diagnostic> {
-        if self.peek().kind.is_identifier() {
+    /// Takes a name inside a definition. Where a definition or a module header starts,
+    /// there is no name.
+    fn expect_name(&mut self, accepted: bool, what: &str) -> Result<Token, Diagnostic> {
+        if accepted && !self.at_definition_start() {
             return Ok(self.advance());
         }
-        if self.check(SyntaxKind::ForbiddenKeyword) {
-            let token = self.advance();
+        Err(self.make_error(format!("expected {what}")))
+    }
+
+    fn expect_identifier(&mut self) -> Result<Token, Diagnostic> {
+        let kind = self.peek().kind;
+        let forbidden = kind == SyntaxKind::ForbiddenKeyword;
+        let token = self.expect_name(kind.is_identifier() || forbidden, "identifier")?;
+        if forbidden {
             let name = self.text(token.span).to_string();
             self.emit_diagnostic_with(DiagCode::KeywordReserved, token.span, || {
                 format!("identifier {:?} is a reserved ASN.1 keyword", name)
             });
-            return Ok(token);
         }
-        Err(self.make_error("expected identifier".to_string()))
+        Ok(token)
+    }
+
+    /// A name read where no definition can start: the name of a module, or a module in
+    /// the imports.
+    fn take_identifier(&mut self) -> Result<Token, Diagnostic> {
+        if self.peek().kind.is_identifier() {
+            return Ok(self.advance());
+        }
+        self.expect_identifier()
     }
 
     fn expect_index_object(&mut self) -> Result<Token, Diagnostic> {
-        if !self.at_module_header()
-            && (self.peek().kind.is_identifier() || self.peek().kind.is_type_keyword())
-        {
-            return Ok(self.advance());
-        }
-        Err(self.make_error("expected index object".to_string()))
+        let kind = self.peek().kind;
+        self.expect_name(
+            kind.is_identifier() || kind.is_type_keyword(),
+            "index object",
+        )
     }
 
     fn expect_enum_label(&mut self) -> Result<Token, Diagnostic> {
-        if !self.at_module_header()
-            && (self.peek().kind.is_identifier() || self.peek().kind.is_keyword())
-        {
-            return Ok(self.advance());
-        }
-        Err(self.make_error("expected enum label".to_string()))
+        let kind = self.peek().kind;
+        self.expect_name(kind.is_identifier() || kind.is_keyword(), "enum label")
     }
 
     fn parse_identifier_as_ident(&mut self) -> Result<Ident, Diagnostic> {
@@ -395,9 +399,12 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
         }
     }
 
-    fn skip_braced_content(&mut self, consume_close: bool) {
+    fn skip_braced_content(&mut self, consume_close: bool) -> Result<(), Diagnostic> {
         let mut depth: u32 = 1;
         while depth > 0 && !self.is_eof() {
+            if self.at_definition_start() {
+                return Err(self.make_error("expected }".to_string()));
+            }
             match self.peek().kind {
                 SyntaxKind::LBrace => {
                     depth += 1;
@@ -414,6 +421,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
                 }
             }
         }
+        Ok(())
     }
 
     fn collect_module_diagnostics(
@@ -499,12 +507,16 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
             || (current.is_identifier() && next.is_macro_keyword())
             || (current.is_identifier()
                 && next == SyntaxKind::ColonColonEqual
-                && self.peek_nth(2).kind != SyntaxKind::LBrace)
+                && !matches!(
+                    self.peek_nth(2).kind,
+                    SyntaxKind::LBrace | SyntaxKind::Number
+                ))
             || (current == SyntaxKind::UppercaseIdent && next == SyntaxKind::KwTextualConvention)
             || (current == SyntaxKind::UppercaseIdent && next == SyntaxKind::KwMacro)
             || (current.is_identifier()
                 && next == SyntaxKind::KwObject
-                && self.peek_nth(2).kind == SyntaxKind::KwIdentifier)
+                && self.peek_nth(2).kind == SyntaxKind::KwIdentifier
+                && self.peek_nth(3).kind == SyntaxKind::ColonColonEqual)
     }
 
     // ---- Module parsing ----
@@ -781,7 +793,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
             let start = self.current_span();
             let mut symbols = Vec::new();
 
-            if self.at_definition_after_imports() || self.at_module_header() {
+            if self.at_imports_end() {
                 break;
             }
 
@@ -792,7 +804,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
                     || kind == SyntaxKind::Semicolon
                     || kind == SyntaxKind::KwEnd
                     || kind == SyntaxKind::EofToken
-                    || self.at_module_header()
+                    || self.at_imports_end()
                 {
                     break;
                 }
@@ -819,7 +831,12 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
                 self.record_parse_error(error);
                 break;
             }
-            let module_token = match self.expect_identifier() {
+            let module_token = if self.at_imports_end() {
+                Err(self.make_error("expected identifier".to_string()))
+            } else {
+                self.take_identifier()
+            };
+            let module_token = match module_token {
                 Ok(token) => token,
                 Err(error) => {
                     self.record_parse_error(error);
@@ -843,6 +860,12 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
         }
 
         Ok(clauses)
+    }
+
+    /// The imports end here without their `;`. Names of macros follow module names in
+    /// the imports, so a definition is only recognized by its first clause.
+    fn at_imports_end(&self) -> bool {
+        self.at_definition_after_imports() || self.at_module_header()
     }
 
     /// The `;` that ends the imports is missing and the first definition starts here.
@@ -1442,7 +1465,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
 
         // Optional module name
         let module_name = if self.check(SyntaxKind::UppercaseIdent) {
-            let token = self.advance();
+            let token = self.expect_name(true, "module name")?;
             Some(self.make_ident(token))
         } else {
             None
@@ -1923,7 +1946,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
                 })
             }
             SyntaxKind::LowercaseIdent | SyntaxKind::UppercaseIdent => {
-                let token = self.advance();
+                let token = self.expect_name(true, "DEFVAL value")?;
                 Ok(DefVal::Identifier(self.make_ident(token)))
             }
             SyntaxKind::LBrace => {
@@ -1969,8 +1992,8 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
             return Ok(result);
         }
 
-        if (kind.is_identifier() || kind.is_keyword()) && !self.at_module_header() {
-            let first_token = self.advance();
+        if kind.is_identifier() || kind.is_keyword() {
+            let first_token = self.expect_name(true, "DEFVAL value")?;
             let first_ident = self.make_ident(first_token);
 
             // If next is comma or RBrace, this is BITS labels
@@ -1987,7 +2010,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
         }
 
         // Unknown content - skip
-        self.skip_braced_content(true); // consume inner closing brace
+        self.skip_braced_content(true)?; // consume inner closing brace
         Ok(DefVal::Unparsed {
             span: cover(start, self.current_span()),
         })
@@ -2226,7 +2249,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
 
             // Named type reference (identifier)
             SyntaxKind::UppercaseIdent | SyntaxKind::LowercaseIdent => {
-                let token = self.advance();
+                let token = self.expect_name(true, "type")?;
                 let ident = self.make_ident(token);
 
                 if token.kind == SyntaxKind::LowercaseIdent {
@@ -2410,7 +2433,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
                 }
             }
             SyntaxKind::UppercaseIdent | SyntaxKind::ForbiddenKeyword => {
-                let token = self.advance();
+                let token = self.expect_name(true, "range value")?;
                 Ok(RangeValue::Named(self.make_ident(token)))
             }
             _ => Err(self.make_error("expected range value".to_string())),

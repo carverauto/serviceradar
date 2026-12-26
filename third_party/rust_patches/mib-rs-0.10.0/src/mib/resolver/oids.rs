@@ -878,10 +878,12 @@ fn finalize_trap_type_definition(ctx: &mut ResolverContext, od: &OidDef, node_id
         ctx.mib.tree.set_name(node_id, od.name().to_string());
     }
 
+    ctx.trap_nodes.insert((od.ir_mod, od.def_idx), node_id);
     ctx.module_symbol_to_node
         .entry(od.ir_mod)
         .or_default()
-        .insert(od.name().to_string(), node_id);
+        .entry(od.name().to_string())
+        .or_insert(node_id);
     ctx.mib.register_node(od.name(), node_id);
 }
 
