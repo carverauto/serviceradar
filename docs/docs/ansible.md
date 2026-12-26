@@ -11,7 +11,7 @@ Install the signed `awx` WASM plugin on a ServiceRadar agent that can reach your
 1. [Assign the plugin](#deploy-the-awx-wasm-plugin) for on-demand commands and scheduled inventory sync. One agent with access to AWX can serve many managed hosts.
 2. [Store the AWX tokens](#1-store-purpose-scoped-awx-api-tokens-in-the-credential-broker) and [register the controller](#2-register-an-awx-controller). Check controller health and wait for the inventory and template catalog to sync.
 3. [Verify the device-to-host mapping](#5-approve-awx-memberships) and [approve the template](#6-review-template-bindings). These are separate decisions about where a job may run and what it can execute.
-4. [Launch a check](#launch-against-a-single-device) on one known host if the template supports check mode. Inspect the operation and AWX recap before running changes or adding hosts.
+4. Dry-run on one known host first if the template supports check mode. The [UI launch flow](#launch-against-a-single-device) always runs in `run` mode and applies changes, so submit the dry run through the [operations API](./ansible-provisioning-api.md#prepare-launch-and-observe-operations) with `"mode": "check"`. Inspect the operation and AWX recap before running changes or adding hosts.
 
 - [Architecture](#architecture)
 - [Deployment](#deployment)
@@ -304,7 +304,7 @@ A launch also needs a current approved binding for the AWX job template. Binding
 1. Open **Settings → Ansible → Template bindings** (requires `ansible.controllers.manage`; listing also requires `ansible.catalog.view`, and choosing memberships requires `ansible.runs.view`).
 2. Choose the controller and a job template, or enter its ID. Check the catalog name, project and inventory. The table shows saved approvals. It will be empty the first time you review a template.
 3. Click **Review a binding**. Verify the project and inventory, then enter the machine credential ID and execution environment ID. For templates with multiple credentials, also list all credential IDs, including the machine credential. Use IDs only. Select the relevant approved memberships and set the approval duration. Leave **Optional launch inputs** closed unless the playbook needs them.
-4. Enter the review ticket and the SHA-256 of the playbook file at the reviewed Git revision. For example, from the playbook repository run `git show REVISION:path/to/playbook.yml | shasum -a 256`, substituting the pinned commit and file path. Click **Prepare review**. Compare the AWX revision, credentials and supported modes with the intended configuration. Expand the details for inventory groups, prompts, inputs and digests.
+4. Enter the review ticket and the SHA-256 of the playbook file at the reviewed Git revision. For example, from the playbook repository run `git show REVISION:path/to/playbook.yml > reviewed-playbook.yml && shasum -a 256 reviewed-playbook.yml`, substituting the pinned commit and file path. If `git show` fails, fix the revision or path; do not hash empty output. Click **Prepare review**. Compare the AWX revision, credentials and supported modes with the intended configuration. Expand the details for inventory groups, prompts, inputs and digests.
 5. Click **Create approved binding** in the dialog. ServiceRadar repeats the AWX reads and creates the binding only if the result still matches the review digest. If AWX changed in between, nothing is created and the page shows the refreshed review for you to inspect before creating again.
 6. To withdraw a binding, click **Revoke** on the current version and type its ID to confirm. New launches through that version stop immediately.
 
@@ -349,7 +349,7 @@ execution starts through **Launch Playbook** and its reviewed typed inputs.
 
 On a device detail page, the Ansible panel shows **Launch Playbook** when all of the following are true: you have `ansible.runs.launch`, the device is not soft-deleted, and the device is `ansible_managed`.
 
-Clicking it opens the launch flow with that device pre-filled. With `ansible.runs.view`, the same panel also shows recent canonical operation history, with evidence links to `/ansible/operations/:id`; launch-only operators do not receive operation-history links or content.
+Clicking it opens the launch flow with that device pre-filled. Launches from the UI use `run` mode and apply changes; use the [operations API](./ansible-provisioning-api.md#prepare-launch-and-observe-operations) with `"mode": "check"` for a dry run. With `ansible.runs.view`, the same panel also shows recent canonical operation history, with evidence links to `/ansible/operations/:id`; launch-only operators do not receive operation-history links or content.
 
 ### The launch form
 

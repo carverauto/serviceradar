@@ -43,6 +43,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview do
     |> assign(:binding_template_id, nil)
     |> assign(:binding_inventories, [])
     |> assign(:binding_notice, nil)
+    |> assign(:binding_versions_notice, nil)
     |> assign(:binding_version_count, 0)
     |> assign(:show_binding_form, false)
     |> assign(:binding_form, to_form(%{}, as: :binding))
@@ -517,7 +518,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview do
   end
 
   defp load_versions(socket) do
-    case fetch_versions(socket) do
+    case fetch_versions(assign(socket, :binding_versions_notice, nil)) do
       {:ok, versions} -> put_versions(socket, versions)
       {:error, socket} -> socket
     end
@@ -545,7 +546,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview do
           {:error,
            socket
            |> put_versions([])
-           |> assign(:binding_notice, "Could not list binding versions: #{format_reason(reason)}.")}
+           |> assign(:binding_versions_notice, "Could not list binding versions: #{format_reason(reason)}.")}
       end
     else
       {:error, put_versions(socket, [])}

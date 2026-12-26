@@ -774,7 +774,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive do
             controller_id={@binding_controller_id}
             templates={@binding_templates}
             template_id={@binding_template_id}
-            notice={@binding_notice}
+            notice={@binding_notice || @binding_versions_notice}
             versions={@streams.binding_versions}
             version_count={@binding_version_count}
             show_form={@show_binding_form}

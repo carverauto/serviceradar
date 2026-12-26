@@ -71,6 +71,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleReviewLiveTest do
     end
 
     def list_bindings(_scope, %{"job_template_id" => 42}), do: {:ok, get(:bindings)}
+    def list_bindings(_scope, %{"job_template_id" => 43}), do: {:error, :timeout}
 
     def prepare_binding(scope, request) do
       notify({:prepare, scope.user.id, request})
@@ -367,6 +368,27 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleReviewLiveTest do
 
     assert_receive {:revoke, _user_id, @binding_id, %{}}
     assert has_element?(view, "#flash-info", "Revoked binding version 3")
+  end
+
+  @tag :web_ng_shared_fixture_db
+  test "a failed version listing does not hide the next template's empty approval history", %{
+    conn: conn,
+    controller: controller
+  } do
+    Automation.put(:bindings, [])
+    {:ok, view, _html} = live(conn, ~p"/settings/ansible?tab=bindings")
+
+    view
+    |> form("#ansible-binding-scope-form", %{controller_id: controller.id, template_id: "43"})
+    |> render_change()
+
+    assert has_element?(view, "#ansible-binding-notice", "Could not list binding versions")
+    refute has_element?(view, "#ansible-binding-versions-empty", "No saved approvals")
+
+    select_template(view, controller)
+
+    refute has_element?(view, "#ansible-binding-notice")
+    assert has_element?(view, "#ansible-binding-versions-empty", "No saved approvals for template 42")
   end
 
   @tag :web_ng_shared_fixture_db
