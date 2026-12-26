@@ -42,9 +42,10 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   valid MAC of any kind (primary, `metadata.mac_addresses`, or `alt_mac:`
   keys), or an address. A plugin-local
   `device_id` alone is not such evidence. Any other update is skipped and
-  counted as `:no_identity_evidence` in the settled ingest outcome. An update
-  whose only evidence is a locally administered MAC is still written with no
-  derived `integration_id`.
+  counted as `:no_identity_evidence` in the settled ingest outcome, and its
+  envelope is no longer treated as a complete source snapshot, so the records it
+  reported are not marked absent. An update whose only evidence is a locally
+  administered MAC is still written with no derived `integration_id`.
   """
 
   @behaviour ServiceRadar.Observability.PluginResultHandler
@@ -398,7 +399,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
       |> discovery_envelopes()
       |> Enum.map_reduce(0, fn envelope, skipped ->
         {updates, envelope_skipped} = device_updates(envelope, payload, status)
-        {{envelope, updates}, skipped + envelope_skipped}
+        {{partial_snapshot(envelope, envelope_skipped), updates}, skipped + envelope_skipped}
       end)
 
     context = source_observation_context(status, actor)
@@ -681,6 +682,11 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
       Ids.extract_mac_values(normalized, normalized.metadata) != [] or
       ids.ip != ""
   end
+
+  defp partial_snapshot(%{"metadata" => %{} = metadata} = envelope, skipped) when skipped > 0,
+    do: %{envelope | "metadata" => Map.put(metadata, "snapshot_complete", false)}
+
+  defp partial_snapshot(envelope, _skipped), do: envelope
 
   defp finalize_no_identity_evidence(0, _status), do: :ok
 

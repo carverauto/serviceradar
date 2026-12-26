@@ -646,6 +646,74 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestorTest do
     assert context == %{actor: :actor, partition: "default"}
   end
 
+  test "a complete collection with a skipped no_identity_evidence record does not advance source absence" do
+    parent = self()
+
+    payload = %{
+      "status" => "OK",
+      "device_discovery" => [
+        %{
+          "schema" => "serviceradar.device_discovery.v1",
+          "source" => "example-inventory",
+          "collection_id" => "example-collection-2",
+          "reference_hash" => String.duplicate("c", 64),
+          "observed_at" => "2026-07-13T18:00:00Z",
+          "metadata" => %{
+            "source_instance" => "example-prod",
+            "snapshot_complete" => true,
+            "query_hash" => String.duplicate("d", 64)
+          },
+          "devices" => [
+            %{
+              "device_id" => "example-inventory:device:301",
+              "hostname" => "host08.example.com"
+            },
+            %{
+              "device_id" => "example-inventory:device:302",
+              "ip" => "192.0.2.32",
+              "metadata" => %{
+                "integration_id" => "example-inventory:v1:example-prod:device:302",
+                "integration_type" => "example-inventory"
+              }
+            }
+          ]
+        }
+      ]
+    }
+
+    assert {:settled, :no_identity_evidence, %{no_identity_evidence: 1}} =
+             DeviceDiscoveryIngestor.ingest(payload, %{partition: "default"},
+               actor: :actor,
+               device_sync: fn _updates, _context -> :ok end,
+               source_observation_preflight: fn envelope, updates, context ->
+                 ServiceRadar.Inventory.DeviceSourceObservationIngestor.preflight(
+                   envelope,
+                   updates,
+                   context,
+                   checker: fn _snapshot ->
+                     send(parent, :snapshot_checked)
+                     {:ok, :process}
+                   end
+                 )
+               end,
+               source_observation_sync: fn envelope, updates, context ->
+                 ServiceRadar.Inventory.DeviceSourceObservationIngestor.ingest(
+                   envelope,
+                   updates,
+                   context,
+                   resolver: fn _devices, _partition -> {:ok, %{}} end,
+                   activator: fn _snapshot, _observations ->
+                     send(parent, :snapshot_activated)
+                     :ok
+                   end
+                 )
+               end
+             )
+
+    refute_received :snapshot_checked
+    refute_received :snapshot_activated
+  end
+
   test "rejects stale plugin inventory collections before canonical device sync" do
     parent = self()
 
