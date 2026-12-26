@@ -38,4 +38,32 @@ defmodule ServiceRadar.YAMLDocumentTest do
   test "input that is not YAML is an error, not a limit" do
     assert {:error, %YamlElixir.ParsingError{}} = YAMLDocument.decode("a: [", @limits)
   end
+
+  test "a decode ends when its caller dies before a limit is reached" do
+    # One long flow-style line keeps the decoder busy, and no limit is within reach.
+    yaml = "[" <> String.duplicate("a, ", 400_000) <> "a]"
+
+    limits = [
+      max_heap_words: 1_000_000_000,
+      timeout_ms: 600_000,
+      max_decoded_bytes: 1_000_000_000
+    ]
+
+    caller =
+      spawn(fn ->
+        receive do
+          :decode -> YAMLDocument.decode(yaml, limits)
+        end
+      end)
+
+    :erlang.trace(caller, true, [:procs])
+    send(caller, :decode)
+    assert_receive {:trace, ^caller, :spawn, decoder, _mfa}, 5_000
+    on_exit(fn -> Process.exit(decoder, :kill) end)
+
+    monitor = Process.monitor(decoder)
+    Process.exit(caller, :kill)
+
+    assert_receive {:DOWN, ^monitor, :process, ^decoder, :killed}, 5_000
+  end
 end

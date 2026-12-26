@@ -268,9 +268,19 @@ Navigate to **Settings → Ansible → Repositories** and click **+ Add reposito
 
 At sync time, `GitCatalogSyncWorker` clones or refreshes the repository in `$ANSIBLE_CATALOG_BASE_DIR/<repository_id>/` and scans non-hidden directories for non-hidden `.yml` and `.yaml` files. The exact repository-relative path identifies each Git catalog row. The first play must be a mapping. Its fields supply the metadata, and the catalog ignores nulls, lists and mappings in the tag list.
 
-The worker reads only regular files inside the clone. It skips symbolic links without following them, so use the playbook's real path. It also skips files over 1 MiB and YAML that exceeds the decoder's heap limit, 15-second timeout or 4 MiB decoded size limit.
+The worker reads only regular files inside the clone. It does not follow symbolic links, to a file or to a directory, so use the playbook's real path. Playbooks stored earlier from paths under a linked directory become skipped entries at the next sync.
 
-A skipped file or parse error appears in the catalog with `parse_status: :error` and a diagnostic. The worker continues with the next file. The repository's last sync summary lists every skipped path and reason and flags any error rows it could not save.
+Two limits apply to each file, and either one can be reached first:
+
+- **Size**: a file over 1 MiB is skipped without being decoded. The reason is `file is larger than 1 MiB`.
+- **Decoding**: a file within the size limit is skipped when decoding it takes more than 15 seconds, exceeds the decoder's heap limit or produces more than 4 MiB of decoded data. All three give the reason `the YAML does not decode within the memory, time and size limits`. Decoding time depends on how the YAML is written and how busy core is, not only on the file's size. A long flow-style document (`[...]` or `{...}`) on a single line can reach 15 seconds at about a tenth of the 1 MiB size limit when core is busy. Write such data in block style, one item per line, or split the file.
+
+A skipped playbook file or parse error appears in the catalog with `parse_status: :error` and a diagnostic. The worker continues with the next file. A playbook file whose path is not valid UTF-8 cannot be stored in the catalog, so it gets no entry.
+
+The repository's last sync summary lists, each with its reason:
+
+- as `skipped`: every skipped playbook file, every symbolic link that Git tracks (including links to directories and to files that are not playbooks), the stored playbooks under a linked directory, and every playbook file whose path is not valid UTF-8. Such a path is shown in quotes with each invalid byte written as `\xHH`.
+- as `not recorded`: every playbook file that could not be read or whose catalog entry could not be saved, for example because the play has a blank tag. An entry saved by an earlier sync keeps its previous content.
 
 > Git-sourced rows are catalog metadata only in the current hardened workflow. An `awx_job_template_id` stored on an older git row does not make it launchable and does not confer execution authority. Launches use AWX-sourced rows backed by a current approved template binding.
 
@@ -463,7 +473,7 @@ Services page keeps the last failed card are in
 ### No playbooks appear in `/ansible/catalog`
 
 - **AWX-sourced**: `AwxCatalogSyncWorker` ticks every 600s by default. The first sync after registering a controller can take that long. Lower `catalog_sync_interval_seconds` on the controller if you want faster turnaround for setup.
-- **Git-sourced**: `GitCatalogSyncWorker` ticks every 600s by default. Confirm core has the Git runtime and writable storage described in [Configure environment variables](#configure-environment-variables). Look for `[warning] AWX GitCatalogSyncWorker: git sync failed` in logs; the `PlaybookRepository.last_sync_summary` field surfaces the sanitized error. A repository saved earlier with a Git URL or ref that the form no longer accepts is not fetched, and the summary names the field to correct. Settings submits both fields on every edit, so correct invalid values before saving. If the summary looks stale, check core logs for `sync outcome not recorded`. The worker schedules the next sync before reporting the job failure.
+- **Git-sourced**: `GitCatalogSyncWorker` ticks every 600s by default. Confirm core has the Git runtime and writable storage described in [Configure environment variables](#configure-environment-variables). Look for `[warning] AWX GitCatalogSyncWorker: git sync failed` in logs; the `PlaybookRepository.last_sync_summary` field surfaces the error. When a Git command fails, that is Git's own message with any credentials in an address removed, cut to 200 characters. A repository saved earlier with a Git URL or ref that the form no longer accepts is not fetched, and the summary names the field to correct. Settings submits both fields on every edit, so correct invalid values before saving. If the summary looks stale, check core logs for `sync outcome not recorded`. The worker schedules the next sync before reporting the job failure.
 
 ### Devices don't flip to `ansible_managed: true`
 
