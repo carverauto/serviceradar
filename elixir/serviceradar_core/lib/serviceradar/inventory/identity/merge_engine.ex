@@ -703,46 +703,31 @@ defmodule ServiceRadar.Inventory.Identity.MergeEngine do
   # Cleared holds (`active = false`) and terminal execution targets whose parent
   # execution is also terminal remain immutable on the tombstoned source device
   # behind ON DELETE RESTRICT FKs.
-  @active_ansible_target_hold_sql """
-  SELECT EXISTS (
-    SELECT 1
-    FROM platform.ansible_automation_target_holds
-    WHERE canonical_device_uid = $1
-      AND active = true
-  )
-  """
-
-  @active_ansible_execution_sql """
-  SELECT EXISTS (
-    SELECT 1
-    FROM platform.ansible_automation_execution_targets t
-    JOIN platform.ansible_automation_executions e ON e.id = t.execution_id
-    WHERE t.canonical_device_uid = $1
-      AND (
-        t.status IN ('pending', 'running')
-        OR e.state NOT IN ('succeeded', 'failed', 'canceled')
-      )
-  )
+  @ansible_automation_merge_guard_sql """
+  SELECT
+    EXISTS (
+      SELECT 1
+      FROM platform.ansible_automation_target_holds
+      WHERE canonical_device_uid = $1
+        AND active = true
+    ),
+    EXISTS (
+      SELECT 1
+      FROM platform.ansible_automation_execution_targets t
+      JOIN platform.ansible_automation_executions e ON e.id = t.execution_id
+      WHERE t.canonical_device_uid = $1
+        AND (
+          t.status IN ('pending', 'running')
+          OR e.state NOT IN ('succeeded', 'failed', 'canceled')
+        )
+    )
   """
 
   defp ansible_automation_merge_guard(from_device_id) do
-    with :ok <- ensure_no_active_ansible_target_hold(from_device_id) do
-      ensure_no_active_ansible_execution(from_device_id)
-    end
-  end
-
-  defp ensure_no_active_ansible_target_hold(from_device_id) do
-    case Repo.query(@active_ansible_target_hold_sql, [from_device_id]) do
-      {:ok, %{rows: [[false]]}} -> :ok
-      {:ok, %{rows: [[true]]}} -> {:error, {:merge_blocked, :active_ansible_target_hold}}
-      {:error, _} = error -> error
-    end
-  end
-
-  defp ensure_no_active_ansible_execution(from_device_id) do
-    case Repo.query(@active_ansible_execution_sql, [from_device_id]) do
-      {:ok, %{rows: [[false]]}} -> :ok
-      {:ok, %{rows: [[true]]}} -> {:error, {:merge_blocked, :active_ansible_execution}}
+    case Repo.query(@ansible_automation_merge_guard_sql, [from_device_id]) do
+      {:ok, %{rows: [[true, _]]}} -> {:error, {:merge_blocked, :active_ansible_target_hold}}
+      {:ok, %{rows: [[false, true]]}} -> {:error, {:merge_blocked, :active_ansible_execution}}
+      {:ok, %{rows: [[false, false]]}} -> :ok
       {:error, _} = error -> error
     end
   end

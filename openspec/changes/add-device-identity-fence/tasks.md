@@ -129,6 +129,10 @@ Target roughly ten pinned paths total; below that the fence is decoration.
       `pending`/`running` or parent execution `state` not in `succeeded`/`failed`/`canceled`).
       Cleared holds and terminal execution snapshots remain immutable on the tombstoned device
       behind `ON DELETE RESTRICT` FKs while `ansible_awx_host_memberships` reassigns on merge.
+      Both predicates are read in one statement, so a run failing into a hold cannot slip
+      between them. Launch persistence takes the same device row locks through
+      `ExecutionTargetDeviceFence` and refuses a tombstoned device, a moved membership, or an
+      active hold before writing any execution target.
 - [x] 6.4 Declare the merge inventory in `Reassignments.reassigned_tables/0`. See
       `test/serviceradar/inventory/identity/reassignments_test.exs` for the handler,
       ordering and AshPostgres metadata checks.
