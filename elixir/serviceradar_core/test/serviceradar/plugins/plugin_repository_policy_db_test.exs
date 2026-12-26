@@ -14,6 +14,7 @@ defmodule ServiceRadar.Plugins.PluginRepositoryPolicyDbTest do
 
   alias Ash.Error.Forbidden
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Catalog.CatalogRepository
   alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.Plugins.PluginRepository
   alias ServiceRadar.Plugins.PluginRepositoryNotifier
@@ -278,6 +279,34 @@ defmodule ServiceRadar.Plugins.PluginRepositoryPolicyDbTest do
         NetworkCredentialSecret.get_by_id(secret_id, actor: SystemActor.system(:test))
 
       assert retired.rotation_state == :disabled
+    end
+
+    test "clearing leaves a secret active while another record uses it", %{repository: repository} do
+      system = SystemActor.system(:test)
+      {:ok, repository} = RepositoryCredentials.put_token(repository, "ghp_shared", actor: system)
+      secret_id = repository.credential_secret_id
+
+      {:ok, catalog} =
+        CatalogRepository
+        |> Ash.Changeset.for_create(
+          :create,
+          %{
+            name: "Example Packs #{Ash.UUID.generate()}",
+            repo_url: "https://github.com/example/packs-#{Ash.UUID.generate()}",
+            signing_key_id: "example-v1",
+            signing_public_key: Base.encode64(:crypto.strong_rand_bytes(32)),
+            credential_secret_id: secret_id
+          },
+          actor: system
+        )
+        |> Ash.create()
+
+      assert {:ok, %{credential_secret_id: nil}} =
+               RepositoryCredentials.clear_token(repository, actor: repo_admin())
+
+      assert catalog.credential_secret_id == secret_id
+      assert {:ok, secret} = NetworkCredentialSecret.get_by_id(secret_id, actor: system)
+      assert secret.rotation_state == :active
     end
   end
 end

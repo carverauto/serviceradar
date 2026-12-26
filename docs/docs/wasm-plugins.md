@@ -1096,7 +1096,8 @@ is attached.
 
 Attaching or replacing a token, or changing the URL of a repository that has
 one, needs the `settings.credentials.manage` permission in addition to
-`plugins.repositories.manage`. Removing the token does not.
+`plugins.repositories.manage`. Removing the token does not. Removing or replacing
+a token also disables the stored credential, unless another record still uses it.
 
 Two behaviours worth knowing:
 

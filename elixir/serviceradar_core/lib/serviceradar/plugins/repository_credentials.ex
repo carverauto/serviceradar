@@ -22,7 +22,8 @@ defmodule ServiceRadar.Plugins.RepositoryCredentials do
       sets a payload fails with `MustBeAtomic`. The resource also has no destroy
       action -- deliberately: its retirement mechanism is the rotation state
       machine. Replacing a token therefore creates a new secret and retires the
-      old one with `disable_rotation`; clearing retires it the same way.
+      old one with `disable_rotation`; clearing retires it the same way. A secret
+      that another record still references is left as it is.
 
     * **Resolution goes through `SecretBroker`**, not through hand-decryption,
       so every read of the token is recorded in
@@ -31,6 +32,7 @@ defmodule ServiceRadar.Plugins.RepositoryCredentials do
   """
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Credentials.CredentialUsage
   alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.Credentials.SecretBroker
   alias ServiceRadar.Plugins.PluginRepository
@@ -94,11 +96,11 @@ defmodule ServiceRadar.Plugins.RepositoryCredentials do
   end
 
   @doc """
-  Detaches the repository's credential and destroys the secret behind it.
+  Detaches the repository's credential and retires the secret behind it.
 
-  Retire rather than detach-only: a secret bound to nothing but still `:active`
-  is a live credential no surface lists. The resource has no destroy action, so
-  retiring means `disable_rotation`.
+  Retire rather than detach-only: a secret bound to nothing should not stay
+  `:active`. Retiring means `disable_rotation`. A secret that another record
+  still references is only detached.
   """
   @spec clear_token(PluginRepository.t(), keyword()) ::
           {:ok, PluginRepository.t()} | {:error, term()}
@@ -179,9 +181,20 @@ defmodule ServiceRadar.Plugins.RepositoryCredentials do
   #
   # The lifecycle actor also reads the secret: detaching a token needs only the
   # repository permission, and a caller with no more than that cannot read secrets.
+  #
+  # Other records can reference the same secret, and a disabled secret can no
+  # longer be rotated for them, so it is retired only when nothing uses it.
   defp retire_secret(nil), do: :ok
 
   defp retire_secret(secret_id) do
+    case CredentialUsage.for_secret(secret_id, actor: @lifecycle_actor) do
+      {:ok, %{consumers: []}} -> disable_secret(secret_id)
+      {:ok, _still_used} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp disable_secret(secret_id) do
     with {:ok, secret} <- NetworkCredentialSecret.get_by_id(secret_id, actor: @lifecycle_actor),
          {:ok, _secret} <-
            secret
