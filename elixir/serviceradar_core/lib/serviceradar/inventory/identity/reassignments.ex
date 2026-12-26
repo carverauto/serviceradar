@@ -175,8 +175,6 @@ defmodule ServiceRadar.Inventory.Identity.Reassignments do
     end)
   end
 
-  def reassign_interface_settings(_from_id, _to_id), do: :ok
-
   @doc """
   Repoint all anomaly episodes (open, cleared, and stale_closed) from the
   merged-away device to the survivor.
@@ -199,8 +197,6 @@ defmodule ServiceRadar.Inventory.Identity.Reassignments do
       {:error, _} = error -> error
     end
   end
-
-  def reassign_anomaly_episodes(_from_id, _to_id), do: :ok
 
   def reassign_alerts(from_id, to_id, actor) do
     bulk_reassign(Alert, :reassign_device, :device_uid, from_id, %{device_uid: to_id}, actor)
