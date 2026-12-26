@@ -8,6 +8,7 @@ React/JS surface customer dashboards depend on).
 ## Subcommand groups
 
 ```text
+serviceradar-cli ansible   <prepare|launch|upgrade|list|show|schedule|schedules|revoke>
 serviceradar-cli auth      <login|status|logout>
 serviceradar-cli dashboard <init|build|dev|validate|manifest|publish|import|list|status>
 serviceradar-cli devices   <template|import>
@@ -642,17 +643,20 @@ serviceradar-cli ansible upgrade "$PLAYBOOK" --instance "$URL" --group "$GROUP"
 serviceradar-cli ansible list --instance "$URL"
 ```
 
-Inspect each preview and use its own confirmation digest. Changing from check
-to run requires another preview. A digest confirms a selection, not authority.
-The server resolves current bindings again. Verify operation history before
-retrying an interrupted launch. Read requires `ansible.runs.view`, launch
-requires both `ansible.runs.launch` and `ansible.runs.view`, and group and agent targeting also require
-`devices.view`. Each selection must fit one approved controller inventory
-and contain 1–128 devices. Agent rows need a reciprocal device link.
-Both `--srql` and `-srql` page all results and reject explicit `limit:` clauses.
-The CLI refuses partial mappings and requires a fresh preview after AWX host
-identity or address changes. Package upgrades require an explicit `ansible_host`. Use separate groups per site and separate
-operations for quorum peers.
+Choose exactly one of `--devices UID,UID`, `--group UUID` or `--srql` with
+`in:devices` or `in:agents`. Both `--srql` and `-srql` page results and reject
+explicit `limit:` clauses. Narrow oversized queries. The CLI rejects partial
+agent mappings. Each agent must link back to a distinct live device. See
+[API permissions and target requirements](https://github.com/carverauto/serviceradar/blob/staging/docs/docs/ansible-provisioning-api.md#authentication-and-permissions).
+
+Inspect each preview and pass its `confirmation` value to `--confirm`.
+`prepare` always previews. `upgrade` previews unless confirmed. The default
+mode is `run`. Preview again after changing mode or targets. The server
+rechecks authority and bindings. If the response already shows a failed
+operation, the CLI prints its details and exits nonzero. A zero exit can still
+mean dispatch is pending or ambiguous.
+Check operation history before retrying. Use separate groups per site and
+separate operations for quorum peers.
 
 Create groups at `/settings/auth/device-groups` and add members from Devices
 using bulk group assignment. A parent includes all descendants. Membership
@@ -665,16 +669,7 @@ serviceradar-cli ansible schedules --instance "$URL"
 serviceradar-cli ansible revoke "$SCHEDULE" --instance "$URL" --yes
 ```
 
-Weekly times are UTC. Scheduling also requires `ansible.schedules.manage`.
-Listing your schedules requires `ansible.schedules.view`. The owner delegates
-only a run with no variables or callback actions. Approval lasts at most 90 days
-and ends by binding expiry. Binding reviews default to one hour and normally
-last at most 24 hours. For repeated weekly runs, explicitly request up to
-2592000 seconds (30 days) for `upgrade-linux-packages.yml` with no inputs,
-callbacks or user survey fields. Both preparation and approval require
-`ansible.controllers.manage`, `ansible.schedules.manage` and `ansible.runs.launch`.
-Only the two required dispatch markers may appear in the survey. The evaluator pauses on drift, denied authority,
-missed windows over 15 minutes or lack of prior success. Review a new schedule
-after resolving the cause. Check operation history for a stuck claim before
-revoking and replacing it. Revocation stops future runs and cannot undo a
-dispatched operation.
+The example schedules Sunday at 03:00 UTC. Review the
+[weekly maintenance requirements](https://github.com/carverauto/serviceradar/blob/staging/docs/docs/ansible.md#7-weekly-group-maintenance)
+before confirming. Use the schedule's `operation_id` with `ansible show` to
+check the latest run.
