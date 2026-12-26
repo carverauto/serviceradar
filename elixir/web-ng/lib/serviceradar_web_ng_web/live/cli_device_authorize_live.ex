@@ -20,7 +20,8 @@ defmodule ServiceRadarWebNGWeb.CliDeviceAuthorizeLive do
   Approve flips the matching `DeviceAuthorization` row to `:approved`;
   the polling CLI observes the new status and exchanges its device code
   for a Guardian JWT. Deny flips the row to `:denied`; the CLI surfaces
-  the rejection as RFC 8628 `access_denied`.
+  the rejection as RFC 8628 `access_denied`. The first answer stands: a page
+  left open since before it shows that answer instead of replacing it.
 
   RBAC gating on `cli.session.create` lands in §12 of the proposal; the
   current build assumes any authenticated user may approve their own
@@ -69,15 +70,17 @@ defmodule ServiceRadarWebNGWeb.CliDeviceAuthorizeLive do
       case socket.assigns.row do
         %DeviceAuthorization{status: :pending} = row ->
           %{current_scope: %{user: user}, idp: idp} = socket.assigns
-          store = fn user -> DeviceAuthorization.approve(row, user.id, actor: SystemActor.system(:cli_auth)) end
 
-          case BrowserApproval.run(user, idp, DeviceAuthorization, store) do
+          case BrowserApproval.run(user, idp, DeviceAuthorization, &approve(row, &1)) do
             {:ok, updated} ->
               {:noreply,
                socket
                |> put_flash(:info, "CLI session approved. You can close this tab.")
                |> assign(:row, updated)
                |> assign(:state, :approved)}
+
+            {:error, :state_changed} ->
+              {:noreply, no_longer_pending(socket)}
 
             {:error, message} when is_binary(message) ->
               {:noreply, put_flash(socket, :error, message)}
@@ -112,6 +115,9 @@ defmodule ServiceRadarWebNGWeb.CliDeviceAuthorizeLive do
                |> put_flash(:info, "CLI session denied.")
                |> assign(:row, updated)
                |> assign(:state, :denied)}
+
+            {:error, :state_changed} ->
+              {:noreply, no_longer_pending(socket)}
 
             {:error, reason} ->
               {:noreply, put_flash(socket, :error, "Failed to deny: #{inspect(reason)}")}
@@ -282,6 +288,17 @@ defmodule ServiceRadarWebNGWeb.CliDeviceAuthorizeLive do
   end
 
   ## Helpers
+
+  defp approve(row, user) do
+    with {:error, :state_changed} <- DeviceAuthorization.approve(row, user.id, actor: SystemActor.system(:cli_auth)),
+         do: {:refused, :state_changed}
+  end
+
+  defp no_longer_pending(socket) do
+    socket
+    |> load_state(%{"user_code" => socket.assigns.user_code})
+    |> put_flash(:error, "This authorization is no longer pending.")
+  end
 
   defp build_return_to(params) do
     case Map.get(params, "user_code") do

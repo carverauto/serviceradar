@@ -14,9 +14,10 @@ defmodule ServiceRadarWebNGWeb.BrowserApproval do
   @doc """
   Runs `store` if the session `idp` describes may approve for `user`.
 
-  A refusal returns the message for the person. Any other error is that of `store`.
+  A refusal returns the message for the person. Any other error is that of `store`:
+  the reason of its `{:refused, reason}`, or its `{:error, _}` as an Ash error.
   """
-  @spec run(User.t(), map(), Ash.Resource.t(), (User.t() -> {:ok, term()} | {:error, term()})) ::
+  @spec run(User.t(), map(), Ash.Resource.t(), (User.t() -> {:ok, term()} | {:refused, atom()} | {:error, term()})) ::
           {:ok, term()} | {:error, String.t() | term()}
   def run(user, idp, resource, store) do
     # The transaction returns the plain record in its own `{:ok, _}`.

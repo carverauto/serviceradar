@@ -192,6 +192,17 @@ defmodule ServiceRadarWebNGWeb.CliAuthControllerTest do
       assert body["user"]["email"] == to_string(user.email)
     end
 
+    test "a second exchange of an approved device code is invalid_grant and adds no session", %{conn: conn} do
+      user = AccountsFixtures.user_fixture()
+      {device_code, user_code} = mint_pending(conn)
+      approve_by_user_code!(user_code, user.id)
+
+      assert json_response(poll_token(conn, device_code), 200)
+      assert json_response(poll_token(conn, device_code), 400)["error"] == "invalid_grant"
+
+      assert {:ok, [_session]} = CliSession.list_active_by_user(user.id, actor: SystemActor.system(:test))
+    end
+
     test "expired row returns 400 expired_token", %{conn: conn} do
       {device_code, _user_code} = mint_pending_expired(conn)
 
