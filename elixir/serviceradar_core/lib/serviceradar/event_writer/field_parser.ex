@@ -263,6 +263,12 @@ defmodule ServiceRadar.EventWriter.FieldParser do
   service with names differing only by NUL versus U+FFFD. This limit is
   accepted because without the replacement a record with NUL in such a field
   was not stored at all and its whole batch failed with it.
+
+  The replacement also makes a value longer: U+FFFD is three bytes in UTF-8,
+  so each NUL adds two bytes. A value that this pushes past a warehouse column
+  limit or the large-field limit is handled the way any value of that size
+  already is. This is accepted for the same reason: without the replacement
+  the value was not stored at all.
   """
   @spec replace_row_nul(nil | map() | [map()]) :: nil | map() | [map()]
   def replace_row_nul(nil), do: nil
