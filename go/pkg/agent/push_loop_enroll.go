@@ -30,10 +30,12 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// triggerConnectionAndEnrollment starts at most one background connection and
-// enrollment attempt so the push loop never blocks on gateway backoff.
-func (p *PushLoop) triggerConnectionAndEnrollment(ctx context.Context) {
-	if p.gateway == nil || ctx.Err() != nil {
+// triggerConnectionAndEnrollment starts at most one background owner that
+// connects to the gateway and enrolls, so callers never block on gateway backoff.
+// A disconnected gateway invalidates enrollment before any reconnect, so every
+// replacement connection carries a fresh Hello before status is pushed on it.
+func (p *PushLoop) triggerConnectionAndEnrollment(ctx context.Context, connect func(context.Context) error) {
+	if p.gateway == nil {
 		return
 	}
 	if p.stopCh != nil {
@@ -43,13 +45,12 @@ func (p *PushLoop) triggerConnectionAndEnrollment(ctx context.Context) {
 		default:
 		}
 	}
-	if p.gateway.IsConnected() {
-		p.enroll(ctx)
-		return
+	if !p.gateway.IsConnected() {
+		p.setEnrolled(false)
 	}
 
 	p.reconnectMu.Lock()
-	if p.reconnectInFlight {
+	if p.reconnectInFlight || ctx.Err() != nil {
 		p.reconnectMu.Unlock()
 		return
 	}
@@ -64,56 +65,34 @@ func (p *PushLoop) triggerConnectionAndEnrollment(ctx context.Context) {
 			p.reconnectInFlight = false
 			p.reconnectMu.Unlock()
 		}()
-		p.attemptConnectionAndEnrollment(ctx)
+		p.connectAndEnroll(ctx, connect)
 	}()
 }
 
-// attemptConnectionAndEnrollment tries to establish gateway connection and enroll.
-// Called periodically when the agent is not yet enrolled.
-func (p *PushLoop) attemptConnectionAndEnrollment(ctx context.Context) {
-	if p.gateway == nil {
-		return
-	}
-	if p.gateway.IsConnected() {
-		// Already connected, just try to enroll
-		p.enroll(ctx)
-		return
-	}
-
-	// Not connected, attempt reconnection with backoff
-	p.logger.Debug().Msg("Attempting gateway connection")
-	if err := p.gateway.ReconnectWithBackoff(ctx); err != nil {
-		if ctx.Err() == nil {
-			p.logger.Warn().Err(err).Msg("Gateway connection attempt failed")
+// connectAndEnroll establishes the gateway connection if needed and runs the
+// enrollment loop to completion.
+func (p *PushLoop) connectAndEnroll(ctx context.Context, connect func(context.Context) error) {
+	if !p.gateway.IsConnected() {
+		p.logger.Debug().Msg("Attempting gateway connection")
+		if err := connect(ctx); err != nil {
+			if ctx.Err() == nil {
+				p.logger.Warn().Err(err).Msg("Gateway connection attempt failed")
+			}
+			return
 		}
-		return
+		p.logger.Info().Msg("Gateway connection established, attempting enrollment")
 	}
 
-	// Connected, now try to enroll
-	p.logger.Info().Msg("Gateway connection established, attempting enrollment")
-	p.enroll(ctx)
+	p.enrollLoop(ctx)
 }
 
-// enroll starts the enrollment loop (single in-flight attempt with retries).
-func (p *PushLoop) enroll(ctx context.Context) {
-	p.enrollMu.Lock()
-	if p.enrollInFlight {
-		p.enrollMu.Unlock()
-		return
-	}
-	p.enrollInFlight = true
-	p.enrollMu.Unlock()
-
-	go p.enrollLoop(ctx)
+// reconnectGateway invalidates enrollment and reconnects with backoff.
+func (p *PushLoop) reconnectGateway(ctx context.Context) error {
+	p.setEnrolled(false)
+	return p.gateway.ReconnectWithBackoff(ctx)
 }
 
 func (p *PushLoop) enrollLoop(ctx context.Context) {
-	defer func() {
-		p.enrollMu.Lock()
-		p.enrollInFlight = false
-		p.enrollMu.Unlock()
-	}()
-
 	p.logger.Info().Msg("Enrolling with gateway...")
 
 	delay := defaultEnrollRetryDelay
@@ -159,7 +138,7 @@ func (p *PushLoop) enrollOnce(ctx context.Context) error {
 	}
 
 	if !p.gateway.IsConnected() {
-		if err := p.gateway.ReconnectWithBackoff(ctx); err != nil {
+		if err := p.reconnectGateway(ctx); err != nil {
 			return err
 		}
 	}

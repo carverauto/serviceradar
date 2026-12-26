@@ -106,8 +106,6 @@ type PushLoop struct {
 	configPollInterval         time.Duration // How often to poll for config updates
 	enrolled                   bool          // Whether we've successfully enrolled
 	started                    bool          // Whether Start has been invoked
-	enrollMu                   sync.Mutex
-	enrollInFlight             bool
 	reconnectMu                sync.Mutex
 	reconnectInFlight          bool
 	reconnectWG                sync.WaitGroup
@@ -554,7 +552,9 @@ func (p *PushLoop) Start(ctx context.Context) error {
 	hbDone := make(chan struct{})
 	hbStarted := false
 	defer func() {
+		p.reconnectMu.Lock()
 		cancel()
+		p.reconnectMu.Unlock()
 		if hbStarted {
 			<-hbDone
 		}
@@ -567,14 +567,8 @@ func (p *PushLoop) Start(ctx context.Context) error {
 
 	p.logger.Info().Dur("interval", p.getInterval()).Msg("Starting push loop")
 
-	// Initial connection and enrollment attempt
 	if p.gateway != nil {
-		if err := p.gateway.Connect(runCtx); err != nil {
-			p.logger.Warn().Err(err).Msg("Initial gateway connection failed, will retry")
-		} else {
-			// Connected, try to enroll
-			p.enroll(runCtx)
-		}
+		p.triggerConnectionAndEnrollment(runCtx, p.gateway.Connect)
 	}
 
 	if p.syncRuntime != nil {
@@ -675,11 +669,7 @@ func (p *PushLoop) Stop(ctx context.Context) error {
 func (p *PushLoop) pushStatus(ctx context.Context) {
 	gatewayReady := p.gateway != nil && p.gateway.IsConnected() && p.isEnrolled()
 	if !gatewayReady && p.gateway != nil {
-		if !p.gateway.IsConnected() && p.isEnrolled() {
-			// Reconnection always requires a fresh Hello/enrollment.
-			p.setEnrolled(false)
-		}
-		p.triggerConnectionAndEnrollment(ctx)
+		p.triggerConnectionAndEnrollment(ctx, p.reconnectGateway)
 		p.logger.Debug().Msg("Gateway unavailable or not enrolled; skipping gateway status push while running local checks")
 	}
 

@@ -417,9 +417,9 @@ func TestCertRenewalNearExpiryRenewsHotReloadsAndKeepsConnection(t *testing.T) {
 	// The gateway records the Hello before its reply reaches the agent, so wait
 	// for the re-enrollment to finish before cancelling its context.
 	require.Eventually(t, func() bool {
-		loop.enrollMu.Lock()
-		inFlight := loop.enrollInFlight
-		loop.enrollMu.Unlock()
+		loop.reconnectMu.Lock()
+		inFlight := loop.reconnectInFlight
+		loop.reconnectMu.Unlock()
 		return loop.isEnrolled() && !inFlight
 	}, 10*time.Second, 10*time.Millisecond)
 	stopRenewal()

@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	gproto "google.golang.org/protobuf/proto"
@@ -105,8 +106,10 @@ func (c *repeatingSysmonCollector) Drain() []*sysmon.MetricSample {
 	return syntheticSysmonSamples(1)
 }
 
-func decodeSpooledMetricAndTelemetrySources(t *testing.T, sp *RecordSpool) (metricSources []string, telemetryProducers []string) {
-	t.Helper()
+func decodeSpooledMetricAndTelemetrySources(t require.TestingT, sp *RecordSpool) (metricSources []string, telemetryProducers []string) {
+	if h, ok := t.(interface{ Helper() }); ok {
+		h.Helper()
+	}
 	stored, err := sp.Unresolved()
 	require.NoError(t, err)
 	for _, s := range stored {
@@ -116,18 +119,38 @@ func decodeSpooledMetricAndTelemetrySources(t *testing.T, sp *RecordSpool) (metr
 		case edgerecord.MetricsBatchContractID:
 			require.NoError(t, edgerecord.ValidateMetricBatchRecord(record))
 			batch := &metricpb.MetricBatch{}
-			require.NoError(t, gproto.Unmarshal(recordBody(t, record), batch))
+			require.NoError(t, gproto.Unmarshal(decodeOfflineRecordBody(t, record), batch))
 			metricSources = append(metricSources, batch.GetIngestIdentity().GetSource())
 		case edgerecord.TelemetryBatchContractID:
 			require.NoError(t, edgerecord.ValidateTelemetryBatchRecord(record))
 			batch := &addonpb.TelemetryBatch{}
-			require.NoError(t, gproto.Unmarshal(recordBody(t, record), batch))
+			require.NoError(t, gproto.Unmarshal(decodeOfflineRecordBody(t, record), batch))
 			if _, producerID, ok := edgerecord.TelemetryBatchProducer(batch); ok {
 				telemetryProducers = append(telemetryProducers, producerID)
 			}
 		}
 	}
 	return metricSources, telemetryProducers
+}
+
+func decodeOfflineRecordBody(t require.TestingT, record *edgev1.EdgeRecordV1) []byte {
+	if record.GetCompression() == edgev1.EdgeRecordCompression_EDGE_RECORD_COMPRESSION_ZSTD {
+		body, err := edgerecord.DecompressZstdPayload(record.GetPayload(), record.GetUncompressedSize())
+		require.NoError(t, err)
+		return body
+	}
+	require.Equal(t, edgev1.EdgeRecordCompression_EDGE_RECORD_COMPRESSION_NONE, record.GetCompression())
+	return record.GetPayload()
+}
+
+func countSysmonBatches(metricSources []string) int {
+	n := 0
+	for _, src := range metricSources {
+		if src == "sysmon-metrics" {
+			n++
+		}
+	}
+	return n
 }
 
 func newOfflineTestLoop(
@@ -227,14 +250,8 @@ func TestPushStatusSpoolsLocalProducersWhileGatewayDisconnected(t *testing.T) {
 	require.Less(t, time.Since(start), time.Second, "subsequent pushStatus must not block while reconnect is in flight")
 	require.Zero(t, gw.pushCalls.Load())
 
-	sysmonBatches := 0
 	metricSources, _ = decodeSpooledMetricAndTelemetrySources(t, sp)
-	for _, src := range metricSources {
-		if src == "sysmon-metrics" {
-			sysmonBatches++
-		}
-	}
-	require.Equal(t, 2, sysmonBatches, "both offline ticks must commit sysmon metrics to the disk spool")
+	require.Equal(t, 2, countSysmonBatches(metricSources), "both offline ticks must commit sysmon metrics to the disk spool")
 
 	cancel()
 	loop.reconnectWG.Wait()
@@ -300,9 +317,9 @@ func TestPushStatusSkipsGatewayRPCsWhenConnectedButNotEnrolledThenResumes(t *tes
 }
 
 func TestPushLoopStartContinuesSpoolingWhileGatewayUnreachable(t *testing.T) {
-	// Reserve and immediately close a loopback port so initial Connect fails
-	// quickly with connection refused, while ReconnectWithBackoff blocks on its
-	// backoff delay.
+	// Insecure dialing makes the initial Connect perform a real dial against a
+	// closed loopback port, which waits on gRPC readiness until cancelled.
+	t.Setenv("SR_ALLOW_INSECURE", "true")
 	lis, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	closedAddr := lis.Addr().String()
@@ -318,16 +335,10 @@ func TestPushLoopStartContinuesSpoolingWhileGatewayUnreachable(t *testing.T) {
 		startDone <- loop.Start(runCtx)
 	}()
 
-	require.Eventually(t, func() bool {
-		metricSources, _ := decodeSpooledMetricAndTelemetrySources(t, sp)
-		sysmonBatches := 0
-		for _, src := range metricSources {
-			if src == "sysmon-metrics" {
-				sysmonBatches++
-			}
-		}
-		return sysmonBatches >= 2
-	}, 2*time.Second, 20*time.Millisecond, "push loop ticks must keep spooling metrics while gateway reconnect backs off")
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		metricSources, _ := decodeSpooledMetricAndTelemetrySources(c, sp)
+		assert.GreaterOrEqual(c, countSysmonBatches(metricSources), 2)
+	}, 2*time.Second, 20*time.Millisecond, "push loop ticks must keep spooling metrics while the initial gateway dial is pending")
 
 	require.False(t, loop.isEnrolled())
 	require.Len(t, mapperSvc.PeekRunReports(), 1)
@@ -338,5 +349,44 @@ func TestPushLoopStartContinuesSpoolingWhileGatewayUnreachable(t *testing.T) {
 	defer stopCancel()
 	require.NoError(t, loop.Stop(stopCtx))
 	<-startDone
-	require.Less(t, time.Since(stopStart), 2*time.Second, "Stop must cancel background reconnect without waiting for backoff")
+	require.Less(t, time.Since(stopStart), 2*time.Second, "Stop must cancel the background dial without waiting for its timeout")
+}
+
+func TestControlStreamReconnectRequiresFreshEnrollmentBeforeStatusPush(t *testing.T) {
+	gw := &offlineTestGateway{}
+	addr := startOfflineTestGatewayServer(t, gw)
+
+	client := agentgateway.NewGatewayClient(addr, nil, logger.NewTestLogger())
+	require.NoError(t, client.Connect(t.Context()))
+	t.Cleanup(func() { _ = client.Disconnect() })
+
+	collector := &fakeSysmonCollector{queued: syntheticSysmonSamples(1)}
+	loop, _, _ := newOfflineTestLoop(t, client, collector, 30*time.Second)
+
+	// An enrolled agent whose control stream ended with a transport failure:
+	// the connection is gone but the push loop has not ticked yet.
+	loop.setEnrolled(true)
+	require.NoError(t, client.Disconnect())
+
+	runCtx, cancel := context.WithCancel(t.Context())
+	controlDone := make(chan struct{})
+	go func() {
+		defer close(controlDone)
+		loop.controlStreamLoop(runCtx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-controlDone
+		loop.reconnectWG.Wait()
+	})
+
+	require.Eventually(t, func() bool { return !loop.isEnrolled() }, time.Second, 10*time.Millisecond,
+		"control stream recovery must invalidate enrollment before reconnecting")
+
+	require.Eventually(t, func() bool { return client.IsConnected() && loop.isEnrolled() }, 15*time.Second, 20*time.Millisecond,
+		"control stream recovery must reconnect and re-enroll")
+	require.Equal(t, int32(1), gw.helloCalls.Load(), "the replacement connection must carry a fresh Hello")
+
+	loop.pushStatus(runCtx)
+	require.Equal(t, int32(1), gw.pushCalls.Load())
 }

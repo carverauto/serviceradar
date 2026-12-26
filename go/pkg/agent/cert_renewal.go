@@ -590,7 +590,7 @@ func (p *PushLoop) certificateRenewalLoop(ctx context.Context) {
 
 	mgr := NewCertRenewalManager(p.gateway, p.logger)
 	mgr.onRenewed = func(renewCtx context.Context) {
-		p.enroll(renewCtx)
+		p.triggerConnectionAndEnrollment(renewCtx, p.reconnectGateway)
 	}
 
 	if err := mgr.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
