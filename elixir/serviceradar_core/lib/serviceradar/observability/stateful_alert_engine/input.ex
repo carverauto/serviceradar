@@ -105,9 +105,14 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.Input do
     # is stored as jsonb, which cannot hold NUL.
     case Jason.encode(record) do
       {:ok, json} ->
-        payload = json |> Jason.decode!() |> FieldParser.replace_nul()
+        decoded = Jason.decode!(json)
+        payload = FieldParser.replace_nul(decoded)
         restore_record(payload)
-        {:ok, %{source_key: source_key, payload: payload, bytes: byte_size(json)}}
+
+        bytes =
+          if payload == decoded, do: byte_size(json), else: byte_size(Jason.encode!(payload))
+
+        {:ok, %{source_key: source_key, payload: payload, bytes: bytes}}
 
       {:error, reason} ->
         {:error, {:invalid_payload, reason}}

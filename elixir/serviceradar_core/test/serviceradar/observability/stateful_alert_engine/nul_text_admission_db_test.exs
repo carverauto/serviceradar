@@ -10,6 +10,7 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.NulTextAdmissionDbTest 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.EventWriter.Processors.Events
   alias ServiceRadar.Observability.AlertEvaluationWork
+  alias ServiceRadar.Observability.StatefulAlertEngine.Input
   alias ServiceRadar.Observability.StatefulAlertRule
   alias ServiceRadar.Observability.StatefulEvaluationLedger
   alias ServiceRadar.Repo
@@ -101,6 +102,23 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.NulTextAdmissionDbTest 
   test "events evaluated without a processor are admitted together", context do
     assert :ok = context |> events() |> StatefulEvaluationLedger.evaluate_once()
     assert admitted(context) == expected(context)
+  end
+
+  test "direct admission charges the size of the payload it keeps" do
+    id = "6f1e2d3c-4b5a-4978-8a6b-5c4d3e2f1a0b"
+    time = ~U[2026-01-02 03:04:05Z]
+
+    {:ok, nul} = Input.prepare(:event, %{id: id, time: time, message: "be\0fore"})
+    {:ok, cleaned} = Input.prepare(:event, %{id: id, time: time, message: "be\uFFFDfore"})
+
+    assert nul.payload == cleaned.payload
+    assert nul.bytes == cleaned.bytes
+    assert nul.source_key == cleaned.source_key
+
+    record = %{id: id, time: time, message: "synthetic agent disconnected"}
+    {:ok, plain} = Input.prepare(:event, record)
+
+    assert plain.bytes == byte_size(Jason.encode!(%{record | id: plain.payload["id"]}))
   end
 
   defp events(%{nul_id: nul_id, valid_id: valid_id}) do

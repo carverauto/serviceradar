@@ -80,12 +80,13 @@ defmodule ServiceRadar.EventWriter.Processors.Events do
   end
 
   # The payload as received. Readers cast it to jsonb, which refuses an escaped
-  # NUL too, so a payload that has one is stored with the same replacement as
-  # the row's other text.
+  # NUL too, so a payload whose decoded content has one is stored with the same
+  # replacement as the row's other text.
   defp raw_payload(json, data) do
-    if String.contains?(data, "\\u0000"),
-      do: json |> FieldParser.replace_nul() |> Jason.encode!(),
-      else: data
+    case FieldParser.replace_nul(json) do
+      ^json -> data
+      cleaned -> Jason.encode!(cleaned)
+    end
   end
 
   # REC9b (fj #3788): metric time-series must never land on the OCSF events stream.
@@ -249,6 +250,7 @@ defmodule ServiceRadar.EventWriter.Processors.Events do
           log_level: parse_string(json["log_level"]),
           log_version: parse_string(json["log_version"]),
           unmapped: jsonb_or_empty_map(json["unmapped"]),
+          # Explicit raw_data is stored as sent, except that NUL becomes U+FFFD.
           raw_data: default_when_absent(json, "raw_data", raw_data),
           created_at: DateTime.utc_now()
         }
