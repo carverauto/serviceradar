@@ -10,6 +10,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
   alias ServiceRadar.Automation.Ansible.AutomationTargetHold
   alias ServiceRadar.Automation.Ansible.SecureExecutionAuthorityContraction, as: Contraction
   alias ServiceRadar.Automation.Ansible.SecureExecutionCommandContract, as: Contract
+  alias ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher, as: Dispatcher
   alias ServiceRadar.Automation.Ansible.SecureExecutionCommandRecovery, as: Recovery
   alias ServiceRadar.Automation.Ansible.SecureExecutionLifecycle
   alias ServiceRadar.Edge.AgentCommand
@@ -135,45 +136,80 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
           "owner_id=gen_random_uuid()",
           "operation_id=gen_random_uuid()",
           "next_at=next_at-interval '16 minutes'",
-          "expires_at=clock_timestamp()"
+          "expires_at=(clock_timestamp() AT TIME ZONE 'utc')"
         ] do
-      {uuid, _fixture, attempt, now} = weekly_launch()
+      {uuid, fixture, attempt, now} = weekly_launch()
       leased = claim_launch(attempt, now)
 
       Repo.query!(
         """
         UPDATE platform.ansible_weekly_delegations
-        SET next_at=clock_timestamp()+interval '168 hours'-interval '15 minutes'+interval '8 seconds'
+        SET next_at=(clock_timestamp() AT TIME ZONE 'utc')+interval '168 hours'-interval '15 minutes'+interval '8 seconds'
         WHERE id=$1
         """,
         [uuid]
       )
 
-      handoff = fn ->
-        Attempt.with_launch_lease(Repo, leased.command_id, leased.lease_token, 60, fn _, ttl ->
+      handoff = fn phase ->
+        Dispatcher.with_launch_lease(phase, leased.command_id, leased.lease_token, 60, fn _, ttl ->
           send(self(), :handoff)
           {:ok, ttl}
         end)
       end
 
-      assert {:ok, ttl} = handoff.()
+      assert {:ok, ttl} = handoff.(:create)
       assert ttl in 1..8
       assert_received :handoff
+      queue_command(leased)
 
       Repo.query!("UPDATE platform.ansible_weekly_delegations SET #{change} WHERE id=$1", [uuid])
-      assert {:error, :delegation_changed} = handoff.()
+      assert {:error, {:launch_not_sent, :delegation_changed}} = handoff.(:send)
       refute_received :handoff
+      assert {:ok, command} = AgentCommand.get_by_id(leased.command_id, actor: @actor)
+      assert command.status == :failed
+      assert command.failure_reason == "launch_not_sent"
+      assert {:ok, stored} = Attempt.get_by_command_id(leased.command_id, actor: @actor)
+      assert stored.state == :failed
+
+      assert {:ok, recoverable} =
+               Attempt.list_recoverable(DateTime.shift(now, minute: 2), actor: @actor)
+
+      refute Enum.any?(recoverable, &(&1.id == leased.id))
+
+      assert {:ok, nil} =
+               AutomationTargetHold.get_active_for_device(fixture.device_uid, actor: @actor)
+
+      if String.starts_with?(change, "next_at") or String.starts_with?(change, "expires_at") do
+        assert weekly_state(uuid) == [["paused", "failed"]]
+      end
     end
   end
 
   test "an expired lease blocks handoff even with a valid weekly slot" do
-    {_uuid, _fixture, attempt, now} = weekly_launch()
+    {uuid, _fixture, attempt, now} = weekly_launch()
     leased = claim_launch(attempt, DateTime.shift(now, second: -20))
 
-    assert {:error, :launch_lease_unavailable} =
-             Attempt.with_launch_lease(Repo, leased.command_id, leased.lease_token, 60, fn _, _ ->
+    assert {:error, {:launch_not_sent, :launch_lease_unavailable}} =
+             Dispatcher.with_launch_lease(:create, leased.command_id, leased.lease_token, 60, fn _, _ ->
                flunk("expired command reached the session")
              end)
+
+    assert weekly_state(uuid) == [["paused", "failed"]]
+  end
+
+  test "an uncertain session call leaves the command available for reconciliation" do
+    {uuid, _fixture, attempt, now} = weekly_launch()
+    leased = claim_launch(attempt, now)
+    queue_command(leased)
+
+    assert {:error, :timeout} =
+             Dispatcher.with_launch_lease(:send, leased.command_id, leased.lease_token, 60, fn _, _ ->
+               {:error, :timeout}
+             end)
+
+    assert {:ok, command} = AgentCommand.get_by_id(leased.command_id, actor: @actor)
+    assert command.status == :queued
+    assert weekly_state(uuid) == [["armed", "dispatching"]]
   end
 
   test "a crashed launch with an expired lease pauses on drift or deadline expiry" do
@@ -188,19 +224,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
     {uuid, _fixture, attempt, now} = weekly_launch()
     leased = claim_launch(attempt, now)
 
-    assert {:ok, _} =
-             AgentCommand.create_command_with_id(
-               %{
-                 command_id: leased.command_id,
-                 command_type: leased.command_type,
-                 agent_id: leased.dispatch_agent_id,
-                 partition_id: leased.dispatch_partition_id,
-                 payload: %{},
-                 context: %{},
-                 ttl_seconds: 60
-               },
-               actor: @actor
-             )
+    queue_command(leased)
 
     assert %{attempts: 1} =
              Recovery.recover_once(
@@ -252,6 +276,22 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
     assert weekly_state(uuid) == [["armed", "dispatching"]]
   end
 
+  defp queue_command(leased) do
+    assert {:ok, _} =
+             AgentCommand.create_command_with_id(
+               %{
+                 command_id: leased.command_id,
+                 command_type: leased.command_type,
+                 agent_id: leased.dispatch_agent_id,
+                 partition_id: leased.dispatch_partition_id,
+                 payload: %{},
+                 context: %{},
+                 ttl_seconds: 60
+               },
+               actor: @actor
+             )
+  end
+
   defp claim_launch(attempt, now) do
     assert {:ok, leased} =
              Attempt.claim_dispatch(
@@ -278,7 +318,8 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleDbTest do
       (id, owner_id, group_id, playbook_id, weekly, confirmation, state, next_at,
        expires_at, inserted_at, operation_id)
     VALUES ($1, $3, gen_random_uuid(), gen_random_uuid(), 'Mon@03:00',
-            'reviewed', 'armed', now()+interval '7 days', now()+interval '14 days', now(), $2)
+            'reviewed', 'armed', (now() AT TIME ZONE 'utc')+interval '7 days',
+            (now() AT TIME ZONE 'utc')+interval '14 days', now() AT TIME ZONE 'utc', $2)
     """
 
     uuid = Ecto.UUID.dump!(id)

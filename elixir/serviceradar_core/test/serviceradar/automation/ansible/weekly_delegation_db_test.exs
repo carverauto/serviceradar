@@ -164,8 +164,8 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegationDbTest do
   test "denied claims pause before launch", c do
     for change <- [
           "confirmation='stale'",
-          "expires_at=now()-interval '1 minute'",
-          "next_at=now()-interval '16 minutes'",
+          "expires_at=(now() AT TIME ZONE 'utc')-interval '1 minute'",
+          "next_at=(now() AT TIME ZONE 'utc')-interval '16 minutes'",
           "operation_id=gen_random_uuid()"
         ] do
       id = insert_due()
@@ -178,6 +178,22 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegationDbTest do
     WeeklyDelegation.tick(Keyword.put(c.opts, :resolve, &denied/2))
     assert [["paused", nil, false]] = status(id)
     refute_received {:persisted, _}
+  end
+
+  test "the UTC slot is independent of the database session time zone", c do
+    for zone <- ["America/Chicago", "Asia/Tokyo"] do
+      Repo.query!("SET LOCAL TIME ZONE '#{zone}'")
+      due = insert_due()
+      future = insert_due()
+      update(future, "next_at=next_at+interval '1 hour'")
+
+      assert :ok = WeeklyDelegation.tick(c.opts)
+      assert_received {:persisted, operation}
+      assert operation.request_source == "weekly:" <> due
+      assert :ok = authorize(due, operation, c)
+      assert [["armed", nil, false]] = status(future)
+      refute_received {:persisted, _}
+    end
   end
 
   test "recovery rechecks owner, operation, approval, slot, endpoint and revocation", c do
@@ -209,7 +225,7 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegationDbTest do
             authorize(id, op, c)
 
           :expired ->
-            update(id, "expires_at=now()")
+            update(id, "expires_at=(now() AT TIME ZONE 'utc')")
             authorize(id, op, c)
 
           :late ->
@@ -248,7 +264,7 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegationDbTest do
     INSERT INTO #{@table}
       (id, owner_id, group_id, playbook_id, weekly, confirmation, state, next_at, expires_at, inserted_at)
     VALUES ($1, gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 'Sun@03:00',
-            'reviewed', 'armed', now()-interval '1 minute', now()+interval '20 days', now())
+            'reviewed', 'armed', (now() AT TIME ZONE 'utc')-interval '1 minute', (now() AT TIME ZONE 'utc')+interval '20 days', (now() AT TIME ZONE 'utc'))
     """
 
     Repo.query!(sql, [Ecto.UUID.dump!(id)])

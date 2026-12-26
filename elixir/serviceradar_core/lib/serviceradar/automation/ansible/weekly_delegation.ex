@@ -171,9 +171,10 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegation do
     end
   end
 
+  @utc_now "(clock_timestamp() AT TIME ZONE 'utc')"
   @eligible """
-  d.state='claimed' AND d.expires_at>clock_timestamp()
-  AND d.next_at<=clock_timestamp() AND d.next_at>clock_timestamp()-interval '15 minutes'
+  d.state='claimed' AND d.expires_at>#{@utc_now}
+  AND d.next_at<=#{@utc_now} AND d.next_at>#{@utc_now}-interval '15 minutes'
   AND (d.operation_id IS NULL OR EXISTS (
     SELECT 1 FROM platform.ansible_automation_operations o
     WHERE o.id=d.operation_id AND o.state='succeeded'))
@@ -200,7 +201,7 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegation do
   defp claim do
     sql = """
     UPDATE #{@table} SET state='claimed'
-    WHERE id=(SELECT id FROM #{@table} WHERE state='armed' AND next_at<=clock_timestamp()
+    WHERE id=(SELECT id FROM #{@table} WHERE state='armed' AND next_at<=#{@utc_now}
               ORDER BY next_at, id LIMIT 1 FOR UPDATE SKIP LOCKED)
     RETURNING id::text, owner_id::text, group_id::text, playbook_id::text, weekly, confirmation
     """
@@ -287,18 +288,18 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegation do
 
   def record_operation(_operation), do: :ok
 
-  def dispatch_deadline(repo, %{request_source: "weekly:" <> id} = operation, deadline) do
+  def dispatch_deadline(%{request_source: "weekly:" <> id} = operation, deadline) do
     sql = """
     SELECT LEAST(expires_at, next_at - interval '168 hours' + interval '15 minutes')
     FROM #{@table}
     WHERE id=$1 AND operation_id=$2 AND owner_id=$3 AND state='armed'
-      AND next_at - interval '168 hours' <= clock_timestamp() AT TIME ZONE 'utc'
+      AND next_at - interval '168 hours' <= #{@utc_now}
     FOR UPDATE
     """
 
     ids = Enum.map([id, operation.id, operation.initiator_principal_id], &Ecto.UUID.dump!/1)
 
-    with {:ok, %{rows: [[cutoff]]}} <- repo.query(sql, ids),
+    with {:ok, %{rows: [[cutoff]]}} <- Repo.query(sql, ids),
          limit = DateTime.from_naive!(cutoff, "Etc/UTC"),
          true <- DateTime.before?(DateTime.utc_now(), limit) do
       {:ok, Enum.min([deadline, limit], DateTime)}
@@ -308,14 +309,14 @@ defmodule ServiceRadar.Automation.Ansible.WeeklyDelegation do
     end
   end
 
-  def dispatch_deadline(_repo, _operation, deadline), do: {:ok, deadline}
+  def dispatch_deadline(_operation, deadline), do: {:ok, deadline}
 
   def authorize_dispatch(id, operation_id, owner, binding, memberships, opts \\ []) do
     sql = """
     SELECT group_id::text, playbook_id::text, weekly, confirmation FROM #{@table}
     WHERE id=$1 AND operation_id=$2 AND owner_id=$3 AND state='armed'
-      AND expires_at>clock_timestamp() AND next_at<=clock_timestamp()+interval '168 hours'
-      AND next_at>clock_timestamp()+interval '168 hours'-interval '15 minutes'
+      AND expires_at>#{@utc_now} AND next_at<=#{@utc_now}+interval '168 hours'
+      AND next_at>#{@utc_now}+interval '168 hours'-interval '15 minutes'
     """
 
     ids = Enum.map([id, operation_id, owner], &Ecto.UUID.dump!/1)

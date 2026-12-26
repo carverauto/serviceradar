@@ -8,7 +8,7 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.AgentCommands.PubSub, as: AgentCommandPubSub
   alias ServiceRadar.AgentConfig.ConfigCache
-  alias ServiceRadar.Automation.Ansible.AutomationSecureExecutionCommandAttempt, as: Attempt
+  alias ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher, as: Dispatcher
   alias ServiceRadar.Automation.LaunchEnvelopes.CommandPayload
   alias ServiceRadar.Camera.RelaySourceResolver
   alias ServiceRadar.ControlRepo
@@ -330,13 +330,8 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
           ctx
         )
 
-      {:error, {:agent_offline, _} = reason} ->
-        _ = mark_offline(command, reason, ctx.ash_opts)
-        {:error, reason}
-
       {:error, reason} ->
-        _ = mark_failed(command, reason, ctx.ash_opts)
-        {:error, reason}
+        reject_before_send(command, ctx, reason)
     end
   end
 
@@ -411,8 +406,7 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
         send_command(command, pid, metadata, command_request, ctx)
 
       {:error, reason} ->
-        _ = mark_failed(command, reason, ctx.ash_opts)
-        {:error, reason}
+        reject_before_send(command, ctx, reason)
     end
   end
 
@@ -442,16 +436,26 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
         end
 
       {:error, reason} ->
-        _ = mark_failed(command, reason, ctx.ash_opts)
-        {:error, reason}
+        reject_before_send(command, ctx, reason)
     end
+  end
+
+  defp reject_before_send(command, %{launch_lease: token}, reason) when is_binary(token),
+    do: Dispatcher.reject_before_send(command.id, token, reason)
+
+  defp reject_before_send(command, ctx, {:agent_offline, _} = reason) do
+    _ = mark_offline(command, reason, ctx.ash_opts)
+    {:error, reason}
+  end
+
+  defp reject_before_send(command, ctx, reason) do
+    _ = mark_failed(command, reason, ctx.ash_opts)
+    {:error, reason}
   end
 
   defp handoff_command(pid, metadata, request, context, %{launch_lease: token} = ctx)
        when is_binary(token) do
-    repo = control_repo()
-
-    Attempt.with_launch_lease(repo, request.command_id, token, request.ttl_seconds, fn now, ttl ->
+    Dispatcher.with_launch_lease(:send, request.command_id, token, request.ttl_seconds, fn now, ttl ->
       created_at = DateTime.to_unix(now)
       request = %{request | created_at: created_at, ttl_seconds: ttl}
       context = Map.put(context, :created_at, created_at)
@@ -3240,11 +3244,9 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
   defp create_command(attrs, ash_opts, nil), do: insert_command(control_repo(), attrs, ash_opts)
 
   defp create_command(attrs, ash_opts, token) do
-    repo = control_repo()
-
-    Attempt.with_launch_lease(repo, attrs.command_id, token, attrs.ttl_seconds, fn now, ttl ->
+    Dispatcher.with_launch_lease(:create, attrs.command_id, token, attrs.ttl_seconds, fn now, ttl ->
       bounded = Map.merge(attrs, %{ttl_seconds: ttl, expires_at: DateTime.add(now, ttl)})
-      insert_command(repo, bounded, ash_opts)
+      insert_command(Repo, bounded, ash_opts)
     end)
   end
 

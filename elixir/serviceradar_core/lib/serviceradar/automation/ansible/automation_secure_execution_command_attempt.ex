@@ -12,7 +12,6 @@ defmodule ServiceRadar.Automation.Ansible.AutomationSecureExecutionCommandAttemp
     data_layer: AshPostgres.DataLayer,
     authorizers: [Ash.Policy.Authorizer]
 
-  alias ServiceRadar.Automation.Ansible.WeeklyDelegation
   alias ServiceRadar.Policies.Checks.ActorHasPermission
 
   @view_check {ActorHasPermission, permission: "ansible.runs.view"}
@@ -459,34 +458,5 @@ defmodule ServiceRadar.Automation.Ansible.AutomationSecureExecutionCommandAttemp
 
     identity :one_active_stage, [:execution_id, :stage, :purpose],
       where: expr(state in [:planned, :dispatching, :dispatched, :processing, :waiting])
-  end
-
-  def with_launch_lease(repo, command_id, token, ttl, handoff) do
-    sql = """
-    SELECT LEAST(a.lease_expires_at, a.deadline_at, c.expires_at), o.id::text, o.request_source,
-           o.initiator_principal_id
-    FROM platform.automation_secure_execution_command_attempts a
-    JOIN platform.ansible_automation_operations o ON o.id=a.operation_id
-    LEFT JOIN platform.agent_commands c ON c.command_id=a.command_id
-    WHERE (c.command_id IS NULL OR c.status='queued')
-      AND a.command_id=$1::text::uuid AND a.lease_token=$2::text::uuid
-      AND a.stage='launch_job' AND a.state='dispatching' AND o.state='dispatching'
-      AND a.lease_expires_at > (clock_timestamp() AT TIME ZONE 'utc')
-    FOR UPDATE OF a, o
-    """
-
-    repo.transact(fn ->
-      with {:ok, %{rows: [[expiry, id, source, owner]]}} <- repo.query(sql, [command_id, token]),
-           operation = %{id: id, request_source: source, initiator_principal_id: owner},
-           deadline = DateTime.from_naive!(expiry, "Etc/UTC"),
-           {:ok, limit} <- WeeklyDelegation.dispatch_deadline(repo, operation, deadline),
-           now = DateTime.utc_now(),
-           seconds when seconds > 0 <- min(ttl, DateTime.diff(limit, now, :second)) do
-        handoff.(DateTime.truncate(now, :second), seconds)
-      else
-        {:error, _} = error -> error
-        _ -> {:error, :launch_lease_unavailable}
-      end
-    end)
   end
 end
