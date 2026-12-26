@@ -472,7 +472,7 @@ defmodule ServiceRadar.TestSupportSandboxTest do
           severity_number: 11,
           body: "sandbox lifecycle probe",
           service_name: "test",
-          attributes: %{"serviceradar" => %{"ingest" => %{"subject" => subject}}},
+          attributes: %{"serviceradar.ingest" => %{"subject" => subject}},
           resource_attributes: %{},
           created_at: DateTime.utc_now()
         }
