@@ -535,7 +535,7 @@ defmodule ServiceRadar.Edge.RemoteAccessBrokerTest do
 
     frame = %{
       "session_id" => "session-1",
-      "protocol" => "rdp",
+      "protocol" => "desktop",
       "frame_type" => "desktop.input",
       "input" => %{"kind" => "key", "key" => "Enter", "down" => true}
     }
@@ -551,6 +551,7 @@ defmodule ServiceRadar.Edge.RemoteAccessBrokerTest do
     assert_receive {:audit, control_audit}
     assert control_audit[:action] == :remote_access_desktop_control
     assert control_audit[:details].frame_type == "desktop.input"
+    assert control_audit[:details].protocol == "rdp"
     assert control_audit[:details].input_kind == "key"
     refute inspect(control_audit) =~ "Enter"
   end
@@ -678,13 +679,39 @@ defmodule ServiceRadar.Edge.RemoteAccessBrokerTest do
     end
   end
 
-  test "the session record's screen recording policy wins over session metadata" do
+  test "the open audit event of application and TCP sessions names the stored protocol" do
+    for record_protocol <- [:app, :tcp] do
+      session =
+        session_fixture()
+        |> Map.merge(%{protocol: record_protocol, target_host: "192.0.2.20", target_port: 8443})
+        |> put_in([:metadata, "protocol"], "ssh")
+
+      {:ok, pid} =
+        RemoteAccessBroker.start_link(session, self(),
+          command_bus: CommandBusStub,
+          pubsub: PubSubStub,
+          audit_writer: AuditWriterStub,
+          audit_actor: audit_actor(),
+          required_gateway_node: self()
+        )
+
+      assert_receive {:audit, [{:action, :remote_access_session_opened} | _] = audit}
+      assert audit[:details].protocol == Atom.to_string(record_protocol)
+
+      RemoteAccessBroker.close(pid, :done)
+      assert_receive {:audit, [{:action, :remote_access_session_close_requested} | _]}
+    end
+  end
+
+  test "the session record's recording policies win over session metadata" do
     session =
       session_fixture()
       |> Map.put(:protocol, :rdp)
       |> Map.put(:recording_policy, %{"mode" => "screen_content"})
+      |> Map.put(:enhanced_recording_policy, %{"required" => true, "mode" => "keystrokes"})
       |> put_in([:metadata, "desktop_target_id"], "desktop-target-1")
       |> put_in([:metadata, "recording_policy"], %{"mode" => "metadata_only"})
+      |> put_in([:metadata, "enhanced_recording_policy"], %{"required" => false})
 
     start_supervised!(
       {RemoteAccessBroker,
@@ -697,7 +724,13 @@ defmodule ServiceRadar.Edge.RemoteAccessBrokerTest do
     )
 
     assert_receive {:send_console_frame, "agent-1", %{frame_type: "open", data: data}, _opts}
-    assert Jason.decode!(data)["target"]["recording"]["screen_enabled"] == true
+    decoded = Jason.decode!(data)
+    assert decoded["target"]["recording"]["screen_enabled"] == true
+
+    assert decoded["enhanced_recording_policy"] == %{
+             "required" => true,
+             "mode" => "keystrokes"
+           }
   end
 
   test "recording hook receives only policy-gated counters and lifecycle state" do

@@ -652,9 +652,9 @@ defmodule ServiceRadar.Edge.ProxmoxConsoleSessions do
   end
 
   defp ensure_session_access(session, opts) do
-    case ash_opts(opts) do
-      [actor: %{role: :system}] -> :ok
-      _user_opts -> ensure_requesting_actor(session, opts)
+    case audit_actor(opts) do
+      %{role: :system} -> :ok
+      _actor -> ensure_requesting_actor(session, opts)
     end
   end
 

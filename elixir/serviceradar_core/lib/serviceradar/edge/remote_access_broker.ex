@@ -812,7 +812,6 @@ defmodule ServiceRadar.Edge.RemoteAccessBroker do
   defp desktop_control_audit_details(frame) do
     %{
       frame_type: string_value(frame, "frame_type"),
-      protocol: string_value(frame, "protocol"),
       width: positive_int(value(frame, "width")),
       height: positive_int(value(frame, "height")),
       input_kind: frame |> map_value("input") |> string_value("kind"),
@@ -888,6 +887,7 @@ defmodule ServiceRadar.Edge.RemoteAccessBroker do
       state.session
       |> base_audit_details()
       |> Map.merge(extra_details)
+      |> Map.put(:protocol, session_protocol(state.session))
       |> sanitize_audit_details()
 
     state.audit_writer.write_async(
@@ -924,7 +924,6 @@ defmodule ServiceRadar.Edge.RemoteAccessBroker do
     |> case do
       {:ok, decoded} when is_map(decoded) ->
         %{
-          protocol: Map.get(decoded, "protocol") || get_in(decoded, ["target", "protocol"]),
           credential_mode:
             Map.get(decoded, "credential_mode") ||
               get_in(decoded, ["target", "credential", "mode"]),
@@ -1115,6 +1114,7 @@ defmodule ServiceRadar.Edge.RemoteAccessBroker do
             agent_id: selected_agent_id,
             gateway_id: string_value(session, "gateway_id"),
             metadata: desktop_media_metadata(session, target_id, selected_agent_id),
+            enhanced_recording_policy: session_policy(session, "enhanced_recording_policy"),
             target: %{
               target_id: target_id,
               display_name: string_value(session_metadata, "target_display_name"),
@@ -1591,7 +1591,6 @@ defmodule ServiceRadar.Edge.RemoteAccessBroker do
 
   defp sanitize_policy(nil), do: nil
   defp sanitize_policy(policy) when is_map(policy), do: CredentialRedactor.redact(policy)
-  defp sanitize_policy(_policy), do: nil
 
   defp encode_typed_open_payload(payload) do
     payload

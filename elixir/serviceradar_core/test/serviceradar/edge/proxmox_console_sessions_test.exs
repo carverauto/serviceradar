@@ -471,8 +471,8 @@ defmodule ServiceRadar.Edge.ProxmoxConsoleSessionsTest do
     insert_device!(uid, agent_id: "agent-owner", gateway_id: "gateway-owner", source_rule: rule)
     Process.put(:proxmox_console_test_device_uid, uid)
 
-    [first, second] =
-      for _index <- 1..2 do
+    [first, second, third] =
+      for _index <- 1..3 do
         {:ok, %{session: session}} =
           ProxmoxConsoleSessions.request_open(
             uid,
@@ -498,6 +498,9 @@ defmodule ServiceRadar.Edge.ProxmoxConsoleSessionsTest do
     assert {:error, :not_found} =
              ProxmoxConsoleSessions.get_session(first.id, actor: other_actor)
 
+    assert {:error, :not_found} = ProxmoxConsoleSessions.request_close(second.id)
+    assert {:error, :not_found} = ProxmoxConsoleSessions.get_session(second.id)
+
     assert {:ok, %ProxmoxConsoleSession{status: :requested}} =
              ProxmoxConsoleSessions.get_session(first.id, actor: @console_actor)
 
@@ -509,6 +512,9 @@ defmodule ServiceRadar.Edge.ProxmoxConsoleSessionsTest do
 
     assert {:ok, %ProxmoxConsoleSession{status: :closing}} =
              ProxmoxConsoleSessions.request_close(second.id, actor: @system_actor)
+
+    assert {:ok, %ProxmoxConsoleSession{status: :expired}} =
+             ProxmoxConsoleSessions.expire_session(third.id, reason: "idle_timeout")
   end
 
   test "console rule using gateway scope still requires an agent route for the target device" do
