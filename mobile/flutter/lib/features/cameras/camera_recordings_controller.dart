@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
 import 'camera_api.dart';
@@ -8,6 +11,12 @@ const Duration maxPlaybackWindowDuration = Duration(minutes: 10);
 
 /// Lead time before window end when the next playback window is prefetched.
 const Duration playbackPrefetchLeadTime = Duration(seconds: 60);
+
+/// Pre-roll offset applied when jumping directly to an event clip or search hit.
+const int _eventClipPreRollUs = 2000000;
+
+/// Temporal matching tolerance around playback offset for overlay detections.
+const int _overlayToleranceUs = 1500000;
 
 /// Immutable state for [CameraRecordingsController].
 class CameraRecordingsState {
@@ -24,6 +33,25 @@ class CameraRecordingsState {
     this.isPlaying = false,
     this.gapNotice,
     this.nextRecordedAfterGap,
+    this.clipsPage,
+    this.isLoadingClips = false,
+    this.clipsError,
+    this.clipsSupported = true,
+    this.clipsMode = CameraDetectionMode.all,
+    this.clipsModeUserSet = false,
+    this.clipsCategory = CameraDetectionCategory.all,
+    this.minConfidence = 50,
+    this.selectedClipId,
+    this.overlayDetections = const [],
+    this.showOverlays = true,
+    this.highlightFrameId,
+    this.searchQuery = '',
+    this.searchObjectClass,
+    this.searchResults = const [],
+    this.isSearching = false,
+    this.searchExecuted = false,
+    this.searchError,
+    this.searchUnavailable = false,
   });
 
   final DateTime selectedDay;
@@ -38,6 +66,28 @@ class CameraRecordingsState {
   final bool isPlaying;
   final String? gapNotice;
   final DateTime? nextRecordedAfterGap;
+
+  final CameraEventClipsPage? clipsPage;
+  final bool isLoadingClips;
+  final String? clipsError;
+  final bool clipsSupported;
+  final CameraDetectionMode clipsMode;
+  final bool clipsModeUserSet;
+  final CameraDetectionCategory clipsCategory;
+  final int minConfidence;
+  final String? selectedClipId;
+
+  final List<CameraOverlayDetection> overlayDetections;
+  final bool showOverlays;
+  final String? highlightFrameId;
+
+  final String searchQuery;
+  final String? searchObjectClass;
+  final List<CameraSemanticSearchHit> searchResults;
+  final bool isSearching;
+  final bool searchExecuted;
+  final String? searchError;
+  final bool searchUnavailable;
 
   CameraRecordingsState copyWith({
     DateTime? selectedDay,
@@ -57,6 +107,31 @@ class CameraRecordingsState {
     String? gapNotice,
     DateTime? nextRecordedAfterGap,
     bool clearGapNotice = false,
+    CameraEventClipsPage? clipsPage,
+    bool clearClipsPage = false,
+    bool? isLoadingClips,
+    String? clipsError,
+    bool clearClipsError = false,
+    bool? clipsSupported,
+    CameraDetectionMode? clipsMode,
+    bool? clipsModeUserSet,
+    CameraDetectionCategory? clipsCategory,
+    int? minConfidence,
+    String? selectedClipId,
+    bool clearSelectedClipId = false,
+    List<CameraOverlayDetection>? overlayDetections,
+    bool? showOverlays,
+    String? highlightFrameId,
+    bool clearHighlightFrameId = false,
+    String? searchQuery,
+    String? searchObjectClass,
+    bool clearSearchObjectClass = false,
+    List<CameraSemanticSearchHit>? searchResults,
+    bool? isSearching,
+    bool? searchExecuted,
+    String? searchError,
+    bool clearSearchError = false,
+    bool? searchUnavailable,
   }) {
     return CameraRecordingsState(
       selectedDay: selectedDay ?? this.selectedDay,
@@ -77,12 +152,38 @@ class CameraRecordingsState {
       nextRecordedAfterGap: clearGapNotice
           ? null
           : (nextRecordedAfterGap ?? this.nextRecordedAfterGap),
+      clipsPage: clearClipsPage ? null : (clipsPage ?? this.clipsPage),
+      isLoadingClips: isLoadingClips ?? this.isLoadingClips,
+      clipsError: clearClipsError ? null : (clipsError ?? this.clipsError),
+      clipsSupported: clipsSupported ?? this.clipsSupported,
+      clipsMode: clipsMode ?? this.clipsMode,
+      clipsModeUserSet: clipsModeUserSet ?? this.clipsModeUserSet,
+      clipsCategory: clipsCategory ?? this.clipsCategory,
+      minConfidence: minConfidence ?? this.minConfidence,
+      selectedClipId: clearSelectedClipId
+          ? null
+          : (selectedClipId ?? this.selectedClipId),
+      overlayDetections: overlayDetections ?? this.overlayDetections,
+      showOverlays: showOverlays ?? this.showOverlays,
+      highlightFrameId: clearHighlightFrameId
+          ? null
+          : (highlightFrameId ?? this.highlightFrameId),
+      searchQuery: searchQuery ?? this.searchQuery,
+      searchObjectClass: clearSearchObjectClass
+          ? null
+          : (searchObjectClass ?? this.searchObjectClass),
+      searchResults: searchResults ?? this.searchResults,
+      isSearching: isSearching ?? this.isSearching,
+      searchExecuted: searchExecuted ?? this.searchExecuted,
+      searchError: clearSearchError ? null : (searchError ?? this.searchError),
+      searchUnavailable: searchUnavailable ?? this.searchUnavailable,
     );
   }
 }
 
 /// Manages local-day timeline coverage, bounded HLS playback windows, window
-/// prefetching, silent ticket renewal, and gap/block navigation.
+/// prefetching, silent ticket renewal, event clips, semantic search, detection
+/// overlays, and gap/block navigation.
 class CameraRecordingsController extends ChangeNotifier {
   CameraRecordingsController({
     required this.api,
@@ -106,7 +207,9 @@ class CameraRecordingsController extends ChangeNotifier {
   int? _prefetchingFromUs;
   bool _renewing = false;
   int _generation = 0;
+  int _clipsGeneration = 0;
   int _playbackGeneration = 0;
+  int _searchGeneration = 0;
   bool _disposed = false;
   String? _activeStreamProfileId;
 
@@ -117,7 +220,10 @@ class CameraRecordingsController extends ChangeNotifier {
     return playable;
   }
 
-  /// Loads coverage for the local calendar day `[00:00, 24:00)`.
+  /// Loads coverage and event clips for the local calendar day `[00:00, 24:00)`.
+  ///
+  /// Coverage and clips run in parallel with independent generation guards so
+  /// a 404 or failure on clips never disrupts timeline coverage.
   Future<void> loadDay(DateTime localDay, {String? streamProfileId}) async {
     if (_disposed) return;
     final dayStart = _localMidnight(localDay);
@@ -125,6 +231,7 @@ class CameraRecordingsController extends ChangeNotifier {
     final fromUs = dayStart.toUtc().microsecondsSinceEpoch;
     final toUs = dayEnd.toUtc().microsecondsSinceEpoch;
     final gen = ++_generation;
+    final clipsGen = ++_clipsGeneration;
     _playbackGeneration++;
     final sameDay =
         _state.selectedDay == dayStart &&
@@ -144,9 +251,42 @@ class CameraRecordingsController extends ChangeNotifier {
         currentPosition: Duration.zero,
         isPlaying: false,
         clearGapNotice: true,
+        clearClipsPage: !sameDay,
+        isLoadingClips: true,
+        clearClipsError: true,
+        clipsMode: sameDay ? _state.clipsMode : CameraDetectionMode.all,
+        clipsModeUserSet: sameDay ? _state.clipsModeUserSet : false,
+        clipsCategory: sameDay
+            ? _state.clipsCategory
+            : CameraDetectionCategory.all,
+        clearSelectedClipId: true,
+        overlayDetections: const [],
+        clearHighlightFrameId: true,
       ),
     );
 
+    await Future.wait<void>([
+      _fetchCoverage(
+        gen: gen,
+        fromUs: fromUs,
+        toUs: toUs,
+        streamProfileId: streamProfileId,
+      ),
+      _fetchClipsWithSmartDefault(
+        clipsGen: clipsGen,
+        fromUs: fromUs,
+        toUs: toUs,
+        streamProfileId: streamProfileId,
+      ),
+    ]);
+  }
+
+  Future<void> _fetchCoverage({
+    required int gen,
+    required int fromUs,
+    required int toUs,
+    required String? streamProfileId,
+  }) async {
     try {
       final coverage = await api.fetchTimeline(
         cameraSourceId,
@@ -187,6 +327,378 @@ class CameraRecordingsController extends ChangeNotifier {
     }
   }
 
+  Future<void> _fetchClipsWithSmartDefault({
+    required int clipsGen,
+    required int fromUs,
+    required int toUs,
+    required String? streamProfileId,
+    int page = 1,
+  }) async {
+    final userSet = _state.clipsModeUserSet;
+    final requestedMode = userSet
+        ? _state.clipsMode
+        : CameraDetectionMode.smart;
+    final category = _state.clipsCategory;
+
+    try {
+      var result = await api.fetchTimelineClips(
+        cameraSourceId,
+        fromUs: fromUs,
+        toUs: toUs,
+        streamProfileId: streamProfileId,
+        mode: requestedMode,
+        category: category,
+        minConfidence: _state.minConfidence,
+        page: page,
+      );
+      if (!_isClipsCurrent(clipsGen)) return;
+
+      var effectiveMode = requestedMode;
+      if (!userSet) {
+        final smartCount = result.counts['smart'] ?? 0;
+        final allCount = result.counts['all'] ?? 0;
+        if (result.totalCount == 0 && allCount > 0) {
+          result = await api.fetchTimelineClips(
+            cameraSourceId,
+            fromUs: fromUs,
+            toUs: toUs,
+            streamProfileId: streamProfileId,
+            mode: CameraDetectionMode.all,
+            category: category,
+            minConfidence: _state.minConfidence,
+            page: 1,
+          );
+          if (!_isClipsCurrent(clipsGen)) return;
+          effectiveMode = CameraDetectionMode.all;
+        } else if (smartCount > 0) {
+          effectiveMode = CameraDetectionMode.smart;
+        } else {
+          effectiveMode = CameraDetectionMode.all;
+        }
+      }
+
+      _setState(
+        _state.copyWith(
+          clipsPage: result,
+          clipsMode: effectiveMode,
+          clipsSupported: true,
+          isLoadingClips: false,
+          clearClipsError: true,
+        ),
+      );
+    } on CameraApiException catch (error) {
+      if (!_isClipsCurrent(clipsGen)) return;
+      if (error.statusCode == 404 || error.code == 'route_not_found') {
+        _setState(
+          _state.copyWith(
+            clipsSupported: false,
+            clearClipsPage: true,
+            isLoadingClips: false,
+            clearClipsError: true,
+          ),
+        );
+        return;
+      }
+      _setState(
+        _state.copyWith(isLoadingClips: false, clipsError: error.userMessage),
+      );
+    } on Object {
+      if (!_isClipsCurrent(clipsGen)) return;
+      _setState(
+        _state.copyWith(
+          isLoadingClips: false,
+          clipsError: 'Could not load event clips for this day.',
+        ),
+      );
+    }
+  }
+
+  Future<void> setClipsMode(CameraDetectionMode mode) {
+    if (_disposed) return Future.value();
+    final reconciledCategory = _reconcileCategoryForMode(
+      mode,
+      _state.clipsCategory,
+    );
+    _setState(
+      _state.copyWith(
+        clipsMode: mode,
+        clipsModeUserSet: true,
+        clipsCategory: reconciledCategory,
+        isLoadingClips: true,
+        clearClipsError: true,
+      ),
+    );
+    return _reloadClips(page: 1);
+  }
+
+  Future<void> setClipsCategory(CameraDetectionCategory category) {
+    if (_disposed) return Future.value();
+    final reconciledMode = _reconcileModeForCategory(
+      category,
+      _state.clipsMode,
+    );
+    _setState(
+      _state.copyWith(
+        clipsMode: reconciledMode,
+        clipsModeUserSet: true,
+        clipsCategory: category,
+        isLoadingClips: true,
+        clearClipsError: true,
+      ),
+    );
+    return _reloadClips(page: 1);
+  }
+
+  Future<void> setMinConfidence(int percent) {
+    if (_disposed) return Future.value();
+    final clamped = percent.clamp(30, 95);
+    _setState(
+      _state.copyWith(
+        minConfidence: clamped,
+        isLoadingClips: true,
+        clearClipsError: true,
+      ),
+    );
+    return _reloadClips(page: 1);
+  }
+
+  Future<void> loadClipsPage(int page) {
+    if (_disposed) return Future.value();
+    final clamped = page < 1 ? 1 : page;
+    _setState(_state.copyWith(isLoadingClips: true, clearClipsError: true));
+    return _reloadClips(page: clamped);
+  }
+
+  Future<void> _reloadClips({required int page}) {
+    final bounds = _currentDayBoundsUs();
+    final clipsGen = ++_clipsGeneration;
+    return _fetchClipsWithSmartDefault(
+      clipsGen: clipsGen,
+      fromUs: bounds.fromUs,
+      toUs: bounds.toUs,
+      streamProfileId: _activeStreamProfileId,
+      page: page,
+    );
+  }
+
+  void toggleOverlays() {
+    if (_disposed) return;
+    _setState(_state.copyWith(showOverlays: !_state.showOverlays));
+  }
+
+  void setShowOverlays(bool visible) {
+    if (_disposed) return;
+    _setState(_state.copyWith(showOverlays: visible));
+  }
+
+  /// Runs semantic video search scoped to this camera and the selected day (or
+  /// the last 24 hours when coverage has not loaded yet).
+  Future<void> runSemanticSearch(String query, {String? objectClass}) async {
+    if (_disposed) return;
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) {
+      clearSemanticSearch();
+      return;
+    }
+
+    final normalizedClass = _normalizeObjectClass(objectClass);
+    final gen = ++_searchGeneration;
+
+    int fromUs;
+    int toUs;
+    final coverage = _state.coverage;
+    if (coverage != null && coverage.toUs > coverage.fromUs) {
+      fromUs = coverage.fromUs;
+      toUs = coverage.toUs;
+    } else {
+      final now = DateTime.now().toUtc();
+      toUs = now.microsecondsSinceEpoch;
+      fromUs = now.subtract(const Duration(hours: 24)).microsecondsSinceEpoch;
+    }
+
+    _setState(
+      _state.copyWith(
+        searchQuery: trimmed,
+        searchObjectClass: normalizedClass,
+        clearSearchObjectClass: normalizedClass == null,
+        isSearching: true,
+        searchExecuted: true,
+        clearSearchError: true,
+        searchUnavailable: false,
+      ),
+    );
+
+    try {
+      final result = await api.searchClips(
+        query: trimmed,
+        cameraSourceId: cameraSourceId,
+        fromUs: fromUs,
+        toUs: toUs,
+        objectClass: normalizedClass,
+      );
+      if (!_isSearchCurrent(gen)) return;
+      _setState(
+        _state.copyWith(
+          searchResults: result.results,
+          isSearching: false,
+          searchExecuted: true,
+          clearSearchError: true,
+          searchUnavailable: false,
+        ),
+      );
+    } on CameraApiException catch (error) {
+      if (!_isSearchCurrent(gen)) return;
+      final unavailable =
+          error.statusCode == 503 ||
+          error.code == 'search_unavailable' ||
+          error.code == 'search_embedder_unavailable' ||
+          error.code == 'semantic_search_unavailable';
+      _setState(
+        _state.copyWith(
+          searchResults: const [],
+          isSearching: false,
+          searchExecuted: true,
+          searchUnavailable: unavailable,
+          searchError: error.userMessage,
+        ),
+      );
+    } on Object {
+      if (!_isSearchCurrent(gen)) return;
+      _setState(
+        _state.copyWith(
+          searchResults: const [],
+          isSearching: false,
+          searchExecuted: true,
+          searchUnavailable: false,
+          searchError: 'Search could not be completed. Please try again.',
+        ),
+      );
+    }
+  }
+
+  void clearSemanticSearch() {
+    if (_disposed) return;
+    _searchGeneration++;
+    _setState(
+      _state.copyWith(
+        searchQuery: '',
+        clearSearchObjectClass: true,
+        searchResults: const [],
+        isSearching: false,
+        searchExecuted: false,
+        clearSearchError: true,
+        searchUnavailable: false,
+      ),
+    );
+  }
+
+  /// Opens playback starting shortly before [clip] (2s pre-roll), highlights its
+  /// visual frame, seeds its bounding box immediately, and loads window overlays.
+  Future<CameraPlaybackWindow?> playClip(CameraEventClip clip) {
+    if (_disposed) return Future.value(null);
+    final dayStartUs = _currentDayBoundsUs().fromUs;
+    final preRollUs = _computePreRollStartUs(
+      startUs: clip.startUs,
+      dayStartUs: dayStartUs,
+    );
+    final seedDetections = <CameraOverlayDetection>[
+      if (clip.bbox != null)
+        CameraOverlayDetection(
+          visualFrameId: clip.visualFrameId,
+          timelineTsUs: clip.peakTsUs,
+          startUs: clip.startUs,
+          endUs: clip.endUs,
+          bbox: clip.bbox!,
+          objectClass: clip.category.wireName,
+          score: clip.confidence,
+          dominantColors: clip.dominantColors,
+        ),
+    ];
+    return _playFromInternal(
+      DateTime.fromMicrosecondsSinceEpoch(preRollUs, isUtc: true),
+      selectedClipId: clip.id,
+      highlightFrameId: clip.visualFrameId,
+      seedDetections: seedDetections,
+      updateSelection: true,
+    );
+  }
+
+  /// Switches to the hit's local day if needed, starts playback with a 2s
+  /// pre-roll, seeds hit detections immediately, and loads window overlays.
+  Future<CameraPlaybackWindow?> playSemanticHit(
+    CameraSemanticSearchHit hit,
+  ) async {
+    if (_disposed) return null;
+    final hitLocalDay = _localMidnight(hit.bestAt);
+    if (hitLocalDay != _state.selectedDay) {
+      await loadDay(hitLocalDay, streamProfileId: _activeStreamProfileId);
+      if (_disposed) return null;
+    }
+
+    final dayStartUs = _currentDayBoundsUs().fromUs;
+    final preRollUs = _computePreRollStartUs(
+      startUs: hit.clipStartUs,
+      dayStartUs: dayStartUs,
+    );
+
+    final seedDetections = hit.frameDetections.isNotEmpty
+        ? hit.frameDetections
+        : <CameraOverlayDetection>[
+            if (hit.bbox != null)
+              CameraOverlayDetection(
+                visualFrameId: hit.visualFrameId,
+                timelineTsUs: hit.bestTimelineTsUs,
+                startUs: hit.clipStartUs,
+                endUs: hit.clipEndUs,
+                bbox: hit.bbox!,
+                objectClass: hit.objectClass ?? hit.regionKind,
+                score: hit.score,
+                dominantColors: hit.dominantColors,
+                timeBasis: hit.timeBasis,
+              ),
+          ];
+
+    return _playFromInternal(
+      DateTime.fromMicrosecondsSinceEpoch(preRollUs, isUtc: true),
+      highlightFrameId: hit.visualFrameId,
+      seedDetections: seedDetections,
+      updateSelection: true,
+    );
+  }
+
+  /// Returns overlay detections matching [playbackOffset] within ±1.5s or
+  /// spanning `[startUs, endUs]`, filtered by `minConfidence / 100.0`.
+  List<CameraOverlayDetection> activeOverlaysAt(Duration playbackOffset) {
+    final active = _state.activeWindow;
+    if (!_state.showOverlays ||
+        active == null ||
+        _state.overlayDetections.isEmpty) {
+      return const [];
+    }
+    final offsetUs = playbackOffset < Duration.zero
+        ? 0
+        : playbackOffset.inMicroseconds;
+    final currentUs = active.fromUs + offsetUs;
+    final threshold = _state.minConfidence / 100.0;
+
+    return _state.overlayDetections
+        .where((det) {
+          final score = det.score;
+          if (score != null && score < threshold) return false;
+          final startUs = det.startUs;
+          final endUs = det.endUs;
+          if (startUs != null &&
+              endUs != null &&
+              endUs > startUs &&
+              currentUs >= startUs &&
+              currentUs <= endUs) {
+            return true;
+          }
+          return (det.timelineTsUs - currentUs).abs() <= _overlayToleranceUs;
+        })
+        .toList(growable: false);
+  }
+
   /// Opens a playback window starting at [targetUtc] capped at 10 minutes.
   ///
   /// If [targetUtc] falls inside a gap, records [CameraRecordingsState.gapNotice]
@@ -194,6 +706,17 @@ class CameraRecordingsController extends ChangeNotifier {
   Future<CameraPlaybackWindow?> playFrom(
     DateTime targetUtc, {
     String? streamProfileId,
+  }) {
+    return _playFromInternal(targetUtc, streamProfileId: streamProfileId);
+  }
+
+  Future<CameraPlaybackWindow?> _playFromInternal(
+    DateTime targetUtc, {
+    String? streamProfileId,
+    String? selectedClipId,
+    String? highlightFrameId,
+    List<CameraOverlayDetection> seedDetections = const [],
+    bool updateSelection = false,
   }) async {
     if (_disposed) return null;
     final profileId = streamProfileId ?? _activeStreamProfileId;
@@ -203,13 +726,20 @@ class CameraRecordingsController extends ChangeNotifier {
     final blocks = playableBlocks;
     final gen = ++_playbackGeneration;
     _clearPrefetch();
-    if (_state.activeWindow != null) {
+    if (_state.activeWindow != null || updateSelection) {
       _setState(
         _state.copyWith(
-          clearActiveWindow: true,
-          clearCurrentBlockIndex: true,
-          currentPosition: Duration.zero,
-          isPlaying: false,
+          clearActiveWindow: _state.activeWindow != null,
+          clearCurrentBlockIndex: _state.activeWindow != null,
+          currentPosition: _state.activeWindow != null
+              ? Duration.zero
+              : _state.currentPosition,
+          isPlaying: _state.activeWindow != null ? false : _state.isPlaying,
+          selectedClipId: updateSelection ? selectedClipId : null,
+          clearSelectedClipId: updateSelection && selectedClipId == null,
+          highlightFrameId: updateSelection ? highlightFrameId : null,
+          clearHighlightFrameId: updateSelection && highlightFrameId == null,
+          overlayDetections: List.unmodifiable(seedDetections),
         ),
       );
     }
@@ -226,6 +756,7 @@ class CameraRecordingsController extends ChangeNotifier {
           isPlaying: false,
           gapNotice: gap?.humanReason ?? 'No recording at this time',
           nextRecordedAfterGap: nextBlock?.startAt,
+          overlayDetections: const [],
         ),
       );
       return null;
@@ -250,6 +781,14 @@ class CameraRecordingsController extends ChangeNotifier {
           isPlaying: true,
           clearError: true,
           clearGapNotice: true,
+          overlayDetections: List.unmodifiable(seedDetections),
+        ),
+      );
+      unawaited(
+        _loadOverlaysForActiveWindow(
+          window,
+          gen: gen,
+          seedDetections: seedDetections,
         ),
       );
       return window;
@@ -265,6 +804,7 @@ class CameraRecordingsController extends ChangeNotifier {
           currentPosition: Duration.zero,
           isPlaying: false,
           error: error.userMessage,
+          overlayDetections: const [],
         ),
       );
       return null;
@@ -278,9 +818,38 @@ class CameraRecordingsController extends ChangeNotifier {
           currentPosition: Duration.zero,
           isPlaying: false,
           error: 'Could not start playback for this window.',
+          overlayDetections: const [],
         ),
       );
       return null;
+    }
+  }
+
+  Future<void> _loadOverlaysForActiveWindow(
+    CameraPlaybackWindow window, {
+    required int gen,
+    List<CameraOverlayDetection> seedDetections = const [],
+  }) async {
+    try {
+      final result = await api.fetchTimelineOverlays(
+        cameraSourceId,
+        fromUs: window.fromUs,
+        toUs: window.toUs,
+        streamProfileId: _activeStreamProfileId,
+        highlightFrameId: _state.highlightFrameId,
+        minConfidence: _state.minConfidence,
+      );
+      if (!_isPlaybackCurrent(gen) || !identical(_state.activeWindow, window)) {
+        return;
+      }
+      if (result.detections.isNotEmpty) {
+        _setState(_state.copyWith(overlayDetections: result.detections));
+      } else if (seedDetections.isEmpty &&
+          _state.overlayDetections.isNotEmpty) {
+        _setState(_state.copyWith(overlayDetections: const []));
+      }
+    } on Object {
+      // Overlay failures never block or interrupt playback.
     }
   }
 
@@ -355,6 +924,7 @@ class CameraRecordingsController extends ChangeNotifier {
       playableBlocks,
       next.fromUs,
     );
+    final gen = _playbackGeneration;
     _setState(
       _state.copyWith(
         activeWindow: next,
@@ -364,8 +934,10 @@ class CameraRecordingsController extends ChangeNotifier {
         currentPosition: Duration.zero,
         isPlaying: true,
         clearGapNotice: true,
+        overlayDetections: const [],
       ),
     );
+    unawaited(_loadOverlaysForActiveWindow(next, gen: gen));
     return true;
   }
 
@@ -422,6 +994,9 @@ class CameraRecordingsController extends ChangeNotifier {
         currentPosition: Duration.zero,
         isPlaying: false,
         clearGapNotice: true,
+        clearSelectedClipId: true,
+        clearHighlightFrameId: true,
+        overlayDetections: const [],
       ),
     );
   }
@@ -478,8 +1053,67 @@ class CameraRecordingsController extends ChangeNotifier {
     if (_disposed) return;
     _disposed = true;
     _generation++;
+    _clipsGeneration++;
     _playbackGeneration++;
+    _searchGeneration++;
     super.dispose();
+  }
+
+  ({int fromUs, int toUs}) _currentDayBoundsUs() {
+    final coverage = _state.coverage;
+    if (coverage != null && coverage.toUs > coverage.fromUs) {
+      return (fromUs: coverage.fromUs, toUs: coverage.toUs);
+    }
+    final dayStart = _state.selectedDay;
+    final dayEnd = DateTime(dayStart.year, dayStart.month, dayStart.day + 1);
+    return (
+      fromUs: dayStart.toUtc().microsecondsSinceEpoch,
+      toUs: dayEnd.toUtc().microsecondsSinceEpoch,
+    );
+  }
+
+  int _computePreRollStartUs({required int startUs, required int dayStartUs}) {
+    final candidate = startUs >= dayStartUs
+        ? math.max(startUs - _eventClipPreRollUs, dayStartUs)
+        : math.max(startUs - _eventClipPreRollUs, 0);
+    if (_findGapAt(candidate) != null && _findGapAt(startUs) == null) {
+      return startUs;
+    }
+    return candidate;
+  }
+
+  static CameraDetectionCategory _reconcileCategoryForMode(
+    CameraDetectionMode mode,
+    CameraDetectionCategory category,
+  ) {
+    if (category == CameraDetectionCategory.all) return category;
+    if (mode == CameraDetectionMode.smart && !category.isSmart) {
+      return CameraDetectionCategory.all;
+    }
+    if (mode == CameraDetectionMode.basic && category.isSmart) {
+      return CameraDetectionCategory.all;
+    }
+    return category;
+  }
+
+  static CameraDetectionMode _reconcileModeForCategory(
+    CameraDetectionCategory category,
+    CameraDetectionMode mode,
+  ) {
+    if (category == CameraDetectionCategory.all) return mode;
+    if (category.isSmart && mode == CameraDetectionMode.basic) {
+      return CameraDetectionMode.smart;
+    }
+    if (!category.isSmart && mode == CameraDetectionMode.smart) {
+      return CameraDetectionMode.basic;
+    }
+    return mode;
+  }
+
+  static String? _normalizeObjectClass(String? raw) {
+    final trimmed = raw?.trim().toLowerCase();
+    if (trimmed == null || trimmed.isEmpty || trimmed == 'all') return null;
+    return trimmed;
   }
 
   ({int fromUs, int toUs}) _computeWindowBounds(int fromUs) {
@@ -576,7 +1210,11 @@ class CameraRecordingsController extends ChangeNotifier {
 
   bool _isCurrent(int gen) => !_disposed && _generation == gen;
 
+  bool _isClipsCurrent(int gen) => !_disposed && _clipsGeneration == gen;
+
   bool _isPlaybackCurrent(int gen) => !_disposed && _playbackGeneration == gen;
+
+  bool _isSearchCurrent(int gen) => !_disposed && _searchGeneration == gen;
 
   void _setState(CameraRecordingsState next) {
     _state = next;
