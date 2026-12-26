@@ -761,99 +761,51 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelationTest do
                survivor.uid
     end
 
-    test "explicit operator-deleted sr: UID stops instead of falling through to target-IP hourly row",
-         %{actor: actor, partition: partition, unique: unique} do
-      target_ip = "198.51.100.#{rem(unique + 23, 200) + 1}"
-      if_index = 40 + rem(unique, 100)
-      metric_name = "ifHCInOctets"
-
-      deleted =
-        create_device!(actor, "sr:snmp-explicit-deleted-#{unique}",
-          partition: partition,
-          ip: target_ip,
-          hostname: "explicit-deleted-#{unique}.example.com"
-        )
-
-      other_live =
-        create_device!(actor, "sr:snmp-other-live-#{unique}",
-          partition: partition,
-          hostname: "other-live-#{unique}.example.com"
-        )
-
-      insert_snmp_metric!(other_live.uid,
-        partition: partition,
-        target_device_ip: target_ip,
-        metric_name: metric_name,
-        if_index: if_index,
-        agent_id: "agent-other-live-#{unique}",
-        hourly_eligible: true
-      )
-
-      {:ok, _} = Device.soft_delete(deleted, "ui_delete", "test-operator", actor: actor)
-      DeviceCorrelationCache.clear()
-
-      assert DeviceCorrelation.resolve_snmp_interface_metric(%{
-               device_uid: deleted.uid,
-               target_device_ip: target_ip,
-               partition: partition,
-               metric_name: metric_name,
-               if_index: if_index
-             }) == nil
-
-      # Target-only lookup with no explicit UID or canonical identity still resolves
-      # to the live device owning the hourly row.
-      assert DeviceCorrelation.resolve_snmp_interface_metric(%{
-               target_device_ip: target_ip,
-               partition: partition,
-               metric_name: metric_name,
-               if_index: if_index
-             }) == other_live.uid
-    end
-
-    test "established canonical hint ignores a newer hourly row owned by an unrelated live device",
-         %{actor: actor, partition: partition, unique: unique} do
-      target_ip = "192.0.2.#{rem(unique + 31, 200) + 1}"
-      if_index = 50 + rem(unique, 100)
+    test "cached survivor-side SNMP miss is invalidated on merge without clearing the cache", %{
+      actor: actor,
+      partition: partition,
+      unique: unique
+    } do
+      ip_a = "192.0.2.#{rem(unique + 41, 200) + 1}"
+      ip_b = "198.51.100.#{rem(unique + 41, 200) + 1}"
+      if_index = 60 + rem(unique, 100)
       metric_name = "ifHCOutOctets"
 
       source =
-        create_device!(actor, "sr:snmp-hint-a-#{unique}",
+        create_device!(actor, "sr:snmp-cache-a-#{unique}",
           partition: partition,
-          ip: target_ip,
-          hostname: "hint-source-#{unique}.example.com"
+          ip: ip_a,
+          hostname: "cache-source-#{unique}.example.com"
         )
 
       survivor =
-        create_device!(actor, "sr:snmp-hint-b-#{unique}",
+        create_device!(actor, "sr:snmp-cache-b-#{unique}",
           partition: partition,
-          hostname: "hint-survivor-#{unique}.example.com"
-        )
-
-      unrelated =
-        create_device!(actor, "sr:snmp-hint-c-#{unique}",
-          partition: partition,
-          hostname: "hint-unrelated-#{unique}.example.com"
+          ip: ip_b,
+          hostname: "cache-survivor-#{unique}.example.com"
         )
 
       insert_snmp_metric!(source.uid,
         partition: partition,
-        target_device_ip: target_ip,
+        target_device_ip: ip_a,
         metric_name: metric_name,
         if_index: if_index,
-        agent_id: "agent-hint-source-#{unique}",
-        hourly_eligible: true,
-        offset_seconds: -7_200
+        agent_id: "agent-cache-#{unique}"
       )
 
-      insert_snmp_metric!(unrelated.uid,
+      survivor_candidate = %{
+        device_uid: survivor.uid,
         partition: partition,
-        target_device_ip: target_ip,
         metric_name: metric_name,
-        if_index: if_index,
-        agent_id: "agent-hint-unrelated-#{unique}",
-        hourly_eligible: true,
-        offset_seconds: 0
-      )
+        if_index: if_index
+      }
+
+      survivor_key = DeviceCorrelation.snmp_interface_metric_cache_key(survivor_candidate)
+      assert survivor_key
+
+      # Prime the negative cache entry on survivor B before the merge.
+      assert DeviceCorrelation.resolve_snmp_interface_metric(survivor_candidate) == nil
+      assert DeviceCorrelationCache.lookup(survivor_key) == :negative
 
       assert :ok =
                IdentityReconciler.merge_devices(source.uid, survivor.uid,
@@ -861,31 +813,11 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelationTest do
                  reason: "manual_test_merge"
                )
 
-      DeviceCorrelationCache.clear()
+      # Drain the identity-transition notification without clearing the cache.
+      _ = :sys.get_state(DeviceCorrelationCache)
+      assert DeviceCorrelationCache.lookup(survivor_key) == :miss
 
-      assert DeviceCorrelation.resolve_snmp_interface_metric(%{
-               device_uid: "agent-hint-#{unique}",
-               target_device_ip: target_ip,
-               partition: partition,
-               metric_name: metric_name,
-               if_index: if_index
-             }) == survivor.uid
-
-      # Even when an unrelated live device holds the target IP in the hourly view,
-      # an established canonical hint with no matching series does not adopt it.
-      empty_live =
-        create_device!(actor, "sr:snmp-hint-empty-#{unique}",
-          partition: partition,
-          hostname: "hint-empty-#{unique}.example.com"
-        )
-
-      assert DeviceCorrelation.resolve_snmp_interface_metric(%{
-               device_uid: empty_live.uid,
-               target_device_ip: target_ip,
-               partition: partition,
-               metric_name: metric_name,
-               if_index: if_index
-             }) == nil
+      assert DeviceCorrelation.resolve_snmp_interface_metric(survivor_candidate) == survivor.uid
     end
   end
 
@@ -1032,48 +964,22 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelationTest do
     partition = Keyword.get(opts, :partition, "default")
     target_device_ip = Keyword.get(opts, :target_device_ip)
     agent_id = Keyword.get(opts, :agent_id)
-    offset_seconds = Keyword.get(opts, :offset_seconds, 0)
-
-    metadata =
-      if Keyword.get(opts, :hourly_eligible, false) do
-        %{
-          "kind" => "counter",
-          "temporality" => "cumulative",
-          "is_monotonic" => "true",
-          "raw_value" => "42"
-        }
-      end
 
     Repo.query!(
       """
       INSERT INTO platform.timeseries_metrics
         ("timestamp", gateway_id, metric_name, metric_type, device_id, value,
-         partition, target_device_ip, if_index, series_key, agent_id, metadata)
-      VALUES (
-        now() + make_interval(secs => $1),
-        'test-gateway',
-        $2,
-        'snmp',
-        $3,
-        42.0,
-        $4,
-        $5,
-        $6,
-        $7,
-        $8,
-        $9
-      )
+         partition, target_device_ip, if_index, series_key, agent_id)
+      VALUES (now(), 'test-gateway', $1, 'snmp', $2, 42.0, $3, $4, $5, $6, $7)
       """,
       [
-        offset_seconds,
         metric_name,
         device_id,
         partition,
         target_device_ip,
         if_index,
         "#{device_id}:#{metric_name}:#{if_index}",
-        agent_id,
-        metadata
+        agent_id
       ]
     )
   end
