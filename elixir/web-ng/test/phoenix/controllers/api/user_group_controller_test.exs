@@ -1,0 +1,115 @@
+defmodule ServiceRadarWebNGWeb.Api.UserGroupControllerTest do
+  use ServiceRadarWebNGWeb.ConnCase, async: false
+  use ServiceRadarWebNG.AshTestHelpers
+
+  import Ecto.Query
+
+  alias ServiceRadar.Identity.UserGroup
+  alias ServiceRadarWebNG.Auth.Guardian
+  alias ServiceRadarWebNG.Repo
+
+  @moduletag :web_ng_shared_fixture_db
+  @moduletag sandbox: :unboxed
+
+  setup do
+    marker = "ug-api-#{System.unique_integer([:positive])}"
+    previous = Application.get_env(:serviceradar_web_ng, :api_auth, [])
+    Application.put_env(:serviceradar_web_ng, :api_auth, Keyword.put(previous, :api_keys, ["static-ug-key"]))
+
+    on_exit(fn ->
+      Application.put_env(:serviceradar_web_ng, :api_auth, previous)
+      cleanup!(marker)
+    end)
+
+    %{marker: marker}
+  end
+
+  test "static API keys and read-only OAuth tokens cannot create or mutate user groups", %{marker: marker} do
+    admin = admin_user_fixture()
+
+    assert build_conn()
+           |> put_req_header("x-api-key", "static-ug-key")
+           |> get(~p"/api/admin/user-groups")
+           |> json_response(401)
+
+    {:ok, read_token, _} = Guardian.create_api_token(admin, scopes: ["read"])
+
+    assert build_conn()
+           |> put_req_header("authorization", "Bearer #{read_token}")
+           |> post(~p"/api/admin/user-groups", %{"name" => "#{marker}-denied"})
+           |> json_response(403)
+           |> Access.get("error") == "insufficient_scope"
+  end
+
+  test "operator with view only lists groups and receives 403 on mutations", %{marker: marker} do
+    operator = operator_user_fixture()
+    viewer = viewer_user_fixture()
+    {:ok, group} = UserGroup.create_group(%{name: "#{marker}-existing"}, actor: system_actor())
+
+    op_conn = log_in_api_user(build_conn(), operator)
+    resp = op_conn |> get(~p"/api/admin/user-groups") |> json_response(200)
+    assert Enum.any?(resp["groups"], &(&1["id"] == group.id))
+
+    assert op_conn |> post(~p"/api/admin/user-groups", %{"name" => "#{marker}-nope"}) |> json_response(403)
+
+    assert op_conn
+           |> put(~p"/api/admin/user-groups/#{group.id}/homepage", %{"choice" => "overview"})
+           |> json_response(403)
+
+    assert build_conn() |> log_in_api_user(viewer) |> get(~p"/api/admin/user-groups") |> json_response(403)
+  end
+
+  test "admin manages user groups, members, and group homepages", %{marker: marker} do
+    admin = admin_user_fixture()
+    member = viewer_user_fixture()
+    conn = log_in_api_user(build_conn(), admin)
+
+    created =
+      conn
+      |> post(~p"/api/admin/user-groups", %{"name" => "#{marker}-ops", "description" => "Ops team"})
+      |> json_response(201)
+
+    group_id = created["id"]
+    assert created["name"] == "#{marker}-ops"
+
+    added =
+      conn
+      |> post(~p"/api/admin/user-groups/#{group_id}/members", %{
+        "user_id" => member.id,
+        "role" => "manager"
+      })
+      |> json_response(201)
+
+    assert added["group_id"] == group_id
+    assert added["user_id"] == member.id
+    assert added["role"] == "manager"
+
+    homepage =
+      conn
+      |> put(~p"/api/admin/user-groups/#{group_id}/homepage", %{
+        "choice" => "dashboards_index",
+        "priority" => 10
+      })
+      |> json_response(200)
+
+    assert homepage["homepage_choice"] == "dashboards_index"
+    assert homepage["homepage_priority"] == 10
+
+    assert conn
+           |> put(~p"/api/admin/user-groups/#{group_id}/homepage", %{"choice" => "invalid:target"})
+           |> json_response(422)
+
+    removed =
+      conn
+      |> delete(~p"/api/admin/user-groups/#{group_id}/members/#{member.id}")
+      |> json_response(200)
+
+    assert removed["status"] == "deleted"
+    assert removed["user_id"] == member.id
+  end
+
+  defp cleanup!(marker) do
+    groups = from(g in "user_groups", prefix: "platform", where: like(g.name, ^"#{marker}-%"))
+    Repo.delete_all(groups)
+  end
+end

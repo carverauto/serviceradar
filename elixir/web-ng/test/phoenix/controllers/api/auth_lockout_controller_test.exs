@@ -1,0 +1,83 @@
+defmodule ServiceRadarWebNGWeb.Api.AuthLockoutControllerTest do
+  use ServiceRadarWebNGWeb.ConnCase, async: false
+  use ServiceRadarWebNG.AshTestHelpers
+
+  alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Security.AuthLockout
+  alias ServiceRadar.Security.Events
+  alias ServiceRadar.Security.SecurityEvent
+
+  @moduletag :web_ng_shared_fixture_db
+
+  setup do
+    previous = Application.get_env(:serviceradar_web_ng, :api_auth, [])
+    Application.put_env(:serviceradar_web_ng, :api_auth, Keyword.put(previous, :api_keys, ["static-lockout-key"]))
+    on_exit(fn -> Application.put_env(:serviceradar_web_ng, :api_auth, previous) end)
+    :ok
+  end
+
+  test "static API key is rejected" do
+    assert build_conn()
+           |> put_req_header("x-api-key", "static-lockout-key")
+           |> get(~p"/api/admin/auth/lockouts")
+           |> json_response(401)
+  end
+
+  test "operator with settings.audit.view can list lockouts but cannot unlock" do
+    operator = operator_user_fixture()
+    viewer = viewer_user_fixture()
+    lockout = create_lockout!("locked-op@example.com")
+
+    conn = log_in_api_user(build_conn(), operator)
+    resp = conn |> get(~p"/api/admin/auth/lockouts?status=active") |> json_response(200)
+    assert Enum.any?(resp["lockouts"], &(&1["id"] == lockout.id and &1["status"] == "active"))
+
+    assert conn
+           |> post(~p"/api/admin/auth/lockouts/#{lockout.id}/unlock", %{})
+           |> json_response(403)
+
+    assert build_conn()
+           |> log_in_api_user(viewer)
+           |> get(~p"/api/admin/auth/lockouts")
+           |> json_response(403)
+  end
+
+  test "admin with settings.audit.manage unlocks a lockout and emits :lockout_cleared" do
+    admin = admin_user_fixture()
+    lockout = create_lockout!("locked-admin@example.com")
+
+    conn = log_in_api_user(build_conn(), admin)
+
+    unlocked =
+      conn
+      |> post(~p"/api/admin/auth/lockouts/#{lockout.id}/unlock", %{"reason" => "verified_owner"})
+      |> json_response(200)
+
+    assert unlocked["id"] == lockout.id
+    assert unlocked["status"] == "cleared"
+    assert unlocked["cleared_by"] == admin.id
+    assert unlocked["clear_reason"] == "verified_owner"
+
+    assert conn
+           |> post(~p"/api/admin/auth/lockouts/#{lockout.id}/unlock", %{})
+           |> json_response(409)
+           |> Access.get("error") == "already_cleared"
+
+    Events.flush()
+
+    events = Ash.read!(SecurityEvent, actor: SystemActor.system(:auth_lockout_controller_test))
+    assert Enum.any?(events, &(&1.kind == :lockout_cleared and &1.actor_id == lockout.actor_id))
+  end
+
+  defp create_lockout!(actor_id) do
+    AuthLockout.lock_actor!(
+      %{
+        actor_id: actor_id,
+        reason: "cross_ip_failed_login_threshold",
+        locked_by: "system",
+        expires_at: DateTime.shift(DateTime.utc_now(), minute: 30)
+      },
+      actor: SystemActor.system(:auth_lockout_controller_test)
+    )
+  end
+end

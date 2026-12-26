@@ -4,6 +4,7 @@ defmodule ServiceRadarWebNGWeb.Api.UserControllerTest do
   alias Phoenix.Socket.Broadcast
   alias ServiceRadar.Identity.User
   alias ServiceRadarWebNG.AshTestHelpers
+  alias ServiceRadarWebNG.Auth.TokenRevocation
 
   @moduletag :web_ng_shared_fixture_db
 
@@ -140,7 +141,7 @@ defmodule ServiceRadarWebNGWeb.Api.UserControllerTest do
       assert_receive %Broadcast{event: "disconnect"}
 
       assert {:error, _revoked} =
-               ServiceRadarWebNG.Auth.TokenRevocation.check_user_revoked(user.id, issued_before)
+               TokenRevocation.check_user_revoked(user.id, issued_before)
     end
   end
 
@@ -172,6 +173,51 @@ defmodule ServiceRadarWebNGWeb.Api.UserControllerTest do
 
       assert json_response(post(conn, ~p"/api/admin/users/#{user.id}/local-login", %{"enabled" => false}), 200)
       assert_receive %Broadcast{event: "disconnect"}
+    end
+  end
+
+  describe "POST /api/admin/users/:id/password" do
+    test "sets a new password, rejects short passwords, ends user sessions, and enforces auth", %{
+      conn: conn
+    } do
+      target = AshTestHelpers.viewer_user_fixture()
+      issued_before = DateTime.shift(DateTime.utc_now(), minute: -1)
+      ServiceRadarWebNGWeb.Endpoint.subscribe("users_sessions:#{target.id}")
+
+      assert conn
+             |> post(~p"/api/admin/users/#{target.id}/password", %{"password" => "short"})
+             |> json_response(422)
+
+      resp =
+        conn
+        |> post(~p"/api/admin/users/#{target.id}/password", %{"password" => "temporary_secret_2026!"})
+        |> json_response(200)
+
+      assert resp == %{
+               "status" => "password_updated",
+               "user_id" => target.id,
+               "sessions_revoked" => true
+             }
+
+      assert_receive %Broadcast{event: "disconnect"}
+
+      assert {:error, _revoked} =
+               TokenRevocation.check_user_revoked(target.id, issued_before)
+
+      assert %User{id: target_id} =
+               ServiceRadarWebNG.Accounts.get_user_by_email_and_password(
+                 target.email,
+                 "temporary_secret_2026!"
+               )
+
+      assert target_id == target.id
+
+      viewer = AshTestHelpers.viewer_user_fixture()
+
+      assert build_conn()
+             |> log_in_api_user(viewer)
+             |> post(~p"/api/admin/users/#{target.id}/password", %{"password" => "another_secret_2026!"})
+             |> json_response(403)
     end
   end
 

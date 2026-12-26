@@ -1,0 +1,159 @@
+defmodule ServiceRadarWebNGWeb.Api.CliSessionControllerTest do
+  use ServiceRadarWebNGWeb.ConnCase, async: false
+
+  alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Identity.CliSession
+  alias ServiceRadar.Identity.DeviceAuthorization
+  alias ServiceRadar.Identity.RBAC.Catalog
+  alias ServiceRadar.Identity.RoleProfile
+  alias ServiceRadar.Identity.User
+  alias ServiceRadarWebNG.AccountsFixtures
+  alias ServiceRadarWebNG.Auth.Guardian
+  alias ServiceRadarWebNG.Auth.TokenRevocation
+  alias ServiceRadarWebNG.RBAC
+
+  @moduletag :web_ng_shared_fixture_db
+
+  setup do
+    previous = Application.get_env(:serviceradar_web_ng, :api_auth, [])
+    Application.put_env(:serviceradar_web_ng, :api_auth, Keyword.put(previous, :api_keys, ["static-cli-test-key"]))
+    on_exit(fn -> Application.put_env(:serviceradar_web_ng, :api_auth, previous) end)
+    :ok
+  end
+
+  test "static API keys and narrow-scoped tokens are rejected" do
+    viewer = AccountsFixtures.user_fixture(%{role: :viewer})
+    session = mint_session(viewer, "BCDF-GHJK")
+
+    assert build_conn()
+           |> put_req_header("x-api-key", "static-cli-test-key")
+           |> get(~p"/api/v1/cli-sessions")
+           |> json_response(401)
+
+    {:ok, narrow_token, _} = Guardian.create_api_token(viewer, scopes: ["dashboard.publish"])
+
+    assert build_conn()
+           |> put_req_header("authorization", "Bearer #{narrow_token}")
+           |> get(~p"/api/v1/cli-sessions")
+           |> json_response(403)
+
+    assert build_conn()
+           |> put_req_header("authorization", "Bearer #{narrow_token}")
+           |> delete(~p"/api/v1/cli-sessions/#{session.jti}")
+           |> json_response(403)
+  end
+
+  test "viewer with read_own and revoke_own lists and revokes only own sessions" do
+    viewer = AccountsFixtures.user_fixture(%{role: :viewer})
+    other = AccountsFixtures.user_fixture(%{role: :viewer})
+
+    own = mint_session(viewer, "LMNP-QRST")
+    theirs = mint_session(other, "VWXZ-BCDF")
+
+    conn = log_in_api_user(build_conn(), viewer)
+
+    list_resp = conn |> get(~p"/api/v1/cli-sessions") |> json_response(200)
+    assert list_resp["scope"] == "own"
+    jtis = Enum.map(list_resp["sessions"], & &1["jti"])
+    assert own.jti in jtis
+    refute theirs.jti in jtis
+    refute Enum.any?(list_resp["sessions"], &Map.has_key?(&1, "user_id"))
+
+    assert conn
+           |> get(~p"/api/v1/cli-sessions?user_id=#{other.id}")
+           |> json_response(403)
+
+    assert conn
+           |> delete(~p"/api/v1/cli-sessions/#{theirs.jti}")
+           |> json_response(403)
+
+    revoked = conn |> delete(~p"/api/v1/cli-sessions/#{own.jti}") |> json_response(200)
+    assert revoked["status"] == "revoked"
+    assert {:error, :revoked} = TokenRevocation.check_revoked(own.jti)
+  end
+
+  test "admin with read_any and revoke_any lists all and revokes another user's session" do
+    admin = AccountsFixtures.user_fixture(%{role: :admin})
+    target = AccountsFixtures.user_fixture(%{role: :viewer})
+    session = mint_session(target, "GHJK-LMNP")
+
+    conn = log_in_api_user(build_conn(), admin)
+
+    list_resp = conn |> get(~p"/api/v1/cli-sessions") |> json_response(200)
+    assert list_resp["scope"] == "any"
+    assert Enum.any?(list_resp["sessions"], &(&1["jti"] == session.jti and &1["user_id"] == target.id))
+
+    revoked = conn |> delete(~p"/api/v1/cli-sessions/#{session.jti}") |> json_response(200)
+    assert revoked["status"] == "revoked"
+    assert {:error, :revoked} = TokenRevocation.check_revoked(session.jti)
+  end
+
+  test "caller missing cli.session permissions receives 403" do
+    viewer = AccountsFixtures.user_fixture(%{role: :viewer})
+
+    restricted =
+      restrict_user(viewer, Enum.reject(Catalog.permissions_for_role(:viewer), &String.starts_with?(&1, "cli.session.")))
+
+    session = mint_session(restricted, "QRST-VWXZ")
+
+    conn = log_in_api_user(build_conn(), restricted)
+    assert conn |> get(~p"/api/v1/cli-sessions") |> json_response(403)
+    assert conn |> delete(~p"/api/v1/cli-sessions/#{session.jti}") |> json_response(403)
+  end
+
+  defp mint_session(user, code_prefix) do
+    actor = SystemActor.system(:cli_session_controller_test)
+    code = "#{code_prefix}-#{System.unique_integer([:positive])}"
+
+    {:ok, device_row} =
+      DeviceAuthorization.create(
+        %{
+          device_code_hash: :sha256 |> :crypto.hash(code) |> Base.encode16(case: :lower),
+          user_code: String.slice(code, 0, 9),
+          client_id: "serviceradar-cli",
+          scope: "dashboard.publish",
+          expires_at: DateTime.shift(DateTime.utc_now(), minute: 15),
+          interval_seconds: 5
+        },
+        actor: actor
+      )
+
+    {:ok, _approved} = DeviceAuthorization.approve(device_row, user.id, actor: actor)
+    {:ok, _jwt, claims} = Guardian.create_api_token(user, scopes: ["dashboard.publish"], ttl: {30, :day})
+
+    {:ok, session} =
+      CliSession.create(
+        %{
+          jti: claims["jti"],
+          device_authorization_id: device_row.id,
+          user_id: user.id,
+          client_id: "serviceradar-cli",
+          scope: "dashboard.publish",
+          issued_at: DateTime.from_unix!(claims["iat"]),
+          expires_at: DateTime.from_unix!(claims["exp"])
+        },
+        actor: actor
+      )
+
+    session
+  end
+
+  defp restrict_user(user, permissions) do
+    actor = SystemActor.system(:cli_session_controller_test)
+
+    profile =
+      RoleProfile
+      |> Ash.Changeset.for_create(
+        :create,
+        %{name: "no-cli-#{System.unique_integer([:positive])}", permissions: permissions},
+        actor: actor,
+        context: %{privilege_boundary_owned: true}
+      )
+      |> Ash.create!()
+
+    {:ok, updated} = User.update_role_profile(user, %{role_profile_id: profile.id}, actor: actor)
+    RBAC.invalidate_user_cache(updated.id)
+    RBAC.clear_process_cache()
+    updated
+  end
+end

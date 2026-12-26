@@ -1,0 +1,154 @@
+defmodule ServiceRadarWebNGWeb.Api.RbacGrantControllerTest do
+  use ServiceRadarWebNGWeb.ConnCase, async: false
+  use ServiceRadarWebNG.AshTestHelpers
+
+  import Ecto.Query
+
+  alias ServiceRadar.Dashboards.AuthoredDashboard
+  alias ServiceRadar.Identity.RBAC.Catalog
+  alias ServiceRadar.Identity.RoleProfile
+  alias ServiceRadar.Identity.User
+  alias ServiceRadar.Identity.UserGroup
+  alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNG.Repo
+
+  @moduletag :web_ng_shared_fixture_db
+  @moduletag sandbox: :unboxed
+
+  setup do
+    marker = "rbac-grant-#{System.unique_integer([:positive])}"
+    system = system_actor()
+
+    on_exit(fn -> cleanup!(marker) end)
+
+    {:ok, group} = UserGroup.create_group(%{name: "#{marker}-group"}, actor: system)
+
+    profile =
+      RoleProfile
+      |> Ash.Changeset.for_create(
+        :create,
+        %{name: "#{marker}-profile", permissions: ["devices.view"]},
+        actor: system,
+        context: %{privilege_boundary_owned: true}
+      )
+      |> Ash.create!()
+
+    owner = admin_user_fixture()
+
+    dashboard =
+      AuthoredDashboard
+      |> Ash.Changeset.for_create(
+        :create,
+        %{
+          title: "#{marker} Dashboard",
+          slug: "#{marker}-dash",
+          visibility: :private,
+          owner_id: owner.id
+        },
+        actor: system
+      )
+      |> Ash.create!()
+
+    %{marker: marker, group: group, profile: profile, dashboard: dashboard}
+  end
+
+  test "admin assigns and clears group role profile and manages dashboard audience grants", ctx do
+    admin = admin_user_fixture()
+    conn = log_in_api_user(build_conn(), admin)
+
+    assigned =
+      conn
+      |> put(~p"/api/admin/user-groups/#{ctx.group.id}/role-profile", %{
+        "role_profile_id" => ctx.profile.id
+      })
+      |> json_response(200)
+
+    assert assigned["role_profile_id"] == ctx.profile.id
+
+    cleared =
+      conn
+      |> delete(~p"/api/admin/user-groups/#{ctx.group.id}/role-profile")
+      |> json_response(200)
+
+    assert is_nil(cleared["role_profile_id"])
+
+    granted =
+      conn
+      |> post(~p"/api/admin/user-groups/#{ctx.group.id}/dashboard-grants", %{
+        "source" => "authored",
+        "target_id" => ctx.dashboard.id,
+        "access" => "view"
+      })
+      |> json_response(201)
+
+    assert granted["target_id"] == ctx.dashboard.id
+    assert granted["access"] == "view"
+    assert granted["visibility"] == "shared"
+
+    listed =
+      conn
+      |> get(~p"/api/admin/user-groups/#{ctx.group.id}/dashboard-grants?source=authored")
+      |> json_response(200)
+
+    assert Enum.any?(listed["dashboards"], &(&1["target_id"] == ctx.dashboard.id and &1["access"] == "view"))
+
+    revoked =
+      conn
+      |> delete(~p"/api/admin/user-groups/#{ctx.group.id}/dashboard-grants/#{ctx.dashboard.id}?source=authored")
+      |> json_response(200)
+
+    assert revoked["status"] == "revoked"
+    assert revoked["changed"] == true
+  end
+
+  test "enforces settings.rbac.manage and dashboard share permissions", ctx do
+    operator = operator_user_fixture()
+
+    assert build_conn()
+           |> log_in_api_user(operator)
+           |> put(~p"/api/admin/user-groups/#{ctx.group.id}/role-profile", %{
+             "role_profile_id" => ctx.profile.id
+           })
+           |> json_response(403)
+
+    # Profile with settings.rbac.manage ONLY (no analytics.dashboards.share)
+    rbac_only_user = user_with_permissions(viewer_user_fixture(), ["settings.rbac.manage"], ctx.marker)
+    rbac_conn = log_in_api_user(build_conn(), rbac_only_user)
+
+    assert rbac_conn
+           |> get(~p"/api/admin/user-groups/#{ctx.group.id}/dashboard-grants?source=authored")
+           |> json_response(403)
+
+    assert rbac_conn
+           |> post(~p"/api/admin/user-groups/#{ctx.group.id}/dashboard-grants", %{
+             "source" => "authored",
+             "target_id" => ctx.dashboard.id
+           })
+           |> json_response(403)
+  end
+
+  defp user_with_permissions(user, permissions, marker) do
+    system = system_actor()
+
+    profile =
+      RoleProfile
+      |> Ash.Changeset.for_create(
+        :create,
+        %{name: "#{marker}-rbac-#{System.unique_integer([:positive])}", permissions: permissions},
+        actor: system,
+        context: %{privilege_boundary_owned: true}
+      )
+      |> Ash.create!()
+
+    {:ok, updated} = User.update_role_profile(user, %{role_profile_id: profile.id}, actor: system)
+    RBAC.invalidate_user_cache(updated.id)
+    RBAC.clear_process_cache()
+    updated
+  end
+
+  defp cleanup!(marker) do
+    Repo.delete_all(from(d in "authored_dashboards", prefix: "platform", where: like(d.slug, ^"#{marker}-%")))
+    Repo.delete_all(from(g in "user_groups", prefix: "platform", where: like(g.name, ^"#{marker}-%")))
+    Repo.delete_all(from(p in "role_profiles", prefix: "platform", where: like(p.name, ^"#{marker}-%")))
+  end
+end
