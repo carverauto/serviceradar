@@ -458,7 +458,7 @@ func (c *SNMPCollector) fetchGetOIDs(
 	}
 
 	if len(overrides) > 0 && (err == nil || len(results) > 0 || onlyGetPDUErrors(err)) && !c.speedProbeInterrupted(ctx) {
-		fallbackOIDs := make([]string, 0)
+		fallbackOIDs := make([]string, 0, len(overrides))
 		fellBack := make(map[string]bool)
 		for hcOID, origCfg := range overrides {
 			val, present := results[hcOID]
@@ -708,6 +708,81 @@ func walkPointName(name, index string) string {
 	return name + walkIndexSeparator + index
 }
 
+// recordObservedMetadata updates cached interface speed and reset-anchor state
+// from an explicitly polled reading before value conversion.
+func (c *SNMPCollector) recordObservedMetadata(oidConfig *OIDConfig, index string, value interface{}, now time.Time) {
+	if kind, speedIdx := classifySpeedReading(oidConfig, index); kind != speedKindNone && speedIdx > 0 {
+		c.recordInterfaceSpeed(speedIdx, kind, value)
+	}
+	if oidMatchesColumn(oidConfig.OID, oidSysUpTime) {
+		c.recordSysUpTime(value, now)
+		return
+	}
+	if oidMatchesColumn(oidConfig.OID, oidColIfCounterDiscontinuity) {
+		ifIdx := parsePositiveIntToken(index)
+		if ifIdx == 0 {
+			ifIdx = parseOIDColumnIndex(oidConfig.OID, oidColIfCounterDiscontinuity)
+		}
+		if ifIdx > 0 {
+			c.recordDiscontinuityTime(ifIdx, value)
+		}
+	}
+}
+
+func (c *SNMPCollector) evaluateDeltaValue(
+	oidConfig *OIDConfig,
+	name, index string,
+	converted interface{},
+	counterWidth int,
+	now time.Time,
+) (finalValue interface{}, resetAnchor string, sysUpTimePtr, discontinuityPtr *uint32, emit bool) {
+	_, counterIfIndex := classifyInterfaceCounter(oidConfig, index)
+	var resetDetected bool
+	resetAnchor, sysUpTimePtr, discontinuityPtr, resetDetected = c.counterResetState(counterIfIndex)
+
+	c.mu.RLock()
+	prevStatus, exists := c.status.OIDStatus[name]
+	c.mu.RUnlock()
+
+	if resetDetected || (prevStatus.ResetAnchor != "" && resetAnchor != "" && prevStatus.ResetAnchor != resetAnchor) {
+		c.updateOIDStatus(name, &DataPoint{
+			Value:       converted,
+			Timestamp:   now,
+			ResetAnchor: resetAnchor,
+		})
+		return nil, "", nil, nil, false
+	}
+
+	if !exists || prevStatus.LastValue == nil || prevStatus.LastUpdate.IsZero() {
+		// First sample, just store it and wait for next poll to calculate rate
+		c.updateOIDStatus(name, &DataPoint{
+			Value:       converted,
+			Timestamp:   now,
+			ResetAnchor: resetAnchor,
+		})
+		return nil, "", nil, nil, false
+	}
+
+	elapsed := now.Sub(prevStatus.LastUpdate).Seconds()
+	if elapsed <= 0 {
+		// Avoid division by zero or negative time
+		return nil, "", nil, nil, false
+	}
+
+	delta, ok := calculateDelta(prevStatus.LastValue, converted, counterWidth)
+	if !ok {
+		c.updateOIDStatus(name, &DataPoint{
+			Value:       converted,
+			Timestamp:   now,
+			ResetAnchor: resetAnchor,
+		})
+		return nil, "", nil, nil, false
+	}
+
+	// Calculate per-second rate
+	return delta / elapsed, resetAnchor, sysUpTimePtr, discontinuityPtr, true
+}
+
 // processValue converts one collected value and emits it as a data point. name
 // is the series name to publish under: the OID name for a GET, or the OID name
 // plus the row index for a walked row.
@@ -719,20 +794,7 @@ func (c *SNMPCollector) processValue(
 	tracker *pollCounterTracker,
 ) error {
 	now := time.Now()
-	if kind, speedIdx := classifySpeedReading(oidConfig, index); kind != speedKindNone && speedIdx > 0 {
-		c.recordInterfaceSpeed(speedIdx, kind, value)
-	}
-	if oidMatchesColumn(oidConfig.OID, oidSysUpTime) {
-		c.recordSysUpTime(value, now)
-	} else if oidMatchesColumn(oidConfig.OID, oidColIfCounterDiscontinuity) {
-		ifIdx := parsePositiveIntToken(index)
-		if ifIdx == 0 {
-			ifIdx = parseOIDColumnIndex(oidConfig.OID, oidColIfCounterDiscontinuity)
-		}
-		if ifIdx > 0 {
-			c.recordDiscontinuityTime(ifIdx, value)
-		}
-	}
+	c.recordObservedMetadata(oidConfig, index, value, now)
 
 	converted, err := c.convertValue(value, oidConfig)
 	if err != nil {
@@ -786,50 +848,11 @@ func (c *SNMPCollector) processValue(
 		}
 		resetAnchor, sysUpTimePtr, discontinuityPtr, _ = c.counterResetState(counterIfIndex)
 	} else if oidConfig.Delta {
-		_, counterIfIndex = classifyInterfaceCounter(oidConfig, index)
-		var resetDetected bool
-		resetAnchor, sysUpTimePtr, discontinuityPtr, resetDetected = c.counterResetState(counterIfIndex)
-
-		c.mu.RLock()
-		prevStatus, exists := c.status.OIDStatus[name]
-		c.mu.RUnlock()
-
-		if resetDetected || (prevStatus.ResetAnchor != "" && resetAnchor != "" && prevStatus.ResetAnchor != resetAnchor) {
-			c.updateOIDStatus(name, &DataPoint{
-				Value:       converted,
-				Timestamp:   now,
-				ResetAnchor: resetAnchor,
-			})
-			return nil
-		}
-
-		if exists && prevStatus.LastValue != nil && !prevStatus.LastUpdate.IsZero() {
-			elapsed := now.Sub(prevStatus.LastUpdate).Seconds()
-			if elapsed > 0 {
-				delta, ok := calculateDelta(prevStatus.LastValue, converted, counterWidth)
-				if !ok {
-					c.updateOIDStatus(name, &DataPoint{
-						Value:       converted,
-						Timestamp:   now,
-						ResetAnchor: resetAnchor,
-					})
-
-					return nil
-				}
-
-				// Calculate per-second rate
-				finalValue = delta / elapsed
-			} else {
-				// Avoid division by zero or negative time
-				return nil
-			}
-		} else {
-			// First sample, just store it and wait for next poll to calculate rate
-			c.updateOIDStatus(name, &DataPoint{
-				Value:       converted,
-				Timestamp:   now,
-				ResetAnchor: resetAnchor,
-			})
+		var emit bool
+		finalValue, resetAnchor, sysUpTimePtr, discontinuityPtr, emit = c.evaluateDeltaValue(
+			oidConfig, name, index, converted, counterWidth, now,
+		)
+		if !emit {
 			return nil
 		}
 	}
@@ -1584,7 +1607,8 @@ func isCounter64Value(v interface{}) bool {
 }
 
 func leafErrors(err error) []error {
-	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+	var joined interface{ Unwrap() []error }
+	if errors.As(err, &joined) {
 		return joined.Unwrap()
 	}
 	return []error{err}
@@ -1607,8 +1631,9 @@ func dropOIDErrors(err error, oids map[string]bool) error {
 	if err == nil || len(oids) == 0 {
 		return err
 	}
-	var kept []error
-	for _, leaf := range leafErrors(err) {
+	leaves := leafErrors(err)
+	kept := make([]error, 0, len(leaves))
+	for _, leaf := range leaves {
 		var snmpErr *SNMPError
 		if errors.As(leaf, &snmpErr) && oids[snmpErr.OID] {
 			continue
@@ -1745,7 +1770,7 @@ func (c *SNMPCollector) counterResetState(ifIndex int) (anchor string, sysUpTime
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
-	var parts []string
+	parts := make([]string, 0, 2)
 	missing := false
 	if c.hasSysUpTime {
 		parts = append(parts, "sysUpTime:"+strconv.FormatInt(c.sysUpTimeAnchor, 10))
@@ -1844,65 +1869,83 @@ func (c *SNMPCollector) pollResetAnchors(
 	}
 
 	if !explicitSysUpTime && !c.speedProbeInterrupted(ctx) && c.shouldProbeSysUpTime(now) {
-		results, err := c.client.Get([]string{"." + oidSysUpTime})
-		if err != nil && c.logger != nil {
-			c.logger.Debug().
-				Err(err).
-				Str("target_name", targetName).
-				Msg("Best-effort sysUpTime probe failed")
-		}
-		found := false
-		for oid, val := range results {
-			if oidMatchesColumn(oid, oidSysUpTime) {
-				found = c.recordSysUpTime(val, now)
-				break
-			}
-		}
-		switch {
-		case found:
-			c.setSysUpTimeProbeBackoff(time.Time{})
-		case !c.sysUpTimeProven():
-			c.setSysUpTimeProbeBackoff(now.Add(speedProbeTTL))
-		}
+		c.probeSysUpTime(now, targetName)
 	}
 
 	if !c.supportsHC() || explicitWalkDiscont || c.speedProbeInterrupted(ctx) || !c.shouldProbeDiscontinuity(now) {
 		return
 	}
 
-	hasWalkIFCounter := false
+	if hasWalkInterfaceCounter(walkOIDs) {
+		c.probeWalkDiscontinuity(now, targetName)
+		return
+	}
+
+	c.probeGetDiscontinuity(getOIDs, explicitGetDiscont, now, targetName)
+}
+
+func (c *SNMPCollector) probeSysUpTime(now time.Time, targetName string) {
+	results, err := c.client.Get([]string{"." + oidSysUpTime})
+	if err != nil && c.logger != nil {
+		c.logger.Debug().
+			Err(err).
+			Str("target_name", targetName).
+			Msg("Best-effort sysUpTime probe failed")
+	}
+	found := false
+	for oid, val := range results {
+		if oidMatchesColumn(oid, oidSysUpTime) {
+			found = c.recordSysUpTime(val, now)
+			break
+		}
+	}
+	switch {
+	case found:
+		c.setSysUpTimeProbeBackoff(time.Time{})
+	case !c.sysUpTimeProven():
+		c.setSysUpTimeProbeBackoff(now.Add(speedProbeTTL))
+	}
+}
+
+func hasWalkInterfaceCounter(walkOIDs []*OIDConfig) bool {
 	for _, oidConfig := range walkOIDs {
 		if oidConfig.DataType != TypeCounter && !oidConfig.Delta {
 			continue
 		}
 		if class, _ := classifyInterfaceCounter(oidConfig, ""); class != interfaceCounterNone {
-			hasWalkIFCounter = true
-			break
+			return true
 		}
 	}
+	return false
+}
 
-	if hasWalkIFCounter {
-		rows, err := c.client.Walk("."+oidColIfCounterDiscontinuity, defaultWalkMaxRows, defaultWalkTimeout)
-		if err != nil && c.logger != nil {
-			c.logger.Debug().
-				Err(err).
-				Str("target_name", targetName).
-				Msg("Best-effort ifCounterDiscontinuityTime walk probe failed")
-		}
-		recorded := 0
-		for i := range rows {
-			ifIdx := parsePositiveIntToken(rows[i].Index)
-			if ifIdx == 0 {
-				ifIdx = parseOIDColumnIndex(rows[i].OID, oidColIfCounterDiscontinuity)
-			}
-			if c.recordDiscontinuityTime(ifIdx, rows[i].Value) {
-				recorded++
-			}
-		}
-		c.finishDiscontinuityProbe(recorded, now)
-		return
+func (c *SNMPCollector) probeWalkDiscontinuity(now time.Time, targetName string) {
+	rows, err := c.client.Walk("."+oidColIfCounterDiscontinuity, defaultWalkMaxRows, defaultWalkTimeout)
+	if err != nil && c.logger != nil {
+		c.logger.Debug().
+			Err(err).
+			Str("target_name", targetName).
+			Msg("Best-effort ifCounterDiscontinuityTime walk probe failed")
 	}
+	recorded := 0
+	for i := range rows {
+		ifIdx := parsePositiveIntToken(rows[i].Index)
+		if ifIdx == 0 {
+			ifIdx = parseOIDColumnIndex(rows[i].OID, oidColIfCounterDiscontinuity)
+		}
+		if c.recordDiscontinuityTime(ifIdx, rows[i].Value) {
+			recorded++
+		}
+	}
+	c.finishDiscontinuityProbe(recorded, now)
+}
 
+func (c *SNMPCollector) probeGetDiscontinuity(
+	getOIDs []*OIDConfig,
+	explicitGetDiscont map[int]bool,
+	now time.Time,
+	targetName string,
+) {
 	indexSet := make(map[int]struct{})
 	for _, oidConfig := range getOIDs {
 		if oidConfig.DataType != TypeCounter && !oidConfig.Delta {

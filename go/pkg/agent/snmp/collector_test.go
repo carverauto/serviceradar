@@ -1366,6 +1366,18 @@ func TestPreferredHCOID(t *testing.T) {
 	}
 }
 
+const (
+	testOIDSysUpTime      = ".1.3.6.1.2.1.1.3.0"
+	testOIDIfInOctets4    = ".1.3.6.1.2.1.2.2.1.10.4"
+	testOIDIfHCInOctets4  = ".1.3.6.1.2.1.31.1.1.1.6.4"
+	testOIDIfHCInOctets7  = ".1.3.6.1.2.1.31.1.1.1.6.7"
+	testOIDDiscont4       = ".1.3.6.1.2.1.31.1.1.1.19.4"
+	testOIDDiscont7       = ".1.3.6.1.2.1.31.1.1.1.19.7"
+	testNameIfInOctets4   = "ifInOctets::ifindex:4"
+	testNameIfHCInOctets4 = "ifHCInOctets::ifindex:4"
+	testNameIfHCInOctets7 = "ifHCInOctets::ifindex:7"
+)
+
 func TestCollector_LoopbackUDP_Prefers64BitCountersAndFallsBack(t *testing.T) {
 	t.Run("v2c upgrades 32-bit GET OID to 64-bit HC while keeping series name", func(t *testing.T) {
 		var hcHits atomic.Int32
@@ -1376,10 +1388,10 @@ func TestCollector_LoopbackUDP_Prefers64BitCountersAndFallsBack(t *testing.T) {
 			vars := make([]gosnmp.SnmpPDU, len(pkt.Variables))
 			for i, v := range pkt.Variables {
 				switch v.Name {
-				case ".1.3.6.1.2.1.31.1.1.1.6.4":
+				case testOIDIfHCInOctets4:
 					hcHits.Add(1)
 					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.Counter64, Value: hugeCounter}
-				case ".1.3.6.1.2.1.2.2.1.10.4":
+				case testOIDIfInOctets4:
 					legacyHits.Add(1)
 					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.Counter32, Value: uint(42)}
 				default:
@@ -1398,7 +1410,7 @@ func TestCollector_LoopbackUDP_Prefers64BitCountersAndFallsBack(t *testing.T) {
 			Timeout:   Duration(200 * time.Millisecond),
 			Retries:   1,
 			OIDs: []OIDConfig{
-				{OID: ".1.3.6.1.2.1.2.2.1.10.4", Name: "ifInOctets::ifindex:4", DataType: TypeCounter, Scale: 1},
+				{OID: testOIDIfInOctets4, Name: testNameIfInOctets4, DataType: TypeCounter, Scale: 1},
 			},
 		}, logger.NewTestLogger(), nil)
 		require.NoError(t, err)
@@ -1413,11 +1425,11 @@ func TestCollector_LoopbackUDP_Prefers64BitCountersAndFallsBack(t *testing.T) {
 
 		var got DataPoint
 		for _, pt := range drainDataPoints(collector) {
-			if pt.OIDName == "ifInOctets::ifindex:4" {
+			if pt.OIDName == testNameIfInOctets4 {
 				got = pt
 			}
 		}
-		require.Equal(t, ".1.3.6.1.2.1.31.1.1.1.6.4", got.OID)
+		require.Equal(t, testOIDIfHCInOctets4, got.OID)
 		require.Equal(t, 64, got.CounterWidth)
 		require.Equal(t, hugeCounter, got.RawValue)
 		require.Equal(t, hugeCounter, got.Value)
@@ -1438,10 +1450,10 @@ func TestCollector_LoopbackUDP_Prefers64BitCountersAndFallsBack(t *testing.T) {
 				vars := make([]gosnmp.SnmpPDU, len(pkt.Variables))
 				for i, v := range pkt.Variables {
 					switch v.Name {
-					case ".1.3.6.1.2.1.31.1.1.1.6.4":
+					case testOIDIfHCInOctets4:
 						hcHits.Add(1)
 						vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: missingType.pduType}
-					case ".1.3.6.1.2.1.2.2.1.10.4":
+					case testOIDIfInOctets4:
 						legacyHits.Add(1)
 						vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.Counter32, Value: uint(777)}
 					default:
@@ -1460,7 +1472,7 @@ func TestCollector_LoopbackUDP_Prefers64BitCountersAndFallsBack(t *testing.T) {
 				Timeout:   Duration(200 * time.Millisecond),
 				Retries:   1,
 				OIDs: []OIDConfig{
-					{OID: ".1.3.6.1.2.1.2.2.1.10.4", Name: "ifInOctets::ifindex:4", DataType: TypeCounter, Scale: 1},
+					{OID: testOIDIfInOctets4, Name: testNameIfInOctets4, DataType: TypeCounter, Scale: 1},
 				},
 			}, logger.NewTestLogger(), nil)
 			require.NoError(t, err)
@@ -1472,11 +1484,11 @@ func TestCollector_LoopbackUDP_Prefers64BitCountersAndFallsBack(t *testing.T) {
 			require.NoError(t, collector.pollTarget(context.Background()))
 			var got DataPoint
 			for _, pt := range drainDataPoints(collector) {
-				if pt.OIDName == "ifInOctets::ifindex:4" {
+				if pt.OIDName == testNameIfInOctets4 {
 					got = pt
 				}
 			}
-			require.Equal(t, ".1.3.6.1.2.1.2.2.1.10.4", got.OID)
+			require.Equal(t, testOIDIfInOctets4, got.OID)
 			require.Equal(t, 32, got.CounterWidth)
 			require.Equal(t, uint64(777), got.RawValue)
 			require.Equal(t, int32(1), hcHits.Load())
@@ -1499,16 +1511,16 @@ func TestCollector_LoopbackUDP_Prefers64BitCountersAndFallsBack(t *testing.T) {
 			vars := make([]gosnmp.SnmpPDU, len(pkt.Variables))
 			for i, v := range pkt.Variables {
 				switch v.Name {
-				case ".1.3.6.1.2.1.31.1.1.1.6.4":
+				case testOIDIfHCInOctets4:
 					hcHits.Add(1)
 					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.NoSuchObject}
-				case ".1.3.6.1.2.1.31.1.1.1.19.4":
+				case testOIDDiscont4:
 					discontHits.Add(1)
 					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.NoSuchObject}
-				case ".1.3.6.1.2.1.1.3.0":
+				case testOIDSysUpTime:
 					sysUpTimeHits.Add(1)
 					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.TimeTicks, Value: uint32(5000)}
-				case ".1.3.6.1.2.1.2.2.1.10.4":
+				case testOIDIfInOctets4:
 					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.Counter32, Value: uint(123)}
 				default:
 					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.Null}
@@ -1526,7 +1538,7 @@ func TestCollector_LoopbackUDP_Prefers64BitCountersAndFallsBack(t *testing.T) {
 			Timeout:   Duration(200 * time.Millisecond),
 			Retries:   1,
 			OIDs: []OIDConfig{
-				{OID: ".1.3.6.1.2.1.2.2.1.10.4", Name: "ifInOctets::ifindex:4", DataType: TypeCounter, Scale: 1},
+				{OID: testOIDIfInOctets4, Name: testNameIfInOctets4, DataType: TypeCounter, Scale: 1},
 			},
 		}, logger.NewTestLogger(), nil)
 		require.NoError(t, err)
@@ -1536,7 +1548,7 @@ func TestCollector_LoopbackUDP_Prefers64BitCountersAndFallsBack(t *testing.T) {
 		require.NoError(t, collector.pollTarget(context.Background()))
 		var got DataPoint
 		for _, pt := range drainDataPoints(collector) {
-			if pt.OIDName == "ifInOctets::ifindex:4" {
+			if pt.OIDName == testNameIfInOctets4 {
 				got = pt
 			}
 		}
@@ -1658,13 +1670,13 @@ func TestCollector_LoopbackUDP_ResetAnchorsAndDiscontinuity(t *testing.T) {
 			vars := make([]gosnmp.SnmpPDU, len(pkt.Variables))
 			for i, v := range pkt.Variables {
 				switch v.Name {
-				case ".1.3.6.1.2.1.1.3.0":
+				case testOIDSysUpTime:
 					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.TimeTicks, Value: sysUp.Load()}
-				case ".1.3.6.1.2.1.31.1.1.1.19.4":
+				case testOIDDiscont4:
 					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.TimeTicks, Value: disc4.Load()}
-				case ".1.3.6.1.2.1.31.1.1.1.19.7":
+				case testOIDDiscont7:
 					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.TimeTicks, Value: disc7.Load()}
-				case ".1.3.6.1.2.1.31.1.1.1.6.4", ".1.3.6.1.2.1.31.1.1.1.6.7":
+				case testOIDIfHCInOctets4, testOIDIfHCInOctets7:
 					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.Counter64, Value: uint64(5000)}
 				default:
 					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.NoSuchInstance}
@@ -1682,8 +1694,8 @@ func TestCollector_LoopbackUDP_ResetAnchorsAndDiscontinuity(t *testing.T) {
 			Timeout:   Duration(200 * time.Millisecond),
 			Retries:   1,
 			OIDs: []OIDConfig{
-				{OID: ".1.3.6.1.2.1.31.1.1.1.6.4", Name: "ifHCInOctets::ifindex:4", DataType: TypeCounter, Scale: 1},
-				{OID: ".1.3.6.1.2.1.31.1.1.1.6.7", Name: "ifHCInOctets::ifindex:7", DataType: TypeCounter, Scale: 1},
+				{OID: testOIDIfHCInOctets4, Name: testNameIfHCInOctets4, DataType: TypeCounter, Scale: 1},
+				{OID: testOIDIfHCInOctets7, Name: testNameIfHCInOctets7, DataType: TypeCounter, Scale: 1},
 			},
 		}, logger.NewTestLogger(), nil)
 		require.NoError(t, err)
@@ -1701,36 +1713,36 @@ func TestCollector_LoopbackUDP_ResetAnchorsAndDiscontinuity(t *testing.T) {
 
 		// Poll 1: baseline anchor populated.
 		p1 := pollByName()
-		anchor4P1 := p1["ifHCInOctets::ifindex:4"].ResetAnchor
-		anchor7P1 := p1["ifHCInOctets::ifindex:7"].ResetAnchor
+		anchor4P1 := p1[testNameIfHCInOctets4].ResetAnchor
+		anchor7P1 := p1[testNameIfHCInOctets7].ResetAnchor
 		require.NotEmpty(t, anchor4P1)
 		require.Contains(t, anchor4P1, "sysUpTime:")
 		require.Contains(t, anchor4P1, "ifCounterDiscontinuityTime:0")
-		require.Equal(t, uint32(10_000), *p1["ifHCInOctets::ifindex:4"].SysUpTime)
-		require.Equal(t, uint32(0), *p1["ifHCInOctets::ifindex:4"].IfCounterDiscontinuityTime)
+		require.Equal(t, uint32(10_000), *p1[testNameIfHCInOctets4].SysUpTime)
+		require.Equal(t, uint32(0), *p1[testNameIfHCInOctets4].IfCounterDiscontinuityTime)
 
 		// Poll 2: sysUpTime advances normally -> anchor stays identical.
 		sysUp.Store(11_000)
 		p2 := pollByName()
-		require.Equal(t, anchor4P1, p2["ifHCInOctets::ifindex:4"].ResetAnchor)
-		require.Equal(t, anchor7P1, p2["ifHCInOctets::ifindex:7"].ResetAnchor)
-		require.Equal(t, uint32(11_000), *p2["ifHCInOctets::ifindex:4"].SysUpTime)
+		require.Equal(t, anchor4P1, p2[testNameIfHCInOctets4].ResetAnchor)
+		require.Equal(t, anchor7P1, p2[testNameIfHCInOctets7].ResetAnchor)
+		require.Equal(t, uint32(11_000), *p2[testNameIfHCInOctets4].SysUpTime)
 
 		// Poll 3: ifCounterDiscontinuityTime advances on ifIndex 4 only -> only ifIndex 4 anchor changes.
 		sysUp.Store(12_000)
 		disc4.Store(11_500)
 		p3 := pollByName()
-		require.NotEqual(t, anchor4P1, p3["ifHCInOctets::ifindex:4"].ResetAnchor)
-		require.Equal(t, uint32(11_500), *p3["ifHCInOctets::ifindex:4"].IfCounterDiscontinuityTime)
-		require.Equal(t, anchor7P1, p3["ifHCInOctets::ifindex:7"].ResetAnchor)
+		require.NotEqual(t, anchor4P1, p3[testNameIfHCInOctets4].ResetAnchor)
+		require.Equal(t, uint32(11_500), *p3[testNameIfHCInOctets4].IfCounterDiscontinuityTime)
+		require.Equal(t, anchor7P1, p3[testNameIfHCInOctets7].ResetAnchor)
 
 		// Poll 4: device reboot (sysUpTime decreases) -> both interfaces change anchor.
 		sysUp.Store(500)
 		disc4.Store(0)
 		p4 := pollByName()
-		require.NotEqual(t, p3["ifHCInOctets::ifindex:4"].ResetAnchor, p4["ifHCInOctets::ifindex:4"].ResetAnchor)
-		require.NotEqual(t, anchor7P1, p4["ifHCInOctets::ifindex:7"].ResetAnchor)
-		require.Equal(t, uint32(500), *p4["ifHCInOctets::ifindex:4"].SysUpTime)
+		require.NotEqual(t, p3[testNameIfHCInOctets4].ResetAnchor, p4[testNameIfHCInOctets4].ResetAnchor)
+		require.NotEqual(t, anchor7P1, p4[testNameIfHCInOctets7].ResetAnchor)
+		require.Equal(t, uint32(500), *p4[testNameIfHCInOctets4].SysUpTime)
 	})
 
 	t.Run("absent sysUpTime and ifCounterDiscontinuityTime succeed and omit anchor fields", func(t *testing.T) {
@@ -1741,13 +1753,13 @@ func TestCollector_LoopbackUDP_ResetAnchorsAndDiscontinuity(t *testing.T) {
 			vars := make([]gosnmp.SnmpPDU, len(pkt.Variables))
 			for i, v := range pkt.Variables {
 				switch v.Name {
-				case ".1.3.6.1.2.1.1.3.0":
+				case testOIDSysUpTime:
 					sysUpHits.Add(1)
 					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.NoSuchObject}
-				case ".1.3.6.1.2.1.31.1.1.1.19.4":
+				case testOIDDiscont4:
 					discontHits.Add(1)
 					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.NoSuchInstance}
-				case ".1.3.6.1.2.1.31.1.1.1.6.4":
+				case testOIDIfHCInOctets4:
 					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.Counter64, Value: uint64(900)}
 				default:
 					vars[i] = gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.NoSuchInstance}
@@ -1765,7 +1777,7 @@ func TestCollector_LoopbackUDP_ResetAnchorsAndDiscontinuity(t *testing.T) {
 			Timeout:   Duration(200 * time.Millisecond),
 			Retries:   1,
 			OIDs: []OIDConfig{
-				{OID: ".1.3.6.1.2.1.31.1.1.1.6.4", Name: "ifHCInOctets::ifindex:4", DataType: TypeCounter, Scale: 1},
+				{OID: testOIDIfHCInOctets4, Name: testNameIfHCInOctets4, DataType: TypeCounter, Scale: 1},
 			},
 		}, logger.NewTestLogger(), nil)
 		require.NoError(t, err)
@@ -1778,9 +1790,9 @@ func TestCollector_LoopbackUDP_ResetAnchorsAndDiscontinuity(t *testing.T) {
 			byName[pt.OIDName] = pt
 		}
 		require.InDelta(t, 1.0, byName[TargetAvailableMetric].Value, 0)
-		require.Empty(t, byName["ifHCInOctets::ifindex:4"].ResetAnchor)
-		require.Nil(t, byName["ifHCInOctets::ifindex:4"].SysUpTime)
-		require.Nil(t, byName["ifHCInOctets::ifindex:4"].IfCounterDiscontinuityTime)
+		require.Empty(t, byName[testNameIfHCInOctets4].ResetAnchor)
+		require.Nil(t, byName[testNameIfHCInOctets4].SysUpTime)
+		require.Nil(t, byName[testNameIfHCInOctets4].IfCounterDiscontinuityTime)
 		require.Equal(t, int32(1), sysUpHits.Load())
 		require.Equal(t, int32(1), discontHits.Load())
 
@@ -1794,8 +1806,8 @@ func TestCollector_LoopbackUDP_ResetAnchorsAndDiscontinuity(t *testing.T) {
 
 func TestCollectorProcessValue_DeltaResetOnAnchorChange(t *testing.T) {
 	baseOID := OIDConfig{
-		OID:      ".1.3.6.1.2.1.2.2.1.10.4",
-		Name:     "ifInOctets::ifindex:4",
+		OID:      testOIDIfInOctets4,
+		Name:     testNameIfInOctets4,
 		DataType: TypeGauge,
 		Delta:    true,
 	}
@@ -1825,7 +1837,7 @@ func TestCollectorProcessValue_DeltaResetOnAnchorChange(t *testing.T) {
 		c.recordSysUpTime(uint32(200), rebootObservedAt)
 		require.NoError(t, c.processValue(context.Background(), &baseOID, baseOID.OID, baseOID.Name, "", uint64(2000), nil))
 		require.Empty(t, drainDataPoints(c))
-		require.Equal(t, float64(2000), c.status.OIDStatus[baseOID.Name].LastValue)
+		require.InDelta(t, float64(2000), c.status.OIDStatus[baseOID.Name].LastValue, 0)
 		require.Equal(t, fmt.Sprintf("sysUpTime:%d", rebootObservedAt.Unix()-2), c.status.OIDStatus[baseOID.Name].ResetAnchor)
 	})
 
@@ -1842,7 +1854,7 @@ func TestCollectorProcessValue_DeltaResetOnAnchorChange(t *testing.T) {
 		c.recordDiscontinuityTime(4, uint32(9500))
 		require.NoError(t, c.processValue(context.Background(), &baseOID, baseOID.OID, baseOID.Name, "", uint64(2000), nil))
 		require.Empty(t, drainDataPoints(c))
-		require.Equal(t, float64(2000), c.status.OIDStatus[baseOID.Name].LastValue)
+		require.InDelta(t, float64(2000), c.status.OIDStatus[baseOID.Name].LastValue, 0)
 		require.Equal(t, "ifCounterDiscontinuityTime:9500", c.status.OIDStatus[baseOID.Name].ResetAnchor)
 	})
 }
