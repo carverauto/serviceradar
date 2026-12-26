@@ -11,7 +11,8 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
 
   Only regular files inside the clone are read. Symbolic links are
   checked out as plain files, and a link already on disk is reported as
-  skipped, never followed. A file over 1 MiB is skipped the same way.
+  skipped, never followed. A file over 1 MiB, or one that does not decode within
+  the memory, time and size limits, is skipped the same way.
 
   Path layout: `<base_dir>/<repository_id>/`. For cache configuration and
   temporary-directory requirements, see `docs/docs/ansible.md`,
@@ -42,6 +43,7 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
   alias ServiceRadar.Automation.Ansible.PlaybookRepository
   alias ServiceRadar.Jobs.SelfScheduling
   alias ServiceRadar.SweepJobs.ObanSupport
+  alias ServiceRadar.YAMLDocument
 
   require Logger
 
@@ -49,6 +51,14 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
   @min_interval_seconds 60
   @max_playbook_bytes 1_048_576
   @max_summary_skips 5
+
+  # An ordinary file of @max_playbook_bytes stays well inside each of these. Without
+  # aliases a decoded file cannot reach :max_decoded_bytes.
+  @yaml_limits [
+    max_heap_words: 32_000_000,
+    timeout_ms: 15_000,
+    max_decoded_bytes: 4 * @max_playbook_bytes
+  ]
 
   @spec ensure_scheduled(String.t()) ::
           {:ok, Oban.Job.t()} | {:ok, :already_scheduled} | {:error, term()}
@@ -131,27 +141,32 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
 
   @doc """
   Parse a playbook YAML string into a metadata map suitable for
-  `Playbook.upsert_git`. Returns `{:ok, args}` or
-  `{:error, reason}`. Empty playbooks parse cleanly with empty
-  fields (we still want a row to mark the file as recognized). A
-  document whose first play is not a mapping is a parse error.
+  `Playbook.upsert_git`. Returns `{:ok, args}`, `{:error, reason}`,
+  or `{:skip, reason}` when decoding reaches a limit. Empty playbooks
+  parse cleanly with empty fields (we still want a row to mark the
+  file as recognized). A document whose first play is not a mapping
+  is a parse error.
 
   Extracted fields come from the first play in the playbook:
     * `name` — from `name:`, falling back to the file's basename
     * `description` — from a top-level YAML comment, when easy to
       detect; otherwise nil. (We don't try hard.)
     * `hosts_pattern` — from `hosts:`
-    * `tags` — from `tags:` (top-level on the play)
+    * `tags` — from `tags:` (top-level on the play), scalars only
     * `declared_vars` — from `vars:`
     * `vars_prompt` — from `vars_prompt:`
 
   Caller supplies the file basename as a fallback for `name`.
   """
-  @spec parse_playbook(String.t(), String.t()) :: {:ok, map()} | {:error, term()}
+  @spec parse_playbook(String.t(), String.t()) ::
+          {:ok, map()} | {:skip, String.t()} | {:error, term()}
   def parse_playbook(yaml, fallback_name) when is_binary(yaml) do
-    case YamlElixir.read_from_string(yaml) do
+    case YAMLDocument.decode(yaml, @yaml_limits) do
       {:ok, parsed} ->
         parsed |> List.wrap() |> normalize_playbook(fallback_name)
+
+      {:error, :bounded} ->
+        {:skip, "the YAML does not decode within the memory, time and size limits"}
 
       {:error, %YamlElixir.ParsingError{message: msg}} ->
         {:error, {:parse_error, msg}}
@@ -186,9 +201,12 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
   defp string_or(v, _) when is_binary(v) and v != "", do: v
   defp string_or(_, fallback), do: fallback
 
-  defp tag_list(v) when is_list(v), do: Enum.map(v, &to_string/1)
+  defp tag_list(v) when is_list(v), do: v |> Enum.filter(&tag?/1) |> Enum.map(&to_string/1)
   defp tag_list(v) when is_binary(v), do: v |> String.split(",") |> Enum.map(&String.trim/1)
   defp tag_list(_), do: []
+
+  defp tag?(nil), do: false
+  defp tag?(v), do: is_binary(v) or is_number(v) or is_atom(v)
 
   defp map_or(v, _) when is_map(v), do: v
   defp map_or(_, fallback), do: fallback
@@ -283,25 +301,22 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
       abs = Path.join(repo_dir, relpath)
       basename = relpath |> Path.basename() |> Path.rootname()
 
-      case read_playbook(abs) do
-        {:ok, body} ->
-          case parse_playbook(body, basename) do
-            {:ok, parsed} ->
-              args = parsed |> Map.put(:path, relpath) |> Map.put(:repository_id, repo.id)
+      case load_playbook(abs, basename) do
+        {:ok, parsed} ->
+          args = parsed |> Map.put(:path, relpath) |> Map.put(:repository_id, repo.id)
 
-              case upsert_fn.(args, actor: actor) do
-                {:ok, _} ->
-                  diags
+          case upsert_fn.(args, actor: actor) do
+            {:ok, _} ->
+              diags
 
-                {:error, reason} ->
-                  Map.put(diags, relpath, "upsert failed: #{inspect(reason)}")
-              end
-
-            {:error, {:parse_error, msg}} ->
-              error_args = error_args(repo, relpath, basename, %{"yaml_error" => msg})
-              _ = upsert_fn.(error_args, actor: actor)
-              Map.put(diags, relpath, "yaml parse error: #{msg}")
+            {:error, reason} ->
+              Map.put(diags, relpath, "upsert failed: #{inspect(reason)}")
           end
+
+        {:error, {:parse_error, msg}} ->
+          error_args = error_args(repo, relpath, basename, %{"yaml_error" => msg})
+          _ = upsert_fn.(error_args, actor: actor)
+          Map.put(diags, relpath, "yaml parse error: #{msg}")
 
         {:skip, reason} ->
           skip_args = error_args(repo, relpath, basename, %{"skipped" => reason})
@@ -328,6 +343,10 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
       parse_diagnostics: diagnostics,
       metadata: %{}
     }
+  end
+
+  defp load_playbook(path, fallback_name) do
+    with {:ok, body} <- read_playbook(path), do: parse_playbook(body, fallback_name)
   end
 
   defp read_playbook(path) do

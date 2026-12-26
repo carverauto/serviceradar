@@ -268,7 +268,7 @@ Save. `GitCatalogSyncWorker` clones the repo to `$ANSIBLE_CATALOG_BASE_DIR/<repo
 
 Per-file YAML parse failures are surfaced inline rather than dropped — the row shows up with `parse_status: :error` and a diagnostic on the catalog page, so operators can spot broken playbooks instead of wondering why they're missing.
 
-Only regular files in the clone are read. Symbolic links are not followed: a playbook that is a link in the repository shows up with `parse_status: :error`, so register the file at its real path instead. A YAML file over 1 MiB is skipped, also with `parse_status: :error`, and the repository's last sync summary names the skipped files and the reason.
+Only regular files in the clone are read. Symbolic links are not followed: a playbook that is a link in the repository shows up with `parse_status: :error`, so register the file at its real path instead. A YAML file over 1 MiB, or one that does not decode within the memory, time and size limits (usually because aliases repeat large values), is skipped, also with `parse_status: :error`, and the repository's last sync summary names the skipped files and the reason.
 
 > Git-sourced rows are catalog metadata only in the current hardened workflow. An `awx_job_template_id` stored on an older git row does not make it launchable and does not confer execution authority. Launches use AWX-sourced rows backed by a current approved template binding.
 

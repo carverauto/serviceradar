@@ -74,13 +74,35 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerFilesTest do
     } do
       File.write!(Path.join(repo_dir, "note.yml"), "just a line of text\n")
       File.write!(Path.join(repo_dir, "names.yml"), "- first\n- second\n")
+      File.write!(Path.join(repo_dir, "tagged.yml"), "- name: Tagged\n  tags: [deploy, {a: 1}]\n")
 
       {rows, sync} = sync(base)
 
       assert %{parse_status: :ok} = rows["site.yml"]
       assert %{name: "note", parse_status: :error} = rows["note.yml"]
       assert %{name: "names", parse_status: :error} = rows["names.yml"]
+      assert %{name: "Tagged", tags: ["deploy"], parse_status: :ok} = rows["tagged.yml"]
+      assert sync.last_sync_status == :ok
       assert Enum.sort(Map.keys(sync.parse_diagnostics)) == ["names.yml", "note.yml"]
+    end
+
+    test "a file whose aliases expand past the decode limits is reported as skipped", %{
+      base: base,
+      repo_dir: repo_dir
+    } do
+      levels =
+        Enum.map_join(1..7, fn level ->
+          "a#{level}: &a#{level}\n" <> String.duplicate("  - *a#{level - 1}\n", 9)
+        end)
+
+      File.write!(Path.join(repo_dir, "nested.yml"), "a0: &a0 x\n" <> levels)
+
+      {rows, sync} = sync(base)
+
+      assert %{parse_status: :ok} = rows["site.yml"]
+      assert %{name: "nested", parse_status: :error} = rows["nested.yml"]
+      assert %{"nested.yml" => "skipped: " <> reason} = sync.parse_diagnostics
+      assert sync.last_sync_summary =~ "nested.yml: #{reason}"
     end
   end
 
