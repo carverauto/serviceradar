@@ -9,7 +9,8 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
 
   ## Integration id format
 
-  When a record does not carry an explicit `integration_id`, one is minted as:
+  A nonblank plugin `integration_id` takes precedence. Otherwise, when a
+  suitable key exists, the derived id has the form
 
       <source>:<kind>:<key>
 
@@ -21,12 +22,10 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   2. stable hardware id (`hardware_id`, `hw_id`, `machine_id`, `chassis_id`,
      `chassis_serial`, `asset_tag`, `uuid`, `hardware_uuid` and camelCase
      variants)
-  3. universally administered unicast MAC address — only when no other key
-     exists. The MAC component is the first valid universally administered
-     unicast MAC, from the primary MAC field and then the metadata MAC lists,
-     normalized via `Mac.normalize_mac_list/1` (uppercase,
-     separator-free, 12 hex chars) so payload format variations (`aa:bb…`,
-     `AA-BB…`, multi-value blobs) cannot rotate the id.
+  3. first universally administered unicast MAC from the primary field,
+     then `metadata.mac_addresses`, then `alt_mac:` metadata keys.
+     `Mac.normalize_mac_list/1` normalizes each address to 12 uppercase hex
+     digits so separator and case differences cannot rotate the id.
 
   Hostnames/names/hosts are never used as the id component: many hosts share a
   name, and a name-keyed id would merge unrelated devices. Locally administered
@@ -39,8 +38,8 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   `sr:`/`serviceradar:` device id, a valid integration id, an Armis/NetBox id,
   an agent id from a source that reports on itself (an observer agent's id
   names the scanner, not the device), hardware serial or TLS fingerprint, a
-  valid MAC of any kind (primary, `metadata.mac_addresses`, or `alt_mac:`
-  keys), or an address. A plugin-local `device_id` alone is not such evidence.
+  valid MAC of any kind, or a valid IP address. A plugin-local `device_id`
+  alone is insufficient.
   Any other update is skipped and counted as `:no_identity_evidence` in the
   settled ingest outcome. An update whose only evidence is a locally
   administered MAC is still written with no derived `integration_id`.
