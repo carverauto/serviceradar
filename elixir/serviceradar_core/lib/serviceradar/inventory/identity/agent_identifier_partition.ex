@@ -2,21 +2,16 @@ defmodule ServiceRadar.Inventory.Identity.AgentIdentifierPartition do
   @moduledoc """
   Reconciles an agent's `:agent_id` identifier rows onto its target device.
 
-  An agent carries exactly one `:agent_id` identifier, registered on its device
-  in that device's partition. When duplicate rows exist (for example one in
-  `default` and one in the device's real partition, or a legacy NULL
-  partition), the row stored in the device's exact partition is kept, surplus
-  rows are retired to `platform.device_identifier_archive` with reason
-  `duplicate_agent_id_partition`, and the keeper is repointed and its
-  partition normalized. All of it runs in one transaction with the rows locked
-  `FOR UPDATE`, so the normalization can never collide with a surplus row on
-  the unique key. Every live device that loses or gains the identifier has its
-  identity revision bumped in the same transaction.
+  In the absence of protected holders, register a missing identifier in the
+  target device's partition or prefer an existing row in that exact partition.
+  Retire surplus rows to `platform.device_identifier_archive` with reason
+  `duplicate_agent_id_partition` before reassigning or normalizing the keeper
+  so a duplicate cannot block the update on the unique key. The transaction
+  locks identifier rows `FOR UPDATE` and advances the identity revision of
+  live devices whose identifiers change.
 
-  An identifier held by a device an operator deleted is never moved or
-  archived, and no new row is registered or moved onto another device while
-  one exists, so the deleted identity is not copied elsewhere. Such rows are
-  returned as `protected`; see `decide/3`.
+  Operator deletions protect the agent ID even when it appears only in the
+  device column. See `decide/3` for the repairs permitted in that case.
   """
 
   require Ash.Query

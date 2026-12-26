@@ -26,14 +26,9 @@ defmodule ServiceRadar.Inventory.AgentLinkRepairWorker do
      `[:serviceradar, :agent_link_repair, :mislink_unresolved]` is emitted —
      a wrong auto-repoint corrupts identity worse than the existing cruft, so
      the worker only acts on an unambiguous behavioral anchor.
-  3. If the `agent_id` device identifier does not point at the same device
-     as `ocsf_agents.device_uid`, the identifier is repointed via the
-     audited `DeviceIdentifier` `:reassign_device` action and kept in the
-     device's partition. When the same `agent_id` exists in multiple
-     partitions, the row in the device's partition is kept and surplus rows
-     are retired to `platform.device_identifier_archive` with
-     `archive_reason = "duplicate_agent_id_partition"`. A missing `agent_id`
-     identifier is re-registered in the device's partition.
+  3. Reconcile the agent's identifiers with its target device using
+     `ServiceRadar.Inventory.Identity.AgentIdentifierPartition`, which
+     handles duplicate partitions and protects operator deletions.
 
   Every repair is logged and emits
   `[:serviceradar, :agent_link_repair, :repaired]`. Each run emits a
@@ -327,10 +322,6 @@ defmodule ServiceRadar.Inventory.AgentLinkRepairWorker do
     end
   end
 
-  # Verify the agent_id device_identifier row points at the same device and
-  # partition as the agent's target device. When duplicate rows exist across
-  # partitions, keep the row in the device's partition and archive surplus rows
-  # with provenance so repair never hits a unique-key violation.
   defp repair_identifier(agent, target_device_uid, actor, stats) do
     case AgentIdentifierPartition.reconcile(
            agent.uid,

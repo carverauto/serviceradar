@@ -2,38 +2,29 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
   @moduledoc """
   Step `agent-links` (OpenSpec refactor-device-identity-reconciliation 4.3).
 
-  Repairs the worker-agent chimera and related agent->device mislinks. The
-  EXPECTED mapping is derived at runtime from `ocsf_agents` ground truth
-  (`agent uid -> host -> ip`), never from hardcoded device ids, so the step
-  is correct even after the live state drifts.
+  Repairs agent->device mislinks using the agent UID from `ocsf_agents`.
+  An agent needs neither a hostname nor a display name for repair.
 
   For every in-scope agent (default: `connected`):
 
-  1. Decide whether its `device_uid` is right: an agent on an operator-deleted
-     device is skipped (`:operator_deleted`) so remediation does not undo the
-     deletion; otherwise the device must be live and exclusively carry the
-     agent's `agent_id` (column or `:agent_id` identifier row). Hostname is
-     never ownership evidence. When several agents share one device, only the
-     single agent it carries by `agent_id` keeps it; when it carries none or
-     several, every sharing agent relocates.
-  2. Mislinked agents are repointed at a per-host device found by `agent_id`
-     only (never hostname): a live device exclusively carrying `agent.uid`
-     (adopt), the most recent non-retained, non-merged tombstoned device
-     exclusively carrying `agent.uid` (restore), else a freshly created device.
+  1. Skip agents linked to an operator-deleted device. An agent can keep a
+     live device only if it is not a chimera and the only distinct agent ID
+     across its `agent_id` column and identifier rows is the agent's UID.
+     On a shared device, only that agent can keep the link.
+  2. For relocation, apply the same identity and chimera checks to unclaimed
+     candidates. Adopt the most recent eligible live device. If none exists
+     and an operator-deleted device carries the agent ID, skip the agent to
+     preserve the deletion. Otherwise restore the most recent eligible
+     tombstone (excluding retained and merged devices) or create a device.
      Explicit reconstruction from agent ground truth is preferred over blind
      `IdentityReconciler.unmerge_device/2` because the chimera's audit trail
      resurrects merged-away ids wholesale.
   3. Every relocation writes a `merge_audit` row (reason `"unmerge"`, source
      `"dire_remediation"`) — this both documents the split and arms the
      per-pair merge cooldown against an immediate re-collapse.
-  4. The `agent_id` device identifier is kept in the target device's own
-     partition, repointed (audited `:reassign_device`), or registered in that
-     partition onto the agent's device — this also fixes identifiers stranded
-     on unrelated devices (the k8s-agent-on-FAKER pathology) even when the
-     device link itself was correct. When the same `agent_id` already exists in
-     multiple partitions, the row in the target device's partition is kept and
-     surplus rows are retired to `platform.device_identifier_archive` with
-     `archive_reason = "duplicate_agent_id_partition"`.
+  4. Reconcile identifiers even when the agent keeps its current device.
+     See `ServiceRadar.Inventory.Identity.AgentIdentifierPartition` for
+     partition selection, duplicate retirement and deletion safeguards.
   5. The denormalized `ocsf_devices.agent_id` ownership is made one-to-one:
      the target row carries the agent id and every other live row is cleared.
   6. Active `device_alias_states` rows that claim the agent's IP for a
