@@ -50,6 +50,9 @@ pub(super) fn register_modules(ctx: &mut ResolverContext, input_modules: Vec<ir:
                 break;
             }
         }
+        // The date is one of the details of the module, which come from the first identity.
+        let last_updated = ctx.extract_last_updated(ir_id);
+        ctx.module_last_updated.insert(ir_id, last_updated);
         keep_last_definitions(&mut ctx.modules[idx]);
         let m = &ctx.modules[idx];
 
@@ -93,8 +96,6 @@ pub(super) fn register_modules(ctx: &mut ResolverContext, input_modules: Vec<ir:
         }
         ctx.module_def_names.insert(ir_id, def_names);
         ctx.module_oid_def_names.insert(ir_id, oid_def_names);
-        let last_updated = ctx.extract_last_updated(ir_id);
-        ctx.module_last_updated.insert(ir_id, last_updated);
     }
 }
 

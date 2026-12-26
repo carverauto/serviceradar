@@ -36,6 +36,8 @@ use super::types::*;
 pub struct OidLabel {
     /// The module that writes the label.
     pub module: ModuleId,
+    /// The module in front of the name, when that is another one. The name belongs to it.
+    pub of_module: Option<String>,
     /// The name as written, without a module in front of it.
     pub name: String,
     /// The node of the label.

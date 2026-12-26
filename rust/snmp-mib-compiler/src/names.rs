@@ -28,6 +28,7 @@ struct Slot {
 struct Loser {
     rank: Rank,
     module: ModuleId,
+    of_module: Arc<str>,
     line: usize,
 }
 
@@ -123,7 +124,7 @@ impl Names {
             let entry = Entry {
                 oid: oid.clone(),
                 name: slot.winner.rank.name().clone(),
-                module: module.parsed.name.clone(),
+                module: slot.winner.of_module,
                 pack: library.pack_name(module.pack).clone(),
                 detail,
             };
@@ -156,6 +157,7 @@ impl Slot {
         let loser = Loser {
             rank: candidate.rank.clone(),
             module: candidate.module,
+            of_module: candidate.of_module.clone(),
             line: candidate.line,
         };
         match self.losers.entry(name) {
@@ -180,11 +182,12 @@ impl Slot {
                 continue;
             }
             let mut finding = library.finding(FindingKind::NameConflict, loser.module, loser.line);
+            finding.module = loser.of_module.clone();
             finding.name = name.clone();
             finding.reason = format!(
                 "{} is named {}::{} by pack {}, file {}, line {}",
                 dotted(oid),
-                winner.parsed.name,
+                self.winner.of_module,
                 self.winner.rank.name(),
                 library.pack_name(winner.pack),
                 library.files[winner.file].path,

@@ -525,7 +525,18 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
             || (current.is_identifier()
                 && next == SyntaxKind::KwObject
                 && self.peek_nth(2).kind == SyntaxKind::KwIdentifier
-                && next_non_comment(&mut self.lexer.fork()).kind == SyntaxKind::ColonColonEqual)
+                && self.assignment_follows())
+    }
+
+    /// Whether `::=` comes after the next three tokens, with the stray mark that `expect`
+    /// skips.
+    fn assignment_follows(&self) -> bool {
+        let mut lexer = self.lexer.fork();
+        let mut kind = next_non_comment(&mut lexer).kind;
+        if is_stray_mark(kind) {
+            kind = next_non_comment(&mut lexer).kind;
+        }
+        kind == SyntaxKind::ColonColonEqual
     }
 
     // ---- Module parsing ----

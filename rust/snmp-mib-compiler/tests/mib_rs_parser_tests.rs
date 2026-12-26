@@ -259,6 +259,8 @@ fn a_broken_definition_does_not_take_a_following_plain_oid() {
         "acmeCompliances OBJECT IDENTIFIER ::= { acmeConformance 1 }\n",
         "acmeCompliances OBJECT IDENTIFIER\n    ::= { acmeConformance 1 }\n",
         "acmeCompliances OBJECT IDENTIFIER -- compliances\n ::= { acmeConformance 1 }\n",
+        "acmeCompliances OBJECT IDENTIFIER ; ::= { acmeConformance 1 }\n",
+        "acmeCompliances OBJECT IDENTIFIER -- c\n , -- d\n ::= { acmeConformance 1 }\n",
     ];
     for follower in followers {
         let body = format!(

@@ -268,6 +268,7 @@ fn name_roots(ctx: &mut ResolverContext) {
         symbols.insert(name.to_string(), node);
         ctx.mib.oid_labels.push(OidLabel {
             module,
+            of_module: None,
             name: name.to_string(),
             node,
             range: None,
@@ -280,14 +281,14 @@ fn name_roots(ctx: &mut ResolverContext) {
 fn name_labels(
     ctx: &mut ResolverContext,
     names: &Names,
-    recorded: &mut HashSet<(IrModuleId, NodeId, String)>,
+    recorded: &mut HashSet<(IrModuleId, Option<String>, NodeId, String)>,
     position: usize,
     od: &OidDef,
     steps: &Steps,
 ) {
     let components = oid_steps::components(ctx, od).to_vec();
     for (step, (component, &node)) in components.iter().zip(&steps.nodes).enumerate() {
-        let Some(label) = names.naming_label(ctx, od.ir_mod, step, component) else {
+        let Some((of_module, label)) = names.naming_label(ctx, od.ir_mod, step, component) else {
             continue;
         };
         let name = label.name;
@@ -300,13 +301,19 @@ fn name_labels(
             let symbols = ctx.module_symbol_to_node.entry(od.ir_mod).or_default();
             symbols.insert(name.to_string(), node);
         }
-        if recorded.insert((od.ir_mod, node, name.to_string())) {
+        let of_module = of_module.map(str::to_string);
+        if recorded.insert((od.ir_mod, of_module.clone(), node, name.to_string())) {
             ctx.mib.oid_labels.push(OidLabel {
                 module: ctx.module_to_resolved[&od.ir_mod],
+                of_module: of_module.clone(),
                 name: name.to_string(),
                 node,
                 range: Some(label.range),
             });
+        }
+        // The name of another module says nothing about the names of this one.
+        if of_module.is_some() {
+            continue;
         }
         if step + 1 < components.len() {
             set_intermediate_node(ctx, od, node, name);

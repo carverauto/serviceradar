@@ -190,7 +190,7 @@ impl Collection {
 pub struct Compiled {
     pub output: Output,
     pub catalog: Catalog,
-    report: Value,
+    pub report: Value,
 }
 
 impl Compiled {

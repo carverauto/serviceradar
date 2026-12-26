@@ -26,6 +26,8 @@ pub(crate) struct Rank {
     /// Objects and notifications say more about an OID than a plain name.
     plain: bool,
     name: Arc<str>,
+    /// Whether the name belongs to another module.
+    foreign: bool,
     /// The last definition of a repeated name gives its OID.
     line: Reverse<usize>,
 }
@@ -52,7 +54,10 @@ enum SourceRank {
 #[derive(Debug)]
 pub(crate) struct Candidate {
     pub rank: Rank,
+    /// The module that writes the name.
     pub module: ModuleId,
+    /// The module that the name belongs to. Only a label can belong to another one.
+    pub of_module: Arc<str>,
     pub line: usize,
     pub oid: Vec<u32>,
     pub definition: Definition,
@@ -214,6 +219,7 @@ impl Extractor<'_> {
             let place = Place {
                 // The roots of the tree are not written anywhere, but they are not labels.
                 label_only: label.range.is_some(),
+                of_module: label.of_module.as_deref(),
                 ..Place::new(Some(module), &label.name, Some(oid), label.range)
             };
             self.plain(place, Detail::new(mib_rs::Kind::Node, "", "", ""));
@@ -249,18 +255,25 @@ impl Extractor<'_> {
             revision: Reverse(module.parsed.revision.clone()),
             plain: !detail.is_object_or_notification(),
             name: name.clone(),
+            foreign: place.of_module.is_some(),
             line: Reverse(line),
         };
-        self.extracted.named.insert((id, name.clone()));
+        if place.of_module.is_none() {
+            self.extracted.named.insert((id, name.clone()));
+        }
+        let of_module = place
+            .of_module
+            .map_or_else(|| module.parsed.name.clone(), Arc::from);
         self.extracted.candidates.push(Candidate {
             rank,
             module: id,
+            of_module: of_module.clone(),
             line,
             oid: oid.clone(),
             definition: complete(Definition::new(
                 oid,
                 name,
-                module.parsed.name.clone(),
+                of_module,
                 self.library.pack_name(module.pack).clone(),
                 kind,
             )),
@@ -286,6 +299,8 @@ struct Place<'a> {
     oid: Option<Vec<u32>>,
     range: Option<SourceRange>,
     label_only: bool,
+    /// The module that the name belongs to, when another one writes it as `Module.name`.
+    of_module: Option<&'a str>,
 }
 
 impl<'a> Place<'a> {
@@ -301,6 +316,7 @@ impl<'a> Place<'a> {
             oid,
             range,
             label_only: false,
+            of_module: None,
         }
     }
 }

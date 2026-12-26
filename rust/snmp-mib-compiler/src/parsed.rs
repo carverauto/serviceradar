@@ -179,7 +179,8 @@ fn summarize(
             *oids.entry(oid).or_default() += 1;
         }
         if let Definition::ModuleIdentity(identity) = definition {
-            written_revision = Some((line, identity.last_updated.as_str()));
+            // The first one counts, as for the other details of the module.
+            written_revision.get_or_insert((line, identity.last_updated.as_str()));
         }
     }
 

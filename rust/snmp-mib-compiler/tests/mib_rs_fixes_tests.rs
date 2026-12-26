@@ -228,6 +228,39 @@ fn a_trap_and_a_node_with_one_name_both_count() {
     assert_eq!(compiled.findings("unresolved_object"), []);
 }
 
+/// The date of a module comes from the same MODULE-IDENTITY as its other details, the first.
+#[test]
+fn the_first_identity_of_a_module_gives_its_date_and_its_details() {
+    let identity = |name: &str, date: &str, owner: &str| {
+        format!(
+            "{name} MODULE-IDENTITY LAST-UPDATED \"{date}\" ORGANIZATION \"{owner}\" \
+             CONTACT-INFO \"x\" DESCRIPTION \"x\" ::= {{ enterprises 99999 }}\n"
+        )
+    };
+    let copy = |identities: &str, name: &str| {
+        format!(
+            "ACME-MIB DEFINITIONS ::= BEGIN\n\
+             IMPORTS MODULE-IDENTITY, OBJECT-TYPE, Integer32, enterprises FROM SNMPv2-SMI;\n\
+             {identities}{}\nEND\n",
+            scalar(name, "enterprises 99999 1")
+        )
+    };
+    let first = identity("acme", "202501010000Z", "First");
+    let single = copy(&identity("acme", "202401010000Z", "Single"), "older");
+    // Also when the second identity takes the name of the first.
+    for name in ["acme", "acmeOld"] {
+        let double = first.clone() + &identity(name, "202301010000Z", "Second");
+        let files = [("a.mib", &*copy(&double, "newer")), ("b.mib", &*single)];
+        let compiled = Collection::new().pack("acme", "vendor", &files).compile();
+        assert_eq!(compiled.name(&enterprise(&[99999, 1])), "ACME-MIB::newer");
+        let detail = compiled.detail();
+        let module = detail.iter().find(|line| line["module"] == "ACME-MIB");
+        let module = module.unwrap();
+        assert_eq!(module["organization"], "First");
+        assert_eq!(module["revision"], "202501010000Z");
+    }
+}
+
 /// The details of a module come from its MODULE-IDENTITY, also when a later definition
 /// takes its name.
 #[test]

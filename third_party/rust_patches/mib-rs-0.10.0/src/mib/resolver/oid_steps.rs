@@ -342,17 +342,19 @@ impl Names {
         nodes
     }
 
-    /// The label of a step when it names its node.
+    /// The label of a step when it names its node, with the module that it is written with
+    /// when that is another one.
     pub fn naming_label<'a>(
         &self,
         ctx: &ResolverContext,
         module: IrModuleId,
         step: usize,
         component: &'a OidComponent,
-    ) -> Option<WrittenLabel<'a>> {
+    ) -> Option<(Option<&'a str>, WrittenLabel<'a>)> {
         let (of_module, label) = self.written_label(ctx, module, step, component)?;
         let names_node = self.names_node(ctx, module, of_module, label.name);
-        names_node.then_some(label)
+        let own = &ctx.modules[module.index()].name;
+        names_node.then_some((of_module.filter(|of| of != own), label))
     }
 
     /// The label of a step, with the module that it is written with.

@@ -329,6 +329,39 @@ fn a_label_with_the_name_of_a_trap_of_another_module_names_nothing() {
     }
 }
 
+/// `OTHER-MIB.pumps(99999)` is a name of OTHER-MIB, wherever it is written.
+#[test]
+fn a_qualified_label_belongs_to_the_module_in_front_of_it() {
+    let other = module_text("OTHER-MIB", &node("other", "enterprises 99998"));
+    for body in [
+        node("tank", "enterprises OTHER-MIB.pumps(99999) 1"),
+        // The label is the last step here, and the definition has the node.
+        node("tank", "enterprises 99999 1") + &node("acme", "enterprises OTHER-MIB.pumps(99999)"),
+        node("tank", "enterprises OTHER-MIB.pumps(99999) 1") + &node("bad", "pumps 2"),
+    ] {
+        let text = module_text("ACME-MIB", &body);
+        let compiled = vendor_pack(&[("acme.mib", &text), ("other.mib", &other)]);
+        let number = enterprise(&[99999]);
+        assert_eq!(
+            compiled.name(&[&number[..], &[1]].concat()),
+            "ACME-MIB::tank"
+        );
+        assert_eq!(compiled.name(&[&number[..], &[2]].concat()), "");
+        if body.contains("acme") {
+            assert_eq!(compiled.name(&number), "ACME-MIB::acme");
+            assert_eq!(compiled.findings("name_conflict")[0].2, "pumps");
+            let findings = compiled.report["findings"].as_array().unwrap();
+            let lost = findings.iter().find(|f| f["kind"] == "name_conflict");
+            assert_eq!(lost.unwrap()["module"], "OTHER-MIB");
+        } else {
+            assert_eq!(compiled.name(&number), "OTHER-MIB::pumps");
+        }
+        for line in compiled.detail() {
+            assert!(line["name"] != "pumps" || line["module"] == "OTHER-MIB");
+        }
+    }
+}
+
 /// The last definition of a name counts, but the labels of the others are names that the
 /// module writes too. A name means the first one in the text, as always.
 #[test]
