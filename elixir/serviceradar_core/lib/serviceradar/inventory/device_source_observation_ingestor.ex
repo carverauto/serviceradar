@@ -280,7 +280,7 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
       not bounded_string?(source_object_id, 160) ->
         {:error, :invalid_source_object_id}
 
-      not (allow_missing? and is_nil(source_integration_id)) and
+      not (allow_missing? and blank_integration_id?(Map.get(metadata, "integration_id"))) and
           (not bounded_string?(source_integration_id, 320) or
              not String.starts_with?(source_integration_id, snapshot.source <> ":")) ->
         {:error, :invalid_source_integration_id}
@@ -316,6 +316,10 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
          }}
     end
   end
+
+  defp blank_integration_id?(nil), do: true
+  defp blank_integration_id?(value) when is_binary(value), do: String.trim(value) == ""
+  defp blank_integration_id?(_value), do: false
 
   defp bounded_source_metadata(metadata) do
     bounded = map_value(metadata, "source_metadata")

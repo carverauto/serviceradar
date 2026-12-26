@@ -688,7 +688,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
       Ids.service_device_id?(normalized.device_id) or
       Ids.has_strong_identifier?(ids) or
       Ids.extract_mac_values(normalized, normalized.metadata) != [] or
-      ids.ip != ""
+      valid_ip?(ids.ip)
   end
 
   defp discovery_batch(envelope, updates, skipped) do
@@ -720,10 +720,8 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   # payloads still wrap it in stringified `variables`. A host whose
   # `ansible_host` is a DNS name stays IP-less — we never fabricate an address.
   defp device_ip(device) do
-    case string_value(device, ["ip", "ip_address", "ipAddress"]) do
-      ip when is_binary(ip) -> ip
-      _ -> awx_ansible_host_ip(device)
-    end
+    ip = string_value(device, ["ip", "ip_address", "ipAddress"])
+    if valid_ip?(ip), do: ip, else: awx_ansible_host_ip(device)
   end
 
   defp awx_ansible_host_ip(device) do
@@ -805,6 +803,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
       |> enrich_awx_proxmox_metadata(device, envelope)
 
     base
+    |> drop_blank("integration_id")
     |> maybe_put_new("integration_type", string_value(envelope, ["source"]) || "plugin")
     |> maybe_put_new("integration_id", integration_id(device, envelope))
     |> maybe_put("plugin_discovery_schema", @schema)
@@ -1052,6 +1051,10 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   defp maybe_put(map, _key, nil), do: map
   defp maybe_put(map, _key, ""), do: map
   defp maybe_put(map, key, value), do: Map.put(map, key, value)
+
+  defp drop_blank(map, key) do
+    if present?(Map.get(map, key)), do: map, else: Map.delete(map, key)
+  end
 
   defp maybe_put_new(map, _key, nil), do: map
   defp maybe_put_new(map, _key, ""), do: map

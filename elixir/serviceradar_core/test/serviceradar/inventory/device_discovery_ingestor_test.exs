@@ -560,6 +560,44 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestorTest do
 
       refute Ids.has_strong_identifier?(ids)
     end
+
+    test "derives integration_id from the MAC when the plugin sends a blank integration_id" do
+      update =
+        ingest_device(%{
+          "type" => "host",
+          "mac" => "00:00:5e:00:53:41",
+          "metadata" => %{"integration_id" => ""}
+        })
+
+      assert update["metadata"]["integration_id"] == "test-source:host:00005E005341"
+    end
+
+    test "skips a record whose only address is not an IP" do
+      parent = self()
+
+      payload = %{
+        "device_discovery" => [
+          %{
+            "schema" => "serviceradar.device_discovery.v1",
+            "source" => "test-source",
+            "devices" => [
+              %{"type" => "host", "hostname" => "host12.example.com", "ip" => "unknown"}
+            ]
+          }
+        ]
+      }
+
+      assert {:settled, :no_identity_evidence, %{no_identity_evidence: 1}} =
+               DeviceDiscoveryIngestor.ingest(payload, %{partition: "local"},
+                 actor: :actor,
+                 device_sync: fn updates, context ->
+                   send(parent, {:device_sync, updates, context})
+                   :ok
+                 end
+               )
+
+      refute_received {:device_sync, _, _}
+    end
   end
 
   test "ignores plugin results without device discovery envelopes" do
@@ -772,6 +810,25 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestorTest do
           "device_id" => "example-inventory:device:305",
           "ip" => "192.0.2.35",
           "metadata" => %{"integration_id" => "other-source:device:305"}
+        },
+        @identified_record
+      ])
+
+    assert {:refused, :invalid_source_integration_id, _meta} =
+             ingest_complete_collection(payload, {:ok, :process})
+
+    refute_received :snapshot_checked
+    refute_received {:device_sync, _}
+    refute_received :snapshot_activated
+  end
+
+  test "a complete collection with a non-string integration id is refused" do
+    payload =
+      complete_collection([
+        %{
+          "device_id" => "example-inventory:device:306",
+          "ip" => "192.0.2.36",
+          "metadata" => %{"integration_id" => true}
         },
         @identified_record
       ])
