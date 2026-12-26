@@ -7,13 +7,13 @@ helm:
     value: registry.carverauto.dev/serviceradar/serviceradar-web-ng
     forcestring: true
   - name: image.digests.core
-    value: sha256:98a10582c5d9f036890cfe6790574666d7caa69669ce00ac6f0f8dc47760bee9
+    value: sha256:1857c15ae929be5e51f6bed9632810ae7089110cdcfe055b47ce82f94f497b8f
     forcestring: true
   - name: image.digests.webNg
-    value: sha256:55f3840bcdd6b8e06ae9307b202d65faa8c304fe136982ffbc777cdce18d48d2
+    value: sha256:020f01adadd5c32d985b7f797b488a3729228a2ea96d4657e0ecf99c0df90da8
     forcestring: true
   - name: image.digests.agentGateway
-    value: sha256:87430a5b5a9bedb9c7235f934abd9929ac5baf4f33e2685bdcb418b1bb520864
+    value: sha256:24b3825240de5d138367ac405eec18807e83da680f824090ff89812a081f2e84
     forcestring: true
   - name: image.digests.agent
     value: sha256:a3b60731ba0292518042b4f73fbdbc78199ebd06f9d4d889d2db40ce56ebe761
