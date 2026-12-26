@@ -139,23 +139,30 @@ pub(super) fn group_imports(ir_mod: &ir::Module) -> Vec<Import> {
         .collect()
 }
 
-/// Only the last definition with an OID of a repeated name is kept. One whose OID cannot be
-/// read counts only when no other one can be read. Types and SMIv1 traps have no OID and stay.
-fn keep_last_definitions(module: &mut ir::Module) {
+/// Which definitions of a module count. Of those with an OID and the same name it is the
+/// last one, and one whose OID cannot be read counts only when no other one can be read.
+/// Types and SMIv1 traps have no OID and always count.
+pub fn definitions_that_count(definitions: &[ir::Definition]) -> Vec<bool> {
     let has_steps = |def: &&ir::Definition| def.oid().is_some_and(|oid| !oid.components.is_empty());
-    let readable = module.definitions.iter().filter(has_steps);
-    let readable: HashSet<String> = readable.map(|def| def.name().to_owned()).collect();
+    let readable: HashSet<&str> = definitions
+        .iter()
+        .filter(has_steps)
+        .map(ir::Definition::name)
+        .collect();
     let mut seen = HashSet::new();
-    let mut keep: Vec<bool> = module
-        .definitions
+    let mut counts: Vec<bool> = definitions
         .iter()
         .rev()
         .map(|def| {
-            let counts = has_steps(&def) || !readable.contains(def.name());
-            def.oid().is_none() || (counts && seen.insert(def.name().to_owned()))
+            let usable = has_steps(&def) || !readable.contains(def.name());
+            def.oid().is_none() || (usable && seen.insert(def.name()))
         })
         .collect();
-    keep.reverse();
-    let mut keep = keep.into_iter();
+    counts.reverse();
+    counts
+}
+
+fn keep_last_definitions(module: &mut ir::Module) {
+    let mut keep = definitions_that_count(&module.definitions).into_iter();
     module.definitions.retain(|_| keep.next().unwrap_or(true));
 }

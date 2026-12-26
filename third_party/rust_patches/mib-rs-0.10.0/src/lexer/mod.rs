@@ -618,6 +618,11 @@ impl<'src, 'cfg> Lexer<'src, 'cfg> {
         self.skip_comment_body(false);
     }
 
+    /// Reads the MACRO or EXPORTS body that starts here like other text.
+    pub(crate) fn enter_opaque_body(&mut self) {
+        self.state = LexerState::Normal;
+    }
+
     // -- MACRO body skipping --
 
     fn skip_macro_body(&mut self) -> Option<Token> {

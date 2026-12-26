@@ -2646,20 +2646,30 @@ fn strip_string_literal(s: &str) -> &str {
 /// Every name in the text, outside comments and strings, that has more than `max` bytes.
 pub fn names_longer_than(document: &SourceDocument, max: usize) -> Vec<SourceRange> {
     let config = DiagnosticConfig::silent();
-    let mut lexer = Lexer::new(document, &config);
     let mut long = Vec::new();
-    loop {
-        let token = next_non_comment(&mut lexer);
-        match token.kind {
-            SyntaxKind::EofToken => return long,
-            SyntaxKind::LowercaseIdent | SyntaxKind::UppercaseIdent
-                if token.span.byte_range().len() > max =>
-            {
-                long.push(token.span);
+    // A quote inside an EXPORTS body can hide the text after it, so the text is also read
+    // the way the parser does, which skips these bodies.
+    for skip_bodies in [true, false] {
+        let mut lexer = Lexer::new(document, &config);
+        loop {
+            let token = next_non_comment(&mut lexer);
+            match token.kind {
+                SyntaxKind::EofToken => break,
+                SyntaxKind::LowercaseIdent | SyntaxKind::UppercaseIdent
+                    if token.span.byte_range().len() > max =>
+                {
+                    long.push(token.span);
+                }
+                _ => {}
             }
-            _ => {}
+            if !skip_bodies {
+                lexer.enter_opaque_body();
+            }
         }
     }
+    long.sort_by_key(|span| span.start());
+    long.dedup();
+    long
 }
 
 /// Parse source bytes into [`ast::Module`](crate::ast::Module) nodes.

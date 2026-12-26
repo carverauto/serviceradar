@@ -18,7 +18,7 @@ pub(crate) mod imports;
 mod navigation;
 mod oid_steps;
 mod oids;
-mod registration;
+pub(crate) mod registration;
 pub(crate) mod rules;
 mod semantics;
 mod types;

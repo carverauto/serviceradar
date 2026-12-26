@@ -4,10 +4,10 @@
 use crate::CompileError;
 use crate::limits::{MAX_NAME_BYTES, MAX_REPEATED};
 use mib_rs::compile::ir::{self, Definition, OidAssignment, OidComponent};
-use mib_rs::compile::{lower, normalize_timestamp, parser};
+use mib_rs::compile::{definitions_that_count, lower, normalize_timestamp, parser};
 use mib_rs::{DiagCode, Diagnostic, DiagnosticConfig, SourceDocument, SourceOrigin, SourceSet};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -199,31 +199,15 @@ fn summarize(
         return too_many("repeated OIDs");
     }
 
-    // Only the last definition of a name with an OID counts, and one whose OID cannot be read
-    // only when no other one can be read. SMIv1 traps have no OID.
-    let has_steps = |definition: &&Definition| {
-        definition
-            .oid()
-            .is_some_and(|oid| !oid.components.is_empty())
-    };
-    let readable = module.definitions.iter().filter(has_steps);
-    let readable: HashSet<&str> = readable.map(Definition::name).collect();
-    let mut seen = HashSet::new();
-    let mut with_oid: Vec<_> = module
-        .definitions
-        .iter()
-        .rev()
-        .filter(|definition| !matches!(definition, Definition::TypeDef(_)))
-        .filter(|definition| {
-            let counts = has_steps(definition) || !readable.contains(definition.name());
-            definition.oid().is_none() || (counts && seen.insert(definition.name()))
-        })
-        .map(|definition| {
+    let counts = definitions_that_count(&module.definitions);
+    let with_oid = module.definitions.iter().zip(counts);
+    let with_oid = with_oid
+        .filter(|(definition, counts)| *counts && !matches!(definition, Definition::TypeDef(_)))
+        .map(|(definition, _)| {
             let line = line_of(document, definition.range());
             (definition.name().into(), line, start_of(definition))
         })
         .collect();
-    with_oid.reverse();
 
     let imports = module.imports.iter().map(|import| Import {
         module: import.module.clone(),

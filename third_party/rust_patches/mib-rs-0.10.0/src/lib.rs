@@ -865,6 +865,7 @@ pub mod raw {
 pub mod compile {
     pub use crate::cst::{self, *};
     pub use crate::mib::resolver::imports::base_module_import_alias;
+    pub use crate::mib::resolver::registration::definitions_that_count;
     pub use crate::mib::resolver::util::normalize_timestamp;
     pub use crate::{ast, ir, lower, parser, syntax, token};
 }

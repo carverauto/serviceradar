@@ -31,7 +31,7 @@ The date that is read once has no test, because it changes only the time a compi
 | A module that defines a name means its own definition, also when that has no node, and not an import of the same name. | `src/mib/resolver/context.rs` |
 | An AUGMENTS clause that names an unknown row is reported as that, not as a missing OID, because the row that has the clause can have one. | `src/mib/resolver/context.rs` |
 | The LAST-UPDATED date of a module is read once instead of for every label. | `src/mib/resolver/context.rs`, `src/mib/resolver/registration.rs` |
-| An object of a notification that the module neither has nor imports is taken from another module only when all objects with that name, in all modules, have one node. A node that has the name in another way, as a label or an identifier, does not count, and an object without a node is reported as unresolved. | `src/mib/resolver/semantics.rs` |
+| An object of a notification that the module neither defines nor imports is taken from another module only when all objects with that name, in all modules, have one node. A node that has the name in another way, as a label or an identifier, does not count, and an object without a node is reported as unresolved. | `src/mib/resolver/semantics.rs` |
 | A generic SMIv1 trap (enterprise `snmp`, numbers 0 to 5) gets its OID below `snmpTraps`, as RFC 3584 says. | `src/mib/resolver/oids.rs` |
 | A stray mark in front of an expected token, an object clause or the imports, or inside an OID, is reported and skipped. | `src/parser/mod.rs` |
 | A definition that cannot be parsed keeps its name and OID, so the definitions below it still resolve. When its OID cannot be read either, it keeps its name, so nothing else gets that name, and it is reported as unresolved. | `src/parser/mod.rs`, `src/mib/resolver/oids.rs` |
@@ -45,7 +45,8 @@ Four changes are not fixes: `parser::names_longer_than` finds names that the com
 refuses (`src/parser/mod.rs`); the home directory comes from the standard library, so
 the `dirs` crate is not needed (`src/searchpath.rs`); `compile` exports the
 resolver's import aliases and revision dates, `base_module_import_alias` and
-`normalize_timestamp`, so that the compiler follows the same rules
+`normalize_timestamp`, and the choice between definitions of one name,
+`definitions_that_count`, so that the compiler follows the same rules
 (`src/lib.rs`, `src/mib/resolver/`); and `Mib::oid_labels` lists every label
 `name(number)` of an OID and the roots `iso`, `ccitt` and `joint-iso-ccitt`, because a
 node keeps only one name and the compiler ranks all of them (`src/mib/mib.rs`, `src/mib/mod.rs`, `src/mib/resolver/oids.rs`).

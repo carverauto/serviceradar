@@ -1593,11 +1593,14 @@ fn lookup_notification_object(
         };
     }
 
+    // A module that defines or imports the name says which one it means.
     let own = ctx.module_oid_def_names.get(&ir_mod);
-    let is_own = own.is_some_and(|names| names.contains(name));
+    let imports = &ctx.modules[ir_mod.index()].imports;
+    let is_known = own.is_some_and(|names| names.contains(name))
+        || imports.iter().any(|import| import.symbol == name);
     let fallback =
         super::rules::allows_global_fallback(ResolutionDomain::NotificationObject, ctx.strictness);
-    let object = (fallback && !is_own)
+    let object = (fallback && !is_known)
         .then(|| only_object(ctx, name))
         .flatten();
     NotificationObjectLookup {

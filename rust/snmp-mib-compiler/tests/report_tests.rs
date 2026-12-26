@@ -412,36 +412,45 @@ fn an_identifier_is_not_an_object_of_a_notification() {
     }
 }
 
-/// The object of the module it means has no OID, so an object elsewhere is not the one.
+/// The object that the module means has no OID, so an object elsewhere is not the one.
 #[test]
 fn an_object_without_an_oid_is_missing_from_its_notification() {
     let up = "up NOTIFICATION-TYPE OBJECTS { level } STATUS current DESCRIPTION \"x\"\n\
          ::= { enterprises 99992 0 1 }\n";
-    let import = "ACME-MIB DEFINITIONS ::= BEGIN\nIMPORTS NOTIFICATION-TYPE, enterprises\n\
-         FROM SNMPv2-SMI level FROM LEVEL-MIB;\n"
-        .to_string()
-        + up
-        + "END\n";
+    let trap = "up TRAP-TYPE ENTERPRISE tank VARIABLES { level } DESCRIPTION \"x\" ::= 1\n\
+         tank OBJECT IDENTIFIER ::= { enterprises 99992 }\n";
     let failed = scalar("level", "missing 1");
-    let identifier = "level OBJECT IDENTIFIER ::= { missing 1 }\n";
-    for (level, acme) in [
-        (failed.as_str(), import),
-        ("", module_text("ACME-MIB", &(failed.clone() + up))),
-        ("", module_text("ACME-MIB", &(identifier.to_string() + up))),
-    ] {
-        let level = module_text("LEVEL-MIB", level);
-        let other = module_text("OTHER-MIB", &scalar("level", "enterprises 99990 1"));
-        let compiled = Collection::new()
-            .pack(
-                "other",
-                "vendor",
-                &[("other.mib", &other), ("level.mib", &level)],
-            )
-            .pack("acme", "vendor", &[("acme.mib", &acme)])
-            .compile();
-        let entry = compiled.catalog.get(&enterprise(&[99992, 0, 1])).unwrap();
-        assert_eq!(entry.objects().count(), 0, "{acme}");
-        assert_eq!(compiled.findings("unresolved_reference").len(), 1, "{acme}");
+    let levels = [
+        failed.as_str(),
+        "level OBJECT IDENTIFIER ::= { missing 1 }\n",
+        "level OBJECT IDENTIFIER ::= { enterprises 4294967296 }\n",
+        "",
+    ];
+    for level in levels {
+        for notification in [up, trap] {
+            let import = format!(
+                "ACME-MIB DEFINITIONS ::= BEGIN\nIMPORTS enterprises FROM SNMPv2-SMI\n\
+                 level FROM LEVEL-MIB;\n{notification}END\n"
+            );
+            let own = module_text("ACME-MIB", &format!("{level}{notification}"));
+            let other = module_text("OTHER-MIB", &scalar("level", "enterprises 99990 1"));
+            let imported = module_text("LEVEL-MIB", level);
+            for (acme, own) in [(import, false), (own, true)] {
+                if own && level.is_empty() {
+                    continue;
+                }
+                let files = [
+                    ("other.mib", other.as_str()),
+                    ("level.mib", &imported),
+                    ("acme.mib", &acme),
+                ];
+                let compiled = Collection::new().pack("acme", "vendor", &files).compile();
+                let entry = compiled.catalog.get(&enterprise(&[99992, 0, 1])).unwrap();
+                assert_eq!(entry.objects().count(), 0, "{acme}");
+                let findings = compiled.findings("unresolved_reference");
+                assert_eq!(findings.len(), 1, "{acme}");
+            }
+        }
     }
 }
 

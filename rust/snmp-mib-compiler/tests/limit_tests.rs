@@ -207,6 +207,15 @@ fn a_name_that_is_too_long_is_refused() {
         compile("ACME-MIB", &too_long, "acme"),
         compile("ACME-MIB", "tank", &too_long),
         compile(&module, "tank", "acme"),
+        compile("ACME-MIB", &format!("X MACRO ::= BEGIN {too_long} END tank"), "acme"),
+        Collection::single(&format!(
+            "ACME-MIB DEFINITIONS ::= BEGIN EXPORTS {too_long}; END"
+        ))
+        .try_compile(),
+        Collection::single(&format!(
+            "ACME-MIB DEFINITIONS ::= BEGIN EXPORTS \"; {too_long} OBJECT IDENTIFIER ::= {{ iso 3 }} END"
+        ))
+        .try_compile(),
     ] {
         assert_eq!(limit(refused), "name length in bytes");
     }
