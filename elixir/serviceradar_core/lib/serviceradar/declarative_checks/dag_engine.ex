@@ -75,7 +75,10 @@ defmodule ServiceRadar.DeclarativeChecks.DAGEngine do
 
       traces = Enum.reverse(traces_rev)
       alert_nodes = Enum.filter(nodes, &(&1["kind"] == "alert_output"))
-      {status, verdict, summary} = aggregate_terminal_outputs(alert_nodes, outputs_by_id)
+
+      {winning_alert_id, status, verdict, summary} =
+        aggregate_terminal_outputs(alert_nodes, outputs_by_id)
+
       total_ms = max(0, System.monotonic_time(:millisecond) - started_ms)
 
       target_key =
@@ -83,10 +86,26 @@ defmodule ServiceRadar.DeclarativeChecks.DAGEngine do
           Map.get(target_ctx, "target_key") || Map.get(target_ctx, :target_key) || "singleton"
         )
 
+      bound_device_uid = non_empty_str(Map.get(target_ctx, "uid") || Map.get(target_ctx, :uid))
+
+      {observed_device_uid, target_context} =
+        resolve_subject_context(
+          target_ctx,
+          bound_device_uid,
+          winning_alert_id,
+          status,
+          nodes_by_id,
+          incoming_by_target,
+          edges,
+          outputs_by_id
+        )
+
       {:ok,
        %{
          target_key: target_key,
-         device_uid: Map.get(target_ctx, "uid") || Map.get(target_ctx, :uid),
+         device_uid: bound_device_uid,
+         observed_device_uid: observed_device_uid,
+         target_context: target_context,
          service_target_id:
            Map.get(target_ctx, "service_target_id") || Map.get(target_ctx, :service_target_id),
          status: status,
@@ -410,7 +429,8 @@ defmodule ServiceRadar.DeclarativeChecks.DAGEngine do
 
   defp primary_upstream([], _outputs), do: %{}
 
-  defp aggregate_terminal_outputs([], _outputs), do: {:unknown, "unknown", "no alert_output node"}
+  defp aggregate_terminal_outputs([], _outputs),
+    do: {nil, :unknown, "unknown", "no alert_output node"}
 
   defp aggregate_terminal_outputs(alert_nodes, outputs_by_id) do
     results =
@@ -422,11 +442,245 @@ defmodule ServiceRadar.DeclarativeChecks.DAGEngine do
           to_string(Map.get(out, :verdict) || Map.get(out, "verdict") || Atom.to_string(status))
 
         summary = to_string(Map.get(out, :summary) || Map.get(out, "summary") || verdict)
-        {status, verdict, summary}
+        {node["id"], status, verdict, summary}
       end)
 
-    Enum.max_by(results, fn {status, _v, _s} -> status_severity_rank(status) end)
+    Enum.max_by(results, fn {_id, status, _v, _s} -> status_severity_rank(status) end)
   end
+
+  defp resolve_subject_context(
+         target_ctx,
+         bound_device_uid,
+         _winning_alert_id,
+         _status,
+         _nodes_by_id,
+         _incoming_by_target,
+         _edges,
+         _outputs_by_id
+       )
+       when is_binary(bound_device_uid) do
+    context =
+      %{}
+      |> maybe_put_context(
+        :hostname,
+        target_field(target_ctx, "hostname") || target_field(target_ctx, "host")
+      )
+      |> maybe_put_context(:ip, target_field(target_ctx, "ip"))
+
+    {nil, context}
+  end
+
+  defp resolve_subject_context(
+         _target_ctx,
+         nil,
+         winning_alert_id,
+         status,
+         nodes_by_id,
+         incoming_by_target,
+         edges,
+         outputs_by_id
+       ) do
+    upstream_ids = collect_upstream_nodes(winning_alert_id, incoming_by_target, MapSet.new())
+    outgoing_by_source = Enum.group_by(edges, & &1["source"])
+
+    srql_nodes =
+      upstream_ids
+      |> Enum.map(&Map.get(nodes_by_id, &1))
+      |> Enum.filter(&(is_map(&1) and &1["kind"] == "srql_query"))
+      |> Enum.sort_by(& &1["id"])
+
+    rows =
+      select_attributable_rows(srql_nodes, status, outgoing_by_source, outputs_by_id)
+
+    case rows do
+      [] ->
+        {nil, %{}}
+
+      rows ->
+        observed_device_uid = single_observed_device_uid(rows)
+        context = extract_observed_context(rows)
+        {observed_device_uid, context}
+    end
+  end
+
+  defp collect_upstream_nodes(nil, _incoming_by_target, acc), do: acc
+
+  defp collect_upstream_nodes(node_id, incoming_by_target, acc) do
+    incoming = Map.get(incoming_by_target, node_id, [])
+
+    Enum.reduce(incoming, acc, fn edge, seen ->
+      src_id = edge["source"]
+
+      if is_binary(src_id) and not MapSet.member?(seen, src_id) do
+        collect_upstream_nodes(src_id, incoming_by_target, MapSet.put(seen, src_id))
+      else
+        seen
+      end
+    end)
+  end
+
+  defp select_attributable_rows(srql_nodes, status, outgoing_by_source, outputs_by_id) do
+    first_row_matches =
+      Enum.flat_map(srql_nodes, fn node ->
+        config = node["config"] || %{}
+        result_mode = Map.get(config, "result_mode", "rows")
+        payload = node_payload(outputs_by_id, node["id"])
+        first_row = Map.get(payload, "first_row")
+
+        if result_mode == "first_row" and is_map(first_row) do
+          [first_row]
+        else
+          []
+        end
+      end)
+
+    cond do
+      first_row_matches != [] ->
+        first_row_matches
+
+      status in [:degraded, :down] ->
+        Enum.flat_map(srql_nodes, fn node ->
+          config = node["config"] || %{}
+          limit = Map.get(config, "limit", 100)
+          payload = node_payload(outputs_by_id, node["id"])
+          rows = Map.get(payload, "rows", [])
+          row_count = length(rows)
+
+          if downstream_unhealthy?(node["id"], outgoing_by_source, outputs_by_id) and
+               row_count >= 1 and is_integer(limit) and row_count < limit do
+            Enum.filter(rows, &is_map/1)
+          else
+            []
+          end
+        end)
+
+      true ->
+        []
+    end
+  end
+
+  defp downstream_unhealthy?(node_id, outgoing_by_source, outputs_by_id) do
+    outgoing_by_source
+    |> Map.get(node_id, [])
+    |> Enum.any?(fn edge ->
+      target_out = Map.get(outputs_by_id, edge["target"], %{})
+
+      target_status =
+        normalize_status_atom(Map.get(target_out, :status) || Map.get(target_out, "status"))
+
+      target_status in [:degraded, :down]
+    end)
+  end
+
+  defp node_payload(outputs_by_id, node_id) do
+    out = Map.get(outputs_by_id, node_id, %{})
+    Map.get(out, :payload) || Map.get(out, "payload") || %{}
+  end
+
+  defp single_observed_device_uid(rows) do
+    uids =
+      rows
+      |> Enum.map(&row_device_uid/1)
+      |> Enum.uniq()
+
+    case uids do
+      [uid] when is_binary(uid) -> uid
+      _ -> nil
+    end
+  end
+
+  defp row_device_uid(row) when is_map(row) do
+    payload = row_payload(row)
+
+    non_empty_str(
+      Map.get(row, "device_uid") ||
+        Map.get(payload, "device_uid") ||
+        Map.get(row, "host_device_uid") ||
+        Map.get(payload, "host_device_uid")
+    )
+  end
+
+  defp extract_observed_context([row]) do
+    payload = row_payload(row)
+
+    hostname =
+      non_empty_str(
+        Map.get(row, "hostname") ||
+          Map.get(row, "host_name") ||
+          Map.get(payload, "hostname") ||
+          Map.get(payload, "host_name") ||
+          Map.get(payload, "node")
+      )
+
+    ip = non_empty_str(Map.get(row, "ip") || Map.get(payload, "ip"))
+
+    cluster_name =
+      non_empty_str(Map.get(row, "cluster_name") || Map.get(payload, "cluster_name"))
+
+    raw_resource =
+      non_empty_str(
+        Map.get(row, "storage") ||
+          Map.get(payload, "storage") ||
+          Map.get(row, "datastore") ||
+          Map.get(payload, "datastore") ||
+          Map.get(row, "name") ||
+          Map.get(payload, "name")
+      )
+
+    resource_name = if raw_resource != hostname, do: raw_resource
+
+    %{}
+    |> maybe_put_context(:hostname, hostname)
+    |> maybe_put_context(:ip, ip)
+    |> maybe_put_context(:cluster_name, cluster_name)
+    |> maybe_put_context(:resource_name, resource_name)
+  end
+
+  defp extract_observed_context(rows) when is_list(rows) do
+    hostnames =
+      rows
+      |> Enum.map(fn row ->
+        payload = row_payload(row)
+
+        non_empty_str(
+          Map.get(row, "hostname") ||
+            Map.get(row, "host_name") ||
+            Map.get(payload, "hostname") ||
+            Map.get(payload, "host_name") ||
+            Map.get(payload, "node")
+        )
+      end)
+      |> Enum.uniq()
+
+    case hostnames do
+      [hostname] when is_binary(hostname) -> %{hostname: hostname}
+      _ -> %{}
+    end
+  end
+
+  defp row_payload(row) do
+    case Map.get(row, "payload") do
+      %{} = map -> map
+      _ -> %{}
+    end
+  end
+
+  defp target_field(target_ctx, key) do
+    atom_key = String.to_existing_atom(key)
+    non_empty_str(Map.get(target_ctx, key) || Map.get(target_ctx, atom_key))
+  rescue
+    ArgumentError -> non_empty_str(Map.get(target_ctx, key))
+  end
+
+  defp maybe_put_context(map, _key, nil), do: map
+  defp maybe_put_context(map, key, val), do: Map.put(map, key, val)
+
+  defp non_empty_str(val) when is_binary(val) do
+    trimmed = String.trim(val)
+    if trimmed == "", do: nil, else: trimmed
+  end
+
+  defp non_empty_str(_), do: nil
 
   defp status_severity_rank(:healthy), do: 0
   defp status_severity_rank(:unknown), do: 1
