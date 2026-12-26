@@ -300,8 +300,20 @@ fn an_unclosed_part_does_not_swallow_the_next_header() {
         IMPORTS OBJECT-TYPE FROM SNMPv2-SMI enterprises, Integer32\n"
         .to_string();
     let open_header = "ACME-A-MIB { enterprises 99999\n".to_string();
+    let open_from = "ACME-A-MIB DEFINITIONS ::= BEGIN\nIMPORTS OBJECT-TYPE FROM\n".to_string();
+    let open_enterprise = format!("{first}t TRAP-TYPE ENTERPRISE\n");
+    let open_list = format!("{first}g OBJECT-GROUP OBJECTS {{ alpha,\n");
+    let open_qualified = format!("{first}y OBJECT IDENTIFIER ::= {{ ACME-A-MIB.\n");
     let last = scalar_module("ACME-B-MIB", "beta", 99998);
-    for head in [open_oid, open_imports, open_header] {
+    for head in [
+        open_oid,
+        open_imports,
+        open_header,
+        open_from,
+        open_enterprise,
+        open_list,
+        open_qualified,
+    ] {
         let text = format!("{head}{last}");
         let compiled = Collection::single(&text).compile();
         assert_eq!(
@@ -312,7 +324,8 @@ fn an_unclosed_part_does_not_swallow_the_next_header() {
     }
 }
 
-/// Only the last definition of a name counts, also when it is of another kind.
+/// Only the last definition of a name counts, also when it is of another kind. An SMIv1
+/// trap has no OID and is not removed by a later definition.
 #[test]
 fn the_last_definition_of_a_name_counts_whatever_its_kind() {
     let body = format!(
@@ -331,10 +344,101 @@ fn the_last_definition_of_a_name_counts_whatever_its_kind() {
         acmeEvent NOTIFICATION-TYPE STATUS current DESCRIPTION \"y\" ::= { acme 0 5 }\nEND\n";
     let compiled = Collection::single(text).compile();
     assert_eq!(
-        compiled.name(&enterprise(&[99999, 0, 5])),
+        compiled.name(&enterprise(&[99999, 0, 12])),
         "ACME-TRAP-MIB::acmeEvent"
     );
-    assert_eq!(compiled.name(&enterprise(&[99999, 0, 12])), "");
+}
+
+/// The value of an SMIv1 trap is a number below its enterprise, so a node and a trap
+/// below it may share a name (RFC 1215).
+#[test]
+fn a_trap_and_a_node_with_one_name_both_count() {
+    let text = format!(
+        "ACME-PROC-MIB DEFINITIONS ::= BEGIN\n\
+         IMPORTS OBJECT-TYPE, Integer32, enterprises FROM SNMPv2-SMI TRAP-TYPE FROM RFC-1215;\n\
+         acmeProc OBJECT IDENTIFIER ::= {{ enterprises 99999 3 }}\n\
+         acmeTraps OBJECT IDENTIFIER ::= {{ acmeProc 10 }}\n\
+         {}\
+         acmeProc TRAP-TYPE ENTERPRISE acmeTraps DESCRIPTION \"x\" ::= 1\nEND\n",
+        scalar("acmeLoad", "acmeProc 1")
+    );
+    let compiled = Collection::single(&text).compile();
+
+    let names = [
+        &[99999, 3][..],
+        &[99999, 3, 10],
+        &[99999, 3, 1],
+        &[99999, 3, 10, 0, 1],
+    ]
+    .map(|oid| compiled.name(&enterprise(oid)));
+    assert_eq!(
+        names,
+        ["acmeProc", "acmeTraps", "acmeLoad", "acmeProc"]
+            .map(|name| format!("ACME-PROC-MIB::{name}"))
+    );
+    let trap = compiled
+        .catalog
+        .get(&enterprise(&[99999, 3, 10, 0, 1]))
+        .unwrap();
+    assert_eq!(trap.kind(), Kind::Notification);
+    assert_eq!(compiled.findings("unresolved_object"), []);
+}
+
+/// The details of a module come from its MODULE-IDENTITY, also when a later definition
+/// takes its name.
+#[test]
+fn a_module_keeps_its_details_when_its_identity_name_is_defined_again() {
+    let followers = [
+        "acmeMib OBJECT IDENTIFIER ::= { enterprises 99999 }",
+        "acmeMib AGENT-CAPABILITIES PRODUCT-RELEASE \"1\" STATUS current \
+         DESCRIPTION \"c\" ::= { enterprises 99999 }",
+    ];
+    for follower in followers {
+        let text = format!(
+            "ACME-MIB DEFINITIONS ::= BEGIN\n\
+             IMPORTS MODULE-IDENTITY, enterprises FROM SNMPv2-SMI \
+             AGENT-CAPABILITIES FROM SNMPv2-CONF;\n\
+             acmeMib MODULE-IDENTITY LAST-UPDATED \"202601020000Z\" ORGANIZATION \"Acme\" \
+             CONTACT-INFO \"help@example.com\" DESCRIPTION \"Acme things.\" \
+             ::= {{ enterprises 99999 }}\n{follower}\nEND\n"
+        );
+        let compiled = Collection::single(&text).compile();
+        let detail = compiled.detail();
+        let module = detail.iter().find(|line| line["type"] == "module").unwrap();
+        assert_eq!(
+            (
+                &module["organization"],
+                &module["contact"],
+                &module["description"]
+            ),
+            (
+                &"Acme".into(),
+                &"help@example.com".into(),
+                &"Acme things.".into()
+            ),
+            "{follower}"
+        );
+        assert_eq!(compiled.name(&enterprise(&[99999])), "ACME-MIB::acmeMib");
+    }
+}
+
+/// An OID that is not closed ends where the next definition starts, and that definition
+/// keeps its OID.
+#[test]
+fn an_unclosed_oid_does_not_take_the_next_definition() {
+    let unclosed = scalar("broken", "enterprises 99999 1");
+    let unclosed = unclosed.replace(" }", "");
+    let list = "n NOTIFICATION-TYPE OBJECTS { good, \n";
+    for head in [unclosed.as_str(), list] {
+        let body = format!("{head}{}", scalar("good", "enterprises 99999 2"));
+        let compiled = Collection::single(&module_text("ACME-MIB", &body)).compile();
+        assert_eq!(
+            compiled.name(&enterprise(&[99999, 2])),
+            "ACME-MIB::good",
+            "{head}"
+        );
+        assert_eq!(compiled.name(&enterprise(&[99999, 1])), "", "{head}");
+    }
 }
 
 #[test]

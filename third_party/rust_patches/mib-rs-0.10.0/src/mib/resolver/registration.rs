@@ -20,9 +20,6 @@ use crate::lower::base_modules;
 /// well-known foundation module ids, and populates per-module definition indexes.
 pub(super) fn register_modules(ctx: &mut ResolverContext, input_modules: Vec<ir::Module>) {
     ctx.modules = input_modules;
-    for module in &mut ctx.modules {
-        keep_last_definitions(module);
-    }
 
     // Register each module.
     for idx in 0..ctx.modules.len() {
@@ -53,6 +50,8 @@ pub(super) fn register_modules(ctx: &mut ResolverContext, input_modules: Vec<ir:
                 break;
             }
         }
+        keep_last_definitions(&mut ctx.modules[idx]);
+        let m = &ctx.modules[idx];
 
         let resolved_id = ctx.mib.add_module(resolved);
         ctx.module_to_resolved.insert(ir_id, resolved_id);
@@ -135,14 +134,15 @@ pub(super) fn group_imports(ir_mod: &ir::Module) -> Vec<Import> {
         .collect()
 }
 
-/// Only the last definition of a repeated name that has an OID is kept. Types stay.
+/// Only the last definition with an OID of a repeated name is kept. Types and SMIv1 traps
+/// have no OID and stay.
 fn keep_last_definitions(module: &mut ir::Module) {
     let mut seen = HashSet::new();
     let mut keep: Vec<bool> = module
         .definitions
         .iter()
         .rev()
-        .map(|def| matches!(def, ir::Definition::TypeDef(_)) || seen.insert(def.name().to_owned()))
+        .map(|def| def.oid().is_none() || seen.insert(def.name().to_owned()))
         .collect();
     keep.reverse();
     let mut keep = keep.into_iter();

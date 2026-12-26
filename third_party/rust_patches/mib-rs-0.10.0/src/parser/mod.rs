@@ -293,6 +293,13 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
     }
 
     fn expect_identifier(&mut self) -> Result<Token, Diagnostic> {
+        if self.at_module_header() {
+            return Err(self.make_error("expected identifier".to_string()));
+        }
+        self.take_identifier()
+    }
+
+    fn take_identifier(&mut self) -> Result<Token, Diagnostic> {
         if self.peek().kind.is_identifier() {
             return Ok(self.advance());
         }
@@ -308,14 +315,18 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
     }
 
     fn expect_index_object(&mut self) -> Result<Token, Diagnostic> {
-        if self.peek().kind.is_identifier() || self.peek().kind.is_type_keyword() {
+        if !self.at_module_header()
+            && (self.peek().kind.is_identifier() || self.peek().kind.is_type_keyword())
+        {
             return Ok(self.advance());
         }
         Err(self.make_error("expected index object".to_string()))
     }
 
     fn expect_enum_label(&mut self) -> Result<Token, Diagnostic> {
-        if self.peek().kind.is_identifier() || self.peek().kind.is_keyword() {
+        if !self.at_module_header()
+            && (self.peek().kind.is_identifier() || self.peek().kind.is_keyword())
+        {
             return Ok(self.advance());
         }
         Err(self.make_error("expected enum label".to_string()))
@@ -437,7 +448,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
     fn parse_identifier_list(&mut self) -> Result<Vec<Ident>, Diagnostic> {
         let mut idents = Vec::new();
         loop {
-            if self.check(SyntaxKind::RBrace) || self.is_eof() {
+            if self.check(SyntaxKind::RBrace) || self.is_eof() || self.at_definition_start() {
                 break;
             }
             let token = self.expect_identifier()?;
@@ -463,23 +474,11 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
     /// definition that failed if one is found on the way.
     fn recover_to_definition(&mut self) -> Option<OidAssignment> {
         while !self.is_eof() && !self.check(SyntaxKind::KwEnd) {
-            let current = self.peek().kind;
-            let next = self.peek_nth(1).kind;
-
-            if self.at_module_header()
-                || (current.is_identifier() && next.is_macro_keyword())
-                || (current.is_identifier()
-                    && next == SyntaxKind::ColonColonEqual
-                    && self.peek_nth(2).kind != SyntaxKind::LBrace)
-                || (current == SyntaxKind::UppercaseIdent
-                    && next == SyntaxKind::KwTextualConvention)
-                || (current == SyntaxKind::UppercaseIdent && next == SyntaxKind::KwMacro)
-                || (current.is_identifier()
-                    && next == SyntaxKind::KwObject
-                    && self.peek_nth(2).kind == SyntaxKind::KwIdentifier)
-            {
+            if self.at_definition_start() {
                 break;
             }
+            let current = self.peek().kind;
+            let next = self.peek_nth(1).kind;
 
             self.advance();
             if current == SyntaxKind::ColonColonEqual
@@ -490,6 +489,22 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
             }
         }
         None
+    }
+
+    /// Whether a definition or a module header starts here.
+    fn at_definition_start(&self) -> bool {
+        let current = self.peek().kind;
+        let next = self.peek_nth(1).kind;
+        self.at_module_header()
+            || (current.is_identifier() && next.is_macro_keyword())
+            || (current.is_identifier()
+                && next == SyntaxKind::ColonColonEqual
+                && self.peek_nth(2).kind != SyntaxKind::LBrace)
+            || (current == SyntaxKind::UppercaseIdent && next == SyntaxKind::KwTextualConvention)
+            || (current == SyntaxKind::UppercaseIdent && next == SyntaxKind::KwMacro)
+            || (current.is_identifier()
+                && next == SyntaxKind::KwObject
+                && self.peek_nth(2).kind == SyntaxKind::KwIdentifier)
     }
 
     // ---- Module parsing ----
@@ -733,7 +748,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
     }
 
     fn parse_module_header(&mut self) -> Result<Ident, Diagnostic> {
-        let name_token = self.expect_identifier()?;
+        let name_token = self.take_identifier()?;
         let name = self.make_ident_with_validation(name_token);
 
         // Skip obsolete module OID before DEFINITIONS
@@ -1954,7 +1969,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
             return Ok(result);
         }
 
-        if kind.is_identifier() || kind.is_keyword() {
+        if (kind.is_identifier() || kind.is_keyword()) && !self.at_module_header() {
             let first_token = self.advance();
             let first_ident = self.make_ident(first_token);
 
@@ -2493,7 +2508,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
         self.expect(SyntaxKind::LBrace)?;
 
         let mut components = Vec::new();
-        while !self.check(SyntaxKind::RBrace) && !self.is_eof() && !self.at_module_header() {
+        while !self.check(SyntaxKind::RBrace) && !self.is_eof() && !self.at_definition_start() {
             if self.skip_stray_mark("expected OID component") {
                 continue;
             }
@@ -2521,7 +2536,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
                 })
             }
             SyntaxKind::LowercaseIdent | SyntaxKind::UppercaseIdent => {
-                let token = self.advance();
+                let token = self.expect_identifier()?;
                 let ident = self.make_ident(token);
 
                 // Check for qualified name: Module.name
@@ -2529,7 +2544,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
                     let next = self.peek_nth(1).kind;
                     if next == SyntaxKind::LowercaseIdent || next == SyntaxKind::UppercaseIdent {
                         self.advance(); // consume dot
-                        let name_token = self.advance();
+                        let name_token = self.expect_identifier()?;
                         let name_ident = self.make_ident(name_token);
 
                         // Check for qualified named number: Module.name(number)
