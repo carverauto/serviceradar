@@ -312,6 +312,26 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
 
   def continuation_schedule_in_seconds(_pause_ms), do: 0
 
+  @doc """
+  Computes the next cursor map after a batch finishes. A mid-batch
+  `:budget_exhausted` outcome keeps the previous cursor unchanged so the
+  continuation resumes idempotently without skipping unprocessed rows.
+  """
+  @spec next_cursor_after_batch(
+          map(),
+          String.t(),
+          list(),
+          :table_done | :continue | :budget_exhausted
+        ) ::
+          map()
+  def next_cursor_after_batch(cursor, _table, _rows, :budget_exhausted), do: cursor
+  def next_cursor_after_batch(cursor, table, _rows, :table_done), do: Map.delete(cursor, table)
+
+  def next_cursor_after_batch(cursor, table, rows, :continue) do
+    {last_key, _uid, _meta} = List.last(rows)
+    Map.put(cursor, table, last_key)
+  end
+
   defp run_config(config) do
     started_at = System.monotonic_time(:millisecond)
     deadline_ms = started_at + @max_run_duration_ms
@@ -324,6 +344,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
       completed_tables: config.completed_tables,
       batches_used: 0,
       deadline_ms: deadline_ms,
+      simulated_agent_ids_by_dest: %{},
       status: :completed
     }
 
@@ -418,10 +439,27 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
 
     with {:ok, rows} <- fetch_candidate_batch(entry, spec, cursor_value, config.batch_size),
          {:ok, resolution_map} <- resolve_batch_uids(rows),
-         {:ok, batch_stats} <-
-           process_batch(entry, spec, rows, resolution_map, config.mode, actor) do
+         {:ok, batch_outcome, batch_stats, next_sim_agents} <-
+           process_batch(
+             entry,
+             spec,
+             rows,
+             resolution_map,
+             config.mode,
+             actor,
+             state.deadline_ms,
+             state.simulated_agent_ids_by_dest
+           ) do
       batch_duration_ms = System.monotonic_time(:millisecond) - batch_started_at
-      table_done? = length(rows) < config.batch_size
+
+      table_done? = batch_outcome != :budget_exhausted and length(rows) < config.batch_size
+
+      cursor_outcome =
+        cond do
+          batch_outcome == :budget_exhausted -> :budget_exhausted
+          table_done? -> :table_done
+          true -> :continue
+        end
 
       :telemetry.execute(
         [:serviceradar, :identity_stranded_row_repair, :batch],
@@ -438,12 +476,19 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
         %{table: entry.table, mode: config.mode, completed: table_done?}
       )
 
-      next_state = update_state_after_batch(state, entry.table, rows, batch_stats, table_done?)
+      next_state =
+        state
+        |> Map.put(:simulated_agent_ids_by_dest, next_sim_agents)
+        |> update_state_after_batch(entry.table, rows, batch_stats, table_done?, cursor_outcome)
+
       budget_exhausted? = next_state.batches_used >= config.max_batches_per_job
       more_work? = not table_done? or has_more_tables
       now_ms = System.monotonic_time(:millisecond)
 
       cond do
+        batch_outcome == :budget_exhausted ->
+          {:ok, :paused, next_state}
+
         table_done? ->
           handle_table_done(
             has_more_tables,
@@ -483,7 +528,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
     end
   end
 
-  defp update_state_after_batch(state, table, rows, batch_stats, table_done?) do
+  defp update_state_after_batch(state, table, rows, batch_stats, table_done?, cursor_outcome) do
     prev = Map.fetch!(state.tables, table)
 
     updated = %{
@@ -499,13 +544,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
       complete: table_done?
     }
 
-    next_cursor =
-      if table_done? do
-        Map.delete(state.cursor, table)
-      else
-        {last_key, _uid, _meta} = List.last(rows)
-        Map.put(state.cursor, table, last_key)
-      end
+    next_cursor = next_cursor_after_batch(state.cursor, table, rows, cursor_outcome)
 
     next_completed =
       if table_done? and table not in state.completed_tables do
@@ -720,19 +759,29 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
     end
   end
 
-  defp process_batch(_entry, _spec, [], _resolution_map, _mode, _actor) do
-    {:ok, empty_batch_stats()}
+  defp process_batch(_entry, _spec, [], _resolution_map, _mode, _actor, _deadline_ms, sim_agents) do
+    {:ok, :done, empty_batch_stats(), sim_agents}
   end
 
-  defp process_batch(entry, spec, rows, resolution_map, mode, actor) do
-    {stats, repairable_groups} = classify_batch(entry, rows, resolution_map, mode, actor)
+  defp process_batch(entry, spec, rows, resolution_map, mode, actor, deadline_ms, sim_agents) do
+    {stats, repairable_groups, next_sim_agents} =
+      classify_batch(entry, rows, resolution_map, mode, actor, sim_agents)
 
     case mode do
       :dry_run ->
-        {:ok, stats}
+        {:ok, :done, stats, next_sim_agents}
 
       :apply ->
-        apply_groups(entry, spec, repairable_groups, actor, stats)
+        case apply_groups(entry, spec, repairable_groups, actor, stats, deadline_ms) do
+          {:ok, final_stats} ->
+            {:ok, :done, final_stats, next_sim_agents}
+
+          {:budget_exhausted, partial_stats} ->
+            {:ok, :budget_exhausted, partial_stats, next_sim_agents}
+
+          {:error, _} = error ->
+            error
+        end
     end
   end
 
@@ -741,7 +790,8 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
          rows,
          resolution_map,
          mode,
-         actor
+         actor,
+         sim_agents
        ) do
     initial_sets = %{
       candidates: MapSet.new(),
@@ -782,13 +832,25 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
         {from_uid, to_uid, path, Enum.reverse(rev_items)}
       end)
 
-    {stats, ordered_groups}
+    {stats, ordered_groups, sim_agents}
   end
 
-  defp classify_batch(entry, rows, resolution_map, mode, actor) do
-    {stats, grouped} =
-      Enum.reduce(rows, {empty_batch_stats(), %{}}, fn {key, from_uid, meta}, {acc, groups} ->
-        classify_row(entry, key, from_uid, meta, resolution_map, mode, actor, acc, groups)
+  defp classify_batch(entry, rows, resolution_map, mode, actor, sim_agents) do
+    {stats, grouped, next_sim_agents} =
+      Enum.reduce(rows, {empty_batch_stats(), %{}, sim_agents}, fn {key, from_uid, meta},
+                                                                   {acc, groups, sim_acc} ->
+        classify_row(
+          entry,
+          key,
+          from_uid,
+          meta,
+          resolution_map,
+          mode,
+          actor,
+          acc,
+          groups,
+          sim_acc
+        )
       end)
 
     ordered_groups =
@@ -798,7 +860,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
         {from_uid, to_uid, path, Enum.reverse(rev_items)}
       end)
 
-    {stats, ordered_groups}
+    {stats, ordered_groups, next_sim_agents}
   end
 
   defp classify_stateful_row_uid(
@@ -840,74 +902,141 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
     end
   end
 
-  defp classify_row(entry, key, from_uid, meta, resolution_map, mode, actor, acc, groups) do
+  defp classify_row(
+         entry,
+         key,
+         from_uid,
+         meta,
+         resolution_map,
+         mode,
+         actor,
+         acc,
+         groups,
+         sim_agents
+       ) do
     case Map.get(resolution_map, from_uid, :unchanged) do
       :unchanged ->
-        {acc, groups}
+        {acc, groups, sim_agents}
 
       {:error, {:cycle_detected, _path}} ->
-        {%{acc | cycles: acc.cycles + 1}, groups}
+        {%{acc | cycles: acc.cycles + 1}, groups, sim_agents}
 
       {:error, {:max_depth_exceeded, _path}} ->
-        {%{acc | depth_exceeded: acc.depth_exceeded + 1}, groups}
+        {%{acc | depth_exceeded: acc.depth_exceeded + 1}, groups, sim_agents}
 
       {:ok, _to_uid, %{status: status}} when status != :live ->
-        {%{acc | skipped_non_live_terminal: acc.skipped_non_live_terminal + 1}, groups}
+        {%{acc | skipped_non_live_terminal: acc.skipped_non_live_terminal + 1}, groups,
+         sim_agents}
 
       {:ok, to_uid, %{status: :live}} when to_uid == from_uid ->
-        {acc, groups}
+        {acc, groups, sim_agents}
 
       {:ok, to_uid, %{status: :live, path: path}} ->
-        if mode == :dry_run and dry_run_anchor_blocked?(entry.table, key, meta, to_uid, actor) do
-          {%{acc | skipped_anchor_blocked: acc.skipped_anchor_blocked + 1}, groups}
+        maybe_classify_live_row(
+          entry,
+          key,
+          from_uid,
+          to_uid,
+          path,
+          meta,
+          mode,
+          actor,
+          acc,
+          groups,
+          sim_agents
+        )
+    end
+  end
+
+  defp maybe_classify_live_row(
+         entry,
+         key,
+         from_uid,
+         to_uid,
+         path,
+         meta,
+         :dry_run,
+         actor,
+         acc,
+         groups,
+         sim_agents
+       ) do
+    case dry_run_agent_id(entry.table, key, meta) do
+      nil ->
+        accept_live_row(entry, key, from_uid, to_uid, path, meta, acc, groups, sim_agents)
+
+      agent_uid ->
+        transferred = Map.get(sim_agents, to_uid, MapSet.new())
+
+        if agent_id_conflicts?(agent_uid, to_uid, transferred, actor) do
+          {%{acc | skipped_anchor_blocked: acc.skipped_anchor_blocked + 1}, groups, sim_agents}
         else
-          item = if identifier_table?(entry.table), do: {key, meta}, else: key
-          next_acc = %{acc | candidates: acc.candidates + 1}
-
-          next_groups =
-            Map.update(groups, {from_uid, to_uid}, {path, [item]}, fn {existing_path, items} ->
-              {existing_path, [item | items]}
-            end)
-
-          {next_acc, next_groups}
+          updated_set = MapSet.put(transferred, agent_uid)
+          next_sim = Map.put(sim_agents, to_uid, updated_set)
+          accept_live_row(entry, key, from_uid, to_uid, path, meta, acc, groups, next_sim)
         end
     end
   end
 
-  defp dry_run_anchor_blocked?("platform.ocsf_agents", agent_uid, _meta, to_uid, actor) do
-    AgentAnchor.conflicts_with_anchor?(agent_uid, to_uid, actor)
+  defp maybe_classify_live_row(
+         entry,
+         key,
+         from_uid,
+         to_uid,
+         path,
+         meta,
+         :apply,
+         _actor,
+         acc,
+         groups,
+         sim_agents
+       ) do
+    accept_live_row(entry, key, from_uid, to_uid, path, meta, acc, groups, sim_agents)
   end
 
-  defp dry_run_anchor_blocked?(table, _id, meta, to_uid, actor)
-       when table in ["platform.device_identifiers", "platform.device_identifier_archive"] do
-    anchor_blocked_identifier?(meta, to_uid, actor)
+  defp accept_live_row(entry, key, from_uid, to_uid, path, meta, acc, groups, sim_agents) do
+    item = if identifier_table?(entry.table), do: {key, meta}, else: key
+    next_acc = %{acc | candidates: acc.candidates + 1}
+
+    next_groups =
+      Map.update(groups, {from_uid, to_uid}, {path, [item]}, fn {existing_path, items} ->
+        {existing_path, [item | items]}
+      end)
+
+    {next_acc, next_groups, sim_agents}
   end
 
-  defp dry_run_anchor_blocked?(_table, _key, _meta, _to_uid, _actor), do: false
+  defp dry_run_agent_id("platform.ocsf_agents", agent_uid, _meta)
+       when is_binary(agent_uid) and agent_uid != "",
+       do: agent_uid
+
+  defp dry_run_agent_id(table, _id, %{identifier_type: "agent_id", identifier_value: agent_uid})
+       when table in ["platform.device_identifiers", "platform.device_identifier_archive"] and
+              is_binary(agent_uid) and
+              agent_uid != "",
+       do: agent_uid
+
+  defp dry_run_agent_id(_table, _key, _meta), do: nil
 
   defp identifier_table?(table) do
     table in ["platform.device_identifiers", "platform.device_identifier_archive"]
   end
 
-  defp anchor_blocked_identifier?(
-         %{identifier_type: "agent_id", identifier_value: agent_uid},
-         to_uid,
-         actor
-       )
-       when is_binary(agent_uid) and agent_uid != "" do
-    AgentAnchor.conflicts_with_anchor?(agent_uid, to_uid, actor)
+  defp agent_id_conflicts?(agent_uid, to_uid, transferred_agent_ids, actor) do
+    AgentAnchor.conflicts_with_anchor?(agent_uid, to_uid, actor) or
+      (Enum.any?(transferred_agent_ids, &(&1 != agent_uid)) and
+         Enum.any?(AgentAnchor.anchored_device_uids(agent_uid, actor), &(&1 != to_uid)))
   end
 
-  defp anchor_blocked_identifier?(_meta, _to_uid, _actor), do: false
-
-  defp apply_groups(_entry, _spec, [], _actor, stats), do: {:ok, stats}
+  defp apply_groups(_entry, _spec, [], _actor, stats, _deadline_ms), do: {:ok, stats}
 
   defp apply_groups(
          %{table: "platform.stateful_alert_rule_states"} = entry,
          spec,
          groups,
          actor,
-         stats
+         stats,
+         deadline_ms
        ) do
     classified_ids =
       Enum.reduce(groups, MapSet.new(), fn {_from_uid, _to_uid, _path, keys}, acc ->
@@ -920,33 +1049,38 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
                                                                         {:ok,
                                                                          {acc, repaired_ids,
                                                                           remaining_candidate_ids}} ->
-      case apply_group(entry, spec, from_uid, to_uid, path, keys, actor) do
-        {:ok, outcome} ->
-          next_repaired_ids =
-            Enum.reduce(Map.get(outcome, :repaired_ids, []), repaired_ids, &MapSet.put(&2, &1))
+      if time_budget_exhausted?(deadline_ms, System.monotonic_time(:millisecond)) do
+        {:halt, {:budget_exhausted, acc}}
+      else
+        case apply_group(entry, spec, from_uid, to_uid, path, keys, actor) do
+          {:ok, outcome} ->
+            next_repaired_ids =
+              Enum.reduce(Map.get(outcome, :repaired_ids, []), repaired_ids, &MapSet.put(&2, &1))
 
-          next_remaining =
-            if outcome.candidate_adjustment == 0 do
-              Enum.reduce(keys, remaining_candidate_ids, &MapSet.put(&2, &1))
-            else
-              remaining_candidate_ids
-            end
+            next_remaining =
+              if outcome.candidate_adjustment == 0 do
+                Enum.reduce(keys, remaining_candidate_ids, &MapSet.put(&2, &1))
+              else
+                remaining_candidate_ids
+              end
 
-          next_acc = %{
-            acc
-            | repaired: MapSet.size(next_repaired_ids),
-              skipped_non_live_terminal:
-                acc.skipped_non_live_terminal + outcome.skipped_non_live_terminal,
-              skipped_anchor_blocked: acc.skipped_anchor_blocked + outcome.skipped_anchor_blocked,
-              skipped_chain_changed: acc.skipped_chain_changed + outcome.skipped_chain_changed,
-              cycles: acc.cycles + outcome.cycles,
-              depth_exceeded: acc.depth_exceeded + outcome.depth_exceeded
-          }
+            next_acc = %{
+              acc
+              | repaired: MapSet.size(next_repaired_ids),
+                skipped_non_live_terminal:
+                  acc.skipped_non_live_terminal + outcome.skipped_non_live_terminal,
+                skipped_anchor_blocked:
+                  acc.skipped_anchor_blocked + outcome.skipped_anchor_blocked,
+                skipped_chain_changed: acc.skipped_chain_changed + outcome.skipped_chain_changed,
+                cycles: acc.cycles + outcome.cycles,
+                depth_exceeded: acc.depth_exceeded + outcome.depth_exceeded
+            }
 
-          {:cont, {:ok, {next_acc, next_repaired_ids, next_remaining}}}
+            {:cont, {:ok, {next_acc, next_repaired_ids, next_remaining}}}
 
-        {:error, _} = error ->
-          {:halt, error}
+          {:error, _} = error ->
+            {:halt, error}
+        end
       end
     end)
     |> case do
@@ -954,31 +1088,39 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
         skipped_only_count = MapSet.size(classified_ids) - MapSet.size(remaining_candidate_ids)
         {:ok, %{final_stats | candidates: max(final_stats.candidates - skipped_only_count, 0)}}
 
+      {:budget_exhausted, partial_stats} ->
+        {:budget_exhausted, partial_stats}
+
       {:error, _} = error ->
         error
     end
   end
 
-  defp apply_groups(entry, spec, groups, actor, stats) do
+  defp apply_groups(entry, spec, groups, actor, stats, deadline_ms) do
     Enum.reduce_while(groups, {:ok, stats}, fn {from_uid, to_uid, path, keys}, {:ok, acc} ->
-      case apply_group(entry, spec, from_uid, to_uid, path, keys, actor) do
-        {:ok, outcome} ->
-          next_acc = %{
-            acc
-            | candidates: max(acc.candidates - outcome.candidate_adjustment, 0),
-              repaired: acc.repaired + outcome.repaired,
-              skipped_non_live_terminal:
-                acc.skipped_non_live_terminal + outcome.skipped_non_live_terminal,
-              skipped_anchor_blocked: acc.skipped_anchor_blocked + outcome.skipped_anchor_blocked,
-              skipped_chain_changed: acc.skipped_chain_changed + outcome.skipped_chain_changed,
-              cycles: acc.cycles + outcome.cycles,
-              depth_exceeded: acc.depth_exceeded + outcome.depth_exceeded
-          }
+      if time_budget_exhausted?(deadline_ms, System.monotonic_time(:millisecond)) do
+        {:halt, {:budget_exhausted, acc}}
+      else
+        case apply_group(entry, spec, from_uid, to_uid, path, keys, actor) do
+          {:ok, outcome} ->
+            next_acc = %{
+              acc
+              | candidates: max(acc.candidates - outcome.candidate_adjustment, 0),
+                repaired: acc.repaired + outcome.repaired,
+                skipped_non_live_terminal:
+                  acc.skipped_non_live_terminal + outcome.skipped_non_live_terminal,
+                skipped_anchor_blocked:
+                  acc.skipped_anchor_blocked + outcome.skipped_anchor_blocked,
+                skipped_chain_changed: acc.skipped_chain_changed + outcome.skipped_chain_changed,
+                cycles: acc.cycles + outcome.cycles,
+                depth_exceeded: acc.depth_exceeded + outcome.depth_exceeded
+            }
 
-          {:cont, {:ok, next_acc}}
+            {:cont, {:ok, next_acc}}
 
-        {:error, _} = error ->
-          {:halt, error}
+          {:error, _} = error ->
+            {:halt, error}
+        end
       end
     end)
   end
@@ -1080,39 +1222,31 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
 
   defp apply_table_strategy(%{table: table} = entry, spec, from_uid, to_uid, items, actor)
        when table in ["platform.device_identifiers", "platform.device_identifier_archive"] do
-    {blocked, allowed} =
+    {agent_items, other_items} =
       Enum.split_with(items, fn {_id, meta} ->
-        anchor_blocked_identifier?(meta, to_uid, actor)
+        match?(
+          %{identifier_type: "agent_id", identifier_value: val} when is_binary(val) and val != "",
+          meta
+        )
       end)
 
-    allowed_ids = Enum.map(allowed, fn {id, _meta} -> id end)
-
-    update_result =
-      case allowed_ids do
-        [] ->
-          {:ok, 0}
-
-        ids ->
-          sql = """
-          UPDATE #{entry.table}
-          SET #{spec.set_clause}
-          WHERE #{device_col(entry)} = $1
-            AND id = ANY($3::bigint[])
-          """
-
-          case Repo.query(sql, [from_uid, to_uid, ids]) do
-            {:ok, %{num_rows: count}} -> {:ok, count}
-            {:error, _} = error -> error
-          end
-      end
-
-    with {:ok, count} <- update_result,
-         :ok <- maybe_bump_identity_revisions(count, from_uid, to_uid) do
+    with {:ok, other_count} <-
+           update_identifier_ids(
+             entry,
+             spec,
+             from_uid,
+             to_uid,
+             Enum.map(other_items, &elem(&1, 0))
+           ),
+         {:ok, agent_count, blocked_count} <-
+           apply_agent_identifier_items(entry, spec, from_uid, to_uid, agent_items, actor),
+         total_count = other_count + agent_count,
+         :ok <- maybe_bump_identity_revisions(total_count, from_uid, to_uid) do
       {:ok,
        %{
-         repaired: count,
+         repaired: total_count,
          skipped_non_live_terminal: 0,
-         skipped_anchor_blocked: length(blocked)
+         skipped_anchor_blocked: blocked_count
        }}
     end
   end
@@ -1377,6 +1511,48 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
 
       {:error, _} = error ->
         error
+    end
+  end
+
+  defp update_identifier_ids(_entry, _spec, _from_uid, _to_uid, []), do: {:ok, 0}
+
+  defp update_identifier_ids(entry, spec, from_uid, to_uid, ids) do
+    sql = """
+    UPDATE #{entry.table}
+    SET #{spec.set_clause}
+    WHERE #{device_col(entry)} = $1
+      AND id = ANY($3::bigint[])
+    """
+
+    case Repo.query(sql, [from_uid, to_uid, ids]) do
+      {:ok, %{num_rows: count}} -> {:ok, count}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp apply_agent_identifier_items(entry, spec, from_uid, to_uid, agent_items, actor) do
+    agent_items
+    |> Enum.sort_by(&elem(&1, 0))
+    |> Enum.reduce_while({:ok, 0, 0, MapSet.new()}, fn {id, %{identifier_value: agent_uid}},
+                                                       {:ok, moved, blocked, transferred} ->
+      if agent_id_conflicts?(agent_uid, to_uid, transferred, actor) do
+        {:cont, {:ok, moved, blocked + 1, transferred}}
+      else
+        case update_identifier_ids(entry, spec, from_uid, to_uid, [id]) do
+          {:ok, count} ->
+            next_transferred =
+              if count > 0, do: MapSet.put(transferred, agent_uid), else: transferred
+
+            {:cont, {:ok, moved + count, blocked, next_transferred}}
+
+          {:error, _} = error ->
+            {:halt, error}
+        end
+      end
+    end)
+    |> case do
+      {:ok, moved, blocked, _transferred} -> {:ok, moved, blocked}
+      {:error, _} = error -> error
     end
   end
 

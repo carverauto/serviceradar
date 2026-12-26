@@ -548,44 +548,68 @@ defmodule ServiceRadar.Inventory.Identity.Reassignments do
   defp do_reassign_agents(from_id, to_id, actor, uids) do
     base_query = Ash.Query.for_read(Agent, :read, %{}, actor: actor)
 
-    query =
+    case_result =
       case uids do
-        nil -> Ash.Query.filter(base_query, device_uid == ^from_id)
-        list -> Ash.Query.filter(base_query, device_uid == ^from_id and uid in ^list)
+        nil ->
+          Ash.Query.filter(base_query, device_uid == ^from_id)
+
+        list ->
+          Ash.Query.filter(base_query, device_uid == ^from_id and uid in ^list)
       end
+
+    query = Ash.Query.sort(case_result, uid: :asc)
 
     case Ash.read(query, actor: actor) do
       {:ok, []} ->
         {:ok, %{moved: 0, blocked: 0}}
 
       {:ok, agents} ->
-        {to_move, blocked} =
-          Enum.split_with(agents, fn agent ->
-            not AgentAnchor.conflicts_with_anchor?(agent.uid, to_id, actor)
-          end)
-
-        Enum.each(blocked, fn agent ->
-          Logger.warning(
-            "Reassignments: refusing to repoint agent #{agent.uid} onto #{to_id} " <>
-              "during merge of #{from_id} -> #{to_id}: survivor conflicts with the " <>
-              "agent's behavioral anchor"
-          )
-
-          :telemetry.execute(
-            [:serviceradar, :identity_reconciler, :agent_link, :reassign_blocked],
-            %{count: 1},
-            %{agent_uid: agent.uid, from_device_id: from_id, to_device_id: to_id}
-          )
-        end)
-
-        case reassign_records(to_move, %{device_uid: to_id}, actor: actor) do
-          :ok -> {:ok, %{moved: length(to_move), blocked: length(blocked)}}
-          {:error, _} = error -> error
-        end
+        reassign_agents_sequentially(agents, from_id, to_id, actor)
 
       {:error, _} = error ->
         error
     end
+  end
+
+  defp reassign_agents_sequentially(agents, from_id, to_id, actor) do
+    agents
+    |> Enum.sort_by(& &1.uid)
+    |> Enum.reduce_while({:ok, %{moved: 0, blocked: 0}, MapSet.new()}, fn agent,
+                                                                          {:ok, acc, transferred} ->
+      if agent_conflicts_with_destination?(agent.uid, to_id, transferred, actor) do
+        Logger.warning(
+          "Reassignments: refusing to repoint agent #{agent.uid} onto #{to_id} " <>
+            "during merge of #{from_id} -> #{to_id}: survivor conflicts with the " <>
+            "agent's behavioral anchor"
+        )
+
+        :telemetry.execute(
+          [:serviceradar, :identity_reconciler, :agent_link, :reassign_blocked],
+          %{count: 1},
+          %{agent_uid: agent.uid, from_device_id: from_id, to_device_id: to_id}
+        )
+
+        {:cont, {:ok, %{acc | blocked: acc.blocked + 1}, transferred}}
+      else
+        case reassign_records([agent], %{device_uid: to_id}, actor: actor) do
+          :ok ->
+            {:cont, {:ok, %{acc | moved: acc.moved + 1}, MapSet.put(transferred, agent.uid)}}
+
+          {:error, _} = error ->
+            {:halt, error}
+        end
+      end
+    end)
+    |> case do
+      {:ok, counts, _transferred} -> {:ok, counts}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp agent_conflicts_with_destination?(agent_uid, to_id, transferred, actor) do
+    AgentAnchor.conflicts_with_anchor?(agent_uid, to_id, actor) or
+      (Enum.any?(transferred, &(&1 != agent_uid)) and
+         Enum.any?(AgentAnchor.anchored_device_uids(agent_uid, actor), &(&1 != to_id)))
   end
 
   @doc """

@@ -418,6 +418,72 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
            ) == src.uid
   end
 
+  test "two stranded agent_id rows in one batch evaluate sequentially without batch-boundary drift",
+       %{actor: actor} do
+    assert {:ok, baseline} =
+             run_until_complete(%{
+               "mode" => "dry_run",
+               "batch_size" => 500,
+               "max_batches_per_job" => 50,
+               "pause_ms" => 0
+             })
+
+    src = create_device(actor, "seq-src")
+    dst = create_device(actor, "seq-dst")
+    home_y = create_device(actor, "seq-home-y")
+    agent_x = "agent-seq-x-#{System.unique_integer([:positive])}"
+    agent_y = "agent-seq-y-#{System.unique_integer([:positive])}"
+
+    # dst intentionally starts with no agent identity; Y is anchored on live home_y.
+    Repo.query!("UPDATE platform.ocsf_devices SET agent_id = $2 WHERE uid = $1", [
+      home_y.uid,
+      agent_y
+    ])
+
+    tombstone_device(src, "merged", actor)
+    insert_merge(src.uid, dst.uid)
+
+    ident_x_id = insert_device_identifier(src.uid, "agent_id", agent_x)
+    ident_y_id = insert_device_identifier(src.uid, "agent_id", agent_y)
+
+    assert {:ok, dry_report} =
+             run_until_complete(%{
+               "mode" => "dry_run",
+               "batch_size" => 500,
+               "max_batches_per_job" => 50,
+               "pause_ms" => 0
+             })
+
+    assert delta(dry_report, baseline, "platform.device_identifiers", :candidates) == 1
+
+    assert delta(dry_report, baseline, "platform.device_identifiers", :skipped_anchor_blocked) ==
+             1
+
+    assert {:ok, apply_report} =
+             run_until_complete(%{
+               "mode" => "apply",
+               "confirm_apply" => true,
+               "batch_size" => 500,
+               "max_batches_per_job" => 50,
+               "pause_ms" => 0
+             })
+
+    assert delta(apply_report, baseline, "platform.device_identifiers", :candidates) == 1
+
+    assert delta(apply_report, baseline, "platform.device_identifiers", :skipped_anchor_blocked) ==
+             1
+
+    assert fetch_single_value(
+             "SELECT device_id FROM platform.device_identifiers WHERE id = $1",
+             [ident_x_id]
+           ) == dst.uid
+
+    assert fetch_single_value(
+             "SELECT device_id FROM platform.device_identifiers WHERE id = $1",
+             [ident_y_id]
+           ) == src.uid
+  end
+
   test "IdentityMaintenanceScheduler tick schedules maintenance workers without enqueueing IdentityStrandedRowRepair" do
     assert ObanSupport.available?()
     prefix = ObanSupport.prefix()

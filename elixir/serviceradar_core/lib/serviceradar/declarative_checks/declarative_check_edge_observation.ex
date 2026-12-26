@@ -15,6 +15,7 @@ defmodule ServiceRadar.DeclarativeChecks.DeclarativeCheckEdgeObservation do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.DeclarativeChecks.DeclarativeCheck
   alias ServiceRadar.Policies.Checks.ActorHasPermission
+  alias ServiceRadar.Repo
 
   require Ash.Query
 
@@ -39,7 +40,7 @@ defmodule ServiceRadar.DeclarativeChecks.DeclarativeCheckEdgeObservation do
 
   postgres do
     table "declarative_check_edge_observations"
-    repo ServiceRadar.Repo
+    repo Repo
     schema "platform"
 
     identity_index_names unique_observation: "declarative_check_edge_observations_uidx"
@@ -231,24 +232,64 @@ defmodule ServiceRadar.DeclarativeChecks.DeclarativeCheckEdgeObservation do
     else
       actor = Keyword.get(opts, :actor, @system_actor)
 
-      case load_device_rows(from_uid, Keyword.get(opts, :ids), actor) do
-        {:ok, rows} ->
-          repoint_observations(rows, from_uid, to_uid, actor)
-
-        {:error, _} = err ->
-          err
-      end
+      Repo.transaction(fn ->
+        with {:ok, rows} <- load_locked_device_rows(from_uid, Keyword.get(opts, :ids), actor),
+             {:ok, count} <- repoint_observations(rows, from_uid, to_uid, actor) do
+          count
+        else
+          {:error, err} -> Repo.rollback(err)
+        end
+      end)
     end
   end
 
-  defp load_device_rows(from_uid, nil, actor), do: list_by_device(from_uid, actor: actor)
-  defp load_device_rows(_from_uid, [], _actor), do: {:ok, []}
+  defp load_locked_device_rows(_from_uid, [], _actor), do: {:ok, []}
 
-  defp load_device_rows(from_uid, ids, actor) when is_list(ids) do
-    __MODULE__
-    |> Ash.Query.for_read(:read, %{}, actor: actor)
-    |> Ash.Query.filter(device_uid == ^from_uid and id in ^ids)
-    |> Ash.read(actor: actor)
+  defp load_locked_device_rows(from_uid, ids, actor) do
+    lock_result =
+      case ids do
+        nil ->
+          Repo.query(
+            """
+            SELECT id::text
+            FROM platform.declarative_check_edge_observations
+            WHERE device_uid = $1
+            ORDER BY id ASC
+            FOR UPDATE
+            """,
+            [from_uid]
+          )
+
+        list when is_list(list) ->
+          Repo.query(
+            """
+            SELECT id::text
+            FROM platform.declarative_check_edge_observations
+            WHERE device_uid = $1
+              AND id = ANY($2::text[]::uuid[])
+            ORDER BY id ASC
+            FOR UPDATE
+            """,
+            [from_uid, list]
+          )
+      end
+
+    case lock_result do
+      {:ok, %{rows: []}} ->
+        {:ok, []}
+
+      {:ok, %{rows: rows}} ->
+        locked_ids = Enum.map(rows, fn [id] -> id end)
+
+        __MODULE__
+        |> Ash.Query.for_read(:read, %{}, actor: actor)
+        |> Ash.Query.filter(device_uid == ^from_uid and id in ^locked_ids)
+        |> Ash.Query.sort(id: :asc)
+        |> Ash.read(actor: actor)
+
+      {:error, _} = err ->
+        err
+    end
   end
 
   defp repoint_observations(rows, from_uid, to_uid, actor) do
@@ -265,20 +306,27 @@ defmodule ServiceRadar.DeclarativeChecks.DeclarativeCheckEdgeObservation do
 
       case Ash.read_one(query, actor: actor) do
         {:ok, %{__struct__: __MODULE__}} ->
-          case Ash.destroy(row, actor: actor) do
-            :ok -> {:cont, {:ok, count + 1}}
+          case Repo.query(
+                 "DELETE FROM platform.declarative_check_edge_observations WHERE id = $1::text::uuid AND device_uid = $2",
+                 [row.id, from_uid]
+               ) do
+            {:ok, %{num_rows: deleted}} -> {:cont, {:ok, count + deleted}}
             {:error, err} -> {:halt, {:error, err}}
           end
 
         _ ->
-          row
-          |> Ash.Changeset.for_update(:reassign_device, %{
-            device_uid: to_uid,
-            target_key: target_key
-          })
-          |> Ash.update(actor: actor)
-          |> case do
-            {:ok, _} -> {:cont, {:ok, count + 1}}
+          case Repo.query(
+                 """
+                 UPDATE platform.declarative_check_edge_observations
+                 SET device_uid = $2,
+                     target_key = $3,
+                     updated_at = (now() AT TIME ZONE 'utc')
+                 WHERE id = $1::text::uuid
+                   AND device_uid = $4
+                 """,
+                 [row.id, to_uid, target_key, from_uid]
+               ) do
+            {:ok, %{num_rows: updated_count}} -> {:cont, {:ok, count + updated_count}}
             {:error, err} -> {:halt, {:error, err}}
           end
       end

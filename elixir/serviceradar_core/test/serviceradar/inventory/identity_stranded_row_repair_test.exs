@@ -224,6 +224,34 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairTest do
       assert IdentityStrandedRowRepair.continuation_schedule_in_seconds(1_001) == 2
       assert IdentityStrandedRowRepair.continuation_schedule_in_seconds(60_000) == 60
     end
+
+    test "next_cursor_after_batch preserves previous cursor on mid-batch budget exhaustion" do
+      table = "platform.alerts"
+      prev_cursor = %{table => "01950000-0000-7000-8000-000000000001"}
+      rows = [{"01950000-0000-7000-8000-000000000002", "sr:repair-a", nil}]
+
+      assert IdentityStrandedRowRepair.next_cursor_after_batch(
+               prev_cursor,
+               table,
+               rows,
+               :budget_exhausted
+             ) == prev_cursor
+
+      assert IdentityStrandedRowRepair.next_cursor_after_batch(
+               prev_cursor,
+               table,
+               rows,
+               :continue
+             ) ==
+               %{table => "01950000-0000-7000-8000-000000000002"}
+
+      assert IdentityStrandedRowRepair.next_cursor_after_batch(
+               prev_cursor,
+               table,
+               rows,
+               :table_done
+             ) == %{}
+    end
   end
 
   describe "perform/1 and job registration" do
