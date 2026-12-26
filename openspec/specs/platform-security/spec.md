@@ -45,13 +45,21 @@ The system SHALL provide `ServiceRadarWebNGWeb.Plugs.RateLimit` that maps a buck
 
 The system SHALL apply a defense-in-depth response-header policy via `ServiceRadarWebNGWeb.Plugs.SecurityHeaders`. The policy MUST include a Content Security Policy (initially shipped in report-only mode), HSTS when the request scheme is `https`, `Referrer-Policy: strict-origin-when-cross-origin`, a Permissions-Policy that denies camera/microphone/geolocation/payment by default, and `X-Permitted-Cross-Domain-Policies: none`. The CSP MUST be switchable between report-only and enforced via runtime configuration without redeploy. Individual routes MAY opt out of CSP for documented reasons via a plug option.
 
-#### Scenario: Report-only mode emits the header without enforcing
-- **WHEN** CSP is configured for report-only
-- **THEN** responses include `content-security-policy-report-only` and the page renders without CSP-driven blocking
+In both modes, the plug MUST send `X-Frame-Options: SAMEORIGIN` even on responses without a CSP. On responses with a CSP, the browser MUST receive an enforced policy covering `frame-ancestors`, `base-uri` and `object-src`.
+
+#### Scenario: Report-only mode enforces three directives
+- **WHEN** a route supplies a CSP in report-only mode
+- **THEN** the response includes the full policy with its configured `report-uri` in `content-security-policy-report-only`, which reports violations without blocking anything
+- **AND** a separate `content-security-policy` header enforces only `frame-ancestors 'self'; base-uri 'self'; object-src 'none'`
+
+#### Scenario: Report-only mode blocks cross-origin framing
+- **WHEN** another origin tries to frame a page served with a CSP in report-only mode
+- **THEN** the browser refuses to display the page in the frame
 
 #### Scenario: Enforce mode blocks violating content
 - **WHEN** CSP is flipped to enforce via runtime config
-- **THEN** responses include `content-security-policy` and the browser blocks content that violates the directives
+- **THEN** the browser enforces the full policy in a single `content-security-policy` header
+- **AND** the plug adds only missing directives from the three enforced in report-only mode, matching names case-insensitively and preserving existing values such as `frame-ancestors 'none'`
 
 #### Scenario: CSP violation reports land in the security event stream
 - **WHEN** a browser posts a CSP violation report to `/api/security/csp-report`
