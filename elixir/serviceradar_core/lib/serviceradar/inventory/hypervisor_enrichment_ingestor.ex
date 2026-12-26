@@ -19,6 +19,7 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
   alias ServiceRadar.Inventory.DeviceClaimPolicy
   alias ServiceRadar.Inventory.DevicePubSub
   alias ServiceRadar.Inventory.Identity.Address
+  alias ServiceRadar.Inventory.Identity.DecisionLog
   alias ServiceRadar.Inventory.Identity.GuestAddress
   alias ServiceRadar.Inventory.Identity.IdentityProjections
   alias ServiceRadar.Inventory.Identity.Mac
@@ -1159,13 +1160,6 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
       |> Enum.map(&Map.get(&1, :device_uid))
       |> Enum.filter(&present?/1)
 
-    names =
-      candidates
-      |> Enum.flat_map(fn record ->
-        [Map.get(record, :name), node_name_from_provider_ref(Map.get(record, :provider_ref))]
-      end)
-      |> Enum.filter(&present?/1)
-
     with {:ok, integration_identity} <- integration_identity_by_ref(records),
          {:ok, node_candidates} <- node_candidate_identity_by_host(records),
          {:ok, guest_resolution} <-
@@ -1175,7 +1169,7 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
              actor
            ),
          {:ok, host_network_identity} <- network_identity_by_host(records, actor),
-         {:ok, devices} <- lookup_devices(current_uids, names, actor) do
+         {:ok, devices} <- lookup_devices(current_uids, actor) do
       network_identity = guest_resolution.by_ref
       guest_identity_maps = [integration_identity, network_identity]
       host_identity_maps = [integration_identity, host_network_identity, node_candidates]
@@ -1300,10 +1294,14 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
           _ ->
             # Records left without a device_uid get resolved by the follow-up
             # resolve_existing_device_uids pass via the integration_id identifier
-            # rows the reconciler registered for these updates.
+            # rows the reconciler registered for these updates. Run batches serially
+            # so each committed batch immediately records its name reviews before
+            # a later batch can fail.
             SyncIngestor.ingest_updates(updates,
               actor: actor,
-              availability_evidence: &availability_observation/1
+              availability_evidence: &availability_observation/1,
+              batch_concurrency: 1,
+              on_batch_committed: &record_name_reviews/1
             )
         end
 
@@ -1729,36 +1727,14 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
 
   defp available_status?(_status), do: false
 
-  defp lookup_devices([], [], _actor), do: {:ok, %{by_uid: %{}, by_name: %{}}}
+  defp lookup_devices([], _actor), do: {:ok, %{by_uid: %{}}}
 
-  defp lookup_devices(uids, names, _actor) do
+  defp lookup_devices(uids, _actor) do
     uids = Enum.uniq(uids)
 
-    # Hostname matching is case-insensitive: hypervisors and discovery
-    # sources disagree on hostname casing, which must not fork identity.
-    names =
-      names
-      |> Enum.map(&normalize_lookup_key/1)
-      |> Enum.filter(&present?/1)
-      |> Enum.uniq()
-
-    case Repo.query(device_lookup_sql(), [uids, names]) do
+    case Repo.query(device_lookup_sql(), [uids]) do
       {:ok, %{rows: rows}} ->
-        {:ok,
-         %{
-           by_uid: Map.new(rows, fn [uid, _name, _hostname, _retired] -> {uid, uid} end),
-           by_name:
-             rows
-             |> Enum.reject(fn [_uid, _name, _hostname, retired] -> retired end)
-             |> Enum.flat_map(fn [uid, name, hostname, _retired] ->
-               [
-                 {normalize_lookup_key(name), uid},
-                 {normalize_lookup_key(hostname), uid}
-               ]
-             end)
-             |> Enum.reject(fn {key, _uid} -> is_nil(key) end)
-             |> Map.new()
-         }}
+        {:ok, %{by_uid: Map.new(rows, fn [uid] -> {uid, uid} end)}}
 
       {:error, reason} ->
         Logger.warning("Hypervisor enrichment device lookup failed: #{inspect(reason)}")
@@ -1768,19 +1744,134 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
 
   defp device_lookup_sql do
     """
-    SELECT uid, name, hostname, source_retired_at IS NOT NULL AS retired
+    SELECT uid
     FROM platform.ocsf_devices
-    -- The uid arm still returns a marked record this batch already points at.
-    -- Name indexing skips that row: a source_retired record is awaiting deletion,
-    -- so sharing its name or hostname must not adopt it.
+    -- Returns only live records this batch already points at by uid; names are
+    -- never lookup keys (D7).
     WHERE deleted_at IS NULL
-      AND (
-        uid = ANY($1::text[])
-        OR LOWER(name) = ANY($2::text[])
-        OR LOWER(hostname) = ANY($2::text[])
-      )
+      AND uid = ANY($1::text[])
     """
   end
+
+  # D1/D7: for each device this batch created with a non-empty hostname, open a
+  # hostname_agreement_not_identity review when exactly one other live,
+  # non-retired device in its partition carries that name or hostname.
+  defp record_name_reviews(created_records) do
+    candidates =
+      Enum.flat_map(created_records, fn record ->
+        case trimmed_binary(Map.get(record, :hostname)) do
+          nil ->
+            []
+
+          name ->
+            [
+              %{
+                uid: record.uid,
+                partition: Map.get(record, :partition) || "default",
+                name: name,
+                lookup_name: String.downcase(name),
+                ip: trimmed_binary(Map.get(record, :ip))
+              }
+            ]
+        end
+      end)
+
+    case candidates do
+      [] ->
+        :ok
+
+      _ ->
+        case unique_name_matches(candidates) do
+          [] -> :ok
+          decisions -> DecisionLog.record_many(decisions)
+        end
+    end
+  rescue
+    e ->
+      Logger.warning(
+        "HypervisorEnrichmentIngestor: name review recording failed: #{Exception.message(e)}"
+      )
+
+      :ok
+  end
+
+  defp unique_name_matches(candidates) do
+    uids = Enum.map(candidates, & &1.uid)
+    partitions = Enum.map(candidates, & &1.partition)
+    lookup_names = Enum.map(candidates, & &1.lookup_name)
+
+    sql = """
+    WITH wanted(uid, partition, lookup_name) AS (
+      SELECT * FROM unnest($1::text[], $2::text[], $3::text[])
+    ),
+    matches AS (
+      SELECT cand.uid,
+             COALESCE(cand.partition, 'default') AS partition,
+             LOWER(cand.name) AS lower_name,
+             LOWER(cand.hostname) AS lower_hostname
+      FROM platform.ocsf_devices cand
+      WHERE cand.deleted_at IS NULL
+        AND cand.source_retired_at IS NULL
+        AND COALESCE(cand.partition, 'default') = ANY($2::text[])
+        AND (LOWER(cand.name) = ANY($3::text[]) OR LOWER(cand.hostname) = ANY($3::text[]))
+    )
+    SELECT w.uid, MIN(m.uid) AS matched_uid
+    FROM wanted w
+    JOIN matches m
+      ON m.partition = w.partition
+     AND m.uid <> w.uid
+     AND (m.lower_name = w.lookup_name OR m.lower_hostname = w.lookup_name)
+    GROUP BY w.uid
+    HAVING COUNT(DISTINCT m.uid) = 1
+    """
+
+    case Repo.query(sql, [uids, partitions, lookup_names]) do
+      {:ok, %{rows: rows}} ->
+        matches_by_uid = Map.new(rows, fn [uid, matched_uid] -> {uid, matched_uid} end)
+
+        candidates
+        |> Enum.flat_map(fn candidate ->
+          case Map.get(matches_by_uid, candidate.uid) do
+            matched_uid when is_binary(matched_uid) ->
+              [
+                %{
+                  kind: :policy_block,
+                  reason: "hostname_agreement_not_identity",
+                  device_uids: [candidate.uid, matched_uid],
+                  subject: candidate.ip,
+                  source: "hypervisor_name",
+                  evidence: %{
+                    "name" => candidate.name,
+                    "ip" => candidate.ip,
+                    "incoming_device_uid" => candidate.uid,
+                    "existing_device_uid" => matched_uid
+                  }
+                }
+              ]
+
+            nil ->
+              []
+          end
+        end)
+        |> Enum.uniq_by(&Enum.sort(&1.device_uids))
+
+      {:error, reason} ->
+        Logger.warning(
+          "HypervisorEnrichmentIngestor: name review lookup failed: #{inspect(reason)}"
+        )
+
+        []
+    end
+  end
+
+  defp trimmed_binary(value) when is_binary(value) do
+    case String.trim(value) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp trimmed_binary(_value), do: nil
 
   # Map host/guest provider refs to existing devices via their
   # integration_id identifier rows. The stable (v2) id from the record
@@ -3188,7 +3279,7 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
     Map.put(
       record,
       :device_uid,
-      resolved_device_uid(record, devices, identity_maps, current_uid, refs)
+      resolved_device_uid(devices, identity_maps, current_uid, refs)
     )
   end
 
@@ -3200,31 +3291,20 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
     Map.put(
       record,
       :device_uid,
-      resolved_device_uid(record, devices, identity_maps, current_uid, refs)
+      resolved_device_uid(devices, identity_maps, current_uid, refs)
     )
   end
 
-  defp resolved_device_uid(record, devices, identity_maps, current_uid, refs) do
+  defp resolved_device_uid(devices, identity_maps, current_uid, refs) do
     Map.get(devices.by_uid, current_uid) ||
       lookup_device_by_identity_maps(refs, identity_maps) ||
-      maybe_lookup_device_by_record_name(record, devices) ||
       existing_sr_uid(current_uid)
-  end
-
-  defp maybe_lookup_device_by_record_name(record, devices) do
-    if authoritative_v3_record?(record) do
-      nil
-    else
-      lookup_device_by_record_name(record, devices)
-    end
   end
 
   defp authoritative_v3_record?(record) when is_map(record) do
     Map.get(record, :identity_version) == 3 and
       Map.get(record, :identity_state) in [:authoritative, "authoritative"]
   end
-
-  defp authoritative_v3_record?(_record), do: false
 
   defp reusable_current_uid(uid, claim_type, actor) do
     if DeviceClaimPolicy.reusable_for_claim?(uid, claim_type, actor), do: uid
@@ -3253,18 +3333,6 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
     Enum.filter(
       [Map.get(record, :guest_provider_ref), Map.get(record, :provider_ref)],
       &present?/1
-    )
-  end
-
-  defp lookup_device_by_record_name(record, devices) do
-    Enum.find_value(
-      [
-        Map.get(record, :name),
-        node_name_from_provider_ref(Map.get(record, :provider_ref))
-      ],
-      fn value ->
-        Map.get(devices.by_name, normalize_lookup_key(value))
-      end
     )
   end
 

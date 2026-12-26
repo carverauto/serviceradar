@@ -15,7 +15,9 @@ defmodule ServiceRadar.Inventory.IdentityDecision do
       as its own device, and the decision names both, with the name, the address if any and
       the path (`source`) in its evidence. It is recorded only when the name matched exactly
       one candidate, and it opens a de-duplication task. Sources: `sync_ip_hostname_agreement`,
-      a strong-identified sync record at an address a live device with the same hostname holds.
+      a strong-identified sync record at an address a live device with the same hostname holds;
+      `hypervisor_name`, a newly created hypervisor host or guest device whose hostname matches
+      exactly one other live, non-retired device in its partition.
     * `:guard_block` - a `MergeEngine` guard refused an automatic merge (distinct agent
       identities, provisional topology, the per-pair cooldown).
     * `:source_block` - two records hold different identifiers from one source-authoritative

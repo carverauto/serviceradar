@@ -11,8 +11,11 @@ defmodule ServiceRadar.Inventory.SyncIngestor do
   ServiceRadar.Inventory.IdentityReconciler.
   """
 
+  import Ecto.Query, only: [from: 2]
+
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Inventory.Availability.SyncEvidence
+  alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DevicePubSub
   alias ServiceRadar.Inventory.DeviceRiskReducer
   alias ServiceRadar.Inventory.Identity.BatchResolver
@@ -30,6 +33,7 @@ defmodule ServiceRadar.Inventory.SyncIngestor do
   alias ServiceRadar.Inventory.Sync.Risk
   alias ServiceRadar.Inventory.Sync.SourcePolicy
   alias ServiceRadar.Inventory.Sync.StateEvents
+  alias ServiceRadar.Repo
 
   require Logger
 
@@ -48,7 +52,8 @@ defmodule ServiceRadar.Inventory.SyncIngestor do
     write_opts = %{
       defer_state_events?: defer_state_events?,
       availability_evidence:
-        Keyword.get(opts, :availability_evidence, &SyncEvidence.default_observation/1)
+        Keyword.get(opts, :availability_evidence, &SyncEvidence.default_observation/1),
+      on_batch_committed: Keyword.get(opts, :on_batch_committed)
     }
 
     Logger.info("SyncIngestor: Processing #{total_count} updates in batches of #{@batch_size}")
@@ -167,17 +172,20 @@ defmodule ServiceRadar.Inventory.SyncIngestor do
     {resolved_updates, strong_uids, device_records, identifier_records, interface_records} =
       withhold_retained(resolved, retained)
 
+    track_created? = is_function(write_opts.on_batch_committed, 1)
+
     case fenced_device_write(
            pins,
            device_records,
            identifier_records,
            strong_uids,
            resolved_updates,
-           actor
+           actor,
+           track_created?
          ) do
       {:ok,
-       {{remap, identifier_records, identifier_result, previous_device_states, remap_stale},
-        pin_stale}} ->
+       {{remap, identifier_records, identifier_result, previous_device_states, remap_stale,
+         created_records}, pin_stale}} ->
         Enum.each(remap_stale, &Fence.report_stale_target(:sync_ingestor, &1, Map.get(pins, &1)))
         stale = MapSet.union(pin_stale, remap_stale)
         keep = &(not MapSet.member?(stale, &1))
@@ -193,6 +201,7 @@ defmodule ServiceRadar.Inventory.SyncIngestor do
           after_device_write(
             %{
               device_records: device_records,
+              created_records: created_records,
               identifier_records: identifier_records,
               interface_records: interface_records,
               resolved_updates: fresh_updates,
@@ -242,6 +251,7 @@ defmodule ServiceRadar.Inventory.SyncIngestor do
          strong_uids,
          resolved_updates,
          actor,
+         track_created?,
          attempt \\ 1
        ) do
     pins
@@ -258,6 +268,11 @@ defmodule ServiceRadar.Inventory.SyncIngestor do
       previous_device_states = StateEvents.previous_device_states(device_records)
       held_addresses = Aliases.held_addresses(device_records, resolved_updates)
 
+      existing_uids =
+        if track_created?,
+          do: existing_device_uids(device_records),
+          else: MapSet.new()
+
       # A record whose redirect target was no longer live was withheld; so are its
       # identifiers. An IP-conflict recovery may have rewritten device uids during the
       # device upsert. Apply the same mapping to identifier records so they reference
@@ -269,6 +284,14 @@ defmodule ServiceRadar.Inventory.SyncIngestor do
       with {:ok, remap, remap_stale} <-
              upsert_devices(device_records, strong_uids, resolved_updates),
            remap_stale = MapSet.new(remap_stale),
+           created_records =
+             newly_created_records(
+               track_created?,
+               device_records,
+               existing_uids,
+               remap,
+               remap_stale
+             ),
            identifier_records =
              identifier_records
              |> Enum.reject(&MapSet.member?(remap_stale, &1.device_id))
@@ -279,7 +302,8 @@ defmodule ServiceRadar.Inventory.SyncIngestor do
              |> Map.drop(MapSet.to_list(remap_stale))
              |> Aliases.replaced_addresses(remap)
              |> Aliases.retain_replaced_addresses(actor) do
-        {:ok, {remap, identifier_records, :ok, previous_device_states, remap_stale}}
+        {:ok,
+         {remap, identifier_records, :ok, previous_device_states, remap_stale, created_records}}
       end
     end)
     |> case do
@@ -297,6 +321,7 @@ defmodule ServiceRadar.Inventory.SyncIngestor do
             strong_uids,
             resolved_updates,
             actor,
+            track_created?,
             attempt + 1
           )
         else
@@ -306,6 +331,26 @@ defmodule ServiceRadar.Inventory.SyncIngestor do
       ok ->
         ok
     end
+  end
+
+  defp existing_device_uids([]), do: MapSet.new()
+
+  defp existing_device_uids(device_records) do
+    uids = device_records |> Enum.map(& &1.uid) |> Enum.uniq()
+
+    from(d in Device, where: d.uid in ^uids, select: d.uid)
+    |> Repo.all()
+    |> MapSet.new()
+  end
+
+  defp newly_created_records(false, _device_records, _existing_uids, _remap, _remap_stale), do: []
+
+  defp newly_created_records(true, device_records, existing_uids, remap, remap_stale) do
+    Enum.reject(device_records, fn record ->
+      MapSet.member?(existing_uids, record.uid) or
+        Map.has_key?(remap, record.uid) or
+        MapSet.member?(remap_stale, record.uid)
+    end)
   end
 
   @transient_pg_codes ["40P01", "23505", "25P02", "40001"]
@@ -335,6 +380,7 @@ defmodule ServiceRadar.Inventory.SyncIngestor do
   defp after_device_write(written, actor, write_opts) do
     %{
       device_records: device_records,
+      created_records: created_records,
       identifier_records: identifier_records,
       interface_records: interface_records,
       resolved_updates: resolved_updates,
@@ -342,6 +388,10 @@ defmodule ServiceRadar.Inventory.SyncIngestor do
       remap: remap,
       identifier_result: identifier_result
     } = written
+
+    if is_function(write_opts.on_batch_committed, 1) and created_records != [] do
+      write_opts.on_batch_committed.(created_records)
+    end
 
     defer_state_events? = write_opts.defer_state_events?
 

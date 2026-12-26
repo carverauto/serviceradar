@@ -227,7 +227,7 @@ defmodule ServiceRadar.Inventory.Identity.AwxSourceRetirementTest do
     assert source_retired?(retired)
   end
 
-  test "hostname-only guest lookup skips a source_retired record when another guest in the batch points at its uid",
+  test "guest without network or identifier evidence is not resolved by name even when another guest points at a source_retired record",
        %{controller: controller} do
     assert :ok = ingest(controller, 10, [10, 11])
     retired = record_of(controller, 11)
@@ -284,8 +284,7 @@ defmodule ServiceRadar.Inventory.Identity.AwxSourceRetirementTest do
 
     guest_uids = Map.new(guest_devices, fn [ref, uid] -> {ref, uid} end)
     assert guest_uids[guest_a_ref] == retired
-    assert is_binary(guest_uids[guest_b_ref])
-    refute guest_uids[guest_b_ref] == retired
+    assert is_nil(guest_uids[guest_b_ref])
     assert source_retired?(retired)
   end
 
