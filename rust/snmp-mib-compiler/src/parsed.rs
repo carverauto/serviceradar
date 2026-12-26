@@ -3,7 +3,7 @@
 
 use crate::CompileError;
 use crate::limits::MAX_REPEATED;
-use mib_rs::compile::ir::{self, Definition, OidAssignment, OidComponent, TypeSyntax};
+use mib_rs::compile::ir::{self, Definition, OidAssignment, OidComponent};
 use mib_rs::compile::{lower, normalize_timestamp, parser};
 use mib_rs::{DiagCode, Diagnostic, DiagnosticConfig, SourceDocument, SourceOrigin, SourceSet};
 use sha2::{Digest, Sha256};
@@ -29,8 +29,13 @@ pub(crate) struct ParsedModule {
     pub definitions: BTreeMap<Arc<str>, Vec<usize>>,
     /// Names of the definitions that should have an OID.
     pub with_oid: Vec<(Arc<str>, usize)>,
-    /// For each type that is defined by another named type, that name.
-    pub type_bases: HashMap<String, String>,
+}
+
+impl ParsedModule {
+    /// The line in the file of a line in the text of the module alone.
+    pub fn file_line(&self, line: usize) -> usize {
+        self.line - 1 + line
+    }
 }
 
 #[derive(Debug)]
@@ -130,20 +135,14 @@ fn summarize(
 ) -> Result<ParsedModule, CompileError> {
     let mut definitions: BTreeMap<Arc<str>, Vec<usize>> = BTreeMap::new();
     let mut with_oid = Vec::new();
-    let mut type_bases = HashMap::new();
     let mut oids: HashMap<String, usize> = HashMap::new();
     let mut written_revision = None;
     for definition in &module.definitions {
         let name: Arc<str> = definition.name().into();
         let line = line_of(document, definition.range());
         definitions.entry(name.clone()).or_default().push(line);
-        match definition {
-            Definition::TypeDef(definition) => {
-                if let Some(base) = base_type(&definition.syntax) {
-                    type_bases.insert(definition.name.clone(), base.to_string());
-                }
-            }
-            _ => with_oid.push((name, line)),
+        if !matches!(definition, Definition::TypeDef(_)) {
+            with_oid.push((name, line));
         }
         let oid = match definition {
             Definition::Notification(ir::Notification {
@@ -198,19 +197,7 @@ fn summarize(
         imports: imports.collect(),
         definitions,
         with_oid,
-        type_bases,
     })
-}
-
-/// The type that `syntax` narrows or renames, if it has a name.
-fn base_type(syntax: &TypeSyntax) -> Option<&str> {
-    match syntax {
-        TypeSyntax::TypeRef { name, .. } => Some(name),
-        TypeSyntax::IntegerEnum { base, .. } => (!base.is_empty()).then_some(base),
-        // The parser limits this nesting.
-        TypeSyntax::Constrained { base, .. } => base_type(base),
-        _ => None,
-    }
 }
 
 fn written_oid(oid: &OidAssignment) -> String {

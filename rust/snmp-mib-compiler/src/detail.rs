@@ -7,7 +7,6 @@ use crate::CompileError;
 use crate::library::{Library, ModuleId};
 use crate::names::Entry;
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -90,7 +89,7 @@ impl ModuleDetail {
             pack: library.pack_name(source.pack).clone(),
             module: source.parsed.name.clone(),
             file: file.path.clone(),
-            file_sha256: hex(&Sha256::digest(&file.bytes)),
+            file_sha256: hex(&file.sha256),
             revision: source.parsed.revision.clone(),
             organization: module.organization().to_string(),
             contact: module.contact_info().to_string(),

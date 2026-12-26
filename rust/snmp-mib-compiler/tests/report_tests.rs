@@ -78,6 +78,44 @@ fn a_type_that_does_not_exist_is_reported_and_the_object_keeps_its_name() {
     assert_eq!(compiled.name(&enterprise(&[99999, 1])), "ACME-MIB::level");
 }
 
+/// The resolver reads only the first 128 KiB of a text to see whether it is a module, so
+/// a module that starts later in its file must reach it as a text of its own.
+#[test]
+fn a_module_after_a_large_module_in_one_file_is_read_and_reported_at_its_lines() {
+    let comment = format!("-- {}\n", "x".repeat(96)).repeat(1_500);
+    let large = module_text(
+        "ACME-LARGE-MIB",
+        &format!("{comment}{}", scalar("large", "enterprises 99999 1")),
+    );
+    assert!(large.len() > 128 * 1024);
+    let small = module_text(
+        "ACME-SMALL-MIB",
+        &format!(
+            "{}{}",
+            scalar("small", "enterprises 99999 2"),
+            scalar("odd", "enterprises 99999 3").replace("Integer32", "AbsentType")
+        ),
+    );
+    let text = format!("{large}{small}");
+    let compiled = Collection::single(&text).compile();
+
+    assert_eq!(
+        compiled.name(&enterprise(&[99999, 1])),
+        "ACME-LARGE-MIB::large"
+    );
+    assert_eq!(
+        compiled.name(&enterprise(&[99999, 2])),
+        "ACME-SMALL-MIB::small"
+    );
+    assert_eq!(
+        compiled.name(&enterprise(&[99999, 3])),
+        "ACME-SMALL-MIB::odd"
+    );
+    let reported = compiled.findings("unresolved_reference");
+    let lines: Vec<u64> = reported.iter().map(|(_, line, _, _)| *line).collect();
+    assert_eq!(lines, [line_of(&text, "SYNTAX AbsentType")], "{reported:?}");
+}
+
 #[test]
 fn a_name_that_is_defined_twice_is_reported_and_has_the_last_oid() {
     let body = [
