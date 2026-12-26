@@ -272,9 +272,16 @@ fn a_name_that_is_too_long_is_refused() {
         assert_eq!(limit(refused), "name length in bytes");
     }
 
-    // Text after a module does not belong to it.
-    let text = format!("ACME-MIB DEFINITIONS ::= BEGIN END\n{too_long}");
-    assert!(Collection::single(&text).try_compile().is_ok());
+    // Text after a module does not belong to it or to one before it, also when that one has
+    // no END.
+    for modules in [
+        "ACME-MIB DEFINITIONS ::= BEGIN END",
+        "ACME-MIB DEFINITIONS ::= BEGIN -- x --END",
+        "ACME-MIB DEFINITIONS ::= BEGIN\nPUMP-MIB DEFINITIONS ::= BEGIN END",
+    ] {
+        let text = format!("{modules}\n{too_long}");
+        assert!(Collection::single(&text).try_compile().is_ok(), "{modules}");
+    }
 
     // Text that is no name can be long.
     let compiled = module(

@@ -686,6 +686,10 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
             self.advance();
         } else {
             self.record_parse_error(self.make_error("expected END".to_string()));
+            if self.is_eof() {
+                // An EXPORTS list or MACRO body that never ends has no token of its own.
+                self.last_span = self.eof_token.span;
+            }
         }
 
         let span = cover(start, self.last_span);
