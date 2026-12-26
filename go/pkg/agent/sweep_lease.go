@@ -705,6 +705,7 @@ func mergeSweepLease(installed, push *edgev1.SweepLeaseV1) *edgev1.SweepLeaseV1 
 
 	if merged.GetProductionCapability() == nil {
 		merged.ProductionCapability = installed.GetProductionCapability()
+		merged.AcceptsHostMac = installed.GetAcceptsHostMac()
 	}
 
 	if len(slots) > 0 {

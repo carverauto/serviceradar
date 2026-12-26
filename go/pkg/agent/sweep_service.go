@@ -67,6 +67,10 @@ type SweepService struct {
 	// summary in that window, or it and the retained copy both go out.
 	sweepRunInProgress  bool
 	lastEdgeExecutionID string
+
+	// readNeighbors reads the host's neighbor table for leased runs; nil is the
+	// kernel's.
+	readNeighbors neighborReader
 }
 
 // NewSweepService creates a new SweepService.
