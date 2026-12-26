@@ -19,8 +19,8 @@ defmodule ServiceRadar.Security.Changes.StampAuditActor do
   the `:actor`/`:actor_id`/`:request_id` attributes declared alongside this
   change in each resource's `paper_trail` mixin, and merged into
   `version_action_inputs` under `"actor"`/`"actor_id"`/`"request_id"` so the
-  existing History LiveView template (`extract_actor/1`, which reads
-  `version_action_inputs["actor"]`) renders it with no template changes.
+  row's recorded inputs show it. `ServiceRadar.Security.AuditHistory` reads the
+  actor of these rows from the attributes.
 
   Copied from (and kept consistent with)
   `ServiceRadar.Inventory.VisibilityProfile.Changes.StampAuditContext` and

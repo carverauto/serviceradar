@@ -218,8 +218,10 @@ rules still appear in the resource filter, but selecting either returns
 no rows. New credential secret versions record the actor, action and
 changed public fields. They omit both the plaintext and encrypted payload.
 
-Actor filtering for PaperTrail resources is applied post-merge after the
-per-source reads.
+The actor filter accepts the value shown in the **Actor** column or the
+actor's id. It selects matching rows before the page is cut, for
+StatefulAlertRule events and for every PaperTrail resource on the default
+list. Rows that record no actor show a dash and match no actor filter.
 
 **Origin** shows the recorded source for StatefulAlertRule events and `—`
 for PaperTrail versions. Source classification is defined by

@@ -13,7 +13,8 @@ defmodule ServiceRadarWebNGWeb.Settings.AuditLive.History do
   concept. The "Actor" column resolves the recorded actor UUID to the
   user's login email (linked to the user detail page for viewers holding
   `settings.auth.manage`), falling back to the raw recorded value when the
-  user cannot be read. Gated by `settings.audit.view`.
+  user cannot be read. The actor filter accepts the value that column shows
+  or the actor's id. Gated by `settings.audit.view`.
   """
 
   use ServiceRadarWebNGWeb, :live_view
@@ -167,7 +168,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AuditLive.History do
 
   defp maybe_put_actor_filter(opts, nil), do: opts
   defp maybe_put_actor_filter(opts, ""), do: opts
-  defp maybe_put_actor_filter(opts, actor), do: Keyword.put(opts, :actor_id, actor)
+  defp maybe_put_actor_filter(opts, actor), do: Keyword.put(opts, :actor_id, filter_actor(actor))
 
   defp resolve_resource(resource_str) when is_binary(resource_str) do
     Enum.find(AuditHistory.all_resources(), &(to_string(&1) == resource_str))
@@ -238,88 +239,32 @@ defmodule ServiceRadarWebNGWeb.Settings.AuditLive.History do
 
   # Pulls the raw actor identifier out of a version row for user lookup.
   # Returns the UUID string when the row carries one, else nil (an email
-  # actor or a missing actor needs no lookup). Reads the stamped action
-  # inputs first, then the version row's own actor attributes, which the
-  # `StampAuditContext` mixins populate on the same write.
+  # actor or a missing actor needs no lookup).
   defp actor_uuid(version) do
-    inputs = Map.get(version, :version_action_inputs) || %{}
+    %{id: id} = AuditHistory.recorded_actor(version)
 
-    candidate =
-      case inputs do
-        %{"actor" => %{"id" => id}} when is_binary(id) -> id
-        %{"actor" => actor} when is_binary(actor) -> actor
-        %{"actor_id" => actor_id} when is_binary(actor_id) -> actor_id
-        _ -> top_level_actor_id(version)
-      end
-
-    if is_binary(candidate) and Regex.match?(@uuid_re, candidate), do: candidate
-  end
-
-  defp top_level_actor_id(version) do
-    case Map.get(version, :actor_id) do
-      id when is_binary(id) ->
-        id
-
-      _ ->
-        case Map.get(version, :actor) do
-          %{"id" => id} when is_binary(id) -> id
-          %{id: id} when is_binary(id) -> id
-          _ -> nil
-        end
-    end
+    if is_binary(id) and Regex.match?(@uuid_re, id), do: id
   end
 
   defp user_email(%{email: email}), do: to_string(email)
 
+  # `ServiceRadar.Actors.SystemActor.system/1` builds ids as "system:<component>"
+  # -- a stable signal (present even when only the id survived, e.g. via
+  # `ApiEvent`'s `metadata["actor_id"]` fallback) that a row was written by a
+  # background/plugin actor rather than a person, so it's worth calling out
+  # explicitly instead of showing the raw id.
   defp extract_actor(version) do
-    # Not every version record carries `version_action_inputs` — e.g. an
-    # `ActionInvocation.Version` (`store_action_inputs? false`) omits the
-    # attribute entirely, so `ServiceRadar.Security.Changes.StampAuditActor`
-    # can only reach it there through the dedicated `:actor`/`:actor_id`
-    # attributes it also sets. Check those first, then fall back to
-    # `version_action_inputs` for resources that only carry it there.
-    # `Map.get/2` (rather than struct access, which would raise `KeyError`)
-    # handles both a missing struct key and a resource with neither.
-    case Map.get(version, :actor) do
-      %{"id" => "system:" <> _ = id} ->
-        system_actor_label(id)
-
-      %{"email" => email} when is_binary(email) ->
-        email
-
-      %{"id" => id} when is_binary(id) ->
-        id
-
-      _ ->
-        case Map.get(version, :actor_id) do
-          actor_id when is_binary(actor_id) -> actor_label(actor_id)
-          _ -> extract_actor_from_inputs(version)
-        end
-    end
-  end
-
-  defp extract_actor_from_inputs(version) do
-    inputs = Map.get(version, :version_action_inputs) || %{}
-
-    case inputs do
-      %{"actor" => %{"id" => "system:" <> _ = id}} -> system_actor_label(id)
-      %{"actor" => %{"email" => email}} when is_binary(email) -> email
-      %{"actor" => %{"id" => id}} when is_binary(id) -> id
-      %{"actor" => actor} when is_binary(actor) -> actor_label(actor)
-      %{"actor_id" => actor_id} when is_binary(actor_id) -> actor_label(actor_id)
+    case AuditHistory.recorded_actor(version) do
+      %{id: "system:" <> component} -> "System · " <> component
+      %{email: email} when is_binary(email) -> email
+      %{id: id} when is_binary(id) -> id
       _ -> "—"
     end
   end
 
-  # `ServiceRadar.Actors.SystemActor.system/1` builds ids as "system:<component>"
-  # -- a stable, id-only signal (present even when only `actor_id` survived,
-  # e.g. via `ApiEvent`'s `metadata["actor_id"]` fallback) that a row was
-  # written by a background/plugin actor rather than a person, so it's worth
-  # calling out explicitly instead of showing the raw id.
-  defp actor_label("system:" <> _ = id), do: system_actor_label(id)
-  defp actor_label(id), do: id
-
-  defp system_actor_label("system:" <> component), do: "System · #{component}"
+  # Turns the label `extract_actor/1` shows for a system actor back into its id.
+  defp filter_actor("System · " <> component), do: "system:" <> component
+  defp filter_actor(actor), do: actor
 
   @impl true
   def render(assigns) do

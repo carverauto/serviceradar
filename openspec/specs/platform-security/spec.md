@@ -290,7 +290,7 @@ The system SHALL expose `ServiceRadar.Security.AuditHistory.list_recent/1` (and 
 
 #### Scenario: actor_id filter narrows by actor across resources
 - **WHEN** the caller passes `:actor_id`
-- **THEN** the AshEvents query filters by that actor before merging while AshPaperTrail rows are filtered post-merge, so a PaperTrail page may under-fill when non-matching rows consume the per-source window
+- **THEN** the AshEvents query and the query of each AshPaperTrail version resource that has `actor` and `actor_id` attributes filter by that actor before the per-source limit, and rows that record no actor are not returned
 
 ### Requirement: Version detail diff view
 

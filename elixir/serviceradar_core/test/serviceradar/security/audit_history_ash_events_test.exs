@@ -169,6 +169,11 @@ defmodule ServiceRadar.Security.AuditHistoryAshEventsTest do
         assert [entry] = AuditHistory.list_recent(Keyword.put(opts, :offset, 1))
         assert entry.version.version_source_id == rule.id
         assert entry.version.version_action_type == "create"
+
+        # Events record only the id; the page shows the user's login email.
+        by_email = Keyword.put(opts, :actor_id, to_string(operator.email))
+        assert [entry] = AuditHistory.list_recent(by_email)
+        assert entry.version.version_source_id == rule.id
       end
     end
 

@@ -76,6 +76,21 @@ defmodule ServiceRadarWebNGWeb.Settings.AuditHistoryLiveTest do
     refute html =~ actor.id
   end
 
+  test "the actor filter accepts the label shown for a system actor", %{conn: conn} do
+    account = "locked-actor-#{System.unique_integer([:positive])}"
+    by_system = lock_actor(account, SystemActor.system(:audit_history_test))
+    by_admin = lock_actor("#{account}-other", admin_actor())
+
+    {:ok, live, _html} = live(conn, @path)
+
+    live
+    |> element("form[phx-change='filter']")
+    |> render_change(%{"actor" => "System · audit_history_test"})
+
+    assert has_element?(live, "tr[phx-value-id='#{version_id_for(by_system)}']")
+    refute has_element?(live, "tr[phx-value-id='#{version_id_for(by_admin)}']")
+  end
+
   test "clicking a row opens a modal with the diff", %{conn: conn} do
     actor = admin_actor()
     lockout = lock_actor("locked-actor-#{System.unique_integer([:positive])}", actor)
