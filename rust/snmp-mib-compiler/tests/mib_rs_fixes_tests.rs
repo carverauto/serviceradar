@@ -313,6 +313,61 @@ fn an_unresolved_notification_does_not_take_the_node_of_a_trap() {
     assert_eq!(line.unwrap()["description"], "Trap.");
 }
 
+/// A definition whose OID does not resolve stays unresolved, in either file order, even
+/// when another definition writes its name as a label `x(99999)` or
+/// `ACME-MIB.x(99999)`. Nothing below it resolves either.
+#[test]
+fn a_label_does_not_give_its_node_to_an_unresolved_definition() {
+    let objects = [
+        (scalar("x", "missing 1"), Kind::Scalar),
+        (
+            "x NOTIFICATION-TYPE STATUS current DESCRIPTION \"n\" ::= { missing 0 1 }\n"
+                .to_string(),
+            Kind::Notification,
+        ),
+    ];
+    let labels = ["x(99999)", "ACME-MIB.x(99999)"];
+    for (x, kind) in &objects {
+        for label in labels {
+            let y = format!("y OBJECT IDENTIFIER ::= {{ enterprises {label} 2 }}\n");
+            let z = scalar("z", "x 5");
+            for body in [format!("{x}{y}{z}"), format!("{y}{z}{x}")] {
+                let text = format!(
+                    "ACME-MIB DEFINITIONS ::= BEGIN\n\
+                     IMPORTS OBJECT-TYPE, NOTIFICATION-TYPE, Integer32, enterprises \
+                     FROM SNMPv2-SMI;\n{body}END\n"
+                );
+                let compiled = Collection::single(&text).compile();
+
+                assert_eq!(
+                    compiled.name(&enterprise(&[99999, 2])),
+                    "ACME-MIB::y",
+                    "{body}"
+                );
+                let label_node = compiled.catalog.get(&enterprise(&[99999]));
+                assert_ne!(label_node.map(|entry| entry.kind()), Some(*kind), "{body}");
+                assert_eq!(compiled.name(&enterprise(&[99999, 5])), "", "{body}");
+                let mut unresolved: Vec<&str> = compiled
+                    .findings("unresolved_object")
+                    .iter()
+                    .map(|finding| finding.2)
+                    .collect();
+                unresolved.sort_unstable();
+                assert_eq!(unresolved, ["x", "z"], "{body}");
+            }
+        }
+    }
+}
+
+/// A label whose name no definition has still names its node.
+#[test]
+fn a_label_without_a_definition_names_its_node() {
+    let body = "y OBJECT IDENTIFIER ::= { enterprises acme(99999) 2 }";
+    let compiled = Collection::single(&module_text("ACME-MIB", body)).compile();
+    assert_eq!(compiled.name(&enterprise(&[99999])), "ACME-MIB::acme");
+    assert_eq!(compiled.name(&enterprise(&[99999, 2])), "ACME-MIB::y");
+}
+
 /// The published crate keeps such a number as 0, so `bad` would take `.99999.0` and the
 /// object below it the OID of `real`.
 #[test]
