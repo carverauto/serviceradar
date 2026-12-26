@@ -214,6 +214,9 @@ defmodule ServiceRadar.Inventory.Identity.Fence do
   `fun` runs, and those it hands to the queue, are sent once the write commits,
   or once an enclosing queue's transaction does.
 
+  The optional fourth argument passes transaction options such as `:timeout`
+  to `ServiceRadar.Ash.NotificationQueue.transact/3`.
+
   The locks are what make this enforcement rather than detection: a transition
   that has not committed when the rows are locked cannot commit until the write
   has, and one that has committed is seen as a moved revision.

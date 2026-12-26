@@ -49,12 +49,13 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
   The directives the agent gateway returns to an agent on its next status push.
 
   Scans reach core only as edge records (`ServiceRadar.Edge.Projectors.EndpointInventory`),
-  whose acknowledgement carries no directive back to the agent. So the reconcile floor is read
-  from the agent's current scan as the projection recorded it: while that scan has reached the
-  floor, every status interval asks the agent for a full upload, until the full upload is
-  projected and clears it. Repeating the request is harmless; the agent records the newest one.
-  An agent without a current scan is answered from the scan it reported last, which asks for
-  a full upload when it was an unchanged upload the server had no inventory for.
+  whose acknowledgement carries no directive back to the agent. The gateway uses the
+  reconcile floor from the agent's current scan if it belongs to the resolved device.
+  Otherwise it uses the most recently ingested scan so a missing-base request can reach
+  the agent even when another device still owns the current scan.
+
+  While the floor is due, every status interval requests a full upload until the projection
+  clears it. Repeating the request is harmless because the agent records the newest one.
   """
   @spec status_directives(String.t()) :: {:ok, map()}
   def status_directives(agent_id) when is_binary(agent_id) do
@@ -1244,9 +1245,9 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
   end
 
   # An unchanged upload names the inventory the server already holds for the
-  # agent. Without a current scan of the agent there is none, for example after
-  # another agent's scan of the device superseded it: storing the upload as
-  # current would make an empty inventory current and supersede the real one. It
+  # agent on the resolved device. A scan left on another device after an
+  # unmerge cannot serve as the base. Promoting the package-free upload
+  # would supersede real inventory with an empty one. The upload
   # is kept as history under a scan id of its own, so that it never replaces a
   # scan the agent reported under the same id, and the agent is asked for a full
   # upload.

@@ -116,9 +116,8 @@ Target roughly ten pinned paths total; below that the fence is decoration.
       bracket nothing and report a constant zero, which is worse than no measurement because it
       reads as evidence of safety. Removing it means the target of ~10 pinned paths is met by
       the other sites plus the two pilots.
-- [ ] 5.5 `inventory/endpoint_inventory_ingestor.ex` — also fix `build_context/5`, which
-      prefers the agent's cached uid over the freshly repointed value and so reverses the
-      merge's own `EndpointInventoryMoves` work on the next scan.
+- [x] 5.5 `inventory/endpoint_inventory_ingestor.ex` -- enforce the fence on endpoint
+      inventory writes and resolve the scan owner before building the ingest context.
 - [x] 5.6 `inventory/sync_ingestor.ex` -- enforced, not only observed (#4691, task 4.5).
 - [ ] 5.7 `network_discovery/mapper_results_ingestor.ex`
 - [ ] 5.8 `inventory/device_source_observation_ingestor.ex` -- **blocked as written**: its test
