@@ -721,7 +721,7 @@ the query works with StarRocks on or off.
 | `mac` | | MAC the observer last reported, in any notation |
 | `observer_kind` | `kind` | `sweep`, `mapper`, `sync`, `camera` or `agent` |
 | `observer_ref` | `observer` | The sweep group, discovery job, integration source, camera plugin assignment or agent id |
-| `acknowledged` | | `true` after an operator chose to keep the device deleted. Returns to `false` when the reported hostname or MAC changes |
+| `acknowledged` | | `true` after an operator chose to keep the device deleted or added a new device at its address. Returns to `false` when the reported hostname or MAC changes |
 | `acknowledged_by` | | The operator who acknowledged it |
 | `seen_count` | | How often the observer found the device |
 | `first_seen_at` / `acknowledged_at` | | RFC3339 timestamps; accept `>`, `>=`, `<` and `<=` |

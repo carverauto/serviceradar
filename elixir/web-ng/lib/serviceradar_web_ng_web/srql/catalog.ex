@@ -385,9 +385,9 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
       ],
       downsample: false
     },
-    # Identity reconciliation diagnostics. All five ride `devices.view` and all
-    # five are read-only; they route to /devices because they explain what is
-    # (and is no longer) in device inventory rather than owning a page.
+    # Identity reconciliation diagnostics. All ride `devices.view` and are
+    # read-only; most route to /devices because they explain what is (and is no
+    # longer) in device inventory rather than owning a page.
     %{
       id: "merge_audit",
       label: "Device Merges",

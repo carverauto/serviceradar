@@ -270,7 +270,7 @@ Each device in the list has these actions:
 | Action | Effect | Permission |
 | --- | --- | --- |
 | **Restore** | Puts the device back in the inventory. | `devices.update` |
-| **Add as new device** | Adds a separate device at the reported address. The deleted device stays deleted. Later sweeps update the new device. | `devices.create` |
+| **Add as new device** | Adds a separate device at the reported address and acknowledges the deleted device's current sightings. The deleted device stays deleted. Later sweeps update the new device. | `devices.create` |
 | **Keep deleted** | Hides the device from the list and the count. It returns when something else finds it, or when its reported hostname or MAC changes. | `devices.update` |
 
 **Kept deleted** shows the devices that were kept. Viewing the list needs

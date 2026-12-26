@@ -51,8 +51,9 @@ reconciliation remain responsible for changes behind an earlier cursor.
 After the configured deletion retention period, an allocated device keeps only
 its canonical identity tombstone, deletion lineage and legacy merge pointers,
 except for an operator-deleted device (`ui_delete`, `bulk_delete`), which also
-keeps `name`, `hostname`, `ip`, `device_identifiers` and `ocsf_agents` (with
-their checks) so the deletion continues to apply after the purge (see
+keeps `name`, `hostname`, `ip`, `device_identifiers`,
+`deleted_device_sightings` and `ocsf_agents` (with their checks) so the
+deletion continues to apply and sightings remain visible after the purge (see
 [DIRE identity model](docs/dire-identity-model.md)). For every other deletion,
 mutable inventory fields and ordinary dependent records are removed. The
 structural type, empty collection and boolean defaults are reset explicitly;

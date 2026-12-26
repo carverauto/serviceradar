@@ -1,6 +1,6 @@
 //! SRQL entities for device identity reconciliation diagnostics.
 //!
-//! Five read-only entities that together let an operator explain an inventory
+//! Read-only entities that together let an operator explain an inventory
 //! change without database credentials (GitHub #4229):
 //!
 //! * [`merge_audit`] -- merge records, plus `chain:` recursive resolution of the
