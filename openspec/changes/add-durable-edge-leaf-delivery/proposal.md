@@ -52,11 +52,12 @@ change is made on the hub side, and the leaf host is not touched.
 
 - Affected specs: new `edge-leaf-telemetry-delivery`; modified
   `observability-signals` (Leaf-Compatible Ingress Publishing).
-- Affected code: `ConsumerReconciler`, a new leaf reader, `StableId`,
+- Affected code: a new leaf reader, `StableId`,
   `RetryLimit` and the BMP session projector in `serviceradar_core`;
   `ManagedComponentNatsPermissions` and `ManagedCertificateAuthorization`;
   `CollectorBundleGenerator`; flowgger and trapd stream limits and the trapd
-  systemd unit; core's NATS grants in the Helm chart; the edge site page.
+  systemd unit; the CLI's `mergeManagedConfiguration`; core's NATS grants in the
+  Helm chart; the edge site page.
 - Related changes:
   - `add-rust-telemetry-writer`: the writer replaces EventWriter and must read
     leaves the same way. Task 7.3 adds the gate cases there.

@@ -118,6 +118,15 @@ another leaf's. The hub's `no_wait` pulls every 100 ms from one shared budget
 would not survive many leaves. An unreachable leaf holds no budget and is retried
 with backoff.
 
+The reader also owns its durable. It starts, and starts again after any
+missing-durable or missing-stream error, in this order: create the durable
+(creating an existing one with the same configuration changes nothing), read
+`STREAM.INFO`, store the stream's creation time and starting `last` (D10) in the
+registry if the creation time is new, and only then pull. A replaced store
+removes the durable, so pulls fail and the reader goes through this order again
+before it reads a message of the new stream. One process thus owns a leaf
+stream's durable, creation time, `last` and loss total.
+
 Trade-off: one core node carries all leaf traffic. Task 6.5 records the highest
 rate one coordinator sustains. Spreading leaves over several nodes is left to the
 Rust writer; until then a leaf holds what has not been read.
@@ -214,11 +223,18 @@ changes:
 | `ARANCINI_CAUSAL` | 2 GiB | 24 hours, as today |
 
 Together the sizes use about 75% of the leaf's 10 GB store. Generated collector
-configuration for an edge site sets the age. flowgger and trapd, which today
-create `events` without limits and never update its limits, create and reconcile
-its size and age as otel does, so whichever collector owns the stream does not
-change its limits. `serviceradar-trapd.service` loads `jetstream-sizes.env` like
-the other collectors.
+configuration for an edge site sets the age, and `jetstream-sizes.env` the size.
+flowgger and trapd, which today create `events` without limits and never update
+them, set and reconcile a size or age limit on `events` only when that limit is
+configured for them; without one they leave the stream's limits alone, as today.
+`serviceradar-trapd.service` loads `jetstream-sizes.env` like the other
+collectors. Hub deployments configure neither limit for trapd, so nothing changes
+there.
+
+The CLI's `mergeManagedConfiguration` keeps most installed values when a
+configuration is installed again. It treats the stream age as owned by the
+generated configuration for flow-collector, trapd and flowgger, so the new age
+replaces an installed one.
 
 `ARANCINI_CAUSAL` refuses new messages when it is full, and messages that were
 already read still take up space, so a longer age limit would make it refuse
@@ -232,11 +248,12 @@ installed. Until then its present limits apply, and the site page shows them.
 Core switches one leaf at a time, without operator action:
 
 1. The leaf is managed and answers `STREAM.INFO`.
-2. Core creates the durables, starting at the first message the leaf still holds.
+2. The leaf's readers prepare as in D2, with durables starting at the first
+   message the leaf still holds, and do not pull yet.
 3. Core changes the leaf's grant and disconnects it, as it does for any changed
    grant. The leaf reconnects by itself.
 4. When the leaf is back under the new grant, core records it as switched and
-   EventWriter starts reading.
+   the readers start pulling.
 
 A failure before step 3 leaves the leaf as it was. A failure in step 3 or 4 is
 retried; meanwhile the leaf stores everything.
@@ -245,20 +262,21 @@ Messages that crossed live before the switch are read again once. Syslog and flo
 messages carry a message ID or a content-based key, and BMP event rows from
 `arancini.peers.>` and `arancini.updates.>` already have a content-based
 identity, so they map to the rows they already have. OTLP logs and traps have
-neither, so those still on the leaf are stored a second time, once. Starting later would avoid repeats but could skip an earlier outage's
-messages, which is the loss this change exists to end.
+neither, so those still on the leaf are stored a second time, once. Starting
+later would avoid repeats but could skip an earlier outage's messages, which is
+the loss this change exists to end.
 
 The switch has no off setting. Two delivery paths would each need tests and
 support.
 
 ### D9: Lifecycle
 
-- **Enrolled:** core creates the durables once the leaf answers. A collector added
+- **Enrolled:** the readers create the durables once the leaf answers. A collector added
   later is picked up when its stream appears.
 - **Unreachable:** retried with backoff, per leaf. It never delays another leaf or
   the hub's own streams.
-- **Durable or store missing:** core creates the durables again from the first
-  message.
+- **Durable or store missing:** the reader goes through its start order (D2)
+  again.
 - **Revoked:** reading stops, since the connection is refused. The page says how
   many messages were waiting when the leaf was last seen, before the operator
   confirms.
@@ -282,22 +300,28 @@ running total of lost messages. `last` only moves forward:
   the stream are not lost; they were delivered, dropped on the way, and will be
   redelivered. The reader stores the increase before it processes the message
   after the gap. After any sequence `s`, `last` becomes `max(last, s)`.
-- The status check adds `max(0, first_seq - 1 - max(last, delivered.stream_seq))`
-  and `last` becomes `max(last, first_seq - 1)`. This finds a loss when
-  everything expired and nothing new arrived.
+- The status check changes nothing unless it finds a loss. If
+  `first_seq - 1 > max(last, delivered.stream_seq)`, it adds the difference and
+  sets `last` to `first_seq - 1`. This finds a loss when everything expired and
+  nothing new arrived. Otherwise `last` stays, and a message in flight reveals
+  the gap.
 - The stream's own reader performs the status check, so one process changes
   `last` and the total, and the two rules cannot count the same gap twice. It
   stores `last` and the total together in one update.
 - `last` starts at `max(0, first_seq - 1)` when a leaf is first switched, so
   messages that aged out before the switch are not counted and an empty stream
-  starts at 0; at 0 for a stream created later (new creation time); and after a reader restart at the higher of the stored
-  `last` and the durable's `delivered.stream_seq`.
+  starts at 0; at 0 for a stream created later (new creation time); and after
+  a reader restart at the higher of the stored `last` and the durable's
+  `delivered.stream_seq`.
 
-In the tests, with one reader and this rule, 50 messages that expired unread were
-counted as 50 both when a new message was read before any status check and when
-nothing new arrived; each loss was counted once; 100 messages that expired before
-the first switch gave 0; and 50 messages delivered, dropped on the way and
-overtaken by newer ones gave 0 lost and were all read.
+In the tests (2.14.0 hub; leaf 2.12.6 without a hub domain and leaf 2.14.0 with
+one), with this rule, 50 messages that expired unread were counted as 50 when a
+new message was read before any status check, when nothing new arrived, and when
+a status check ran while the message after the gap was delivered but not yet
+processed; each loss was counted once. Zero was counted for 100 messages that
+expired before the first switch, for a leaf switched while its stream was empty,
+for read messages that expired, and for 50 messages delivered, dropped on the way
+and overtaken by newer ones, which were all read.
 
 Known limits: messages delivered but not stored before they expired are not
 counted, and a core crash between receiving a message after a gap and storing the
