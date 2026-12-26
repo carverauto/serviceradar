@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Runs package post-install scripts, one RPM scriptlet and the netprobe unit's
-# directory setup in a scratch root. Each must refuse a symbolic link at a path
-# it prepares, leave the link's target alone, and otherwise end with the
-# documented modes.
+# Runs package post-install scripts, one RPM scriptlet and the directory setup of
+# one add-on unit in a scratch root. Each must leave the target of a symbolic
+# link alone, refuse a link at a path it prepares by name, and otherwise end with
+# the documented modes.
 set -euo pipefail
 
 bumblebee_postinstall="$1"
@@ -14,6 +14,8 @@ profiler_postinstall="$6"
 trapd_postinstall="$7"
 nats_spec="$8"
 netprobe_unit="$9"
+datasvc_postinstall="${10}"
+sync_postinstall="${11}"
 
 test_root="$(mktemp -d "${TEST_TMPDIR:-/tmp}/postinstall_links.XXXXXX")"
 trap 'rm -rf "$test_root"' EXIT
@@ -26,6 +28,11 @@ if [[ "$runner_uid" == 0 ]]; then
     service_uid=65534
     service_gid=65534
 fi
+
+# What "root:root" becomes in an installer. Without root it is the same account as
+# the service, so a check that has to tell them apart uses a token instead.
+root_owner="$runner_uid:$runner_gid"
+root_token=held-by-root:held-by-root
 
 fail() {
     echo "$1" >&2
@@ -90,7 +97,7 @@ run_installer() {
         -e "s#serviceradar:serviceradar#$service_uid:$service_gid#g" \
         -e "s#nats:nats#$service_uid:$service_gid#g" \
         -e "s#root:serviceradar#$runner_uid:$service_gid#g" \
-        -e "s#root:root#$runner_uid:$runner_gid#g" \
+        -e "s#root:root#$root_owner#g" \
         > "$test_root/installer"
     local shell=sh
     if [[ "$(head -n 1 "$1")" == '#!/bin/bash' ]]; then
@@ -101,6 +108,13 @@ run_installer() {
 
 describe() {
     stat -c '%u:%g:%a' "$1"
+}
+
+outside_unchanged() {
+    [[ "$(describe "$test_root/outside")" == "$runner_uid:$runner_gid:700" ]] &&
+        [[ "$(describe "$test_root/outside/sentinel")" == "$runner_uid:$runner_gid:600" ]] &&
+        [[ "$(ls -A "$test_root/outside")" == sentinel ]] &&
+        [[ "$(cat "$test_root/outside/sentinel")" == protected ]]
 }
 
 # check_installer INSTALLER OWNER:PATH:MODE...
@@ -147,12 +161,7 @@ check_installer() {
         if run_installer "$installer"; then
             fail "$installer accepted a symlink at $path"
         fi
-        if [[ "$(describe "$test_root/outside")" != "$runner_uid:$runner_gid:700" ]] ||
-            [[ "$(describe "$test_root/outside/sentinel")" != "$runner_uid:$runner_gid:600" ]] ||
-            [[ "$(ls -A "$test_root/outside")" != sentinel ]] ||
-            [[ "$(cat "$test_root/outside/sentinel")" != protected ]]; then
-            fail "$installer changed the target of the symlink at $path"
-        fi
+        outside_unchanged || fail "$installer changed the target of the symlink at $path"
         grep -q 'refusing symlinked' "$test_root/install.log" ||
             fail "$installer failed at $path for another reason"
         [[ "$(describe "$parent")" == "$parent_before" ]] ||
@@ -160,42 +169,135 @@ check_installer() {
     done
 }
 
-# While the service account can write to a shared directory it can replace the
-# entries in it, so an installer may only change paths below one while the
-# directory is closed to that account. The shared directories start out
-# group-writable, and stand-ins for the commands that change paths note each use
-# below a directory that still is.
-check_shared_dirs_held() {
-    local installer="$1" etc_mode="$2" command
-    prepare_root
-    chmod 0775 "$test_root/etc/serviceradar" "$test_root/var/lib/serviceradar"
-    for command in chown chmod mkdir install; do
-        cat > "$test_root/bin/$command" <<EOF
-#!/usr/bin/env bash
-for arg; do
-    for shared in "$test_root/etc/serviceradar" "$test_root/var/lib/serviceradar"; do
-        if [[ "\$arg" == "\$shared"/* && "\$(stat -c '%a' "\$shared")" == 775 ]]; then
-            echo "$command \$arg" >> "$test_root/unheld.log"
-        fi
+# Prints the owner that the last recorded chown gave a path.
+last_owner() {
+    awk -v path="$1" '
+        $2 == path || ($3 == "recursive" && index(path, $2 "/") == 1) { owner = $1 }
+        END { print owner }
+    ' "$test_root/owners.log"
+}
+
+# path_command NAME REAL ARGUMENT...
+# Stands in for a command that changes paths, then runs it. Notes each change
+# below a shared directory while the directory that holds the path was not first
+# given to root and closed to others, and the owner that each chown names.
+path_command() {
+    local name="$1" real="$2" arg shared dir recursive="" nofollow="" owner=""
+    local -a args=()
+    shift 2
+    [[ "$name" != find ]] || recursive=recursive
+    for arg; do
+        [[ "$arg" != -*R* ]] || recursive=recursive
+        [[ "$arg" != -*h* ]] || nofollow=1
     done
-done
-exec "$(command -v "$command")" "\$@"
-EOF
+    for arg; do
+        for shared in "$test_root/etc/serviceradar" "$test_root/var/lib/serviceradar"; do
+            if [[ "$arg" == "$shared"/* ]]; then
+                dir="$(dirname "$arg")"
+            elif [[ "$arg" == "$shared" && -n "$recursive" ]]; then
+                dir="$arg"
+            else
+                continue
+            fi
+            if [[ "$(last_owner "$dir")" != "$root_token" ]] ||
+                (( 0$(stat -c '%a' "$dir") & 022 )); then
+                echo "$name $arg" >> "$test_root/unheld.log"
+            fi
+        done
+    done
+    for arg; do
+        if [[ "$name" == chown && "$arg" != -* ]]; then
+            if [[ -z "$owner" ]]; then
+                owner="$arg"
+                [[ "$owner" != "$root_token" ]] || arg="$root_owner"
+                [[ -n "$nofollow" ]] || owner="follows-links:$owner"
+            else
+                echo "$owner $arg $recursive" >> "$test_root/owners.log"
+            fi
+        fi
+        args+=("$arg")
+    done
+    exec "$real" "${args[@]}"
+}
+
+# Prepares a root with group-writable shared directories and the stand-ins.
+prepare_recorded_root() {
+    local command
+    prepare_root
+    touch "$test_root/etc/serviceradar/certs/entry.pem" "$test_root/owners.log"
+    chmod 0775 "$test_root/etc/serviceradar" "$test_root/etc/serviceradar/certs" \
+        "$test_root/var/lib/serviceradar"
+    for command in chown chmod mkdir install find; do
+        {
+            echo '#!/usr/bin/env bash'
+            printf '%s=%q\n' test_root "$test_root" root_token "$root_token" \
+                root_owner "$root_owner"
+            declare -f last_owner path_command
+            printf 'path_command %q %q "$@"\n' "$command" "$(command -v "$command")"
+        } > "$test_root/bin/$command"
     done
     chmod +x "$test_root/bin"/*
-    run_installer "$installer" || fail "$installer failed with group-writable shared directories"
+}
+
+# While the service account can write to a directory it can replace the entries in
+# it, so an installer may only change paths below a shared directory while root
+# holds the directory they are in. It must then give the shared directories back.
+check_shared_dirs_held() {
+    local installer="$1" etc_mode="$2" shared owner
+    prepare_recorded_root
+    root_owner="$root_token" run_installer "$installer" ||
+        fail "$installer failed with group-writable shared directories"
     if [[ -e "$test_root/unheld.log" ]]; then
         cat "$test_root/unheld.log" >&2
         fail "$installer changed paths the service account could replace"
     fi
+    for shared in "$test_root/etc/serviceradar" "$test_root/var/lib/serviceradar"; do
+        owner="$(last_owner "$shared")"
+        [[ -z "$owner" || "${owner#follows-links:}" == "$service_uid:$service_gid" ]] ||
+            fail "$installer left $shared to $owner"
+    done
     [[ "$(describe "$test_root/etc/serviceradar")" == "$service_uid:$service_gid:$etc_mode" ]] ||
         fail "$installer did not give /etc/serviceradar back"
     [[ "$(describe "$test_root/var/lib/serviceradar")" == "$service_uid:$service_gid:775" ]] ||
         fail "$installer did not give /var/lib/serviceradar back"
 }
 
-# These two leave the shared directory open and work on the directory they are
+# An installer that stops while it holds /etc/serviceradar gives it back.
+check_given_back_when_stopped() {
+    local installer="$1" shared="$test_root/etc/serviceradar"
+    prepare_recorded_root
+    printf '#!/bin/sh\nexit 1\n' > "$test_root/bin/find"
+    if root_owner="$root_token" run_installer "$installer"; then
+        fail "$installer ignored a failed command"
+    fi
+    [[ "$(last_owner "$shared")" == "$service_uid:$service_gid" &&
+        "$(describe "$shared")" == "$service_uid:$service_gid:775" ]] ||
+        fail "$installer did not give $shared back after it stopped"
+}
+
+# These two packages give everything below /etc/serviceradar to the service
+# account. Links there stay as they are, and so do their targets.
+check_config_tree() {
+    local installer="$1" tree="$test_root/etc/serviceradar" path
+    prepare_root
+    touch "$tree/certs/entry.pem"
+    ln -s "$test_root/outside" "$tree/linked-directory"
+    ln -s "$test_root/outside/sentinel" "$tree/certs/linked-file"
+    run_installer "$installer" || fail "$installer failed with links below $tree"
+    for path in "$tree" "$tree/trapd.json" "$tree/certs" "$tree/certs/entry.pem"; do
+        [[ "$(describe "$path")" == "$service_uid:$service_gid:755" ]] ||
+            fail "$installer left $path as $(describe "$path")"
+    done
+    [[ "$(readlink "$tree/linked-directory")" == "$test_root/outside" &&
+        "$(readlink "$tree/certs/linked-file")" == "$test_root/outside/sentinel" ]] ||
+        fail "$installer changed a link below $tree"
+    outside_unchanged || fail "$installer changed the target of a link below $tree"
+}
+
+# These leave the shared directory open and work on the directory they are
 # in. Put a link at its path just before each change: the target must not change.
+# Going on in the moved directory and refusing the link are both fine; shells differ
+# in whether they notice the move.
 check_replaced_directory() {
     local installer="$1" path="$test_root$2" command
     prepare_root
@@ -211,10 +313,10 @@ exec "$(command -v "$command")" "\$@"
 EOF
     done
     chmod +x "$test_root/bin"/*
-    run_installer "$installer" || fail "$installer failed when $path was replaced"
+    run_installer "$installer" || grep -q 'refusing symlinked' "$test_root/install.log" ||
+        fail "$installer failed when $path was replaced"
     [[ -L "$path" ]] || fail "$installer never changed $path"
-    [[ "$(describe "$test_root/outside")" == "$runner_uid:$runner_gid:700" ]] ||
-        fail "$installer followed the link that replaced $path"
+    outside_unchanged || fail "$installer followed the link that replaced $path"
 }
 
 bumblebee=/var/lib/serviceradar/bumblebee
@@ -254,3 +356,11 @@ check_installer "$netprobe_unit" \
 for dir in /run/serviceradar/netprobe /var/lib/serviceradar/netprobe; do
     check_replaced_directory "$netprobe_unit" "$dir"
 done
+
+check_config_tree "$datasvc_postinstall"
+check_shared_dirs_held "$datasvc_postinstall" 755
+check_given_back_when_stopped "$datasvc_postinstall"
+
+check_config_tree "$sync_postinstall"
+component_dir=dusk check_shared_dirs_held "$sync_postinstall" 755
+check_given_back_when_stopped "$sync_postinstall"
