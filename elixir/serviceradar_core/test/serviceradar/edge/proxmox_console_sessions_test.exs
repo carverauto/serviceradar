@@ -493,10 +493,10 @@ defmodule ServiceRadar.Edge.ProxmoxConsoleSessionsTest do
              ProxmoxConsoleSession.get_by_id(first.id, actor: other_actor)
 
     assert {:error, :not_found} =
-             ProxmoxConsoleSessions.get_session(first.id, actor: other_actor)
+             ProxmoxConsoleSessions.request_close(first.id, actor: other_actor)
 
     assert {:error, :not_found} =
-             ProxmoxConsoleSessions.request_close(first.id, actor: other_actor)
+             ProxmoxConsoleSessions.get_session(first.id, actor: other_actor)
 
     assert {:ok, %ProxmoxConsoleSession{status: :requested}} =
              ProxmoxConsoleSessions.get_session(first.id, actor: @console_actor)
