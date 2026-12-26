@@ -607,3 +607,38 @@ func TestCertRenewalRefusesExpiredCertificate(t *testing.T) {
 		h.gwServer.mu.Unlock()
 	})
 }
+
+// A renewal that replaces the connection while an earlier enrollment is still in
+// flight must not be discarded: the replacement still gets its own Hello.
+func TestCertRenewalDuringInFlightEnrollmentReenrollsReplacement(t *testing.T) {
+	gw := &offlineTestGateway{releaseHello: make(chan struct{}, 2)}
+	addr := startOfflineTestGatewayServer(t, gw)
+
+	client := agentgateway.NewGatewayClient(addr, nil, logger.NewTestLogger())
+	require.NoError(t, client.Connect(t.Context()))
+	t.Cleanup(func() { _ = client.Disconnect() })
+
+	loop, _, _ := newOfflineTestLoop(t, client, &fakeSysmonCollector{}, 30*time.Second)
+
+	runCtx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(func() {
+		cancel()
+		loop.reconnectWG.Wait()
+	})
+
+	loop.triggerConnectionAndEnrollment(runCtx, loop.reconnectGateway)
+	require.Eventually(t, func() bool { return gw.helloCalls.Load() == 1 }, 2*time.Second, 10*time.Millisecond)
+
+	loop.reenrollAfterRenewal(runCtx)
+	require.NoError(t, client.ReloadAndReconnect(t.Context()))
+
+	gw.releaseHello <- struct{}{}
+	gw.releaseHello <- struct{}{}
+
+	require.Eventually(t, func() bool {
+		loop.reconnectMu.Lock()
+		defer loop.reconnectMu.Unlock()
+		return loop.gatewayReady() && !loop.reconnectInFlight
+	}, 15*time.Second, 10*time.Millisecond, "the replacement connection must be enrolled after renewal")
+	require.Equal(t, int32(2), gw.helloCalls.Load())
+}

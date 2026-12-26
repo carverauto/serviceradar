@@ -50,7 +50,12 @@ func (p *PushLoop) triggerConnectionAndEnrollment(ctx context.Context, connect f
 	}
 
 	p.reconnectMu.Lock()
-	if p.reconnectInFlight || ctx.Err() != nil {
+	if ctx.Err() != nil {
+		p.reconnectMu.Unlock()
+		return
+	}
+	if p.reconnectInFlight {
+		p.reconnectPending = true
 		p.reconnectMu.Unlock()
 		return
 	}
@@ -60,12 +65,20 @@ func (p *PushLoop) triggerConnectionAndEnrollment(ctx context.Context, connect f
 
 	go func() {
 		defer p.reconnectWG.Done()
-		defer func() {
+		for {
+			p.connectAndEnroll(ctx, connect)
+
 			p.reconnectMu.Lock()
-			p.reconnectInFlight = false
+			rerun := p.reconnectPending && ctx.Err() == nil && !p.gatewayReady()
+			p.reconnectPending = false
+			if !rerun {
+				p.reconnectInFlight = false
+				p.reconnectMu.Unlock()
+				return
+			}
 			p.reconnectMu.Unlock()
-		}()
-		p.connectAndEnroll(ctx, connect)
+			connect = p.reconnectGateway
+		}
 	}()
 }
 

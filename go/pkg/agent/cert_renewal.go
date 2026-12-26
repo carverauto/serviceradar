@@ -583,16 +583,20 @@ func cryptoRandomJitter(maxDuration time.Duration) time.Duration {
 	return time.Duration(n.Int64())
 }
 
+// reenrollAfterRenewal invalidates enrollment for the replaced connection and
+// asks the enrollment owner for a fresh Hello on it.
+func (p *PushLoop) reenrollAfterRenewal(ctx context.Context) {
+	p.setEnrolled(false)
+	p.triggerConnectionAndEnrollment(ctx, p.reconnectGateway)
+}
+
 func (p *PushLoop) certificateRenewalLoop(ctx context.Context) {
 	if p == nil || p.gateway == nil {
 		return
 	}
 
 	mgr := NewCertRenewalManager(p.gateway, p.logger)
-	mgr.onRenewed = func(renewCtx context.Context) {
-		p.setEnrolled(false)
-		p.triggerConnectionAndEnrollment(renewCtx, p.reconnectGateway)
-	}
+	mgr.onRenewed = p.reenrollAfterRenewal
 
 	if err := mgr.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 		if p.logger != nil {

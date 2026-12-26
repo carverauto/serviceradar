@@ -125,7 +125,7 @@ func (p *PushLoop) sendLivenessHeartbeat(ctx context.Context) {
 	defer cancel()
 
 	req := p.buildStatusRequest(nil)
-	resp, err := p.gateway.PushStatus(hbCtx, req)
+	resp, err := p.gateway.PushEnrolledStatus(hbCtx, req)
 	if err != nil {
 		if ctx.Err() == nil {
 			p.logger.Warn().Err(err).Msg("Failed to send liveness heartbeat to gateway")
@@ -180,7 +180,7 @@ func (p *PushLoop) pushRegularStatuses(ctx context.Context, statuses []*proto.Ga
 
 	req := p.buildStatusRequest(statuses)
 
-	resp, err := p.gateway.PushStatus(ctx, req)
+	resp, err := p.gateway.PushEnrolledStatus(ctx, req)
 	if err != nil {
 		p.logger.Error().Err(err).Int("status_count", len(statuses)).Msg("Failed to push status to gateway")
 		return false
@@ -305,7 +305,7 @@ func (p *PushLoop) pushPluginTelemetry(ctx context.Context) bool {
 	pushCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
-	resp, err := p.gateway.PushStatus(pushCtx, req)
+	resp, err := p.gateway.PushEnrolledStatus(pushCtx, req)
 	if err != nil {
 		p.logger.Warn().Err(err).Msg("Failed to push plugin telemetry; will retry on next push cycle")
 		return false

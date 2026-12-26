@@ -113,6 +113,10 @@ type transientPluginGateway struct {
 	pushedRequests []*proto.GatewayStatusRequest
 }
 
+func (g *transientPluginGateway) Hello(context.Context, *proto.AgentHelloRequest) (*proto.AgentHelloResponse, error) {
+	return &proto.AgentHelloResponse{Accepted: true, AgentId: "agent-1", GatewayId: "gw-plugin-test"}, nil
+}
+
 func (g *transientPluginGateway) PushStatus(
 	_ context.Context,
 	req *proto.GatewayStatusRequest,
@@ -176,6 +180,10 @@ func TestPushPluginTelemetryTransientGatewayFailureLogsWarnAndDeliversOnNextCycl
 		gateway: client,
 	}
 
+	if _, err := client.Hello(t.Context(), &proto.AgentHelloRequest{AgentId: "agent-1"}); err != nil {
+		t.Fatalf("hello: %v", err)
+	}
+
 	// Cycle 1: the gateway fails the status push once.
 	if loop.pushPluginTelemetry(t.Context()) {
 		t.Fatal("transient PushStatus failure must not report success")
@@ -190,6 +198,9 @@ func TestPushPluginTelemetryTransientGatewayFailureLogsWarnAndDeliversOnNextCycl
 	// Cycle 2: the gateway recovers and the engine counters arrive.
 	if err := client.Connect(t.Context()); err != nil {
 		t.Fatalf("reconnect for second push cycle: %v", err)
+	}
+	if _, err := client.Hello(t.Context(), &proto.AgentHelloRequest{AgentId: "agent-1"}); err != nil {
+		t.Fatalf("hello on reconnected client: %v", err)
 	}
 	if !loop.pushPluginTelemetry(t.Context()) {
 		t.Fatal("second push cycle must deliver plugin telemetry")

@@ -108,6 +108,7 @@ type PushLoop struct {
 	started                    bool          // Whether Start has been invoked
 	reconnectMu                sync.Mutex
 	reconnectInFlight          bool
+	reconnectPending           bool
 	reconnectWG                sync.WaitGroup
 	sweepResultsSeq            string
 	icmpChecks                 map[string]*icmpCheckConfig
