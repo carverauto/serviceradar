@@ -64,9 +64,9 @@ defmodule ServiceRadar.Identity.RBAC do
   read, the answer comes from `user` as given, and is not cached.
 
   A user whose record carries a role profile holds no fleet-wide permissions
-  while their authority cannot be loaded. That answer is not cached either, and
-  an entry cached before it is dropped on every node, so the next call loads it
-  again.
+  for a check that fails to load their authority. The failure is not cached.
+  We invalidate the local entry and broadcast the invalidation to other nodes
+  through PubSub. Each node reloads the context on its next call after invalidation.
   """
   @spec authorization_context(User.t(), keyword()) :: AuthorizationContext.t()
   def authorization_context(%User{} = user, opts \\ []) do
