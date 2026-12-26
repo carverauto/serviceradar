@@ -44,6 +44,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive do
 
   @controller_permission "ansible.controllers.manage"
   @repository_permission "ansible.repositories.manage"
+  @credential_permission "settings.credentials.manage"
   @settings_permissions [@controller_permission, @repository_permission]
 
   @tabs [
@@ -1531,7 +1532,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive do
     |> Ash.transaction(fn ->
       with {:ok, credentials} <-
              resolve_controller_credentials(params, controller_credentials(ctrl), scope),
-           attrs = params |> controller_attrs(credentials) |> keep_sync_credential(ctrl),
+           attrs = params |> controller_attrs(credentials) |> keep_sync_credential(ctrl, scope),
            {:ok, updated} <- Controller.update_controller(ctrl, attrs, scope: scope) do
         updated
       else
@@ -1668,10 +1669,13 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive do
   end
 
   # The sync credential is stored in two columns, and an older row can hold it in
-  # only one of them. Leave both alone unless the form chose another credential,
-  # so that saving an unrelated setting does not change a reference.
-  defp keep_sync_credential(attrs, %Controller{} = ctrl) do
-    if attrs.sync_credential_secret_id == controller_credentials(ctrl).sync,
+  # only one of them. A save by a credential manager brings the two in line. For
+  # anyone else that would be a refused change of a reference, so leave both alone
+  # unless the form chose another credential.
+  defp keep_sync_credential(attrs, %Controller{} = ctrl, scope) do
+    unchanged? = attrs.sync_credential_secret_id == controller_credentials(ctrl).sync
+
+    if unchanged? and not RBAC.can?(scope, @credential_permission),
       do: Map.drop(attrs, [:credential_secret_id, :sync_credential_secret_id]),
       else: attrs
   end

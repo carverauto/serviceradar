@@ -15,6 +15,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleCredentialPermissionLiveTest do
   alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.Identity.RBAC
   alias ServiceRadar.Identity.RoleProfile
+  alias ServiceRadar.Repo
   alias ServiceRadarWebNG.AccountsFixtures
 
   @moduletag :web_ng_shared_fixture_db
@@ -35,15 +36,24 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleCredentialPermissionLiveTest do
     assert reload(controller).base_url == controller.base_url
   end
 
-  test "a controller manager can still rename that controller", %{conn: conn, user: user} do
-    controller = controller!()
+  test "a controller manager can still rename an older controller with a token", %{conn: conn, user: user} do
+    controller = clear_sync_column!(controller!())
     name = unique_name()
     lv = open(conn, user, ["ansible.controllers.manage"])
 
     edit_controller(lv, controller, %{"name" => name})
 
     assert flash_message(lv, "info") == ~s(Controller "#{name}" updated.)
-    assert reload(controller).name == name
+    assert %{name: ^name, sync_credential_secret_id: nil} = reload(controller)
+  end
+
+  test "an administrator's save brings the two sync token columns in line", %{conn: conn, user: user} do
+    controller = clear_sync_column!(controller!())
+    {:ok, lv, _html} = conn |> log_in_user(user) |> live(~p"/settings/ansible")
+
+    edit_controller(lv, controller, %{"name" => unique_name()})
+
+    assert reload(controller).sync_credential_secret_id == controller.credential_secret_id
   end
 
   test "a controller manager's pasted token is refused and not stored", %{conn: conn, user: user} do
@@ -149,6 +159,15 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleCredentialPermissionLiveTest do
       )
 
     controller
+  end
+
+  # A row from an older release, which writes only the deprecated column.
+  defp clear_sync_column!(controller) do
+    Repo.query!("UPDATE platform.ansible_controllers SET sync_credential_secret_id = NULL WHERE id = $1", [
+      Ecto.UUID.dump!(controller.id)
+    ])
+
+    reload(controller)
   end
 
   defp repository! do

@@ -154,7 +154,7 @@ core:
 
 ## Operator guide
 
-> Permissions: this guide assumes `ansible.controllers.manage` + `ansible.repositories.manage`. Admins have these by default; see [RBAC reference](#rbac-reference) for the full set.
+> Permissions: this guide assumes `ansible.controllers.manage` + `ansible.repositories.manage` + `settings.credentials.manage`. Admins have these by default; see [RBAC reference](#rbac-reference) for the full set.
 
 ### 1. Store purpose-scoped AWX API tokens in the credential broker
 
