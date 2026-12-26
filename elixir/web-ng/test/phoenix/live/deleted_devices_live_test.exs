@@ -113,10 +113,11 @@ defmodule ServiceRadarWebNGWeb.DeletedDevicesLiveTest do
 
     test "adds a separate device that later sweeps of the address find", ctx do
       device = deleted_device!()
-      see(device, ctx.group.id, hostname: "replacement.example.com", mac: "00:00:5E:00:53:0A")
+      reported = String.replace_prefix(device.ip, "2001:db8:", "2001:0db8:")
+      see(device, ctx.group.id, address: reported, hostname: "replacement.example.com", mac: "00:00:5E:00:53:0A")
       {:ok, view, _html} = live(ctx.conn, view_path(ctx.group))
 
-      click(view, device, "add_as_new", %{"address" => device.ip})
+      click(view, device, "add_as_new", %{"address" => reported})
 
       refute has_element?(view, row(device))
       assert deleted?(device)
@@ -129,7 +130,7 @@ defmodule ServiceRadarWebNGWeb.DeletedDevicesLiveTest do
       new_uid = Map.fetch!(holders, device.ip)
       assert new_uid != device.uid
       assert {:ok, added} = Device.get_by_uid(new_uid, false, actor: AshTestHelpers.system_actor())
-      assert {added.hostname, added.mac} == {"replacement.example.com", "00005E00530A"}
+      assert {added.ip, added.hostname, added.mac} == {device.ip, "replacement.example.com", "00005E00530A"}
 
       resolved =
         DeviceLookup.batch_resolve_by_ip([device.ip],
@@ -141,7 +142,7 @@ defmodule ServiceRadarWebNGWeb.DeletedDevicesLiveTest do
       assert {%{canonical_device_id: ^new_uid}, _alias} = resolved[device.ip]
 
       # The same request again adds nothing.
-      assert {:error, :address_in_use} = Decisions.add_as_new(ctx.scope, device.uid, device.ip, [])
+      assert {:error, :address_in_use} = Decisions.add_as_new(ctx.scope, device.uid, reported, [])
     end
 
     test "adds a device only at an address the deleted one was seen at", ctx do

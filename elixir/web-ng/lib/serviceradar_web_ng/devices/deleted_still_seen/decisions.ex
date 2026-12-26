@@ -84,8 +84,9 @@ defmodule ServiceRadarWebNG.Devices.DeletedStillSeen.Decisions do
              {:ok, sightings} <- lock_sightings(scope, uid),
              :ok <- unchanged(sightings, seen),
              {:ok, reports} <- reports_at(sightings, address),
-             :ok <- address_free(address, deleted.partition),
-             {:ok, attrs} <- new_device(deleted, address, reports),
+             {:ok, canonical} <- canonical_address(address),
+             :ok <- address_free(canonical, deleted.partition),
+             {:ok, attrs} <- new_device(deleted, canonical, reports),
              {:ok, device} <- create(attrs, scope),
              :ok <- acknowledge(sightings, actor: on_behalf_of(scope)) do
           device
@@ -141,11 +142,21 @@ defmodule ServiceRadarWebNG.Devices.DeletedStillSeen.Decisions do
     end
   end
 
+  defp canonical_address(address) do
+    case DeviceLookup.canonical_ip(address) do
+      nil -> {:error, :unknown_address}
+      canonical -> {:ok, canonical}
+    end
+  end
+
   defp address_free(address, partition) do
     actor = SystemActor.system(:add_as_new_device)
 
-    case DeviceLookup.batch_live_holders([address], partition, actor) do
-      {:ok, holders} when holders == %{} -> :ok
+    with {:ok, exact} when exact == %{} <- DeviceLookup.batch_live_holders([address], partition, actor),
+         {:ok, equivalent} when equivalent == %{} <-
+           DeviceLookup.batch_unambiguous_holders([address], partition, actor) do
+      :ok
+    else
       {:ok, _holders} -> {:error, :address_in_use}
       {:error, _reason} = error -> error
     end
