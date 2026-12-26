@@ -144,9 +144,8 @@ export async function publishCommand(options: Record<string, any>): Promise<void
       body: JSON.stringify({route}),
     })
   } catch (error) {
-    // The package is already uploaded at this point, so say so — otherwise a
-    // network blip here reads as "the publish failed" and invites a retry that
-    // returns version_already_published.
+    // Publishing succeeded before the enable request. Make that clear so the
+    // caller knows they can retry unchanged content without a version bump.
     throw new Error(
       `${manifest.id}@${manifest.version} published, but the enable request to ${enableUrl} failed: ${formatFetchFailure(error)}\n→ the package is on the instance; enable the route in the UI, or rerun once connectivity is back`,
     )
