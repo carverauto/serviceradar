@@ -142,8 +142,7 @@ defmodule ServiceRadar.EventWriter.Processors.K8sNodesOrderingTest do
       |> readiness_jobs()
       |> Map.new(&{&1.node, &1.device_uid})
 
-    assert by_node[dup_host] == nil
-    assert by_node[uniq_host] == uniq_uid
+    assert %{^dup_host => nil, ^uniq_host => ^uniq_uid} = by_node
   end
 
   defp readiness_job_ids(cluster), do: cluster |> readiness_jobs() |> Enum.map(& &1.id)
