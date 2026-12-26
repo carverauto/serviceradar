@@ -452,6 +452,19 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
     ident_y_id = insert_device_identifier(src_a.uid, "agent_id", agent_y)
     assert ident_x_id < ident_y_id
 
+    Repo.query!(
+      """
+      INSERT INTO platform.device_identifier_archive (id, device_id, identifier_type, identifier_value, archive_reason)
+      VALUES (nextval('platform.device_identifiers_id_seq'), $1, 'agent_id', $2, 'synthetic_test')
+      """,
+      [src_a.uid, agent_y]
+    )
+
+    Repo.query!(
+      "INSERT INTO platform.ocsf_agents (uid, device_uid) VALUES ($1, $2)",
+      [agent_y, src_a.uid]
+    )
+
     assert {:ok, dry_report} =
              run_until_complete(%{
                "mode" => "dry_run",
@@ -478,6 +491,12 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
 
     assert delta(apply_report, baseline, "platform.device_identifiers", :skipped_anchor_blocked) ==
              1
+
+    for report <- [dry_report, apply_report],
+        table <- ["platform.device_identifier_archive", "platform.ocsf_agents"] do
+      assert delta(report, baseline, table, :skipped_anchor_blocked) == 1
+      assert delta(report, baseline, table, :candidates) == 0
+    end
 
     assert fetch_single_value(
              "SELECT device_id FROM platform.device_identifiers WHERE id = $1",
@@ -574,14 +593,14 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
     }
 
     assert {:error, %Forbidden{}} =
-             ServiceRadar.DeclarativeChecks.DeclarativeCheckInstance.reassign_device_with_count(
+             ServiceRadar.DeclarativeChecks.DeclarativeCheckInstance.reassign_device_with_ids(
                "sr:repair-auth-a",
                "sr:repair-auth-b",
                actor: viewer
              )
 
     assert {:error, %Forbidden{}} =
-             ServiceRadar.DeclarativeChecks.DeclarativeCheckEdgeObservation.reassign_device_with_count(
+             ServiceRadar.DeclarativeChecks.DeclarativeCheckEdgeObservation.reassign_device_with_ids(
                "sr:repair-auth-a",
                "sr:repair-auth-b",
                actor: viewer

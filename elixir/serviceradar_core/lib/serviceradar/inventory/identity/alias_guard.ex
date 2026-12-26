@@ -210,9 +210,10 @@ defmodule ServiceRadar.Inventory.Identity.AliasGuard do
   Such devices must never be merged by weak or medium evidence.
   """
   @spec distinct_agent_identity_conflict?(String.t(), String.t(), term()) :: boolean()
-  def distinct_agent_identity_conflict?(device_a, device_b, actor) do
-    agents_a = device_agent_identities(device_a, actor)
-    agents_b = device_agent_identities(device_b, actor)
+  @spec distinct_agent_identity_conflict?(String.t(), String.t(), term(), map()) :: boolean()
+  def distinct_agent_identity_conflict?(device_a, device_b, actor, simulated \\ %{}) do
+    agents_a = device_agent_identities(device_a, actor) ++ Map.get(simulated, device_a, [])
+    agents_b = device_agent_identities(device_b, actor) ++ Map.get(simulated, device_b, [])
 
     agents_a != [] and agents_b != [] and
       MapSet.disjoint?(MapSet.new(agents_a), MapSet.new(agents_b))

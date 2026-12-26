@@ -91,15 +91,24 @@ defmodule ServiceRadar.Inventory.Identity.AgentAnchor do
   agent's host.
   """
   @spec conflicts_with_anchor?(String.t(), String.t(), term()) :: boolean()
-  def conflicts_with_anchor?(agent_uid, candidate_device_uid, actor)
+  @spec conflicts_with_anchor?(String.t(), String.t(), term(), map()) :: boolean()
+  def conflicts_with_anchor?(agent_uid, candidate_device_uid, actor, simulated \\ %{})
+
+  def conflicts_with_anchor?(agent_uid, candidate_device_uid, actor, simulated)
       when is_binary(agent_uid) and is_binary(candidate_device_uid) do
-    anchors = anchored_device_uids(agent_uid, actor)
+    transferred = for {uid, ids} <- simulated, agent_uid in ids, do: uid
+    anchors = anchored_device_uids(agent_uid, actor) ++ transferred
 
     other_anchors = Enum.reject(anchors, &(&1 == candidate_device_uid))
 
     other_anchors != [] and
       Enum.any?(other_anchors, fn anchor_uid ->
-        AliasGuard.distinct_agent_identity_conflict?(anchor_uid, candidate_device_uid, actor)
+        AliasGuard.distinct_agent_identity_conflict?(
+          anchor_uid,
+          candidate_device_uid,
+          actor,
+          simulated
+        )
       end)
   rescue
     e ->
@@ -111,7 +120,7 @@ defmodule ServiceRadar.Inventory.Identity.AgentAnchor do
       false
   end
 
-  def conflicts_with_anchor?(_agent_uid, _candidate, _actor), do: false
+  def conflicts_with_anchor?(_agent_uid, _candidate, _actor, _simulated), do: false
 
   @doc """
   The single, unambiguous live anchor device uid for an agent, or `nil`.

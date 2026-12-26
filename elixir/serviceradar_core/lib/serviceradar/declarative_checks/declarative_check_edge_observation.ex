@@ -213,23 +213,8 @@ defmodule ServiceRadar.DeclarativeChecks.DeclarativeCheckEdgeObservation do
   @spec reassign_device(String.t(), String.t(), keyword()) :: :ok | {:error, term()}
   def reassign_device(from_uid, to_uid, opts \\ [])
       when is_binary(from_uid) and is_binary(to_uid) and is_list(opts) do
-    case reassign_device_with_count(from_uid, to_uid, opts) do
-      {:ok, _count} -> :ok
-      {:error, _} = err -> err
-    end
-  end
-
-  @doc """
-  Reassigns or deduplicates `DeclarativeCheckEdgeObservation` rows from
-  `from_uid` onto `to_uid` and returns `{:ok, processed_count}` for the source
-  rows updated or destroyed.
-  """
-  @spec reassign_device_with_count(String.t(), String.t(), keyword()) ::
-          {:ok, non_neg_integer()} | {:error, term()}
-  def reassign_device_with_count(from_uid, to_uid, opts \\ [])
-      when is_binary(from_uid) and is_binary(to_uid) and is_list(opts) do
     case reassign_device_with_ids(from_uid, to_uid, opts) do
-      {:ok, ids} -> {:ok, length(ids)}
+      {:ok, _ids} -> :ok
       {:error, _} = err -> err
     end
   end

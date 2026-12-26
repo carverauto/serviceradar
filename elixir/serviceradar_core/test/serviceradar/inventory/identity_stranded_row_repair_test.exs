@@ -269,10 +269,18 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairTest do
                  "simulated_live_agent_ids" => %{"sr:repair-dst" => ["agent-a"]}
                })
 
-      assert {:error, {:invalid_simulated_live_agent_ids, _}} =
+      assert {:ok, _} =
                IdentityStrandedRowRepair.validate_args(%{
                  "mode" => "dry_run",
                  "completed_tables" => ["platform.device_identifiers"],
+                 "simulated_live_agent_ids" => %{"sr:repair-dst" => ["agent-a"]}
+               })
+
+      completed = Enum.map(StrandedRowInventory.reassignable_entries(), & &1.table)
+
+      assert {:error, {:invalid_simulated_live_agent_ids, _}} =
+               IdentityStrandedRowRepair.validate_args(%{
+                 "completed_tables" => completed,
                  "simulated_live_agent_ids" => %{"sr:repair-dst" => ["agent-a"]}
                })
 
@@ -324,6 +332,21 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairTest do
 
       assert multi_partial.candidates == 1
       assert multi_partial.repaired == 1
+
+      Agent.update(counter, fn _ -> 0 end)
+      shared = List.update_at(groups, 1, &put_elem(&1, 3, ["row-2", "row-1"]))
+
+      record_run = fn {from, _, _, keys} = group ->
+        send(self(), {:redirect, from, keys})
+        run_fn.(group)
+      end
+
+      assert {:budget_exhausted, %{candidates: 1, repaired: 1}} =
+               IdentityStrandedRowRepair.reduce_batch_groups(true, shared, budget_fn, record_run)
+
+      assert_received {:redirect, "sr:repair-a", ["row-1"]}
+      assert_received {:redirect, "sr:repair-b", ["row-1"]}
+      refute_received {:redirect, _, _}
     end
   end
 

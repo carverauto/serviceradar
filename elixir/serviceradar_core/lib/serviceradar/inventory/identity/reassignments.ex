@@ -557,7 +557,10 @@ defmodule ServiceRadar.Inventory.Identity.Reassignments do
           Ash.Query.filter(base_query, device_uid == ^from_id and uid in ^list)
       end
 
-    query = Ash.Query.sort(case_result, uid: :asc)
+    query =
+      case_result
+      |> Ash.Query.sort(uid: :asc)
+      |> Ash.Query.lock(:for_update)
 
     case Ash.read(query, actor: actor) do
       {:ok, []} ->
@@ -572,9 +575,7 @@ defmodule ServiceRadar.Inventory.Identity.Reassignments do
   end
 
   defp reassign_agents_sequentially(agents, from_id, to_id, actor) do
-    agents
-    |> Enum.sort_by(& &1.uid)
-    |> Enum.reduce_while({:ok, %{moved: 0, blocked: 0}}, fn agent, {:ok, acc} ->
+    Enum.reduce_while(agents, {:ok, %{moved: 0, blocked: 0}}, fn agent, {:ok, acc} ->
       if AgentAnchor.conflicts_with_anchor?(agent.uid, to_id, actor) do
         Logger.warning(
           "Reassignments: refusing to repoint agent #{agent.uid} onto #{to_id} " <>
