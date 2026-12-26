@@ -55,7 +55,7 @@ func neighborMessage(ifindex uint32, state uint16, addr string, mac []byte, conf
 	binary.NativeEndian.PutUint32(cache[0:4], uint32(confirmedAge/(10*time.Millisecond)))
 	attr(unix.NDA_CACHEINFO, cache)
 
-	message := make([]byte, unix.SizeofNlMsghdr)
+	message := make([]byte, unix.SizeofNlMsghdr, unix.SizeofNlMsghdr+len(body))
 	binary.NativeEndian.PutUint32(message[0:4], uint32(unix.SizeofNlMsghdr+len(body)))
 	binary.NativeEndian.PutUint16(message[4:6], unix.RTM_NEWNEIGH)
 	return append(message, body...)
