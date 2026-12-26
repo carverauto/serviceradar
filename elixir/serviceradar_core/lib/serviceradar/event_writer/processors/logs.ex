@@ -499,7 +499,9 @@ defmodule ServiceRadar.EventWriter.Processors.Logs do
   defp extract_body(json) do
     cond do
       is_binary(json["body"]) -> json["body"]
-      is_map(json["body"]) or is_list(json["body"]) -> FieldParser.encode_json(json["body"])
+      is_map(json["body"]) or is_list(json["body"]) ->
+        json["body"] |> SecretRedaction.redact_value() |> FieldParser.encode_json()
+
       is_binary(json["message"]) -> json["message"]
       is_binary(json["msg"]) -> json["msg"]
       is_binary(json["short_message"]) -> json["short_message"]
@@ -740,6 +742,10 @@ defmodule ServiceRadar.EventWriter.Processors.Logs do
 
       body when is_binary(body) ->
         body
+
+      body when is_map(body) or is_list(body) ->
+        body = SecretRedaction.redact_value(body)
+        FieldParser.encode_json(body) || inspect(body)
 
       body ->
         case Jason.encode(body) do

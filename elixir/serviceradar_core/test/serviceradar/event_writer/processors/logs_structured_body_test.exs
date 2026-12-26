@@ -1,0 +1,124 @@
+defmodule ServiceRadar.EventWriter.Processors.LogsStructuredBodyTest do
+  use ExUnit.Case, async: true
+
+  alias Opentelemetry.Proto.Collector.Logs.V1.ExportLogsServiceRequest
+  alias Opentelemetry.Proto.Common.V1.AnyValue
+  alias Opentelemetry.Proto.Common.V1.ArrayValue
+  alias Opentelemetry.Proto.Common.V1.KeyValue
+  alias Opentelemetry.Proto.Common.V1.KeyValueList
+  alias Opentelemetry.Proto.Logs.V1.LogRecord
+  alias Opentelemetry.Proto.Logs.V1.ResourceLogs
+  alias Opentelemetry.Proto.Logs.V1.ScopeLogs
+  alias ServiceRadar.EventWriter.Processors.Logs
+
+  # Every value below is invented.
+
+  @other_varbind %{"oid" => "1.3.6.1.2.1.2.2.1.2.3", "value" => "OCTET STRING: synthetic link down"}
+
+  @varbinds [
+    %{"oid" => "1.3.6.1.6.3.18.1.4.0", "value" => "OCTET STRING: example-community"},
+    %{"oid" => ".1.3.6.1.6.3.18.1.4.0", "value" => "OCTET STRING: example-community"},
+    @other_varbind
+  ]
+
+  @masked_varbinds [
+    %{"oid" => "1.3.6.1.6.3.18.1.4.0", "value" => "[REDACTED]"},
+    %{"oid" => ".1.3.6.1.6.3.18.1.4.0", "value" => "[REDACTED]"},
+    @other_varbind
+  ]
+
+  @snmp_body %{
+    "event" => "trap",
+    "snmp" => %{"community" => "example-community", "version" => "V2C"}
+  }
+
+  @masked_snmp_body %{
+    "event" => "trap",
+    "snmp" => %{"community" => "[REDACTED]", "version" => "V2C"}
+  }
+
+  @unchanged_bodies [
+    %{"community" => "64500:100", "peer" => "192.0.2.1"},
+    %{"source" => "snmp", "community" => "64500:100"}
+  ]
+
+  describe "a JSON log with a structured body" do
+    test "masks the community of an snmp map and keeps the other fields" do
+      assert json_body(@snmp_body) == @masked_snmp_body
+    end
+
+    test "masks a forwarded community varbind in either OID spelling" do
+      assert json_body(%{"varbinds" => @varbinds}) == %{"varbinds" => @masked_varbinds}
+    end
+
+    test "keeps a community that is not an SNMP one, byte for byte" do
+      for body <- @unchanged_bodies do
+        assert stored_json_body(body) == Jason.encode!(body)
+      end
+
+      assert stored_json_body("community: 64500:100") == "community: 64500:100"
+    end
+  end
+
+  describe "an OTLP log with a structured body" do
+    test "masks the community of an snmp map body" do
+      assert otlp_body(@snmp_body) |> Jason.decode!() == @masked_snmp_body
+    end
+
+    test "masks a forwarded community varbind in a map body and in an array body" do
+      assert otlp_body(%{"varbinds" => @varbinds}) |> Jason.decode!() ==
+               %{"varbinds" => @masked_varbinds}
+
+      assert otlp_body(@varbinds) |> Jason.decode!() == @masked_varbinds
+    end
+
+    test "keeps a community that is not an SNMP one, byte for byte" do
+      for body <- @unchanged_bodies do
+        assert otlp_body(body) == Jason.encode!(body)
+      end
+
+      assert otlp_body("community: 64500:100") == "community: 64500:100"
+    end
+  end
+
+  defp stored_json_body(body) do
+    result =
+      Logs.parse_message(%{
+        data: Jason.encode!(%{"body" => body, "service_name" => "router"}),
+        metadata: %{subject: "logs.app"}
+      })
+
+    result.body
+  end
+
+  defp json_body(body), do: body |> stored_json_body() |> Jason.decode!()
+
+  defp otlp_body(body) do
+    request = %ExportLogsServiceRequest{
+      resource_logs: [
+        %ResourceLogs{
+          scope_logs: [
+            %ScopeLogs{
+              log_records: [
+                %LogRecord{time_unix_nano: 1_705_315_800_000_000_000, body: any_value(body)}
+              ]
+            }
+          ]
+        }
+      ]
+    }
+
+    [row] = Logs.parse_message(%{data: ExportLogsServiceRequest.encode(request), metadata: %{}})
+    row.body
+  end
+
+  defp any_value(value) when is_binary(value), do: %AnyValue{value: {:string_value, value}}
+
+  defp any_value(value) when is_list(value),
+    do: %AnyValue{value: {:array_value, %ArrayValue{values: Enum.map(value, &any_value/1)}}}
+
+  defp any_value(value) when is_map(value) do
+    values = Enum.map(value, fn {key, nested} -> %KeyValue{key: key, value: any_value(nested)} end)
+    %AnyValue{value: {:kvlist_value, %KeyValueList{values: values}}}
+  end
+end
