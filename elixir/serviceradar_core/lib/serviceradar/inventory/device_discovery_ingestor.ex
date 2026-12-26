@@ -23,7 +23,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
      variants)
   3. universally administered unicast MAC address — only when no other key
      exists. The MAC component is the first valid universally administered
-     unicast MAC, from the primary MAC field and then `metadata.mac_addresses`,
+     unicast MAC, from the primary MAC field and then the metadata MAC lists,
      normalized via `Mac.normalize_mac_list/1` (uppercase,
      separator-free, 12 hex chars) so payload format variations (`aa:bb…`,
      `AA-BB…`, multi-value blobs) cannot rotate the id.
@@ -35,11 +35,14 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   resolves by its remaining evidence. A source whose MACs rotate needs a
   plugin-supplied stable id; without one, a MAC change may produce a new record.
 
-  An update with no stable id (`device_id`, `integration_id`, serial, or stable
-  hardware id), no valid MAC of any kind, and no address is skipped and counted
-  as `:no_identity_evidence` in the settled ingest outcome. An update whose only
-  evidence is a locally administered MAC is still written with no derived
-  `integration_id`.
+  An update is admitted only on evidence the identity resolver can use: a
+  `sr:`/`serviceradar:` device id, a valid integration id, agent/Armis/NetBox
+  id, hardware serial or TLS fingerprint, a valid MAC of any kind (primary,
+  `metadata.mac_addresses`, or `alt_mac:` keys), or an address. A plugin-local
+  `device_id` alone is not such evidence. Any other update is skipped and
+  counted as `:no_identity_evidence` in the settled ingest outcome. An update
+  whose only evidence is a locally administered MAC is still written with no
+  derived `integration_id`.
   """
 
   @behaviour ServiceRadar.Observability.PluginResultHandler
@@ -56,10 +59,12 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   alias ServiceRadar.Inventory.Identity.Address
   alias ServiceRadar.Inventory.Identity.AwxSourceRetirementWorker
   alias ServiceRadar.Inventory.Identity.GuestAddress
+  alias ServiceRadar.Inventory.Identity.Ids
   alias ServiceRadar.Inventory.Identity.Mac
   alias ServiceRadar.Inventory.Identity.MergeEngine
   alias ServiceRadar.Inventory.Identity.SourceAuthorityGuard
   alias ServiceRadar.Inventory.IdentityReconciler
+  alias ServiceRadar.Inventory.Sync.Normalize
   alias ServiceRadar.Inventory.SyncIngestor
   alias ServiceRadar.Observability.PluginResultHandlerOutcome
   alias ServiceRadar.Repo
@@ -615,14 +620,13 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
         case device_update(device, envelope, payload, status) do
           {:ok, update} -> {[update | updates], skipped}
           {:skip, :no_identity_evidence} -> {updates, skipped + 1}
-          :ignore -> {updates, skipped}
         end
       end)
 
     {Enum.reverse(updates_rev), skipped}
   end
 
-  defp device_update(device, envelope, payload, status) when is_map(device) do
+  defp device_update(device, envelope, payload, status) do
     metadata = device_metadata(device, envelope, payload)
 
     mac =
@@ -659,27 +663,20 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
     end
   end
 
-  defp device_update(_device, _envelope, _payload, _status), do: :ignore
+  defp first_metadata_mac(metadata), do: metadata |> device_macs(nil) |> List.first()
 
-  defp first_metadata_mac(metadata), do: metadata |> metadata_mac_values() |> List.first()
-
-  defp mac_values(primary, metadata) do
-    Enum.uniq(Mac.normalize_mac_list(primary) ++ metadata_mac_values(metadata))
-  end
-
-  defp metadata_mac_values(%{"mac_addresses" => macs}) when is_list(macs),
-    do: Enum.flat_map(macs, &Mac.normalize_mac_list/1)
-
-  defp metadata_mac_values(%{"mac_addresses" => macs}) when is_binary(macs),
-    do: Mac.normalize_mac_list(macs)
-
-  defp metadata_mac_values(_metadata), do: []
+  defp device_macs(metadata, primary),
+    do: Ids.extract_mac_values(%{mac: primary}, metadata || %{})
 
   defp strong_enough?(update) do
-    present?(update["device_id"]) or
-      present?(get_in(update, ["metadata", "integration_id"])) or
-      mac_values(update["mac"], update["metadata"]) != [] or
-      present?(update["ip"])
+    ids =
+      update
+      |> Normalize.normalize_update()
+      |> IdentityReconciler.extract_strong_identifiers()
+
+    Ids.serviceradar_uuid?(update["device_id"]) or
+      Ids.service_device_id?(update["device_id"]) or
+      Ids.has_strong_identifier?(ids) or ids.macs != [] or ids.ip != ""
   end
 
   defp finalize_no_identity_evidence(0, _status), do: :ok
@@ -892,9 +889,9 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
         string_value(device, ["serial", "serial_number", "serialNumber"]),
         stable_hardware_id(device),
         universal_unicast_mac(
-          mac_values(
-            string_value(device, ["mac", "mac_address", "macAddress"]),
-            map_value(device, ["metadata"])
+          device_macs(
+            map_value(device, ["metadata"]),
+            string_value(device, ["mac", "mac_address", "macAddress"])
           )
         )
       ])

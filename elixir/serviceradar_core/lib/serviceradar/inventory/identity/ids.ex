@@ -91,9 +91,13 @@ defmodule ServiceRadar.Inventory.Identity.Ids do
     }
   end
 
-  # Gather atomic MAC values from the primary mac field plus any multi-value
-  # list the producer supplied (top-level or metadata, list or delimited string).
-  defp extract_mac_values(update, metadata) do
+  @doc """
+  Atomic MAC values from the primary `mac` field plus any multi-value list the
+  producer supplied (top-level or metadata, list or delimited string) and
+  `alt_mac:` metadata keys, primary first.
+  """
+  @spec extract_mac_values(map(), map()) :: [String.t()]
+  def extract_mac_values(update, metadata) do
     extra =
       get_mac_list_field(update[:mac_addresses]) ||
         get_mac_list_field(update["mac_addresses"]) ||

@@ -207,6 +207,10 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestorTest do
   end
 
   describe "integration_id minting" do
+    alias ServiceRadar.Inventory.Identity.Ids
+    alias ServiceRadar.Inventory.IdentityReconciler
+    alias ServiceRadar.Inventory.Sync.Normalize
+
     defp ingest_device(device) do
       parent = self()
 
@@ -456,6 +460,71 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestorTest do
 
       assert update["metadata"]["integration_id"] == "test-source:host:00005E0053D1"
     end
+
+    test "writes a record whose only evidence is a locally administered alt_mac metadata key" do
+      update =
+        ingest_device(%{
+          "type" => "host",
+          "metadata" => %{"alt_mac:02:00:5e:00:53:e1" => true}
+        })
+
+      assert update["mac"] == "02005E0053E1"
+      refute Map.has_key?(update["metadata"], "integration_id")
+    end
+
+    test "derives integration_id from a universal alt_mac metadata key" do
+      update =
+        ingest_device(%{
+          "type" => "host",
+          "metadata" => %{"alt_mac:00:00:5e:00:53:e2" => true}
+        })
+
+      assert update["metadata"]["integration_id"] == "test-source:host:00005E0053E2"
+    end
+
+    test "skips addressless records whose only ids the resolver cannot use" do
+      parent = self()
+
+      payload = %{
+        "device_discovery" => [
+          %{
+            "schema" => "serviceradar.device_discovery.v1",
+            "source" => "test-source",
+            "devices" => [
+              %{"device_id" => "test-source:host:7", "hostname" => "host07.example.com"},
+              %{"type" => "host", "metadata" => %{"integration_id" => "12345"}}
+            ]
+          }
+        ]
+      }
+
+      assert {:settled, :no_identity_evidence, %{no_identity_evidence: 2}} =
+               DeviceDiscoveryIngestor.ingest(payload, %{partition: "local"},
+                 actor: :actor,
+                 device_sync: fn updates, context ->
+                   send(parent, {:device_sync, updates, context})
+                   :ok
+                 end
+               )
+
+      refute_received {:device_sync, _, _}
+    end
+
+    test "repeated addressless sightings by a locally administered MAC resolve to one device id" do
+      device = %{"type" => "host", "mac" => "02:00:5e:00:53:f1"}
+
+      resolve = fn update ->
+        update
+        |> Normalize.normalize_update()
+        |> IdentityReconciler.extract_strong_identifiers()
+        |> Ids.generate_deterministic_device_id()
+      end
+
+      first = resolve.(ingest_device(device))
+      second = resolve.(ingest_device(device))
+
+      assert first == second
+    end
   end
 
   test "ignores plugin results without device discovery envelopes" do
@@ -552,7 +621,11 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestorTest do
           "schema" => "serviceradar.device_discovery.v1",
           "source" => "example-inventory",
           "devices" => [
-            %{"device_id" => "example-inventory:v1:lab:device:1", "hostname" => "site02-sw-01"}
+            %{
+              "device_id" => "example-inventory:v1:lab:device:1",
+              "hostname" => "site02-sw-01",
+              "metadata" => %{"integration_id" => "example-inventory:v1:lab:device:1"}
+            }
           ]
         }
       ]
@@ -588,7 +661,11 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestorTest do
           "schema" => "serviceradar.device_discovery.v1",
           "source" => "example-inventory",
           "devices" => [
-            %{"device_id" => "example-inventory:v1:lab:device:1", "hostname" => "site02-sw-01"}
+            %{
+              "device_id" => "example-inventory:v1:lab:device:1",
+              "hostname" => "site02-sw-01",
+              "metadata" => %{"integration_id" => "example-inventory:v1:lab:device:1"}
+            }
           ]
         }
       ]
@@ -635,7 +712,13 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestorTest do
         %{
           "schema" => "serviceradar.device_discovery.v1",
           "source" => "awx",
-          "devices" => [%{"device_id" => "awx:controller:host:100", "hostname" => "node-1"}]
+          "devices" => [
+            %{
+              "device_id" => "awx:controller:host:100",
+              "hostname" => "node-1",
+              "metadata" => %{"integration_id" => "awx:v2:controller:host:100"}
+            }
+          ]
         }
       ]
     }
@@ -666,7 +749,13 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestorTest do
           "schema" => "serviceradar.device_discovery.v1",
           "source" => "awx",
           "collection_id" => "awx-collection-1",
-          "devices" => [%{"device_id" => "awx:controller:host:100", "hostname" => "node-1"}]
+          "devices" => [
+            %{
+              "device_id" => "awx:controller:host:100",
+              "hostname" => "node-1",
+              "metadata" => %{"integration_id" => "awx:v2:controller:host:100"}
+            }
+          ]
         }
       ]
     }
@@ -956,6 +1045,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestorTest do
           "hostname" => "freebsd-01",
           "ip" => "",
           "metadata" => %{
+            "integration_id" => "awx:v2:ctrl-1:host:100",
             "awx" => %{"ansible_host" => "freebsd-01.lab.example.com"}
           }
         })
@@ -1019,6 +1109,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestorTest do
           "device_id" => "awx:ctrl-1:host:99",
           "hostname" => "localhost",
           "metadata" => %{
+            "integration_id" => "awx:v2:ctrl-1:host:99",
             "awx" => %{"variables" => ~s({"ansible_connection": "local"})}
           }
         })
@@ -1032,6 +1123,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestorTest do
           "device_id" => "awx:ctrl-1:host:100",
           "hostname" => "freebsd-01",
           "metadata" => %{
+            "integration_id" => "awx:v2:ctrl-1:host:100",
             "awx" => %{"variables" => ~s({"ansible_host": "freebsd-01.lab.example.com"})}
           }
         })
@@ -1059,6 +1151,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestorTest do
           "device_id" => "awx:ctrl-1:host:102",
           "hostname" => "broken-01",
           "metadata" => %{
+            "integration_id" => "awx:v2:ctrl-1:host:102",
             "awx" => %{"variables" => "not-json: [oops"}
           }
         })
@@ -1091,7 +1184,13 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestorTest do
         %{
           "schema" => "serviceradar.device_discovery.v1",
           "source" => "awx",
-          "devices" => [%{"device_id" => "awx:controller:host:100", "hostname" => "node-1"}]
+          "devices" => [
+            %{
+              "device_id" => "awx:controller:host:100",
+              "hostname" => "node-1",
+              "metadata" => %{"integration_id" => "awx:v2:controller:host:100"}
+            }
+          ]
         }
       ]
     }
