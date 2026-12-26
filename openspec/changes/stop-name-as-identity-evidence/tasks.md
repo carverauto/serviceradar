@@ -188,7 +188,7 @@ invented uids and names). Unboxed database tests delete every row they create.
 - [x] 9.4 `CredentialResolver`: the `:hostname` and `:name` arms attach only on one live match.
       **Regression**: two devices with one hostname yield `:device_not_found` instead of the
       lowest uid.
-- [ ] 9.5 Mapper: partition-scope `build_topology_device_index/1` and mark names (full and short
+- [x] 9.5 Mapper: partition-scope `build_topology_device_index/1` and mark names (full and short
       label) carried by several canonical devices as ambiguous; leave such a neighbor an
       unresolved endpoint with the reason. **Regression**: an LLDP neighbor `sw01` with two
       `sw01.*` devices in the partition is unresolved. **Guard**: a chassis MAC still resolves.
