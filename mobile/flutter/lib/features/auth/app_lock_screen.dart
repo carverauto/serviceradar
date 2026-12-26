@@ -126,9 +126,9 @@ class _AppLockPopEntry extends PopEntry<Object?> {
   void onPopInvokedWithResult(bool didPop, Object? result) {}
 }
 
-/// Keeps active [ModalRoute]s inside [GoRouter]'s [Navigator] un-poppable while
-/// [AppLockGate] is locked or hydrating, blocking both `didPopRoute()` and
-/// Android predictive back gestures on pushed routes beneath the overlay.
+/// Android predictive Back can bypass `didPopRoute()`, so each [ModalRoute]
+/// must block the gesture before it starts while [AppLockGate] is locked or
+/// loading the lock settings.
 class AppLockNavigatorObserver extends NavigatorObserver {
   AppLockNavigatorObserver({required bool initialBlocked})
     : _canPopNotifier = ValueNotifier<bool>(!initialBlocked) {
