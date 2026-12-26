@@ -20,8 +20,8 @@ defmodule ServiceRadar.Identity.DeviceAuthorization do
       :pending -> :expired    (TTL hit before user acted, or cleanup job ran)
       :approved -> :expired   (linked CliSession's JWT TTL elapsed)
 
-  An approved row buys one token: `consume/2` stamps `consumed_at` before the
-  token is issued, and a stamped row buys nothing more.
+  `consume/2` stamps `consumed_at` before token issuance. The code stays
+  consumed even if issuance fails.
   """
 
   use Ash.Resource,
@@ -312,9 +312,10 @@ defmodule ServiceRadar.Identity.DeviceAuthorization do
   def deny(record, opts), do: transition(record, :deny, %{}, pending(), opts)
 
   @doc """
-  Burns an approved, unexpired row, once.
+  Consumes an approved, unexpired device code once.
 
-  Returns `{:error, :state_changed}` when it was burned before.
+  Returns `{:error, :state_changed}` if the stored row is no longer approved,
+  has expired or has already been consumed.
   """
   @spec consume(Ash.Resource.record(), keyword()) ::
           {:ok, Ash.Resource.record()} | {:error, :state_changed | term()}

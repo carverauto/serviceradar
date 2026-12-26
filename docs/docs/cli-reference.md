@@ -262,6 +262,16 @@ Authenticates against a ServiceRadar instance with the device-code flow
 Existing Go administrative commands still require their explicit authentication
 flags; they do not automatically read this store.
 
+Only the first approval or denial before the code expires counts. If a
+browser tab says the request is no longer pending, check the CLI for the
+result.
+
+The server consumes an approved device code before issuing a token. A second
+exchange returns HTTP 400 `invalid_grant` and the CLI stops polling. Run
+`auth login` again if you see this error, token issuance fails, or the CLI
+loses the response. In the last case, the unused session remains under
+**Settings -> CLI Sessions** until you revoke it or it expires.
+
 On Unix, the token lives at `$XDG_CONFIG_HOME/serviceradar/credentials.json`
 when `XDG_CONFIG_HOME` is set, otherwise at
 `~/.config/serviceradar/credentials.json`. The file has mode `0600`; newly
