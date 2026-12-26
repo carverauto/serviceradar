@@ -26,6 +26,11 @@ VMID. Netprobe SHALL NOT infer the guest from a listener's address.
 - **WHEN** netprobe reports that listener
 - **THEN** the entry carries guest kind `lxc` and guest id `104`
 
+#### Scenario: No setting enables guest coverage
+- **GIVEN** a netprobe profile with no guest-related setting
+- **WHEN** netprobe runs on a host with LXC guests
+- **THEN** it reports the guests' listeners with their guest
+
 #### Scenario: Listener opened by a host process
 - **WHEN** a process outside any guest cgroup opens a TCP listener
 - **THEN** the entry carries no guest
@@ -65,6 +70,22 @@ address.
 - **GIVEN** a guest's device has its own agent reporting a listener snapshot
 - **WHEN** the hypervisor host also reports a snapshot for that guest
 - **THEN** the guest's own snapshot is the one shown
+
+### Requirement: Hypervisor Host Lists Guest Listeners By Guest
+The device page of a hypervisor host SHALL list the listeners netprobe observed in
+its LXC guests, grouped by guest and separate from the host's own listeners. The
+grouped list SHALL remain after a guest's listeners are also attached to the
+guest's own device.
+
+#### Scenario: Host with two guests
+- **GIVEN** a host whose netprobe reports its own listeners and those of LXC guests 104 and 105
+- **WHEN** an operator opens the host's process listener tab
+- **THEN** the tab shows the host's listeners, and the listeners of 104 and of 105 each under their guest
+
+#### Scenario: Guest that resolves to no device
+- **GIVEN** a guest snapshot was dropped because its VMID has no guest record
+- **WHEN** an operator opens the host's process listener tab
+- **THEN** that guest's listeners are still listed under its VMID
 
 ### Requirement: Host-Observed Listeners Are Labelled
 The device page SHALL state when a device's process listeners were observed by its
