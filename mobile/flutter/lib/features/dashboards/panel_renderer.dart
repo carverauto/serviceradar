@@ -8,7 +8,7 @@ import 'map_panel_widget.dart';
 import 'panel_charts.dart';
 import 'panel_tables.dart';
 
-/// Dispatches all 10 mobile dashboard panel kinds and [PanelError] states
+/// Dispatches all 11 mobile dashboard panel kinds and [PanelError] states
 /// with strict per-panel error isolation.
 class PanelRenderer extends StatelessWidget {
   const PanelRenderer({
@@ -48,12 +48,16 @@ class PanelRenderer extends StatelessWidget {
 
     return switch (data) {
       final ValuePanelData d => ValuePanelChart(data: d),
+      final KpiGridPanelData d => KpiGridPanelView(data: d),
       final GaugePanelData d => GaugePanelChart(data: d),
       final AvailabilityPanelData d => AvailabilityPanelChart(data: d),
       final SeriesPanelData d => SeriesPanelChart(data: d),
       final CategoriesPanelData d => CategoriesPanelChart(data: d),
       final StatusListPanelData d => StatusListPanelView(data: d),
-      final TablePanelData d => TablePanelView(data: d),
+      final TablePanelData d => TablePanelView(
+        data: d,
+        onFeatureLink: onFeatureLink,
+      ),
       final PivotPanelData d => PivotPanelView(data: d),
       final MapPanelData d => MapPanelWidget(
         data: d,

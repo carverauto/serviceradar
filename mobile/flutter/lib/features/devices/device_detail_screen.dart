@@ -9,6 +9,7 @@ import '../../theme/shift_theme.dart';
 import '../../widgets/shift_chrome.dart';
 import '../../widgets/shift_rows.dart';
 import '../../widgets/shift_states.dart';
+import 'device_chart_format.dart';
 import 'device_models.dart';
 import 'device_ports_screen.dart';
 
@@ -431,10 +432,12 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
                         _MetricsSection(
                           tab: _metricTab ?? _defaultMetricTab(detail.measures),
                           onTabChanged: (t) => setState(() => _metricTab = t),
+                          range: _timeRange,
                           rangeLabel: _rangeLabel(_timeRange),
                           onCycleRange: _cycleRange,
                           measures: detail.measures,
                           ports: detail.ports,
+                          now: _now,
                         ),
                         const SizedBox(height: 14),
                         const ShiftHairlineDivider(
@@ -1061,18 +1064,22 @@ class _MetricsSection extends StatelessWidget {
   const _MetricsSection({
     required this.tab,
     required this.onTabChanged,
+    required this.range,
     required this.rangeLabel,
     required this.onCycleRange,
     required this.measures,
     required this.ports,
+    required this.now,
   });
 
   final _DetailMetricTab tab;
   final ValueChanged<_DetailMetricTab> onTabChanged;
+  final PortTimeRange range;
   final String rangeLabel;
   final VoidCallback onCycleRange;
   final List<DeviceMeasure> measures;
   final List<InterfaceRecord> ports;
+  final DateTime now;
 
   @override
   Widget build(BuildContext context) {
@@ -1178,50 +1185,12 @@ class _MetricsSection extends StatelessWidget {
           ),
           const SizedBox(height: 12),
           if (samplesA.length >= 2)
-            SizedBox(
-              height: 112,
-              child: LineChart(
-                LineChartData(
-                  gridData: FlGridData(
-                    show: true,
-                    drawVerticalLine: false,
-                    getDrawingHorizontalLine: (_) =>
-                        FlLine(color: palette.colors.line, strokeWidth: 1),
-                  ),
-                  titlesData: const FlTitlesData(show: false),
-                  borderData: FlBorderData(show: false),
-                  lineTouchData: const LineTouchData(enabled: true),
-                  lineBarsData: <LineChartBarData>[
-                    LineChartBarData(
-                      spots: <FlSpot>[
-                        for (var i = 0; i < samplesA.length; i++)
-                          FlSpot(i.toDouble(), samplesA[i]),
-                      ],
-                      color: palette.chart[0],
-                      barWidth: 2,
-                      dotData: const FlDotData(show: false),
-                      belowBarData: BarAreaData(
-                        show: true,
-                        color: palette.chart[0].withValues(alpha: 0.25),
-                      ),
-                    ),
-                    if (samplesB.length >= 2)
-                      LineChartBarData(
-                        spots: <FlSpot>[
-                          for (var i = 0; i < samplesB.length; i++)
-                            FlSpot(i.toDouble(), samplesB[i]),
-                        ],
-                        color: palette.chart[1],
-                        barWidth: 2,
-                        dotData: const FlDotData(show: false),
-                        belowBarData: BarAreaData(
-                          show: true,
-                          color: palette.chart[1].withValues(alpha: 0.2),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
+            _DeviceMetricsChart(
+              primarySeries: primarySeries,
+              samplesA: samplesA,
+              samplesB: samplesB,
+              range: range,
+              now: now,
             )
           else
             Container(
@@ -1239,6 +1208,248 @@ class _MetricsSection extends StatelessWidget {
               ),
             ),
         ],
+      ),
+    );
+  }
+}
+
+class _DeviceMetricsChart extends StatelessWidget {
+  const _DeviceMetricsChart({
+    required this.primarySeries,
+    required this.samplesA,
+    required this.samplesB,
+    required this.range,
+    required this.now,
+  });
+
+  final List<DeviceMeasure> primarySeries;
+  final List<double> samplesA;
+  final List<double> samplesB;
+  final PortTimeRange range;
+  final DateTime now;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = ShiftPalette.of(context);
+    final hasB = primarySeries.length > 1 && samplesB.length >= 2;
+    final activeSeries =
+        <({DeviceMeasure measure, Color color, double fillAlpha})>[
+          (
+            measure: primarySeries.first,
+            color: palette.chart[0],
+            fillAlpha: 0.25,
+          ),
+          if (hasB)
+            (
+              measure: primarySeries[1],
+              color: palette.chart[1],
+              fillAlpha: 0.2,
+            ),
+        ];
+    final primaryUnit = primarySeries.first.unit;
+
+    var dataMin = double.infinity;
+    var dataMax = double.negativeInfinity;
+    for (final v in samplesA) {
+      if (!v.isFinite) continue;
+      if (v < dataMin) dataMin = v;
+      if (v > dataMax) dataMax = v;
+    }
+    if (hasB) {
+      for (final v in samplesB) {
+        if (!v.isFinite) continue;
+        if (v < dataMin) dataMin = v;
+        if (v > dataMax) dataMax = v;
+      }
+    }
+    if (!dataMin.isFinite || !dataMax.isFinite) {
+      dataMin = 0;
+      dataMax = 1;
+    }
+
+    final double minY;
+    final double maxY;
+    if (dataMin >= 0) {
+      minY = 0;
+      maxY = math.max(dataMax * 1.15, 1.0);
+    } else {
+      final span = math.max(dataMax - dataMin, 1.0);
+      final pad = span * 0.15;
+      minY = dataMin - pad;
+      maxY = dataMax + pad;
+    }
+    final interval = math.max((maxY - minY) / 2, 1e-6);
+
+    final pointCount = hasB
+        ? math.max(samplesA.length, samplesB.length)
+        : samplesA.length;
+    final lastIndex = pointCount - 1;
+    final midIndex = lastIndex ~/ 2;
+    final multiDay = range == PortTimeRange.last7d;
+    final startTime = now.subtract(range.duration);
+    final midTime = now.subtract(
+      Duration(milliseconds: range.duration.inMilliseconds ~/ 2),
+    );
+
+    return SizedBox(
+      key: const ValueKey<String>('device_metrics_chart'),
+      height: 156,
+      child: LineChart(
+        LineChartData(
+          minX: 0,
+          maxX: lastIndex.toDouble(),
+          minY: minY,
+          maxY: maxY,
+          gridData: FlGridData(
+            show: true,
+            drawVerticalLine: false,
+            horizontalInterval: interval,
+            getDrawingHorizontalLine: (_) =>
+                FlLine(color: palette.colors.line, strokeWidth: 1),
+          ),
+          titlesData: FlTitlesData(
+            topTitles: const AxisTitles(
+              sideTitles: SideTitles(showTitles: false),
+            ),
+            rightTitles: const AxisTitles(
+              sideTitles: SideTitles(showTitles: false),
+            ),
+            leftTitles: AxisTitles(
+              sideTitles: SideTitles(
+                showTitles: true,
+                reservedSize: 52,
+                interval: interval,
+                getTitlesWidget: (value, meta) {
+                  if (value < meta.min || value > meta.max) {
+                    return const SizedBox.shrink();
+                  }
+                  if (value != meta.max &&
+                      (meta.max - value) < interval * 0.2) {
+                    return const SizedBox.shrink();
+                  }
+                  if (value != meta.min &&
+                      (value - meta.min) < interval * 0.2) {
+                    return const SizedBox.shrink();
+                  }
+                  return Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: Text(
+                      formatMetricAxisValue(value, unit: primaryUnit),
+                      maxLines: 1,
+                      softWrap: false,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.right,
+                      style: ShiftTypography.caption.toTextStyle(
+                        color: palette.colors.muted,
+                        platform: palette.platform,
+                        tabularFigures: true,
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+            bottomTitles: AxisTitles(
+              sideTitles: SideTitles(
+                showTitles: true,
+                reservedSize: 20,
+                interval: 1,
+                getTitlesWidget: (value, meta) {
+                  if (value != value.roundToDouble()) {
+                    return const SizedBox.shrink();
+                  }
+                  final idx = value.round();
+                  final String? label;
+                  if (idx == 0) {
+                    label = formatChartTimestamp(startTime, multiDay: multiDay);
+                  } else if (idx == lastIndex) {
+                    label = 'now';
+                  } else if (pointCount >= 3 && idx == midIndex) {
+                    label = formatChartTimestamp(midTime, multiDay: multiDay);
+                  } else {
+                    label = null;
+                  }
+                  if (label == null) return const SizedBox.shrink();
+                  return SideTitleWidget(
+                    meta: meta,
+                    space: 4,
+                    fitInside: SideTitleFitInsideData.fromTitleMeta(meta),
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      softWrap: false,
+                      style: ShiftTypography.caption.toTextStyle(
+                        color: palette.colors.muted,
+                        platform: palette.platform,
+                        tabularFigures: true,
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+          borderData: FlBorderData(show: false),
+          lineTouchData: LineTouchData(
+            enabled: true,
+            handleBuiltInTouches: true,
+            touchTooltipData: LineTouchTooltipData(
+              fitInsideHorizontally: true,
+              fitInsideVertically: true,
+              maxContentWidth: 220,
+              tooltipMargin: 10,
+              tooltipPadding: const EdgeInsets.symmetric(
+                horizontal: 10,
+                vertical: 8,
+              ),
+              tooltipBorderRadius: BorderRadius.circular(ShiftRadii.small),
+              getTooltipColor: (_) => palette.colors.ink,
+              getTooltipItems: (touchedSpots) => <LineTooltipItem?>[
+                for (final spot in touchedSpots)
+                  () {
+                    if (spot.barIndex < 0 ||
+                        spot.barIndex >= activeSeries.length) {
+                      return null;
+                    }
+                    final series = activeSeries[spot.barIndex];
+                    final label = series.measure.label.isNotEmpty
+                        ? series.measure.label
+                        : 'Value';
+                    final valueText = formatMetricAxisValue(
+                      spot.y,
+                      unit: series.measure.unit,
+                    );
+                    return LineTooltipItem(
+                      '$label: $valueText',
+                      ShiftTypography.caption.toTextStyle(
+                        color: palette.colors.surface,
+                        platform: palette.platform,
+                        tabularFigures: true,
+                        weightOverride: FontWeight.w600,
+                      ),
+                      textAlign: TextAlign.left,
+                    );
+                  }(),
+              ],
+            ),
+          ),
+          lineBarsData: <LineChartBarData>[
+            for (final series in activeSeries)
+              LineChartBarData(
+                spots: <FlSpot>[
+                  for (var i = 0; i < series.measure.samples.length; i++)
+                    FlSpot(i.toDouble(), series.measure.samples[i]),
+                ],
+                color: series.color,
+                barWidth: 2,
+                dotData: const FlDotData(show: false),
+                belowBarData: BarAreaData(
+                  show: true,
+                  color: series.color.withValues(alpha: series.fillAlpha),
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }

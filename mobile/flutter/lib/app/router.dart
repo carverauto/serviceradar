@@ -6,11 +6,13 @@ import 'package:material_ui/material_ui.dart';
 import 'package:serviceradar_mobile/app/app_shell.dart';
 import 'package:serviceradar_mobile/app/providers.dart';
 import 'package:serviceradar_mobile/core/core.dart';
+import 'package:serviceradar_mobile/features/alerts/alert_anomaly_section.dart';
 import 'package:serviceradar_mobile/features/alerts/alert_detail_screen.dart';
 import 'package:serviceradar_mobile/features/alerts/alerts_screen.dart';
 import 'package:serviceradar_mobile/features/auth/connect_screen.dart';
 import 'package:serviceradar_mobile/features/auth/installations_screen.dart';
 import 'package:serviceradar_mobile/features/auth/settings_screen.dart';
+import 'package:serviceradar_mobile/features/cameras/cameras.dart';
 import 'package:serviceradar_mobile/features/dashboards/dashboards.dart';
 import 'package:serviceradar_mobile/features/devices/devices.dart';
 import 'package:serviceradar_mobile/features/explore/explore.dart';
@@ -28,20 +30,59 @@ class ActiveApiSession {
     required this.installation,
     required this.baseUri,
     required this.auth,
+    required this.fleetCacheScope,
   });
 
   final InstallationRecord installation;
   final Uri baseUri;
   final ApiAuth auth;
 
-  SrqlDevicesDataSource devicesSource(ServiceRadarApi api) =>
-      SrqlDevicesDataSource(api: api, baseUri: baseUri, auth: auth);
+  /// Fleet cache scope captured before this session read its tokens.
+  final FleetCacheScope fleetCacheScope;
+
+  SrqlDevicesDataSource devicesSource(
+    ServiceRadarApi api, {
+    Future<({Map<String, Object?> snapshot, DateTime cachedAt})?> Function()?
+    loadDiskCache,
+    Future<void> Function(Map<String, Object?> snapshot, DateTime cachedAt)?
+    saveDiskCache,
+    Future<void> Function()? clearDiskCache,
+  }) => SrqlDevicesDataSource(
+    api: api,
+    baseUri: baseUri,
+    auth: auth,
+    loadDiskCache: loadDiskCache,
+    saveDiskCache: saveDiskCache,
+    clearDiskCache: clearDiskCache,
+  );
 
   SrqlTrafficDataSource trafficSource(ServiceRadarApi api) =>
       SrqlTrafficDataSource(api: api, baseUri: baseUri, auth: auth);
 
   SrqlQuestionResultsDataSource questionSource(ServiceRadarApi api) =>
       SrqlQuestionResultsDataSource(api: api, baseUri: baseUri, auth: auth);
+
+  CameraApi cameraApi(
+    ServiceRadarApi api,
+    MobileHttpClient httpClient, {
+    Future<T> Function<T>(Future<T> Function() action)? requestGate,
+    DateTime Function()? now,
+    Future<({Map<String, Object?> snapshot, DateTime cachedAt})?> Function()?
+    loadDiskCache,
+    Future<void> Function(Map<String, Object?> snapshot, DateTime cachedAt)?
+    saveDiskCache,
+    Future<void> Function()? clearDiskCache,
+  }) => CameraApi(
+    api: api,
+    httpClient: httpClient,
+    baseUri: baseUri,
+    auth: auth,
+    requestGate: requestGate,
+    now: now,
+    loadDiskCache: loadDiskCache,
+    saveDiskCache: saveDiskCache,
+    clearDiskCache: clearDiskCache,
+  );
 }
 
 /// Resolves the active server URI and its per-request token boundary (`null`
@@ -49,15 +90,22 @@ class ActiveApiSession {
 final activeApiSessionProvider = FutureProvider<ActiveApiSession?>((ref) async {
   ref.watch(signOutGenerationProvider);
   if (ref.watch(appLockStateProvider).isLocked) return null;
-  final installation = ref.watch(activeInstallationProvider);
+  final identity = ref.watch(
+    activeInstallationProvider.select(
+      (rec) => rec == null ? null : (rec.id, rec.serverAddress),
+    ),
+  );
+  if (identity == null) return null;
+  final installation = ref.read(activeInstallationProvider);
   if (installation == null) return null;
   final baseUri = ServiceRadarApi.normalizeServerAddress(
     installation.serverAddress,
   );
   if (baseUri == null) return null;
   // Watch the store so test overrides invalidate this session cleanly.
-  ref.watch(installationStoreProvider);
+  final store = ref.watch(installationStoreProvider);
   final resolver = ref.watch(authTokenResolverProvider);
+  final fleetCacheScope = await store.loadFleetCacheScope(installation.id);
   final accessToken = await resolver.resolve(
     installation: installation,
     baseUri: baseUri,
@@ -71,6 +119,7 @@ final activeApiSessionProvider = FutureProvider<ActiveApiSession?>((ref) async {
       installation: installation,
       baseUri: baseUri,
     ),
+    fleetCacheScope: fleetCacheScope,
   );
 });
 
@@ -78,7 +127,25 @@ final activeApiSessionProvider = FutureProvider<ActiveApiSession?>((ref) async {
 final devicesDataSourceProvider = Provider<SrqlDevicesDataSource?>((ref) {
   final session = ref.watch(activeApiSessionProvider).value;
   if (session == null) return null;
-  return session.devicesSource(ref.watch(serviceRadarApiProvider));
+  final store = ref.watch(installationStoreProvider);
+  final clock = ref.watch(clockProvider);
+  final installationId = session.installation.id;
+  final scope = session.fleetCacheScope;
+  return session.devicesSource(
+    ref.watch(serviceRadarApiProvider),
+    loadDiskCache: () => store.loadCachedDeviceFleet(
+      installationId,
+      scope: scope,
+      now: clock.now(),
+    ),
+    saveDiskCache: (snapshot, cachedAt) => store.saveCachedDeviceFleet(
+      installationId,
+      snapshot,
+      scope: scope,
+      cachedAt: cachedAt,
+    ),
+    clearDiskCache: () => store.clearCachedDeviceFleet(installationId),
+  );
 });
 
 /// Memoized SRQL traffic data source derived from the active session and API.
@@ -109,6 +176,61 @@ final savedQuestionsControllerProvider = Provider<SavedQuestionsController>((
   return controller;
 });
 
+/// Camera API scoped to the active authenticated session.
+final cameraApiProvider = Provider<CameraApi?>((ref) {
+  ref.watch(activeInstallationProvider.select((rec) => rec?.id));
+  ref.watch(signOutGenerationProvider);
+  final session = ref.watch(activeApiSessionProvider).value;
+  if (session == null) return null;
+  final lock = ref.watch(appLockControllerProvider);
+  final clock = ref.watch(clockProvider);
+  final store = ref.watch(installationStoreProvider);
+  final installationId = session.installation.id;
+  final scope = session.fleetCacheScope;
+  return session.cameraApi(
+    ref.watch(serviceRadarApiProvider),
+    ref.watch(mobileHttpClientProvider),
+    requestGate: lock.runWhenUnlocked,
+    now: clock.now,
+    loadDiskCache: () => store.loadCachedCameraFleet(
+      installationId,
+      scope: scope,
+      now: clock.now(),
+    ),
+    saveDiskCache: (snapshot, cachedAt) => store.saveCachedCameraFleet(
+      installationId,
+      snapshot,
+      scope: scope,
+      cachedAt: cachedAt,
+    ),
+    clearDiskCache: () => store.clearCachedCameraFleet(installationId),
+  );
+});
+
+/// Snapshot/thumbnail queue scoped per installation and wiped on sign-out or
+/// installation switch.
+final cameraSnapshotQueueProvider = Provider<CameraSnapshotQueue?>((ref) {
+  ref.watch(activeInstallationProvider.select((rec) => rec?.id));
+  ref.watch(signOutGenerationProvider);
+  final cameraApi = ref.watch(cameraApiProvider);
+  if (cameraApi == null) return null;
+  final clock = ref.watch(clockProvider);
+  final queue = CameraSnapshotQueue(api: cameraApi, now: clock.now);
+  ref.onDispose(queue.dispose);
+  return queue;
+});
+
+/// Starred camera IDs scoped to the active installation and wiped on sign-out.
+final starredCameraIdsProvider = FutureProvider<Set<String>>((ref) async {
+  ref.watch(signOutGenerationProvider);
+  final installationId = ref.watch(
+    activeInstallationProvider.select((rec) => rec?.id),
+  );
+  if (installationId == null) return const <String>{};
+  final store = ref.watch(installationStoreProvider);
+  return store.loadStarredCameraIds(installationId);
+});
+
 final fieldSurveyChannelProvider = Provider<FieldSurveyChannel>(
   (ref) => FieldSurveyChannel(),
 );
@@ -125,6 +247,7 @@ abstract final class AppRoutes {
   static const trafficDetail = '/explore/traffic/detail';
   static const question = '/explore/question';
   static const deviceGroup = '/devices/group';
+  static const cameraDetail = '/cameras/:id';
   static const scaleAlerts = '/scale/alerts';
   static const scaleAnomalies = '/scale/anomalies';
   static const scaleBgp = '/scale/bgp';
@@ -311,6 +434,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         path: AppRoutes.connect,
         builder: (context, state) => ConnectScreen(
           initialNotice: state.uri.queryParameters['notice'],
+          isAddingServer: state.uri.queryParameters['add'] == '1',
           onSignedIn: () {
             ref.invalidate(activeApiSessionProvider);
             context.go(AppRoutes.app);
@@ -336,14 +460,27 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       ),
       GoRoute(
         path: '/alerts/:id',
-        builder: (context, state) => AlertDetailScreen(
-          alertId: state.pathParameters['id'] ?? '',
-          initialAlert: state.extra is AlertRecord
+        builder: (context, state) {
+          final id = state.pathParameters['id'] ?? '';
+          final initialAlert = state.extra is AlertRecord
               ? state.extra! as AlertRecord
-              : null,
-          onOpenDevice: (uid) =>
-              context.push('/devices/${Uri.encodeComponent(uid)}'),
-        ),
+              : null;
+          return _SessionGate(
+            builder: (ctx, r, s, _) => AlertDetailScreen(
+              alertId: id,
+              initialAlert: initialAlert,
+              onOpenDevice: (uid) =>
+                  ctx.push('/devices/${Uri.encodeComponent(uid)}'),
+              resolveDeviceHostname: (uid) =>
+                  _resolveSingleDeviceHostname(r, s, uid),
+              loadAnomalyChart: (alert, anomalyCtx) => loadAlertAnomalyChart(
+                alert,
+                anomalyCtx,
+                runQuery: (query) => _runScaleSrql(r, s, query),
+              ),
+            ),
+          );
+        },
       ),
       GoRoute(
         path: AppRoutes.deviceGroup,
@@ -446,6 +583,67 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         },
       ),
       GoRoute(
+        path: AppRoutes.cameraDetail,
+        builder: (context, state) {
+          final cameraId = state.pathParameters['id'] ?? '';
+          final initialCamera = state.extra is CameraSource
+              ? state.extra! as CameraSource
+              : null;
+          return _SessionGate(
+            builder: (ctx, r, s, _) {
+              final cameraApi = r.watch(cameraApiProvider);
+              final snapshotQueue = r.watch(cameraSnapshotQueueProvider);
+              if (cameraApi == null || snapshotQueue == null) {
+                return Scaffold(
+                  backgroundColor: ShiftPalette.of(ctx).colors.canvas,
+                  body: const Center(child: CircularProgressIndicator()),
+                );
+              }
+              final bootstrap = r.watch(bootstrapProvider).value;
+              final liveRegistry = r.watch(cameraLiveSessionRegistryProvider);
+              final store = r.read(installationStoreProvider);
+              final installationId = s.installation.id;
+              final starredIds =
+                  r.watch(starredCameraIdsProvider).value ?? const <String>{};
+              final isStarred = starredIds.contains(cameraId);
+              void onToggleStar(bool _) {
+                unawaited(
+                  store.toggleStarredCameraId(installationId, cameraId).then((
+                    _,
+                  ) {
+                    r.invalidate(starredCameraIdsProvider);
+                  }),
+                );
+              }
+
+              if (initialCamera != null) {
+                return CameraDetailScreen(
+                  camera: initialCamera,
+                  api: cameraApi,
+                  snapshotQueue: snapshotQueue,
+                  baseUri: s.baseUri,
+                  bootstrap: bootstrap,
+                  liveRegistry: liveRegistry,
+                  now: r.watch(clockProvider).now(),
+                  isStarred: isStarred,
+                  onToggleStar: onToggleStar,
+                );
+              }
+              return CameraDetailRouteLoader(
+                cameraId: cameraId,
+                api: cameraApi,
+                snapshotQueue: snapshotQueue,
+                baseUri: s.baseUri,
+                bootstrap: bootstrap,
+                liveRegistry: liveRegistry,
+                isStarred: isStarred,
+                onToggleStar: onToggleStar,
+              );
+            },
+          );
+        },
+      ),
+      GoRoute(
         path: AppRoutes.dashboards,
         builder: (context, state) => _SessionGate(
           builder: (ctx, r, s, api) {
@@ -502,7 +700,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
             starRocksRequired: _flowsMissingStarRocks(
               r.watch(bootstrapProvider).value,
             ),
-            now: r.watch(clockProvider).now(),
+            clock: r.watch(clockProvider).now,
             dataSource:
                 r.watch(trafficDataSourceProvider) ?? s.trafficSource(api),
           ),
@@ -542,7 +740,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           final rawQ = state.uri.queryParameters['q'];
           final question =
               fromExtra ??
-              (rawQ != null ? SentenceQuestion.parse(rawQ) : null) ??
+              (rawQ != null ? SentenceQuestion.parseAny(rawQ) : null) ??
               SentenceQuestion(kind: QuestionKind.logs, time: 'time:last_1h');
           return _SessionGate(
             builder: (_, r, s, api) => QuestionResultsScreen(
@@ -587,16 +785,14 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         path: AppRoutes.scaleAnomalies,
         builder: (context, state) => _ScaleRouteLoader<List<ScaleAnomalyItem>>(
           title: 'Anomalies',
-          query: SrqlQueryBuilder.largeInstallAnomaliesOpen(),
-          fallbackQuery: 'in:anomaly_episodes status:open limit:100',
-          parse: (rows) => rows
-              .map((r) => ScaleAnomalyItem(episode: AnomalyEpisode.fromJson(r)))
-              .toList(),
-          builder: (_, items, now) => _SessionGate(
+          load: _loadAnomalies,
+          builder: (ctx, items, now) => _SessionGate(
             builder: (_, r, session, _) => ScaleAnomaliesScreen(
               anomalies: items,
               now: now,
               loadEvidence: (item) => _loadAnomalyEvidence(r, session, item),
+              onOpenDevice: (uid) =>
+                  ctx.push('/devices/${Uri.encodeComponent(uid)}'),
             ),
           ),
         ),
@@ -716,11 +912,19 @@ class _AppShellRouteState extends ConsumerState<_AppShellRoute> {
   late ShellTab _tab;
   int _shellRevision = 0;
   String? _lastLoadedInstallationId;
+  Timer? _devicesRefreshTimer;
 
   @override
   void initState() {
     super.initState();
     _tab = widget.initialTab;
+  }
+
+  @override
+  void dispose() {
+    _devicesRefreshTimer?.cancel();
+    _devicesRefreshTimer = null;
+    super.dispose();
   }
 
   @override
@@ -732,13 +936,44 @@ class _AppShellRouteState extends ConsumerState<_AppShellRoute> {
     }
   }
 
+  bool _isCamerasBlocked() {
+    final bootstrap = ref.read(bootstrapProvider).value;
+    final status = bootstrap?.features[MobileFeatureId.cameras.wireName];
+    return status != null && !status.available;
+  }
+
   void _ensureInitialDataLoaded(ActiveApiSession session) {
     if (_lastLoadedInstallationId == session.installation.id) return;
     _lastLoadedInstallationId = session.installation.id;
+    _devicesRefreshTimer?.cancel();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       unawaited(ref.read(homeDataControllerProvider.notifier).refresh());
       unawaited(ref.read(alertsControllerProvider.notifier).refresh());
+      final now = ref.read(clockProvider).now();
+      final devicesSource = ref.read(devicesDataSourceProvider);
+      if (devicesSource != null) {
+        unawaited(devicesSource.warmCache(now: now));
+      }
+      if (!_isCamerasBlocked()) {
+        final cameraApi = ref.read(cameraApiProvider);
+        if (cameraApi != null) {
+          unawaited(cameraApi.warmFleetCache());
+        }
+      }
+      _devicesRefreshTimer = Timer.periodic(const Duration(seconds: 60), (_) {
+        if (!mounted || ref.read(appLockStateProvider).isLocked) return;
+        final source = ref.read(devicesDataSourceProvider);
+        if (source != null) {
+          unawaited(source.warmCache(now: ref.read(clockProvider).now()));
+        }
+        if (!_isCamerasBlocked()) {
+          final cameraApi = ref.read(cameraApiProvider);
+          if (cameraApi != null) {
+            unawaited(cameraApi.warmFleetCache());
+          }
+        }
+      });
     });
   }
 
@@ -802,6 +1037,20 @@ class _AppShellRouteState extends ConsumerState<_AppShellRoute> {
             onOpenWeaknesses: () => context.push(AppRoutes.scaleWeaknesses),
             onOpenServices: () => context.push(AppRoutes.scaleRequests),
             onOpenSettings: () => context.push(AppRoutes.settings),
+            onOpenEvent: (event) => _pushEventDetail(
+              context,
+              ref,
+              session,
+              id: event.id,
+              title: event.title,
+              severity: event.severity.name,
+              timestamp: event.timestamp,
+              source: event.source,
+              deviceUid: event.deviceUid,
+              deviceHostname: event.deviceHostname,
+              raw: event.raw,
+              onViewAllEvents: () => context.push(AppRoutes.scaleEvents),
+            ),
             onOpenEventDevice: (uid) =>
                 context.push('/devices/${Uri.encodeComponent(uid)}'),
             pinnedDashboardBuilder: (choice) => DashboardPanelsInline(
@@ -823,12 +1072,42 @@ class _AppShellRouteState extends ConsumerState<_AppShellRoute> {
             dataSource:
                 ref.watch(devicesDataSourceProvider) ??
                 session.devicesSource(api),
-            now: now,
+            clock: ref.watch(clockProvider).now,
             onOpenDevice: (d) => context.push(
               '/devices/${Uri.encodeComponent(d.uid)}',
               extra: d,
             ),
           ),
+          camerasBuilder: (_) {
+            final cameraApi = ref.watch(cameraApiProvider);
+            final snapshotQueue = ref.watch(cameraSnapshotQueueProvider);
+            if (cameraApi == null || snapshotQueue == null) {
+              return const Center(child: CircularProgressIndicator());
+            }
+            final store = ref.read(installationStoreProvider);
+            final installationId = session.installation.id;
+            final starredIds = ref.watch(starredCameraIdsProvider).value;
+            return CamerasScreen(
+              api: cameraApi,
+              snapshotQueue: snapshotQueue,
+              bootstrap: bootstrap,
+              now: now,
+              initialStarredIds: starredIds,
+              loadStarredIds: () => store.loadStarredCameraIds(installationId),
+              onToggleStar: (cameraId) async {
+                final next = await store.toggleStarredCameraId(
+                  installationId,
+                  cameraId,
+                );
+                ref.invalidate(starredCameraIdsProvider);
+                return next;
+              },
+              onOpenCamera: (camera) => context.push(
+                '/cameras/${Uri.encodeComponent(camera.id)}',
+                extra: camera,
+              ),
+            );
+          },
           exploreBuilder: (_) => ExploreScreen(
             bootstrap: bootstrap,
             api: api,
@@ -841,7 +1120,7 @@ class _AppShellRouteState extends ConsumerState<_AppShellRoute> {
                 ref.watch(questionResultsDataSourceProvider) ??
                 session.questionSource(api),
             savedQuestions: ref.watch(savedQuestionsControllerProvider),
-            now: now,
+            clock: ref.watch(clockProvider).now,
             onOpenTraffic: () => context.push(AppRoutes.traffic),
             onOpenDashboards: () => context.push(AppRoutes.dashboards),
             onOpenDashboard: (summary) {
@@ -869,23 +1148,194 @@ class _AppShellRouteState extends ConsumerState<_AppShellRoute> {
 bool _isBadRequest(Object err) =>
     err is MobileHttpException && err.statusCode == 400;
 
+bool _isUnsupportedEntityError(Object err) =>
+    err is MobileHttpException &&
+    (err.statusCode == 400 || err.statusCode == 403);
+
+Future<Map<String, String>> _resolveDeviceHostnames(
+  _ScaleSrqlRunner run,
+  Iterable<String?> rawUids,
+) async {
+  final uids = <String>{};
+  for (final raw in rawUids) {
+    final trimmed = raw?.trim();
+    if (trimmed != null && trimmed.startsWith('sr:')) {
+      uids.add(trimmed);
+    }
+  }
+  if (uids.isEmpty) return const <String, String>{};
+  final bounded = uids.take(100).toList();
+  try {
+    final rows = await run(SrqlQueryBuilder.deviceNames(bounded, limit: 100));
+    final resolved = <String, String>{};
+    for (final row in rows) {
+      final uid = asString(row['uid'])?.trim();
+      if (uid == null || uid.isEmpty) continue;
+      final label = formatDisplayDeviceLabel(
+        hostname: asString(row['hostname']),
+        displayName: asString(row['name']) ?? asString(row['display_name']),
+        ip: asString(row['ip']),
+        fallback: '',
+      );
+      if (label.isNotEmpty) resolved[uid] = label;
+    }
+    return resolved;
+  } catch (_) {
+    return const <String, String>{};
+  }
+}
+
+Future<Map<String, Object?>?> _loadSingleEvent(
+  WidgetRef ref,
+  ActiveApiSession session,
+  String eventId,
+) async {
+  final trimmed = eventId.trim();
+  if (trimmed.isEmpty) return null;
+  try {
+    final rows = await _runScaleSrql(
+      ref,
+      session,
+      'in:events id:${srqlQuote(trimmed)} limit:1',
+    );
+    return rows.isEmpty ? null : rows.first;
+  } catch (_) {
+    return null;
+  }
+}
+
+Future<String?> _resolveSingleDeviceHostname(
+  WidgetRef ref,
+  ActiveApiSession session,
+  String deviceUid,
+) async {
+  final map = await _resolveDeviceHostnames(
+    (query, {fallback}) =>
+        _runScaleSrql(ref, session, query, fallback: fallback),
+    <String?>[deviceUid],
+  );
+  return map[deviceUid.trim()];
+}
+
+void _pushEventDetail(
+  BuildContext context,
+  WidgetRef ref,
+  ActiveApiSession session, {
+  required String id,
+  required String title,
+  required String severity,
+  int? severityId,
+  required DateTime timestamp,
+  String? source,
+  String? deviceUid,
+  String? deviceHostname,
+  Map<String, Object?> raw = const <String, Object?>{},
+  VoidCallback? onViewAllEvents,
+}) {
+  Navigator.of(context).push(
+    MaterialPageRoute<void>(
+      builder: (routeContext) => EventDetailScreen(
+        id: id,
+        title: title,
+        severity: severity,
+        severityId: severityId,
+        timestamp: timestamp,
+        source: source,
+        deviceUid: deviceUid,
+        deviceHostname: deviceHostname,
+        raw: raw,
+        now: ref.read(clockProvider).now(),
+        loadFullEvent: (eventId) => _loadSingleEvent(ref, session, eventId),
+        resolveDeviceHostname: (uid) =>
+            _resolveSingleDeviceHostname(ref, session, uid),
+        onOpenDevice: (uid) =>
+            routeContext.push('/devices/${Uri.encodeComponent(uid)}'),
+        onViewAllEvents: onViewAllEvents == null
+            ? null
+            : () {
+                Navigator.of(routeContext).pop();
+                onViewAllEvents();
+              },
+      ),
+    ),
+  );
+}
+
+Future<List<ScaleAnomalyItem>> _loadAnomalies(_ScaleSrqlRunner run) async {
+  Future<(List<Map<String, Object?>>?, Object?, StackTrace?)> tryRun(
+    String query, {
+    String? fallback,
+  }) async {
+    try {
+      return (await run(query, fallback: fallback), null, null);
+    } catch (err, st) {
+      return (null, err, st);
+    }
+  }
+
+  final results = await Future.wait([
+    tryRun(
+      SrqlQueryBuilder.largeInstallAnomaliesOpen(),
+      fallback: 'in:anomaly_episodes status:open limit:100',
+    ),
+    tryRun(
+      'in:anomaly_episodes time:last_7d sort:last_seen_at:desc limit:100',
+      fallback: 'in:anomaly_episodes limit:100',
+    ),
+  ]);
+
+  final (openRows, openErr, openSt) = results[0];
+  final (recentRows, recentErr, recentSt) = results[1];
+
+  if (openErr != null && !_isBadRequest(openErr)) {
+    Error.throwWithStackTrace(openErr, openSt!);
+  }
+  if (recentErr != null && !_isBadRequest(recentErr)) {
+    Error.throwWithStackTrace(recentErr, recentSt!);
+  }
+  if (openRows == null && recentRows == null) {
+    Error.throwWithStackTrace(openErr!, openSt!);
+  }
+
+  final seenUids = <String>{};
+  final episodes = <AnomalyEpisode>[];
+  void addRows(List<Map<String, Object?>>? rows) {
+    if (rows == null) return;
+    for (final row in rows) {
+      final ep = AnomalyEpisode.fromJson(row);
+      final uid = ep.episodeUid.trim();
+      if (uid.isNotEmpty && !seenUids.add(uid)) continue;
+      episodes.add(ep);
+    }
+  }
+
+  // Keep open episodes first, then append unique recent episodes.
+  addRows(openRows);
+  addRows(recentRows);
+
+  final names = await _resolveDeviceHostnames(
+    run,
+    episodes.map((e) => e.deviceUid),
+  );
+  return episodes
+      .map(
+        (ep) => ScaleAnomalyItem(
+          episode: ep,
+          deviceName: ep.deviceUid == null ? null : names[ep.deviceUid!.trim()],
+        ),
+      )
+      .toList();
+}
+
 Future<ScaleAnomalyItem> _loadAnomalyEvidence(
   WidgetRef ref,
   ActiveApiSession session,
   ScaleAnomalyItem item,
-) async {
-  final center = item.effectiveAnomalyAt;
-  if (center == null || item.episode.episodeUid.isEmpty) return item;
-  final rows = await _runScaleSrql(
-    ref,
-    session,
-    SrqlQueryBuilder.anomalyEvidence(
-      item.episode.episodeUid,
-      start: center.subtract(item.windowHalfSpan),
-      end: center.add(item.windowHalfSpan),
-    ),
+) {
+  return loadAnomalyEvidenceWithRunner(
+    item,
+    runQuery: (query) => _runScaleSrql(ref, session, query),
   );
-  return item.withTransitions(rows.map(AnomalyTransition.fromJson).toList());
 }
 
 Future<List<ScaleBgpPeer>> _loadBgpPeers(_ScaleSrqlRunner run) async {
@@ -893,16 +1343,19 @@ Future<List<ScaleBgpPeer>> _loadBgpPeers(_ScaleSrqlRunner run) async {
   try {
     sessions = await run(SrqlQueryBuilder.largeInstallBgpPeers());
   } catch (err) {
-    if (!_isBadRequest(err)) rethrow;
+    if (!_isUnsupportedEntityError(err)) rethrow;
     return ScaleBgpPeer.fromEventRows(
-      await run(SrqlQueryBuilder.largeInstallBgpEventsFallback()),
+      await run(
+        SrqlQueryBuilder.largeInstallBgpEventsFallback(),
+        fallback: 'in:bmp_events time:last_7d sort:time:desc limit:500',
+      ),
     );
   }
   var flaps = const <Map<String, Object?>>[];
   try {
     flaps = await run(SrqlQueryBuilder.largeInstallBgpFlaps());
   } catch (err) {
-    if (!_isBadRequest(err)) rethrow;
+    if (!_isUnsupportedEntityError(err)) rethrow;
   }
   return ScaleBgpPeer.fromSessionRows(sessions, flaps);
 }
@@ -983,22 +1436,64 @@ class _ScaleEventsRouteState extends State<_ScaleEventsRoute> {
     ScaleEventTimeRange.last30d => 'last_30d',
   };
 
+  Future<List<ScaleEventRecord>> _loadEvents(_ScaleSrqlRunner run) async {
+    final time = _srqlTime(_range);
+    final rows = await run(
+      SrqlQueryBuilder.largeInstallEventsGrouped(time: time),
+      fallback: SrqlQueryBuilder.largeInstallEvents(time: time),
+    );
+    final records = rows.map(ScaleEventRecord.fromRow).toList();
+    final names = await _resolveDeviceHostnames(
+      run,
+      records
+          .where(
+            (r) =>
+                r.event.deviceHostname == null ||
+                r.event.deviceHostname!.trim().isEmpty ||
+                isRawSrDeviceId(r.event.deviceHostname),
+          )
+          .map((r) => r.event.deviceUid),
+    );
+    if (names.isEmpty) return records;
+    return records.map((r) {
+      final uid = r.event.deviceUid?.trim();
+      final resolved = uid == null ? null : names[uid];
+      return resolved == null ? r : r.withDeviceHostname(resolved);
+    }).toList();
+  }
+
   @override
   Widget build(BuildContext context) {
-    final time = _srqlTime(_range);
     return _ScaleRouteLoader<List<ScaleEventRecord>>(
       key: ValueKey<ScaleEventTimeRange>(_range),
       title: 'Events',
-      query: SrqlQueryBuilder.largeInstallEventsGrouped(time: time),
-      fallbackQuery: SrqlQueryBuilder.largeInstallEvents(time: time),
-      parse: (rows) => rows.map(ScaleEventRecord.fromRow).toList(),
-      builder: (_, events, now) => ScaleEventsScreen(
-        events: events,
-        now: now,
-        initialRange: _range,
-        onRangeChanged: (range) {
-          if (range != _range) setState(() => _range = range);
-        },
+      load: _loadEvents,
+      builder: (ctx, events, now) => _SessionGate(
+        builder: (_, r, session, _) => ScaleEventsScreen(
+          events: events,
+          now: now,
+          initialRange: _range,
+          onRangeChanged: (range) {
+            if (range != _range) setState(() => _range = range);
+          },
+          onEventTap: (record) => _pushEventDetail(
+            ctx,
+            r,
+            session,
+            id: record.event.id,
+            title: record.event.message?.trim().isNotEmpty == true
+                ? record.event.message!.trim()
+                : record.displayLogName,
+            severity: record.event.severity ?? record.severityLabel,
+            severityId: record.severityId,
+            timestamp: record.event.time ?? now,
+            source:
+                asString(record.raw['host']) ?? asString(record.raw['source']),
+            deviceUid: record.event.deviceUid,
+            deviceHostname: record.event.deviceHostname,
+            raw: record.raw,
+          ),
+        ),
       ),
     );
   }

@@ -156,6 +156,7 @@ class DashboardPanelDef {
     required this.type,
     required this.layout,
     required this.refreshSeconds,
+    this.section,
   });
 
   final String id;
@@ -163,14 +164,17 @@ class DashboardPanelDef {
   final String type;
   final PanelLayout layout;
   final int refreshSeconds;
+  final String? section;
 
   factory DashboardPanelDef.fromJson(Map<String, Object?> json) {
+    final rawSection = asString(json['section'])?.trim();
     return DashboardPanelDef(
       id: asStringOrEmpty(json['id']),
       title: asStringOrEmpty(json['title']),
       type: asStringOrEmpty(json['type']),
       layout: PanelLayout.fromJson(asJsonMap(json['layout'])),
       refreshSeconds: asInt(json['refresh_seconds']) ?? 0,
+      section: (rawSection == null || rawSection.isEmpty) ? null : rawSection,
     );
   }
 }

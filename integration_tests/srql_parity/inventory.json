@@ -1219,6 +1219,14 @@
       "sources": [
         "elixir/web-ng/priv/dashboard-packages/web-rum/manifest.json"
       ]
+    },
+    {
+      "id": "rum.beacons.web_rum_mobile_slowest_routes",
+      "query": "in:rum {window_main} lcp_ms:>0 stats:\"count() as beacons, p75(lcp_ms) as p75_lcp_ms by canonical_origin, metric_path\" sort:p75_lcp_ms:desc limit:20",
+      "sources": [
+        "elixir/web-ng/priv/dashboard-packages/web-rum/manifest.json",
+        "elixir/web-ng/priv/dashboard-packages/web-rum/sample-frames.json"
+      ]
     }
   ]
 }

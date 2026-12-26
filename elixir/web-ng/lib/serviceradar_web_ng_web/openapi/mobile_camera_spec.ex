@@ -1,5 +1,5 @@
 defmodule ServiceRadarWebNGWeb.OpenAPI.MobileCameraSpec do
-  @moduledoc "OpenAPI 3.0 definitions of the mobile apps' recorded video. See `MobileSpec`."
+  @moduledoc "OpenAPI 3.0 definitions of the mobile apps' recorded video and PTZ controls. See `MobileSpec`."
 
   import ServiceRadarWebNGWeb.OpenAPI.MobileSchemas
 
@@ -11,6 +11,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileCameraSpec do
   alias OpenApiSpex.Schema
 
   @media "/api/mobile/v1/media/cameras/{camera_source_id}"
+  @ptz "/api/mobile/v1/cameras/{camera_source_id}/ptz"
 
   @spec paths(String.t()) :: map()
   def paths(tag) do
@@ -18,6 +19,14 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileCameraSpec do
 
     %{
       "/api/mobile/v1/cameras/{camera_source_id}/playback" => %PathItem{post: playback_operation(tag)},
+      @ptz => %PathItem{get: ptz_status_operation(tag)},
+      (@ptz <> "/move") => %PathItem{post: ptz_move_operation(tag)},
+      (@ptz <> "/hold") => %PathItem{post: ptz_hold_operation(tag)},
+      (@ptz <> "/stop") => %PathItem{post: ptz_action_operation(tag, "stopMobileCameraPtz", "Stop active PTZ motion")},
+      (@ptz <> "/preset") => %PathItem{post: ptz_preset_operation(tag)},
+      (@ptz <> "/release") => %PathItem{
+        post: ptz_action_operation(tag, "releaseMobileCameraPtz", "Release PTZ control of the camera")
+      },
       (@media <> "/playlist.m3u8") => %PathItem{
         get:
           media_operation(tag, "getMobileCameraPlaylist", "Get the HLS playlist of the ticket's window",
@@ -67,8 +76,112 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileCameraSpec do
               to_us: microseconds("End of the window")
             })
         }),
+      "MobileCameraPtzStatus" =>
+        object(%{
+          data:
+            object(%{
+              supported: %Schema{type: :boolean},
+              capabilities:
+                object(%{
+                  pan_tilt: %Schema{type: :boolean},
+                  zoom: %Schema{type: :boolean},
+                  presets: %Schema{type: :boolean}
+                }),
+              presets: %Schema{
+                type: :array,
+                items: object(%{id: string(), name: string()})
+              },
+              controller_name: %Schema{type: :string, nullable: true},
+              is_controlled_by_me: %Schema{type: :boolean}
+            })
+        }),
+      "MobileCameraPtzMoveRequest" =>
+        object(%{
+          hold_id: %Schema{type: :string, minLength: 1, maxLength: 64},
+          pan: %Schema{type: :integer, minimum: -100, maximum: 100},
+          tilt: %Schema{type: :integer, minimum: -100, maximum: 100},
+          zoom: %Schema{type: :integer, minimum: -100, maximum: 100}
+        }),
+      "MobileCameraPtzHoldRequest" =>
+        object(%{
+          hold_id: %Schema{type: :string, minLength: 1, maxLength: 64}
+        }),
+      "MobileCameraPtzPresetRequest" =>
+        object(%{
+          preset_id: %Schema{type: :string, minLength: 1, maxLength: 256}
+        }),
+      "MobileCameraPtzAck" => object(%{data: object(%{ok: %Schema{type: :boolean}})}),
       "MobileCameraError" => object(%{error: string("New values may appear")})
     }
+  end
+
+  defp ptz_status_operation(tag) do
+    %Operation{
+      operationId: "getMobileCameraPtz",
+      summary: "Read PTZ capabilities, presets and current controller for a camera",
+      description: "Requires live camera view and `devices.cameras.ptz.control`.",
+      tags: [tag],
+      parameters: [camera_parameter()],
+      responses: Map.put(ptz_errors(), 200, json_response("PTZ status", "MobileCameraPtzStatus"))
+    }
+  end
+
+  defp ptz_move_operation(tag) do
+    %Operation{
+      operationId: "moveMobileCameraPtz",
+      summary: "Start or update continuous PTZ movement",
+      description: "Opens or reuses the caller's PTZ control session and commands movement.",
+      tags: [tag],
+      parameters: [camera_parameter()],
+      requestBody: body("MobileCameraPtzMoveRequest"),
+      responses: Map.put(ptz_errors(), 200, json_response("Movement accepted", "MobileCameraPtzAck"))
+    }
+  end
+
+  defp ptz_hold_operation(tag) do
+    %Operation{
+      operationId: "holdMobileCameraPtz",
+      summary: "Confirm that an active PTZ press is still held",
+      description: "Extends the agent dead-man timer for an active movement. Never starts a movement.",
+      tags: [tag],
+      parameters: [camera_parameter()],
+      requestBody: body("MobileCameraPtzHoldRequest"),
+      responses: Map.put(ptz_errors(), 200, json_response("Hold acknowledged", "MobileCameraPtzAck"))
+    }
+  end
+
+  defp ptz_preset_operation(tag) do
+    %Operation{
+      operationId: "presetMobileCameraPtz",
+      summary: "Move a PTZ camera to a saved preset",
+      description: "Requires `presets` capability and `devices.cameras.ptz.control`.",
+      tags: [tag],
+      parameters: [camera_parameter()],
+      requestBody: body("MobileCameraPtzPresetRequest"),
+      responses: Map.put(ptz_errors(), 200, json_response("Preset accepted", "MobileCameraPtzAck"))
+    }
+  end
+
+  defp ptz_action_operation(tag, id, summary) do
+    %Operation{
+      operationId: id,
+      summary: summary,
+      tags: [tag],
+      parameters: [camera_parameter()],
+      responses: Map.put(ptz_errors(), 200, json_response("Action completed", "MobileCameraPtzAck"))
+    }
+  end
+
+  defp ptz_errors do
+    Map.merge(signed_in_errors(), %{
+      400 => error("Invalid camera id or PTZ parameters"),
+      403 => error("The user lacks `devices.cameras.ptz.control` for this camera"),
+      404 => error("The camera does not exist, the user may not view it, or the preset was not found"),
+      409 => error("Camera controlled by another operator, retired, unavailable, or session closed"),
+      422 => error("Camera does not support PTZ or the requested PTZ capability"),
+      429 => json_response("Too many PTZ requests", "MobileError"),
+      503 => error("The camera agent or control plane is temporarily unavailable")
+    })
   end
 
   defp playback_operation(tag) do

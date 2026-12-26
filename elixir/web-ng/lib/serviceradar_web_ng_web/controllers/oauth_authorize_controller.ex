@@ -31,7 +31,11 @@ defmodule ServiceRadarWebNGWeb.OAuthAuthorizeController do
   defp authorize(conn, params) do
     case AuthorizationRequest.validate(params) do
       {:ok, client, request} ->
-        conn = put_session(conn, "mcp_oauth_request", request)
+        conn =
+          conn
+          |> put_session("mcp_oauth_request", request)
+          |> put_login_hint(AuthorizationRequest.sanitize_login_hint(params["login_hint"]))
+
         user = conn.assigns[:current_scope] && conn.assigns.current_scope.user
 
         cond do
@@ -105,6 +109,9 @@ defmodule ServiceRadarWebNGWeb.OAuthAuthorizeController do
         redirect(conn, to: ~p"/oauth/consent")
     end
   end
+
+  defp put_login_hint(conn, hint) when is_binary(hint), do: put_session(conn, "oauth_login_hint", hint)
+  defp put_login_hint(conn, _hint), do: delete_session(conn, "oauth_login_hint")
 
   defp error_redirect(uri, state, error, description) do
     RedirectURI.append_query(uri, %{

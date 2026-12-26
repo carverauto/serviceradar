@@ -70,6 +70,8 @@ defmodule ServiceRadarWebNGWeb.Api.MobileDashboardJSON do
   """
   @spec package_definition(MobilePackage.t(), [map()], MapSet.t(), MapboxSettings.t() | nil) :: map()
   def package_definition(%{instance: instance} = opened, path, favorites, settings) do
+    sections = Map.new(opened.panels, &{&1.panel.id, &1.stored["section"]})
+
     %{
       id: instance.route_slug,
       title: Items.package_title(instance),
@@ -79,7 +81,7 @@ defmodule ServiceRadarWebNGWeb.Api.MobileDashboardJSON do
       web_path: Homepage.dashboard_path({:package, instance}),
       folder: definition_folder(%{folder_id: instance.folder_id, path: path}),
       variables: variables(opened.variables, MobilePackage.values(opened, %{})),
-      panels: opened.panels |> Enum.map(& &1.panel) |> panels(),
+      panels: opened.panels |> Enum.map(& &1.panel) |> panels(sections),
       basemap: basemap(settings)
     }
   end
@@ -109,19 +111,22 @@ defmodule ServiceRadarWebNGWeb.Api.MobileDashboardJSON do
     end)
   end
 
-  defp panels(panels) do
+  defp panels(panels, sections \\ %{}) do
     layouts = LayoutHelpers.panel_layouts(panels)
 
     Enum.map(panels, fn panel ->
       layout = Map.fetch!(layouts, panel.id)
+      section = Map.get(sections, panel.id)
 
-      %{
+      base = %{
         id: panel.id,
         title: panel.title || "",
         type: to_string(panel.visual_type),
         layout: %{x: layout["x"], y: layout["y"], w: layout["w"], h: layout["h"]},
         refresh_seconds: panel.refresh_interval_seconds || 0
       }
+
+      if is_binary(section) and section != "", do: Map.put(base, :section, section), else: base
     end)
   end
 

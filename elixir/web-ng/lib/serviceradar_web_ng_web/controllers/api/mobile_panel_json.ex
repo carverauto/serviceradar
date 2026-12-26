@@ -90,8 +90,25 @@ defmodule ServiceRadarWebNGWeb.Api.MobilePanelJSON do
       text: stat.text,
       unit: blank_to_nil(stat.unit),
       label: stat.label,
-      severity: nil,
+      severity: Map.get(stat, :severity),
       trend: trend(stat.trend)
+    }
+  end
+
+  defp data(:kpi_grid, grid) do
+    %{
+      kind: "kpi_grid",
+      items:
+        Enum.map(grid.items, fn item ->
+          %{
+            label: item.label,
+            value: Values.whole(item.value),
+            text: item.text,
+            unit: blank_to_nil(item.unit),
+            severity: item.severity,
+            caption: blank_to_nil(item.caption)
+          }
+        end)
     }
   end
 
@@ -123,12 +140,28 @@ defmodule ServiceRadarWebNGWeb.Api.MobilePanelJSON do
   end
 
   defp data(:series, chart) do
-    points =
-      chart.points
-      |> Enum.map(&{Values.instant(&1.name), &1.value})
-      |> Enum.sort_by(fn {at, _value} -> Values.time_order(at) end)
+    series_list =
+      case chart[:multi_series] do
+        [_ | _] = list ->
+          Enum.map(list, fn entry -> %{name: entry.name, points: sort_points(entry.points)} end)
 
-    series("#{chart.style}", chart.unit, [%{name: chart.name, points: Enum.map(points, &point/1)}], chart.truncated?)
+        _ ->
+          [%{name: chart.name, points: sort_points(chart.points)}]
+      end
+
+    wire = series("#{chart.style}", chart.unit, series_list, chart.truncated?)
+
+    case chart[:thresholds] do
+      [_ | _] = lines ->
+        Map.put(
+          wire,
+          :thresholds,
+          Enum.map(lines, &%{value: Values.whole(&1.value), severity: &1.severity, label: &1.label})
+        )
+
+      _ ->
+        wire
+    end
   end
 
   defp data(:forecast, forecast) do
@@ -147,7 +180,12 @@ defmodule ServiceRadarWebNGWeb.Api.MobilePanelJSON do
       unit: chart.unit,
       items:
         Enum.map(chart.points, fn point ->
-          %{label: point.name, value: Values.whole(point.value), text: point.value_text, severity: nil}
+          %{
+            label: point.name,
+            value: Values.whole(point.value),
+            text: point.value_text,
+            severity: Map.get(point, :severity)
+          }
         end),
       truncated: chart.truncated?
     }
@@ -170,12 +208,21 @@ defmodule ServiceRadarWebNGWeb.Api.MobilePanelJSON do
   end
 
   defp data(:table, table) do
-    %{
+    columns =
+      Enum.map(table.columns, fn col ->
+        base = %{key: col.key, label: col.label, type: column_type(col, table.rows)}
+        if col[:unit], do: Map.put(base, :unit, col.unit), else: base
+      end)
+
+    wire = %{
       kind: "table",
-      columns: Enum.map(table.columns, &%{key: &1.key, label: &1.label, type: column_type(&1, table.rows)}),
+      columns: columns,
       rows: Enum.map(table.rows, fn row -> Enum.map(table.columns, &(row |> Table.cell(&1) |> cell(&1.type))) end),
       truncated: table.truncated?
     }
+
+    wire = if table[:row_severities], do: Map.put(wire, :row_severities, table.row_severities), else: wire
+    if table[:row_details], do: Map.put(wire, :row_details, table.row_details), else: wire
   end
 
   defp data(:pivot, pivot) do
@@ -194,6 +241,13 @@ defmodule ServiceRadarWebNGWeb.Api.MobilePanelJSON do
 
   defp series(style, unit, series, truncated?) do
     %{kind: "series", style: style, unit: unit, series: series, truncated: truncated?}
+  end
+
+  defp sort_points(raw_points) do
+    raw_points
+    |> Enum.map(&{Values.instant(&1.name), &1.value})
+    |> Enum.sort_by(fn {at, _value} -> Values.time_order(at) end)
+    |> Enum.map(&point/1)
   end
 
   defp point({at, value}), do: [at, Values.whole(value)]

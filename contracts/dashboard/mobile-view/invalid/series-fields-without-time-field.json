@@ -1,0 +1,63 @@
+{
+  "name": "series-fields-without-time-field",
+  "error_path": "mobile_view.panels[0].data_binding.time_field",
+  "manifest": {
+    "schema_version": 1,
+    "id": "com.example.site-overview",
+    "name": "Site Overview",
+    "version": "1.0.0",
+    "vendor": "Example Corp",
+    "renderer": {
+      "kind": "browser_module",
+      "interface_version": "dashboard-browser-module-v1",
+      "artifact": "renderer.js",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "trust": "trusted"
+    },
+    "data_frames": [
+      {
+        "id": "sites",
+        "query": "in:wifi_sites",
+        "encoding": "arrow_ipc",
+        "limit": 2000,
+        "fields": [
+          "site_code",
+          "name",
+          "longitude",
+          "latitude",
+          "status",
+          "ap_count",
+          "down_count",
+          "device_uid"
+        ]
+      }
+    ],
+    "capabilities": [
+      "srql.execute",
+      "map.deck.render"
+    ],
+    "settings_schema": {},
+    "mobile_view": {
+      "version": 1,
+      "panels": [
+        {
+          "title": "AP trend",
+          "visual_type": "line",
+          "frame": "sites",
+          "data_binding": {
+            "series_fields": [
+              {
+                "field": "ap_count",
+                "label": "Total"
+              },
+              {
+                "field": "down_count",
+                "label": "Down"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

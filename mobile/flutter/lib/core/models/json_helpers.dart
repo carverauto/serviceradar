@@ -145,3 +145,53 @@ String? sanitizeWebPath(String? raw) {
   }
   return trimmed;
 }
+
+final _hexOnlyPattern = RegExp(r'^[0-9a-fA-F]+$');
+final _uuidCharsPattern = RegExp(r'^[0-9a-fA-F-]+$');
+
+/// Returns `true` when [value] looks like a full `sr:<uuid>` identifier rather
+/// than a human-readable name.
+bool isRawSrDeviceId(String? value) {
+  final trimmed = value?.trim() ?? '';
+  return trimmed.startsWith('sr:') && trimmed.length > 14;
+}
+
+/// Formats long ServiceRadar or UUID device identifiers into a compact form
+/// (e.g. `sr:019a4f8b-1234-4abc-9def-0123456789ab` -> `sr·019a4f8b`).
+String formatShortDeviceId(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.startsWith('sr:')) {
+    final hex = trimmed.substring(3).replaceAll('-', '');
+    if (hex.length >= 8 && _hexOnlyPattern.hasMatch(hex)) {
+      return 'sr·${hex.substring(0, 8)}';
+    }
+  }
+  if (trimmed.length >= 32 &&
+      trimmed.contains('-') &&
+      _uuidCharsPattern.hasMatch(trimmed)) {
+    return trimmed.substring(0, 8);
+  }
+  return trimmed;
+}
+
+/// Picks the best human-readable label for a device without ever dumping a raw
+/// `sr:<uuid>` identifier.
+String formatDisplayDeviceLabel({
+  String? hostname,
+  String? displayName,
+  String? ip,
+  String? deviceUid,
+  String fallback = 'Unknown device',
+}) {
+  for (final candidate in <String?>[hostname, displayName, ip]) {
+    final trimmed = candidate?.trim();
+    if (trimmed != null && trimmed.isNotEmpty && !isRawSrDeviceId(trimmed)) {
+      return trimmed;
+    }
+  }
+  final uid = deviceUid?.trim();
+  if (uid != null && uid.isNotEmpty) {
+    return formatShortDeviceId(uid);
+  }
+  return fallback;
+}

@@ -50,10 +50,10 @@ class _SrqlEscapeSheetState extends State<SrqlEscapeSheet> {
   }
 
   void _apply() {
-    final parsed = SentenceQuestion.parse(_controller.text);
+    final parsed = SentenceQuestion.parseAny(_controller.text);
     if (parsed == null) {
       setState(() {
-        _parseError = 'This query cannot be turned back into a sentence question without losing parts of it.';
+        _parseError = 'Enter a single in:<entity> SRQL query to apply it.';
       });
       return;
     }
@@ -86,7 +86,7 @@ class _SrqlEscapeSheetState extends State<SrqlEscapeSheet> {
           ),
           const SizedBox(height: ShiftSpacing.small),
           Text(
-            'Copy or edit directly. Unknown clauses stay preserved as extra conditions.',
+            'Copy or edit any single-source SRQL query directly. Custom clauses stay preserved.',
             style: ShiftTypography.detail.toTextStyle(
               color: palette.colors.muted,
               platform: palette.platform,

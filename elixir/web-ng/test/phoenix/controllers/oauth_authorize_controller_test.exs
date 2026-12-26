@@ -93,6 +93,30 @@ defmodule ServiceRadarWebNGWeb.OAuthAuthorizeControllerTest do
     assert %{} |> authorize(%{}) |> redirected_to() == "/oauth/consent"
   end
 
+  test "stores a sanitized login_hint in the session and clears stale hints when omitted or invalid" do
+    params = Map.put(MobileOAuthHelpers.installation().params, "login_hint", " operator@example.com ")
+    conn = OAuthAuthorizeController.new(conn_with(%{}), params)
+
+    assert redirected_to(conn) == "/users/log-in"
+    assert get_session(conn, "oauth_login_hint") == "operator@example.com"
+
+    # Invalid login_hint values are ignored and do not keep a previous hint alive.
+    bad_params = Map.put(MobileOAuthHelpers.installation().params, "login_hint", "bad\r\nvalue")
+    cleared = OAuthAuthorizeController.new(conn_with(%{"oauth_login_hint" => "operator@example.com"}), bad_params)
+    assert redirected_to(cleared) == "/users/log-in"
+    assert get_session(cleared, "oauth_login_hint") == nil
+
+    # Omitting login_hint clears any prior hint from the session.
+    omitted =
+      OAuthAuthorizeController.new(
+        conn_with(%{"oauth_login_hint" => "operator@example.com"}),
+        MobileOAuthHelpers.installation().params
+      )
+
+    assert redirected_to(omitted) == "/users/log-in"
+    assert get_session(omitted, "oauth_login_hint") == nil
+  end
+
   defp authorize(session, claims, user_id \\ "3f0c2a44-7f0e-4e0b-8a53-0d1f5b6c7a81") do
     user = %User{id: user_id, email: "user@example.com", role: :viewer, status: :active}
 
