@@ -49,6 +49,18 @@ consumer promotes logs that match an event rule into
 OCSF events as it stores them; there is no separate promotion consumer, so each
 log is promoted once, under an id derived from the JetStream message.
 
+For logs, OpenTelemetry traces and metrics, and OCSF Event Log Activity
+events, EventWriter replaces each NUL byte in parsed text with the Unicode
+replacement character (U+FFFD). Text after the NUL remains intact. Use
+U+FFFD in exact searches and alert rules, including matches on service
+names. Nested keys that become identical after replacement collapse to one.
+
+For these OCSF events, EventWriter keeps the producer's `raw_data` text
+with the same NUL replacement. If the producer omits `raw_data`, EventWriter
+stores the received JSON bytes unless a decoded key or value contains NUL.
+In that case it re-encodes the cleaned JSON, so spacing and key order can
+change.
+
 Every durable agent data family travels only as edge records: the agent spools
 each record to disk, `agent-gateway` verifies it and stores it in JetStream (or
 rejects it permanently, and the agent quarantines it locally), and EventWriter

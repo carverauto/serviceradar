@@ -248,6 +248,53 @@ defmodule ServiceRadar.EventWriter.FieldParser do
     json[snake_key] || json[camel_key] || default
   end
 
+  @doc """
+  Replaces NUL (0x00) in the text of a parsed row, or of each row in a list.
+
+  PostgreSQL stores NUL in neither `text` nor `jsonb`, and one refused value
+  fails the insert of the whole batch. The replacement keeps the record whole
+  and marks where the character was. A row's `:id` is kept as it is: it may be
+  a UUID in its 16-byte form, where 0x00 is an ordinary byte.
+
+  Fields that form a row's key are replaced too, so a value that held NUL
+  becomes equal to one that already holds U+FFFD at the same position. Two
+  records that differ only that way share one key and only one of them is
+  stored; for a metric point, that is the same timestamp, attributes and
+  service with names differing only by NUL versus U+FFFD. This limit is
+  accepted because without the replacement a record with NUL in such a field
+  was not stored at all and its whole batch failed with it.
+
+  The replacement also makes a value longer: U+FFFD is three bytes in UTF-8,
+  so each NUL adds two bytes. A value that this pushes past a warehouse column
+  limit or the large-field limit is handled the way any value of that size
+  already is. This is accepted for the same reason: without the replacement
+  the value was not stored at all.
+  """
+  @spec replace_row_nul(nil | map() | [map()]) :: nil | map() | [map()]
+  def replace_row_nul(nil), do: nil
+  def replace_row_nul(rows) when is_list(rows), do: Enum.map(rows, &replace_row_nul/1)
+  def replace_row_nul(%{id: id} = row), do: %{replace_nul(row) | id: id}
+  def replace_row_nul(row) when is_map(row), do: replace_nul(row)
+
+  @doc """
+  Replaces NUL (0x00) with U+FFFD in every string of `value`, map keys
+  included, at every depth. Structs and other terms are returned unchanged.
+
+  ## Examples
+
+      iex> FieldParser.replace_nul(%{"key" => ["a\\0b", 1]})
+      %{"key" => ["a\uFFFDb", 1]}
+  """
+  @spec replace_nul(term()) :: term()
+  def replace_nul(value) when is_binary(value), do: String.replace(value, <<0>>, "\uFFFD")
+  def replace_nul(value) when is_list(value), do: Enum.map(value, &replace_nul/1)
+  def replace_nul(%_{} = value), do: value
+
+  def replace_nul(value) when is_map(value),
+    do: Map.new(value, fn {key, item} -> {replace_nul(key), replace_nul(item)} end)
+
+  def replace_nul(value), do: value
+
   # Private helpers
 
   defp to_float(v) when is_float(v), do: v

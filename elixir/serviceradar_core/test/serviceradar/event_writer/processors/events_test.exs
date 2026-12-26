@@ -64,6 +64,51 @@ defmodule ServiceRadar.EventWriter.Processors.EventsTest do
       assert is_binary(row.raw_data)
     end
 
+    test "keeps the received bytes when the decoded payload has no NUL" do
+      # Six ordinary characters, backslash and u0000, not a NUL; the spacing
+      # and key order would change if the payload were re-encoded.
+      data =
+        ~S({ "message" : "a\\u0000b", "id":"5d3c4e1a-0b7f-4c2e-9a61-2f8e6b1d7c90",) <>
+          ~S( "class_uid":1008,"category_uid":1,"type_uid":100801,"activity_id": 1 })
+
+      row = Events.parse_message(%{data: data, metadata: %{subject: "events.ocsf.processed"}})
+
+      assert row.message == ~S(a\u0000b)
+      assert row.raw_data == data
+    end
+
+    test "cleans a NUL in a nested value or a key of the received payload" do
+      for {fragment, unmapped} <- [
+            {~S({"outer":{"list":["x\u0000y"]}}), %{"outer" => %{"list" => ["x\uFFFDy"]}}},
+            {~S({"ke\u0000y":1}), %{"ke\uFFFDy" => 1}}
+          ] do
+        data =
+          ~S({"id":"5d3c4e1a-0b7f-4c2e-9a61-2f8e6b1d7c90","class_uid":1008,) <>
+            ~S("category_uid":1,"type_uid":100801,"activity_id":1,"unmapped":) <> fragment <> "}"
+
+        row = Events.parse_message(%{data: data, metadata: %{subject: "events.ocsf.processed"}})
+
+        assert row.unmapped == unmapped
+        refute row.raw_data =~ ~S(\u0000)
+        assert Jason.decode!(row.raw_data)["unmapped"] == unmapped
+      end
+    end
+
+    test "stores explicit raw_data as sent, with only NUL replaced" do
+      for {sent, stored} <- [
+            {~S("before\u0000after"), "before\uFFFDafter"},
+            {~S(" { \"k\" : 1 }  "), ~S( { "k" : 1 }  )}
+          ] do
+        data =
+          ~S({"id":"5d3c4e1a-0b7f-4c2e-9a61-2f8e6b1d7c90","class_uid":1008,) <>
+            ~S("category_uid":1,"type_uid":100801,"activity_id":1,"raw_data":) <> sent <> "}"
+
+        row = Events.parse_message(%{data: data, metadata: %{subject: "events.ocsf.processed"}})
+
+        assert row.raw_data == stored
+      end
+    end
+
     test "returns nil when required fields are missing" do
       payload = %{
         "time" => "2024-01-01T00:00:00Z",
