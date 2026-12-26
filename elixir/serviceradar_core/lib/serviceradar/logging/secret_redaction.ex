@@ -42,7 +42,9 @@ defmodule ServiceRadar.Logging.SecretRedaction do
   An SNMP community is a device credential, but `community` alone is also the name
   of a public BGP attribute. It is therefore sensitive only as SNMP's: under the
   key `snmp_community`, however it is written (`snmp.community`), and in a decoded
-  `snmp` map, where a stored trap keeps it.
+  `snmp` map, where a stored trap keeps it. A trap forwarded by a proxy also
+  carries it in the snmpTrapCommunity varbind (RFC 3584), so `redact_value/1`
+  redacts the `value` of a decoded map whose `oid` is that object's.
   """
 
   @redacted "[REDACTED]"
@@ -52,6 +54,9 @@ defmodule ServiceRadar.Logging.SecretRedaction do
     nkey_seed passphrase passwd password private_key pwd secret secret_key seed signing_key
     snmp_community token
   )
+
+  # snmpTrapCommunity.0, in both spellings of a numeric OID.
+  @snmp_trap_community_oids ["1.3.6.1.6.3.18.1.4.0", ".1.3.6.1.6.3.18.1.4.0"]
 
   @sensitive_key_set MapSet.new(@sensitive_keys)
   @sensitive_key_suffixes Enum.map(@sensitive_keys, &("_" <> &1))
@@ -108,7 +113,9 @@ defmodule ServiceRadar.Logging.SecretRedaction do
   """
   @spec redact_value(term()) :: term()
   def redact_value(value) when is_map(value) and not is_struct(value) do
-    Map.new(value, fn {key, nested} ->
+    value
+    |> redact_snmp_trap_community()
+    |> Map.new(fn {key, nested} ->
       if sensitive_entry?(key, nested),
         do: {key, @redacted},
         else: {key, key |> redact_snmp_community(nested) |> redact_value()}
@@ -279,6 +286,12 @@ defmodule ServiceRadar.Logging.SecretRedaction do
     do: %{snmp | "community" => @redacted}
 
   defp redact_snmp_community(_key, nested), do: nested
+
+  defp redact_snmp_trap_community(%{"oid" => oid, "value" => _} = varbind)
+       when oid in @snmp_trap_community_oids,
+       do: %{varbind | "value" => @redacted}
+
+  defp redact_snmp_trap_community(value), do: value
 
   defp sensitive_entry?(key, value) do
     sensitive_key?(key) or raw_key_material?(key, value)

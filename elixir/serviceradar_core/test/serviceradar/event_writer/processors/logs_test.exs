@@ -256,12 +256,22 @@ defmodule ServiceRadar.EventWriter.Processors.LogsTest do
                 %{
                   "oid" => "1.3.6.1.6.3.1.1.4.1.0",
                   "value" => "OBJECT IDENTIFIER: 1.3.6.1.6.3.1.1.5.3"
+                },
+                # snmpTrapCommunity.0, in both spellings of a numeric OID.
+                %{
+                  "oid" => "1.3.6.1.6.3.18.1.4.0",
+                  "value" => "OCTET STRING: example-community"
+                },
+                %{
+                  "oid" => ".1.3.6.1.6.3.18.1.4.0",
+                  "value" => "OCTET STRING: example-community"
                 }
               ]
             }),
           metadata: %{subject: "logs.snmp"}
         })
 
+      assert result.body == "SNMP trap 1.3.6.1.6.3.1.1.5.3 from 192.0.2.10"
       assert result.attributes["snmp"]["version"] == "V2C"
       refute Map.has_key?(result.attributes["snmp"], "community")
       refute inspect(result, limit: :infinity, printable_limit: :infinity) =~ "example-community"

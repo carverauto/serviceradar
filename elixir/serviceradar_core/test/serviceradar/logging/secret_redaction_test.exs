@@ -178,6 +178,17 @@ defmodule ServiceRadar.Logging.SecretRedactionTest do
     assert SecretRedaction.redact_text(text) == text
   end
 
+  test "masks the community a stored trap carries as a varbind and keeps the others" do
+    description = %{"oid" => "1.3.6.1.2.1.1.1.0", "value" => "OCTET STRING: synthetic notice"}
+
+    for oid <- ["1.3.6.1.6.3.18.1.4.0", ".1.3.6.1.6.3.18.1.4.0"] do
+      community = %{"oid" => oid, "value" => "OCTET STRING: example-community"}
+
+      assert SecretRedaction.redact_value([community, description]) ==
+               [%{"oid" => oid, "value" => "[REDACTED]"}, description]
+    end
+  end
+
   describe "redact_text/1" do
     test "removes credentials from every rendering of a credential-holding term" do
       term = {:badmatch, {:ok, turn_client()}}
