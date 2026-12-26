@@ -255,6 +255,14 @@ defmodule ServiceRadar.EventWriter.FieldParser do
   fails the insert of the whole batch. The replacement keeps the record whole
   and marks where the character was. A row's `:id` is kept as it is: it may be
   a UUID in its 16-byte form, where 0x00 is an ordinary byte.
+
+  Fields that form a row's key are replaced too, so a value that held NUL
+  becomes equal to one that already holds U+FFFD at the same position. Two
+  records that differ only that way share one key and only one of them is
+  stored; for a metric point, that is the same timestamp, attributes and
+  service with names differing only by NUL versus U+FFFD. This limit is
+  accepted because without the replacement a record with NUL in such a field
+  was not stored at all and its whole batch failed with it.
   """
   @spec replace_row_nul(nil | map() | [map()]) :: nil | map() | [map()]
   def replace_row_nul(nil), do: nil
