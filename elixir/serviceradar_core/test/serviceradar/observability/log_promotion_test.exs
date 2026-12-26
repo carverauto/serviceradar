@@ -151,7 +151,7 @@ defmodule ServiceRadar.Observability.LogPromotionTest do
   test "log ingestion propagates promotion evaluation failures" do
     configure_scripted_engine([{:error, :evaluation_failed}])
     log = create_queue_probe("promotion-failure")
-    subject = get_in(log, [:attributes, "serviceradar", "ingest", "subject"])
+    subject = get_in(log, [:attributes, "serviceradar.ingest", "subject"])
 
     message = %{
       data: Jason.encode!(Map.delete(log, :created_at)),
@@ -208,7 +208,7 @@ defmodule ServiceRadar.Observability.LogPromotionTest do
       severity_number: 17,
       body: "Disk failure detected",
       service_name: "syslog",
-      attributes: %{"serviceradar" => %{"ingest" => %{"subject" => "logs.syslog.processed"}}},
+      attributes: %{"serviceradar.ingest" => %{"subject" => "logs.syslog.processed"}},
       resource_attributes: %{},
       created_at: DateTime.utc_now()
     }
@@ -314,7 +314,7 @@ defmodule ServiceRadar.Observability.LogPromotionTest do
       severity_number: 11,
       body: "sixteen byte text log ID",
       service_name: "test",
-      attributes: %{"serviceradar" => %{"ingest" => %{"subject" => subject}}},
+      attributes: %{"serviceradar.ingest" => %{"subject" => subject}},
       resource_attributes: %{},
       created_at: DateTime.utc_now()
     }
@@ -376,6 +376,26 @@ defmodule ServiceRadar.Observability.LogPromotionTest do
     assert Jason.encode!(metadata)
   end
 
+  test "a subject rule promotes by the subject EventWriter recorded, not one the log states" do
+    configure_scripted_engine([])
+    log = create_queue_probe("recorded-subject")
+    LogPromotion.invalidate_rules_cache()
+    subject = log.attributes["serviceradar.ingest"]["subject"]
+
+    stated_only = %{
+      log
+      | id: Ash.UUID.generate(),
+        attributes: %{
+          "serviceradar.ingest" => %{"subject" => "logs.otel"},
+          "serviceradar.ingest.subject" => subject,
+          "serviceradar" => %{"ingest" => %{"subject" => subject}}
+        }
+    }
+
+    assert {:ok, 0} = LogPromotion.promote([stated_only])
+    assert {:ok, 1} = LogPromotion.promote([log])
+  end
+
   test "matches event_type filter before promoting logs" do
     actor = %{id: "system", role: :admin}
     message = "event_type-match-#{Ash.UUID.generate()}"
@@ -411,7 +431,7 @@ defmodule ServiceRadar.Observability.LogPromotionTest do
       service_name: "test",
       attributes: %{
         "event_type" => "sweep.missed",
-        "serviceradar" => %{"ingest" => %{"subject" => "logs.test.processed"}}
+        "serviceradar.ingest" => %{"subject" => "logs.test.processed"}
       },
       resource_attributes: %{},
       created_at: DateTime.utc_now()
@@ -422,7 +442,7 @@ defmodule ServiceRadar.Observability.LogPromotionTest do
       | id: Ash.UUID.generate(),
         attributes: %{
           "event_type" => "sweep.ok",
-          "serviceradar" => %{"ingest" => %{"subject" => "logs.test.processed"}}
+          "serviceradar.ingest" => %{"subject" => "logs.test.processed"}
         }
     }
 
@@ -484,7 +504,7 @@ defmodule ServiceRadar.Observability.LogPromotionTest do
           "rule_severity" => "critical",
           "source" => "coraza-proxy-wasm"
         },
-        "serviceradar" => %{"ingest" => %{"subject" => "logs.syslog.processed"}}
+        "serviceradar.ingest" => %{"subject" => "logs.syslog.processed"}
       },
       resource_attributes: %{"service.name" => "envoy-coraza-waf"},
       created_at: DateTime.utc_now()
@@ -566,7 +586,7 @@ defmodule ServiceRadar.Observability.LogPromotionTest do
             "k8s.pod.name" => "api-1"
           }
         },
-        "serviceradar" => %{"ingest" => %{"subject" => "falco.logs.processed"}}
+        "serviceradar.ingest" => %{"subject" => "falco.logs.processed"}
       },
       resource_attributes: %{
         "host.name" => "k8s-worker-1",
@@ -669,7 +689,7 @@ defmodule ServiceRadar.Observability.LogPromotionTest do
             "user.uid" => 0
           }
         },
-        "serviceradar" => %{"ingest" => %{"subject" => "falco.logs.processed"}}
+        "serviceradar.ingest" => %{"subject" => "falco.logs.processed"}
       },
       resource_attributes: %{
         "host.name" => "k8s-cp2-worker2",
@@ -754,7 +774,7 @@ defmodule ServiceRadar.Observability.LogPromotionTest do
   defp log_message(log) do
     %{
       data: Jason.encode!(Map.delete(log, :created_at)),
-      metadata: %{subject: get_in(log, [:attributes, "serviceradar", "ingest", "subject"])}
+      metadata: %{subject: get_in(log, [:attributes, "serviceradar.ingest", "subject"])}
     }
   end
 
@@ -826,7 +846,7 @@ defmodule ServiceRadar.Observability.LogPromotionTest do
       severity_number: 11,
       body: "queue rejection probe",
       service_name: "test",
-      attributes: %{"serviceradar" => %{"ingest" => %{"subject" => subject}}},
+      attributes: %{"serviceradar.ingest" => %{"subject" => subject}},
       resource_attributes: %{},
       created_at: DateTime.utc_now()
     }
