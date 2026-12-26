@@ -56,7 +56,7 @@ pub fn compile(manifest: &Manifest) -> Result<Output, CompileError> {
 
     let enterprises = manifest.enterprise_numbers()?;
     let (definitions, entries) = names.finish(&library, enterprises, &mut findings);
-    findings.append(&mut library.findings);
+    findings.extend(library.take_findings());
     findings.sort();
     findings.dedup();
     modules.sort();

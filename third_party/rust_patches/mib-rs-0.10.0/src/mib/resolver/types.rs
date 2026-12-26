@@ -789,20 +789,15 @@ fn effective_constraints(own: &[Range], parent: &EffectiveConstraint) -> Effecti
     }
 }
 
-/// Most alternative pairs compared for one type. Published modules stay far below it.
-const MAX_INTERSECTION_PAIRS: usize = 65_536;
-
-/// Join overlapping alternatives. The set of accepted values does not change.
-fn merge_alternatives(ranges: &[Range]) -> Vec<Range> {
-    let (mut sorted, mut merged): (Vec<Range>, Vec<Range>) = ranges
-        .iter()
-        .cloned()
-        .partition(|range| range.min.cmp_value(&range.max).is_some_and(|c| c.is_le()));
+/// Sorted alternatives without overlaps or empty ones. Every bound must be a number.
+fn merge_alternatives(ranges: impl Iterator<Item = Range>) -> Vec<Range> {
+    let mut sorted: Vec<Range> = ranges
+        .filter(|range| range.min.cmp_value(&range.max).is_some_and(|c| c.is_le()))
+        .collect();
     sorted.sort_by(|a, b| a.min.cmp_value(&b.min).unwrap_or(std::cmp::Ordering::Equal));
-    // Alternatives with a symbolic bound stay as they are, ahead of the joined ones.
-    let symbolic = merged.len();
+    let mut merged: Vec<Range> = Vec::new();
     for range in sorted {
-        match merged[symbolic..].last_mut() {
+        match merged.last_mut() {
             Some(last) if range.min.cmp_value(&last.max).is_some_and(|c| c.is_le()) => {
                 if range.max.cmp_value(&last.max).is_some_and(|c| c.is_gt()) {
                     last.max = range.max;
@@ -814,6 +809,56 @@ fn merge_alternatives(ranges: &[Range]) -> Vec<Range> {
     merged
 }
 
+/// Intersects numeric alternatives in one pass over both sorted lists. A child MIN or MAX
+/// stands for the smallest or largest value of the parent. `None` if a bound is not a
+/// number.
+fn intersect_numeric(own: &[Range], parent: &[Range]) -> Option<Vec<Range>> {
+    if !parent.iter().all(Range::is_resolved) {
+        return None;
+    }
+    let parent = merge_alternatives(parent.iter().cloned());
+    let (Some(first), Some(last)) = (parent.first(), parent.last()) else {
+        return Some(Vec::new());
+    };
+    let number = |bound: &RangeBound| match bound {
+        RangeBound::Min => Some(first.min.clone()),
+        RangeBound::Max => Some(last.max.clone()),
+        RangeBound::Raw(_) => None,
+        bound => Some(bound.clone()),
+    };
+    let own: Option<Vec<Range>> = own
+        .iter()
+        .map(|range| {
+            Some(Range {
+                min: number(&range.min)?,
+                max: number(&range.max)?,
+                range: range.range,
+            })
+        })
+        .collect();
+    let own = merge_alternatives(own?.into_iter());
+
+    let (mut child, mut alternative) = (0, 0);
+    let mut result = Vec::new();
+    while let (Some(own), Some(parent)) = (own.get(child), parent.get(alternative)) {
+        let min = max_range_bound(&own.min, &parent.min);
+        let max = min_range_bound(&own.max, &parent.max);
+        if min.cmp_value(&max).is_some_and(|c| c.is_le()) {
+            result.push(Range {
+                min,
+                max,
+                range: own.range,
+            });
+        }
+        if own.max.cmp_value(&parent.max).is_some_and(|c| c.is_le()) {
+            child += 1;
+        } else {
+            alternative += 1;
+        }
+    }
+    Some(result)
+}
+
 pub(super) fn intersect_constraints(own: &[Range], parent: &[Range]) -> Vec<Range> {
     if own.is_empty() {
         return Vec::new();
@@ -821,16 +866,8 @@ pub(super) fn intersect_constraints(own: &[Range], parent: &[Range]) -> Vec<Rang
     if parent.is_empty() {
         return own.to_vec();
     }
-
-    let too_many = |own: &[Range], parent: &[Range]| {
-        own.len().saturating_mul(parent.len()) > MAX_INTERSECTION_PAIRS
-    };
-    if too_many(own, parent) {
-        let (own, parent) = (merge_alternatives(own), merge_alternatives(parent));
-        if too_many(&own, &parent) {
-            return own;
-        }
-        return intersect_constraints(&own, &parent);
+    if let Some(result) = intersect_numeric(own, parent) {
+        return result;
     }
 
     let mut result = Vec::new();

@@ -26,7 +26,7 @@ pub(super) fn language_rank(lang: Language) -> u8 {
 /// (YYYYMMDDHHmmZ) by prepending "19" for years >= 70 and "20" otherwise.
 /// Already-expanded timestamps are returned as-is. Invalid timestamps return
 /// an empty string so they do not influence module preference.
-pub(super) fn normalize_timestamp(ts: &str) -> String {
+pub fn normalize_timestamp(ts: &str) -> String {
     let bytes = ts.as_bytes();
     if !matches!(bytes.len(), 11 | 13)
         || bytes[bytes.len() - 1] != b'Z'

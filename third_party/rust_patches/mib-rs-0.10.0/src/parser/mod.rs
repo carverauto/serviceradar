@@ -354,41 +354,32 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
         Ok(Some(self.parse_quoted_string()?))
     }
 
-    /// Convert an unsigned integral token without turning conversion failure
-    /// into a structural parse failure.
-    ///
-    /// Zero is the retained placeholder for an out-of-range value. The exact
-    /// token range remains available through the emitted `invalid-u32`
-    /// diagnostic, while retaining a plain `u32` keeps the AST and lowering
-    /// representation aligned with valid integral values.
-    fn parse_u32(&mut self, span: SourceRange, context: &str) -> u32 {
+    /// Convert an unsigned integral token. A value that does not fit fails the
+    /// definition with an `invalid-u32` diagnostic, so no made-up OID is kept.
+    fn parse_u32(&mut self, span: SourceRange, context: &str) -> Result<u32, Diagnostic> {
         let text = self.text(span);
-        match text.parse::<u32>() {
-            Ok(v) => v,
-            Err(_) => {
-                self.emit_diagnostic(
-                    DiagCode::InvalidU32,
-                    span,
-                    format!("invalid {} (not a valid u32)", context),
-                );
-                0
-            }
-        }
+        text.parse::<u32>().map_err(|_| Diagnostic {
+            severity: self.diag_config.effective_severity(DiagCode::InvalidU32),
+            code: DiagCode::InvalidU32,
+            message: format!("invalid {} (not a valid u32)", context),
+            module: None,
+            range: Some(span),
+        })
     }
 
-    /// Convert a signed integral token, retaining zero after conversion
-    /// failure so the containing definition can still be represented.
-    fn parse_i64(&mut self, span: SourceRange, context: &str) -> i64 {
+    /// Convert a signed integral token. A value that does not fit is reported
+    /// and gives `None`.
+    fn parse_i64(&mut self, span: SourceRange, context: &str) -> Option<i64> {
         let text = self.text(span);
         match text.parse::<i64>() {
-            Ok(v) => v,
+            Ok(v) => Some(v),
             Err(_) => {
                 self.emit_diagnostic(
                     DiagCode::InvalidI64,
                     span,
                     format!("invalid {} (not a valid i64)", context),
                 );
-                0
+                None
             }
         }
     }
@@ -1148,7 +1139,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
         // ::= number
         self.expect(SyntaxKind::ColonColonEqual)?;
         let num_token = self.expect(SyntaxKind::Number)?;
-        let trap_number = self.parse_u32(num_token.span, "trap number");
+        let trap_number = self.parse_u32(num_token.span, "trap number")?;
 
         let span = cover(start, self.last_span);
         Ok(Definition::TrapType(TrapTypeDef {
@@ -1865,7 +1856,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
             }
             SyntaxKind::NegativeNumber => {
                 let token = self.advance();
-                let v = self.parse_i64(token.span, "DEFVAL number");
+                let v = self.parse_i64(token.span, "DEFVAL number").unwrap_or(0);
                 Ok(DefVal::Integer(v))
             }
             SyntaxKind::QuotedString => {
@@ -1992,7 +1983,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
         let first_component = if self.check(SyntaxKind::LParen) {
             self.advance();
             let num_token = self.expect(SyntaxKind::Number)?;
-            let num = self.parse_u32(num_token.span, "OID component");
+            let num = self.parse_u32(num_token.span, "OID component")?;
             self.expect(SyntaxKind::RParen)?;
             OidComponent::NamedNumber {
                 span: cover(first.span, self.last_span),
@@ -2418,12 +2409,15 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
 
             self.expect(SyntaxKind::RParen)?;
 
+            // A value that does not fit drops this entry, not the list.
             let nn_span = cover(nn_start, self.last_span);
-            items.push(NamedNumber {
-                name: label,
-                value,
-                span: nn_span,
-            });
+            if let Some(value) = value {
+                items.push(NamedNumber {
+                    name: label,
+                    value,
+                    span: nn_span,
+                });
+            }
 
             if self.check(SyntaxKind::Comma) {
                 self.advance();
@@ -2494,7 +2488,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
         match self.peek().kind {
             SyntaxKind::Number => {
                 let token = self.advance();
-                let value = self.parse_u32(token.span, "OID component");
+                let value = self.parse_u32(token.span, "OID component")?;
                 Ok(OidComponent::Number {
                     value,
                     span: token.span,
@@ -2516,7 +2510,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
                         if self.check(SyntaxKind::LParen) {
                             self.advance();
                             let num_token = self.expect(SyntaxKind::Number)?;
-                            let num = self.parse_u32(num_token.span, named_number_context);
+                            let num = self.parse_u32(num_token.span, named_number_context)?;
                             self.expect(SyntaxKind::RParen)?;
                             let span = cover(ident.span, self.last_span);
                             return Ok(OidComponent::QualifiedNamedNumber {
@@ -2540,7 +2534,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
                 if self.check(SyntaxKind::LParen) {
                     self.advance();
                     let num_token = self.expect(SyntaxKind::Number)?;
-                    let num = self.parse_u32(num_token.span, named_number_context);
+                    let num = self.parse_u32(num_token.span, named_number_context)?;
                     self.expect(SyntaxKind::RParen)?;
                     let span = cover(ident.span, self.last_span);
                     return Ok(OidComponent::NamedNumber {

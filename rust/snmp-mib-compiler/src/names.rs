@@ -23,8 +23,6 @@ struct Slot {
     described: Option<Candidate>,
     /// The best definition of every other name.
     losers: BTreeMap<Arc<str>, Loser>,
-    /// From the best definition that has a severity, which can be a loser.
-    severity: Option<(Rank, Severity)>,
 }
 
 struct Loser {
@@ -51,30 +49,29 @@ impl Names {
         }
     }
 
-    pub fn add(&mut self, library: &Library, candidate: Candidate) {
-        let severity = self.severity(library, &candidate);
+    pub fn add(&mut self, library: &Library, mut candidate: Candidate) {
+        candidate.severity = self.severity(library, &candidate);
         match self.oids.entry(candidate.oid.clone()) {
             btree_map::Entry::Vacant(slot) => {
                 slot.insert(Slot {
                     winner: candidate,
                     described: None,
                     losers: BTreeMap::new(),
-                    severity,
                 });
             }
-            btree_map::Entry::Occupied(mut slot) => slot.get_mut().add(candidate, severity),
+            btree_map::Entry::Occupied(mut slot) => slot.get_mut().add(candidate),
         }
     }
 
-    fn severity(&mut self, library: &Library, candidate: &Candidate) -> Option<(Rank, Severity)> {
-        if !candidate.detail.is_object_or_notification() || self.severities.is_empty() {
+    fn severity(&mut self, library: &Library, candidate: &Candidate) -> Option<Severity> {
+        if !candidate.detail.is_notification() || self.severities.is_empty() {
             return None;
         }
         let module = library.modules[candidate.module].parsed.name.to_string();
         let key = (module, candidate.rank.name().to_string());
         let severity = *self.severities.get(&key)?;
         self.used_severities.insert(key);
-        Some((candidate.rank.clone(), severity))
+        Some(severity)
     }
 
     /// Returns the catalog in the order of the OIDs, and reports the names that lost.
@@ -105,18 +102,23 @@ impl Names {
         for (oid, slot) in self.oids {
             slot.report(library, &oid, findings);
             let module = &library.modules[slot.winner.module];
-            let severity = slot.severity.map(|(_, severity)| severity);
             // A plain name keeps what another module of the pack says about the OID. Packs
             // of different vendors can use one OID for different things.
             let described = slot.described.filter(|described| {
                 slot.winner.rank.is_plain() && library.modules[described.module].pack == module.pack
             });
-            let (definition, detail) = match described {
+            // The severity comes from the definition that gives the kind.
+            let (definition, detail, severity) = match described {
                 Some(described) => (
                     described.definition.with_name_of(&slot.winner.definition),
                     described.detail,
+                    described.severity,
                 ),
-                None => (slot.winner.definition, slot.winner.detail),
+                None => (
+                    slot.winner.definition,
+                    slot.winner.detail,
+                    slot.winner.severity,
+                ),
             };
             let entry = Entry {
                 oid: oid.clone(),
@@ -146,8 +148,7 @@ impl Names {
 }
 
 impl Slot {
-    fn add(&mut self, mut candidate: Candidate, severity: Option<(Rank, Severity)>) {
-        self.severity = [self.severity.take(), severity].into_iter().flatten().min();
+    fn add(&mut self, mut candidate: Candidate) {
         if candidate.rank < self.winner.rank {
             std::mem::swap(&mut candidate, &mut self.winner);
         }

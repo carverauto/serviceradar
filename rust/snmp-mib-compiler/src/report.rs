@@ -14,9 +14,14 @@ pub(crate) enum FindingKind {
     ModuleMismatch,
     /// Another file of the pack has the module too, and its copy is used.
     DuplicateModule,
+    /// `LAST-UPDATED` is not a date, so the module counts as having no revision.
+    InvalidRevision,
     MissingImport,
     /// The import was found, but only in an unrelated pack.
     ImportFromOtherPack,
+    /// The import was resolved against another copy of the module than the pack of the
+    /// importing module has, because one compile holds one copy of each module.
+    ImportFromOtherCopy,
     /// A definition has no OID, so it is not in the catalog.
     UnresolvedObject,
     /// A definition refers to a type or object that does not exist.

@@ -121,7 +121,12 @@ not memory-mapped, because a truncated mapped file would crash the process.
 
 **Which name wins.** Operator modules, then standard modules, then the pack that
 declares the enterprise number, then other packs in manifest order, then the
-newest revision. Losing names are kept in the conflict report.
+newest revision. Losing names are kept in the conflict report. A name that only
+labels a step inside another OID, such as `{ enterprises acme(9) 1 }`, does not
+define that OID: it loses to every definition and is left out of an operator
+layer. Within one pack, a newer plain identifier keeps the type, enumeration and
+notification objects of the full definition of the same OID. A severity comes
+from the definition that gives the entry its kind, never from another pack.
 
 **Layers.** Operator uploads and severities are a separate layer in CNPG that never
 edits the shipped files. Core compiles only the uploaded modules into an operator

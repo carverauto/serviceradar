@@ -58,7 +58,12 @@ impl Detail {
     }
 
     pub fn is_object_or_notification(&self) -> bool {
-        !self.access.is_empty() || self.kind == "notification"
+        !self.access.is_empty() || self.is_notification()
+    }
+
+    /// Also an SMIv1 trap.
+    pub fn is_notification(&self) -> bool {
+        self.kind == "notification"
     }
 }
 

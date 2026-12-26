@@ -264,3 +264,96 @@ fn a_module_with_a_lowercase_name_is_loaded_and_can_be_imported() {
     let source = source::file(collection.path().join("acme/base.mib")).unwrap();
     assert_eq!(source.list_modules().unwrap(), ["acme-Base-MIB"]);
 }
+
+/// The published crate keeps such a number as 0, so `bad` would take `.99999.0` and the
+/// object below it the OID of `real`.
+#[test]
+fn a_number_that_does_not_fit_in_an_oid_drops_the_definition() {
+    let body = format!(
+        "{}bad OBJECT IDENTIFIER ::= {{ enterprises 99999 4294967296 }}\n{}",
+        scalar("real", "enterprises 99999 0 1"),
+        scalar("below", "bad 1")
+    );
+    let text = module_text("ACME-MIB", &body);
+    let compiled = Collection::single(&text).compile();
+
+    assert_eq!(compiled.name(&enterprise(&[99999, 0])), "");
+    assert_eq!(compiled.name(&enterprise(&[99999, 0, 1])), "ACME-MIB::real");
+    let errors = compiled.findings("parse_error");
+    assert!(
+        errors
+            .iter()
+            .any(|(_, line, _, reason)| *line == line_of(&text, "bad OBJECT")
+                && reason.contains("not a valid u32")),
+        "{errors:?}"
+    );
+    let unresolved: Vec<_> = compiled
+        .findings("unresolved_object")
+        .iter()
+        .map(|(_, _, name, _)| *name)
+        .collect();
+    assert_eq!(unresolved, ["below"]);
+}
+
+#[test]
+fn a_trap_number_that_does_not_fit_drops_the_trap() {
+    let text = "ACME-TRAP-MIB DEFINITIONS ::= BEGIN\n\
+        IMPORTS enterprises FROM RFC1155-SMI TRAP-TYPE FROM RFC-1215;\n\
+        acme OBJECT IDENTIFIER ::= { enterprises 99999 }\n\
+        tooBig TRAP-TYPE ENTERPRISE acme DESCRIPTION \"x\" ::= 4294967296\n\
+        fits TRAP-TYPE ENTERPRISE acme DESCRIPTION \"x\" ::= 1\nEND\n";
+    let compiled = Collection::single(text).compile();
+
+    assert_eq!(compiled.name(&enterprise(&[99999, 0, 0])), "");
+    assert_eq!(
+        compiled.name(&enterprise(&[99999, 0, 1])),
+        "ACME-TRAP-MIB::fits"
+    );
+    let errors = compiled.findings("parse_error");
+    assert!(
+        errors.iter().any(|(_, line, _, _)| *line == 4),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn an_enumeration_value_that_does_not_fit_drops_only_that_value() {
+    let object = scalar("state", "enterprises 99999 1").replace(
+        "Integer32",
+        "INTEGER { ok(1), huge(9223372036854775808), low(2) }",
+    );
+    let compiled = Collection::single(&module_text("ACME-MIB", &object)).compile();
+
+    let entry = compiled.catalog.get(&enterprise(&[99999, 1])).unwrap();
+    let values = entry.enumeration().unwrap();
+    let labels = [0, 1, 2].map(|value| values.label(value));
+    assert_eq!(labels, [None, Some("ok"), Some("low")]);
+}
+
+/// The published crate leaves out the parent constraint when there are this many pairs.
+#[test]
+fn many_range_alternatives_keep_the_parent_constraint() {
+    let list = |values: Vec<u32>| {
+        let values: Vec<String> = values.iter().map(u32::to_string).collect();
+        values.join(" | ")
+    };
+    let even = list((0..=512).step_by(2).collect());
+    let odd = list((1..=513).step_by(2).chain([100]).collect());
+    let body = format!(
+        "Even ::= Integer32 ({even})\nOdd ::= Even ({odd})\n{}",
+        scalar("level", "enterprises 99999 1").replace("Integer32", "Odd")
+    );
+    let text = module_text("ACME-MIB", &body);
+    let mib = Loader::new()
+        .source(source::memory("ACME-MIB", text))
+        .modules(["ACME-MIB"])
+        .load()
+        .unwrap();
+
+    let ranges = mib.object("level").unwrap().effective_ranges();
+    let ranges: Vec<_> = ranges
+        .iter()
+        .map(|range| (range.min.as_i64(), range.max.as_i64()))
+        .collect();
+    assert_eq!(ranges, [(Some(100), Some(100))]);
+}

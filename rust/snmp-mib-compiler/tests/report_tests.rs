@@ -173,3 +173,24 @@ fn a_severity_without_a_notification_is_reported() {
         [("", 0, "tankLwo", "no module defines this notification")]
     );
 }
+
+/// `tankLevel` is an object, not a notification.
+#[test]
+fn a_severity_for_an_object_is_reported_and_not_used() {
+    let compiled = Collection::single(TANK_MIB)
+        .list(
+            "severities",
+            json!([{"module": "ACME-TANK-MIB", "notification": "tankLevel", "severity": "high"}]),
+        )
+        .compile();
+
+    assert_eq!(
+        compiled.findings("unused_severity"),
+        [("", 0, "tankLevel", "no module defines this notification")]
+    );
+    let level = compiled
+        .catalog
+        .get(&enterprise(&[99999, 2, 1, 1, 2]))
+        .unwrap();
+    assert_eq!((level.name(), level.severity()), ("tankLevel", None));
+}
