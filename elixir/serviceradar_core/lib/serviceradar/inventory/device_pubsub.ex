@@ -41,7 +41,7 @@ defmodule ServiceRadar.Inventory.DevicePubSub do
     payload = %{
       from_device_id: from_id,
       to_device_id: to_id,
-      from_device_ip: extract_from_device_ip(Map.get(transition, :details) || transition),
+      from_device_ip: extract_from_device_ip(Map.get(transition, :details)),
       reason: Map.get(transition, :reason),
       event_id: Map.get(transition, :event_id)
     }

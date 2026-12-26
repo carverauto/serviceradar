@@ -248,6 +248,7 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelationCache do
 
   defp maybe_add_ip_match(match_spec, ip) when is_binary(ip) and ip != "" do
     [
+      {{{:plugin_device_attribution_identity, {:ip, ip}}, :_, :_}, [], [true]},
       key_match_spec(@ip_index, ip),
       key_match_spec(@target_device_ip_index, ip)
       | match_spec
