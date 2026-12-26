@@ -1553,12 +1553,14 @@ struct NotificationObjectLookup {
     node_found: bool,
 }
 
-/// The object that all modules mean with a name, when its nodes are one object.
+/// The object with a name, when all objects of that name in all modules have one node.
 fn only_object(ctx: &ResolverContext, name: &str) -> Option<ObjectId> {
-    let nodes = ctx.mib.nodes_by_name(name).iter();
-    let mut objects = nodes.filter_map(|node| ctx.mib.tree().get(*node).object());
-    let object = objects.next()?;
-    objects.all(|other| other == object).then_some(object)
+    let object = ctx.mib.object_by_name(name)?;
+    let node_of = |object| ctx.mib.raw().object(object).node();
+    let node = node_of(object)?;
+    let mut objects = ctx.mib.objects_by_name.get(name)?.iter();
+    let one_node = objects.all(|other| node_of(*other) == Some(node));
+    one_node.then_some(object)
 }
 
 fn lookup_notification_object(
@@ -1578,7 +1580,13 @@ fn lookup_notification_object(
             ctx.mark_import_used(ir_mod, name);
         }
         return NotificationObjectLookup {
-            object: ctx.mib.tree().get(node_id).object(),
+            // The node can have an object with another name.
+            object: ctx
+                .mib
+                .tree()
+                .get(node_id)
+                .object()
+                .filter(|object| ctx.mib.raw().object(*object).name() == name),
             node_found: true,
         };
     }

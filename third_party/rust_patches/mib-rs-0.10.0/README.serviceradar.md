@@ -7,8 +7,9 @@ MIT or Apache-2.0; both licence files are here. The command line tool, the tests
 and the examples are left out. The root Cargo patch selects this copy for Cargo
 and Bazel.
 
-Our fixes, covered by tests in `mib_rs_fixes_tests.rs`, `mib_rs_parser_tests.rs`, `label_tests.rs`, `oid_step_tests.rs`, `trap_oid_tests.rs` and `report_tests.rs`,
-or for trap OIDs in `compile_tests.rs` and for import and type chains in `limit_tests.rs`.
+Our fixes, covered by tests in `mib_rs_fixes_tests.rs`, `mib_rs_parser_tests.rs`, `label_tests.rs`,
+`oid_step_tests.rs`, `standard_name_tests.rs`, `trap_oid_tests.rs` and `report_tests.rs`, or for trap OIDs in
+`compile_tests.rs` and for import and type chains in `limit_tests.rs`.
 The date that is read once has no test, because it changes only the time a compile takes:
 
 | Fix | File |
@@ -30,7 +31,7 @@ The date that is read once has no test, because it changes only the time a compi
 | A module that defines a name means its own definition, also when that has no node, and not an import of the same name. | `src/mib/resolver/context.rs` |
 | An AUGMENTS clause that names an unknown row is reported as that, not as a missing OID, because the row that has the clause can have one. | `src/mib/resolver/context.rs` |
 | The LAST-UPDATED date of a module is read once instead of for every label. | `src/mib/resolver/context.rs`, `src/mib/resolver/registration.rs` |
-| An object of a notification that the module neither has nor imports is taken from another module only when all modules mean one object with that name. | `src/mib/resolver/semantics.rs` |
+| An object of a notification that the module neither has nor imports is taken from another module only when all objects with that name, in all modules, have one node. A node that has the name in another way, as a label or an identifier, does not count. | `src/mib/resolver/semantics.rs` |
 | A generic SMIv1 trap (enterprise `snmp`, numbers 0 to 5) gets its OID below `snmpTraps`, as RFC 3584 says. | `src/mib/resolver/oids.rs` |
 | A stray mark in front of an expected token, an object clause or the imports, or inside an OID, is reported and skipped. | `src/parser/mod.rs` |
 | A definition that cannot be parsed keeps its name and OID, so the definitions below it still resolve. When its OID cannot be read either, it keeps its name, so nothing else gets that name, and it is reported as unresolved. | `src/parser/mod.rs`, `src/mib/resolver/oids.rs` |

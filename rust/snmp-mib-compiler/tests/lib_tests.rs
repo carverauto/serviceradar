@@ -10,4 +10,5 @@ mod pack_tests;
 mod precedence_tests;
 mod process_tests;
 mod report_tests;
+mod standard_name_tests;
 mod trap_oid_tests;

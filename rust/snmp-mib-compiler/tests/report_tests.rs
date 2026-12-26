@@ -364,6 +364,12 @@ fn an_object_of_a_notification_is_the_only_object_with_its_name() {
             true,
         ),
         (scalar("level", "enterprises 99990 1"), false),
+        (scalar("level", "missing 1"), false),
+        (
+            "level OBJECT IDENTIFIER ::= { enterprises 99990 1 }\n".to_string()
+                + &scalar("pressure", "enterprises 99990 1"),
+            true,
+        ),
     ] {
         let files = [
             ("a.mib", module_text("AAA-MIB", &other)),
@@ -375,10 +381,33 @@ fn an_object_of_a_notification_is_the_only_object_with_its_name() {
         let entry = compiled.catalog.get(&enterprise(&[99992, 0, 1])).unwrap();
         let objects: Vec<&str> = entry.objects().map(|object| object.name()).collect();
         let findings = compiled.findings("unresolved_reference");
-        assert_eq!(
-            (objects.len(), findings.len()),
-            if found { (1, 0) } else { (0, 1) },
-            "{other}"
-        );
+        let expected: (&[&str], _) = if found { (&["level"], 0) } else { (&[], 1) };
+        assert_eq!((&objects[..], findings.len()), expected, "{other}");
+    }
+}
+
+/// Another object at the OID of an identifier is not the object of that name.
+#[test]
+fn an_identifier_is_not_an_object_of_a_notification() {
+    let other = "level OBJECT IDENTIFIER ::= { enterprises 99990 1 }\n".to_string()
+        + &scalar("pressure", "enterprises 99990 1");
+    let notification = "up NOTIFICATION-TYPE OBJECTS { level } STATUS current DESCRIPTION \"x\"\n\
+         ::= { enterprises 99992 0 1 }\n";
+    let own = other.clone() + notification;
+    for files in [
+        vec![("acme.mib", module_text("ACME-MIB", &own))],
+        vec![
+            ("a.mib", module_text("AAA-MIB", &other)),
+            ("acme.mib", module_text("ACME-MIB", notification)),
+        ],
+    ] {
+        let files: Vec<_> = files
+            .iter()
+            .map(|(name, text)| (*name, text.as_str()))
+            .collect();
+        let compiled = Collection::new().pack("acme", "vendor", &files).compile();
+        let entry = compiled.catalog.get(&enterprise(&[99992, 0, 1])).unwrap();
+        assert_eq!(entry.objects().count(), 0);
+        assert_eq!(compiled.findings("unresolved_reference").len(), 1);
     }
 }

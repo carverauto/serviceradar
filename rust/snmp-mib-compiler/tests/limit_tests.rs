@@ -157,6 +157,18 @@ fn a_path_outside_the_manifest_directory_is_refused() {
     }
 }
 
+/// They have no OID, so they are no repetition of each other.
+#[test]
+fn many_definitions_with_an_oid_that_cannot_be_read_do_not_refuse_the_compile() {
+    let unreadable: String = (0..1100)
+        .map(|number| format!("x{number} OBJECT IDENTIFIER ::= {{ enterprises 99999999999 }}\n"))
+        .collect();
+    let text = unreadable + "acme OBJECT IDENTIFIER ::= { enterprises 99999 }\n";
+    let compiled = Collection::single(&module_text("ACME-MIB", &text)).compile();
+    assert_eq!(compiled.name(&enterprise(&[99999])), "ACME-MIB::acme");
+    assert_eq!(compiled.findings("unresolved_object").len(), 1100);
+}
+
 /// A version 1 trap has no OID of its own until it is resolved.
 #[test]
 fn mass_traps_with_one_number_are_refused() {

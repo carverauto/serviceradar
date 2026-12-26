@@ -61,6 +61,9 @@ pub(crate) fn diagnostic_config() -> DiagnosticConfig {
         .overrides
         .insert(DiagCode::UnknownRangeValue, mib_rs::Severity::Error);
     config
+        .overrides
+        .insert(DiagCode::NotifObjectNotObject, mib_rs::Severity::Error);
+    config
 }
 
 pub(crate) fn line_of(document: &SourceDocument, range: mib_rs::SourceRange) -> usize {
@@ -166,7 +169,11 @@ fn summarize(
                 trap_info: Some(trap),
                 ..
             }) => Some(format!("{} 0 {}", trap.enterprise, trap.trap_number)),
-            _ => definition.oid().map(written_oid),
+            // An OID that cannot be read has no steps. It is no repetition of another one.
+            _ => definition
+                .oid()
+                .filter(|oid| !oid.components.is_empty())
+                .map(written_oid),
         };
         if let Some(oid) = oid {
             *oids.entry(oid).or_default() += 1;
