@@ -106,9 +106,14 @@ def without_prefixes(words):
     return words
 
 
+def enforced(step):
+    """The runner always runs the step and its failure fails the job."""
+    return "if" not in step and step.get("continue-on-error", False) is False
+
+
 def command_lines(step):
-    """Each shell command of an unconditional step as [program, *arguments]."""
-    if "if" in step:
+    """Each shell command of an enforced step as [program, *arguments]."""
+    if not enforced(step):
         return []
     commands = []
     for words in shell_commands(step.get("run", "")):
@@ -184,11 +189,11 @@ class ReleaseWorkflowTest(unittest.TestCase):
         cls.publish = cls.workflow["jobs"]["publish"]
 
     def step_calling(self, job, program, accepts=lambda arguments: True):
-        """Index of the first unconditional step of job with a command line running program."""
+        """Index of the first enforced step of job with a command line running program."""
         for index, step in enumerate(job["steps"]):
             if any(accepts(arguments) for arguments in calls(step, program)):
                 return index
-        self.fail(f"no unconditional step runs {program!r} as required")
+        self.fail(f"no enforced step runs {program!r} as required")
 
     def received(self, job):
         """Environment names a step of job can see and secrets any expression of job reads."""
@@ -201,10 +206,15 @@ class ReleaseWorkflowTest(unittest.TestCase):
         triggers = self.workflow.get("on", self.workflow.get(True))
         self.assertIn("plugin_repository", triggers["workflow_dispatch"]["inputs"])
 
-    def run_step(self, step, values, stubs=None, env=None, files=None, collect=()):
+    def run_step(self, step, values, stubs=None, env=None, files=None, collect=(), prepare=None):
         """Run one step's shell text as the runner would; return the result, GITHUB_OUTPUT and collected files."""
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            (root / "home").mkdir()
+            base = {**os.environ, "HOME": str(root / "home"), "GIT_CONFIG_NOSYSTEM": "1",
+                    "GIT_CONFIG_GLOBAL": os.devnull}
+            if prepare:
+                prepare(root, base)
             for relative, text in {**{f"bin/{name}": f"#!/usr/bin/env bash\n{body}"
                                       for name, body in (stubs or {}).items()}, **(files or {})}.items():
                 (root / relative).parent.mkdir(parents=True, exist_ok=True)
@@ -215,7 +225,7 @@ class ReleaseWorkflowTest(unittest.TestCase):
             output.touch()
             result = subprocess.run(
                 ["bash", "-e", "-c", render(step["run"], values)], cwd=root,
-                env={**os.environ,
+                env={**base,
                      **{name: render(str(value), values) for name, value in step.get("env", {}).items()},
                      "PATH": f"{root / 'bin'}:{os.environ['PATH']}", "GITHUB_WORKSPACE": str(root),
                      "GITHUB_OUTPUT": str(output), **(env or {})},
@@ -231,6 +241,8 @@ class ReleaseWorkflowTest(unittest.TestCase):
                         if "repository" in step.get("with", {}))
         guards = [step for step in self.build["steps"][:checkout] if "run" in step]
         self.assertTrue(guards, "no guard step runs before the external checkout")
+        for step in guards:
+            self.assertTrue(enforced(step), f"guard step {step.get('name')!r} can be skipped or ignored")
         values = {"github.event.inputs.plugin_repository": repository,
                   "github.event.inputs.plugin_tag": tag}
         return [self.run_step(step, values, env={"GITHUB_REF": ref})[0].returncode for step in guards]
@@ -254,39 +266,60 @@ class ReleaseWorkflowTest(unittest.TestCase):
             with self.subTest(**{field: value}):
                 self.assertTrue(any(self.run_input_guards(**{**valid, field: value})))
 
-    def run_provenance(self, head, tag_commit, show_ref=0, merge_base=0):
+    def run_provenance(self, layout):
+        """Run the step producing source_commit against a real repository; return result, output, commit A."""
         source = re.search(r"steps\.([\w-]+)\.outputs", normalize(self.build["outputs"]["source_commit"]))
         step = next(step for step in self.build["steps"] if step.get("id") == source.group(1))
-        git = ('case "$*" in\n'
-               '  *"rev-parse HEAD"*) echo "${STUB_HEAD}" ;;\n'
-               '  *"rev-parse refs/tags/"*) echo "${STUB_TAG_COMMIT}" ;;\n'
-               '  *show-ref*) exit "${STUB_SHOW_REF}" ;;\n'
-               '  *merge-base*) exit "${STUB_MERGE_BASE}" ;;\n'
-               '  *"show -s"*) echo 2026-01-01T00:00:00+00:00 ;;\n'
-               '  *) exit 99 ;;\nesac\n')
-        env = {"STUB_HEAD": head, "STUB_TAG_COMMIT": tag_commit,
-               "STUB_SHOW_REF": str(show_ref), "STUB_MERGE_BASE": str(merge_base)}
+        self.assertTrue(enforced(step), "the provenance step can be skipped or ignored")
+        commits = {}
+
+        def prepare(root, env):
+            identity = {**env, "GIT_AUTHOR_NAME": "Example Author", "GIT_AUTHOR_EMAIL": "author@example.com",
+                        "GIT_COMMITTER_NAME": "Example Author", "GIT_COMMITTER_EMAIL": "author@example.com",
+                        "GIT_AUTHOR_DATE": "2026-01-01T00:00:00+00:00",
+                        "GIT_COMMITTER_DATE": "2026-01-01T00:00:00+00:00"}
+
+            def git(*args):
+                return subprocess.run(["git", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false",
+                                       "-C", str(root / "external-plugin"), *args], env=identity,
+                                      check=True, capture_output=True, text=True).stdout.strip()
+
+            (root / "external-plugin").mkdir()
+            git("init", "-q")
+            git("commit", "-q", "--allow-empty", "-m", "release")
+            commits["A"] = git("rev-parse", "HEAD")
+            git("commit", "-q", "--allow-empty", "-m", "main")
+            main = git("rev-parse", "HEAD")
+            if layout != "no-main":
+                git("update-ref", "refs/remotes/origin/main", main)
+            git("checkout", "-q", "--detach", commits["A"])
+            if layout == "side-line":
+                git("commit", "-q", "--allow-empty", "-m", "side line")
+            git("tag", "v1.2.3", main if layout == "tag-elsewhere" else "HEAD")
+            commits["committed_at"] = git("show", "-s", "--format=%cI", commits["A"])
+
         result, output, _ = self.run_step(step, {"github.event.inputs.plugin_tag": "v1.2.3"},
-                                          stubs={"git": git}, env=env)
-        return result, output.splitlines()
+                                          prepare=prepare)
+        return result, output.splitlines(), commits
 
     def test_build_job_records_a_tag_commit_reachable_from_main(self):
-        commit = "0123abcd" * 5
-        result, output = self.run_provenance(commit, commit)
+        result, output, commits = self.run_provenance("released")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(f"commit={commit}", output)
+        self.assertIn(f"commit={commits['A']}", output)
+        self.assertIn(f"committed_at={commits['committed_at']}", output)
 
     def test_build_job_rejects_source_without_main_line_provenance(self):
-        commit = "0123abcd" * 5
-        cases = {"not an ancestor of origin/main": (commit, commit, 0, 1),
-                 "tag resolves to another commit": (commit, "4567cdef" * 5, 0, 0),
-                 "origin/main absent": (commit, commit, 1, 0),
-                 "HEAD is not a commit id": ("not-a-commit", "not-a-commit", 0, 0)}
-        for case, arguments in cases.items():
-            with self.subTest(case=case):
-                result, output = self.run_provenance(*arguments)
+        for layout in ("side-line", "tag-elsewhere", "no-main"):
+            with self.subTest(layout=layout):
+                result, output, _ = self.run_provenance(layout)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse(any(line.startswith("commit=") for line in output))
+
+    def test_jobs_cannot_be_skipped_or_ignored(self):
+        self.assertEqual({"if", "continue-on-error"} & set(self.build), set())
+        needs = self.publish.get("needs")
+        self.assertIn("build", [needs] if isinstance(needs, str) else needs or [])
+        self.assertNotIn("if", self.publish)
 
     def test_build_job_bundles_the_declared_resource_directories(self):
         def resource_loop(arguments):
