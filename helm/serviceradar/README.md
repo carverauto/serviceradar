@@ -754,6 +754,11 @@ is also left out of every shared grant that reaches the GoBGP pod; the
 whose agent uses the same port number. Remote access needs both `gobgp.api.host` (for example `0.0.0.0`)
 and `gobgp.service.api.enabled=true`.
 
+When `networkPolicy.ingress.allowedPorts` is empty, the shared rule normally admits every port and
+protocol. Without the opt-in the GoBGP pod is then admitted only on TCP (except the API port), UDP and
+SCTP, so a protocol outside those three (for example ICMP, on a CNI that enforces it) no longer reaches
+that one pod through the shared rule. Every other pod keeps the unrestricted rule.
+
 `networkPolicy.enabled` is `false` by default. Without it, setting both values exposes the API to every
 pod that can reach the GoBGP pod. Enable the network policy first.
 

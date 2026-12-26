@@ -315,11 +315,14 @@ tests:
           name: serviceradar-ingress-except-gobgp
         not: true
 
-  # An empty port list admits every port and protocol.
+  # An empty port list admits every port and protocol. The GoBGP pod gets explicit
+  # TCP, UDP and SCTP ranges without the API port; every other pod keeps the rule
+  # without a port list, which also covers other protocols.
   - it: writes an empty port list out as every port except the API port
     template: templates/network-policy.yaml
     set:
       logCollector.tcpCollector.enabled: false
+      networkPolicy.ingress.allowedNamespaces: [other-namespace]
       networkPolicy.ingress.allowedPorts: []
     asserts:
       - equal:
@@ -331,9 +334,21 @@ tests:
             - {protocol: SCTP, port: 1, endPort: 65535}
         documentSelector: {path: metadata.name, value: serviceradar-egress}
       - equal:
-          path: spec.ingress[0].ports
+          path: spec.ingress[1].ports
           value:
-            - {protocol: TCP, port: 1, endPort: 65535}
+            - {protocol: TCP, port: 1, endPort: 50050}
+            - {protocol: TCP, port: 50052, endPort: 65535}
+            - {protocol: UDP, port: 1, endPort: 65535}
+            - {protocol: SCTP, port: 1, endPort: 65535}
+        documentSelector: {path: metadata.name, value: serviceradar-egress}
+      - equal:
+          path: spec.ingress
+          value:
+            - from:
+                - namespaceSelector:
+                    matchLabels: {kubernetes.io/metadata.name: serviceradar-test}
+                - namespaceSelector:
+                    matchLabels: {kubernetes.io/metadata.name: other-namespace}
         documentSelector: {path: metadata.name, value: serviceradar-ingress-except-gobgp}
 
   - it: splits the ERTS range when the API port lies in it and grants it from the ERTS sources
