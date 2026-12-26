@@ -31,7 +31,13 @@ defmodule ServiceRadarWebNGWeb.Api.UserGroupController do
     case RBAC.authorize_current(scope, [@perm_view]) do
       {:ok, refreshed_scope} ->
         groups = Dashboards.list_user_groups(refreshed_scope)
-        memberships = Dashboards.list_user_group_memberships(refreshed_scope)
+
+        memberships =
+          UserGroupMembership
+          |> Ash.Query.for_read(:read, %{}, scope: refreshed_scope)
+          |> Ash.Query.sort(inserted_at: :asc)
+          |> Ash.read!(scope: refreshed_scope)
+
         memberships_by_group = Enum.group_by(memberships, & &1.group_id)
 
         json(conn, %{
