@@ -8,9 +8,12 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive do
 
   Permissions: `ansible.controllers.manage` for controllers and both review
   tabs, `ansible.repositories.manage` for repositories (admin role by
-  default). The review tabs call `ServiceRadarWebNG.AnsibleAutomation` with
-  the session user's scope, so their lists also require `ansible.runs.view`
-  (memberships) or `ansible.catalog.view` (bindings), and the domain services
+  default). Controllers, repositories, and pasted tokens are written with the
+  session user's scope, so choosing a stored credential or changing where one
+  is used also requires `settings.credentials.manage`. The review tabs call
+  `ServiceRadarWebNG.AnsibleAutomation` with the session user's scope, so
+  their lists also require `ansible.runs.view` (memberships) or
+  `ansible.catalog.view` (bindings), and the domain services
   re-check the human principal and current authority on every mutation.
   """
 
@@ -20,11 +23,14 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive do
     authorization_module: ServiceRadarWebNGWeb.Authorization,
     resource_module: ServiceRadar.Automation.Ansible.Controller
 
+  alias Ash.Error.Changes.Required
+  alias Ash.Error.Forbidden
   alias Ash.Error.Invalid
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Automation.Ansible.Controller
   alias ServiceRadar.Automation.Ansible.PlaybookRepository
   alias ServiceRadar.Credentials.NetworkCredentialSecret
+  alias ServiceRadar.Credentials.Validations.CredentialDestinationAuthorized
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview
   alias ServiceRadarWebNGWeb.Settings.AnsibleLive.MembershipReview
@@ -58,7 +64,8 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive do
       # Permit has one resource module for this LiveView (Controller), while
       # the page manages two independently-authorized resources. Treat Permit
       # as the baseline page-read gate; every handler below refreshes and checks
-      # the permission for its actual resource before using the system actor.
+      # the permission for its actual resource. Display reads use the system
+      # actor; writes use the refreshed scope.
       "new_controller" => :read,
       "edit_controller" => :read,
       "save_controller" => :read,
@@ -223,7 +230,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive do
     with_current_permission(socket, @controller_permission, fn socket ->
       case Controller.get_by_id(id, actor: actor()) do
         {:ok, ctrl} ->
-          case Ash.destroy(ctrl, actor: actor()) do
+          case Ash.destroy(ctrl, scope: socket.assigns.current_scope) do
             :ok ->
               {:noreply,
                socket
@@ -295,7 +302,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive do
     with_current_permission(socket, @repository_permission, fn socket ->
       case PlaybookRepository.get_by_id(id, actor: actor()) do
         {:ok, repo} ->
-          case Ash.destroy(repo, actor: actor()) do
+          case Ash.destroy(repo, scope: socket.assigns.current_scope) do
             :ok ->
               {:noreply,
                socket
@@ -1457,7 +1464,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive do
   ## Helpers -------------------------------------------------------------------
 
   defp create_controller(socket, params) do
-    case create_controller_with_secret(params) do
+    case create_controller_with_secret(params, socket.assigns.current_scope) do
       {:ok, ctrl} ->
         {:noreply,
          socket
@@ -1483,7 +1490,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive do
 
   defp update_controller(socket, id, params) do
     with {:ok, ctrl} <- Controller.get_by_id(id, actor: actor()),
-         {:ok, updated} <- update_controller_with_secret(ctrl, params) do
+         {:ok, updated} <- update_controller_with_secret(ctrl, params, socket.assigns.current_scope) do
       {:noreply,
        socket
        |> put_flash(:info, "Controller \"#{updated.name}\" updated.")
@@ -1505,14 +1512,12 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive do
     end
   end
 
-  defp create_controller_with_secret(params) do
+  defp create_controller_with_secret(params, scope) do
     [NetworkCredentialSecret, Controller]
     |> Ash.transaction(fn ->
-      with {:ok, credentials} <- resolve_controller_credentials(params, %{}),
+      with {:ok, credentials} <- resolve_controller_credentials(params, %{}, scope),
            {:ok, ctrl} <-
-             Controller.create_controller(controller_attrs(params, credentials),
-               actor: actor()
-             ) do
+             Controller.create_controller(controller_attrs(params, credentials), scope: scope) do
         ctrl
       else
         {:error, reason} -> Ash.DataLayer.rollback([NetworkCredentialSecret, Controller], reason)
@@ -1521,13 +1526,13 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive do
     |> normalize_transaction_result()
   end
 
-  defp update_controller_with_secret(%Controller{} = ctrl, params) do
+  defp update_controller_with_secret(%Controller{} = ctrl, params, scope) do
     [NetworkCredentialSecret, Controller]
     |> Ash.transaction(fn ->
       with {:ok, credentials} <-
-             resolve_controller_credentials(params, controller_credentials(ctrl)),
-           {:ok, updated} <-
-             Controller.update_controller(ctrl, controller_attrs(params, credentials), actor: actor()) do
+             resolve_controller_credentials(params, controller_credentials(ctrl), scope),
+           attrs = params |> controller_attrs(credentials) |> keep_sync_credential(ctrl),
+           {:ok, updated} <- Controller.update_controller(ctrl, attrs, scope: scope) do
         updated
       else
         {:error, reason} -> Ash.DataLayer.rollback([NetworkCredentialSecret, Controller], reason)
@@ -1536,15 +1541,15 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive do
     |> normalize_transaction_result()
   end
 
-  defp resolve_controller_credentials(params, existing) do
+  defp resolve_controller_credentials(params, existing, scope) do
     sync_token =
       nilify_blank(params["sync_awx_api_token"]) || nilify_blank(params["awx_api_token"])
 
-    with {:ok, sync_secret_id} <- resolve_sync_credential(params, existing, sync_token),
+    with {:ok, sync_secret_id} <- resolve_sync_credential(params, existing, sync_token, scope),
          {:ok, execution_secret_id} <-
-           resolve_optional_credential(params, "execution_credential_secret_id", existing),
+           resolve_optional_credential(params, "execution_credential_secret_id", existing, scope),
          {:ok, callback_secret_id} <-
-           resolve_optional_credential(params, "callback_credential_secret_id", existing) do
+           resolve_optional_credential(params, "callback_credential_secret_id", existing, scope) do
       {:ok,
        %{
          sync: sync_secret_id,
@@ -1554,11 +1559,11 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive do
     end
   end
 
-  defp resolve_sync_credential(params, _existing, token) when is_binary(token) do
-    create_awx_token_secret(params, token, "sync")
+  defp resolve_sync_credential(params, _existing, token, scope) when is_binary(token) do
+    create_awx_token_secret(params, token, "sync", scope)
   end
 
-  defp resolve_sync_credential(params, existing, nil) do
+  defp resolve_sync_credential(params, existing, nil, _scope) do
     selected =
       cond do
         Map.has_key?(params, "sync_credential_secret_id") ->
@@ -1577,7 +1582,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive do
     end
   end
 
-  defp resolve_optional_credential(params, param, existing) do
+  defp resolve_optional_credential(params, param, existing, scope) do
     purpose = optional_credential_purpose(param)
 
     # A pasted token wins over the select, the same precedence sync already uses:
@@ -1588,7 +1593,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive do
     # routinely left unset while sync was configured.
     case nilify_blank(params[optional_credential_token_param(param)]) do
       token when is_binary(token) ->
-        create_awx_token_secret(params, token, to_string(purpose))
+        create_awx_token_secret(params, token, to_string(purpose), scope)
 
       nil ->
         resolve_optional_credential_selection(params, param, existing, purpose)
@@ -1613,7 +1618,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive do
 
   defp optional_credential_token_param("callback_credential_secret_id"), do: "callback_awx_api_token"
 
-  defp create_awx_token_secret(params, token, purpose) do
+  defp create_awx_token_secret(params, token, purpose, scope) do
     rotated_at = DateTime.utc_now()
 
     case NetworkCredentialSecret.create_secret(
@@ -1633,7 +1638,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive do
                "base_url" => nonempty_string(params["base_url"], nil)
              }
            },
-           actor: actor()
+           scope: scope
          ) do
       {:ok, secret} -> {:ok, secret.id}
       {:error, reason} -> {:error, reason}
@@ -1660,6 +1665,15 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive do
       inventory_sync_interval_seconds: to_int(params["inventory_sync_interval_seconds"]) || 300,
       catalog_sync_interval_seconds: to_int(params["catalog_sync_interval_seconds"]) || 600
     }
+  end
+
+  # The sync credential is stored in two columns, and an older row can hold it in
+  # only one of them. Leave both alone unless the form chose another credential,
+  # so that saving an unrelated setting does not change a reference.
+  defp keep_sync_credential(attrs, %Controller{} = ctrl) do
+    if attrs.sync_credential_secret_id == controller_credentials(ctrl).sync,
+      do: Map.drop(attrs, [:credential_secret_id, :sync_credential_secret_id]),
+      else: attrs
   end
 
   defp default_controller_form do
@@ -1762,7 +1776,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive do
   defp create_repository(socket, params) do
     attrs = repository_attrs(params)
 
-    case PlaybookRepository.create_repository(attrs, actor: actor()) do
+    case PlaybookRepository.create_repository(attrs, scope: socket.assigns.current_scope) do
       {:ok, repo} ->
         {:noreply,
          socket
@@ -1784,7 +1798,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive do
   defp update_repository(socket, id, params) do
     with {:ok, repo} <- PlaybookRepository.get_by_id(id, actor: actor()),
          {:ok, updated} <-
-           PlaybookRepository.update_repository(repo, repository_attrs(params), actor: actor()) do
+           PlaybookRepository.update_repository(repo, repository_attrs(params), scope: socket.assigns.current_scope) do
       {:noreply,
        socket
        |> put_flash(:info, "Repository \"#{updated.name}\" updated.")
@@ -1883,10 +1897,13 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive do
     |> String.slice(0, 240)
   end
 
+  defp format_ash_error(%Forbidden{}), do: "You do not have permission to make this change."
   defp format_ash_error(other), do: String.slice(inspect(other), 0, 240)
 
+  defp format_ash_error_detail(%Required{field: field}), do: "#{field} is required"
+
   defp format_ash_error_detail(%{field: field, message: message}) when not is_nil(field) and is_binary(message) do
-    "#{field} #{message}"
+    if message == CredentialDestinationAuthorized.refusal_message(), do: message, else: "#{field} #{message}"
   end
 
   defp format_ash_error_detail(%{message: message}) when is_binary(message), do: message
@@ -1906,6 +1923,10 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive do
     format_controller_error(value)
   end
 
+  # The page checked the controller permission just before the save, so what was
+  # denied is storing a pasted token.
+  defp format_controller_error(%Forbidden{}), do: CredentialDestinationAuthorized.refusal_message()
+  defp format_controller_error(%Invalid{} = error), do: format_ash_error(error)
   defp format_controller_error(%{errors: [error | _]}), do: format_controller_error(error)
 
   defp format_controller_error(other), do: format_ash_error(other)

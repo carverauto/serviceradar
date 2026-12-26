@@ -33,7 +33,7 @@ defmodule ServiceRadar.Automation.Ansible.ControllerSecuritySnapshot do
          "base_url" => base_url,
          "agent_id" => agent_id,
          "enabled" => true,
-         "insecure_skip_verify" => insecure_skip_verify?(controller),
+         "insecure_skip_verify" => Controller.insecure_skip_verify?(controller),
          "credential_refs" => %{
            "sync" => sync_ref,
            "execution" => execution_ref,
@@ -71,11 +71,6 @@ defmodule ServiceRadar.Automation.Ansible.ControllerSecuritySnapshot do
       {:error, {:controller_credential_missing, :callback}} -> {:ok, nil}
       {:error, _reason} = error -> error
     end
-  end
-
-  defp insecure_skip_verify?(controller) do
-    metadata = value(controller, :metadata) || %{}
-    value(metadata, :insecure_skip_verify) == true
   end
 
   defp stringify(value) when is_map(value) do

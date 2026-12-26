@@ -33,6 +33,11 @@ routes; an empty API bearer scope grants no configuration access.
 | Prepare or launch an operation | `ansible.runs.launch` |
 | Approve memberships or release them from quarantine; prepare, create, or revoke bindings | `ansible.controllers.manage` |
 
+Creating a controller, or changing its address, agent, TLS verification, or
+credential references, also needs `settings.credentials.manage`. So does setting
+a repository's credential, or changing the Git URL of a repository that has one.
+Without it the request fails with a validation error on the field.
+
 Operation preparation/launch and membership/binding mutations currently require
 a human principal. Requests associated with an OAuth client are rejected for
 these actions. Configuration CRUD can use an appropriately scoped OAuth client.
