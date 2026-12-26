@@ -3529,8 +3529,13 @@ void main() {
 
     test('CameraLiveController starts muted and keeps the mute choice across replacement peers', () async {
       final peerFactory = _FakePeerFactory();
+      Completer<void>? viewerCloseGate;
       final http = _FakeHttpClient((request) async {
         final path = request.uri.path;
+        if (request.method == 'DELETE' && path.contains('/webrtc/session/')) {
+          await viewerCloseGate?.future;
+          return _jsonResponse(200, {'data': {}});
+        }
         if (request.method == 'POST' && path == '/api/camera-relay-sessions') {
           return _jsonResponse(201, {
             'data': {
@@ -3580,7 +3585,15 @@ void main() {
       expect(first.audioMutedCalls.last, isFalse);
       expect(notifications, 1);
 
-      await controller.retry();
+      viewerCloseGate = Completer<void>();
+      final retrying = controller.retry();
+      await pumpEventQueue();
+      expect(first.disposed, isFalse);
+      expect(first.audioMutedCalls.last, isTrue);
+      expect(controller.state.hasAudioTrack, isFalse);
+      expect(controller.audioMuted, isFalse);
+      viewerCloseGate.complete();
+      await retrying;
       expect(peerFactory.created, hasLength(2));
       expect(first.disposed, isTrue);
       final second = peerFactory.created.last;
@@ -3591,7 +3604,6 @@ void main() {
 
       await controller.setAudioMuted(true);
       expect(second.audioMutedCalls.last, isTrue);
-      expect(first.audioMutedCalls.last, isFalse);
 
       await controller.stop();
       await controller.start(tileWidth: 1280, tileHeight: 720);

@@ -1168,6 +1168,12 @@ class CameraLiveController extends ChangeNotifier {
     _outboundCandidates.clear();
     _seenRemoteCandidates.clear();
     _iceGatheringComplete = false;
+    if (_state.hasAudioTrack) {
+      _setState(_state.copyWith(hasAudioTrack: false));
+    }
+    if (peer != null) {
+      await peer.setAudioMuted(true);
+    }
 
     await _closeViewer(relayId, viewerId);
     await _closeRelay(relayId, reason);
