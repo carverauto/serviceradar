@@ -6,6 +6,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareListComponents do
 
   use ServiceRadarWebNGWeb, :html
 
+  import ServiceRadarWebNGWeb.Helpers.WebAddress, only: [web_address?: 1]
+
   import ServiceRadarWebNGWeb.VulnerabilitySourceComponents,
     only: [attributed?: 1, exploited_attribution: 1, source_attribution: 1]
 
@@ -258,6 +260,4 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareListComponents do
   defp severity_label(_unknown), do: "Not rated"
 
   defp format_epss(score), do: :erlang.float_to_binary(score * 100.0, decimals: 1) <> "%"
-
-  defp web_address?(url), do: is_binary(url) and String.starts_with?(url, ["https://", "http://"])
 end

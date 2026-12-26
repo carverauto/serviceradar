@@ -6,6 +6,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MetadataData do
   alias ServiceRadar.Integrations.IntegrationSource
   alias ServiceRadarWebNGWeb.DeviceLive.VisibilityComponents
 
+  # The page builds these link targets from this deployment's own configuration.
+  # Values that arrived in the device's metadata are never used for them.
+  @server_built_keys ["armis_device_url", "sync_service_path"]
+
   def row_metadata(row) when is_map(row) do
     case Map.get(row, "metadata") || Map.get(row, :metadata) do
       map when is_map(map) -> map
@@ -18,7 +22,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MetadataData do
   def enrich_integration_metadata(nil, _scope), do: nil
 
   def enrich_integration_metadata(row, scope) when is_map(row) do
-    metadata = row_metadata(row)
+    metadata = row |> row_metadata() |> Map.drop(@server_built_keys)
     sync_service_id = Map.get(metadata, "sync_service_id")
 
     metadata =
