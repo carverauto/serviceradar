@@ -422,10 +422,15 @@ grouped result names the column with its full path (`tags.gate`), which is also
 what `sort:` expects: `sort:tags.gate:asc`.
 
 Groupable device fields: `type`, `vendor_name`, `risk_level`, `availability`,
-`is_available`, `is_active`, `gateway_id`, `network` (IPv4 `/24` or IPv6 `/64`
-prefix derived from the device's IP, or `Unknown`), `availability_changed_at`
+`is_available`, `is_active`, `gateway_id`, `network`, `availability_changed_at`
 (5-minute UTC bucket; alias `availability_changed_at_5m`), `tags.<key>`,
 `metadata.<key>`.
+
+SRQL uses only the first comma-separated address in the device's `ip` field
+for network grouping, CIDR filters, and range filters. The `network` field
+groups IPv4 addresses by `/24` and IPv6 addresses by `/64`. If the first
+address is missing or invalid, the device appears under `Unknown` and does
+not match CIDR or range filters.
 
 Grouped queries return at most **100** rows and default to **20**, so set
 `limit:` explicitly when a dimension has more distinct values than that —
