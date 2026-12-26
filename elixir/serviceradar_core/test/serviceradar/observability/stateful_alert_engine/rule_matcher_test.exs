@@ -151,6 +151,27 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.RuleMatcherTest do
       refute RuleMatcher.log_matches?(core_health_log("agent"), rule[:match])
     end
 
+    test "a log states its subject only where EventWriter records it" do
+      rule =
+        Enum.find(
+          RuleSeeder.default_event_rules(),
+          &(&1[:name] == "core_health_state_change_events")
+        )
+
+      log = core_health_log("core")
+      assert RuleMatcher.log_matches?(log, rule[:match])
+
+      delivered_elsewhere =
+        update_in(log.attributes, fn attributes ->
+          Map.merge(attributes, %{
+            "serviceradar.ingest" => %{"subject" => "logs.otel"},
+            "serviceradar.ingest.subject" => "logs.internal.health"
+          })
+        end)
+
+      refute RuleMatcher.log_matches?(delivered_elsewhere, rule[:match])
+    end
+
     test "matches a core check going unhealthy" do
       rule = seeded_rule("core_health_check_unhealthy")
 

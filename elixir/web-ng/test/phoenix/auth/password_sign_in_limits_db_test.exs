@@ -45,6 +45,18 @@ defmodule ServiceRadarWebNGWeb.Auth.PasswordSignInLimitsDbTest do
     assert Lockouts.active_lockout(email)
   end
 
+  test "a failure stored while it is being counted counts once", %{email: email} do
+    # Whenever this process has queried the database, everything recorded so far is stored.
+    handler = "store-failures-#{email}"
+    query = [:service_radar, :repo, :query]
+    :ok = :telemetry.attach(handler, query, &__MODULE__.store_recorded/4, self())
+    on_exit(fn -> :telemetry.detach(handler) end)
+
+    for n <- 1..19, do: assert(:ok = Lockouts.record_failed_login(email, %{ip: "198.51.100.#{n}"}))
+
+    assert {:locked, _lockout} = Lockouts.record_failed_login(email, %{ip: @address})
+  end
+
   test "stored failures lock the account when the limiter has lost its count", %{email: email} do
     for n <- 1..19, do: Lockouts.record_failed_login(email, %{ip: "198.51.100.#{n}"})
     Events.flush()
@@ -89,6 +101,10 @@ defmodule ServiceRadarWebNGWeb.Auth.PasswordSignInLimitsDbTest do
 
     for _ <- 1..5, do: assert(json_response(grant(email, "wrong"), 401)["error"] == "invalid_grant")
     assert json_response(grant(email, "wrong"), 429)["error"] == "slow_down"
+  end
+
+  def store_recorded(_event, _measurements, _metadata, test_process) do
+    if self() == test_process, do: Events.flush()
   end
 
   defp sign_in(form, email, password) do

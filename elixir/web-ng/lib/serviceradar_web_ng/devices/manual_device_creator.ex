@@ -13,6 +13,7 @@ defmodule ServiceRadarWebNG.Devices.ManualDeviceCreator do
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceIdentifier
   alias ServiceRadar.Inventory.DevicePubSub
+  alias ServiceRadar.Inventory.Identity.DecisionLog
   alias ServiceRadar.Inventory.Identity.Fence
   alias ServiceRadar.Inventory.IdentityReconciler
   alias ServiceRadar.Repo
@@ -51,12 +52,17 @@ defmodule ServiceRadarWebNG.Devices.ManualDeviceCreator do
     end
   end
 
-  @spec create(map() | nil, map()) :: {:ok, struct()} | {:error, term()}
+  @type hostname_collision ::
+          {:hostname_collision, %{hostname: String.t(), partition: String.t(), count: pos_integer()}}
+
+  @spec create(map() | nil, map()) ::
+          {:ok, struct()} | {:ok, struct(), hostname_collision()} | {:error, term()}
   def create(nil, _device_data), do: {:error, :missing_scope}
 
   def create(scope, device_data) when is_map(device_data) do
     case upsert(scope, device_data) do
       {:ok, _kind, device} -> {:ok, device}
+      {:ok, _kind, device, collision} -> {:ok, device, collision}
       {:error, _} = error -> error
     end
   end
@@ -64,13 +70,21 @@ defmodule ServiceRadarWebNG.Devices.ManualDeviceCreator do
   @doc """
   Creates a device, or merges spreadsheet fields onto a matching inventory row.
 
-  A match is the deterministic manual UID, the primary IP, an IP identifier, or
-  hostname. Tags and metadata merge. A supplied name takes precedence over
-  the hostname, and a nonblank zone replaces the existing zone. IP, MAC,
-  vendor name and model only fill gaps. A known type replaces the current
-  type while an unknown value such as `kiosk` only fills a blank type.
+  A match is the deterministic manual UID, the primary IP, or an IP identifier.
+  Hostname matches never update, restore, or merge an existing device: after
+  writing, if one live device in the partition (or, when none is live, one
+  non-merged soft-deleted device) shares the hostname, a `hostname_agreement_not_identity`
+  decision is recorded for operator review; if multiple live devices share it,
+  no decision is recorded and a hostname collision notice with the count is
+  returned as a fourth element. Tags and metadata merge. A supplied name takes
+  precedence over the hostname, and a nonblank zone replaces the existing zone.
+  IP, MAC, vendor name and model only fill gaps. A known type replaces the
+  current type while an unknown value such as `kiosk` only fills a blank type.
   """
-  @spec upsert(map() | nil, map()) :: {:ok, :created | :updated, struct()} | {:error, term()}
+  @spec upsert(map() | nil, map()) ::
+          {:ok, :created | :updated, struct()}
+          | {:ok, :created | :updated, struct(), hostname_collision()}
+          | {:error, term()}
   def upsert(nil, _device_data), do: {:error, :missing_scope}
 
   def upsert(scope, device_data) when is_map(device_data) do
@@ -175,7 +189,7 @@ defmodule ServiceRadarWebNG.Devices.ManualDeviceCreator do
   defp persist_upsert({:ok, []}, attrs, device_data, scope) do
     case create_new_device(attrs, scope) do
       {:ok, device} ->
-        {:ok, :created, device}
+        finalize_upsert(:created, device, device_data)
 
       {:error, %Invalid{} = error} ->
         if unique_uid_error?(error) or unique_ip_error?(error) do
@@ -216,10 +230,83 @@ defmodule ServiceRadarWebNG.Devices.ManualDeviceCreator do
          {:ok, updated} <- maybe_merge_metadata(updated, device_data, scope),
          :ok <- merge_active_duplicates(duplicates, updated) do
       case get_reconciled_device(updated.uid, scope) do
-        {:ok, reconciled} -> {:ok, :updated, reconciled}
+        {:ok, reconciled} -> finalize_upsert(:updated, reconciled, device_data)
         {:error, _} = error -> error
       end
     end
+  end
+
+  defp finalize_upsert(kind, device, device_data) do
+    case review_hostname_collisions(device, device_data) do
+      {:hostname_collision, _} = collision -> {:ok, kind, device, collision}
+      :ok -> {:ok, kind, device}
+    end
+  end
+
+  # After writing by non-name evidence, inspect other devices in the same
+  # partition that carry the submitted hostname. One live match, or one
+  # non-merged soft-deleted match when no live device carries the hostname, opens
+  # a D1 review decision without touching the matched row. Several live matches
+  # open no task and surface a collision notice with the count.
+  defp review_hostname_collisions(device, device_data) do
+    case blank_to_nil(device_data.hostname) do
+      nil ->
+        :ok
+
+      hostname ->
+        partition = device.partition || device_data.partition
+        submitted_ip = blank_to_nil(device_data.ip)
+        check_hostname_candidates(device.uid, partition, hostname, submitted_ip)
+    end
+  end
+
+  defp check_hostname_candidates(written_uid, partition, hostname, submitted_ip) do
+    case Repo.query(
+           """
+           SELECT
+             COUNT(*) FILTER (WHERE deleted_at IS NULL) AS live_count,
+             MIN(uid) FILTER (WHERE deleted_at IS NULL) AS live_uid,
+             COUNT(*) FILTER (WHERE deleted_at IS NOT NULL AND COALESCE(deleted_reason, '') <> 'merged') AS deleted_count,
+             MIN(uid) FILTER (WHERE deleted_at IS NOT NULL AND COALESCE(deleted_reason, '') <> 'merged') AS deleted_uid
+           FROM platform.ocsf_devices
+           WHERE partition = $1
+             AND uid <> $2
+             AND lower(btrim(hostname)) = lower(btrim($3))
+           """,
+           [partition, written_uid, hostname]
+         ) do
+      {:ok, %{rows: [[1, matched_uid, _deleted_count, _deleted_uid]]}} when is_binary(matched_uid) ->
+        record_hostname_review(written_uid, matched_uid, hostname, submitted_ip)
+        :ok
+
+      {:ok, %{rows: [[0, _live_uid, 1, tombstone_uid]]}} when is_binary(tombstone_uid) ->
+        record_hostname_review(written_uid, tombstone_uid, hostname, submitted_ip)
+        :ok
+
+      {:ok, %{rows: [[live_count, _live_uid, _deleted_count, _deleted_uid]]}} when live_count >= 2 ->
+        {:hostname_collision, %{hostname: hostname, partition: partition, count: live_count}}
+
+      {:ok, %{rows: [[_live_count, _live_uid, _deleted_count, _deleted_uid]]}} ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning("ManualDeviceCreator: failed to check hostname collisions for #{written_uid}: #{inspect(reason)}")
+
+        :ok
+    end
+  end
+
+  defp record_hostname_review(written_uid, matched_uid, hostname, submitted_ip) do
+    DecisionLog.record(:policy_block, "hostname_agreement_not_identity", [written_uid, matched_uid],
+      subject: submitted_ip,
+      source: "manual_device_hostname",
+      evidence: %{
+        "name" => hostname,
+        "ip" => submitted_ip,
+        "incoming_device_uid" => written_uid,
+        "existing_device_uid" => matched_uid
+      }
+    )
   end
 
   defp create_new_device(attrs, scope) do
@@ -235,14 +322,12 @@ defmodule ServiceRadarWebNG.Devices.ManualDeviceCreator do
 
     with {:ok, uid_matches} <- lookup_by_uid(scope, uid),
          {:ok, ip_matches} <- lookup_by_ip(scope, device_data.ip, partition),
-         {:ok, identifier_matches} <- lookup_by_ip_identifier(scope, device_data.ip, partition),
-         {:ok, hostname_matches} <- lookup_by_hostname(scope, device_data.hostname, partition) do
+         {:ok, identifier_matches} <- lookup_by_ip_identifier(scope, device_data.ip, partition) do
       matches =
         []
         |> append_matches(:uid, uid_matches)
         |> append_matches(:ip, ip_matches)
         |> append_matches(:ip_identifier, identifier_matches)
-        |> append_matches(:hostname, hostname_matches)
         |> Enum.uniq_by(fn %{device: device} -> device.uid end)
 
       {:ok, matches}
@@ -268,16 +353,6 @@ defmodule ServiceRadarWebNG.Devices.ManualDeviceCreator do
   end
 
   defp lookup_by_ip(_scope, _ip, _partition), do: {:ok, []}
-
-  defp lookup_by_hostname(scope, hostname, partition) when is_binary(hostname) and is_binary(partition) do
-    Device
-    |> Ash.Query.for_read(:read, %{include_deleted: true})
-    |> Ash.Query.filter(hostname == ^hostname and partition == ^partition)
-    |> Ash.read(scope: scope)
-    |> Page.unwrap()
-  end
-
-  defp lookup_by_hostname(_scope, _hostname, _partition), do: {:ok, []}
 
   defp lookup_by_ip_identifier(scope, ip, partition) when is_binary(ip) and is_binary(partition) do
     DeviceIdentifier
@@ -319,16 +394,14 @@ defmodule ServiceRadarWebNG.Devices.ManualDeviceCreator do
 
   # Live rows always beat tombstones. A uid match on a merged-away device used
   # to rank 0 and then :restore, which races identity recon (StaleRecord) and
-  # can undo a merge. Prefer the live IP/hostname survivor.
+  # can undo a merge. Prefer the live IP survivor.
   defp canonical_rank(%{reason: :uid, device: %{deleted_at: nil}}), do: 0
   defp canonical_rank(%{reason: :ip, device: %{deleted_at: nil}}), do: 1
   defp canonical_rank(%{reason: :ip_identifier, device: %{deleted_at: nil}}), do: 2
-  defp canonical_rank(%{reason: :hostname, device: %{deleted_at: nil}}), do: 3
-  defp canonical_rank(%{reason: :uid}), do: 4
-  defp canonical_rank(%{reason: :ip}), do: 5
-  defp canonical_rank(%{reason: :ip_identifier}), do: 6
-  defp canonical_rank(%{reason: :hostname}), do: 7
-  defp canonical_rank(_match), do: 8
+  defp canonical_rank(%{reason: :uid}), do: 3
+  defp canonical_rank(%{reason: :ip}), do: 4
+  defp canonical_rank(%{reason: :ip_identifier}), do: 5
+  defp canonical_rank(_match), do: 6
 
   defp duplicate_matches(matches, canonical) do
     matches

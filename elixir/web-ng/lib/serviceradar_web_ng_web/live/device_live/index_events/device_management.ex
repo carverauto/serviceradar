@@ -196,6 +196,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
          |> put_flash(:info, "Device '#{device.hostname || device.ip}' saved successfully.")
          |> push_navigate(to: ~p"/devices/#{device.uid}")}
 
+      {:ok, device, {:hostname_collision, %{hostname: hostname, partition: partition, count: count}}} ->
+        {:noreply,
+         socket
+         |> assign(:show_add_device_modal, false)
+         |> assign(:add_device_form, to_form(%{}, as: :device))
+         |> put_flash(
+           :info,
+           "Device '#{device.hostname || device.ip}' saved, but #{count} other live devices in partition '#{partition}' already share hostname '#{hostname}'. No de-duplication task was opened."
+         )
+         |> push_navigate(to: ~p"/devices/#{device.uid}")}
+
       {:error, %Invalid{} = error} ->
         Logger.warning("Device create failed with validation error: #{inspect(error)}")
         {:noreply, put_flash(socket, :error, IndexCsvImport.format_device_error(error))}
@@ -322,8 +333,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
 
   def apply_import_result(socket, {:ok, {created, updated}}), do: finish_import(socket, created, updated, [], %{})
 
-  def apply_import_result(socket, {:error, %{created: created, updated: updated, errors: errors}}),
-    do: finish_import(socket, created, updated, errors, %{})
+  def apply_import_result(socket, {:error, %{created: created, updated: updated, errors: errors} = result}),
+    do: finish_import(socket, created, updated, errors, result)
 
   # An unrecognised shape is still a finished import: report it rather than
   # leaving the modal spinning forever.
@@ -375,6 +386,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
       updated: updated,
       failed: failed,
       errors: errors,
+      warnings: Map.get(meta, :warnings, []),
       dry_run: dry_run?,
       reconcile_enqueued: Map.get(meta, :reconcile_enqueued, false),
       chunks: Map.get(meta, :chunks, 1),

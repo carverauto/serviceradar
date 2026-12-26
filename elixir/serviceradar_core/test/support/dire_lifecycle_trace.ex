@@ -956,7 +956,9 @@ defmodule ServiceRadar.DireLifecycleTrace do
   defp reason_class("stale_ephemeral"), do: "expired"
   defp reason_class("source_retired"), do: "source_retired"
   defp reason_class("seed_released"), do: "seed_released"
-  defp reason_class(_other), do: "other"
+
+  defp reason_class(reason),
+    do: if(reason in Device.operator_delete_reasons(), do: "operator", else: "other")
 
   defp ip_of(trace, raw, d) do
     with uid when is_binary(uid) <- uid_of(trace, d),

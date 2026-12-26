@@ -4,6 +4,8 @@ EXTENDS DireLifecycle, CurrentBugs, TLC
 \* A MAC identifier is told apart from the others, so only source and agent ids are permuted.
 Symmetry == Permutations(Devices) \cup Permutations(Ids \ MacIds) \cup Permutations(Ips)
 StateView == <<status, reason, owner, ipOf, audit, work, marked, arch, sweepOnly>>
+\* Replaces OperatorDeletionEnabled in the configurations that do not check operator deletions.
+OperatorDeletionOff == FALSE
 \* Vacuity: the model can expire a device. ExpiryKeepsStrongIdentity would pass vacuously if it
 \* could not (lifecycle_vacuity_expire expects this property to fail).
 NeverExpires == [][act'.name # "Expire"]_vars
@@ -33,4 +35,20 @@ NeverReseeds == [][act'.name # "ReseedWork"]_vars
 \* about (lifecycle_vacuity_expired_returns).
 NeverRestoresExpired ==
     [][~(act'.name = "SweepRestore" /\ reason[act'.u] = "expired" /\ act'.u \in sweepOnly)]_vars
+\* Vacuity: a write reaches a purged operator deletion that still holds an identifier and is
+\* dropped, the case OperatorDeletionStands and OperatorDeletionKeepsIdentifiers are about
+\* (lifecycle_vacuity_operator_withheld).
+NeverWithholdsPurgedOperatorDeletion ==
+    [][~(/\ act'.name = "CommitDropped" /\ ~act'.stale
+         /\ status[act'.v] = "purged" /\ reason[act'.v] = "operator"
+         /\ \E i \in Ids : owner[i] = act'.v)]_vars
+\* Vacuity: a sweep reaches a purged operator deletion by its address and leaves it, the case
+\* OperatorDeletionKeepsAddressUnseeded is about (lifecycle_vacuity_operator_sweep).
+NeverSkipsPurgedOperatorDeletion ==
+    [][~(/\ act'.name = "SweepSkip"
+         /\ status[act'.u] = "purged" /\ reason[act'.u] = "operator")]_vars
+\* Vacuity: an operator restores a purged operator deletion, a way back OperatorDeletionStands
+\* allows (lifecycle_vacuity_operator_restore).
+NeverRestoresOperatorDeletion ==
+    [][~(act'.name = "OperatorRestore" /\ status[act'.u] = "purged")]_vars
 =============================================================================

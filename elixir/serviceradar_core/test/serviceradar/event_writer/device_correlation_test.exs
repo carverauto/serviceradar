@@ -81,6 +81,171 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelationTest do
     assert DeviceCorrelation.resolve(%{device_uid: hostname}) == device.uid
   end
 
+  test "leaves ambiguous same-named devices unattributed, emits ambiguous_name, and caches the miss",
+       %{actor: actor, unique: unique} do
+    partition = "ambiguous-part-#{unique}"
+    hostname = "ambiguous-#{unique}.example.com"
+    shared_name = "shared-name-#{unique}.example.com"
+    parent = self()
+    handler_id = "device-correlation-ambiguous-#{unique}"
+
+    create_device!(actor, "sr:ambiguous-a-#{unique}",
+      partition: partition,
+      hostname: hostname,
+      name: "distinct-a-#{unique}"
+    )
+
+    create_device!(actor, "sr:ambiguous-b-#{unique}",
+      partition: partition,
+      hostname: hostname,
+      name: "distinct-b-#{unique}"
+    )
+
+    create_device!(actor, "sr:shared-name-a-#{unique}",
+      partition: partition,
+      hostname: "uniq-host-a-#{unique}.example.com",
+      name: shared_name
+    )
+
+    create_device!(actor, "sr:shared-name-b-#{unique}",
+      partition: partition,
+      hostname: "uniq-host-b-#{unique}.example.com",
+      name: shared_name
+    )
+
+    :telemetry.attach(
+      handler_id,
+      [:serviceradar, :event_writer, :device_correlation, :cache],
+      fn _event, _measurements, metadata, _config ->
+        if self() == parent do
+          send(parent, {:device_correlation_cache, metadata})
+        end
+      end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(handler_id) end)
+
+    host_candidate = %{partition: partition, hostname: hostname}
+    assert DeviceCorrelation.resolve(host_candidate) == nil
+    assert_receive {:device_correlation_cache, %{result: :ambiguous_name}}, 500
+
+    assert DeviceCorrelationCache.lookup(DeviceCorrelationCache.cache_key(host_candidate)) ==
+             :negative
+
+    name_candidate = %{partition: partition, name: shared_name}
+    assert DeviceCorrelation.resolve(name_candidate) == nil
+    assert_receive {:device_correlation_cache, %{result: :ambiguous_name}}, 500
+
+    assert DeviceCorrelationCache.lookup(DeviceCorrelationCache.cache_key(name_candidate)) ==
+             :negative
+  end
+
+  test "scopes name lookup to partition and prefers ip match over ambiguous name", %{
+    actor: actor,
+    unique: unique
+  } do
+    partition_a = "scoped-a-#{unique}"
+    partition_b = "scoped-b-#{unique}"
+    hostname = "scoped-#{unique}.example.com"
+    ip = "192.0.2.#{rem(unique, 200) + 1}"
+    parent = self()
+    handler_id = "device-correlation-scoped-#{unique}"
+
+    dev_a =
+      create_device!(actor, "sr:scoped-a-#{unique}",
+        partition: partition_a,
+        hostname: hostname,
+        ip: ip
+      )
+
+    create_device!(actor, "sr:scoped-b-#{unique}",
+      partition: partition_b,
+      hostname: hostname
+    )
+
+    assert DeviceCorrelation.resolve(%{partition: partition_a, hostname: hostname}) == dev_a.uid
+    assert DeviceCorrelation.resolve(%{hostname: hostname}) == nil
+
+    create_device!(actor, "sr:scoped-a-dup-#{unique}",
+      partition: partition_a,
+      hostname: hostname
+    )
+
+    :telemetry.attach(
+      handler_id,
+      [:serviceradar, :event_writer, :device_correlation, :cache],
+      fn _event, _measurements, metadata, _config ->
+        if self() == parent do
+          send(parent, {:device_correlation_cache, metadata})
+        end
+      end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(handler_id) end)
+
+    assert DeviceCorrelation.resolve(%{partition: partition_a, ip: ip, hostname: hostname}) ==
+             dev_a.uid
+
+    refute_receive {:device_correlation_cache, %{result: :ambiguous_name}}, 50
+  end
+
+  test "Falco and Trivy do not synthesize or correlate through agent-<hostname> without agent_id",
+       %{actor: actor, unique: unique} do
+    node_name = "no-inferred-#{unique}.example.com"
+    device = create_device!(actor, "sr:no-inferred-device-#{unique}")
+    create_agent!(actor, "agent-#{node_name}", device.uid)
+
+    falco_row =
+      FalcoEvents.parse_message(%{
+        data:
+          Jason.encode!(%{
+            "output" => "Falco event without agent id",
+            "priority" => "Warning",
+            "rule" => "No Inferred Agent Rule",
+            "time" => "2026-03-03T05:56:49.684779242Z",
+            "hostname" => node_name,
+            "output_fields" => %{"k8s.node.name" => node_name}
+          }),
+        metadata: %{subject: "falco.logs"}
+      })
+
+    assert falco_row.metadata["service_radar"]["agent_id"] == nil
+    assert falco_row.metadata["service_radar"]["device_uid"] == nil
+
+    trivy_row =
+      TrivyReports.parse_message(%{
+        data:
+          Jason.encode!(%{
+            "event_id" => "trivy-no-inferred-#{unique}",
+            "report_kind" => "VulnerabilityReport",
+            "cluster_id" => "cluster-example",
+            "namespace" => "app-example",
+            "name" => "trivy-report-#{unique}",
+            "uid" => "trivy-uid-#{unique}",
+            "observed_at" => "2026-03-03T18:40:00Z",
+            "summary" => %{"highCount" => 1},
+            "correlation" => %{
+              "resource_kind" => "Pod",
+              "resource_name" => "app-#{unique}",
+              "resource_namespace" => "app-example",
+              "node_name" => node_name
+            },
+            "report" => %{
+              "report" => %{
+                "scanner" => %{"name" => "Trivy", "version" => "0.60.0"},
+                "summary" => %{"highCount" => 1}
+              }
+            }
+          }),
+        metadata: %{subject: "trivy.report.vulnerability"}
+      })
+
+    assert trivy_row.metadata["service_radar"]["agent_id"] == nil
+    assert trivy_row.metadata["service_radar"]["device_uid"] == nil
+  end
+
   test "resolves canonical device UID inline inside an active Repo.transaction without timing out",
        %{device: device, unique: unique} do
     DeviceCorrelationCache.clear()
@@ -414,22 +579,24 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelationTest do
     )
   end
 
-  defp create_device!(actor, uid) do
+  defp create_device!(actor, uid, overrides \\ []) do
     now = DateTime.utc_now()
 
+    attrs =
+      Map.merge(
+        %{
+          uid: uid,
+          hostname: "#{uid}.local",
+          type_id: 0,
+          is_available: true,
+          first_seen_time: now,
+          last_seen_time: now
+        },
+        Map.new(overrides)
+      )
+
     Device
-    |> Ash.Changeset.for_create(
-      :create,
-      %{
-        uid: uid,
-        hostname: "#{uid}.local",
-        type_id: 0,
-        is_available: true,
-        first_seen_time: now,
-        last_seen_time: now
-      },
-      actor: actor
-    )
+    |> Ash.Changeset.for_create(:create, attrs, actor: actor)
     |> Ash.create!(actor: actor)
   end
 

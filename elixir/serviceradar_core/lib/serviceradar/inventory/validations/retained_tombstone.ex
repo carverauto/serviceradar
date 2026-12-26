@@ -4,9 +4,8 @@ defmodule ServiceRadar.Inventory.Validations.RetainedTombstone do
   or a merged-away identity unless the action's `allow_retained` argument is true.
 
   Evidence-driven restores (a sweep, a discovery poll, an agent check-in) must never revive a
-  record soft-deleted because its source retired its ids, or a released seed: that record is
-  gone by decision, and the evidence that reaches it is an address or a MAC, not the device's
-  identity. `Device :gateway_restore` has no `allow_retained` argument, so it always refuses.
+  record an operator deleted, one soft-deleted because its source retired its ids, or a
+  released seed: that record is gone by decision. `Device :gateway_restore` has no `allow_retained` argument, so it always refuses.
 
   In a bulk update the refusal raises in SQL and aborts the statement, so a bulk caller must
   filter retained tombstones out of its query first; this validation is the backstop, not the

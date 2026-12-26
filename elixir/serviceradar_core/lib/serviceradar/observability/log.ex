@@ -11,7 +11,8 @@ defmodule ServiceRadar.Observability.Log do
   for the fields that file added.
 
   Promotion metadata is stored in `attributes["serviceradar.ingest"]`,
-  including NATS subject, received_at, and source_kind.
+  including NATS subject, received_at, and source_kind. Only EventWriter writes
+  that key (`ServiceRadar.EventWriter.IngestMetadata`).
 
   Read-only here. EventWriter's `Processors.Logs` is the only writer, after a
   JetStream hop; core publishes internal logs through

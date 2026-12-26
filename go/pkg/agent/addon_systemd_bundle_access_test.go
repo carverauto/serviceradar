@@ -161,7 +161,6 @@ func TestBundleMixingRootAndNonRootServicesIsRefused(t *testing.T) {
 // would reach its binary too.
 func TestBundleAccessFollowsEffectiveServiceIdentities(t *testing.T) {
 	const otherUnit = "serviceradar-ref-other.service"
-	const bracketUnit = "serviceradar-ref[0].service"
 	rootUnit := []byte("[Service]\nExecStart=/bin/true\n")
 	nonRootUnit := []byte("[Service]\nUser=ref-a\nExecStart=/bin/true\n")
 	cases := map[string]struct {
@@ -176,11 +175,6 @@ func TestBundleAccessFollowsEffectiveServiceIdentities(t *testing.T) {
 		"a drop-in makes one of two services root": {
 			units:     map[string][]byte{testDeviceUnit: nonRootUnit, otherUnit: nonRootUnit},
 			dropIns:   map[string]string{otherUnit: "[Service]\nUser=root\n"},
-			wantMixed: true,
-		},
-		"a bracketed service name uses its literal root override": {
-			units:     map[string][]byte{testDeviceUnit: nonRootUnit, bracketUnit: nonRootUnit},
-			dropIns:   map[string]string{bracketUnit: "[Service]\nUser=root\n"},
 			wantMixed: true,
 		},
 		"a drop-in moves one of two services to another group": {

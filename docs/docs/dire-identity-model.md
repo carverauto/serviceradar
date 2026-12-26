@@ -225,6 +225,18 @@ only corroborates an exact `ansible_host` address match with the device
 holding that address; it is never identity on its own (see
 [Ansible](./ansible.md)).
 
+Manual device add and CSV import (`ManualDeviceCreator`) match existing
+inventory only by deterministic manual UID, primary IP, or IP identifier,
+never by hostname, and never update, merge, or restore a device or tombstone
+on hostname alone. After writing, if exactly one other live device in the
+partition (or, when none is live, one non-merged soft-deleted device) carries
+the submitted hostname, the pair is recorded as a `policy_block` identity
+decision (reason `hostname_agreement_not_identity`, source
+`manual_device_hostname`) with the submitted IP, leaving any matched
+tombstone deleted. When multiple live devices share the hostname, no decision
+or de-duplication task is opened and the collision count is surfaced to the
+operator.
+
 A sweep seed that releases its address is soft-deleted in the same
 transaction, with `deleted_reason` `seed_released`, when the address is all it
 is: it has no identifier row, current or archived, no discovery source but the
@@ -249,9 +261,12 @@ Merged-away device IDs are never resurrected: resolution follows the
 unless an unmerge reversed that merge. In batch ingestion, a source-authoritative
 update cannot follow a redirect onto a survivor holding a conflicting source
 identifier. It also cannot attach through a non-source identifier to a retained
-tombstone (`source_retired` or `seed_released`). If its final target is an
-unrevivable tombstone or a conflicting redirect, resolution uses its own
-deterministic UID or a reseeded UID, preserving the old record. The reseed
+tombstone (`source_retired`, `seed_released`, or an operator deletion:
+`ui_delete`, `bulk_delete`). If its final target is an operator-deleted
+tombstone, resolution keeps that target so the identity fence withholds the
+update; for any other unrevivable tombstone or a conflicting redirect,
+resolution uses its own deterministic UID or a reseeded UID, preserving the old
+record. The reseed
 skips a UID held by a record with a conflicting source identifier or claimed
 for one by an earlier update in the same batch.
 Sweep seeding follows the same mapping:
@@ -291,14 +306,33 @@ the MACs identify.
   globally-unique interface MAC, whether it has none or only randomized ones,
   falls back to the address: the live holder, then a confirmed alias, then an
   address-seeded device.
-- A poll never revives a device an operator deleted, one a merge
-  tombstoned, or one a DIRE remediation removed (`deleted_reason` starting
-  with `dire_remediation`). A device another automatic process deleted (a
-  `system:` actor, such as a reaper or an expiry) came back online and is
-  restored through the audited `:restore` action, which bumps the identity
-  revision and records the revival. When its old address has since been
-  leased to another live device, the restore clears it and the device moves
-  to the polled address; the other device keeps its address.
+- A device an operator deletes, from its page or in bulk, stays deleted until an
+  operator restores it. No poll, sweep, integration sync or agent check-in
+  revives it, and its source ids, MACs and address get no other record while no
+  live device holds them. The deletion outlives the retention purge, which
+  removes the device's data but keeps its name, hostname, address and
+  identifiers. An
+  agent whose id only the deleted device holds stays connected, but its check-in
+  does not restore the device. The purge keeps that agent and its checks. A
+  source that reports a different id behind the same MAC gets a record of its
+  own.
+- Evidence that is only an address goes to a live device holding it, whatever
+  tombstones share it. With no live holder, the most recently deleted record at
+  that address decides: when an operator deleted it, nothing is created or
+  restored there; when it was a later automatic deletion, such as an expiry, the
+  usual rules apply, so an older operator deletion does not keep a device that
+  used the address afterwards from coming back. An update or check-in that
+  matches both a live device and one an operator deleted reaches the live
+  device, unless the update's own source id names the deleted one.
+- A poll never revives a device an operator deleted, another retained tombstone
+  (`source_retired`, `seed_released`), one a merge tombstoned, or one a DIRE
+  remediation removed (`deleted_reason` starting with `dire_remediation`). A
+  device another automatic process deleted (a `system:` actor, such as a reaper
+  or an expiry) came back online and is restored through the audited `:restore`
+  action, which bumps the identity revision and records the revival. When its
+  old address has since been leased to another live device, the restore clears
+  it and the device moves to the polled address; the other device keeps its
+  address.
 
 ### Hypervisor nodes
 
@@ -384,12 +418,15 @@ identified devices.
   address is staled in the same transaction (metadata `stale_reason`
   `superseded`). A later sighting of that device at the address revives such
   a row; a row invalidated as above is not revived.
-- A lookup that resolves an address to one alias holder (the sweep, the
-  sync's batch lookup, the resolver and the SNMP credential lookup) takes the
-  most recently seen holder, then the one with the most sightings, then the
-  lowest device id. The mapper ranks by alias state first and, within a
-  state, in the same order. IP attribution (sweep results, ICMP and SNMP
-  metrics) ranks live holders by alias state, recency and primary IP first;
+- Among live alias holders, a lookup that resolves an address to one holder
+  (the sweep, the sync's batch lookup, the resolver and the SNMP credential
+  lookup) takes the most recently seen holder, then the one with the most
+  sightings, then the lowest device id. When no live device holds the address,
+  the sweep, the sync's batch lookup and address-only mapper polls use the most
+  recently deleted holder (`Device.address_holder_order/0`). The mapper's live
+  alias lookup ranks by alias state first and, within a state, in the same
+  order. IP attribution (sweep results, ICMP and SNMP metrics) ranks live
+  holders by alias state, recency and primary IP first;
   [Network Sweeps](network-sweeps.md#execution-notes) gives that order.
 - When a declarative source (hypervisor enrichment, NetBox, AWX, generic
   integrations) replaces a device's own primary address, the replaced address
@@ -463,7 +500,8 @@ for dry-run review, execution gates, and device/source allowlists.
   Retirements are logged with values and counted in telemetry. Source-authoritative
   identifiers (Armis and NetBox device ids) are never capped.
 - TTL garbage collection for unseen identifiers (default 90 days;
-  `DeviceIdentifierGcWorker`). Source-authoritative identifiers are never collected by age.
+  `DeviceIdentifierGcWorker`). Source-authoritative identifiers and identifiers
+  of an operator-deleted device are never collected by age.
 - Source id retirement (`Identity.SourceRetirement`, run by `SourceRetirementWorker` after an
   exact Armis collection activates; on by default, Settings -> Network Services -> Discovery ->
   Inventory Cleanup, `/settings/networks/inventory-cleanup`):
@@ -533,6 +571,8 @@ for dry-run review, execution gates, and device/source allowlists.
   shared MAC and hostname without first-seen agreement re-issues the id. The return moves the newest archived row and its integration id back,
   restores a tombstone through the audited restore path (releasing an address another live
   record holds), clears the mark and records `source_id_reactivated`, in one transaction.
+  When the qualifying holder is a tombstone an operator deleted, the return neither restores
+  it nor re-issues the id: the updates carrying the id are withheld.
   Otherwise the id is re-issued: the update is written as a new record, never to a record that
   held the id, and a `source_id_reissued` decision naming it and the holders opens a
   de-duplication task. Nothing merges two live records. A failed read or return withholds the

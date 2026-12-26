@@ -72,8 +72,9 @@ as a token the CLI consumes, the way agent onboarding works.
   says what is missing. Issuing a token refreshes the site's leaf server
   upstream URL from configuration; the collector-facing site address is not
   touched. Hub readiness comes from `add-zero-touch-hub-certificate-authorization`.
-- **The leaf gets a narrow grant on the hub**: the subjects an edge site
-  publishes and the hub data it reads, not `>`.
+- **The leaf's hub grant** is owned and tested by
+  `add-durable-edge-leaf-delivery`, not by this change. The two can ship in
+  either order.
 - **Wording.** "SaaS" is removed from the edge site pages, which also serve
   self-hosted installs.
 
@@ -82,8 +83,7 @@ as a token the CLI consumes, the way agent onboarding works.
 - Affected specs: new capability `edge-leaf-onboarding`.
 - Depends on: `add-zero-touch-hub-certificate-authorization` (the hub must be
   able to accept a leaf, and reports whether it can).
-- Closes open tasks in older changes: `add-hosted-edge-leaf-connectivity` 4.3
-  (leaf subject permissions) and the status, deployment and test tasks left
+- Closes open tasks in older changes: the status, deployment and test tasks left
   unchecked in the archived `add-edge-nats-leaf-deployment`.
 - Affected code: `elixir/serviceradar_core` edge site, leaf server, onboarding
   package and hub authorizer modules; web-ng edge site pages, controllers and

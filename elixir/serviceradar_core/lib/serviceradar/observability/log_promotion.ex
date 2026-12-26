@@ -10,6 +10,7 @@ defmodule ServiceRadar.Observability.LogPromotion do
   alias ServiceRadar.Ash.NotificationQueue
   alias ServiceRadar.EventWriter.BulkInsert
   alias ServiceRadar.EventWriter.FalcoDecomposition
+  alias ServiceRadar.EventWriter.IngestMetadata
   alias ServiceRadar.EventWriter.OCSF
   alias ServiceRadar.EventWriter.StableId
   alias ServiceRadar.Monitoring.AlertGenerator
@@ -173,7 +174,7 @@ defmodule ServiceRadar.Observability.LogPromotion do
   defp rule_matches?(_log, _rule), do: false
 
   defp rule_matches_all?(log, match) do
-    subject = ingest_subject(log)
+    subject = IngestMetadata.subject(log)
     attributes = Map.get(log, :attributes) || %{}
     resource_attributes = Map.get(log, :resource_attributes) || %{}
 
@@ -308,13 +309,6 @@ defmodule ServiceRadar.Observability.LogPromotion do
   defp nested_map_get(segment, acc) when is_map(acc), do: Map.get(acc, segment)
   defp nested_map_get(_, _), do: nil
 
-  defp ingest_subject(log) do
-    attributes = Map.get(log, :attributes, %{})
-
-    get_nested_value(attributes, "serviceradar.ingest.subject") ||
-      attributes |> get_nested_value("serviceradar.ingest") |> get_nested_value("subject")
-  end
-
   # A log promoted by a rule always yields the same event id, so a redelivered
   # log promotes to an event that is already stored instead of a second one.
   defp promoted_event_id(%{id: log_id}, %EventRule{id: rule_id})
@@ -326,7 +320,7 @@ defmodule ServiceRadar.Observability.LogPromotion do
   defp build_event(log, %EventRule{} = rule) do
     event_overrides = rule.event || %{}
     log_time = event_log_time(log)
-    subject = ingest_subject(log)
+    subject = IngestMetadata.subject(log)
 
     {severity_id, severity_name} = resolve_severity(log, event_overrides)
     {activity_id, class_uid, category_uid, type_uid} = event_uids(event_overrides)
@@ -467,7 +461,10 @@ defmodule ServiceRadar.Observability.LogPromotion do
 
     class_uid = FalcoDecomposition.class_uid(falco, output_fields)
     diagnostics = FalcoDecomposition.diagnostics(falco, output_fields, context)
-    finding_info = FalcoDecomposition.finding_info(falco, output_fields, ingest_subject(log))
+
+    finding_info =
+      FalcoDecomposition.finding_info(falco, output_fields, IngestMetadata.subject(log))
+
     attacks = FalcoDecomposition.attacks(falco, output_fields)
 
     event

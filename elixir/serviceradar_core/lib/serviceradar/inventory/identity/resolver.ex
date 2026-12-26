@@ -151,6 +151,52 @@ defmodule ServiceRadar.Inventory.Identity.Resolver do
   end
 
   defp resolve_fallback_device_id(update, ids, actor) do
+    case operator_deleted_agent_holder(ids, actor) do
+      {:ok, nil} -> resolve_unmatched_device_id(update, ids, actor)
+      {:ok, device_id} -> {:ok, device_id}
+      {:error, reason} -> {:error, {:identifier_lookup_failed, reason}}
+    end
+  end
+
+  # The operator-deleted device that holds the update's agent id. `trusted_match/4` trusts an
+  # agent id only on a live device, so this is asked once nothing live matched: the check-in
+  # then reaches the deleted device and is refused, instead of creating another record for it.
+  defp operator_deleted_agent_holder(ids, actor) do
+    if SourceAuthorityGuard.carries_source_id?(ids) do
+      {:ok, nil}
+    else
+      partition = Ids.ids_get_partition(ids)
+
+      :agent_id
+      |> Ids.get_identifier_values(ids)
+      |> Enum.reduce_while({:ok, nil}, fn agent_id, acc ->
+        case lookup_device_identifier(:agent_id, agent_id, partition, actor) do
+          {:ok, device_id} when is_binary(device_id) ->
+            case operator_deleted_id?(device_id, actor) do
+              {:ok, true} -> {:halt, {:ok, device_id}}
+              {:ok, false} -> {:cont, acc}
+              {:error, _reason} = error -> {:halt, error}
+            end
+
+          {:ok, nil} ->
+            {:cont, acc}
+
+          {:error, _reason} = error ->
+            {:halt, error}
+        end
+      end)
+    end
+  end
+
+  defp operator_deleted_id?(device_id, actor) do
+    case Device.get_by_uid(device_id, true, actor: actor) do
+      {:ok, %Device{} = device} -> {:ok, Device.operator_deleted?(device)}
+      {:ok, nil} -> {:ok, false}
+      {:error, error} -> if not_found?(error), do: {:ok, false}, else: {:error, error}
+    end
+  end
+
+  defp resolve_unmatched_device_id(update, ids, actor) do
     cond do
       Ids.serviceradar_uuid?(update.device_id) ->
         {:ok, follow_canonical_device_id(update.device_id, actor)}
@@ -772,19 +818,94 @@ defmodule ServiceRadar.Inventory.Identity.Resolver do
 
   @doc """
   The survivor among the devices `matches` name: the preferred device when it is one of them,
-  else the owner of the highest-priority identifier, else the most recently seen. `matches` is
-  a map or a list of `{identifier_type, %{value: _, device_id: _}}` pairs.
+  else the owner of the highest-priority identifier, else the most recently seen. A live match
+  wins over a device an operator deleted, unless a source-authoritative identifier names that
+  device. `matches` is a map or a list of `{identifier_type, %{value: _, device_id: _}}` pairs.
   """
   def select_canonical_device_id(preferred_device_id, matches, actor) do
     device_ids = match_device_ids(matches)
 
-    if Ids.serviceradar_uuid?(preferred_device_id) and preferred_device_id in device_ids do
-      preferred_device_id
-    else
-      case highest_priority_match(matches) do
-        nil -> most_recent_device_id(device_ids, actor)
-        device_id -> device_id
+    candidate =
+      if Ids.serviceradar_uuid?(preferred_device_id) and preferred_device_id in device_ids do
+        preferred_device_id
+      else
+        case highest_priority_match(matches) do
+          nil -> most_recent_device_id(device_ids, actor)
+          device_id -> device_id
+        end
       end
+
+    prefer_live_over_operator_deleted(candidate, matches, device_ids, actor)
+  end
+
+  defp prefer_live_over_operator_deleted(nil, _matches, _device_ids, _actor), do: nil
+
+  defp prefer_live_over_operator_deleted(candidate, matches, device_ids, actor) do
+    with {:ok, states} <- matched_device_states(device_ids, actor),
+         :operator_deleted <- Map.get(states, candidate),
+         false <- source_id_names?(matches, candidate) do
+      live_matches =
+        Enum.filter(matches, fn {_id_type, %{device_id: device_id}} ->
+          Map.get(states, device_id) == :live
+        end)
+
+      live_ids = match_device_ids(live_matches)
+
+      highest_priority_match(live_matches) || most_recent_device_id(live_ids, actor) ||
+        candidate
+    else
+      _ -> candidate
+    end
+  end
+
+  @doc """
+  Whether `device_id` is live and `candidate`, chosen from `matches`, is a device an operator
+  deleted that no source-authoritative identifier in `matches` names: the live device then
+  keeps the update. `{:error, reason}` when the devices cannot be read.
+  """
+  @spec keep_live_over_operator_deleted?(String.t(), String.t(), term(), term()) ::
+          {:ok, boolean()} | {:error, term()}
+  def keep_live_over_operator_deleted?(device_id, candidate, matches, actor) do
+    with {:ok, states} <- matched_device_states(Enum.uniq([device_id, candidate]), actor) do
+      {:ok,
+       Map.get(states, device_id) == :live and Map.get(states, candidate) == :operator_deleted and
+         not source_id_names?(matches, candidate)}
+    end
+  end
+
+  defp source_id_names?(matches, device_id) do
+    source_types = SourceAuthorityGuard.source_identifier_types()
+
+    Enum.any?(matches, fn {id_type, match} ->
+      id_type in source_types and match.device_id == device_id
+    end)
+  end
+
+  defp matched_device_states(device_ids, actor) do
+    query_opts = if actor, do: [actor: actor], else: []
+
+    Device
+    |> Ash.Query.for_read(:read, %{include_deleted: true})
+    |> Ash.Query.filter(uid in ^device_ids)
+    |> Ash.Query.select([:uid, :deleted_at, :deleted_reason])
+    |> Ash.read(query_opts)
+    |> Page.unwrap()
+    |> case do
+      {:ok, devices} ->
+        {:ok,
+         Map.new(devices, fn device ->
+           state =
+             cond do
+               is_nil(device.deleted_at) -> :live
+               Device.operator_deleted?(device) -> :operator_deleted
+               true -> :deleted
+             end
+
+           {device.uid, state}
+         end)}
+
+      {:error, _reason} = error ->
+        error
     end
   end
 

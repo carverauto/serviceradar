@@ -105,7 +105,7 @@ defmodule ServiceRadar.EventWriter.Processors.TrivyReportsIntegrationTest do
              "html/template: URLs in meta content attribute actions are not escaped",
              "MEDIUM",
              3,
-             "agent-k8s-cp3-worker1",
+             nil,
              "sr:trivy-node-1",
              "ReplicaSet",
              "sealed-secrets",

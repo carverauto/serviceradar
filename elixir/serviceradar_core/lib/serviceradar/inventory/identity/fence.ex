@@ -149,8 +149,8 @@ defmodule ServiceRadar.Inventory.Identity.Fence do
   Tombstones are read too. A tombstone a write may legitimately revive is pinned
   by revision like a live row. A merged-away one is `:merged`, because the
   resolver never lands on it except when a merge raced the resolution. A retained
-  one is `:retained`: resolution reached it through evidence, which never revives
-  it, so the caller withholds the write (see `take_retained/2`). Both are always
+  one is `:retained`: resolution reached a tombstone no write revives, so the
+  caller withholds the write (see `take_retained/2`). Both are always
   stale. Unlike the observe-only reads this raises on failure: an enforcing fence
   that cannot read must not let the batch through unchecked.
   """
@@ -175,8 +175,8 @@ defmodule ServiceRadar.Inventory.Identity.Fence do
 
   Returns the remaining pins and the set of retained device ids, whose writes the
   caller withholds. They are not retried: resolving the same update again reaches
-  the same tombstone, and only an operator restore or the return of a retired
-  source id revives it.
+  the same tombstone, and only an operator restore (or, for non-operator retained
+  tombstones, the return of a retired source id) revives it.
   """
   @spec take_retained(%{String.t() => batch_pin()}, atom()) ::
           {%{String.t() => batch_pin()}, MapSet.t()}

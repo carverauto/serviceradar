@@ -1032,7 +1032,8 @@ A manual (legacy) SNMP target on a profile is polled with the first of these
 that gives a usable credential:
 
 1. the SNMP override of the device the target's host belongs to (the device
-   whose uid, confirmed IP alias, IP, hostname or name it is);
+   whose uid, confirmed IP alias, or IP it is, or the sole live device whose
+   hostname or name it is);
 2. a monitoring rule scoped to the polling agent or its partition whose target
    query selects that device;
 3. the target's own credential;
@@ -1041,9 +1042,10 @@ that gives a usable credential:
 This is the order query-selected devices and Mapper follow, with the target's
 own credential added before its profile's. A rule outranks the target's own
 credential; to give one device a credential ahead of every rule, set that
-device's SNMP override. A host that belongs to no device has no override and is
-selected by no rule, whatever the rule's scope or priority, so it starts at the
-target's own credential. If the secret broker refuses the override's, the
+device's SNMP override. A host that belongs to no device (or whose hostname or
+name matches more than one live device) has no override and is selected by no
+rule, whatever the rule's scope or priority, so it starts at the target's own
+credential. If the secret broker refuses the override's, the
 rule's or the target's own credential, the target is skipped rather than polled
 with a later one.
 A target with no usable credential is not polled; the compiler logs a warning

@@ -305,10 +305,12 @@ normal interval.
 - When several devices hold an address, its result counts for a live one: a
   device holding it as a confirmed alias seen within that window, then the device
   whose primary IP it is, then a device holding it as a detected alias seen within
-  the window, then an older alias (confirmed ahead of detected). A deleted device
-  is used only when no live device holds the address, so the sweep can restore it
-  if the address answers and does not add a new device for the address. A sweep
-  that finds the address down leaves a deleted device deleted. Only an answered probe confirms
+  the window, then an older alias (confirmed ahead of detected). When no live
+  device holds the address, the most recently deleted holder is used, so the
+  sweep restores an eligible tombstone if the address answers and leaves a
+  retained or operator-deleted tombstone deleted without adding a new device
+  for the address. A sweep that finds the address down leaves a deleted device
+  deleted. Only an answered probe confirms
   a detected alias, and only one held by a live device. ICMP and SNMP metrics
   attributed by target address follow the same order, so a device's sweep result
   and its ICMP readings land on the same device. Event device correlation, which

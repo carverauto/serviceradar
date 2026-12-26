@@ -9,9 +9,11 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
 
   For every in-scope agent (default: `connected`):
 
-  1. Decide whether its `device_uid` is right: the device must be live and
-     carry the agent's expected hostname; when several agents share one
-     device (the chimera), only the hostname-matching agent keeps it.
+  1. Decide whether its `device_uid` is right: an agent on an operator-deleted
+     device is skipped (`:operator_deleted`) so remediation does not undo the
+     deletion; otherwise the device must be live and carry the agent's expected
+     hostname, and when several agents share one device (the chimera), only the
+     hostname-matching agent keeps it.
   2. Mislinked agents are repointed at a per-host device found in this
      order: a live device already carrying `agent_id == agent.uid` and the
      expected hostname (adopt), the most recent tombstoned device with the
@@ -158,6 +160,10 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
     cond do
       is_nil(expected) ->
         %{base | skip_reason: :no_expected_hostname}
+
+      # The agent stays on the device an operator deleted; a new one would undo the deletion.
+      Device.operator_deleted?(device) ->
+        %{base | skip_reason: :operator_deleted}
 
       keeps_current_device?(agent, device, expected, sharing) ->
         finalize_plan(%{base | action: :keep, target_uid: device.uid}, actor)

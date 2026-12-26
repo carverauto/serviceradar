@@ -342,6 +342,12 @@ privileged `current` link, and installs unit files from that tree. A unit that w
 execute from the agent-writable staging tree is rejected. Do not edit either tree by
 hand; the next reconciliation overwrites manual edits.
 
+Every unit in a bundle must be named `serviceradar-<name>.service` or
+`serviceradar-<name>.timer`, where `<name>` starts with a lowercase letter or
+digit and uses lowercase letters, digits, `-` and `_`. The updater refuses a
+bundle with any other unit name, and it stops or removes only units it
+installed.
+
 ## Operator quick start
 
 Use this path for a normal first-party deployment:

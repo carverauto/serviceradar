@@ -392,6 +392,51 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolverTest do
     end
 
     @tag :integration
+    test "device_uid_for_host requires a unique live match for hostname and name" do
+      actor = SystemActor.system(:test)
+      unique = System.unique_integer([:positive])
+      dup_hostname = "dup-host-#{unique}.example.com"
+      dup_name = "dup-name-#{unique}.example.com"
+      uniq_hostname = "uniq-host-#{unique}.example.com"
+      uniq_name = "uniq-name-#{unique}.example.com"
+      uniq_host_uid = "sr:uniq-host-#{unique}"
+      uniq_name_uid = "sr:uniq-name-#{unique}"
+      now = DateTime.utc_now()
+
+      for attrs <- [
+            %{uid: "sr:dup-host-a-#{unique}", hostname: dup_hostname},
+            %{uid: "sr:dup-host-b-#{unique}", hostname: dup_hostname},
+            %{uid: "sr:dup-host-name-fallthrough-#{unique}", name: dup_hostname},
+            %{uid: "sr:dup-name-a-#{unique}", name: dup_name},
+            %{uid: "sr:dup-name-b-#{unique}", name: dup_name},
+            %{uid: uniq_host_uid, hostname: uniq_hostname},
+            %{uid: uniq_name_uid, name: uniq_name}
+          ] do
+        {:ok, _device} =
+          Device
+          |> Ash.Changeset.for_create(
+            :create,
+            Map.merge(attrs, %{
+              type_id: 10,
+              created_time: now,
+              modified_time: now
+            }),
+            actor: actor
+          )
+          |> Ash.create(actor: actor)
+      end
+
+      assert {:error, :device_not_found} =
+               CredentialResolver.device_uid_for_host(dup_hostname, actor)
+
+      assert {:error, :device_not_found} =
+               CredentialResolver.device_uid_for_host(dup_name, actor)
+
+      assert {:ok, ^uniq_host_uid} = CredentialResolver.device_uid_for_host(uniq_hostname, actor)
+      assert {:ok, ^uniq_name_uid} = CredentialResolver.device_uid_for_host(uniq_name, actor)
+    end
+
+    @tag :integration
     test "a failed SRQL targeting read does not fall back to the default profile" do
       actor = SystemActor.system(:test)
       unique = System.unique_integer([:positive])

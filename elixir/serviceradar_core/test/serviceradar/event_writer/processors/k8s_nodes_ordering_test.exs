@@ -103,6 +103,48 @@ defmodule ServiceRadar.EventWriter.Processors.K8sNodesOrderingTest do
     assert length(readiness_job_ids(cluster) -- baseline) == 2
   end
 
+  test "readiness events resolve device_uid only on a unique live hostname match", %{
+    cluster: cluster
+  } do
+    unique = System.unique_integer([:positive])
+    dup_host = "worker-dup-#{unique}.example.com"
+    uniq_host = "worker-uniq-#{unique}.example.com"
+    uniq_uid = "sr:k8s-uniq-#{unique}"
+    now = DateTime.utc_now()
+
+    for {uid, hostname} <- [
+          {"sr:k8s-dup-a-#{unique}", dup_host},
+          {"sr:k8s-dup-b-#{unique}", dup_host},
+          {uniq_uid, uniq_host}
+        ] do
+      Repo.query!(
+        """
+        INSERT INTO platform.ocsf_devices (
+          uid, hostname, type_id, is_available, first_seen_time, last_seen_time, created_time, modified_time
+        )
+        VALUES ($1, $2, 0, true, $3, $3, $3, $3)
+        """,
+        [uid, hostname, now]
+      )
+    end
+
+    assert {:ok, 2} =
+             apply_nodes(cluster, 1, [node_payload(true, dup_host), node_payload(true, uniq_host)])
+
+    assert {:ok, 2} =
+             apply_nodes(cluster, 2, [
+               node_payload(false, dup_host),
+               node_payload(false, uniq_host)
+             ])
+
+    by_node =
+      cluster
+      |> readiness_jobs()
+      |> Map.new(&{&1.node, &1.device_uid})
+
+    assert %{^dup_host => nil, ^uniq_host => ^uniq_uid} = by_node
+  end
+
   defp readiness_job_ids(cluster), do: cluster |> readiness_jobs() |> Enum.map(& &1.id)
 
   defp readiness_jobs(cluster) do
@@ -118,10 +160,11 @@ defmodule ServiceRadar.EventWriter.Processors.K8sNodesOrderingTest do
       )
 
     Enum.flat_map(rows, fn [id, body] ->
-      attributes = Jason.decode!(body)["attributes"]
+      decoded = Jason.decode!(body)
+      attributes = decoded["attributes"]
 
       if attributes["cluster_id"] == cluster do
-        [%{id: id, node: attributes["node"]}]
+        [%{id: id, node: attributes["node"], device_uid: decoded["device_uid"]}]
       else
         []
       end

@@ -1034,7 +1034,7 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
         head = successor_pointer(row)
 
         cond do
-          source_retired?(row) ->
+          unseedable?(row) ->
             []
 
           head || purged_seed?(row) || MapSet.member?(merged_away, root) ->
@@ -1081,13 +1081,17 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
 
   defp successor_pointer(_row), do: nil
 
-  defp source_retired?(%{deleted_at: deleted, deleted_reason: "source_retired"}),
-    do: not is_nil(deleted)
+  # The address of a record its source retired, or that an operator deleted, gets no new seed,
+  # before or after the record is purged.
+  defp unseedable?(%{deleted_at: deleted, deleted_reason: reason}),
+    do: not is_nil(deleted) and reason in unseedable_reasons()
 
-  defp source_retired?(_row), do: false
+  defp unseedable?(_row), do: false
+
+  defp unseedable_reasons, do: ["source_retired" | Device.operator_delete_reasons()]
 
   defp purged_seed?(%{identity_purged_at: purged, deleted_at: deleted} = row),
-    do: not is_nil(purged) and not is_nil(deleted) and not source_retired?(row)
+    do: not is_nil(purged) and not is_nil(deleted) and not unseedable?(row)
 
   defp purged_seed?(_row), do: false
 
@@ -1121,7 +1125,7 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
       plan = %{plan | pins: Map.put(plan.pins, uid, seed_pin(row))}
 
       cond do
-        source_retired?(row) ->
+        unseedable?(row) ->
           :withheld
 
         canonical != uid or purged_seed?(row) ->
@@ -1209,9 +1213,9 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
            WHERE uid = $1 AND identity_revision = $3
              AND metadata->>'_seed_successor' IS NOT DISTINCT FROM $4::text
              AND deleted_at IS NOT NULL
-             AND deleted_reason IS DISTINCT FROM 'source_retired'
+             AND (deleted_reason IS NULL OR NOT (deleted_reason = ANY($5::text[])))
            """,
-           [root.uid, next, root.identity_revision, head]
+           [root.uid, next, root.identity_revision, head, unseedable_reasons()]
          ) do
       {:ok, %{num_rows: 1}} -> :ok
       {:ok, %{num_rows: 0}} -> {:error, :identity_fence_stale}

@@ -107,6 +107,25 @@ defmodule ServiceRadar.Inventory.DeviceIdentifierGcWorkerTest do
     refute identifier_exists?(old_mac)
   end
 
+  test "never deletes the identifiers of a device an operator deleted", %{actor: actor} do
+    suffix = System.unique_integer([:positive, :monotonic])
+    kept_mac = "gc-operator-mac-#{suffix}"
+    expired_mac = "gc-expired-mac-#{suffix}"
+
+    for {mac, reason} <- [{kept_mac, "ui_delete"}, {expired_mac, "stale_ephemeral"}] do
+      {:ok, device} = create_device(actor)
+      {:ok, _} = upsert_identifier(actor, device.uid, :mac, mac)
+      {:ok, _} = Device.soft_delete(device, reason, "gc-test", actor: actor)
+    end
+
+    age_identifiers([kept_mac, expired_mac], 400)
+
+    DeviceIdentifierGcWorker.run_gc(ttl_days: 90)
+
+    assert identifier_exists?(kept_mac)
+    refute identifier_exists?(expired_mac)
+  end
+
   test "emits a run summary with counts by type", %{actor: actor} do
     {:ok, device} = create_device(actor)
     suffix = System.unique_integer([:positive, :monotonic])

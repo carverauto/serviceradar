@@ -56,8 +56,7 @@ func newDeviceInstallFixture(t *testing.T, groups ...string) deviceInstallFixtur
 		t.Fatal(err)
 	}
 	host := fixtureSystemHost(unitDir)
-	host.systemctlPath = installMockSystemctl(t, t.TempDir())
-	t.Setenv("SYSTEMCTL_UNIT_DIR", unitDir)
+	host.systemctlPath = installUnitDirSystemctl(t, t.TempDir(), unitDir)
 	host.groupExists = func(name string) (bool, error) {
 		return slices.Contains(groups, name), nil
 	}

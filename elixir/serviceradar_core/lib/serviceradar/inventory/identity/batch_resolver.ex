@@ -20,13 +20,17 @@ defmodule ServiceRadar.Inventory.Identity.BatchResolver do
     4. a retired source-authoritative identifier re-issued
        (`SourceReactivation.resolve/3`, the lookups' `reissued`) resolves to
        the uid it was re-issued to
-    5. pre-set `sr:` device_id — a hint only, canonical-followed
-    6. deterministic UID when strong identifiers exist (canonical-followed);
+    5. an `agent_id` held only by an operator-deleted device (when no live
+       match was found and the update carries no source-authoritative id)
+       resolves to that tombstone so the check-in is refused rather than
+       creating another record
+    6. pre-set `sr:` device_id — a hint only, canonical-followed
+    7. deterministic UID when strong identifiers exist (canonical-followed);
        a locally administered MAC is not one (`Ids.has_strong_identifier?/1`)
-    7. IP/alias map fallback ONLY when no strong identifier is present
-    8. deterministic (IP-seeded) or random UID
+    8. IP/alias map fallback ONLY when no strong identifier is present
+    9. deterministic (IP-seeded) or random UID
 
-  Step 7's gate is load-bearing: resolving strong-identified updates by
+  Step 8's gate is load-bearing: resolving strong-identified updates by
   IP collapsed distinct integration devices onto whichever device
   happened to hold the IP (the 500-per-batch integration_id pile-ups).
 
@@ -216,6 +220,9 @@ defmodule ServiceRadar.Inventory.Identity.BatchResolver do
         device_id
 
       device_id = reissued_uid(ids, preloads.reissued) ->
+        device_id
+
+      device_id = operator_deleted_agent_match(ids, preloads) ->
         device_id
 
       Ids.serviceradar_uuid?(update.device_id) ->
@@ -426,7 +433,8 @@ defmodule ServiceRadar.Inventory.Identity.BatchResolver do
   end
 
   defp unrevivable_or_purged_merged?(uid, actor) do
-    unrevivable_ids([uid], actor) != [] or purged_merged_ids([uid], actor) != []
+    unrevivable_ids([uid], ["merged" | Device.retained_reasons()], actor) != [] or
+      purged_merged_ids([uid], actor) != []
   end
 
   defp unrevivable_source_targets(candidates, canonical, reissued, actor) do
@@ -447,14 +455,17 @@ defmodule ServiceRadar.Inventory.Identity.BatchResolver do
       |> Enum.filter(&Ids.serviceradar_uuid?/1)
       |> Enum.uniq()
 
-    MapSet.new(unrevivable_ids(targets, actor))
+    # An operator's deletion covers the source id it was made on. The update stays on that
+    # tombstone, where the identity fence withholds it, instead of getting a new record.
+    reasons = ["merged" | Device.retained_reasons() -- Device.operator_delete_reasons()]
+
+    MapSet.new(unrevivable_ids(targets, reasons, actor))
   end
 
-  defp unrevivable_ids([], _actor), do: []
+  defp unrevivable_ids([], _reasons, _actor), do: []
 
-  defp unrevivable_ids(candidate_ids, actor) do
+  defp unrevivable_ids(candidate_ids, reasons, actor) do
     query_opts = if actor, do: [actor: actor], else: []
-    reasons = ["merged" | Device.retained_reasons()]
 
     Device
     |> Ash.Query.for_read(:read, %{include_deleted: true})
@@ -568,7 +579,7 @@ defmodule ServiceRadar.Inventory.Identity.BatchResolver do
               source_mismatch?(ids, device_id, preloads) ->
                 nil
 
-              # A retained tombstone (`source_retired`, `seed_released`) never
+              # A retained tombstone (`Device.retained_reasons/0`) never
               # redirects and is withheld at the identity fence, so a
               # source-authoritative update never attaches to one through a
               # non-source identifier.
@@ -848,10 +859,15 @@ defmodule ServiceRadar.Inventory.Identity.BatchResolver do
       Device
       |> Ash.Query.for_read(:read, %{include_deleted: true})
       |> Ash.Query.filter(uid in ^candidate_ids)
-      |> Ash.Query.select([:uid, :agent_id, :deleted_at])
+      |> Ash.Query.select([:uid, :agent_id, :deleted_at, :deleted_reason])
       |> Page.stream!(query_opts)
       |> Map.new(fn d ->
-        {d.uid, %{agent_id: d.agent_id, deleted?: !is_nil(d.deleted_at)}}
+        {d.uid,
+         %{
+           agent_id: d.agent_id,
+           deleted?: !is_nil(d.deleted_at),
+           operator_deleted?: Device.operator_deleted?(d)
+         }}
       end)
     end
   rescue
@@ -996,6 +1012,16 @@ defmodule ServiceRadar.Inventory.Identity.BatchResolver do
     e ->
       Logger.warning("BatchResolver: retained tombstone preload failed: #{inspect(e)}")
       reraise e, __STACKTRACE__
+  end
+
+  # `Resolver.operator_deleted_agent_holder/2` for a batch.
+  defp operator_deleted_agent_match(ids, %{identifiers: identifiers, trusted: trusted}) do
+    if not SourceAuthorityGuard.carries_source_id?(ids) do
+      :agent_id
+      |> Ids.get_identifier_values(ids)
+      |> Enum.map(&Map.get(identifiers, {:agent_id, &1, ids.partition}))
+      |> Enum.find(&match?(%{operator_deleted?: true}, Map.get(trusted, &1)))
+    end
   end
 
   defp trusted_agent_match?(trusted, agent_id, device_id) do

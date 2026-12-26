@@ -37,6 +37,7 @@ defmodule ServiceRadar.EventWriter.Processors.Logs do
   alias ServiceRadar.EventWriter.BulkInsert
   alias ServiceRadar.EventWriter.FieldParser
   alias ServiceRadar.EventWriter.IngestAttribution
+  alias ServiceRadar.EventWriter.IngestMetadata
   alias ServiceRadar.EventWriter.LogRow
   alias ServiceRadar.EventWriter.OtelId
   alias ServiceRadar.EventWriter.ServiceCatalog
@@ -501,15 +502,9 @@ defmodule ServiceRadar.EventWriter.Processors.Logs do
   end
 
   defp attach_ingest_metadata(attributes, metadata) when is_map(attributes) do
-    ingest = build_ingest_metadata(metadata)
-
-    if map_size(ingest) == 0 do
-      prune_empty_metadata(attributes)
-    else
-      attributes
-      |> merge_ingest_metadata(ingest)
-      |> prune_empty_metadata()
-    end
+    attributes
+    |> IngestMetadata.put(build_ingest_metadata(metadata))
+    |> prune_empty_metadata()
   end
 
   defp attach_ingest_metadata(attributes, _metadata), do: attributes || %{}
@@ -532,13 +527,6 @@ defmodule ServiceRadar.EventWriter.Processors.Logs do
       _ -> nil
     end
   end
-
-  defp merge_ingest_metadata(attributes, ingest) do
-    Map.update(attributes, "serviceradar.ingest", ingest, &merge_ingest_value(&1, ingest))
-  end
-
-  defp merge_ingest_value(existing, ingest) when is_map(existing), do: Map.merge(existing, ingest)
-  defp merge_ingest_value(_existing, ingest), do: ingest
 
   defp maybe_put_ingest(map, _key, nil), do: map
   defp maybe_put_ingest(map, key, value), do: Map.put(map, to_string(key), value)
