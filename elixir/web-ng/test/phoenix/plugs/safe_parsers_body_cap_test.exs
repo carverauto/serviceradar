@@ -4,9 +4,8 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsersBodyCapTest do
   import Plug.Conn
   import Plug.Test
 
-  alias ServiceRadar.Catalog.PackArchive
+  alias ServiceRadarWebNGWeb.Endpoint
   alias ServiceRadarWebNGWeb.Plugs.SafeParsers
-  alias ServiceRadarWebNGWeb.Router
 
   @moduletag :db_free
 
@@ -15,24 +14,48 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsersBodyCapTest do
   @ordinary 1_048_576
   @form "application/x-www-form-urlencoded"
 
+  @northbound_path "/api/northbound/action-callbacks/example-job"
+  @northbound 4_194_304
+
+  # JSON documents of these sizes are read after authentication. See
+  # `LargeJsonBodyTest`.
   @larger_json_routes [
-    {"POST", "/api/v2/declarative-checks", 4_194_304},
-    {"POST", "/api/v2/declarative-checks/import", 4_194_304},
-    {"POST", "/api/v2/declarative-checks/test-run", 4_194_304},
-    {"PUT", "/api/v2/declarative-checks/example-check", 4_194_304},
-    {"POST", "/api/admin/plugin-packages", 4_194_304},
-    {"POST", "/api/admin/plugin-assignments", 4_194_304},
-    {"PATCH", "/api/admin/plugin-assignments/example", 4_194_304},
-    {"POST", "/api/northbound/action-callbacks/example-job", 4_194_304},
-    {"POST", "/api/admin/devices/import", 8_388_608},
-    {"PATCH", "/api/devices/metadata/batch", 8_388_608},
-    {"POST", "/api/v1/validation-runs", 8_388_608}
+    {"POST", "/api/v2/catalog/packs/import"},
+    {"POST", "/api/v2/catalog/packs/export"},
+    {"POST", "/api/v2/catalog/repositories/example/gitops/push"},
+    {"POST", "/api/admin/devices/import"},
+    {"PATCH", "/api/devices/metadata/batch"},
+    {"POST", "/api/v1/validation-runs"},
+    {"POST", "/api/v1/scans"},
+    {"POST", "/api/v2/declarative-checks/import"},
+    {"POST", "/api/admin/plugin-packages"},
+    {"POST", "/api/admin/plugin-assignments"}
   ]
 
-  @solution_pack_paths [
-    "/api/v2/catalog/packs/import",
-    "/api/v2/catalog/packs/export",
-    "/api/v2/catalog/repositories/example/gitops/push"
+  # Another method, or one more or one fewer segment, than a larger route has.
+  @near_larger_json_routes [
+    {"PUT", "/api/v2/catalog/packs/import"},
+    {"POST", "/api/v2/catalog/packs/import/extra"},
+    {"PATCH", "/api/v2/catalog/repositories/example/gitops/push"},
+    {"POST", "/api/v2/catalog/repositories/example/gitops/push/extra"},
+    {"PUT", "/api/admin/devices/import"},
+    {"POST", "/api/admin/devices/import/extra"},
+    {"POST", "/api/devices/metadata/batch"},
+    {"PATCH", "/api/devices/metadata/batch/extra"},
+    {"PUT", "/api/v1/validation-runs"},
+    {"POST", "/api/v1/validation-runs/example"},
+    {"PUT", "/api/v1/scans"},
+    {"POST", "/api/v1/scans/example"},
+    {"PUT", "/api/v2/declarative-checks"},
+    {"POST", "/api/v2/declarative-checks/example-check"},
+    {"PATCH", "/api/v2/declarative-checks/example-check"},
+    {"POST", "/api/v2/declarative-checks/example-check/test-run/extra"},
+    {"PUT", "/api/admin/plugin-packages"},
+    {"POST", "/api/admin/plugin-packages/example"},
+    {"PATCH", "/api/admin/plugin-assignments"},
+    {"POST", "/api/admin/plugin-assignments/example"},
+    {"PUT", @northbound_path},
+    {"POST", @northbound_path <> "/extra"}
   ]
 
   test "an ordinary JSON or form body stops at the small cap on every path" do
@@ -43,38 +66,42 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsersBodyCapTest do
     end
   end
 
-  test "routes that take a larger JSON document accept it up to their own cap" do
-    for {method, path, limit} <- @larger_json_routes do
-      assert %{} = Phoenix.Router.route_info(Router, method, path, "localhost")
+  test "the endpoint refuses a JSON body over the small cap before routing" do
+    json = "application/json"
 
-      assert_parsed(request(method, path, "application/json", body("application/json", limit)))
-      assert_refused(request(method, path, "application/json", body("application/json", limit + 1)))
+    "POST"
+    |> conn("/no/such/route", body(json, @ordinary + 1))
+    |> put_req_header("content-type", json)
+    |> Endpoint.call(Endpoint.init([]))
+    |> assert_refused()
+  end
+
+  test "a request that only resembles a larger JSON route gets the small cap" do
+    json = "application/json"
+
+    for {method, path} <- @near_larger_json_routes do
+      assert_parsed(request(method, path, json, body(json, @ordinary)))
+      assert_refused(request(method, path, json, body(json, @ordinary + 1)))
+    end
+  end
+
+  test "a form sent to a larger JSON route gets the small cap" do
+    for {method, path} <- [{"POST", @northbound_path} | @larger_json_routes] do
+      assert_parsed(request(method, path, @form, body(@form, @ordinary)))
       assert_refused(request(method, path, @form, body(@form, @ordinary + 1)))
     end
   end
 
-  test "solution pack routes accept the largest archive in base64 and refuse a larger body" do
-    archive = Base.encode64(:binary.copy(<<0>>, PackArchive.max_compressed_bytes()))
-    document = Jason.encode!(%{"archive_base64" => archive, "dry_run" => true})
-    oversized = body("application/json", byte_size(document) + @ordinary)
+  test "a northbound action result is parsed up to its own cap" do
+    json = "application/json"
 
-    for path <- @solution_pack_paths do
-      assert %{} = Phoenix.Router.route_info(Router, "POST", path, "localhost")
-
-      conn = request("POST", path, "application/json", document)
-      refute conn.halted
-      assert conn.body_params["archive_base64"] == archive
-
-      assert_refused(request("POST", path, "application/json", oversized))
+    for path <- [@northbound_path, "/api/northbound/%61ction-callbacks/example-job"] do
+      assert_parsed(request("POST", path, json, body(json, @northbound)))
+      assert_refused(request("POST", path, json, body(json, @northbound + 1)))
     end
   end
 
-  test "an encoded spelling of a path gets the cap of the route it reaches" do
-    json = "application/json"
-    path = "/api/v2/declarative-checks/%69mport"
-    assert_parsed(request("POST", path, json, body(json, @ordinary + 1)))
-    assert_refused(request("POST", path, json, body(json, 4_194_305)))
-
+  test "an encoded spelling of a package upload path keeps the upload envelope" do
     note = :binary.copy("a", @ordinary_multipart)
 
     multipart =

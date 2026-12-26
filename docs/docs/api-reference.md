@@ -128,9 +128,16 @@ A JSON or form body can be up to 1 MiB. These routes take larger JSON documents:
 
 | Route | JSON body limit |
 | --- | --- |
-| `POST /api/v2/catalog/packs/import` and `/export`, `POST /api/v2/catalog/repositories/{id}/gitops/push` | A 25 MiB archive in base64 plus 1 MiB |
+| `POST /api/v2/catalog/packs/import`, `POST /api/v2/catalog/packs/export`, `POST /api/v2/catalog/repositories/{id}/gitops/push` | A 25 MiB archive in base64 plus 1 MiB |
 | `POST /api/admin/devices/import`, `PATCH /api/devices/metadata/batch`, `POST /api/v1/validation-runs` | 8 MiB |
-| `/api/v2/declarative-checks`, `POST /api/admin/plugin-packages`, `/api/admin/plugin-assignments`, `POST /api/northbound/action-callbacks/{job_id}` | 4 MiB |
+| `POST /api/v1/scans` | 4 MiB, which is also the most an agent receives in one scan command. Split a longer target list into several scans. |
+| `POST /api/v2/declarative-checks`, `/import`, `/test-run` and `/{slug}/test-run`, `PUT /api/v2/declarative-checks/{slug}` | 4 MiB |
+| `POST /api/admin/plugin-packages`, `POST /api/admin/plugin-assignments`, `PATCH /api/admin/plugin-assignments/{id}` | 4 MiB |
+| `POST /api/northbound/action-callbacks/{job_id}` | 4 MiB |
+
+Except for the action callback, which is signed, these larger documents are read
+only after the caller is authenticated. A browser session must send its CSRF
+token to them in the `x-csrf-token` header, not in the JSON body.
 
 A body over its limit receives `400` with `error: "malformed_request"`. Split a
 large import into several requests. Sign-in and `/oauth` requests have the

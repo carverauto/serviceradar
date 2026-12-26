@@ -11,16 +11,20 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsers do
   # Package publish keeps the endpoint envelope (50 MB renderer plus framing).
   @ordinary_multipart_length 8_388_608
 
-  # Every body is parsed before routing and authentication, so a route that
-  # takes a larger JSON document is listed in `body_kind/1` with its own cap.
+  # Everything parsed before routing and authentication gets this cap. A route
+  # that takes a larger JSON document is listed in `deferred_kind/2`, and
+  # `Plugs.LargeJsonBody` parses it once the caller is known.
   @ordinary_body_length 1_048_576
 
-  # One check, plugin package, plugin assignment or action result. The largest
-  # of their own limits is the 4 MiB a GitOps repository allows one file.
+  # One check, plugin package, plugin assignment, action result or scan. The
+  # largest of their own limits is the 4 MiB a GitOps repository allows one file,
+  # and an agent receives at most 4 MiB in one scan command.
   @definition_length 4_194_304
 
   # 500 imported devices with 16 KiB each, or 1000 devices with 32 facts each.
   @device_batch_length 8_388_608
+
+  @deferred_parser_key :serviceradar_deferred_body_parser
 
   @impl true
   def init(opts) do
@@ -48,9 +52,9 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsers do
           min(configured_length, @ordinary_body_length),
           min(configured_file_length, @ordinary_body_length)
         ),
-      definition: init_json_parsers(opts, @definition_length),
-      device_batch: init_json_parsers(opts, @device_batch_length),
-      solution_pack: init_json_parsers(opts, solution_pack_length()),
+      definition: init_capped_parsers(opts, @definition_length, @definition_length),
+      device_batch: init_capped_parsers(opts, @device_batch_length, @device_batch_length),
+      solution_pack: init_capped_parsers(opts, solution_pack_length(), solution_pack_length()),
       notification_callback:
         opts
         |> Keyword.put(:parsers, [:urlencoded, :json])
@@ -73,21 +77,31 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsers do
 
   @impl true
   def call(conn, opts) do
-    if raw_field_survey_room_artifact?(conn) do
-      conn
-    else
-      parser_opts =
-        cond do
-          NotificationCallbackBody.callback?(conn) -> opts.notification_callback
-          StreamMetadataWebhookBody.webhook?(conn) -> opts.stream_metadata_webhook
-          automation_callback?(conn) -> opts.automation_callback
-          topology_filter_body?(conn) -> opts.topology_filter
-          sign_in_body?(conn) -> opts.sign_in
-          multipart?(conn) -> Map.fetch!(opts, multipart_kind(decoded_path(conn)))
-          true -> Map.fetch!(opts, body_kind(decoded_path(conn)))
-        end
+    cond do
+      raw_field_survey_room_artifact?(conn) -> conn
+      kind = deferred_kind(conn) -> Plug.Conn.put_private(conn, @deferred_parser_key, Map.fetch!(opts, kind))
+      true -> parse(conn, parser_opts(conn, opts))
+    end
+  end
 
-      parse(conn, parser_opts)
+  @doc """
+  Parses the body that `call/2` left unread, with the cap of its route.
+
+  A request that `call/2` already parsed passes through unchanged.
+  """
+  def parse_deferred(%{private: %{@deferred_parser_key => parser_opts}} = conn), do: parse(conn, parser_opts)
+  def parse_deferred(conn), do: conn
+
+  defp parser_opts(conn, opts) do
+    cond do
+      NotificationCallbackBody.callback?(conn) -> opts.notification_callback
+      StreamMetadataWebhookBody.webhook?(conn) -> opts.stream_metadata_webhook
+      automation_callback?(conn) -> opts.automation_callback
+      topology_filter_body?(conn) -> opts.topology_filter
+      sign_in_body?(conn) -> opts.sign_in
+      multipart?(conn) -> Map.fetch!(opts, multipart_kind(decoded_path(conn)))
+      northbound_callback?(conn) -> opts.definition
+      true -> opts.ordinary_body
     end
   end
 
@@ -96,13 +110,6 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsers do
     |> Keyword.put(:length, length)
     |> Keyword.put(:file_length, file_length)
     |> Plug.Parsers.init()
-  end
-
-  # Only JSON gets the larger cap: these routes document no form encoding.
-  defp init_json_parsers(opts, json_length) do
-    opts
-    |> Keyword.put(:parsers, [:urlencoded, :multipart, {:json, length: json_length}])
-    |> init_capped_parsers(@ordinary_body_length, @ordinary_body_length)
   end
 
   # The largest archive in base64, plus the config and bindings sent with it.
@@ -136,6 +143,16 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsers do
     end
   end
 
+  # The same content types as `Plug.Parsers.JSON`.
+  defp json?(conn) do
+    with [content_type | _] <- Plug.Conn.get_req_header(conn, "content-type"),
+         {:ok, "application", subtype, _params} <- Plug.Conn.Utils.content_type(content_type) do
+      subtype == "json" or String.ends_with?(subtype, "+json")
+    else
+      _ -> false
+    end
+  end
+
   # The router matches decoded segments, and `path_info` still holds encoded ones.
   defp decoded_path(%{path_info: path_info}), do: Enum.map(path_info, &URI.decode/1)
 
@@ -147,16 +164,41 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsers do
   defp multipart_kind(["settings", "dashboards", "packages" | _]), do: :package_upload
   defp multipart_kind(_path), do: :ordinary_multipart
 
-  defp body_kind(["api", "v2", "catalog", "packs", action]) when action in ["import", "export"], do: :solution_pack
-  defp body_kind(["api", "v2", "catalog", "repositories", _id, "gitops", "push"]), do: :solution_pack
-  defp body_kind(["api", "admin", "devices", "import"]), do: :device_batch
-  defp body_kind(["api", "devices", "metadata", "batch"]), do: :device_batch
-  defp body_kind(["api", "v1", "validation-runs"]), do: :device_batch
-  defp body_kind(["api", "v2", "declarative-checks" | _]), do: :definition
-  defp body_kind(["api", "admin", "plugin-packages"]), do: :definition
-  defp body_kind(["api", "admin", "plugin-assignments" | _]), do: :definition
-  defp body_kind(["api", "northbound", "action-callbacks", _job_id]), do: :definition
-  defp body_kind(_path), do: :ordinary_body
+  # The provider signs the exact bytes, so this body is read before the
+  # controller can check who sent it.
+  defp northbound_callback?(%{method: "POST"} = conn) do
+    match?(["api", "northbound", "action-callbacks", _job_id], decoded_path(conn)) and json?(conn)
+  end
+
+  defp northbound_callback?(_conn), do: false
+
+  # Only JSON gets the larger cap: these routes document no form encoding.
+  defp deferred_kind(conn) do
+    kind = deferred_kind(conn.method, decoded_path(conn))
+    if kind && json?(conn), do: kind
+  end
+
+  # Exactly the routes whose pipelines end in `:large_json_body`. A request that
+  # matches here but reaches another route would arrive there with no parameters.
+  defp deferred_kind("POST", ["api", "v2", "catalog", "packs", action]) when action in ["import", "export"],
+    do: :solution_pack
+
+  defp deferred_kind("POST", ["api", "v2", "catalog", "repositories", _id, "gitops", "push"]), do: :solution_pack
+  defp deferred_kind("POST", ["api", "admin", "devices", "import"]), do: :device_batch
+  defp deferred_kind("PATCH", ["api", "devices", "metadata", "batch"]), do: :device_batch
+  defp deferred_kind("POST", ["api", "v1", "validation-runs"]), do: :device_batch
+  defp deferred_kind("POST", ["api", "v1", "scans"]), do: :definition
+  defp deferred_kind("POST", ["api", "v2", "declarative-checks"]), do: :definition
+
+  defp deferred_kind("POST", ["api", "v2", "declarative-checks", action]) when action in ["import", "test-run"],
+    do: :definition
+
+  defp deferred_kind("POST", ["api", "v2", "declarative-checks", _slug, "test-run"]), do: :definition
+  defp deferred_kind("PUT", ["api", "v2", "declarative-checks", _slug]), do: :definition
+  defp deferred_kind("POST", ["api", "admin", "plugin-packages"]), do: :definition
+  defp deferred_kind("POST", ["api", "admin", "plugin-assignments"]), do: :definition
+  defp deferred_kind("PATCH", ["api", "admin", "plugin-assignments", _id]), do: :definition
+  defp deferred_kind(_method, _path), do: nil
 
   defp automation_callback?(%{method: "POST", request_path: request_path}) do
     String.starts_with?(request_path, "/api/v1/automation/callback-grants/") and

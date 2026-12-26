@@ -112,6 +112,20 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceImportControllerTest do
       assert_receive :reconcile_enqueued
     end
 
+    test "reads a JSON document over the ordinary body cap", %{conn: conn} do
+      document = %{
+        "dry_run" => true,
+        "devices" => [%{"ip" => "192.0.2.21", "metadata" => %{"note" => String.duplicate("a", 1_048_576)}}]
+      }
+
+      conn =
+        conn
+        |> Plug.Conn.put_req_header("content-type", "application/json")
+        |> post(~p"/api/admin/devices/import", Jason.encode!(document))
+
+      assert %{"dry_run" => true, "valid" => 1, "invalid" => 0} = json_response(conn, 200)
+    end
+
     test "supports dry_run without persisting or reconciling", %{conn: conn} do
       missing = "missing-#{System.unique_integer([:positive])}"
 

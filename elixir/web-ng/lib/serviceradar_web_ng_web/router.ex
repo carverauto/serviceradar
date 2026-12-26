@@ -14,6 +14,7 @@ defmodule ServiceRadarWebNGWeb.Router do
   alias ServiceRadarWebNGWeb.Plugs.ConfineNarrowScope
   alias ServiceRadarWebNGWeb.Plugs.DocsSearchAuth
   alias ServiceRadarWebNGWeb.Plugs.GatewayAuth
+  alias ServiceRadarWebNGWeb.Plugs.LargeJsonBody
   alias ServiceRadarWebNGWeb.Plugs.LockoutCheck
   alias ServiceRadarWebNGWeb.Plugs.McpAshContext
   alias ServiceRadarWebNGWeb.Plugs.McpEnabled
@@ -261,6 +262,12 @@ defmodule ServiceRadarWebNGWeb.Router do
 
   pipeline :configuration_api do
     plug(RequireConfigurationScope)
+  end
+
+  # Reads the larger JSON documents that `SafeParsers` leaves unread. Pipe it
+  # last, after authentication, scope checks and rate limits.
+  pipeline :large_json_body do
+    plug(LargeJsonBody)
   end
 
   # MCP streamable HTTP. Default-off (`McpEnabled`), user-bound API
@@ -719,7 +726,7 @@ defmodule ServiceRadarWebNGWeb.Router do
 
   # Other scopes may use custom stacks.
   scope "/api", ServiceRadarWebNGWeb.Api do
-    pipe_through([:api_auth, :rate_limit_api_user])
+    pipe_through([:api_auth, :rate_limit_api_user, :large_json_body])
 
     post("/query", QueryController, :execute)
     get("/srql/catalog", SrqlCatalogController, :show)
@@ -963,7 +970,7 @@ defmodule ServiceRadarWebNGWeb.Router do
 
   # Ad-hoc scan API for external tools (API key or bearer token auth)
   scope "/api/v1", ServiceRadarWebNGWeb.Api do
-    pipe_through(:api_key_auth)
+    pipe_through([:api_key_auth, :large_json_body])
 
     post("/scans", ScanController, :create)
     get("/scans/:id", ScanController, :show)
@@ -982,7 +989,7 @@ defmodule ServiceRadarWebNGWeb.Router do
 
   # Edge onboarding admin API (API key or bearer token auth)
   scope "/api/admin", ServiceRadarWebNGWeb.Api do
-    pipe_through(:api_key_auth)
+    pipe_through([:api_key_auth, :large_json_body])
 
     # Package defaults and templates
     get("/edge-packages/defaults", EdgeController, :defaults)
@@ -1026,7 +1033,7 @@ defmodule ServiceRadarWebNGWeb.Router do
 
   # Declarative clients require both token capability and per-resource RBAC.
   scope "/api/admin", ServiceRadarWebNGWeb.Api do
-    pipe_through([:api_key_auth, :configuration_api])
+    pipe_through([:api_key_auth, :configuration_api, :large_json_body])
 
     # Bulk device/camera onboarding (JSON batches; integrates with SRQL credential rules).
     post("/devices/import", DeviceImportController, :create)
@@ -1122,7 +1129,7 @@ defmodule ServiceRadarWebNGWeb.Router do
   # rather than `plugins.stage`. Narrow-scoped CLI tokens still reach it only
   # via `Auth.NarrowScopes`.
   scope "/api/admin", ServiceRadarWebNGWeb.Api do
-    pipe_through([:api_key_auth, :require_plugin_publish_scope])
+    pipe_through([:api_key_auth, :require_plugin_publish_scope, :large_json_body])
 
     post("/plugin-packages", PluginPackageController, :create)
     post("/plugin-packages/:id/upload-url", PluginPackageController, :upload_url)
@@ -1162,7 +1169,7 @@ defmodule ServiceRadarWebNGWeb.Router do
   # resolves here, authenticated via session cookie or bearer token with per-user API
   # rate limiting and per-action RBAC (`declarative_checks.view|manage|evaluate`).
   scope "/api/v2", ServiceRadarWebNGWeb.Api do
-    pipe_through([:api_auth, :rate_limit_api_user])
+    pipe_through([:api_auth, :rate_limit_api_user, :large_json_body])
 
     get("/declarative-checks", DeclarativeCheckController, :index)
     post("/declarative-checks", DeclarativeCheckController, :create)
@@ -1192,7 +1199,7 @@ defmodule ServiceRadarWebNGWeb.Router do
   # as well as JSON; `:api_auth`'s `accepts(["json"])` rejects
   # `Accept: application/octet-stream` with 406.
   scope "/api/v2", ServiceRadarWebNGWeb.Api do
-    pipe_through([:api_auth_any_format, :rate_limit_api_user])
+    pipe_through([:api_auth_any_format, :rate_limit_api_user, :large_json_body])
 
     post("/catalog/packs/export", SolutionPackController, :export_custom)
     get("/catalog/packs/:slug/export", SolutionPackController, :export)
