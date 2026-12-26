@@ -8,8 +8,8 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
   operator explicitly enqueues a job or calls `run/1`.
 
   All job arguments use a single JSON-compatible string-key, string-mode
-  interface (`"mode"`, `"confirm_apply"`, `"tables"`, `"batch_size"`,
-  `"pause_ms"`, `"max_batches_per_job"`, `"cursor"`, `"completed_tables"`).
+  interface (`"mode"`, `"confirm_apply"`, `"batch_size"`, `"pause_ms"`,
+  `"max_batches_per_job"`, `"cursor"`, `"completed_tables"`).
   Non-string keys are rejected.
 
   Safety rails:
@@ -20,11 +20,10 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
       `"confirm_apply" => true`. Missing, `false`, `nil`, or string `"true"`
       values are refused immediately (`{:discard, :apply_confirmation_required}`
       in `perform/1`, `{:error, :apply_confirmation_required}` in `run/1`).
-    * `"tables"` must be a non-empty subset of
-      `ServiceRadar.Inventory.Identity.StrandedRowInventory.reassignable_entries/0`;
-      `:leave`, `:cannot_reassign`, and unknown tables are rejected. Selected
-      tables always run in canonical order so
-      `platform.stateful_alert_rule_states` precedes `platform.alerts`.
+    * Every run traverses all 24
+      `ServiceRadar.Inventory.Identity.StrandedRowInventory.reassignable_entries/0`
+      tables in canonical order so `platform.stateful_alert_rule_states` always
+      precedes `platform.alerts`.
     * `"batch_size"`, `"pause_ms"`, and `"max_batches_per_job"` are strictly
       bounded. Runs also yield to a continuation before an internal 45-minute
       elapsed-time budget expires (safely under the 1-hour `TimeLimit`).
@@ -73,6 +72,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
   @uuid_regex ~r/\A[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\z/
   @pg_bigint_min -9_223_372_036_854_775_808
   @pg_bigint_max 9_223_372_036_854_775_807
+  @allowed_arg_keys ~w(mode confirm_apply batch_size pause_ms max_batches_per_job cursor completed_tables)
 
   @table_specs %{
     "platform.device_identifiers" => %{
@@ -231,10 +231,10 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
   """
   @spec validate_args(map()) :: {:ok, validated_config()} | {:error, term()}
   def validate_args(args) when is_map(args) do
-    with :ok <- validate_string_keys(args),
+    with :ok <- validate_arg_keys(args),
          confirm_apply = Map.get(args, "confirm_apply") === true,
          {:ok, mode} <- validate_mode(Map.get(args, "mode"), confirm_apply),
-         {:ok, tables} <- validate_tables(Map.get(args, "tables")),
+         {:ok, tables} <- load_canonical_tables(),
          {:ok, batch_size} <-
            validate_bounded_int(
              Map.get(args, "batch_size"),
@@ -546,15 +546,11 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
 
     sql = """
     SELECT t.id::text,
+           substring(t.group_key FROM '(?:^|\\|)device_id=([^|]+)') AS group_key_uid,
            CASE
-             WHEN EXISTS (
-               SELECT 1
-               FROM platform.merge_audit AS m
-               WHERE m.from_device_id = substring(t.group_key FROM '(?:^|\\|)device_id=([^|]+)')
-                 AND m.reason IS DISTINCT FROM 'unmerge'
-             ) THEN substring(t.group_key FROM '(?:^|\\|)device_id=([^|]+)')
-             ELSE t.group_values->>'device_id'
-           END AS candidate_device_uid
+             WHEN t.group_values ? 'device_id' THEN t.group_values->>'device_id'
+             ELSE NULL
+           END AS group_values_uid
     FROM platform.stateful_alert_rule_states AS t
     WHERE (
       (
@@ -677,6 +673,19 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
   end
 
   defp decode_candidate_row(
+         [key, group_key_uid, group_values_uid],
+         "platform.stateful_alert_rule_states",
+         :uuid
+       ) do
+    candidate_uids =
+      [group_key_uid, group_values_uid]
+      |> Enum.reject(&(is_nil(&1) or &1 == ""))
+      |> Enum.uniq()
+
+    {key, nil, %{candidate_uids: candidate_uids}}
+  end
+
+  defp decode_candidate_row(
          [key, uid, identifier_type, identifier_value],
          "platform.device_identifiers",
          :bigint
@@ -698,7 +707,10 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
   defp resolve_batch_uids(rows) do
     uids =
       rows
-      |> Enum.map(fn {_key, uid, _meta} -> uid end)
+      |> Enum.flat_map(fn
+        {_key, _uid, %{candidate_uids: candidate_uids}} -> candidate_uids
+        {_key, uid, _meta} -> [uid]
+      end)
       |> Enum.reject(&is_nil/1)
       |> Enum.uniq()
 
@@ -726,8 +738,25 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
 
   defp classify_batch(entry, rows, resolution_map, mode, actor) do
     {stats, grouped} =
-      Enum.reduce(rows, {empty_batch_stats(), %{}}, fn {key, from_uid, meta}, {acc, groups} ->
-        classify_row(entry, key, from_uid, meta, resolution_map, mode, actor, acc, groups)
+      Enum.reduce(rows, {empty_batch_stats(), %{}}, fn
+        {key, _uid, %{candidate_uids: candidate_uids}}, {acc, groups} ->
+          Enum.reduce(candidate_uids, {acc, groups}, fn candidate_uid,
+                                                        {inner_acc, inner_groups} ->
+            classify_row(
+              entry,
+              key,
+              candidate_uid,
+              nil,
+              resolution_map,
+              mode,
+              actor,
+              inner_acc,
+              inner_groups
+            )
+          end)
+
+        {key, from_uid, meta}, {acc, groups} ->
+          classify_row(entry, key, from_uid, meta, resolution_map, mode, actor, acc, groups)
       end)
 
     ordered_groups =
@@ -950,17 +979,14 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
           end
       end
 
-    case update_result do
-      {:ok, count} ->
-        {:ok,
-         %{
-           repaired: count,
-           skipped_non_live_terminal: 0,
-           skipped_anchor_blocked: length(blocked)
-         }}
-
-      {:error, _} = error ->
-        error
+    with {:ok, count} <- update_result,
+         :ok <- maybe_bump_identity_revisions(count, from_uid, to_uid) do
+      {:ok,
+       %{
+         repaired: count,
+         skipped_non_live_terminal: 0,
+         skipped_anchor_blocked: length(blocked)
+       }}
     end
   end
 
@@ -981,12 +1007,13 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
       AND #{key_col} = ANY(#{array_expr})
     """
 
-    case Repo.query(sql, [from_uid, to_uid, keys]) do
-      {:ok, %{num_rows: count}} ->
-        {:ok, %{repaired: count, skipped_non_live_terminal: 0, skipped_anchor_blocked: 0}}
-
-      {:error, _} = error ->
-        error
+    with {:ok, %{num_rows: count}} <- Repo.query(sql, [from_uid, to_uid, keys]),
+         :ok <-
+           if(entry.table == "platform.device_identifier_archive",
+             do: maybe_bump_identity_revisions(count, from_uid, to_uid),
+             else: :ok
+           ) do
+      {:ok, %{repaired: count, skipped_non_live_terminal: 0, skipped_anchor_blocked: 0}}
     end
   end
 
@@ -1221,6 +1248,24 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
     end
   end
 
+  defp maybe_bump_identity_revisions(0, _from_uid, _to_uid), do: :ok
+
+  defp maybe_bump_identity_revisions(count, from_uid, to_uid) when count > 0 do
+    uids = Enum.sort(Enum.uniq([from_uid, to_uid]))
+
+    case Repo.query(
+           """
+           UPDATE platform.ocsf_devices
+           SET identity_revision = identity_revision + 1
+           WHERE uid = ANY($1::text[])
+           """,
+           [uids]
+         ) do
+      {:ok, _result} -> :ok
+      {:error, _} = error -> error
+    end
+  end
+
   defp key_array_filter(col, :bigint, idx), do: {"$#{idx}::bigint[]", col}
   defp key_array_filter(col, :uuid, idx), do: {"$#{idx}::text[]::uuid[]", col}
   defp key_array_filter(col, :text, idx), do: {"$#{idx}::text[]", col}
@@ -1251,7 +1296,6 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
       maybe_put_confirm_apply(
         %{
           "mode" => Atom.to_string(config.mode),
-          "tables" => Enum.map(config.tables, & &1.table),
           "batch_size" => config.batch_size,
           "pause_ms" => config.pause_ms,
           "max_batches_per_job" => config.max_batches_per_job,
@@ -1348,8 +1392,8 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
     }
   end
 
-  defp validate_string_keys(args) do
-    case Enum.find(Map.keys(args), &(not is_binary(&1))) do
+  defp validate_arg_keys(args) do
+    case Enum.find(Map.keys(args), &(not is_binary(&1) or &1 not in @allowed_arg_keys)) do
       nil -> :ok
       bad_key -> {:error, {:invalid_arg_key, bad_key}}
     end
@@ -1361,19 +1405,10 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
   defp validate_mode("apply", false), do: {:error, :apply_confirmation_required}
   defp validate_mode(other, _confirm_apply), do: {:error, {:invalid_mode, other}}
 
-  defp validate_tables(nil) do
+  defp load_canonical_tables do
     entries = StrandedRowInventory.reassignable_entries()
     with :ok <- validate_entry_specs(entries), do: {:ok, entries}
   end
-
-  defp validate_tables(tables) when is_list(tables) do
-    with {:ok, entries} <- StrandedRowInventory.validate_table_selection(tables),
-         :ok <- validate_entry_specs(entries) do
-      {:ok, entries}
-    end
-  end
-
-  defp validate_tables(other), do: {:error, {:invalid_tables, other}}
 
   defp validate_entry_specs(entries) do
     Enum.each(entries, fn entry ->

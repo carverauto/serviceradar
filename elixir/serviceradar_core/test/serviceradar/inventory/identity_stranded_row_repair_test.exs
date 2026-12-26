@@ -8,7 +8,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairTest do
   @moduletag :db_free
 
   describe "validate_args/1 safety rails" do
-    test "defaults to dry_run across all reassignable tables in canonical order" do
+    test "defaults to dry_run across all 24 reassignable tables in canonical order" do
       assert {:ok, config} = IdentityStrandedRowRepair.validate_args(%{})
       assert config.mode == :dry_run
       assert config.confirm_apply == false
@@ -18,12 +18,15 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairTest do
       assert config.cursor == %{}
       assert config.completed_tables == []
 
-      assert Enum.map(config.tables, & &1.table) ==
-               Enum.map(StrandedRowInventory.reassignable_entries(), & &1.table)
+      table_names = Enum.map(config.tables, & &1.table)
+      assert table_names == Enum.map(StrandedRowInventory.reassignable_entries(), & &1.table)
+      assert length(table_names) == 24
+      assert "platform.declarative_check_instances" in table_names
+      assert "platform.declarative_check_edge_observations" in table_names
 
-      assert length(config.tables) == 24
-      assert "platform.declarative_check_instances" in Enum.map(config.tables, & &1.table)
-      assert "platform.declarative_check_edge_observations" in Enum.map(config.tables, & &1.table)
+      state_idx = Enum.find_index(table_names, &(&1 == "platform.stateful_alert_rule_states"))
+      alerts_idx = Enum.find_index(table_names, &(&1 == "platform.alerts"))
+      assert state_idx < alerts_idx
     end
 
     test "refuses apply unless confirm_apply is strict boolean true" do
@@ -47,7 +50,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairTest do
                })
     end
 
-    test "enforces JSON-compatible string keys and string modes" do
+    test "enforces JSON-compatible string keys, string modes, and rejects removed tables arg" do
       assert {:error, {:invalid_arg_key, :mode}} =
                IdentityStrandedRowRepair.validate_args(%{mode: "dry_run"})
 
@@ -56,6 +59,9 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairTest do
                  "mode" => "apply",
                  confirm_apply: true
                })
+
+      assert {:error, {:invalid_arg_key, "tables"}} =
+               IdentityStrandedRowRepair.validate_args(%{"tables" => ["platform.alerts"]})
 
       assert {:error, {:invalid_mode, :apply}} =
                IdentityStrandedRowRepair.validate_args(%{
@@ -67,34 +73,6 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairTest do
                IdentityStrandedRowRepair.validate_args(%{"mode" => "force"})
 
       assert {:error, {:invalid_args, :nope}} = IdentityStrandedRowRepair.validate_args(:nope)
-    end
-
-    test "validates table allowlist and preserves canonical order" do
-      assert {:ok, %{tables: tables}} =
-               IdentityStrandedRowRepair.validate_args(%{
-                 "tables" => ["platform.alerts", "platform.stateful_alert_rule_states"]
-               })
-
-      assert Enum.map(tables, & &1.table) == [
-               "platform.stateful_alert_rule_states",
-               "platform.alerts"
-             ]
-
-      assert {:error, {:not_reassignable, "platform.timeseries_metrics", :leave, _}} =
-               IdentityStrandedRowRepair.validate_args(%{
-                 "tables" => ["platform.timeseries_metrics"]
-               })
-
-      assert {:error,
-              {:not_reassignable, "platform.ansible_automation_target_holds", :cannot_reassign, _}} =
-               IdentityStrandedRowRepair.validate_args(%{
-                 "tables" => ["platform.ansible_automation_target_holds"]
-               })
-
-      assert {:error, {:unknown_table, "platform.nonexistent_table"}} =
-               IdentityStrandedRowRepair.validate_args(%{
-                 "tables" => ["platform.nonexistent_table"]
-               })
     end
 
     test "enforces bounds on batch_size, pause_ms, and max_batches_per_job" do
@@ -173,10 +151,11 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairTest do
                  "cursor" => %{"platform.discovered_interfaces" => ["only-one"]}
                })
 
-      assert {:error, {:invalid_cursor_table, "platform.alerts"}} =
+      assert {:error, {:invalid_cursor_table, "platform.nonexistent_table"}} =
                IdentityStrandedRowRepair.validate_args(%{
-                 "tables" => ["platform.anomaly_episodes"],
-                 "cursor" => %{"platform.alerts" => "01950000-0000-7000-8000-000000000001"}
+                 "cursor" => %{
+                   "platform.nonexistent_table" => "01950000-0000-7000-8000-000000000001"
+                 }
                })
     end
   end

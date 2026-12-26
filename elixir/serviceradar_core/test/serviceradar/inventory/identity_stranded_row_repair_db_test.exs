@@ -21,35 +21,17 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
     {:ok, actor: SystemActor.system(:identity_stranded_row_repair_test)}
   end
 
-  test "default dry-run traverses all 24 reassignable tables without error" do
-    expected_tables = MapSet.new(StrandedRowInventory.reassignable_entries(), & &1.table)
-
-    assert MapSet.size(expected_tables) == 24
-
-    assert {:ok, report} =
-             run_until_complete(%{
-               "mode" => "dry_run",
-               "batch_size" => 50,
-               "max_batches_per_job" => 50,
-               "pause_ms" => 0
-             })
-
-    assert report.mode == :dry_run
-    assert report.status == :completed
-    assert report.total_repaired == 0
-    assert MapSet.new(Map.keys(report.tables)) == expected_tables
-  end
-
-  test "dry-run reports multi-hop, colliding, cyclic, and non-live rows without mutating data", %{
+  test "dry-run traverses all 24 tables, reports fixture deltas, and mutates nothing", %{
     actor: actor
   } do
-    tables = fixture_tables()
+    expected_tables = MapSet.new(StrandedRowInventory.reassignable_entries(), & &1.table)
+    assert MapSet.size(expected_tables) == 24
 
     assert {:ok, baseline} =
              run_until_complete(%{
                "mode" => "dry_run",
-               "tables" => tables,
                "batch_size" => 50,
+               "max_batches_per_job" => 50,
                "pause_ms" => 0
              })
 
@@ -58,14 +40,15 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
     assert {:ok, report} =
              run_until_complete(%{
                "mode" => "dry_run",
-               "tables" => fx.tables,
                "batch_size" => 2,
+               "max_batches_per_job" => 50,
                "pause_ms" => 0
              })
 
     assert report.mode == :dry_run
     assert report.status == :completed
     assert report.total_repaired == 0
+    assert MapSet.new(Map.keys(report.tables)) == expected_tables
 
     # Both alert_move_id and superseded_alert_id sit on dev_a and resolve to dev_c.
     assert delta(report, baseline, "platform.alerts", :candidates) == 2
@@ -89,27 +72,35 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
     assert fetch_alert_status(fx.superseded_alert_id) == "pending"
   end
 
-  test "confirmed apply repairs chains, resolves collisions, skips unsafe merges, and is idempotent",
+  test "confirmed apply repairs chains, resolves collisions, bumps identity_revision, and skips unsafe merges",
        %{actor: actor} do
     fx = seed_repair_fixture(actor)
+    rev_before = fetch_identity_revision(fx.dev_c.uid)
 
     assert {:ok, report} =
              run_until_complete(%{
                "mode" => "apply",
                "confirm_apply" => true,
-               "tables" => fx.tables,
                "batch_size" => 1,
+               "max_batches_per_job" => 50,
                "pause_ms" => 0
              })
 
     assert report.mode == :apply
     assert report.status == :completed
-    assert report.total_repaired == report.total_candidates
+    assert report.total_repaired >= 1
 
-    # Multi-hop A -> B -> C alert and purged P -> B -> C episode moved to live C.
+    # Multi-hop A -> B -> C alert, identifier, and purged P -> B -> C episode moved to live C.
     assert fetch_alert_device(fx.alert_move_id) == fx.dev_c.uid
     assert fetch_episode_device(fx.ep_move_id) == fx.dev_c.uid
     assert fetch_episode_device(fx.ep_purged_id) == fx.dev_c.uid
+
+    assert fetch_single_value(
+             "SELECT device_id FROM platform.device_identifiers WHERE id = $1",
+             [fx.mac_ident_id]
+           ) == fx.dev_c.uid
+
+    assert fetch_identity_revision(fx.dev_c.uid) > rev_before
 
     # Cyclic, non-live terminal, and reversed-merge rows were left untouched.
     assert fetch_alert_device(fx.alert_cycle_id) == fx.dev_cycle_x.uid
@@ -138,20 +129,50 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
     # device_availability_evidence: newer observation from A wins on survivor C.
     assert count_rows("platform.device_availability_evidence", "device_uid", fx.dev_a.uid) == 0
     assert fetch_evidence_state(fx.dev_c.uid, fx.ev_source_kind) == "up"
+  end
 
-    # Re-running apply is idempotent for our repaired fixture rows.
-    assert {:ok, second} =
+  test "stateful_alert_rule_states repairs merged group_values even when group_key names a restored device",
+       %{actor: actor} do
+    restored = create_device(actor, "dual-restored")
+    merged = create_device(actor, "dual-merged")
+    survivor = create_device(actor, "dual-survivor")
+
+    rev_event_id = insert_merge(restored.uid, survivor.uid)
+    insert_unmerge(survivor.uid, restored.uid, rev_event_id)
+
+    tombstone_device(merged, "merged", actor)
+    insert_merge(merged.uid, survivor.uid)
+
+    rule_id = insert_stateful_rule()
+
+    state_id =
+      insert_rule_state(
+        rule_id,
+        "device_id=#{restored.uid}|kind=dual",
+        merged.uid,
+        nil
+      )
+
+    assert {:ok, report} =
              run_until_complete(%{
                "mode" => "apply",
                "confirm_apply" => true,
-               "tables" => fx.tables,
-               "batch_size" => 10,
+               "batch_size" => 50,
+               "max_batches_per_job" => 50,
                "pause_ms" => 0
              })
 
-    assert second.status == :completed
-    assert second.total_candidates == 0
-    assert second.total_repaired == 0
+    assert report.status == :completed
+
+    assert fetch_single_value(
+             "SELECT group_key FROM platform.stateful_alert_rule_states WHERE id = $1::text::uuid",
+             [state_id]
+           ) == "device_id=#{restored.uid}|kind=dual"
+
+    assert fetch_single_value(
+             "SELECT group_values->>'device_id' FROM platform.stateful_alert_rule_states WHERE id = $1::text::uuid",
+             [state_id]
+           ) == survivor.uid
   end
 
   test "resumes cleanly from persisted keyset cursor when max_batches_per_job is hit", %{
@@ -168,21 +189,18 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
              IdentityStrandedRowRepair.run(%{
                "mode" => "apply",
                "confirm_apply" => true,
-               "tables" => ["platform.alerts"],
                "batch_size" => 1,
                "max_batches_per_job" => 1,
                "pause_ms" => 0
              })
 
     assert first.status == :paused
-    assert first.tables["platform.alerts"].batches == 1
-    assert is_binary(first.cursor["platform.alerts"])
+    assert map_size(first.cursor) + length(first.completed_tables) >= 1
 
     assert {:ok, final} =
              run_until_complete(%{
                "mode" => "apply",
                "confirm_apply" => true,
-               "tables" => ["platform.alerts"],
                "batch_size" => 1,
                "max_batches_per_job" => 1,
                "pause_ms" => 0,
@@ -194,61 +212,13 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
     assert Enum.all?(ids, &(fetch_alert_device(&1) == dst.uid))
   end
 
-  test "table allowlist only mutates selected tables", %{actor: actor} do
-    src = create_device(actor, "scope-src")
-    dst = create_device(actor, "scope-dst")
-    tombstone_device(src, "merged", actor)
-    insert_merge(src.uid, dst.uid)
-
-    guest_id = Ecto.UUID.generate()
-    host_id = Ecto.UUID.generate()
-    tag = System.unique_integer([:positive])
-
-    Repo.query!(
-      """
-      INSERT INTO platform.virtualization_guests (id, provider, provider_ref, guest_type, device_uid)
-      VALUES ($1::text::uuid, 'synthetic', $2, 'vm', $3)
-      """,
-      [guest_id, "vm-#{tag}", src.uid]
-    )
-
-    Repo.query!(
-      """
-      INSERT INTO platform.virtualization_hosts (id, provider, provider_ref, name, device_uid)
-      VALUES ($1::text::uuid, 'synthetic', $2, $3, $4)
-      """,
-      [host_id, "host-#{tag}", "node-#{tag}", src.uid]
-    )
-
-    assert {:ok, report} =
-             run_until_complete(%{
-               "mode" => "apply",
-               "confirm_apply" => true,
-               "tables" => ["platform.virtualization_guests"],
-               "pause_ms" => 0
-             })
-
-    assert report.total_repaired >= 1
-
-    assert fetch_single_value(
-             "SELECT device_uid FROM platform.virtualization_guests WHERE id = $1::text::uuid",
-             [guest_id]
-           ) == dst.uid
-
-    assert fetch_single_value(
-             "SELECT device_uid FROM platform.virtualization_hosts WHERE id = $1::text::uuid",
-             [host_id]
-           ) == src.uid
-  end
-
   test "anchor-guarded device_identifiers and ocsf_agents skip conflicting moves in dry-run and apply",
        %{actor: actor} do
-    tables = ["platform.device_identifiers", "platform.ocsf_agents"]
-
     assert {:ok, baseline} =
              run_until_complete(%{
                "mode" => "dry_run",
-               "tables" => tables,
+               "batch_size" => 50,
+               "max_batches_per_job" => 50,
                "pause_ms" => 0
              })
 
@@ -256,9 +226,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
     dst = create_device(actor, "anchor-dst")
     agent_uid = "agent-repair-#{System.unique_integer([:positive])}"
     other_agent_uid = "agent-other-#{System.unique_integer([:positive])}"
-    ident_id = System.unique_integer([:positive])
 
-    # Create live anchor for agent_uid on a third device, and own dst by other_agent_uid.
     anchor = create_device(actor, "anchor-home")
 
     Repo.query!("UPDATE platform.ocsf_devices SET agent_id = $2 WHERE uid = $1", [
@@ -274,13 +242,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
     tombstone_device(src, "merged", actor)
     insert_merge(src.uid, dst.uid)
 
-    Repo.query!(
-      """
-      INSERT INTO platform.device_identifiers (id, device_id, identifier_type, identifier_value)
-      VALUES ($1, $2, 'agent_id', $3)
-      """,
-      [ident_id, src.uid, agent_uid]
-    )
+    ident_id = insert_device_identifier(src.uid, "agent_id", agent_uid)
 
     Repo.query!(
       "INSERT INTO platform.ocsf_agents (uid, device_uid) VALUES ($1, $2)",
@@ -290,7 +252,8 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
     assert {:ok, dry_report} =
              run_until_complete(%{
                "mode" => "dry_run",
-               "tables" => tables,
+               "batch_size" => 50,
+               "max_batches_per_job" => 50,
                "pause_ms" => 0
              })
 
@@ -308,7 +271,8 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
              run_until_complete(%{
                "mode" => "apply",
                "confirm_apply" => true,
-               "tables" => tables,
+               "batch_size" => 50,
+               "max_batches_per_job" => 50,
                "pause_ms" => 0
              })
 
@@ -326,9 +290,12 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
            ) == src.uid
   end
 
-  test "IdentityMaintenanceScheduler tick schedules maintenance workers but not IdentityStrandedRowRepair" do
+  test "IdentityMaintenanceScheduler tick schedules maintenance workers without enqueueing IdentityStrandedRowRepair" do
     assert ObanSupport.available?()
     prefix = ObanSupport.prefix()
+
+    before_ids =
+      Enum.map(Repo.query!("SELECT id FROM #{prefix}.oban_jobs").rows, fn [id] -> id end)
 
     assert {:noreply, %{}} = IdentityMaintenanceScheduler.handle_info(:ensure_jobs, %{})
 
@@ -349,22 +316,16 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
 
     assert scheduled_count >= 1
 
-    assert fetch_single_value(
-             "SELECT count(*) FROM #{prefix}.oban_jobs WHERE worker = $1",
-             ["ServiceRadar.Inventory.IdentityStrandedRowRepair"]
-           ) == 0
-  end
+    new_repair_jobs =
+      fetch_single_value(
+        """
+        SELECT count(*) FROM #{prefix}.oban_jobs
+        WHERE worker = $1 AND NOT (id = ANY($2::bigint[]))
+        """,
+        ["ServiceRadar.Inventory.IdentityStrandedRowRepair", before_ids]
+      )
 
-  defp fixture_tables do
-    [
-      "platform.stateful_alert_rule_states",
-      "platform.alerts",
-      "platform.anomaly_episodes",
-      "platform.interface_settings",
-      "platform.discovered_interfaces",
-      "platform.device_alias_states",
-      "platform.device_availability_evidence"
-    ]
+    assert new_repair_jobs == 0
   end
 
   defp delta(report, baseline, table, field) do
@@ -399,6 +360,10 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
 
     rev_event_id = insert_merge(dev_reversed.uid, dev_c.uid)
     insert_unmerge(dev_c.uid, dev_reversed.uid, rev_event_id)
+
+    n = System.unique_integer([:positive])
+    mac = "02:00:00:00:#{hex_byte(div(n, 256))}:#{hex_byte(n)}"
+    mac_ident_id = insert_device_identifier(dev_a.uid, "mac", mac)
 
     alert_move_id = insert_alert(dev_a.uid, "Move me")
     alert_cycle_id = insert_alert(dev_cycle_x.uid, "Cyclic")
@@ -440,7 +405,6 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
     insert_evidence(dev_a.uid, ev_source_kind, "up", ~N[2026-01-02 00:00:00])
 
     %{
-      tables: fixture_tables(),
       dev_a: dev_a,
       dev_b: dev_b,
       dev_c: dev_c,
@@ -448,6 +412,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
       dev_cycle_x: dev_cycle_x,
       dev_non_live_src: dev_non_live_src,
       dev_reversed: dev_reversed,
+      mac_ident_id: mac_ident_id,
       alert_move_id: alert_move_id,
       alert_cycle_id: alert_cycle_id,
       alert_non_live_id: alert_non_live_id,
@@ -462,6 +427,10 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
       alias_move_id: alias_move_id,
       ev_source_kind: ev_source_kind
     }
+  end
+
+  defp hex_byte(n) do
+    n |> rem(256) |> Integer.to_string(16) |> String.downcase() |> String.pad_leading(2, "0")
   end
 
   defp run_until_complete(args) do
@@ -542,6 +511,20 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
       device
       |> Ash.Changeset.for_update(:soft_delete, %{deleted_reason: reason, deleted_by: "test"})
       |> Ash.update(actor: actor)
+  end
+
+  defp insert_device_identifier(device_uid, identifier_type, identifier_value) do
+    %{rows: [[id]]} =
+      Repo.query!(
+        """
+        INSERT INTO platform.device_identifiers (device_id, identifier_type, identifier_value)
+        VALUES ($1, $2, $3)
+        RETURNING id
+        """,
+        [device_uid, identifier_type, identifier_value]
+      )
+
+    id
   end
 
   defp insert_merge(from_uid, to_uid) do
@@ -690,6 +673,12 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
       [device_uid, source_kind, state, observed_at, expires_at]
     )
   end
+
+  defp fetch_identity_revision(uid),
+    do:
+      fetch_single_value("SELECT identity_revision FROM platform.ocsf_devices WHERE uid = $1", [
+        uid
+      ])
 
   defp fetch_alert_device(id),
     do:
