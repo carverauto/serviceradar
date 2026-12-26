@@ -121,12 +121,19 @@ defmodule ServiceRadar.Inventory.Identity.StrandedRowInventoryTest do
               }} = StrandedRowInventory.fetch("platform.identity_deduplication_tasks")
 
       for table <- [
+            "platform.device_source_facts",
             "platform.vulnerability_scan_checks",
             "platform.web_property_bindings"
           ] do
         assert {:ok, %StrandedRowInventory{disposition: :leave, device_columns: ["device_uid"]}} =
                  StrandedRowInventory.fetch(table)
       end
+
+      assert {:ok,
+              %StrandedRowInventory{
+                disposition: :leave,
+                device_columns: ["source_id", "target_id"]
+              }} = StrandedRowInventory.fetch("platform.topology_world_relations")
 
       assert :error = StrandedRowInventory.fetch("platform.endpoint_vulnerability_matches")
       assert :error = StrandedRowInventory.fetch("platform.runtime_topology_links")

@@ -449,7 +449,7 @@ defmodule ServiceRadar.Inventory.Identity.StrandedRowInventory do
     },
 
     # -----------------------------------------------------------------------
-    # :leave (61 tables — append-only telemetry/metrics, audit/history trails,
+    # :leave (63 tables — append-only telemetry/metrics, audit/history trails,
     # historical snapshots/observations, and secondary tables deferred to 10.2)
     # -----------------------------------------------------------------------
     %{
@@ -869,6 +869,15 @@ defmodule ServiceRadar.Inventory.Identity.StrandedRowInventory do
         "No merge handler yet (deferred to task 10.2); unique on (device_uid, oid, oid_index) and refreshed by SNMP polling."
     },
     %{
+      table: "platform.device_source_facts",
+      device_columns: ["device_uid"],
+      keyset_column: nil,
+      disposition: :leave,
+      conflict_strategy: nil,
+      reason:
+        "No merge handler yet (deferred to task 10.2); unique on (device_uid, source, source_instance, fact_key) and reconciled by SourceFacts.Reconciler."
+    },
+    %{
       table: "platform.device_vantage_expectations",
       device_columns: ["device_uid"],
       keyset_column: nil,
@@ -956,6 +965,15 @@ defmodule ServiceRadar.Inventory.Identity.StrandedRowInventory do
       conflict_strategy: nil,
       reason:
         "Derived layout projection keyed by (layout_version, device_id); recomputed by topology layout jobs."
+    },
+    %{
+      table: "platform.topology_world_relations",
+      device_columns: ["source_id", "target_id"],
+      keyset_column: nil,
+      disposition: :leave,
+      conflict_strategy: nil,
+      reason:
+        "Derived layout projection whose source_id and target_id FK to topology_world_positions(device_id, layout_version); retired and rebuilt by topology layout jobs."
     },
     %{
       table: "platform.vulnerability_scan_checks",
