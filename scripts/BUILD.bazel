@@ -102,12 +102,14 @@ sh_test(
     data = [
         "install-external-wasm-tinygo.sh",
         "publish-external-wasm-plugin-release.sh",
+        "test-external-wasm-plugin-release-workflow.py",
         "test-publish-external-wasm-plugin-release.py",
         "test-validate-external-wasm-plugin-bundle.py",
         "validate-external-wasm-plugin-bundle.py",
         "//:.github/workflows/external-wasm-plugin.yml",
         "@jq_linux_amd64//file",
         "@jq_linux_arm64//file",
+        "@pyyaml//:yaml",
     ],
 )
 
