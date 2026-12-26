@@ -133,7 +133,8 @@ outside_unchanged() {
 # OWNER is "service" for the service account, "root" for root with its group, or
 # "unchanged" when the installer only sets the mode. After a refusal the shared
 # parent must have been given back with exactly the owner and mode it had, unless
-# parent_open=1 says the installer never takes it.
+# parent_open=1 says the installer never takes it. /run/serviceradar is not given
+# back: the netprobe setup makes it the service account's with mode 750.
 check_installer() {
     local installer="$1" spec owner rest path mode target parent parent_before
     shift
@@ -150,6 +151,9 @@ check_installer() {
         esac
         [[ ! -L "$path" && "$(describe "$path")" == "$owner:$mode" ]] ||
             fail "$installer left $path as $(describe "$path"), want $owner:$mode"
+        if [[ "$path" == "$test_root"/run/serviceradar/* ]]; then
+            check_runtime_parent "$installer"
+        fi
     done
     for parent in etc/serviceradar var/lib/serviceradar; do
         [[ "$(describe "$test_root/$parent")" == "$service_uid:$service_gid:755" ]] ||
@@ -167,10 +171,12 @@ check_installer() {
         rm -rf "$path"
         mkdir -p "$(dirname "$path")"
         ln -s "$target" "$path"
-        parent="$test_root/etc/serviceradar"
-        if [[ "$path" == "$test_root/var/lib/"* ]]; then
-            parent="$test_root/var/lib/serviceradar"
-        fi
+        case "$path" in
+            "$test_root"/etc/serviceradar/*) parent="$test_root/etc/serviceradar" ;;
+            "$test_root"/var/lib/serviceradar/*) parent="$test_root/var/lib/serviceradar" ;;
+            "$test_root"/run/serviceradar/*) parent="$test_root/run/serviceradar" ;;
+            *) fail "$path is not below a shared directory" ;;
+        esac
         parent_before="$(describe "$parent")"
         if root_owner="$root_token" service_owner="$service_token" \
             rootgroup_owner="$rootgroup_token" run_installer "$installer"; then
@@ -179,6 +185,10 @@ check_installer() {
         outside_unchanged || fail "$installer changed the target of the symlink at $path"
         grep -q 'refusing symlinked' "$test_root/install.log" ||
             fail "$installer failed at $path for another reason"
+        if [[ "$parent" == "$test_root/run/serviceradar" ]]; then
+            check_runtime_parent "$installer"
+            continue
+        fi
         [[ "$parent_before" == "$service_uid:$service_gid:775" &&
             "$(describe "$parent")" == "$parent_before" ]] ||
             fail "$installer did not give $parent back after refusing $path"
@@ -190,6 +200,13 @@ check_installer() {
                 fail "$installer gave $parent back to '$(last_owner "$parent")', want the saved $service_uid:$service_gid"
         fi
     done
+}
+
+# The netprobe setup creates /run/serviceradar for the service account with mode 750.
+check_runtime_parent() {
+    local parent="$test_root/run/serviceradar"
+    [[ ! -L "$parent" && "$(describe "$parent")" == "$service_uid:$service_gid:750" ]] ||
+        fail "$1 left $parent as $(describe "$parent"), want $service_uid:$service_gid:750"
 }
 
 # Prints the owner that the last recorded chown gave a path.
