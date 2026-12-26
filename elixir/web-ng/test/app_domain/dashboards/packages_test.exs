@@ -4,6 +4,8 @@ defmodule ServiceRadarWebNG.Dashboards.PackagesTest do
   import ServiceRadarWebNG.AshTestHelpers, only: [system_actor: 0]
 
   alias ServiceRadar.Dashboards.DashboardPackage
+  alias ServiceRadar.Dashboards.Manifest
+  alias ServiceRadar.Dashboards.PackageImport
   alias ServiceRadarWebNG.Dashboards
   alias ServiceRadarWebNG.Dashboards.Packages
   alias ServiceRadarWebNG.Dashboards.PackagesTest
@@ -17,16 +19,16 @@ defmodule ServiceRadarWebNG.Dashboards.PackagesTest do
 
   def renderer, do: @renderer
 
-  def manifest_json do
+  def manifest_json(version \\ "1.0.0", renderer \\ @renderer) do
     Jason.encode!(%{
       "id" => "com.test.imported-github-dashboard",
       "name" => "Imported GitHub Dashboard",
-      "version" => "1.0.0",
+      "version" => version,
       "renderer" => %{
         "kind" => "browser_module",
         "interface_version" => "dashboard-browser-module-v1",
         "artifact" => "dashboards/imported-dashboard.js",
-        "sha256" => Storage.sha256(@renderer),
+        "sha256" => Storage.sha256(renderer),
         "trust" => "trusted",
         "exports" => ["mountDashboard"]
       },
@@ -70,13 +72,13 @@ defmodule ServiceRadarWebNG.Dashboards.PackagesTest do
           {:ok, %Req.Response{status: 200, body: %{"default_branch" => "main"}}}
 
         String.contains?(url, "raw.githubusercontent.com/acme/dashboard-demo/#{String.duplicate("b", 40)}/dashboard.json") ->
-          {:ok, %Req.Response{status: 200, body: PackagesTest.manifest_json()}}
+          {:ok, %Req.Response{status: 200, body: Process.get(:github_manifest) || PackagesTest.manifest_json()}}
 
         String.contains?(
           url,
           "raw.githubusercontent.com/acme/dashboard-demo/#{String.duplicate("b", 40)}/dashboards/imported-dashboard.js"
         ) ->
-          {:ok, %Req.Response{status: 200, body: PackagesTest.renderer()}}
+          {:ok, %Req.Response{status: 200, body: Process.get(:github_renderer) || PackagesTest.renderer()}}
 
         true ->
           {:ok, %Req.Response{status: 404, body: ""}}
@@ -142,6 +144,30 @@ defmodule ServiceRadarWebNG.Dashboards.PackagesTest do
     assert {:ok, {:binary, @renderer}} = Storage.fetch_blob(package.wasm_object_key)
   end
 
+  test "import_github refuses new content under an enabled version and accepts it under a higher one" do
+    assert {:ok, imported} = import_from_github("1.0.0", @renderer)
+    assert {:ok, %DashboardPackage{status: :enabled} = enabled} = Packages.enable(imported.id)
+
+    replacement = "export function mountDashboard(element) { element.textContent = 'replacement'; }"
+    original_hash = Storage.sha256(@renderer)
+
+    assert {:error, {:version_already_published, %{version: "1.0.0", existing_content_hash: ^original_hash}}} =
+             import_from_github("1.0.0", replacement)
+
+    assert {:ok, stored} = Packages.get(enabled.id)
+    assert stored.status == :enabled
+    assert stored.content_hash == original_hash
+    assert stored.renderer == enabled.renderer
+    assert {:ok, {:binary, @renderer}} = Storage.fetch_blob(stored.wasm_object_key)
+
+    assert {:ok, next} = import_from_github("1.0.1", replacement)
+    assert next.id != enabled.id
+    assert next.status == :staged
+    assert next.content_hash == Storage.sha256(replacement)
+    assert {:ok, {:binary, ^replacement}} = Storage.fetch_blob(next.wasm_object_key)
+    assert {:ok, %DashboardPackage{status: :enabled, content_hash: ^original_hash}} = Packages.get(enabled.id)
+  end
+
   test "idempotent publish repairs a blob missing after the first write fails" do
     PluginStorageTestClient.fail_next_put(:bucket_unavailable)
 
@@ -179,6 +205,57 @@ defmodule ServiceRadarWebNG.Dashboards.PackagesTest do
     assert package.manifest["mobile_view"] == view
 
     assert {:ok, %{result: :idempotent_noop}} = Packages.publish(next, @renderer, actor: system_actor())
+  end
+
+  test "the publish action refuses to replace a verified version's content in the write itself" do
+    assert {:ok, %{package: published}} = Packages.publish(manifest_json(), @renderer, actor: system_actor())
+    assert published.verification_status == "verified"
+
+    replacement = "export function mountDashboard(element) { element.textContent = 'raced'; }"
+
+    assert {:error, %Ash.Error.Invalid{errors: errors}} =
+             publish_action(manifest_json("1.0.0", replacement), verification_status: "pending")
+
+    assert Enum.any?(errors, &match?(%Ash.Error.Changes.StaleRecord{}, &1))
+
+    assert {:ok, stored} = Packages.get(published.id)
+    assert stored.content_hash == Storage.sha256(@renderer)
+    assert stored.renderer == published.renderer
+    assert stored.manifest == published.manifest
+    assert {:ok, {:binary, @renderer}} = Storage.fetch_blob(stored.wasm_object_key)
+  end
+
+  test "the publish action still replaces a version that is staged and not verified" do
+    assert {:ok, %{package: pending}} =
+             Packages.publish(manifest_json(), @renderer, actor: system_actor(), verification_status: "pending")
+
+    assert pending.status == :staged
+
+    replacement = "export function mountDashboard(element) { element.textContent = 'replaced'; }"
+
+    assert {:ok, %DashboardPackage{} = replaced} =
+             publish_action(manifest_json("1.0.0", replacement), verification_status: "pending")
+
+    assert replaced.id == pending.id
+    assert replaced.content_hash == Storage.sha256(replacement)
+    assert {:ok, %DashboardPackage{content_hash: replaced_hash}} = Packages.get(pending.id)
+    assert replaced_hash == Storage.sha256(replacement)
+  end
+
+  defp publish_action(manifest_json, opts) do
+    {:ok, manifest} = Manifest.from_json(manifest_json)
+    {:ok, attrs} = PackageImport.attrs_from_manifest(manifest, opts)
+
+    DashboardPackage
+    |> Ash.Changeset.for_create(:publish, attrs)
+    |> Ash.create(actor: system_actor())
+  end
+
+  # The GitHub client runs in the calling process, so each test serves its own content.
+  defp import_from_github(version, renderer) do
+    Process.put(:github_manifest, manifest_json(version, renderer))
+    Process.put(:github_renderer, renderer)
+    Dashboards.import_package_github(%{source_repo_url: @repo_url, source_commit: "main"}, actor: system_actor())
   end
 
   defp restore_env(key, nil), do: Application.delete_env(:serviceradar_web_ng, key)

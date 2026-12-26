@@ -1251,6 +1251,9 @@ defmodule ServiceRadarWebNGWeb.Admin.DashboardPackageLive.Index do
 
   defp capability_review_note(_capability), do: nil
 
+  defp format_error({:version_already_published, %{version: version}}),
+    do: "version #{version} is already published with different content; raise the version to import a change"
+
   defp format_error({:invalid_settings, errors}) when is_list(errors), do: Enum.join(errors, "; ")
   defp format_error(errors) when is_list(errors), do: Enum.join(errors, "; ")
   defp format_error(error) when is_binary(error), do: error

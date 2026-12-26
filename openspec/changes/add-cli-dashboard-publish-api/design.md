@@ -15,7 +15,7 @@ Constraints:
 **Goals**
 - A CLI-driven publish round-trip that completes in a single `serviceradar-cli dashboard publish --instance … --route … --enable --yes` call, with no LiveView interaction.
 - Defense in depth: bearer-token scope check + RBAC permission check + Ash resource policy. A vulnerability in any one layer SHALL NOT yield publish capability.
-- Safe re-publish: `manifest.id@version` follows the version-overwrite invariant in the capability delta; a re-push with the same bytes is an idempotent retry, and a re-push with different bytes is rejected unless the package is currently `:disabled` or the version was bumped.
+- Apply the [version-overwrite invariant](specs/dashboard-package-publish-api/spec.md#requirement-version-overwrite-invariant) to retries.
 - Safe slug ownership: a slug already bound to package A SHALL NOT be silently rebound to package B by a different author. Conflict surfaces as a structured 409 with the colliding `dashboard_id`.
 - Bounded resource consumption: explicit byte caps on every part of the multipart, rate-limited by token, audit-logged on each successful and failed write.
 - Symmetric disable so the CLI has a clean rollback path without a LiveView trip.
@@ -63,13 +63,11 @@ The check SHALL run inside the same transaction as the `import_json/3` upsert + 
 
 ### Decision 3: Version-overwrite rule
 
-`DashboardPackage.upsert` is keyed on `unique_dashboard_version` ([:dashboard_id, :version]). Re-pushing the same `id@version` is allowed by Ash, but we want stronger guarantees so we don't silently swap renderer bytes under operators' browsers:
-
-- If the upsert resolves to an existing row whose `content_hash` matches the new bytes' SHA256: follow the idempotent retry contract in `specs/dashboard-package-publish-api/spec.md`. Preserve a complete row; if the prior attempt left the renderer object unrecorded, store it and persist its key before returning 200.
-- If the existing row's `content_hash` differs and the existing row is `:enabled` or `:verification_status: "verified"`: reject with 409 `{"error":"version_already_published","dashboard_id","version","existing_content_hash"}`. The CLI surfaces this as a hint to bump `manifest.version` or run disable first.
-- If the existing row is `:disabled` (or revoked): allow the overwrite, but reset `verification_status` to `"pending"` so a subsequent enable re-runs verification.
-
-This rule is enforced in `Packages.import_json/3` (or a sibling `Packages.publish/3` that wraps it) so the LiveView upload path picks it up too.
+Uploads and GitHub imports share the [version-overwrite invariant](specs/dashboard-package-publish-api/spec.md#requirement-version-overwrite-invariant).
+The context checks the version before slug ownership so callers get the version
+error first. The `:publish` action checks the stored state again during the write
+to cover concurrent publications. Bundled packages use a separate `:upsert` so
+upgrades can refresh bundled manifests at startup.
 
 **Alternatives considered:**
 - *Strictly forbid same-version re-push.* Rejected — breaks idempotent retries from the CLI when the response is lost mid-flight (TCP reset, etc.). The same-content retry path is exactly what an idempotent client needs.
@@ -105,7 +103,7 @@ Enable/disable endpoints share a separate 30/min/jti budget — they're cheap an
 - **Risk: long-lived JWTs amplify the blow if a single token leaks.** Mitigation: the cli-device-auth proposal already ships a Settings → CLI sessions revoke flow with `RevokedToken` denylist. Combined with audit-log entries on every publish, a leak is detectable and revocable. We are NOT shortening the JWT TTL further as part of this proposal — that's a separate operational tuning question.
 - **Risk: a malicious author with `cli.dashboard.publish` could publish a renderer that exfiltrates the operator's session via fetch().** Mitigation: out of scope for this proposal — the renderer-CSP problem applies to the existing LiveView upload path equally and is tracked separately. Documented in Open Questions.
 - **Risk: route-slug ownership rule could be raced** (two CLI publishes to the same fresh slug land between the existence-check and the binding-insert). Mitigation: the `DashboardInstance.route_slug` index serializes; the controller wraps the check + bind in a single transaction with `Repo.transaction(fn -> … end)`. Race resolves at the unique index — second writer gets a 409.
-- **Risk: idempotent re-push with the same bytes returns 200 when an attacker would prefer the publish to be silently a no-op (covering tracks).** Mitigation: audit log fires regardless of noop status — every API hop is logged with `{result: :idempotent_noop | :written}`.
+- **Audit risk.** A successful retry can leave the package unchanged. Log every API attempt with its result (`:idempotent_noop` or `:written`) so retries remain visible.
 - **Trade-off: separate `cli.dashboard.{publish,enable,disable}` permissions instead of inheriting `plugins.{stage,approve}`.** Costs three RBAC catalog entries; benefits the principle-of-least-privilege story for orgs that want to grant CLI publish without granting plugin admin. The defaults map both new permissions to admin, so the catalog growth is invisible to existing deployments.
 - **Trade-off: multipart vs pre-signed URL.** Multipart is simpler today (matches the existing LiveView path; CLI is already multipart) but caps the renderer at 50 MB. If a customer ships a 500 MB renderer we'll need a pre-signed-URL flow; not on the near horizon.
 

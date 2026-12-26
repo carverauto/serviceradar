@@ -15,7 +15,7 @@
 
 - [x] 3.1 Add `Packages.publish/3` (sibling of `import_json/3`). Optional `:route_slug` and `:enable_route` opts.
 - [x] 3.2 Add `Packages.bind_route/3`. Honors slug-ownership (no enabled row for a different `dashboard_id` allowed). Returns `{:error, {:slug_in_use, %{owner_dashboard_id: id, route_slug: slug}}}` on conflict.
-- [x] 3.3 Version-overwrite enforcement: same bytes → idempotent noop; different bytes against `:enabled` or `verification_status: "verified"` → `{:error, {:version_already_published, info}}`; different bytes against `:disabled` → allow + reset `verification_status` to `"pending"`.
+- [x] 3.3 Enforce the [version-overwrite invariant](specs/dashboard-package-publish-api/spec.md#requirement-version-overwrite-invariant).
 - [x] 3.4 Slug-bind serializes through the `unique_route_slug` index. Concurrent loser receives 409 from a structured pre-check or, in the rare race window, from the unique-index conflict.
 - [x] 3.5 LiveView upload path (`Admin.DashboardPackageLive.Index`) continues to call the unchanged `import_json/3` shape; the new safety checks now apply to that path too because `import_json/3` re-routes through `publish/3`.
 
