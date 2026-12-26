@@ -178,7 +178,7 @@ all pods.
 | `networkPolicy.calicoLogDenied.selector` | Calico selector for matching pods | `app.kubernetes.io/part-of == 'serviceradar'` |
 | `networkPolicy.calicoLogDenied.order` | Calico policy order (lower is higher priority) | `1000` |
 | `gobgp.api.host` | Address the unauthenticated GoBGP management API listens on. Takes effect only together with `gobgp.service.api.enabled=true`; otherwise the API listens on localhost inside the pod. See [GoBGP management API](#gobgp-management-api) | `127.0.0.1` |
-| `gobgp.service.api.enabled` | Publish the GoBGP management API on the `serviceradar-gobgp` Service, honour `gobgp.api.host`, and admit its port to the GoBGP pod through the shared network policy | `false` |
+| `gobgp.service.api.enabled` | Publish the API port on `serviceradar-gobgp` and apply the [shared ingress rules](#gobgp-management-api) when NetworkPolicy is enabled | `false` |
 | `remoteAccess.desktop.rdp.webRTC.networkPolicy.enabled` | Render an additive core-only ICE egress policy; requires chart-wide NetworkPolicy and RDP | `false` |
 | `remoteAccess.desktop.rdp.webRTC.networkPolicy.allowedCIDRs` | Explicit ICE destination IPv4/IPv6 CIDRs; DNS names and catch-all CIDRs are rejected | `[]` |
 | `remoteAccess.desktop.rdp.webRTC.networkPolicy.allowedUDPPorts` | Explicit ICE UDP destination ports in `1..65535` | `[]` |
@@ -748,14 +748,24 @@ they are unavailable. This chart only provides the hooks the addon uses:
 
 `gobgp.api.port` (default `50051`) must differ from `gobgp.bgp.listenPort` (default `179`) even when the Service does not publish the API.
 
-gobgpd's gRPC management API has no authentication. `gobgp.api.host` takes effect only together with
-`gobgp.service.api.enabled=true`; without the opt-in the API listens on localhost inside the GoBGP pod
-whatever `gobgp.api.host` says, and no Service publishes it. With the network policy enabled, the shared
-ingress rules move out of the shared policy: the `<fullname>-ingress-except-gobgp` policy, which selects
-every other ServiceRadar pod, carries the original shared and ERTS rules unchanged, so those pods, whose
-agent uses the same port number, keep exactly what they had; the `<fullname>-ingress-gobgp` policy, which
-selects only the GoBGP pod, carries the same rules with the API port left out. Remote access needs
-both `gobgp.api.host` (for example `0.0.0.0`) and `gobgp.service.api.enabled=true`.
+The gRPC management API has no authentication. By default, only clients inside the GoBGP pod
+can use it, including the `gobgp` CLI via `kubectl exec`. The chart omits the `serviceradar-gobgp`
+Service unless `gobgp.service.api.enabled` or `gobgp.service.bgp.enabled` is true.
+
+Upgrading recreates the GoBGP pod once and briefly interrupts BGP sessions. Both health probes
+now run `gobgp global` against the API inside the pod and require a response within five seconds.
+Even if `helm upgrade --reuse-values` retains a wildcard host, the chart forces the listener to
+`127.0.0.1` and omits the Service's gRPC port until you enable API publication.
+
+For remote access, enable `networkPolicy.enabled` first (default `false`) and review the sources
+below. Then set `gobgp.service.api.enabled=true` to publish the port and set `gobgp.api.host` to
+a reachable address such as `0.0.0.0`. Without the policy, any pod that can reach that listener
+can change routes.
+
+With NetworkPolicy enabled and API publication disabled, the chart splits shared ingress into
+two policies. `<fullname>-ingress-gobgp` excludes the API port from ordinary and ERTS ingress
+to GoBGP. `<fullname>-ingress-except-gobgp` preserves the original rules for all other selected
+pods, including the agent, which also uses TCP 50051.
 
 When the effective shared port list is empty, the shared rules admit every port and protocol. The TCP
 log collector, when enabled, appends its syslog port to `networkPolicy.ingress.allowedPorts`, so
@@ -764,20 +774,16 @@ list and no opt-in, the GoBGP pod is admitted only on TCP (except the API port),
 protocol outside those three (for example ICMP, on a CNI that enforces it) no longer reaches that one
 pod through the shared rules. Every other pod keeps the unrestricted rules.
 
-On a CNI plugin without `endPort` support a port range admits only its first port. There only the GoBGP
-pod's grants change: they shrink to the first port of each remaining range in `<fullname>-ingress-gobgp`,
-which can be the port after the API port, where nothing listens. The other pods keep their original
-rules in their own policy, and BGP peers admitted through `networkPolicy.ingress.gobgpExternal` are not
-affected because that rule names a single port.
+CNI plugins that ignore `endPort` admit only the first port of each range. Splitting a range
+around the API port can therefore admit the next higher port on the GoBGP pod. The separate
+`networkPolicy.ingress.gobgpExternal` rule uses a single BGP port and is unaffected.
 
-`networkPolicy.enabled` is `false` by default. Without it, setting both values exposes the API to every
-pod that can reach the GoBGP pod. Enable the network policy first.
-
-Once both values are set and the network policy is enabled, the shared policy admits `gobgp.api.port`, when
-`networkPolicy.ingress.allowedPorts` lists it (the default lists 50051), from every source in
-`networkPolicy.ingress`: `allowSameNamespace` (on by default), `allowedNamespaces` and `allowedCIDRs`.
-The chart has no source list for this API alone: those settings also govern the other ServiceRadar pods,
-and every source they admit can change routes. Check that you trust all of them before you opt in.
+With API publication enabled, the shared policy applies unchanged. When the effective port list
+allows `gobgp.api.port` (as it does for 50051 by default), every source allowed by
+`networkPolicy.ingress.allowSameNamespace` (on by default), `allowedNamespaces` and `allowedCIDRs`
+can reach the remote listener. ERTS sources also have access if their configured ports include
+the API port. The chart has no separate source list for the API. Trust each allowed source
+to change routes before enabling remote access.
 
 ### RFC3164 sender time zones
 
