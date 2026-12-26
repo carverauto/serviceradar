@@ -105,6 +105,10 @@ defmodule ServiceRadarWebNGWeb.Api.UserGroupControllerTest do
            |> put(~p"/api/admin/user-groups/#{group_id}/homepage", %{"choice" => "invalid:target"})
            |> json_response(422)
 
+    assert conn
+           |> put(~p"/api/admin/user-groups/#{group_id}/homepage", %{"homepage" => %{"kind" => "overview"}})
+           |> json_response(422)
+
     removed =
       conn
       |> delete(~p"/api/admin/user-groups/#{group_id}/members/#{member.id}")

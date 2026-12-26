@@ -58,11 +58,13 @@ defmodule ServiceRadarWebNG.OAuth.MobileDevices do
   """
   @spec revoke(Scope.t(), String.t()) :: :ok | {:error, :not_found | :temporarily_unavailable}
   def revoke(%Scope{} = scope, id) do
-    with {:ok, %McpOAuthGrant{client_id: @client_id} = grant} <- McpOAuthGrant.get_by_id(id, actor: @actor),
+    with {:ok, %McpOAuthGrant{client_id: @client_id} = grant} <-
+           McpOAuthGrant.get_by_id(id, actor: @actor, not_found_error?: false),
          true <- Ash.can?({grant, :revoke}, scope),
          true <- grant.user_id == scope.user.id or Ash.can?({McpOAuthGrant, :mobile_devices}, scope) do
       Server.revoke_grant(grant, actor_id: scope.user.id, user_id: grant.user_id, route: "/settings/mobile-devices")
     else
+      {:error, _reason} -> {:error, :temporarily_unavailable}
       _missing_or_not_allowed -> {:error, :not_found}
     end
   end

@@ -43,12 +43,12 @@ defmodule ServiceRadarWebNGWeb.Api.UserPreferencesController do
   def update(conn, params) do
     scope = conn.assigns.current_scope
     has_timezone? = Map.has_key?(params, "timezone")
-    has_homepage? = Map.has_key?(params, "homepage") or Map.has_key?(params, "homepage_choice")
+    has_homepage? = Map.has_key?(params, "homepage_choice")
 
     if not has_timezone? and not has_homepage? do
       conn
       |> put_status(:bad_request)
-      |> json(%{error: "bad_request", message: "Provide timezone, homepage, or homepage_choice"})
+      |> json(%{error: "bad_request", message: "Provide timezone or homepage_choice"})
     else
       with {:ok, user} <- reload_self(scope),
            user_scope = %{scope | user: user},
@@ -233,9 +233,6 @@ defmodule ServiceRadarWebNGWeb.Api.UserPreferencesController do
   end
 
   defp decode_homepage_param(%{"homepage_choice" => choice}), do: Homepage.decode_choice(choice)
-  defp decode_homepage_param(%{"homepage" => nil}), do: {:ok, nil}
-  defp decode_homepage_param(%{"homepage" => map}) when is_map(map), do: HomepageValue.normalize(map)
-  defp decode_homepage_param(%{"homepage" => _}), do: {:error, "must be a map or null"}
 
   defp preferences_to_json(user, scope) do
     stored = HomepageValue.stored(user.homepage)

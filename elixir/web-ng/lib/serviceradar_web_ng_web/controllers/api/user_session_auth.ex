@@ -5,49 +5,26 @@ defmodule ServiceRadarWebNGWeb.Api.UserSessionAuth do
 
   alias ServiceRadarWebNG.Accounts
   alias ServiceRadarWebNG.Accounts.Scope
-  alias ServiceRadarWebNG.OAuth.IdP
+  alias ServiceRadarWebNG.Auth.Guardian
 
   @doc """
   Checks whether the current interactive request satisfies sudo mode (`Accounts.sudo_mode?/2`).
 
-  Sudo mode requires a fresh `"sudo_authenticated_at"` reauthentication
-  timestamp in the Phoenix session.
+  Sudo mode requires the request's browser session to belong to the
+  authenticated user and to hold a fresh `"sudo_authenticated_at"`
+  reauthentication timestamp.
   """
   @spec sudo_authenticated?(Plug.Conn.t()) :: boolean()
-  def sudo_authenticated?(%Plug.Conn{assigns: %{current_scope: %Scope{user: %{id: _} = user}}} = conn) do
-    case get_session_safe(conn, "sudo_authenticated_at") do
-      sudo_at when is_integer(sudo_at) -> Accounts.sudo_mode?(user, DateTime.from_unix!(sudo_at))
+  def sudo_authenticated?(%Plug.Conn{assigns: %{current_scope: %Scope{user: %{id: id} = user}}} = conn) do
+    with true <- session_user?(conn, id),
+         sudo_at when is_integer(sudo_at) <- get_session_safe(conn, "sudo_authenticated_at") do
+      Accounts.sudo_mode?(user, DateTime.from_unix!(sudo_at))
+    else
       _ -> false
     end
   end
 
   def sudo_authenticated?(_conn), do: false
-
-  @doc """
-  Extracts `ServiceRadarWebNG.OAuth.IdP` session metadata from the connection,
-  falling back to `conn.assigns[:sign_in][:issued_at]` for bearer `typ: "access"`
-  requests so `SessionApproval.run/4` still enforces token revocation timestamps.
-  """
-  @spec idp_from_conn(Plug.Conn.t()) :: map()
-  def idp_from_conn(%Plug.Conn{} = conn) do
-    idp =
-      if is_binary(get_session_safe(conn, "user_token")) do
-        IdP.from_conn(conn)
-      else
-        %{
-          auth_method: get_in(conn.assigns, [:sign_in, :auth_method]) || :password,
-          idp_iss: nil,
-          idp_sid: nil,
-          idp_refresh_token: nil,
-          session_issued_at: nil
-        }
-      end
-
-    case idp[:session_issued_at] do
-      nil -> Map.put(idp, :session_issued_at, get_in(conn.assigns, [:sign_in, :issued_at]))
-      _ -> idp
-    end
-  end
 
   @doc """
   Returns an actor map suitable for Ash calls that also inspect `actor.permissions`.
@@ -79,6 +56,15 @@ defmodule ServiceRadarWebNGWeb.Api.UserSessionAuth do
   @spec format_datetime(DateTime.t() | nil) :: String.t() | nil
   def format_datetime(nil), do: nil
   def format_datetime(%DateTime{} = dt), do: DateTime.to_iso8601(dt)
+
+  defp session_user?(conn, user_id) do
+    with token when is_binary(token) <- get_session_safe(conn, "user_token"),
+         %{claims: %{"sub" => sub}} when is_binary(sub) <- Guardian.peek(token) do
+      Plug.Crypto.secure_compare(sub, "user:#{user_id}")
+    else
+      _ -> false
+    end
+  end
 
   defp get_session_safe(conn, key) do
     if session_fetched?(conn), do: get_session(conn, key)

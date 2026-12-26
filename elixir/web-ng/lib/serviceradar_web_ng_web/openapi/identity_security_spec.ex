@@ -20,6 +20,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
         "delete" =>
           op("Revoke a CLI session", "CLI Sessions",
             security: user_bound_security(),
+            errors: %{"503" => "Token revocation unavailable; retry"},
             parameters: [path_param("jti", %{"type" => "string"})],
             response: "CliSession",
             description:
@@ -39,6 +40,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
         "delete" =>
           op("Revoke own MCP session", "MCP Sessions",
             security: interactive_security(),
+            errors: %{"503" => "Grant revocation unavailable; retry"},
             parameters: [id_param()],
             response: "RevokeStatus",
             description:
@@ -49,6 +51,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
         "get" =>
           op("List mobile devices", "Mobile Devices",
             security: interactive_security(),
+            errors: %{"503" => "Devices temporarily unavailable; retry"},
             parameters: [
               query_param("view", %{"type" => "string", "enum" => ["mine", "all"], "default" => "mine"}),
               query_param("page", %{"type" => "integer", "minimum" => 1, "maximum" => 10_000, "default" => 1})
@@ -62,6 +65,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
         "delete" =>
           op("Revoke mobile device session", "Mobile Devices",
             security: interactive_security(),
+            errors: %{"503" => "Device sign-out unavailable; retry"},
             parameters: [id_param()],
             response: "RevokeStatus",
             description:
@@ -103,6 +107,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
         "post" =>
           op("Unlock an account lockout", "Auth Lockouts",
             security: user_bound_security(),
+            errors: %{"409" => "Lockout is already cleared or expired"},
             parameters: [id_param()],
             body: "AuthLockoutUnlockRequest",
             required_body: false,
@@ -250,7 +255,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
       "/api/v1/user/email" => %{
         "put" =>
           op("Update current user email", "User Self-Service",
-            security: interactive_security(),
+            security: sudo_security(),
             body: "UserEmailUpdate",
             response: "UserPreferences",
             description:
@@ -260,7 +265,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
       "/api/v1/user/password" => %{
         "put" =>
           op("Update current user password", "User Self-Service",
-            security: interactive_security(),
+            security: sudo_security(),
             body: "UserPasswordUpdate",
             response: "PasswordUpdateResult",
             description:
@@ -276,7 +281,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
           ),
         "post" =>
           op("Create a personal OAuth API credential", "User API Credentials",
-            security: interactive_security(),
+            security: sudo_security(),
             body: "OAuthClientCreate",
             status: "201",
             response: "OAuthClientWithSecret",
@@ -286,7 +291,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
       "/api/v1/user/api-credentials/{id}/revoke" => %{
         "post" =>
           op("Revoke a personal OAuth API credential", "User API Credentials",
-            security: interactive_security(),
+            security: sudo_security(),
             parameters: [id_param()],
             response: "OAuthClient",
             description:
@@ -296,7 +301,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
       "/api/v1/user/api-credentials/{id}" => %{
         "delete" =>
           op("Delete a personal OAuth API credential", "User API Credentials",
-            security: interactive_security(),
+            security: sudo_security(),
             parameters: [id_param()],
             response: "DeleteStatus",
             description: "Permanently deletes own OAuth client record. Requires sudo mode and interactive user session."
@@ -311,7 +316,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
           ),
         "post" =>
           op("Create a docs-search OAuth credential", "User API Credentials",
-            security: interactive_security(),
+            security: sudo_security(),
             body: "DocsSearchClientCreate",
             status: "201",
             response: "OAuthClientWithSecret",
@@ -321,7 +326,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
       "/api/v1/user/docs-search-credentials/{id}/rotate" => %{
         "post" =>
           op("Rotate a docs-search OAuth credential secret", "User API Credentials",
-            security: interactive_security(),
+            security: sudo_security(),
             parameters: [id_param()],
             response: "OAuthClientWithSecret",
             description:
@@ -331,7 +336,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
       "/api/v1/user/docs-search-credentials/{id}/revoke" => %{
         "post" =>
           op("Revoke a docs-search OAuth credential", "User API Credentials",
-            security: interactive_security(),
+            security: sudo_security(),
             parameters: [id_param()],
             response: "OAuthClient",
             description: "Requires sudo mode and interactive user session."
@@ -340,7 +345,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
       "/api/v1/user/docs-search-credentials/{id}" => %{
         "delete" =>
           op("Delete a docs-search OAuth credential", "User API Credentials",
-            security: interactive_security(),
+            security: sudo_security(),
             parameters: [id_param()],
             response: "DeleteStatus",
             description: "Requires sudo mode and interactive user session."
@@ -534,11 +539,10 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
       "UserGroupHomepageUpdate" =>
         object(
           %{
-            "choice" => %{"type" => "string"},
-            "homepage" => %{"type" => "object", "nullable" => true, "additionalProperties" => true},
+            "choice" => %{"type" => "string", "nullable" => true},
             "priority" => %{"type" => "integer", "minimum" => 0, "maximum" => 10_000, "nullable" => true}
           },
-          []
+          ["choice"]
         ),
       "GroupRoleProfileAssign" => object(%{"role_profile_id" => uuid()}, ["role_profile_id"]),
       "UserGroupRoleProfile" =>
@@ -628,8 +632,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
         object(
           %{
             "timezone" => %{"type" => "string"},
-            "homepage_choice" => %{"type" => "string"},
-            "homepage" => %{"type" => "object", "nullable" => true, "additionalProperties" => true}
+            "homepage_choice" => %{"type" => "string", "nullable" => true}
           },
           []
         ),
@@ -739,6 +742,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
   defp op(summary, tag, opts) do
     status = Keyword.get(opts, :status, "200")
     response = Keyword.get(opts, :response, "AnyObject")
+    errors = Map.new(Keyword.get(opts, :errors, %{}), fn {code, desc} -> {code, %{"description" => desc}} end)
 
     base = %{
       "summary" => summary,
@@ -755,6 +759,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
         "404" => %{"description" => "Not found"},
         "422" => %{"description" => "Validation error"}
       }
+      |> Map.merge(errors)
     }
 
     base =
@@ -784,6 +789,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
 
   defp user_bound_security, do: [%{"bearerAuth" => []}, %{"apiKeyAuth" => []}]
   defp interactive_security, do: [%{"sessionAuth" => []}, %{"bearerAuth" => []}]
+  defp sudo_security, do: [%{"sessionAuth" => []}]
 
   defp id_param, do: %{"$ref" => "#/components/parameters/IdPathParam"}
 

@@ -85,6 +85,9 @@ defmodule ServiceRadarWebNGWeb.Api.McpSessionController do
 
       {:error, :not_found} ->
         {:error, :not_found}
+
+      {:error, error} ->
+        {:error, error}
     end
   end
 
@@ -93,7 +96,8 @@ defmodule ServiceRadarWebNGWeb.Api.McpSessionController do
 
     case McpOAuthGrant.get_by_id(id, actor: actor, not_found_error?: false) do
       {:ok, %McpOAuthGrant{client_id: @client_id} = grant} -> {:ok, grant}
-      _ -> {:error, :not_found}
+      {:ok, _missing_or_other_client} -> {:error, :not_found}
+      {:error, error} -> {:error, error}
     end
   end
 

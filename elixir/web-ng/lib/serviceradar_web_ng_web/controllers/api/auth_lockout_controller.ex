@@ -68,17 +68,20 @@ defmodule ServiceRadarWebNGWeb.Api.AuthLockoutController do
          {:ok, %AuthLockout{} = lockout} <-
            AuthLockout |> Ash.get(lockout_id, scope: refreshed_scope, not_found_error?: false) |> normalize_get(),
          {:ok, reason} <- parse_reason(params["reason"]) do
-      if lockout.cleared_at do
-        conn
-        |> put_status(:conflict)
-        |> json(%{error: "already_cleared", message: "Lockout is already cleared"})
-      else
-        admin_id = to_string(refreshed_scope.user.id)
+      case lockout_status(lockout) do
+        :active ->
+          admin_id = to_string(refreshed_scope.user.id)
 
-        case Lockouts.unlock(lockout, admin_id, reason) do
-          {:ok, updated} -> json(conn, lockout_to_json(updated))
-          {:error, error} -> {:error, error}
-        end
+          case Lockouts.unlock(lockout, admin_id, reason) do
+            {:ok, updated} -> json(conn, lockout_to_json(updated))
+            {:error, error} -> {:error, error}
+          end
+
+        :cleared ->
+          conflict(conn, "already_cleared", "Lockout is already cleared")
+
+        :expired ->
+          conflict(conn, "already_expired", "Lockout has already expired")
       end
     else
       {:error, :permission_revoked} ->
@@ -180,6 +183,12 @@ defmodule ServiceRadarWebNGWeb.Api.AuthLockoutController do
   end
 
   defp format_datetime(value), do: UserSessionAuth.format_datetime(value)
+
+  defp conflict(conn, error, message) do
+    conn
+    |> put_status(:conflict)
+    |> json(%{error: error, message: message})
+  end
 
   defp forbidden(conn, message) do
     conn

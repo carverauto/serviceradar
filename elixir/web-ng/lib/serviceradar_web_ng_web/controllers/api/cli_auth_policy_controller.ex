@@ -64,7 +64,7 @@ defmodule ServiceRadarWebNGWeb.Api.CliAuthPolicyController do
   defp current_policy do
     actor = SystemActor.system(:cli_auth_policy)
 
-    case AuthorizationSettings.get_settings(actor: actor) do
+    case AuthorizationSettings.get_settings(actor: actor, not_found_error?: false) do
       {:ok, %AuthorizationSettings{} = settings} ->
         {:ok, policy_to_json(settings)}
 

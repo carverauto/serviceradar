@@ -243,7 +243,8 @@ defmodule ServiceRadarWebNGWeb.Api.RbacGrantController do
          |> Ash.Query.for_read(:for_privilege_boundary, %{id: group_id}, actor: actor)
          |> Ash.read_one(actor: actor) do
       {:ok, %UserGroup{} = group} -> {:ok, group}
-      _ -> {:error, :not_found}
+      {:ok, nil} -> {:error, :not_found}
+      {:error, error} -> {:error, error}
     end
   end
 

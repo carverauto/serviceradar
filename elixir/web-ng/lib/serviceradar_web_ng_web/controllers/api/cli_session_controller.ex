@@ -64,6 +64,7 @@ defmodule ServiceRadarWebNGWeb.Api.CliSessionController do
           query =
             CliSession
             |> Ash.Query.for_read(:active_by_user, %{user_id: refreshed_scope.user.id}, actor: actor)
+            |> Ash.Query.filter(expires_at > now())
             |> Ash.Query.sort(issued_at: :desc)
             |> Ash.Query.limit(limit)
 
@@ -112,6 +113,14 @@ defmodule ServiceRadarWebNGWeb.Api.CliSessionController do
           {:ok, updated} ->
             json(conn, session_to_json(updated, can_revoke_any?))
 
+          {:error, :revocation_unavailable} ->
+            conn
+            |> put_status(:service_unavailable)
+            |> json(%{
+              error: "temporarily_unavailable",
+              message: "The CLI session could not be revoked. Try again."
+            })
+
           {:error, error} ->
             {:error, error}
         end
@@ -124,6 +133,9 @@ defmodule ServiceRadarWebNGWeb.Api.CliSessionController do
 
       {:error, :not_found} ->
         {:error, :not_found}
+
+      {:error, error} ->
+        {:error, error}
     end
   end
 
@@ -132,7 +144,8 @@ defmodule ServiceRadarWebNGWeb.Api.CliSessionController do
 
     case CliSession.get_by_jti(jti, actor: actor, not_found_error?: false) do
       {:ok, %CliSession{} = session} -> {:ok, session}
-      _ -> {:error, :not_found}
+      {:ok, nil} -> {:error, :not_found}
+      {:error, error} -> {:error, error}
     end
   end
 
@@ -175,7 +188,7 @@ defmodule ServiceRadarWebNGWeb.Api.CliSessionController do
       jti: session.jti,
       client_id: session.client_id,
       scope: session.scope,
-      status: Atom.to_string(session.status),
+      status: session_status(session),
       issued_at: format_datetime(session.issued_at),
       expires_at: format_datetime(session.expires_at),
       last_used_at: format_datetime(session.last_used_at),
@@ -186,6 +199,12 @@ defmodule ServiceRadarWebNGWeb.Api.CliSessionController do
 
     if include_user_id?, do: Map.put(base, :user_id, session.user_id), else: base
   end
+
+  defp session_status(%CliSession{status: :active, expires_at: %DateTime{} = expires_at}) do
+    if DateTime.after?(expires_at, DateTime.utc_now()), do: "active", else: "expired"
+  end
+
+  defp session_status(%CliSession{status: status}), do: Atom.to_string(status)
 
   defp format_datetime(value), do: UserSessionAuth.format_datetime(value)
 

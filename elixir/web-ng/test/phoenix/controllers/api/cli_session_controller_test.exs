@@ -1,6 +1,8 @@
 defmodule ServiceRadarWebNGWeb.Api.CliSessionControllerTest do
   use ServiceRadarWebNGWeb.ConnCase, async: false
 
+  import Ecto.Query
+
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Identity.CliSession
   alias ServiceRadar.Identity.DeviceAuthorization
@@ -11,6 +13,7 @@ defmodule ServiceRadarWebNGWeb.Api.CliSessionControllerTest do
   alias ServiceRadarWebNG.AccountsFixtures
   alias ServiceRadarWebNG.Auth.Guardian
   alias ServiceRadarWebNG.Auth.TokenRevocation
+  alias ServiceRadarWebNG.Repo
 
   @moduletag :web_ng_shared_fixture_db
 
@@ -93,6 +96,29 @@ defmodule ServiceRadarWebNGWeb.Api.CliSessionControllerTest do
     assert {:error, :revoked} = TokenRevocation.check_revoked(session.jti)
   end
 
+  test "a session past expires_at but not yet swept is listed as expired, never active" do
+    viewer = AccountsFixtures.user_fixture(%{role: :viewer})
+    admin = AccountsFixtures.user_fixture(%{role: :admin})
+    live = mint_session(viewer, "BCDF-LMNP")
+    lapsed = mint_session(viewer, "GHJK-QRST")
+    expire!(lapsed)
+
+    own = build_conn() |> log_in_api_user(viewer) |> get(~p"/api/v1/cli-sessions") |> json_response(200)
+    own_jtis = Enum.map(own["sessions"], & &1["jti"])
+    assert live.jti in own_jtis
+    refute lapsed.jti in own_jtis
+
+    all =
+      build_conn()
+      |> log_in_api_user(admin)
+      |> get(~p"/api/v1/cli-sessions?user_id=#{viewer.id}")
+      |> json_response(200)
+
+    statuses = Map.new(all["sessions"], &{&1["jti"], &1["status"]})
+    assert statuses[live.jti] == "active"
+    assert statuses[lapsed.jti] == "expired"
+  end
+
   test "caller missing cli.session permissions receives 403" do
     viewer = AccountsFixtures.user_fixture(%{role: :viewer})
 
@@ -141,6 +167,14 @@ defmodule ServiceRadarWebNGWeb.Api.CliSessionControllerTest do
       )
 
     session
+  end
+
+  defp expire!(session) do
+    {1, _} =
+      Repo.update_all(
+        from(s in "cli_sessions", prefix: "platform", where: s.jti == ^session.jti),
+        set: [expires_at: DateTime.add(DateTime.utc_now(), -60, :second)]
+      )
   end
 
   defp restrict_user(user, permissions) do

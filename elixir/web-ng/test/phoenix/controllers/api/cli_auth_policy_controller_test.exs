@@ -73,6 +73,28 @@ defmodule ServiceRadarWebNGWeb.Api.CliAuthPolicyControllerTest do
     assert conn |> get(~p"/api/admin/cli-auth-policy") |> json_response(200) == updated
   end
 
+  test "without a stored policy GET returns the defaults and a partial PUT creates the policy" do
+    ServiceRadar.Repo.query!("DELETE FROM platform.authorization_settings")
+    user = user_with_permissions(viewer_user_fixture(), ["cli.policy.manage"])
+    conn = log_in_api_user(build_conn(), user)
+
+    defaults = %{
+      "cli_auth_enabled" => true,
+      "cli_session_ttl_days" => 30,
+      "cli_allowed_scopes" => ["dashboard.publish", "plugin.publish", "plugins.manage", "edge.manage"]
+    }
+
+    assert conn |> get(~p"/api/admin/cli-auth-policy") |> json_response(200) == defaults
+
+    updated =
+      conn
+      |> put(~p"/api/admin/cli-auth-policy", %{"cli_session_ttl_days" => 7})
+      |> json_response(200)
+
+    assert updated == Map.put(defaults, "cli_session_ttl_days", 7)
+    assert conn |> get(~p"/api/admin/cli-auth-policy") |> json_response(200) == updated
+  end
+
   test "operator without cli.policy.manage receives 403" do
     operator = operator_user_fixture()
     refute "cli.policy.manage" in Catalog.permissions_for_role(:operator)

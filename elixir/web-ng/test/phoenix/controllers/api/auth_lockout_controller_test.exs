@@ -94,6 +94,25 @@ defmodule ServiceRadarWebNGWeb.Api.AuthLockoutControllerTest do
       )
   end
 
+  test "an expired lockout cannot be unlocked" do
+    admin = admin_user_fixture()
+    lockout = create_lockout!("expired-lockout@example.com")
+
+    {1, _} =
+      Repo.update_all(
+        from(l in "auth_lockouts", prefix: "platform", where: l.id == type(^lockout.id, :binary_id)),
+        set: [expires_at: DateTime.add(DateTime.truncate(DateTime.utc_now(), :second), -60, :second)]
+      )
+
+    assert build_conn()
+           |> log_in_api_user(admin)
+           |> post(~p"/api/admin/auth/lockouts/#{lockout.id}/unlock", %{})
+           |> json_response(409)
+           |> Access.get("error") == "already_expired"
+
+    assert is_nil(Ash.get!(AuthLockout, lockout.id, actor: SystemActor.system(:auth_lockout_controller_test)).cleared_at)
+  end
+
   defp create_lockout!(actor_id) do
     AuthLockout.lock_actor!(
       %{

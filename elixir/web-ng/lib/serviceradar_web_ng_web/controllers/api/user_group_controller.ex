@@ -267,14 +267,7 @@ defmodule ServiceRadarWebNGWeb.Api.UserGroupController do
     Homepage.decode_choice(choice)
   end
 
-  defp resolve_homepage_param(%{"homepage" => nil}), do: {:ok, nil}
-
-  defp resolve_homepage_param(%{"homepage" => homepage}) when is_map(homepage) do
-    HomepageValue.normalize(homepage)
-  end
-
-  defp resolve_homepage_param(%{"homepage" => _}), do: {:error, "must be a map or null"}
-  defp resolve_homepage_param(_params), do: {:error, "choice or homepage is required"}
+  defp resolve_homepage_param(_params), do: {:error, "choice is required"}
 
   defp parse_priority(nil), do: {:ok, nil}
   defp parse_priority(value) when is_integer(value) and value in 0..10_000, do: {:ok, value}

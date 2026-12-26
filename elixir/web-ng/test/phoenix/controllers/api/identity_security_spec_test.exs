@@ -115,6 +115,48 @@ defmodule ServiceRadarWebNGWeb.Api.IdentitySecuritySpecTest do
     refute Map.has_key?(schemas["DashboardGrantRequest"]["properties"], "access")
   end
 
+  test "sudo operations require the browser session and never advertise bearer authentication" do
+    paths = AdminSpec.document()["paths"]
+
+    for {path, method} <- [
+          {"/api/v1/user/email", "put"},
+          {"/api/v1/user/password", "put"},
+          {"/api/v1/user/api-credentials", "post"},
+          {"/api/v1/user/api-credentials/{id}/revoke", "post"},
+          {"/api/v1/user/api-credentials/{id}", "delete"},
+          {"/api/v1/user/docs-search-credentials", "post"},
+          {"/api/v1/user/docs-search-credentials/{id}/rotate", "post"},
+          {"/api/v1/user/docs-search-credentials/{id}/revoke", "post"},
+          {"/api/v1/user/docs-search-credentials/{id}", "delete"}
+        ] do
+      assert get_in(paths, [path, method, "security"]) == [%{"sessionAuth" => []}],
+             "#{String.upcase(method)} #{path} must require sessionAuth only"
+    end
+  end
+
+  test "operations document the conflict and retryable failures they return" do
+    paths = AdminSpec.document()["paths"]
+
+    assert get_in(paths, ["/api/admin/auth/lockouts/{id}/unlock", "post", "responses", "409"])
+
+    for {path, method} <- [
+          {"/api/v1/cli-sessions/{jti}", "delete"},
+          {"/api/v1/mcp-sessions/{id}", "delete"},
+          {"/api/v1/mobile-devices", "get"},
+          {"/api/v1/mobile-devices/{id}", "delete"}
+        ] do
+      assert get_in(paths, [path, method, "responses", "503"]), "#{String.upcase(method)} #{path} must document 503"
+    end
+  end
+
+  test "homepage updates accept only the encoded choice" do
+    schemas = IdentitySecuritySpec.schemas()
+
+    assert schemas["UserGroupHomepageUpdate"]["properties"] |> Map.keys() |> Enum.sort() == ["choice", "priority"]
+    assert schemas["UserGroupHomepageUpdate"]["required"] == ["choice"]
+    assert schemas["UserPreferencesUpdate"]["properties"] |> Map.keys() |> Enum.sort() == ["homepage_choice", "timezone"]
+  end
+
   test "identity security schemas never emit an empty required array" do
     schemas = IdentitySecuritySpec.schemas()
 
@@ -123,8 +165,7 @@ defmodule ServiceRadarWebNGWeb.Api.IdentitySecuritySpecTest do
     end
 
     for name <- ~w(
-          CliAuthPolicyUpdate AuthLockoutUnlockRequest UserGroupHomepageUpdate
-          UserPreferencesUpdate UserGroupUpdate
+          CliAuthPolicyUpdate AuthLockoutUnlockRequest UserPreferencesUpdate UserGroupUpdate
         ) do
       refute Map.has_key?(schemas[name], "required"), "schema #{name} should omit required"
     end

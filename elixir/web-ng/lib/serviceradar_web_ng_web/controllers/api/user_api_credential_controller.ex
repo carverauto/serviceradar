@@ -17,6 +17,7 @@ defmodule ServiceRadarWebNGWeb.Api.UserApiCredentialController do
   alias ServiceRadar.Identity.OAuthClient
   alias ServiceRadar.Identity.OAuthClient.Credentials
   alias ServiceRadarWebNG.Api.OauthScopes
+  alias ServiceRadarWebNG.OAuth.IdP
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Api.UserSessionAuth
   alias ServiceRadarWebNGWeb.BrowserApproval
@@ -57,7 +58,7 @@ defmodule ServiceRadarWebNGWeb.Api.UserApiCredentialController do
          {:ok, scopes} <- parse_scopes(params["scopes"]) do
       user = refreshed_scope.user
       description = trim_or_nil(params["description"])
-      idp = UserSessionAuth.idp_from_conn(conn)
+      idp = IdP.from_conn(conn)
 
       create_fn = fn ->
         Credentials.create_client(user.id,
@@ -191,7 +192,7 @@ defmodule ServiceRadarWebNGWeb.Api.UserApiCredentialController do
          {:ok, name} <- parse_name(params["name"]) do
       user = refreshed_scope.user
       description = trim_or_nil(params["description"])
-      idp = UserSessionAuth.idp_from_conn(conn)
+      idp = IdP.from_conn(conn)
 
       create_fn = fn ->
         Credentials.create_docs_search_client(user.id,
@@ -238,7 +239,7 @@ defmodule ServiceRadarWebNGWeb.Api.UserApiCredentialController do
          :ok <- require_sudo(conn),
          {:ok, client_id} <- UserSessionAuth.cast_uuid(id),
          {:ok, %OAuthClient{} = client} <- find_own_docs_search_client(client_id, refreshed_scope) do
-      idp = UserSessionAuth.idp_from_conn(conn)
+      idp = IdP.from_conn(conn)
       rotate_fn = fn -> Credentials.rotate_docs_search_client(client, scope: refreshed_scope) end
 
       case BrowserApproval.client_credentials(refreshed_scope.user, idp, rotate_fn) do
@@ -266,6 +267,9 @@ defmodule ServiceRadarWebNGWeb.Api.UserApiCredentialController do
 
       {:error, :not_found} ->
         {:error, :not_found}
+
+      {:error, error} ->
+        {:error, error}
     end
   end
 
@@ -347,8 +351,14 @@ defmodule ServiceRadarWebNGWeb.Api.UserApiCredentialController do
           {:error, :not_found}
         end
 
-      _ ->
+      {:ok, nil} ->
         {:error, :not_found}
+
+      {:error, %Ash.Error.Forbidden{}} ->
+        {:error, :not_found}
+
+      {:error, error} ->
+        {:error, error}
     end
   end
 
@@ -360,8 +370,8 @@ defmodule ServiceRadarWebNGWeb.Api.UserApiCredentialController do
           nil -> {:error, :not_found}
         end
 
-      _ ->
-        {:error, :not_found}
+      {:error, error} ->
+        {:error, error}
     end
   end
 
