@@ -15,9 +15,15 @@ defmodule ServiceRadarWebNGWeb.Router.DevRoutesAccessDbTest do
   @paths ["/dev/mailbox/json" | @live_paths]
 
   setup do
-    previous = Application.get_env(:serviceradar_web_ng, :dev_routes)
+    previous = Application.fetch_env(:serviceradar_web_ng, :dev_routes)
     Application.put_env(:serviceradar_web_ng, :dev_routes, true)
-    on_exit(fn -> Application.put_env(:serviceradar_web_ng, :dev_routes, previous) end)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:serviceradar_web_ng, :dev_routes, value)
+        :error -> Application.delete_env(:serviceradar_web_ng, :dev_routes)
+      end
+    end)
   end
 
   test "an anonymous visitor is sent to log-in", %{conn: conn} do

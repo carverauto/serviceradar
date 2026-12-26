@@ -1025,7 +1025,7 @@ defmodule ServiceRadarWebNGWeb.UserAuth do
 
   defp dev_tools_access(scope) do
     cond do
-      not Application.get_env(:serviceradar_web_ng, :dev_routes, false) -> :disabled
+      Application.get_env(:serviceradar_web_ng, :dev_routes) != true -> :disabled
       scope == nil or scope.user == nil -> :unauthenticated
       ServiceRadarWebNG.RBAC.can?(scope, @dev_tools_permission) -> :ok
       true -> :forbidden
