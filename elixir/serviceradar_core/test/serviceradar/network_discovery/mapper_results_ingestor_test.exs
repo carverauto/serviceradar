@@ -2486,6 +2486,43 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
     end
   end
 
+  describe "remap_interface_records/2" do
+    test "rewrites stale device ids and clears prior classification fields on redirect" do
+      records = [
+        %{
+          device_id: "sr:source",
+          interface_uid: "ifindex:1",
+          classifications: ["wan"],
+          classification_meta: %{"rule" => "source-only"},
+          classification_source: "rules"
+        },
+        %{
+          device_id: "sr:sibling",
+          interface_uid: "ifindex:2",
+          classifications: ["lan"],
+          classification_meta: %{"rule" => "keep"},
+          classification_source: "rules"
+        }
+      ]
+
+      remapped =
+        MapperResultsIngestor.remap_interface_records(records, %{
+          "sr:source" => "sr:survivor",
+          "sr:sibling" => "sr:sibling"
+        })
+
+      assert [redirected, untouched] = remapped
+      assert redirected.device_id == "sr:survivor"
+      assert redirected.interface_uid == "ifindex:1"
+      refute Map.has_key?(redirected, :classifications)
+      refute Map.has_key?(redirected, :classification_meta)
+      refute Map.has_key?(redirected, :classification_source)
+
+      assert untouched == Enum.at(records, 1)
+      assert MapperResultsIngestor.remap_interface_records(records, %{}) == records
+    end
+  end
+
   defp claimed_index(rows, base \\ nil) do
     index =
       if base,

@@ -421,6 +421,7 @@ SERIAL_INTEGRATION_MODULE_COUNTS = {
     "test/serviceradar/network_discovery/contained_dgraph_projection_test.exs": 1,
     "test/serviceradar/network_discovery/horizon_egress_prune_dgraph_test.exs": 1,
     "test/serviceradar/network_discovery/mapper_dgraph_projection_test.exs": 1,
+    "test/serviceradar/network_discovery/mapper_interfaces_fence_db_test.exs": 1,
     "test/serviceradar/network_discovery/mapper_graph_ingestion_test.exs": 1,
     "test/serviceradar/network_discovery/mapper_job_run_now_test.exs": 1,
     "test/serviceradar/network_discovery/mapper_job_snmp_credential_backfill_worker_test.exs": 1,

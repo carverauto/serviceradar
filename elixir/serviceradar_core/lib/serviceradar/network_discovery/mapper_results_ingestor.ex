@@ -30,6 +30,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   alias ServiceRadar.Inventory.Identity.Ids
   alias ServiceRadar.Inventory.Identity.InterfaceMacs
   alias ServiceRadar.Inventory.Identity.Mac
+  alias ServiceRadar.Inventory.Identity.Resolver
   alias ServiceRadar.Inventory.IdentityReconciler
   alias ServiceRadar.Inventory.Interface
   alias ServiceRadar.Inventory.InterfaceClassifier
@@ -77,64 +78,218 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   def ingest_interfaces(message, _status) do
     actor = SystemActor.system(:mapper_interface_ingestor)
 
-    with {:ok, updates} <- decode_payload(message),
-         records = build_interface_records(updates),
-         resolved_records =
-           records |> resolve_device_ids(actor) |> drop_persisted_broadcast_ips(),
-         :ok <- register_interface_macs(resolved_records, actor),
-         :ok <- process_mapper_alias_updates(resolved_records, actor) do
-      classified_records = InterfaceClassifier.classify_interfaces(resolved_records, actor)
+    case decode_payload(message) do
+      {:ok, updates} ->
+        records = build_interface_records(updates)
 
-      if classified_records == [] do
-        Logger.debug("No interfaces to ingest after device ID resolution")
+        resolved_records =
+          records |> resolve_device_ids(actor) |> drop_persisted_broadcast_ips()
 
+        if resolved_records == [] do
+          Logger.debug("No interfaces to ingest after device ID resolution")
+
+          record_job_runs(updates,
+            status: :error,
+            source_kind: :interfaces,
+            override_interface_count: 0,
+            error: "no interfaces discovered"
+          )
+
+          :ok
+        else
+          ingest_fenced_interfaces(resolved_records, updates, actor)
+        end
+
+      {:error, reason} ->
+        Logger.warning("Mapper interface ingestion failed: #{inspect(reason)}")
+        {:error, reason}
+    end
+  end
+
+  defp ingest_fenced_interfaces(resolved_records, updates, actor) do
+    case write_fenced_interfaces(resolved_records, actor) do
+      {:ok,
+       %{
+         accepted: accepted,
+         written_records: written_records,
+         grouped_updates: grouped_updates
+       }} ->
+        if written_records != [] do
+          ensure_candidate_devices_safe(candidate_entries(grouped_updates), actor)
+
+          device_ids =
+            written_records
+            |> Enum.map(& &1.device_id)
+            |> Enum.uniq()
+
+          DevicePubSub.broadcast_invalidated(device_ids)
+          _ = BmpSessionJoiner.reconcile_for_devices(device_ids)
+
+          TopologyProjectionWorker.enqueue(:interfaces, written_records)
+
+          record_job_runs(updates,
+            status: :success,
+            source_kind: :interfaces,
+            accepted_counts: extract_job_counts(accepted)
+          )
+        end
+
+        :ok
+
+      {:error, reason} ->
         record_job_runs(updates,
           status: :error,
           source_kind: :interfaces,
           override_interface_count: 0,
-          error: "no interfaces discovered"
+          error: reason
         )
 
-        :ok
+        {:error, reason}
+    end
+  end
+
+  @doc false
+  @spec remap_interface_records([map()], %{String.t() => String.t()}) :: [map()]
+  def remap_interface_records(records, remap) when is_map(remap) and map_size(remap) == 0,
+    do: records
+
+  def remap_interface_records(records, remap) when is_list(records) and is_map(remap) do
+    Enum.map(records, fn record ->
+      case Map.get(remap, record.device_id) do
+        nil ->
+          record
+
+        canonical_id when canonical_id == record.device_id ->
+          record
+
+        canonical_id ->
+          record
+          |> Map.put(:device_id, canonical_id)
+          |> Map.drop([:classifications, :classification_meta, :classification_source])
+      end
+    end)
+  end
+
+  defp write_fenced_interfaces(records, actor, attempt \\ 1)
+
+  defp write_fenced_interfaces([], _actor, _attempt) do
+    {:ok, %{accepted: [], written_records: [], grouped_updates: []}}
+  end
+
+  defp write_fenced_interfaces(records, actor, attempt) do
+    pins = Fence.pin_batch(Enum.map(records, & &1.device_id))
+    run_test_hook(:mapper_interfaces_after_pin)
+
+    {pins, retained} = Fence.take_retained(pins, :mapper_interfaces)
+    {pins, absent} = take_absent_pins(pins)
+    withheld = MapSet.union(retained, absent)
+    live_records = Enum.reject(records, &MapSet.member?(withheld, &1.device_id))
+
+    if live_records == [] do
+      {:ok, %{accepted: [], written_records: [], grouped_updates: []}}
+    else
+      classified_records = InterfaceClassifier.classify_interfaces(live_records, actor)
+
+      case fenced_interface_write(pins, classified_records, actor) do
+        {:ok, {written, stale_ids}} ->
+          stale_records = Enum.filter(live_records, &MapSet.member?(stale_ids, &1.device_id))
+          retry_stale_interfaces(written, stale_records, stale_ids, pins, actor, attempt)
+
+        {:error, _reason} = error ->
+          error
+      end
+    end
+  end
+
+  defp take_absent_pins(pins) do
+    {absent, rest} = Map.split_with(pins, fn {_device_id, pin} -> pin == :absent end)
+    absent_ids = absent |> Map.keys() |> Enum.sort()
+
+    if absent_ids != [] do
+      Enum.each(absent_ids, &Fence.report_stale_target(:mapper_interfaces, &1, :absent))
+
+      Logger.info(
+        "identity fence: withheld interface write(s) for #{length(absent_ids)} absent " <>
+          "device(s) (pipeline=mapper_interfaces): " <> Enum.join(absent_ids, ", ")
+      )
+    end
+
+    {rest, MapSet.new(absent_ids)}
+  end
+
+  defp fenced_interface_write(pins, classified_records, actor) do
+    Fence.fenced_write(pins, :mapper_interfaces, fn stale ->
+      fresh_records = Enum.reject(classified_records, &MapSet.member?(stale, &1.device_id))
+
+      if fresh_records == [] do
+        {:ok, %{accepted: [], written_records: [], grouped_updates: []}}
       else
-        case insert_bulk(classified_records, Interface, actor, "interfaces") do
-          # Per-record isolation: partial rejections are logged by
-          # handle_bulk_result/3 but must not stop the surviving interface
-          # evidence from reaching the graph projection.
+        :ok = register_interface_macs(fresh_records, actor)
+        grouped_updates = grouped_alias_updates(fresh_records)
+        :ok = persist_role_metadata(grouped_updates, actor)
+        :ok = persist_alias_events(grouped_updates, actor)
+
+        # Per-record isolation: partial rejections are logged by
+        # handle_bulk_result/3 but must not stop the surviving interface
+        # evidence from reaching the graph projection.
+        case insert_bulk(fresh_records, Interface, actor, "interfaces") do
           {:ok, %{accepted: accepted}} ->
-            device_ids =
-              classified_records
-              |> Enum.map(& &1.device_id)
-              |> Enum.uniq()
-
-            DevicePubSub.broadcast_invalidated(device_ids)
-            _ = BmpSessionJoiner.reconcile_for_devices(device_ids)
-
-            TopologyProjectionWorker.enqueue(:interfaces, classified_records)
-
-            record_job_runs(updates,
-              status: :success,
-              source_kind: :interfaces,
-              accepted_counts: extract_job_counts(accepted)
-            )
-
-            :ok
+            {:ok,
+             %{
+               accepted: accepted,
+               written_records: fresh_records,
+               grouped_updates: grouped_updates
+             }}
 
           {:error, reason} ->
-            record_job_runs(updates,
-              status: :error,
-              source_kind: :interfaces,
-              override_interface_count: 0,
-              error: reason
-            )
-
             {:error, reason}
         end
       end
-    else
-      {:error, reason} ->
-        Logger.warning("Mapper interface ingestion failed: #{inspect(reason)}")
-        {:error, reason}
+    end)
+  end
+
+  defp retry_stale_interfaces(written, [], _stale_ids, _pins, _actor, _attempt),
+    do: {:ok, written}
+
+  defp retry_stale_interfaces(written, stale_records, stale_ids, _pins, actor, 1) do
+    remap =
+      stale_ids
+      |> MapSet.to_list()
+      |> Map.new(&{&1, Resolver.follow_canonical_device_id(&1, actor)})
+
+    retried_records =
+      stale_records
+      |> remap_interface_records(remap)
+      |> drop_persisted_broadcast_ips()
+
+    case write_fenced_interfaces(retried_records, actor, 2) do
+      {:ok, second} ->
+        {:ok,
+         %{
+           accepted: written.accepted ++ second.accepted,
+           written_records: written.written_records ++ second.written_records,
+           grouped_updates: written.grouped_updates ++ second.grouped_updates
+         }}
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  defp retry_stale_interfaces(written, _stale_records, stale_ids, pins, _actor, _attempt) do
+    pins
+    |> Map.take(MapSet.to_list(stale_ids))
+    |> Fence.abandon(:mapper_interfaces)
+
+    {:ok, written}
+  end
+
+  # Test-only barrier between pinning and the fenced write
+  # (Application env :identity_fence_test_hooks). Production leaves it unset.
+  defp run_test_hook(event) do
+    case Application.get_env(:serviceradar_core, :identity_fence_test_hooks) do
+      %{^event => fun} when is_function(fun, 0) -> fun.()
+      _ -> :ok
     end
   end
 
@@ -1076,17 +1231,15 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     end)
   end
 
-  defp process_mapper_alias_updates([], _actor), do: :ok
+  defp grouped_alias_updates(records) do
+    records
+    |> Enum.group_by(& &1.device_id)
+    |> Enum.map(fn {device_id, grouped} -> build_grouped_alias_update(device_id, grouped) end)
+  end
 
-  defp process_mapper_alias_updates(records, actor) do
-    grouped_updates =
-      records
-      |> Enum.group_by(& &1.device_id)
-      |> Enum.map(fn {device_id, grouped} -> build_grouped_alias_update(device_id, grouped) end)
+  defp persist_alias_events([], _actor), do: :ok
 
-    persist_role_metadata(grouped_updates, actor)
-    ensure_candidate_devices(candidate_entries(grouped_updates), actor)
-
+  defp persist_alias_events(grouped_updates, actor) do
     updates =
       grouped_updates
       |> Enum.reject(&(map_size(&1.metadata) == 0))
@@ -1110,6 +1263,16 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   rescue
     e ->
       Logger.warning("Mapper alias state processing raised: #{inspect(e)}")
+      :ok
+  end
+
+  defp ensure_candidate_devices_safe([], _actor), do: :ok
+
+  defp ensure_candidate_devices_safe(entries, actor) do
+    ensure_candidate_devices(entries, actor)
+  rescue
+    e ->
+      Logger.warning("Mapper candidate device seeding raised: #{inspect(e)}")
       :ok
   end
 
