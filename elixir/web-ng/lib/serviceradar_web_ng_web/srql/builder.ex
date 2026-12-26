@@ -8,7 +8,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
   @allowed_filter_ops ["contains", "not_contains", "equals", "not_equals", "gt", "gte", "lt", "lte"]
   @allowed_downsample_aggs ["avg", "min", "max", "sum", "count"]
   @non_list_fields_by_entity %{
-    "horizon_bgp" => ["pathsense_score"]
+    "horizon_bgp" => ["pathsense_score"],
+    "deleted_device_sightings" => ["acknowledged", "seen_count", "first_seen_at", "last_seen_at", "acknowledged_at"]
   }
 
   @type state :: map()

@@ -330,8 +330,10 @@ paths:
           in: query
           required: false
           description: |
-            Only devices with an unacknowledged sighting from this sweep group.
-            `total` is then the count shown on the sweep job's page.
+            By default, only devices with an unacknowledged sighting from this
+            sweep group, and `total` is then the count shown on the sweep job's
+            page. With `kept=true`, only devices kept deleted that this sweep
+            group has an acknowledged sighting of, and `total` counts those.
           schema:
             type: string
         - name: kept

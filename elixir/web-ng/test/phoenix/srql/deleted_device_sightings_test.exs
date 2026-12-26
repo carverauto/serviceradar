@@ -40,6 +40,26 @@ defmodule ServiceRadarWebNG.SRQL.DeletedDeviceSightingsTest do
     end
   end
 
+  test "the builder writes repeated equality on a single-valued field as a query the engine accepts" do
+    values = %{
+      "acknowledged" => ["true", "false"],
+      "seen_count" => ["1", "2"],
+      "first_seen_at" => ["2026-01-02T03:04:05Z", "2026-02-03T04:05:06Z"],
+      "last_seen_at" => ["2026-01-02T03:04:05Z", "2026-02-03T04:05:06Z"],
+      "acknowledged_at" => ["2026-01-02T03:04:05Z", "2026-02-03T04:05:06Z"]
+    }
+
+    for {field, pair} <- values, op <- ["equals", "not_equals"] do
+      query =
+        "deleted_device_sightings"
+        |> Builder.default_state(5)
+        |> Map.put("filters", Enum.map(pair, &%{"field" => field, "op" => op, "value" => &1}))
+        |> Builder.build()
+
+      assert {:ok, _} = Native.translate(query, 5, nil, nil, nil), "#{field} #{op}: #{query}"
+    end
+  end
+
   test "sightings are read from CNPG with or without the telemetry warehouse" do
     assert Readers.dataset_for_entity("deleted_device_sightings") == nil
   end
