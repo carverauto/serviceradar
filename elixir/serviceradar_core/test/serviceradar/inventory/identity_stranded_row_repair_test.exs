@@ -2,7 +2,6 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairTest do
   use ExUnit.Case, async: true
 
   alias ServiceRadar.Inventory.Identity.StrandedRowInventory
-  alias ServiceRadar.Inventory.IdentityMaintenanceScheduler
   alias ServiceRadar.Inventory.IdentityStrandedRowRepair
   alias ServiceRadar.Jobs.TimeLimit
 
@@ -46,7 +45,13 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairTest do
 
     test "enforces JSON-compatible string keys and string modes" do
       assert {:error, {:invalid_arg_key, :mode}} =
-               IdentityStrandedRowRepair.validate_args(%{mode: "apply", confirm_apply: true})
+               IdentityStrandedRowRepair.validate_args(%{mode: "dry_run"})
+
+      assert {:error, {:invalid_arg_key, :confirm_apply}} =
+               IdentityStrandedRowRepair.validate_args(%{
+                 "mode" => "apply",
+                 confirm_apply: true
+               })
 
       assert {:error, {:invalid_mode, :apply}} =
                IdentityStrandedRowRepair.validate_args(%{
@@ -142,6 +147,23 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairTest do
                  "cursor" => %{"platform.alerts" => "not-a-uuid"}
                })
 
+      assert {:error, {:invalid_cursor_value, "platform.alerts", "abcdefghijklmnop"}} =
+               IdentityStrandedRowRepair.validate_args(%{
+                 "cursor" => %{"platform.alerts" => "abcdefghijklmnop"}
+               })
+
+      assert {:error,
+              {:invalid_cursor_value, "platform.device_identifiers", 9_223_372_036_854_775_808}} =
+               IdentityStrandedRowRepair.validate_args(%{
+                 "cursor" => %{"platform.device_identifiers" => 9_223_372_036_854_775_808}
+               })
+
+      assert {:error,
+              {:invalid_cursor_value, "platform.device_identifiers", -9_223_372_036_854_775_809}} =
+               IdentityStrandedRowRepair.validate_args(%{
+                 "cursor" => %{"platform.device_identifiers" => -9_223_372_036_854_775_809}
+               })
+
       assert {:error, {:invalid_cursor_value, "platform.discovered_interfaces", ["only-one"]}} =
                IdentityStrandedRowRepair.validate_args(%{
                  "cursor" => %{"platform.discovered_interfaces" => ["only-one"]}
@@ -181,15 +203,11 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairTest do
                IdentityStrandedRowRepair.perform(%Oban.Job{args: %{"mode" => "boom"}})
     end
 
-    test "is registered in TimeLimit and excluded from IdentityMaintenanceScheduler" do
+    test "is registered in TimeLimit" do
       assert Map.has_key?(
                TimeLimit.longer(),
                "ServiceRadar.Inventory.IdentityStrandedRowRepair"
              )
-
-      scheduled = IdentityMaintenanceScheduler.scheduled_workers()
-      assert [_ | _] = scheduled
-      refute IdentityStrandedRowRepair in scheduled
     end
 
     test "unique config excludes :executing so continuation jobs can be enqueued" do

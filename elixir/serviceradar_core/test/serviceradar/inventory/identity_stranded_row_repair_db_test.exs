@@ -3,8 +3,10 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Inventory.Device
+  alias ServiceRadar.Inventory.IdentityMaintenanceScheduler
   alias ServiceRadar.Inventory.IdentityStrandedRowRepair
   alias ServiceRadar.Repo
+  alias ServiceRadar.SweepJobs.ObanSupport
   alias ServiceRadar.TestSupport
 
   @moduletag :integration
@@ -209,13 +211,13 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
            ) == src.uid
   end
 
-  test "anchor-guarded agent links report skipped_anchor_blocked in both dry-run and apply", %{
-    actor: actor
-  } do
+  test "anchor-guarded device_identifiers and ocsf_agents skip conflicting moves in dry-run and apply",
+       %{actor: actor} do
     src = create_device(actor, "anchor-src")
     dst = create_device(actor, "anchor-dst")
     agent_uid = "agent-repair-#{System.unique_integer([:positive])}"
     other_agent_uid = "agent-other-#{System.unique_integer([:positive])}"
+    ident_id = System.unique_integer([:positive])
 
     # Create live anchor for agent_uid on a third device, and own dst by other_agent_uid.
     anchor = create_device(actor, "anchor-home")
@@ -234,17 +236,30 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
     insert_merge(src.uid, dst.uid)
 
     Repo.query!(
+      """
+      INSERT INTO platform.device_identifiers (id, device_id, identifier_type, identifier_value)
+      VALUES ($1, $2, 'agent_id', $3)
+      """,
+      [ident_id, src.uid, agent_uid]
+    )
+
+    Repo.query!(
       "INSERT INTO platform.ocsf_agents (uid, device_uid) VALUES ($1, $2)",
       [agent_uid, src.uid]
     )
 
+    tables = ["platform.device_identifiers", "platform.ocsf_agents"]
+
     assert {:ok, dry_report} =
              IdentityStrandedRowRepair.run(%{
                "mode" => "dry_run",
-               "tables" => ["platform.ocsf_agents"],
+               "tables" => tables,
                "pause_ms" => 0
              })
 
+    assert dry_report.tables["platform.device_identifiers"].candidates == 0
+    assert dry_report.tables["platform.device_identifiers"].repaired == 0
+    assert dry_report.tables["platform.device_identifiers"].skipped_anchor_blocked == 1
     assert dry_report.tables["platform.ocsf_agents"].candidates == 0
     assert dry_report.tables["platform.ocsf_agents"].repaired == 0
     assert dry_report.tables["platform.ocsf_agents"].skipped_anchor_blocked == 1
@@ -253,18 +268,36 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepairDbTest do
              IdentityStrandedRowRepair.run(%{
                "mode" => "apply",
                "confirm_apply" => true,
-               "tables" => ["platform.ocsf_agents"],
+               "tables" => tables,
                "pause_ms" => 0
              })
 
+    assert report.tables["platform.device_identifiers"].candidates == 0
+    assert report.tables["platform.device_identifiers"].repaired == 0
+    assert report.tables["platform.device_identifiers"].skipped_anchor_blocked == 1
     assert report.tables["platform.ocsf_agents"].candidates == 0
     assert report.tables["platform.ocsf_agents"].repaired == 0
     assert report.tables["platform.ocsf_agents"].skipped_anchor_blocked == 1
 
     assert fetch_single_value(
+             "SELECT device_id FROM platform.device_identifiers WHERE id = $1",
+             [ident_id]
+           ) == src.uid
+
+    assert fetch_single_value(
              "SELECT device_uid FROM platform.ocsf_agents WHERE uid = $1",
              [agent_uid]
            ) == src.uid
+  end
+
+  test "IdentityMaintenanceScheduler tick does not enqueue IdentityStrandedRowRepair" do
+    prefix = ObanSupport.prefix()
+    assert {:noreply, %{}} = IdentityMaintenanceScheduler.handle_info(:ensure_jobs, %{})
+
+    assert fetch_single_value(
+             "SELECT count(*) FROM #{prefix}.oban_jobs WHERE worker = $1",
+             ["ServiceRadar.Inventory.IdentityStrandedRowRepair"]
+           ) == 0
   end
 
   defp seed_repair_fixture(actor) do

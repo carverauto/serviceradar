@@ -70,119 +70,98 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
   @max_run_duration_ms to_timeout(minute: 45)
 
   @active_alias_states "('detected', 'confirmed', 'updated', 'stale')"
+  @uuid_regex ~r/\A[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\z/
+  @pg_bigint_min -9_223_372_036_854_775_808
+  @pg_bigint_max 9_223_372_036_854_775_807
 
   @table_specs %{
     "platform.device_identifiers" => %{
       key_type: :bigint,
-      device_col: "device_id",
       set_clause: "device_id = $2, last_seen = (now() AT TIME ZONE 'utc')"
     },
     "platform.device_identifier_archive" => %{
       key_type: :bigint,
-      device_col: "device_id",
       set_clause: "device_id = $2"
     },
     "platform.device_source_observations" => %{
       key_type: :uuid,
-      device_col: "device_id",
-      set_clause: "device_id = $2"
+      set_clause: "device_id = $2, updated_at = NOW()"
     },
     "platform.service_checks" => %{
       key_type: :uuid,
-      device_col: "device_uid",
-      set_clause: "device_uid = $2"
+      set_clause: "device_uid = $2, updated_at = NOW()"
     },
     "platform.stateful_alert_rule_states" => %{
-      key_type: :uuid,
-      device_col: :stateful_alert_group_key
+      key_type: :uuid
     },
     "platform.alerts" => %{
       key_type: :uuid,
-      device_col: "device_uid",
       set_clause: "device_uid = $2, updated_at = (now() AT TIME ZONE 'utc')"
     },
     "platform.ocsf_agents" => %{
-      key_type: :text,
-      device_col: "device_uid"
+      key_type: :text
     },
     "platform.device_agent_availability" => %{
       key_type: :uuid,
-      device_col: "device_uid",
       unique_col: "agent_id"
     },
     "platform.device_availability_evidence" => %{
-      key_type: :composite_text,
-      device_col: "device_uid"
+      key_type: :composite_text
     },
     "platform.device_composite_check_results" => %{
       key_type: :uuid,
-      device_col: "device_uid",
       unique_col: "check_id"
     },
     "platform.declarative_check_instances" => %{
-      key_type: :uuid,
-      device_col: "device_uid"
+      key_type: :uuid
     },
     "platform.declarative_check_edge_observations" => %{
-      key_type: :uuid,
-      device_col: "device_uid"
+      key_type: :uuid
     },
     "platform.device_alias_states" => %{
       key_type: :uuid,
-      device_col: "device_id",
       extra_where: "AND t.state IN #{@active_alias_states}"
     },
     "platform.discovered_interfaces" => %{
       key_type: :composite_text,
-      device_col: "device_id",
       unique_col: "interface_uid"
     },
     "platform.interface_settings" => %{
       key_type: :uuid,
-      device_col: "device_id",
       unique_col: "interface_uid",
       touch_updated_at: true
     },
     "platform.anomaly_episodes" => %{
       key_type: :text,
-      device_col: "device_uid",
       set_clause: "device_uid = $2, updated_at = (now() AT TIME ZONE 'utc')"
     },
     "platform.endpoint_inventory_scans" => %{
-      key_type: :uuid,
-      device_col: "device_uid"
+      key_type: :uuid
     },
     "platform.endpoint_inventory_artifacts" => %{
-      key_type: :uuid,
-      device_col: "device_uid"
+      key_type: :uuid
     },
     "platform.endpoint_inventory_packages" => %{
-      key_type: :uuid,
-      device_col: "device_uid"
+      key_type: :uuid
     },
     "platform.virtualization_guests" => %{
       key_type: :uuid,
-      device_col: "device_uid",
       set_clause: "device_uid = $2, updated_at = NOW()"
     },
     "platform.virtualization_hosts" => %{
       key_type: :uuid,
-      device_col: "device_uid",
       set_clause: "device_uid = $2, updated_at = NOW()"
     },
     "platform.virtualization_network_interfaces" => %{
       key_type: :uuid,
-      device_col: "device_uid",
       set_clause: "device_uid = $2, updated_at = NOW()"
     },
     "platform.virtualization_host_disks" => %{
       key_type: :uuid,
-      device_col: "device_uid",
       set_clause: "device_uid = $2, updated_at = NOW()"
     },
     "platform.ansible_awx_host_memberships" => %{
       key_type: :uuid,
-      device_col: "canonical_device_uid",
       set_clause: "canonical_device_uid = $2, updated_at = NOW()"
     }
   }
@@ -522,7 +501,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
       if table_done? do
         Map.delete(state.cursor, table)
       else
-        {last_key, _uid} = List.last(rows)
+        {last_key, _uid, _meta} = List.last(rows)
         Map.put(state.cursor, table, last_key)
       end
 
@@ -550,7 +529,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
 
     case Repo.query(sql, params) do
       {:ok, %{rows: rows}} ->
-        {:ok, Enum.map(rows, &decode_candidate_row(&1, spec.key_type))}
+        {:ok, Enum.map(rows, &decode_candidate_row(&1, entry.table, spec.key_type))}
 
       {:error, _} = error ->
         error
@@ -558,8 +537,8 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
   end
 
   defp build_candidate_query(
-         entry,
-         %{device_col: :stateful_alert_group_key},
+         %{table: "platform.stateful_alert_rule_states"} = entry,
+         _spec,
          cursor_value,
          batch_size
        ) do
@@ -613,10 +592,17 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
       cursor_clause(entry.keyset_column, spec.key_type, cursor_value, 1)
 
     extra_where = Map.get(spec, :extra_where, "")
-    dcol = spec.device_col
+    dcol = device_col(entry)
+
+    extra_select =
+      if entry.table == "platform.device_identifiers" do
+        ", t.identifier_type, t.identifier_value"
+      else
+        ""
+      end
 
     sql = """
-    SELECT #{select_cols}, t.#{dcol}
+    SELECT #{select_cols}, t.#{dcol}#{extra_select}
     FROM #{entry.table} AS t
     WHERE t.#{dcol} IS NOT NULL
       AND EXISTS (
@@ -671,13 +657,23 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
     {"AND (#{col_tuple}) > (#{placeholders})", values, next_idx + length(values)}
   end
 
-  defp decode_candidate_row([key, uid], type) when type in [:bigint, :uuid, :text] do
-    {key, uid}
+  defp device_col(%StrandedRowInventory{device_columns: [col]}), do: col
+
+  defp decode_candidate_row(
+         [key, uid, identifier_type, identifier_value],
+         "platform.device_identifiers",
+         :bigint
+       ) do
+    {key, uid, %{identifier_type: identifier_type, identifier_value: identifier_value}}
   end
 
-  defp decode_candidate_row(row, :composite_text) do
+  defp decode_candidate_row([key, uid], _table, type) when type in [:bigint, :uuid, :text] do
+    {key, uid, nil}
+  end
+
+  defp decode_candidate_row(row, _table, :composite_text) do
     {keys, [uid]} = Enum.split(row, length(row) - 1)
-    {keys, uid}
+    {keys, uid, nil}
   end
 
   defp resolve_batch_uids([]), do: {:ok, %{}}
@@ -685,7 +681,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
   defp resolve_batch_uids(rows) do
     uids =
       rows
-      |> Enum.map(fn {_key, uid} -> uid end)
+      |> Enum.map(fn {_key, uid, _meta} -> uid end)
       |> Enum.reject(&is_nil/1)
       |> Enum.uniq()
 
@@ -713,21 +709,21 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
 
   defp classify_batch(entry, rows, resolution_map, mode, actor) do
     {stats, grouped} =
-      Enum.reduce(rows, {empty_batch_stats(), %{}}, fn {key, from_uid}, {acc, groups} ->
-        classify_row(entry, key, from_uid, resolution_map, mode, actor, acc, groups)
+      Enum.reduce(rows, {empty_batch_stats(), %{}}, fn {key, from_uid, meta}, {acc, groups} ->
+        classify_row(entry, key, from_uid, meta, resolution_map, mode, actor, acc, groups)
       end)
 
     ordered_groups =
       grouped
       |> Enum.sort_by(fn {pair, _entry} -> pair end)
-      |> Enum.map(fn {{from_uid, to_uid}, {path, rev_keys}} ->
-        {from_uid, to_uid, path, Enum.reverse(rev_keys)}
+      |> Enum.map(fn {{from_uid, to_uid}, {path, rev_items}} ->
+        {from_uid, to_uid, path, Enum.reverse(rev_items)}
       end)
 
     {stats, ordered_groups}
   end
 
-  defp classify_row(entry, key, from_uid, resolution_map, mode, actor, acc, groups) do
+  defp classify_row(entry, key, from_uid, meta, resolution_map, mode, actor, acc, groups) do
     case Map.get(resolution_map, from_uid, :unchanged) do
       :unchanged ->
         {acc, groups}
@@ -745,21 +741,42 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
         {acc, groups}
 
       {:ok, to_uid, %{status: :live, path: path}} ->
-        if mode == :dry_run and entry.table == "platform.ocsf_agents" and
-             AgentAnchor.conflicts_with_anchor?(key, to_uid, actor) do
+        if mode == :dry_run and dry_run_anchor_blocked?(entry.table, key, meta, to_uid, actor) do
           {%{acc | skipped_anchor_blocked: acc.skipped_anchor_blocked + 1}, groups}
         else
+          item = if entry.table == "platform.device_identifiers", do: {key, meta}, else: key
           next_acc = %{acc | candidates: acc.candidates + 1}
 
           next_groups =
-            Map.update(groups, {from_uid, to_uid}, {path, [key]}, fn {existing_path, keys} ->
-              {existing_path, [key | keys]}
+            Map.update(groups, {from_uid, to_uid}, {path, [item]}, fn {existing_path, items} ->
+              {existing_path, [item | items]}
             end)
 
           {next_acc, next_groups}
         end
     end
   end
+
+  defp dry_run_anchor_blocked?("platform.ocsf_agents", agent_uid, _meta, to_uid, actor) do
+    AgentAnchor.conflicts_with_anchor?(agent_uid, to_uid, actor)
+  end
+
+  defp dry_run_anchor_blocked?("platform.device_identifiers", _id, meta, to_uid, actor) do
+    anchor_blocked_identifier?(meta, to_uid, actor)
+  end
+
+  defp dry_run_anchor_blocked?(_table, _key, _meta, _to_uid, _actor), do: false
+
+  defp anchor_blocked_identifier?(
+         %{identifier_type: "agent_id", identifier_value: agent_uid},
+         to_uid,
+         actor
+       )
+       when is_binary(agent_uid) and agent_uid != "" do
+    AgentAnchor.conflicts_with_anchor?(agent_uid, to_uid, actor)
+  end
+
+  defp anchor_blocked_identifier?(_meta, _to_uid, _actor), do: false
 
   defp apply_groups(_entry, _spec, [], _actor, stats), do: {:ok, stats}
 
@@ -789,7 +806,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
 
   defp apply_group(entry, spec, from_uid, to_uid, path, keys, actor) do
     Repo.transaction(fn ->
-      case lock_chain_and_revalidate(from_uid, to_uid, path) do
+      case lock_chain_and_revalidate(entry.table, from_uid, to_uid, path) do
         {:ok, :valid} ->
           case apply_table_strategy(entry, spec, from_uid, to_uid, keys, actor) do
             {:ok, result} ->
@@ -826,7 +843,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
     end)
   end
 
-  defp lock_chain_and_revalidate(from_uid, to_uid, path) do
+  defp lock_chain_and_revalidate(table, from_uid, to_uid, path) do
     chain_uids = Enum.sort(Enum.uniq([from_uid, to_uid | path]))
 
     sql = """
@@ -837,7 +854,8 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
     FOR NO KEY UPDATE
     """
 
-    with {:ok, _rows} <- Repo.query(sql, [chain_uids]) do
+    with :ok <- maybe_lock_availability_rows(table, chain_uids),
+         {:ok, _rows} <- Repo.query(sql, [chain_uids]) do
       resolution = MergeChainResolver.resolve(from_uid)
 
       case resolution do
@@ -862,6 +880,73 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
     end
   end
 
+  # Matches MergeEngine.lock_availability_rows/1 lock order so concurrent sweep
+  # ingest and repair never deadlock on availability rows vs device rows.
+  defp maybe_lock_availability_rows("platform.device_agent_availability", chain_uids) do
+    sql = """
+    SELECT id
+    FROM platform.device_agent_availability
+    WHERE device_uid = ANY($1::text[])
+    ORDER BY device_uid, agent_id
+    FOR NO KEY UPDATE
+    """
+
+    case Repo.query(sql, [chain_uids]) do
+      {:ok, _result} -> :ok
+      {:error, _} = error -> error
+    end
+  end
+
+  defp maybe_lock_availability_rows(_table, _chain_uids), do: :ok
+
+  defp apply_table_strategy(
+         %{table: "platform.device_identifiers"} = entry,
+         spec,
+         from_uid,
+         to_uid,
+         items,
+         actor
+       ) do
+    {blocked, allowed} =
+      Enum.split_with(items, fn {_id, meta} ->
+        anchor_blocked_identifier?(meta, to_uid, actor)
+      end)
+
+    allowed_ids = Enum.map(allowed, fn {id, _meta} -> id end)
+
+    update_result =
+      case allowed_ids do
+        [] ->
+          {:ok, 0}
+
+        ids ->
+          sql = """
+          UPDATE #{entry.table}
+          SET #{spec.set_clause}
+          WHERE #{device_col(entry)} = $1
+            AND id = ANY($3::bigint[])
+          """
+
+          case Repo.query(sql, [from_uid, to_uid, ids]) do
+            {:ok, %{num_rows: count}} -> {:ok, count}
+            {:error, _} = error -> error
+          end
+      end
+
+    case update_result do
+      {:ok, count} ->
+        {:ok,
+         %{
+           repaired: count,
+           skipped_non_live_terminal: 0,
+           skipped_anchor_blocked: length(blocked)
+         }}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
   defp apply_table_strategy(
          %{conflict_strategy: :direct_update} = entry,
          spec,
@@ -875,7 +960,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
     sql = """
     UPDATE #{entry.table}
     SET #{spec.set_clause}
-    WHERE #{spec.device_col} = $1
+    WHERE #{device_col(entry)} = $1
       AND #{key_col} = ANY(#{array_expr})
     """
 
@@ -890,7 +975,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
 
   defp apply_table_strategy(
          %{conflict_strategy: :endpoint_inventory_move} = entry,
-         spec,
+         _spec,
          from_uid,
          to_uid,
          keys,
@@ -902,7 +987,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
              """
              UPDATE #{entry.table}
              SET device_uid = $2
-             WHERE #{spec.device_col} = $1
+             WHERE #{device_col(entry)} = $1
                AND id = ANY($3::text[]::uuid[])
              """,
              [from_uid, to_uid, keys]
@@ -964,7 +1049,7 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
          keys,
          _actor
        ) do
-    dcol = spec.device_col
+    dcol = device_col(entry)
     ucol = spec.unique_col
 
     set_clause =
@@ -1351,11 +1436,15 @@ defmodule ServiceRadar.Inventory.IdentityStrandedRowRepair do
     end
   end
 
-  defp valid_cursor_value?(value, _col, :bigint), do: is_integer(value)
+  defp valid_cursor_value?(value, _col, :bigint) do
+    is_integer(value) and value >= @pg_bigint_min and value <= @pg_bigint_max
+  end
+
   defp valid_cursor_value?(value, _col, :text), do: is_binary(value) and value != ""
 
   defp valid_cursor_value?(value, _col, :uuid) do
-    is_binary(value) and match?({:ok, _}, UUID.cast(value))
+    is_binary(value) and byte_size(value) == 36 and Regex.match?(@uuid_regex, value) and
+      match?({:ok, _}, UUID.cast(value))
   end
 
   defp valid_cursor_value?(values, cols, :composite_text) when is_list(cols) do
