@@ -18,8 +18,10 @@ import yaml
 
 ROOT = Path(__file__).absolute().parents[1]
 WORKFLOW = ROOT / ".github/workflows/external-wasm-plugin.yml"
+EXPRESSION = re.compile(r"\$\{\{((?:'(?:[^']|'')*'|[^'}]|\}(?!\}))*)\}\}")
 BRACKET_ACCESS = re.compile(r"""\[\s*(['"])([^'"]*)\1\s*\]""")
 CALLER_CONTEXT = re.compile(r"(?<![\w.])(needs|inputs|github\.event)\b")
+SHELL_TOKEN = re.compile(r"""'[^']*'?|"(?:\\.|[^"\\])*"?|\[\[.*?\]\]|&&|\|\||.""", re.DOTALL)
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 KEYWORDS = {"if", "elif", "while", "until", "then", "else", "do", "!", "time", "exec"}
 WRAPPERS = {"bash", "sh", "python3"}
@@ -42,29 +44,6 @@ BUILD_OUTPUTS = {
 }
 
 
-def expressions(text):
-    """Spans and bodies of ${{ }} expressions; `}}` inside an Actions string literal does not end one."""
-    text, found, start = str(text), [], str(text).find("${{")
-    while start != -1:
-        index, quoted = start + 3, False
-        while index < len(text):
-            if quoted and text[index] == "'":
-                if text[index + 1:index + 2] == "'":
-                    index += 2
-                    continue
-                quoted = False
-            elif not quoted and text[index] == "'":
-                quoted = True
-            elif not quoted and text.startswith("}}", index):
-                break
-            index += 1
-        else:
-            raise ValueError(f"unterminated expression in {text!r}")
-        found.append((start, index + 2, text[start + 3:index]))
-        start = text.find("${{", index + 2)
-    return found
-
-
 def normalize(expression):
     """Context access as the runner resolves it: case-insensitive, brackets equal to dots."""
     return BRACKET_ACCESS.sub(lambda match: "." + match.group(2), expression).lower()
@@ -72,36 +51,59 @@ def normalize(expression):
 
 def render(text, values):
     """Expand expressions as the Actions runner does before it starts the shell."""
-    parts, last = [], 0
-    for start, end, body in expressions(text):
-        parts += [text[last:start], values[normalize(body.strip())]]
-        last = end
-    return "".join(parts) + text[last:]
+    return EXPRESSION.sub(lambda match: values[normalize(match.group(1).strip())], text)
 
 
 def caller_expansions(text):
-    return [body.strip() for _, _, body in expressions(text) if CALLER_CONTEXT.search(normalize(body))]
+    return [body.strip() for body in EXPRESSION.findall(str(text)) if CALLER_CONTEXT.search(normalize(body))]
 
 
 def strings(value):
     if isinstance(value, dict):
-        for key, item in value.items():
-            yield from strings(key)
-            yield from strings(item)
-    elif isinstance(value, list):
-        for item in value:
-            yield from strings(item)
-    elif isinstance(value, str):
-        yield value
+        value = [*value.keys(), *value.values()]
+    if isinstance(value, list):
+        return [text for item in value for text in strings(item)]
+    return [value] if isinstance(value, str) else []
 
 
 def secret_names(value):
     return {
         name.upper()
         for text in strings(value)
-        for _, _, body in expressions(text)
+        for body in EXPRESSION.findall(text)
         for name in re.findall(r"secrets\.([\w-]+)", normalize(body))
     }
+
+
+def simple_commands(line):
+    """Split one shell line at &&, ||, ; and | outside quotes and [[ ]]; drop a trailing comment."""
+    parts, current = [], ""
+    for token in SHELL_TOKEN.findall(line):
+        if token in ("&&", "||", ";", "|"):
+            parts, current = parts + [current], ""
+        elif token == "#" and (not current or current[-1].isspace()):
+            break
+        else:
+            current += token
+    return parts + [current]
+
+
+def shell_commands(run):
+    """Each simple command of a run text, in order, as words; parts that cannot be split are skipped."""
+    for line in str(run).replace("\\\n", " ").splitlines():
+        for part in simple_commands(line):
+            try:
+                words = shlex.split(part)
+            except ValueError:
+                continue
+            if words:
+                yield words
+
+
+def without_prefixes(words):
+    while words and (words[0] in KEYWORDS or ASSIGNMENT.match(words[0])):
+        words = words[1:]
+    return words
 
 
 def command_lines(step):
@@ -109,19 +111,65 @@ def command_lines(step):
     if "if" in step:
         return []
     commands = []
-    for line in str(step.get("run", "")).replace("\\\n", " ").splitlines():
-        try:
-            words = shlex.split(line, comments=True)
-        except ValueError:
-            continue
-        words = [word[:-1] if word.endswith(";") and word != ";" else word for word in words]
-        while words and (words[0] in KEYWORDS | WRAPPERS or ASSIGNMENT.match(words[0])):
-            words.pop(0)
+    for words in shell_commands(step.get("run", "")):
+        words = without_prefixes(words)
+        while words and words[0] in WRAPPERS:
+            words = words[1:]
         if words[:1] == [HARBOR_WRAPPER]:
             words = words[2:] if words[1:2] and words[1] in HARBOR_MODES else words[1:]
         if words:
             commands.append(words)
     return commands
+
+
+def in_external_checkout(path):
+    return "/external-plugin/" in path.rstrip("/") + "/" or path.startswith("${plugin_root}")
+
+
+def is_relative(path):
+    return "/" in path and not path.startswith(("/", "$", "~"))
+
+
+def interpreter_script(arguments):
+    """The script file bash, sh or python3 runs, or None for -c, - or no script."""
+    for argument in arguments:
+        if argument == "-c":
+            return None
+        if argument.startswith("-") and argument != "-":
+            continue
+        return None if argument == "-" else argument
+    return None
+
+
+def external_code_runs(run):
+    """Commands in a run text that execute code from the external checkout."""
+    found, inside, saved = [], False, []
+    for words in shell_commands(run):
+        if words == ["("]:
+            saved.append(inside)
+            continue
+        if words == [")"]:
+            inside = saved.pop() if saved else False
+            continue
+        words = without_prefixes(words)
+        if not words:
+            continue
+        program, arguments = words[0], words[1:]
+        name = os.path.basename(program)
+        if name in ("cd", "pushd"):
+            inside = bool(arguments) and in_external_checkout(arguments[0])
+            continue
+        if name == "popd":
+            inside = False
+            continue
+        script = interpreter_script(arguments) if name in WRAPPERS else None
+        paths = [program] + ([script] if script else [])
+        if (name == "make"
+                or (name in ("go", "tinygo") and arguments[:1] in (["test"], ["run"], ["generate"]))
+                or any(in_external_checkout(path) for path in paths)
+                or (inside and any(is_relative(path) for path in paths))):
+            found.append(" ".join(words))
+    return found
 
 
 def calls(step, program):
@@ -206,12 +254,32 @@ class ReleaseWorkflowTest(unittest.TestCase):
         self.assertNotIn(READ_TOKEN, self.received(self.publish))
 
     def test_build_job_runs_no_code_from_the_external_repository(self):
-        # A prohibition reads the whole run text, comments included: a false alarm is the safe side.
+        # A tripwire for obvious regressions, not a proof; the structural protection is that the
+        # build job receives no signing material, which test_build_job_receives_no_signing_material checks.
         for step in self.build["steps"]:
-            run = str(step.get("run", ""))
             with self.subTest(step=step.get("name")):
-                for fragment in ("go test", "make ", "/external-plugin/scripts/"):
-                    self.assertNotIn(fragment, run)
+                self.assertEqual(external_code_runs(step.get("run", "")), [])
+
+    def test_external_code_tripwire_recognises_commands_not_text(self):
+        tripped = (
+            "make", "make test", "go generate ./...", "tinygo test ./",
+            '"${GITHUB_WORKSPACE}/external-plugin/scripts/build.sh"',
+            'python3 "${plugin_root}/setup.py"', 'bash "${plugin_root}/build.sh"',
+            'cd "${plugin_root}" && make', 'cd "${plugin_root}"\n./build.sh',
+            'cd "${plugin_root}"\npython3 tools/generate.py', 'true; make',
+        )
+        allowed = (
+            "# make test", 'echo "make test"', "tinygo build -o out.wasm ./",
+            '(\ncd "${plugin_root}"\ntinygo build ./\n)\npython3 build/tool.py',
+            'python3 - "${plugin_root}/plugin.yaml"',
+            'cd "${plugin_root}"\ncd "${GITHUB_WORKSPACE}"\n./scripts/tool.sh',
+        )
+        for run in tripped:
+            with self.subTest(run=run):
+                self.assertNotEqual(external_code_runs(run), [])
+        for run in allowed:
+            with self.subTest(run=run):
+                self.assertEqual(external_code_runs(run), [])
 
     def test_publish_run_blocks_do_not_expand_values_from_other_jobs_or_inputs(self):
         for step in self.publish["steps"]:
