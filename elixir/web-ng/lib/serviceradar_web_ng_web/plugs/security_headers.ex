@@ -26,12 +26,12 @@ defmodule ServiceRadarWebNGWeb.Plugs.SecurityHeaders do
     * `:permissions_policy` — full Permissions-Policy header value.
       Default denies `camera`, `microphone`, `geolocation`, `payment`,
       `usb`, `serial`, `fullscreen`.
-    * `:csp_mode` — `:enforce` (default) or `:report_only`. When
+    * `:csp_mode` — `:enforce` (plug fallback) or `:report_only` (web-ng default). When
       `:report_only`, any `content-security-policy` header already set
       on the response is moved to `content-security-policy-report-only`, and
       the enforced header holds only the three always-enforced directives.
     * `:csp_report_uri` — when set, appended to the CSP body as
-      `; report-uri=<uri>`. Default `nil`.
+      `; report-uri <uri>`. Default `nil`.
     * `:map_tile_origins` — when `true`, appends cached validated map tile
       origins from `ServiceRadarWebNG.Dashboards.MapTileOriginCache` to the
       CSP `img-src` directive for signed-in users. Default `false`.
