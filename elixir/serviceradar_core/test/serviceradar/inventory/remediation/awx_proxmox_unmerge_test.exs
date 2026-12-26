@@ -941,8 +941,9 @@ defmodule ServiceRadar.Inventory.Remediation.AwxProxmoxUnmergeTest do
   end
 
   # The ingestor skips a guest with no address, so each NIC gets an invented one, distinct per
-  # test (the VMID follows the test's number) and per NIC.
-  defp guest_ip(vmid, nic), do: "192.0.2.#{rem(vmid, 84) * 3 + 1 + nic}"
+  # test (the VMID follows the test's number) and per NIC. Never `.1`: the first host of its own
+  # prefix counts as a gateway, not as the guest's address.
+  defp guest_ip(vmid, nic), do: "192.0.2.#{rem(vmid, 84) * 3 + 2 + nic}"
 
   defp ingest_proxmox_guest!(actor, cluster, vmid, macs, scope \\ proxmox_scope()) do
     interfaces =

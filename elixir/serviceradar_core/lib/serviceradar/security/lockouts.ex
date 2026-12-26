@@ -81,9 +81,21 @@ defmodule ServiceRadar.Security.Lockouts do
   @spec record_failed_login(String.t(), map()) :: :ok | {:locked, AuthLockout.t()}
   def record_failed_login(actor_id, metadata \\ %{}) when is_binary(actor_id) do
     actor_id = account_key(actor_id)
+    {threshold, window_seconds} = failure_limit()
 
+    # Read before this failure is recorded: it is stored at some later moment, and
+    # must not be counted both there and as the 1 added below.
+    stored = recent_failed_login_count(actor_id, window_seconds)
     record_failure_event(actor_id, metadata)
-    maybe_trigger_lockout(actor_id, metadata)
+
+    # Events are stored later, or dropped while their queue is full. The limiter
+    # counts at once, so neither a burst nor a flood of other events hides failures.
+    if count_failure(actor_id, threshold, window_seconds) >= threshold or
+         stored + 1 >= threshold do
+      lock_if_not_already_locked(actor_id, metadata)
+    else
+      :ok
+    end
   end
 
   @doc """
@@ -155,28 +167,15 @@ defmodule ServiceRadar.Security.Lockouts do
     })
   end
 
-  defp maybe_trigger_lockout(actor_id, metadata) do
-    config = config()
-    lock_seconds = Keyword.get(config, :lock_seconds, @default_lock_seconds)
-
+  defp failure_limit do
     overrides =
-      Enum.flat_map(config, fn
+      Enum.flat_map(config(), fn
         {:threshold, threshold} -> [limit: threshold]
         {:window_seconds, window_seconds} -> [window_seconds: window_seconds]
         _other -> []
       end)
 
-    {threshold, window_seconds} = RateLimiter.resolve_bucket(@failure_bucket, overrides)
-
-    # Events are stored later, or dropped while their queue is full. The limiter
-    # counts at once, so neither a burst nor a flood of other events hides failures.
-    # The stored count adds 1 for the failure recorded just now.
-    if count_failure(actor_id, threshold, window_seconds) >= threshold or
-         recent_failed_login_count(actor_id, window_seconds) + 1 >= threshold do
-      lock_if_not_already_locked(actor_id, lock_seconds, metadata)
-    else
-      :ok
-    end
+    RateLimiter.resolve_bucket(@failure_bucket, overrides)
   end
 
   defp count_failure(actor_id, threshold, window_seconds) do
@@ -226,13 +225,14 @@ defmodule ServiceRadar.Security.Lockouts do
     |> Enum.map(&DateTime.shift(&1.cleared_at, second: 1))
   end
 
-  defp lock_if_not_already_locked(actor_id, lock_seconds, metadata) do
+  defp lock_if_not_already_locked(actor_id, metadata) do
     case active_lockout(actor_id) do
       %AuthLockout{} = existing ->
         {:locked, existing}
 
       nil ->
         actor = SystemActor.system(:lockouts)
+        lock_seconds = Keyword.get(config(), :lock_seconds, @default_lock_seconds)
         expires_at = DateTime.shift(DateTime.utc_now(), second: lock_seconds)
 
         result =
