@@ -268,7 +268,11 @@ defmodule ServiceRadar.Identity.EffectivePermissionsDbTest do
     restricted = actor_without_profile_access(user)
     assert {:error, _reason} = RBAC.effective_authority(user, restricted)
 
+    user_id = user.id
+    Phoenix.PubSub.subscribe(ServiceRadar.PubSub, "rbac:cache_invalidation")
+
     assert RBAC.permissions_for_user(user, actor: restricted, fresh?: true) == MapSet.new()
+    assert_receive {:rbac_cache_invalidate, ^user_id}
     assert RBAC.permissions_for_user(user, actor: restricted) == MapSet.new()
     assert RBAC.Cache.get(user.id) == :miss
 
@@ -285,8 +289,12 @@ defmodule ServiceRadar.Identity.EffectivePermissionsDbTest do
     assert RBAC.has_permission?(user, "settings.rbac.manage", actor: actor)
 
     restricted = actor_without_profile_access(user)
+    user_id = user.id
+    Phoenix.PubSub.subscribe(ServiceRadar.PubSub, "rbac:cache_invalidation")
+
     assert RBAC.has_permission?(user, "settings.rbac.manage", actor: restricted, fresh?: true)
     assert RBAC.has_permission?(user, "settings.rbac.manage", actor: restricted)
+    refute_received {:rbac_cache_invalidate, ^user_id}
   end
 
   test "a user without a role profile keeps the base role when authority cannot be read", %{
