@@ -121,8 +121,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperInterfacesFenceDbTest do
     assert "00005E005321" in survivor_macs
 
     survivor_alias_ips = Enum.map(aliases!(survivor.uid, actor), & &1.alias_value)
-    assert source.ip in survivor_alias_ips
-    assert survivor.ip in survivor_alias_ips
+    assert survivor_alias_ips == [source.ip]
   end
 
   test "operator deletion between pin and write withholds the tombstoned device without affecting siblings",
