@@ -110,7 +110,8 @@ defmodule ServiceRadarWebNG.Plugins.StorageTest do
 
     assert {:ok, {:binary, "wasm payload"}} = Storage.fetch_verified_blob(key, recorded)
     # A dashboard manifest may declare its hash in upper case.
-    assert {:ok, {:binary, "wasm payload"}} = Storage.fetch_verified_blob(key, "728E40E5DD4816D4FC6A7CBEE711821C16AC268E93560B9D6D1F6E0C715F1192")
+    assert {:ok, {:binary, "wasm payload"}} =
+             Storage.fetch_verified_blob(key, "728E40E5DD4816D4FC6A7CBEE711821C16AC268E93560B9D6D1F6E0C715F1192")
 
     assert {:error, :hash_missing} = Storage.fetch_verified_blob(key, nil)
     assert {:error, :hash_missing} = Storage.fetch_verified_blob(key, "")
