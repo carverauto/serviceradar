@@ -19,7 +19,8 @@ defmodule ServiceRadarWebNGWeb.CliAuthController do
      stamps the user's id.
   3. CLI polls `/token` with the device code. Until the row is approved,
      we return RFC 8628 §3.5 errors (`authorization_pending`,
-     `slow_down`, `expired_token`, `access_denied`). On approval, we mint
+     `slow_down`, `expired_token`, `access_denied`). After approval and
+     a successful grant check against the current policy, we mint
      a Guardian JWT (`typ: "api"`, default 30-day TTL), persist the
      `cli_sessions` metadata row keyed on the JWT's jti, and return the
      token in the OAuth shape the CLI already parses. An approval buys one
@@ -28,9 +29,9 @@ defmodule ServiceRadarWebNGWeb.CliAuthController do
   Tokens validate through the existing `ApiAuth` plug — same code path
   as the existing OAuth `password` and `client_credentials` grants.
 
-  RBAC (proposal §12) lands in a follow-up commit; for the MVP we
-  default `cli_auth_enabled = true`, `cli_session_ttl_days = 30`, and
-  `cli_allowed_scopes = ["dashboard.publish"]`.
+  `ServiceRadar.Identity.AuthorizationSettings` defines the CLI policy defaults.
+  `ServiceRadarWebNGWeb.Auth.NarrowScopes` limits which routes a CLI grant can
+  reach. The user's account permissions still apply.
   """
 
   use ServiceRadarWebNGWeb, :controller

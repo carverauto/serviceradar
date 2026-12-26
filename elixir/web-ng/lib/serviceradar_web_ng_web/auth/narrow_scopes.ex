@@ -9,10 +9,9 @@ defmodule ServiceRadarWebNGWeb.Auth.NarrowScopes do
       `:scopes`). These describe a breadth of access, not a single operation,
       and every machine integration holds one.
 
-    * **Narrow** scopes minted for the RFC 8628 CLI device flow --
-      `dashboard.publish`, `plugin.publish`, `plugins.manage`, `edge.manage`, `ansible.operate`
-      (`AuthorizationSettings` `:cli_allowed_scopes`). Each names one CLI
-      operation a developer approved in a browser.
+    * **Narrow** scopes approved by a signed-in CLI user in a browser.
+      `AuthorizationSettings` controls which scopes the deployment allows.
+      `ServiceRadarWebNGWeb.CliPkce` excludes device-only scopes from web login.
 
   `ApiAuth` records the granted scope string on `:oauth_token_scope` but does
   not enforce it; enforcement lived only on the two routes that mounted

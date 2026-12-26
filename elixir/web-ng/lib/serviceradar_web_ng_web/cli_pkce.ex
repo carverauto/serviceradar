@@ -18,8 +18,9 @@ defmodule ServiceRadarWebNGWeb.CliPkce do
   def client_id, do: @client_id
 
   @doc """
-  Returns `:ok` when the authorize query is one this server will consent,
-  otherwise `{:error, :invalid_request}`.
+  Returns `{:ok, request}` for a valid authorization request,
+  `{:error, :invalid_scope}` for disallowed or device-only scopes,
+  and `{:error, :invalid_request}` for malformed requests.
   """
   def validate_authorize(params, allowed_scopes) when is_map(params) and is_list(allowed_scopes) do
     with :ok <- equals(params["response_type"], "code"),
