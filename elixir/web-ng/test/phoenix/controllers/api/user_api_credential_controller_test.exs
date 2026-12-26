@@ -175,6 +175,30 @@ defmodule ServiceRadarWebNGWeb.Api.UserApiCredentialControllerTest do
     assert {:error, _} = OAuthClient.get_by_id(client_id, actor: system_actor())
   end
 
+  test "a disabled client reports disabled even before it expires" do
+    user = viewer_user_fixture()
+
+    {:ok, client, _} =
+      Credentials.create_client(user.id,
+        name: "Disabled Client",
+        scopes: ["read"],
+        expires_at: DateTime.add(DateTime.utc_now(), 30, :day),
+        actor: user
+      )
+
+    client
+    |> Ash.Changeset.for_update(:disable, %{})
+    |> Ash.update!(actor: system_actor())
+
+    listed =
+      build_conn()
+      |> log_in_user(user)
+      |> get(~p"/api/v1/user/api-credentials")
+      |> json_response(200)
+
+    assert [%{"status" => "disabled", "enabled" => false}] = Enum.filter(listed["clients"], &(&1["id"] == client.id))
+  end
+
   test "caller missing settings.api_credentials.manage receives 403" do
     user = without_api_creds_permission(viewer_user_fixture())
     conn = build_conn() |> log_in_user(user) |> put_sudo_mode()

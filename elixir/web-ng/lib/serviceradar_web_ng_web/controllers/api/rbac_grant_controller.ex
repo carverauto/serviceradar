@@ -15,8 +15,6 @@ defmodule ServiceRadarWebNGWeb.Api.RbacGrantController do
   action_fallback ServiceRadarWebNGWeb.Api.FallbackController
 
   @perm_rbac "settings.rbac.manage"
-  @perm_authored_share "analytics.dashboards.share"
-  @perm_package_share "dashboards.packages.share"
 
   @doc """
   PUT /api/admin/user-groups/:id/role-profile
@@ -90,34 +88,17 @@ defmodule ServiceRadarWebNGWeb.Api.RbacGrantController do
     with {:ok, refreshed_scope} <- RBAC.authorize_current(scope, [@perm_rbac]),
          {:ok, group_id} <- UserSessionAuth.cast_uuid(id),
          {:ok, %UserGroup{}} <- fetch_group(group_id),
-         {:ok, source_mode} <- parse_list_source(params["source"]),
-         {:ok, selector} <- parse_selector(params) do
-      case source_mode do
-        source when source in [:authored, :package] ->
-          case GroupAccess.page(refreshed_scope, {:policy_editor, source}, group_id, selector) do
-            {:ok, page} ->
-              json(conn, %{
-                group_id: group_id,
-                source: Atom.to_string(source),
-                before: page.before,
-                after: page.after,
-                more: page.more?,
-                dashboards: Enum.map(page.results, &audience_row_to_json(source, &1))
-              })
-
-            {:error, :current_authority_denied} ->
-              forbidden(conn, "Missing dashboard share permission for #{source}")
-
-            {:error, :permission_revoked} ->
-              forbidden(conn, "Missing dashboard share permission for #{source}")
-
-            {:error, error} ->
-              {:error, error}
-          end
-
-        :all ->
-          load_all_dashboard_grants(conn, refreshed_scope, group_id, selector)
-      end
+         {:ok, source} <- parse_source(params["source"]),
+         {:ok, selector} <- parse_selector(params),
+         {:ok, page} <- load_page(refreshed_scope, source, group_id, selector) do
+      json(conn, %{
+        group_id: group_id,
+        source: Atom.to_string(source),
+        before: page.before,
+        after: page.after,
+        more: page.more?,
+        dashboards: Enum.map(page.results, &audience_row_to_json(source, &1))
+      })
     else
       {:error, :permission_revoked} ->
         forbidden(conn, "Missing #{@perm_rbac} permission")
@@ -129,10 +110,16 @@ defmodule ServiceRadarWebNGWeb.Api.RbacGrantController do
         {:error, :not_found}
 
       {:error, :invalid_source} ->
-        bad_request(conn, "invalid_source", "source must be one of: authored, package, all")
+        bad_request(conn, "invalid_source", "source must be one of: authored, package")
 
       {:error, :invalid_cursor} ->
         bad_request(conn, "invalid_cursor", "after and before cursors cannot both be set")
+
+      {:error, {:share_denied, source}} ->
+        forbidden(conn, "Missing dashboard share permission for #{source}")
+
+      {:error, error} ->
+        {:error, error}
     end
   end
 
@@ -145,16 +132,14 @@ defmodule ServiceRadarWebNGWeb.Api.RbacGrantController do
     with {:ok, refreshed_scope} <- RBAC.authorize_current(scope, [@perm_rbac]),
          {:ok, group_id} <- UserSessionAuth.cast_uuid(id),
          {:ok, %UserGroup{}} <- fetch_group(group_id),
-         {:ok, source} <- parse_mutation_source(params["source"]),
+         {:ok, source} <- parse_source(params["source"]),
          {:ok, target_id} <- cast_target_id(params["target_id"]),
-         {:ok, access} <- parse_access(params["access"]),
          {:ok, result} <-
-           GroupAccess.set_group_access(
+           GroupAccess.ensure_group_view(
              refreshed_scope,
              {:policy_editor, source},
              target_id,
-             group_id,
-             access
+             group_id
            ) do
       conn
       |> put_status(:created)
@@ -181,16 +166,12 @@ defmodule ServiceRadarWebNGWeb.Api.RbacGrantController do
       {:error, :invalid_target_id} ->
         bad_request(conn, "invalid_target_id", "target_id is required")
 
-      {:error, :invalid_access} ->
-        bad_request(conn, "invalid_access", "access must be one of: view, edit")
-
       {:error, error} ->
         {:error, error}
     end
   end
 
   @doc """
-  DELETE /api/admin/user-groups/:id/dashboard-grants
   DELETE /api/admin/user-groups/:id/dashboard-grants/:target_id
   """
   def revoke_dashboard(conn, %{"id" => id} = params) do
@@ -199,7 +180,7 @@ defmodule ServiceRadarWebNGWeb.Api.RbacGrantController do
     with {:ok, refreshed_scope} <- RBAC.authorize_current(scope, [@perm_rbac]),
          {:ok, group_id} <- UserSessionAuth.cast_uuid(id),
          {:ok, %UserGroup{}} <- fetch_group(group_id),
-         {:ok, source} <- parse_mutation_source(params["source"]),
+         {:ok, source} <- parse_source(params["source"]),
          {:ok, target_id} <- cast_target_id(params["target_id"]),
          {:ok, result} <-
            GroupAccess.revoke_group_view(
@@ -242,30 +223,16 @@ defmodule ServiceRadarWebNGWeb.Api.RbacGrantController do
     end
   end
 
-  defp load_all_dashboard_grants(conn, scope, group_id, selector) do
-    can_authored? = RBAC.can?(scope, @perm_authored_share)
-    can_package? = RBAC.can?(scope, @perm_package_share)
-
-    if not can_authored? and not can_package? do
-      forbidden(conn, "Missing dashboard share permission")
-    else
-      with {:ok, authored} <- maybe_load_source_page(can_authored?, scope, :authored, group_id, selector),
-           {:ok, package} <- maybe_load_source_page(can_package?, scope, :package, group_id, selector) do
-        json(conn, %{
-          group_id: group_id,
-          authored: authored,
-          package: package
-        })
-      end
-    end
-  end
-
-  defp maybe_load_source_page(false, _scope, _source, _group_id, _selector), do: {:ok, []}
-
-  defp maybe_load_source_page(true, scope, source, group_id, selector) do
+  defp load_page(scope, source, group_id, selector) do
     case GroupAccess.page(scope, {:policy_editor, source}, group_id, selector) do
-      {:ok, page} -> {:ok, Enum.map(page.results, &audience_row_to_json(source, &1))}
-      {:error, error} -> {:error, error}
+      {:ok, page} ->
+        {:ok, page}
+
+      {:error, reason} when reason in [:current_authority_denied, :permission_revoked] ->
+        {:error, {:share_denied, source}}
+
+      {:error, error} ->
+        {:error, error}
     end
   end
 
@@ -294,22 +261,9 @@ defmodule ServiceRadarWebNGWeb.Api.RbacGrantController do
 
   defp cast_target_id(_), do: {:error, :invalid_target_id}
 
-  defp parse_list_source(nil), do: {:ok, :all}
-  defp parse_list_source(""), do: {:ok, :all}
-  defp parse_list_source("all"), do: {:ok, :all}
-  defp parse_list_source("authored"), do: {:ok, :authored}
-  defp parse_list_source("package"), do: {:ok, :package}
-  defp parse_list_source(_), do: {:error, :invalid_source}
-
-  defp parse_mutation_source("authored"), do: {:ok, :authored}
-  defp parse_mutation_source("package"), do: {:ok, :package}
-  defp parse_mutation_source(_), do: {:error, :invalid_source}
-
-  defp parse_access(nil), do: {:ok, :view}
-  defp parse_access(""), do: {:ok, :view}
-  defp parse_access("view"), do: {:ok, :view}
-  defp parse_access("edit"), do: {:ok, :edit}
-  defp parse_access(_), do: {:error, :invalid_access}
+  defp parse_source("authored"), do: {:ok, :authored}
+  defp parse_source("package"), do: {:ok, :package}
+  defp parse_source(_), do: {:error, :invalid_source}
 
   defp parse_selector(%{"after" => a, "before" => b}) when is_binary(a) and a != "" and is_binary(b) and b != "",
     do: {:error, :invalid_cursor}

@@ -127,6 +127,24 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
             description: "Requires identity.user_groups.manage and an active user-bound credential."
           )
       },
+      "/api/admin/user-groups/{id}" => %{
+        "patch" =>
+          op("Update a user group", "User Groups",
+            security: user_bound_security(),
+            parameters: [id_param()],
+            body: "UserGroupUpdate",
+            response: "UserGroup",
+            description: "Updates the group name and/or description. Requires identity.user_groups.manage."
+          ),
+        "delete" =>
+          op("Delete a user group", "User Groups",
+            security: user_bound_security(),
+            parameters: [id_param()],
+            response: "DeleteStatus",
+            description:
+              "Deletes the group and its memberships. Requires identity.user_groups.manage and settings.rbac.manage."
+          )
+      },
       "/api/admin/user-groups/{id}/members" => %{
         "post" =>
           op("Add a member to a user group", "User Groups",
@@ -135,17 +153,6 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
             body: "UserGroupMemberAdd",
             status: "201",
             response: "UserGroupMembership",
-            description: "Requires identity.user_groups.manage and an active user-bound credential."
-          ),
-        "delete" =>
-          op("Remove a member from a user group", "User Groups",
-            security: user_bound_security(),
-            parameters: [
-              id_param(),
-              query_param("user_id", uuid()),
-              query_param("membership_id", uuid())
-            ],
-            response: "DeleteStatus",
             description: "Requires identity.user_groups.manage and an active user-bound credential."
           )
       },
@@ -193,17 +200,13 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
             security: user_bound_security(),
             parameters: [
               id_param(),
-              query_param("source", %{
-                "type" => "string",
-                "enum" => ["all", "authored", "package"],
-                "default" => "all"
-              }),
+              query_param("source", dashboard_source(), true),
               query_param("after", %{"type" => "string"}),
               query_param("before", %{"type" => "string"})
             ],
-            response: "AnyObject",
+            response: "DashboardGrantPage",
             description:
-              "Requires settings.rbac.manage plus dashboard share permission(s) and an active user-bound credential."
+              "Lists one page of dashboards for one source. Requires settings.rbac.manage plus the source's dashboard share permission and an active user-bound credential."
           ),
         "post" =>
           op("Grant a user group dashboard access", "RBAC Grants",
@@ -212,30 +215,21 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
             body: "DashboardGrantRequest",
             status: "201",
             response: "DashboardGrantResult",
-            description: "Requires settings.rbac.manage plus analytics.dashboards.share or dashboards.packages.share."
-          ),
+            description:
+              "Grants the group view access. Requires settings.rbac.manage plus analytics.dashboards.share or dashboards.packages.share."
+          )
+      },
+      "/api/admin/user-groups/{id}/dashboard-grants/{target_id}" => %{
         "delete" =>
           op("Revoke a user group's dashboard view grant", "RBAC Grants",
             security: user_bound_security(),
             parameters: [
               id_param(),
-              query_param("source", %{"type" => "string", "enum" => ["authored", "package"]}),
-              query_param("target_id", %{"type" => "string"})
+              path_param("target_id", %{"type" => "string"}),
+              query_param("source", dashboard_source(), true)
             ],
             response: "DashboardGrantRevokeResult",
             description: "Requires settings.rbac.manage plus analytics.dashboards.share or dashboards.packages.share."
-          )
-      },
-      "/api/admin/user-groups/{id}/dashboard-grants/{target_id}" => %{
-        "delete" =>
-          op("Revoke a user group's dashboard view grant by target ID", "RBAC Grants",
-            security: user_bound_security(),
-            parameters: [
-              id_param(),
-              path_param("target_id", %{"type" => "string"}),
-              query_param("source", %{"type" => "string", "enum" => ["authored", "package"]})
-            ],
-            response: "DashboardGrantRevokeResult"
           )
       },
       "/api/v1/user/preferences" => %{
@@ -521,6 +515,14 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
           },
           ["name"]
         ),
+      "UserGroupUpdate" =>
+        object(
+          %{
+            "name" => %{"type" => "string", "minLength" => 1},
+            "description" => %{"type" => "string", "nullable" => true}
+          },
+          []
+        ),
       "UserGroupMemberAdd" =>
         object(
           %{
@@ -534,7 +536,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
           %{
             "choice" => %{"type" => "string"},
             "homepage" => %{"type" => "object", "nullable" => true, "additionalProperties" => true},
-            "priority" => %{"type" => "integer", "minimum" => 0, "maximum" => 10_000}
+            "priority" => %{"type" => "integer", "minimum" => 0, "maximum" => 10_000, "nullable" => true}
           },
           []
         ),
@@ -552,11 +554,34 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
       "DashboardGrantRequest" =>
         object(
           %{
-            "source" => %{"type" => "string", "enum" => ["authored", "package"]},
-            "target_id" => %{"type" => "string"},
-            "access" => %{"type" => "string", "enum" => ["view", "edit"], "default" => "view"}
+            "source" => dashboard_source(),
+            "target_id" => %{"type" => "string"}
           },
           ["source", "target_id"]
+        ),
+      "DashboardAudienceRow" =>
+        object(
+          %{
+            "source" => dashboard_source(),
+            "target_id" => %{"type" => "string"},
+            "name" => %{"type" => "string", "nullable" => true},
+            "visibility" => %{"type" => "string"},
+            "grant_id" => Map.put(uuid(), "nullable", true),
+            "access" => %{"type" => "string", "enum" => ["view", "edit"], "nullable" => true}
+          },
+          ["source", "target_id", "visibility"]
+        ),
+      "DashboardGrantPage" =>
+        object(
+          %{
+            "group_id" => uuid(),
+            "source" => dashboard_source(),
+            "before" => %{"type" => "string", "nullable" => true},
+            "after" => %{"type" => "string", "nullable" => true},
+            "more" => %{"type" => "boolean"},
+            "dashboards" => %{"type" => "array", "items" => ref("DashboardAudienceRow")}
+          },
+          ["group_id", "source", "more", "dashboards"]
         ),
       "DashboardGrantResult" =>
         object(
@@ -766,18 +791,21 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
     %{"name" => name, "in" => "path", "required" => true, "schema" => schema}
   end
 
-  defp query_param(name, schema) do
-    %{"name" => name, "in" => "query", "required" => false, "schema" => schema}
+  defp query_param(name, schema, required \\ false) do
+    %{"name" => name, "in" => "query", "required" => required, "schema" => schema}
+  end
+
+  defp object(properties, []) do
+    %{"type" => "object", "additionalProperties" => false, "properties" => properties}
   end
 
   defp object(properties, required) do
-    %{
-      "type" => "object",
-      "additionalProperties" => false,
-      "properties" => properties,
-      "required" => required
-    }
+    properties
+    |> object([])
+    |> Map.put("required", required)
   end
+
+  defp dashboard_source, do: %{"type" => "string", "enum" => ["authored", "package"]}
 
   defp uuid, do: %{"type" => "string", "format" => "uuid"}
   defp datetime(nullable), do: %{"type" => "string", "format" => "date-time", "nullable" => nullable}

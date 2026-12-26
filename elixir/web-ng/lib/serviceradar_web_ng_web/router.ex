@@ -1100,15 +1100,15 @@ defmodule ServiceRadarWebNGWeb.Router do
     post("/auth/lockouts/:id/unlock", AuthLockoutController, :unlock)
     get("/user-groups", UserGroupController, :index)
     post("/user-groups", UserGroupController, :create)
+    patch("/user-groups/:id", UserGroupController, :update)
+    delete("/user-groups/:id", UserGroupController, :delete)
     post("/user-groups/:id/members", UserGroupController, :add_member)
-    delete("/user-groups/:id/members", UserGroupController, :remove_member)
     delete("/user-groups/:id/members/:user_id", UserGroupController, :remove_member)
     put("/user-groups/:id/homepage", UserGroupController, :update_homepage)
     put("/user-groups/:id/role-profile", RbacGrantController, :assign_role_profile)
     delete("/user-groups/:id/role-profile", RbacGrantController, :clear_role_profile)
     get("/user-groups/:id/dashboard-grants", RbacGrantController, :list_dashboard_grants)
     post("/user-groups/:id/dashboard-grants", RbacGrantController, :grant_dashboard)
-    delete("/user-groups/:id/dashboard-grants", RbacGrantController, :revoke_dashboard)
     delete("/user-groups/:id/dashboard-grants/:target_id", RbacGrantController, :revoke_dashboard)
   end
 

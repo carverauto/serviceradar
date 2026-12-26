@@ -10,25 +10,14 @@ defmodule ServiceRadarWebNGWeb.Api.UserSessionAuth do
   @doc """
   Checks whether the current interactive request satisfies sudo mode (`Accounts.sudo_mode?/2`).
 
-  Browser sessions require a fresh `"sudo_authenticated_at"` timestamp in the
-  Phoenix session cookie. Direct `typ: "access"` bearer requests without a
-  session cookie check the token's `iat` timestamp against the same sudo window.
+  Sudo mode requires a fresh `"sudo_authenticated_at"` reauthentication
+  timestamp in the Phoenix session.
   """
   @spec sudo_authenticated?(Plug.Conn.t()) :: boolean()
   def sudo_authenticated?(%Plug.Conn{assigns: %{current_scope: %Scope{user: %{id: _} = user}}} = conn) do
     case get_session_safe(conn, "sudo_authenticated_at") do
-      sudo_at when is_integer(sudo_at) ->
-        Accounts.sudo_mode?(user, DateTime.from_unix!(sudo_at))
-
-      _ ->
-        session_token = get_session_safe(conn, "user_token")
-        sign_in_iat = get_in(conn.assigns, [:sign_in, :issued_at])
-
-        if is_nil(session_token) and is_integer(sign_in_iat) do
-          Accounts.sudo_mode?(user, DateTime.from_unix!(sign_in_iat))
-        else
-          false
-        end
+      sudo_at when is_integer(sudo_at) -> Accounts.sudo_mode?(user, DateTime.from_unix!(sudo_at))
+      _ -> false
     end
   end
 

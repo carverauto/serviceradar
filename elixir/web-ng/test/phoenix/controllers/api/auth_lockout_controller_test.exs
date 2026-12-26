@@ -2,10 +2,13 @@ defmodule ServiceRadarWebNGWeb.Api.AuthLockoutControllerTest do
   use ServiceRadarWebNGWeb.ConnCase, async: false
   use ServiceRadarWebNG.AshTestHelpers
 
+  import Ecto.Query
+
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Security.AuthLockout
   alias ServiceRadar.Security.Events
   alias ServiceRadar.Security.SecurityEvent
+  alias ServiceRadarWebNG.Repo
 
   @moduletag :web_ng_shared_fixture_db
 
@@ -68,15 +71,27 @@ defmodule ServiceRadarWebNGWeb.Api.AuthLockoutControllerTest do
     events = Ash.read!(SecurityEvent, actor: SystemActor.system(:auth_lockout_controller_test))
     assert Enum.any?(events, &(&1.kind == :lockout_cleared and &1.actor_id == lockout.actor_id))
 
-    # SQL status filtering happens before limit: an older active lockout is returned under limit=1
+    # Status filtering happens before the limit: the newest row overall is a
+    # cleared lockout, so limit=1 must still return the newest active one.
     older_active = create_lockout!("older-active@example.com")
     newer_to_clear = create_lockout!("newer-cleared@example.com")
     {:ok, _cleared} = ServiceRadar.Security.Lockouts.unlock(newer_to_clear, admin.id, "clear")
 
+    now = DateTime.truncate(DateTime.utc_now(), :second)
+    set_locked_at!(older_active, DateTime.add(now, 1, :day))
+    set_locked_at!(newer_to_clear, DateTime.add(now, 2, :day))
+
     active_only = conn |> get(~p"/api/admin/auth/lockouts?status=active&limit=1") |> json_response(200)
     assert [%{"id" => returned_id, "status" => "active"}] = active_only["lockouts"]
-    assert returned_id == older_active.id or is_binary(returned_id)
-    refute returned_id == newer_to_clear.id
+    assert returned_id == older_active.id
+  end
+
+  defp set_locked_at!(lockout, locked_at) do
+    {1, _} =
+      Repo.update_all(
+        from(l in "auth_lockouts", prefix: "platform", where: l.id == type(^lockout.id, :binary_id)),
+        set: [locked_at: locked_at]
+      )
   end
 
   defp create_lockout!(actor_id) do

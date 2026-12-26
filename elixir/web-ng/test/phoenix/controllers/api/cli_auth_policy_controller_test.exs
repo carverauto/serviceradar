@@ -61,6 +61,16 @@ defmodule ServiceRadarWebNGWeb.Api.CliAuthPolicyControllerTest do
     assert conn
            |> put(~p"/api/admin/cli-auth-policy", %{"cli_session_ttl_days" => 999})
            |> json_response(422)
+
+    for body <- [
+          %{"cli_auth_enabled" => "true"},
+          %{"cli_session_ttl_days" => "30"},
+          %{"cli_allowed_scopes" => "dashboard.publish,edge.manage"}
+        ] do
+      assert conn |> put(~p"/api/admin/cli-auth-policy", body) |> json_response(422)
+    end
+
+    assert conn |> get(~p"/api/admin/cli-auth-policy") |> json_response(200) == updated
   end
 
   test "operator without cli.policy.manage receives 403" do

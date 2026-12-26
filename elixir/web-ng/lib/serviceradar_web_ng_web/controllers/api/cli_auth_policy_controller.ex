@@ -20,24 +20,15 @@ defmodule ServiceRadarWebNGWeb.Api.CliAuthPolicyController do
   def show(conn, _params) do
     scope = conn.assigns.current_scope
 
-    case RBAC.authorize_current(scope, [@policy_permission]) do
-      {:ok, _refreshed_scope} ->
-        actor = SystemActor.system(:cli_auth_policy)
-
-        case AuthorizationSettings.get_settings(actor: actor) do
-          {:ok, %AuthorizationSettings{} = settings} ->
-            json(conn, policy_to_json(settings))
-
-          _ ->
-            json(conn, %{
-              cli_auth_enabled: true,
-              cli_session_ttl_days: 30,
-              cli_allowed_scopes: @default_scopes
-            })
-        end
-
+    with {:ok, _refreshed_scope} <- RBAC.authorize_current(scope, [@policy_permission]),
+         {:ok, policy} <- current_policy() do
+      json(conn, policy)
+    else
       {:error, :permission_revoked} ->
         forbidden(conn, "Missing #{@policy_permission} permission")
+
+      {:error, error} ->
+        {:error, error}
     end
   end
 
@@ -48,7 +39,7 @@ defmodule ServiceRadarWebNGWeb.Api.CliAuthPolicyController do
     scope = conn.assigns.current_scope
 
     with {:ok, _refreshed_scope} <- RBAC.authorize_current(scope, [@policy_permission]),
-         current = current_policy(),
+         {:ok, current} <- current_policy(),
          {:ok, attrs} <- build_attrs(params, current) do
       actor = SystemActor.system(:cli_auth_policy)
 
@@ -64,6 +55,9 @@ defmodule ServiceRadarWebNGWeb.Api.CliAuthPolicyController do
         conn
         |> put_status(:unprocessable_entity)
         |> json(%{error: "validation_error", details: [%{field: field, message: message}]})
+
+      {:error, error} ->
+        {:error, error}
     end
   end
 
@@ -72,18 +66,18 @@ defmodule ServiceRadarWebNGWeb.Api.CliAuthPolicyController do
 
     case AuthorizationSettings.get_settings(actor: actor) do
       {:ok, %AuthorizationSettings{} = settings} ->
-        %{
-          cli_auth_enabled: settings.cli_auth_enabled == true,
-          cli_session_ttl_days: settings.cli_session_ttl_days || 30,
-          cli_allowed_scopes: settings.cli_allowed_scopes || @default_scopes
-        }
+        {:ok, policy_to_json(settings)}
 
-      _ ->
-        %{
-          cli_auth_enabled: true,
-          cli_session_ttl_days: 30,
-          cli_allowed_scopes: @default_scopes
-        }
+      {:ok, nil} ->
+        {:ok,
+         %{
+           cli_auth_enabled: true,
+           cli_session_ttl_days: 30,
+           cli_allowed_scopes: @default_scopes
+         }}
+
+      {:error, error} ->
+        {:error, error}
     end
   end
 
@@ -104,8 +98,6 @@ defmodule ServiceRadarWebNGWeb.Api.CliAuthPolicyController do
     if Map.has_key?(params, "cli_auth_enabled") do
       case params["cli_auth_enabled"] do
         v when is_boolean(v) -> {:ok, v}
-        "true" -> {:ok, true}
-        "false" -> {:ok, false}
         _ -> {:error, "cli_auth_enabled", "must be a boolean"}
       end
     else
@@ -116,17 +108,8 @@ defmodule ServiceRadarWebNGWeb.Api.CliAuthPolicyController do
   defp parse_ttl_days(params, default) do
     if Map.has_key?(params, "cli_session_ttl_days") do
       case params["cli_session_ttl_days"] do
-        n when is_integer(n) and n in 1..365 ->
-          {:ok, n}
-
-        s when is_binary(s) ->
-          case Integer.parse(s) do
-            {n, ""} when n in 1..365 -> {:ok, n}
-            _ -> {:error, "cli_session_ttl_days", "must be an integer between 1 and 365"}
-          end
-
-        _ ->
-          {:error, "cli_session_ttl_days", "must be an integer between 1 and 365"}
+        n when is_integer(n) and n in 1..365 -> {:ok, n}
+        _ -> {:error, "cli_session_ttl_days", "must be an integer between 1 and 365"}
       end
     else
       {:ok, default}
@@ -148,14 +131,6 @@ defmodule ServiceRadarWebNGWeb.Api.CliAuthPolicyController do
           else
             {:error, "cli_allowed_scopes", "must be a list of strings"}
           end
-
-        value when is_binary(value) ->
-          scopes =
-            value
-            |> String.split(~r/[\s,]+/, trim: true)
-            |> Enum.uniq()
-
-          {:ok, scopes}
 
         _ ->
           {:error, "cli_allowed_scopes", "must be a list of strings"}

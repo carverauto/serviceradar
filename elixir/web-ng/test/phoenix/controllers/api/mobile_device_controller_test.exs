@@ -6,6 +6,9 @@ defmodule ServiceRadarWebNGWeb.Api.MobileDeviceControllerTest do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Identity.McpOAuthGrant
+  alias ServiceRadar.Identity.RBAC
+  alias ServiceRadar.Identity.RoleProfile
+  alias ServiceRadar.Identity.User
   alias ServiceRadarWebNG.Auth.Guardian
 
   @moduletag :web_ng_shared_fixture_db
@@ -71,6 +74,42 @@ defmodule ServiceRadarWebNGWeb.Api.MobileDeviceControllerTest do
     assert revoked["status"] == "revoked"
     assert reload(theirs).revoked_at
     assert refresh(tokens.refresh_token) == {:error, :invalid_grant}
+  end
+
+  test "admin whose role profile lacks settings.auth.manage cannot revoke another user's device" do
+    admin = restricted_admin(["settings.mcp.manage"])
+    other = viewer_user_fixture()
+    {theirs, tokens} = sign_in(other, installation(device_name: "Protected Phone"))
+    {own, _} = sign_in(admin, installation(device_name: "Admin Phone"))
+
+    conn = log_in_user(build_conn(), admin)
+
+    assert conn |> get(~p"/api/v1/mobile-devices?view=all") |> json_response(403)
+    assert conn |> delete(~p"/api/v1/mobile-devices/#{theirs.id}") |> json_response(404)
+    assert is_nil(reload(theirs).revoked_at)
+    assert {:ok, _} = refresh(tokens.refresh_token)
+
+    assert conn |> delete(~p"/api/v1/mobile-devices/#{own.id}") |> json_response(200)
+  end
+
+  defp restricted_admin(permissions) do
+    system = SystemActor.system(:mobile_device_controller_test)
+    admin = admin_user_fixture()
+
+    profile =
+      RoleProfile
+      |> Ash.Changeset.for_create(
+        :create,
+        %{name: "mobile-restricted-#{System.unique_integer([:positive])}", permissions: permissions},
+        actor: system,
+        context: %{privilege_boundary_owned: true}
+      )
+      |> Ash.create!()
+
+    {:ok, updated} = User.update_role_profile(admin, %{role_profile_id: profile.id}, actor: system)
+    RBAC.invalidate_user_cache(updated.id)
+    RBAC.clear_process_cache()
+    updated
   end
 
   defp api_token(user, scopes) do

@@ -25,21 +25,31 @@ defmodule ServiceRadarWebNGWeb.Api.McpSessionControllerTest do
     admin = admin_user_fixture()
     grant = mcp_grant(admin)
 
-    for scopes <- [["admin"], ["mcp"], ["read"], ["write"]] do
+    # The token-scope gate runs before the interactive-session gate: a scope
+    # that cannot perform the method is refused as insufficient_scope, and one
+    # that can is still refused because the bearer is not an interactive session.
+    for {scopes, get_error, delete_error} <- [
+          {["admin"], "forbidden", "forbidden"},
+          {["write"], "forbidden", "forbidden"},
+          {["read"], "forbidden", "insufficient_scope"},
+          {["mcp"], "insufficient_scope", "insufficient_scope"}
+        ] do
       {:ok, api_token, _} = Guardian.create_api_token(admin, scopes: scopes)
 
       assert build_conn()
              |> put_req_header("authorization", "Bearer #{api_token}")
              |> get(~p"/api/v1/mcp-sessions")
              |> json_response(403)
-             |> Access.get("error") == "forbidden"
+             |> Access.get("error") == get_error
 
       assert build_conn()
              |> put_req_header("authorization", "Bearer #{api_token}")
              |> delete(~p"/api/v1/mcp-sessions/#{grant.id}")
              |> json_response(403)
-             |> Access.get("error") == "forbidden"
+             |> Access.get("error") == delete_error
     end
+
+    assert is_nil(reload(grant).revoked_at)
 
     assert build_conn()
            |> put_req_header("x-api-key", "static-mcp-test-key")

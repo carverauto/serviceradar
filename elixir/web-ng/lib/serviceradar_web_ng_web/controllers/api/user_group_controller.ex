@@ -6,7 +6,7 @@ defmodule ServiceRadarWebNGWeb.Api.UserGroupController do
   use ServiceRadarWebNGWeb, :controller
 
   alias ServiceRadar.Identity.Homepage, as: HomepageValue
-  alias ServiceRadar.Identity.MappedUserGroups
+  alias ServiceRadar.Identity.GroupPolicy
   alias ServiceRadar.Identity.PrivilegedMembership
   alias ServiceRadar.Identity.UserGroup
   alias ServiceRadar.Identity.UserGroupMembership
@@ -28,8 +28,6 @@ defmodule ServiceRadarWebNGWeb.Api.UserGroupController do
 
     case RBAC.authorize_current(scope, [@perm_view]) do
       {:ok, refreshed_scope} ->
-        MappedUserGroups.reconcile()
-
         groups = Dashboards.list_user_groups(refreshed_scope)
         memberships = Dashboards.list_user_group_memberships(refreshed_scope)
         memberships_by_group = Enum.group_by(memberships, & &1.group_id)
@@ -50,13 +48,75 @@ defmodule ServiceRadarWebNGWeb.Api.UserGroupController do
     scope = conn.assigns.current_scope
 
     with {:ok, refreshed_scope} <- RBAC.authorize_current(scope, [@perm_manage]),
-         {:ok, group} <- Dashboards.create_user_group(refreshed_scope, params) do
+         {:ok, attrs} <- group_attrs(params),
+         {:ok, group} <- Dashboards.create_user_group(refreshed_scope, attrs) do
       conn
       |> put_status(:created)
       |> json(group_to_json(group, []))
     else
       {:error, :permission_revoked} ->
         forbidden(conn, "Missing #{@perm_manage} permission")
+
+      {:error, field, message} ->
+        unprocessable(conn, field, message)
+
+      {:error, error} ->
+        {:error, error}
+    end
+  end
+
+  @doc """
+  PATCH /api/admin/user-groups/:id
+  """
+  def update(conn, %{"id" => id} = params) do
+    scope = conn.assigns.current_scope
+
+    with {:ok, refreshed_scope} <- RBAC.authorize_current(scope, [@perm_manage]),
+         {:ok, group_id} <- UserSessionAuth.cast_uuid(id),
+         {:ok, attrs} <- group_attrs(params),
+         {:ok, group} <- fetch_group(group_id, refreshed_scope),
+         {:ok, updated} <-
+           group
+           |> Ash.Changeset.for_update(:update, attrs, scope: refreshed_scope)
+           |> Ash.update(scope: refreshed_scope) do
+      json(conn, group_to_json(updated, []))
+    else
+      {:error, :permission_revoked} ->
+        forbidden(conn, "Missing #{@perm_manage} permission")
+
+      {:error, :invalid_uuid} ->
+        {:error, :not_found}
+
+      {:error, field, message} ->
+        unprocessable(conn, field, message)
+
+      {:error, error} ->
+        {:error, error}
+    end
+  end
+
+  @doc """
+  DELETE /api/admin/user-groups/:id
+  """
+  def delete(conn, %{"id" => id}) do
+    scope = conn.assigns.current_scope
+
+    with {:ok, refreshed_scope} <- RBAC.authorize_current(scope, [@perm_manage]),
+         {:ok, group_id} <- UserSessionAuth.cast_uuid(id),
+         {:ok, deleted} <- GroupPolicy.delete(refreshed_scope, group_id) do
+      json(conn, %{status: "deleted", id: deleted.id})
+    else
+      {:error, :permission_revoked} ->
+        forbidden(conn, "Missing #{@perm_manage} permission")
+
+      {:error, :current_authority_denied} ->
+        forbidden(conn, "Missing #{@perm_manage} and settings.rbac.manage permissions")
+
+      {:error, :invalid_uuid} ->
+        {:error, :not_found}
+
+      {:error, :group_not_found} ->
+        {:error, :not_found}
 
       {:error, error} ->
         {:error, error}
@@ -79,7 +139,7 @@ defmodule ServiceRadarWebNGWeb.Api.UserGroupController do
              refreshed_scope,
              group_id,
              user_id,
-             maybe_put_role(%{metadata: parse_metadata(params["metadata"])}, role)
+             maybe_put_role(%{}, role)
            ) do
       conn
       |> put_status(:created)
@@ -109,23 +169,18 @@ defmodule ServiceRadarWebNGWeb.Api.UserGroupController do
   end
 
   @doc """
-  DELETE /api/admin/user-groups/:id/members
   DELETE /api/admin/user-groups/:id/members/:user_id
   """
-  def remove_member(conn, %{"id" => id} = params) do
+  def remove_member(conn, %{"id" => id, "user_id" => user_id}) do
     scope = conn.assigns.current_scope
 
     with {:ok, refreshed_scope} <- RBAC.authorize_current(scope, [@perm_manage]),
          {:ok, group_id} <- UserSessionAuth.cast_uuid(id),
          {:ok, _group} <- fetch_group(group_id, refreshed_scope),
-         {:ok, membership} <- find_membership(refreshed_scope, group_id, params),
+         {:ok, member_user_id} <- UserSessionAuth.cast_uuid(user_id),
+         {:ok, membership} <- find_membership(refreshed_scope, group_id, member_user_id),
          {:ok, deleted} <- PrivilegedMembership.remove(refreshed_scope, membership.id) do
-      json(conn, %{
-        status: "deleted",
-        id: deleted.id,
-        group_id: deleted.group_id,
-        user_id: deleted.user_id
-      })
+      json(conn, %{status: "deleted", id: deleted.id})
     else
       {:error, :permission_revoked} ->
         forbidden(conn, "Missing #{@perm_manage} permission")
@@ -135,9 +190,6 @@ defmodule ServiceRadarWebNGWeb.Api.UserGroupController do
 
       {:error, :invalid_uuid} ->
         {:error, :not_found}
-
-      {:error, :missing_member_identifier} ->
-        bad_request(conn, "missing_member_identifier", "user_id or membership_id is required")
 
       {:error, :membership_not_found} ->
         {:error, :not_found}
@@ -159,7 +211,7 @@ defmodule ServiceRadarWebNGWeb.Api.UserGroupController do
     with {:ok, refreshed_scope} <- RBAC.authorize_current(scope, [@perm_manage]),
          {:ok, group_id} <- UserSessionAuth.cast_uuid(id),
          {:ok, homepage} <- resolve_homepage_param(params),
-         {:ok, priority} <- parse_priority(params["priority"] || params["homepage_priority"]),
+         {:ok, priority} <- parse_priority(params["priority"]),
          {:ok, updated} <- Homepage.set_group_homepage(refreshed_scope, group_id, homepage, priority) do
       stored = HomepageValue.stored(updated.homepage)
 
@@ -195,33 +247,13 @@ defmodule ServiceRadarWebNGWeb.Api.UserGroupController do
     end
   end
 
-  defp find_membership(scope, group_id, params) do
-    membership_id = params["membership_id"]
-    user_id = params["user_id"]
-
-    cond do
-      is_binary(membership_id) and membership_id != "" ->
-        with {:ok, uuid} <- UserSessionAuth.cast_uuid(membership_id) do
-          lookup_group_membership(scope, group_id, :id, uuid)
-        end
-
-      is_binary(user_id) and user_id != "" ->
-        with {:ok, uuid} <- UserSessionAuth.cast_uuid(user_id) do
-          lookup_group_membership(scope, group_id, :user_id, uuid)
-        end
-
-      true ->
-        {:error, :missing_member_identifier}
-    end
-  end
-
-  defp lookup_group_membership(scope, group_id, field, uuid) do
+  defp find_membership(scope, group_id, user_id) do
     UserGroupMembership
     |> Ash.Query.for_read(:for_group_privilege_boundary, %{group_id: group_id}, scope: scope)
     |> Ash.read(scope: scope)
     |> case do
       {:ok, memberships} ->
-        case Enum.find(memberships, &(Map.get(&1, field) == uuid)) do
+        case Enum.find(memberships, &(&1.user_id == user_id)) do
           %UserGroupMembership{} = membership -> {:ok, membership}
           nil -> {:error, :membership_not_found}
         end
@@ -245,18 +277,19 @@ defmodule ServiceRadarWebNGWeb.Api.UserGroupController do
   defp resolve_homepage_param(_params), do: {:error, "choice or homepage is required"}
 
   defp parse_priority(nil), do: {:ok, nil}
-  defp parse_priority(""), do: {:ok, nil}
-
   defp parse_priority(value) when is_integer(value) and value in 0..10_000, do: {:ok, value}
-
-  defp parse_priority(value) when is_binary(value) do
-    case Integer.parse(value) do
-      {n, ""} when n in 0..10_000 -> {:ok, n}
-      _ -> {:error, :invalid_priority}
-    end
-  end
-
   defp parse_priority(_), do: {:error, :invalid_priority}
+
+  defp group_attrs(params) do
+    Enum.reduce_while([{"name", :name}, {"description", :description}], {:ok, %{}}, fn {field, key}, {:ok, acc} ->
+      case Map.fetch(params, field) do
+        :error -> {:cont, {:ok, acc}}
+        {:ok, value} when is_binary(value) -> {:cont, {:ok, Map.put(acc, key, value)}}
+        {:ok, nil} when key == :description -> {:cont, {:ok, Map.put(acc, key, nil)}}
+        {:ok, _} -> {:halt, {:error, field, "must be a string"}}
+      end
+    end)
+  end
 
   defp cast_member_user_id(user_id) do
     case UserSessionAuth.cast_uuid(user_id) do
@@ -273,9 +306,6 @@ defmodule ServiceRadarWebNGWeb.Api.UserGroupController do
 
   defp maybe_put_role(attrs, nil), do: attrs
   defp maybe_put_role(attrs, role), do: Map.put(attrs, :role, role)
-
-  defp parse_metadata(map) when is_map(map), do: map
-  defp parse_metadata(_), do: %{}
 
   defp group_to_json(%UserGroup{} = group, memberships) do
     stored_homepage = HomepageValue.stored(group.homepage)

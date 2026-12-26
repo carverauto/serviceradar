@@ -427,14 +427,17 @@ defmodule ServiceRadarWebNGWeb.Api.UserApiCredentialController do
     }
   end
 
-  defp client_status(%OAuthClient{revoked_at: %DateTime{}}), do: "revoked"
-
-  defp client_status(%OAuthClient{expires_at: %DateTime{} = exp}) do
-    if DateTime.before?(exp, DateTime.utc_now()), do: "expired", else: "active"
+  defp client_status(%OAuthClient{} = client) do
+    cond do
+      not is_nil(client.revoked_at) -> "revoked"
+      expired?(client.expires_at) -> "expired"
+      client.enabled == false -> "disabled"
+      true -> "active"
+    end
   end
 
-  defp client_status(%OAuthClient{enabled: false}), do: "disabled"
-  defp client_status(_), do: "active"
+  defp expired?(%DateTime{} = exp), do: DateTime.compare(exp, DateTime.utc_now()) != :gt
+  defp expired?(_), do: false
 
   defp format_datetime(value), do: UserSessionAuth.format_datetime(value)
 

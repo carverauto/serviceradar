@@ -76,8 +76,7 @@ defmodule ServiceRadarWebNGWeb.Api.RbacGrantControllerTest do
       conn
       |> post(~p"/api/admin/user-groups/#{ctx.group.id}/dashboard-grants", %{
         "source" => "authored",
-        "target_id" => ctx.dashboard.id,
-        "access" => "view"
+        "target_id" => ctx.dashboard.id
       })
       |> json_response(201)
 
@@ -91,6 +90,11 @@ defmodule ServiceRadarWebNGWeb.Api.RbacGrantControllerTest do
       |> json_response(200)
 
     assert Enum.any?(listed["dashboards"], &(&1["target_id"] == ctx.dashboard.id and &1["access"] == "view"))
+
+    assert conn
+           |> get(~p"/api/admin/user-groups/#{ctx.group.id}/dashboard-grants")
+           |> json_response(400)
+           |> Access.get("error") == "invalid_source"
 
     revoked =
       conn

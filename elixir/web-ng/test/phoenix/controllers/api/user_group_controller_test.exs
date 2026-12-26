@@ -56,6 +56,12 @@ defmodule ServiceRadarWebNGWeb.Api.UserGroupControllerTest do
            |> put(~p"/api/admin/user-groups/#{group.id}/homepage", %{"choice" => "overview"})
            |> json_response(403)
 
+    assert op_conn
+           |> patch(~p"/api/admin/user-groups/#{group.id}", %{"name" => "#{marker}-renamed"})
+           |> json_response(403)
+
+    assert op_conn |> delete(~p"/api/admin/user-groups/#{group.id}") |> json_response(403)
+
     assert build_conn() |> log_in_api_user(viewer) |> get(~p"/api/admin/user-groups") |> json_response(403)
   end
 
@@ -104,8 +110,27 @@ defmodule ServiceRadarWebNGWeb.Api.UserGroupControllerTest do
       |> delete(~p"/api/admin/user-groups/#{group_id}/members/#{member.id}")
       |> json_response(200)
 
-    assert removed["status"] == "deleted"
-    assert removed["user_id"] == member.id
+    assert removed == %{"status" => "deleted", "id" => added["id"]}
+
+    renamed =
+      conn
+      |> patch(~p"/api/admin/user-groups/#{group_id}", %{"name" => "#{marker}-ops-renamed"})
+      |> json_response(200)
+
+    assert renamed["name"] == "#{marker}-ops-renamed"
+    assert renamed["description"] == "Ops team"
+
+    assert conn
+           |> patch(~p"/api/admin/user-groups/#{group_id}", %{"name" => 42})
+           |> json_response(422)
+
+    assert conn
+           |> delete(~p"/api/admin/user-groups/#{group_id}")
+           |> json_response(200) == %{"status" => "deleted", "id" => group_id}
+
+    refute Repo.exists?(from(g in "user_groups", prefix: "platform", where: g.id == type(^group_id, :binary_id)))
+
+    assert conn |> delete(~p"/api/admin/user-groups/#{group_id}") |> json_response(404)
   end
 
   defp cleanup!(marker) do

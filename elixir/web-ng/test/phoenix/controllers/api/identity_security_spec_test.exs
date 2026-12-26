@@ -2,6 +2,7 @@ defmodule ServiceRadarWebNGWeb.Api.IdentitySecuritySpecTest do
   use ExUnit.Case, async: true
 
   alias ServiceRadarWebNGWeb.OpenAPI.AdminSpec
+  alias ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec
 
   @moduletag :db_free
 
@@ -23,15 +24,16 @@ defmodule ServiceRadarWebNGWeb.Api.IdentitySecuritySpecTest do
       {"/api/admin/auth/lockouts/{id}/unlock", "post"},
       {"/api/admin/user-groups", "get"},
       {"/api/admin/user-groups", "post"},
+      {"/api/admin/user-groups/{id}", "patch"},
+      {"/api/admin/user-groups/{id}", "delete"},
       {"/api/admin/user-groups/{id}/members", "post"},
-      {"/api/admin/user-groups/{id}/members", "delete"},
       {"/api/admin/user-groups/{id}/members/{user_id}", "delete"},
       {"/api/admin/user-groups/{id}/homepage", "put"},
       {"/api/admin/user-groups/{id}/role-profile", "put"},
       {"/api/admin/user-groups/{id}/role-profile", "delete"},
       {"/api/admin/user-groups/{id}/dashboard-grants", "get"},
       {"/api/admin/user-groups/{id}/dashboard-grants", "post"},
-      {"/api/admin/user-groups/{id}/dashboard-grants", "delete"},
+      {"/api/admin/user-groups/{id}/dashboard-grants/{target_id}", "delete"},
       {"/api/v1/user/preferences", "get"},
       {"/api/v1/user/preferences", "patch"},
       {"/api/v1/user/email", "put"},
@@ -74,6 +76,57 @@ defmodule ServiceRadarWebNGWeb.Api.IdentitySecuritySpecTest do
       AdminSetPasswordResult
     ) do
       assert Map.has_key?(schemas, schema_name), "expected schema #{schema_name} in AdminSpec"
+    end
+  end
+
+  test "removal operations accept one identifier convention" do
+    paths = AdminSpec.document()["paths"]
+
+    refute get_in(paths, ["/api/admin/user-groups/{id}/members", "delete"])
+    refute get_in(paths, ["/api/admin/user-groups/{id}/dashboard-grants", "delete"])
+  end
+
+  test "dashboard grant operations declare their page schema, required source, and view-only grants" do
+    spec = AdminSpec.document()
+    paths = spec["paths"]
+    schemas = spec["components"]["schemas"]
+
+    list = get_in(paths, ["/api/admin/user-groups/{id}/dashboard-grants", "get"])
+
+    assert get_in(list, ["responses", "200", "content", "application/json", "schema"]) ==
+             %{"$ref" => "#/components/schemas/DashboardGrantPage"}
+
+    page = schemas["DashboardGrantPage"]
+    assert Enum.sort(page["required"]) == ["dashboards", "group_id", "more", "source"]
+
+    assert get_in(page, ["properties", "dashboards", "items"]) ==
+             %{"$ref" => "#/components/schemas/DashboardAudienceRow"}
+
+    for {path, method} <- [
+          {"/api/admin/user-groups/{id}/dashboard-grants", "get"},
+          {"/api/admin/user-groups/{id}/dashboard-grants/{target_id}", "delete"}
+        ] do
+      source = Enum.find(get_in(paths, [path, method, "parameters"]), &(&1["name"] == "source"))
+      assert source["in"] == "query"
+      assert source["required"] == true
+      assert source["schema"]["enum"] == ["authored", "package"]
+    end
+
+    refute Map.has_key?(schemas["DashboardGrantRequest"]["properties"], "access")
+  end
+
+  test "identity security schemas never emit an empty required array" do
+    schemas = IdentitySecuritySpec.schemas()
+
+    for {name, schema} <- schemas, Map.has_key?(schema, "required") do
+      assert schema["required"] != [], "schema #{name} has an empty required array"
+    end
+
+    for name <- ~w(
+          CliAuthPolicyUpdate AuthLockoutUnlockRequest UserGroupHomepageUpdate
+          UserPreferencesUpdate UserGroupUpdate
+        ) do
+      refute Map.has_key?(schemas[name], "required"), "schema #{name} should omit required"
     end
   end
 end
