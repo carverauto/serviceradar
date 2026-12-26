@@ -445,8 +445,8 @@ func (g gatewayGrantRenewer) RenewDeliveryGrants(
 	return granted, nil
 }
 
-// runEdgeRecordSenderOnce executes one bounded delivery session and reports
-// whether it finished without error and made forward progress.
+// runEdgeRecordSenderOnce reports progress only after an error-free pass.
+// A lane tries one delivery session, while a late pass can try several sources.
 func runEdgeRecordSenderOnce(ctx context.Context, s edgeRecordRunner, log logger.Logger) bool {
 	runCtx, cancel := context.WithTimeout(ctx, defaultEdgeRecordSenderPollInterval)
 	defer cancel()

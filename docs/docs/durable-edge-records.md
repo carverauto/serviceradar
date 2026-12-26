@@ -148,16 +148,20 @@ cannot form a record is dropped once and its upload marked failed.
 
 The sender opens `EdgeRecordIngestService.Stream` to `agent-gateway` over mTLS.
 Each configured lane has one worker, with one bounded generation session at a
-time; a stalled data session cannot prevent recovery delivery. Sessions ask
-for 8 MiB of byte credits and 256 frame credits (the gateway defaults to
-granting up to 64 frame credits per session to keep shared lane publisher
-queues fair across reconnecting agents) and send unresolved records in sequence
-order within their immutable generation.
+time; a stalled data session cannot prevent recovery delivery. Each session
+sends unresolved records in sequence order within its immutable generation.
+It requests 8 MiB of byte credits and 256 frame credits. By default, the
+gateway grants up to 64 frame credits per session so reconnecting agents
+share the lane publisher queues fairly.
 
-A worker looks for records every 30 seconds. An event from a plugin, such as a
-camera alarm, starts a drain at once, spaced by 1 second. Once a session makes
-forward progress, the worker immediately starts the next session until the lane
-is empty, a session fails, or a session makes no forward progress.
+Each worker polls every 30 seconds by default. A plugin event such as a camera
+alarm can request a drain before the next poll. After a requested drain ends,
+the worker waits one second before handling another request.
+
+During a drain, the worker immediately starts another session if the gateway
+resolved at least the first record sent in the previous session, even if that
+session used only part of its credits. The drain stops when the lane is empty,
+a session fails, or the gateway makes no such progress.
 
 Signature and contract validation runs locally at the gateway. It checks the
 exact record digest, the record's structure, the signed
