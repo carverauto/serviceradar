@@ -679,6 +679,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestorTest do
       end,
       source_observation_preflight: fn envelope, updates, context ->
         DeviceSourceObservationIngestor.preflight(envelope, updates, context,
+          allow_missing_integration_id: true,
           checker: fn _snapshot ->
             send(parent, :snapshot_checked)
             check_result
@@ -776,6 +777,25 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestorTest do
       ])
 
     assert {:refused, :invalid_source_integration_id, _meta} =
+             ingest_complete_collection(payload, {:ok, :process})
+
+    refute_received :snapshot_checked
+    refute_received {:device_sync, _}
+    refute_received :snapshot_activated
+  end
+
+  test "a complete collection reusing a source object id for an id-less record is refused" do
+    payload =
+      complete_collection([
+        @identified_record,
+        %{
+          "device_id" => @identified_record["device_id"],
+          "hostname" => "host11.example.com",
+          "mac" => "02:00:5e:00:53:36"
+        }
+      ])
+
+    assert {:refused, :duplicate_source_object, _meta} =
              ingest_complete_collection(payload, {:ok, :process})
 
     refute_received :snapshot_checked

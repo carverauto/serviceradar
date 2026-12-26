@@ -45,12 +45,11 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   settled ingest outcome. An update whose only evidence is a locally
   administered MAC is still written with no derived `integration_id`.
 
-  A complete source snapshot is always checked for freshness, and every record
-  carrying an integration id is validated by that check as before. Records
-  admitted without an integration id are written but not observed, and the
-  snapshot is activated (advancing source absence) only when no record was
-  skipped and every admitted record carries an integration id, so reported
-  records are never marked absent.
+  A complete source snapshot is always checked for freshness and validated
+  against every admitted record. A record admitted without an integration id
+  passes that validation, but the snapshot is then not activated: it advances
+  source absence only when no record was skipped and every admitted record
+  carries an integration id, so reported records are never marked absent.
   """
 
   @behaviour ServiceRadar.Observability.PluginResultHandler
@@ -535,7 +534,9 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   end
 
   defp preflight_source_observations(envelope, updates, context) do
-    DeviceSourceObservationIngestor.preflight(envelope, updates, context)
+    DeviceSourceObservationIngestor.preflight(envelope, updates, context,
+      allow_missing_integration_id: true
+    )
   end
 
   defp source_observation_context(status, actor) do
@@ -548,7 +549,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   defp preflight_source_observation_batches(batches, context, preflight) do
     batches
     |> Enum.reduce_while({:ok, []}, fn batch, acc ->
-      case preflight.(batch.envelope, batch.source_updates, context) do
+      case preflight.(batch.envelope, batch.updates, context) do
         :ok -> {:cont, keep_preflight_batch(acc, batch)}
         {:ok, :process} -> {:cont, keep_preflight_batch(acc, batch)}
         {:ok, :idempotent} -> {:cont, acc}
@@ -566,7 +567,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
     batches
     |> Enum.filter(& &1.activate?)
     |> Enum.reduce_while(:ok, fn batch, acc ->
-      case source_observation_sync.(batch.envelope, batch.source_updates, context) do
+      case source_observation_sync.(batch.envelope, batch.updates, context) do
         :ok -> {:cont, acc}
         {:error, _} = error -> defer_or_halt(acc, error)
         _other -> {:halt, {:error, :invalid_source_observation_result}}
@@ -691,13 +692,11 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   end
 
   defp discovery_batch(envelope, updates, skipped) do
-    source_updates = Enum.filter(updates, &present?(get_in(&1, ["metadata", "integration_id"])))
-
     %{
       envelope: envelope,
       updates: updates,
-      source_updates: source_updates,
-      activate?: skipped == 0 and length(source_updates) == length(updates)
+      activate?:
+        skipped == 0 and Enum.all?(updates, &present?(get_in(&1, ["metadata", "integration_id"])))
     }
   end
 

@@ -69,7 +69,8 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
       resolver = Keyword.get(opts, :resolver, &resolve_device_ids/2)
       activator = Keyword.get(opts, :activator, &activate_snapshot/2)
 
-      with {:ok, snapshot, source_devices} <- normalize_snapshot(envelope, updates, context),
+      with {:ok, snapshot, source_devices} <-
+             normalize_snapshot(envelope, updates, context, false),
            {:ok, device_ids} <- resolver.(source_devices, snapshot.partition),
            {:ok, observations} <- attach_device_ids(source_devices, device_ids) do
         normalize_activation_result(activator.(snapshot, observations))
@@ -118,6 +119,10 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
   The activation transaction repeats this check while holding the per-source
   advisory lock. This preflight handles the normal stale/retry path; the
   activation check remains authoritative for concurrent collectors.
+
+  With `allow_missing_integration_id: true`, a record with no integration id
+  passes validation; every other check, including rejection of a malformed or
+  foreign integration id, still applies. Such a snapshot must not be activated.
   """
   @spec preflight(map(), [map()], map(), keyword()) ::
           {:ok, :process | :idempotent} | {:error, term()}
@@ -127,7 +132,10 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
     if complete_snapshot?(envelope) do
       checker = Keyword.get(opts, :checker, &check_snapshot/1)
 
-      with {:ok, snapshot, _source_devices} <- normalize_snapshot(envelope, updates, context) do
+      allow_missing? = Keyword.get(opts, :allow_missing_integration_id, false)
+
+      with {:ok, snapshot, _source_devices} <-
+             normalize_snapshot(envelope, updates, context, allow_missing?) do
         normalize_preflight_result(checker.(snapshot))
       end
     else
@@ -141,7 +149,7 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
 
   def preflight(_envelope, _updates, _context, _opts), do: {:ok, :process}
 
-  defp normalize_snapshot(envelope, updates, context) do
+  defp normalize_snapshot(envelope, updates, context, allow_missing?) do
     metadata = map_value(envelope, "metadata")
     partition = snapshot_partition(updates, context)
     source = string_value(envelope, "source")
@@ -195,7 +203,7 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
             ])
         }
 
-        with {:ok, devices} <- normalize_source_devices(updates, snapshot),
+        with {:ok, devices} <- normalize_source_devices(updates, snapshot, allow_missing?),
              true <- unique_source_objects?(devices) do
           {:ok, snapshot, devices}
         else
@@ -205,10 +213,10 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
     end
   end
 
-  defp normalize_source_devices(updates, snapshot) do
+  defp normalize_source_devices(updates, snapshot, allow_missing?) do
     updates
     |> Enum.reduce_while({:ok, []}, fn update, {:ok, acc} ->
-      case normalize_source_device(update, snapshot) do
+      case normalize_source_device(update, snapshot, allow_missing?) do
         {:ok, device} -> {:cont, {:ok, [device | acc]}}
         {:error, _} = error -> {:halt, error}
       end
@@ -262,7 +270,7 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
       Map.get(observation, :collection_id) == Map.get(snapshot, :collection_id)
   end
 
-  defp normalize_source_device(update, snapshot) do
+  defp normalize_source_device(update, snapshot, allow_missing?) do
     metadata = map_value(update, "metadata")
     source_object_id = string_value(update, "device_id")
     source_integration_id = string_value(metadata, "integration_id")
@@ -272,8 +280,9 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
       not bounded_string?(source_object_id, 160) ->
         {:error, :invalid_source_object_id}
 
-      not bounded_string?(source_integration_id, 320) or
-          not String.starts_with?(source_integration_id, snapshot.source <> ":") ->
+      not (allow_missing? and is_nil(source_integration_id)) and
+          (not bounded_string?(source_integration_id, 320) or
+             not String.starts_with?(source_integration_id, snapshot.source <> ":")) ->
         {:error, :invalid_source_integration_id}
 
       source_metadata == :too_large ->
