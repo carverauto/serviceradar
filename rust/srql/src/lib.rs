@@ -20,7 +20,7 @@ pub use crate::query::{
 };
 pub use crate::redaction::{
     BUILTIN_SENSITIVE_KEYS, DEFAULT_REDACTION_REPLACEMENT, RedactionPolicy, is_telemetry_entity,
-    redact_query_response, redact_query_results, redact_query_rows_json,
+    redact_query_rows_json,
 };
 
 /// The standalone `rust/srql` HTTP server (axum, `POST /api/query`) was removed:

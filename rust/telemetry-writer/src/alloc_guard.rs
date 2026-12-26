@@ -97,13 +97,3 @@ pub fn sealed<R>(f: impl FnOnce() -> R) -> R {
     let _restore = Restore(SEALED.with(|s| s.replace(true)));
     f()
 }
-
-/// Runs `f` with heap allocation permitted on the calling thread, even when
-/// nested inside [`sealed`].
-///
-/// Reserved for sanctioned cold-path exceptions such as TLS handshakes.
-/// Nothing on the steady-state data path may call this.
-pub fn allow_alloc<R>(f: impl FnOnce() -> R) -> R {
-    let _restore = Restore(SEALED.with(|s| s.replace(false)));
-    f()
-}

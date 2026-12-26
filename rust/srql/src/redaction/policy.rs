@@ -78,11 +78,6 @@ impl RedactionPolicy {
         }
     }
 
-    /// Deserializes a policy from a JSON value.
-    pub fn from_setting_value(value: &Value) -> serde_json::Result<Self> {
-        serde_json::from_value(value.clone())
-    }
-
     /// Redacts a single text value according to this policy.
     ///
     /// Borrows `text` without allocating when disabled or when the fast precheck

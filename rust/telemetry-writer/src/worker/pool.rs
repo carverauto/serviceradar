@@ -138,7 +138,7 @@ impl WorkerPool {
                 Arc::clone(&self.snapshots),
                 Arc::clone(&self.epochs),
                 Arc::clone(&self.cutover_gate),
-                Arc::clone(&self.health_state.workers[worker_id]),
+                Arc::clone(&self.health_state),
                 self.shutdown_signal(),
             );
             let cpu =

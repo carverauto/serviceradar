@@ -196,11 +196,14 @@ fn device_attribution_uses_confirmed_unique_addresses_only() {
             speed_bps: Some(10_000_000_000),
             mac: Some("00:00:5E:00:53:01".into()),
         }],
+        identifiers: Default::default(),
         plugin_assignments: vec![PluginAssignmentEntry {
             assignment_id: "asgn-1".into(),
             agent_id: "agent-01".into(),
             device_uid: Some("sr:dev-a".into()),
             plugin_name: "synthetic-check".into(),
+            partition: "default".into(),
+            sources: vec![],
         }],
     };
 
@@ -312,6 +315,8 @@ fn flow_app_rules_match_preparsed_cidr_port_and_protocol_by_priority() {
 #[test]
 fn network_tries_and_axis_mqtt_perform_expected_lookups() {
     let tries = NetworkTriesSnapshot::from_raw(RawNetworkTriesSnapshot {
+        prefix_tag_enrichment_enabled: true,
+        geo_tag_derivation_enabled: false,
         providers: vec![
             ProviderPrefixEntry {
                 cidr: "198.51.100.0/24".into(),

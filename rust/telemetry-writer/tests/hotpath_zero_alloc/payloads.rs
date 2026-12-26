@@ -155,7 +155,9 @@ pub fn build_metric_batch_payload(point_count: usize, offset_ns: u64) -> Vec<u8>
     encode_str_field(1, "system.cpu.utilization", &mut metric); // name
     encode_str_field(2, "gauge", &mut metric); // metric_type
     encode_varint_field(3, 1, &mut metric); // kind = METRIC_KIND_GAUGE
-    encode_str_field(6, "1", &mut metric); // unit
+    if (offset_ns / 100_000_000) % 2 == 0 {
+        encode_str_field(6, "1", &mut metric);
+    }
     encode_bytes_field(
         30,
         &encode_string_map_entry("host", "host01.example.com"),
@@ -176,7 +178,10 @@ pub fn build_metric_batch_payload(point_count: usize, offset_ns: u64) -> Vec<u8>
 
     let mut batch = Vec::new();
     encode_str_field(1, "serviceradar.metric.v1", &mut batch); // schema_version
-    encode_bytes_field(2, &resource, &mut batch); // resource
+    encode_bytes_field(2, &resource, &mut batch);
+    let mut identity = Vec::new();
+    encode_str_field(1, "sysmon-metrics", &mut identity);
+    encode_bytes_field(3, &identity, &mut batch);
     encode_varint_field(6, SYNTHETIC_TS_NANOS, &mut batch); // emitted_at_unix_nano
     encode_bytes_field(20, &metric, &mut batch); // metrics
     for (name, kind) in [("ifInOctets", "snmp"), ("network.bytes_recv", "sysmon.network")] {
@@ -288,7 +293,7 @@ pub fn build_synthetic_snapshots() -> SnapshotRegistry {
         {"rule_id":"019b1000-0000-7000-8000-000000000011","enabled":true,"signal":"log",
          "match":{"severity_number_min":9,"attribute_equals":{"region":"example"},"service_name":["syslog.example.com","snmptrapd.example.com"],"body_contains":"accepted connection"},"group_by":["service_name"]},
         {"rule_id":"019b1000-0000-7000-8000-000000000012","enabled":true,"signal":"metric",
-         "match":{"metric_name":"system.cpu.utilization","metric_type":"gauge","unit":"1",
+         "match":{"metric_name":"system.cpu.utilization","metric_type":"gauge","unit":["1",null],
                   "attribute_equals":{"tags.host":"host01.example.com"},
                   "device_id":"00000000-0000-4000-8000-000000000001","metadata_equals":{"region":"example"},
                   "condition":{"threshold":0,"comparison":"gt"}},"group_by":["metric_name"]}
@@ -325,6 +330,7 @@ pub fn build_synthetic_snapshots() -> SnapshotRegistry {
             device_uid: "00000000-0000-4000-8000-000000000001".to_owned(),
         }],
         interfaces: vec![],
+        identifiers: Default::default(),
         plugin_assignments: vec![],
     })
     .unwrap();
@@ -358,6 +364,8 @@ pub fn build_synthetic_snapshots() -> SnapshotRegistry {
         .unwrap();
 
     let tries_raw = serde_json::to_vec(&RawNetworkTriesSnapshot {
+        prefix_tag_enrichment_enabled: true,
+        geo_tag_derivation_enabled: false,
         providers: vec![ProviderPrefixEntry {
             cidr: "198.51.100.0/24".to_owned(),
             provider: "example-transit".to_owned(),

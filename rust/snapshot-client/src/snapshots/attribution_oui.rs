@@ -45,6 +45,10 @@ pub struct PluginAssignmentEntry {
     #[serde(default)]
     pub device_uid: Option<String>,
     pub plugin_name: String,
+    #[serde(default)]
+    pub partition: String,
+    #[serde(default)]
+    pub sources: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -57,6 +61,8 @@ pub struct RawDeviceAttributionSnapshot {
     pub interfaces: Vec<InterfaceMetadataEntry>,
     #[serde(default)]
     pub plugin_assignments: Vec<PluginAssignmentEntry>,
+    #[serde(default)]
+    pub identifiers: HashMap<String, HashMap<String, String>>,
 }
 
 #[derive(Debug, Clone)]
@@ -74,6 +80,7 @@ pub struct DeviceAttributionSnapshot {
     confirmed_ips: HashMap<String, HashMap<IpAddr, AddressMatch>>,
     agents: HashMap<String, String>,
     interfaces: HashMap<String, HashMap<i64, InterfaceMetadataEntry>>,
+    identifiers: HashMap<String, HashMap<String, String>>,
     plugin_assignments: HashMap<String, PluginAssignmentEntry>,
     plugin_assignments_by_agent: HashMap<String, Vec<PluginAssignmentEntry>>,
 }
@@ -133,6 +140,7 @@ impl DeviceAttributionSnapshot {
         }
 
         Ok(Self {
+            identifiers: raw.identifiers,
             confirmed_ips,
             agents,
             interfaces,
@@ -167,6 +175,18 @@ impl DeviceAttributionSnapshot {
         self.interfaces
             .get(device_uid)
             .and_then(|m| m.get(&if_index))
+    }
+
+    pub fn plugin_device(&self, assignment: &str, agent: &str, partition: &str, reference: &str) -> Option<&str> {
+        let (source, id) = reference.split_once(':')?;
+        if source == "sr" || source.is_empty() || id.is_empty() || agent.is_empty() || partition.is_empty() {
+            return None;
+        }
+        let entry = self.plugin_assignment(assignment)?;
+        if entry.agent_id != agent || entry.partition != partition || !entry.sources.iter().any(|s| s == source) {
+            return None;
+        }
+        self.identifiers.get(partition)?.get(reference).map(String::as_str)
     }
 
     pub fn plugin_assignment(&self, assignment_id: &str) -> Option<&PluginAssignmentEntry> {

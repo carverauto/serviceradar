@@ -29,7 +29,7 @@ pub mod tables;
 pub mod transforms;
 pub mod worker;
 
-pub use alloc_guard::{AllocGuard, allow_alloc, sealed};
+pub use alloc_guard::{AllocGuard, sealed};
 pub use arena::{ArenaError, RowError, ScratchArena, SinkFormat, TableRowSink};
 pub use coalescer::{
     BisectionPlan, BisectionRange, MessageBatchTracker, MessageState, SeenSet, TableBuffer,

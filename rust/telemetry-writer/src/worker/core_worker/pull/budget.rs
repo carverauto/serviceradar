@@ -36,7 +36,7 @@ pub(in crate::worker::core_worker) struct BindingState {
     pub(in crate::worker::core_worker) pending_acks: Vec<AckHandle>,
     pub(super) next_bind_at: Instant,
     pub(super) bind_backoff: Duration,
-    pub(super) pending: u64,
+    pub(super) pending: (Instant, u64),
 }
 
 impl BindingState {
@@ -54,7 +54,17 @@ impl BindingState {
             pending_acks: Vec::new(),
             next_bind_at: Instant::now(),
             bind_backoff: REBIND_INITIAL,
-            pending: 0,
+            pending: (Instant::now(), 0),
+        }
+    }
+
+    pub(super) fn observe_idle(&mut self) {
+        use jetstream_pull::PullSettlementReason::{Expired, ServerNoMessages, ServerTimeout};
+        if let Some(session) = &self.session
+            && !session.capacity().has_active_pull()
+            && session.last_settlement().is_some_and(|s| matches!(s.reason, Expired | ServerNoMessages | ServerTimeout))
+        {
+            self.pending = (Instant::now(), 0);
         }
     }
 

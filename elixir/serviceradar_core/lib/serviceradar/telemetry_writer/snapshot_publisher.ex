@@ -399,6 +399,8 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotPublisher do
           "assignment_id" => to_string(fetch(entry, :assignment_id, "")),
           "agent_id" => to_string(fetch(entry, :agent_id, "")),
           "device_uid" => fetch(entry, :device_uid, nil),
+          "partition" => fetch(entry, :partition, ""),
+          "sources" => get_list(entry, :sources),
           "plugin_name" => to_string(fetch(entry, :plugin_name, ""))
         }
       end)
@@ -407,6 +409,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotPublisher do
       "addresses" => addresses,
       "agents" => agents,
       "interfaces" => interfaces,
+      "identifiers" => fetch(data, :identifiers, %{}),
       "plugin_assignments" => plugin_assignments
     })
   end

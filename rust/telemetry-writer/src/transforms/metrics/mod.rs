@@ -63,7 +63,7 @@ impl MetricFailure {
 struct BatchHeader<'a> {
     resource: MetricResource<'a>,
     emitted_at_ns: u64,
-    identity: [&'a str; 4],
+    identity: [&'a str; 5],
     ingress_id: &'a str,
     ingress_ns: u64,
     has_schema: bool,
@@ -74,7 +74,7 @@ fn scan_header(payload: &[u8]) -> Result<BatchHeader<'_>, wire::WireError> {
     let mut header = BatchHeader {
         resource: MetricResource::default(),
         emitted_at_ns: 0,
-        identity: [""; 4], ingress_id: "", ingress_ns: 0, has_schema: false,
+        identity: [""; 5], ingress_id: "", ingress_ns: 0, has_schema: false,
     };
     while let Some((tag, wt)) = batch.next_tag()? {
         match (tag, wt) {
@@ -87,7 +87,7 @@ fn scan_header(payload: &[u8]) -> Result<BatchHeader<'_>, wire::WireError> {
             (3, wire::WIRE_LEN_DELIM) => {
                 let mut identity = wire::WireReader::new(batch.read_len_delimited()?);
                 while let Some((field, typ)) = identity.next_tag()? {
-                    if (1..=4).contains(&field) && typ == wire::WIRE_LEN_DELIM {
+                    if (1..=5).contains(&field) && typ == wire::WIRE_LEN_DELIM {
                         header.identity[field as usize - 1] = identity.read_str()?;
                     } else { identity.skip(typ)?; }
                 }
@@ -291,8 +291,15 @@ fn emit_metrics(
             let target = [env.target_ip, merged.get("host"), point_meta.get("target_device_ip"), merged.get("target")]
                 .into_iter().find(|v| !v.is_empty()).unwrap_or_default();
             let attribution = env.ctx.snapshots.device_attribution.load();
-            let host = env.header.identity[0] == "sysmon-metrics" || metric_type == "sysmon.network";
-            let device = non_empty(env.resource.device_id).or_else(|| {
+            let [source, _, assignment, _, attestor] = env.header.identity;
+            let host = source == "sysmon-metrics";
+            let device = non_empty(env.resource.device_id).map(|reference| {
+                if source == "wasm-plugin" && !attestor.trim().is_empty() && !assignment.trim().is_empty() {
+                    attribution.as_ref().and_then(|index| index.value.plugin_device(
+                        assignment.trim(), env.agent_id, env.partition, reference.trim()
+                    )).unwrap_or(reference)
+                } else { reference }
+            }).or_else(|| {
                 let index = &attribution.as_ref()?.value;
                 if host { index.device_by_agent_id(env.agent_id) }
                 else { index.device_by_confirmed_ip_str(env.partition, target) }
@@ -325,7 +332,7 @@ fn emit_metrics(
                 ("metric_name", metric_name),
                 ("partition", env.partition),
                 ("agent_id", env.agent_id),
-                ("device_id", device),
+                ("device_id", non_empty(env.resource.device_id).unwrap_or(device)),
                 ("target_device_ip", target),
             ] {
                 feed_md5_component(&mut prefix_hasher, &mut prefix_first, name, value);

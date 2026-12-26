@@ -91,6 +91,7 @@ pub(in crate::worker) struct CoreWorker {
     local_epoch: u64,
     cutover_gate: Arc<CutoverGate>,
     metrics: Arc<WorkerMetrics>,
+    health: Arc<super::health::HealthProbeState>,
     shutdown_rx: watch::Receiver<bool>,
     active: Vec<DatasetId>,
     arena: ScratchArena,
@@ -131,7 +132,7 @@ impl CoreWorker {
         snapshots: Arc<SnapshotRegistry>,
         epochs: Arc<SnapshotEpochs>,
         cutover_gate: Arc<CutoverGate>,
-        metrics: Arc<WorkerMetrics>,
+        health: Arc<super::health::HealthProbeState>,
         shutdown_rx: watch::Receiver<bool>,
     ) -> Self {
         let format = config.effective_sink_format();
@@ -160,7 +161,8 @@ impl CoreWorker {
             epochs,
             local_epoch: u64::MAX,
             cutover_gate,
-            metrics,
+            metrics: Arc::clone(&health.workers[worker_id]),
+            health,
             shutdown_rx,
             active,
             arena: ScratchArena::new(config.max_decompressed_bytes),
@@ -261,7 +263,7 @@ impl CoreWorker {
             if self.leases.remaining() == Some(Duration::ZERO) {
                 continue;
             }
-            let pulled_any = if self.metrics.ready.load(Ordering::Acquire) {
+            let pulled_any = if self.health.is_ready() {
                 self.poll_bindings(&mut io).await
             } else {
                 let mut rx = self.shutdown_rx.clone();
@@ -283,7 +285,7 @@ impl CoreWorker {
                 || !self.dlq_tasks.is_empty()
                 || !self.notifications.is_empty()
                 || !self.pending_dlqs.is_empty();
-            if !pulled_any && self.metrics.ready.load(Ordering::Acquire) {
+            if !pulled_any && self.health.is_ready() {
                 let wait = Duration::from_millis(if has_background { 5 } else { 20 });
                 self.wait_for_delivery(&mut io, self.leases.remaining().unwrap_or(wait).min(wait)).await;
             }

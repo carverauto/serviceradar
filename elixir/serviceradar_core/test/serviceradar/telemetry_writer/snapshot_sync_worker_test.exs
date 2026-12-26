@@ -69,6 +69,8 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorkerTest do
              ] = zen["bundles"]
 
       attr = decode_ok(results["device_attribution"])
+      assert attr["identifiers"]["default"]["demo:a"] == "dev-1"
+      refute Enum.any?(attr["agents"], &(&1["device_uid"] == "gone"))
       assert [%{"ip" => "192.0.2.10", "confirmed" => true}] = attr["addresses"]
       assert [%{"agent_id" => "agent-1", "device_uid" => "dev-1"}] = attr["agents"]
 
@@ -371,15 +373,22 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorkerTest do
            rows: [["LOGS", "logs.syslog", "syslog-norm", jdm, nil]]
          }}
 
+      sql =~ "FROM platform.device_identifiers" ->
+        {:ok, %{columns: ~w(partition ref uid priority), rows: [["default", "demo:a", "dev-1", 1]]}}
+
       sql =~ "FROM platform.device_alias_states" ->
         {:ok,
          %{
-           columns: ~w(partition ip device_uid),
-           rows: [["default", "192.0.2.10", "dev-1"], ["default", "not-an-ip", "dev-bad"]]
+           columns: ~w(partition ip device_uid deleted_at),
+           rows: [
+             ["default", "192.0.2.10", "dev-1", nil],
+             ["default", "192.0.2.11", "gone", ~U[2026-01-01 00:00:00Z]],
+             ["default", "not-an-ip", "dev-bad", nil]
+           ]
          }}
 
       sql =~ "FROM platform.ocsf_agents" ->
-        {:ok, %{columns: ~w(agent_id device_uid), rows: [["agent-1", "dev-1"]]}}
+        {:ok, %{columns: ~w(agent_id device_uid deleted_at), rows: [["agent-1", "dev-1", nil], ["agent-2", "gone", ~U[2026-01-01 00:00:00Z]]]}}
 
       sql =~ "FROM platform.discovered_interfaces" ->
         {:ok,
@@ -391,8 +400,11 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorkerTest do
       sql =~ "FROM platform.plugin_assignments" ->
         {:ok,
          %{
-           columns: ~w(assignment_id agent_id device_uid plugin_name),
-           rows: [["pa-1", "agent-1", "dev-1", "snmp"]]
+           columns: ~w(assignment_id agent_id device_uid plugin_name deleted_at),
+           rows: [
+             ["pa-1", "agent-1", "dev-1", "snmp", nil],
+             ["pa-2", "agent-2", "gone", "snmp", ~U[2026-01-01 00:00:00Z]]
+           ]
          }}
 
       sql =~ "FROM platform.netflow_oui_prefixes" ->

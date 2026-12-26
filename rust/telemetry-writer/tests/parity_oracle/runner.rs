@@ -206,6 +206,7 @@ pub fn build_oracle_snapshots() -> SnapshotRegistry {
             device_uid: "00000000-0000-4000-8000-000000000001".to_owned(),
         }],
         interfaces: vec![],
+        identifiers: Default::default(),
         plugin_assignments: vec![],
     })
     .unwrap();

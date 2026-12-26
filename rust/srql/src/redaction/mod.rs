@@ -13,7 +13,6 @@ mod values;
 mod tests;
 
 use crate::parser::{self, Entity};
-use crate::query::QueryResponse;
 
 pub use policy::RedactionPolicy;
 
@@ -45,24 +44,6 @@ pub const BUILTIN_SENSITIVE_KEYS: &[&str] = &[
     "signing_key",
     "token",
 ];
-
-/// Applies `policy` to a vector of query results for `entity`.
-pub fn redact_query_results(
-    policy: &RedactionPolicy,
-    entity: &Entity,
-    results: &mut [serde_json::Value],
-) {
-    policy.redact_results_for_entity(entity, results);
-}
-
-/// Applies `policy` to a [`QueryResponse`] for `entity`.
-pub fn redact_query_response(
-    policy: &RedactionPolicy,
-    entity: &Entity,
-    response: &mut QueryResponse,
-) {
-    policy.redact_results_for_entity(entity, &mut response.results);
-}
 
 /// Redacts a JSON array of result rows for the entity `srql_query` reads.
 ///

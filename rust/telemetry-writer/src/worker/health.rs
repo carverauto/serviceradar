@@ -116,7 +116,7 @@ impl CutoverGate {
 #[derive(Debug, Default)]
 pub struct WorkerMetrics {
     pub ready: AtomicBool,
-    pub consumer_lag: std::sync::Mutex<BTreeMap<String, u64>>,
+    pub consumer_lag: std::sync::Mutex<BTreeMap<String, (std::time::Instant, u64)>>,
     pub per_dataset_rows: std::sync::Mutex<BTreeMap<String, u64>>,
     pub unstored: std::sync::Mutex<BTreeMap<String, u64>>,
     pub rows_stored: AtomicU64,
@@ -256,7 +256,9 @@ impl HealthProbeState {
         let mut unstored = BTreeMap::new();
         for worker in &self.workers {
             for (key, lag) in worker.consumer_lag.lock().unwrap().iter() {
-                consumer_lag.entry(key.clone()).and_modify(|v: &mut u64| *v = (*v).max(*lag)).or_insert(*lag);
+                consumer_lag.entry(key.clone()).and_modify(|v: &mut (std::time::Instant, u64)| {
+                    if lag.0 > v.0 { *v = *lag; }
+                }).or_insert(*lag);
             }
             for (source, totals) in [
                 (&worker.per_dataset_rows, &mut per_dataset_rows),
@@ -269,7 +271,7 @@ impl HealthProbeState {
         }
         ReplicaHealthReport {
             required_streams: Vec::new(),
-            consumer_lag,
+            consumer_lag: consumer_lag.into_iter().map(|(key, (_, n))| (key, n)).collect(),
             per_dataset_rows,
             unstored,
             replica_id: self.replica_id.clone(),
@@ -363,16 +365,25 @@ mod tests {
     }
 
     #[test]
-    fn shutting_down_replica_is_not_ready() {
+    fn replica_requires_all_workers_and_reports_freshest_shared_lag() {
         let metrics = Arc::new(WorkerMetrics::default());
         metrics.ready.store(true, Ordering::Release);
-        let state = HealthProbeState {
+        let mut state = HealthProbeState {
             replica_id: "tw-test-0".to_owned(),
             workers: vec![metrics],
             snapshots: Arc::new(SnapshotRegistry::new()),
             cutover_gate: Arc::new(CutoverGate::new(false)),
             shutting_down: AtomicBool::new(false),
         };
+        assert!(state.is_ready());
+        let sibling = Arc::new(WorkerMetrics::default());
+        state.workers.push(sibling.clone());
+        assert!(!state.is_ready());
+        sibling.ready.store(true, Ordering::Release);
+        let now = std::time::Instant::now();
+        state.workers[0].consumer_lag.lock().unwrap().insert("shared".into(), (now, 100));
+        sibling.consumer_lag.lock().unwrap().insert("shared".into(), (now + std::time::Duration::from_secs(1), 0));
+        assert_eq!(state.report().consumer_lag["shared"], 0);
         assert!(state.is_ready());
         state.shutting_down.store(true, Ordering::Release);
         assert!(!state.is_ready());

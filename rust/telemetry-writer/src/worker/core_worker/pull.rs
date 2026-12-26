@@ -35,8 +35,12 @@ const MAX_MESSAGES_PER_TURN: usize = 64;
 const REBIND_INITIAL: Duration = Duration::from_millis(250);
 
 fn poll_ready<T, U>(
+    health: &crate::worker::HealthProbeState,
     items: &mut [T], start: usize, mut poll: impl FnMut(&mut T) -> Poll<U>,
 ) -> Poll<(usize, U)> {
+    if !health.is_ready() {
+        return Poll::Pending;
+    }
     for offset in 0..items.len() {
         let idx = (start + offset) % items.len();
         if let Poll::Ready(item) = poll(&mut items[idx]) {
@@ -52,15 +56,20 @@ impl CoreWorker {
         let start = self.next_poll_binding;
         let saturated = self.pending_pubs.is_saturated();
         let ready = std::future::poll_fn(|cx| {
-            poll_ready(&mut self.bindings, start, |state| {
+            poll_ready(&self.health, &mut self.bindings, start, |state| {
                 let Some(session) = state.session.as_mut() else { return Poll::Pending };
                 if saturated || !session.capacity().has_active_pull() {
                     return Poll::Pending;
                 }
-                match std::pin::pin!(session.next_message()).poll(cx) {
+                let polled = {
+                    let next = std::pin::pin!(session.next_message());
+                    next.poll(cx)
+                };
+                match polled {
                     Poll::Ready(Ok(Some(msg))) => Poll::Ready(Ok(msg)),
                     Poll::Ready(Err(err)) => Poll::Ready(Err(err)),
-                    _ => Poll::Pending,
+                    Poll::Ready(Ok(None)) => { state.observe_idle(); Poll::Pending }
+                    Poll::Pending => Poll::Pending,
                 }
             })
         });
@@ -71,7 +80,7 @@ impl CoreWorker {
             (idx, result) = ready => match result {
                 Ok(msg) => {
                     if let Ok(info) = msg.message.info() {
-                        self.bindings[idx].pending = info.pending;
+                        self.bindings[idx].pending = (Instant::now(), info.pending);
                     }
                     self.ingest(io, idx, msg).await;
                 }
@@ -212,6 +221,7 @@ impl CoreWorker {
         let turn = Instant::now();
         for offset in 0..len {
             if self.shutting_down()
+                || !self.health.is_ready()
                 || self.pending_pubs.is_saturated()
                 || self.leases.remaining() == Some(Duration::ZERO)
             {
@@ -297,7 +307,7 @@ impl CoreWorker {
                     block_id = ?state.lease_block_id,
                     "bound durable"
                 );
-                state.pending = session.consumer_info().num_pending;
+                state.pending = (Instant::now(), session.consumer_info().num_pending);
                 state.session = Some(session);
                 state.bind_backoff = REBIND_INITIAL;
                 true
@@ -316,7 +326,7 @@ impl CoreWorker {
         let max_msgs = self.max_in_flight_messages[bi];
         let max_bytes = self.max_in_flight_bytes[bi];
         loop {
-            if self.pending_pubs.is_saturated() {
+            if !self.health.is_ready() || self.pending_pubs.is_saturated() {
                 return processed > 0;
             }
             let Some(session) = self.bindings[bi].session.as_ref() else {
@@ -330,7 +340,7 @@ impl CoreWorker {
                     return processed > 0;
                 }
                 let (mut usage, in_flight_msgs, in_flight_bytes) = self.worker_pull_budget_usage(bi);
-                let idle = self.bindings[bi].pending == 0;
+                let idle = self.bindings[bi].pending.1 == 0;
                 if !idle || session.capacity().oversize_floor().is_some() {
                     usage.reservation_shares = 1;
                 }
@@ -372,7 +382,7 @@ impl CoreWorker {
             match session.next_message().now_or_never().unwrap_or(Ok(None)) {
                 Ok(Some(pulled)) => {
                     if let Ok(info) = pulled.message.info() {
-                        state.pending = info.pending;
+                        state.pending = (Instant::now(), info.pending);
                     }
                     processed += 1;
                     self.ingest(io, bi, pulled).await;
@@ -380,7 +390,7 @@ impl CoreWorker {
                         return true;
                     }
                 }
-                Ok(None) => return processed > 0,
+                Ok(None) => { state.observe_idle(); return processed > 0; }
                 Err(err) => {
                     warn!(consumer = %state.durable, error = %err, "pull stream failed; rebinding");
                     state.drain_before_rebind();

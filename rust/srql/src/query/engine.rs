@@ -261,12 +261,9 @@ impl QueryEngine {
     fn finish_response(
         &self,
         plan: &QueryPlan,
-        mut results: Vec<serde_json::Value>,
+        results: Vec<serde_json::Value>,
     ) -> Result<QueryResponse> {
         let pagination = self.build_pagination(plan, &results)?;
-        self.config
-            .redaction_policy
-            .redact_results_for_entity(&plan.entity, &mut results);
         Ok(QueryResponse {
             results,
             pagination,
@@ -399,10 +396,7 @@ mod tests {
     #[tokio::test]
     async fn keyset_cursor_is_minted_from_unredacted_rows() {
         let url = "postgres://unused@127.0.0.1:1/db".to_string();
-        let config = AppConfig {
-            redaction_policy: crate::redaction::RedactionPolicy::with_extra_keys(["uid"]),
-            ..AppConfig::embedded(url.clone())
-        };
+        let config = AppConfig::embedded(url.clone());
         let engine = QueryEngine::new(crate::db::lazy_test_pool(&url), Arc::new(config));
         let request = QueryRequest {
             query: "in:agents sort:uid:desc".to_string(),
@@ -422,7 +416,7 @@ mod tests {
         ];
         let response = engine.finish_response(&plan, rows).unwrap();
 
-        assert_eq!(response.results[1]["uid"], "[REDACTED]");
+        assert_eq!(response.results[1]["uid"], "agent-a");
         let cursor = response.pagination.next_cursor.expect("full page cursor");
         let decoded =
             crate::pagination::decode_position(&cursor, &engine.config().cursor_secret, 0).unwrap();

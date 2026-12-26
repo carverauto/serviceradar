@@ -159,6 +159,10 @@ pub struct GeoPrefixEntry {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RawNetworkTriesSnapshot {
     #[serde(default)]
+    pub prefix_tag_enrichment_enabled: bool,
+    #[serde(default)]
+    pub geo_tag_derivation_enabled: bool,
+    #[serde(default)]
     pub providers: Vec<ProviderPrefixEntry>,
     #[serde(default)]
     pub prefix_tags: Vec<PrefixTagEntry>,
@@ -186,14 +190,16 @@ impl NetworkTriesSnapshot {
             providers.insert(prefix, entry.provider);
         }
 
-        let mut prefix_tags = PrefixTable::default();
+        let mut entries = Vec::new();
         for entry in raw.prefix_tags {
             let prefix = CidrPrefix::parse(&entry.cidr).map_err(|reason| SnapshotError::Build {
                 name: "network_tries".to_string(),
                 version: 0,
                 reason,
             })?;
-            prefix_tags.insert(prefix, entry.tags);
+            if raw.prefix_tag_enrichment_enabled {
+                entries.push((prefix, entry.tags));
+            }
         }
 
         let mut geo = PrefixTable::default();
@@ -203,7 +209,36 @@ impl NetworkTriesSnapshot {
                 version: 0,
                 reason,
             })?;
+            if raw.prefix_tag_enrichment_enabled && raw.geo_tag_derivation_enabled {
+                let mut tags = Vec::new();
+                if let Some(country) = entry.geo.country_code.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    tags.push(format!("geo:country:{}", country.to_lowercase()));
+                }
+                if let Some(asn) = entry.geo.asn {
+                    tags.push(format!("geo:asn:{asn}"));
+                }
+                if !tags.is_empty() {
+                    entries.push((prefix, tags));
+                }
+            }
             geo.insert(prefix, entry.geo);
+        }
+        entries.sort_by_key(|(prefix, _)| match prefix {
+            CidrPrefix::V4 { prefix_len, .. } | CidrPrefix::V6 { prefix_len, .. } => *prefix_len,
+        });
+        let mut prefix_tags = PrefixTable::<Vec<String>>::default();
+        for (prefix, tags) in entries {
+            let ip = match prefix {
+                CidrPrefix::V4 { network, .. } => IpAddr::V4(network.into()),
+                CidrPrefix::V6 { network, .. } => IpAddr::V6(network.into()),
+            };
+            let mut merged = prefix_tags.longest_match(ip).cloned().unwrap_or_default();
+            for tag in tags {
+                if !merged.contains(&tag) {
+                    merged.push(tag);
+                }
+            }
+            prefix_tags.insert(prefix, merged);
         }
 
         Ok(Self {
@@ -436,4 +471,19 @@ impl EdgeGrantsSnapshot {
         self.find_active_grant(agent_id, partition, spool_id, seq, now_ns)
             .is_some()
     }
+}
+
+#[test]
+fn prefix_settings_merge_active_sources_and_geo_once() {
+    let mut raw: RawNetworkTriesSnapshot = serde_json::from_str(r#"{
+        "prefix_tags":[{"cidr":"192.0.2.0/24","tags":["a"]},{"cidr":"192.0.2.0/24","tags":["b","a"]}],
+        "geo":[{"cidr":"192.0.2.1/32","geo":{"country_code":"ZZ","asn":64503}}],
+        "geo_tag_derivation_enabled":true
+    }"#).unwrap();
+    let ip = "192.0.2.1".parse().unwrap();
+    assert!(NetworkTriesSnapshot::from_raw(raw.clone()).unwrap().prefix_tags_for(ip).is_none());
+    raw.prefix_tag_enrichment_enabled = true;
+    let tries = NetworkTriesSnapshot::from_raw(raw).unwrap();
+    assert_eq!(tries.prefix_tags_for(ip).unwrap(), ["a", "b", "geo:country:zz", "geo:asn:64503"]);
+    assert_eq!(tries.prefix_tags_for("192.0.2.2".parse().unwrap()).unwrap(), ["a", "b"]);
 }

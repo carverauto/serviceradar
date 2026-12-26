@@ -9,6 +9,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.EnrichmentLoaders do
   """
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.EventWriter.FlowEnrichment
   alias ServiceRadar.Observability.NetflowAppClassificationRule
   alias ServiceRadar.TelemetryWriter.SnapshotPublisher
 
@@ -29,40 +30,43 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.EnrichmentLoaders do
 
   @confirmed_addresses_sql """
   SELECT
-    COALESCE(partition, 'default') AS partition,
-    alias_value AS ip,
-    device_id AS device_uid
-  FROM platform.device_alias_states
-  WHERE alias_type = 'ip'
-    AND state = 'confirmed'
-    AND alias_value IS NOT NULL
-    AND alias_value <> ''
-    AND device_id IS NOT NULL
-    AND device_id <> ''
+    COALESCE(a.partition, 'default') AS partition,
+    a.alias_value AS ip,
+    a.device_id AS device_uid, d.deleted_at
+  FROM platform.device_alias_states a
+  JOIN platform.ocsf_devices d ON d.uid = a.device_id
+  WHERE a.alias_type = 'ip'
+    AND a.state = 'confirmed'
+    AND a.alias_value IS NOT NULL
+    AND a.alias_value <> ''
+    AND a.device_id IS NOT NULL
+    AND a.device_id <> ''
   ORDER BY partition, ip, device_uid
   """
 
   @agents_sql """
-  SELECT uid AS agent_id, device_uid
-  FROM platform.ocsf_agents
-  WHERE device_uid IS NOT NULL AND device_uid <> ''
-  ORDER BY uid
+  SELECT a.uid AS agent_id, a.device_uid, d.deleted_at
+  FROM platform.ocsf_agents a
+  JOIN platform.ocsf_devices d ON d.uid = a.device_uid
+  WHERE a.device_uid IS NOT NULL AND a.device_uid <> ''
+  ORDER BY a.uid
   """
 
   @interfaces_sql """
   SELECT
-    device_id AS device_uid,
-    if_index,
-    if_name,
-    if_descr,
-    if_alias,
-    COALESCE(speed_bps, if_speed) AS speed_bps,
-    if_phys_address AS mac
-  FROM platform.discovered_interfaces
-  WHERE if_index IS NOT NULL
-    AND device_id IS NOT NULL
-    AND device_id <> ''
-  ORDER BY device_id, if_index
+    i.device_id AS device_uid,
+    i.if_index,
+    i.if_name,
+    i.if_descr,
+    i.if_alias,
+    COALESCE(i.speed_bps, i.if_speed) AS speed_bps,
+    i.if_phys_address AS mac, d.deleted_at
+  FROM platform.discovered_interfaces i
+  JOIN platform.ocsf_devices d ON d.uid = i.device_id
+  WHERE i.if_index IS NOT NULL
+    AND i.device_id IS NOT NULL
+    AND i.device_id <> ''
+  ORDER BY i.device_id, i.if_index
   """
 
   @plugin_assignments_sql """
@@ -70,11 +74,28 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.EnrichmentLoaders do
     pa.id::text AS assignment_id,
     pa.agent_uid AS agent_id,
     COALESCE(NULLIF(pa.params->>'device_uid', ''), a.device_uid) AS device_uid,
-    pa.plugin_id AS plugin_name
+    pa.plugin_id AS plugin_name, pa.partition_id AS partition, d.deleted_at,
+    pkg.manifest AS manifest
   FROM platform.plugin_assignments pa
   LEFT JOIN platform.ocsf_agents a ON a.uid = pa.agent_uid
+  LEFT JOIN platform.plugin_packages pkg
+    ON pkg.id = COALESCE(pa.rollout_plugin_package_id, pa.plugin_package_id) AND pkg.status = 'approved'
+  LEFT JOIN platform.ocsf_devices d
+    ON d.uid = COALESCE(NULLIF(pa.params->>'device_uid', ''), a.device_uid)
   WHERE pa.enabled = true
   ORDER BY pa.id
+  """
+
+  @identifiers_sql """
+  SELECT d.partition, cs.vendor || ':camera:' || cs.vendor_camera_id AS ref, d.uid, 0 AS priority
+  FROM platform.camera_sources cs
+  JOIN platform.ocsf_devices d ON d.uid = cs.device_uid AND d.deleted_at IS NULL
+  UNION ALL
+  SELECT di.partition, di.identifier_value, d.uid, 1
+  FROM platform.device_identifiers di
+  JOIN platform.ocsf_devices d ON d.uid = di.device_id AND d.partition = di.partition
+  WHERE di.identifier_type = 'integration_id' AND d.deleted_at IS NULL
+  ORDER BY priority, partition, ref
   """
 
   @active_oui_sql """
@@ -94,11 +115,11 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.EnrichmentLoaders do
   """
 
   @active_prefix_tags_sql """
-  SELECT t.prefix::text AS cidr, t.tags
+  SELECT host(t.prefix) || '/' || masklen(t.prefix) AS cidr, t.tags, s.source
   FROM platform.prefix_tags t
   JOIN platform.prefix_tag_snapshots s ON s.id = t.snapshot_id
   WHERE s.is_active = TRUE
-  ORDER BY t.prefix::text
+  ORDER BY t.prefix, s.source, t.vrf
   """
 
   @geo_cache_sql """
@@ -117,6 +138,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.EnrichmentLoaders do
     cs.metadata ->> 'partition' AS partition,
     cs.metadata ->> 'topic_prefix' AS topic_prefix
   FROM platform.camera_sources cs
+  JOIN platform.ocsf_devices d ON d.uid = cs.device_uid AND d.deleted_at IS NULL
   WHERE LOWER(cs.vendor) LIKE 'axis%'
     AND cs.vendor_camera_id IS NOT NULL
     AND cs.vendor_camera_id <> ''
@@ -129,6 +151,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.EnrichmentLoaders do
     cs.metadata ->> 'partition' AS partition,
     cs.metadata ->> 'topic_prefix' AS topic_prefix
   FROM platform.camera_sources cs
+  JOIN platform.ocsf_devices d ON d.uid = cs.device_uid AND d.deleted_at IS NULL
   JOIN platform.device_identifiers di
     ON di.device_id = cs.device_uid
    AND di.identifier_type IN ('hardware_serial', 'mac')
@@ -194,9 +217,17 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.EnrichmentLoaders do
     with {:ok, addr_rows} <- query_maps.(q, @confirmed_addresses_sql),
          {:ok, agent_rows} <- query_maps.(q, @agents_sql),
          {:ok, iface_rows} <- query_maps.(q, @interfaces_sql),
-         {:ok, plugin_rows} <- query_maps.(q, @plugin_assignments_sql) do
+         {:ok, plugin_rows} <- query_maps.(q, @plugin_assignments_sql),
+         {:ok, identifiers} <- query_maps.(q, @identifiers_sql) do
+      live = fn rows -> Enum.filter(rows, &is_nil(&1["deleted_at"])) end
+      refs =
+        identifiers
+        |> Enum.filter(&(&1["partition"] && &1["ref"]))
+        |> Enum.group_by(& &1["partition"])
+        |> Map.new(fn {partition, rows} -> {partition, Map.new(rows, &{&1["ref"], &1["uid"]})} end)
+
       addresses =
-        addr_rows
+        live.(addr_rows)
         |> Enum.filter(&valid_ip?(&1["ip"]))
         |> Enum.map(fn row ->
           %{
@@ -208,7 +239,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.EnrichmentLoaders do
         end)
 
       interfaces =
-        Enum.map(iface_rows, fn row ->
+        Enum.map(live.(iface_rows), fn row ->
           %{
             device_uid: to_string(row["device_uid"]),
             if_index: int_or(row["if_index"], 0),
@@ -221,8 +252,10 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.EnrichmentLoaders do
         end)
 
       assignments =
-        Enum.map(plugin_rows, fn row ->
+        Enum.map(live.(plugin_rows), fn row ->
           %{
+            partition: row["partition"] || "",
+            sources: approved_sources(row["manifest"]),
             assignment_id: to_string(row["assignment_id"] || ""),
             agent_id: to_string(row["agent_id"] || ""),
             device_uid: row["device_uid"],
@@ -233,12 +266,27 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.EnrichmentLoaders do
       {:ok,
        SnapshotPublisher.encode_device_attribution_snapshot(%{
          addresses: addresses,
-         agents: agent_rows,
+         identifiers: refs,
+         agents: live.(agent_rows),
          interfaces: interfaces,
          plugin_assignments: assignments
        })}
     end
   end
+
+  defp approved_sources(manifest) when is_map(manifest) do
+    case ServiceRadar.Plugins.Manifest.from_map(manifest) do
+      {:ok, parsed} ->
+        parsed.integrations
+        |> Map.get("inventory_sources", [])
+        |> Enum.map(& &1["source"])
+        |> Enum.filter(&is_binary/1)
+
+      _ -> []
+    end
+  end
+
+  defp approved_sources(_), do: []
 
   @doc "Loads OUI prefixes strictly from the active `netflow_oui_dataset_snapshots` row."
   @spec load_oui_table(function(), function()) :: {:ok, binary()} | {:error, term()}
@@ -311,14 +359,20 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.EnrichmentLoaders do
         end)
 
       prefix_tags =
-        Enum.map(tag_rows, fn row ->
+        tag_rows
+        |> Enum.reject(&(&1["source"] == "provider" and not FlowEnrichment.provider_trie_enabled?()))
+        |> Enum.map(fn row ->
           %{"cidr" => to_string(row["cidr"]), "tags" => string_list(row["tags"])}
         end)
 
       geo = Enum.flat_map(geo_rows, &encode_geo_entry/1)
 
       {:ok,
-       Jason.encode!(%{"providers" => providers, "prefix_tags" => prefix_tags, "geo" => geo})}
+       Jason.encode!(%{
+         "prefix_tag_enrichment_enabled" => FlowEnrichment.prefix_tag_enrichment_enabled?(),
+         "geo_tag_derivation_enabled" => FlowEnrichment.geo_tag_derivation_enabled?(),
+         "providers" => providers, "prefix_tags" => prefix_tags, "geo" => geo
+       })}
     end
   end
 
