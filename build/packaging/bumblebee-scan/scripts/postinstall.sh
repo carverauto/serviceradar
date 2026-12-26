@@ -12,7 +12,10 @@ hold_shared_dir() {
     fi
     if [ ! -d "$1" ]; then
         mkdir -p "$1"
-        [ -z "${2:-}" ] || chmod "$2" "$1"
+        if [ -n "${2:-}" ]; then
+            chmod "$2" "$1"
+            chmod ug-s "$1"
+        fi
     fi
     held_owner="$(stat -c '%u:%g' "$1")"
     held_mode="$(stat -c '%a' "$1")"
@@ -45,6 +48,7 @@ lock_state_dir() {
 set_state_dir() {
     chown -h root:serviceradar "$1"
     chmod "$2" "$1"
+    chmod ug-s "$1"
 }
 
 if ! getent group serviceradar >/dev/null; then

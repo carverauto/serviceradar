@@ -128,25 +128,79 @@ func TestNetprobeSystemdUnitPrivilegedStartupContract(t *testing.T) {
 		t.Fatalf("ExecStart missing --drop-user serviceradar: %s", directives["ExecStart"][0])
 	}
 
-	joinedPre := strings.Join(directives["ExecStartPre"], "\n")
+	installedDirs := map[string]string{}
+	removedPaths := map[string]bool{}
 	for _, pre := range directives["ExecStartPre"] {
 		command, ok := systemdCommandPath(pre)
 		if !ok || (command != "/usr/bin/install" && command != "/usr/bin/rm" && command != "/bin/sh") {
 			t.Fatalf("ExecStartPre command = %q, want /usr/bin/install, /usr/bin/rm or /bin/sh", command)
 		}
+		args := strings.Fields(strings.TrimLeft(strings.TrimSpace(pre), "-+@!"))[1:]
+		switch command {
+		case "/usr/bin/install":
+			for path, attrs := range installDirectoryOperands(t, args) {
+				installedDirs[path] = attrs
+			}
+		case "/usr/bin/rm":
+			for _, arg := range args {
+				if !strings.HasPrefix(arg, "-") {
+					removedPaths[arg] = true
+				}
+			}
+		}
+	}
+	for path, want := range map[string]string{
+		"/run/serviceradar":                 "serviceradar:serviceradar:0750",
+		"/sys/fs/bpf/serviceradar/netprobe": "root:root:0700",
+	} {
+		if got := installedDirs[path]; got != want {
+			t.Fatalf("ExecStartPre install -d %s = %q, want %q", path, got, want)
+		}
 	}
 	for _, path := range []string{
-		"/run/serviceradar/netprobe",
-		"/var/lib/serviceradar/netprobe",
 		"/sys/fs/bpf/flow_events",
 		"/sys/fs/bpf/socket_to_pid",
 		"/sys/fs/bpf/serviceradar/netprobe/flow_events",
 		"/sys/fs/bpf/serviceradar/netprobe/socket_to_pid",
 	} {
-		if !strings.Contains(joinedPre, path) {
-			t.Fatalf("installed ExecStartPre missing %s", path)
+		if !removedPaths[path] {
+			t.Fatalf("ExecStartPre rm does not remove %s", path)
 		}
 	}
+}
+
+// installDirectoryOperands maps each directory an `install -d` command creates to
+// the owner, group and mode it sets, as "owner:group:mode".
+func installDirectoryOperands(t *testing.T, args []string) map[string]string {
+	t.Helper()
+	directory := false
+	options := map[string]string{}
+	var operands []string
+	for i := 0; i < len(args); i++ {
+		switch arg := args[i]; arg {
+		case "-d":
+			directory = true
+		case "-o", "-g", "-m":
+			if i+1 >= len(args) {
+				t.Fatalf("install option %s has no value: %v", arg, args)
+			}
+			options[arg] = args[i+1]
+			i++
+		default:
+			if strings.HasPrefix(arg, "-") {
+				t.Fatalf("unexpected install option %s: %v", arg, args)
+			}
+			operands = append(operands, arg)
+		}
+	}
+	if !directory {
+		t.Fatalf("ExecStartPre install without -d: %v", args)
+	}
+	out := map[string]string{}
+	for _, path := range operands {
+		out[path] = options["-o"] + ":" + options["-g"] + ":" + options["-m"]
+	}
+	return out
 }
 
 func systemdDirectiveValues(unit []byte) map[string][]string {

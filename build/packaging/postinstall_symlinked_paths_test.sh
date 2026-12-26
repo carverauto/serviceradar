@@ -19,6 +19,7 @@ sync_postinstall="${11}"
 
 test_root="$(mktemp -d "${TEST_TMPDIR:-/tmp}/postinstall_links.XXXXXX")"
 trap 'rm -rf "$test_root"' EXIT
+test_root="$(cd -P "$test_root" && pwd)"
 
 runner_uid="$(id -u)"
 runner_gid="$(id -g)"
@@ -33,6 +34,12 @@ fi
 # the service, so a check that has to tell them apart uses a token instead.
 root_owner="$runner_uid:$runner_gid"
 root_token=held-by-root:held-by-root
+# What "serviceradar:serviceradar" and "root:serviceradar" become, with tokens that
+# tell them apart in the recorded chown calls.
+service_owner="$service_uid:$service_gid"
+rootgroup_owner="$runner_uid:$service_gid"
+service_token=held-by-service:held-by-service
+rootgroup_token=held-by-root:held-by-service
 
 fail() {
     echo "$1" >&2
@@ -99,9 +106,9 @@ run_installer() {
         -e "s#/usr/bin/install#install#g" \
         -e "s#-o serviceradar -g serviceradar#-o $service_uid -g $service_gid#g" \
         -e "s#-o root -g serviceradar#-o $runner_uid -g $service_gid#g" \
-        -e "s#serviceradar:serviceradar#$service_uid:$service_gid#g" \
+        -e "s#serviceradar:serviceradar#$service_owner#g" \
         -e "s#nats:nats#$service_uid:$service_gid#g" \
-        -e "s#root:serviceradar#$runner_uid:$service_gid#g" \
+        -e "s#root:serviceradar#$rootgroup_owner#g" \
         -e "s#root:root#$root_owner#g" \
         > "$test_root/installer"
     local shell=sh
@@ -187,7 +194,7 @@ last_owner() {
 # below a shared directory while the directory that holds the path was not first
 # given to root and closed to others, and the owner that each chown names.
 path_command() {
-    local name="$1" real="$2" arg shared dir recursive="" nofollow="" owner=""
+    local name="$1" real="$2" arg path shared dir recursive="" nofollow="" owner=""
     local -a args=()
     shift 2
     [[ "$name" != find ]] || recursive=recursive
@@ -201,11 +208,13 @@ path_command() {
         [[ "$arg" != -*h* ]] || nofollow=1
     done
     for arg; do
+        path="$arg"
+        [[ "$arg" != . ]] || path="$PWD"
         for shared in "$test_root/etc/serviceradar" "$test_root/var/lib/serviceradar"; do
-            if [[ "$arg" == "$shared"/* ]]; then
-                dir="$(dirname "$arg")"
-            elif [[ "$arg" == "$shared" && -n "$recursive" ]]; then
-                dir="$arg"
+            if [[ "$path" == "$shared"/* ]]; then
+                dir="$(dirname "$path")"
+            elif [[ "$path" == "$shared" && -n "$recursive" ]]; then
+                dir="$path"
             else
                 continue
             fi
@@ -219,8 +228,14 @@ path_command() {
         if [[ "$name" == chown && "$arg" != -* ]]; then
             if [[ -z "$owner" ]]; then
                 owner="$arg"
-                [[ "$owner" != "$root_token" ]] || arg="$root_owner"
+                case "$owner" in
+                    "$root_token") arg="$root_real" ;;
+                    "$service_token") arg="$service_real" ;;
+                    "$rootgroup_token") arg="$rootgroup_real" ;;
+                esac
                 [[ -n "$nofollow" ]] || owner="follows-links:$owner"
+            elif [[ "$arg" == . ]]; then
+                echo "${owner#follows-links:} $PWD $recursive" >> "$test_root/owners.log"
             else
                 echo "$owner $arg $recursive" >> "$test_root/owners.log"
             fi
@@ -241,7 +256,9 @@ prepare_recorded_root() {
         {
             echo '#!/usr/bin/env bash'
             printf '%s=%q\n' test_root "$test_root" root_token "$root_token" \
-                root_owner "$root_owner"
+                service_token "$service_token" rootgroup_token "$rootgroup_token" \
+                root_real "$root_owner" service_real "$service_owner" \
+                rootgroup_real "$rootgroup_owner"
             declare -f last_owner path_command
             printf 'path_command %q %q "$@"\n' "$command" "$(command -v "$command")"
         } > "$test_root/bin/$command"
@@ -274,6 +291,49 @@ check_shared_dirs_held() {
         fail "$installer did not give /etc/serviceradar back"
     [[ "$(describe "$test_root/var/lib/serviceradar")" == "$service_uid:$service_gid:775" ]] ||
         fail "$installer did not give /var/lib/serviceradar back"
+}
+
+# check_final_owners INSTALLER OWNER:PATH...
+# The last recorded chown of each path names the owner the package gives it:
+# service (serviceradar:serviceradar), root (root:root) or rootgroup
+# (root:serviceradar), with -follows where the installer's chown follows links.
+check_final_owners() {
+    local installer="$1" spec owner path want got
+    shift
+    prepare_recorded_root
+    root_owner="$root_token" service_owner="$service_token" rootgroup_owner="$rootgroup_token" \
+        run_installer "$installer" || fail "$installer failed with recorded owners"
+    for spec; do
+        owner="${spec%%:*}" path="$test_root${spec#*:}"
+        case "${owner%-follows}" in
+            service) want="$service_token" ;;
+            root) want="$root_token" ;;
+            rootgroup) want="$rootgroup_token" ;;
+        esac
+        [[ "$owner" != *-follows ]] || want="follows-links:$want"
+        got="$(last_owner "$path")"
+        [[ "$got" == "$want" ]] || fail "$installer left $path to ${got:-no owner}, want $want"
+    done
+}
+
+# check_setgid_cleared INSTALLER PATH:MODE...
+# A directory that had the setgid bit ends with exactly the mode the package sets.
+check_setgid_cleared() {
+    local installer="$1" spec path
+    shift
+    prepare_root
+    for spec; do
+        path="$test_root${spec%:*}"
+        mkdir -p "$path"
+        chmod 2775 "$path"
+        [[ "$(stat -c '%a' "$path")" == 2775 ]] || fail "could not set the setgid bit on $path"
+    done
+    run_installer "$installer" || fail "$installer failed over setgid directories"
+    for spec; do
+        path="$test_root${spec%:*}"
+        [[ "$(stat -c '%a' "$path")" == "${spec##*:}" ]] ||
+            fail "$installer left $path as $(stat -c '%a' "$path"), want ${spec##*:}"
+    done
 }
 
 # An installer that stops while it holds /etc/serviceradar gives it back.
@@ -419,6 +479,13 @@ check_installer "$bumblebee_postinstall" \
 check_shared_dirs_held "$bumblebee_postinstall" 775
 check_linked_parent "$bumblebee_postinstall" /var/lib/serviceradar /etc/serviceradar
 check_addon_binary "$bumblebee_postinstall" serviceradar-bumblebee-scan
+check_final_owners "$bumblebee_postinstall" \
+    "rootgroup:$bumblebee" "rootgroup:$bumblebee/cache" "rootgroup:$bumblebee/catalog" \
+    "rootgroup:$bumblebee/profile" "rootgroup:$bumblebee/spool" \
+    "rootgroup:$bumblebee/spool/runs" "rootgroup:$bumblebee/tmp" \
+    rootgroup:/etc/serviceradar/bumblebee-scan.json \
+    root-follows:/usr/local/lib/serviceradar/bin/serviceradar-bumblebee-scan
+check_setgid_cleared "$bumblebee_postinstall" "$bumblebee:770" "$bumblebee/spool:750"
 
 check_installer "$template_postinstall" \
     root:/var/lib/serviceradar/example-addon:750 \
@@ -427,26 +494,44 @@ check_installer "$template_postinstall" \
 check_shared_dirs_held "$template_postinstall" 775
 check_linked_parent "$template_postinstall" /var/lib/serviceradar /etc/serviceradar
 check_addon_binary "$template_postinstall" serviceradar-addon-example
+check_final_owners "$template_postinstall" \
+    rootgroup:/var/lib/serviceradar/example-addon \
+    rootgroup:/var/lib/serviceradar/example-addon/spool \
+    rootgroup:/etc/serviceradar/serviceradar-addon-example.json \
+    root-follows:/usr/local/lib/serviceradar/bin/serviceradar-addon-example
+check_setgid_cleared "$template_postinstall" /var/lib/serviceradar/example-addon:750 \
+    /var/lib/serviceradar/example-addon/spool:750
 
 check_installer "$faker_postinstall" service:/var/lib/serviceradar/faker:755
 check_shared_dirs_held "$faker_postinstall" 775
 check_linked_parent "$faker_postinstall" /var/lib/serviceradar /etc/serviceradar
+check_final_owners "$faker_postinstall" service:/var/lib/serviceradar/faker \
+    service-follows:/var/log/serviceradar
 
 check_installer "$flow_postinstall" service:/etc/serviceradar/flow-collector.json:644
 check_shared_dirs_held "$flow_postinstall" 775
 check_linked_parent "$flow_postinstall" /var/lib/serviceradar /etc/serviceradar
+check_final_owners "$flow_postinstall" service-follows:/var/log/serviceradar \
+    service:/var/lib/serviceradar service-follows:/usr/local/bin/serviceradar-flow-collector \
+    service:/etc/serviceradar/flow-collector.json
 
 check_installer "$log_postinstall" service:/etc/serviceradar/log-collector.toml:644
 check_shared_dirs_held "$log_postinstall" 775
 check_linked_parent "$log_postinstall" /etc/serviceradar
+check_final_owners "$log_postinstall" service-follows:/var/log/serviceradar \
+    service-follows:/usr/local/bin/serviceradar-log-collector \
+    service:/etc/serviceradar/log-collector.toml
 
 check_installer "$profiler_postinstall" service:/etc/serviceradar/profiler.toml:644
 check_shared_dirs_held "$profiler_postinstall" 775
 check_linked_parent "$profiler_postinstall" /etc/serviceradar
+check_final_owners "$profiler_postinstall" service:/etc/serviceradar/profiler.toml
 
 check_installer "$trapd_postinstall" service:/etc/serviceradar/trapd.json:644
 check_shared_dirs_held "$trapd_postinstall" 775
 check_linked_parent "$trapd_postinstall" /etc/serviceradar
+check_final_owners "$trapd_postinstall" service-follows:/var/log/serviceradar \
+    service-follows:/usr/local/bin/serviceradar-trapd service:/etc/serviceradar/trapd.json
 
 check_installer "$nats_spec" unchanged:/etc/serviceradar/certs:750
 check_link_kinds "$nats_spec" /etc/serviceradar/certs
@@ -459,15 +544,25 @@ for dir in /run/serviceradar/netprobe /var/lib/serviceradar/netprobe; do
     check_replaced_directory "$netprobe_unit" "$dir"
 done
 check_linked_parent "$netprobe_unit" /var/lib/serviceradar
+check_final_owners "$netprobe_unit" service:/run/serviceradar/netprobe \
+    service:/var/lib/serviceradar/netprobe
+check_setgid_cleared "$netprobe_unit" /run/serviceradar/netprobe:750 \
+    /var/lib/serviceradar/netprobe:750
 
 check_config_tree "$datasvc_postinstall"
 check_shared_dirs_held "$datasvc_postinstall" 755
 check_given_back_when_stopped "$datasvc_postinstall"
 check_directory_lock_failure "$datasvc_postinstall"
 check_linked_parent "$datasvc_postinstall" /var/lib/serviceradar /etc/serviceradar
+check_final_owners "$datasvc_postinstall" service:/etc/serviceradar \
+    service:/etc/serviceradar/trapd.json service:/etc/serviceradar/certs \
+    service:/etc/serviceradar/certs/entry.pem
 
 check_config_tree "$sync_postinstall"
 component_dir=dusk check_shared_dirs_held "$sync_postinstall" 755
 check_given_back_when_stopped "$sync_postinstall"
 check_directory_lock_failure "$sync_postinstall"
 check_linked_parent "$sync_postinstall" /var/lib/serviceradar /etc/serviceradar
+component_dir=dusk check_final_owners "$sync_postinstall" service:/etc/serviceradar \
+    service:/etc/serviceradar/trapd.json service:/etc/serviceradar/certs \
+    service:/etc/serviceradar/certs/entry.pem service:/etc/serviceradar/checkers

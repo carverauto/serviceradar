@@ -251,6 +251,49 @@ test -d "$sidecars_dir"
 test ! -L "$sidecars_dir"
 [[ "$(stat -c '%u:%g:%a' "$sidecars_dir")" == "$service_owner:750" ]]
 
+# The checker configuration directories are created or kept with the mode they
+# have, given to the service account with their contents, and never reached
+# through a link.
+checkers_dir="$test_root/etc/serviceradar/checkers"
+prepare_fixture
+mkdir -p "$test_root/reference"
+mkdir "$test_root/reference/created"
+created_mode="$(stat -c '%a' "$test_root/reference/created")"
+run_agent_postinstall
+for dir in "$checkers_dir" "$checkers_dir/sweep"; do
+    test -d "$dir"
+    test ! -L "$dir"
+    [[ "$(stat -c '%u:%g:%a' "$dir")" == "$service_owner:$created_mode" ]]
+done
+
+prepare_fixture
+mkdir -p "$checkers_dir/sweep"
+printf '{}\n' > "$checkers_dir/sweep/sweep.json"
+chmod 0700 "$checkers_dir"
+chmod 0750 "$checkers_dir/sweep"
+run_agent_postinstall
+[[ "$(stat -c '%u:%g:%a' "$checkers_dir")" == "$service_owner:700" ]]
+[[ "$(stat -c '%u:%g:%a' "$checkers_dir/sweep")" == "$service_owner:750" ]]
+[[ "$(stat -c '%u:%g' "$checkers_dir/sweep/sweep.json")" == "$service_owner" ]]
+[[ "$(cat "$checkers_dir/sweep/sweep.json")" == '{}' ]]
+
+for rel in checkers checkers/sweep; do
+    prepare_fixture
+    prepare_outside_dir
+    mkdir -p "$(dirname "$test_root/etc/serviceradar/$rel")"
+    ln -s "$test_root/outside" "$test_root/etc/serviceradar/$rel"
+    if run_agent_postinstall > "$test_root/install.log" 2>&1; then
+        echo "postinstall accepted symlinked $rel" >&2
+        exit 1
+    fi
+    assert_outside_dir_unchanged "$rel"
+    [[ "$(cat "$test_root/install.log")" == *"refusing symlinked $test_root/etc/serviceradar/$rel"* ]]
+    rm "$test_root/etc/serviceradar/$rel"
+    run_agent_postinstall
+    test -d "$test_root/etc/serviceradar/$rel"
+    test ! -L "$test_root/etc/serviceradar/$rel"
+done
+
 # Once the state root belongs to the service account again, its entries can be
 # replaced at any time. Replace one at that moment: the rest of the script must
 # not reach through it.

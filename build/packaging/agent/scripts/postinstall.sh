@@ -93,7 +93,8 @@ own_runtime_dir /var/lib/serviceradar 0755
 lock_runtime_dir /etc/serviceradar/sidecars 0750
 
 # Create checkers/sweep directory if it doesnt already exist
-mkdir -p /etc/serviceradar/checkers/sweep
+lock_runtime_dir /etc/serviceradar/checkers
+lock_runtime_dir /etc/serviceradar/checkers/sweep
 
 # Set permissions. agent.json and the certificate directory stay service-owned
 # so the agent can renew its runtime certificate. host-trust is the root-owned
@@ -109,8 +110,8 @@ if [ -d /etc/serviceradar/host-trust ]; then
     chown -h root:root /etc/serviceradar/host-trust
     chmod 0755 /etc/serviceradar/host-trust
 fi
-chown -R serviceradar:serviceradar /etc/serviceradar/checkers
-chown -R serviceradar:serviceradar /etc/serviceradar/sidecars
+chown -h -R serviceradar:serviceradar /etc/serviceradar/checkers
+chown -h -R serviceradar:serviceradar /etc/serviceradar/sidecars
 chmod 755 /etc/serviceradar/
 
 if [ -x /usr/local/bin/serviceradar-agent-updater ]; then
