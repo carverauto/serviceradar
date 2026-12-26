@@ -1232,7 +1232,10 @@ void main() {
         firstPeer.onFirstFrame?.call();
 
         firstPeer.onConnectionState?.call('disconnected');
-        await Future<void>.delayed(const Duration(milliseconds: 80));
+        final deadline = DateTime.now().add(const Duration(seconds: 2));
+        while (relayOpens < 2 && DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
 
         expect(relayOpens, 2);
         expect(viewerCloses, 1);
@@ -1516,6 +1519,7 @@ void main() {
       expect(openBodies.single, {
         'camera_source_id': _camId,
         'stream_profile_id': 'prof-low',
+        'include_webrtc_offer': true,
       });
       expect(openBodies.single.containsKey('tile'), isFalse);
 
@@ -1523,6 +1527,7 @@ void main() {
       expect(openBodies.last, {
         'camera_source_id': _camId,
         'stream_profile_id': 'prof-low',
+        'include_webrtc_offer': true,
       });
       controller.dispose();
     });
@@ -2394,10 +2399,76 @@ void main() {
       expect(controller.state.statusLabel, 'Live');
       expect(controller.state.peer, same(peerFactory.created.last));
 
-      // Second open reuses cached 404 for /api/camera-live-budget.
+      // Live open does not block on /api/camera-live-budget.
       await controller.retry();
-      expect(budgetCalls, 1);
+      expect(budgetCalls, 0);
       expect(controller.state.phase, CameraLivePhase.live);
+    });
+
+    test('CameraLiveController uses preloaded webrtc_session without extra POST /webrtc/session', () async {
+      var webrtcCreateCalls = 0;
+      var answerSubmitted = false;
+      final peerFactory = _FakePeerFactory();
+      final http = _FakeHttpClient((request) async {
+        final path = request.uri.path;
+        if (request.method == 'POST' && path == '/api/camera-relay-sessions') {
+          return _jsonResponse(201, {
+            'data': {
+              'id': _relayId,
+              'camera_source_id': _camId,
+              'status': 'active',
+              'playback_state': 'ready',
+              'webrtc_enabled': true,
+              'webrtc_session': {
+                'relay_session_id': _relayId,
+                'viewer_session_id': _viewerId,
+                'offer_sdp': 'v=0\r\ns=preloaded-offer\r\n',
+                'ice_gathering_state': 'complete',
+                'remote_ice_candidates': [
+                  {
+                    'candidate':
+                        'candidate:pre 1 UDP 1 192.0.2.5 5000 typ host',
+                  },
+                ],
+              },
+            },
+          });
+        }
+        if (request.method == 'POST' && path.endsWith('/webrtc/session')) {
+          webrtcCreateCalls++;
+          return _jsonResponse(500, {'error': 'should_not_be_called'});
+        }
+        if (request.method == 'POST' && path.endsWith('/answer')) {
+          answerSubmitted = true;
+          return _jsonResponse(200, {
+            'data': {'ice_gathering_state': 'complete'},
+          });
+        }
+        return _jsonResponse(200, {'data': {}});
+      });
+
+      final controller = CameraLiveController(
+        api: _makeApi(http),
+        cameraSourceId: _camId,
+        peerFactory: peerFactory,
+        registry: CameraLiveSessionRegistry(),
+      );
+      addTearDown(controller.dispose);
+
+      await controller.start(tileWidth: 1280, tileHeight: 720);
+      expect(webrtcCreateCalls, 0);
+      expect(answerSubmitted, isTrue);
+      expect(peerFactory.created.single.addedRemoteCandidates, hasLength(1));
+
+      final source = CameraSource.fromJson({
+        'id': _camId,
+        'display_name': 'Entry Cam',
+        'stream_profiles': [
+          {'id': 'prof-low', 'profile_name': 'sub'},
+          {'id': 'prof-high', 'profile_name': 'main'},
+        ],
+      });
+      expect(source.preferredHighProfileId, 'prof-high');
     });
   });
 }

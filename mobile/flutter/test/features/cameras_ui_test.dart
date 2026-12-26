@@ -858,7 +858,12 @@ void main() {
         await tester.pump(const Duration(milliseconds: 50));
 
         expect(find.text('Auto'), findsOneWidget);
-        expect(openBodies.first.containsKey('tile'), isTrue);
+        expect(openBodies.first, {
+          'camera_source_id': _cam1Id,
+          'stream_profile_id': 'prof-high',
+          'include_webrtc_offer': true,
+        });
+        expect(openBodies.first.containsKey('tile'), isFalse);
 
         await tester.tap(
           find.byKey(const ValueKey<String>('camera_quality_button')),
@@ -879,6 +884,7 @@ void main() {
         expect(openBodies.last, {
           'camera_source_id': _cam1Id,
           'stream_profile_id': 'prof-low',
+          'include_webrtc_offer': true,
         });
         expect(openBodies.last.containsKey('tile'), isFalse);
 
@@ -1344,6 +1350,7 @@ void main() {
         final queue = CameraSnapshotQueue(api: api, now: () => _fixedNow);
         addTearDown(queue.dispose);
 
+        final peerFactory = _FakeWebRtcPeerFactory();
         await tester.pumpWidget(
           _host(
             CameraDetailScreen(
@@ -1353,11 +1360,18 @@ void main() {
               baseUri: _baseUri,
               bootstrap: _bootstrap(),
               liveRegistry: CameraLiveSessionRegistry(),
-              peerFactory: _FakeWebRtcPeerFactory(),
+              peerFactory: peerFactory,
               now: _fixedNow,
             ),
           ),
         );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        // PTZ probing is deferred until live connects (or fallback timer) so
+        // it never competes with WebRTC signaling.
+        expect(ptzProbeCount, 0);
+        peerFactory.created.first.onConnectionState?.call('connected');
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 50));
 

@@ -288,6 +288,44 @@ class CameraSource {
     return null;
   }
 
+  /// Selects the preferred high-quality profile ID matching web's
+  /// `CameraMultiview.select_profile_for_quality(profiles, "high")` order
+  /// (`high` -> `main` -> `default` -> `medium` -> `low` -> `package` -> other),
+  /// so opening a full camera view reuses the continuous recorder's already-open
+  /// relay instead of spinning up a second cold RTSP relay.
+  String? get preferredHighProfileId {
+    CameraStreamProfile? best;
+    var bestRank = 999;
+    for (final profile in streamProfiles) {
+      if (profile.id.isEmpty) continue;
+      final label =
+          (profile.profileName?.trim().isNotEmpty == true
+                  ? profile.profileName!
+                  : (profile.vendorProfileId ?? ''))
+              .trim()
+              .toLowerCase();
+      final int rank;
+      if (label.contains('high')) {
+        rank = 0;
+      } else if (label.contains('main') || label == 'default') {
+        rank = 1;
+      } else if (label.contains('medium') || label.contains('med')) {
+        rank = 2;
+      } else if (label.contains('low') || label.contains('sub')) {
+        rank = 3;
+      } else if (label.contains('package')) {
+        rank = 4;
+      } else {
+        rank = 5;
+      }
+      if (rank < bestRank) {
+        bestRank = rank;
+        best = profile;
+      }
+    }
+    return best?.id ?? primaryProfileId;
+  }
+
   factory CameraSource.fromJson(Map<String, Object?> json) {
     final profiles = <CameraStreamProfile>[];
     for (final item in asJsonList(json['stream_profiles'])) {
@@ -513,6 +551,7 @@ class CameraRelaySession {
     required this.playbackState,
     required this.webrtcEnabled,
     this.iceServers = const [],
+    this.preloadedWebRtcSession,
     this.failureReason,
     this.closeReason,
     this.leaseExpiresAt,
@@ -527,23 +566,41 @@ class CameraRelaySession {
   final String playbackState;
   final bool webrtcEnabled;
   final List<CameraIceServer> iceServers;
+  final CameraWebRtcSession? preloadedWebRtcSession;
   final String? failureReason;
   final String? closeReason;
   final DateTime? leaseExpiresAt;
 
   factory CameraRelaySession.fromJson(Map<String, Object?> json) {
     final map = asJsonMap(json['data']) ?? json;
+    final relayId = asStringOrEmpty(map['id']);
     final servers = _parseIceServers(
       map['webrtc_ice_servers'] ?? map['ice_servers'],
     );
+    final rawPreloaded = asJsonMap(
+      map['webrtc_session'] ?? map['preloaded_webrtc_session'],
+    );
+    CameraWebRtcSession? preloaded;
+    if (rawPreloaded != null) {
+      final parsed = CameraWebRtcSession.fromJson(
+        rawPreloaded,
+        fallbackRelaySessionId: relayId,
+      );
+      if (parsed.viewerSessionId.isNotEmpty &&
+          parsed.offerSdp != null &&
+          parsed.offerSdp!.isNotEmpty) {
+        preloaded = parsed;
+      }
+    }
     return CameraRelaySession(
-      id: asStringOrEmpty(map['id']),
+      id: relayId,
       cameraSourceId: asStringOrEmpty(map['camera_source_id']),
       streamProfileId: asString(map['stream_profile_id']),
       status: asString(map['status']) ?? 'unknown',
       playbackState: asString(map['playback_state']) ?? 'pending',
       webrtcEnabled: asBool(map['webrtc_enabled']) ?? false,
       iceServers: servers,
+      preloadedWebRtcSession: preloaded,
       failureReason: asString(map['failure_reason']),
       closeReason: asString(map['close_reason']),
       leaseExpiresAt: asDateTime(map['lease_expires_at']),

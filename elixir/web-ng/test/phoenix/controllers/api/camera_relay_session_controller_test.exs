@@ -146,6 +146,86 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelaySessionControllerTest do
 
       assert_receive {:open_session, ^camera_source_id, ^stream_profile_id, opts}
       assert match?(%Scope{}, opts[:scope])
+      refute Map.has_key?(body["data"], "webrtc_session")
+    end
+
+    test "preloads webrtc_session when include_webrtc_offer is true and relay is already ready", %{conn: conn} do
+      previous_webrtc_manager =
+        Application.get_env(:serviceradar_web_ng, :camera_relay_webrtc_signaling_manager)
+
+      previous_webrtc_create =
+        Application.get_env(:serviceradar_web_ng, :camera_relay_webrtc_create_result)
+
+      previous_webrtc_test_pid =
+        Application.get_env(:serviceradar_web_ng, :camera_relay_webrtc_test_pid)
+
+      on_exit(fn ->
+        restore_env(:camera_relay_webrtc_signaling_manager, previous_webrtc_manager)
+        restore_env(:camera_relay_webrtc_create_result, previous_webrtc_create)
+        restore_env(:camera_relay_webrtc_test_pid, previous_webrtc_test_pid)
+      end)
+
+      camera_source_id = Ecto.UUID.generate()
+      stream_profile_id = Ecto.UUID.generate()
+      relay_session_id = Ecto.UUID.generate()
+      viewer_session_id = Ecto.UUID.generate()
+
+      Application.put_env(
+        :serviceradar_web_ng,
+        :camera_relay_webrtc_signaling_manager,
+        ServiceRadarWebNG.TestSupport.CameraRelayWebRTCSignalingManagerStub
+      )
+
+      Application.put_env(:serviceradar_web_ng, :camera_relay_webrtc_test_pid, self())
+
+      Application.put_env(
+        :serviceradar_web_ng,
+        :camera_relay_webrtc_create_result,
+        {:ok,
+         %{
+           viewer_session_id: viewer_session_id,
+           signaling_state: "offer_created",
+           ice_gathering_state: "gathering",
+           offer_sdp: "v=0\r\ns=preloaded\r\n",
+           remote_ice_candidates: [],
+           expires_at: DateTime.to_iso8601(DateTime.from_unix!(1_800_000_060))
+         }}
+      )
+
+      Application.put_env(
+        :serviceradar_web_ng,
+        :camera_relay_session_manager_open_result,
+        {:ok,
+         %{
+           id: relay_session_id,
+           camera_source_id: camera_source_id,
+           stream_profile_id: stream_profile_id,
+           agent_id: "agent-1",
+           gateway_id: "gateway-1",
+           status: :active,
+           viewer_count: 1,
+           lease_expires_at: DateTime.from_unix!(1_800_000_000),
+           media_ingest_id: "core-media-1",
+           close_reason: nil,
+           failure_reason: nil,
+           inserted_at: DateTime.from_unix!(1_800_000_000),
+           updated_at: DateTime.from_unix!(1_800_000_000)
+         }}
+      )
+
+      conn =
+        post(conn, ~p"/api/camera-relay-sessions", %{
+          "camera_source_id" => camera_source_id,
+          "stream_profile_id" => stream_profile_id,
+          "include_webrtc_offer" => true
+        })
+
+      body = json_response(conn, 201)
+      assert body["data"]["id"] == relay_session_id
+      assert body["data"]["playback_state"] == "ready"
+      assert body["data"]["webrtc_session"]["viewer_session_id"] == viewer_session_id
+      assert body["data"]["webrtc_session"]["offer_sdp"] == "v=0\r\ns=preloaded\r\n"
+      assert body["data"]["webrtc_session"]["relay_session_id"] == relay_session_id
     end
 
     test "returns 400 when camera_source_id is missing", %{conn: conn} do

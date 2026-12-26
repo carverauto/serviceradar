@@ -168,6 +168,10 @@ class _FlutterWebRtcPeer implements CameraWebRtcPeer {
     final config = <String, Object>{
       'iceServers': iceServers.map((s) => s.toPeerConfigMap()).toList(),
       'sdpSemantics': 'unified-plan',
+      'bundlePolicy': 'max-bundle',
+      'rtcpMuxPolicy': 'require',
+      'pruneTurnPorts': true,
+      'presumeWritableWhenFullyRelayed': true,
     };
     final pc = await createPeerConnection(config);
     if (_disposed) {
@@ -398,12 +402,12 @@ class CameraLiveController extends ChangeNotifier {
     required this.cameraSourceId,
     CameraWebRtcPeerFactory? peerFactory,
     CameraLiveSessionRegistry? registry,
-    this.relayPollInterval = const Duration(seconds: 1),
+    this.relayPollInterval = const Duration(milliseconds: 500),
     this.relayReadyTimeout = const Duration(seconds: 30),
-    this.activatingRetryDelay = const Duration(seconds: 1),
-    this.maxActivatingRetries = 10,
-    this.candidatePollInterval = const Duration(seconds: 1),
-    this.candidateFlushDelay = const Duration(milliseconds: 120),
+    this.activatingRetryDelay = const Duration(milliseconds: 150),
+    this.maxActivatingRetries = 20,
+    this.candidatePollInterval = const Duration(milliseconds: 250),
+    this.candidateFlushDelay = const Duration(milliseconds: 25),
     this.disconnectGracePeriod = const Duration(seconds: 4),
     this.reconnectDelays = const [
       Duration(seconds: 1),
@@ -592,17 +596,7 @@ class CameraLiveController extends ChangeNotifier {
       ),
     );
 
-    int? serverAvailable;
-    try {
-      final budget = await api.fetchLiveBudget();
-      if (!_isCurrent(gen)) return;
-      serverAvailable = budget?.available;
-    } on Object {
-      // Missing or temporarily unreadable budget does not block relay open.
-      if (!_isCurrent(gen)) return;
-    }
-
-    if (!registry.tryAcquire(this, serverAvailable: serverAvailable)) {
+    if (!registry.tryAcquire(this)) {
       _setState(
         const CameraLiveState(
           phase: CameraLivePhase.ended,
@@ -614,6 +608,20 @@ class CameraLiveController extends ChangeNotifier {
       return;
     }
 
+    // Start initializing the native video renderer in parallel with signaling
+    // so RTCVideoRenderer setup does not add serial latency after offer arrival.
+    final peerFuture = peerFactory.create().then<CameraWebRtcPeer?>(
+      (peer) => peer,
+      onError: (Object _) => null,
+    );
+
+    Future<void> disposeUnusedPeer() async {
+      final peer = await peerFuture;
+      if (peer != null && !identical(peer, _activePeer)) {
+        await peer.dispose();
+      }
+    }
+
     CameraRelaySession relay;
     try {
       relay = await api.openRelaySession(
@@ -623,8 +631,10 @@ class CameraLiveController extends ChangeNotifier {
         streamProfileId: hasPreferredProfile
             ? preferredProfileId
             : _lastFallbackProfileId,
+        includeWebRtcOffer: true,
       );
     } on CameraApiException catch (error) {
+      unawaited(disposeUnusedPeer());
       if (!_isCurrent(gen)) return;
       if (_isTerminalOpenError(error.code)) {
         registry.release(this);
@@ -641,12 +651,18 @@ class CameraLiveController extends ChangeNotifier {
       await _scheduleReconnect(gen, error.userMessage);
       return;
     } on Object {
+      unawaited(disposeUnusedPeer());
       if (!_isCurrent(gen)) return;
       await _scheduleReconnect(gen, 'Could not start live video.');
       return;
     }
 
     if (!_isCurrent(gen)) {
+      unawaited(disposeUnusedPeer());
+      final preloaded = relay.preloadedWebRtcSession;
+      if (preloaded != null) {
+        await _closeViewerOnce(relay.id, preloaded.viewerSessionId);
+      }
       await _closeRelayOnce(relay.id, 'viewer_closed');
       return;
     }
@@ -654,6 +670,7 @@ class CameraLiveController extends ChangeNotifier {
     _activeRelayId = relay.id;
 
     if (!relay.webrtcEnabled) {
+      unawaited(disposeUnusedPeer());
       await _teardownCurrentAttempt(reason: 'webrtc_disabled');
       registry.release(this);
       if (!_isCurrent(gen)) return;
@@ -668,17 +685,31 @@ class CameraLiveController extends ChangeNotifier {
       return;
     }
 
-    final readyRelay = await _waitForRelayReady(gen, relay);
-    if (!_isCurrent(gen) || readyRelay == null) return;
-
-    final webrtcSession = await _createWebRtcViewerWithRetry(
-      gen,
-      readyRelay.id,
-    );
-    if (!_isCurrent(gen) || webrtcSession == null) return;
+    final CameraRelaySession? readyRelay;
+    final CameraWebRtcSession? webrtcSession;
+    final preloaded = relay.preloadedWebRtcSession;
+    if (preloaded != null &&
+        preloaded.offerSdp != null &&
+        preloaded.offerSdp!.isNotEmpty) {
+      readyRelay = relay;
+      _activeViewerId = preloaded.viewerSessionId;
+      webrtcSession = preloaded;
+    } else {
+      readyRelay = await _waitForRelayReady(gen, relay);
+      if (!_isCurrent(gen) || readyRelay == null) {
+        unawaited(disposeUnusedPeer());
+        return;
+      }
+      webrtcSession = await _createWebRtcViewerWithRetry(gen, readyRelay.id);
+    }
+    if (!_isCurrent(gen) || webrtcSession == null) {
+      unawaited(disposeUnusedPeer());
+      return;
+    }
 
     final offerSdp = webrtcSession.offerSdp;
     if (offerSdp == null || offerSdp.isEmpty) {
+      unawaited(disposeUnusedPeer());
       await _scheduleReconnect(gen, 'Live offer was missing.');
       return;
     }
@@ -687,10 +718,8 @@ class CameraLiveController extends ChangeNotifier {
     _seenRemoteCandidates.clear();
     _outboundCandidates.clear();
 
-    final CameraWebRtcPeer peer;
-    try {
-      peer = await peerFactory.create();
-    } on Object {
+    final peer = await peerFuture;
+    if (peer == null) {
       if (!_isCurrent(gen)) return;
       await _scheduleReconnect(gen, 'Could not initialize video player.');
       return;
@@ -714,8 +743,8 @@ class CameraLiveController extends ChangeNotifier {
           if (!_isCurrent(gen)) return;
           _enqueueOutboundCandidate(
             gen,
-            readyRelay.id,
-            webrtcSession,
+            readyRelay!.id,
+            webrtcSession!,
             candidate,
           );
         },
@@ -735,12 +764,16 @@ class CameraLiveController extends ChangeNotifier {
     }
     if (!_isCurrent(gen)) return;
 
-    await _addNewRemoteCandidates(peer, webrtcSession.remoteIceCandidates);
-    if (!_isCurrent(gen)) return;
-
     // Expose the peer before submitting the answer so RTCVideoView is mounted
     // before the first keyframe arrives.
     _setState(_state.copyWith(peer: peer));
+
+    // Apply any offer-time remote candidates in parallel with submitting the
+    // SDP answer so POST /answer does not wait on local candidate IPC calls.
+    final initialCandidatesFuture = _addNewRemoteCandidates(
+      peer,
+      webrtcSession.remoteIceCandidates,
+    );
 
     CameraWebRtcSession answerResponse;
     try {
@@ -758,6 +791,7 @@ class CameraLiveController extends ChangeNotifier {
       await _scheduleReconnect(gen, 'Could not submit WebRTC answer.');
       return;
     }
+    await initialCandidatesFuture;
     if (!_isCurrent(gen)) return;
 
     await _addNewRemoteCandidates(peer, answerResponse.remoteIceCandidates);
@@ -787,13 +821,15 @@ class CameraLiveController extends ChangeNotifier {
     int gen,
     CameraRelaySession initial,
   ) async {
-    const fastPollInterval = Duration(milliseconds: 350);
+    const fastPollInterval = Duration(milliseconds: 150);
     var current = initial;
     var pollCount = 0;
     final deadline = _now().add(relayReadyTimeout);
 
     while (_isCurrent(gen)) {
-      if (current.playbackState == 'ready') return current;
+      if (current.playbackState == 'ready' || current.status == 'active') {
+        return current;
+      }
       if (current.playbackState == 'failed' ||
           current.playbackState == 'closed') {
         await _scheduleReconnect(
@@ -806,7 +842,7 @@ class CameraLiveController extends ChangeNotifier {
         await _scheduleReconnect(gen, 'Timed out waiting for live video.');
         return null;
       }
-      final delay = pollCount < 6 && fastPollInterval < relayPollInterval
+      final delay = pollCount < 10 && fastPollInterval < relayPollInterval
           ? fastPollInterval
           : relayPollInterval;
       pollCount++;
@@ -895,7 +931,15 @@ class CameraLiveController extends ChangeNotifier {
     final batch = List<CameraIceCandidate>.from(_outboundCandidates);
     _outboundCandidates.clear();
     try {
-      await api.addWebRtcCandidates(relayId, viewerId, batch);
+      final session = await api.addWebRtcCandidates(relayId, viewerId, batch);
+      if (!_isCurrent(gen) || session == null) return;
+      final peer = _activePeer;
+      if (peer != null && session.remoteIceCandidates.isNotEmpty) {
+        await _addNewRemoteCandidates(peer, session.remoteIceCandidates);
+      }
+      if (session.iceGatheringState == 'complete') {
+        _iceGatheringComplete = true;
+      }
     } on Object {
       // Non-fatal; peer connection may still complete via gathered candidates.
     }
@@ -906,21 +950,32 @@ class CameraLiveController extends ChangeNotifier {
     String relayId,
     String viewerId,
   ) async {
-    const fastPollInterval = Duration(milliseconds: 350);
+    const fastPollInterval = Duration(milliseconds: 50);
+    const mediumPollInterval = Duration(milliseconds: 100);
     var pollCount = 0;
     while (_isCurrent(gen) &&
         !_iceGatheringComplete &&
         _state.phase != CameraLivePhase.live) {
-      final delay = pollCount < 6 && fastPollInterval < candidatePollInterval
-          ? fastPollInterval
-          : candidatePollInterval;
-      pollCount++;
-      await _wait(delay);
-      if (!_isCurrent(gen) ||
-          _iceGatheringComplete ||
-          _state.phase == CameraLivePhase.live) {
-        return;
+      if (pollCount > 0) {
+        final Duration targetDelay;
+        if (pollCount <= 10) {
+          targetDelay = fastPollInterval;
+        } else if (pollCount <= 20) {
+          targetDelay = mediumPollInterval;
+        } else {
+          targetDelay = candidatePollInterval;
+        }
+        final delay = targetDelay < candidatePollInterval
+            ? targetDelay
+            : candidatePollInterval;
+        await _wait(delay);
+        if (!_isCurrent(gen) ||
+            _iceGatheringComplete ||
+            _state.phase == CameraLivePhase.live) {
+          return;
+        }
       }
+      pollCount++;
       try {
         final session = await api.getWebRtcSession(relayId, viewerId);
         if (!_isCurrent(gen)) return;

@@ -683,6 +683,7 @@ class CameraApi {
     int? tileWidth,
     int? tileHeight,
     String? streamProfileId,
+    bool includeWebRtcOffer = false,
   }) async {
     final hasTile =
         tileWidth != null &&
@@ -695,6 +696,7 @@ class CameraApi {
       'camera_source_id': cameraSourceId,
       if (hasTile) 'tile': {'width': tileWidth, 'height': tileHeight},
       if (!hasTile && hasProfile) 'stream_profile_id': streamProfileId,
+      if (includeWebRtcOffer) 'include_webrtc_offer': true,
     };
 
     MobileHttpResponse response = await _sendRelayOpen(primaryBody);
@@ -702,6 +704,7 @@ class CameraApi {
       response = await _sendRelayOpen({
         'camera_source_id': cameraSourceId,
         'stream_profile_id': streamProfileId,
+        if (includeWebRtcOffer) 'include_webrtc_offer': true,
       });
     }
 
@@ -822,16 +825,20 @@ class CameraApi {
   /// `POST /api/camera-relay-sessions/:id/webrtc/session/:viewerId/candidates`.
   ///
   /// Splits [candidates] into chunks of at most [maxIceCandidateBatchSize] (32).
-  Future<void> addWebRtcCandidates(
+  /// Returns the latest signaling snapshot if the server included one so the
+  /// caller can apply trickled `remote_ice_candidates` without waiting for the
+  /// next poll tick.
+  Future<CameraWebRtcSession?> addWebRtcCandidates(
     String relaySessionId,
     String viewerSessionId,
     List<CameraIceCandidate> candidates,
   ) async {
-    if (candidates.isEmpty) return;
+    if (candidates.isEmpty) return null;
     final path =
         '/api/camera-relay-sessions/${Uri.encodeComponent(relaySessionId)}'
         '/webrtc/session/${Uri.encodeComponent(viewerSessionId)}/candidates';
 
+    CameraWebRtcSession? latestSession;
     for (var i = 0; i < candidates.length; i += maxIceCandidateBatchSize) {
       final end = (i + maxIceCandidateBatchSize).clamp(0, candidates.length);
       final chunk = candidates.sublist(i, end);
@@ -840,13 +847,22 @@ class CameraApi {
           : <String, Object?>{
               'candidates': chunk.map((c) => c.toJson()).toList(),
             };
-      await _sendJsonOrThrow(
+      final response = await _sendJsonOrThrow(
         method: 'POST',
         path: path,
         contentType: 'application/json',
         jsonBody: body,
       );
+      final map = _decodeJsonMap(response.bodyBytes);
+      if (map != null) {
+        latestSession = CameraWebRtcSession.fromJson(
+          map,
+          fallbackRelaySessionId: relaySessionId,
+          fallbackViewerSessionId: viewerSessionId,
+        );
+      }
     }
+    return latestSession;
   }
 
   /// `GET /api/camera-relay-sessions/:id/webrtc/session/:viewerId`.

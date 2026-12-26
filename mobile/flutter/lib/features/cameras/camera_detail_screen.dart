@@ -74,6 +74,8 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   bool _pausedByLifecycle = false;
   bool _isFullscreenOpen = false;
   bool _isStarred = false;
+  bool _deferredAuxStarted = false;
+  Timer? _deferredAuxTimer;
   String? _selectedStreamProfileId;
   Uint8List? _posterBytes;
 
@@ -142,15 +144,35 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     ]);
 
     _loadPoster();
+    if (_isLiveDisabledByBootstrap) {
+      _startDeferredAuxLoads();
+    } else {
+      unawaited(_startLive());
+      // Defer timeline, block thumbnails, and PTZ probing until WebRTC live
+      // playback connects (matching web's schedule_deferred_timeline_fallback)
+      // so signaling requests never contend with 9+ concurrent thumbnail loads.
+      _deferredAuxTimer = Timer(
+        const Duration(milliseconds: 1500),
+        _startDeferredAuxLoads,
+      );
+    }
+  }
+
+  void _startDeferredAuxLoads() {
+    if (_deferredAuxStarted || !mounted) return;
+    _deferredAuxStarted = true;
+    _deferredAuxTimer?.cancel();
+    _deferredAuxTimer = null;
     unawaited(
       _recordingsController.loadDay(
         widget.now ?? DateTime.now(),
-        streamProfileId: widget.camera.primaryProfileId,
+        streamProfileId:
+            widget.camera.preferredHighProfileId ??
+            widget.camera.primaryProfileId,
       ),
     );
     if (!_isLiveDisabledByBootstrap) {
       _maybeProbePtzCapabilities();
-      unawaited(_startLive());
     }
   }
 
@@ -170,6 +192,8 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
 
   @override
   void dispose() {
+    _deferredAuxTimer?.cancel();
+    _deferredAuxTimer = null;
     WidgetsBinding.instance.removeObserver(this);
     _disposeHlsPlayer();
     _liveController
@@ -206,6 +230,15 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
 
   void _onControllersChanged() {
     if (!mounted) return;
+    if (!_deferredAuxStarted) {
+      final liveState = _liveController.state;
+      if (liveState.phase == CameraLivePhase.live ||
+          liveState.hasFirstFrame ||
+          liveState.phase == CameraLivePhase.liveOff ||
+          liveState.phase == CameraLivePhase.ended) {
+        _startDeferredAuxLoads();
+      }
+    }
     final uri = _recordingsController.state.playlistUri;
     if (_isRecordingMode && uri != null && uri != _activePlaylistUri) {
       unawaited(_attachHlsPlayer(uri));
@@ -311,12 +344,16 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   }
 
   Future<void> _startLive() async {
+    final autoHighProfileId =
+        (!widget.isMetered && _selectedStreamProfileId == null)
+        ? widget.camera.preferredHighProfileId
+        : null;
     await _liveController.start(
       tileWidth: 1280,
       tileHeight: 720,
       isMetered: widget.isMetered,
       fallbackProfileId: widget.camera.primaryProfileId,
-      preferredProfileId: _selectedStreamProfileId,
+      preferredProfileId: _selectedStreamProfileId ?? autoHighProfileId,
     );
   }
 
