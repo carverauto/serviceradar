@@ -20,6 +20,9 @@ use crate::lower::base_modules;
 /// well-known foundation module ids, and populates per-module definition indexes.
 pub(super) fn register_modules(ctx: &mut ResolverContext, input_modules: Vec<ir::Module>) {
     ctx.modules = input_modules;
+    for module in &mut ctx.modules {
+        keep_last_definitions(module);
+    }
 
     // Register each module.
     for idx in 0..ctx.modules.len() {
@@ -130,4 +133,18 @@ pub(super) fn group_imports(ir_mod: &ir::Module) -> Vec<Import> {
             }
         })
         .collect()
+}
+
+/// Only the last definition of a repeated name that has an OID is kept. Types stay.
+fn keep_last_definitions(module: &mut ir::Module) {
+    let mut seen = HashSet::new();
+    let mut keep: Vec<bool> = module
+        .definitions
+        .iter()
+        .rev()
+        .map(|def| matches!(def, ir::Definition::TypeDef(_)) || seen.insert(def.name().to_owned()))
+        .collect();
+    keep.reverse();
+    let mut keep = keep.into_iter();
+    module.definitions.retain(|_| keep.next().unwrap_or(true));
 }

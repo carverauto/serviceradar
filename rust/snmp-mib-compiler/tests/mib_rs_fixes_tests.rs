@@ -289,6 +289,54 @@ fn a_repeated_name_resolves_by_its_last_definition() {
     assert_eq!(repeated.len(), 1, "{repeated:?}");
 }
 
+/// An OID, the imports or a module OID that is not closed does not swallow the header
+/// of the next module.
+#[test]
+fn an_unclosed_part_does_not_swallow_the_next_header() {
+    let first = scalar_module("ACME-A-MIB", "alpha", 99999);
+    let first = first.strip_suffix("END\n").unwrap();
+    let open_oid = format!("{first}x OBJECT IDENTIFIER ::= {{ enterprises 1\n");
+    let open_imports = "ACME-A-MIB DEFINITIONS ::= BEGIN\n\
+        IMPORTS OBJECT-TYPE FROM SNMPv2-SMI enterprises, Integer32\n"
+        .to_string();
+    let open_header = "ACME-A-MIB { enterprises 99999\n".to_string();
+    let last = scalar_module("ACME-B-MIB", "beta", 99998);
+    for head in [open_oid, open_imports, open_header] {
+        let text = format!("{head}{last}");
+        let compiled = Collection::single(&text).compile();
+        assert_eq!(
+            compiled.name(&enterprise(&[99998, 1])),
+            "ACME-B-MIB::beta",
+            "{head}"
+        );
+    }
+}
+
+/// Only the last definition of a name counts, also when it is of another kind.
+#[test]
+fn the_last_definition_of_a_name_counts_whatever_its_kind() {
+    let body = format!(
+        "{}x OBJECT IDENTIFIER ::= {{ enterprises 99999 2 }}\n",
+        scalar("x", "enterprises 99999 1")
+    );
+    let compiled = Collection::single(&module_text("ACME-MIB", &body)).compile();
+    let x = compiled.catalog.get(&enterprise(&[99999, 2])).unwrap();
+    assert_eq!((x.name(), x.kind()), ("x", Kind::Node));
+    assert_eq!(compiled.name(&enterprise(&[99999, 1])), "");
+
+    let text = "ACME-TRAP-MIB DEFINITIONS ::= BEGIN\n\
+        IMPORTS enterprises, NOTIFICATION-TYPE FROM SNMPv2-SMI TRAP-TYPE FROM RFC-1215;\n\
+        acme OBJECT IDENTIFIER ::= { enterprises 99999 }\n\
+        acmeEvent TRAP-TYPE ENTERPRISE acme DESCRIPTION \"x\" ::= 12\n\
+        acmeEvent NOTIFICATION-TYPE STATUS current DESCRIPTION \"y\" ::= { acme 0 5 }\nEND\n";
+    let compiled = Collection::single(text).compile();
+    assert_eq!(
+        compiled.name(&enterprise(&[99999, 0, 5])),
+        "ACME-TRAP-MIB::acmeEvent"
+    );
+    assert_eq!(compiled.name(&enterprise(&[99999, 0, 12])), "");
+}
+
 #[test]
 fn an_extra_end_between_definitions_does_not_end_the_module() {
     let body = format!(
