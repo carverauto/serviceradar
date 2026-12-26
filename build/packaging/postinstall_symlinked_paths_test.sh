@@ -61,7 +61,8 @@ prepare_root() {
     rm -rf "${test_root:?}"/*
     mkdir -p "$test_root/bin" "$test_root/etc/serviceradar/certs" "$test_root/run" \
         "$test_root/var/lib/serviceradar" "$test_root/usr/bin" \
-        "$test_root/usr/local/bin" "$test_root/outside"
+        "$test_root/usr/local/bin" "$test_root/usr/local/lib/serviceradar/bin" \
+        "$test_root/outside"
     for command in getent useradd groupadd usermod systemctl setcap restorecon; do
         printf '#!/bin/sh\nexit 0\n' > "$test_root/bin/$command"
     done
@@ -70,6 +71,10 @@ prepare_root() {
     touch "$test_root/usr/bin/nats-server"
     for name in flow-collector log-collector profiler trapd; do
         touch "$test_root/usr/local/bin/serviceradar-$name"
+    done
+    for name in bumblebee-scan addon-example; do
+        printf '#!/bin/sh\nexit 0\n' > "$test_root/usr/local/lib/serviceradar/bin/serviceradar-$name"
+        chmod 0700 "$test_root/usr/local/lib/serviceradar/bin/serviceradar-$name"
     done
     for name in bumblebee-scan.json serviceradar-addon-example.json flow-collector.json \
         log-collector.toml profiler.toml trapd.json; do
@@ -89,7 +94,7 @@ run_installer() {
     installer_body "$1" | sed -E \
         -e "s#/(var/lib|var/log|etc)/(serviceradar|nats)#$test_root/\1/\2#g" \
         -e "s#/run/serviceradar#$test_root/run/serviceradar#g" \
-        -e "s#/usr/local/bin/#$test_root/usr/local/bin/#g" \
+        -e "s#/usr/local/#$test_root/usr/local/#g" \
         -e "s#/usr/bin/nats-server#$test_root/usr/bin/nats-server#g" \
         -e "s#/usr/bin/install#install#g" \
         -e "s#-o serviceradar -g serviceradar#-o $service_uid -g $service_gid#g" \
@@ -187,6 +192,11 @@ path_command() {
     shift 2
     [[ "$name" != find ]] || recursive=recursive
     for arg; do
+        if [[ "$arg" == /* && "$arg" != "$test_root"/* ]]; then
+            echo "$name $arg" >> "$test_root/outside.log"
+        fi
+    done
+    for arg; do
         [[ "$arg" != -*R* ]] || recursive=recursive
         [[ "$arg" != -*h* ]] || nofollow=1
     done
@@ -251,6 +261,10 @@ check_shared_dirs_held() {
         cat "$test_root/unheld.log" >&2
         fail "$installer changed paths the service account could replace"
     fi
+    if [[ -e "$test_root/outside.log" ]]; then
+        cat "$test_root/outside.log" >&2
+        fail "$installer changed paths outside the scratch root"
+    fi
     for shared in "$test_root/etc/serviceradar" "$test_root/var/lib/serviceradar"; do
         owner="$(last_owner "$shared")"
         [[ -z "$owner" || "${owner#follows-links:}" == "$service_uid:$service_gid" ]] ||
@@ -275,12 +289,43 @@ check_given_back_when_stopped() {
         fail "$installer did not give $shared back after it stopped"
 }
 
+# A directory below /etc/serviceradar that cannot be taken over stops the
+# installer before anything below that directory changes.
+check_directory_lock_failure() {
+    local installer="$1" tree="$test_root/etc/serviceradar" failing other
+    for failing in chown chmod; do
+        prepare_root
+        touch "$tree/certs/entry.pem"
+        for other in chown chmod; do
+            cat > "$test_root/bin/$other" <<EOF
+#!/usr/bin/env bash
+echo "$other \$*" >> "$test_root/changes.log"
+if [[ "$other" == "$failing" && "\${!#}" == "$tree/certs" ]]; then
+    exit 1
+fi
+exec "$(command -v "$other")" "\$@"
+EOF
+        done
+        chmod +x "$test_root/bin"/*
+        if run_installer "$installer"; then
+            fail "$installer went on after $failing failed on $tree/certs"
+        fi
+        if grep -F -e "$tree/certs/" -e " -R " "$test_root/changes.log" >&2; then
+            fail "$installer changed entries below $tree/certs after $failing failed on it"
+        fi
+        [[ "$(describe "$tree")" == "$service_uid:$service_gid:755" ]] ||
+            fail "$installer did not give $tree back after $failing failed"
+    done
+}
+
 # These two packages give everything below /etc/serviceradar to the service
-# account. Links there stay as they are, and so do their targets.
+# account. Links there stay as they are, and so do their targets. Only regular
+# files get the mode; a FIFO keeps its own.
 check_config_tree() {
     local installer="$1" tree="$test_root/etc/serviceradar" path
     prepare_root
     touch "$tree/certs/entry.pem"
+    mkfifo -m 0600 "$tree/certs/pipe"
     ln -s "$test_root/outside" "$tree/linked-directory"
     ln -s "$test_root/outside/sentinel" "$tree/certs/linked-file"
     run_installer "$installer" || fail "$installer failed with links below $tree"
@@ -288,6 +333,8 @@ check_config_tree() {
         [[ "$(describe "$path")" == "$service_uid:$service_gid:755" ]] ||
             fail "$installer left $path as $(describe "$path")"
     done
+    [[ "$(describe "$tree/certs/pipe")" == "$service_uid:$service_gid:600" ]] ||
+        fail "$installer left $tree/certs/pipe as $(describe "$tree/certs/pipe")"
     [[ "$(readlink "$tree/linked-directory")" == "$test_root/outside" &&
         "$(readlink "$tree/certs/linked-file")" == "$test_root/outside/sentinel" ]] ||
         fail "$installer changed a link below $tree"
@@ -319,36 +366,91 @@ EOF
     outside_unchanged || fail "$installer followed the link that replaced $path"
 }
 
+# A link at PATH is refused whether it points to a directory, a file or nothing.
+check_link_kinds() {
+    local installer="$1" path="$test_root$2" target
+    for target in "$test_root/outside" "$test_root/outside/sentinel" "$test_root/outside/missing"; do
+        prepare_root
+        rm -rf "$path"
+        ln -s "$target" "$path"
+        if run_installer "$installer"; then
+            fail "$installer accepted a symlink at $path to $target"
+        fi
+        grep -q -F -x -e "Error: refusing symlinked $path" "$test_root/install.log" ||
+            fail "$installer failed at $path to $target for another reason"
+        outside_unchanged || fail "$installer changed the target of the symlink at $path"
+    done
+}
+
+# check_linked_parent INSTALLER PARENT...
+# A shared directory that is itself a link is refused before anything uses it.
+check_linked_parent() {
+    local installer="$1" parent
+    shift
+    for parent; do
+        prepare_root
+        rm -rf "${test_root:?}$parent"
+        ln -s "$test_root/outside" "$test_root$parent"
+        if run_installer "$installer"; then
+            fail "$installer accepted a symlinked $parent"
+        fi
+        grep -q -F -x -e "Error: refusing symlinked $test_root$parent" \
+            -e "refusing symlinked $test_root$parent" "$test_root/install.log" ||
+            fail "$installer failed with a symlinked $parent for another reason"
+        outside_unchanged || fail "$installer followed the symlinked $parent"
+    done
+}
+
+# The add-on binary is prepared in the scratch root, not on the host.
+check_addon_binary() {
+    local installer="$1" binary="$test_root/usr/local/lib/serviceradar/bin/$2"
+    prepare_root
+    run_installer "$installer" || fail "$installer failed on a clean host"
+    [[ "$(describe "$binary")" == "$runner_uid:$runner_gid:755" ]] ||
+        fail "$installer left $binary as $(describe "$binary")"
+}
+
 bumblebee=/var/lib/serviceradar/bumblebee
 check_installer "$bumblebee_postinstall" \
     "root:$bumblebee:770" "root:$bumblebee/cache:770" "root:$bumblebee/catalog:770" \
     "root:$bumblebee/profile:770" "root:$bumblebee/spool:750" \
     "root:$bumblebee/spool/runs:750" "root:$bumblebee/tmp:770" \
     root:/etc/serviceradar/bumblebee-scan.json:640
-check_shared_dirs_held "$bumblebee_postinstall" 755
+check_shared_dirs_held "$bumblebee_postinstall" 775
+check_linked_parent "$bumblebee_postinstall" /var/lib/serviceradar /etc/serviceradar
+check_addon_binary "$bumblebee_postinstall" serviceradar-bumblebee-scan
 
 check_installer "$template_postinstall" \
     root:/var/lib/serviceradar/example-addon:750 \
     root:/var/lib/serviceradar/example-addon/spool:750 \
     root:/etc/serviceradar/serviceradar-addon-example.json:640
-check_shared_dirs_held "$template_postinstall" 755
+check_shared_dirs_held "$template_postinstall" 775
+check_linked_parent "$template_postinstall" /var/lib/serviceradar /etc/serviceradar
+check_addon_binary "$template_postinstall" serviceradar-addon-example
 
 check_installer "$faker_postinstall" service:/var/lib/serviceradar/faker:755
 check_shared_dirs_held "$faker_postinstall" 775
+check_linked_parent "$faker_postinstall" /var/lib/serviceradar /etc/serviceradar
 
 check_installer "$flow_postinstall" service:/etc/serviceradar/flow-collector.json:644
 check_shared_dirs_held "$flow_postinstall" 775
+check_linked_parent "$flow_postinstall" /var/lib/serviceradar /etc/serviceradar
 
 check_installer "$log_postinstall" service:/etc/serviceradar/log-collector.toml:644
 check_shared_dirs_held "$log_postinstall" 775
+check_linked_parent "$log_postinstall" /etc/serviceradar
 
 check_installer "$profiler_postinstall" service:/etc/serviceradar/profiler.toml:644
 check_shared_dirs_held "$profiler_postinstall" 775
+check_linked_parent "$profiler_postinstall" /etc/serviceradar
 
 check_installer "$trapd_postinstall" service:/etc/serviceradar/trapd.json:644
 check_shared_dirs_held "$trapd_postinstall" 775
+check_linked_parent "$trapd_postinstall" /etc/serviceradar
 
 check_installer "$nats_spec" unchanged:/etc/serviceradar/certs:750
+check_link_kinds "$nats_spec" /etc/serviceradar/certs
+check_linked_parent "$nats_spec" /etc/serviceradar
 check_replaced_directory "$nats_spec" /etc/serviceradar/certs
 
 check_installer "$netprobe_unit" \
@@ -356,11 +458,16 @@ check_installer "$netprobe_unit" \
 for dir in /run/serviceradar/netprobe /var/lib/serviceradar/netprobe; do
     check_replaced_directory "$netprobe_unit" "$dir"
 done
+check_linked_parent "$netprobe_unit" /var/lib/serviceradar
 
 check_config_tree "$datasvc_postinstall"
 check_shared_dirs_held "$datasvc_postinstall" 755
 check_given_back_when_stopped "$datasvc_postinstall"
+check_directory_lock_failure "$datasvc_postinstall"
+check_linked_parent "$datasvc_postinstall" /var/lib/serviceradar /etc/serviceradar
 
 check_config_tree "$sync_postinstall"
 component_dir=dusk check_shared_dirs_held "$sync_postinstall" 755
 check_given_back_when_stopped "$sync_postinstall"
+check_directory_lock_failure "$sync_postinstall"
+check_linked_parent "$sync_postinstall" /var/lib/serviceradar /etc/serviceradar

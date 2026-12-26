@@ -34,6 +34,10 @@ if ! id -u serviceradar &>/dev/null; then
 fi
 
 # Create necessary directories
+if [ -L /etc/serviceradar ]; then
+    echo "Error: refusing symlinked /etc/serviceradar" >&2
+    exit 1
+fi
 mkdir -p /etc/serviceradar
 mkdir -p /var/log/serviceradar
 

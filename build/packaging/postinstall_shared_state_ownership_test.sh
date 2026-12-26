@@ -196,13 +196,17 @@ done
 prepare_outside_dir() {
     mkdir -p "$test_root/outside"
     printf 'protected\n' > "$test_root/outside/sentinel"
+    chmod 0600 "$test_root/outside/sentinel"
     chmod 0700 "$test_root/outside"
     before="$(stat -c '%u:%g:%a' "$test_root/outside")"
+    sentinel_before="$(stat -c '%u:%g:%a' "$test_root/outside/sentinel")"
 }
 
 assert_outside_dir_unchanged() {
     if [[ "$(stat -c '%u:%g:%a' "$test_root/outside")" != "$before" ]] || \
-       [[ "$(ls -A "$test_root/outside")" != sentinel ]]; then
+       [[ "$(ls -A "$test_root/outside")" != sentinel ]] || \
+       [[ "$(stat -c '%u:%g:%a' "$test_root/outside/sentinel")" != "$sentinel_before" ]] || \
+       ! printf 'protected\n' | cmp -s - "$test_root/outside/sentinel"; then
         echo "postinstall changed the target of a symlinked $1" >&2
         exit 1
     fi

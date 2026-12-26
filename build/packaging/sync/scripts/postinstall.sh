@@ -38,6 +38,10 @@ if ! id -u serviceradar >/dev/null 2>&1; then
 fi
 
 # Create required directories
+if [ -L /var/lib/serviceradar ]; then
+    echo "Error: refusing symlinked /var/lib/serviceradar" >&2
+    exit 1
+fi
 mkdir -p /var/lib/serviceradar
 hold_shared_dir /etc/serviceradar
 
@@ -49,8 +53,12 @@ fi
 # Set permissions
 # Take every directory over before its entries are read, so that each name below
 # still means the same file when its mode changes. Links are left alone.
-find /etc/serviceradar -type d -exec chown -h root:root {} \; -exec chmod 755 {} \;
-find /etc/serviceradar ! -type d ! -type l -exec chmod 755 {} +
+failed="$(find /etc/serviceradar -type d \( -exec chown -h root:root {} \; -exec chmod 755 {} \; -o -print -quit \))"
+if [ -n "$failed" ]; then
+    echo "Error: could not take over $failed" >&2
+    exit 1
+fi
+find /etc/serviceradar -type f -exec chmod 755 {} +
 chown -h -R serviceradar:serviceradar /etc/serviceradar
 # The directory itself goes to the service account as well, whoever had it before.
 held_owner=serviceradar:serviceradar

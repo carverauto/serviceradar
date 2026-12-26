@@ -52,6 +52,7 @@ ExecStart=/usr/lib/serviceradar/addons/netprobe/current/serviceradar-netprobe \
 ExecStartPre=+/usr/bin/install -d -o serviceradar -g serviceradar -m 0750 /run/serviceradar
 ExecStartPre=+/bin/sh -ec 'umask 022; \
     for dir in /run/serviceradar/netprobe /var/lib/serviceradar/netprobe; do \
+        if [ -L "$$(dirname "$$dir")" ]; then echo "refusing symlinked $$(dirname "$$dir")" >&2; exit 1; fi; \
         mkdir -p "$$dir"; \
         parent="$$(cd -P "$$(dirname "$$dir")" && pwd -P)"; \
         cd -P "$$dir"; \

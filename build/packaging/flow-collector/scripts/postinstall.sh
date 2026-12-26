@@ -54,9 +54,13 @@ if ! id -u serviceradar >/dev/null 2>&1; then
 fi
 
 mkdir -p /var/log/serviceradar
+if [ -L /var/lib/serviceradar ]; then
+    echo "Error: refusing symlinked /var/lib/serviceradar" >&2
+    exit 1
+fi
 mkdir -p /var/lib/serviceradar
 chown serviceradar:serviceradar /var/log/serviceradar
-chown serviceradar:serviceradar /var/lib/serviceradar
+chown -h serviceradar:serviceradar /var/lib/serviceradar
 
 # Set proper ownership and permissions
 chmod 755 /usr/local/bin/serviceradar-flow-collector

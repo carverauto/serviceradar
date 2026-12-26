@@ -15,7 +15,10 @@ hold_shared_dir() {
         echo "Error: refusing symlinked $1" >&2
         exit 1
     fi
-    mkdir -p "$1"
+    if [ ! -d "$1" ]; then
+        mkdir -p "$1"
+        [ -z "${2:-}" ] || chmod "$2" "$1"
+    fi
     held_owner="$(stat -c '%u:%g' "$1")"
     held_mode="$(stat -c '%a' "$1")"
     held_dir="$1"
@@ -57,7 +60,6 @@ if ! id -u serviceradar >/dev/null 2>&1; then
     useradd --system --no-create-home --shell /usr/sbin/nologin -g serviceradar serviceradar
 fi
 
-install -d -m 0755 /etc/serviceradar
 hold_shared_dir /var/lib/serviceradar
 lock_state_dir /var/lib/serviceradar/example-addon
 lock_state_dir /var/lib/serviceradar/example-addon/spool
@@ -65,7 +67,7 @@ set_state_dir /var/lib/serviceradar/example-addon/spool 0750
 set_state_dir /var/lib/serviceradar/example-addon 0750
 release_shared_dir
 
-hold_shared_dir /etc/serviceradar
+hold_shared_dir /etc/serviceradar 0755
 if [ -L /etc/serviceradar/serviceradar-addon-example.json ]; then
     echo "Error: refusing symlinked /etc/serviceradar/serviceradar-addon-example.json" >&2
     exit 1
