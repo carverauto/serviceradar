@@ -176,9 +176,10 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
         finalize_plan(%{base | action: :keep, target_uid: device.uid}, actor)
 
       true ->
-        base
-        |> relocate(agent, claimed, actor)
-        |> finalize_plan(actor)
+        case relocate(base, agent, claimed, actor) do
+          %{action: :skip} = skipped -> skipped
+          relocated -> finalize_plan(relocated, actor)
+        end
     end
   end
 
@@ -231,9 +232,12 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
   end
 
   # A retained or merged tombstone is never a restore target, and hostnames are
-  # never relocation or restore evidence. The agent gets a fresh device instead.
+  # never relocation or restore evidence. Without a live carrier, an
+  # operator-deleted carrier of the agent_id keeps the agent where it is: a
+  # replacement would copy the identity the operator deleted.
   defp relocate(plan, agent, claimed, actor) do
-    candidates = relocation_candidates(agent, claimed, actor)
+    carriers = agent_id_carriers(agent, actor)
+    candidates = relocation_candidates(carriers, agent, claimed)
 
     live = Enum.filter(candidates, &is_nil(&1.deleted_at))
 
@@ -247,6 +251,9 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
       (adopt = most_recent(live)) != nil ->
         %{plan | action: :adopt, target_uid: adopt.uid, target_device: adopt}
 
+      Enum.any?(carriers, &Device.operator_deleted?/1) ->
+        %{plan | skip_reason: :operator_deleted}
+
       (restore = most_recent(tombstoned)) != nil ->
         %{plan | action: :restore, target_uid: restore.uid, target_device: restore}
 
@@ -255,11 +262,20 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
     end
   end
 
-  # Candidate per-host devices for an agent: devices carrying its agent_id
+  # Candidate per-host devices for an agent among its agent_id carriers
   # (column or :agent_id identifier row) only — never hostname. Excludes the
   # current device, devices already claimed by another agent's plan, chimeras,
   # and any device carrying another agent's id or ambiguous multiple agent ids.
-  defp relocation_candidates(agent, claimed, actor) do
+  defp relocation_candidates(carriers, agent, claimed) do
+    Enum.filter(carriers, fn device ->
+      device.uid != agent.device_uid and
+        not MapSet.member?(claimed, device.uid) and
+        not chimera_device?(device) and
+        Decisions.device_exclusively_carries_agent_id?(device, agent.uid)
+    end)
+  end
+
+  defp agent_id_carriers(agent, actor) do
     by_agent_id =
       Device
       |> Ash.Query.for_read(:read, %{include_deleted: true})
@@ -291,12 +307,6 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
     (by_agent_id ++ by_identifier)
     |> Enum.uniq_by(& &1.uid)
     |> load_identifiers(actor)
-    |> Enum.filter(fn device ->
-      device.uid != agent.device_uid and
-        not MapSet.member?(claimed, device.uid) and
-        not chimera_device?(device) and
-        Decisions.device_exclusively_carries_agent_id?(device, agent.uid)
-    end)
   end
 
   defp load_identifiers([], _actor), do: []

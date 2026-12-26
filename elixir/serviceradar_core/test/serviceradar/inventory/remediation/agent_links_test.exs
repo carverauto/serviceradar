@@ -497,6 +497,45 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinksTest do
     assert archived_rows == [[null_row.id, "duplicate_agent_id_partition"]]
   end
 
+  test "an unlinked agent whose agent_id an operator-deleted device holds is not recreated", %{
+    actor: actor,
+    tmp_dir: tmp_dir
+  } do
+    seed = System.unique_integer([:positive])
+    agent_uid = "sr:agent-op-deleted-holder-#{seed}"
+
+    tombstone =
+      create_device(
+        "sr:agent-links-op-deleted-holder-#{seed}",
+        "op-deleted-holder-#{seed}.example.com",
+        TestSupport.unique_device_ip(),
+        actor
+      )
+
+    assert {:ok, _} = Device.soft_delete(tombstone, "ui_delete", "operator-1", actor: actor)
+    {:ok, identifier} = seed_agent_id(actor, tombstone.uid, agent_uid, "default")
+
+    agent = register_agent(agent_uid, nil, TestSupport.unique_device_ip(), nil, actor)
+    report = execute(agent, tmp_dir, actor)
+
+    assert {report.skipped, report.restore, report.create} == {1, 0, 0}
+    assert {:ok, %Agent{device_uid: nil}} = Ash.get(Agent, agent.uid, actor: actor)
+
+    assert %{rows: [[device_id]]} =
+             Repo.query!(
+               "SELECT device_id FROM platform.device_identifiers WHERE id = $1",
+               [identifier.id]
+             )
+
+    assert device_id == tombstone.uid
+
+    assert %{rows: [[0]]} =
+             Repo.query!(
+               "SELECT count(*) FROM platform.ocsf_devices WHERE agent_id = $1",
+               [agent_uid]
+             )
+  end
+
   defp seed_agent_id(actor, device_uid, agent_uid, partition) do
     DeviceIdentifier
     |> Ash.Changeset.for_create(:upsert, %{
