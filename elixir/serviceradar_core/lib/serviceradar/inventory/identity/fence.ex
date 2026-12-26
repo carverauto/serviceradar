@@ -434,9 +434,9 @@ defmodule ServiceRadar.Inventory.Identity.Fence do
   @doc """
   Snapshot many devices in one read.
 
-  `enqueue_many/1` in the composite-check refresh path runs inside sweep result
-  ingestion and can carry thousands of uids, so the per-device form would add a
-  query each. Returns a map of uid to revision, omitting anything unreadable.
+  Returns a map from uid to identity revision for live devices. Missing and
+  deleted devices are omitted. If the read raises, the function logs the
+  failure and returns an empty map.
   """
   @spec observe_pins([String.t()]) :: %{String.t() => integer()}
   def observe_pins([]), do: %{}
@@ -543,13 +543,8 @@ defmodule ServiceRadar.Inventory.Identity.Fence do
     exception -> inert(exception, :ok)
   end
 
-  # The observe-only contract is "never blocks and never fails", and that has to
-  # hold against a raise, not just an {:error, _}. It is not defensive padding:
-  # several call sites sit inside a function-level `rescue` that logs and moves on
-  # -- ProcessorSweep.update_device_availability_only/1 and Refresh.enqueue_many/1
-  # both do. A pin that raised there would be swallowed by the caller's own rescue
-  # and take the real work with it: the three availability writes, or every
-  # composite-check enqueue in the batch. Measurement must not be able to do that.
+  Keep observation failures local. If a caller rescues an exception around
+  the whole batch, a failed observation could skip the remaining writes.
   defp inert(exception, fallback) do
     Logger.warning("identity fence: observation failed: #{Exception.message(exception)}")
     fallback
