@@ -35,7 +35,7 @@ import (
 	"github.com/shirou/gopsutil/v3/disk"
 )
 
-// One bounded generation delivery session per lane is attempted each poll.
+// Each poll drains a lane across consecutive bounded generation sessions until empty, failed, or stalled.
 const (
 	defaultEdgeRecordSenderPollInterval  = 30 * time.Second
 	edgeRecordSenderRequestedByteCredits = 8 << 20 // 8 MiB
@@ -331,10 +331,17 @@ func (s *edgeLateSender) RunOnce(ctx context.Context) (edgesender.Result, error)
 			continue
 		}
 		result, err := sender.RunOnce(ctx)
-		if err != nil && !errors.Is(err, edgesender.ErrNoUnresolvedRecords) {
+		if errors.Is(err, edgesender.ErrNoUnresolvedRecords) {
+			continue
+		}
+		if err != nil {
 			errs = append(errs, fmt.Errorf("late generation %x: %w", source.Identity.SpoolID, err))
 		}
-		last = result
+		// Preserve a progressing result so an empty or stalled later source
+		// does not hide forward progress made earlier in the same pass.
+		if madeEdgeRecordProgress(result) || !madeEdgeRecordProgress(last) {
+			last = result
+		}
 	}
 	if len(errs) == 0 && len(last.Sent) == 0 {
 		return last, edgesender.ErrNoUnresolvedRecords
@@ -432,7 +439,9 @@ func (g gatewayGrantRenewer) RenewDeliveryGrants(
 	return granted, nil
 }
 
-func runEdgeRecordSenderOnce(ctx context.Context, s edgeRecordRunner, log logger.Logger) {
+// runEdgeRecordSenderOnce executes one bounded delivery session and reports
+// whether it finished without error and made forward progress.
+func runEdgeRecordSenderOnce(ctx context.Context, s edgeRecordRunner, log logger.Logger) bool {
 	runCtx, cancel := context.WithTimeout(ctx, defaultEdgeRecordSenderPollInterval)
 	defer cancel()
 	result, err := s.RunOnce(runCtx)
@@ -442,7 +451,7 @@ func runEdgeRecordSenderOnce(ctx context.Context, s edgeRecordRunner, log logger
 	}
 	if err != nil {
 		if errors.Is(err, edgesender.ErrNoUnresolvedRecords) {
-			return
+			return false
 		}
 		var gap *edgesender.CoverageGapError
 		if errors.As(err, &gap) {
@@ -459,7 +468,7 @@ func runEdgeRecordSenderOnce(ctx context.Context, s edgeRecordRunner, log logger
 			Uint64("remote_resolved_through", result.RemoteResolvedThrough).
 			Msg("Edge record sender run failed")
 		logPermanentRejections(result.Dispositions, log)
-		return
+		return false
 	}
 
 	log.Info().
@@ -469,6 +478,7 @@ func runEdgeRecordSenderOnce(ctx context.Context, s edgeRecordRunner, log logger
 		Uint64("remote_resolved_through", result.RemoteResolvedThrough).
 		Msg("Edge record sender drained spool lane")
 	logPermanentRejections(result.Dispositions, log)
+	return madeEdgeRecordProgress(result)
 }
 
 // logPermanentRejections reports, once per gateway rejection code, the records
@@ -492,6 +502,21 @@ func logPermanentRejections(dispositions []*edgev1.EdgeRecordDisposition, log lo
 			Int("records", counts[code]).
 			Msg("Edge record gateway rejected records permanently; they move to local spool quarantine")
 	}
+}
+
+// lowestSentSequence is the first sequence a run sent, or 0 when it sent
+// none. The sender appends sequences in spool order.
+func lowestSentSequence(result edgesender.Result) uint64 {
+	if len(result.Sent) > 0 {
+		return result.Sent[0]
+	}
+	return 0
+}
+
+// madeEdgeRecordProgress reports whether a run sent at least one record and
+// resolved through at least the first sequence it sent.
+func madeEdgeRecordProgress(result edgesender.Result) bool {
+	return len(result.Sent) > 0 && result.RemoteResolvedThrough >= lowestSentSequence(result)
 }
 
 // highestSentSequence is the last sequence a run sent, or 0 when it sent

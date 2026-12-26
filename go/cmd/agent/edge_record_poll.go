@@ -59,9 +59,12 @@ func pollEdgeRecordSenders(ctx context.Context, senders []*edgeLaneSender, inter
 	workers.Wait()
 }
 
-// pollEdgeRecordSender runs s until ctx ends. A request made during a run or
-// during the spacing after one is kept, so its records go out with the next run.
-// A failed run is not repeated before the next poll or request.
+// pollEdgeRecordSender drains s on each poll interval and on each request until
+// ctx ends. A run that makes forward progress immediately starts another so a
+// multi-window backlog clears without waiting for the next poll; an empty lane,
+// a failed run, or a run with no forward progress waits for the next poll or
+// request. A request made during a drain or during the spacing after one is
+// kept, so its records go out with the next drain.
 func pollEdgeRecordSender(ctx context.Context, s edgeRecordRunner, poll edgeRecordPoll, log logger.Logger) {
 	ticker := time.NewTicker(poll.interval)
 	defer ticker.Stop()
@@ -71,14 +74,23 @@ func pollEdgeRecordSender(ctx context.Context, s edgeRecordRunner, poll edgeReco
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			runEdgeRecordSenderOnce(ctx, s, log)
+			drainEdgeRecordSender(ctx, s, log)
 		case <-poll.requested:
-			runEdgeRecordSenderOnce(ctx, s, log)
+			drainEdgeRecordSender(ctx, s, log)
 			select {
 			case <-ctx.Done():
 				return
 			case <-time.After(poll.spacing):
 			}
 		}
+	}
+}
+
+// drainEdgeRecordSender runs consecutive delivery sessions until the lane is
+// empty, a session fails or makes no forward progress, or ctx ends. It does not
+// require a full credit window to continue, because a generation's final window
+// is often partial while a newer generation in the same lane still has records.
+func drainEdgeRecordSender(ctx context.Context, s edgeRecordRunner, log logger.Logger) {
+	for ctx.Err() == nil && runEdgeRecordSenderOnce(ctx, s, log) {
 	}
 }
