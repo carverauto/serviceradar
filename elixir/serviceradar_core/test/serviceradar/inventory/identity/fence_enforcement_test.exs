@@ -562,7 +562,14 @@ defmodule ServiceRadar.Inventory.Identity.FenceEnforcementTest do
     scoped_partition = "default:armis:#{source_instance}"
     armis_id = "armis-#{System.unique_integer([:positive, :monotonic])}"
     scoped_integration_id = "armis:#{source_instance}:device:#{armis_id}"
-    on_exit(fn -> cleanup_source_snapshot!(source_instance, "armis") end)
+
+    on_exit(fn ->
+      Repo.query!("DELETE FROM platform.device_revival_audit WHERE device_uid = $1", [
+        original.uid
+      ])
+
+      cleanup_source_snapshot!(source_instance, "armis")
+    end)
 
     {:ok, _} =
       DeviceIdentifier
@@ -692,6 +699,81 @@ defmodule ServiceRadar.Inventory.Identity.FenceEnforcementTest do
 
     assert %{collection_id: "dso-combo-1", device_count: 2, absent_count: 0} =
              dso_snapshot_row(source_instance)
+  end
+
+  test "a retry preserves unchanged sibling pins and abandons when a sibling unmerges before the retry locks",
+       ctx do
+    %{actor: actor} = ctx
+    stale_source = seed!(ctx, "dso-sibling-stale-src")
+    stale_survivor = seed!(ctx, "dso-sibling-stale-surv")
+    sibling_original = seed!(ctx, "dso-sibling-orig")
+    sibling_survivor = seed!(ctx, "dso-sibling-surv")
+    source_instance = unique_source_instance("dso-sibling-retry")
+
+    on_exit(fn ->
+      Repo.query!("DELETE FROM platform.device_revival_audit WHERE device_uid = $1", [
+        sibling_original.uid
+      ])
+
+      cleanup_source_snapshot!(source_instance)
+    end)
+
+    assert :ok = merge!(stale_source.uid, stale_survivor.uid, actor)
+    assert :ok = merge!(sibling_original.uid, sibling_survivor.uid, actor)
+
+    snapshot =
+      dso_snapshot(source_instance, "dso-sibling-1", "4", "2026-07-13T18:40:00.000000Z")
+
+    # Attempt 1 catches stale_source (:merged) while sibling_survivor is pinned live.
+    # Before attempt 2 locks, sibling_original unmerges from sibling_survivor; because
+    # attempt 2 preserves sibling_survivor's original pin, the snapshot abandons instead
+    # of committing the sibling observation to the wrong live device.
+    calls = :atomics.new(1, [])
+
+    Application.put_env(:serviceradar_core, :identity_fence_test_hooks, %{
+      device_source_observation_after_pin: fn ->
+        if :atomics.add_get(calls, 1, 1) == 2 do
+          assert :ok = MergeEngine.unmerge_device(sibling_original.uid, actor: actor)
+        end
+      end
+    })
+
+    assert {:error, :identity_fence_stale} =
+             DeviceSourceObservationIngestor.activate_resolved(snapshot, [
+               dso_observation(
+                 snapshot,
+                 stale_source.uid,
+                 "obj-stale",
+                 stale_source.integration_id
+               ),
+               dso_observation(
+                 snapshot,
+                 sibling_survivor.uid,
+                 "obj-sibling",
+                 sibling_original.integration_id
+               )
+             ])
+
+    stale_uid = stale_source.uid
+    sibling_survivor_uid = sibling_survivor.uid
+
+    assert_receive {:fence, :stale,
+                    %{pipeline: :device_source_observation_ingestor, device_id: ^stale_uid}}
+
+    assert_receive {:fence, :stale,
+                    %{
+                      pipeline: :device_source_observation_ingestor,
+                      device_id: ^sibling_survivor_uid
+                    }}
+
+    assert_receive {:fence, :abandoned,
+                    %{
+                      pipeline: :device_source_observation_ingestor,
+                      device_id: ^sibling_survivor_uid
+                    }}
+
+    assert dso_rows(source_instance) == []
+    assert dso_snapshot_row(source_instance) == nil
   end
 
   # ---------------------------------------------------------------------------------------

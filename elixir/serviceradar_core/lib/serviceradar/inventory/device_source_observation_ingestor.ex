@@ -407,24 +407,33 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
     end
   end
 
-  defp activate_snapshot(snapshot, observations), do: activate_snapshot(snapshot, observations, 1)
+  defp activate_snapshot(snapshot, observations),
+    do: activate_snapshot(snapshot, observations, 1, %{}, [])
 
   # Pin every observation device before opening the activation transaction, then
   # acquire the instance advisory lock before Fence.fenced_write locks device rows
   # FOR NO KEY UPDATE in uid order (matching SourceRetirement.retire_device). Every
   # absent, merged, and stale pin is collected together before consuming the single
-  # retry so absent-marking and retirement stay atomic; a second transition abandons
-  # the snapshot activation with telemetry.
-  defp activate_snapshot(snapshot, observations, attempt) do
-    pins =
+  # retry so absent-marking and retirement stay atomic. On retry, unchanged siblings
+  # keep their original pins and retried observations have their identifier ownership
+  # re-verified under the row locks; a second transition abandons the snapshot with
+  # telemetry.
+  defp activate_snapshot(snapshot, observations, attempt, preserved_pins, retried_observations) do
+    new_pins =
       observations
       |> Enum.map(& &1.device_id)
+      |> Enum.reject(&Map.has_key?(preserved_pins, &1))
       |> Fence.pin_batch()
+
+    pins = Map.merge(new_pins, preserved_pins)
 
     run_test_hook(:device_source_observation_after_pin)
 
     {pins, retained} = Fence.take_retained(pins, @pipeline)
     observations = Enum.reject(observations, &MapSet.member?(retained, &1.device_id))
+
+    retried_observations =
+      Enum.reject(retried_observations, &MapSet.member?(retained, &1.device_id))
 
     absent =
       pins
@@ -433,16 +442,18 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
 
     Enum.each(absent, &Fence.report_stale(@pipeline, &1, :absent, :absent))
 
-    write_fenced_snapshot(snapshot, observations, pins, absent, attempt)
+    write_fenced_snapshot(snapshot, observations, pins, absent, attempt, retried_observations)
   end
 
-  defp write_fenced_snapshot(snapshot, observations, pins, absent, attempt) do
+  defp write_fenced_snapshot(snapshot, observations, pins, absent, attempt, retried_observations) do
     case NotificationQueue.transact([Device], fn ->
            lock_snapshot_instance(snapshot)
 
            fenced_result =
              Fence.fenced_write(pins, @pipeline, fn stale ->
-               all_stale = MapSet.union(stale, absent)
+               mismatched = mismatched_ownership_ids(retried_observations, snapshot)
+               Enum.each(mismatched, &Fence.report_stale_target(@pipeline, &1, Map.get(pins, &1)))
+               all_stale = stale |> MapSet.union(absent) |> MapSet.union(mismatched)
 
                if MapSet.size(all_stale) > 0 do
                  {:ok, {:withheld, all_stale}}
@@ -479,9 +490,17 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
     :ok
   end
 
-  defp handle_stale_pins(snapshot, observations, _pins, stale, 1) do
-    updated = re_resolve_observations(observations, stale, snapshot)
-    activate_snapshot(snapshot, updated, 2)
+  defp handle_stale_pins(snapshot, observations, pins, stale, 1) do
+    unchanged_uids =
+      observations
+      |> Enum.reject(&MapSet.member?(stale, &1.device_id))
+      |> Enum.map(& &1.device_id)
+      |> Enum.uniq()
+
+    preserved_pins = Map.take(pins, unchanged_uids)
+    {updated, refreshed} = re_resolve_observations(observations, stale, snapshot)
+
+    activate_snapshot(snapshot, updated, 2, preserved_pins, refreshed)
   end
 
   defp handle_stale_pins(_snapshot, _observations, pins, stale, _attempt) do
@@ -494,24 +513,12 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
 
   defp re_resolve_observations(observations, stale, snapshot) do
     stale_obs = Enum.filter(observations, &MapSet.member?(stale, &1.device_id))
-    scoped_map = fetch_scoped_identifier_mappings(stale_obs, snapshot)
-
-    integration_map =
-      stale_obs
-      |> Enum.map(& &1.source_integration_id)
-      |> Enum.filter(&(is_binary(&1) and &1 != ""))
-      |> Enum.uniq()
-      |> fetch_integration_id_mappings(snapshot.partition)
-
+    owner_map = resolve_ownership_map(stale_obs, snapshot)
     actor = SystemActor.system(@pipeline)
 
     resolved_by_object =
       Map.new(stale_obs, fn observation ->
-        uid =
-          Map.get(scoped_map, observation.source_object_id) ||
-            Map.get(integration_map, observation.source_integration_id) ||
-            observation.device_id
-
+        uid = Map.get(owner_map, observation.source_object_id) || observation.device_id
         {observation.source_object_id, uid}
       end)
 
@@ -521,14 +528,49 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservationIngestor do
       |> Enum.uniq()
       |> Map.new(fn uid -> {uid, Resolver.follow_canonical_device_id(uid, actor)} end)
 
-    Enum.map(observations, fn observation ->
-      if MapSet.member?(stale, observation.device_id) do
-        re_resolved = Map.fetch!(resolved_by_object, observation.source_object_id)
+    {updated, refreshed} =
+      Enum.map_reduce(observations, [], fn observation, acc ->
+        if MapSet.member?(stale, observation.device_id) do
+          re_resolved = Map.fetch!(resolved_by_object, observation.source_object_id)
+          next_obs = %{observation | device_id: Map.fetch!(canonical_cache, re_resolved)}
+          {next_obs, [next_obs | acc]}
+        else
+          {observation, acc}
+        end
+      end)
 
-        %{observation | device_id: Map.fetch!(canonical_cache, re_resolved)}
-      else
-        observation
-      end
+    {updated, Enum.reverse(refreshed)}
+  end
+
+  defp mismatched_ownership_ids([], _snapshot), do: MapSet.new()
+
+  defp mismatched_ownership_ids(observations, snapshot) do
+    owner_map = resolve_ownership_map(observations, snapshot)
+
+    observations
+    |> Enum.filter(fn observation ->
+      owner = Map.get(owner_map, observation.source_object_id)
+      is_binary(owner) and owner != observation.device_id
+    end)
+    |> MapSet.new(& &1.device_id)
+  end
+
+  defp resolve_ownership_map(observations, snapshot) do
+    scoped_map = fetch_scoped_identifier_mappings(observations, snapshot)
+
+    integration_map =
+      observations
+      |> Enum.map(& &1.source_integration_id)
+      |> Enum.filter(&(is_binary(&1) and &1 != ""))
+      |> Enum.uniq()
+      |> fetch_integration_id_mappings(snapshot.partition)
+
+    Map.new(observations, fn observation ->
+      owner =
+        Map.get(scoped_map, observation.source_object_id) ||
+          Map.get(integration_map, observation.source_integration_id)
+
+      {observation.source_object_id, owner}
     end)
   end
 
