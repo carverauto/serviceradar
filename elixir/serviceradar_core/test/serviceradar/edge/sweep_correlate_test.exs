@@ -759,6 +759,7 @@ defmodule ServiceRadar.Edge.SweepCorrelateTest do
             :mode_bits,
             :mode_summary,
             :address,
+            :mac,
             :check_index,
             :summary
           ] do
@@ -782,6 +783,7 @@ defmodule ServiceRadar.Edge.SweepCorrelateTest do
         mode_bits: :body_validation,
         mode_summary: :body_validation,
         address: :body_validation,
+        mac: :body_validation,
         check_index: :body_validation,
         summary: :body_validation
       }

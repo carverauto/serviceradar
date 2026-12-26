@@ -83,6 +83,7 @@ var (
 	ErrSweepModeSummary = errors.New("edgerecord: sweep named mode lacks its summary")
 	ErrSweepCheckIndex  = errors.New("edgerecord: sweep open-port/error check index out of range")
 	ErrSweepAddress     = errors.New("edgerecord: sweep host address is not 4 or 16 bytes")
+	ErrSweepMAC         = errors.New("edgerecord: sweep host MAC is present but not 6 bytes")
 	ErrSweepBounds      = errors.New("edgerecord: sweep batch exceeds host bound")
 	ErrSweepIdentity    = errors.New("edgerecord: sweep batch identity/plan/range fields invalid")
 	ErrSweepSummary     = errors.New("edgerecord: sweep mode summary is semantically invalid")
@@ -319,7 +320,7 @@ func modeBit(m edgev1.SweepMode) uint32 {
 // a non-empty non-duplicate check set whose derived bitmask equals
 // configured_mode_bits, and per host: a result-mode bitmask that is a subset of
 // configured, a summary present for each named mode, open-port/error indices in
-// range, and a 4/16-byte address.
+// range, a 4/16-byte address, and a MAC that is empty or 6 bytes.
 //
 //nolint:gocyclo // flat fail-closed validator; each check is one branch
 func ValidateSweepObservationBatch(b *edgev1.SweepObservationBatchV1) error {
@@ -384,6 +385,9 @@ func ValidateSweepObservationBatch(b *edgev1.SweepObservationBatchV1) error {
 	for _, h := range b.GetHosts() {
 		if l := len(h.GetAddress()); l != 4 && l != 16 {
 			return ErrSweepAddress
+		}
+		if l := len(h.GetMac()); l != 0 && l != 6 {
+			return ErrSweepMAC
 		}
 		rmb := h.GetResultModeBits()
 		if rmb == 0 || rmb&^configured != 0 {

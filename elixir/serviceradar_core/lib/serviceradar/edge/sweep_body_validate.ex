@@ -6,7 +6,7 @@ defmodule ServiceRadar.Edge.SweepBodyValidate do
   source dictates, present and well-formed identity, a non-empty non-duplicate check set
   whose derived bitmask equals `configured_mode_bits`, and per host a result bitmask that is
   a subset of configured, a summary present for exactly the named modes, in-range
-  open-port/error indices, and a 4/16-byte address.
+  open-port/error indices, a 4/16-byte address, and a MAC that is empty or 6 bytes.
 
   ## The ingress is `validate_bytes/1`
 
@@ -78,6 +78,7 @@ defmodule ServiceRadar.Edge.SweepBodyValidate do
           | :mode_bits
           | :mode_summary
           | :address
+          | :mac
           | :check_index
           | :summary
   @type reason :: {family(), atom()}
@@ -158,6 +159,7 @@ defmodule ServiceRadar.Edge.SweepBodyValidate do
       mode_bits: "ErrSweepModeBits",
       mode_summary: "ErrSweepModeSummary",
       address: "ErrSweepAddress",
+      mac: "ErrSweepMAC",
       check_index: "ErrSweepCheckIndex",
       summary: "ErrSweepSummary"
     }
@@ -296,7 +298,7 @@ defmodule ServiceRadar.Edge.SweepBodyValidate do
 
   defp structural_host(%V1.SweepHostObservationV1{} = h) do
     with :ok <- message_frame(h),
-         :ok <- bytes_fields(h, [:address]),
+         :ok <- bytes_fields(h, [:address, :mac]),
          :ok <- string_fields(h, [:hostname]),
          :ok <- sint64_fields(h, [:observed_at_delta_nano]),
          :ok <- optional_sint64_fields(h, [:first_seen_delta_nano, :last_seen_delta_nano]),
@@ -592,6 +594,7 @@ defmodule ServiceRadar.Edge.SweepBodyValidate do
 
   defp host(h, checks, configured) do
     with :ok <- address(h),
+         :ok <- mac(h),
          :ok <- result_bits(h, configured),
          :ok <- summaries_named(h),
          :ok <- summaries(h),
@@ -602,6 +605,11 @@ defmodule ServiceRadar.Edge.SweepBodyValidate do
 
   defp address(h) do
     if byte_size(h.address) in [4, 16], do: :ok, else: {:error, {:address, :length}}
+  end
+
+  # Empty is "not known", which most hosts are.
+  defp mac(h) do
+    if byte_size(h.mac) in [0, 6], do: :ok, else: {:error, {:mac, :length}}
   end
 
   defp result_bits(h, configured) do

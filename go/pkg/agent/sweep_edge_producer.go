@@ -188,6 +188,9 @@ func (s *SweepService) runLeaseToSpool(ctx context.Context, lease *edgev1.SweepL
 		s.mu.Unlock()
 	}()
 	producer.claim = claim
+	if lease.GetAcceptsHostMac() {
+		producer.hostMACs = newSweepHostMACs(s.readNeighbors, s.logger)
+	}
 
 	// runCtx ends at collection expiry and bounds admission waits, including
 	// the final flush. The scan itself stops a flush reserve earlier.
@@ -280,6 +283,9 @@ type sweepEdgeProducer struct {
 	admitted bool
 	// spec is what the scanner runs for this slot, from its carried checks.
 	spec sweeper.RunSpec
+	// hostMACs adds the MAC of hosts on the agent's own networks to each batch;
+	// nil when core does not accept them.
+	hostMACs *sweepHostMACs
 	// ctx bounds admission waits; its deadline is the slot's collection expiry.
 	ctx context.Context
 }
@@ -396,7 +402,7 @@ func newSweepEdgeProducer(lease *edgev1.SweepLeaseV1, slot *edgev1.SweepLeaseSlo
 				TestedChecks: plan.checks, ConfiguredModeBits: plan.modeBits, AvailabilityPolicy: targetRange.GetAvailabilityPolicyId(),
 				Source: edgev1.SweepExecutionSource_SWEEP_EXECUTION_SOURCE_SCHEDULED_SWEEP,
 			}
-			p.ranges = append(p.ranges, sweepRangeBuilder{prefix, obsbatch.NewBuilder(batchContext, obsbatch.Limits{MaxSweepRows: int(min(maxRows, obsbatch.DefaultMaxSweepRows))}), authority})
+			p.ranges = append(p.ranges, sweepRangeBuilder{prefix, obsbatch.NewBuilder(batchContext, obsbatch.Limits{ByteHard: obsbatch.DefaultByteHard - sweepHostMACMaxBytes, MaxSweepRows: int(min(maxRows, obsbatch.DefaultMaxSweepRows))}), authority})
 		}
 	}
 	if len(p.ranges) == 0 {
@@ -571,6 +577,7 @@ func (p *sweepEdgeProducer) emit(scanCtx context.Context, batch *edgev1.SweepObs
 	}
 	p.sequence++
 	batch.BatchSequence = p.sequence
+	p.hostMACs.stamp(batch)
 	if err := edgerecord.ValidateSweepObservationBatch(batch); err != nil {
 		return fmt.Errorf("edge sweep batch: %w", err)
 	}
