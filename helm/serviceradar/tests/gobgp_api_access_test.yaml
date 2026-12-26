@@ -161,8 +161,9 @@ tests:
         not: true
 
   # Shared network policy. The agent listens on the API port number too, so without the
-  # opt-in the port leaves every grant that reaches the GoBGP pod, and a second policy,
-  # which selects every other pod, carries the original rules unchanged.
+  # opt-in the shared rules leave the shared policy: a policy excluding the GoBGP pod
+  # carries them unchanged, and a policy for the GoBGP pod alone carries them without
+  # the API port.
   - it: drops a shared rule left with only the API port and keeps it for the other pods
     template: templates/network-policy.yaml
     set:
@@ -172,17 +173,22 @@ tests:
       networkPolicy.ingress.allowedPorts:
         - {protocol: TCP, port: 50051}
     asserts:
-      # Only the ERTS rule, which names its own pod sources, is left.
+      # Only the ERTS rule, which names its own pod sources, is left for the GoBGP pod.
       - lengthEqual:
           path: spec.ingress
           count: 1
-        documentSelector: {path: metadata.name, value: serviceradar-egress}
+        documentSelector: {path: metadata.name, value: serviceradar-ingress-gobgp}
       - exists:
           path: spec.ingress[0].from[0].podSelector
-        documentSelector: {path: metadata.name, value: serviceradar-egress}
-      - notExists:
-          path: spec.podSelector.matchExpressions[1]
-        documentSelector: {path: metadata.name, value: serviceradar-egress}
+        documentSelector: {path: metadata.name, value: serviceradar-ingress-gobgp}
+      - contains:
+          path: spec.podSelector.matchExpressions
+          content: {key: app, operator: In, values: [serviceradar-gobgp]}
+        documentSelector: {path: metadata.name, value: serviceradar-ingress-gobgp}
+      - equal:
+          path: spec.policyTypes
+          value: [Ingress]
+        documentSelector: {path: metadata.name, value: serviceradar-ingress-gobgp}
       - contains:
           path: spec.podSelector.matchExpressions
           content: {key: app, operator: NotIn, values: [serviceradar-gobgp]}
@@ -224,6 +230,14 @@ tests:
       - exists:
           path: spec.ingress[3].from[0].podSelector
         documentSelector: {path: metadata.name, value: serviceradar-ingress-except-gobgp}
+      - equal:
+          path: spec.ingress
+          value: []
+        documentSelector: {path: metadata.name, value: serviceradar-egress}
+      - equal:
+          path: spec.policyTypes
+          value: [Ingress, Egress]
+        documentSelector: {path: metadata.name, value: serviceradar-egress}
 
   - it: splits ranges around the API port, wherever in the range it falls
     template: templates/network-policy.yaml
@@ -246,7 +260,7 @@ tests:
             - {protocol: TCP, port: 50040, endPort: 50050}
             - {protocol: TCP, port: 50052, endPort: 50060}
             - {protocol: TCP, port: 8080}
-        documentSelector: {path: metadata.name, value: serviceradar-egress}
+        documentSelector: {path: metadata.name, value: serviceradar-ingress-gobgp}
       - equal:
           path: spec.ingress[0].ports
           value:
@@ -256,6 +270,14 @@ tests:
             - {protocol: TCP, port: 50040, endPort: 50060}
             - {protocol: TCP, port: 8080}
         documentSelector: {path: metadata.name, value: serviceradar-ingress-except-gobgp}
+      - equal:
+          path: spec.ingress
+          value: []
+        documentSelector: {path: metadata.name, value: serviceradar-egress}
+      - equal:
+          path: spec.policyTypes
+          value: [Ingress, Egress]
+        documentSelector: {path: metadata.name, value: serviceradar-egress}
 
   # A policy port can name a container port; the GoBGP pod names its API port grpc.
   - it: removes the API container port's name and keeps other names
@@ -277,7 +299,7 @@ tests:
             - {protocol: TCP, port: http}
             - {protocol: UDP, port: grpc}
         template: templates/network-policy.yaml
-        documentSelector: {path: metadata.name, value: serviceradar-egress}
+        documentSelector: {path: metadata.name, value: serviceradar-ingress-gobgp}
       - equal:
           path: spec.ingress[0].ports
           value:
@@ -286,6 +308,16 @@ tests:
             - {protocol: UDP, port: grpc}
         template: templates/network-policy.yaml
         documentSelector: {path: metadata.name, value: serviceradar-ingress-except-gobgp}
+      - equal:
+          path: spec.ingress
+          value: []
+        template: templates/network-policy.yaml
+        documentSelector: {path: metadata.name, value: serviceradar-egress}
+      - equal:
+          path: spec.policyTypes
+          value: [Ingress, Egress]
+        template: templates/network-policy.yaml
+        documentSelector: {path: metadata.name, value: serviceradar-egress}
 
   # An entry without a port admits every port of its protocol, and no protocol means TCP.
   - it: splits a TCP entry without a port as the full range
@@ -303,13 +335,21 @@ tests:
             - {protocol: TCP, port: 50052, endPort: 65535}
             - {protocol: TCP, port: 1, endPort: 50050}
             - {protocol: TCP, port: 50052, endPort: 65535}
-        documentSelector: {path: metadata.name, value: serviceradar-egress}
+        documentSelector: {path: metadata.name, value: serviceradar-ingress-gobgp}
       - equal:
           path: spec.ingress[0].ports
           value:
             - {protocol: TCP, port: null}
             - {protocol: TCP, port: null}
         documentSelector: {path: metadata.name, value: serviceradar-ingress-except-gobgp}
+      - equal:
+          path: spec.ingress
+          value: []
+        documentSelector: {path: metadata.name, value: serviceradar-egress}
+      - equal:
+          path: spec.policyTypes
+          value: [Ingress, Egress]
+        documentSelector: {path: metadata.name, value: serviceradar-egress}
 
   - it: leaves UDP and SCTP entries alone
     template: templates/network-policy.yaml
@@ -328,7 +368,7 @@ tests:
             - {protocol: SCTP, port: 50051}
             - {protocol: UDP, port: null}
             - {protocol: SCTP, port: null}
-        documentSelector: {path: metadata.name, value: serviceradar-egress}
+        documentSelector: {path: metadata.name, value: serviceradar-ingress-gobgp}
       - equal:
           path: spec.ingress[0].ports
           value:
@@ -337,6 +377,14 @@ tests:
             - {protocol: UDP, port: null}
             - {protocol: SCTP, port: null}
         documentSelector: {path: metadata.name, value: serviceradar-ingress-except-gobgp}
+      - equal:
+          path: spec.ingress
+          value: []
+        documentSelector: {path: metadata.name, value: serviceradar-egress}
+      - equal:
+          path: spec.policyTypes
+          value: [Ingress, Egress]
+        documentSelector: {path: metadata.name, value: serviceradar-egress}
 
   # An empty port list admits every port and protocol. The GoBGP pod gets explicit
   # TCP, UDP and SCTP ranges without the API port; every other pod keeps the rules
@@ -355,7 +403,7 @@ tests:
             - {protocol: TCP, port: 50052, endPort: 65535}
             - {protocol: UDP, port: 1, endPort: 65535}
             - {protocol: SCTP, port: 1, endPort: 65535}
-        documentSelector: {path: metadata.name, value: serviceradar-egress}
+        documentSelector: {path: metadata.name, value: serviceradar-ingress-gobgp}
       - equal:
           path: spec.ingress[1].ports
           value:
@@ -363,7 +411,7 @@ tests:
             - {protocol: TCP, port: 50052, endPort: 65535}
             - {protocol: UDP, port: 1, endPort: 65535}
             - {protocol: SCTP, port: 1, endPort: 65535}
-        documentSelector: {path: metadata.name, value: serviceradar-egress}
+        documentSelector: {path: metadata.name, value: serviceradar-ingress-gobgp}
       - equal:
           path: spec.ingress[0]
           value:
@@ -378,6 +426,14 @@ tests:
               - namespaceSelector:
                   matchLabels: {kubernetes.io/metadata.name: other-namespace}
         documentSelector: {path: metadata.name, value: serviceradar-ingress-except-gobgp}
+      - equal:
+          path: spec.ingress
+          value: []
+        documentSelector: {path: metadata.name, value: serviceradar-egress}
+      - equal:
+          path: spec.policyTypes
+          value: [Ingress, Egress]
+        documentSelector: {path: metadata.name, value: serviceradar-egress}
 
   - it: splits the ERTS range when the API port lies in it and keeps it for the other pods
     template: templates/network-policy.yaml
@@ -399,7 +455,7 @@ tests:
               - {protocol: TCP, port: 4369}
               - {protocol: TCP, port: 9100, endPort: 9119}
               - {protocol: TCP, port: 9121, endPort: 9155}
-        documentSelector: {path: metadata.name, value: serviceradar-egress}
+        documentSelector: {path: metadata.name, value: serviceradar-ingress-gobgp}
       - equal:
           path: spec.ingress[1]
           value:
@@ -412,6 +468,14 @@ tests:
               - {protocol: TCP, port: 4369}
               - {protocol: TCP, port: 9100, endPort: 9155}
         documentSelector: {path: metadata.name, value: serviceradar-ingress-except-gobgp}
+      - equal:
+          path: spec.ingress
+          value: []
+        documentSelector: {path: metadata.name, value: serviceradar-egress}
+      - equal:
+          path: spec.policyTypes
+          value: [Ingress, Egress]
+        documentSelector: {path: metadata.name, value: serviceradar-egress}
 
   - it: leaves the shared policy as it was when gobgp is disabled
     template: templates/network-policy.yaml
@@ -426,6 +490,11 @@ tests:
           kind: NetworkPolicy
           apiVersion: networking.k8s.io/v1
           name: serviceradar-ingress-except-gobgp
+        not: true
+      - containsDocument:
+          kind: NetworkPolicy
+          apiVersion: networking.k8s.io/v1
+          name: serviceradar-ingress-gobgp
         not: true
 
   - it: admits the API port through the shared policy when the opt-in is set
@@ -446,6 +515,11 @@ tests:
           kind: NetworkPolicy
           apiVersion: networking.k8s.io/v1
           name: serviceradar-ingress-except-gobgp
+        not: true
+      - containsDocument:
+          kind: NetworkPolicy
+          apiVersion: networking.k8s.io/v1
+          name: serviceradar-ingress-gobgp
         not: true
 
   - it: renders no policy when the network policy is disabled

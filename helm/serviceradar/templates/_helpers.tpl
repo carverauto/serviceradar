@@ -2643,3 +2643,61 @@ Takes (dict "ports" <list> "apiPort" <int>).
 {{- end -}}
 {{- toJson (dict "kept" $kept) -}}
 {{- end -}}
+
+{{/*
+The chart's shared NetworkPolicy ingress rules: one rule per source (the release
+namespace, each allowed namespace, each allowed CIDR) admitting ports, and the ERTS rule
+admitting ertsPorts from the ERTS pod selector. Renders "[]" when there is no rule.
+Takes (dict "namespace" <release namespace> "allowSameNamespace" <bool> "namespaces" <list>
+"cidrs" <list> "sharedRules" <bool> "hasPorts" <bool> "ports" <list> "ertsRule" <bool>
+"ertsSelector" <selector> "ertsPorts" <list>).
+*/}}
+{{- define "serviceradar.networkPolicySharedIngressRules" -}}
+{{- $ports := .ports -}}
+{{- $hasPorts := .hasPorts -}}
+{{- if or .sharedRules .ertsRule }}
+{{- if .sharedRules }}
+{{- if .allowSameNamespace }}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .namespace | quote }}
+      {{- if $hasPorts }}
+      ports:
+{{- include "serviceradar.networkPolicyPorts" $ports | trim | nindent 8 }}
+      {{- end }}
+{{- end }}
+{{- range $namespace := .namespaces }}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $namespace | quote }}
+      {{- if $hasPorts }}
+      ports:
+{{- include "serviceradar.networkPolicyPorts" $ports | trim | nindent 8 }}
+      {{- end }}
+{{- end }}
+{{- range $cidr := .cidrs }}
+    - from:
+        - ipBlock:
+            cidr: {{ $cidr | quote }}
+      {{- if $hasPorts }}
+      ports:
+{{- include "serviceradar.networkPolicyPorts" $ports | trim | nindent 8 }}
+      {{- end }}
+{{- end }}
+{{- end }}
+{{- if .ertsRule }}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .namespace | quote }}
+          podSelector:
+{{- toYaml .ertsSelector | nindent 12 }}
+      ports:
+{{- include "serviceradar.networkPolicyPorts" .ertsPorts | trim | nindent 8 }}
+{{- end }}
+{{- else }}
+    []
+{{- end }}
+{{- end -}}

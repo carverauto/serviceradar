@@ -748,12 +748,12 @@ they are unavailable. This chart only provides the hooks the addon uses:
 
 gobgpd's gRPC management API has no authentication. `gobgp.api.host` takes effect only together with
 `gobgp.service.api.enabled=true`; without the opt-in the API listens on localhost inside the GoBGP pod
-whatever `gobgp.api.host` says, and no Service publishes it. With the network policy enabled, its port
-is also left out of every shared grant that reaches the GoBGP pod; the
-`<fullname>-ingress-except-gobgp` policy, which selects every other ServiceRadar pod, carries the original
-shared and ERTS rules unchanged, so those pods, whose agent uses the same port number, keep exactly what
-they had. Remote access needs both `gobgp.api.host` (for example `0.0.0.0`) and
-`gobgp.service.api.enabled=true`.
+whatever `gobgp.api.host` says, and no Service publishes it. With the network policy enabled, the shared
+ingress rules move out of the shared policy: the `<fullname>-ingress-except-gobgp` policy, which selects
+every other ServiceRadar pod, carries the original shared and ERTS rules unchanged, so those pods, whose
+agent uses the same port number, keep exactly what they had; the `<fullname>-ingress-gobgp` policy, which
+selects only the GoBGP pod, carries the same rules with the API port left out. Remote access needs
+both `gobgp.api.host` (for example `0.0.0.0`) and `gobgp.service.api.enabled=true`.
 
 When the effective shared port list is empty, the shared rules admit every port and protocol. The TCP
 log collector, when enabled, appends its syslog port to `networkPolicy.ingress.allowedPorts`, so
@@ -762,10 +762,11 @@ list and no opt-in, the GoBGP pod is admitted only on TCP (except the API port),
 protocol outside those three (for example ICMP, on a CNI that enforces it) no longer reaches that one
 pod through the shared rules. Every other pod keeps the unrestricted rules.
 
-On a CNI plugin without `endPort` support a port range admits only its first port, so there the GoBGP
-pod's shared grants shrink to the first port of each remaining range, which can be the port after the
-API port, where nothing listens. The other pods are not affected, and BGP peers admitted through
-`networkPolicy.ingress.gobgpExternal` are not affected because that rule names a single port.
+On a CNI plugin without `endPort` support a port range admits only its first port. There only the GoBGP
+pod's grants change: they shrink to the first port of each remaining range in `<fullname>-ingress-gobgp`,
+which can be the port after the API port, where nothing listens. The other pods keep their original
+rules in their own policy, and BGP peers admitted through `networkPolicy.ingress.gobgpExternal` are not
+affected because that rule names a single port.
 
 `networkPolicy.enabled` is `false` by default. Without it, setting both values exposes the API to every
 pod that can reach the GoBGP pod. Enable the network policy first.

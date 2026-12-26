@@ -264,11 +264,11 @@
 {{- $_ := set $podSelector "matchExpressions" (append (default (list) $podSelector.matchExpressions) (dict "key" "app" "operator" "NotIn" "values" (list "serviceradar-media-worker"))) -}}
 {{- end -}}
 {{- /* The GoBGP API has no authentication, and its port number is also the agent's.
-     NetworkPolicies only add grants, so unless gobgp.service.api.enabled opts in, every
-     port list that reaches the GoBGP pod is split around that port, and a rule left with
-     no ports is omitted rather than rendered without a port list. A second policy, which
-     selects every other pod, carries the original rules unchanged, so those pods keep
-     exactly what they had. */ -}}
+     NetworkPolicies only add grants, so unless gobgp.service.api.enabled opts in, the
+     shared ingress rules move out of the shared policy: every other pod gets them
+     unchanged in a policy that excludes the GoBGP pod, and the GoBGP pod gets them in a
+     policy of its own with every port list split around the API port. A rule left with
+     no ports there is omitted rather than rendered without a port list. */ -}}
 {{- $gobgpApiPort := int (default 50051 (default (dict) $gobgp.api).port) -}}
 {{- $gobgpServiceApi := default (dict) (default (dict) $gobgp.service).api -}}
 {{- $gobgpApiPublished := include "serviceradar.strictBool" (dict "name" "gobgp.service.api.enabled" "value" $gobgpServiceApi.enabled "default" false) | eq "true" -}}
@@ -291,7 +291,7 @@
   {{- end -}}
 {{- end -}}
 {{- $sharedIngressSources := or $allowIngressSameNs $hasIngressNamespaces $hasIngressCIDRs -}}
-{{- $sharedIngressRules := and $sharedIngressPortsRemain $sharedIngressSources -}}
+{{- $originalIngressRules := dict "namespace" .Release.Namespace "allowSameNamespace" $allowIngressSameNs "namespaces" $ingressAllowedNamespaces "cidrs" $ingressAllowedCIDRs "sharedRules" $sharedIngressSources "hasPorts" $originalHasIngressPorts "ports" $originalIngressPorts "ertsRule" $originalErlangDistRule "ertsSelector" $ingressErlangDistSelector "ertsPorts" $originalErlangDistPorts -}}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -306,50 +306,10 @@ spec:
     - Ingress
     - Egress
   ingress:
-{{- if or $sharedIngressRules $ingressErlangDistRule }}
-{{- if $sharedIngressRules }}
-{{- if $allowIngressSameNs }}
-    - from:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: {{ .Release.Namespace | quote }}
-      {{- if $hasIngressPorts }}
-      ports:
-{{- include "serviceradar.networkPolicyPorts" $ingressAllowedPorts | trim | nindent 8 }}
-      {{- end }}
-{{- end }}
-{{- range $namespace := $ingressAllowedNamespaces }}
-    - from:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: {{ $namespace | quote }}
-      {{- if $hasIngressPorts }}
-      ports:
-{{- include "serviceradar.networkPolicyPorts" $ingressAllowedPorts | trim | nindent 8 }}
-      {{- end }}
-{{- end }}
-{{- range $cidr := $ingressAllowedCIDRs }}
-    - from:
-        - ipBlock:
-            cidr: {{ $cidr | quote }}
-      {{- if $hasIngressPorts }}
-      ports:
-{{- include "serviceradar.networkPolicyPorts" $ingressAllowedPorts | trim | nindent 8 }}
-      {{- end }}
-{{- end }}
-{{- end }}
-{{- if $ingressErlangDistRule }}
-    - from:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: {{ .Release.Namespace | quote }}
-          podSelector:
-{{- toYaml $ingressErlangDistSelector | nindent 12 }}
-      ports:
-{{- include "serviceradar.networkPolicyPorts" $ingressErlangDistPorts | trim | nindent 8 }}
-{{- end }}
-{{- else }}
+{{- if $gobgpApiSplit }}
     []
+{{- else }}
+{{- include "serviceradar.networkPolicySharedIngressRules" $originalIngressRules }}
 {{- end }}
   egress:
 {{- if or $allowDNS $allowKubeAPI $allowDefaultNs $allowSameNs $hasEgressNamespaces $hasCIDRs $hasKubeAPICIDRs $archiveReader.enabled $nvrIngestEnabled $nvrReadEnabled }}
@@ -424,9 +384,17 @@ spec:
 {{- else }}
     []
 {{- end }}
-{{- if and $gobgpApiSplit (or $sharedIngressSources $originalErlangDistRule) }}
+{{- if $gobgpApiSplit }}
 {{- $exceptGobgp := deepCopy $podSelector }}
 {{- $_ := set $exceptGobgp "matchExpressions" (append (default (list) $exceptGobgp.matchExpressions) (dict "key" "app" "operator" "NotIn" "values" (list "serviceradar-gobgp"))) }}
+{{- $onlyGobgp := deepCopy $podSelector }}
+{{- $_ := set $onlyGobgp "matchExpressions" (append (default (list) $onlyGobgp.matchExpressions) (dict "key" "app" "operator" "In" "values" (list "serviceradar-gobgp"))) }}
+{{- $gobgpIngressRules := deepCopy $originalIngressRules }}
+{{- $_ := set $gobgpIngressRules "sharedRules" (and $sharedIngressPortsRemain $sharedIngressSources) }}
+{{- $_ := set $gobgpIngressRules "hasPorts" $hasIngressPorts }}
+{{- $_ := set $gobgpIngressRules "ports" $ingressAllowedPorts }}
+{{- $_ := set $gobgpIngressRules "ertsRule" $ingressErlangDistRule }}
+{{- $_ := set $gobgpIngressRules "ertsPorts" $ingressErlangDistPorts }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -440,45 +408,21 @@ spec:
   policyTypes:
     - Ingress
   ingress:
-{{- if $allowIngressSameNs }}
-    - from:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: {{ .Release.Namespace | quote }}
-      {{- if $originalHasIngressPorts }}
-      ports:
-{{- include "serviceradar.networkPolicyPorts" $originalIngressPorts | trim | nindent 8 }}
-      {{- end }}
-{{- end }}
-{{- range $namespace := $ingressAllowedNamespaces }}
-    - from:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: {{ $namespace | quote }}
-      {{- if $originalHasIngressPorts }}
-      ports:
-{{- include "serviceradar.networkPolicyPorts" $originalIngressPorts | trim | nindent 8 }}
-      {{- end }}
-{{- end }}
-{{- range $cidr := $ingressAllowedCIDRs }}
-    - from:
-        - ipBlock:
-            cidr: {{ $cidr | quote }}
-      {{- if $originalHasIngressPorts }}
-      ports:
-{{- include "serviceradar.networkPolicyPorts" $originalIngressPorts | trim | nindent 8 }}
-      {{- end }}
-{{- end }}
-{{- if $originalErlangDistRule }}
-    - from:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: {{ .Release.Namespace | quote }}
-          podSelector:
-{{- toYaml $ingressErlangDistSelector | nindent 12 }}
-      ports:
-{{- include "serviceradar.networkPolicyPorts" $originalErlangDistPorts | trim | nindent 8 }}
-{{- end }}
+{{- include "serviceradar.networkPolicySharedIngressRules" $originalIngressRules }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "serviceradar.fullname" . }}-ingress-gobgp
+  labels:
+    app.kubernetes.io/part-of: serviceradar
+spec:
+  podSelector:
+{{- toYaml $onlyGobgp | nindent 4 }}
+  policyTypes:
+    - Ingress
+  ingress:
+{{- include "serviceradar.networkPolicySharedIngressRules" $gobgpIngressRules }}
 {{- end }}
 {{- if and $agentGatewayEnabled $agentGatewayExternalEnabled $hasAgentGatewayExternalCIDRs }}
 ---
