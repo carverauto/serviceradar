@@ -241,3 +241,136 @@ fn the_first_copy_of_a_module_in_a_file_is_used() {
         )]
     );
 }
+
+/// `acme` has a SYSTEM-MIB of its own, so MIDDLE-MIB of `other` cannot have the copy of
+/// `other` in the compile of `acme`. That is reported.
+#[test]
+fn an_import_that_cannot_have_the_copy_of_its_own_pack_is_reported() {
+    let middle = "MIDDLE-MIB DEFINITIONS ::= BEGIN IMPORTS base FROM SYSTEM-MIB;\n\
+        middle OBJECT IDENTIFIER ::= { base 3 }\nEND\n";
+    let reader = importer("ACME-MIB", "MIDDLE-MIB").replace("base", "middle");
+    let compile = |other_system: &str| {
+        Collection::new()
+            .pack(
+                "acme",
+                "vendor",
+                &[("r.mib", &reader), ("s.mib", &base("SYSTEM-MIB", 99001))],
+            )
+            .pack(
+                "other",
+                "vendor",
+                &[("m.mib", middle), ("s.mib", other_system)],
+            )
+            .compile()
+    };
+
+    let compiled = compile(&base("SYSTEM-MIB", 99002));
+    assert_eq!(
+        compiled.findings("import_from_other_copy"),
+        [(
+            "other/m.mib",
+            1,
+            "SYSTEM-MIB",
+            "the copy in pack acme, file acme/s.mib is used, not the one in pack other, \
+             file other/s.mib"
+        )]
+    );
+
+    let same = compile(&base("SYSTEM-MIB", 99001));
+    assert!(same.findings("import_from_other_copy").is_empty());
+}
+
+/// An enterprise of the importing module: 99998 in the older copy, 99999 in the newer.
+fn dated_base(date: &str, number: u32) -> String {
+    format!(
+        "BASE-MIB DEFINITIONS ::= BEGIN\n\
+         IMPORTS MODULE-IDENTITY, enterprises FROM SNMPv2-SMI;\n\
+         base MODULE-IDENTITY LAST-UPDATED \"{date}\" ORGANIZATION \"x\" CONTACT-INFO \"x\"\n\
+         DESCRIPTION \"x\" ::= {{ enterprises {number} }}\nEND\n"
+    )
+}
+
+#[test]
+fn an_import_only_pack_uses_the_newest_listed_copy() {
+    let compiled = Collection::new()
+        .pack(
+            "upload",
+            "operator",
+            &[("r.mib", &importer("ACME-MIB", "BASE-MIB"))],
+        )
+        .pack(
+            "shipped",
+            "standard",
+            &[
+                ("a.mib", &dated_base("202001010000Z", 99998)),
+                ("z.mib", &dated_base("202501010000Z", 99999)),
+            ],
+        )
+        .with("import_only", json!(true))
+        .with(
+            "files",
+            json!([
+                {"path": "shipped/a.mib", "module": "BASE-MIB"},
+                {"path": "shipped/z.mib", "module": "BASE-MIB"},
+            ]),
+        )
+        .compile();
+
+    assert_eq!(compiled.name(&enterprise(&[99999, 5])), "ACME-MIB::reader");
+    assert_eq!(compiled.name(&enterprise(&[99998, 5])), "");
+}
+
+#[test]
+fn every_unused_copy_is_reported_against_the_copy_that_is_used() {
+    let compiled = Collection::new()
+        .pack(
+            "acme",
+            "vendor",
+            &[
+                ("a.mib", &copy("202001010000Z", "oldest")),
+                ("b.mib", &copy("202301010000Z", "older")),
+                ("c.mib", &copy("202501010000Z", "newest")),
+            ],
+        )
+        .compile();
+
+    assert_eq!(compiled.name(&enterprise(&[99999, 1])), "ACME-MIB::newest");
+    let reported: Vec<_> = compiled
+        .findings("duplicate_module")
+        .iter()
+        .map(|(file, _, _, reason)| (*file, *reason))
+        .collect();
+    assert_eq!(
+        reported,
+        [
+            ("acme/a.mib", "the copy in acme/c.mib, line 1 is used"),
+            ("acme/b.mib", "the copy in acme/c.mib, line 1 is used"),
+        ]
+    );
+}
+
+/// Month 13 sorts after December as text.
+#[test]
+fn an_impossible_revision_counts_as_none_and_is_reported() {
+    let compiled = Collection::new()
+        .pack(
+            "acme",
+            "vendor",
+            &[
+                ("a.mib", &copy("202613400000Z", "impossible")),
+                ("b.mib", &copy("202612010000Z", "valid")),
+            ],
+        )
+        .compile();
+
+    assert_eq!(compiled.name(&enterprise(&[99999, 1])), "ACME-MIB::valid");
+    assert_eq!(
+        compiled.findings("invalid_revision"),
+        [(
+            "acme/a.mib",
+            3,
+            "",
+            "LAST-UPDATED \"202613400000Z\" is not a date, so the module has no revision"
+        )]
+    );
+}

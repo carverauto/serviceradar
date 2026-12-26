@@ -15,18 +15,26 @@ trap OIDs in `compile_tests.rs`:
 | Type nesting deeper than 32 levels is a parse error instead of a stack overflow. | `src/parser/mod.rs` |
 | Long import chains are loaded with a worklist instead of recursion. | `src/load.rs` |
 | Long definition chains are ordered with a non-recursive algorithm. | `src/graph/mod.rs` |
-| Range alternatives are joined before they are multiplied, and memory is not reserved for the product. | `src/mib/resolver/types.rs` |
+| Numeric range alternatives are intersected in one pass over the sorted, joined lists instead of pair by pair. Only alternatives with a bound that is not a number are still compared pair by pair. | `src/mib/resolver/types.rs` |
 | An OID longer than 128 numbers is reported and dropped. | `src/mib/resolver/oids.rs` |
 | A generic SMIv1 trap (enterprise `snmp`, numbers 0 to 5) gets its OID below `snmpTraps`, as RFC 3584 says. | `src/mib/resolver/oids.rs` |
 | A stray mark in front of an expected token, an object clause or the imports, or inside an OID, is reported and skipped. | `src/parser/mod.rs` |
 | A definition that cannot be parsed keeps its name and OID, so the definitions below it still resolve. | `src/parser/mod.rs` |
+| A number that does not fit in an OID or a trap number fails the definition instead of becoming 0, and an enumeration or bit whose number does not fit is dropped from its list. | `src/parser/mod.rs` |
 | A typing error in the imports, or a missing `;` after them, keeps the imports that were read. | `src/parser/mod.rs` |
 | Imports that follow EXPORTS are read. | `src/parser/mod.rs` |
 | Text between two modules of a file, a bad module header or an extra END is reported, and the modules after it are read. | `src/parser/mod.rs` |
 | Module names that start with a lowercase letter are found by file sources and can be imported. | `src/scan.rs`, `src/parser/mod.rs` |
 
-One change is not a fix: the home directory comes from the standard library, so
-the `dirs` crate is not needed (`src/searchpath.rs`).
+Two changes are not fixes: the home directory comes from the standard library, so
+the `dirs` crate is not needed (`src/searchpath.rs`); and `compile` exports the
+resolver's import aliases and revision dates, `base_module_import_alias` and
+`normalize_timestamp`, so that the compiler follows the same rules
+(`src/lib.rs`, `src/mib/resolver/`).
+
+The upstream unit tests `integral_overflow_retains_zero_and_following_definitions`
+and `integral_overflow_recovery_respects_diagnostic_policy` in `src/parser/mod.rs`
+describe the behaviour that the number fix replaces. They are not built here.
 
 To see the changes, unpack the published crate and compare its `src` with this one.
 Remove a fix when an upstream release contains it, and remove the Cargo patch when

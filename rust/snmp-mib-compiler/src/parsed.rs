@@ -4,8 +4,9 @@
 use crate::CompileError;
 use crate::limits::MAX_REPEATED;
 use mib_rs::compile::ir::{self, Definition, OidAssignment, OidComponent, TypeSyntax};
-use mib_rs::compile::{lower, parser};
+use mib_rs::compile::{lower, normalize_timestamp, parser};
 use mib_rs::{DiagCode, Diagnostic, DiagnosticConfig, SourceDocument, SourceOrigin, SourceSet};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
@@ -16,6 +17,10 @@ pub(crate) struct ParsedModule {
     pub line: usize,
     /// `LAST-UPDATED` as `YYYYMMDDhhmmZ`, or empty.
     pub revision: Arc<str>,
+    /// Line and text of a `LAST-UPDATED` that is not a date.
+    pub invalid_revision: Option<(usize, String)>,
+    /// SHA-256 of the module text. Copies with the same text are one copy.
+    pub digest: [u8; 32],
     pub imports: Vec<Import>,
     /// Lines of every definition, by name.
     pub definitions: BTreeMap<Arc<str>, Vec<usize>>,
@@ -62,7 +67,7 @@ pub(crate) fn parse(label: &str, bytes: Arc<[u8]>) -> Result<ParsedFile, Compile
     let internal = |error| CompileError::internal(format!("{label}: {error}"));
     let mut sources = SourceSet::new();
     let id = sources
-        .insert(SourceOrigin::memory(label), label, bytes)
+        .insert(SourceOrigin::memory(label), label, bytes.clone())
         .map_err(internal)?;
     let Some(document) = sources.get(id) else {
         return Ok(ParsedFile::default());
@@ -78,7 +83,8 @@ pub(crate) fn parse(label: &str, bytes: Arc<[u8]>) -> Result<ParsedFile, Compile
             continue;
         }
         let module = lower::lower(module, document, &config);
-        file.modules.push(summarize(label, document, &module)?);
+        file.modules
+            .push(summarize(label, document, &bytes, &module)?);
     }
     Ok(file)
 }
@@ -112,13 +118,14 @@ pub(crate) fn is_syntax(code: DiagCode) -> bool {
 fn summarize(
     label: &str,
     document: &SourceDocument,
+    bytes: &[u8],
     module: &ir::Module,
 ) -> Result<ParsedModule, CompileError> {
     let mut definitions: BTreeMap<Arc<str>, Vec<usize>> = BTreeMap::new();
     let mut with_oid = Vec::new();
     let mut type_bases = HashMap::new();
     let mut oids: HashMap<String, usize> = HashMap::new();
-    let mut revision = "";
+    let mut written_revision = None;
     for definition in &module.definitions {
         let name: Arc<str> = definition.name().into();
         let line = line_of(document, definition.range());
@@ -131,11 +138,18 @@ fn summarize(
             }
             _ => with_oid.push((name, line)),
         }
-        if let Some(oid) = definition.oid() {
-            *oids.entry(written_oid(oid)).or_default() += 1;
+        let oid = match definition {
+            Definition::Notification(ir::Notification {
+                trap_info: Some(trap),
+                ..
+            }) => Some(format!("{} 0 {}", trap.enterprise, trap.trap_number)),
+            _ => definition.oid().map(written_oid),
+        };
+        if let Some(oid) = oid {
+            *oids.entry(oid).or_default() += 1;
         }
         if let Definition::ModuleIdentity(identity) = definition {
-            revision = &identity.last_updated;
+            written_revision = Some((line, identity.last_updated.as_str()));
         }
     }
 
@@ -160,10 +174,17 @@ fn summarize(
         symbol: import.symbol.clone(),
         line: line_of(document, import.range),
     });
+    let revision = written_revision.map_or_else(String::new, |(_, date)| normalize_timestamp(date));
+    let invalid_revision = written_revision
+        .filter(|(_, date)| revision.is_empty() && !date.is_empty())
+        .map(|(line, date)| (line, date.to_string()));
+    let text = module.range.and_then(|range| document.slice(range).ok());
     Ok(ParsedModule {
         name: module.name.as_str().into(),
         line: module.range.map_or(1, |range| line_of(document, range)),
-        revision: full_year(revision).into(),
+        revision: revision.into(),
+        invalid_revision,
+        digest: Sha256::digest(text.unwrap_or(bytes)).into(),
         imports: imports.collect(),
         definitions,
         with_oid,
@@ -191,19 +212,4 @@ fn written_oid(oid: &OidAssignment) -> String {
         | OidComponent::QualifiedNamedNumber { number, .. } => number.to_string(),
     });
     parts.collect::<Vec<_>>().join(" ")
-}
-
-/// SMI dates can leave out the century. Those are from the twentieth or, below 70, the
-/// twenty-first.
-fn full_year(date: &str) -> String {
-    let digits = date.strip_suffix('Z').unwrap_or("");
-    if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-        return String::new();
-    }
-    match digits.len() {
-        12 => date.to_string(),
-        10 if digits >= "70" => format!("19{date}"),
-        10 => format!("20{date}"),
-        _ => String::new(),
-    }
 }

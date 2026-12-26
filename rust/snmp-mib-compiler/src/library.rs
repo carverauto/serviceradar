@@ -6,7 +6,7 @@ use crate::parsed::{ParsedModule, parse};
 use crate::report::{Finding, FindingKind};
 use crate::{CompileError, parsed::ParsedFile};
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap, hash_map};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
@@ -36,12 +36,14 @@ pub(crate) struct Library<'m> {
     pub modules: Vec<LibraryModule>,
     /// For each pack, the copy of a module that it uses.
     index: Vec<BTreeMap<Arc<str>, ModuleId>>,
+    /// For each pack, every copy of a module that was read.
+    copies: Vec<BTreeMap<Arc<str>, Vec<ModuleId>>>,
     /// For each import-only pack, the files that were not read yet.
-    unread: Vec<BTreeMap<&'m str, &'m PackFile>>,
+    unread: Vec<BTreeMap<&'m str, Vec<&'m PackFile>>>,
     /// The files that were read, by pack and listed path. A file with several modules can
     /// be listed once for each.
     read: HashMap<(usize, &'m Path), Range<ModuleId>>,
-    pub findings: Vec<Finding>,
+    findings: Vec<Finding>,
 }
 
 impl<'m> Library<'m> {
@@ -54,6 +56,7 @@ impl<'m> Library<'m> {
             files: Vec::new(),
             modules: Vec::new(),
             index: vec![BTreeMap::new(); packs.len()],
+            copies: vec![BTreeMap::new(); packs.len()],
             unread: vec![BTreeMap::new(); packs.len()],
             read: HashMap::new(),
             findings: Vec::new(),
@@ -65,7 +68,7 @@ impl<'m> Library<'m> {
             for file in files {
                 match &file.module {
                     Some(module) if pack.import_only => {
-                        library.unread[number].entry(module).or_insert(file);
+                        library.unread[number].entry(module).or_default().push(file);
                     }
                     _ => library.add(number, file)?,
                 }
@@ -93,7 +96,7 @@ impl<'m> Library<'m> {
 
     /// The copy of a module in one pack.
     pub fn in_pack(&mut self, pack: usize, module: &str) -> Result<Option<ModuleId>, CompileError> {
-        if let Some(file) = self.unread[pack].remove(module) {
+        for file in self.unread[pack].remove(module).unwrap_or_default() {
             self.add(pack, file)?;
         }
         Ok(self.index[pack].get(module).copied())
@@ -176,18 +179,23 @@ impl<'m> Library<'m> {
             self.report_file(kind, pack, file, line, reason);
         }
         let first = self.modules.len();
-        let mut first_copies = HashMap::new();
+        let mut names = HashSet::new();
         for parsed in modules {
             let added = self.modules.len();
             let name = parsed.name.clone();
+            if let Some((line, date)) = &parsed.invalid_revision {
+                let reason =
+                    format!("LAST-UPDATED {date:?} is not a date, so the module has no revision");
+                self.report_file(FindingKind::InvalidRevision, pack, file, *line, reason);
+            }
             self.modules.push(LibraryModule { pack, file, parsed });
+            self.copies[pack]
+                .entry(name.clone())
+                .or_default()
+                .push(added);
             // `mib-rs` only reads the first copy in a file.
-            match first_copies.entry(name) {
-                hash_map::Entry::Vacant(entry) => {
-                    entry.insert(added);
-                    self.choose_copy(pack, added);
-                }
-                hash_map::Entry::Occupied(first) => self.report_copy(added, *first.get()),
+            if names.insert(name) {
+                self.choose_copy(pack, added);
             }
         }
         Ok(first..self.modules.len())
@@ -196,18 +204,29 @@ impl<'m> Library<'m> {
     /// Keeps the newest copy of a module in a pack, or the first by path.
     fn choose_copy(&mut self, pack: usize, added: ModuleId) {
         let name = self.modules[added].parsed.name.clone();
-        let Some(&current) = self.index[pack].get(&name) else {
-            self.index[pack].insert(name, added);
-            return;
+        let rank = |id: ModuleId| {
+            let module = &self.modules[id];
+            let path = &self.files[module.file].path;
+            (Reverse(&module.parsed.revision), path, id)
         };
-        let rank = |id: ModuleId| (Reverse(&self.modules[id].parsed.revision), id);
-        let (used, unused) = if rank(added) < rank(current) {
-            (added, current)
-        } else {
-            (current, added)
+        let used = match self.index[pack].get(&name) {
+            Some(&current) if rank(current) < rank(added) => current,
+            _ => added,
         };
-        self.report_copy(unused, used);
         self.index[pack].insert(name, used);
+    }
+
+    /// What reading the files found, with every unused copy of a module.
+    pub fn take_findings(&mut self) -> Vec<Finding> {
+        for pack in 0..self.copies.len() {
+            for (name, copies) in std::mem::take(&mut self.copies[pack]) {
+                let used = self.index[pack][&name];
+                for unused in copies.into_iter().filter(|&copy| copy != used) {
+                    self.report_copy(unused, used);
+                }
+            }
+        }
+        std::mem::take(&mut self.findings)
     }
 
     fn report_copy(&mut self, unused: ModuleId, used: ModuleId) {

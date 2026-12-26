@@ -356,7 +356,8 @@ fn find_candidate_with_all_symbols(
 
 use super::util::normalize_timestamp;
 
-fn base_module_import_alias(name: &str) -> Option<&'static str> {
+/// The module that the resolver tries when an import names an old module name.
+pub fn base_module_import_alias(name: &str) -> Option<&'static str> {
     match name {
         "SNMPv2-SMI-v1" => Some("SNMPv2-SMI"),
         "SNMPv2-TC-v1" => Some("SNMPv2-TC"),

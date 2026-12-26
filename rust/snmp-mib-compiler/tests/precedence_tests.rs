@@ -177,8 +177,9 @@ fn a_label_inside_an_oid_is_left_out_next_to_an_import_only_pack() {
     assert_eq!(compiled.name(&enterprise(&[99999, 7])), "UPLOAD-MIB::mine");
 }
 
+/// Two vendors can use one OID for different notifications.
 #[test]
-fn a_severity_survives_when_another_module_names_the_notification() {
+fn a_severity_of_a_losing_notification_of_another_pack_is_not_used() {
     let notification = |module: &str, name: &str| {
         format!(
             "{module} DEFINITIONS ::= BEGIN\n\
@@ -205,8 +206,30 @@ fn a_severity_survives_when_another_module_names_the_notification() {
         .compile();
 
     let entry = compiled.catalog.get(&enterprise(&[99999, 0, 1])).unwrap();
+    assert_eq!((entry.name(), entry.severity()), ("low", None));
+    assert!(compiled.findings("unused_severity").is_empty());
+}
+
+/// The notification gives the kind of the entry, so it gives the severity too.
+#[test]
+fn a_newer_plain_name_keeps_the_severity_of_the_notification_of_its_pack() {
+    let notification = "tankLow NOTIFICATION-TYPE STATUS current DESCRIPTION \"x\"\n\
+        ::= { enterprises 99999 0 1 }";
+    let older = dated("AAA-MIB", "202501010000Z", 1, notification)
+        .replace("OBJECT-TYPE,", "NOTIFICATION-TYPE,");
+    let plain = "newLow OBJECT IDENTIFIER ::= { enterprises 99999 0 1 }";
+    let newer = dated("ZZZ-MIB", "202601010000Z", 2, plain);
+    let compiled = Collection::new()
+        .pack("acme", "vendor", &[("a.mib", &older), ("z.mib", &newer)])
+        .list(
+            "severities",
+            json!([{"module": "AAA-MIB", "notification": "tankLow", "severity": "critical"}]),
+        )
+        .compile();
+
+    let entry = compiled.catalog.get(&enterprise(&[99999, 0, 1])).unwrap();
     assert_eq!(
-        (entry.name(), entry.severity()),
-        ("low", Some(Severity::Critical))
+        (entry.name(), entry.kind(), entry.severity()),
+        ("newLow", Kind::Notification, Some(Severity::Critical))
     );
 }

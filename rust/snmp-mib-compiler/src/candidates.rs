@@ -7,7 +7,7 @@ use crate::manifest::PackClass;
 use crate::parsed::line_of;
 use mib_rs::mib::{NamedValue, Notification, Object};
 use mib_rs::{Mib, SourceRange};
-use snmp_mib::{Definition, Kind, MAX_OID_LEN};
+use snmp_mib::{Definition, Kind, MAX_OID_LEN, Severity};
 use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -57,6 +57,8 @@ pub(crate) struct Candidate {
     pub oid: Vec<u32>,
     pub definition: Definition,
     pub detail: Detail,
+    /// From the severity list, for a notification.
+    pub severity: Option<Severity>,
 }
 
 /// What the modules of one pack define.
@@ -264,6 +266,7 @@ impl Extractor<'_> {
                 kind,
             )),
             detail,
+            severity: None,
         });
     }
 
