@@ -4,7 +4,6 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessRecordingControllerTest do
 
   alias ServiceRadar.Edge.RemoteAccessRecording
   alias ServiceRadar.Edge.RemoteAccessRecordings
-  alias ServiceRadar.Edge.RemoteAccessSession
   alias ServiceRadar.Identity.RBAC
   alias ServiceRadar.Identity.RoleProfile
   alias ServiceRadarWebNG.AccountsFixtures
@@ -184,43 +183,52 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessRecordingControllerTest do
     assert %{"error" => "remote_access_recording_deleted"} = json_response(conn, 410)
   end
 
-  test "RDP-only user cannot read SSH recording metadata", %{conn: conn, user: user} do
-    recording = recording_fixture(user, :ssh)
+  test "every request for a recording the caller may not view answers as for one that does not exist", %{
+    conn: conn,
+    user: user
+  } do
+    user =
+      grant_permissions(user, [
+        "devices.remote_access.rdp.open",
+        "devices.remote_access.recordings.delete",
+        "devices.remote_access.recordings.export"
+      ])
 
-    conn = get(conn, ~p"/api/remote-access/recordings/#{recording.id}")
+    owner = AccountsFixtures.user_fixture(%{role: :viewer})
 
-    assert %{"error" => "forbidden"} = json_response(conn, 403)
+    hidden = [
+      recording_fixture(owner, :rdp),
+      recording_fixture(owner, :ssh),
+      recording_fixture(user, :ssh)
+    ]
+
+    requests = [
+      &get(conn, ~p"/api/remote-access/recordings/#{&1}"),
+      &get(conn, ~p"/api/remote-access/recordings/#{&1}/events"),
+      &get(conn, ~p"/api/remote-access/recordings/#{&1}/export"),
+      &delete(conn, ~p"/api/remote-access/recordings/#{&1}")
+    ]
+
+    for request <- requests do
+      missing = Ecto.UUID.generate() |> request.() |> json_response(404)
+      assert missing["error"] == "remote_access_recording_not_found"
+
+      for recording <- hidden do
+        assert recording.id |> request.() |> json_response(404) == missing
+      end
+    end
+
+    for recording <- hidden do
+      assert {:ok, %RemoteAccessRecording{status: :completed}} =
+               RemoteAccessRecording.get_by_id(recording.id, actor: system_actor())
+    end
   end
 
   defp recording_fixture(user, protocol) do
-    port = if protocol == :rdp, do: 3389, else: 22
-
-    {:ok, session} =
-      RemoteAccessSession.create_session(
-        %{
-          attach_ticket_hash:
-            :sha256
-            |> :crypto.hash("ticket-#{System.unique_integer([:positive])}")
-            |> Base.encode16(case: :lower),
-          attach_expires_at: DateTime.shift(DateTime.utc_now(), minute: 5),
-          device_uid: "recording-api-device-#{System.unique_integer([:positive])}",
-          target_kind: :inventory_device,
-          target_host: "recording-api.example.test",
-          target_port: port,
-          protocol: protocol,
-          adapter: protocol,
-          agent_id: "agent-recording-api",
-          gateway_id: "gateway-recording-api",
-          credential_custody_mode: :user_present,
-          requested_by: user.id,
-          recording_policy: %{"enabled" => true, "retention_days" => 7},
-          metadata: %{}
-        },
-        actor: system_actor()
-      )
-
     {:ok, recording} =
-      RemoteAccessRecordings.ensure_for_session(session,
+      user
+      |> recording_session(protocol)
+      |> RemoteAccessRecordings.ensure_for_session(
         audit_writer: AuditSink,
         audit_actor: system_actor()
       )
@@ -268,33 +276,9 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessRecordingControllerTest do
   end
 
   defp recording_session(user, protocol) do
-    port = if protocol == :rdp, do: 3389, else: 22
-
-    {:ok, session} =
-      RemoteAccessSession.create_session(
-        %{
-          attach_ticket_hash:
-            :sha256
-            |> :crypto.hash("ticket-#{System.unique_integer([:positive])}")
-            |> Base.encode16(case: :lower),
-          attach_expires_at: DateTime.shift(DateTime.utc_now(), minute: 5),
-          device_uid: "recording-api-device-#{System.unique_integer([:positive])}",
-          target_kind: :inventory_device,
-          target_host: "recording-api.example.test",
-          target_port: port,
-          protocol: protocol,
-          adapter: protocol,
-          agent_id: "agent-recording-api",
-          gateway_id: "gateway-recording-api",
-          credential_custody_mode: :user_present,
-          requested_by: user.id,
-          recording_policy: %{"enabled" => true, "retention_days" => 7},
-          metadata: %{}
-        },
-        actor: system_actor()
-      )
-
-    session
+    remote_access_session_fixture(user, protocol, %{
+      recording_policy: %{"enabled" => true, "retention_days" => 7}
+    })
   end
 
   defp event_type(:rdp), do: "desktop_frame_metadata"

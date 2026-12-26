@@ -5,6 +5,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessRecordingsLive do
 
   use ServiceRadarWebNGWeb, :live_view
 
+  alias Ash.Error.Query.NotFound
   alias ServiceRadar.Edge.RemoteAccessRecording
   alias ServiceRadar.Edge.RemoteAccessRecordings
   alias ServiceRadar.Edge.RemoteAccessSession
@@ -388,13 +389,17 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessRecordingsLive do
           case RemoteAccessRecording.get_by_id(id, scope: scope) do
             {:ok, %RemoteAccessRecording{} = recording} -> {:ok, recording}
             {:ok, nil} -> {:error, :not_found}
-            {:error, %Ash.Error.Query.NotFound{}} -> {:error, :not_found}
-            {:error, reason} -> {:error, reason}
+            {:error, reason} -> if not_found?(reason), do: {:error, :not_found}, else: {:error, reason}
           end
 
         load_recording_session(case_result, scope)
     end
   end
+
+  # A read by id reports a missing row as an invalid request that holds the NotFound error.
+  defp not_found?(%NotFound{}), do: true
+  defp not_found?(%{errors: errors}) when is_list(errors), do: Enum.any?(errors, &not_found?/1)
+  defp not_found?(_error), do: false
 
   defp load_recording_session({:ok, %RemoteAccessRecording{} = recording}, scope) do
     Ash.load(recording, :session, scope: scope)

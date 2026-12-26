@@ -13,14 +13,13 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionController do
   alias ServiceRadarWebNG.RemoteAccessDesktopTargets
   alias ServiceRadarWebNG.RemoteDesktopWebRTC
   alias ServiceRadarWebNGWeb.FeatureFlags
+  alias ServiceRadarWebNGWeb.RemoteAccessSessionAccess
 
   action_fallback ServiceRadarWebNGWeb.Api.FallbackController
 
   @remote_access_ssh_permission "devices.remote_access.ssh.open"
   @remote_access_ssh_target_override_permission "devices.remote_access.ssh.target.override"
   @remote_access_rdp_permission "devices.remote_access.rdp.open"
-  @remote_access_app_permission "devices.remote_access.app.open"
-  @remote_access_tcp_permission "devices.remote_access.tcp.open"
   @base_ssh_host_key_policies ~w(known_hosts trust_on_first_use)
   @browser_selectable_ssh_custody_modes ~w(ssh_certificate user_present)
   @min_target_port 1
@@ -355,10 +354,7 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionController do
   def show(conn, %{"id" => id}) do
     with :ok <- require_authenticated(conn),
          {:ok, normalized_id} <- normalize_uuid(id, "id"),
-         {:ok, %RemoteAccessSession{} = session} <-
-           remote_access_session_fetcher().(normalized_id, scope: get_scope(conn)),
-         :ok <- require_session_owner(get_scope(conn), session),
-         :ok <- require_session_permission(conn, session) do
+         {:ok, session} <- RemoteAccessSessionAccess.fetch(normalized_id, get_scope(conn)) do
       json(conn, %{data: session_json(session)})
     else
       {:error, :invalid_request, message} ->
@@ -366,25 +362,10 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionController do
         |> put_status(:bad_request)
         |> json(%{error: "invalid_request", message: message})
 
-      {:ok, nil} ->
-        conn
-        |> put_status(:not_found)
-        |> json(%{error: "remote_access_session_not_found", message: "remote access session was not found"})
-
-      {:error, %NotFound{}} ->
-        conn
-        |> put_status(:not_found)
-        |> json(%{error: "remote_access_session_not_found", message: "remote access session was not found"})
-
       {:error, :not_found} ->
         conn
         |> put_status(:not_found)
         |> json(%{error: "remote_access_session_not_found", message: "remote access session was not found"})
-
-      {:error, :forbidden} ->
-        conn
-        |> put_status(:forbidden)
-        |> json(%{error: "forbidden", message: "Remote access permission is required"})
 
       {:error, other} ->
         {:error, other}
@@ -394,10 +375,7 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionController do
   def close(conn, %{"id" => id} = params) do
     with :ok <- require_authenticated(conn),
          {:ok, normalized_id} <- normalize_uuid(id, "id"),
-         {:ok, %RemoteAccessSession{} = authorized_session} <-
-           remote_access_session_fetcher().(normalized_id, scope: get_scope(conn)),
-         :ok <- require_session_owner(get_scope(conn), authorized_session),
-         :ok <- require_session_permission(conn, authorized_session),
+         {:ok, authorized_session} <- RemoteAccessSessionAccess.fetch(normalized_id, get_scope(conn)),
          {:ok, %RemoteAccessSession{} = session} <-
            remote_access_session_manager().request_close(normalized_id,
              reason: normalize_optional_string(Map.get(params, "reason")),
@@ -420,21 +398,6 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionController do
         conn
         |> put_status(:not_found)
         |> json(%{error: "remote_access_session_not_found", message: "remote access session was not found"})
-
-      {:ok, nil} ->
-        conn
-        |> put_status(:not_found)
-        |> json(%{error: "remote_access_session_not_found", message: "remote access session was not found"})
-
-      {:error, %NotFound{}} ->
-        conn
-        |> put_status(:not_found)
-        |> json(%{error: "remote_access_session_not_found", message: "remote access session was not found"})
-
-      {:error, :forbidden} ->
-        conn
-        |> put_status(:forbidden)
-        |> json(%{error: "forbidden", message: "Remote access permission is required"})
 
       {:error, other} ->
         {:error, other}
@@ -1098,14 +1061,6 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionController do
     )
   end
 
-  defp remote_access_session_fetcher do
-    Application.get_env(
-      :serviceradar_web_ng,
-      :remote_access_session_fetcher,
-      fn session_id, opts -> RemoteAccessSession.get_by_id(session_id, opts) end
-    )
-  end
-
   defp remote_access_device_visibility_fetcher do
     Application.get_env(
       :serviceradar_web_ng,
@@ -1158,10 +1113,6 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionController do
     if RBAC.can?(scope, permission), do: :ok, else: {:error, :forbidden}
   end
 
-  defp require_session_permission(conn, %RemoteAccessSession{} = session) do
-    require_permission(conn, permission_for_session(session))
-  end
-
   defp close_desktop_viewers(%RemoteAccessSession{} = session, scope, reason) do
     if format_value(session.protocol) == "rdp" do
       _ = RemoteDesktopWebRTC.close_all_for_session(session.id, scope: scope, reason: reason)
@@ -1172,31 +1123,5 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionController do
     _error -> :ok
   catch
     :exit, _reason -> :ok
-  end
-
-  defp require_session_owner(scope, %RemoteAccessSession{requested_by: requested_by}) do
-    with actor_id when is_binary(actor_id) <- scope_actor_id(scope),
-         owner_id when is_binary(owner_id) <- normalize_id(requested_by),
-         true <- actor_id == owner_id do
-      :ok
-    else
-      _mismatch -> {:error, :not_found}
-    end
-  end
-
-  defp scope_actor_id(%{user: %{id: id}}), do: normalize_id(id)
-  defp scope_actor_id(_scope), do: nil
-
-  defp normalize_id(id) when is_binary(id), do: id
-  defp normalize_id(id) when not is_nil(id), do: to_string(id)
-  defp normalize_id(_id), do: nil
-
-  defp permission_for_session(%RemoteAccessSession{} = session) do
-    case format_value(session.protocol) do
-      "rdp" -> @remote_access_rdp_permission
-      "app" -> @remote_access_app_permission
-      "tcp" -> @remote_access_tcp_permission
-      _protocol -> @remote_access_ssh_permission
-    end
   end
 end

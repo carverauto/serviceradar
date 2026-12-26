@@ -2,7 +2,7 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteDesktopWebRTCControllerTest do
   use ServiceRadarWebNGWeb.ConnCase, async: false
 
   import ServiceRadarWebNG.AshTestHelpers,
-    only: [admin_user_fixture: 0]
+    only: [admin_user_fixture: 0, remote_access_session_fixture: 2, viewer_user_fixture: 0]
 
   alias ServiceRadar.Edge.RemoteAccessSession
   alias ServiceRadarWebNG.Auth.Guardian
@@ -309,38 +309,37 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteDesktopWebRTCControllerTest do
     refute Keyword.has_key?(opts, :scope)
   end
 
-  test "every signaling operation hides sessions owned by another user", %{
-    session_id: session_id,
+  test "every signaling operation answers for another user's session as for one that does not exist", %{
     token: token
   } do
-    viewer_session_id = Ecto.UUID.generate()
+    # The sessions are stored rows, so the controller reads them as it does in production.
+    Application.delete_env(:serviceradar_web_ng, :remote_access_session_fetcher)
 
-    Application.put_env(
-      :serviceradar_web_ng,
-      :remote_access_session_fetcher,
-      fn requested_id, _opts ->
-        {:ok, desktop_session(requested_id, requested_by: Ecto.UUID.generate())}
-      end
-    )
+    other_user = viewer_user_fixture()
+    desktop_session = remote_access_session_fixture(other_user, :rdp)
+    ssh_session = remote_access_session_fixture(other_user, :ssh)
+    viewer_path = "/webrtc/session/#{Ecto.UUID.generate()}"
 
     operations = [
-      {:post, "/api/remote-access/sessions/#{session_id}/webrtc/session", %{}},
-      {:post, "/api/remote-access/sessions/#{session_id}/webrtc/session/#{viewer_session_id}/answer",
-       %{"sdp" => "v=0\r\nanswer"}},
-      {:post, "/api/remote-access/sessions/#{session_id}/webrtc/session/#{viewer_session_id}/candidates",
-       %{"candidate" => "candidate:1 1 UDP 1234 203.0.113.10 4000 typ host"}},
-      {:get, "/api/remote-access/sessions/#{session_id}/webrtc/session/#{viewer_session_id}", %{}},
-      {:delete, "/api/remote-access/sessions/#{session_id}/webrtc/session/#{viewer_session_id}", %{}}
+      {:post, "/webrtc/session", %{}},
+      {:post, viewer_path <> "/answer", %{"sdp" => "v=0\r\nanswer"}},
+      {:post, viewer_path <> "/candidates", %{"candidate" => "candidate:1 1 UDP 1234 203.0.113.10 4000 typ host"}},
+      {:get, viewer_path, %{}},
+      {:delete, viewer_path, %{}}
     ]
 
     for {method, path, params} <- operations do
-      conn =
-        build_conn()
-        |> Plug.Conn.put_req_header("authorization", "Bearer #{token}")
-        |> dispatch_request(method, path, params)
+      [missing, desktop, ssh] =
+        for id <- [Ecto.UUID.generate(), desktop_session.id, ssh_session.id] do
+          build_conn()
+          |> Plug.Conn.put_req_header("authorization", "Bearer #{token}")
+          |> dispatch_request(method, "/api/remote-access/sessions/#{id}#{path}", params)
+          |> json_response(404)
+        end
 
-      body = json_response(conn, 404)
-      assert body["error"] == "remote_access_session_not_found"
+      assert missing["error"] == "remote_access_session_not_found"
+      assert desktop == missing
+      assert ssh == missing
     end
 
     refute_receive {:desktop_webrtc_create_session, _session_id, _opts}

@@ -30,6 +30,7 @@ defmodule ServiceRadarWebNG.AshTestHelpers do
 
   alias ServiceRadar.Edge.AgentCommandBus
   alias ServiceRadar.Edge.OnboardingPackage
+  alias ServiceRadar.Edge.RemoteAccessSession
   alias ServiceRadar.Identity.ApiToken
   alias ServiceRadar.Identity.User
   alias ServiceRadar.Infrastructure.Agent
@@ -232,6 +233,36 @@ defmodule ServiceRadarWebNG.AshTestHelpers do
       |> Ash.create!()
 
     {api_token, raw_token}
+  end
+
+  # ============================================================================
+  # Edge Domain Fixtures
+  # ============================================================================
+
+  @doc """
+  Creates a remote-access session of the given protocol, requested by the given user.
+  """
+  def remote_access_session_fixture(user, protocol, attrs \\ %{}) do
+    unique = System.unique_integer([:positive])
+
+    defaults = %{
+      attach_ticket_hash: :sha256 |> :crypto.hash("ticket-#{unique}") |> Base.encode16(case: :lower),
+      attach_expires_at: DateTime.shift(DateTime.utc_now(), minute: 5),
+      device_uid: "remote-access-device-#{unique}",
+      target_kind: :inventory_device,
+      target_host: "remote-access.example.com",
+      target_port: if(protocol == :rdp, do: 3389, else: 22),
+      protocol: protocol,
+      adapter: protocol,
+      agent_id: "agent-remote-access",
+      gateway_id: "gateway-remote-access",
+      credential_custody_mode: :user_present,
+      requested_by: user.id
+    }
+
+    defaults
+    |> Map.merge(Map.new(attrs))
+    |> RemoteAccessSession.create_session!(actor: system_actor())
   end
 
   # ============================================================================

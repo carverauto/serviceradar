@@ -5,6 +5,7 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessRecordingController do
 
   use ServiceRadarWebNGWeb, :controller
 
+  alias Ash.Error.Query.NotFound
   alias ServiceRadar.Edge.RemoteAccessRecording
   alias ServiceRadar.Edge.RemoteAccessRecordingEvent
   alias ServiceRadar.Edge.RemoteAccessRecordings
@@ -106,11 +107,15 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessRecordingController do
       {:ok, recording}
     else
       {:ok, nil} -> {:error, :not_found}
-      {:error, %Ash.Error.Query.NotFound{}} -> {:error, :not_found}
       :error -> {:error, :invalid_id}
-      {:error, other} -> {:error, other}
+      {:error, error} -> if not_found?(error), do: {:error, :not_found}, else: {:error, error}
     end
   end
+
+  # A read by id reports a missing row as an invalid request that holds the NotFound error.
+  defp not_found?(%NotFound{}), do: true
+  defp not_found?(%{errors: errors}) when is_list(errors), do: Enum.any?(errors, &not_found?/1)
+  defp not_found?(_error), do: false
 
   defp recording_json(%RemoteAccessRecording{} = recording) do
     %{
@@ -227,22 +232,15 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessRecordingController do
     if RBAC.can_any?(scope, permissions), do: :ok, else: {:error, :forbidden}
   end
 
+  # The answer for a recording the caller may not view is the answer for one that does not exist.
   defp require_recording_view_permission(conn, %RemoteAccessRecording{} = recording) do
     scope = get_scope(conn)
 
-    cond do
-      not RBAC.can?(scope, permission_for_recording(recording)) ->
-        {:error, :forbidden}
+    allowed? =
+      RBAC.can?(scope, permission_for_recording(recording)) and
+        (recording_requested_by_scope_user?(recording, scope) or RBAC.can?(scope, @view_all_permission))
 
-      recording_requested_by_scope_user?(recording, scope) ->
-        :ok
-
-      RBAC.can?(scope, @view_all_permission) ->
-        :ok
-
-      true ->
-        {:error, :not_found}
-    end
+    if allowed?, do: :ok, else: {:error, :not_found}
   end
 
   defp permission_for_recording(%RemoteAccessRecording{} = recording) do

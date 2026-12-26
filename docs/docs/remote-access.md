@@ -35,6 +35,27 @@ client metadata and keeps only its `target` and `fingerprint`. Both must be
 nonempty strings. The API silently ignores malformed approvals and all other
 metadata, including a nested `ssh_host_key_policy`.
 
+### Who Can Use A Session
+
+Only the user who requested a session can view, stream or close it, exchange
+WebRTC signaling for it, or transfer files through it. This restriction also
+applies to administrators. Viewing, streaming, closing and signaling also need
+the permission for the session's protocol, such as
+`devices.remote_access.ssh.open` for SSH.
+
+For any other session ID, the API returns HTTP 404 with the error
+`remote_access_session_not_found`. The answer is the same when the session does
+not exist, when another user requested it, and when the caller has no permission
+for its protocol.
+
+Recordings follow the same rule with the error
+`remote_access_recording_not_found`. A user with
+`devices.remote_access.recordings.view_all` can also open other users'
+recordings, but only for protocols that user has permission for.
+
+A caller without the permission that an endpoint itself requires gets HTTP 403
+for every ID. For any other caller, an ID that is not a UUID gets HTTP 400.
+
 ### Connection Address
 
 For inventory-device SSH sessions, ServiceRadar prefers the inventory IP address over the hostname. Hostnames reported by devices, such as SNMP `sysName` values or Proxmox node names, may not resolve from the selected edge agent. If no IP is recorded, selection falls back to the hostname or name, then the device UID; those fallback values must be resolvable to connect. An inventory IP avoids that DNS dependency but does not guarantee that the selected agent can reach the SSH service.

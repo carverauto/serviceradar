@@ -2,7 +2,12 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionControllerTest do
   use ServiceRadarWebNGWeb.ConnCase, async: false
 
   import ServiceRadarWebNG.AshTestHelpers,
-    only: [admin_user_fixture: 0, system_actor: 0, viewer_user_fixture: 0]
+    only: [
+      admin_user_fixture: 0,
+      remote_access_session_fixture: 2,
+      system_actor: 0,
+      viewer_user_fixture: 0
+    ]
 
   alias ServiceRadar.Edge.RemoteAccessSession
   alias ServiceRadar.Identity.RBAC
@@ -1258,7 +1263,7 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionControllerTest do
       refute_receive {:desktop_webrtc_close_all_for_session, ^session_id, _opts}
     end
 
-    test "requires RDP permission before closing RDP sessions", %{conn: conn, user: user} do
+    test "hides an RDP session from its requester without RDP permission", %{conn: conn, user: user} do
       session_id = Ecto.UUID.generate()
       put_test_permissions(user, ["devices.remote_access.ssh.open"])
 
@@ -1273,8 +1278,8 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionControllerTest do
           "reason" => "operator_requested"
         })
 
-      body = json_response(conn, 403)
-      assert body["error"] == "forbidden"
+      body = json_response(conn, 404)
+      assert body["error"] == "remote_access_session_not_found"
       refute_receive {:close_remote_access_session, ^session_id, _opts}
       refute_receive {:desktop_webrtc_close_all_for_session, ^session_id, _opts}
     end
@@ -1312,38 +1317,6 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionControllerTest do
   end
 
   describe "GET /api/remote-access/sessions/:id" do
-    test "does not reveal a session owned by another user", %{conn: conn, user: user} do
-      session_id = Ecto.UUID.generate()
-      put_test_permissions(user, ["devices.remote_access.rdp.open"])
-
-      Application.put_env(
-        :serviceradar_web_ng,
-        :remote_access_session_manager_fetch_result,
-        {:ok, rdp_session(session_id, requested_by: Ecto.UUID.generate())}
-      )
-
-      conn = get(conn, ~p"/api/remote-access/sessions/#{session_id}")
-
-      body = json_response(conn, 404)
-      assert body["error"] == "remote_access_session_not_found"
-    end
-
-    test "requires protocol-specific permission for RDP sessions", %{conn: conn, user: user} do
-      session_id = Ecto.UUID.generate()
-      put_test_permissions(user, ["devices.remote_access.ssh.open"])
-
-      Application.put_env(
-        :serviceradar_web_ng,
-        :remote_access_session_manager_fetch_result,
-        {:ok, rdp_session(session_id)}
-      )
-
-      conn = get(conn, ~p"/api/remote-access/sessions/#{session_id}")
-
-      body = json_response(conn, 403)
-      assert body["error"] == "forbidden"
-    end
-
     test "requires protocol-specific permission for application and TCP sessions", %{conn: conn, user: user} do
       for {protocol, adapter} <- [app: :application, tcp: :tcp] do
         session_id = Ecto.UUID.generate()
@@ -1356,7 +1329,7 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionControllerTest do
 
         put_test_permissions(user, ["devices.remote_access.ssh.open"])
         denied = get(conn, ~p"/api/remote-access/sessions/#{session_id}")
-        assert json_response(denied, 403)["error"] == "forbidden"
+        assert json_response(denied, 404)["error"] == "remote_access_session_not_found"
 
         put_test_permissions(user, ["devices.remote_access.#{protocol}.open"])
         allowed = get(conn, ~p"/api/remote-access/sessions/#{session_id}")
@@ -1408,6 +1381,67 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionControllerTest do
       assert snapshot["recording"]["policy"] == %{"mode" => "metadata"}
       assert snapshot["recording"]["enhanced_policy"] == %{"enabled" => false}
       refute inspect(body) =~ "must-not-return"
+    end
+  end
+
+  describe "a stored session the caller may not see" do
+    setup %{user: user} do
+      # The sessions are stored rows, so the controllers read them as they do in production.
+      Application.delete_env(:serviceradar_web_ng, :remote_access_session_fetcher)
+      Application.delete_env(:serviceradar_web_ng, :remote_access_session_manager)
+
+      user = put_test_permissions(user, ["devices.remote_access.ssh.open"])
+      other_user = viewer_user_fixture()
+
+      %{
+        own_session: remote_access_session_fixture(user, :ssh),
+        hidden_sessions: [
+          remote_access_session_fixture(other_user, :ssh),
+          remote_access_session_fixture(other_user, :rdp),
+          remote_access_session_fixture(user, :rdp)
+        ]
+      }
+    end
+
+    test "show and close answer as for an id that does not exist", %{
+      conn: conn,
+      own_session: own_session,
+      hidden_sessions: hidden_sessions
+    } do
+      requests = [
+        &get(conn, ~p"/api/remote-access/sessions/#{&1}"),
+        &post(conn, ~p"/api/remote-access/sessions/#{&1}/close", %{})
+      ]
+
+      for request <- requests do
+        missing = Ecto.UUID.generate() |> request.() |> json_response(404)
+        assert missing["error"] == "remote_access_session_not_found"
+
+        for session <- hidden_sessions do
+          assert session.id |> request.() |> json_response(404) == missing
+        end
+      end
+
+      for session <- hidden_sessions do
+        assert RemoteAccessSession.get_by_id!(session.id, actor: system_actor()).status == :requested
+      end
+
+      visible = get(conn, ~p"/api/remote-access/sessions/#{own_session.id}")
+      assert json_response(visible, 200)["data"]["id"] == own_session.id
+    end
+
+    test "the websocket upgrade answers as for an id that does not exist", %{
+      conn: conn,
+      hidden_sessions: hidden_sessions
+    } do
+      connect = &get(conn, ~p"/v1/remote-access/sessions/#{&1}/stream")
+
+      missing = Ecto.UUID.generate() |> connect.() |> json_response(404)
+      assert missing["error"] == "remote_access_session_not_found"
+
+      for session <- hidden_sessions do
+        assert session.id |> connect.() |> json_response(404) == missing
+      end
     end
   end
 
