@@ -25,7 +25,7 @@ on this page decide what is still on the leaf to deliver.
 | Stream | Data | Default limits | When the stream is full |
 |---|---|---|---|
 | `events` | Syslog, SNMP traps, OpenTelemetry | 2 GiB and 30 minutes if OpenTelemetry is enabled, otherwise none | Oldest messages are deleted |
-| `flows` | NetFlow, sFlow, IPFIX | 3 GiB and 6 hours | Oldest records are deleted |
+| `flows` | NetFlow, sFlow, IPFIX | 3 GiB and 6 hours, or 2 hours if the collector package was installed first | Oldest records are deleted |
 | `ARANCINI_CAUSAL` | BMP routing updates | 2 GiB and 24 hours | New updates are refused |
 
 All streams share the leaf's store, which is 10 GB by default. When the whole
@@ -42,6 +42,18 @@ Three things to know before you plan:
   until the store is full, also while the site is connected, and then blocks the
   other streams too. Check the use of such a leaf regularly, and raise its store
   before it fills up.
+
+## What leaf storage does not cover
+
+- **The agent's own checks.** ICMP and MTR checks do not run while the agent
+  cannot reach ServiceRadar. System metrics and SNMP polls keep only their most
+  recent samples, in memory. No setting on this page changes that.
+- **OTLP over gRPC to a managed collector.** Port 4317 stops accepting data about
+  30 seconds after the site disconnects. Send to the HTTP port, 4318, which keeps
+  working.
+- **Certificates.** They last 90 days by default and are renewed after 60, so a
+  healthy site can stay disconnected for about 30 days. With a shorter lifetime,
+  plan for a third of it.
 
 ## Step 1: Estimate how much the site stores
 
