@@ -686,10 +686,13 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
             self.advance();
         } else {
             self.record_parse_error(self.make_error("expected END".to_string()));
-            if self.is_eof() {
-                // An EXPORTS list or MACRO body that never ends has no token of its own.
-                self.last_span = self.eof_token.span;
-            }
+            // The module reaches to the next one or to the end of the file. An EXPORTS list or
+            // MACRO body that never ends has no token of its own.
+            let before = &self.document.bytes()[..self.peek().span.start().as_usize()];
+            self.last_span = self
+                .document
+                .empty_range(before.trim_ascii_end().len())
+                .expect("the text before a token is in the document");
         }
 
         let span = cover(start, self.last_span);

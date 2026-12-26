@@ -177,7 +177,10 @@ fn an_unclosed_part_does_not_swallow_the_next_header() {
     let open_enterprise = format!("{first}t TRAP-TYPE ENTERPRISE\n");
     let open_list = format!("{first}g OBJECT-GROUP OBJECTS {{ alpha,\n");
     let open_qualified = format!("{first}y OBJECT IDENTIFIER ::= {{ ACME-A-MIB.\n");
+    let open_exports = "ACME-A-MIB DEFINITIONS ::= BEGIN\nEXPORTS alpha, a {\n".to_string();
+    let open_macro = format!("{first}M MACRO ::= BEGIN x ::= \"y\" z {{\n");
     let last = scalar_module("ACME-B-MIB", "beta", 99998);
+    let with_oid = last.replace("DEFINITIONS", "{ iso acme(3) } -- x --\nDEFINITIONS");
     for head in [
         open_oid,
         open_imports,
@@ -186,14 +189,14 @@ fn an_unclosed_part_does_not_swallow_the_next_header() {
         open_enterprise,
         open_list,
         open_qualified,
+        open_exports,
+        open_macro,
     ] {
-        let text = format!("{head}{last}");
-        let compiled = Collection::single(&text).compile();
-        assert_eq!(
-            compiled.name(&enterprise(&[99998, 1])),
-            "ACME-B-MIB::beta",
-            "{head}"
-        );
+        for last in [&last, &with_oid] {
+            let compiled = Collection::single(&format!("{head}{last}")).compile();
+            let name = compiled.name(&enterprise(&[99998, 1]));
+            assert_eq!(name, "ACME-B-MIB::beta", "{head}{last}");
+        }
     }
 }
 

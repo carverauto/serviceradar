@@ -216,7 +216,12 @@ fn a_name_that_is_too_long_is_refused() {
             "ACME-MIB DEFINITIONS ::= BEGIN EXPORTS \"; EXPORTS {too_long}; END"
         ))
         .try_compile(),
-        // Files that end before the list or the body does.
+        // The list or the body never ends.
+        Collection::single(&format!(
+            "ACME-MIB DEFINITIONS ::= BEGIN EXPORTS {too_long}\n\
+             PUMP-MIB DEFINITIONS ::= BEGIN END"
+        ))
+        .try_compile(),
         Collection::single(&format!("ACME-MIB DEFINITIONS ::= BEGIN EXPORTS {too_long}"))
             .try_compile(),
         Collection::single(&format!(
